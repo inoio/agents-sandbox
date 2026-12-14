@@ -28,19 +28,7 @@ type ScriptResult struct {
 // raised.
 func RunScript(tb testing.TB, dir string, extraEnv map[string]string, script string, args ...string) ScriptResult {
 	tb.Helper() // gomutants:disable STATEMENT_REMOVE reason="t.Helper only adjusts reported stack frames"
-	// Read the script so cmd/go records it as a test-cache input: the child bash
-	// opens it, which the test process cannot see, so without this a changed
-	// script would be replayed from a stale cached test result.
-	if _, err := os.ReadFile(script); err != nil {
-		tb.Fatalf("read script %s: %v", script, err)
-	}
-	cmd := exec.CommandContext(context.Background(), "bash", append([]string{script}, args...)...)
-	cmd.Dir = dir
-	// RunScript roots the child in the caller's environment, then strips every
-	// ambient git setting, so reading os.Environ here is the point of the helper.
-	cmd.Env = withRaceExitSleepDisabled(
-		overlayEnvironment(testutil.GitIsolationEnvironment(os.Environ()), extraEnv),
-	) //testenv:allow the runner strips the ambient git settings from the caller's environment
+	cmd := scriptCommand(tb, dir, extraEnv, script, args...)
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -56,6 +44,27 @@ func RunScript(tb testing.TB, dir string, extraEnv map[string]string, script str
 		tb.Fatalf("run %s: %v", script, err)
 	}
 	return result
+}
+
+// scriptCommand builds the `bash <script> <args...>` command RunScript runs, so a
+// harness that must hold the process - starting it, signaling it - runs it under
+// the same isolation.
+func scriptCommand(tb testing.TB, dir string, extraEnv map[string]string, script string, args ...string) *exec.Cmd {
+	tb.Helper() // gomutants:disable STATEMENT_REMOVE reason="t.Helper only adjusts reported stack frames"
+	// Read the script so cmd/go records it as a test-cache input: the child bash
+	// opens it, which the test process cannot see, so without this a changed
+	// script would be replayed from a stale cached test result.
+	if _, err := os.ReadFile(script); err != nil {
+		tb.Fatalf("read script %s: %v", script, err)
+	}
+	cmd := exec.CommandContext(context.Background(), "bash", append([]string{script}, args...)...)
+	cmd.Dir = dir
+	// RunScript roots the child in the caller's environment, then strips every
+	// ambient git setting, so reading os.Environ here is the point of the helper.
+	cmd.Env = withRaceExitSleepDisabled(
+		overlayEnvironment(testutil.GitIsolationEnvironment(os.Environ()), extraEnv),
+	) //testenv:allow the runner strips the ambient git settings from the caller's environment
+	return cmd
 }
 
 // withRaceExitSleepDisabled ensures environ's GORACE disables the race runtime's

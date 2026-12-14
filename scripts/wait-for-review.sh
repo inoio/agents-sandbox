@@ -51,7 +51,10 @@
 # deadline, so a poll that begins at the boundary can finish rather than being
 # killed before it runs: the wait can therefore end up to about a second per
 # child of that last poll past TIMEOUT_SECONDS, plus a second of kill grace. The
-# bound is bash's own: macOS ships no `timeout` command.
+# bound is bash's own: macOS ships no `timeout` command. A canceled wait takes
+# the running child with it: TERM and INT stop its watchdog, end its process
+# group, and exit 143 (TERM) or 130 (INT), so a gate cannot outlive the waiter
+# that supervised it.
 #
 # The head is read before the gate and again, with retries, before a pass is
 # reported: a pass whose head cannot be re-read is not reported, and the wait
@@ -187,6 +190,23 @@ watchdog() {
   done
 }
 
+# cancel_bounded ends the running child's group and stops its watchdog when the
+# wait itself is canceled - a supervisor signaling the waiter's group ends the
+# waiter and the watchdog, but the separately grouped child survives - and then
+# exits with the status the signal reports. It reads the child and watchdog that
+# run_bounded declares local, which is why only that function's traps call it.
+cancel_bounded() {
+  local exit_status="$1"
+  trap - TERM INT
+  if [[ -n "${watcher:-}" ]]; then
+    kill "$watcher" 2>/dev/null
+  fi
+  if [[ -n "${child:-}" ]]; then
+    end_group "$child"
+  fi
+  exit "$exit_status"
+}
+
 # run_bounded runs one child within the budget left, printing its stdout and
 # returning its status. The child runs in the background because bash has no other
 # timer - macOS ships no `timeout` command - and in a process group of its own, so
@@ -195,6 +215,10 @@ watchdog() {
 run_bounded() {
   local budget child watcher status=0
   budget="$(remaining_budget)"
+  # The traps live no longer than this call: the child and watchdog they clean up
+  # are its locals, and the next child must not inherit them.
+  trap 'cancel_bounded 143' TERM
+  trap 'cancel_bounded 130' INT
   set -m
   "$@" >"$output_file" &
   child=$!
@@ -205,6 +229,7 @@ run_bounded() {
   kill "$watcher" 2>/dev/null
   end_group "$child"
   cat "$output_file"
+  trap - TERM INT
   return "$status"
 }
 

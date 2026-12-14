@@ -160,10 +160,12 @@ returning a verdict for a head the caller did not ask about. The timeout is one 
 first read: every read, the gate, and the poll sleep are bounded by the time left. A child that outlasts
 it is ended with its whole process group - the gate's `gh`, `git`, and state-script children included -
 and its output is captured to a file, so no descendant can hold the wait; the timeout is then reported
-and the wait exits 1. A child that starts with nothing left gets one second, the deadline's granularity,
-so the wait can end up to about a second per child of the last poll past `TIMEOUT_SECONDS`, plus a second
-of kill grace. The three-poll read-failure count is consecutive: a poll whose gate passes resets it, even
-when that pass could not be confirmed.
+and the wait exits 1. A TERM or INT to the wait cancels it the same way: the running child's group and
+its watchdog are ended before the wait exits 143 for TERM or 130 for INT, so a canceled gate cannot
+outlive the wait that supervised it. A child that starts with nothing left gets one second, the
+deadline's granularity, so the wait can end up to about a second per child of the last poll past
+`TIMEOUT_SECONDS`, plus a second of kill grace. The three-poll read-failure count is consecutive: a poll
+whose gate passes resets it, even when that pass could not be confirmed.
 
 `scripts/pr-review-state.sh` reports the gate beside GitHub's own decision, and the two columns are not
 interchangeable: `DECISION` is `reviewDecision`, which stays `NONE` on this repository because CodeRabbit is

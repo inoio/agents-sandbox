@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -516,6 +517,55 @@ func TestWaitForReview(t *testing.T) {
 		}
 	})
 
+	t.Run("a canceled waiter ends the gate's process tree", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		// The gate's child keeps ticking while it lives. It sits in the gate's own
+		// process group, so a SIGTERM to the waiter's group takes the waiter and
+		// its watchdog but not the gate: only the waiter's own cleanup can end it,
+		// and without one the gate runs on with no deadline at all.
+		ticksPath := filepath.Join(h.workDir, "gate-child-ticks.txt")
+		h.extraEnv = map[string]string{"WAIT_FAKE_GATE_CHILD_TICKS": ticksPath}
+		h.writeGateScript(
+			"(\n" +
+				"  i=0\n" +
+				"  while (( i < 200 )); do\n" +
+				"    printf 'tick\\n' >> \"$WAIT_FAKE_GATE_CHILD_TICKS\"\n" +
+				"    sleep 0.1\n" +
+				"    i=$((i + 1))\n" +
+				"  done\n" +
+				") &\n" +
+				"wait\n",
+		)
+
+		waiter := h.start("42", head, "600")
+		waitForFirstTick(t, waiter, ticksPath)
+		// The supervisor cancels the waiter's process group, the way it gives up on
+		// a run: the waiter and its watchdog get the signal, the gate does not.
+		if err := syscall.Kill(
+			-waiter.Process.Pid, syscall.SIGTERM,
+		); err != nil { //testenv:allow the case cancels the process group it started
+			t.Fatalf("signal the waiter's group: %v", err)
+		}
+		assertExits(t, waiter, waitEndsWithin)
+
+		// The cleanup ends the gate's group before the waiter exits, escalating to
+		// SIGKILL after a second: the grace is waited out first so a tick already
+		// in flight is not read as a survivor.
+		time.Sleep(
+			2 * time.Second,
+		) //testenv:allow a negative observation needs a window for the cleanup's kill grace
+		ticks := strings.Count(readText(t, ticksPath), "tick\n")
+		time.Sleep(
+			500 * time.Millisecond,
+		) //testenv:allow a negative observation needs a window to see the child tick again
+		if later := strings.Count(readText(t, ticksPath), "tick\n"); later != ticks {
+			t.Errorf("the gate's child kept running after the waiter was canceled: %d ticks, then %d", ticks, later)
+		}
+	})
+
 	t.Run("a poll interval with a leading zero still caps the sleep", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForReviewHarness(t)
@@ -659,6 +709,43 @@ func newWaitForReviewHarness(t *testing.T) *waitForReviewHarness {
 func (h *waitForReviewHarness) run(args ...string) ScriptResult {
 	h.t.Helper()
 	_ = os.Remove(h.argvPath)
+	return RunScript(
+		h.t, h.workDir, h.environment(), repositoryScript(h.t, "wait-for-review.sh"), args...)
+}
+
+// start launches the waiter as run does and leaves it running, in a process group
+// of its own, so a case can cancel it the way a supervisor does. Its output goes
+// to files rather than pipes: a copy through a pipe would wait for every writer
+// the canceled tree still holds, not for the waiter.
+func (h *waitForReviewHarness) start(args ...string) *exec.Cmd {
+	h.t.Helper()
+	_ = os.Remove(h.argvPath)
+	stdout, err := os.Create(filepath.Join(h.workDir, "waiter-stdout.txt"))
+	if err != nil {
+		h.t.Fatalf("create the waiter's stdout file: %v", err)
+	}
+	stderr, err := os.Create(filepath.Join(h.workDir, "waiter-stderr.txt"))
+	if err != nil {
+		h.t.Fatalf("create the waiter's stderr file: %v", err)
+	}
+	cmd := scriptCommand(
+		h.t, h.workDir, h.environment(), repositoryScript(h.t, "wait-for-review.sh"), args...)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		h.t.Fatalf("start the waiter: %v", err)
+	}
+	for _, file := range []*os.File{stdout, stderr} {
+		if err := file.Close(); err != nil {
+			h.t.Fatalf("close the waiter's output file: %v", err)
+		}
+	}
+	return cmd
+}
+
+// environment is the harness's environment for a waiter run.
+func (h *waitForReviewHarness) environment() map[string]string {
 	env := map[string]string{
 		"WAIT_FOR_REVIEW_FAKE_GH":      "1",
 		"WAIT_FOR_REVIEW_DIR":          h.dataDir,
@@ -669,7 +756,7 @@ func (h *waitForReviewHarness) run(args ...string) ScriptResult {
 		"PATH":                         h.binDir + string(os.PathListSeparator) + envOption("PATH"),
 	}
 	maps.Copy(env, h.extraEnv)
-	return RunScript(h.t, h.workDir, env, repositoryScript(h.t, "wait-for-review.sh"), args...)
+	return env
 }
 
 func (h *waitForReviewHarness) argv() string {
@@ -973,5 +1060,37 @@ func assertEndedWithin(t *testing.T, elapsed time.Duration) {
 	t.Helper()
 	if elapsed > waitEndsWithin {
 		t.Errorf("the wait took %s, want it ended near its timeout (under %s)", elapsed, waitEndsWithin)
+	}
+}
+
+// waitForFirstTick blocks until the gate's ticking child has written a tick: the
+// waiter installs its cleanup before it starts the gate, so a tick belongs to a
+// waiter that owns the child the case is about to cancel. A gate that never ticks
+// leaves nothing to cancel, so the case ends the group it started instead of
+// leaving the waiter behind for its whole timeout.
+func waitForFirstTick(t *testing.T, cmd *exec.Cmd, ticksPath string) {
+	t.Helper()
+	giveUp := time.Now().Add(waitEndsWithin)
+	for !strings.Contains(readText(t, ticksPath), "tick\n") {
+		if time.Now().After(giveUp) {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) //testenv:allow the case ends the group it started
+			t.Fatal("the gate's child never started ticking")
+		}
+		time.Sleep(20 * time.Millisecond) //testenv:allow the tick is the event this case waits for
+	}
+}
+
+// assertExits waits for cmd to exit, killing it when it does not so a waiter that
+// ignores the cancellation cannot hang the case. A signaled waiter reports an
+// error, which is the exit this asserts: what matters is that it ends.
+func assertExits(t *testing.T, cmd *exec.Cmd, within time.Duration) {
+	t.Helper()
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	select {
+	case <-exited:
+	case <-time.After(within):
+		_ = cmd.Process.Kill()
+		t.Fatal("the signaled waiter did not exit")
 	}
 }
