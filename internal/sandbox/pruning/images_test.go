@@ -115,8 +115,12 @@ func TestPruneImages(t *testing.T) {
 		dockertest.WithNoopDockerMock(t)
 		ui := &termiotest.Mock{}
 		ps := PruneState{Age: 30 * 24 * time.Hour, ToKeep: map[state.Key]msb.SandboxHandle{
-			{Slug: "active-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{},
-			{Slug: "active-1mjusbm3wikhb0", Agent: "pi"}:       &msbtest.MockSandboxHandle{},
+			{Slug: "active-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{
+				Image_: "agents-sandbox/runner-active-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
+			},
+			{Slug: "active-1mjusbm3wikhb0", Agent: "pi"}: &msbtest.MockSandboxHandle{
+				Image_: "agents-sandbox/runner-active-1mjusbm3wikhb0:pi.1122334455667788",
+			},
 		}}
 		r, err := PruneImages(context.Background(), docker.Get(), ps, false, ui)
 		if err != nil {
@@ -607,7 +611,10 @@ func TestKeepImagePerAgent(t *testing.T) {
 	pruneState := PruneState{
 		Age: time.Hour,
 		ToKeep: map[state.Key]msb.SandboxHandle{
-			{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{Name_: "v"},
+			{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{
+				Name_:  "v",
+				Image_: "proj-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
+			},
 		},
 		ToPrune: map[state.Key]msb.SandboxHandle{},
 	}
@@ -656,7 +663,9 @@ func TestKeepImageKeepsRecentVariantOfLiveKey(t *testing.T) {
 	pruneState := PruneState{
 		Age: time.Hour,
 		ToKeep: map[state.Key]msb.SandboxHandle{
-			{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{},
+			{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{
+				Image_: "proj-1mjusbm3wikhb0:opencode.1122334455667788",
+			},
 		},
 	}
 	handle := &msbtest.MockImageHandle{
@@ -860,8 +869,12 @@ func TestPruneImagesKeepsPerAgentTagsOfLiveSlug(t *testing.T) {
 	dockertest.WithNoopDockerMock(t)
 	ui := &termiotest.Mock{}
 	ps := PruneState{Age: 30 * 24 * time.Hour, ToKeep: map[state.Key]msb.SandboxHandle{
-		{Slug: "active-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{},
-		{Slug: "active-1mjusbm3wikhb0", Agent: "pi"}:       &msbtest.MockSandboxHandle{},
+		{Slug: "active-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{
+			Image_: "agents-sandbox/runner-active-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
+		},
+		{Slug: "active-1mjusbm3wikhb0", Agent: "pi"}: &msbtest.MockSandboxHandle{
+			Image_: "agents-sandbox/runner-active-1mjusbm3wikhb0:pi.1122334455667788",
+		},
 	}}
 	r, err := PruneImages(context.Background(), docker.Get(), ps, false, ui)
 	if err != nil {
@@ -910,8 +923,12 @@ func TestPruneImagesPreservesFreshSurplus(t *testing.T) {
 	dockertest.WithNoopDockerMock(t)
 	ui := &termiotest.Mock{}
 	ps := PruneState{Age: 30 * 24 * time.Hour, ToKeep: map[state.Key]msb.SandboxHandle{
-		{Slug: "active-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{},
-		{Slug: "active-1mjusbm3wikhb0", Agent: "pi"}:       &msbtest.MockSandboxHandle{},
+		{Slug: "active-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{
+			Image_: "agents-sandbox/runner-active-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
+		},
+		{Slug: "active-1mjusbm3wikhb0", Agent: "pi"}: &msbtest.MockSandboxHandle{
+			Image_: "agents-sandbox/runner-active-1mjusbm3wikhb0:pi.1122334455667788",
+		},
 	}}
 	r, err := PruneImages(context.Background(), docker.Get(), ps, false, ui)
 	if err != nil {

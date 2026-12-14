@@ -311,7 +311,8 @@ Prune cached runner images. It removes no VM, so it keeps every image a project 
 runner image of a stale, stopped VM: that image is reclaimed by [`prune`](#prune), which removes the VM holding it.
 Elsewhere the threshold decides — a key with no VM loses its images entirely once they age out, and for a project with a
 surviving VM the variants used within the threshold are retained while older variants and surplus digest refs are
-removed. Ownership follows `image list` and `image remove`: a
+removed. A kept VM whose own reference cannot be read is the exception: every image of its project is kept, because none
+can be ruled out as the one it boots from. Ownership follows `image list` and `image remove`: a
 reference whose parsed slug does not embed the launcher's 14-character hash — a manually loaded single-segment image, or
 registry image — is left untouched. Native microsandbox image pruning also reclaims
 unreferenced manifests and layers left behind by refreshing an image while an older VM still points at the previous
