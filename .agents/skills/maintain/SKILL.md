@@ -1,6 +1,6 @@
 ---
 name: maintain
-description: Survey and maintain the GitHub project — triage issues with category/state/priority, merge safe dependabot PRs, and assess security alerts. Proposes one batch plan and executes only what the maintainer approves.
+description: Survey and maintain the GitHub project — triage issues with category/state/priority/size, merge safe dependabot PRs, and assess security alerts. Proposes one batch plan and executes only what the maintainer approves.
 disable-model-invocation: true
 ---
 
@@ -10,7 +10,7 @@ Keep the GitHub project healthy. `maintain` surveys the repo, proposes a single
 batch plan of actions across its areas, and executes only the approved rows.
 
 `maintain` supersedes the `triage` skill: it carries the same issue state machine
-and adds issue priority labeling, dependabot PR handling, and security-alert
+and adds issue priority and size labeling, dependabot PR handling, and security-alert
 assessment. The scope is deliberately narrow — no unattended execution, no new
 labels beyond the `needs-backport` marker this skill applies during triage, and
 no work outside the three areas below.
@@ -19,6 +19,7 @@ no work outside the three areas below.
 
 - [ISSUE-TRIAGE.md](ISSUE-TRIAGE.md): the issue state machine, verify/grill/apply flow
 - [PRIORITIES.md](PRIORITIES.md): priority rubric and application rules
+- [SIZES.md](SIZES.md): the t-shirt size rubric and application rules
 - [DEPENDABOT.md](DEPENDABOT.md): dependabot classification and merge flow
 - [SECURITY.md](SECURITY.md): dependabot vulnerability-alert assessment
 - [AGENT-BRIEF.md](AGENT-BRIEF.md): how to write durable agent briefs
@@ -71,7 +72,8 @@ upstream-blocked fix that also needs a port carries both. If state roles
 conflict, flag it and ask the maintainer before doing anything else.
 
 `priority:*` labels are orthogonal and set per [PRIORITIES.md](PRIORITIES.md);
-they are not part of the state machine. The dependabot ecosystem labels
+`size:*` labels are likewise orthogonal and set per [SIZES.md](SIZES.md).
+Neither is part of the state machine. The dependabot ecosystem labels
 (`dependencies`, `github_actions`, `go`) are out of scope: dependabot applies
 them to PRs, which `maintain` does not triage.
 
@@ -90,7 +92,7 @@ language. Dispatch to the matching area and act through a batch plan:
 - "Show me anything that needs my attention" → full survey
 - "Handle dependabot" → [DEPENDABOT.md](DEPENDABOT.md)
 - "Anything security?" → [SECURITY.md](SECURITY.md)
-- "What needs triage?" / "Label #97 priority:high" → [ISSUE-TRIAGE.md](ISSUE-TRIAGE.md)
+- "What needs triage?" / "Label #97 priority:high, size-m" → [ISSUE-TRIAGE.md](ISSUE-TRIAGE.md)
 - "Merge #120" / "Close #42 wontfix" → direct action, still confirmed in a plan
 
 The repo does **not** treat external PRs as a request surface (see the
@@ -105,7 +107,8 @@ each row tagged by area. This is read-only.
 - **Dependabot** — open dependabot PRs with semver level and check status.
 - **Security** — open vulnerability alerts, plus any disabled-feature gaps.
 - **Issues** — untriaged, `needs-triage`, and `needs-info` with reporter
-  activity since the last notes, each with a proposed category/state/priority.
+  activity since the last notes, each with a proposed category, state,
+  priority and size.
 
 Show counts and a one-line summary per item. Include the maintainer in the
 decision, but do not write yet.
@@ -130,6 +133,6 @@ decision, but do not write yet.
 
 ## Areas
 
-- [Issue maintenance](ISSUE-TRIAGE.md) — category, state, and priority.
+- [Issue maintenance](ISSUE-TRIAGE.md) — category, state, priority, and size.
 - [Dependabot](DEPENDABOT.md) — merge patch/minor bumps that pass checks.
 - [Security](SECURITY.md) — assess vulnerability alerts and route them.

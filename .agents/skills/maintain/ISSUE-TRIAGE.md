@@ -18,7 +18,7 @@ Present three buckets, oldest first:
    re-evaluation.
 
 Show counts and a one-line summary per item, each with a proposed
-category/state/priority, plus each marker that applies: `upstream` when the
+category/state/priority/size, plus each marker that applies: `upstream` when the
 request depends on an external project, `needs-backport` when the fix must also
 land on the current `release/<major>.<minor>` line. Both may apply. Let the
 maintainer pick.
@@ -35,7 +35,7 @@ maintainer pick.
    (step 5); (b) **prior rejection**: read `.out-of-scope/*.md` and surface any
    that resembles this request.
 
-2. **Recommend.** State your category, state, and priority recommendation with
+2. **Recommend.** State your category, state, priority and size recommendation with
    reasoning, plus each marker that applies: the `upstream` marker when the work
    depends on an external project (microsandbox, opencode, ...), and the
    `needs-backport` marker when the fix must also land on the current
@@ -76,6 +76,12 @@ maintainer pick.
 Set priority per [PRIORITIES.md](PRIORITIES.md). Propose it alongside category
 and state; apply only on approval; leave it unset when there is no committed
 urgency.
+
+## Size
+
+Set size per [SIZES.md](SIZES.md), in the same proposal as category, state and
+priority. Apply it only on approval, and leave it unset only when the scope is
+too unclear to estimate.
 
 ## Quick state override
 
