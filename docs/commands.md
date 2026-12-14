@@ -307,10 +307,12 @@ agents-sandbox prune --purge --force                        # stop a running san
 
 ### image prune
 
-Prune cached runner images. Images of stale projects (older than the threshold) are removed entirely; for projects with a
-surviving VM, the runner-image variants used within the threshold and any image a kept VM currently references are
-retained, while older variants and surplus digest refs are removed. Ownership follows `image list` and `image remove`: a
-reference whose parsed slug does not embed the launcher's 14-character hash — a manually loaded single-segment image, or a
+Prune cached runner images. It removes no VM, so it keeps every image a project VM still references, including the
+runner image of a stale, stopped VM: that image is reclaimed by [`prune`](#prune), which removes the VM holding it.
+Elsewhere the threshold decides — a key with no VM loses its images entirely once they age out, and for a project with a
+surviving VM the variants used within the threshold are retained while older variants and surplus digest refs are
+removed. Ownership follows `image list` and `image remove`: a
+reference whose parsed slug does not embed the launcher's 14-character hash — a manually loaded single-segment image, or
 registry image — is left untouched. Native microsandbox image pruning also reclaims
 unreferenced manifests and layers left behind by refreshing an image while an older VM still points at the previous
 manifest. Its report is surfaced: `N skipped (in use)` counts the image data retained because a live sandbox holds it,

@@ -103,6 +103,22 @@ func (pruneState PruneState) keeping(leftInPlace map[state.Key]msb.SandboxHandle
 	return result
 }
 
+// WithoutVMRetirement returns the state in which no key is retired: every
+// project VM counts as kept. It is for a pass that removes no VM, where a stale
+// VM outlives the pass and keeps referencing its image, so retiring its key
+// would reclaim an image the VM still names. RetainKeys is left alone: the
+// invocation retains what it is about to use, and the native image-data prune
+// still runs when it retains nothing. The sets are copied, so the snapshot this
+// was derived from is unchanged.
+func (pruneState PruneState) WithoutVMRetirement() PruneState {
+	result := pruneState
+	result.ToKeep = make(map[state.Key]msb.SandboxHandle, len(pruneState.ToKeep)+len(pruneState.ToPrune))
+	maps.Copy(result.ToKeep, pruneState.ToKeep)
+	maps.Copy(result.ToKeep, pruneState.ToPrune)
+	result.ToPrune = nil
+	return result
+}
+
 // keepsVolume reports whether key's home volume survives this pass: a key with a
 // kept project VM, or one the current invocation retains, keeps its volume
 // regardless of age. Every other key's volumes age out independently of VM

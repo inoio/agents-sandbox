@@ -36,18 +36,12 @@ func TestImagePruneNonInteractiveRequiresYes(t *testing.T) {
 
 func TestImagePrune(t *testing.T) {
 	t.Run("accepts and applies older-than flag", func(t *testing.T) {
-		// A 2d-old stale VM makes its image prunable with --older-than 1d, but not the 7d default.
+		// A 2d-old image of a key with no VM is prunable with --older-than 1d, but not the 7d default.
+		const imageRef = "agents-sandbox/runner-orphan-1mjusbm3wikhb0:v1"
 		m := &msbtest.MockMsbClient{
-			Sandboxes: []sandboxmsb.SandboxHandle{
-				&msbtest.MockSandboxHandle{
-					Name_:      "agents-sandbox-vm-orphan-1mjusbm3wikhb0",
-					Status_:    sandboxmsb.SandboxStatusStopped,
-					UpdatedAt_: time.Now().Add(-2 * 24 * time.Hour),
-				},
-			},
 			Images: []sandboxmsb.ImageHandle{
 				msbtest.MockImageHandle{
-					Reference_:  "agents-sandbox/runner-orphan-1mjusbm3wikhb0:v1",
+					Reference_:  imageRef,
 					LastUsedAt_: time.Now().Add(-2 * 24 * time.Hour),
 				},
 			},
@@ -61,22 +55,35 @@ func TestImagePrune(t *testing.T) {
 		if !slices.Contains(ui.OutCalls, "Pruned 1 runner image(s), 0 dangling docker image(s)") {
 			t.Errorf("expected prune summary, got: %v", ui.OutCalls)
 		}
+		if len(m.RemovedImages) != 1 || m.RemovedImages[0].Ref != imageRef {
+			t.Errorf("expected %q removed, got: %v", imageRef, m.RemovedImages)
+		}
 	})
 
-	t.Run("prunes images of stale slugs", func(t *testing.T) {
+	// A command that removes no VM retires no key: the image a stale VM still
+	// references survives, so image prune agrees with the batch prune keeping the
+	// image of a VM it leaves in place.
+	t.Run("keeps the image a stale VM still holds", func(t *testing.T) {
+		const imageRef = "agents-sandbox/runner-stale-1mjusbm3wikhb0:opencode-latest"
+		nativePruneRan := false
 		m := &msbtest.MockMsbClient{
 			Sandboxes: []sandboxmsb.SandboxHandle{
 				&msbtest.MockSandboxHandle{
-					Name_:      "agents-sandbox-vm-orphan-1mjusbm3wikhb0",
+					Name_:      "agents-sandbox-vm-stale-1mjusbm3wikhb0",
 					Status_:    sandboxmsb.SandboxStatusStopped,
 					UpdatedAt_: time.Now().Add(-30 * 24 * time.Hour),
+					Image_:     imageRef,
 				},
 			},
 			Images: []sandboxmsb.ImageHandle{
 				msbtest.MockImageHandle{
-					Reference_:  "agents-sandbox/runner-orphan-1mjusbm3wikhb0:v1",
+					Reference_:  imageRef,
 					LastUsedAt_: time.Now().Add(-30 * 24 * time.Hour),
 				},
+			},
+			ImagePruneFn: func(context.Context) (*sandboxmsb.ImagePruneReport, error) {
+				nativePruneRan = true
+				return &sandboxmsb.ImagePruneReport{}, nil
 			},
 		}
 		cmd, ui := setupCommandFixtures(t, "image", "prune", "--yes")
@@ -85,8 +92,14 @@ func TestImagePrune(t *testing.T) {
 		if err := cmd.Execute(); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if !slices.Contains(ui.OutCalls, "Pruned 1 runner image(s), 0 dangling docker image(s)") {
-			t.Errorf("expected prune summary, got: %v", ui.OutCalls)
+		if !slices.Contains(ui.OutCalls, "Pruned 0 runner image(s), 0 dangling docker image(s)") {
+			t.Errorf("expected the stale VM's image to be kept, got: %v", ui.OutCalls)
+		}
+		if len(m.RemovedImages) != 0 {
+			t.Errorf("expected no removals, got: %v", m.RemovedImages)
+		}
+		if !nativePruneRan {
+			t.Error("expected the native image-data prune to still run")
 		}
 	})
 }
@@ -97,13 +110,6 @@ func TestImagePruneFormatUnknown(t *testing.T) {
 
 func TestImagePruneFormatJSON(t *testing.T) {
 	m := &msbtest.MockMsbClient{
-		Sandboxes: []sandboxmsb.SandboxHandle{
-			&msbtest.MockSandboxHandle{
-				Name_:      "agents-sandbox-vm-orphan-1mjusbm3wikhb0",
-				Status_:    sandboxmsb.SandboxStatusStopped,
-				UpdatedAt_: time.Now().Add(-30 * 24 * time.Hour),
-			},
-		},
 		Images: []sandboxmsb.ImageHandle{
 			msbtest.MockImageHandle{
 				Reference_:  "agents-sandbox/runner-orphan-1mjusbm3wikhb0:v1",

@@ -235,7 +235,7 @@ keeps it while the volume is younger than the age and reclaims it once older, un
 adoption claim records it.
 
 `internal/sandbox/pruning/liveness.go` is the only implementation of these rules (`prunable`, `retires`, `keepsVolume`,
-`keepImage`, `allowsNativeImagePrune`); a change to what counts as live goes there. The key-unaware runtime memory sweep
+`keepImage`, `allowsNativeImagePrune`, `WithoutVMRetirement`); a change to what counts as live goes there. The key-unaware runtime memory sweep
 (`PruneStorage`) is the one age-only exception. `pruning.buildPruneState` builds every input once: it classifies
 project VMs into `ToPrune` (stopped and older than the age; their keys are retired in this pass, `PruneState.retires`),
 `ToKeep` (every other project VM) and neither (no VM), and records the current invocation's keys as `RetainKeys`. Each
@@ -252,6 +252,11 @@ artifact kind applies the principle as follows:
 `keepImage` decides in this order, first match wins: a kept VM's config holds the ref (keep) → its key is in
 `RetainKeys` (keep) → its key is in `ToPrune` (reclaim) → it parses an agent and was used within the age (keep) →
 reclaim. The current invocation's key therefore wins over a `ToPrune` entry for the same key.
+
+Retirement is a property of a pass that removes VMs. A pass that removes none retires no key: `image prune` runs the
+image phase on `PruneState.WithoutVMRetirement`, which counts every listed project VM as kept, so a stale VM's image
+survives until a `prune` reclaims that VM — the same image retention batch `prune` gives a VM it leaves in place. Only
+`RetainKeys` defers the native image-data prune, so that one still runs.
 
 The native msb image-data prune (`Image.Prune`) reclaims any image no sandbox references and has no retention
 parameter, so outside `--dry-run` it runs only when `RetainKeys` is empty: an explicit `prune`, or a `run` whose
