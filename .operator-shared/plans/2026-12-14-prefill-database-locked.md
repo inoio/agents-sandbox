@@ -1,5 +1,5 @@
 ---
-description: 'Decision for #979: a parallel prefill failing with `database is locked` (517) is the runtime''s deferred write transaction, fixed in the pinned v0.8.5; no launcher retry, pacing retired.'
+description: 'Decision for #979: a parallel prefill failing with `database is locked` (517) is the runtime''s deferred write transaction, fixed in the pinned v0.8.5; no launcher retry, and it retires the launch pacing.'
 read_if: '`create prefill sandbox` failing with `database is locked`/517, `driver.LaunchSpacing`, a parallel `make test-msb`/`test-msb-journeys` start failure, or deciding whether the launcher retries a runtime error.'
 ---
 
@@ -11,7 +11,8 @@ Issue: #979 (refs #881)
 ## Status
 
 Decided; the retirement of the pacing workaround is not implemented. The durable clauses fold into
-`specs/volumes/home-volume-recovery.md` and `specs/testing/msb/harness-smoke-tests.md` when the work lands.
+`specs/volumes/home-volume-recovery.md`, `specs/testing/msb/harness-smoke-tests.md`, and
+`specs/testing/msb/msb-journeys.md` when the work lands.
 
 ## Problem
 
@@ -22,7 +23,7 @@ Error: volume setup failed: create prefill sandbox: failed to start "pi-core-…
 ```
 
 It was seen once, on 2026-11-30, in a full `make test-msb-journeys` run (msb 0.8.3, parallel harnesses on one
-`MSB_HOME`), in the `core-session/pi` cell. The failing frame is `volume.PrefillVolume` →
+`MSB_HOME`), in the `core-session/pi` cell. The failing frame is `(*volume.Manager).PrefillVolume` →
 `withThrowawaySandbox` → `client.CreateSandbox` (`internal/sandbox/volume/throwaway.go`). Neither
 `internal/sandbox/volume` nor `internal/sandbox/msb` retries anything today.
 
@@ -44,9 +45,12 @@ The fix is in the runtime this launcher pins:
 - `go.mod` requires `microsandbox/sdk/go v0.8.5` (since `91ce55a6`, 2026-12-11). By the GitHub compare API the
   v0.8.5 tag is 225 commits ahead of #2213's merge commit; v0.8.4 is 23 commits behind it and does not contain the
   fix.
-- `runtime.PrepareRuntime` runs from the root command's `PersistentPreRunE` before any command body, and repairs
-  `RuntimeOlder`, `RuntimeNewer`, `RuntimeUnknown`, and `RuntimeIncomplete` to the SDK-pinned pair. A launcher build
-  from this tree therefore never drives the broken runtime, so a prefill cannot see the defect.
+- `runtime.PrepareRuntime` runs from the root command's `PersistentPreRunE` for every command that touches the
+  runtime, which includes every command that can create a sandbox (the preflight is skipped only for `config` except
+  `config learn`, `state`, `completion`, `version`, `upgrade`, `tree`, `help`, `dockerfile`, `doctor`, and a dry-run
+  preview), and repairs `RuntimeOlder`, `RuntimeNewer`, `RuntimeUnknown`, and `RuntimeIncomplete` to the SDK-pinned
+  pair. A prefill from a launcher built from this tree therefore starts against the fixed runtime, so it cannot see
+  the defect.
 
 ## Decision
 
@@ -54,27 +58,35 @@ The fix is in the runtime this launcher pins:
 
 - The defect is in a runtime the launcher no longer runs (see above); a retry would only mask a future regression of
   the same kind, which the msb suites' parallel starts already surface as a failure.
-- The issue requires that a retry leave no half-created prefill sandbox or volume behind. `CreateSandbox` reports a
-  failure without a handle, so the launcher cannot know whether the runtime inserted the run record or the writeback
-  allocation before it failed; a retry would re-enter that unknown state instead of resolving it. The existing
-  failure path is the honest one: `ApplyHomeAction` and `volumeOp` remove the volume they created when the prefill
-  fails, and there is no sandbox to destroy.
+- The issue requires that a retry leave no half-created prefill sandbox or volume behind. `CreateSandbox` returns
+  `(nil, err)` when the runtime refuses the start (`internal/sandbox/msb`), so the launcher holds no sandbox handle
+  to destroy, and it cannot know whether the runtime inserted the run record or the writeback allocation before it
+  failed; a retry would also mint a fresh timestamped sandbox name (`internal/sandbox/volume/throwaway.go`), so a
+  leaked half-created sandbox would never be found or destroyed. The existing failure path is the honest one:
+  `(*volume.Manager).ApplyHomeAction` and the unexported `volumeOp` operations remove the volume they created when
+  the prefill fails (best effort: a failed removal is a warning, and the prefill error is what returns).
 - Retrying would also contradict the pinned-runtime contract: a runtime error is a launcher bug or an upstream
   regression to fix, not a condition to absorb silently.
 
 **Consequence: retire the suite's launch pacing.** `test/msb/driver/launch_pacer.go` spaces launcher starts by
-`driver.LaunchSpacing` (500 ms) as a workaround for #2212, and says to drop it once a runtime with the fix is
-pinned. That runtime is pinned now, and the spacing costs 500 ms per launcher start — measurable in the startup and
-journeys suites, which start a launcher per harness and per journey cell.
+`driver.LaunchSpacing` (500 ms) as a workaround for #2212. `specs/testing/msb/harness-smoke-tests.md` records that
+workaround and the instruction to drop it once a runtime with the fix is pinned, and #1198 carries the removal. That
+runtime is pinned now, and the spacing costs 500 ms per launcher start — measurable in the startup and journeys
+suites, which start a launcher per harness and per journey cell.
 
 ## Work
 
 1. Delete `test/msb/driver/launch_pacer.go` and `launch_pacer_test.go`; drop the `driver.SpaceLaunches` calls from
    `test/msb/startup/smoke_msb_test.go` and `test/msb/journeys/journeys_msb_test.go`.
-2. Fold the decision into the specs: `specs/volumes/home-volume-recovery.md` (a failed prefill is not retried, and
-   why), and remove the pacing bullet from `specs/testing/msb/harness-smoke-tests.md` plus its mention in
-   `specs/testing/msb/msb-journeys.md`.
-3. Close #979 with the upstream links and the pin evidence.
+2. Fold the decision into the specs: `specs/volumes/home-volume-recovery.md` (a failed prefill is not retried
+   automatically, and why; it lands beside the clause that already covers a re-run), and remove the pacing bullet
+   from `specs/testing/msb/harness-smoke-tests.md` plus its mention in `specs/testing/msb/msb-journeys.md`.
+3. Open a follow-up issue for dropping the opencode2 directory-load wait (`internal/sandbox/session`'s
+   `awaitDirectoryLoaded` waits for a non-empty `DirectoryLoader` plugin list before an attach;
+   `specs/agents/opencode2.md` calls it a workaround for anomalyco/opencode#66110). Carry the spec's caution with
+   it: measure a cold server on the then-pinned opencode2 before deciding the wait is no longer needed.
+4. Close #979 with the upstream links and the pin evidence, once both workarounds it tracks are gone from this tree:
+   the pacing removal here and the directory-load wait moved to the follow-up issue above.
 
 ## Verification
 
