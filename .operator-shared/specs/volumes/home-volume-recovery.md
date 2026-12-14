@@ -28,18 +28,25 @@ call, so the two cannot drift apart (#527). Resolution order:
 3. **Fresh prefill** — otherwise `EnsureNewHome` creates a new volume, as before.
 
 A fresh prefill that fails removes the volume it just created before returning the error (the same cleanup
-`ApplyHomeAction` performs), so an unreferenced volume is never left behind and each retry does not accumulate one
+`ApplyHomeAction` performs), so an unreferenced volume is never left behind and a re-run does not accumulate one
 (#427). A fresh prefill whose final state write fails does the same — it surfaces the error and removes the
 uncommitted volume — so a run never proceeds against a volume with no state record; the volume is kept when the
 write error is an installed-but-not-durable document (`state.WriteInstalled`), because the state that already names
 it must not point at a removed volume (#428).
 
-No in-process prefill failure is retried, including the parallel-start `database is locked` (SQLite 517) a prefill once
-failed with (#979). That error was the runtime's deferred write transaction, fixed at `BEGIN IMMEDIATE` by
-superradcompany/microsandbox#2213 and present in the v0.8.5 runtime this launcher pins; `runtime.PrepareRuntime` (for the
-commands `commandNeedsMSBRuntime` selects) repairs any other installed pair to it before a command body runs. A retry
-could not tell whether the runtime had already written a run record or a writeback allocation before it failed — those
-leftovers belong to the runtime, not the volume, which is already removed — so the error is surfaced instead.
+The prefill is attempted once at each of its steps — the task sandbox's start, the payload write, and the state write
+that follows — and none of them is retried: a retry could not tell how far the runtime had got before the failure, and
+a start that fails after the runtime registered the sandbox may leave a task sandbox the launcher holds no handle for.
+The prune sweep (`pruning.PruneSandboxes`) reclaims such a stopped task sandbox, recognizing it by the
+`naming.TaskSandboxLabels` it carries, and `sandbox remove <name> --force` removes it by name; the leftover belongs to
+the runtime, not the volume, which is already removed. The flow's one retry answers a name collision, not a prefill
+failure: `createHomeVolume` generates a second-resolution name and, when `msb.IsVolumeAlreadyExists` reports it taken,
+waits for the next second and tries again, bounded by `homeVolumeNameAttempts` (`specs/state/state-model.md`).
+
+The parallel-start `database is locked` (SQLite 517) a prefill once failed with (#979) was the runtime's deferred
+write transaction, fixed at `BEGIN IMMEDIATE` by superradcompany/microsandbox#2213 and present in the v0.8.5 runtime
+this launcher pins (`research/msb-0.8.5-release-review.md`); the `preflight` stage guarantees that runtime before a
+command body runs (`specs/vm/lifecycle.md`), so a prefill cannot see the defect.
 
 Absence is only the SDK's `ErrVolumeNotFound` kind (`msb.IsVolumeNotFound`). Any other lookup error — daemon,
 timeout, permission, cancellation — **fails closed**: resolution returns an error and performs no create, prefill, or

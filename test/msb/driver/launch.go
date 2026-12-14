@@ -5,7 +5,7 @@ package driver
 //
 // Suites deliberately do not space starts. Concurrent starts contend for the
 // runtime's write transactions (superradcompany/microsandbox#2212), which the
-// pinned runtime serialises by taking the write lock at BEGIN IMMEDIATE
+// pinned runtime serializes by taking the write lock at BEGIN IMMEDIATE
 // (microsandbox#2213, v0.8.5), so a "database is locked" (SQLite 517) under
 // parallel starts is the regression signal the suites want, not a reason to add
 // pacing.
