@@ -173,11 +173,11 @@ it is ended with its whole process group - the gate's `gh`, `git`, and state-scr
 and each of its streams is captured to a file the wait owns, so a descendant that left the child's group
 cannot hold the caller's read on a pipe either while a caller's `2>&1` and `2>/dev/null` keep their
 meaning; the timeout is then reported and the wait exits 1. A TERM or INT to the wait's process group
-cancels it the same way: the running
-child's group and its watchdog are ended before the wait ends - death by SIGTERM or SIGINT as a
-supervisor sees it, 143 or 130 as a shell's `$?` reports it - so a canceled gate cannot outlive the
-wait that supervised it, and a signal landing during that cleanup does not leave the child's group
-with no deadline. A child that starts with nothing left gets one second, the deadline's granularity,
+cancels it the same way: the running child's group and its watchdog are ended before the wait ends -
+death by SIGTERM or SIGINT as a supervisor sees it, 143 or 130 as a shell's `$?` reports it - so a
+canceled gate cannot outlive the wait that supervised it, and a signal landing during that cleanup does
+not leave the child's group with no deadline. A child that starts with nothing left gets one second, the
+deadline's granularity,
 plus its one-second kill grace, so a child can take about two seconds past `TIMEOUT_SECONDS`; a last
 poll that ends in a review runs five children (the head, the gate, and three confirm-head reads), so the
 wait can run about ten seconds past it. The three-poll read-failure count is consecutive: a poll whose

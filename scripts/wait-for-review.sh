@@ -83,7 +83,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 gate_script="${WAIT_FOR_REVIEW_GATE:-$script_dir/pr-review-gate.sh}"
 poll_seconds="${WAIT_FOR_REVIEW_POLL_SECONDS:-20}"
 default_timeout=900
-# Reads of the head before a pass is reported, the reads of the head commit's
+# Reads of the head before a review is reported, the reads of the head commit's
 # time an anchor is worth, and how many consecutive polls that report
 # `review-read-failed` end the wait.
 confirm_attempts=3
@@ -313,7 +313,7 @@ refuse_moved_head() {
   exit 3
 }
 
-# confirm_head re-reads the head before a pass is reported, retrying a failed
+# confirm_head re-reads the head before a review is reported, retrying a failed
 # read so a transient error does not decide the verdict: the head it could not
 # read is not the head it was asked about. It exits 3 when the head moved, and
 # returns 1 when every attempt failed.
