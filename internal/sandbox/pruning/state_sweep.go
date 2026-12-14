@@ -20,11 +20,15 @@ const claimsDirName = "claims"
 // substitute them to force a failure without permission bits, which an
 // effective uid of 0 bypasses.
 var (
-	readStateEntries     = os.ReadDir
-	removeSweepEntry     = os.Remove
-	removeUnheldClaim    = state.RemoveUnheldClaim
-	removeHomeStateIf    = state.RemoveHomeStateIf
-	removeSlugDirIfEmpty = state.RemoveSlugDirIfEmpty
+	readStateEntries  = os.ReadDir
+	removeSweepEntry  = os.Remove
+	removeUnheldClaim = state.RemoveUnheldClaim
+	removeHomeStateIf = state.RemoveHomeStateIf
+	// removeHomeStateIfLocked is the under-home-lock variant the purge's
+	// destroy phase drives: the phase holds every planned key's home lock, so
+	// re-locking through the self-locking variant would deadlock on itself.
+	removeHomeStateIfLocked = state.RemoveHomeStateIfUnderHomeLock
+	removeSlugDirIfEmpty    = state.RemoveSlugDirIfEmpty
 )
 
 // PruneStateArtifacts reclaims the safe-tier internal state under the state

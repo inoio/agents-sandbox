@@ -10,10 +10,11 @@ import (
 )
 
 // TestNoExportedRawWriters guards the final state-mutation surface: the only
-// exported mutators are the transaction primitives (WithHomeState,
-// RecoverHomeState, WithRootState, RepairRootState, WithKeyLocks,
-// RemoveHomeStateIf). The raw
-// writers and lock primitives must stay unexported.
+// exported mutators and lock primitives are the transaction primitives
+// (WithHomeState, RecoverHomeState, WithRootState, RepairRootState, WithKeyLocks,
+// WithDestroyKeyLocks, RemoveHomeStateIf) and the one under-lock mutator the
+// purge's locked destroy region drives (RemoveHomeStateIfUnderHomeLock). The raw
+// writers and raw lock primitives must stay unexported.
 func TestNoExportedRawWriters(t *testing.T) {
 	forbidden := map[string]bool{
 		"WriteState":              true,

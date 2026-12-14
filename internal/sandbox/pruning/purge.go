@@ -1,18 +1,29 @@
 package pruning
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
+	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
+
+// lockProjectVM takes a project-VM lock for the destroy phase, waiting under
+// force and refusing contention without it — with the --force hint, which the
+// purge's force always honors. It is a variable so a test can intercept the
+// acquire.
+var lockProjectVM = func(key state.Key, name string, wait bool) (func(), error) {
+	return state.LockProjectVMForDestroy(key, name, wait, true)
+}
 
 // RemovalPlan is the ordered, deduped set of artifacts a targeted purge removes
 // for one project: the slugs, the project/agent keys, and the sandboxes, home
@@ -49,6 +60,20 @@ type RemovalPlan struct {
 	// time. HasRunningSandbox reports it so a caller can fail fast before
 	// prompting; Execute re-checks the live status before deleting anything.
 	hasRunningSandbox bool
+
+	// sandboxIDs records each planned sandbox's ID at plan time, so Execute can
+	// refuse a sandbox that was replaced under its name while the confirmation
+	// prompt was open: Execute resolves the names only after the prompt, so its
+	// handles bind to whatever the name refers to then, and only the recorded
+	// plan-time ID tells the replacement from the planned VM.
+	sandboxIDs map[string]string
+
+	// sandboxIdentities records each planned sandbox's plan-time identity —
+	// slug, agent and task flag. Execute classifies the sandboxes it destroys
+	// by what the plan decided, not by labels a runtime re-read may fail to
+	// fetch: a config-read failure must not drop a planned project VM onto the
+	// unlocked task path or derive a key the startup path never locked.
+	sandboxIdentities map[string]naming.ArtifactInfo
 }
 
 // purgeScope is the slug/agent selection one purge targets: the project slugs
@@ -114,7 +139,7 @@ func PlanRemoval(ctx context.Context, slugs []string, agent string, ui termio.Lo
 	if err != nil {
 		return nil, err
 	}
-	sandboxes, hasRunning, err := planSandboxes(ctx, client, scope.slugs, agent, addKey)
+	sandboxes, hasRunning, sandboxIDs, sandboxIdentities, err := planSandboxes(ctx, client, scope.slugs, agent, addKey)
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +165,8 @@ func PlanRemoval(ctx context.Context, slugs []string, agent string, ui termio.Lo
 		adoptionClaims:    adoptionClaims,
 		scope:             scope,
 		hasRunningSandbox: hasRunning,
+		sandboxIDs:        sandboxIDs,
+		sandboxIdentities: sandboxIdentities,
 	}, nil
 }
 
@@ -153,16 +180,28 @@ func (p *RemovalPlan) HasRunningSandbox() bool {
 // Execute performs the purge. The order is binding because it must never orphan
 // a home volume or drop the last pointer to one:
 //
-//  1. stale state, unheld claims and stale client leases for the keys — an
+//  1. every planned key's home lock and every planned project VM's
+//     project-VM lock — home before project-VM per key, keys in their stable
+//     order — and under them each VM looked up again — a refusal here deletes
+//     nothing;
+//  2. stale state, unheld claims and stale client leases for the keys — an
 //     unreadable or corrupt state aborts here, before anything is deleted;
-//  2. the slug's runner images;
-//  3. the sandboxes, a running one stopped first (which requires force);
-//  4. the home volumes and the adoption claims of the ones removed, under the
+//  3. the project VMs, each destroyed under its key's project-VM lock — a
+//     failed destroy aborts the later phases, since a surviving VM still uses
+//     its runner image and its home volume;
+//  4. the slug's runner images;
+//  5. the remaining sandboxes (task workers), a running one stopped first
+//     (which requires force);
+//  6. the home volumes and the adoption claims of the ones removed, under the
 //     root lock, re-deriving ownership so a volume another checkout adopted
 //     since planning is refused and a surviving volume keeps its claim;
-//  5. the remaining state, except a key whose state still records a volume that
+//  7. the remaining state, except a key whose state still records a volume that
 //     was not removed (a failed removal, or one the plan never enumerated);
-//  6. the slug's now-empty state directories.
+//  8. the slug's now-empty state directories.
+//
+// The project-VM locks and home locks of steps 1-3 are all released before
+// step 6 takes the root lock, so the fixed lock order root → per-key
+// (specs/state/state-model.md) holds on every path through the purge.
 //
 // dryRun performs no deletion and returns nil (the caller renders the plan). A
 // running sandbox without force fails fast and deletes nothing. A failed volume
@@ -188,20 +227,24 @@ func (p *RemovalPlan) Execute(ctx context.Context, force, dryRun bool, ui termio
 		return err
 	}
 	if !force {
-		if err := refuseRunningSandbox(handles); err != nil {
+		err = refuseRunningSandbox(handles)
+		if err != nil {
 			return err
 		}
 	}
 
-	// Step 1: stale state, unheld claims and stale leases. Fail closed.
-	if err := p.sweepStaleState(); err != nil {
+	// Steps 1-3, inside the locked destroy region: the locks and the status
+	// re-reads refuse before step 2 deletes anything; step 2 runs under the
+	// locks and step 3 destroys under them.
+	remaining, err := p.beginProjectVMDestroy(ctx, client, handles, force, ui)
+	if err != nil {
 		return err
 	}
 
-	// Steps 2-7, joining a per-artifact failure so the rest still complete.
+	// Steps 4-8, joining a per-artifact failure so the rest still complete.
 	var errs []error
 	errs = append(errs, p.removeImages(ctx, client, ui)...)
-	errs = append(errs, removeSandboxes(ctx, handles, ui)...)
+	errs = append(errs, removeSandboxes(ctx, remaining, ui)...)
 
 	removedVolumes, volumeErrs := p.removeVolumes(ctx, client, ui)
 	errs = append(errs, volumeErrs...)
@@ -392,24 +435,33 @@ func planImages(
 	return images, nil
 }
 
-// planSandboxes returns the slug set's launcher-owned sandboxes and whether any
-// is active. A foreign sandbox whose name carries no launcher slug hash is
-// ignored; a task sandbox of the selected agent is included.
+// planSandboxes returns the slug set's launcher-owned sandboxes with each
+// one's plan-time identity, and whether any is active. A foreign sandbox whose
+// name carries no launcher slug hash is ignored; a task sandbox of the selected
+// agent is included. A sandbox whose config cannot be read and whose name is
+// ambiguous between the legacy and prefix-free schemes refuses the whole plan:
+// the name fallback could classify it as the wrong key or kind, and the plan
+// records what it reads as the classification the destroy trusts.
 func planSandboxes(
 	ctx context.Context,
 	client msb.Client,
 	slugSet map[string]struct{},
 	agent string,
 	addKey func(state.Key),
-) (map[string]struct{}, bool, error) {
+) (map[string]struct{}, bool, map[string]string, map[string]naming.ArtifactInfo, error) {
 	handles, err := client.ListSandboxes(ctx, nil)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, nil, err
 	}
 	sandboxes := make(map[string]struct{})
+	sandboxIDs := make(map[string]string)
+	sandboxIdentities := make(map[string]naming.ArtifactInfo)
 	hasRunning := false
 	for _, handle := range handles {
-		labels := sandboxLabels(handle)
+		labels, labelErr := sandboxLabels(handle)
+		if labelErr != nil && naming.LegacyNameParseIsAmbiguous(handle.Name()) {
+			return nil, false, nil, nil, unreadableLabels(handle.Name())
+		}
 		if !naming.IsLauncherSandbox(handle.Name(), labels) {
 			continue
 		}
@@ -422,11 +474,13 @@ func planSandboxes(
 		}
 		addKey(state.Key{Slug: identity.Slug, Agent: identity.Agent})
 		sandboxes[handle.Name()] = struct{}{}
+		sandboxIDs[handle.Name()] = handle.ID()
+		sandboxIdentities[handle.Name()] = identity
 		if msb.IsSandboxActive(handle.Status()) {
 			hasRunning = true
 		}
 	}
-	return sandboxes, hasRunning, nil
+	return sandboxes, hasRunning, sandboxIDs, sandboxIdentities, nil
 }
 
 // planAdoptionClaims returns the root-state adoption claims the purge owns. A
@@ -499,7 +553,7 @@ func planClaims(slugSet map[string]struct{}) (map[string]struct{}, error) {
 }
 
 // resolveSandboxes resolves the planned sandbox names to live handles,
-// skipping one that no longer exists.
+// skipping one that no longer exists and refusing one replaced since the plan.
 func (p *RemovalPlan) resolveSandboxes(ctx context.Context, client msb.Client) ([]msb.SandboxHandle, error) {
 	handles := make([]msb.SandboxHandle, 0, len(p.Sandboxes))
 	for _, name := range p.Sandboxes {
@@ -509,6 +563,9 @@ func (p *RemovalPlan) resolveSandboxes(ctx context.Context, client msb.Client) (
 				continue
 			}
 			return nil, fmt.Errorf("resolve sandbox %s: %w", name, err)
+		}
+		if id := p.sandboxIDs[name]; id != "" && handle.ID() != id {
+			return nil, replacedDuringPurge(name)
 		}
 		handles = append(handles, handle)
 	}
@@ -529,10 +586,289 @@ func refuseRunningSandbox(handles []msb.SandboxHandle) error {
 	return nil
 }
 
+// beginProjectVMDestroy takes the destroy locks, re-reads the VMs under them,
+// sweeps the safe-tier stale state and destroys the VMs — all inside one locked
+// region — and reports the handles still to remove: the task sandboxes.
+//
+// Every planned key is locked, not only those with a listed sandbox: a creation
+// loads the key's runner image and home volume before its VM exists, and a
+// recreation removes the old VM before it creates the new one. The locks go in
+// the state package's fixed order, home before project-VM, over the keys in
+// their stable (slug, agent) order, so the purge cannot deadlock against an
+// adoption that holds a home lock while it waits for the same key's project-VM
+// lock.
+//
+// Every lock is taken before anything is re-read or deleted, so a refusal
+// deletes nothing. Without force the project-VM locks are taken without
+// waiting, and contention fails the whole purge with the VM named: a purge that
+// reports completion must be complete. With force the purge waits for each lock
+// — a flock auto-releases when its holder exits. Under the locks each planned
+// VM is looked up again, since the plan's snapshot predates the confirmation
+// prompt: one already removed is skipped, one that started by then is refused
+// unless force, and one the plan never saw — a different ID under a planned
+// name, or a project VM of a planned key under another name — is refused
+// whatever the force. The destroy goes through the resolved identity-bound
+// handle where the plan resolved one.
+func (p *RemovalPlan) beginProjectVMDestroy(
+	ctx context.Context,
+	client msb.Client,
+	handles []msb.SandboxHandle,
+	force bool,
+	ui termio.Logger,
+) ([]msb.SandboxHandle, error) {
+	byName := resolvedByName(handles)
+	refs := plannedProjectVMs(p, byName)
+
+	keys := slices.Clone(p.Keys)
+	vmNames := make(map[state.Key]string, len(refs))
+	for _, ref := range refs {
+		keys = append(keys, ref.key)
+		vmNames[ref.key] = ref.name
+	}
+
+	var remaining []msb.SandboxHandle
+	err := state.WithDestroyKeyLocks(keys, func(key state.Key) (func(), error) {
+		name, listed := vmNames[key]
+		if !listed {
+			name = key.Slug + "-" + key.Agent
+		}
+		if force {
+			ui.Verbosef("waiting for the project-VM lock on %s", name)
+		}
+		return lockProjectVM(key, name, force)
+	}, func() error {
+		if err := p.refuseUnplannedProjectVMs(ctx, client); err != nil {
+			return err
+		}
+		destroy, err := reReadProjectVMs(ctx, client, refs, byName, force, ui)
+		if err != nil {
+			return err
+		}
+		if err := p.sweepStaleState(); err != nil {
+			return err
+		}
+		remaining = remainingSandboxes(handles, refs)
+		return destroyResolvedVMs(ctx, destroy, ui)
+	})
+	return remaining, err
+}
+
+// refuseUnplannedProjectVMs refuses a project VM in the purge's scope that the
+// plan does not list: one created since, or recreated under another name. Its
+// runner image and home volume are about to be removed.
+func (p *RemovalPlan) refuseUnplannedProjectVMs(ctx context.Context, client msb.Client) error {
+	handles, err := client.ListSandboxes(ctx, nil)
+	if err != nil {
+		return err
+	}
+	for _, handle := range handles {
+		name := handle.Name()
+		if slices.Contains(p.Sandboxes, name) {
+			continue
+		}
+		labels, labelErr := sandboxLabels(handle)
+		if labelErr != nil && naming.LegacyNameParseIsAmbiguous(name) {
+			return unreadableLabels(name)
+		}
+		identity := naming.SandboxIdentity(name, labels)
+		if identity.Task || !naming.IsLauncherSandbox(name, labels) ||
+			!p.scope.ownsKey(state.Key{Slug: identity.Slug, Agent: identity.Agent}) {
+			continue
+		}
+		return fmt.Errorf(
+			"sandbox %s appeared while the purge was being confirmed; it was left in place, retry the purge",
+			name,
+		)
+	}
+	return nil
+}
+
+// unreadableLabels is the refusal for a sandbox whose project key neither its
+// labels nor its name pin down.
+func unreadableLabels(name string) error {
+	return fmt.Errorf(
+		"cannot read sandbox %s's labels and its name does not pin down its project key; retry the purge, or remove it through the msb CLI",
+		name,
+	)
+}
+
+// replacedDuringPurge is the refusal for a name that now refers to a sandbox
+// the purge never planned.
+func replacedDuringPurge(name string) error {
+	return fmt.Errorf(
+		"sandbox %s was replaced by a different sandbox while the purge was being confirmed; it was left in place",
+		name,
+	)
+}
+
+// destroyEntry is one project VM the destroy phase removes, with the status it
+// had when it was re-read under the lock.
+type destroyEntry struct {
+	handle msb.SandboxHandle
+	active bool
+}
+
+// vmRef is one planned project VM: its lock key, its name and the ID the plan
+// recorded for it. A ref whose sandbox is gone at execution time — a
+// recreation removed it and holds the project-VM lock while it prepares the
+// replacement — still yields its key's locks, so the purge serializes against
+// the recreation instead of racing it.
+type vmRef struct {
+	key  state.Key
+	name string
+	id   string
+}
+
+// plannedProjectVMs builds the destroy phase's refs from the planned sandbox
+// names. The plan's own identities decide the classification and the lock
+// keys: a config read that fails at execution time must not drop a planned
+// project VM onto the unlocked task path or derive a key the startup path
+// never locked. A plan built outside PlanRemoval carries no identities; those
+// names classify through their resolved handle's labels, falling back to the
+// name parse for a sandbox without labels. Task sandboxes and names that
+// resolve to no slug yield none. The refs are sorted by key then name, the
+// stable order the locks are taken in.
+func plannedProjectVMs(p *RemovalPlan, byName map[string]msb.SandboxHandle) []vmRef {
+	refs := make([]vmRef, 0, len(p.Sandboxes))
+	for _, name := range p.Sandboxes {
+		identity, planned := p.sandboxIdentities[name]
+		if !planned {
+			var fallbackLabels map[string]string
+			if byName[name] != nil {
+				fallbackLabels, _ = sandboxLabels(byName[name])
+			}
+			identity = naming.SandboxIdentity(name, fallbackLabels)
+		}
+		if identity.Task || identity.Slug == "" {
+			continue
+		}
+		refs = append(refs, vmRef{
+			key:  state.Key{Slug: identity.Slug, Agent: identity.Agent},
+			name: name,
+			id:   p.sandboxIDs[name],
+		})
+	}
+	slices.SortFunc(refs, func(a, b vmRef) int {
+		return cmp.Or(compareStateKey(a.key, b.key), strings.Compare(a.name, b.name))
+	})
+	return refs
+}
+
+// remainingSandboxes splits the resolved handles into the ones the destroy
+// phase does not take — the sandboxes the plan classified as tasks, which the
+// later phase removes without any project-VM lock. Every sandbox the plan
+// recorded as a project VM stays on the locked path even when its runtime
+// labels cannot be re-read.
+func remainingSandboxes(handles []msb.SandboxHandle, refs []vmRef) []msb.SandboxHandle {
+	planned := make(map[string]struct{}, len(refs))
+	for _, ref := range refs {
+		planned[ref.name] = struct{}{}
+	}
+	remaining := make([]msb.SandboxHandle, 0, len(handles))
+	for _, handle := range handles {
+		if _, isVM := planned[handle.Name()]; isVM {
+			continue
+		}
+		remaining = append(remaining, handle)
+	}
+	return remaining
+}
+
+// resolvedByName indexes the resolved handles by name.
+func resolvedByName(handles []msb.SandboxHandle) map[string]msb.SandboxHandle {
+	byName := make(map[string]msb.SandboxHandle, len(handles))
+	for _, handle := range handles {
+		byName[handle.Name()] = handle
+	}
+	return byName
+}
+
+// reReadProjectVMs looks every planned project VM up again under the locks:
+// one already removed is skipped, one that started since the plan is refused
+// unless force, and one whose ID differs from the plan's is a replacement the
+// purge never planned — refused, so the destroy still goes through a handle
+// bound to the sandbox the user confirmed. A planned VM with no resolved
+// handle — its name resolved to nothing before the locks were taken — is
+// looked up under them, so a recreation that finished in between is caught by
+// the ID check instead of silently adopted.
+func reReadProjectVMs(
+	ctx context.Context,
+	client msb.Client,
+	refs []vmRef,
+	byName map[string]msb.SandboxHandle,
+	force bool,
+	ui termio.Logger,
+) ([]destroyEntry, error) {
+	var destroy []destroyEntry
+	for _, ref := range refs {
+		current, err := client.GetSandbox(ctx, ref.name)
+		if msb.IsNotFound(err) {
+			ui.Verbosef("sandbox %s was already removed", ref.name)
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("re-read sandbox %s: %w", ref.name, err)
+		}
+		if ref.id != "" && current.ID() != ref.id {
+			return nil, replacedDuringPurge(ref.name)
+		}
+		if !force && msb.IsSandboxActive(current.Status()) {
+			return nil, fmt.Errorf(
+				"sandbox %q started while the purge was being confirmed; stop it first or pass --force to purge it",
+				ref.name,
+			)
+		}
+		handle := byName[ref.name]
+		if handle == nil {
+			handle = current
+		}
+		destroy = append(destroy, destroyEntry{handle: handle, active: msb.IsSandboxActive(current.Status())})
+	}
+	return destroy, nil
+}
+
+// destroyResolvedVMs stops the active entries and removes them all, warning and
+// joining a per-VM failure so the other VMs still complete. A removal whose
+// identity was replaced fails closed with the replaced refusal — the name now
+// refers to a sandbox this purge never planned — instead of the SDK's raw
+// error.
+func destroyResolvedVMs(ctx context.Context, destroy []destroyEntry, ui termio.Logger) error {
+	var errs []error
+	for _, entry := range destroy {
+		if entry.active {
+			// Bounded: the stop runs under the key's locks.
+			stop := msb.LifecycleOptions{Timeout: options.SandboxStopTimeout}
+			if err := entry.handle.Stop(ctx, stop); err != nil {
+				ui.Warnf("failed to stop sandbox %s: %v", entry.handle.Name(), err)
+				errs = append(errs, err)
+				continue
+			}
+		}
+		if err := entry.handle.Remove(ctx); err != nil {
+			if msb.IsReplaced(err) {
+				errs = append(errs, fmt.Errorf(
+					"sandbox %s was replaced by a different sandbox while the purge was being confirmed; it was left in place: %w",
+					entry.handle.Name(),
+					err,
+				))
+				continue
+			}
+			ui.Warnf("failed to remove sandbox %s: %v", entry.handle.Name(), err)
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // sweepStaleState reclaims the safe-tier internal state of the planned keys:
 // unheld claims for each slug, stale client leases per key, and a state file
 // that records no home volume. An unreadable or unparsable state is returned as
 // an error so the purge fails closed before any deletion.
+//
+// The home-state removal runs under the home locks the destroy phase already
+// holds, not through the self-locking RemoveHomeStateIf: the home lock is not
+// reentrant, and the phase holds every planned key's home lock for its whole
+// span so the per-key home → project-VM order cannot invert.
 func (p *RemovalPlan) sweepStaleState() error {
 	for _, slug := range p.Slugs {
 		tokens, err := state.ClaimTokens(slug)
@@ -547,7 +883,7 @@ func (p *RemovalPlan) sweepStaleState() error {
 	}
 	for _, key := range p.Keys {
 		state.SweepClientLeases(key)
-		if err := removeHomeStateIf(key, stateHasNoHomeVolume); err != nil {
+		if err := removeHomeStateIfLocked(key, stateHasNoHomeVolume); err != nil {
 			return err
 		}
 	}

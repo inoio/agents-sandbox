@@ -124,7 +124,13 @@ portability features.
 - `sandbox list`, `sandbox run`, `sandbox shell`, `sandbox stop`, `sandbox kill`
   exist. Here `-f/--force` is a remove-state toggle, not a guard override: on an
   inactive VM (`Created`/`Stopped`/`Crashed`) it skips the stop/kill and removes
-  the persisted state, and `--dry-run` removes nothing (#161).
+  the persisted state, and `--dry-run` removes nothing (#161). Stop and kill
+  hold the key's project-VM lock, taken without waiting, across the lookup and
+  the action, so a VM being created or started elsewhere fails the command with
+  a retry hint — no `--force` suggestion, since their `--force` never waits —
+  instead of being stopped or removed mid-start; the flock
+  auto-releases when its holder exits, so the contention is always transient. A
+  dry run mutates nothing and takes no lock.
 - `sandbox inspect <name>` — status, image, labels, mounts, resources, `ID`, and
   backend kind.
 - `sandbox remove <name>` (`rm`) — remove an agents-sandbox project VM by name;
@@ -133,10 +139,26 @@ portability features.
   accepted, and otherwise the name must not parse as a task sandbox. `--force`
   widens it to a task sandbox, so a maintenance sweep can reclaim a
   prefill/copy/edit worker whose run never cleaned it up; no force remains
-  project-only, and a name in neither shape is refused even with `--force`. This is
-  a name-shape classification, not artifact ownership: the sandbox and
-  volume/image name parsers overlap by design, and the runtime lookup, which finds
-  no sandbox under a volume or image name, is what keeps one safe (see
+  project-only, and a name in neither shape is refused even with `--force`. A
+  project VM's destroy happens under the VM key's project-VM lock
+  (`specs/state/state-model.md`), taken after the confirmation — without
+  waiting unless `--force`, so a VM being created or started elsewhere fails
+  with a retry hint, while `--force` waits for the lock (a flock auto-releases
+  when its holder exits). The lock key comes from the sandbox's labels — the
+  same key the startup path locks — falling back to the name parse only for a
+  sandbox without labels; a config read that fails for a name whose
+  legacy-prefix and whole-name parses disagree refuses the removal instead of
+  guessing a key the startup path never locks. Under the lock the VM's status
+  is read again — the confirmation prompt can outlast the earlier check — so a
+  VM that started while the prompt was open is refused unless `--force`, and
+  one that vanished is already gone. The stop and the removal go through the
+  handle the earlier read resolved, whose identity-bearing operations fail
+  closed with a replaced refusal when the name now refers to a different
+  sandbox. A task sandbox takes no lock — it holds no project state to
+  serialize. The guard is a name-shape classification, not artifact ownership:
+  the sandbox and volume/image name parsers overlap by design, and the runtime
+  lookup, which finds no sandbox under a volume or image name, is what keeps
+  one safe (see
   `specs/identity/artifact-naming.md`). It does **not** drop the persisted state, so the
   recorded home volume survives and the next run recreates the VM against it.
   With `--purge [<target>]` it becomes the project-removal path (same engine as
@@ -205,7 +227,54 @@ portability features.
   stopped first under `--force`), home volumes, runner images, state files,
   claims and root adoption claims — in an order that never orphans a volume or
   drops the last pointer to one; a volume that fails to remove keeps its state
-  file. Home-volume and adoption-claim ownership is not the name's alone: a
+  file. The project VMs are destroyed in their own phase, each under its key's
+  project-VM lock (`specs/state/state-model.md`). Every planned key is locked,
+  not only those with a listed sandbox: a creation loads the key's runner image
+  and home volume before its VM exists, and a recreation removes the old VM
+  before it creates the new one.
+  The classification the destroy trusts is recorded at plan
+  time, each planned sandbox's key and kind read from its labels then; a
+  sandbox whose labels cannot be read and whose name is ambiguous between the
+  legacy and prefix-free schemes refuses the whole plan rather than caching a
+  name-fallback guess that could later route a project VM onto the unlocked
+  task path. Per key the locks go home before project-VM, over the keys
+  in their stable order, the sequence the state package's own multi-key
+  acquisition takes, so the purge can never deadlock against an adoption
+  holding a home lock while it waits for the same key's project-VM lock. Every
+  lock of the purge is taken before any status is re-read or anything is
+  deleted, so a refusal leaves even the safe-tier stale state in place, and
+  the locks are all released before the volume phase takes the root lock, so
+  the fixed lock order root → per-key holds. The two locks take the `--force`
+  policy differently: the per-key home locks are blocking and wait in either
+  mode — a held home lock delays the purge rather than failing it — while the
+  project-VM lock is taken without waiting without `--force` and contention
+  fails the whole purge with the VM named (the hint names `--force`, which
+  does wait here) — a purge that reports completion must be complete; with
+  `--force` the purge waits for the project-VM lock, announcing the wait.
+  Under the locks each planned VM is looked up again (the
+  plan's snapshot predates the confirmation prompt): a VM already removed is
+  skipped, and one that started by then is refused unless `--force`; one whose
+  ID differs from the ID the plan recorded is a replacement the user never
+  confirmed and is refused whatever the force — Execute resolves the names
+  only after the prompt, so only the plan-time ID tells the replacement from
+  the planned VM. The destroy goes through the identity-bound handle the plan
+  resolved, so a VM replaced under the same name fails closed instead of being
+  adopted. A project VM
+  in the purge's scope that the plan does not list — created since, or recreated
+  under another name — refuses the purge likewise. The stop a forced purge makes
+  under the locks is bounded (`options.SandboxStopTimeout`), as are those of
+  `sandbox remove` and `stop`, so a VM that ignores the shutdown cannot pin its
+  lock. A VM
+  whose destroy fails aborts the later phases — its runner image and its home
+  volume survive with it — while a failure in those later phases still joins
+  per artifact. The guarantee covers the locked phase only; one boundary stays
+  open: the locks are released before the
+  volume phase, so a session that starts creating the VM in that window races
+  the purge and loses its freshly created VM's volume and state; closing it
+  would hold the per-key locks across the root-locked volume phase, which the
+  fixed lock order forbids. Task sandboxes take no lock of their own, and
+  one replaced since the plan is refused like a VM. Home-volume and
+  adoption-claim ownership is not the name's alone: a
   legacy identity adoption moves the state to a checkout slug without renaming
   its volume, and a root-state adoption claim records the checkout that owns a
   lost-state volume. A volume is therefore removed when its name parses into the

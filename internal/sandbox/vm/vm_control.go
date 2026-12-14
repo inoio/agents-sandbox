@@ -8,12 +8,19 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
+	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // stopOrKillProjectVM is the shared implementation for StopProjectVM and KillProjectVM.
 // action is "stop" or "kill", actionVerb is used in user-facing messages.
+//
+// Outside a dry run it holds the key's project-VM lock, taken without waiting,
+// across the lookup and the stop, kill or removal: a VM being created or
+// started elsewhere holds the lock and fails the command with a retry hint
+// instead of being acted on mid-start. The flock auto-releases when its holder
+// exits, so the contention is always transient.
 func stopOrKillProjectVM(
 	ctx context.Context,
 	remove bool,
@@ -25,6 +32,14 @@ func stopOrKillProjectVM(
 	stopFn func(msb.SandboxHandle, context.Context) error,
 ) error {
 	name := ProjectVMName(k)
+
+	if !dryRun {
+		release, lockErr := lockProjectVM(k, name, false, false)
+		if lockErr != nil {
+			return lockErr
+		}
+		defer release()
+	}
 
 	handle, found, err := FindProjectVM(ctx, client, k)
 	if err != nil {
@@ -62,15 +77,7 @@ func stopOrKillProjectVM(
 	}
 
 	if dryRun {
-		actionWord := "Would stop"
-		if action == "kill" {
-			actionWord = "Would kill"
-		}
-		if remove {
-			ui.Infof("dry-run: %s project VM: %s (also would remove persisted state)", actionWord, name)
-		} else {
-			ui.Infof("dry-run: %s project VM: %s", actionWord, name)
-		}
+		reportControlDryRun(ui, action, name, remove)
 		return nil
 	}
 
@@ -86,6 +93,19 @@ func stopOrKillProjectVM(
 		removePersistedState(ctx, handle, ui, name)
 	}
 	return nil
+}
+
+// reportControlDryRun prints what a dry-run stop or kill would do.
+func reportControlDryRun(ui termio.UI, action, name string, remove bool) {
+	actionWord := "Would stop"
+	if action == "kill" {
+		actionWord = "Would kill"
+	}
+	if remove {
+		ui.Infof("dry-run: %s project VM: %s (also would remove persisted state)", actionWord, name)
+		return
+	}
+	ui.Infof("dry-run: %s project VM: %s", actionWord, name)
 }
 
 // removePersistedState deletes a sandbox's persisted state, warning rather than
@@ -124,7 +144,10 @@ func StopProjectVM(
 	}
 	k := state.Key{Slug: adoption.Slug, Agent: a.Name()}
 	return stopOrKillProjectVM(ctx, remove, dryRun, ui, k, "stop", "Stopping", mclient,
-		func(h msb.SandboxHandle, c context.Context) error { return h.Stop(c, msb.LifecycleOptions{}) })
+		func(h msb.SandboxHandle, c context.Context) error {
+			// Bounded: the stop runs under the project-VM lock, which kill needs.
+			return h.Stop(c, msb.LifecycleOptions{Timeout: options.SandboxStopTimeout})
+		})
 }
 
 // KillProjectVM force-kills the project VM for the current directory and agent.

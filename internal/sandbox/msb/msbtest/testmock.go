@@ -437,6 +437,12 @@ type MockSandboxHandle struct {
 	DidKill          bool
 	Destroyed        bool
 
+	// StopOptions records the last Stop's options; OnStop and OnRemove run
+	// inside Stop and Remove, to observe ordering and held locks.
+	StopOptions msb.LifecycleOptions
+	OnStop      func()
+	OnRemove    func()
+
 	// MetricsStream backs the resource-control role's live subscription.
 	MetricsStreamFn     func(ctx context.Context, interval time.Duration) (msb.MetricsStream, error)
 	MetricsStreamResult msb.MetricsStream
@@ -496,8 +502,12 @@ func (m *MockSandboxHandle) ConnectOrStart(ctx context.Context) (msb.Sandbox, bo
 	return nil, false, fmt.Errorf("sandbox %q has unexpected status %q", m.Name_, m.Status_)
 }
 
-func (m *MockSandboxHandle) Stop(_ context.Context, _ msb.LifecycleOptions) error {
+func (m *MockSandboxHandle) Stop(_ context.Context, opts msb.LifecycleOptions) error {
 	m.DidStop = true
+	m.StopOptions = opts
+	if m.OnStop != nil {
+		m.OnStop()
+	}
 	return m.StopErr
 }
 
@@ -507,6 +517,9 @@ func (m *MockSandboxHandle) Kill(_ context.Context, _ msb.LifecycleOptions) erro
 }
 
 func (m *MockSandboxHandle) Remove(_ context.Context) error {
+	if m.OnRemove != nil {
+		m.OnRemove()
+	}
 	if m.RemoveErr != nil {
 		return m.RemoveErr
 	}

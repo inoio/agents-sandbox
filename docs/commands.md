@@ -156,7 +156,11 @@ agents-sandbox build dockerfile --agent claude-code
 Gracefully stop the project VM. State remains for future reuse.
 
 With `--force`, also remove the VM's persisted state. A VM that is already stopped — or that never fully started — is
-not stopped again, only removed.
+not stopped again, only removed. A sandbox that does not shut down within 30 seconds fails the command and stays running;
+use [`kill`](#kill) for it.
+
+While another process is creating or starting the same project's sandbox, the command fails with an in-use hint; retry once
+that finishes.
 
 ```console
 agents-sandbox stop
@@ -181,6 +185,9 @@ Force-kill the project VM. Equivalent to powering off. State may be corrupted.
 
 With `--force`, also remove the VM's persisted state. A VM that is already inactive — stopped, or never fully started —
 is not killed again, only removed.
+
+While another process is creating or starting the same project's sandbox, the command fails with an in-use hint; retry once
+that finishes.
 
 ```console
 agents-sandbox kill
@@ -293,6 +300,16 @@ state file, so the pointer to it survives. The age gate does not apply: naming t
 checkout (an error outside one). A running sandbox fails fast; pass `--force` to stop it first. The plan is named, then
 confirmed once. `--yes` skips the prompt, `--dry-run` prints the plan without deleting, and `--format json` prints it as
 structured output.
+
+The project's sandboxes are destroyed under their per-project sandbox locks, all taken before anything is deleted: while a
+sandbox of the target is being created or started elsewhere, the purge fails with an in-use hint unless `--force`, which
+waits for the lock instead, and the refusal leaves the target untouched (the per-key home locks wait either way). A sandbox
+that starts while the plan is being confirmed is likewise refused unless `--force`. A project sandbox that fails to destroy
+stops the purge before its volumes and state are removed — a surviving sandbox keeps its home volume — though the
+stale-state sweep that runs under the locks has already gone ahead. A task sandbox that fails to remove is only reported:
+the purge goes on to its volumes and state. A sandbox replaced by a different one under the same name while the plan was
+confirmed is refused as well, whatever the force, and so is a project sandbox of the target that appeared in the meantime.
+A forced purge waits at most 30 seconds for a project sandbox to shut down.
 
 ```console
 agents-sandbox prune --purge                                # purge the current checkout
@@ -823,14 +840,23 @@ legacy `agents-sandbox-vm-*` name — is accepted, a task worker's (a legacy
 `agents-sandbox-task-*` name or the `<slug>-<agent>-<counter>` shape) only with
 `--force`, which reclaims a prefill, copy, or edit left behind by a killed run,
 and a name in neither shape is refused even with `--force`. That is a name-shape
-classification, not artifact ownership. Refuses a running VM unless `--force` is
-set, which stops it first. The project's persisted state is left
-intact, so the next run recreates the VM against the same recorded home volume.
-Prompts for confirmation unless the global `--yes` is set; non-interactively,
-`--yes` is required.
+classification, not artifact ownership. A project VM's removal happens under the
+project's sandbox lock: while the sandbox is being created or started elsewhere
+it fails with an in-use hint (`--force` waits for the lock), and a sandbox that
+starts while the confirmation prompt is open is refused unless `--force`. If the
+sandbox was replaced by a different sandbox under the same name while the prompt
+was open, the removal fails closed and leaves it in place. A task sandbox takes
+no lock — it holds no project state to serialize. Refuses a running sandbox
+unless `--force` is set, which stops it first (a project sandbox that does not shut down within 30 seconds is left in
+place). The project's persisted state is
+left intact, so the next run recreates the sandbox against the same recorded
+home volume. Prompts for confirmation unless the global `--yes` is set;
+non-interactively, `--yes` is required.
 
-With `--purge`, remove the whole project instead of one VM — the same engine as
-[`prune --purge`](#prune---purge). The optional `<name>` is a project slug or a
+With `--purge`, remove the whole project instead of one sandbox — the same
+engine as [`prune --purge`](#prune---purge), including its per-sandbox lock
+behaviour. The
+optional `<name>` is a project slug or a
 `<slug>-<agent>` key, defaulting to the current checkout; the project's state,
 home volumes, runner images, and sandboxes are removed. A running sandbox fails
 fast unless `--force` stops it first.

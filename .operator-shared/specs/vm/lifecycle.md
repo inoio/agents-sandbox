@@ -95,7 +95,11 @@ skipped and left for the next sweep, and under the lock the VM's status is read 
 the destroy goes through the snapshot's identity-bound handle. A VM still present afterwards (in use, replaced under its name,
 or a lock, lookup or removal that failed) has its key retained for the image phase (`PruneState.keeping`): all of that key's runner images
 survive, whichever one the surviving VM uses, and the native image-data prune is deferred with it. A
-dry run destroys nothing and counts from the snapshot without the lock.
+dry run destroys nothing and counts from the snapshot without the lock. The other destroy paths take the same lock, so no
+path judges a VM's fate from a status read outside it: the purge's sandbox phase and `sandbox remove` destroy under it
+(exclusively without waiting unless `--force`, which waits) after re-reading the status under it, and `stop`/`kill`
+hold it without waiting and fail on contention; the modes are stated in
+`specs/volumes/runtime-management-commands.md` and `specs/state/state-model.md`.
 
 **Background maintenance.** Stage 3 and any later startup sweep run under `maintenance.Group`: `cmd` registers each
 named task before the session, the session starts the group once `prepareSandbox` returns (`RunOptions.StartMaintenance`),
