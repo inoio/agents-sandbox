@@ -73,6 +73,22 @@ Create a GitHub issue. **"Fetch the relevant ticket"** → `gh issue view <numbe
 
 ## Pull requests
 
+### PR labels
+
+Two labels gate review behaviour, both repo-scoped and created once by a maintainer:
+
+- `review-ready` starts one CodeRabbit review on the labelled PR (`.coderabbit.yaml` sets
+  `auto_review.enabled: false` with this label), and `review-ready` on a `release/*` backport from
+  `github-actions[bot]` does nothing (the bot is in `ignore_usernames`).
+- `review-churn` marks a PR parked by the feedback loop: its review rounds kept re-finding one
+  mechanism and a human must choose the approach. PR selection skips it unless the user names the PR.
+  Create it once:
+
+  ```sh
+  gh label create review-churn \
+    --description "Parked: review churn; a human must choose the approach" --color B60205
+  ```
+
 ### Merging through the queue
 
 `main` carries a `merge_queue` rule and repo auto-merge is disabled, so `gh pr merge` is refused
@@ -99,7 +115,9 @@ Create a GitHub issue. **"Fetch the relevant ticket"** → `gh issue view <numbe
    resolving the addressed threads and requesting a re-review. This is a preflight, not a queue guarantee: it stops submission on the
    decision it reads, and on a decision it cannot read, but a decision changed after the read is not
    covered. The decision is GitHub's aggregate, not the newest review — a newer `COMMENTED` review does
-   not clear an older `CHANGES_REQUESTED`. It watches exactly the required checks
+   not clear an older `CHANGES_REQUESTED`. It also refuses a non-trivial PR that carries no review of
+   its current content: `scripts/pr-review-gate.sh <n>` makes that decision, and its clauses, accepted
+   sources, records, and freshness rule are in [the review guide](ai-code-review.md). It watches exactly the required checks
    (`gh pr checks --required`), so a red advisory check (`codecov/patch`, `mutation`) does
    not hold an enqueue back — only a required check failure does.
 3. The queue rebuilds the PR on the current `main` and re-runs the required checks there, so a PR

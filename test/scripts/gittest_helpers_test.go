@@ -106,6 +106,16 @@ func (r *Repo) Commit(message string) plumbing.Hash {
 	return hash
 }
 
+// BranchHash returns the commit a local branch points at.
+func (r *Repo) BranchHash(name string) plumbing.Hash {
+	r.tb.Helper()
+	hash, ok := resolveBranch(r.tb, r.repo, name)
+	if !ok {
+		r.tb.Fatalf("branch %s not found", name)
+	}
+	return hash
+}
+
 // Head returns the commit the current branch points at.
 func (r *Repo) Head() (plumbing.Hash, error) {
 	ref, err := r.repo.Head()
@@ -205,6 +215,16 @@ func (r *Repo) Push(tb testing.TB) {
 	})
 	if err != nil {
 		tb.Fatalf("push to origin: %v", err)
+	}
+}
+
+// SetRemoteRef points refs/remotes/<remote>/<name> at at, so a fixture can
+// model a stale remote-tracking branch.
+func (r *Repo) SetRemoteRef(remote, name string, at plumbing.Hash) {
+	r.tb.Helper()
+	ref := plumbing.NewHashReference(plumbing.NewRemoteReferenceName(remote, name), at)
+	if err := r.repo.Storer.SetReference(ref); err != nil {
+		r.tb.Fatalf("set remote ref %s/%s: %v", remote, name, err)
 	}
 }
 
