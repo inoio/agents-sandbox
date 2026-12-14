@@ -45,19 +45,20 @@
 # head commit's time, the head, the gate, the notice read - and the poll sleep are
 # bounded by what is left of it. A child that blocks is ended together with its
 # whole process group, so a gate's `gh`, `git`, or state-script child cannot hold
-# the wait either, and its output goes to a file so only the wait decides when the
-# read is over; the timeout is then reported and the wait exits 1. A child that
-# would start with nothing left still gets one second, the granularity of the
-# deadline, so a poll that begins at the boundary can finish rather than being
-# killed before it runs: a child can therefore take about two seconds past
-# TIMEOUT_SECONDS - its one-second floor plus a one-second kill grace - and a
-# last poll that ends in a pass runs five children (the head, the gate, and three
-# confirm-head reads), so the wait can run about ten seconds past it. The bound
-# is bash's own: macOS ships no `timeout` command. A canceled wait takes the
-# running child with it: TERM and INT to the wait's process group stop its
-# watchdog, end the child's process group, and end the wait - killed by the
-# signal as a supervisor sees it, or 143 (TERM) and 130 (INT) in a shell's `$?` -
-# so a gate cannot outlive the waiter that supervised it.
+# the wait either, and each of its streams goes to a file the wait owns, so a
+# descendant that left the child's process group cannot hold the caller's read on
+# a pipe; the timeout is then reported and the wait exits 1. A child that would
+# start with nothing left still gets one second, the granularity of the deadline,
+# so a poll that begins at the boundary can finish rather than being killed before
+# it runs: a child can therefore take about two seconds past TIMEOUT_SECONDS - its
+# one-second floor plus a one-second kill grace - and a last poll that ends in a
+# pass runs five children (the head, the gate, and three confirm-head reads), so
+# the wait can run about ten seconds past it. The bound is bash's own: macOS ships
+# no `timeout` command. A canceled wait takes the running child with it: TERM and
+# INT to the wait's process group stop its watchdog, end the child's process
+# group, and end the wait - killed by the signal as a supervisor sees it, or 143
+# (TERM) and 130 (INT) in a shell's `$?` - so a gate cannot outlive the waiter
+# that supervised it.
 #
 # The head is read before the gate and again, with retries, before a pass is
 # reported: a pass whose head cannot be re-read is not reported, and the wait
@@ -127,15 +128,22 @@ started="$SECONDS"
 deadline=$((started + timeout))
 last_verdict=""
 
-# The output of the child run_bounded is running. It goes to a file rather than
-# through the caller's pipe: a command substitution cannot return while any writer
-# of its pipe lives, and a gate's `gh`, `git`, or state-script grandchild would
-# outlive the shell the watchdog ends.
-output_file="$(mktemp "${TMPDIR:-/tmp}/wait-for-review.XXXXXX")" || {
+# The files run_bounded's child writes to, one per stream. Each stream goes to a
+# file the wait owns rather than through the caller's pipe: a command substitution
+# cannot return while any writer of its pipe lives, and a gate's `gh`, `git`, or
+# state-script grandchild would outlive the shell the watchdog ends - and one that
+# left the gate's process group outlives the watchdog too. The streams stay apart
+# so a caller's `2>&1` and `2>/dev/null` keep their meaning, and run_bounded
+# replays both once its child is gone. The trap goes in before either file exists,
+# so a failure to create the second one still removes the first.
+fail_without_temporary_file() {
   printf 'wait-for-review: could not create a temporary file\n' >&2
   exit 1
 }
-trap 'rm -f "$output_file"' EXIT
+
+trap 'rm -f "${output_file:-}" "${error_file:-}"' EXIT
+output_file="$(mktemp "${TMPDIR:-/tmp}/wait-for-review.XXXXXX")" || fail_without_temporary_file
+error_file="$(mktemp "${TMPDIR:-/tmp}/wait-for-review.XXXXXX")" || fail_without_temporary_file
 
 # print_timeout prints the timeout verdict and exits 1: the budget is spent, so
 # no further read can change the outcome.
@@ -210,7 +218,7 @@ cancel_bounded() {
   exit "$exit_status"
 }
 
-# run_bounded runs one child within the budget left, printing its stdout and
+# run_bounded runs one child within the budget left, replaying its output and
 # returning its status. The child runs in the background because bash has no other
 # timer - macOS ships no `timeout` command - and in a process group of its own, so
 # the watchdog ends the gate's whole tree: `set -m` is the portable way to do that
@@ -223,7 +231,7 @@ run_bounded() {
   trap 'cancel_bounded 143' TERM
   trap 'cancel_bounded 130' INT
   set -m
-  "$@" >"$output_file" &
+  "$@" >"$output_file" 2>"$error_file" &
   child=$!
   set +m
   watchdog "$child" "$budget" >/dev/null 2>&1 &
@@ -232,6 +240,7 @@ run_bounded() {
   kill "$watcher" 2>/dev/null
   end_group "$child"
   cat "$output_file"
+  cat "$error_file" >&2
   trap - TERM INT
   return "$status"
 }

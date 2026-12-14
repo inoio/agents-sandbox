@@ -105,6 +105,24 @@ func TestWaitForReview(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "pass (review at head from delegated)")
 	})
 
+	t.Run("a warning on a successful head read does not become the head", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		h.writeGate(1, "")
+		// A real gh warns on stderr while succeeding. Merged into the read's
+		// stdout, the warning would be part of the value compared against the
+		// head, and the waiter would report a head that never moved.
+		h.extraEnv = map[string]string{"WAIT_FOR_REVIEW_HEAD_WARN_ON_SUCCESS": "1"}
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "pass (review at head from delegated)")
+		assertNotContains(t, "stdout", result.Stdout, "token scope")
+	})
+
 	t.Run("a pass is not reported when the head cannot be confirmed", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForReviewHarness(t)
@@ -518,6 +536,40 @@ func TestWaitForReview(t *testing.T) {
 		}
 	})
 
+	t.Run("a gate child that left the group cannot hold the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		// The gate's child takes a process group of its own with job control, so
+		// the waiter's cleanup never reaches it, and it keeps the gate's stderr
+		// open while it lives. Stdout already goes to a file the waiter owns, and
+		// stderr must too: left on the caller's pipe, a child the cleanup cannot
+		// reach would keep the caller's command substitution waiting past the
+		// deadline.
+		escapedPIDPath := filepath.Join(h.workDir, "escaped-child-pid.txt")
+		h.extraEnv = map[string]string{"WAIT_FAKE_GATE_ESCAPED_PID": escapedPIDPath}
+		h.writeGateScript(
+			"set -m\n" +
+				"(\n" +
+				"  printf 'gate: escaped child on stderr\\n' >&2\n" +
+				"  sleep 10\n" +
+				") &\n" +
+				"printf '%s\\n' \"$!\" > \"$WAIT_FAKE_GATE_ESCAPED_PID\"\n" +
+				"wait\n",
+		)
+		t.Cleanup(func() { killEscapedChild(t, escapedPIDPath) })
+
+		started := time.Now()
+		result := h.run("42", head, "1")
+
+		assertStatus(t, result, 1)
+		assertEndedWithin(t, time.Since(started))
+		// The gate's stderr is still replayed to the caller's `2>&1` capture, so
+		// the diagnostic belongs to the verdict the timeout prints.
+		assertContains(t, "stdout", result.Stdout, "escaped child on stderr")
+	})
+
 	t.Run("a canceled waiter ends the gate's process tree", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForReviewHarness(t)
@@ -717,6 +769,33 @@ func TestWaitForReview(t *testing.T) {
 				assertStatus(t, result, 2)
 				assertContains(t, "stderr", result.Stderr, "Usage:")
 			})
+		}
+	})
+
+	t.Run("a temporary file that cannot be created leaves none behind", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		tmpDir := t.TempDir()
+		// The waiter's second temporary file cannot be created: the first one,
+		// already on disk, must not survive the exit.
+		h.extraEnv = map[string]string{
+			"TMPDIR": tmpDir,
+			"PATH": writeFailingSecondMktempShim(t) + string(os.PathListSeparator) + h.binDir +
+				string(os.PathListSeparator) + envOption("PATH"),
+		}
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "could not create a temporary file")
+		if entries, err := os.ReadDir(tmpDir); err != nil {
+			t.Fatalf("read the temporary directory: %v", err)
+		} else if len(entries) != 0 {
+			names := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				names = append(names, entry.Name())
+			}
+			t.Errorf("the failed run left temporary files behind: %v", names)
 		}
 	})
 }
@@ -994,7 +1073,8 @@ func waitForReviewFakeGh(args []string) (handled bool, stdout, stderr string, st
 // waitForReviewServeHead serves the head read, failing the reads its knobs name
 // so a case can drive a transient or persistent read failure. WAIT_FOR_REVIEW_
 // HEAD_FAIL_READS lists 1-based read numbers; WAIT_FOR_REVIEW_HEAD_FAIL_FROM
-// fails every read from that number on.
+// fails every read from that number on; WAIT_FOR_REVIEW_HEAD_WARN_ON_SUCCESS
+// writes a warning to stderr on a read that succeeds, the way a real gh does.
 func waitForReviewServeHead(args []string, dir string) (bool, string, string, int) {
 	readsPath := filepath.Join(dir, "head-reads.txt")
 	read := strings.Count(readTextNoTest(readsPath), "read\n") + 1
@@ -1005,7 +1085,11 @@ func waitForReviewServeHead(args []string, dir string) (bool, string, string, in
 	if waitForReviewReadFails("WAIT_FOR_REVIEW_HEAD", read) {
 		return true, "", "gh: HTTP 502: Bad Gateway (transient)\n", 1
 	}
-	return prReviewGateServe(args, filepath.Join(dir, "head.json"))
+	handled, stdout, stderr, status := prReviewGateServe(args, filepath.Join(dir, "head.json"))
+	if status == 0 && envOption("WAIT_FOR_REVIEW_HEAD_WARN_ON_SUCCESS") != "" {
+		stderr = "gh: warning: the token's scope does not include project\n"
+	}
+	return handled, stdout, stderr, status
 }
 
 // waitForReviewServeCommit serves the head commit's committer time, failing the
@@ -1098,6 +1182,35 @@ func writePaddedWcShim(t *testing.T) string {
 	return shimDir
 }
 
+// writeFailingSecondMktempShim writes an `mktemp` that serves its first call and
+// fails the second, and returns the directory holding it: the waiter's second
+// temporary file cannot be created, so a case can check what the first one
+// leaves behind.
+func writeFailingSecondMktempShim(t *testing.T) string {
+	t.Helper()
+	realMktemp, err := exec.LookPath("mktemp")
+	if err != nil {
+		t.Fatalf("find real mktemp: %v", err)
+	}
+	realMktemp, err = filepath.Abs(realMktemp)
+	if err != nil {
+		t.Fatalf("resolve real mktemp: %v", err)
+	}
+	shimDir := t.TempDir()
+	shim := "#!/usr/bin/env bash\n" +
+		"served=\"$(dirname \"$0\")/mktemp-served.txt\"\n" +
+		"if [[ -e \"$served\" ]]; then\n" +
+		"  printf 'mktemp: simulated failure\\n' >&2\n" +
+		"  exit 1\n" +
+		"fi\n" +
+		": > \"$served\"\n" +
+		"exec " + shellQuote(realMktemp) + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(shimDir, "mktemp"), []byte(shim), 0o755); err != nil {
+		t.Fatalf("write mktemp shim: %v", err)
+	}
+	return shimDir
+}
+
 // waitEndsWithin bounds a deadline case: its fake child sleeps far longer, so a
 // wait that ends inside this window was ended by its deadline. The anchor read
 // spends up to three one-second budgets before the poll, which is the slowest
@@ -1145,6 +1258,18 @@ func assertGateTreeStopped(t *testing.T, ticksPath string) {
 	if later := strings.Count(readText(t, ticksPath), "tick\n"); later != ticks {
 		t.Errorf("the gate's child kept running after the waiter was canceled: %d ticks, then %d", ticks, later)
 	}
+}
+
+// killEscapedChild ends the gate child a case let out of the gate's process
+// group, so a failed run does not leave it behind: it leads a group of its own,
+// so the signal goes to that group.
+func killEscapedChild(t *testing.T, pidPath string) {
+	t.Helper()
+	pid, err := strconv.Atoi(strings.TrimSpace(readTextNoTest(pidPath)))
+	if err != nil || pid <= 0 {
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL) //testenv:allow the case ends a child it let out of the gate's group
 }
 
 // assertExits waits for cmd to exit, killing its whole process group when it

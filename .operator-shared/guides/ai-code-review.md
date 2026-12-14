@@ -61,7 +61,9 @@ role; use `reviewer-senior`.
   head is ignored. Its deadline bounds the gate and the whole process tree it spawns, not just its
   sleeping: a blocked `gh` or `git` is ended with the gate, and a child can take about two seconds past
   the deadline (its one-second floor plus its one-second kill grace), so a last poll that ends in a pass
-  can run about ten seconds past the timeout.
+  can run about ten seconds past the timeout. Each of the gate's streams is captured to a file the wait
+  owns, so a descendant that left the gate's process group cannot hold the caller's read on a pipe; the
+  normal path replays stderr once the child is ended, and a canceled wait discards both.
 - **Greptile at most once per PR per batch**, and not at all when a Greptile summary at the current head
   already exists.
 - **Never request while a review is running**, and settle the head first: see [Review rounds](#review-rounds).
