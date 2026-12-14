@@ -344,14 +344,16 @@ configuration or state. Each run creates one temp root, shared by all subtests, 
 - the child gets a sized terminal — the parent's window when the test process has a tty, else 40×120 — so a
   full-screen TUI does not render into a zero-column terminal;
 - the working directory is a temp project dir, so project config and the derived slug are throwaway;
-- the suite **sweeps the root's sandboxes at start and at teardown** (`driver.SweepSandboxes`: `sandbox list -q`,
-  then `sandbox remove --force --yes` per name). The start sweep runs before the prebuild and the parallel
-  subtests, so a reused root never carries a previous run's stopped-but-persisted VM into this run, where
-  `EnsureProjectVM` would restart it (`started existing project VM`) and repay the whole start cost; the
-  teardown sweep stops a failed harness leaking a VM that points at a home the suite is about to delete. Task
-  sandboxes are listed separately (`sandbox list -q --label org.agents-sandbox.type=task`), because the default
-  listing suppresses them and a prefill, copy, or edit task mounts the volumes it touches; the start sweep
-  destroys task leftovers too, so a killed prefill cannot pin a volume across runs. Both sweeps are best-effort
+- the suite **sweeps the root's sandboxes at start and at teardown** (`driver.SweepSandboxes`:
+  `sandbox list -q --include-tasks`, then `sandbox remove --force --yes` per name). The start sweep runs before the
+  prebuild and the parallel subtests, so a reused root never carries a previous run's stopped-but-persisted VM into
+  this run, where `EnsureProjectVM` would restart it (`started existing project VM`) and repay the whole start
+  cost; the teardown sweep stops a failed harness leaking a VM that points at a home the suite is about to delete.
+  Task sandboxes are listed with the rest through that one flag, because the default listing suppresses them and a
+  prefill, copy, or edit task mounts the volumes it touches; the flag is what makes the sweep independent of how a
+  task sandbox is labelled, so one generation's unlabelled `agents-sandbox-task-*` name is covered as well as a
+  labelled one. The start sweep destroys task leftovers too (each with `sandbox remove --force --yes`, the force
+  being what allows a task name), so a killed prefill cannot pin a volume across runs. Both sweeps are best-effort
   — a `list` or `remove` failure is logged, never fatal — because a sandbox mid create/cleanup can make `list`
   itself fail. The sweep also reports whether it listed every project and task sandbox and left neither, which
   the budget reset requires (see Reclaimed root);
@@ -435,7 +437,9 @@ sandbox's named mounts (`sandbox inspect <name> --format json`), and removes eac
 with `volume remove --force --yes`. `--force` is required because the child's state root is only one of the
 state roots the sweep unions, so the sweep's keep set, not the CLI's own reference check, is the authority. A
 state that cannot be read or parsed aborts the sweep with nothing removed: an unreadable state cannot prove a
-volume unreferenced. A removal or listing failure is logged and retried by the next sweep.
+volume unreferenced, and neither can a symlink under a state root or a `runs/` entry that is one — the walk and the
+enumeration do not follow a link and could hide references behind it. A removal or listing failure is logged and
+retried by the next sweep.
 
 **The budget.** `AGENTS_SANDBOX_MSB_DISK_BUDGET` (a human size such as `20G`; the caching `make` targets set it,
 unset disables the reset) caps a reused root. At suite start, after the start sandbox sweep has listed no sandbox
@@ -443,8 +447,11 @@ of either kind, the suite measures the root's apparent size without following sy
 the suite's msb home (`<root>/data/agents-sandbox/msb`) and every persistent state root (`<root>/runs/*/state`,
 `<root>/state`) in one step, logs the reclaimed size, and continues; the prebuild reinstalls the runtime and
 reloads the images, so the run is cold. The project dirs, the compiled launcher, `tmp/`, and each run's home tree
-apart from its `state/` stay. The reset requires the sweep's confirmation: a start sweep that could not list a
-kind, or that left one behind, skips the reset, because a killed suite's VM can still be running against the
+apart from its `state/` stay. A removal path that resolves outside the root — through a symlinked `runs/` or
+`data/` under it — is refused and logged instead of followed, so the reset never deletes outside the tree it
+measures; a path that does not exist needs no removal. The reset counts as done only when every path is gone, and
+only then may the caller skip the volume sweep. It requires the sweep's confirmation: a start sweep that could not
+list a kind, or that left one behind, skips the reset, because a killed suite's VM can still be running against the
 home the reset would delete. It also skips when the retained data alone is at or over the budget, since removing
 the cache could not bring the root under it. The budget bounds the cache, not the whole root; a budget above the
 startup suite's steady state (the runtime, the whole runner-image set, and the per-agent volumes) avoids a reset
@@ -467,7 +474,8 @@ that cannot run the suite never pays for it.
 
 **Teardown.** A clean quit lets the launcher stop its VM. A `t.Cleanup` best-effort destroys any sandbox left in
 the isolated home before the temp root is removed, so a failed subtest cannot leak a VM pointing at a deleted
-home; it lists with `sandbox list -q` and removes each name with `sandbox remove --force --yes` (`--yes` is
+home; it lists with `sandbox list -q --include-tasks` and removes each name with
+`sandbox remove --force --yes` (`--yes` is
 required, or the non-interactive remove blocks on its confirmation). A freshly created temp root's removal is
 registered as soon as the root is created, so a skip (the docker preflight) or a failed launcher build removes
 it too; a reused root (`AGENTS_SANDBOX_SMOKE_ROOT`) is kept. A fresh root's cleanup also removes the runner-image

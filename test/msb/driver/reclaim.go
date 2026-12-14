@@ -55,8 +55,10 @@ func DiskBudget() (uint64, bool) {
 // remains — a killed suite's VM can still be running against the home the reset
 // would delete. The retained project dirs, the compiled launcher, tmp/, and each
 // run's home apart from its state stay. It reports whether it reset, so the
-// caller can skip the now-empty volume sweep. Best-effort: a measurement or
-// removal failure is logged, never fatal.
+// caller can skip the now-empty volume sweep, and reports a reset only when every
+// removal path is gone: a partial reset leaves volumes behind the volume sweep
+// still has to consider. Best-effort otherwise: a measurement or removal failure
+// is logged, never fatal.
 func EnforceDiskBudget(tb TB, root string, sandboxesSwept bool) bool {
 	// gomutants:disable-next-line STATEMENT_REMOVE reason="Helper only shifts the location a cleanup log reports; no behaviour depends on it"
 	tb.Helper()
@@ -91,7 +93,17 @@ func EnforceDiskBudget(tb TB, root string, sandboxesSwept bool) bool {
 		)
 		return false
 	}
-	reclaimed := resetReusedRootCaches(tb, root)
+	reclaimed, complete := resetReusedRootCaches(tb, root)
+	if !complete {
+		tb.Logf(
+			"budget: %s under %s exceeded the %s budget; the cache reset removed %s of it but not every path, so the volume sweep still runs",
+			humanize.FormatBytes(total),
+			root,
+			humanize.FormatBytes(budget),
+			humanize.FormatBytes(reclaimed),
+		)
+		return false
+	}
 	tb.Logf(
 		"budget: %s under %s exceeded the %s budget; reset the cache and state (%s reclaimed), so this run is cold",
 		humanize.FormatBytes(total),
@@ -190,7 +202,10 @@ func persistentStateRoots(root string) ([]string, error) {
 
 // persistentStateHomes returns the XDG state homes under root: the root state
 // home and one per harness run under runs/. These are the paths a cache reset
-// removes, so no state outlives the volumes and image data it names.
+// removes, so no state outlives the volumes and image data it names. A runs entry
+// that is a symlink is an error rather than a skipped home: its state root would
+// otherwise never enter the keep set the volume sweep protects, and the reset
+// could not name it either.
 func persistentStateHomes(root string) ([]string, error) {
 	stateHomes := []string{filepath.Join(root, stateDirName)}
 	entries, err := os.ReadDir(filepath.Join(root, runsDirName))
@@ -198,6 +213,9 @@ func persistentStateHomes(root string) ([]string, error) {
 		return nil, fmt.Errorf("read run homes under %s: %w", root, err)
 	}
 	for _, entry := range entries {
+		if entry.Type()&fs.ModeSymlink != 0 {
+			return nil, fmt.Errorf("run home %s under %s is a symlink", entry.Name(), root)
+		}
 		if entry.IsDir() {
 			stateHomes = append(stateHomes, filepath.Join(root, runsDirName, entry.Name(), stateDirName))
 		}
@@ -208,16 +226,25 @@ func persistentStateHomes(root string) ([]string, error) {
 // collectStateVolumeReferences adds the home volume names one state root's
 // documents refer to. The launcher-global root state is a direct child; project
 // states sit at <slug>/state.yaml or <slug>/<agent>/state.yaml. A missing state
-// root contributes nothing; an unreadable or unparsable document is an error.
+// root contributes nothing; an unreadable or unparsable document is an error, and
+// so is a symlink anywhere under the root, because the walk does not follow one
+// and would silently drop the references behind it.
 func collectStateVolumeReferences(stateRoot string, references map[string]struct{}) error {
-	if _, err := os.Stat(stateRoot); errors.Is(err, fs.ErrNotExist) {
+	info, err := os.Lstat(stateRoot)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return fmt.Errorf("inspect state root %s: %w", stateRoot, err)
 	}
-	err := filepath.WalkDir(stateRoot, func(path string, entry fs.DirEntry, err error) error {
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("inspect state root %s: it is a symlink", stateRoot)
+	}
+	err = filepath.WalkDir(stateRoot, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a symlink", path)
 		}
 		if entry.IsDir() || entry.Name() != stateDocumentName {
 			return nil
@@ -291,9 +318,9 @@ func collectAdoptedVolumes(path string, document []byte, references map[string]s
 }
 
 // mountedVolumeNames returns the named volumes every remaining sandbox mounts,
-// at any guest path: /home/dev for a project VM, /mnt/home for a volume prefill,
-// /src or /dst for a copy or edit. A listing or inspection failure is an error,
-// because the sweep cannot then prove a volume unmounted.
+// task sandboxes included, at any guest path: /home/dev for a project VM, /mnt/home
+// for a volume prefill, /src or /dst for a copy or edit. A listing or inspection
+// failure is an error, because the sweep cannot then prove a volume unmounted.
 func mountedVolumeNames(root, binary string) (map[string]struct{}, error) {
 	names, err := listEverySandboxName(root, binary)
 	if err != nil {
@@ -374,29 +401,61 @@ func removeVolume(root, binary, name string) error {
 }
 
 // resetReusedRootCaches removes the msb home and every persistent state home,
-// returning the apparent size before removal. It logs each failure and keeps
-// going, so one unremovable path does not spare the rest.
-func resetReusedRootCaches(tb TB, root string) uint64 {
+// returning the apparent size before removal and whether the removal is complete:
+// false when a path it cannot enumerate or resolve is left behind, or one removal
+// failed. It logs each failure and keeps going, so one unremovable path does not
+// spare the rest. A path that resolves outside root — a symlinked runs/ or data/
+// under it — is refused rather than followed, so the reset never deletes outside
+// the tree it measures.
+func resetReusedRootCaches(tb TB, root string) (reclaimed uint64, complete bool) {
 	// gomutants:disable-next-line STATEMENT_REMOVE reason="Helper only shifts the location a cleanup log reports; no behaviour depends on it"
 	tb.Helper()
 
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		tb.Logf("budget: resolve %s: %v", root, err)
+		return 0, false
+	}
 	stateHomes, err := persistentStateHomes(root)
 	if err != nil {
 		tb.Logf("budget: %v", err)
 	}
-	var reclaimed uint64
+	complete = err == nil
 	for _, path := range append([]string{MsbHomeUnderRoot(root)}, stateHomes...) {
 		size, sizeErr := apparentTreeSize(path)
 		if sizeErr != nil {
 			tb.Logf("budget: measure %s: %v", path, sizeErr)
 		}
-		if removeErr := os.RemoveAll(path); removeErr != nil {
-			tb.Logf("budget: remove %s: %v", path, removeErr)
+		if resetErr := removeWithinRoot(canonicalRoot, path); resetErr != nil {
+			tb.Logf("budget: remove %s: %v", path, resetErr)
+			complete = false
 			continue
 		}
 		reclaimed += size
 	}
-	return reclaimed
+	return reclaimed, complete
+}
+
+// removeWithinRoot removes path when it resolves inside root. A path that does
+// not exist needs no removal; a path that cannot be resolved, or that resolves
+// outside root through a symlinked ancestor, is an error and is left alone, so
+// os.RemoveAll cannot follow a link out of the tree the budget measured.
+func removeWithinRoot(root, path string) error {
+	resolved, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	relative, err := filepath.Rel(root, resolved)
+	if err != nil {
+		return err
+	}
+	if !filepath.IsLocal(relative) {
+		return fmt.Errorf("resolves outside %s, to %s", root, resolved)
+	}
+	return os.RemoveAll(path)
 }
 
 // retainedTreeSize returns the apparent size of the data a cache reset keeps:

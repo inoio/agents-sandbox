@@ -597,7 +597,7 @@ func TestSweepSandboxesReportsAFailedStartListing(t *testing.T) {
 	binary := writeFakeLauncher(t, `#!/bin/sh
 printf '%s\n' "$*" >> '`+log+`'
 case "$*" in
-"sandbox list -q")
+"sandbox list -q --include-tasks")
   if [ -e '`+failedOnce+`' ]; then exit 0; fi
   : > '`+failedOnce+`'
   printf 'sandbox-list-broke\n' >&2
@@ -626,7 +626,7 @@ func TestSweepSandboxesStopsAfterAFailedRemoval(t *testing.T) {
 	binary := writeFakeLauncher(t, `#!/bin/sh
 printf '%s\n' "$*" >> '`+log+`'
 case "$*" in
-"sandbox list -q")
+"sandbox list -q --include-tasks")
   printf 'project-1\n'
   ;;
 "sandbox remove --force --yes project-1")
@@ -648,10 +648,10 @@ exit 0
 	if strings.Contains(logs, "sandboxes remain") {
 		t.Errorf("logs = %q, want no verification listing after a failed removal", recorder.logs)
 	}
-	// A start round lists both sandbox kinds; running the verification round too
-	// would double the count.
-	if listings := callArgs(readCalls(t, log), "sandbox list"); len(listings) != 2 {
-		t.Errorf("listing calls = %v, want only the start round's two listings", listings)
+	// The start round lists once; running the verification round too would
+	// double the count.
+	if listings := callArgs(readCalls(t, log), "sandbox list"); len(listings) != 1 {
+		t.Errorf("listing calls = %v, want only the start round's listing", listings)
 	}
 }
 
@@ -665,7 +665,7 @@ func TestSweepSandboxesReportsAFailedVerificationListing(t *testing.T) {
 	binary := writeFakeLauncher(t, `#!/bin/sh
 printf '%s\n' "$*" >> '`+log+`'
 case "$*" in
-"sandbox list -q")
+"sandbox list -q --include-tasks")
   if [ -e '`+listedOnce+`' ]; then
     printf 'verify-list-broke\n' >&2
     exit 5
@@ -686,56 +686,29 @@ exit 0
 	}
 }
 
-// TestSweepSandboxesDestroysProjectAndTaskSandboxes pins that the sweep covers
-// both kinds, including the task sandboxes the default listing suppresses, and
-// reports a clean root only once neither remains.
+// TestSweepSandboxesDestroysProjectAndTaskSandboxes pins the listing's reach: the
+// single `--include-tasks` listing returns the project VM and the task names a
+// sweep must not miss — a type-labelled worker, a legacy-marker-only one, and a
+// pre-label one with no labels at all — and the sweep removes all of them before
+// reporting the root idle. The listing does not classify by label, so naming them
+// is all the fixture has to do.
 func TestSweepSandboxesDestroysProjectAndTaskSandboxes(t *testing.T) {
+	const (
+		project    = "proj-1mjusbm3wikhb0-opencode"
+		typedTask  = "prefill-1mjusbm3wikhb0-opencode-1729000000000000000"
+		legacyTask = "legacy-1mjusbm3wikhb0-pi-1729000000000000000"
+		plainTask  = "unlabelled-1mjusbm3wikhb0-codex-1729000000000000000"
+	)
 	root := t.TempDir()
 	log := filepath.Join(t.TempDir(), "calls")
 	removedMarker := filepath.Join(t.TempDir(), "removed")
 	binary := writeFakeLauncher(t, `#!/bin/sh
 printf '%s\n' "$*" >> '`+log+`'
 case "$*" in
-"sandbox list -q")
-  [ -e '`+removedMarker+`' ] || printf 'project-1\n'
+"sandbox list -q --include-tasks")
+  [ -e '`+removedMarker+`' ] || printf '`+project+`\n`+typedTask+`\n`+legacyTask+`\n`+plainTask+`\n'
   ;;
-"sandbox list -q --label org.agents-sandbox.type=task")
-  [ -e '`+removedMarker+`' ] || printf 'task-1\n'
-  ;;
-"sandbox remove --force --yes project-1"|"sandbox remove --force --yes task-1")
-  : > '`+removedMarker+`'
-  ;;
-esac
-`)
-
-	if clean := SweepSandboxes(t, root, binary, "test"); !clean {
-		t.Error("SweepSandboxes = false, want a clean sweep of both kinds")
-	}
-	calls := readCalls(t, log)
-	if removed := callArgs(calls, "sandbox remove"); !slices.Equal(removed, []string{
-		"--force --yes project-1", "--force --yes task-1",
-	}) {
-		t.Errorf("removed = %v, want project-1 and task-1", removed)
-	}
-}
-
-// TestSweepSandboxesRemovesEachSandboxOnceAcrossTheListings pins the dedupe: a
-// sandbox both listings return is removed once, and that repeat does not end the
-// second listing — the names after it still have to go.
-func TestSweepSandboxesRemovesEachSandboxOnceAcrossTheListings(t *testing.T) {
-	root := t.TempDir()
-	log := filepath.Join(t.TempDir(), "calls")
-	removedMarker := filepath.Join(t.TempDir(), "removed")
-	binary := writeFakeLauncher(t, `#!/bin/sh
-printf '%s\n' "$*" >> '`+log+`'
-case "$*" in
-"sandbox list -q")
-  [ -e '`+removedMarker+`' ] || printf 'project-1\n'
-  ;;
-"sandbox list -q --label org.agents-sandbox.type=task")
-  [ -e '`+removedMarker+`' ] || printf 'project-1\nproject-2\n'
-  ;;
-"sandbox remove"*)
+"sandbox remove --force --yes "*)
   : > '`+removedMarker+`'
   ;;
 esac
@@ -743,11 +716,72 @@ exit 0
 `)
 
 	if clean := SweepSandboxes(t, root, binary, "test"); !clean {
-		t.Fatal("SweepSandboxes = false, want a clean sweep")
+		t.Error("SweepSandboxes = false, want a clean sweep of every sandbox kind")
 	}
-	removed := callArgs(readCalls(t, log), "sandbox remove")
-	if want := []string{"--force --yes project-1", "--force --yes project-2"}; !slices.Equal(removed, want) {
+	want := []string{
+		"--force --yes " + project,
+		"--force --yes " + typedTask,
+		"--force --yes " + legacyTask,
+		"--force --yes " + plainTask,
+	}
+	if removed := callArgs(readCalls(t, log), "sandbox remove"); !slices.Equal(removed, want) {
 		t.Errorf("removed = %v, want %v", removed, want)
+	}
+}
+
+// TestSweepSandboxesReportsALeftoverTaskSandbox pins the idle report: a task
+// sandbox the listing still returns after its removal keeps the root from being
+// reported idle, which is what withholds the budget reset.
+func TestSweepSandboxesReportsALeftoverTaskSandbox(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		removes   bool
+		wantClean bool
+	}{
+		{name: "removed", removes: true, wantClean: true},
+		{name: "left behind", removes: false, wantClean: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const task = "proj-1mjusbm3wikhb0-opencode-1729000000000000000"
+			root := t.TempDir()
+			log := filepath.Join(t.TempDir(), "calls")
+			goneMarker := filepath.Join(t.TempDir(), "gone")
+			removeBody := ":"
+			if test.removes {
+				removeBody = ": > '" + goneMarker + "'"
+			}
+			binary := writeFakeLauncher(t, `#!/bin/sh
+printf '%s\n' "$*" >> '`+log+`'
+case "$*" in
+"sandbox list -q --include-tasks")
+  [ -e '`+goneMarker+`' ] || printf '`+task+`\n'
+  ;;
+"sandbox remove --force --yes `+task+`")
+  `+removeBody+`
+  ;;
+esac
+exit 0
+`)
+
+			recorder := &recordingTB{TB: t}
+			if clean := SweepSandboxes(recorder, root, binary, "test"); clean != test.wantClean {
+				t.Errorf("SweepSandboxes = %v, want %v (logs: %q)", clean, test.wantClean, recorder.logs)
+			}
+			if removed := callArgs(readCalls(t, log), "sandbox remove"); !slices.Equal(removed, []string{
+				"--force --yes " + task,
+			}) {
+				t.Errorf("removed = %v, want the task sandbox", removed)
+			}
+			logs := strings.Join(recorder.logs, "\n")
+			wantRemain := !test.removes
+			if wantRemain != strings.Contains(logs, "sandboxes remain after the sweep: "+task) {
+				t.Errorf(
+					"logs = %q, want the surviving task sandbox reported: %v",
+					recorder.logs,
+					wantRemain,
+				)
+			}
+		})
 	}
 }
 
@@ -758,7 +792,7 @@ func TestSweepSandboxesReportsAnUnconfirmedSweep(t *testing.T) {
 	root := t.TempDir()
 	binary := writeFakeLauncher(t, `#!/bin/sh
 case "$*" in
-"sandbox list -q")
+"sandbox list -q --include-tasks")
   printf 'project-1\n'
   ;;
 esac
@@ -777,7 +811,8 @@ exit 0
 
 // TestListEverySandboxNameReportsAListingFailure pins the derivation's error arm:
 // a listing that cannot run fails the whole derivation rather than yielding a
-// partial set of names the sweep would treat as complete.
+// partial set of names the sweep would treat as complete, and the launcher's own
+// stderr is reported.
 func TestListEverySandboxNameReportsAListingFailure(t *testing.T) {
 	binary := writeFakeLauncher(t, `#!/bin/sh
 printf 'sandbox-list-broke\n' >&2
@@ -787,20 +822,6 @@ exit 3
 	names, err := listEverySandboxName(t.TempDir(), binary)
 	if err == nil || !strings.Contains(err.Error(), "sandbox-list-broke") {
 		t.Fatalf("listEverySandboxName = (%v, %v), want the listing failure", names, err)
-	}
-}
-
-// TestListSandboxNamesReportsALauncherFailure pins the pass-through: a launcher
-// that cannot list is reported with its own stderr, not as an empty listing.
-func TestListSandboxNamesReportsALauncherFailure(t *testing.T) {
-	binary := writeFakeLauncher(t, `#!/bin/sh
-printf 'sandbox-list-broke\n' >&2
-exit 3
-`)
-
-	names, err := listSandboxNames(t.TempDir(), binary, "")
-	if err == nil || !strings.Contains(err.Error(), "sandbox-list-broke") {
-		t.Fatalf("listSandboxNames = (%v, %v), want the launcher failure", names, err)
 	}
 }
 

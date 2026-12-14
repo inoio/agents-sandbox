@@ -198,6 +198,7 @@ func TestSurfaceSweep(t *testing.T) {
 		assertStatus(t, result, 0)
 		log := readText(t, h.asbLog)
 		for _, needle := range []string{
+			"sandbox list -q --include-tasks",
 			"sandbox remove --force --yes sandbox-a",
 			"sandbox remove --force --yes sandbox-b",
 			"volume remove --force --yes vol-a",
@@ -422,7 +423,8 @@ printf '%s|%s|%s\n' "${AGENTS_SANDBOX_NETWORK_PROFILE-unset}" "${OPENCODE_SANDBO
 // surfaceSweepAsbHandler serves the fake launcher `asb`. It logs each invocation
 // with the HOME/XDG_DATA_HOME the script sourced (so a case can prove the sweep
 // runs against the isolated data home, not the real one), then emulates
-// `sandbox list -q`, `volume list -q`, and the removals from the knobs above.
+// `sandbox list -q --include-tasks`, `volume list -q`, and the removals from the
+// knobs above.
 func surfaceSweepAsbHandler(args []string) (string, string, int) {
 	if logPath := envOption(surfaceSweepAsbLogEnv); logPath != "" {
 		if err := appendLine(logPath, "home="+envOption("HOME")+" xdg_data="+envOption("XDG_DATA_HOME")); err != nil {
@@ -433,7 +435,7 @@ func surfaceSweepAsbHandler(args []string) (string, string, int) {
 		}
 	}
 	switch strings.Join(args, " ") {
-	case "sandbox list -q":
+	case "sandbox list -q --include-tasks":
 		if envOption(surfaceSweepAsbFailSandboxList) != "" {
 			return "", "", 1
 		}

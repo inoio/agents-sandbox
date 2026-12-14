@@ -137,9 +137,9 @@ func TestListSandboxesLabelsForwarded(t *testing.T) {
 	}
 }
 
-// TestListSandboxesHidesTaskSandboxesBothSchemes pins that task sandboxes are
-// left out whichever naming scheme or label marks them, and that the filter
-// skips them rather than stopping: the project VM is listed after them.
+// TestListSandboxesHidesTaskSandboxesBothSchemes pins that a task sandbox is left
+// out of the default listing whichever naming scheme or label marks it, and that
+// the filter skips them rather than stopping: the project VM is listed after them.
 func TestListSandboxesHidesTaskSandboxesBothSchemes(t *testing.T) {
 	mock := &msbtest.MockMsbClient{}
 	mock.Sandboxes = []msb.SandboxHandle{
@@ -166,66 +166,28 @@ func TestListSandboxesHidesTaskSandboxesBothSchemes(t *testing.T) {
 	}
 }
 
-// TestListSandboxesIncludesTasksUnderAnExplicitTypeFilter pins the escape hatch
-// a task sweep needs: the default listing suppresses task sandboxes, but a label
-// filter naming the task type asks for them, so a caller can enumerate the
-// prefill/copy/edit workers that pin a volume.
-func TestListSandboxesIncludesTasksUnderAnExplicitTypeFilter(t *testing.T) {
-	sandbox := func(name, sandboxType string) msb.SandboxHandle {
-		return &msbtest.MockSandboxHandle{
-			Name_:   name,
+// TestListSandboxesIncludesTasksWhenAsked pins the sweep's escape hatch: a
+// sandbox whose only task signal is its name — the unlabelled shape an older
+// generation created — is listed on request, so a maintenance sweep can enumerate
+// every sandbox that pins a volume.
+func TestListSandboxesIncludesTasksWhenAsked(t *testing.T) {
+	mock := &msbtest.MockMsbClient{}
+	mock.Sandboxes = []msb.SandboxHandle{
+		&msbtest.MockSandboxHandle{
+			Name_:   "agents-sandbox-task-proj-opencode-1729000000000000000",
 			Status_: msb.SandboxStatusRunning,
-			Cfg: &msb.SandboxConfig{
-				Labels: map[string]string{naming.LabelSlug: "proj", naming.LabelType: sandboxType},
-			},
-		}
-	}
-	sandboxes := []msb.SandboxHandle{
-		sandbox("proj-1mjusbm3wikhb0-opencode", naming.SandboxTypeProject),
-		sandbox("proj-1mjusbm3wikhb0-opencode-task", naming.SandboxTypeTask),
-	}
-	mock := &msbtest.MockMsbClient{
-		ListSandboxesFn: func(_ context.Context, labels map[string]string) ([]msb.SandboxHandle, error) {
-			var matched []msb.SandboxHandle
-			for _, handle := range sandboxes {
-				cfg, _ := handle.Config()
-				if labelsMatch(cfg.Labels, labels) {
-					matched = append(matched, handle)
-				}
-			}
-			return matched, nil
 		},
+		&msbtest.MockSandboxHandle{Name_: "proj-1mjusbm3wikhb0-opencode", Status_: msb.SandboxStatusRunning},
 	}
 	msbtest.WithMsbMock(t, mock)
 
-	listed, err := ListSandboxes(context.Background(), ListOption{})
+	infos, err := ListSandboxes(context.Background(), ListOption{IncludeTasks: true})
 	if err != nil {
-		t.Fatalf("ListSandboxes default: %v", err)
+		t.Fatalf("ListSandboxes: %v", err)
 	}
-	if len(listed) != 1 || listed[0].Name != "proj-1mjusbm3wikhb0-opencode" {
-		t.Errorf("default listing = %+v, want only the project VM", listed)
+	if len(infos) != 2 || infos[0].Name != "agents-sandbox-task-proj-opencode-1729000000000000000" {
+		t.Errorf("include-tasks listing = %+v, want the pre-label task sandbox too", infos)
 	}
-
-	tasks, err := ListSandboxes(context.Background(), ListOption{
-		Labels: map[string]string{naming.LabelType: naming.SandboxTypeTask},
-	})
-	if err != nil {
-		t.Fatalf("ListSandboxes task filter: %v", err)
-	}
-	if len(tasks) != 1 || tasks[0].Name != "proj-1mjusbm3wikhb0-opencode-task" {
-		t.Errorf("task-filtered listing = %+v, want only the task sandbox", tasks)
-	}
-}
-
-// labelsMatch reports whether every wanted label is present on the object, the
-// filter the microsandbox runtime applies server-side.
-func labelsMatch(have, want map[string]string) bool {
-	for key, value := range want {
-		if have[key] != value {
-			return false
-		}
-	}
-	return true
 }
 
 // TestListSandboxesWrapsListError pins the list-error wrap: the SDK's cause is

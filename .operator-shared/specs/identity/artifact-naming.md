@@ -134,7 +134,8 @@ both shapes).
 - A project with a legacy home volume, legacy msb image ref and legacy project VM: the volume is still listed and
   resolved, the image is reused (no reimport) while its content matches, and the VM is reused (no rebuild); once the
   VM is recreated it comes back under the new name.
-- `volume list` / `sandbox list` / `image list` show both schemes; task sandboxes never appear in `sandbox list`.
+- `volume list` / `sandbox list` / `image list` show both schemes; task sandboxes stay out of the default
+  `sandbox list` and appear only with `--include-tasks`.
 - `pruning` reclaims legacy-named task sandboxes and surplus refs, and keeps the refs a live project VM holds plus its
   variants used within the prune age. A leftover stopped task sandbox never makes its live project's image or
   unrecorded home volume prunable.

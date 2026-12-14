@@ -17,7 +17,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
-	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -463,11 +462,11 @@ func BuildProjectImage(root, binary, projectDir, agentName string, docker bool) 
 // before it may delete the home a running VM is using. It logs failures and
 // never fails the test.
 //
-// Task sandboxes are listed separately because the default listing suppresses
-// them; a prefill, copy, or edit task mounts the volumes it touches, so leaving
-// it out would let the volume sweep remove a live one. Destroying task
-// leftovers at start also stops a killed prefill from pinning a volume across
-// runs.
+// Task sandboxes are listed with the project VMs through `--include-tasks`,
+// because the default listing suppresses them; a prefill, copy, or edit task
+// mounts the volumes it touches, so leaving it out would let the volume sweep
+// remove a live one. Destroying task leftovers at start also stops a killed
+// prefill from pinning a volume across runs.
 func SweepSandboxes(tb TB, root, binary, when string) bool {
 	tb.Helper()
 
@@ -501,14 +500,8 @@ func SweepSandboxes(tb TB, root, binary, when string) bool {
 	return true
 }
 
-// sandboxListingFilters names the two sandbox kinds a sweep covers and the label
-// filter that selects each. The empty filter is the default listing, which
-// suppresses task sandboxes; the task filter must select them explicitly for
-// `sandbox list` to return them.
-var sandboxListingFilters = []string{"", naming.LabelType + "=" + naming.SandboxTypeTask}
-
-// listEverySandboxNameWithLog returns every project and task sandbox name,
-// logging a listing failure and reporting it as not listed.
+// listEverySandboxNameWithLog returns every sandbox name, logging a listing
+// failure and reporting it as not listed.
 func listEverySandboxNameWithLog(tb TB, root, binary, when string) ([]string, bool) {
 	// gomutants:disable-next-line STATEMENT_REMOVE reason="Helper only shifts the location a listing failure reports; no behaviour depends on it"
 	tb.Helper()
@@ -521,35 +514,11 @@ func listEverySandboxNameWithLog(tb TB, root, binary, when string) ([]string, bo
 	return names, true
 }
 
-// listEverySandboxName returns every project and task sandbox name, without
-// duplicates: a legacy task sandbox can match both listings.
+// listEverySandboxName returns every sandbox name in the isolated home, task
+// sandboxes included whatever names or labels identify them: the default listing
+// hides a task sandbox, so a sweep would otherwise miss one that pins a volume.
 func listEverySandboxName(root, binary string) ([]string, error) {
-	var names []string
-	seen := map[string]struct{}{}
-	for _, filter := range sandboxListingFilters {
-		listed, err := listSandboxNames(root, binary, filter)
-		if err != nil {
-			return nil, err
-		}
-		for _, name := range listed {
-			if _, duplicate := seen[name]; duplicate {
-				continue
-			}
-			seen[name] = struct{}{}
-			names = append(names, name)
-		}
-	}
-	return names, nil
-}
-
-// listSandboxNames lists the sandbox names a label filter selects; an empty
-// filter is the default listing.
-func listSandboxNames(root, binary, labelFilter string) ([]string, error) {
-	args := []string{"sandbox", "list", "-q"}
-	if labelFilter != "" {
-		args = append(args, "--label", labelFilter)
-	}
-	out, err := launcherOutput(root, binary, args...)
+	out, err := launcherOutput(root, binary, "sandbox", "list", "-q", "--include-tasks")
 	if err != nil {
 		return nil, err
 	}

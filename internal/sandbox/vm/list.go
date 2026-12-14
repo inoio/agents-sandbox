@@ -34,6 +34,9 @@ type ListOption struct {
 	Limit       *uint32
 	RunningOnly bool
 	StoppedOnly bool
+	// IncludeTasks also lists the prefill, copy, and edit task sandboxes, which
+	// the default listing hides so a project view stays readable.
+	IncludeTasks bool
 }
 
 // FormatTime renders a timestamp as YYYY-MM-DD HH:MM:SS in the time's own
@@ -43,7 +46,9 @@ func FormatTime(t time.Time) string {
 }
 
 // ListSandboxes returns a list of sandbox VMs for the current host, filtered
-// by opt.
+// by opt. A task sandbox is listed only when opt asks for it, whoever created it
+// and whatever labels it carries: identity falls back to the name, so an old
+// unlabelled task cannot slip into a project view.
 func ListSandboxes(ctx context.Context, opt ListOption) ([]Info, error) {
 	handles, err := msb.Get().ListSandboxes(ctx, opt.Labels)
 	if err != nil {
@@ -58,7 +63,7 @@ func ListSandboxes(ctx context.Context, opt ListOption) ([]Info, error) {
 		if cfg != nil {
 			labels = cfg.Labels
 		}
-		if naming.SandboxIdentity(name, labels).Task && !opt.wantsTaskSandboxes() {
+		if naming.SandboxIdentity(name, labels).Task && !opt.IncludeTasks {
 			continue
 		}
 		status := h.Status()
@@ -81,15 +86,6 @@ func ListSandboxes(ctx context.Context, opt ListOption) ([]Info, error) {
 		result = result[:*opt.Limit]
 	}
 	return result, nil
-}
-
-// wantsTaskSandboxes reports whether the caller explicitly asked for task
-// sandboxes. The default listing suppresses them so a project view is not
-// crowded by prefill/copy/edit workers; a label filter naming the task type is
-// an explicit request for them, which a maintenance sweep needs to enumerate
-// every sandbox that can pin a volume.
-func (opt ListOption) wantsTaskSandboxes() bool {
-	return opt.Labels[naming.LabelType] == naming.SandboxTypeTask
 }
 
 // statusMatchesFilter reports whether a sandbox status passes the running/

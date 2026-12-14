@@ -203,11 +203,12 @@ func buildDoctorCmd(ui termio.Logger) *cobra.Command {
 
 func buildListCmd(ui termio.UI) *cobra.Command {
 	var (
-		labelsStr []string
-		limit     uint32
-		running   bool
-		stopped   bool
-		format    string
+		labelsStr    []string
+		limit        uint32
+		running      bool
+		stopped      bool
+		includeTasks bool
+		format       string
 	)
 	cmd := &cobra.Command{
 		Use:     cmdList,
@@ -231,10 +232,11 @@ func buildListCmd(ui termio.UI) *cobra.Command {
 				lim = &limit
 			}
 			opt := sandbox.ListOption{
-				Labels:      labels,
-				Limit:       lim,
-				RunningOnly: running,
-				StoppedOnly: stopped,
+				Labels:       labels,
+				Limit:        lim,
+				RunningOnly:  running,
+				StoppedOnly:  stopped,
+				IncludeTasks: includeTasks,
 			}
 			sandboxes, err := sandbox.ListSandboxes(cmd.Context(), opt)
 			if err != nil {
@@ -245,6 +247,8 @@ func buildListCmd(ui termio.UI) *cobra.Command {
 	}
 	cmd.Flags().
 		StringArrayVar(&labelsStr, flagLabel, nil, "Only show sandboxes carrying this label KEY=VALUE (repeatable, all must match)")
+	cmd.Flags().BoolVar(&includeTasks, flagIncludeTasks, false,
+		"Also list prefill/copy/edit task sandboxes, which the default listing hides")
 	cmd.Flags().Uint32Var(&limit, flagLimit, 0, "Limit the number of sandboxes shown")
 	cmd.Flags().BoolVar(&running, flagRunning, false, "Show only running sandboxes")
 	cmd.Flags().BoolVar(&stopped, flagStopped, false, "Show only stopped sandboxes")
@@ -536,12 +540,13 @@ func buildSandboxCmd(ui termio.UI) *cobra.Command {
 }
 
 // buildSandboxRemoveCmd builds `sandbox remove [name]`, which removes a project
-// VM by name. It refuses a running VM unless --force is set (which stops it
-// first); the persisted project state is left intact so the next run reuses the
-// recorded home volume. With --purge it removes the whole project instead: the
-// name (a project slug or a <slug>-<agent> key) is optional and defaults to the
-// current checkout, and the shared purge engine removes the project's VMs, home
-// volumes, runner images, state and claims after a single confirmation.
+// VM by name, or a task sandbox when --force is set. It refuses a running VM
+// unless --force is set (which stops it first); the persisted project state is
+// left intact so the next run reuses the recorded home volume. With --purge it
+// removes the whole project instead: the name (a project slug or a
+// <slug>-<agent> key) is optional and defaults to the current checkout, and the
+// shared purge engine removes the project's VMs, home volumes, runner images,
+// state and claims after a single confirmation.
 func buildSandboxRemoveCmd(ui purgeUI) *cobra.Command {
 	var (
 		force bool
@@ -551,8 +556,9 @@ func buildSandboxRemoveCmd(ui purgeUI) *cobra.Command {
 		Use:     cmdRemove + " [name]",
 		Aliases: cmdRemoveAliases,
 		Args:    sandboxRemoveArgs,
-		Short:   "Remove a project sandbox VM by name",
-		Long: "Remove an agents-sandbox project VM. Refuses a running VM unless --force is set, " +
+		Short:   "Remove a project sandbox VM by name, or a task sandbox with --force",
+		Long: "Remove an agents-sandbox project VM, or a task sandbox when --force is set. " +
+			"Refuses a running VM unless --force is set, " +
 			"which stops it first. The project's persisted state is left intact. Prompts unless --yes is set. " +
 			"With --purge the optional name is a project slug or a <slug>-<agent> key, defaulting to the " +
 			"current checkout, and the project's state, home volumes, runner images and sandboxes are removed too.",
@@ -567,7 +573,8 @@ func buildSandboxRemoveCmd(ui purgeUI) *cobra.Command {
 			return runProjectPurge(cmd, ui, cliout.ModeTable, false, force, target)
 		},
 	}
-	cmd.Flags().BoolVarP(&force, flagForce, flagForce[:1], false, "Remove a running VM (stopping it first)")
+	cmd.Flags().BoolVarP(&force, flagForce, flagForce[:1], false,
+		"Remove a running VM (stopping it first); required to remove a task sandbox")
 	cmd.Flags().BoolVar(&purge, flagPurge, false,
 		"Purge the project's artifacts (state, home volumes, runner images, sandboxes) instead of one VM")
 	return cmd

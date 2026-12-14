@@ -164,6 +164,101 @@ func TestCollectStateVolumeReferencesReportsAnUnreadableDocument(t *testing.T) {
 	}
 }
 
+// TestCollectStateVolumeReferencesRefusesASymlinkedStateRoot pins the root
+// guard: a state root that is a symlink is refused rather than walked, because
+// the walk does not follow it and would report the references behind it as absent.
+func TestCollectStateVolumeReferencesRefusesASymlinkedStateRoot(t *testing.T) {
+	outside := t.TempDir()
+	writeStateDocument(t, outside, filepath.Join("proj-a", stateDocumentName), "home_volume: vol-linked\n")
+	stateRoot := filepath.Join(t.TempDir(), launcherStateDirName)
+	if err := os.Symlink(outside, stateRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	references := map[string]struct{}{}
+	err := collectStateVolumeReferences(stateRoot, references)
+	if err == nil || !strings.Contains(err.Error(), "it is a symlink") {
+		t.Fatalf("collectStateVolumeReferences(linked root) = %v, want a refusal", err)
+	}
+	if len(references) != 0 {
+		t.Errorf("references = %v, want none from a refused state root", mapKeys(references))
+	}
+}
+
+// TestCollectStateVolumeReferencesRefusesASymlinkedSubdirectory pins the walk's
+// guard: a linked project directory is refused too, so the scan fails and the
+// sweep cannot mistake the references it hides for absent ones.
+func TestCollectStateVolumeReferencesRefusesASymlinkedSubdirectory(t *testing.T) {
+	outside := t.TempDir()
+	writeStateDocument(t, outside, stateDocumentName, "home_volume: vol-linked\n")
+	stateRoot := filepath.Join(t.TempDir(), launcherStateDirName)
+	if err := os.MkdirAll(filepath.Join(stateRoot, "proj-a"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	writeStateDocument(t, stateRoot, filepath.Join("proj-a", stateDocumentName), "home_volume: vol-direct\n")
+	if err := os.Symlink(outside, filepath.Join(stateRoot, "proj-b")); err != nil {
+		t.Fatal(err)
+	}
+
+	references := map[string]struct{}{}
+	err := collectStateVolumeReferences(stateRoot, references)
+	if err == nil || !strings.Contains(err.Error(), "is a symlink") {
+		t.Fatalf("collectStateVolumeReferences(linked subdir) = %v, want a refusal", err)
+	}
+}
+
+// TestVolumeReferencesFailsClosedOnASymlinkedStateRoot pins the sweep-level
+// consequence: a linked state root makes the keep set unprovable, so the sweep
+// removes nothing.
+func TestVolumeReferencesFailsClosedOnASymlinkedStateRoot(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	writeStateDocument(t, outside,
+		filepath.Join("proj-a", stateDocumentName), "home_volume: vol-linked\n")
+	if err := os.MkdirAll(filepath.Join(root, stateDirName), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, stateDirName, launcherStateDirName)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := volumeReferencesUnder(root); err == nil {
+		t.Fatal("volumeReferencesUnder accepted a symlinked state root")
+	}
+}
+
+// TestSweepVolumesFailsClosedOnASymlinkedRunHome pins the run-home arm: a runs
+// entry that is a symlink is not a state home the enumeration can name, so the
+// sweep cannot prove any volume unreferenced and removes none.
+func TestSweepVolumesFailsClosedOnASymlinkedRunHome(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, runsDirName), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, runsDirName, "opencode")); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(t.TempDir(), "calls")
+	binary := writeFakeLauncher(t, `#!/bin/sh
+printf '%s\n' "$*" >> '`+log+`'
+case "$1 $2" in
+"volume list")
+  printf '[{"name":"vol-orphan"}]\n'
+  ;;
+esac
+`)
+
+	recorder := &recordingTB{TB: t}
+	SweepVolumes(recorder, root, binary, "test")
+
+	if removed := callArgs(readCalls(t, log), "volume remove"); len(removed) != 0 {
+		t.Errorf("removed = %v, want nothing when a run home is a symlink", removed)
+	}
+	if len(recorder.logs) != 1 || !strings.Contains(recorder.logs[0], "is a symlink") {
+		t.Errorf("logs = %q, want one report of the symlinked run home", recorder.logs)
+	}
+}
+
 // TestCollectProjectVolumesPreservesTheParseCause pins the wrap: a project
 // state the sweep cannot parse must carry the parser's cause, not just its
 // message.
@@ -442,6 +537,37 @@ func TestEnforceDiskBudgetSkipsAnUnconfirmedSweep(t *testing.T) {
 	}
 }
 
+// TestEnforceDiskBudgetKeepsTheVolumeSweepAfterAPartialReset pins the reset's
+// completion gate: a state home that resolves outside the root is refused rather
+// than followed, the reset reports a partial removal, and it does not claim the
+// volume sweep can be skipped.
+func TestEnforceDiskBudgetKeepsTheVolumeSweepAfterAPartialReset(t *testing.T) {
+	t.Setenv(DiskBudgetEnv, "1M")
+	root := t.TempDir()
+	createFileOfSize(t, filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin"), 2<<20)
+	outside := t.TempDir()
+	createFileOfSize(t, filepath.Join(outside, "kept"), 8)
+	if err := os.MkdirAll(filepath.Join(root, runsDirName, "opencode"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, runsDirName, "opencode", stateDirName)); err != nil {
+		t.Fatal(err)
+	}
+
+	recorder := &recordingTB{TB: t}
+	if EnforceDiskBudget(recorder, root, true) {
+		t.Error("EnforceDiskBudget = true, want a partial reset to keep the volume sweep")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "kept")); err != nil {
+		t.Errorf("the reset deleted data outside the root: %v", err)
+	}
+	logs := strings.Join(recorder.logs, "\n")
+	if !strings.Contains(logs, "resolves outside") ||
+		!strings.Contains(logs, "the volume sweep still runs") {
+		t.Errorf("logs = %q, want the refused path and the partial reset reported", recorder.logs)
+	}
+}
+
 // TestEnforceDiskBudgetLeavesAnUnderBudgetRoot pins that a root inside its budget
 // is left untouched.
 func TestEnforceDiskBudgetLeavesAnUnderBudgetRoot(t *testing.T) {
@@ -581,7 +707,8 @@ func TestRetainedTreeSizeReportsAnUnmeasurableCachePath(t *testing.T) {
 }
 
 // TestResetReusedRootCachesSumsEveryRemovedPath pins the reclaimed total: each
-// removed cache path contributes its own size and the retained data is left out.
+// removed cache path contributes its own size, the retained data is left out, and
+// the reset reports itself complete.
 func TestResetReusedRootCachesSumsEveryRemovedPath(t *testing.T) {
 	root := t.TempDir()
 	createFileOfSize(t, filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin"), 4096)
@@ -594,8 +721,12 @@ func TestResetReusedRootCachesSumsEveryRemovedPath(t *testing.T) {
 	createFileOfSize(t, filepath.Join(root, "projects", "proj-a", "README.md"), 512)
 
 	recorder := &recordingTB{TB: t}
-	if reclaimed := resetReusedRootCaches(recorder, root); reclaimed != 4096+2048+1024 {
+	reclaimed, complete := resetReusedRootCaches(recorder, root)
+	if reclaimed != 4096+2048+1024 {
 		t.Errorf("reclaimed = %d, want %d", reclaimed, 4096+2048+1024)
+	}
+	if !complete {
+		t.Errorf("complete = false, want a fully removable cache reported complete (logs: %q)", recorder.logs)
 	}
 	if len(recorder.logs) != 0 {
 		t.Errorf("logs = %q, want none for a fully removable cache", recorder.logs)
@@ -606,8 +737,8 @@ func TestResetReusedRootCachesSumsEveryRemovedPath(t *testing.T) {
 }
 
 // TestResetReusedRootCachesReportsUnreadableRunHomes pins the best-effort
-// contract for the run-home derivation: the failure is reported, and the msb home
-// the reset could name is still removed.
+// contract for the run-home derivation: the failure is reported, the msb home the
+// reset could name is still removed, and the reset is not reported complete.
 func TestResetReusedRootCachesReportsUnreadableRunHomes(t *testing.T) {
 	root := t.TempDir()
 	createFileOfSize(t, filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin"), 4096)
@@ -616,8 +747,12 @@ func TestResetReusedRootCachesReportsUnreadableRunHomes(t *testing.T) {
 	}
 
 	recorder := &recordingTB{TB: t}
-	if reclaimed := resetReusedRootCaches(recorder, root); reclaimed != 4096 {
+	reclaimed, complete := resetReusedRootCaches(recorder, root)
+	if reclaimed != 4096 {
 		t.Errorf("reclaimed = %d, want the msb home's 4096 bytes", reclaimed)
+	}
+	if complete {
+		t.Error("complete = true, want a reset that could not enumerate the run homes reported incomplete")
 	}
 	if len(recorder.logs) != 1 || !strings.Contains(recorder.logs[0], "read run homes under "+root) {
 		t.Errorf("logs = %q, want one report of the unreadable run homes", recorder.logs)
@@ -627,9 +762,43 @@ func TestResetReusedRootCachesReportsUnreadableRunHomes(t *testing.T) {
 	}
 }
 
+// TestResetReusedRootCachesReportsASymlinkedRunHome pins the reset's side of the
+// same gap: a runs entry that is a symlink is reported instead of skipped, the
+// paths the reset can name still go, and the reset is not reported complete.
+func TestResetReusedRootCachesReportsASymlinkedRunHome(t *testing.T) {
+	root := t.TempDir()
+	createFileOfSize(t, filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin"), 4096)
+	linked := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, runsDirName), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(linked, filepath.Join(root, runsDirName, "opencode")); err != nil {
+		t.Fatal(err)
+	}
+
+	recorder := &recordingTB{TB: t}
+	reclaimed, complete := resetReusedRootCaches(recorder, root)
+	if reclaimed != 4096 {
+		t.Errorf("reclaimed = %d, want the msb home's 4096 bytes", reclaimed)
+	}
+	if complete {
+		t.Error("complete = true, want a reset that could not enumerate the run homes reported incomplete")
+	}
+	if len(recorder.logs) != 1 || !strings.Contains(recorder.logs[0], "is a symlink") {
+		t.Errorf("logs = %q, want one report of the symlinked run home", recorder.logs)
+	}
+	if _, err := os.Stat(filepath.Join(root, "data", "agents-sandbox", "msb")); !os.IsNotExist(err) {
+		t.Errorf("msb home survived the reset: %v", err)
+	}
+	if _, err := os.Stat(linked); err != nil {
+		t.Errorf("the reset removed the linked run home: %v", err)
+	}
+}
+
 // TestResetReusedRootCachesLogsAMeasureAndRemoveFailure pins the best-effort
 // contract: a path that can be neither measured nor removed is reported twice and
-// skipped, and the remaining cache paths still go.
+// skipped, the remaining cache paths still go, and the reset is not reported
+// complete.
 func TestResetReusedRootCachesLogsAMeasureAndRemoveFailure(t *testing.T) {
 	root := t.TempDir()
 	createFileOfSize(t, filepath.Join(root, "data", "agents-sandbox"), 16)
@@ -637,8 +806,12 @@ func TestResetReusedRootCachesLogsAMeasureAndRemoveFailure(t *testing.T) {
 	msbHome := MsbHomeUnderRoot(root)
 
 	recorder := &recordingTB{TB: t}
-	if reclaimed := resetReusedRootCaches(recorder, root); reclaimed != 8 {
+	reclaimed, complete := resetReusedRootCaches(recorder, root)
+	if reclaimed != 8 {
 		t.Errorf("reclaimed = %d, want the state home's 8 bytes after the skipped cache path", reclaimed)
+	}
+	if complete {
+		t.Error("complete = true, want a reset with a failed removal reported incomplete")
 	}
 	if len(recorder.logs) != 2 {
 		t.Fatalf("logs = %q, want one measure failure and one remove failure", recorder.logs)
@@ -651,6 +824,45 @@ func TestResetReusedRootCachesLogsAMeasureAndRemoveFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "state")); !os.IsNotExist(err) {
 		t.Errorf("state home survived the reset: %v", err)
+	}
+}
+
+// TestRemoveWithinRootRemovesOnlyInsideTheRoot pins the reset's containment
+// guard: a path that is already gone needs no removal and is no error, a path
+// under the root is removed, and a path that resolves outside it — through a
+// linked ancestor — is refused before anything is deleted.
+func TestRemoveWithinRootRemovesOnlyInsideTheRoot(t *testing.T) {
+	root := t.TempDir()
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createFileOfSize(t, filepath.Join(root, "state", stateDocumentName), 8)
+
+	if err := removeWithinRoot(canonicalRoot, filepath.Join(root, "absent")); err != nil {
+		t.Errorf("removeWithinRoot(missing) = %v, want no error", err)
+	}
+	if err := removeWithinRoot(canonicalRoot, filepath.Join(root, "state")); err != nil {
+		t.Fatalf("removeWithinRoot(inside) = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "state")); !os.IsNotExist(err) {
+		t.Errorf("an inside path survived: %v", err)
+	}
+
+	outside := t.TempDir()
+	createFileOfSize(t, filepath.Join(outside, "kept"), 8)
+	if err := os.MkdirAll(filepath.Join(root, runsDirName), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, runsDirName, "opencode")); err != nil {
+		t.Fatal(err)
+	}
+	err = removeWithinRoot(canonicalRoot, filepath.Join(root, runsDirName, "opencode"))
+	if err == nil || !strings.Contains(err.Error(), "resolves outside") {
+		t.Fatalf("removeWithinRoot(linked outside) = %v, want a refusal", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "kept")); err != nil {
+		t.Errorf("a linked-outside path was deleted: %v", err)
 	}
 }
 

@@ -113,15 +113,18 @@ func warmupSandboxRuntime(root, binary string, timeout time.Duration, logf func(
 	return true
 }
 
+// verifyNoSandboxes asserts the sweep's contract that no project or task sandbox
+// remains. It lists with --include-tasks, because the default listing hides the
+// task sandboxes and would let a leftover one pass the assertion.
 func verifyNoSandboxes(t *testing.T, root, binary, phase string) {
 	t.Helper()
-	list, cancelList := driver.BoundedLauncher(root, binary, "sandbox", "list", "-q")
+	list, cancelList := driver.BoundedLauncher(root, binary, "sandbox", "list", "-q", "--include-tasks")
 	var stderr bytes.Buffer
 	list.Stderr = &stderr
 	output, err := list.Output()
 	cancelList()
 	if err != nil {
-		t.Fatalf("%s: `sandbox list -q` failed: %v\n%s%s", phase, err, output, stderr.Bytes())
+		t.Fatalf("%s: `sandbox list -q --include-tasks` failed: %v\n%s%s", phase, err, output, stderr.Bytes())
 	}
 	if remaining := strings.TrimSpace(string(output)); remaining != "" {
 		t.Fatalf("%s: sandboxes remain:\n%s", phase, remaining)

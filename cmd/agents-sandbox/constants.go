@@ -81,6 +81,7 @@ const (
 	flagAgentVersion       = "agent-version"
 	flagChannel            = "channel"
 	flagLabel              = "label"
+	flagIncludeTasks       = "include-tasks"
 	flagLimit              = "limit"
 	flagRunning            = "running"
 	flagStopped            = "stopped"
