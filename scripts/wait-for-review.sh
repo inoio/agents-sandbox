@@ -49,12 +49,15 @@
 # read is over; the timeout is then reported and the wait exits 1. A child that
 # would start with nothing left still gets one second, the granularity of the
 # deadline, so a poll that begins at the boundary can finish rather than being
-# killed before it runs: the wait can therefore end up to about a second per
-# child of that last poll past TIMEOUT_SECONDS, plus a second of kill grace. The
-# bound is bash's own: macOS ships no `timeout` command. A canceled wait takes
-# the running child with it: TERM and INT stop its watchdog, end its process
-# group, and exit 143 (TERM) or 130 (INT), so a gate cannot outlive the waiter
-# that supervised it.
+# killed before it runs: a child can therefore take about two seconds past
+# TIMEOUT_SECONDS - its one-second floor plus a one-second kill grace - and a
+# last poll that ends in a pass runs five children (the head, the gate, and three
+# confirm-head reads), so the wait can run about ten seconds past it. The bound
+# is bash's own: macOS ships no `timeout` command. A canceled wait takes the
+# running child with it: TERM and INT to the wait's process group stop its
+# watchdog, end the child's process group, and end the wait - killed by the
+# signal as a supervisor sees it, or 143 (TERM) and 130 (INT) in a shell's `$?` -
+# so a gate cannot outlive the waiter that supervised it.
 #
 # The head is read before the gate and again, with retries, before a pass is
 # reported: a pass whose head cannot be re-read is not reported, and the wait
@@ -113,13 +116,10 @@ fi
 # not a valid octal literal, so the test would fail on every poll and an ordinary
 # no-review wait would never time out.
 timeout=$((10#$timeout))
-if [[ ! "$poll_seconds" =~ ^[0-9]+$ ]]; then
-  printf 'wait-for-review: WAIT_FOR_REVIEW_POLL_SECONDS must be whole seconds: %s\n' "$poll_seconds" >&2
+if [[ ! "$poll_seconds" =~ ^[1-9][0-9]*$ ]]; then
+  printf 'wait-for-review: WAIT_FOR_REVIEW_POLL_SECONDS must be a positive whole number of seconds: %s\n' "$poll_seconds" >&2
   exit 2
 fi
-# Same reason as the timeout: the poll is compared arithmetically when the sleep
-# is capped, where a leading zero is an invalid octal literal.
-poll_seconds=$((10#$poll_seconds))
 
 # The wait has one deadline, set before its first read, so the anchor reads are
 # inside the budget too.
@@ -195,14 +195,17 @@ watchdog() {
 # waiter and the watchdog, but the separately grouped child survives - and then
 # exits with the status the signal reports. It reads the child and watchdog that
 # run_bounded declares local, which is why only that function's traps call it.
+# Further signals are ignored, not cleared: the cleanup may spend the child's
+# one-second kill grace, and a second TERM landing here would kill this shell
+# with the watchdog already stopped, leaving the child's group with no deadline.
 cancel_bounded() {
   local exit_status="$1"
-  trap - TERM INT
-  if [[ -n "${watcher:-}" ]]; then
-    kill "$watcher" 2>/dev/null
-  fi
+  trap '' TERM INT
   if [[ -n "${child:-}" ]]; then
     end_group "$child"
+  fi
+  if [[ -n "${watcher:-}" ]]; then
+    kill "$watcher" 2>/dev/null
   fi
   exit "$exit_status"
 }

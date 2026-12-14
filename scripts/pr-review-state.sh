@@ -26,8 +26,9 @@
 # A discovered row shows `-`; `--no-gate` asks for the same for named PRs, and is
 # what the gate itself passes when it reads this script's snapshot.
 #
-# Every read goes through `gh api graphql`: the pull request metadata, the
-# statusCheckRollup contexts, and the reviewThreads pages. Both connections page
+# The snapshot's reads go through `gh api graphql`: the pull request metadata, the
+# statusCheckRollup contexts, and the reviewThreads pages, while the cheap head
+# re-read in `pr_head` uses `gh pr view`. Both connections page
 # to completion; a failed page read or aggregation aborts the run rather than
 # producing a shorter snapshot. A PR with no checks has an empty rollup and a PR
 # with no threads has an empty connection, so neither is a read failure.

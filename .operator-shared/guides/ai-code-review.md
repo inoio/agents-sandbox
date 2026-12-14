@@ -59,8 +59,9 @@ role; use `reviewer-senior`.
   instead of timing it out. It anchors a round at the newest request comment (`@coderabbitai review` or
   `@coderabbitai full review`) or `review-ready` label add, so a notice from an earlier round on the same
   head is ignored. Its deadline bounds the gate and the whole process tree it spawns, not just its
-  sleeping: a blocked `gh` or `git` is ended with the gate, and the wait can run about a second past its
-  timeout for the read it was finishing.
+  sleeping: a blocked `gh` or `git` is ended with the gate, and a child can take about two seconds past
+  the deadline (its one-second floor plus its one-second kill grace), so a last poll that ends in a pass
+  can run about ten seconds past the timeout.
 - **Greptile at most once per PR per batch**, and not at all when a Greptile summary at the current head
   already exists.
 - **Never request while a review is running**, and settle the head first: see [Review rounds](#review-rounds).

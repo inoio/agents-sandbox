@@ -160,11 +160,14 @@ returning a verdict for a head the caller did not ask about. The timeout is one 
 first read: every read, the gate, and the poll sleep are bounded by the time left. A child that outlasts
 it is ended with its whole process group - the gate's `gh`, `git`, and state-script children included -
 and its output is captured to a file, so no descendant can hold the wait; the timeout is then reported
-and the wait exits 1. A TERM or INT to the wait cancels it the same way: the running child's group and
-its watchdog are ended before the wait exits 143 for TERM or 130 for INT, so a canceled gate cannot
-outlive the wait that supervised it. A child that starts with nothing left gets one second, the
-deadline's granularity, so the wait can end up to about a second per child of the last poll past
-`TIMEOUT_SECONDS`, plus a second of kill grace. The three-poll read-failure count is consecutive: a poll
+and the wait exits 1. A TERM or INT to the wait's process group cancels it the same way: the running
+child's group and its watchdog are ended before the wait ends - death by SIGTERM or SIGINT as a
+supervisor sees it, 143 or 130 as a shell's `$?` reports it - so a canceled gate cannot outlive the
+wait that supervised it, and a signal landing during that cleanup does not leave the child's group
+with no deadline. A child that starts with nothing left gets one second, the deadline's granularity,
+plus its one-second kill grace, so a child can take about two seconds past `TIMEOUT_SECONDS`; a last
+poll that ends in a pass runs five children (the head, the gate, and three confirm-head reads), so the
+wait can run about ten seconds past it. The three-poll read-failure count is consecutive: a poll
 whose gate passes resets it, even when that pass could not be confirmed.
 
 `scripts/pr-review-state.sh` reports the gate beside GitHub's own decision, and the two columns are not

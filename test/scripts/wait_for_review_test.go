@@ -1,6 +1,7 @@
 package scripts
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -549,40 +550,87 @@ func TestWaitForReview(t *testing.T) {
 		); err != nil { //testenv:allow the case cancels the process group it started
 			t.Fatalf("signal the waiter's group: %v", err)
 		}
-		assertExits(t, waiter, waitEndsWithin)
+		if got := assertExits(t, waiter, waitEndsWithin); got != 143 {
+			t.Errorf("the waiter's exit status = %d, want 143 (SIGTERM)", got)
+		}
 
 		// The cleanup ends the gate's group before the waiter exits, escalating to
 		// SIGKILL after a second: the grace is waited out first so a tick already
 		// in flight is not read as a survivor.
-		time.Sleep(
-			2 * time.Second,
-		) //testenv:allow a negative observation needs a window for the cleanup's kill grace
-		ticks := strings.Count(readText(t, ticksPath), "tick\n")
-		time.Sleep(
-			500 * time.Millisecond,
-		) //testenv:allow a negative observation needs a window to see the child tick again
-		if later := strings.Count(readText(t, ticksPath), "tick\n"); later != ticks {
-			t.Errorf("the gate's child kept running after the waiter was canceled: %d ticks, then %d", ticks, later)
-		}
+		assertGateTreeStopped(t, ticksPath)
 	})
 
-	t.Run("a poll interval with a leading zero still caps the sleep", func(t *testing.T) {
+	t.Run("a second signal during cleanup still ends the gate's tree", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForReviewHarness(t)
 		h.writeHead(head)
 		h.writeComments()
-		h.writeGateScript("printf 'review-gate: PR #%s: fail (no-review)\\n' \"$1\"\nexit 1\n")
-		// `08` passes the whole-seconds validation; read as arithmetic without a
-		// decimal base it is an invalid octal literal, so the cap is skipped and
-		// the poll sleeps its full interval past the deadline.
+		// The gate ignores TERM, so its group only ends on the cleanup's SIGKILL,
+		// a second after the first TERM. A second TERM landing in that window must
+		// not kill the cleanup shell with the watchdog already gone: the gate's
+		// group would then run on with no deadline at all.
+		ticksPath := filepath.Join(h.workDir, "gate-child-ticks.txt")
+		h.extraEnv = map[string]string{"WAIT_FAKE_GATE_CHILD_TICKS": ticksPath}
+		h.writeGateScript(
+			"trap '' TERM\n" +
+				"(\n" +
+				"  i=0\n" +
+				"  while (( i < 200 )); do\n" +
+				"    printf 'tick\\n' >> \"$WAIT_FAKE_GATE_CHILD_TICKS\"\n" +
+				"    sleep 0.1\n" +
+				"    i=$((i + 1))\n" +
+				"  done\n" +
+				") &\n" +
+				"wait\n",
+		)
+
+		waiter := h.start("42", head, "600")
+		waitForFirstTick(t, waiter, ticksPath)
+		if err := syscall.Kill(
+			-waiter.Process.Pid, syscall.SIGTERM,
+		); err != nil { //testenv:allow the case cancels the process group it started
+			t.Fatalf("signal the waiter's group: %v", err)
+		}
+		time.Sleep(
+			250 * time.Millisecond,
+		) //testenv:allow the second signal lands while the first cleanup runs
+		// The group leader may already be gone; the cleanup shell still holds the
+		// group, and ESRCH here means the cleanup ended first, which is the healthy
+		// outcome.
+		_ = syscall.Kill(
+			-waiter.Process.Pid,
+			syscall.SIGTERM,
+		) //testenv:allow the second signal races the cleanup's own exit
+		if got := assertExits(t, waiter, waitEndsWithin); got != 143 {
+			t.Errorf("the waiter's exit status = %d, want 143 (SIGTERM)", got)
+		}
+
+		assertGateTreeStopped(t, ticksPath)
+	})
+
+	t.Run("a poll interval with a leading zero is a usage error", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		// The accepted form is a nonzero digit followed by digits, so a leading
+		// zero is refused the same way zero is.
 		h.extraEnv = map[string]string{"WAIT_FOR_REVIEW_POLL_SECONDS": "08"}
 
-		started := time.Now()
 		result := h.run("42", head, "3")
 
-		assertStatus(t, result, 1)
-		assertEndedWithin(t, time.Since(started))
-		assertNotContains(t, "stderr", result.Stderr, "value too great")
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "positive whole number of seconds")
+	})
+
+	t.Run("a poll interval of zero is a usage error", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		// A zero interval would spin the poll loop with no sleep at all.
+		h.extraEnv = map[string]string{"WAIT_FOR_REVIEW_POLL_SECONDS": "0"}
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "positive whole number of seconds")
 	})
 
 	t.Run("a hanging head read cannot hold the wait past its timeout", func(t *testing.T) {
@@ -673,8 +721,9 @@ func TestWaitForReview(t *testing.T) {
 	})
 }
 
-// waitForReviewHarness drives the waiter with a fake gh, a fake gate, and a
-// poll interval of zero, so no case sleeps.
+// waitForReviewHarness drives the waiter with a fake gh, a fake gate, and the
+// smallest poll interval the waiter accepts, so only the polls a case exercises
+// sleep.
 type waitForReviewHarness struct {
 	t        *testing.T
 	binDir   string
@@ -750,7 +799,7 @@ func (h *waitForReviewHarness) environment() map[string]string {
 		"WAIT_FOR_REVIEW_FAKE_GH":      "1",
 		"WAIT_FOR_REVIEW_DIR":          h.dataDir,
 		"WAIT_FOR_REVIEW_GATE":         h.gatePath,
-		"WAIT_FOR_REVIEW_POLL_SECONDS": "0",
+		"WAIT_FOR_REVIEW_POLL_SECONDS": "1",
 		"WAIT_FAKE_GATE_CALLS":         filepath.Join(h.workDir, "gate-calls.txt"),
 		"GH_ARGV":                      h.argvPath,
 		"PATH":                         h.binDir + string(os.PathListSeparator) + envOption("PATH"),
@@ -1080,17 +1129,56 @@ func waitForFirstTick(t *testing.T, cmd *exec.Cmd, ticksPath string) {
 	}
 }
 
-// assertExits waits for cmd to exit, killing it when it does not so a waiter that
-// ignores the cancellation cannot hang the case. A signaled waiter reports an
-// error, which is the exit this asserts: what matters is that it ends.
-func assertExits(t *testing.T, cmd *exec.Cmd, within time.Duration) {
+// assertGateTreeStopped waits out the cleanup's one-second kill grace and fails
+// when the gate's ticking child is still alive after it: the cleanup ends the
+// tree with SIGKILL once the grace is spent, and a tick already in flight must
+// not be read as a survivor.
+func assertGateTreeStopped(t *testing.T, ticksPath string) {
+	t.Helper()
+	time.Sleep(
+		2 * time.Second,
+	) //testenv:allow a negative observation needs a window for the cleanup's kill grace
+	ticks := strings.Count(readText(t, ticksPath), "tick\n")
+	time.Sleep(
+		500 * time.Millisecond,
+	) //testenv:allow a negative observation needs a window to see the child tick again
+	if later := strings.Count(readText(t, ticksPath), "tick\n"); later != ticks {
+		t.Errorf("the gate's child kept running after the waiter was canceled: %d ticks, then %d", ticks, later)
+	}
+}
+
+// assertExits waits for cmd to exit, killing its whole process group when it
+// does not so a waiter that ignores the cancellation cannot hang the case or
+// leave the gate's group behind. It returns the status a shell's `$?` reports -
+// 128 plus the signal number for a process a signal ended - so the case can
+// assert the exit the supervisor observed.
+func assertExits(t *testing.T, cmd *exec.Cmd, within time.Duration) int {
 	t.Helper()
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 	select {
-	case <-exited:
+	case err := <-exited:
+		return reportedStatus(t, err)
 	case <-time.After(within):
-		_ = cmd.Process.Kill()
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) //testenv:allow the case ends the group it started
 		t.Fatal("the signaled waiter did not exit")
+		return 0
 	}
+}
+
+// reportedStatus is the exit status a shell's `$?` reports for err: an ordinary
+// exit keeps its code, and a signal's death reads as 128 plus the signal number.
+func reportedStatus(t *testing.T, err error) int {
+	t.Helper()
+	if err == nil {
+		return 0
+	}
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		t.Fatalf("wait for the waiter: %v", err)
+	}
+	if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		return 128 + int(status.Signal())
+	}
+	return exitErr.ExitCode()
 }
