@@ -20,7 +20,8 @@ contract those procedures implement.
   `admin`. A marker and a human review are both the author's own claim, so only a trusted recorder may
   make either; CodeRabbit and Greptile are matched by their own logins instead. Membership and
   outside-collaborator status do not qualify on their own: both can be read-only, which is why the
-  permission is read from GitHub rather than inferred from `author_association`.
+  permission is read from GitHub rather than inferred from `author_association`. The account type is
+  checked before the permission, so a bot's marker is not a record even if the bot holds write.
 - **Gate runner:** the account the gate's `gh` calls are authenticated as. GitHub records a thread reply
   as a review by the account that posted it, so the runner nearly always has a review on a PR it has
   worked on; those are the loop's own writes, not a reading of the change.
@@ -94,6 +95,14 @@ configuration - an external diff, a textconv driver, a whitespace mode, a `diff.
 directory the gate runs in - each of which can hide or rewrite the change. `merge-tree` reads none of it.
 A conflict on either side is a content change, so a branch that no longer merges cleanly needs a new
 review; that is the fail-closed direction. `merge-tree --write-tree` needs git 2.38 or newer.
+A configured merge driver is the input that remains, because `merge-tree` honours it: the driver replaces
+git's own three-way merge and can report success while keeping one side, so two different contents produce
+the same tree. The driver belongs to the checkout, not to the pull request, so the gate does not imitate it
+- a comparison whose paths name a configured driver is refused, with the driver and the setting to unset.
+The paths are the files that differ from the base in the reviewed commit or in the head, not the pull
+request's changed files: a path changed in the reviewed commit and reverted at the head still reaches the
+merge while the file list omits it. An attribute or driver configuration the gate cannot read refuses the
+comparison too. The exact-head fast path compares nothing, so a driver never blocks it.
 
 The base is the commit `baseRefOid` names - the base branch's tip as GitHub has it, which is what the
 merge queue merges against - resolved once and used for both merges. A local branch or a remote-tracking
@@ -136,13 +145,16 @@ Volume alone is not churn: a large PR whose findings spread over many files is c
 
 ### Detection
 
-Two `gh` reads per PR, no local state. Group the PR's root inline review comments by `path` and count
-distinct `pull_request_review_id` values per path: root comments only (`in_reply_to_id` null), because a
-reply is written by the loop's own account and GitHub files it under a new review, so counting replies
-inflates a handful of rounds into dozens. Add the delegated rounds whose body names the path, since a
-delegated record carries its findings in one aggregated body and leaves no inline comments for the first
-read to count. The signal fires when the top path has at least six review rounds, or when a finding
-supersedes a fix already made for an earlier finding on the same path.
+Two `gh` reads per PR, no local state. Candidate paths are the pull request's changed files together with
+the paths its inline comments name; per path, add the root inline review comments' distinct
+`pull_request_review_id` values to the delegated records whose body names the path, then take the top path.
+Root comments only (`in_reply_to_id` null), because a reply is written by the loop's own account and GitHub
+files it under a new review, so counting replies inflates a handful of rounds into dozens. A delegated
+record carries its findings in one aggregated body and leaves no inline comments, so the comment read
+cannot see it; the candidate set has to come from both sources, and be summed before the top path is
+chosen, or a path with delegated rounds alone never appears. The signal fires when the top path has at
+least six review rounds, or when a finding supersedes a fix already made for an earlier finding on the
+same path.
 
 ### The check
 

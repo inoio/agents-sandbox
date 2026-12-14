@@ -102,6 +102,13 @@ textconv driver, a whitespace mode, a `diff.noprefix` setting, and the directory
 out of the picture. A branch that no longer merges cleanly with the base reads as a content change and
 needs a new review. `merge-tree --write-tree` needs git 2.38 or newer.
 
+A configured merge driver still reaches the comparison, because `merge-tree` honours it and the driver can
+report success while keeping one side. It is the checkout's setting, not the PR's, so the gate refuses a
+comparison whose paths name one, listing the files that differ from the base in either version rather than
+the PR's changed files - a path changed in the reviewed commit and reverted at the head reaches the merge
+but is absent from the PR's file list. A review at the exact head needs no comparison, so a driver does not
+block it.
+
 The reviewed commit must be in the local object database; the gate fetches it by SHA when missing, and
 does the same once for the head. Each review is compared in turn, so an older review this checkout cannot
 resolve does not hide a later review at the head; the read failure is reported only when no review counted.

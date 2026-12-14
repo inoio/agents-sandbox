@@ -54,8 +54,11 @@
 # A configured merge driver can turn a conflict into a clean merge that keeps one
 # side, which would make two different contents compare equal. The driver is the
 # checkout's configuration, not the pull request's, so the gate does not imitate
-# it: a changed path whose merge attribute names a configured driver refuses the
-# comparison.
+# it: a path either merge reads whose merge attribute names a configured driver
+# refuses the comparison. The paths come from the two merges, not from the pull
+# request's changed files, because a path changed in the reviewed commit and
+# reverted at the head still reaches the merge while the file list omits it. The
+# exact-head fast path compares nothing, so a driver never blocks it.
 #
 # The verdict describes one revision: the head is read before the changed files
 # and re-read before a pass, so the files, reviews, and threads cannot be mixed
@@ -203,6 +206,8 @@ review_at_content() {
     return 3
   fi
   resolve_base || return 3
+  write_comparison_paths "$commit" || return 3
+  refuse_merge_drivers || return 3
   reviewed_tree="$(merge_tree "$commit")" || status=$?
   case "$status" in
     0) ;;
@@ -232,24 +237,60 @@ review_at_content() {
   return 1
 }
 
-# refuse_merge_drivers refuses the comparison when a changed path's merge
-# attribute names a configured driver. A driver runs instead of git's own
-# three-way merge and can report success while keeping one side, so the two
-# comparisons would agree on a tree neither revision contains.
-refuse_merge_drivers() {
-  local changed="$1" toplevel driver
-  if ! toplevel="$(git rev-parse --show-toplevel 2>/dev/null)"; then
-    return 0
+# write_comparison_paths writes the paths either merge reads to $tmp/paths: the
+# files that differ from the base in the reviewed commit or in the head. The pull
+# request's changed files are not the same set, because a path changed in the
+# reviewed commit and reverted at the head is absent from that list while both
+# merges still read it. 3 means the paths could not be listed.
+write_comparison_paths() {
+  local commit="$1"
+  if ! git diff --no-renames --no-ext-diff --name-only "$base_commit" "$commit" \
+    >"$tmp/paths-reviewed" 2>"$tmp/paths.err"; then
+    return 3
   fi
-  drivers="$(git -C "$toplevel" check-attr merge --stdin <"$changed" 2>/dev/null |
-    sed -n 's/^.*: merge: //p' | sort -u)" || return 0
+  if ! git diff --no-renames --no-ext-diff --name-only "$base_commit" "$head" \
+    >>"$tmp/paths-reviewed" 2>>"$tmp/paths.err"; then
+    return 3
+  fi
+  sort -u "$tmp/paths-reviewed" -o "$tmp/paths"
+}
+
+# refuse_merge_drivers refuses a comparison when a path either merge reads has a
+# merge attribute naming a configured driver. A driver runs instead of git's own
+# three-way merge and can report success while keeping one side, so the two
+# merges would agree on a tree neither revision contains. 3 means the attributes
+# or the configuration could not be read, which refuses the comparison too.
+refuse_merge_drivers() {
+  local toplevel drivers driver status=0
+  if ! toplevel="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+    printf 'the comparison paths do not resolve to a checkout\n' >"$tmp/compare.err"
+    return 3
+  fi
+  if ! drivers="$(git -C "$toplevel" check-attr merge --stdin <"$tmp/paths" \
+    2>"$tmp/attributes.err" | sed -n 's/^.*: merge: //p' | sort -u)"; then
+    printf 'could not read the merge attributes of the compared paths: %s\n' \
+      "$(first_line "$tmp/attributes.err")" >"$tmp/compare.err"
+    return 3
+  fi
   while IFS= read -r driver; do
     case "$driver" in
       '' | unspecified | unset) continue ;;
     esac
-    if git -C "$toplevel" config --get "merge.$driver.driver" >/dev/null 2>&1; then
-      fail review-read-failed "the checkout configures the merge driver '$driver', which a changed path uses; a driver can make two different contents merge alike, so the comparison cannot be trusted - unset merge.$driver.driver and re-run"
-    fi
+    git -C "$toplevel" config --get "merge.$driver.driver" >/dev/null 2>"$tmp/driver.err"
+    status=$?
+    case "$status" in
+      0)
+        printf "the checkout configures the merge driver '%s', which a path in the comparison uses; a driver can make two different contents merge alike, so the comparison cannot be trusted - unset merge.%s.driver and re-run\n" \
+          "$driver" "$driver" >"$tmp/compare.err"
+        return 3
+        ;;
+      1) ;;
+      *)
+        printf 'could not read the configuration of merge driver %s: %s\n' \
+          "$driver" "$(first_line "$tmp/driver.err")" >"$tmp/compare.err"
+        return 3
+        ;;
+    esac
   done <<<"$drivers"
 }
 
@@ -329,8 +370,6 @@ case "$code" in
   *) fail review-read-failed "ci/classify-changes.sh printed no code= line" ;;
 esac
 
-refuse_merge_drivers "$tmp/changed"
-
 # GitHub records every thread reply as a review by the account that posted it, so
 # the account running this gate has a review on almost any PR it has worked on.
 # Its reviews are the loop's own writes, not a reading of the change, so they are
@@ -364,7 +403,7 @@ if ! jq -r --arg runner "$runner" '
   def is_bot:
     ((.user.type // "") == "Bot") or ((.user.login // "") | endswith("[bot]"));
   def source:
-    if (record) != null then record
+    if (record) != null and (is_bot | not) then record
     elif .user.login == "coderabbitai[bot]" then "coderabbit"
     elif .user.login == "greptile-apps[bot]" then "greptile"
     elif (.user.login // "") != "" and (.user.login // "") != $runner and (is_bot | not) then "human"

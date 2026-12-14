@@ -41,26 +41,31 @@ Churn is a review episode whose rounds keep producing one class of finding on on
 fixes keep adding cases. The loop's only move - address the finding - is additive by construction, so on
 a churning PR it manufactures a brittle, oversized solution that a human later replaces.
 
-**Detection.** Recompute this for every PR before dispatching a fix round; two API reads and no local
-state:
+**Detection.** Recompute this for every PR before dispatching a fix round; three API reads (files,
+comments, reviews) and no local state:
 
 ```sh
-gh api "repos/{owner}/{repo}/pulls/<n>/comments" --paginate --slurp | jq '
-  [.[][] | select(.in_reply_to_id == null)] | group_by(.path)
-  | map({path: .[0].path,
-         rounds: ([.[].pull_request_review_id] | unique | length),
-         threads: length})
+gh pr view <n> --json files -q '.files[].path' > /tmp/pr-paths
+gh api "repos/{owner}/{repo}/pulls/<n>/comments" --paginate --slurp > /tmp/pr-comments
+gh api "repos/{owner}/{repo}/pulls/<n>/reviews" --paginate --slurp > /tmp/pr-reviews
+jq -nr --rawfile paths /tmp/pr-paths --slurpfile c /tmp/pr-comments --slurpfile r /tmp/pr-reviews '
+  ($paths | split("\n") | map(select(length > 0))) as $changed
+  | ($c[0] | [.[][] | select(.in_reply_to_id == null)]) as $comments
+  | ($r[0] | [.[][] | select((.body // "") | test("^\\s*<!--\\s*review-record\\s+source=delegated"))]) as $delegated
+  | (($changed + [$comments[].path]) | unique)
+  | map(. as $p | {path: $p,
+      rounds: (([$comments[] | select(.path == $p) | .pull_request_review_id] | unique | length)
+               + ([$delegated[] | select((.body // "") | contains($p))] | length)),
+      threads: ([$comments[] | select(.path == $p)] | length)})
   | sort_by(-.rounds) | .[:3]'
-gh api "repos/{owner}/{repo}/pulls/<n>/reviews" --paginate --slurp | jq --arg path "<path>" '
-  [.[][] | select((.body // "") | test("^\\s*<!--\\s*review-record\\s+source=delegated"))
-    | select((.body // "") | contains($path))] | length'
 ```
 
-The first read counts the review rounds that commented on each path; only root comments count, because
-GitHub files each of the loop's thread replies under a new review by the loop's account, so replies turn a
-handful of rounds into dozens and park a PR early. The second adds the delegated rounds, which carry their
-findings in one aggregated body and no inline comments, so the first read cannot see them; it is a
-substring match, so it counts a record that merely names the path. Add the two per path and run the churn
+The candidate set is the PR's changed files plus the paths its comments name, and both counts are summed
+before the top path is taken: a path can have delegated rounds alone, and a path with fewer inline comments
+can still be the one that churns. Only root comments count, because GitHub files each of the loop's thread
+replies under a new review by the loop's account, so replies turn a handful of rounds into dozens and park
+a PR early. Delegated rounds carry their findings in one aggregated body and no inline comments, so their
+count is a substring match over the records; it counts a record that merely names the path. Run the churn
 check when the top path reaches six rounds, or when a finding supersedes an earlier fix on the same path.
 Volume alone is not churn: a large PR whose findings spread over many files is converging, and the check
 must say so.

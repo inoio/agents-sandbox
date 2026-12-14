@@ -304,23 +304,59 @@ func TestReviewGate(t *testing.T) {
 		h := newReviewGateHarness(t)
 		h.writeView()
 		h.writeFiles("internal/thing.go")
-		h.writeReviews(delegatedReview(h.head.String()))
-		attributes := filepath.Join(h.repo.Dir(), ".git", "info", "attributes")
-		if err := os.MkdirAll(filepath.Dir(attributes), 0o750); err != nil {
-			t.Fatalf("create info dir: %v", err)
-		}
-		if err := os.WriteFile(attributes, []byte("internal/thing.go merge=keepours\n"), 0o600); err != nil {
-			t.Fatalf("write attributes: %v", err)
-		}
-		h.extraEnv = map[string]string{
-			"GIT_CONFIG_COUNT":   "1",
-			"GIT_CONFIG_KEY_0":   "merge.keepours.driver",
-			"GIT_CONFIG_VALUE_0": "true",
-		}
+		h.writeReviews(delegatedReview(h.base.String()))
+		h.configureMergeDriver("internal/thing.go")
 
 		result := h.run("42")
 
 		assertReviewGateFail(t, result, "review-read-failed", "merge driver")
+	})
+
+	t.Run("a configured merge driver does not block a review at the head", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(newGateReview("coderabbitai[bot]", h.head.String(), ""))
+		h.configureMergeDriver("internal/thing.go")
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("a merge driver on a path the head reverted refuses the comparison", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		reviewed := h.head
+		// The head restores the file the review changed, so the pull request's
+		// file list no longer names it while both merges still read it.
+		h.repo.Checkout("work")
+		h.repo.Write("internal/thing.go", "package thing\n")
+		h.repo.Write("internal/repeated.go", repeatedBlocks("OTHER", "TARGET"))
+		h.head = h.repo.Commit("head reverts the thing change")
+		h.writeView()
+		h.writeFiles("internal/repeated.go")
+		h.writeReviews(delegatedReview(reviewed.String()))
+		h.configureMergeDriver("internal/thing.go")
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "merge driver")
+	})
+
+	t.Run("unreadable merge attributes fail closed", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews(delegatedReview(h.base.String()))
+		h.pathPrefix = writeGitShim(t, "check-attr", "printf 'simulated check-attr failure\\n' >&2\n    exit 1")
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "merge attributes")
 	})
 
 	t.Run("a comparison the gate cannot run fails closed", func(t *testing.T) {
@@ -860,6 +896,9 @@ func newReviewGateHarness(t *testing.T) *reviewGateHarness {
 		"magro":      "admin",
 		"maintainer": "write",
 		"driveby":    "read",
+		// A bot that somehow held write permission would still be a bot; the
+		// marker branch checks the account type before the permission.
+		"reviewer[bot]": "write",
 	})
 	binDir := BinDir(t, "gh")
 	argvPath := filepath.Join(root, "argv.txt")
@@ -1068,6 +1107,25 @@ func (h *reviewGateHarness) writeFiles(paths ...string) {
 	writeJSON(h.t, filepath.Join(h.dataDir, "files.json"), entries)
 }
 
+// configureMergeDriver arranges for path to use a merge driver named keepours
+// whose command is configured, which is what makes the gate refuse: the driver
+// replaces git's merge and can report success while keeping one side.
+func (h *reviewGateHarness) configureMergeDriver(path string) {
+	h.t.Helper()
+	attributes := filepath.Join(h.repo.Dir(), ".git", "info", "attributes")
+	if err := os.MkdirAll(filepath.Dir(attributes), 0o750); err != nil {
+		h.t.Fatalf("create info dir: %v", err)
+	}
+	if err := os.WriteFile(attributes, []byte(path+" merge=keepours\n"), 0o600); err != nil {
+		h.t.Fatalf("write attributes: %v", err)
+	}
+	h.extraEnv = map[string]string{
+		"GIT_CONFIG_COUNT":   "1",
+		"GIT_CONFIG_KEY_0":   "merge.keepours.driver",
+		"GIT_CONFIG_VALUE_0": "true",
+	}
+}
+
 // writeRename records a single renamed file, the shape GitHub's file list
 // reports: the destination in filename and the source in previous_filename.
 func (h *reviewGateHarness) writeRename(from, to string) {
@@ -1208,6 +1266,13 @@ func writeGitShim(tb testing.TB, verb, body string) string {
 	if err != nil {
 		tb.Fatalf("locate git: %v", err)
 	}
+	return writeGitShimAt(tb, realGit, verb, body)
+}
+
+// writeGitShimAt writes the shim around gitPath, so a test can point it at a git
+// whose path needs quoting.
+func writeGitShimAt(tb testing.TB, gitPath, verb, body string) string {
+	tb.Helper()
 	shimDir := tb.TempDir()
 	shim := "#!/usr/bin/env bash\n" +
 		"for arg in \"$@\"; do\n" +
@@ -1215,11 +1280,37 @@ func writeGitShim(tb testing.TB, verb, body string) string {
 		"    " + body + "\n" +
 		"  fi\n" +
 		"done\n" +
-		"exec " + realGit + " \"$@\"\n"
+		"exec " + shellQuote(gitPath) + " \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(shimDir, "git"), []byte(shim), 0o755); err != nil {
 		tb.Fatalf("write git shim: %v", err)
 	}
 	return shimDir
+}
+
+// shellQuote returns s as one POSIX shell word: the shim's exec would otherwise
+// split a path containing a space into two arguments.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// TestGitShimQuotesAnExecutablePathWithSpaces covers the helper's own quoting: the
+// shim embeds the executable's path, and the shell that runs it splits an
+// unquoted path containing a space into two words.
+func TestGitShimQuotesAnExecutablePathWithSpaces(t *testing.T) {
+	t.Parallel()
+	gitPath := filepath.Join(t.TempDir(), "git with space")
+	if err := os.WriteFile(gitPath, []byte("#!/usr/bin/env bash\nprintf '%s\\n' \"$1\"\n"), 0o755); err != nil {
+		t.Fatalf("write fake git: %v", err)
+	}
+	shimDir := writeGitShimAt(t, gitPath, "diff", "exit 1")
+
+	out, err := exec.Command(filepath.Join(shimDir, "git"), "status").CombinedOutput()
+	if err != nil {
+		t.Fatalf("run shim: %v: %s", err, out)
+	}
+	if got := strings.TrimSpace(string(out)); got != "status" {
+		t.Fatalf("shim passed %q to the executable, want %q", got, "status")
+	}
 }
 
 // prReviewGateServePermission serves an author's permission from permissions.json,
