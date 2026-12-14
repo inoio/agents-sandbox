@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestWaitForReview drives scripts/wait-for-review.sh: the bounded wait for the
@@ -345,19 +347,23 @@ func TestWaitForReview(t *testing.T) {
 		// failures spread across five polls.
 		h.writeGateScript(
 			"calls=\"$(wc -l < \"$WAIT_FAKE_GATE_CALLS\")\"\n" +
-				"case \"$calls\" in\n" +
-				"  2|4)\n" +
-				"    printf 'review-gate: PR #%s: pass (review at head from delegated)\\n' \"$1\"\n" +
-				"    exit 0\n" +
-				"    ;;\n" +
-				"esac\n" +
+				"if (( calls == 2 || calls == 4 )); then\n" +
+				"  printf 'review-gate: PR #%s: pass (review at head from delegated)\\n' \"$1\"\n" +
+				"  exit 0\n" +
+				"fi\n" +
 				"printf 'review-gate: PR #%s: fail (review-read-failed)\\n' \"$1\"\n" +
 				"exit 1\n",
 		)
 		// Reads: poll 1's head read is read 1; poll 2's is read 2 and its three
 		// confirmation attempts are reads 3-5; poll 3's is read 6; poll 4's is
 		// read 7 and its confirmations 8-10; poll 5's is read 11.
-		h.extraEnv = map[string]string{"WAIT_FOR_REVIEW_HEAD_FAIL_READS": "3,4,5,8,9,10"}
+		h.extraEnv = map[string]string{
+			"WAIT_FOR_REVIEW_HEAD_FAIL_READS": "3,4,5,8,9,10",
+			// macOS `wc -l` pads its count, which the arithmetic comparison
+			// accepts and a quoted string match would not.
+			"PATH": writePaddedWcShim(t) + string(os.PathListSeparator) + h.binDir +
+				string(os.PathListSeparator) + envOption("PATH"),
+		}
 
 		result := h.run("42", head, "60")
 
@@ -384,6 +390,104 @@ func TestWaitForReview(t *testing.T) {
 
 		assertStatus(t, result, 4)
 		assertContains(t, "stdout", result.Stdout, "Review limit reached")
+	})
+
+	t.Run("a stale notice is ignored after a full-review request", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		// `@coderabbitai full review` asks for another round on an already
+		// reviewed head, so it moves the anchor like the plain request does: the
+		// notice that answered the earlier round is not about this one.
+		h.writeComments(
+			codeRabbitComment(noticedAfterHead, rateLimitNotice),
+			fullReviewRequest(),
+		)
+		h.writeGateScript("printf 'review-gate: PR #%s: fail (no-review)\\n' \"$1\"\nexit 1\n")
+
+		result := h.run("42", head, "1")
+
+		assertStatus(t, result, 1)
+		assertNotContains(t, "stdout", result.Stdout, "Review limit reached")
+	})
+
+	t.Run("a notice updated after a full-review request ends the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments(
+			editedCodeRabbitComment(beforeHead, noticedAfterRequest, rateLimitNotice),
+			fullReviewRequest(),
+		)
+		h.writeGateScript("printf 'review-gate: PR #%s: fail (no-review)\\n' \"$1\"\nexit 1\n")
+
+		result := h.run("42", head, "1")
+
+		assertStatus(t, result, 4)
+		assertContains(t, "stdout", result.Stdout, "Review limit reached")
+	})
+
+	t.Run("a hanging gate cannot hold the wait past its timeout", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		// The gate blocks for longer than the whole wait: the deadline has to end
+		// it rather than wait on the command substitution.
+		h.writeGateScript("exec sleep 20\n")
+
+		started := time.Now()
+		result := h.run("42", head, "1")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "no confirmed review at "+head)
+		assertEndedWithin(t, time.Since(started))
+	})
+
+	t.Run("a hanging head read cannot hold the wait past its timeout", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		h.writeGateScript("printf 'review-gate: PR #%s: fail (no-review)\\n' \"$1\"\nexit 1\n")
+		h.extraEnv = map[string]string{"WAIT_FOR_REVIEW_HEAD_SLEEP_SECONDS": "20"}
+
+		started := time.Now()
+		result := h.run("42", head, "1")
+
+		assertStatus(t, result, 1)
+		assertEndedWithin(t, time.Since(started))
+	})
+
+	t.Run("a hanging notice read cannot hold the wait past its timeout", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		h.writeGateScript("printf 'review-gate: PR #%s: fail (no-review)\\n' \"$1\"\nexit 1\n")
+		h.extraEnv = map[string]string{"WAIT_FOR_REVIEW_COMMENTS_SLEEP_SECONDS": "20"}
+
+		started := time.Now()
+		result := h.run("42", head, "1")
+
+		assertStatus(t, result, 1)
+		assertEndedWithin(t, time.Since(started))
+	})
+
+	t.Run("the initial commit-time read is inside the budget", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		h.writeGateScript("printf 'review-gate: PR #%s: fail (no-review)\\n' \"$1\"\nexit 1\n")
+		// The anchor reads run before the loop: they must not outlast the wait.
+		h.extraEnv = map[string]string{"WAIT_FOR_REVIEW_COMMIT_SLEEP_SECONDS": "10"}
+
+		started := time.Now()
+		result := h.run("42", head, "1")
+
+		assertStatus(t, result, 1)
+		assertEndedWithin(t, time.Since(started))
 	})
 
 	t.Run("a notice whose latest update predates the request is ignored", func(t *testing.T) {
@@ -546,6 +650,12 @@ func reviewRequest() waitForReviewComment {
 	return humanComment(requestedAt, "@coderabbitai review")
 }
 
+// fullReviewRequest is the comment that asks for another round on a head the
+// reviewer has already covered.
+func fullReviewRequest() waitForReviewComment {
+	return humanComment(requestedAt, "@coderabbitai full review")
+}
+
 // The fixture's head was committed at headCommitTime; the other timestamps place
 // a comment before the head, between the head and the review request, and after
 // that request.
@@ -628,7 +738,7 @@ func waitForReviewFakeGh(args []string) (handled bool, stdout, stderr string, st
 	case args[0] == "api" && strings.Contains(joined, "/commits/"):
 		return waitForReviewServeCommit(args, dir)
 	case args[0] == "api" && strings.Contains(joined, "/comments"):
-		return prReviewGateServeSlurped(args, filepath.Join(dir, "comments.json"))
+		return waitForReviewServeComments(args, dir)
 	}
 	return true, "", "fake gh: unexpected call: " + joined + "\n", 1
 }
@@ -643,6 +753,7 @@ func waitForReviewServeHead(args []string, dir string) (bool, string, string, in
 	if err := appendLine(readsPath, "read"); err != nil {
 		return true, "", "fake gh: record head read: " + err.Error() + "\n", 1
 	}
+	waitForReviewReadSleep("WAIT_FOR_REVIEW_HEAD")
 	if waitForReviewReadFails("WAIT_FOR_REVIEW_HEAD", read) {
 		return true, "", "gh: HTTP 502: Bad Gateway (transient)\n", 1
 	}
@@ -657,10 +768,30 @@ func waitForReviewServeCommit(args []string, dir string) (bool, string, string, 
 	if err := appendLine(readsPath, "read"); err != nil {
 		return true, "", "fake gh: record commit read: " + err.Error() + "\n", 1
 	}
+	waitForReviewReadSleep("WAIT_FOR_REVIEW_COMMIT")
 	if waitForReviewReadFails("WAIT_FOR_REVIEW_COMMIT", read) {
 		return true, "", "gh: HTTP 502: Bad Gateway (transient)\n", 1
 	}
 	return prReviewGateServe(args, filepath.Join(dir, "commit.json"))
+}
+
+// waitForReviewServeComments serves the issue-comment read the notice scan reads.
+func waitForReviewServeComments(args []string, dir string) (bool, string, string, int) {
+	waitForReviewReadSleep("WAIT_FOR_REVIEW_COMMENTS")
+	return prReviewGateServeSlurped(args, filepath.Join(dir, "comments.json"))
+}
+
+// waitForReviewReadSleep makes a fake read take the seconds its knobs name, so a
+// case can drive a read that outlasts the wait. The sleep runs in the fake's own
+// process: a child the waiter ends then closes the pipe its output is read from.
+func waitForReviewReadSleep(prefix string) {
+	seconds, err := strconv.Atoi(envOption(prefix + "_SLEEP_SECONDS"))
+	if err != nil || seconds <= 0 {
+		return
+	}
+	time.Sleep(
+		time.Duration(seconds) * time.Second,
+	) //testenv:allow the fake occupies the clock for a read the waiter must end
 }
 
 // waitForReviewReadFails reports whether the read at read should fail, from the
@@ -688,4 +819,39 @@ func readTextNoTest(path string) string {
 		return ""
 	}
 	return string(data)
+}
+
+// writePaddedWcShim writes a `wc` that pads its output the way Apple's does, and
+// returns the directory holding it: a count read as a string then matches
+// nothing, while arithmetic accepts the padding.
+func writePaddedWcShim(t *testing.T) string {
+	t.Helper()
+	realWc, err := exec.LookPath("wc")
+	if err != nil {
+		t.Fatalf("find real wc: %v", err)
+	}
+	realWc, err = filepath.Abs(realWc)
+	if err != nil {
+		t.Fatalf("resolve real wc: %v", err)
+	}
+	shimDir := t.TempDir()
+	shim := "#!/usr/bin/env bash\n" +
+		"out=\"$(" + shellQuote(realWc) + " \"$@\")\"\n" +
+		"printf '%7s\\n' \"$out\"\n"
+	if err := os.WriteFile(filepath.Join(shimDir, "wc"), []byte(shim), 0o755); err != nil {
+		t.Fatalf("write wc shim: %v", err)
+	}
+	return shimDir
+}
+
+// waitEndsWithin bounds a deadline case: its fake child sleeps far longer, so a
+// wait that ends inside this window was ended by its deadline.
+const waitEndsWithin = 8 * time.Second
+
+// assertEndedWithin fails when the wait took longer than the deadline allows.
+func assertEndedWithin(t *testing.T, elapsed time.Duration) {
+	t.Helper()
+	if elapsed > waitEndsWithin {
+		t.Errorf("the wait took %s, want it ended near its timeout (under %s)", elapsed, waitEndsWithin)
+	}
 }

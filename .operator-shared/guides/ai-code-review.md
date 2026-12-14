@@ -56,7 +56,9 @@ role; use `reviewer-senior`.
   N minutes" - request Greptile with `@greptileai` instead of waiting out the window; adopt its summary when
   it lands. CodeRabbit posts the notice by editing its summary in place, so a comment counts from its latest
   update, not from when it first appeared, and `scripts/wait-for-review.sh` fails a rate-limited round
-  instead of timing it out.
+  instead of timing it out. It anchors a round asked for with either `@coderabbitai review` or
+  `@coderabbitai full review`, and its deadline bounds the gate and the reads it waits on, not just its
+  sleeping: a blocked read ends the wait as a timeout rather than holding it.
 - **Greptile at most once per PR per batch**, and not at all when a Greptile summary at the current head
   already exists.
 - **Never request while a review is running**, and settle the head first: see [Review rounds](#review-rounds).

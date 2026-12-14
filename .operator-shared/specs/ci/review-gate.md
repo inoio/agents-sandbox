@@ -148,15 +148,18 @@ verdict cannot come from a head the waiter never read: 0 as soon as the gate pas
 the head moved (the waiting review is void), 4 when CodeRabbit has posted a rate-limit notice for this
 round, 5 when waiting cannot fix the gate (it exited 2, or reported `review-read-failed` on three
 consecutive polls), 1 on timeout, 2 on usage. A notice counts from the later of the head commit's time and
-the newest `@coderabbitai review` comment, compared against the comment's latest update (`updated_at`, which
-equals `created_at` before an edit) so a summary edited in place to carry the notice is seen while a stale
-notice from an earlier round is not; it must carry the notice's own marker or heading, so a summary
-that quotes the wording is not one. The head's commit time is retried when its read fails, because a
-label-requested round has no request comment to supply the anchor. The head is read before the gate and
-again, with retries, before a pass is reported: a pass whose head cannot be re-read is not reported, and a
-push during a wait ends the wait instead of returning a verdict for a head the caller did not ask about.
-The three-poll read-failure count is consecutive: a poll whose gate passes resets it, even when that pass
-could not be confirmed.
+the newest comment asking for a round (`@coderabbitai review` or `@coderabbitai full review`), compared
+against the comment's latest update (`updated_at`, which equals `created_at` before an edit) so a summary
+edited in place to carry the notice is seen while a stale notice from an earlier round is not; it must
+carry the notice's own marker or heading, so a summary that quotes the wording is not one. The head's
+commit time is retried when its read fails, because a label-requested round has no request comment to
+supply the anchor. The head is read before the gate and again, with retries, before a pass is reported: a
+pass whose head cannot be re-read is not reported, and a push during a wait ends the wait instead of
+returning a verdict for a head the caller did not ask about. The timeout is one deadline, set before the
+first read: every read, the gate, and the poll sleep are bounded by the time left, and a child that
+outlasts it is ended and reported as the timeout, so a blocked operation cannot hold the wait past
+`TIMEOUT_SECONDS`. The three-poll read-failure count is consecutive: a poll whose gate passes resets it,
+even when that pass could not be confirmed.
 
 `scripts/pr-review-state.sh` reports the gate beside GitHub's own decision, and the two columns are not
 interchangeable: `DECISION` is `reviewDecision`, which stays `NONE` on this repository because CodeRabbit is

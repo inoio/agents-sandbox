@@ -28,17 +28,26 @@
 #     reported `review-read-failed` on three consecutive polls.
 #
 # "From this round" is the later of the head commit's own time and the newest
-# comment asking for a review (`@coderabbitai review`, any author). The loop
-# requests the review, waits out the checks, and only then waits, so the request
-# is the event a notice answers and the waiter's start would be too late; when
-# the request was the `review-ready` label no comment exists, and the head time
-# is the anchor, so a failed read of it is retried before the anchor is left to
-# the request alone. A comment counts when its latest update is at or after the
-# anchor: CodeRabbit answers a round by editing its summary in place, so the
-# notice keeps the summary's creation time and a stale notice left by an earlier
-# round stays ignored. A summary that merely quotes the notice's wording is not a
-# notice - its marker line is the summary's, and the notice's marker or heading
-# appears as its own line.
+# comment asking for a review (`@coderabbitai review` or `@coderabbitai full
+# review`, any author). The loop requests the review, waits out the checks, and
+# only then waits, so the request is the event a notice answers and the waiter's
+# start would be too late; when the request was the `review-ready` label no
+# comment exists, and the head time is the anchor, so a failed read of it is
+# retried before the anchor is left to the request alone. A comment counts when
+# its latest update is at or after the anchor: CodeRabbit answers a round by
+# editing its summary in place, so the notice keeps the summary's creation time
+# and a stale notice left by an earlier round stays ignored. A summary that
+# merely quotes the notice's wording is not a notice - its marker line is the
+# summary's, and the notice's marker or heading appears as its own line.
+#
+# The wait has one deadline, set before its first read. Every child it runs - the
+# head commit's time, the head, the gate, the notice read - and the poll sleep are
+# bounded by what is left of it, so a read or a gate that blocks cannot hold the
+# wait past TIMEOUT_SECONDS: the child is ended, the timeout is reported, and the
+# wait exits 1. A child that would start with nothing left still gets one second,
+# the granularity of the deadline, so a poll that begins at the boundary can
+# finish rather than being killed before it runs. The bound is bash's own: macOS
+# ships no `timeout` command.
 #
 # The head is read before the gate and again, with retries, before a pass is
 # reported: a pass whose head cannot be re-read is not reported, and the wait
@@ -102,10 +111,69 @@ if [[ ! "$poll_seconds" =~ ^[0-9]+$ ]]; then
   exit 2
 fi
 
+# The wait has one deadline, set before its first read, so the anchor reads are
+# inside the budget too.
+started="$SECONDS"
+deadline=$((started + timeout))
+last_verdict=""
+
+# print_timeout prints the timeout verdict and exits 1: the budget is spent, so
+# no further read can change the outcome.
+print_timeout() {
+  printf 'wait-for-review: PR #%s: no confirmed review at %s after %ss; last verdict:\n' \
+    "$pr" "$sha" "$timeout"
+  printf '%s\n' "${last_verdict:-the gate printed nothing}"
+  exit 1
+}
+
+# remaining_budget prints the seconds one child may take, never less than one:
+# the deadline comes from SECONDS, whose granularity is a second, so a child that
+# starts at the boundary is given that second rather than killed before it runs.
+remaining_budget() {
+  local remaining=$((deadline - SECONDS))
+  if (( remaining < 1 )); then
+    remaining=1
+  fi
+  printf '%d' "$remaining"
+}
+
+# watchdog waits at most budget seconds for child and then ends it. It checks once
+# a second and stops as soon as the child is gone, so it adds no wait of its own;
+# its output is discarded so a caller's command substitution reads only the child.
+watchdog() {
+  local child="$1" budget="$2" waited=0
+  while kill -0 "$child" 2>/dev/null; do
+    if (( waited >= budget )); then
+      kill -TERM "$child" 2>/dev/null
+      sleep 1
+      kill -KILL "$child" 2>/dev/null
+      return 0
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
+# run_bounded runs one child within the budget left, printing its output and
+# returning its status. The child runs in the background because bash has no other
+# timer - macOS ships no `timeout` command - and the watchdog that ends it is
+# stopped as soon as the child is reaped, so it cannot act on a reused process id.
+run_bounded() {
+  local budget child watcher status=0
+  budget="$(remaining_budget)"
+  "$@" &
+  child=$!
+  watchdog "$child" "$budget" >/dev/null 2>&1 &
+  watcher=$!
+  wait "$child" || status=$?
+  kill "$watcher" 2>/dev/null
+  return "$status"
+}
+
 # head_of prints the head GitHub reports, and fails when the read fails: a head
 # that cannot be read is not a head that moved.
 head_of() {
-  gh pr view "$pr" --json headRefOid -q .headRefOid 2>/dev/null
+  run_bounded gh pr view "$pr" --json headRefOid -q .headRefOid 2>/dev/null
 }
 
 # head_time is the head commit's own committer time: the anchor a rate-limit
@@ -118,7 +186,7 @@ head_time=""
 head_time_attempt=0
 while [[ -z "$head_time" && "$head_time_attempt" -lt "$head_time_attempts" ]]; do
   head_time_attempt=$((head_time_attempt + 1))
-  head_time="$(gh api "repos/{owner}/{repo}/commits/$sha" --jq .commit.committer.date 2>/dev/null)" ||
+  head_time="$(run_bounded gh api "repos/{owner}/{repo}/commits/$sha" --jq .commit.committer.date 2>/dev/null)" ||
     head_time=""
 done
 
@@ -132,10 +200,10 @@ done
 # pass and retried on the next.
 rate_limit_notice() {
   local comments=""
-  comments="$(gh api "repos/{owner}/{repo}/issues/$pr/comments" --paginate --slurp 2>/dev/null)" || return 0
+  comments="$(run_bounded gh api "repos/{owner}/{repo}/issues/$pr/comments" --paginate --slurp 2>/dev/null)" || return 0
   jq -r --arg head_time "$head_time" '
     def summary: (.body // "") | test("summarize by coderabbit\\.ai"; "i");
-    def request: (.body // "") | test("@coderabbitai review"; "i");
+    def request: (.body // "") | test("@coderabbitai (full )?review"; "i");
     def notice:
       ((.body // "") | test("(?m)^<!--\\s*This is an auto-generated comment: rate limited by coderabbit\\.ai\\s*-->$"))
       or ((.body // "") | test("(?m)^>\\s*## Review limit reached\\s*$"));
@@ -177,15 +245,13 @@ confirm_head() {
   return 1
 }
 
-started="$SECONDS"
-last_verdict=""
 read_failed_polls=0
 while :; do
   if current="$(head_of)" && [[ "$current" != "$sha" ]]; then
     refuse_moved_head "$current"
   fi
   status=0
-  last_verdict="$("$gate_script" "$pr" "$sha" 2>&1)" || status=$?
+  last_verdict="$(run_bounded "$gate_script" "$pr" "$sha" 2>&1)" || status=$?
   if [[ "$status" -eq 2 ]]; then
     printf 'wait-for-review: PR #%s: the gate exited 2 (a usage error); waiting cannot fix it:\n%s\n' \
       "$pr" "$last_verdict"
@@ -220,9 +286,14 @@ while :; do
     exit 4
   fi
   if (( SECONDS - started >= timeout )); then
-    printf 'wait-for-review: PR #%s: no confirmed review at %s after %ss; last verdict:\n' "$pr" "$sha" "$timeout"
-    printf '%s\n' "${last_verdict:-the gate printed nothing}"
-    exit 1
+    print_timeout
+  fi
+  # Sleep only what the budget still allows: a poll that would outlast the
+  # deadline ends the wait instead of sleeping past it.
+  budget="$(remaining_budget)"
+  if (( poll_seconds >= budget )); then
+    sleep "$budget"
+    print_timeout
   fi
   sleep "$poll_seconds"
 done
