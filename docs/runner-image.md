@@ -150,16 +150,18 @@ Pruning retains the image a kept VM holds (for `image prune`, every project VM, 
 current `run`/`shell` is about to use, and any project's runner-image variants that were used within the prune age. It
 reclaims the rest — aged-out variants, pre-redesign digest refs no sandbox uses, and orphaned surplus images. Batch
 `prune` also reclaims a pruned key's refs; `image prune` retires no key because it removes no VM, so the ref a stale VM
-holds survives for the `prune` that reclaims that VM, while its unreferenced, aged-out variants stay subject to the age
-rule and are reclaimed in the same pass. The exception is a kept VM whose image reference cannot be read: nothing then
-rules an image out as the one it boots from, so the launcher removes none of that key's images. It also runs
-microsandbox's native image-data prune so manifests and layers orphaned by a runner-image refresh are reclaimed after no
-VM references them; because that native prune reclaims any image no sandbox references and cannot honor retained keys,
-it runs only when the invocation retains no key — an explicit `prune` or `image prune` that leaves nothing in place, or
-a `run` whose identity did not resolve — while a `run`/`shell`'s startup auto-prune passes its own key and defers it,
-keeping the image it is about to load. Where that sweep runs it spares only the image a sandbox holds, so of a key whose
-VM exposes no reference it keeps just the image the VM boots from; a batch `prune` that leaves that VM in place retains
-its key and defers the sweep. See [Commands]({% link commands.md %}) for details on the prune command.
+holds survives for the `prune` that reclaims that VM. The exception is a kept VM whose image reference cannot be read:
+nothing then rules an image out as the one it boots from, so the launcher removes none of that key's images.
+
+After its own removals the launcher runs microsandbox's native image-data prune, which reclaims the manifests and layers
+that become unreachable — including those orphaned by a runner-image refresh. That sweep is not age-scoped: a reference
+survives it only by resolving to a manifest a sandbox or snapshot holds, and `--older-than` does not reach it. Of a key
+whose VM boots from an image the launcher cannot name, only that image survives. Because the sweep cannot honor retained
+keys, it runs only when the invocation retains none — an explicit `prune` or `image prune` that leaves nothing in place,
+or a `run` whose identity did not resolve — while a `run`/`shell`'s startup auto-prune passes its own key and defers it,
+keeping the image it is about to load. A batch `prune` that leaves a stale VM in place likewise retains that key and
+defers the sweep; a kept VM it never targeted retains nothing, so the sweep runs. See [Commands]({% link commands.md %})
+for details on the prune command.
 
 agents-sandbox also auto-prunes, behind `run` and `shell` and reporting after the session closes, the resources that
 are ephemeral, unused or
