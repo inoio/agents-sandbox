@@ -62,7 +62,7 @@ case "$source" in
   *) usage_error "expected a source of delegated or greptile: $source" ;;
 esac
 [[ "$sha" =~ ^[0-9a-fA-F]{40}$ ]] || usage_error "expected a 40-character commit sha: $sha"
-sha="${sha,,}"
+sha="$(printf '%s' "$sha" | tr '[:upper:]' '[:lower:]')"
 [[ -f "$body_file" ]] || usage_error "body file does not exist: $body_file"
 [[ -s "$body_file" ]] || usage_error "body file is empty: $body_file"
 
