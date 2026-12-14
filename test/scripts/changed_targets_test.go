@@ -173,6 +173,18 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"enqueue-pr-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
+			"modified pr-review-gate script",
+			"scripts/pr-review-gate.sh",
+			"# x",
+			[]string{"pr-review-gate-test", "shellcheck"},
+		},
+		{
+			"modified pr-review-gate Go harness",
+			"test/scripts/pr_review_gate_test.go",
+			"# x",
+			[]string{"pr-review-gate-test", "compile-all", "lint-changed", "test", "validate-fmt"},
+		},
+		{
 			"modified backport-audit script",
 			"scripts/backport-audit.sh",
 			"# x",

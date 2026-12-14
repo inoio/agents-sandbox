@@ -26,6 +26,9 @@ type Seams struct {
 	// ProjectVMLock takes the per-(slug, agent) creation lock that serializes a
 	// project VM's create and destroy.
 	ProjectVMLock func(k ProjectVMKey) (func(), error)
+	// ProjectVMStartLock takes the same lock shared while an existing project VM
+	// is connected to or started, so a prune cannot destroy it mid-start.
+	ProjectVMStartLock func(k ProjectVMKey) (func(), error)
 	// DaemonHealth runs the agent serve daemon's health probe command.
 	DaemonHealth func(ctx context.Context, sb msb.Sandbox, command string) (string, int, error)
 	// AgentLatestVersion resolves an agent's newest release for the upgrade

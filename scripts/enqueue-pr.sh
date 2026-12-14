@@ -42,10 +42,13 @@
 # Exit status: 0 when every PR is merged or was enqueued (with --stack or
 # --native-stack: merged), 1 when a PR's checks failed, a PR has merge conflicts,
 # was closed, has a base outside the stack, was dropped from the queue, still has
-# a CHANGES_REQUESTED review decision (or one that cannot be read), its head
+# a CHANGES_REQUESTED review decision (or one that cannot be read), does not carry
+# a review of its current content (or the review gate cannot read it), its head
 # moved after its watch, or the enqueue request failed, 2 on a usage error.
 
 set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Polling interval while waiting for GitHub to register a freshly pushed PR's
 # checks; overridable so a test or tight loop does not sleep.
@@ -65,6 +68,9 @@ ENQUEUE_PR_ADMIT_POLLS="${ENQUEUE_PR_ADMIT_POLLS:-10}"
 # How long a failed check watch waits before it re-reads the PR's head, so a
 # push GitHub has not registered yet shows; overridable so a test does not sleep.
 ENQUEUE_PR_SETTLE_SECONDS="${ENQUEUE_PR_SETTLE_SECONDS:-20}"
+# The review preflight: a sibling script, overridable so a test can drive its
+# verdicts without a GitHub read or a checkout.
+ENQUEUE_PR_REVIEW_GATE="${ENQUEUE_PR_REVIEW_GATE:-$script_dir/pr-review-gate.sh}"
 
 usage() {
   sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
@@ -143,6 +149,21 @@ refuse_if_changes_requested() {
   else
     printf 'enqueue-pr: PR #%s has a CHANGES_REQUESTED review; resolve the addressed threads and request a re-review before enqueueing\n' "$pr" >&2
   fi
+  return 1
+}
+
+# A non-trivial PR needs a review of its current content: CodeRabbit, Greptile,
+# a delegated record, or a human. scripts/pr-review-gate.sh owns the clauses and
+# names the one that fails; this only refuses on its verdict. Like the decision
+# check above, it is a preflight, not a queue guarantee.
+refuse_if_unreviewed() {
+  local verdict status=0
+  verdict="$("$ENQUEUE_PR_REVIEW_GATE" "$pr" 2>&1)" || status=$?
+  if [[ "$status" == 0 ]]; then
+    return 0
+  fi
+  printf '%s\n' "$verdict" >&2
+  printf 'enqueue-pr: PR #%s: not enqueueing; the review gate names what is missing\n' "$pr" >&2
   return 1
 }
 
@@ -298,6 +319,9 @@ enqueue_pr() {
   # Refuse an observed decision before paying for the check watch. The watch does
   # not write it, but it can change while the watch runs, so it is re-read below.
   refuse_if_changes_requested || return 1
+  # The review gate is the second preflight: a non-trivial PR without a review of
+  # its content is refused before the watch pays for the checks.
+  refuse_if_unreviewed || return 1
 
   printf 'enqueue-pr: PR #%s: waiting for checks\n' "$pr"
   watch_checks || return 1
@@ -307,6 +331,9 @@ enqueue_pr() {
   refuse_if_conflicted || return 1
   # Re-read after the watch: the decision can change while the checks run.
   refuse_if_changes_requested || return 1
+  # A push during the watch moves the head, and a review at the old content no
+  # longer covers it, so the gate is re-read against the head just watched.
+  refuse_if_unreviewed || return 1
 
   printf 'enqueue-pr: PR #%s: enqueueing\n' "$pr"
   local head="$watched_head" status
@@ -457,6 +484,7 @@ watch_native_members() {
     printf 'enqueue-pr: PR #%s: resolving\n' "$pr"
     load_pr || return 1
     refuse_if_changes_requested || return 1
+    refuse_if_unreviewed || return 1
     printf 'enqueue-pr: PR #%s: waiting for checks\n' "$pr"
     watch_checks || return 1
     refuse_if_conflicted || return 1
@@ -488,6 +516,7 @@ verify_native_members() {
       return 1
     fi
     refuse_if_changes_requested || return 1
+    refuse_if_unreviewed || return 1
   done
 }
 

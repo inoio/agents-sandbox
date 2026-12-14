@@ -19,6 +19,16 @@ var flock = syscall.Flock
 // blocks until it holds an exclusive flock on it. The returned function
 // releases the lock.
 func AcquireExclusive(dir, name string) (func(), error) {
+	return acquire(dir, name, Exclusive)
+}
+
+// AcquireShared is AcquireExclusive with a shared flock: any number of shared
+// holders coexist, while an exclusive holder excludes them and they exclude it.
+func AcquireShared(dir, name string) (func(), error) {
+	return acquire(dir, name, Shared)
+}
+
+func acquire(dir, name string, lock func(*os.File) error) (func(), error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create lock dir: %w", err)
 	}
@@ -27,7 +37,7 @@ func AcquireExclusive(dir, name string) (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("open lock %s: %w", path, err)
 	}
-	if err := Exclusive(f); err != nil {
+	if err := lock(f); err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("flock %s: %w", path, err)
 	}
@@ -37,6 +47,11 @@ func AcquireExclusive(dir, name string) (func(), error) {
 // Exclusive blocks until it holds an exclusive flock on f.
 func Exclusive(f *os.File) error {
 	return flock(int(f.Fd()), syscall.LOCK_EX)
+}
+
+// Shared blocks until it holds a shared flock on f.
+func Shared(f *os.File) error {
+	return flock(int(f.Fd()), syscall.LOCK_SH)
 }
 
 // ExclusiveNonBlocking takes an exclusive flock on f, failing with an error

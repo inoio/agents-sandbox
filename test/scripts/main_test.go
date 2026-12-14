@@ -14,6 +14,7 @@ import (
 
 func TestMain(m *testing.M) {
 	Register("gh", fakeGhHandler)
+	Register("pr-review-gate", fakeReviewGateHandler)
 	Register("asb", surfaceSweepAsbHandler)
 	Register("docker", surfaceSweepDockerHandler)
 	Register("faketool", func(args []string) (string, string, int) {
