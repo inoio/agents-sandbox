@@ -398,16 +398,23 @@ func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
 		return `{"healthy":true,"version":"x"}`, 0, nil
 	}}
 
+	var shellCalls []string
 	calls := &[]msbtest.MockDetachedCall{}
 	fs := msbtest.NewTestFS(nil)
-	sb := &msbtest.MockSandbox{Name_: "test-vm", FSValue_: fs, ExecDetachedCalls: calls}
+	sb := &msbtest.MockSandbox{
+		Name_:             "test-vm",
+		FSValue_:          fs,
+		ShellCalls:        &shellCalls,
+		ExecDetachedCalls: calls,
+	}
 	ui := termiotest.NewTestMock(t)
 
 	configpathstest.WithMockConfigPaths(t)
 
 	// SetUpSandbox's signature is
-	//   (ctx, k, sb, opts, seams, cfs, ui, restart, boot, guestCWD).
-	// Pass restart=true to force the daemon-restart path on a reused VM.
+	//   (ctx, k, sb, opts, seams, cfs, ui, restart, boot, imageDigest, guestCWD).
+	// Pass restart=true on a VM that was already running: the daemon rests on
+	// stale provisioned config, so only it is restarted.
 	cfs, err := reprovision.LoadConfigFilesForHost(
 		opencodeResolved(t),
 		"",
@@ -443,6 +450,12 @@ func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
 		t.Errorf("expected opencode serve restart on restartDaemons=true, got %+v", *calls)
 	}
 	assertDetachedHelperLaunch(t, *calls, "opencode")
+	// Only the daemon is restarted: the boot guard already keeps startup hooks
+	// off a connected VM (TestSetUpSandboxRunsHooksOnlyOnBoot), while a restart
+	// branch that fell through to the boot path would start Docker here.
+	if slices.Contains(shellCalls, dockerdBinaryCheckCmd) {
+		t.Errorf("Docker startup was attempted on the daemon restart path (shell calls %v)", shellCalls)
+	}
 }
 
 // TestSetUpSandboxSkipsRestartOnProvisionError verifies that when a daemon
