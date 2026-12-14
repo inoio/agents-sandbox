@@ -269,11 +269,6 @@ write_comparison_paths() {
   comparison_root="$root"
 }
 
-# refuse_merge_drivers refuses a comparison when a path either merge reads has a
-# merge attribute naming a configured driver. A driver runs instead of git's own
-# three-way merge and can report success while keeping one side, so the two
-# merges would agree on a tree neither revision contains. 3 means the attributes
-# or the configuration could not be read, which refuses the comparison too.
 # refuse_merge_drivers refuses the comparison when the checkout lets git run a
 # merge driver on a path it reads. The merge queue uses git's plain three-way
 # merge, so any other driver can make two different contents comparable. Rather
@@ -292,7 +287,7 @@ refuse_merge_drivers() {
   fi
   offenders="$(grep -m 1 -v ': merge: unspecified$' <<<"$attributes")" || true
   if [[ -n "$offenders" ]]; then
-    printf '%s; the merge queue applies no merge driver, so a driver can make two different contents comparable - clear the attribute, or review the exact head and re-run\n' \
+    printf '%s; the merge queue applies no merge driver, and the gate does not distinguish a driver name from an attribute state - clear the attribute, or review the exact head and re-run\n' \
       "$offenders" >"$tmp/compare.err"
     return 3
   fi
@@ -300,18 +295,23 @@ refuse_merge_drivers() {
     value="$(git -C "$comparison_root" config --get "$setting" 2>"$tmp/driver.err")"
     status=$?
     case "$status" in
-      0) ;;
+      0)
+        if [[ -n "$value" ]]; then
+          printf 'the checkout sets %s=%s, which supplies a merge driver to paths in the comparison - unset it, or review the exact head and re-run\n' \
+            "$setting" "$value" >"$tmp/compare.err"
+        else
+          # merge.default= names the empty driver, merge..driver, which git runs.
+          printf 'the checkout sets %s to an empty value, which names the empty merge driver - unset it, or review the exact head and re-run\n' \
+            "$setting" >"$tmp/compare.err"
+        fi
+        return 3
+        ;;
       1) continue ;;
       *)
         printf 'could not read %s: %s\n' "$setting" "$(first_line "$tmp/driver.err")" >"$tmp/compare.err"
         return 3
         ;;
     esac
-    if [[ -n "$value" ]]; then
-      printf 'the checkout sets %s=%s, which supplies a merge driver to paths in the comparison - unset it, or review the exact head and re-run\n' \
-        "$setting" "$value" >"$tmp/compare.err"
-      return 3
-    fi
   done
 }
 

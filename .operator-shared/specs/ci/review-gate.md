@@ -100,11 +100,13 @@ three-way merge, and one that keeps a side or unions both makes two different co
 tree. The driver belongs to the checkout, not to the pull request, and git ships drivers (`union`,
 `binary`) that need no configuration, so the gate does not model which driver a path can reach - it
 accepts only the default. A comparison is refused when any path it reads sets the `merge` attribute, when
-`merge.default` is set, or when a driver named `unspecified` is configured. Attribute states and driver
-names share their spelling (`-merge` and `merge=unset` both read `unset`; an absent attribute and
-`merge=unspecified` both read `unspecified`), which is why the gate refuses the spellings rather than
-resolving them. The refusal names the setting and offers the exact-head review as the way through, which
-needs no comparison.
+`merge.default` is set - even to an empty value, which names `merge..driver` - or when a driver named
+`unspecified` is configured. Attribute states and driver names share their spelling (`-merge` and
+`merge=unset` both read `unset`; an absent attribute and `merge=unspecified` both read `unspecified`),
+which is why the gate refuses the spellings rather than resolving them. That also refuses `-merge`,
+`merge=text` and `merge=binary`, which cannot hide a change on their own: a safe-list of built-ins is the
+driver model this rule exists to remove. The refusal names the setting and offers the exact-head review as
+the way through, which needs no comparison.
 
 The paths are the files that differ from the base in the reviewed commit or in the head, not the pull
 request's changed files: a path changed in the reviewed commit and reverted at the head still reaches the

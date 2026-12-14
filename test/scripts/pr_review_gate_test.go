@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -345,9 +346,15 @@ func TestReviewGate(t *testing.T) {
 				want: "merge.default=union",
 			},
 			{
-				name: "a driver named unspecified",
-				env:  configEnvironment("merge.unspecified.driver", "true"),
-				want: "merge.unspecified.driver",
+				name:      "a driver named unspecified",
+				attribute: "internal/thing.go merge=unspecified\n",
+				env:       configEnvironment("merge.unspecified.driver", "true"),
+				want:      "merge.unspecified.driver",
+			},
+			{
+				name: "an empty merge.default naming an empty driver",
+				env:  configEnvironments("merge.default", "", "merge..driver", "true"),
+				want: "merge.default",
 			},
 		}
 		for _, testCase := range cases {
@@ -409,7 +416,7 @@ func TestReviewGate(t *testing.T) {
 		h := newReviewGateHarness(t)
 		reviewed := h.head
 		// The head removes the file the review added, so the pull request's file
-		// list no longer names it while both merges still read it.
+		// list no longer names it while the reviewed merge still reads it.
 		h.repo.Checkout("work")
 		h.repo.Remove("internal/thing.go")
 		h.repo.Write("internal/repeated.go", repeatedBlocks("OTHER", "TARGET"))
@@ -1201,11 +1208,18 @@ func driverEnvironment(name string) map[string]string {
 
 // configEnvironment sets one git configuration key for the child process.
 func configEnvironment(key, value string) map[string]string {
-	return map[string]string{
-		"GIT_CONFIG_COUNT":   "1",
-		"GIT_CONFIG_KEY_0":   key,
-		"GIT_CONFIG_VALUE_0": value,
+	return configEnvironments(key, value)
+}
+
+// configEnvironments sets git configuration keys for the child process, given as
+// key/value pairs, which is how a case configures several at once.
+func configEnvironments(keyValues ...string) map[string]string {
+	env := map[string]string{"GIT_CONFIG_COUNT": strconv.Itoa(len(keyValues) / 2)}
+	for index := 0; index < len(keyValues); index += 2 {
+		env["GIT_CONFIG_KEY_"+strconv.Itoa(index/2)] = keyValues[index]
+		env["GIT_CONFIG_VALUE_"+strconv.Itoa(index/2)] = keyValues[index+1]
 	}
+	return env
 }
 
 // writeInfoAttributes writes the checkout's own attribute file, the one a

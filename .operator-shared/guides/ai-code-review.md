@@ -105,9 +105,10 @@ needs a new review. `merge-tree --write-tree` needs git 2.38 or newer.
 A merge driver still reaches the comparison, because `merge-tree` honours it and a driver can keep one side
 or union both. It is the checkout's setting, not the PR's, and git ships drivers (`union`, `binary`) that
 need no configuration, so the gate does not model which driver a path can reach: a comparison is refused
-when any path it reads sets the `merge` attribute, when `merge.default` is set, or when a driver named
-`unspecified` is configured - attribute states and driver names share their spelling. The refusal names the
-setting; the way through is a review at the exact head, which needs no comparison. The paths are the files
+when any path it reads sets the `merge` attribute, when `merge.default` is set (even empty, which names
+`merge..driver`), or when a driver named `unspecified` is configured - attribute states and driver names
+share their spelling, so a safe-list of the harmless ones would reopen the question this rule closes. The
+refusal names the setting; the way through is a review at the exact head, which needs no comparison. The paths are the files
 that differ from the base in either version rather than the PR's changed files - a path changed in the
 reviewed commit and reverted at the head reaches the merge but is absent from the PR's file list - and they
 are read from the checkout root, so `diff.relative` cannot hide one.
