@@ -431,6 +431,28 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGateFail(t, result, "review-read-failed", "merge: keepours")
 	})
 
+	t.Run("a clean filter cannot make different content merge alike", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.repo.Checkout("main")
+		h.repo.Write("README.md", readmeText("line1 main", "line10 main"))
+		h.repo.Commit("main moves the readme")
+		h.repo.Checkout("work")
+		reviewed := h.editReadme(readmeText("line1 reviewed", "line10 reviewed"))
+		// The head differs from the reviewed commit only in the readme, so the
+		// two merges would be equal once a clean filter rewrites both sides.
+		h.repo.Write("README.md", readmeText("line1 head", "line10 head"))
+		h.head = h.repo.Commit("head moves the readme")
+		h.writeView()
+		h.writeFiles("README.md", "internal/thing.go")
+		h.writeReviews(delegatedReview(reviewed.String()))
+		h.configureCleanFilter()
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-not-at-head", "request a review")
+	})
+
 	t.Run("unreadable merge attributes fail closed", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
@@ -1220,6 +1242,21 @@ func configEnvironments(keyValues ...string) map[string]string {
 		env["GIT_CONFIG_VALUE_"+strconv.Itoa(index/2)] = keyValues[index+1]
 	}
 	return env
+}
+
+// configureCleanFilter gives README.md a clean filter and turns renormalization
+// on, so renormalizing rewrites both sides of the merge to the same content.
+func (h *reviewGateHarness) configureCleanFilter() {
+	h.t.Helper()
+	script := filepath.Join(h.t.TempDir(), "clean.sh")
+	if err := os.WriteFile(script, []byte("#!/usr/bin/env bash\nprintf 'const\\n'\n"), 0o755); err != nil {
+		h.t.Fatalf("write clean filter: %v", err)
+	}
+	h.writeInfoAttributes("README.md filter=const\n")
+	h.extraEnv = configEnvironments(
+		"merge.renormalize", "true",
+		"filter.const.clean", script,
+	)
 }
 
 // writeInfoAttributes writes the checkout's own attribute file, the one a

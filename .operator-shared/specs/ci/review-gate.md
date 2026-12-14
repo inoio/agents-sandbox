@@ -94,7 +94,10 @@ Two merges are compared rather than a patch being applied, because a patch is re
 configuration - an external diff, a textconv driver, a whitespace mode, a `diff.noprefix` setting, or the
 directory the gate runs in - each of which can hide or rewrite the change. `merge-tree` reads none of it.
 A conflict on either side is a content change, so a branch that no longer merges cleanly needs a new
-review; that is the fail-closed direction. `merge-tree --write-tree` needs git 2.38 or newer.
+review; that is the fail-closed direction. The comparison also forces `merge.renormalize=false`: with
+renormalization on, a clean filter rewrites both sides to the same content before merging, so different
+reviewed and head changes compare equal; the queue does not renormalize, so forcing it off is the faithful
+comparison. `merge-tree --write-tree` needs git 2.38 or newer.
 A merge driver is the input that remains, because `merge-tree` honours it: a driver replaces git's own
 three-way merge, and one that keeps a side or unions both makes two different contents produce the same
 tree. The driver belongs to the checkout, not to the pull request, and git ships drivers (`union`,

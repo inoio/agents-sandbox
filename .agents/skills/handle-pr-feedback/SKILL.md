@@ -45,28 +45,39 @@ a churning PR it manufactures a brittle, oversized solution that a human later r
 comments, reviews) and no local state:
 
 ```sh
-work="$(mktemp -d)" || exit 1
-trap 'rm -rf "$work"' EXIT
-gh pr view <n> --json files -q '.files[].path' > "$work/paths" || exit 1
-gh api "repos/{owner}/{repo}/pulls/<n>/comments" --paginate --slurp > "$work/comments" || exit 1
-gh api "repos/{owner}/{repo}/pulls/<n>/reviews" --paginate --slurp > "$work/reviews" || exit 1
-jq -nr --rawfile paths "$work/paths" --slurpfile c "$work/comments" --slurpfile r "$work/reviews" '
-  ($paths | split("\n") | map(select(length > 0))) as $changed
-  | ($c[0] | [.[][] | select(.in_reply_to_id == null)]) as $comments
-  | ($r[0] | [.[][] | select((.body // "") | test("^\\s*<!--\\s*review-record\\s+source=delegated"))]) as $delegated
-  | (($changed + [$comments[].path]) | unique)
-  | map(. as $p | {path: $p,
-      rounds: (([$comments[] | select(.path == $p) | .pull_request_review_id] | unique | length)
-               + ([$delegated[] | select((.body // "") | contains($p))] | length)),
-      threads: ([$comments[] | select(.path == $p)] | length)})
-  | sort_by(-.rounds) | .[:3]'
+(
+  work="$(mktemp -d)" || exit 1
+  trap 'rm -rf "$work"' EXIT
+  gh api "repos/{owner}/{repo}/pulls/<n>/files" --paginate --slurp > "$work/files" || exit 1
+  gh api "repos/{owner}/{repo}/pulls/<n>/comments" --paginate --slurp > "$work/comments" || exit 1
+  gh api "repos/{owner}/{repo}/pulls/<n>/reviews" --paginate --slurp > "$work/reviews" || exit 1
+  changed="$(gh pr view <n> --json changedFiles -q .changedFiles)" || exit 1
+  listed="$(jq '[.[][]] | length' "$work/files")" || exit 1
+  [ -n "$changed" ] && [ "$listed" -ge "$changed" ] || {
+    echo "listed $listed of $changed changed files; fetch the history and retry" >&2
+    exit 1
+  }
+  jq -nr --slurpfile f "$work/files" --slurpfile c "$work/comments" --slurpfile r "$work/reviews" '
+    ($f[0] | [.[][] | .filename]) as $changed
+    | ($c[0] | [.[][] | select(.in_reply_to_id == null)]) as $comments
+    | ($r[0] | [.[][] | select((.body // "") | test("^\\s*<!--\\s*review-record\\s+source=delegated"))]) as $delegated
+    | (($changed + [$comments[].path]) | unique)
+    | map(. as $p | {path: $p,
+        rounds: (([$comments[] | select(.path == $p) | .pull_request_review_id] | unique | length)
+                 + ([$delegated[] | select((.body // "") | contains($p))] | length)),
+        threads: ([$comments[] | select(.path == $p)] | length)})
+    | sort_by(-.rounds) | .[:3]'
+)
 ```
 
 The candidate set is the PR's changed files plus the paths its comments name, and both counts are summed
 before the top path is taken: a path can have delegated rounds alone, and a path with fewer inline comments
-can still be the one that churns. Each read is checked and the temp directory is per run: a failed `gh`
-call would otherwise leave an empty file that jq reads as "no churn", and fixed paths would let two
-concurrent checks read each other's data. Only root comments count, because GitHub files each of the loop's thread
+can still be the one that churns. The files come from the paginated endpoint and their count is checked
+against `changedFiles`, because `gh pr view --json files` stops at 100 and a path beyond it can never reach
+the candidate set. The reads run in a subshell with a per-run temp directory and check every command: a
+failed `gh` call would otherwise leave an empty file that jq reads as "no churn", fixed paths would let two
+concurrent checks read each other's data, and an `EXIT` trap set in the caller's shell would fire when that
+shell exits, not when the check ends. Only root comments count, because GitHub files each of the loop's thread
 replies under a new review by the loop's account, so replies turn a handful of rounds into dozens and park
 a PR early. Delegated rounds carry their findings in one aggregated body and no inline comments, so their
 count is a substring match over the records; it counts a record that merely names the path. Run the churn

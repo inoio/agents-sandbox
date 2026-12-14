@@ -165,7 +165,11 @@ resolve_base() {
 # tree needs git 2.38 or newer.
 merge_tree() {
   local commit="$1" output status=0
-  output="$(git merge-tree --write-tree "$base_commit" "$commit" 2>"$tmp/compare.err")" || status=$?
+  # Renormalization runs a clean filter over both sides before merging, which
+  # can rewrite different content to the same tree; the merge queue does not
+  # renormalize, so forcing it off is the faithful comparison.
+  output="$(git -c merge.renormalize=false merge-tree --write-tree "$base_commit" "$commit" \
+    2>"$tmp/compare.err")" || status=$?
   case "$status" in
     0) head -n 1 <<<"$output" ;;
     1) return 1 ;;

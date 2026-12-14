@@ -100,7 +100,9 @@ of the file with identical context.
 No patch is produced, so diff and apply configuration cannot steer the comparison: an external diff, a
 textconv driver, a whitespace mode, a `diff.noprefix` setting, and the directory the gate runs in are all
 out of the picture. A branch that no longer merges cleanly with the base reads as a content change and
-needs a new review. `merge-tree --write-tree` needs git 2.38 or newer.
+needs a new review. Renormalization is forced off for the comparison: with `merge.renormalize` on, a clean
+filter can rewrite both sides to the same content, and the queue does not renormalize.
+`merge-tree --write-tree` needs git 2.38 or newer.
 
 A merge driver still reaches the comparison, because `merge-tree` honours it and a driver can keep one side
 or union both. It is the checkout's setting, not the PR's, and git ships drivers (`union`, `binary`) that
