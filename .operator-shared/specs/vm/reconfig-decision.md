@@ -1,6 +1,6 @@
 ---
-description: 'Contract for the per-startup project-VM reconfiguration decision: how changed settings are detected via persisted fingerprints, which changes recreate the VM vs restart the daemon, how a change is shown (the alone-apply warning and the value-free fingerprint entries, #230), the fingerprint-preservation invariant, and the #183 seeding fix that closes the state-write race, plus the per-project creation lock that also covers the recreate destroy (#397).'
-read_if: 'Changing readLiveProjectVM/resolveReconfigDecision/applyReconfigHomeAction/PlanReconfig, the env/secret/network/mount fingerprints or their display entries, the nested-virt recreate trigger, the reconfig prompt or alone-apply warning, the ensure-vm.lock scope, or diagnosing a spurious VM rebuild or "network policy changed" prompt.'
+description: 'Contract for the per-startup project-VM reconfiguration decision: how changed settings are detected via persisted fingerprints, which changes recreate the VM vs restart the daemon (and that a restart applies only to a VM that was already running), how a change is shown (the alone-apply warning and the value-free fingerprint entries, #230), the fingerprint-preservation invariant, and the #183 seeding fix that closes the state-write race, plus the per-project creation lock that also covers the recreate destroy (#397).'
+read_if: 'Changing readLiveProjectVM/resolveReconfigDecision/applyReconfigHomeAction/PlanReconfig, the env/secret/network/mount fingerprints or their display entries, the nested-virt recreate trigger, the reconfig prompt or alone-apply warning, the ensure-vm.lock scope, or diagnosing a spurious VM rebuild or "network policy changed" prompt; startup hooks or dockerd missing after a boot whose plan asked for a daemon restart.'
 ---
 
 # Project-VM reconfiguration decision
@@ -100,6 +100,19 @@ An agent-config change (`ChangeFlags.AgentConfig`, compared against the recorded
 reads them at its next start: the plan records them in `NewSessionAgentConfig`, adds no prompt-worthy change, and
 `ResolveReconfig` names them in one info line, with or without other attached clients. An unresolved agent is not
 treated as daemonless.
+
+The restart applies only to a VM that was already running when the decision was read: `SetUpSandbox` takes the restart
+path for `restart && !boot.Booted()` alone, because a VM this run booted owes its startup hooks, `dockerd`, and a fresh
+`EnsureDaemon` start. The window this closes is a plan read against a running VM whose VM then stops or crashes before
+`ensure-vm` connects — including while the reconfig prompt waits. A *stopped* VM never yields a live agent-config change
+at all: `SandboxHandle.Connect` refuses a sandbox that is not running, and any failed live read yields no files, so
+`live.agentConfigFiles` is empty and `ChangedAgentConfigPaths` is never compared — a change is only detected when the VM
+is running and reachable. The edited config is not a change to apply: provisioning writes the files after the boot and
+the fresh daemon reads them.
+
+The plan-time wording still says the daemon restarts: `ResolveReconfig`'s alone-apply warning names a restart and
+`PromptB` offers `Restart server`, although the apply path may boot the VM and start a fresh daemon instead. The config
+that reaches the daemon is the same either way, so the message is intentionally unchanged.
 
 ## Invariant: preserve fingerprints on every state rewrite
 
