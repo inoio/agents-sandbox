@@ -569,7 +569,7 @@ enqueue-pr-test:
 pr-review-gate-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestReviewGate
 
-# Test the PR review-state snapshot and resolve scripts.
+# Test the PR review-state snapshot, resolve, and record scripts.
 pr-review-state-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestPrReview
 

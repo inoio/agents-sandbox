@@ -14,9 +14,10 @@ import (
 	"time"
 )
 
-// TestWaitForReview drives scripts/wait-for-review.sh: the bounded wait for the
-// review gate to pass at one head, used by the feedback loop instead of a sleep
-// loop.
+// TestWaitForReview drives scripts/wait-for-review.sh: the bounded wait for a
+// review at one head - the gate's `pass`, or a fail clause reachable only after
+// it found a review of the content - used by the feedback loop instead of a
+// sleep loop.
 func TestWaitForReview(t *testing.T) {
 	t.Parallel()
 
@@ -455,15 +456,15 @@ func TestWaitForReview(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "Review limit reached")
 	})
 
-	t.Run("a confirmed pass resets the read-failure count", func(t *testing.T) {
+	t.Run("an unconfirmed review resets the read-failure count", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForReviewHarness(t)
 		h.writeHead(head)
 		h.writeComments()
 		// Polls 1, 3, and 5 report a read failure; polls 2 and 4 pass with a head
-		// that cannot be confirmed. The passes break the run, so the wait is
-		// ended by three consecutive failures only after the reset, not by three
-		// failures spread across five polls.
+		// that cannot be confirmed. Each reported review breaks the run, even
+		// unconfirmed, so the wait is ended by three consecutive failures only
+		// after the reset, not by three failures spread across five polls.
 		h.writeGateScript(
 			"calls=\"$(wc -l < \"$WAIT_FAKE_GATE_CALLS\")\"\n" +
 				"if (( calls == 2 || calls == 4 )); then\n" +
@@ -489,7 +490,44 @@ func TestWaitForReview(t *testing.T) {
 		assertStatus(t, result, 5)
 		assertContains(t, "stdout", result.Stdout, "on 3 consecutive polls")
 		if got := h.gateCalls(); got != 7 {
-			t.Errorf("gate ran %d times, want 7 (the passes reset the count)", got)
+			t.Errorf("gate ran %d times, want 7 (the reviews reset the count)", got)
+		}
+	})
+
+	t.Run("a review whose head cannot be confirmed still resets the read-failure count", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		// Poll 1 reports a read failure. Poll 2 reports a review through its
+		// unresolved-threads clause, but its head cannot be confirmed: that
+		// review is the event that resets the count, so polls 3 and 4 count from
+		// zero again. Without the reset, poll 4's failure would be the third
+		// consecutive one and end the wait instead of letting poll 5's pass
+		// report the review.
+		h.writeGateScript(
+			"calls=\"$(wc -l < \"$WAIT_FAKE_GATE_CALLS\")\"\n" +
+				"if (( calls == 1 || calls == 3 || calls == 4 )); then\n" +
+				"  printf 'review-gate: PR #%s: fail (review-read-failed)\\n' \"$1\"\n" +
+				"  exit 1\n" +
+				"fi\n" +
+				"if (( calls == 2 )); then\n" +
+				"  printf 'review-gate: PR #%s: fail (unresolved-threads)\\n' \"$1\"\n" +
+				"  exit 1\n" +
+				"fi\n" +
+				"printf 'review-gate: PR #%s: pass (review at head from delegated)\\n' \"$1\"\n" +
+				"exit 0\n",
+		)
+		// Poll 2's three confirmation reads fail; every other head read succeeds.
+		h.extraEnv = map[string]string{"WAIT_FOR_REVIEW_HEAD_FAIL_READS": "3,4,5"}
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "pass (review at head from delegated)")
+		assertContains(t, "stderr", result.Stderr, "could not be re-read")
+		if got := h.gateCalls(); got != 5 {
+			t.Errorf("gate ran %d times, want 5 (the unconfirmed review reset the count)", got)
 		}
 	})
 

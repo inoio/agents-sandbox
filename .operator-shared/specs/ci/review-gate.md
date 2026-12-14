@@ -83,7 +83,9 @@ An adoption or record is never posted for any commit but the current head. GitHu
 `commit_id` itself; the marker's `sha` is the cross-check that catches a head that moved between the
 review and the recording. The helper reads `headRefOid` and refuses both a stale head, naming both commits,
 and a PENDING review by the recording account: GitHub keeps one pending review per pull request, so the
-record cannot be posted until it is submitted.
+record cannot be posted until it is submitted. `scripts/pr-review-resolve.sh` submits it: a reply it posts
+belongs to that review, and the script submits the PENDING review that owns the reply after resolving the
+thread, so the reply becomes visible and the next record is not blocked.
 
 ## Freshness
 
