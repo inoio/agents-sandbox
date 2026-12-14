@@ -86,6 +86,25 @@ the fake-`gh` shell script the bash harnesses each carry. A served fake exits th
 coverage runtime's exit hook would print `program not built with -cover` onto the fake's stderr, which the
 caller reads as the command's output. The raw exit skips the hook.
 
+A fake that must block (a `gh` poll that never returns, a `docker` wait) **spawns a child** and waits for it
+rather than `exec`-ing the target. An `exec` replaces the fake's process, so its PID is no longer the launcher's
+child: a group signal or the cancellation path reaches a different process than the one the harness means to
+stop, and a wait on the recorded PID no longer witnesses the target's exit. A `sleep` child under the fake keeps
+the pid and the process group the launcher owns.
+
+### Portability
+
+The scripts run on Linux and on macOS's bash 3.2 with a BSD userland, and CI is `ubuntu-latest` only.
+`ci/check-shell-portability.sh` (`make shell-portability`) mechanically rejects the GNU-only commands, flags, and
+checksums and the bash-4 constructs; see [shell portability](../../guides/shell-portability.md) for the list and
+the `# portability:allow <rule> <reason>` marker. Three rules a lexical scan cannot see apply to harnesses:
+
+- **Decimal-normalize a numeric environment variable** before arithmetic (`n=$((10#$n))`): `08` is an invalid
+  octal.
+- **Compare `wc -l` output arithmetically** (`-eq`, `-gt`), not as a string: BSD `wc` pads the count with leading
+  spaces. Strip the whitespace (`tr -d '[:space:]'`) when it is printed or embedded in a message.
+- A fake's blocking behavior follows the spawn-a-child rule above.
+
 ### Ambient-command contract
 
 `TestUntaggedTestsExecuteNoAmbientTool` and `TestUntaggedTestsReachNoUnsanctionedEnvironment`
@@ -105,10 +124,10 @@ See [test isolation](test-isolation.md) for the Go-side seam contract this sits 
 
 ## Current state
 
-The migration is complete. Twenty harnesses live in the Go `test/scripts` package —
+The migration is complete. Twenty-one harnesses live in the Go `test/scripts` package —
 `open-backport-pr`, `backport-audit`, `changed-files`, `changed-targets`, `upstream-drift`,
 `enqueue-pr`, `pr-review-state`, `new-changelog-fragment`, `event-base`, `brain-check`, `check`,
-`changelog`, `ci-guards`, `classify-changes`, `deadcode`, `surface-sweep`, `envelope`,
+`changelog`, `ci-guards`, `shell-portability`, `classify-changes`, `deadcode`, `surface-sweep`, `envelope`,
 `rebase-status`, `cleanup-merged-branches`, and `check-docs` — each driving its standalone `scripts/*.sh` or
 `ci/*.sh` tool through `RunScript` with go-git `gittest` fixtures and re-exec fakes; the two
 porcelain fixtures (`rebase-status`, `cleanup-merged-branches`) drive real git through the shared
