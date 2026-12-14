@@ -303,7 +303,11 @@ func SetUpSandbox(
 		recordImageProvenance(ctx, k, a, sb, imageDigest, ui)
 	}
 
-	if restart {
+	// A restart applies to a daemon that is already running on stale provisioned
+	// config. A VM this run booted has no such daemon: it owes the boot path its
+	// startup hooks, Docker, and a fresh daemon start that reads the config just
+	// provisioned.
+	if restart && !boot.Booted() {
 		if provisioned {
 			restartDaemons(ctx, a, sb, opts.ServeOnly, ui, seams, opts.DaemonReadyTimeout)
 		}
