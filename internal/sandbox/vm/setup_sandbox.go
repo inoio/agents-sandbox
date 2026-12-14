@@ -257,11 +257,11 @@ const interruptedExitCode = 130
 
 // SetUpSandbox provisions a running project VM and returns the attach target.
 // It writes the agent config files, records image provenance on a fresh boot,
-// and then either restarts the agent daemon (restart, for a config change the
-// running VM must pick up) or runs the startup hooks, starts dockerd and
-// ensures the agent daemon. It consumes the run's already-resolved agent
-// capabilities (a) rather than re-looking-up the agent. The target is resolved
-// from guestCWD and opts.Worktree.
+// and then either restarts the agent daemon (restart, for a config change a VM
+// that was already running must pick up) or, on a VM this run booted, runs the
+// startup hooks, starts dockerd and ensures the agent daemon. It consumes the
+// run's already-resolved agent capabilities (a) rather than re-looking-up the
+// agent. The target is resolved from guestCWD and opts.Worktree.
 func SetUpSandbox(
 	ctx context.Context,
 	k state.Key,

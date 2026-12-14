@@ -105,9 +105,10 @@ The restart applies only to a VM that was already running when the decision was 
 path for `restart && !boot.Booted()` alone, because a VM this run booted owes its startup hooks, `dockerd`, and a fresh
 `EnsureDaemon` start. The window this closes is a plan read against a running VM whose VM then stops or crashes before
 `ensure-vm` connects — including while the reconfig prompt waits. A *stopped* VM never yields a live agent-config change
-at all: `SandboxHandle.Connect` refuses a sandbox that is not running, so `live.agentConfigFiles` is empty and
-`ChangedAgentConfigPaths` is never compared. Its edited config is not a change to apply: provisioning writes the files
-after the boot and the fresh daemon reads them.
+at all: `SandboxHandle.Connect` refuses a sandbox that is not running, and any failed live read yields no files, so
+`live.agentConfigFiles` is empty and `ChangedAgentConfigPaths` is never compared — a change is only detected when the VM
+is running and reachable. The edited config is not a change to apply: provisioning writes the files after the boot and
+the fresh daemon reads them.
 
 ## Invariant: preserve fingerprints on every state rewrite
 
