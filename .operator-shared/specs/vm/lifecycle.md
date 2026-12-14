@@ -244,23 +244,27 @@ artifact kind applies the principle as follows:
 
 | Artifact     | Reclaimed when                                                                                       | Retained by                                                                     |
 |--------------|-------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------|
-| Runner image | not retained, and its key is in `ToPrune`, it parses no agent, or it was last used beyond the age (`keepImage`) | a kept VM's config holds it; its key is in `RetainKeys`; used within the age, unless its key is in `ToPrune` |
+| Runner image | not retained, and its key is in `ToPrune`, it parses no agent, or it was last used beyond the age (`keepImage`) | a kept VM's config holds it, or its key's kept VM exposes no reference; its key is in `RetainKeys`; used within the age, unless its key is in `ToPrune` |
 | Home volume  | its key is not kept (`keepsVolume`), it is older than the age, and neither a `HomeState` references it nor an adoption claim names it — in `volume prune` only (`PruneVolumes`); the purge removes a planned volume by name (`RemoveVolume`), never the `prune` stage | a kept key (`keepsVolume`: a kept VM's key or one in `RetainKeys`) regardless of age; a referencing `HomeState`; an adoption claim naming it |
 | Project VM   | stopped and older than the age — including the current invocation's own VM                             | running, or stopped within the age                                              |
 | Runtime memory backings | older than the age (`PruneStorage`, the runtime's own age-based sweep) | newer than the age; not key-aware |
 | Task sandbox | stopped                                                                                               | running; never counts toward its project's liveness                             |
 
-`keepImage` decides in this order, first match wins: a kept VM's config holds the ref (keep) → its key is in
-`RetainKeys` (keep) → its key is in `ToPrune` (reclaim) → it parses an agent and was used within the age (keep) →
-reclaim. The current invocation's key therefore wins over a `ToPrune` entry for the same key.
+`keepImage` decides in this order, first match wins: a kept VM's config holds the ref (keep) → its key's kept VM exposes no
+ref, so the one it boots from is unknown (keep) → its key is in `RetainKeys` (keep) → its key is in `ToPrune` (reclaim) →
+it parses an agent and was used within the age (keep) → reclaim. The current invocation's key therefore wins over a
+`ToPrune` entry for the same key. A kept VM whose `SandboxHandle.Image` is empty — its config was unreadable, or its
+rootfs source did not decode — retains every image of its key, because no candidate can be ruled out as the VM's own.
 
 Retirement is a property of a pass that removes VMs. A pass that removes none retires no key: `image prune` runs the
 image phase on `PruneState.WithoutVMRetirement`, which counts every listed project VM as kept, so the image a stale VM
 itself references survives until a `prune` reclaims that VM. That equivalence is scoped to the VM's own ref: batch
-`prune` fills `RetainKeys` with each VM it leaves in place (`PruneState.keeping`), and `keepImage` keeps every ref of a
-retained key, while `WithoutVMRetirement` leaves `RetainKeys` empty by design — so another, aged-out ref of the same
-stale key that nothing else references is still reclaimed by `image prune`. Only `RetainKeys` defers the native
-image-data prune, so that one still runs.
+`prune` fills `RetainKeys` with each stale VM it cannot remove (`PruneState.keeping`, fed by `PruneSandboxes`'
+left-in-place set of stale VMs that are in use or whose removal failed, never by the VMs it found alive), and `keepImage`
+keeps every ref of a retained key, while
+`WithoutVMRetirement` leaves `RetainKeys` empty by design — so another, aged-out ref of the same stale key that nothing
+else references is still reclaimed by `image prune`. Only `RetainKeys` defers the native image-data prune, so that one
+still runs.
 
 The native msb image-data prune (`Image.Prune`) reclaims any image no sandbox references and has no retention
 parameter, so outside `--dry-run` it runs only when `RetainKeys` is empty: an explicit `prune`, or a `run` whose
