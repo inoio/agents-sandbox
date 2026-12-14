@@ -45,12 +45,14 @@ The fix is in the runtime this launcher pins:
 - `go.mod` requires `microsandbox/sdk/go v0.8.5` (since `91ce55a6`, 2026-12-11). By the GitHub compare API the
   v0.8.5 tag is 225 commits ahead of #2213's merge commit; v0.8.4 is 23 commits behind it and does not contain the
   fix.
-- `runtime.PrepareRuntime` runs from the root command's `PersistentPreRunE` for every command that touches the
-  runtime, which includes every command that can create a sandbox (the preflight is skipped only for `config` except
-  `config learn`, `state`, `completion`, `version`, `upgrade`, `tree`, `help`, `dockerfile`, `doctor`, and a dry-run
-  preview), and repairs `RuntimeOlder`, `RuntimeNewer`, `RuntimeUnknown`, and `RuntimeIncomplete` to the SDK-pinned
-  pair. A prefill from a launcher built from this tree therefore starts against the fixed runtime, so it cannot see
-  the defect.
+- `runtime.PrepareRuntime` runs from the root command's `PersistentPreRunE` when `commandNeedsMSBRuntime` holds
+  (`cmd/agents-sandbox/commands.go`), which covers every command that can create a sandbox. That predicate is a name
+  switch, not a capability map: it answers false for `config` (except `config learn`), `state`, `completion`,
+  `version`, `upgrade`, `tree`, `help`, `dockerfile`, and `doctor` (which provisions the runtime for its own check
+  through `ensureMsbInstalled`, `internal/sandbox/doctor/doctor.go`), and a dry-run preview returns before the
+  preflight. The preflight repairs `RuntimeOlder`, `RuntimeNewer`, `RuntimeUnknown`, and `RuntimeIncomplete` to the
+  SDK-pinned pair. A prefill from a launcher built from this tree therefore starts against the fixed runtime, so it
+  cannot see the defect.
 
 ## Decision
 
@@ -61,8 +63,13 @@ The fix is in the runtime this launcher pins:
 - The issue requires that a retry leave no half-created prefill sandbox or volume behind. `CreateSandbox` returns
   `(nil, err)` when the runtime refuses the start (`internal/sandbox/msb`), so the launcher holds no sandbox handle
   to destroy, and it cannot know whether the runtime inserted the run record or the writeback allocation before it
-  failed; a retry would also mint a fresh timestamped sandbox name (`internal/sandbox/volume/throwaway.go`), so a
-  leaked half-created sandbox would never be found or destroyed. The existing failure path is the honest one:
+  failed; a retry would also mint a fresh timestamped sandbox name (`internal/sandbox/volume/throwaway.go`), so it
+  could not target what the failed attempt left. That leftover is still findable and destroyable, but only by
+  maintenance: `pruning.PruneSandboxes` reclaims stopped task sandboxes with no age gate
+  (`internal/sandbox/pruning/sandboxes.go`), and `vm.RemoveSandbox --force` removes a task sandbox whose run never
+  cleaned it up (`internal/sandbox/vm/remove.go`); both address it by the name the failed attempt held, which the
+  retry does not, and the task labels (`naming.TaskSandboxLabels`, `internal/sandbox/naming/labels.go`) are what let
+  a listing pick it out of the project VMs. The existing failure path is the honest one:
   `(*volume.Manager).ApplyHomeAction` and the unexported `volumeOp` operations remove the volume they created when
   the prefill fails (best effort: a failed removal is a warning, and the prefill error is what returns).
 - Retrying would also contradict the pinned-runtime contract: a runtime error is a launcher bug or an upstream
@@ -85,8 +92,10 @@ suites, which start a launcher per harness and per journey cell.
    `awaitDirectoryLoaded` waits for a non-empty `DirectoryLoader` plugin list before an attach;
    `specs/agents/opencode2.md` calls it a workaround for anomalyco/opencode#66110). Carry the spec's caution with
    it: measure a cold server on the then-pinned opencode2 before deciding the wait is no longer needed.
-4. Close #979 with the upstream links and the pin evidence, once both workarounds it tracks are gone from this tree:
-   the pacing removal here and the directory-load wait moved to the follow-up issue above.
+4. Close #979 with the upstream links and the pin evidence once each workaround it tracks has a home: the pacing
+   removed here, and the directory-load wait tracked in the follow-up issue above. The wait itself stays in the tree
+   (`internal/sandbox/session/directory_load.go`); #979's tracking comment (2026-12-01) allows the close either when
+   both are done or when the remaining one moves to an issue of its own.
 
 ## Verification
 
