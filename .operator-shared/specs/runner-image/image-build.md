@@ -69,7 +69,7 @@ The parsed `Slug`/`Agent` are what ownership and liveness key on, so `image.List
 
 Prune retention is owned by `../vm/lifecycle.md` § Liveness.
 
-What is specific to a build is which references it produces and which a rebuild makes surplus. A build writes the content ref for the image it inspected, while the Docker tag stays the stable name — unless a cached candidate already matches the Docker image, in which case it reuses that candidate (the name ref or a legacy ref) and writes no content ref (`image.EnsureLoaded`). A rebuild under changed content leaves the previous content ref — not the tag — in the cache as surplus for a later aged prune. So a `build` followed by a `run` reimports nothing.
+What is specific to a build is which references it produces and which a rebuild makes surplus. A build writes the content ref for the image it inspected, while the Docker tag stays the stable name — unless a cached candidate already matches the Docker image, in which case it reuses that candidate (the name ref or a legacy ref) and writes no content ref (`image.EnsureLoaded`). A rebuild under changed content leaves the ref it previously used in the cache as surplus for a later aged prune — the previous content ref when the build wrote one, the reused legacy ref otherwise — while the Docker tag stays the stable name. So a `build` followed by a `run` reimports nothing.
 
 ## Version selection
 

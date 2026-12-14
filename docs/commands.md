@@ -315,8 +315,9 @@ runner image of a stale, stopped VM: that image is reclaimed by [`prune`](#prune
 The launcher keeps the runner-image refs it still needs under `--older-than`: a ref a kept VM holds, an agent ref used
 within the threshold and — for a kept VM whose own reference cannot be read, so none can be ruled out as the one it
 boots from — every ref of that project-and-agent key. A key with no VM keeps its agent refs until they age out; a ref
-that parses no agent — an orphaned digest ref — is surplus at any age. It removes every other runner-image ref, and those removals are the `images` count and the `msb-image` entries of `--format json`
-(whose `details` also carries the Docker-phase entries). Their ownership boundary is the one `image list` and
+that parses no agent — an orphaned digest ref — is surplus at any age. It removes every other runner-image ref, and
+those removals are the `images` count and the `msb-image` entries of `--format json` (whose `details` also carries the
+Docker-phase entries). Their ownership boundary is the one `image list` and
 `image remove` enforce: a reference whose parsed slug does not embed the launcher's 14-character hash — a manually
 loaded single-segment image, or a registry image — is never removed by the launcher.
 

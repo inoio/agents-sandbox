@@ -85,9 +85,10 @@ Pruning removes:
   prune reclaims the sandbox.
 - Runner images: the launcher keeps the variants a kept sandbox currently references, the current invocation's own
   project key, and the ones the project used within the age threshold (a stopped-not-yet-stale sandbox may still point
-  at a pre-redesign digest ref), and removes every other ref (a pruned key's, orphaned content, aged-out variants, old
-  digest refs no sandbox uses). A kept sandbox whose own image reference cannot be read keeps every image of that
-  project-and-agent key from the launcher's removals, because none can be ruled out as the one it boots from. The
+  at a pre-redesign digest ref), and removes every other ref (a pruned key's, orphaned content, aged-out variants,
+  digest refs no sandbox uses, which are surplus at any age). A kept sandbox whose own image reference cannot be read
+  keeps every image of that project-and-agent key from the launcher's removals, because none can be ruled out as the
+  one it boots from. The
   launcher's removals stop at its own references: a reference whose parsed slug does not embed the launcher's
   14-character hash — a manually loaded single-segment image, or a registry image — is outside them, the same ownership
   boundary `image list` and `image remove` enforce.
