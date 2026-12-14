@@ -447,9 +447,10 @@ of either kind, the suite measures the root's apparent size without following sy
 the suite's msb home (`<root>/data/agents-sandbox/msb`) and every persistent state root (`<root>/runs/*/state`,
 `<root>/state`) in one step, logs the reclaimed size, and continues; the prebuild reinstalls the runtime and
 reloads the images, so the run is cold. The project dirs, the compiled launcher, `tmp/`, and each run's home tree
-apart from its `state/` stay. A removal path that resolves outside the root — through a symlinked `runs/` or
+apart from its `state/` stay. Each removal path is removed by name, so a symlink entry goes as a link — dangling or
+not — and its target is untouched. A path whose parent resolves outside the root — through a symlinked `runs/` or
 `data/` under it — is refused and logged instead of followed, so the reset never deletes outside the tree it
-measures; a path that does not exist needs no removal. The reset counts as done only when every path is gone, and
+measures, and a genuinely absent path needs no removal. The reset counts as done only when every path is gone, and
 only then may the caller skip the volume sweep. It requires the sweep's confirmation: a start sweep that could not
 list a kind, or that left one behind, skips the reset, because a killed suite's VM can still be running against the
 home the reset would delete. It also skips when the retained data alone is at or over the budget, since removing

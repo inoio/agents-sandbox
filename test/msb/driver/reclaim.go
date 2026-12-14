@@ -404,9 +404,10 @@ func removeVolume(root, binary, name string) error {
 // returning the apparent size before removal and whether the removal is complete:
 // false when a path it cannot enumerate or resolve is left behind, or one removal
 // failed. It logs each failure and keeps going, so one unremovable path does not
-// spare the rest. A path that resolves outside root — a symlinked runs/ or data/
-// under it — is refused rather than followed, so the reset never deletes outside
-// the tree it measures.
+// spare the rest. Each path is removed by name, so a final symlink goes as a link
+// and its target is untouched; a path whose parent resolves outside root — a
+// symlinked runs/ or data/ under it — is refused rather than followed, so the reset
+// never deletes outside the tree it measures.
 func resetReusedRootCaches(tb TB, root string) (reclaimed uint64, complete bool) {
 	// gomutants:disable-next-line STATEMENT_REMOVE reason="Helper only shifts the location a cleanup log reports; no behaviour depends on it"
 	tb.Helper()
@@ -436,24 +437,33 @@ func resetReusedRootCaches(tb TB, root string) (reclaimed uint64, complete bool)
 	return reclaimed, complete
 }
 
-// removeWithinRoot removes path when it resolves inside root. A path that does
-// not exist needs no removal; a path that cannot be resolved, or that resolves
-// outside root through a symlinked ancestor, is an error and is left alone, so
-// os.RemoveAll cannot follow a link out of the tree the budget measured.
+// removeWithinRoot removes path when its parent resolves inside root. A path that
+// does not exist needs no removal; an entry that does exist is removed by name, so
+// a symlink — dangling or not — goes as a link and its target is never followed. An
+// ancestor that resolves outside root through a symlink makes the parent resolve
+// outside, which is refused rather than followed, so the removal cannot reach
+// outside the tree the budget measured.
+//
+// The check is exact for the paths a reset passes, which are filepath.Join products
+// of clean components: such a path's cleaned parent is a literal prefix, so
+// resolving the parent matches what the kernel resolves for the entry. A lexical
+// ".." through a link would not, and no reset path spells one.
 func removeWithinRoot(root, path string) error {
-	resolved, err := filepath.EvalSymlinks(path)
-	if errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil
+	} else if err != nil {
+		return err
 	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
-	relative, err := filepath.Rel(root, resolved)
+	relative, err := filepath.Rel(root, parent)
 	if err != nil {
 		return err
 	}
 	if !filepath.IsLocal(relative) {
-		return fmt.Errorf("resolves outside %s, to %s", root, resolved)
+		return fmt.Errorf("parent resolves outside %s, to %s", root, parent)
 	}
 	return os.RemoveAll(path)
 }

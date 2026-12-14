@@ -538,19 +538,17 @@ func TestEnforceDiskBudgetSkipsAnUnconfirmedSweep(t *testing.T) {
 }
 
 // TestEnforceDiskBudgetKeepsTheVolumeSweepAfterAPartialReset pins the reset's
-// completion gate: a state home that resolves outside the root is refused rather
-// than followed, the reset reports a partial removal, and it does not claim the
-// volume sweep can be skipped.
+// completion gate: a state home whose parent resolves outside the root is refused
+// rather than followed, the reset reports a partial removal, and it does not claim
+// the volume sweep can be skipped.
 func TestEnforceDiskBudgetKeepsTheVolumeSweepAfterAPartialReset(t *testing.T) {
 	t.Setenv(DiskBudgetEnv, "1M")
 	root := t.TempDir()
 	createFileOfSize(t, filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin"), 2<<20)
 	outside := t.TempDir()
-	createFileOfSize(t, filepath.Join(outside, "kept"), 8)
-	if err := os.MkdirAll(filepath.Join(root, runsDirName, "opencode"), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(root, runsDirName, "opencode", stateDirName)); err != nil {
+	outsideState := filepath.Join(outside, "opencode", stateDirName, "agents-sandbox", "proj-a", stateDocumentName)
+	createFileOfSize(t, outsideState, 8)
+	if err := os.Symlink(outside, filepath.Join(root, runsDirName)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -558,7 +556,7 @@ func TestEnforceDiskBudgetKeepsTheVolumeSweepAfterAPartialReset(t *testing.T) {
 	if EnforceDiskBudget(recorder, root, true) {
 		t.Error("EnforceDiskBudget = true, want a partial reset to keep the volume sweep")
 	}
-	if _, err := os.Stat(filepath.Join(outside, "kept")); err != nil {
+	if _, err := os.Stat(outsideState); err != nil {
 		t.Errorf("the reset deleted data outside the root: %v", err)
 	}
 	logs := strings.Join(recorder.logs, "\n")
@@ -795,6 +793,34 @@ func TestResetReusedRootCachesReportsASymlinkedRunHome(t *testing.T) {
 	}
 }
 
+// TestResetReusedRootCachesRemovesADanglingStateLink pins the shape the symlink
+// allowance exists for: a state home that is a dangling symlink is removed as a
+// link, so the reset is complete and the next run's home creation does not fail on
+// the leftover link.
+func TestResetReusedRootCachesRemovesADanglingStateLink(t *testing.T) {
+	root := t.TempDir()
+	createFileOfSize(t, filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin"), 4096)
+	stateHome := filepath.Join(root, runsDirName, "opencode", stateDirName)
+	if err := os.MkdirAll(filepath.Dir(stateHome), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "absent"), stateHome); err != nil {
+		t.Fatal(err)
+	}
+
+	recorder := &recordingTB{TB: t}
+	reclaimed, complete := resetReusedRootCaches(recorder, root)
+	if reclaimed != 4096 {
+		t.Errorf("reclaimed = %d, want the msb home's 4096 bytes", reclaimed)
+	}
+	if !complete {
+		t.Errorf("complete = false, want the dangling state link removed (logs: %q)", recorder.logs)
+	}
+	if _, err := os.Lstat(stateHome); !os.IsNotExist(err) {
+		t.Errorf("the dangling state link survived the reset: %v", err)
+	}
+}
+
 // TestResetReusedRootCachesLogsAMeasureAndRemoveFailure pins the best-effort
 // contract: a path that can be neither measured nor removed is reported twice and
 // skipped, the remaining cache paths still go, and the reset is not reported
@@ -827,10 +853,12 @@ func TestResetReusedRootCachesLogsAMeasureAndRemoveFailure(t *testing.T) {
 	}
 }
 
-// TestRemoveWithinRootRemovesOnlyInsideTheRoot pins the reset's containment
-// guard: a path that is already gone needs no removal and is no error, a path
-// under the root is removed, and a path that resolves outside it — through a
-// linked ancestor — is refused before anything is deleted.
+// TestRemoveWithinRootRemovesOnlyInsideTheRoot pins the reset's containment rule:
+// a path that is already gone needs no removal and is no error, a path under the
+// root is removed, a final symlink is removed as a link whatever it points at, and
+// a path whose parent resolves outside the root — through a linked ancestor — is
+// refused before anything is deleted, while one whose leaf is absent under that
+// ancestor needs no removal either.
 func TestRemoveWithinRootRemovesOnlyInsideTheRoot(t *testing.T) {
 	root := t.TempDir()
 	canonicalRoot, err := filepath.EvalSymlinks(root)
@@ -857,12 +885,43 @@ func TestRemoveWithinRootRemovesOnlyInsideTheRoot(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, runsDirName, "opencode")); err != nil {
 		t.Fatal(err)
 	}
-	err = removeWithinRoot(canonicalRoot, filepath.Join(root, runsDirName, "opencode"))
-	if err == nil || !strings.Contains(err.Error(), "resolves outside") {
-		t.Fatalf("removeWithinRoot(linked outside) = %v, want a refusal", err)
+	if err := removeWithinRoot(canonicalRoot, filepath.Join(root, runsDirName, "opencode")); err != nil {
+		t.Fatalf("removeWithinRoot(final symlink) = %v, want the link removed", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, runsDirName, "opencode")); !os.IsNotExist(err) {
+		t.Errorf("the final symlink survived: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(outside, "kept")); err != nil {
-		t.Errorf("a linked-outside path was deleted: %v", err)
+		t.Errorf("the final symlink's target was deleted: %v", err)
+	}
+
+	dangling := filepath.Join(root, runsDirName, "dangling")
+	if err := os.Symlink(filepath.Join(outside, "absent"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeWithinRoot(canonicalRoot, dangling); err != nil {
+		t.Fatalf("removeWithinRoot(dangling symlink) = %v, want the link removed", err)
+	}
+	if _, err := os.Lstat(dangling); !os.IsNotExist(err) {
+		t.Errorf("the dangling symlink survived: %v", err)
+	}
+
+	via := filepath.Join(root, "via")
+	if err := os.Symlink(outside, via); err != nil {
+		t.Fatal(err)
+	}
+	err = removeWithinRoot(canonicalRoot, filepath.Join(via, "kept"))
+	if err == nil || !strings.Contains(err.Error(), "resolves outside") {
+		t.Fatalf("removeWithinRoot(linked ancestor) = %v, want a refusal", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "kept")); err != nil {
+		t.Errorf("a linked-ancestor path was deleted: %v", err)
+	}
+	if err := removeWithinRoot(canonicalRoot, filepath.Join(via, "absent")); err != nil {
+		t.Errorf("removeWithinRoot(linked ancestor, absent leaf) = %v, want no error", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "kept")); err != nil {
+		t.Errorf("an absent leaf under a linked ancestor removed something: %v", err)
 	}
 }
 
