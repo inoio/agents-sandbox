@@ -108,13 +108,12 @@ portability features.
   is a hard ownership refusal that `--force` does not override, and an in-use
   runner image is refused by the reference guard unless `-f/--force`, naming the
   referencing projects.
-- `image prune` — keeps any project's variants used within the prune age and
-  in-use images, and retires no key because it removes no VM (a stale VM's image
-  is kept until `prune` reclaims the VM); supports `--yes`, `--format json`, and
-  `-q`. Its Docker-image pass honors `--older-than`, is previewed by `--dry-run`,
-  and reports each as a `docker-image` detail; an msb image's
-  `stale_for_seconds` is populated from its last use (falling back to its
-  creation time).
+- `image prune` — keeps what the liveness rules retain (`../vm/lifecycle.md`);
+  it removes no VM, so it retires no key and a stale VM's image is kept until
+  `prune` reclaims the VM; supports `--yes`, `--format json`, and `-q`. Its
+  Docker-image pass honors `--older-than`, is previewed by `--dry-run`, and
+  reports each as a `docker-image` detail; an msb image's `stale_for_seconds`
+  is populated from its last use (falling back to its creation time).
 - `image pull`/`load`/`save` — excluded: runner images are built, not moved.
 
 `sandbox`:

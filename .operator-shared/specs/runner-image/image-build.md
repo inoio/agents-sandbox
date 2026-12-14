@@ -1,6 +1,6 @@
 ---
-description: 'Contract for the runner-image build and its microsandbox cache - which agent version is baked, when the image is (re)built and when Docker''s layer cache is bypassed (`BuildOptions.Force`), the lazy msb load decision over a content-addressed reference (`<slug>:<agent>.<contentid>`, with the Docker tag kept stable), `ParseImageTag`/ownership round-trip, and prune retention.'
-read_if: 'Changing image build/caching, the build-time CA bundle (`buildCACertificates`/`buildCACertificatesAsset`, assembled from `build-ca-certificates` and the sandbox-published CAs, delivered as a build-context file, trusted only in the tool stages and kept out of the content identity), `buildDecision`/`buildReasons`/`BuildOptions.Force`/`--rebuild`, `image.EnsureImage`/`Build`/`EnsureLoaded`/`ImageInfo`, `prepare.ResolveAgentVersionForBuild`/`resolveBuildVersion`/`recoverAgentVersion`, a profile''s `LatestVersion`/`NewerThan`, `naming.RunnerImageRef`/`ImageIdentity`/`ParseImageTag`, `state.ImageReferences`, `pruning.PruneImages`/`keepImage`, or the volume subcommands'' image handling; or diagnosing an unexpected `loading image … into microsandbox` on a `run`/`shell`; or a build failure''s message or its network/DNS hint, or the proxy settings forwarded to the build.'
+description: 'Contract for the runner-image build and its microsandbox cache - which agent version is baked, when the image is (re)built and when Docker''s layer cache is bypassed (`BuildOptions.Force`), the lazy msb load decision over a content-addressed reference (`<slug>:<agent>.<contentid>`, with the Docker tag kept stable), `ParseImageTag`/ownership round-trip, and the build''s side of image retention.'
+read_if: 'Changing image build/caching, the build-time CA bundle (`buildCACertificates`/`buildCACertificatesAsset`, assembled from `build-ca-certificates` and the sandbox-published CAs, delivered as a build-context file, trusted only in the tool stages and kept out of the content identity), `buildDecision`/`buildReasons`/`BuildOptions.Force`/`--rebuild`, `image.EnsureImage`/`Build`/`EnsureLoaded`/`ImageInfo`, `prepare.ResolveAgentVersionForBuild`/`resolveBuildVersion`/`recoverAgentVersion`, a profile''s `LatestVersion`/`NewerThan`, `naming.RunnerImageRef`/`ImageIdentity`/`ParseImageTag`, `state.ImageReferences`, or the volume subcommands'' image handling; or diagnosing an unexpected `loading image … into microsandbox` on a `run`/`shell`; or a build failure''s message or its network/DNS hint, or the proxy settings forwarded to the build.'
 ---
 
 # Runner image build and content addressing
@@ -30,7 +30,7 @@ A build triggered by a stale identity (changed project Dockerfile, agent version
 
 A cache hit on the content ref is trusted directly — its `<contentid>` already identifies the content — so no digest is read for it. The name and legacy refs do not encode content, so each is reused only when the digest microsandbox records equals `info.Digest`; a cached image with no digest is unknown content and is reloaded, never matched by the `dockerfile-id` label. A digest mismatch is never overridden by a matching label — the label is a source signature and can match while the bytes differ (base tag move + `--rebuild`). The runtime's recorded `config.digest` does not reliably equal Docker's image ID, so comparing it on the content ref would reimport the image on every run; trusting the content ref is what makes a repeated `run` reimport nothing. When no candidate matches, the Docker image is loaded under `info.Ref`; a load never removes a cached image first, because an existing VM may still reference it. The build/load split is deliberate: `run`/`shell` build eagerly via `EnsureImage` but load lazily, only when a VM is actually created or recreated.
 
-Pruning keeps a candidate reference while a kept VM holds it, while its `(slug, agent)` key is the one the current `run`/`shell` is about to use, or while it parses an agent and was used within the prune age; a pruned key's refs, an agent-less ref, and an aged-out variant are reclaimed, so a `build` followed by a `run` reimports nothing. The native image-data prune (`Image.Prune`) runs only when the invocation retains nothing, so a `run`/`shell`'s startup auto-prune defers it and never discards the image it is about to load. The full reference shape and retention contract follow.
+Which cached references a prune retains is owned by `../vm/lifecycle.md`; this section covers only the reference shape a build produces. The build-side consequence is that a rebuild under changed content leaves the previous content ref in the cache for the age rule, so a `build` followed by a `run` reimports nothing.
 
 ### Reference shape
 
@@ -67,15 +67,9 @@ The parsed `Slug`/`Agent` are what ownership and liveness key on, so `image.List
 
 #### Retention
 
-`pruning.keepImage` retains an msb image reference when **any** holds:
+Prune retention is owned by `../vm/lifecycle.md` § Liveness: `keepImage` keeps a reference when a kept VM holds it, a kept VM of its key exposes no reference (its boot image is unknown), its key is in `RetainKeys`, or it parses an agent and was used within the age; the native image-data prune runs only when `RetainKeys` is empty.
 
-- A kept sandbox references it (`keptImageRefs`, the in-use content) — always, regardless of age.
-- Its parsed `(slug, agent)` key is in `pruneState.RetainKeys` — the key the current invocation is about to use. A `run`/`shell` passes its own project key, so the auto-prune that runs at its start never reclaims the image it is about to import.
-- Its parsed `(slug, agent)` key is not in `ToPrune`, it parses an agent, and the image was used within the prune age. Use the image handle's `LastUsedAt()` (fall back to `CreatedAt()` when it is the zero time). The age is the same threshold the prune invocation already resolves (`PruneState.Age`).
-
-VM liveness (`ToKeep`) deliberately no longer gates image retention. A project with no VM is not yet retired: a `build` loads its image before any VM exists, and the run that follows must reuse it rather than reimport it, so a VM-less key's ref survives while it is within the age. Only a `ToPrune` key (its stale VM is being reclaimed in this pass), an agent-less ref, and an aged-out variant are surplus. `PruneImages` parses each listed reference once and passes the resulting `ArtifactInfo` into `keepImage`, so a reference read back from the microsandbox cache is never parsed twice.
-
-The native microsandbox image-data prune (`Image.Prune`) is a second, independent reclaimer: it removes cached image data that **no sandbox references** and has no retention parameter, so it cannot honor `RetainKeys` at all. `PruneImages` therefore invokes it only when the invocation retains nothing. A `run`/`shell`'s startup auto-prune passes its own key, so it skips the native prune and defers that reclamation to the next explicit `prune` — otherwise the native sweep would discard the image the run is about to load, which `keepImage`'s ref-level retention cannot prevent.
+What is specific to a build is which references it produces and which a rebuild makes surplus. A build writes the content ref for the image it inspected, while the Docker tag stays the stable name; a rebuild under changed content leaves the previous content ref — not the tag — in the cache as surplus for a later aged prune. So a `build` followed by a `run` reimports nothing.
 
 ## Version selection
 
@@ -133,6 +127,6 @@ exiting non-zero is not misreported.
 ## Non-goals / limitations
 
 - **The Docker rebuild and the VM recreate are not avoided.** Switching variants still rebuilds the Docker image (Docker layer cache makes it cheap) and changes the image digest, so `reconfig.PlanReconfig` still recreates the VM and still asks the image-change home-volume question. This removes the *reimport* only; removing the rebuild/recreate would require the docker capability to stop being an image axis, which is a separate decision.
-- No GC of a live project's variants by count, and no pinning; only the age window above.
+- No GC of a live project's variants by count, and no pinning; only the age window in `../vm/lifecycle.md`.
 - No change to the Docker tag or its prefix, and no rename/rewrite of existing msb images (write-new, read-all-both).
 - The content id length and encoding are the builder's call within the shape above; a change to it is not a contract change as long as it stays deterministic and content-derived.
