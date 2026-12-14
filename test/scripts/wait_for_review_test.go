@@ -105,6 +105,24 @@ func TestWaitForReview(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "pass (review at head from delegated)")
 	})
 
+	t.Run("a warning on a successful head read does not become the head", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		h.writeGate(1, "")
+		// A real gh warns on stderr while succeeding. Merged into the read's
+		// stdout, the warning would be part of the value compared against the
+		// head, and the waiter would report a head that never moved.
+		h.extraEnv = map[string]string{"WAIT_FOR_REVIEW_HEAD_WARN_ON_SUCCESS": "1"}
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "pass (review at head from delegated)")
+		assertNotContains(t, "stdout", result.Stdout, "token scope")
+	})
+
 	t.Run("a pass is not reported when the head cannot be confirmed", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForReviewHarness(t)
@@ -753,6 +771,33 @@ func TestWaitForReview(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("a temporary file that cannot be created leaves none behind", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		tmpDir := t.TempDir()
+		// The waiter's second temporary file cannot be created: the first one,
+		// already on disk, must not survive the exit.
+		h.extraEnv = map[string]string{
+			"TMPDIR": tmpDir,
+			"PATH": writeFailingSecondMktempShim(t) + string(os.PathListSeparator) + h.binDir +
+				string(os.PathListSeparator) + envOption("PATH"),
+		}
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "could not create a temporary file")
+		if entries, err := os.ReadDir(tmpDir); err != nil {
+			t.Fatalf("read the temporary directory: %v", err)
+		} else if len(entries) != 0 {
+			names := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				names = append(names, entry.Name())
+			}
+			t.Errorf("the failed run left temporary files behind: %v", names)
+		}
+	})
 }
 
 // waitForReviewHarness drives the waiter with a fake gh, a fake gate, and the
@@ -1028,7 +1073,8 @@ func waitForReviewFakeGh(args []string) (handled bool, stdout, stderr string, st
 // waitForReviewServeHead serves the head read, failing the reads its knobs name
 // so a case can drive a transient or persistent read failure. WAIT_FOR_REVIEW_
 // HEAD_FAIL_READS lists 1-based read numbers; WAIT_FOR_REVIEW_HEAD_FAIL_FROM
-// fails every read from that number on.
+// fails every read from that number on; WAIT_FOR_REVIEW_HEAD_WARN_ON_SUCCESS
+// writes a warning to stderr on a read that succeeds, the way a real gh does.
 func waitForReviewServeHead(args []string, dir string) (bool, string, string, int) {
 	readsPath := filepath.Join(dir, "head-reads.txt")
 	read := strings.Count(readTextNoTest(readsPath), "read\n") + 1
@@ -1039,7 +1085,11 @@ func waitForReviewServeHead(args []string, dir string) (bool, string, string, in
 	if waitForReviewReadFails("WAIT_FOR_REVIEW_HEAD", read) {
 		return true, "", "gh: HTTP 502: Bad Gateway (transient)\n", 1
 	}
-	return prReviewGateServe(args, filepath.Join(dir, "head.json"))
+	handled, stdout, stderr, status := prReviewGateServe(args, filepath.Join(dir, "head.json"))
+	if status == 0 && envOption("WAIT_FOR_REVIEW_HEAD_WARN_ON_SUCCESS") != "" {
+		stderr = "gh: warning: the token's scope does not include project\n"
+	}
+	return handled, stdout, stderr, status
 }
 
 // waitForReviewServeCommit serves the head commit's committer time, failing the
@@ -1128,6 +1178,35 @@ func writePaddedWcShim(t *testing.T) string {
 		"printf '%7s\\n' \"$out\"\n"
 	if err := os.WriteFile(filepath.Join(shimDir, "wc"), []byte(shim), 0o755); err != nil {
 		t.Fatalf("write wc shim: %v", err)
+	}
+	return shimDir
+}
+
+// writeFailingSecondMktempShim writes an `mktemp` that serves its first call and
+// fails the second, and returns the directory holding it: the waiter's second
+// temporary file cannot be created, so a case can check what the first one
+// leaves behind.
+func writeFailingSecondMktempShim(t *testing.T) string {
+	t.Helper()
+	realMktemp, err := exec.LookPath("mktemp")
+	if err != nil {
+		t.Fatalf("find real mktemp: %v", err)
+	}
+	realMktemp, err = filepath.Abs(realMktemp)
+	if err != nil {
+		t.Fatalf("resolve real mktemp: %v", err)
+	}
+	shimDir := t.TempDir()
+	shim := "#!/usr/bin/env bash\n" +
+		"served=\"$(dirname \"$0\")/mktemp-served.txt\"\n" +
+		"if [[ -e \"$served\" ]]; then\n" +
+		"  printf 'mktemp: simulated failure\\n' >&2\n" +
+		"  exit 1\n" +
+		"fi\n" +
+		": > \"$served\"\n" +
+		"exec " + shellQuote(realMktemp) + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(shimDir, "mktemp"), []byte(shim), 0o755); err != nil {
+		t.Fatalf("write mktemp shim: %v", err)
 	}
 	return shimDir
 }
