@@ -48,7 +48,9 @@ func TestPrReviewResolve(t *testing.T) {
 		assertContains(t, "reply call", calls[reply], "body=Fixed in abc123.")
 		assertContains(t, "review call", calls[review], "node(id:$id)")
 		assertContains(t, "review call", calls[review], "pullRequestReview{id state}")
-		assertContains(t, "review call", calls[review], "commentId=C_reply")
+		// The declared variable is the one supplied: `query($id:ID!)` needs
+		// `-F id=`, and any other name leaves `$id` unset.
+		assertContains(t, "review call", calls[review], "id=C_reply")
 		assertContains(
 			t,
 			"submit call",

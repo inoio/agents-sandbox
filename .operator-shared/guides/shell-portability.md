@@ -48,8 +48,10 @@ different flag meaning, or a syntax error the review sees one round at a time.
 The list is a table of comments at the top of the script; extending it is one line. The scan is lexical, not a
 shell parser. A construct is a hit only at command position (start of line, after `; & | && || ( {` or a shell
 keyword, inside `$(...)`/backticks, after `command`/`env VAR=value`), so an argument, a quoted word, or prose is
-not one. Whole-line comments are skipped, and quoting is not modelled: a command assembled from a variable slips
-past, and a hit inside a quoted string is possible (it errs wide on purpose).
+not one. Whole-line comments are skipped, and a trailing comment is stripped only where a `#` starts a word
+outside single and double quotes: a quoted `#` (`"see #1"`) does not end the line's scan early, while a command
+assembled from a variable still slips past and a hit inside a quoted string is possible (it errs wide on
+purpose).
 
 ## Judgement rules
 
@@ -61,12 +63,13 @@ These are not mechanically scanned; a reviewer enforces them.
 - **Compare `wc -l` output arithmetically.** BSD `wc` pads its count with leading spaces (`      3`). A string
   comparison (`[ "$count" = 3 ]`) fails on macOS while an arithmetic one (`[ "$count" -eq 3 ]`) holds; strip the
   whitespace (`tr -d '[:space:]'`) when the value is printed or embedded in a message.
-- **A blocking test fake spawns a child; it does not `exec`.** A fake that `exec`s the target becomes the target's
-  process, so its PID is no longer the launcher's child and process-group signaling, a `wait` on that PID, and
-  cancellation-by-group no longer reach what they intend. Spawn the real child under the fake and wait for it.
+- **A blocking test fake spawns a child; it does not `exec`.** An `exec` replaces the fake's process image, so the
+  statements after that call never run: the fake cannot record the target's outcome, run its own exit trap, or
+  clean up after it, and the harness only sees whatever the target itself exits with. Spawn the real child under
+  the fake, wait for it, and hand its status up.
 
-Both were review-round findings on PR #1189: a padded `wc -l` comparison, an absent `timeout`, an `08` read as
-octal, and process-group semantics around a fake.
+All four were review-round findings on PR #1189: a padded `wc -l` comparison, an absent `timeout`, an `08` read
+as octal, and process-group semantics around a fake.
 
 ## Allow markers
 

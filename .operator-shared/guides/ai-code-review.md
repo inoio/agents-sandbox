@@ -56,14 +56,16 @@ role; use `reviewer-senior`.
   N minutes" - request Greptile with `@greptileai` instead of waiting out the window; adopt its summary when
   it lands. CodeRabbit posts the notice by editing its summary in place, so a comment counts from its latest
   update, not from when it first appeared, and `scripts/wait-for-review.sh` fails a rate-limited round
-  instead of timing it out. That waiter returns 0 as soon as a review exists at the head - a `pass`, or a
-  `fail` whose clause (`unresolved-threads`, `hosted-review-required`) follows a found review - printing
-  the gate's verdict, whose `next:` line names what remains. It anchors a round at the newest request
-  comment (`@coderabbitai review` or `@coderabbitai full review`) or `review-ready` label add, so a notice
-  from an earlier round on the same head is ignored. Its deadline bounds the gate and the whole process
-  tree it spawns, not just its sleeping: a blocked `gh` or `git` is ended with the gate, and a child can
-  take about two seconds past the deadline (its one-second floor plus its one-second kill grace), so a last
-  poll that ends in a review can run about ten seconds past the timeout.
+  instead of timing it out. That waiter returns 0 as soon as the gate reports a review at the head - a
+  `pass (...)`, or a `fail (unresolved-threads|hosted-review-required)` whose clause follows a found review
+  - and also when the PR passes trivially (`pass (trivial: no code change)`, printed before any review is
+  read), since it needs none. It prints the gate's verdict; only a fail carries a `next:` line naming what
+  remains. It anchors a round at the newest request comment (`@coderabbitai review` or
+  `@coderabbitai full review`) or `review-ready` label add, so a notice from an earlier round on the same
+  head is ignored. Its deadline bounds the gate and the whole process tree it spawns, not just its sleeping:
+  a blocked `gh` or `git` is ended with the gate, and a child can take about two seconds past the deadline
+  (its one-second floor plus its one-second kill grace), so a last poll that ends in a review can run about
+  ten seconds past the timeout.
 - **Greptile at most once per PR per batch**, and not at all when a Greptile summary at the current head
   already exists.
 - **Never request while a review is running**, and settle the head first: see [Review rounds](#review-rounds).

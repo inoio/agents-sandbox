@@ -56,11 +56,14 @@ rather than merging on a delegated review alone.
   classifies as no source and never stands in for the round covering the pushed content; an empty-bodied
   `APPROVED` review does count, because auto-approvals submits the summary as an issue comment and the
   approval with no body.
-- **Greptile** - adopt it by posting one `gh pr review <n> --comment` that quotes the confidence score,
-  the reviewed commit, and the findings, with `<!-- review-record source=greptile sha=<sha> -->`.
-- **Delegated** - post the aggregated report as `gh pr review <n> --comment` with
-  `<!-- review-record source=delegated sha=<sha> -->`, immediately after the round, with the head
-  unchanged.
+- **Greptile** - adopt it with `scripts/pr-review-record.sh <n> greptile <sha> --body-file <file>`, which
+  posts one `gh pr review <n> --comment` carrying
+  `<!-- review-record source=greptile sha=<sha> -->` and the body quoting the confidence score, the reviewed
+  commit, and the findings; the helper refuses a stale head or a pending review.
+- **Delegated** - post the aggregated report with
+  `scripts/pr-review-record.sh <n> delegated <sha> --body-file <file>` immediately after the round, with the
+  head unchanged; the helper adds `<!-- review-record source=delegated sha=<sha> -->` and refuses a stale head
+  or a pending review.
 - **Human** - a review by a trusted recorder other than the gate runner counts as it stands. A bot
   account (`user.type == Bot`, or a `[bot]` login) and an account without write access are not humans for
   this purpose: the trusted-recorder rule covers a human review and a marker alike.
@@ -78,7 +81,9 @@ making the assertion must be one that could have obtained it.
 
 An adoption or record is never posted for any commit but the current head. GitHub sets the review's
 `commit_id` itself; the marker's `sha` is the cross-check that catches a head that moved between the
-review and the recording.
+review and the recording. The helper reads `headRefOid` and refuses both a stale head, naming both commits,
+and a PENDING review by the recording account: GitHub keeps one pending review per pull request, so the
+record cannot be posted until it is submitted.
 
 ## Freshness
 
@@ -146,10 +151,12 @@ for every member of a native stack, and refuses on a non-zero exit with the gate
 
 `scripts/wait-for-review.sh <n> <sha> [timeout]` wraps the gate for the loop, passing `<sha>` so the
 verdict cannot come from a head the waiter never read: 0 as soon as the gate reports a review at that head -
-a `pass`, or a `fail (unresolved-threads)` or `fail (hosted-review-required)` verdict, which are reachable
-only after a review of the content was found - printing the gate's output so its verdict and `next:` line
-say what remains; 3 when the head moved (the waiting review is void), 4 when CodeRabbit has posted a
-rate-limit notice for this round, 5 when waiting cannot fix the gate (it exited 2, or reported
+a `pass (...)`, or a `fail (unresolved-threads)` or `fail (hosted-review-required)` verdict, which are
+reachable only after a review of the content was found - and likewise when the PR passes trivially
+(`pass (trivial: no code change)`, printed before the gate reads any review), since it then needs none; it
+prints the gate's output, whose verdict says whether the PR may be enqueued and whose `next:` line, present
+only on a fail, names what remains; 3 when the head moved (the waiting review is void), 4 when CodeRabbit has
+posted a rate-limit notice for this round, 5 when waiting cannot fix the gate (it exited 2, or reported
 `review-read-failed` on three consecutive polls), 1 on timeout, 2 on usage. A notice counts from the later of
 the head commit's time and the newest event that asked for a round - a comment (`@coderabbitai review` or
 `@coderabbitai full review`) or an addition of the `review-ready` label - compared against the comment's

@@ -1593,6 +1593,15 @@ func prReviewStateFakeGh(args []string) (handled bool, stdout, stderr string, st
 		return false, "", "", 0
 	}
 	joined := strings.Join(args, " ")
+	if args[0] == "api" && args[1] == "graphql" {
+		// A GraphQL call must supply a variable under the name its query
+		// declares; anything else reaches GitHub as an unused argument and fails
+		// the call. Rejecting it here reports the mistake as the fake's error
+		// instead of the script's read failure.
+		if undeclared := prReviewStateUndeclaredVariable(args); undeclared != "" {
+			return true, "", "fake gh: variable " + undeclared + " is not declared by the query: " + joined + "\n", 1
+		}
+	}
 	switch {
 	case strings.Contains(joined, "addPullRequestReviewThreadReply"):
 		return true, `{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"C_reply","url":"https://example.test/comment"}}}}`, "", 0
@@ -1693,4 +1702,55 @@ func prReviewStateGraphQLVariable(args []string, name string) string {
 		}
 	}
 	return ""
+}
+
+// prReviewStateUndeclaredVariable returns the first variable a call supplies
+// with `-F`/`-f` that its query does not declare, or "". `query` carries the
+// document itself, so it is not a variable.
+func prReviewStateUndeclaredVariable(args []string) string {
+	supplied := make([]string, 0, len(args)/2)
+	query := ""
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] != "-F" && args[i] != "-f" {
+			continue
+		}
+		name, value, ok := strings.Cut(args[i+1], "=")
+		if !ok {
+			continue
+		}
+		if name == "query" {
+			query = value
+			continue
+		}
+		supplied = append(supplied, name)
+	}
+	declared := prReviewStateDeclaredVariables(query)
+	for _, name := range supplied {
+		if !declared[name] {
+			return name
+		}
+	}
+	return ""
+}
+
+// prReviewStateDeclaredVariables returns the variable names a GraphQL document
+// declares between the operation and its selection set.
+func prReviewStateDeclaredVariables(query string) map[string]bool {
+	declared := map[string]bool{}
+	open := strings.Index(query, "(")
+	if open < 0 {
+		return declared
+	}
+	closing := strings.Index(query[open:], ")")
+	if closing < 0 {
+		return declared
+	}
+	for declaration := range strings.SplitSeq(query[open+1:open+closing], ",") {
+		name, _, ok := strings.Cut(declaration, ":")
+		if !ok {
+			continue
+		}
+		declared[strings.TrimPrefix(strings.TrimSpace(name), "$")] = true
+	}
+	return declared
 }

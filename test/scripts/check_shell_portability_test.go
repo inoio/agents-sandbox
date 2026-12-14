@@ -29,7 +29,9 @@ sed -n '1p' "$1"
 		shellPortabilityExpect(t, root, 0, "no findings")
 	})
 
-	t.Run("each rule family is reported", func(t *testing.T) {
+	// Every rule-table row has a fixture here or in the flag and command-position
+	// loops below, so deleting a row fails this suite.
+	t.Run("every rule-table row is reported", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name string
@@ -37,12 +39,18 @@ sed -n '1p' "$1"
 			rule string
 		}{
 			{"gnu command", "timeout 5 sleep 1", "gnu-only-command"},
+			{"gnu setsid", "setsid sleep 1", "gnu-only-command"},
 			{"gnu checksum", "sha256sum file", "gnu-only-checksum"},
 			{"gnu flag", "sed -i 's/a/b/' file", "gnu-only-flag"},
 			{"bash mapfile", "mapfile -t lines <file", "bash-4-feature"},
-			{"bash associative array", "local -A seen=()", "bash-4-feature"},
+			{"bash readarray", "readarray -t lines <file", "bash-4-feature"},
+			{"bash local associative array", "local -A seen=()", "bash-4-feature"},
+			{"bash declare associative array", "declare -A seen=()", "bash-4-feature"},
+			{"bash wait next", "wait -n", "bash-4-feature"},
 			{"bash lowercase expansion", `name="${user,,}"`, "bash-4-feature"},
+			{"bash uppercase expansion", `name="${user^^}"`, "bash-4-feature"},
 			{"bash epoch variable", "printf '%s' \"$EPOCHSECONDS\"", "bash-4-feature"},
+			{"bash epoch realtime variable", "printf '%s' \"$EPOCHREALTIME\"", "bash-4-feature"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -112,6 +120,46 @@ lookup=timeout
 				shellPortabilityExpect(t, root, 1, tc.rule+": "+tc.line)
 			})
 		}
+	})
+
+	t.Run("a quoted hash does not truncate the line", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			line string
+			rule string
+		}{
+			{
+				"double-quoted hash before a checksum",
+				`printf '%s\n' "see #1" && sha256sum "$1"`,
+				"gnu-only-checksum",
+			},
+			{
+				"double-quoted hash before a gnu flag",
+				`echo "a # b" ; stat -c %W "$1"`,
+				"gnu-only-flag",
+			},
+			{
+				"single-quoted hash before mapfile",
+				`printf '%s # x' foo; mapfile -t arr < "$1"`,
+				"bash-4-feature",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				root := newShellPortabilityFixture(t, tc.line+"\n")
+				shellPortabilityExpect(t, root, 1, tc.rule+": "+tc.line)
+			})
+		}
+	})
+
+	t.Run("an allow marker after unquoted code still opts out", func(t *testing.T) {
+		t.Parallel()
+		root := newShellPortabilityFixture(
+			t,
+			`printf '%s\n' "see #1" && sha256sum "$1" # portability:allow gnu-only-checksum shasum is the macOS fallback below`+"\n",
+		)
+		shellPortabilityExpect(t, root, 0, "no findings")
 	})
 
 	t.Run("allow marker on the line above", func(t *testing.T) {

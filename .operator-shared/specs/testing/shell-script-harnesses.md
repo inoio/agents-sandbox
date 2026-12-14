@@ -87,10 +87,10 @@ coverage runtime's exit hook would print `program not built with -cover` onto th
 caller reads as the command's output. The raw exit skips the hook.
 
 A fake that must block (a `gh` poll that never returns, a `docker` wait) **spawns a child** and waits for it
-rather than `exec`-ing the target. An `exec` replaces the fake's process, so its PID is no longer the launcher's
-child: a group signal or the cancellation path reaches a different process than the one the harness means to
-stop, and a wait on the recorded PID no longer witnesses the target's exit. A `sleep` child under the fake keeps
-the pid and the process group the launcher owns.
+rather than `exec`-ing the target. An `exec` replaces the fake's process image, so the statements after that call
+never run: the fake cannot record the target's outcome, run its own exit trap, or clean up after it, and the
+harness only sees whatever the target itself exits with. A `sleep` child under the fake keeps the fake alive to
+do that and to hand its own status up.
 
 ### Portability
 
@@ -124,14 +124,15 @@ See [test isolation](test-isolation.md) for the Go-side seam contract this sits 
 
 ## Current state
 
-The migration is complete. Twenty-one harnesses live in the Go `test/scripts` package —
-`open-backport-pr`, `backport-audit`, `changed-files`, `changed-targets`, `upstream-drift`,
-`enqueue-pr`, `pr-review-state`, `new-changelog-fragment`, `event-base`, `brain-check`, `check`,
+The migration is complete. Twenty-eight harnesses live in the Go `test/scripts` package —
+`open-backport-pr`, `backport-audit`, `changed-files`, `changed-packages`, `changed-targets`,
+`upstream-drift`, `enqueue-pr`, `pr-review-gate`, `pr-review-state`, `pr-review-record`,
+`pr-review-resolve`, `wait-for-review`, `new-changelog-fragment`, `event-base`, `brain-check`, `check`,
 `changelog`, `ci-guards`, `shell-portability`, `classify-changes`, `deadcode`, `surface-sweep`, `envelope`,
-`rebase-status`, `cleanup-merged-branches`, and `check-docs` — each driving its standalone `scripts/*.sh` or
-`ci/*.sh` tool through `RunScript` with go-git `gittest` fixtures and re-exec fakes; the two
-porcelain fixtures (`rebase-status`, `cleanup-merged-branches`) drive real git through the shared
-exec-git helper, as does `ci-guards`. The helpers are `GitIsolationEnvironment` in
+`rebase-status`, `cleanup-merged-branches`, `check-docs`, `journeys-summary`, and `with-run-lock` — each
+driving its standalone `scripts/*.sh` or `ci/*.sh` tool through `RunScript` with go-git `gittest` fixtures and
+re-exec fakes; the two porcelain fixtures (`rebase-status`, `cleanup-merged-branches`) drive real git through
+the shared exec-git helper, as does `ci-guards`. The helpers are `GitIsolationEnvironment` in
 `internal/testutil`, and `RunScript`, `gittest`, and `fakecmd` as `*_helpers_test.go` in
 `test/scripts`; each migrated Make target runs `go test ./test/scripts/ -run <Tool>`, and
 `scripts/changed-targets.sh` selects it from both the tool path and the

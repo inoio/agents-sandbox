@@ -16,8 +16,8 @@
 # pending review per pull request; while it exists the record cannot be posted
 # and the account's replies in it stay hidden.
 #
-# Exit status: 0 posted, 1 when a read fails, the head moved, or the post fails,
-# 2 on a usage error.
+# Exit status: 0 posted, 1 when a read fails, the head moved, a PENDING review is
+# in the way, or the post fails, 2 on a usage error.
 
 set -euo pipefail
 

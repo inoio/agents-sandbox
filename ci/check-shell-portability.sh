@@ -13,13 +13,15 @@
 # `||`, `(`, `{`, a backtick, or a leading shell keyword (`if`, `while`,
 # `until`, `then`, `else`, `elif`, `do`, `!`, `time`), allowing whitespace and
 # `command`/`env VAR=value` prefixes. An argument, a quoted word, or prose is
-# not a hit. Quoting is not modelled, so a command assembled from a variable
-# slips past; a construct inside a command word (a `$(...)` body, an `awk`
-# program) is still scanned because the separators split it.
+# not a hit. A command assembled from a variable slips past, because the scan
+# does not model substitution. A construct inside a command word (a `$(...)`
+# body, an `awk` program) is still scanned because the separators split it.
 #
-# Whole-line comments are skipped. A hit opts out with a marker comment on the
-# offending line or on the line directly above: the word `portability:allow`,
-# the rule name the finding printed, and a required reason.
+# Whole-line comments are skipped, and so is a trailing comment: a `#` starts
+# one only at the start of a word outside single and double quotes, so `"see #1"`
+# keeps the rest of its line in the scan. A hit opts out with a marker comment
+# on the offending line or on the line directly above: the word
+# `portability:allow`, the rule name the finding printed, and a required reason.
 # See `.operator-shared/guides/shell-portability.md`.
 #
 # Usage: ci/check-shell-portability.sh [-h|--help] [ROOT]
@@ -149,6 +151,31 @@ findings="$(RULES="$rule_table" awk -v root="$toplevel" '
     return index(set, "|" rule "|") > 0
   }
 
+  # comment_start returns the 1-based index of the `#` that starts a comment -
+  # the first one outside single and double quotes at the start of a word - or 0.
+  # A quoted `#` is data (`"see #1"`), and a `#` inside a word is not a comment
+  # (`${var#prefix}`).
+  function comment_start(s,   i, c, quote, n) {
+    quote = ""
+    n = length(s)
+    for (i = 1; i <= n; i++) {
+      c = substr(s, i, 1)
+      if (quote == SQUOTE) {
+        if (c == SQUOTE) quote = ""
+        continue
+      }
+      if (quote == "\"") {
+        if (c == "\\") { i++; continue }
+        if (c == "\"") quote = ""
+        continue
+      }
+      if (c == "\\") { i++; continue }
+      if (c == SQUOTE || c == "\"") { quote = c; continue }
+      if (c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[[:space:]]/)) return i
+    }
+    return 0
+  }
+
   function is_rule(name,   i) {
     for (i = 1; i <= nrules; i++) {
       if (rname[i] == name) return 1
@@ -212,6 +239,9 @@ findings="$(RULES="$rule_table" awk -v root="$toplevel" '
   }
 
   BEGIN {
+    # The awk program is single-quoted by the shell, so the single quote is
+    # built here rather than written literally.
+    SQUOTE = sprintf("%c", 39)
     nrules = 0
     n = split(ENVIRON["RULES"], table_lines, "\n")
     for (i = 1; i <= n; i++) {
@@ -259,11 +289,15 @@ findings="$(RULES="$rule_table" awk -v root="$toplevel" '
       }
       if (code ~ /^[[:space:]]*#/) continue
 
-      if (match(code, /[[:space:]]#[[:space:]]*portability:allow([[:space:]]|$)/)) {
-        allowed_rules = allowed_rules marker_allowed(substr(code, RSTART + 1), file, lineno)
-        code = substr(code, 1, RSTART - 1)
+      # The comment, marker or prose, starts at the first unquoted `#` at the
+      # start of a word; the code before it is what the scan reads.
+      if ((comment = comment_start(code)) > 0) {
+        marker = substr(code, comment)
+        if (marker ~ /^#[[:space:]]*portability:allow([[:space:]]|$)/) {
+          allowed_rules = allowed_rules marker_allowed(marker, file, lineno)
+        }
+        code = substr(code, 1, comment - 1)
       }
-      sub(/[[:space:]]#.*$/, "", code)
 
       # A construct rule (`${var,,}`, `$EPOCHSECONDS`) can span a separator
       # that the command scan splits on, so it is matched against the whole

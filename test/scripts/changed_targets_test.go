@@ -177,6 +177,24 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"pr-review-state-test", "shell-portability", "shellcheck"},
 		},
 		{
+			"modified pr-review-record script",
+			"scripts/pr-review-record.sh",
+			"# x",
+			[]string{"pr-review-state-test", "shell-portability", "shellcheck"},
+		},
+		{
+			"modified pr-review-resolve Go harness",
+			"test/scripts/pr_review_resolve_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "pr-review-state-test", "test", "validate-fmt"},
+		},
+		{
+			"modified pr-review-record Go harness",
+			"test/scripts/pr_review_record_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "pr-review-state-test", "test", "validate-fmt"},
+		},
+		{
 			"modified enqueue-pr Go harness",
 			"test/scripts/enqueue_pr_test.go",
 			"# x",

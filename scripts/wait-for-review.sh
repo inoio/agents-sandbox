@@ -14,8 +14,10 @@
 #   - exit 0 as soon as the gate reports a review at the head, printing the gate's
 #     output: a `pass (...)`, or a `fail (...)` whose clause
 #     (`unresolved-threads`, `hosted-review-required`) is reachable only after
-#     clause 2 found a review of the content. The verdict says whether the PR may
-#     be enqueued; the `next:` line says what remains;
+#     clause 2 found a review of the content. A trivial pass - `pass (trivial:
+#     no code change)`, which the gate prints before it reads any review - also
+#     exits 0: such a PR needs no review. The verdict says whether the PR may be
+#     enqueued; only a fail carries a `next:` line naming what remains;
 #   - exit 1 on timeout, printing the gate's last verdict, when no confirmed
 #     review arrived within TIMEOUT_SECONDS (default 900, poll every
 #     WAIT_FOR_REVIEW_POLL_SECONDS, default 20);
@@ -55,7 +57,7 @@
 # deadline, so a poll that begins at the boundary can finish rather than being
 # killed before it runs: a child can therefore take about two seconds past
 # TIMEOUT_SECONDS - its one-second floor plus a one-second kill grace - and a
-# last poll that ends in a pass runs five children (the head, the gate, and three
+# last poll that ends in a review runs five children (the head, the gate, and three
 # confirm-head reads), so the wait can run about ten seconds past it. The bound
 # is bash's own: macOS ships no `timeout` command. A canceled wait takes the
 # running child with it: TERM and INT to the wait's process group stop its

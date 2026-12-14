@@ -98,7 +98,7 @@ resolve_thread() {
   # shellcheck disable=SC2016 # the GraphQL variable `$id`, not a shell expansion.
   if ! review_result="$(gh api graphql \
     -f query='query($id:ID!){node(id:$id){... on PullRequestReviewComment{pullRequestReview{id state}}}}' \
-    -F commentId="$reply_id")"; then
+    -F id="$reply_id")"; then
     printf 'pr-review-resolve: PR #%s thread %s: posted the reply but could not read the review that owns it; the reply stays hidden while a pending review owns it\n' \
       "$pr" "$thread" >&2
     return 1
