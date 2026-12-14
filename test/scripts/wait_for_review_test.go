@@ -279,6 +279,95 @@ func TestWaitForReview(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "fail (no-review)")
 	})
 
+	t.Run("a timeout with a leading zero still expires", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		h.writeGateScript("printf 'review-gate: PR #%s: fail (no-review)\\n' \"$1\"\nexit 1\n")
+		h.extraEnv = map[string]string{"WAIT_FOR_REVIEW_POLL_SECONDS": "1"}
+
+		// `08` passes the whole-seconds validation; read as arithmetic without
+		// a decimal base it is an invalid octal literal, and the wait would
+		// never time out.
+		result := h.run("42", head, "08")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "after 8s")
+	})
+
+	t.Run("the gate is asked about the head the waiter read", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		// Only a gate asked about the waited-for head can certify it: a gate
+		// called with the PR number alone answers for whatever head it reads.
+		h.writeGateScript(
+			"if [[ \"${2:-}\" != \"" + head + "\" ]]; then\n" +
+				"  printf 'review-gate: PR #%s: fail (review-read-failed)\\n' \"$1\"\n" +
+				"  exit 1\n" +
+				"fi\n" +
+				"printf 'review-gate: PR #%s: pass (review at head from delegated)\\n' \"$1\"\n",
+		)
+
+		result := h.run("42", head, "0")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "pass (review at head from delegated)")
+	})
+
+	t.Run("a failed commit-time read is retried before a label-requested round is abandoned", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		// The round was requested with the review-ready label, so the head's own
+		// time is the only anchor a notice can follow. One failed read of it
+		// must not turn the notice into a timeout.
+		h.writeComments(codeRabbitComment(noticedAfterHead, rateLimitNotice))
+		h.writeGateScript("printf 'review-gate: PR #%s: fail (no-review)\\n' \"$1\"\nexit 1\n")
+		h.extraEnv = map[string]string{"WAIT_FOR_REVIEW_COMMIT_FAIL_READS": "1"}
+
+		result := h.run("42", head, "1")
+
+		assertStatus(t, result, 4)
+		assertContains(t, "stdout", result.Stdout, "Review limit reached")
+	})
+
+	t.Run("a confirmed pass resets the read-failure count", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		// Polls 1, 3, and 5 report a read failure; polls 2 and 4 pass with a head
+		// that cannot be confirmed. The passes break the run, so the wait is
+		// ended by three consecutive failures only after the reset, not by three
+		// failures spread across five polls.
+		h.writeGateScript(
+			"calls=\"$(wc -l < \"$WAIT_FAKE_GATE_CALLS\")\"\n" +
+				"case \"$calls\" in\n" +
+				"  2|4)\n" +
+				"    printf 'review-gate: PR #%s: pass (review at head from delegated)\\n' \"$1\"\n" +
+				"    exit 0\n" +
+				"    ;;\n" +
+				"esac\n" +
+				"printf 'review-gate: PR #%s: fail (review-read-failed)\\n' \"$1\"\n" +
+				"exit 1\n",
+		)
+		// Reads: poll 1's head read is read 1; poll 2's is read 2 and its three
+		// confirmation attempts are reads 3-5; poll 3's is read 6; poll 4's is
+		// read 7 and its confirmations 8-10; poll 5's is read 11.
+		h.extraEnv = map[string]string{"WAIT_FOR_REVIEW_HEAD_FAIL_READS": "3,4,5,8,9,10"}
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 5)
+		assertContains(t, "stdout", result.Stdout, "on 3 consecutive polls")
+		if got := h.gateCalls(); got != 7 {
+			t.Errorf("gate ran %d times, want 7 (the passes reset the count)", got)
+		}
+	})
+
 	t.Run("usage errors exit 2", func(t *testing.T) {
 		t.Parallel()
 		cases := map[string][]string{
@@ -491,7 +580,7 @@ func waitForReviewFakeGh(args []string) (handled bool, stdout, stderr string, st
 	case args[0] == "pr" && args[1] == "view":
 		return waitForReviewServeHead(args, dir)
 	case args[0] == "api" && strings.Contains(joined, "/commits/"):
-		return prReviewGateServe(args, filepath.Join(dir, "commit.json"))
+		return waitForReviewServeCommit(args, dir)
 	case args[0] == "api" && strings.Contains(joined, "/comments"):
 		return prReviewGateServeSlurped(args, filepath.Join(dir, "comments.json"))
 	}
@@ -508,20 +597,36 @@ func waitForReviewServeHead(args []string, dir string) (bool, string, string, in
 	if err := appendLine(readsPath, "read"); err != nil {
 		return true, "", "fake gh: record head read: " + err.Error() + "\n", 1
 	}
-	if waitForReviewHeadReadFails(read) {
+	if waitForReviewReadFails("WAIT_FOR_REVIEW_HEAD", read) {
 		return true, "", "gh: HTTP 502: Bad Gateway (transient)\n", 1
 	}
 	return prReviewGateServe(args, filepath.Join(dir, "head.json"))
 }
 
-// waitForReviewHeadReadFails reports whether the read at read should fail.
-func waitForReviewHeadReadFails(read int) bool {
-	if from := envOption("WAIT_FOR_REVIEW_HEAD_FAIL_FROM"); from != "" {
+// waitForReviewServeCommit serves the head commit's committer time, failing the
+// reads its knobs name the way a transient API error does.
+func waitForReviewServeCommit(args []string, dir string) (bool, string, string, int) {
+	readsPath := filepath.Join(dir, "commit-reads.txt")
+	read := strings.Count(readTextNoTest(readsPath), "read\n") + 1
+	if err := appendLine(readsPath, "read"); err != nil {
+		return true, "", "fake gh: record commit read: " + err.Error() + "\n", 1
+	}
+	if waitForReviewReadFails("WAIT_FOR_REVIEW_COMMIT", read) {
+		return true, "", "gh: HTTP 502: Bad Gateway (transient)\n", 1
+	}
+	return prReviewGateServe(args, filepath.Join(dir, "commit.json"))
+}
+
+// waitForReviewReadFails reports whether the read at read should fail, from the
+// knob prefix: <PREFIX>_FAIL_READS lists 1-based read numbers, and
+// <PREFIX>_FAIL_FROM fails every read from that number on.
+func waitForReviewReadFails(prefix string, read int) bool {
+	if from := envOption(prefix + "_FAIL_FROM"); from != "" {
 		if boundary, err := strconv.Atoi(from); err == nil && read >= boundary {
 			return true
 		}
 	}
-	for field := range strings.SplitSeq(envOption("WAIT_FOR_REVIEW_HEAD_FAIL_READS"), ",") {
+	for field := range strings.SplitSeq(envOption(prefix+"_FAIL_READS"), ",") {
 		if number, err := strconv.Atoi(strings.TrimSpace(field)); err == nil && number == read {
 			return true
 		}

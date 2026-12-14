@@ -148,6 +148,54 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGateFail(t, result, "review-read-failed", "not a git checkout")
 	})
 
+	t.Run("a pass certifies the expected head it is asked about", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("docs/configuration/networking.md")
+		h.writeReviews()
+
+		result := h.run("42", h.head.String())
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "trivial: no code change")
+	})
+
+	t.Run("an expected head the PR is no longer at refuses the run", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("docs/configuration/networking.md")
+		h.writeReviews()
+
+		// The trivial clause would pass at the head GitHub reports; the caller
+		// asked about another revision, so a verdict about this one must not
+		// answer for that revision.
+		result := h.run("42", strings.Repeat("2", 40))
+
+		assertReviewGateFail(t, result, "review-read-failed", "expected")
+		assertContains(t, "stdout", result.Stdout, h.head.String())
+	})
+
+	t.Run("expected-head usage errors exit 2", func(t *testing.T) {
+		t.Parallel()
+		cases := map[string][]string{
+			"a short head":     {"42", "abc123"},
+			"a third argument": {"42", strings.Repeat("1", 40), "extra"},
+			"not a number":     {"abc", strings.Repeat("1", 40)},
+		}
+		for name, args := range cases {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				h := newReviewGateHarness(t)
+
+				result := h.run(args...)
+
+				assertStatus(t, result, 2)
+			})
+		}
+	})
+
 	t.Run("a later fix commit invalidates the review", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)

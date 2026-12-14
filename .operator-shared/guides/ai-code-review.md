@@ -142,7 +142,7 @@ assuming equality.
 ## The gate
 
 ```console
-scripts/pr-review-gate.sh <n>
+scripts/pr-review-gate.sh <n> [<sha>]
 ```
 
 It prints one verdict line and, on a failure, the next action:
@@ -153,8 +153,12 @@ review-gate: PR #<n>: fail (<clause>)
 review-gate: PR #<n>: next: <action>
 ```
 
-Exit status is `0` pass, `1` fail, `2` usage. The script writes nothing to GitHub and does not change
-the working tree; it may fetch the reviewed commit or the base branch into the local object database.
+Exit status is `0` pass, `1` fail, `2` usage. The optional `<sha>` is the revision the caller read:
+with it, a pass certifies that revision, and a head the gate reads that differs is refused as
+`review-read-failed`, so a caller never pairs its own read with a verdict about another push. The
+enqueue preflight omits it and takes the head the gate reads. The script writes nothing to GitHub and
+does not change the working tree; it may fetch the reviewed commit or the base branch into the local
+object database.
 
 A pull request may be enqueued when all of these hold:
 
@@ -254,8 +258,11 @@ contradicts the gate. `DECISION` is GitHub's `reviewDecision`: on this repo it i
 passes, because CodeRabbit is advisory and no approval rule applies, and `--attention` treats that `NONE` as
 no signal rather than as "not approved". `GATE` is what `scripts/pr-review-gate.sh` says - the clause that
 decides whether the PR may be enqueued - printed as `pass(<reason>)`, `fail(<clause>)`, or `error` when the
-gate printed no verdict. The gate is read only for the PRs the user named, because it costs a gate run per
-PR; a `--mine`/`--search` row shows `-`, and `--no-gate` asks for the same on named PRs. The snapshot
+gate printed no verdict; `--attention` flags a `fail` or an `error`, because a gate that could not decide
+says nothing about the PR. The gate is asked about the row's own head and, when a push moves that head
+between the metadata read and the gate run, the row is re-read (three attempts) so the printed head and
+verdict name one revision. The gate is read only for the PRs the user named, because it costs a gate run
+per PR; a `--mine`/`--search` row shows `-`, and `--no-gate` asks for the same on named PRs. The snapshot
 carries each row's verdict too, so a gate read is never lost between the table and the JSON.
 
 CodeRabbit pauses itself in two ways. A commit-limit pause posts "Reviews paused"; comment

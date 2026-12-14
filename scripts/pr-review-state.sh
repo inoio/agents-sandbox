@@ -20,6 +20,9 @@
 # passes. GATE is what scripts/pr-review-gate.sh reports - the clause that decides
 # whether the PR may be enqueued - and it is read for the named PRs only, because
 # it costs a gate run per PR and a discovery query would turn a briefing into one.
+# The gate is asked about the head the row's metadata reports, so its verdict
+# certifies that revision; a push between the two reads re-reads the whole row
+# (bounded) rather than printing one revision beside another's verdict.
 # A discovered row shows `-`; `--no-gate` asks for the same for named PRs, and is
 # what the gate itself passes when it reads this script's snapshot.
 #
@@ -44,7 +47,8 @@
 # neither pass nor skipping, a review decision other than APPROVED or NONE (NONE
 # is this repository's resting state, not a signal), a merge state of DIRTY,
 # BLOCKED, or CONFLICTING, an unresolved thread, a merge-queue entry that is
-# UNMERGEABLE, or a GATE verdict of `fail`. It ends the table with
+# UNMERGEABLE, or a GATE verdict of `fail` or `error` (a gate that printed no
+# verdict says nothing about the PR). It ends the table with
 # `attention: <n> of <m> pull requests` and filters the table only, so the JSON
 # snapshot always carries every requested PR.
 #
@@ -59,6 +63,10 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 discovery_limit=1000
+# How many times a row is re-read when the gate refuses it as a revision it did
+# not read: a push between the snapshot and the gate moves the head, and the
+# printed row has to name one revision with its own verdict.
+row_attempts=3
 # The review gate the GATE column reports. It is a sibling script, overridable so
 # a test can drive its verdicts without a GitHub read or a checkout.
 PR_REVIEW_STATE_GATE="${PR_REVIEW_STATE_GATE:-$script_dir/pr-review-gate.sh}"
@@ -244,14 +252,17 @@ snapshot_pr() {
   fi
 }
 
-# gate_verdict prints the GATE cell for pr: the gate's verdict as
-# `pass(<reason>)` or `fail(<clause>)`, or `error` when it printed neither. The
+# gate_verdict prints the GATE cell for pr at the head the snapshot read: the
+# gate's verdict as `pass(<reason>)` or `fail(<clause>)`, or `error` when it
+# printed neither. Asking about that head makes the verdict certify the revision
+# the row prints; a head the gate no longer sees refuses as
+# `fail(review-read-failed)`, which the caller answers by re-reading the row. The
 # split is bash's rather than sed's: a BSD sed reads a BRE alternation
 # differently, and the first line is read on its own so no producer feeds a
 # reader that exits early.
 gate_verdict() {
-  local pr="$1" output="" line="" rest="" verdict=""
-  output="$("$PR_REVIEW_STATE_GATE" "$pr" 2>/dev/null)" || true
+  local pr="$1" head="$2" output="" line="" rest="" verdict=""
+  output="$("$PR_REVIEW_STATE_GATE" "$pr" "$head" 2>/dev/null)" || true
   line="$(head -n 1 <<<"$output")"
   rest="${line#"review-gate: PR #$pr: "}"
   case "$rest" in
@@ -276,17 +287,26 @@ snapshot() {
   mkdir -p "$object_dir"
   snapshot="$snapshot_dir/snapshot.json"
 
-  local meta_file checks_file threads_file object_file verdict
+  local meta_file checks_file threads_file object_file verdict head attempt
   for pr in "$@"; do
     meta_file="$snapshot_dir/meta-$pr.json"
     checks_file="$snapshot_dir/checks-$pr.json"
     threads_file="$snapshot_dir/threads-$pr.json"
     object_file="$object_dir/$pr.json"
-    snapshot_pr "$pr" "$meta_file" "$checks_file" "$threads_file" || exit 1
-    verdict=""
-    if [[ "$computing_gate" -eq 1 ]]; then
-      verdict="$(gate_verdict "$pr")"
-    fi
+    for ((attempt = 1; attempt <= row_attempts; attempt++)); do
+      snapshot_pr "$pr" "$meta_file" "$checks_file" "$threads_file" || exit 1
+      if ! head="$(jq -r '.data.repository.pullRequest.headRefOid // ""' "$meta_file")"; then
+        printf 'pr-review-state: PR #%s: could not read the head its metadata reports\n' "$pr" >&2
+        exit 1
+      fi
+      verdict=""
+      if [[ "$computing_gate" -eq 1 ]]; then
+        verdict="$(gate_verdict "$pr" "$head")"
+      fi
+      if [[ "$verdict" != "fail(review-read-failed)" ]]; then
+        break
+      fi
+    done
     print_snapshot "$meta_file" "$checks_file" "$threads_file" "$object_file" "$verdict"
     object_files+=("$object_file")
   done

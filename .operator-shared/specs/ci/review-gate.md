@@ -136,35 +136,45 @@ refuses the PR rather than assuming equality.
 
 ## Enforcement
 
-`scripts/pr-review-gate.sh <n>` decides clauses 2-4, prints `pass` or the failing clause with its next
-action, and exits 0 or 1 (2 on usage). `scripts/enqueue-pr.sh` calls it after the review-decision preflight
-and again after its check watch, for a single PR and for every member of a native stack, and refuses on a
-non-zero exit with the gate's lines.
+`scripts/pr-review-gate.sh <n> [<sha>]` decides clauses 2-4, prints `pass` or the failing clause with its
+next action, and exits 0 or 1 (2 on usage). The optional `<sha>` names the revision the caller read: with
+it, a head the gate reads that differs refuses as `review-read-failed` (exit 1), so a pass certifies that
+exact revision rather than whatever the head is when the gate starts. `scripts/enqueue-pr.sh` calls the
+one-argument form after the review-decision preflight and again after its check watch, for a single PR and
+for every member of a native stack, and refuses on a non-zero exit with the gate's lines.
 
-`scripts/wait-for-review.sh <n> <sha> [timeout]` wraps the gate for the loop: 0 as soon as the gate passes
+`scripts/wait-for-review.sh <n> <sha> [timeout]` wraps the gate for the loop, passing `<sha>` so the
+verdict cannot come from a head the waiter never read: 0 as soon as the gate passes
 at that head, 3 when the head moved (the waiting review is void), 4 when CodeRabbit has posted a rate-limit
 notice for this round, 5 when waiting cannot fix the gate (it exited 2, or reported `review-read-failed` on
 three consecutive polls), 1 on timeout, 2 on usage. A notice counts from the later of the head commit's
 time and the newest `@coderabbitai review` comment, and only with the notice's own marker or heading, so a
-summary that quotes the wording is not one. The head is read before the gate and again, with retries, before
-a pass is reported: a pass whose head cannot be re-read is not reported, and a push during a wait ends the
-wait instead of returning a verdict for a head the caller did not ask about.
+summary that quotes the wording is not one. The head's commit time is retried when its read fails, because
+a label-requested round has no request comment to supply the anchor. The head is read before the gate and
+again, with retries, before a pass is reported: a pass whose head cannot be re-read is not reported, and a
+push during a wait ends the wait instead of returning a verdict for a head the caller did not ask about.
+The three-poll read-failure count is consecutive: a poll whose gate passes resets it, even when that pass
+could not be confirmed.
 
 `scripts/pr-review-state.sh` reports the gate beside GitHub's own decision, and the two columns are not
 interchangeable: `DECISION` is `reviewDecision`, which stays `NONE` on this repository because CodeRabbit is
 advisory and no approval rule applies, while `GATE` is this gate's verdict. The gate is read for the PRs the
-user names and not for a discovery query, which would cost a run per PR, and the gate itself reads the
+user names and not for a discovery query, which would cost a run per PR, and it is asked about the head the
+row's metadata reports; a gate that refuses that head re-reads the whole row (three attempts) so the printed
+head and verdict name one revision. The gate itself reads the
 snapshot for the unresolved-thread count: it therefore calls the state script with `--no-gate`, because
 without the flag the two scripts invoke each other without bound. The state script's `--attention` filter
 treats `NONE` as no signal - it flags a decision that is neither `APPROVED` nor `NONE`, a check that is not
 pass or skipping, a DIRTY/BLOCKED/CONFLICTING merge state, an unresolved thread, a merge-queue entry that
-is `UNMERGEABLE`, or a GATE verdict of `fail`.
+is `UNMERGEABLE`, or a GATE verdict of `fail` or `error` (a gate that printed no verdict has not said the PR
+may be enqueued). A discovered row has no gate and is not flagged for it.
 
 A verdict describes one revision. The head is read before the changed files and re-read before a pass, so
 the files, reviews, and threads behind a verdict cannot come from two pushes; a head that moved refuses the
-run and asks for a re-run. The changed-file list has to match the pull request's own count: GitHub's file
-endpoint returns at most 3,000 files, and a short list would make the trivial and high-risk clauses
-unsound, so a short one refuses the run too.
+run and asks for a re-run. A caller that names its own revision gets a verdict about that revision or a
+refusal, never a pass about another push. The changed-file list has to match the pull request's own count:
+GitHub's file endpoint returns at most 3,000 files, and a short list would make the trivial and high-risk
+clauses unsound, so a short one refuses the run too.
 
 This is a preflight, not a queue guarantee: it stops submission on the state it reads, and a state change
 after the read is not covered. A required status check is the documented next step if the rule must also

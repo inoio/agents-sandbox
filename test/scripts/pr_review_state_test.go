@@ -598,6 +598,29 @@ printf 'review-gate: PR #%s: pass (review at head from delegated)\n' "$1"`)
 		}
 	})
 
+	t.Run("--attention flags a gate that printed no verdict", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		// Every other signal is clean, so only the unread gate makes the row
+		// need action: a gate that exits without a verdict says nothing about
+		// whether the PR may be enqueued.
+		h.writeGate("printf 'not a checkout\\n' >&2\nexit 3")
+
+		result := h.run("42", "--attention")
+
+		assertStatus(t, result, 0)
+		if !prReviewStateTableHasRow(result.Stdout, "42") {
+			t.Errorf("a row whose gate printed no verdict was hidden:\n%s", result.Stdout)
+		}
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "GATE"); got != "error" {
+			t.Errorf("GATE = %q, want error", got)
+		}
+		assertContains(t, "stdout", result.Stdout, "attention: 1 of 1 pull requests")
+	})
+
 	t.Run("--attention with no PR needing action prints the header and zero", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewStateHarness(t)
@@ -808,6 +831,68 @@ exit 3`)
 		}
 		assertContains(t, "stdout", result.Stdout, "attention: 0 of 1 pull requests")
 	})
+
+	t.Run("the gate is asked about the row's head and the row is re-read when it moves", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		// The first gate run lands after a push the snapshot did not see: it
+		// refuses the head it was asked about and moves the metadata on, so the
+		// second run and the printed row both name the new head.
+		const moved = "def456abc1234567"
+		h.writeCountingGate(
+			"if (( calls == 1 )); then\n" +
+				"  jq '.data.repository.pullRequest.headRefOid = \"" + moved + "\"' " +
+				shellQuote(h.dataFile("meta-42.json")) + " > " + shellQuote(h.dataFile("meta-42.json.next")) + "\n" +
+				"  mv " + shellQuote(h.dataFile("meta-42.json.next")) + " " + shellQuote(h.dataFile("meta-42.json")) + "\n" +
+				"  printf 'review-gate: PR #%s: fail (review-read-failed)\\n' \"$1\"\n" +
+				"  printf 'review-gate: PR #%s: next: re-read the pull request and re-run\\n' \"$1\"\n" +
+				"  exit 1\n" +
+				"fi\n" +
+				"printf 'review-gate: PR #%s: pass (review at head from delegated)\\n' \"$1\"\n",
+		)
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		want := "pass(review at head from delegated)"
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "GATE"); got != want {
+			t.Errorf("GATE = %q, want %q", got, want)
+		}
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "HEAD"); got != moved[0:12] {
+			t.Errorf("HEAD = %q, want the re-read head %q (one revision per row)", got, moved[0:12])
+		}
+		if got := h.readSnapshot(result.Stdout).Pulls[0].HeadRefOid; got != moved {
+			t.Errorf("snapshot head = %q, want %q", got, moved)
+		}
+		if got := h.gateHeads(); !slices.Equal(got, []string{"abc123def4567890", moved}) {
+			t.Errorf("gate was asked about %v, want the old head then the re-read one", got)
+		}
+	})
+
+	t.Run("a gate that never certifies the row's head is asked a bounded number of times", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		h.writeCountingGate(`printf 'review-gate: PR #%s: fail (review-read-failed)\n' "$1"
+printf 'review-gate: PR #%s: next: re-read the pull request and re-run\n' "$1"
+exit 1`)
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		want := "fail(review-read-failed)"
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "GATE"); got != want {
+			t.Errorf("GATE = %q, want %q", got, want)
+		}
+		if got := h.gateCalls(); got != 3 {
+			t.Errorf("gate ran %d times, want the bounded 3", got)
+		}
+	})
 }
 
 // TestPrReviewResolve drives scripts/pr-review-resolve.sh, the thread-reply and
@@ -961,6 +1046,10 @@ type prReviewStateHarness struct {
 	// gatePath is the executable the snapshot script runs for the GATE column,
 	// so no case runs the real gate (which needs a checkout and a live GitHub).
 	gatePath string
+	// gateCallsPath and gateHeadsPath are the counting gate's own log of its
+	// calls and of the heads it was asked about, set by writeCountingGate.
+	gateCallsPath string
+	gateHeadsPath string
 }
 
 func newPrReviewStateHarness(t *testing.T) *prReviewStateHarness {
@@ -991,6 +1080,34 @@ func (h *prReviewStateHarness) writeGate(script string) {
 		h.t.Fatalf("write fake gate: %v", err)
 	}
 	h.gatePath = path
+}
+
+// writeCountingGate writes a fake gate that first records its call number in
+// `calls` and the head it was asked about, then runs script: a case can drive a
+// head that moves between the snapshot and the gate and see how often, and about
+// which head, the gate was asked.
+func (h *prReviewStateHarness) writeCountingGate(script string) {
+	h.t.Helper()
+	h.gateCallsPath = filepath.Join(h.workDir, "gate-calls.txt")
+	h.gateHeadsPath = filepath.Join(h.workDir, "gate-heads.txt")
+	h.writeGate(
+		"printf 'call\\n' >> " + shellQuote(h.gateCallsPath) + "\n" +
+			"printf '%s\\n' \"${2:-}\" >> " + shellQuote(h.gateHeadsPath) + "\n" +
+			"calls=\"$(wc -l < " + shellQuote(h.gateCallsPath) + ")\"\n" +
+			script,
+	)
+}
+
+// gateCalls returns how often the counting gate ran.
+func (h *prReviewStateHarness) gateCalls() int {
+	h.t.Helper()
+	return strings.Count(readText(h.t, h.gateCallsPath), "call\n")
+}
+
+// gateHeads returns the heads the counting gate was asked about, in order.
+func (h *prReviewStateHarness) gateHeads() []string {
+	h.t.Helper()
+	return strings.Fields(readText(h.t, h.gateHeadsPath))
 }
 
 func (h *prReviewStateHarness) run(args ...string) ScriptResult {

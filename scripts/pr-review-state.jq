@@ -4,7 +4,8 @@ def needs_attention:
   or (.merge_state == "DIRTY" or .merge_state == "BLOCKED" or .merge_state == "CONFLICTING")
   or .unresolved_thread_count > 0
   or (.queue.in_queue and .queue.state == "UNMERGEABLE")
-  or ((.gate // "") | startswith("fail"));
+  or ((.gate // "") | startswith("fail"))
+  or .gate == "error";
 
 def check_summary:
   ([.checks[] | select(.bucket == "pass" or .bucket == "skipping")] | length) as $ok

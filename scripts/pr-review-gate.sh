@@ -3,7 +3,7 @@
 # pr-review-gate.sh - decide whether a pull request may enter the merge queue,
 # from the review it carries.
 #
-# Usage: pr-review-gate.sh <PR_NUMBER>
+# Usage: pr-review-gate.sh <PR_NUMBER> [<EXPECTED_HEAD>]
 #
 # Prints a verdict and, on a failure, the next action:
 #
@@ -12,6 +12,12 @@
 #   review-gate: PR #<n>: next: <action>
 #
 # Exit status: 0 pass, 1 fail, 2 usage.
+#
+# EXPECTED_HEAD, a full 40-character commit, names the revision the caller read:
+# a pass then certifies that revision, and a head the gate reads that differs is
+# refused as a read failure (`review-read-failed`), so a caller that pairs its own
+# read with the verdict never describes one revision with another's. A caller
+# that only wants the current head, such as the enqueue preflight, omits it.
 #
 # It decides clauses 2-4 of the landing gate; clause 1, no standing
 # CHANGES_REQUESTED, is scripts/enqueue-pr.sh's own check.
@@ -341,11 +347,16 @@ if [[ $# -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
   usage
   exit 0
 fi
-if [[ $# -ne 1 || ! "$1" =~ ^[1-9][0-9]*$ ]]; then
+if [[ $# -lt 1 || $# -gt 2 || ! "$1" =~ ^[1-9][0-9]*$ ]]; then
   usage >&2
   exit 2
 fi
 pr="$1"
+expected_head="${2:-}"
+if [[ -n "$expected_head" && ! "$expected_head" =~ ^[0-9a-f]{40}$ ]]; then
+  usage >&2
+  exit 2
+fi
 
 # The gate resolves the reviewed commit and compares diffs, so it must run in a
 # checkout that holds the pull request's object database.
@@ -369,6 +380,12 @@ fi
 read -r head base base_oid changed_files <<<"$view"
 if [[ -z "$head" || -z "$base" || -z "$base_oid" ]]; then
   fail review-read-failed "the PR's head, base, or base commit is empty"
+fi
+# A caller that names the revision it read gets a verdict about that revision or
+# none: the head GitHub reports now is a different one, so the caller re-reads
+# rather than pairing its row with a verdict on content it never saw.
+if [[ -n "$expected_head" && "$head" != "$expected_head" ]]; then
+  fail review-read-failed "the PR's head is $head, not the expected $expected_head; re-read the pull request and re-run"
 fi
 base_commit=""
 comparison_root=""

@@ -4,10 +4,12 @@
 #
 # Usage: wait-for-review.sh <PR_NUMBER> <HEAD_SHA> [TIMEOUT_SECONDS]
 #
-# The feedback loop needs one event: `scripts/pr-review-gate.sh <PR>` passing for
-# the head it asked about. Polling it behind `sleep` cannot tell a round that is
-# still running from a head that moved under it, and it waits out a reviewer that
-# has already answered with a rate-limit notice. This waits for the event:
+# The feedback loop needs one event: `scripts/pr-review-gate.sh <PR> <HEAD_SHA>`
+# passing for the head it asked about. The gate is given that head, not just the
+# PR, so its verdict cannot describe a push this wait never read. Polling it
+# behind `sleep` cannot tell a round that is still running from a head that moved
+# under it, and it waits out a reviewer that has already answered with a
+# rate-limit notice. This waits for the event:
 #
 #   - exit 0 as soon as the gate passes, printing the gate's verdict line;
 #   - exit 1 on timeout, printing the gate's last verdict, when no confirmed pass
@@ -30,7 +32,8 @@
 # requests the review, waits out the checks, and only then waits, so the request
 # is the event a notice answers and the waiter's start would be too late; when
 # the request was the `review-ready` label no comment exists, and the head time
-# is the anchor. A summary that merely quotes the notice's wording is not a
+# is the anchor, so a failed read of it is retried before the anchor is left to
+# the request alone. A summary that merely quotes the notice's wording is not a
 # notice - its marker line is the summary's, and the notice's marker or heading
 # appears as its own line.
 #
@@ -38,7 +41,8 @@
 # reported: a pass whose head cannot be re-read is not reported, and the wait
 # continues. A read that fails is retried on the next poll: a transient error
 # must not end a wait, while a gate that cannot read the PR ends it after three
-# consecutive `review-read-failed` verdicts.
+# consecutive `review-read-failed` verdicts. A poll whose gate passes resets that
+# count, because those verdicts are not consecutive read failures.
 #
 # The gate is WAIT_FOR_REVIEW_GATE (default: the sibling pr-review-gate.sh),
 # overridable so a test drives verdicts without a GitHub read or a checkout. It
@@ -50,9 +54,11 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 gate_script="${WAIT_FOR_REVIEW_GATE:-$script_dir/pr-review-gate.sh}"
 poll_seconds="${WAIT_FOR_REVIEW_POLL_SECONDS:-20}"
 default_timeout=900
-# Reads of the head before a pass is reported, and how many consecutive polls
-# that report `review-read-failed` end the wait.
+# Reads of the head before a pass is reported, the reads of the head commit's
+# time an anchor is worth, and how many consecutive polls that report
+# `review-read-failed` end the wait.
 confirm_attempts=3
+head_time_attempts=3
 read_failed_limit=3
 
 usage() {
@@ -84,6 +90,10 @@ fi
 if [[ ! "$timeout" =~ ^[0-9]+$ ]]; then
   usage_error "expected a timeout in whole seconds: $timeout"
 fi
+# The expiration test is arithmetic, where a leading zero reads as octal: `08` is
+# not a valid octal literal, so the test would fail on every poll and an ordinary
+# no-review wait would never time out.
+timeout=$((10#$timeout))
 if [[ ! "$poll_seconds" =~ ^[0-9]+$ ]]; then
   printf 'wait-for-review: WAIT_FOR_REVIEW_POLL_SECONDS must be whole seconds: %s\n' "$poll_seconds" >&2
   exit 2
@@ -96,11 +106,18 @@ head_of() {
 }
 
 # head_time is the head commit's own committer time: the anchor a rate-limit
-# notice has to follow when the round was requested by label. A failed read
-# leaves the anchor to the review request alone; with neither, no comment counts
-# as a notice, because a notice from an earlier round would be acted on.
+# notice has to follow when the round was requested by label. A failed read is
+# retried, so one transient error does not remove the only anchor such a round
+# has; when every attempt fails it is left to the review request alone, and with
+# neither no comment counts as a notice, because a notice from an earlier round
+# would be acted on.
 head_time=""
-head_time="$(gh api "repos/{owner}/{repo}/commits/$sha" --jq .commit.committer.date 2>/dev/null)" || head_time=""
+head_time_attempt=0
+while [[ -z "$head_time" && "$head_time_attempt" -lt "$head_time_attempts" ]]; do
+  head_time_attempt=$((head_time_attempt + 1))
+  head_time="$(gh api "repos/{owner}/{repo}/commits/$sha" --jq .commit.committer.date 2>/dev/null)" ||
+    head_time=""
+done
 
 # rate_limit_notice prints the newest comment that is a rate-limit notice for the
 # round this wait follows, and succeeds whether or not there is one. The anchor
@@ -163,13 +180,16 @@ while :; do
     refuse_moved_head "$current"
   fi
   status=0
-  last_verdict="$("$gate_script" "$pr" 2>&1)" || status=$?
+  last_verdict="$("$gate_script" "$pr" "$sha" 2>&1)" || status=$?
   if [[ "$status" -eq 2 ]]; then
     printf 'wait-for-review: PR #%s: the gate exited 2 (a usage error); waiting cannot fix it:\n%s\n' \
       "$pr" "$last_verdict"
     exit 5
   fi
   if [[ "$status" -eq 0 ]]; then
+    # A pass is the event this wait is for, whether or not its head can be
+    # confirmed: the read failures before it were not consecutive.
+    read_failed_polls=0
     if confirm_head; then
       printf '%s\n' "$last_verdict"
       exit 0
