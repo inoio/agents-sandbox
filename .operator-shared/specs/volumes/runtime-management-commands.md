@@ -108,7 +108,7 @@ portability features.
   is a hard ownership refusal that `--force` does not override, and an in-use
   runner image is refused by the reference guard unless `-f/--force`, naming the
   referencing projects.
-- `image prune` — keeps a live project's variants used within the prune age and
+- `image prune` — keeps any project's variants used within the prune age and
   in-use images, and retires no key because it removes no VM (a stale VM's image
   is kept until `prune` reclaims the VM); supports `--yes`, `--format json`, and
   `-q`. Its Docker-image pass honors `--older-than`, is previewed by `--dry-run`,

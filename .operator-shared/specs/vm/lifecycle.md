@@ -255,9 +255,12 @@ artifact kind applies the principle as follows:
 reclaim. The current invocation's key therefore wins over a `ToPrune` entry for the same key.
 
 Retirement is a property of a pass that removes VMs. A pass that removes none retires no key: `image prune` runs the
-image phase on `PruneState.WithoutVMRetirement`, which counts every listed project VM as kept, so a stale VM's image
-survives until a `prune` reclaims that VM — the same image retention batch `prune` gives a VM it leaves in place. Only
-`RetainKeys` defers the native image-data prune, so that one still runs.
+image phase on `PruneState.WithoutVMRetirement`, which counts every listed project VM as kept, so the image a stale VM
+itself references survives until a `prune` reclaims that VM. That equivalence is scoped to the VM's own ref: batch
+`prune` fills `RetainKeys` with each VM it leaves in place (`PruneState.keeping`), and `keepImage` keeps every ref of a
+retained key, while `WithoutVMRetirement` leaves `RetainKeys` empty by design — so another, aged-out ref of the same
+stale key that nothing else references is still reclaimed by `image prune`. Only `RetainKeys` defers the native
+image-data prune, so that one still runs.
 
 The native msb image-data prune (`Image.Prune`) reclaims any image no sandbox references and has no retention
 parameter, so outside `--dry-run` it runs only when `RetainKeys` is empty: an explicit `prune`, or a `run` whose
