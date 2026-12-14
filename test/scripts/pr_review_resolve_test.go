@@ -1,0 +1,254 @@
+package scripts
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestPrReviewResolve drives scripts/pr-review-resolve.sh through a fake gh: the
+// thread owner, the review that owns the posted reply, and the resolve and
+// submit mutations are all recorded in order.
+func TestPrReviewResolve(t *testing.T) {
+	t.Parallel()
+
+	t.Run("submits a pending review after the reply and the resolve", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
+		h.writeReplyReview("PRR_pending", "PENDING")
+
+		result := h.run("42", "PRRT_abc", "--reply", "Fixed in abc123.")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "reply posted and thread resolved")
+		assertContains(t, "stdout", result.Stdout, "review: submitted PRR_pending")
+		calls := h.calls()
+		reply := prReviewResolveCallIndex(calls, "addPullRequestReviewThreadReply")
+		owner := prReviewResolveCallIndex(calls, "PullRequestReviewThread")
+		review := prReviewResolveCallIndex(calls, "PullRequestReviewComment")
+		resolve := prReviewResolveCallIndex(calls, "resolveReviewThread")
+		submit := prReviewResolveCallIndex(calls, "submitPullRequestReview")
+		if reply < 0 || owner < 0 || review < 0 || resolve < 0 || submit < 0 {
+			t.Fatalf("missing call: reply=%d owner=%d review=%d resolve=%d submit=%d\n%s",
+				reply, owner, review, resolve, submit, strings.Join(calls, "\n"))
+		}
+		if owner >= reply || reply >= review || review >= resolve || resolve >= submit {
+			t.Errorf("call order reply=%d review=%d resolve=%d submit=%d, want owner, reply, review, resolve, submit",
+				reply, review, resolve, submit)
+		}
+		assertContains(
+			t,
+			"reply call",
+			calls[reply],
+			"addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$threadId,body:$body}){comment{id url}}",
+		)
+		assertContains(t, "reply call", calls[reply], "threadId=PRRT_abc")
+		assertContains(t, "reply call", calls[reply], "body=Fixed in abc123.")
+		assertContains(t, "review call", calls[review], "node(id:$id)")
+		assertContains(t, "review call", calls[review], "pullRequestReview{id state}")
+		assertContains(t, "review call", calls[review], "commentId=C_reply")
+		assertContains(
+			t,
+			"submit call",
+			calls[submit],
+			"submitPullRequestReview(input:{pullRequestReviewId:$id,event:COMMENT}){pullRequestReview{id state}}",
+		)
+		assertContains(t, "submit call", calls[submit], "id=PRR_pending")
+	})
+
+	t.Run("an already-submitted review is left alone", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
+		h.writeReplyReview("PRR_done", "COMMENTED")
+
+		result := h.run("42", "PRRT_abc", "--reply", "Fixed in abc123.")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "review: PRR_done COMMENTED")
+		assertNotContains(t, "argv", h.argv(), "submitPullRequestReview")
+		assertContains(t, "argv", h.argv(), "resolveReviewThread")
+	})
+
+	t.Run("a failed submit reports the reply is hidden", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
+		h.writeReplyReview("PRR_pending", "PENDING")
+		h.writeSubmitError("HTTP 422: Unprocessable Entity\n")
+
+		result := h.run("42", "PRRT_abc", "--reply", "Fixed in abc123.")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "hidden until")
+		assertContains(t, "stderr", result.Stderr, "PRR_pending")
+		assertContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
+		assertContains(t, "argv", h.argv(), "resolveReviewThread")
+		assertContains(t, "argv", h.argv(), "submitPullRequestReview")
+	})
+
+	t.Run("refuses a thread from another pull request", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+		h.writeThreadOwner("PRRT_elsewhere", 999, "inoio/agents-sandbox")
+
+		result := h.run("42", "PRRT_elsewhere", "--reply", "Fixed.")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "not inoio/agents-sandbox#42")
+		assertContains(t, "stderr", result.Stderr, "999")
+		assertContains(t, "stderr", result.Stderr, "#42")
+		assertNotContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
+		assertNotContains(t, "argv", h.argv(), "resolveReviewThread")
+		assertNotContains(t, "argv", h.argv(), "submitPullRequestReview")
+	})
+
+	t.Run("refuses a thread from another repository", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+		h.writeThreadOwner("PRRT_foreign", 42, "someone/else")
+
+		result := h.run("42", "PRRT_foreign", "--reply", "Fixed.")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "someone/else")
+		assertNotContains(t, "argv", h.argv(), "resolveReviewThread")
+	})
+
+	t.Run("refuses a thread it cannot read", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+
+		result := h.run("42", "PRRT_unreadable", "--reply", "Fixed.")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "could not read thread PRRT_unreadable")
+		assertNotContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
+	})
+
+	t.Run("usage errors", func(t *testing.T) {
+		t.Parallel()
+		cases := map[string][]string{
+			"no arguments":       {},
+			"missing reply flag": {"42", "PRRT_abc"},
+			"bad PR number":      {"zero", "PRRT_abc", "--reply", "Fixed."},
+			"empty thread id":    {"42", "", "--reply", "Fixed."},
+		}
+		for name, args := range cases {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				h := newPrReviewResolveHarness(t)
+
+				result := h.run(args...)
+
+				assertStatus(t, result, 2)
+				assertContains(t, "stderr", result.Stderr, "pr-review-resolve:")
+				assertNotContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
+			})
+		}
+	})
+}
+
+// prReviewResolveHarness drives the resolve script with a fake gh whose answers
+// come from files under PR_REVIEW_STATE_DIR.
+type prReviewResolveHarness struct {
+	t        *testing.T
+	binDir   string
+	workDir  string
+	dataDir  string
+	argvPath string
+}
+
+func newPrReviewResolveHarness(t *testing.T) *prReviewResolveHarness {
+	t.Helper()
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	if err := os.MkdirAll(dataDir, 0o750); err != nil {
+		t.Fatalf("create data dir: %v", err)
+	}
+	return &prReviewResolveHarness{
+		t:        t,
+		binDir:   BinDir(t, "gh"),
+		workDir:  root,
+		dataDir:  dataDir,
+		argvPath: filepath.Join(root, "argv.txt"),
+	}
+}
+
+func (h *prReviewResolveHarness) run(args ...string) ScriptResult {
+	h.t.Helper()
+	_ = os.Remove(h.argvPath)
+	return RunScript(h.t, h.workDir, map[string]string{
+		"PR_REVIEW_STATE_FAKE_GH": "1",
+		"PR_REVIEW_STATE_DIR":     h.dataDir,
+		"GH_ARGV":                 h.argvPath,
+		"PATH":                    h.binDir + string(os.PathListSeparator) + envOption("PATH"),
+	}, repositoryScript(h.t, "pr-review-resolve.sh"), args...)
+}
+
+// writeThreadOwner makes the fake answer the thread-scope query for id, naming
+// the pull request and repository it belongs to.
+func (h *prReviewResolveHarness) writeThreadOwner(id string, number int, repository string) {
+	h.t.Helper()
+	writeJSON(h.t, h.dataFile("thread-owner-"+id+".json"), map[string]any{
+		"data": map[string]any{
+			"node": map[string]any{
+				"pullRequest": map[string]any{
+					"number":     number,
+					"repository": map[string]any{"nameWithOwner": repository},
+				},
+			},
+		},
+	})
+}
+
+// writeReplyReview makes the fake answer the reply-comment query with the review
+// that owns the posted reply.
+func (h *prReviewResolveHarness) writeReplyReview(id, state string) {
+	h.t.Helper()
+	writeJSON(h.t, h.dataFile("reply-review.json"), map[string]any{
+		"data": map[string]any{
+			"node": map[string]any{
+				"pullRequestReview": map[string]any{"id": id, "state": state},
+			},
+		},
+	})
+}
+
+// writeSubmitError makes the fake's submit mutation fail with message.
+func (h *prReviewResolveHarness) writeSubmitError(message string) {
+	h.t.Helper()
+	writeDoc(h.t, h.dataFile("submit-error.txt"), message)
+}
+
+func (h *prReviewResolveHarness) dataFile(name string) string {
+	return filepath.Join(h.dataDir, name)
+}
+
+// argv returns the recorded gh argv log.
+func (h *prReviewResolveHarness) argv() string {
+	return readText(h.t, h.argvPath)
+}
+
+// calls returns the recorded gh invocations, one per line.
+func (h *prReviewResolveHarness) calls() []string {
+	h.t.Helper()
+	log := strings.TrimSuffix(h.argv(), "\n")
+	if log == "" {
+		return nil
+	}
+	return strings.Split(log, "\n")
+}
+
+// prReviewResolveCallIndex returns the index of the first call containing needle,
+// or -1.
+func prReviewResolveCallIndex(calls []string, needle string) int {
+	for index, call := range calls {
+		if strings.Contains(call, needle) {
+			return index
+		}
+	}
+	return -1
+}
