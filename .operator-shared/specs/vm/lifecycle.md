@@ -236,11 +236,12 @@ volume is younger than the age and reclaims it once older, unless a `HomeState` 
 it.
 
 `internal/sandbox/pruning/liveness.go` is the only implementation of these rules (`prunable`, `retires`, `keepsVolume`,
-`keepImage`, `allowsNativeImagePrune`, `WithoutVMRetirement`); a change to what counts as live goes there. The
-key-unaware runtime memory sweep (`PruneStorage`) is the one age-only exception. `pruning.buildPruneState` builds every
-input once: it classifies project VMs into `ToPrune` (stopped and older than the age; their keys are retired in this
-pass, `PruneState.retires`), `ToKeep` (every other project VM) and neither (no VM), and records the current
-invocation's keys as `RetainKeys`. Each artifact kind applies the principle as follows:
+`keepImage`, `allowsNativeImagePrune`, `WithoutVMRetirement`); a change to what counts as live goes there. The key-unaware
+sweeps are the exceptions: `PruneStorage` is age-only, and the native image-data prune reclaims whatever no sandbox
+references. `pruning.buildPruneState` builds every input once: it classifies project VMs into `ToPrune` (stopped and
+older than the age; their keys are retired in this pass, `PruneState.retires`), `ToKeep` (every other project VM) and
+neither (no VM), and records the current invocation's keys as `RetainKeys`. Each artifact kind applies the principle as
+follows:
 
 | Artifact     | Reclaimed when                                                                                       | Retained by                                                                     |
 |--------------|-------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------|
@@ -254,8 +255,10 @@ invocation's keys as `RetainKeys`. Each artifact kind applies the principle as f
 no ref, so the one it boots from is unknown (keep) → its key is in `RetainKeys` (keep) → its key is in `ToPrune`
 (reclaim) → it parses an agent and was used within the age (keep) → reclaim. The current invocation's key therefore wins
 over a `ToPrune` entry for the same key. A kept VM whose `SandboxHandle.Image` is empty — its config was unreadable, or
-its rootfs source did not decode — retains every image of its key, because no candidate can be ruled out as the VM's
-own.
+its rootfs source did not decode — keeps every image of its key from the launcher's removal, because no candidate can
+be ruled out as the VM's own; the native sweep below is a separate limit. Used within the age means a positive
+`PruneState.Age` and a `LastUsedAt` — falling back to `CreatedAt` when the reference was never used — inside that window;
+a zero age disables recency retention, and an unknown timestamp counts as not within the age.
 
 Retirement is a property of a pass that removes VMs. A pass that removes none retires no key: `image prune` runs the
 image phase on `PruneState.WithoutVMRetirement`, which counts every listed project VM as kept, so the image a stale VM
@@ -270,8 +273,11 @@ native image-data prune, so that one still runs.
 
 The native msb image-data prune (`Image.Prune`) reclaims any image no sandbox references and has no retention
 parameter, so outside `--dry-run` it runs only when `RetainKeys` is empty: an explicit `prune` that left nothing in
-place, or a `run` whose identity `currentRunImageKeys` could not resolve (that run fails later with the real error). A
-`run` with retained keys defers it.
+place, an `image prune` (it retires no key and passes none of its own), or a `run` whose identity `currentRunImageKeys`
+could not resolve (that run fails later with the real error). A `run` with retained keys defers it. Where it runs it
+spares only the image a sandbox itself holds, so it can still reclaim another ref of a key whose kept VM exposes no
+reference; only `RetainKeys` defers that, which is why a batch `prune` that leaves such a VM in place keeps the key's
+refs.
 
 Docker images are reclaimed one by one: each enumerated dangling candidate is re-inspected, kept when it vanished or gained a tag since the list, and otherwise removed by its image id. The launcher never calls a daemon-wide image prune. That prune deletes the containerd leases that protect another process's in-flight image export, so a concurrent `run` fails with `cannot export Docker image: … lease "…": not found` (moby/moby#53321). A failed removal is warned and skipped; the report names only the images actually removed.
 

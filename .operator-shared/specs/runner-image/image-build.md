@@ -67,7 +67,7 @@ The parsed `Slug`/`Agent` are what ownership and liveness key on, so `image.List
 
 #### Retention
 
-Prune retention is owned by `../vm/lifecycle.md` § Liveness: `keepImage` keeps a reference when a kept VM holds it, a kept VM of its key exposes no reference (its boot image is unknown), its key is in `RetainKeys`, or it parses an agent and was used within the age; the native image-data prune runs only when `RetainKeys` is empty.
+Prune retention is owned by `../vm/lifecycle.md` § Liveness.
 
 What is specific to a build is which references it produces and which a rebuild makes surplus. A build writes the content ref for the image it inspected, while the Docker tag stays the stable name; a rebuild under changed content leaves the previous content ref — not the tag — in the cache as surplus for a later aged prune. So a `build` followed by a `run` reimports nothing.
 
