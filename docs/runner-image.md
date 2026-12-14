@@ -151,7 +151,9 @@ current `run`/`shell` is about to use, and any project's runner-image variants t
 reclaims the rest — aged-out variants, pre-redesign digest refs no sandbox uses, and orphaned surplus images. Batch
 `prune` also reclaims a pruned key's refs; `image prune` retires no key because it removes no VM, so the ref a stale VM
 holds survives for the `prune` that reclaims that VM, while its unreferenced, aged-out variants stay subject to the age
-rule and are reclaimed in the same pass. It also runs microsandbox's native image-data prune so manifests
+rule and are reclaimed in the same pass. The exception is a kept VM whose image reference cannot be read: nothing then
+rules an image out as the one it boots from, so every image of its project is kept. It also runs microsandbox's native
+image-data prune so manifests
 and layers orphaned by a runner-image refresh are reclaimed after no VM references them; because that native prune
 reclaims any image no sandbox references, a `run`/`shell`'s startup auto-prune defers it to keep the image it is about
 to load, and only an explicit `image prune` runs it. See

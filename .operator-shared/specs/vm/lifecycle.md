@@ -262,7 +262,8 @@ itself references survives until a `prune` reclaims that VM. That equivalence is
 `prune` fills `RetainKeys` with each stale VM it cannot remove (`PruneState.keeping`, fed by `PruneSandboxes`'
 left-in-place set of stale VMs that are in use or whose removal failed, never by the VMs it found alive), and `keepImage`
 keeps every ref of a retained key, while
-`WithoutVMRetirement` leaves `RetainKeys` empty by design — so another, aged-out ref of the same stale key that nothing
+`WithoutVMRetirement` leaves `RetainKeys` untouched by design, and it is empty for `image prune` because
+`InvokePruneFunc` passes no keys of its own — so another, aged-out ref of the same stale key that nothing
 else references is still reclaimed by `image prune`. Only `RetainKeys` defers the native image-data prune, so that one
 still runs.
 

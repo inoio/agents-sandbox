@@ -84,15 +84,17 @@ Pruning removes:
 
 - Stale sandboxes (not active in the age threshold) and everything they reference; task sandboxes count into the
   sandbox total and have **no age gate** — a stopped task worker is transient and reclaimed regardless of age. A stale
-  sandbox whose removal fails is left in place, and its runner image is retained with it until a later prune reclaims
-  the sandbox.
+  sandbox that is in use or whose removal fails is left in place, and its runner image is retained with it until a later
+  prune reclaims the sandbox.
 - Runner images of projects whose sandbox is gone, once they age out of the threshold (for example, after `kill --force`,
   or a prune whose image removal failed). A project keeps its cached image while it is within the age even with no
   running sandbox, so a `build` followed by a `run` reuses the built image instead of reimporting it; the auto-prune a
   `run`/`shell` starts with never reclaims the image it is about to use. Retained are the variants a kept sandbox
   currently references, the current invocation's own project key, and the ones the project used within the age threshold
   (a stopped-not-yet-stale sandbox may still point at a pre-redesign digest ref); every other ref (a pruned key's,
-  orphaned content, aged-out variants, old digest refs no sandbox uses) is reclaimed. Only runner images are considered —
+  orphaned content, aged-out variants, old digest refs no sandbox uses) is reclaimed. A kept sandbox whose own image
+  reference cannot be read is the exception: every image of its project is kept, because none can be ruled out as the
+  one it boots from. Only runner images are considered —
   a reference whose parsed slug does not embed the launcher's 14-character hash (a manually loaded single-segment image,
   or a registry image) is left untouched, the same ownership boundary `image list` and `image remove` enforce.
 - Dangling Docker images: after a rebuild the previous runner image is no longer referenced by any tag and is reclaimed
