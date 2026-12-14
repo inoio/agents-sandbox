@@ -145,6 +145,7 @@ branch_patch_ids() {
 # parse the timestamp (the grace test then does not skip the PR).
 epoch_of_iso() {
   local epoch
+  # portability:allow gnu-only-flag GNU date -d; the BSD date -j form is the fallback on the next line
   if epoch="$(date -u -d "$1" +%s 2>/dev/null)"; then printf '%s' "$epoch"; return 0; fi
   if epoch="$(date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$1" +%s 2>/dev/null)"; then printf '%s' "$epoch"; return 0; fi
   return 1

@@ -248,6 +248,10 @@ jobs:
         if: ${{ !cancelled() }}
       - run: make shellcheck
         if: ${{ !cancelled() }}
+      - run: make shell-portability
+        if: ${{ !cancelled() }}
+      - run: make shell-portability-test
+        if: ${{ !cancelled() }}
       - run: make cleanup-branches-test
         if: ${{ !cancelled() }}
       - run: make envelope-test

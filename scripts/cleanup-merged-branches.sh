@@ -373,6 +373,7 @@ worktree_creation_age() {
     printf '%s' "$((NOW - BASH_REMATCH[1]))"
     return 0
   fi
+  # portability:allow gnu-only-flag GNU stat -c; the BSD stat -f form is the fallback on the next line
   birth="$(stat -c %W "$path" 2>/dev/null || true)"
   [[ "$birth" =~ ^[0-9]+$ ]] || birth="$(stat -f %B "$path" 2>/dev/null || true)"
   if [[ "$birth" =~ ^[0-9]+$ ]] && ((birth > 0)); then
