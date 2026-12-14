@@ -413,7 +413,7 @@ func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
 
 	// SetUpSandbox's signature is
 	//   (ctx, k, sb, opts, seams, cfs, ui, restart, boot, imageDigest, guestCWD).
-	// Pass restart=true on a VM that was already running: the daemon rests on
+	// Pass restart=true on a VM that was already running: the daemon runs on
 	// stale provisioned config, so only it is restarted.
 	cfs, err := reprovision.LoadConfigFilesForHost(
 		opencodeResolved(t),
@@ -509,6 +509,74 @@ func TestSetUpSandboxSkipsRestartOnProvisionError(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "provision failed") {
 		t.Errorf("expected a provision-failure warning, got %v", ui.WarnCalls)
+	}
+}
+
+// TestSetUpSandboxBootsWhenProvisionFailsDespiteRestartPlan pins the booted arm
+// of the restart guard: a restart decided for a VM that was running when the
+// plan read it does not short-circuit a VM this run booted, even when the
+// provision write fails. The boot still runs its startup hooks, starts dockerd,
+// and takes the non-forced daemon start.
+func TestSetUpSandboxBootsWhenProvisionFailsDespiteRestartPlan(t *testing.T) {
+	healthProbes := 0
+	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, command string) (string, int, error) {
+		if command != opencodeProvider(t).DaemonHealthCmd() {
+			return "", 0, nil
+		}
+		healthProbes++
+		return `{"healthy":true,"version":"x"}`, 0, nil
+	}}
+	seams.HookInteractive = func() bool { return false }
+
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	fs := msbtest.NewTestFS(nil)
+	fs.WriteErr = errors.New("write denied")
+	var shellCalls []string
+	sb := &msbtest.MockSandbox{
+		Name_:      "vm",
+		FSValue_:   fs,
+		ShellCalls: &shellCalls,
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+
+	cfs := &reprovision.ConfigFiles{
+		Hooks:       []homeconfig.HookSpec{{Target: "/home/dev/.hello.sh", Source: "x", HasShebang: true}},
+		HasSnippets: true, Merged: []byte(`{"model":"x"}`), MergedPath: "/home/dev/.config/opencode/opencode.jsonc",
+	}
+	if _, err := SetUpSandbox(
+		context.Background(),
+		testVMKey(),
+		sb,
+		opencodeResolved(t),
+		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		seams,
+		cfs,
+		&ui,
+		true, // the plan asked for a daemon restart
+		VMBootStarted,
+		"",
+		mounts.WorkspaceMountPath,
+	); err != nil {
+		t.Fatalf("SetUpSandbox: %v", err)
+	}
+
+	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "provision failed") {
+		t.Errorf("expected a provision-failure warning, got %v", ui.WarnCalls)
+	}
+	if sb.ExecStreamCmd == "" {
+		t.Error("the startup hook did not run: the restart branch returned before the boot path")
+	}
+	if !slices.Contains(shellCalls, dockerdBinaryCheckCmd) {
+		t.Errorf("dockerd presence was not checked (shell calls %v): the boot path was skipped", shellCalls)
+	}
+	if healthProbes == 0 {
+		t.Error("the daemon health was never probed: the boot path's non-forced daemon start was skipped")
+	}
+	if slices.ContainsFunc(ui.InfoCalls, func(call string) bool { return strings.Contains(call, "serve restarting") }) {
+		t.Errorf("a VM this run booted reported a daemon restart: %v", ui.InfoCalls)
 	}
 }
 
