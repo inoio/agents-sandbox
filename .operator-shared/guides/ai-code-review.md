@@ -54,7 +54,9 @@ role; use `reviewer-senior`.
 - **CodeRabbit first before an enqueue.** Add the `review-ready` label or comment `@coderabbitai review`.
   If its reply is a rate-limit notice - "rate limited by coderabbit.ai", "Next included review available in
   N minutes" - request Greptile with `@greptileai` instead of waiting out the window; adopt its summary when
-  it lands.
+  it lands. CodeRabbit posts the notice by editing its summary in place, so a comment counts from its latest
+  update, not from when it first appeared, and `scripts/wait-for-review.sh` fails a rate-limited round
+  instead of timing it out.
 - **Greptile at most once per PR per batch**, and not at all when a Greptile summary at the current head
   already exists.
 - **Never request while a review is running**, and settle the head first: see [Review rounds](#review-rounds).

@@ -148,7 +148,9 @@ verdict cannot come from a head the waiter never read: 0 as soon as the gate pas
 the head moved (the waiting review is void), 4 when CodeRabbit has posted a rate-limit notice for this
 round, 5 when waiting cannot fix the gate (it exited 2, or reported `review-read-failed` on three
 consecutive polls), 1 on timeout, 2 on usage. A notice counts from the later of the head commit's time and
-the newest `@coderabbitai review` comment, and only with the notice's own marker or heading, so a summary
+the newest `@coderabbitai review` comment, compared against the comment's latest update (`updated_at`, which
+equals `created_at` before an edit) so a summary edited in place to carry the notice is seen while a stale
+notice from an earlier round is not; it must carry the notice's own marker or heading, so a summary
 that quotes the wording is not one. The head's commit time is retried when its read fails, because a
 label-requested round has no request comment to supply the anchor. The head is read before the gate and
 again, with retries, before a pass is reported: a pass whose head cannot be re-read is not reported, and a

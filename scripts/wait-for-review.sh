@@ -33,7 +33,10 @@
 # is the event a notice answers and the waiter's start would be too late; when
 # the request was the `review-ready` label no comment exists, and the head time
 # is the anchor, so a failed read of it is retried before the anchor is left to
-# the request alone. A summary that merely quotes the notice's wording is not a
+# the request alone. A comment counts when its latest update is at or after the
+# anchor: CodeRabbit answers a round by editing its summary in place, so the
+# notice keeps the summary's creation time and a stale notice left by an earlier
+# round stays ignored. A summary that merely quotes the notice's wording is not a
 # notice - its marker line is the summary's, and the notice's marker or heading
 # appears as its own line.
 #
@@ -122,9 +125,11 @@ done
 # rate_limit_notice prints the newest comment that is a rate-limit notice for the
 # round this wait follows, and succeeds whether or not there is one. The anchor
 # is the later of the head's commit time and the newest review request, and a
-# notice must carry CodeRabbit's own marker or heading, so a summary that quotes
-# the wording is not one. A read that fails is skipped this pass and retried on
-# the next.
+# comment counts when its latest update is at or after it: CodeRabbit answers a
+# round by editing its summary in place, so the notice keeps the summary's
+# creation time. A notice must carry CodeRabbit's own marker or heading, so a
+# summary that quotes the wording is not one. A read that fails is skipped this
+# pass and retried on the next.
 rate_limit_notice() {
   local comments=""
   comments="$(gh api "repos/{owner}/{repo}/issues/$pr/comments" --paginate --slurp 2>/dev/null)" || return 0
@@ -141,7 +146,7 @@ rate_limit_notice() {
       else
         [.[][]
          | select(.user.login == "coderabbitai[bot]")
-         | select((.created_at // "") >= $since)
+         | select(((.updated_at // .created_at) // "") >= $since)
          | select(notice)
          | .body]
         | (.[-1] // empty)

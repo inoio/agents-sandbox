@@ -368,6 +368,42 @@ func TestWaitForReview(t *testing.T) {
 		}
 	})
 
+	t.Run("a notice edited into a summary after the request ends the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		// CodeRabbit answers a round by editing its summary in place, so the
+		// notice keeps the summary's creation time, which predates the request.
+		h.writeComments(
+			editedCodeRabbitComment(beforeHead, noticedAfterRequest, rateLimitNotice),
+			reviewRequest(),
+		)
+		h.writeGateScript("printf 'review-gate: PR #%s: fail (no-review)\\n' \"$1\"\nexit 1\n")
+
+		result := h.run("42", head, "1")
+
+		assertStatus(t, result, 4)
+		assertContains(t, "stdout", result.Stdout, "Review limit reached")
+	})
+
+	t.Run("a notice whose latest update predates the request is ignored", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		// An earlier round's notice, edited before this round was asked for: the
+		// anchor is what the comment was last updated at, not when it appeared.
+		h.writeComments(
+			editedCodeRabbitComment(beforeHead, noticedAfterHead, rateLimitNotice),
+			reviewRequest(),
+		)
+		h.writeGateScript("printf 'review-gate: PR #%s: fail (no-review)\\n' \"$1\"\nexit 1\n")
+
+		result := h.run("42", head, "1")
+
+		assertStatus(t, result, 1)
+		assertNotContains(t, "stdout", result.Stdout, "Review limit reached")
+	})
+
 	t.Run("usage errors exit 2", func(t *testing.T) {
 		t.Parallel()
 		cases := map[string][]string{
@@ -478,6 +514,7 @@ type waitForReviewComment struct {
 		Login string `json:"login"`
 	} `json:"user"`
 	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at,omitempty"`
 	Body      string `json:"body"`
 }
 
@@ -485,6 +522,15 @@ type waitForReviewComment struct {
 func codeRabbitComment(createdAt, body string) waitForReviewComment {
 	comment := waitForReviewComment{CreatedAt: createdAt, Body: body}
 	comment.User.Login = "coderabbitai[bot]"
+	return comment
+}
+
+// editedCodeRabbitComment is a comment by the hosted reviewer that was last
+// updated at updatedAt: CodeRabbit answers a round by editing its summary in
+// place, so a notice it posts keeps the summary's creation time.
+func editedCodeRabbitComment(createdAt, updatedAt, body string) waitForReviewComment {
+	comment := codeRabbitComment(createdAt, body)
+	comment.UpdatedAt = updatedAt
 	return comment
 }
 
