@@ -8,10 +8,15 @@ row.
 ## Repo facts these flows assume
 
 - The repo is **public**. Dependabot **vulnerability alerts** are available.
-- As of 2026-10-07, **secret scanning**, **push protection**, and **dependabot
-  security updates** are **enabled**; **code scanning** default setup is
-  configured but had produced no analysis yet. `secret_scanning_non_provider_patterns`
-  and `secret_scanning_validity_checks` remain **disabled**.
+- As of 2026-12-14, **secret scanning**, **push protection**, and **dependabot
+  security updates** are **enabled**, and code scanning runs in **advanced setup**:
+  `.github/workflows/codeql.yml` analyses Go, Ruby and Action YAML on `main`.
+  `secret_scanning_non_provider_patterns` and `secret_scanning_validity_checks`
+  remain **disabled**.
+- Under advanced setup `code-scanning/default-setup` reads `not-configured`; that
+  is the setup mode, not an absent scanner. Confirm scanning from
+  `code-scanning/analyses` (a recent `created_at` on `refs/heads/main`) and
+  count alerts from `code-scanning/alerts`.
 - Re-check the enabled features and alert count rather than assuming; the state
   changes.
 
@@ -27,6 +32,10 @@ gh api repos/{owner}/{repo}/dependabot/alerts?state=open \
 
 gh pr list --state open --author app/dependabot \
   --json number,title,labels,headRefName
+
+gh api 'repos/{owner}/{repo}/code-scanning/alerts?state=open' \
+  --jq '[.[] | {number, severity: .rule.security_severity_level, rule: .rule.id,
+                path: .most_recent_instance.location.path}]'
 ```
 
 ## Assess
@@ -45,9 +54,12 @@ For each open alert, determine:
   `merge #<n>: fixes <alert summary>`.
 - **Alert with no PR** → propose a `flag:` / manual fix row. Never auto-bump a
   major; if the only patch is a major bump, it is a human decision.
-- **Disabled security features** (security updates, secret scanning, code
-  scanning) → a recommendation row naming the exact action a human must take.
-  The skill cannot perform it.
+- **Code-scanning alert** → propose a `flag:` row naming the rule, path and
+  severity. The fix is code, so it becomes an issue or PR, never a dependabot
+  merge.
+- **Disabled security features** (non-provider patterns, validity checks) → a
+  recommendation row naming the exact action a human must take. The skill cannot
+  perform it.
 
 ## Boundaries
 
