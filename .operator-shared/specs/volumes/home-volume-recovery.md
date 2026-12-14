@@ -34,6 +34,12 @@ uncommitted volume — so a run never proceeds against a volume with no state re
 write error is an installed-but-not-durable document (`state.WriteInstalled`), because the state that already names
 it must not point at a removed volume (#428).
 
+No prefill failure is retried, including the parallel-start `database is locked` (SQLite 517) a prefill once
+failed with (#979). That error was the runtime's deferred write transaction, fixed at `BEGIN IMMEDIATE` by
+superradcompany/microsandbox#2213 and present in the v0.8.5 runtime this launcher pins; `runtime.PrepareRuntime`
+repairs any other installed pair to it before a command body runs. A retry could not tell whether the runtime had
+already written a run record or a writeback allocation before it failed, so the error is surfaced instead.
+
 Absence is only the SDK's `ErrVolumeNotFound` kind (`msb.IsVolumeNotFound`). Any other lookup error — daemon,
 timeout, permission, cancellation — **fails closed**: resolution returns an error and performs no create, prefill, or
 state rewrite, so a transient error can never be mistaken for a gone volume and orphan the real one (#331). Only a
