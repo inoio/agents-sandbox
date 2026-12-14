@@ -312,6 +312,87 @@ func TestSetUpSandboxProvisionsTheMergedConfig(t *testing.T) {
 	setUpSandboxProvisionsConfig(t)
 }
 
+// TestSetUpSandboxStartsDaemonInsteadOfRestartingOnStartedVM pins that a
+// restart decided for a VM that was running when the plan read it does not
+// apply to a VM this run booted: the boot owes the VM its startup hooks,
+// dockerd, and a fresh daemon start, and the restart path's forced relaunch
+// would skip the health pre-check while never running either.
+func TestSetUpSandboxStartsDaemonInsteadOfRestartingOnStartedVM(t *testing.T) {
+	probes := 0
+	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, command string) (string, int, error) {
+		if command != opencodeProvider(t).DaemonHealthCmd() {
+			return "", 0, nil
+		}
+		probes++
+		if probes == 1 {
+			return "", 1, nil // a fresh boot has no daemon yet
+		}
+		return `{"healthy":true,"version":"test"}`, 0, nil
+	}}
+	seams.HookInteractive = func() bool { return false }
+
+	var shellCalls []string
+	calls := &[]msbtest.MockDetachedCall{}
+	// The readiness probe after a launch would make a plain "was the health
+	// command ever run" check pass on the restart path too, so record whether
+	// the launch followed a pre-check.
+	launchedAfterPreCheck := false
+	sb := &msbtest.MockSandbox{
+		Name_:             "test-vm",
+		FSValue_:          msbtest.NewTestFS(nil),
+		ShellCalls:        &shellCalls,
+		ExecDetachedCalls: calls,
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+		ExecDetachedFn: func(context.Context, string, []string, msb.JobSpec) (msb.Job, error) {
+			launchedAfterPreCheck = probes > 0
+			return &msbtest.MockJob{}, nil
+		},
+	}
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{
+		Hooks: []homeconfig.HookSpec{{Target: "/home/dev/.hello.sh", Source: "x", HasShebang: true}},
+	}
+
+	if _, err := SetUpSandbox(
+		context.Background(),
+		testVMKey(),
+		sb,
+		opencodeResolved(t),
+		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		seams,
+		cfs,
+		&ui,
+		true, // the plan asked for a daemon restart
+		VMBootStarted,
+		"",
+		mounts.WorkspaceMountPath,
+	); err != nil {
+		t.Fatalf("SetUpSandbox: %v", err)
+	}
+
+	if sb.ExecStreamCmd == "" {
+		t.Error("expected the startup hook to run on a VM this run booted")
+	}
+	if !slices.Contains(shellCalls, dockerdBinaryCheckCmd) {
+		t.Errorf("dockerd presence was not checked (shell calls %v): the boot path skipped Docker startup", shellCalls)
+	}
+	if !launchedAfterPreCheck {
+		t.Error("the daemon was launched without a health pre-check; that is the restart path's forced relaunch")
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("detached calls = %+v, want one daemon start", *calls)
+	}
+	if (*calls)[0].Cmd != "opencode" {
+		t.Errorf("launched %q, want the opencode daemon", (*calls)[0].Cmd)
+	}
+	if slices.ContainsFunc(ui.InfoCalls, func(call string) bool { return strings.Contains(call, "serve restarting") }) {
+		t.Errorf("a VM this run booted reported a daemon restart: %v", ui.InfoCalls)
+	}
+}
+
 func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
 	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ string) (string, int, error) {
 		return `{"healthy":true,"version":"x"}`, 0, nil
@@ -348,7 +429,7 @@ func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
 		cfs,
 		&ui,
 		true,
-		VMBootStarted,
+		VMBootConnected,
 		"",
 		mounts.WorkspaceMountPath,
 	)
@@ -398,7 +479,7 @@ func TestSetUpSandboxSkipsRestartOnProvisionError(t *testing.T) {
 		cfs,
 		&ui,
 		true,
-		VMBootStarted,
+		VMBootConnected,
 		"",
 		mounts.WorkspaceMountPath,
 	)
