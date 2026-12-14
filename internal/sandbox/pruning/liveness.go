@@ -85,6 +85,15 @@ func (pruneState PruneState) retires(key state.Key) bool {
 	return retired
 }
 
+// keptVMRefUnknown reports whether key's kept project VM exposes no image
+// reference: its config could not be read, or its rootfs source did not decode.
+// The ref it holds is then unknown, so no candidate of that key can be ruled out
+// as the one it boots from.
+func (pruneState PruneState) keptVMRefUnknown(key state.Key) bool {
+	handle, kept := pruneState.ToKeep[key]
+	return kept && handle.Image() == ""
+}
+
 // keeping returns the state retaining the leftInPlace VMs as well: stale
 // project VMs the sandbox phase did not remove. Their keys are retained, which
 // covers a survivor under the same name that uses another image than the listed
@@ -145,8 +154,9 @@ func (pruneState PruneState) allowsNativeImagePrune() bool {
 // must be the parse of imageHandle's reference (the caller parses each listed
 // reference once and passes it in, so a reference read back from the microsandbox
 // cache is never parsed twice). A ref a kept sandbox still holds is always
-// retained, as is one whose key the current invocation is about to use (the
-// run's own project, so a run never reclaims the image it is about to import).
+// retained, as is every ref of a kept sandbox that holds none (its reference is
+// unknown), and one whose key the current invocation is about to use (the run's
+// own project, so a run never reclaims the image it is about to import).
 // Otherwise the ref survives while it parses an agent and was used within the
 // prune age; a ref whose key is being pruned, an agent-less ref, and an aged-out
 // one are surplus.
@@ -160,6 +170,9 @@ func keepImage(
 		return true
 	}
 	key := state.Key{Slug: artifact.Slug, Agent: artifact.Agent}
+	if pruneState.keptVMRefUnknown(key) {
+		return true
+	}
 	if _, retain := pruneState.RetainKeys[key]; retain {
 		return true
 	}

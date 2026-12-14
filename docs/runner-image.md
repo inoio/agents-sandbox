@@ -146,11 +146,12 @@ agents-sandbox image prune             # actually remove them (prompts; or pass 
 
 See [Pruning]({% link sandboxes.md %}#pruning) for the confirmation prompt, `--yes`, and `--dry-run` behavior.
 
-Pruning retains any image a kept VM still references (for `image prune`, every project VM, including a stale one), the
-image the current `run`/`shell` is about to use, and any project's runner-image variants that were used within the
-prune age. It reclaims the rest — aged-out variants, pre-redesign digest refs no sandbox uses, and orphaned surplus
-images — and batch `prune` also reclaims a pruned key's refs; `image prune` retires no key because it removes no VM, so
-it leaves those to the `prune` that reclaims the VM. It also runs microsandbox's native image-data prune so manifests
+Pruning retains the image a kept VM holds (for `image prune`, every project VM, including a stale one), the image the
+current `run`/`shell` is about to use, and any project's runner-image variants that were used within the prune age. It
+reclaims the rest — aged-out variants, pre-redesign digest refs no sandbox uses, and orphaned surplus images. Batch
+`prune` also reclaims a pruned key's refs; `image prune` retires no key because it removes no VM, so the ref a stale VM
+holds survives for the `prune` that reclaims that VM, while its unreferenced, aged-out variants stay subject to the age
+rule and are reclaimed in the same pass. It also runs microsandbox's native image-data prune so manifests
 and layers orphaned by a runner-image refresh are reclaimed after no VM references them; because that native prune
 reclaims any image no sandbox references, a `run`/`shell`'s startup auto-prune defers it to keep the image it is about
 to load, and only an explicit `image prune` runs it. See
