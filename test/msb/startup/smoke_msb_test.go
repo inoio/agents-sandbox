@@ -58,7 +58,6 @@ func TestHarnessSmoke(t *testing.T) {
 	}
 	driver.PrebuildImages(t, root)
 
-	driver.SpaceLaunches(driver.LaunchSpacing)
 	slots := driver.NewSlotPool(driver.HarnessConcurrency(), t.Logf)
 	t.Logf("running up to %d smoke subtests in parallel", driver.HarnessConcurrency())
 	for _, name := range agent.Names() {

@@ -226,7 +226,7 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
 - **Parallel harnesses, serial journeys.** The journeys run one after another; a journey's harnesses run in
   parallel, at most as many at once as `driver.HarnessConcurrency` allows (the startup smoke's limit, sized by
   memory and free CPUs) and only while the host's memory fits each VM (`driver.SlotPool`, which a cell holds for
-  its whole life, its cleanup included), with spaced launches (`harness-smoke-tests.md`).
+  its whole life, its cleanup included).
   A journey with `SerialHarnesses` runs each harness and its subtest cleanup before starting the next:
   `harness-login` needs this because several providers use port 1455, which their separate VMs isolate but
   their host callback forwarders cannot share.
@@ -237,9 +237,11 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
 - **Why journeys stay serial.** Parallel journeys were tried and rejected (#881). They took the suite, then seven
   journeys, from about 100 s to 75 s, and opencode2 failed all four full runs, mostly on a lost prompt. With the submit
   check added (see the readiness rule below), a learn exit prompt, a second client's echo, and a learn scope still timed
-  out under load. VMs starting at the same time also contend for the runtime's database (#979; the launch spacing
-  only makes that rarer). Two limits hold for any parallel run: `core-session` already runs its harnesses in
-  parallel, so other journeys beside it only add load, and the journeys of a shared project keep their table order.
+  out under load. VMs starting at the same time also contend for the runtime's write transactions (#979), which the
+  pinned runtime serializes at `BEGIN IMMEDIATE` (`specs/volumes/home-volume-recovery.md`), so the contention is
+  load on the suite rather than a start failure. Two limits hold for any parallel run: `core-session` already runs
+  its harnesses in parallel, so other journeys beside it only add load, and the journeys of a shared project keep
+  their table order.
 - **Few, long journeys.** A harness boot dominates a journey's runtime, so a new check extends an existing
   journey when it can run on the state that journey already reached; a new journey is for a different
   starting state (another first-run choice, network profile, or a clean VM).

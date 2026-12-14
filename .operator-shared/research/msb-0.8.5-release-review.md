@@ -29,6 +29,10 @@ Grouped contents (the release notes carry the complete entry list; these are the
   continuous output (#2302); teardown races in stop/checkpoint cleanup (#2235); Nagle disabled on guest relay sockets
   (#2306); IPv6 zone preserved on host nameserver addresses (#2255); explicit IP literals allowed in plain-HTTP secret
   matching (#2261).
+- **Parallel starts no longer hit 517.** #2213 (merged 2026-12-02, in this tag) takes the runtime's write lock at
+  `BEGIN IMMEDIATE` instead of beginning the write transaction deferred, so `busy_timeout` covers a read-then-write
+  start rather than failing it at once with `SQLITE_BUSY_SNAPSHOT` (SQLite 517, #2212); this is the fix that lets this
+  repo's `msb` suites retire their 500 ms launch pacing (#979).
 - **Features**: non-root guest `/dev/kvm` (#2265); live env/workdir modification (#1891); add/remove mounts on restart
   or next start (#1739); host keyring secret store plus auto-storage and migration of literal secrets (#2260, #2300,
   #2309, #2328); snapshot-restore DNS rebind control (#1951); Cloud `standard` tier renamed `performance` (#2254);

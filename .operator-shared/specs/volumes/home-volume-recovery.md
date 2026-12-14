@@ -1,6 +1,6 @@
 ---
 description: 'Contract for recovering a project''s home volume when its state.yaml is lost — reuse the live VM''s mounted volume instead of minting a duplicate and orphaning the original.'
-read_if: 'Changing home-volume resolution (volume.resolveHomeVolumePlan / Manager.ResolveHomeVolume / commitHomeVolumePlan / PreviewHomeVolume), liveHomeVolume in `internal/sandbox/prepare` (delegating to `vm.ProjectVMHomeVolume`), or diagnosing a duplicate/orphaned home volume after state loss.'
+read_if: 'Changing home-volume resolution (volume.resolveHomeVolumePlan / Manager.ResolveHomeVolume / commitHomeVolumePlan / PreviewHomeVolume), liveHomeVolume in `internal/sandbox/prepare` (delegating to `vm.ProjectVMHomeVolume`), or diagnosing a duplicate/orphaned home volume after state loss; or a `create prefill sandbox` failing with `database is locked`/517 (`SQLITE_BUSY_SNAPSHOT`) or a parallel `make test-msb`/`test-msb-journeys` start failure, or whether the launcher retries a runtime error.'
 ---
 
 # Home-volume recovery on lost state
@@ -28,11 +28,26 @@ call, so the two cannot drift apart (#527). Resolution order:
 3. **Fresh prefill** — otherwise `EnsureNewHome` creates a new volume, as before.
 
 A fresh prefill that fails removes the volume it just created before returning the error (the same cleanup
-`ApplyHomeAction` performs), so an unreferenced volume is never left behind and each retry does not accumulate one
-(#427). A fresh prefill whose final state write fails does the same — it surfaces the error and removes the
+`ApplyHomeAction` performs), so a re-run does not accumulate one (#427). A fresh prefill whose final state write fails does the same — it surfaces the error and removes the
 uncommitted volume — so a run never proceeds against a volume with no state record; the volume is kept when the
 write error is an installed-but-not-durable document (`state.WriteInstalled`), because the state that already names
 it must not point at a removed volume (#428).
+
+The prefill is attempted once at each of its steps — loading the runner image into the microsandbox cache, the task
+sandbox's start, the payload write, and the state write that follows — and none of them is retried: a retry could not
+tell how far the runtime had got before the failure, and a start that fails after the runtime registered the sandbox
+may leave a task sandbox the launcher holds no handle for. The prune sweep (`pruning.PruneSandboxes`) reclaims such a
+stopped task sandbox, recognizing it by the `naming.TaskSandboxLabels` it carries, and `sandbox remove <name> --force`
+removes it by name. The leftover belongs to the runtime, not the volume: a failing branch removes the new volume
+before returning, except in the `state.WriteInstalled` case above, which keeps it by design and where the runtime may
+hold a row for it. A failed volume removal is warned and skipped. The flow's one retry answers a name collision, not a
+prefill failure: `createHomeVolume` generates a second-resolution name and, when `msb.IsVolumeAlreadyExists` reports it
+taken, waits for the next second and tries again, bounded by `homeVolumeNameAttempts` (`specs/state/state-model.md`).
+
+The parallel-start `database is locked` (SQLite 517) a prefill once failed with (#979) was the runtime's deferred
+write transaction, fixed at `BEGIN IMMEDIATE` by superradcompany/microsandbox#2213 and present in the v0.8.5 runtime
+this launcher pins (`research/msb-0.8.5-release-review.md`); the `preflight` stage guarantees that runtime before a
+command body runs (`specs/vm/lifecycle.md`), so a prefill cannot see the defect.
 
 Absence is only the SDK's `ErrVolumeNotFound` kind (`msb.IsVolumeNotFound`). Any other lookup error — daemon,
 timeout, permission, cancellation — **fails closed**: resolution returns an error and performs no create, prefill, or

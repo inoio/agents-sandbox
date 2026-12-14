@@ -189,7 +189,7 @@
 
 - `specs/volumes/`
   - Description: Volumes: `home-volume-recovery.md`, `runtime-home-decoupling.md`, `legacy-runtime-migration.md`, `runtime-management-commands.md`.
-  - Read If: Home-volume resolution or a duplicate/orphan; the private `MSB_HOME` or legacy migration prompt; `volume remove`; volume/image/sandbox inspection or disk compaction.
+  - Read If: Home-volume resolution or a duplicate/orphan; a prefill failing with `database is locked`/517 (`SQLITE_BUSY_SNAPSHOT`) or whether to retry a runtime error; the private `MSB_HOME` or legacy migration prompt; `volume remove`; volume/image/sandbox inspection or disk compaction.
 
 #### `specs/worktrees/` - The `/workspace` bind rule
 
@@ -214,9 +214,6 @@
 - `plans/2026-12-09-strict-transfer-slice-c.md`
   - Description: TDD plan for #849 Slice C: opencode2 policy table, models.dev catalogue, user path tier, strict seed/write-back wiring, refusal report.
   - Read If: Executing strict transfer enablement; changing the transfer walker, `internal/modelsdev`, `learnpatterns`, `configmerge`, or the seed/write-back callers.
-- `plans/2026-12-14-prefill-database-locked.md`
-  - Description: Decision record for #979: a parallel prefill's `database is locked` (517) is the pinned runtime's deferred write transaction, so no launcher retry, and it retires the launch pacing (#1198).
-  - Read If: `create prefill sandbox` failing with `database is locked`/517, `driver.LaunchSpacing`, a parallel `test-msb`/`test-msb-journeys` start failure, or a proposed runtime-error retry in the launcher.
 
 ### `research/` - Findings on external tools and services
 
