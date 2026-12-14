@@ -229,9 +229,9 @@ func TestBuildPruneStateRecordsRetainKeys(t *testing.T) {
 }
 
 // TestKeepImagePrecedence pins keepImage's first-match-wins order from
-// specs/vm/lifecycle.md (kept-VM ref → RetainKeys → ToPrune → agent within age →
-// reclaim): each case sets up two conflicting rules and expects the earlier one
-// to decide, so reordering the checks fails a case.
+// specs/vm/lifecycle.md (kept-VM ref → kept VM with no ref → RetainKeys → ToPrune
+// → agent within age → reclaim): each case sets up two conflicting rules and
+// expects the earlier one to decide, so reordering the checks fails a case.
 func TestKeepImagePrecedence(t *testing.T) {
 	const ref = "proj-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31"
 	const agentlessRef = "proj-1mjusbm3wikhb0-latest"
@@ -241,16 +241,18 @@ func TestKeepImagePrecedence(t *testing.T) {
 	aged := time.Now().Add(-48 * time.Hour)
 
 	for _, tc := range []struct {
-		name         string
-		reference    string
-		lastUsedAt   time.Time
-		heldByKeptVM bool
-		retained     bool
-		retired      bool
-		want         bool
+		name          string
+		reference     string
+		lastUsedAt    time.Time
+		heldByKeptVM  bool
+		keptVMRefLost bool
+		retained      bool
+		retired       bool
+		want          bool
 	}{
 		{name: "kept-VM ref beats a retired key and age", reference: ref, lastUsedAt: aged, heldByKeptVM: true, retired: true, want: true},
 		{name: "kept-VM ref beats a missing agent", reference: agentlessRef, lastUsedAt: aged, heldByKeptVM: true, want: true},
+		{name: "unreadable kept-VM ref beats a retired key and age", reference: ref, lastUsedAt: aged, keptVMRefLost: true, retired: true, want: true},
 		{name: "retained key beats a retired key and age", reference: ref, lastUsedAt: aged, retained: true, retired: true, want: true},
 		{name: "retired key beats recent use", reference: ref, lastUsedAt: recent, retired: true, want: false},
 		{name: "recent use keeps an agent ref of a VM-less key", reference: ref, lastUsedAt: recent, want: true},
@@ -259,6 +261,9 @@ func TestKeepImagePrecedence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pruneState := PruneState{Age: time.Hour}
+			if tc.keptVMRefLost {
+				pruneState.ToKeep = map[state.Key]msb.SandboxHandle{key: &msbtest.MockSandboxHandle{}}
+			}
 			if tc.retained {
 				pruneState.RetainKeys = map[state.Key]struct{}{key: {}}
 			}
@@ -275,6 +280,26 @@ func TestKeepImagePrecedence(t *testing.T) {
 				t.Errorf("keepImage = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestKeepImageKeepsKeyOfKeptVMWithUnknownRef pins the conservative guard for a
+// kept VM whose image reference cannot be read: the VM exposes no ref, so it
+// cannot be ruled out as the holder of any image of its key, and an aged-out
+// variant of that key must survive rather than be reclaimed on the strength of a
+// reference the prune never saw.
+func TestKeepImageKeepsKeyOfKeptVMWithUnknownRef(t *testing.T) {
+	key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+	pruneState := PruneState{
+		Age:    time.Hour,
+		ToKeep: map[state.Key]msb.SandboxHandle{key: &msbtest.MockSandboxHandle{}},
+	}
+	handle := &msbtest.MockImageHandle{
+		Reference_:  "proj-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
+		LastUsedAt_: time.Now().Add(-48 * time.Hour),
+	}
+	if !keepImageFor(handle, pruneState, nil) {
+		t.Error("a kept VM with an unreadable image reference must keep its key's images")
 	}
 }
 
@@ -494,5 +519,53 @@ func TestPruneStateKeeping(t *testing.T) {
 	}
 	if none := (PruneState{}).keeping(nil); !none.allowsNativeImagePrune() {
 		t.Error("keeping nothing deferred the native image-data prune")
+	}
+}
+
+// TestPruneStateWithoutVMRetirement pins the rule for a command that removes no
+// VM: no key is retired, so a stale VM's listed reference counts as referenced
+// and nothing of its key is reclaimed for retirement. The invocation's own
+// retained keys survive, which keeps the native image-data prune deferred; a
+// state that retains none still allows it; and the snapshot it was derived from
+// is unchanged.
+func TestPruneStateWithoutVMRetirement(t *testing.T) {
+	staleKey := state.Key{Slug: "stale", Agent: "opencode"}
+	keptKey := state.Key{Slug: "live", Agent: "opencode"}
+	retainedKey := state.Key{Slug: "current", Agent: "opencode"}
+	stale := &msbtest.MockSandboxHandle{Name_: "stale", Image_: "agents-sandbox/runner-stale@sha256:abc"}
+	snapshot := PruneState{
+		Age:        time.Hour,
+		ToPrune:    map[state.Key]msb.SandboxHandle{staleKey: stale},
+		ToKeep:     map[state.Key]msb.SandboxHandle{keptKey: &msbtest.MockSandboxHandle{Name_: "live"}},
+		RetainKeys: keySet([]state.Key{retainedKey}),
+	}
+
+	retaining := snapshot.WithoutVMRetirement()
+
+	if retaining.retires(staleKey) {
+		t.Error("a stale VM is retired by a command that removes no VM")
+	}
+	if _, referenced := referencedImages(retaining.ToKeep)[stale.Image_]; !referenced {
+		t.Error("the stale VM's image is not referenced by a kept sandbox")
+	}
+	if _, kept := retaining.ToKeep[keptKey]; !kept {
+		t.Error("a kept VM's key was dropped")
+	}
+	if _, retained := retaining.RetainKeys[retainedKey]; !retained {
+		t.Error("the invocation's retained key was dropped")
+	}
+	if retaining.allowsNativeImagePrune() {
+		t.Error("a retained key must still defer the native image-data prune")
+	}
+	retentionless := snapshot
+	retentionless.RetainKeys = nil
+	if !retentionless.WithoutVMRetirement().allowsNativeImagePrune() {
+		t.Error("no key is retained, so the native image-data prune must still run")
+	}
+	if _, still := snapshot.ToPrune[staleKey]; !still || len(snapshot.ToKeep) != 1 {
+		t.Error("withoutVMRetirement changed the snapshot it was derived from")
+	}
+	if retaining.Age != snapshot.Age {
+		t.Errorf("Age = %v, want the snapshot's %v", retaining.Age, snapshot.Age)
 	}
 }

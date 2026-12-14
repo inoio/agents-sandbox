@@ -84,24 +84,32 @@ Pruning removes:
 
 - Stale sandboxes (not active in the age threshold) and everything they reference; task sandboxes count into the
   sandbox total and have **no age gate** — a stopped task worker is transient and reclaimed regardless of age. A stale
-  sandbox's runner images are reclaimed based on the snapshot taken at prune time, even if the sandbox's own removal
-  fails.
-- Runner images of projects whose sandbox is gone, once they age out of the threshold (for example, after `kill --force`,
-  or a prune whose image removal failed). A project keeps its cached image while it is within the age even with no
-  running sandbox, so a `build` followed by a `run` reuses the built image instead of reimporting it; the auto-prune a
-  `run`/`shell` starts with never reclaims the image it is about to use. Retained are the variants a kept sandbox
-  currently references, the current invocation's own project key, and the ones the project used within the age threshold
-  (a stopped-not-yet-stale sandbox may still point at a pre-redesign digest ref); every other ref (a pruned key's,
-  orphaned content, aged-out variants, old digest refs no sandbox uses) is reclaimed. Only runner images are considered —
-  a reference whose parsed slug does not embed the launcher's 14-character hash (a manually loaded single-segment image,
-  or a registry image) is left untouched, the same ownership boundary `image list` and `image remove` enforce.
+  sandbox that is in use or whose removal fails is left in place, and its runner image is retained with it until a later
+  prune reclaims the sandbox.
+- Runner images: the launcher keeps the variants a kept sandbox currently references, the current invocation's own
+  project key, and the ones the project used within the age threshold (a stopped-not-yet-stale sandbox may still point
+  at a pre-redesign digest ref), and removes every other ref (a pruned key's, orphaned content, aged-out variants,
+  digest refs no sandbox uses, which are surplus at any age). A kept sandbox whose own image reference cannot be read
+  keeps every image of that project-and-agent key from the launcher's removals, because none can be ruled out as the
+  one it boots from. The
+  launcher's removals stop at its own references: a reference whose parsed slug does not embed the launcher's
+  14-character hash — a manually loaded single-segment image, or a registry image — is outside them, the same ownership
+  boundary `image list` and `image remove` enforce.
+- Unreferenced image data: after those removals, microsandbox's native image-data prune reclaims cached image data no
+  sandbox or snapshot holds, then the manifests and layers that become unreachable. It has no age term and no ownership
+  check, so it can reclaim a within-age variant no VM boots from and a foreign reference too. `--older-than` does not
+  reach that sweep, and `--dry-run` skips it. It is deferred only where the invocation retains
+  a key — a `run`/`shell`'s startup auto-prune retains its own project key, which is what lets a `build` followed by a
+  `run` reuse the built image, and a batch `prune` retains the key of a stale sandbox it leaves in place. Its
+  `skipped (in use)` count covers entries the runtime skipped as busy (a concurrent pull, import, or export), so a
+  nonzero count means a partial pass, not data kept because a sandbox holds it; a byte count the runtime cannot measure
+  renders as unknown (`-`), never `0`.
 - Dangling Docker images: after a rebuild the previous runner image is no longer referenced by any tag and is reclaimed
   by a scoped Docker image prune, gated by the `--older-than` threshold. Tagged images (base images and the current
   `:latest` runner) are left untouched; `--dry-run` enumerates and lists them without deleting.
 - Unused runtime RAM: the published branch/snapshot memory backings that no live VM holds and that are older than the
   age threshold are reclaimed. The runtime revalidates ownership under its own locks, so the phase never races a live
-  VM. The report also carries the native image-prune data — the image data skipped because a live sandbox holds it, and
-  the bytes reclaimed; a byte count the runtime cannot measure renders as unknown (`-`), never `0`.
+  VM.
 - Stale internal state: a `state.yaml` that records no home volume, unheld `claims/*.claim`, stale
   `clients/*.lock` leases, and emptied state subtrees (an empty `clients/` or agent dir as well as the slug dir). A state that records a home volume and root-state adoption
   claims are reclaimed only by `prune --purge`/`sandbox remove --purge`. The `locks/` tree is deliberately left
@@ -111,8 +119,9 @@ Pruning removes:
 Age is applied when deciding which sandboxes are stale, and that decision governs the runner images of a retired key: a
 project whose sandbox has activity in the age threshold is left alone. Home volumes are never reclaimed by `prune`; a
 project's volume is deleted only by its targeted `prune --purge`, and an orphaned volume (one no state or adoption
-claim points at) only by `volume prune`. Runner images of a sandbox-less project are reclaimed once they age out —
-they can always be rebuilt, but a recent build is kept so the next run reuses it instead of reimporting it.
+claim points at) only by `volume prune`. A sandbox-less project's runner images lose the launcher's protection as their
+agent refs age out, and a pass whose native sweep runs reclaims them whatever their age — they can always be rebuilt,
+and the next `run` reuses a recent build because that run's startup auto-prune passes its own key and defers the sweep.
 
 ### Retiring a project
 

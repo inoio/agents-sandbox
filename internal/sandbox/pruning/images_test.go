@@ -115,8 +115,12 @@ func TestPruneImages(t *testing.T) {
 		dockertest.WithNoopDockerMock(t)
 		ui := &termiotest.Mock{}
 		ps := PruneState{Age: 30 * 24 * time.Hour, ToKeep: map[state.Key]msb.SandboxHandle{
-			{Slug: "active-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{},
-			{Slug: "active-1mjusbm3wikhb0", Agent: "pi"}:       &msbtest.MockSandboxHandle{},
+			{Slug: "active-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{
+				Image_: "agents-sandbox/runner-active-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
+			},
+			{Slug: "active-1mjusbm3wikhb0", Agent: "pi"}: &msbtest.MockSandboxHandle{
+				Image_: "agents-sandbox/runner-active-1mjusbm3wikhb0:pi.1122334455667788",
+			},
 		}}
 		r, err := PruneImages(context.Background(), docker.Get(), ps, false, ui)
 		if err != nil {
@@ -289,7 +293,9 @@ func TestPruneImagesSkipsHashlessSingleSegmentImage(t *testing.T) {
 func TestKeepImageNotReferencedWhenKeyAlsoPruned(t *testing.T) {
 	key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
 	pruneState := PruneState{
-		ToKeep:  map[state.Key]msb.SandboxHandle{key: &msbtest.MockSandboxHandle{}},
+		ToKeep: map[state.Key]msb.SandboxHandle{key: &msbtest.MockSandboxHandle{
+			Image_: "agents-sandbox/runner-proj-1mjusbm3wikhb0:opencode.0011223344556677",
+		}},
 		ToPrune: map[state.Key]msb.SandboxHandle{key: &msbtest.MockSandboxHandle{}},
 	}
 	handle := &msbtest.MockImageHandle{Reference_: "agents-sandbox/runner-proj-1mjusbm3wikhb0:opencode-latest"}
@@ -304,7 +310,9 @@ func TestKeepImageNotReferencedWhenKeyAlsoPruned(t *testing.T) {
 func TestKeepImageDropsLatestSuffixWithoutAgent(t *testing.T) {
 	const ref = "proj-1mjusbm3wikhb0-latest"
 	pruneState := PruneState{ToKeep: map[state.Key]msb.SandboxHandle{
-		{Slug: ref, Agent: ""}: &msbtest.MockSandboxHandle{},
+		{Slug: ref, Agent: ""}: &msbtest.MockSandboxHandle{
+			Image_: "proj-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
+		},
 	}}
 	if keepImageFor(&msbtest.MockImageHandle{Reference_: ref}, pruneState, nil) {
 		t.Error("a -latest ref with no parsed agent must not be kept")
@@ -603,7 +611,10 @@ func TestKeepImagePerAgent(t *testing.T) {
 	pruneState := PruneState{
 		Age: time.Hour,
 		ToKeep: map[state.Key]msb.SandboxHandle{
-			{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{Name_: "v"},
+			{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{
+				Name_:  "v",
+				Image_: "proj-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
+			},
 		},
 		ToPrune: map[state.Key]msb.SandboxHandle{},
 	}
@@ -652,7 +663,9 @@ func TestKeepImageKeepsRecentVariantOfLiveKey(t *testing.T) {
 	pruneState := PruneState{
 		Age: time.Hour,
 		ToKeep: map[state.Key]msb.SandboxHandle{
-			{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{},
+			{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{
+				Image_: "proj-1mjusbm3wikhb0:opencode.1122334455667788",
+			},
 		},
 	}
 	handle := &msbtest.MockImageHandle{
@@ -670,11 +683,13 @@ func TestKeepImageDropsAgedVariantOfLiveKey(t *testing.T) {
 	pruneState := PruneState{
 		Age: 24 * time.Hour,
 		ToKeep: map[state.Key]msb.SandboxHandle{
-			{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{},
+			{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{
+				Image_: "proj-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
+			},
 		},
 	}
 	handle := &msbtest.MockImageHandle{
-		Reference_:  "proj-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
+		Reference_:  "proj-1mjusbm3wikhb0:opencode.1122334455667788",
 		LastUsedAt_: time.Now().Add(-48 * time.Hour),
 	}
 	if keepImageFor(handle, pruneState, nil) {
@@ -737,11 +752,13 @@ func TestKeepImageRetainsCurrentRunKey(t *testing.T) {
 func TestKeepImageHasNoRecencyProtectionWhenAgeZero(t *testing.T) {
 	pruneState := PruneState{
 		ToKeep: map[state.Key]msb.SandboxHandle{
-			{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{},
+			{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{
+				Image_: "proj-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
+			},
 		},
 	}
 	handle := &msbtest.MockImageHandle{
-		Reference_:  "proj-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
+		Reference_:  "proj-1mjusbm3wikhb0:opencode.1122334455667788",
 		LastUsedAt_: time.Now(),
 	}
 	if keepImageFor(handle, pruneState, nil) {
@@ -814,7 +831,9 @@ func TestKeepImageDropsAgentlessRefOfLiveKey(t *testing.T) {
 	pruneState := PruneState{
 		Age: time.Hour,
 		ToKeep: map[state.Key]msb.SandboxHandle{
-			{Slug: ref, Agent: ""}: &msbtest.MockSandboxHandle{},
+			{Slug: ref, Agent: ""}: &msbtest.MockSandboxHandle{
+				Image_: "proj-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
+			},
 		},
 	}
 	handle := &msbtest.MockImageHandle{Reference_: ref, LastUsedAt_: time.Now()}
@@ -850,8 +869,12 @@ func TestPruneImagesKeepsPerAgentTagsOfLiveSlug(t *testing.T) {
 	dockertest.WithNoopDockerMock(t)
 	ui := &termiotest.Mock{}
 	ps := PruneState{Age: 30 * 24 * time.Hour, ToKeep: map[state.Key]msb.SandboxHandle{
-		{Slug: "active-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{},
-		{Slug: "active-1mjusbm3wikhb0", Agent: "pi"}:       &msbtest.MockSandboxHandle{},
+		{Slug: "active-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{
+			Image_: "agents-sandbox/runner-active-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
+		},
+		{Slug: "active-1mjusbm3wikhb0", Agent: "pi"}: &msbtest.MockSandboxHandle{
+			Image_: "agents-sandbox/runner-active-1mjusbm3wikhb0:pi.1122334455667788",
+		},
 	}}
 	r, err := PruneImages(context.Background(), docker.Get(), ps, false, ui)
 	if err != nil {
@@ -900,8 +923,12 @@ func TestPruneImagesPreservesFreshSurplus(t *testing.T) {
 	dockertest.WithNoopDockerMock(t)
 	ui := &termiotest.Mock{}
 	ps := PruneState{Age: 30 * 24 * time.Hour, ToKeep: map[state.Key]msb.SandboxHandle{
-		{Slug: "active-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{},
-		{Slug: "active-1mjusbm3wikhb0", Agent: "pi"}:       &msbtest.MockSandboxHandle{},
+		{Slug: "active-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{
+			Image_: "agents-sandbox/runner-active-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
+		},
+		{Slug: "active-1mjusbm3wikhb0", Agent: "pi"}: &msbtest.MockSandboxHandle{
+			Image_: "agents-sandbox/runner-active-1mjusbm3wikhb0:pi.1122334455667788",
+		},
 	}}
 	r, err := PruneImages(context.Background(), docker.Get(), ps, false, ui)
 	if err != nil {
@@ -1031,6 +1058,44 @@ func TestPruneImagesKeepsImageReferencedByKeptVM(t *testing.T) {
 	}
 }
 
+// TestPruneImagesKeepsImagesOfKeptVMWithUnknownRef is the end-to-end form of the
+// empty-reference guard: a kept VM whose image reference cannot be read leaves
+// every image of its key in place, because nothing rules the candidate out as the
+// ref that VM boots from.
+func TestPruneImagesKeepsImagesOfKeptVMWithUnknownRef(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const slug = "proj-1mjusbm3wikhb0"
+	client := &msbtest.MockMsbClient{
+		Images: []msb.ImageHandle{
+			&msbtest.MockImageHandle{
+				Reference_:  slug + ":opencode.1122334455667788",
+				LastUsedAt_: time.Now().Add(-48 * time.Hour),
+			},
+		},
+	}
+	msbtest.WithMsbMock(t, client)
+	dockertest.WithNoopDockerMock(t)
+	pruneState := PruneState{
+		Age: 24 * time.Hour,
+		ToKeep: map[state.Key]msb.SandboxHandle{
+			{Slug: slug, Agent: "opencode"}: &msbtest.MockSandboxHandle{
+				Name_: "agents-sandbox-vm-" + slug,
+			},
+		},
+	}
+
+	r, err := PruneImages(context.Background(), docker.Get(), pruneState, false, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("PruneImages: %v", err)
+	}
+	if r.MSBImagesPruned != 0 {
+		t.Errorf("MSBImagesPruned = %d, want 0 for a key whose kept VM names no ref", r.MSBImagesPruned)
+	}
+	if len(client.RemovedImages) != 0 {
+		t.Errorf("RemovedImages = %v, want none", client.RemovedImages)
+	}
+}
+
 // TestPruneImagesSkipsNativePruneWhenRetaining pins the run-path guard: the
 // native Image.Prune reclaims cached image data that no sandbox references, so
 // it cannot honor RetainKeys. A prune that retains keys — a `run`/`shell`
@@ -1136,7 +1201,9 @@ func TestPruneImagesEmptyAgentLatestTagIsSurplus(t *testing.T) {
 	msbtest.WithMsbMock(t, client)
 	dockertest.WithNoopDockerMock(t)
 	pruneState := PruneState{ToKeep: map[state.Key]msb.SandboxHandle{
-		{Slug: "active-1mjusbm3wikhb0"}: &msbtest.MockSandboxHandle{},
+		{Slug: "active-1mjusbm3wikhb0"}: &msbtest.MockSandboxHandle{
+			Image_: "agents-sandbox/runner-active-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31",
+		},
 	}}
 
 	r, err := PruneImages(context.Background(), docker.Get(), pruneState, false, &termiotest.Mock{})

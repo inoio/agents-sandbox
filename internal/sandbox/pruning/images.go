@@ -40,9 +40,10 @@ func imageStaleFor(imageHandle msb.ImageHandle) time.Duration {
 
 // PruneImages prunes MSB runner-image references that the launcher no longer
 // needs, then asks microsandbox to reclaim unreferenced image data. Retained are
-// the refs a kept sandbox still holds, the keys the current invocation is about
-// to use, and any agent ref used within the prune age; a pruned key's refs, an
-// agent-less ref, and an aged-out ref are reclaimed, plus host-side dangling
+// the refs a kept sandbox still holds or, when a kept sandbox exposes no
+// reference at all, every ref of its key, plus the keys the current invocation is
+// about to use and any agent ref used within the prune age; a pruned key's refs,
+// an agent-less ref, and an aged-out ref are reclaimed, plus host-side dangling
 // Docker images. Ownership is positional (see ListImages) and applies the same
 // name-shape predicate as list and remove: a reference is a runner image only
 // when its parsed slug embeds the launcher's 14-character slug hash
