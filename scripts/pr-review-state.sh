@@ -4,19 +4,31 @@
 # review state, so a briefing never comes from a truncated terminal table.
 #
 # Usage:
-#   pr-review-state.sh <PR>...
-#   pr-review-state.sh <PR>... --attention
+#   pr-review-state.sh <PR>... [--attention] [--no-gate]
 #   pr-review-state.sh --mine [--attention]
 #   pr-review-state.sh --search <QUERY> [--attention]
 #
-# Snapshot mode prints a compact table (PR, head, review decision, merge state,
-# checks, unresolved-thread count, queue position/state, and stack) and writes
-# the full JSON snapshot to a temporary file, then prints that path. The JSON
-# carries every unresolved review thread (id, path, line, title, author) and
-# every check with its derived bucket.
+# Snapshot mode prints a compact table (PR, head, GitHub's review decision, the
+# review gate's verdict, merge state, checks, unresolved-thread count, queue
+# position/state, and stack) and writes the full JSON snapshot to a temporary
+# file, then prints that path. The JSON carries every unresolved review thread
+# (id, path, line, title, author) and every check with its derived bucket.
 #
-# Every read goes through `gh api graphql`: the pull request metadata, the
-# statusCheckRollup contexts, and the reviewThreads pages. Both connections page
+# The two review columns answer different questions. DECISION is GitHub's own
+# `reviewDecision`, which this repository leaves NONE: CodeRabbit is advisory and
+# no approval rule applies, so it says nothing about whether the review gate
+# passes. GATE is what scripts/pr-review-gate.sh reports - the clause that decides
+# whether the PR may be enqueued - and it is read for the named PRs only, because
+# it costs a gate run per PR and a discovery query would turn a briefing into one.
+# The gate is asked about the head the row's metadata reports, so its verdict
+# certifies that revision; a push between the two reads re-reads the whole row
+# (bounded) rather than printing one revision beside another's verdict.
+# A discovered row shows `-`; `--no-gate` asks for the same for named PRs, and is
+# what the gate itself passes when it reads this script's snapshot.
+#
+# The snapshot's reads go through `gh api graphql`: the pull request metadata, the
+# statusCheckRollup contexts, and the reviewThreads pages, while the cheap head
+# re-read in `pr_head` uses `gh pr view`. Both connections page
 # to completion; a failed page read or aggregation aborts the run rather than
 # producing a shorter snapshot. A PR with no checks has an empty rollup and a PR
 # with no threads has an empty connection, so neither is a read failure.
@@ -33,10 +45,13 @@
 # discovery that reaches the list limit is refused rather than truncated.
 #
 # --attention prints only the rows that need action: a check whose bucket is
-# neither pass nor skipping, a review decision that is not APPROVED, a merge
-# state of DIRTY, BLOCKED, or CONFLICTING, or any unresolved thread. It ends the
-# table with `attention: <n> of <m> pull requests` and filters the table only,
-# so the JSON snapshot always carries every requested PR.
+# neither pass nor skipping, a review decision other than APPROVED or NONE (NONE
+# is this repository's resting state, not a signal), a merge state of DIRTY,
+# BLOCKED, or CONFLICTING, an unresolved thread, a merge-queue entry that is
+# UNMERGEABLE, or a GATE verdict of `fail` or `error` (a gate that printed no
+# verdict says nothing about the PR). It ends the table with
+# `attention: <n> of <m> pull requests` and filters the table only, so the JSON
+# snapshot always carries every requested PR.
 #
 # Thread replies and resolution live in pr-review-resolve.sh.
 #
@@ -49,6 +64,12 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 discovery_limit=1000
+# How many times a row is re-read when a push moves the head under the gate: the
+# printed row has to name one revision with its own verdict.
+row_attempts=3
+# The review gate the GATE column reports. It is a sibling script, overridable so
+# a test can drive its verdicts without a GitHub read or a checkout.
+PR_REVIEW_STATE_GATE="${PR_REVIEW_STATE_GATE:-$script_dir/pr-review-gate.sh}"
 
 usage() {
   sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
@@ -61,9 +82,10 @@ usage_error() {
 }
 
 print_snapshot() {
-  local meta_file="$1" checks_file="$2" threads_file="$3" out="$4"
+  local meta_file="$1" checks_file="$2" threads_file="$3" out="$4" gate="$5"
   # shellcheck disable=SC2016 # jq variables, not shell expansions.
   jq -n \
+    --arg gate "$gate" \
     --slurpfile meta "$meta_file" \
     --slurpfile checks "$checks_file" \
     --slurpfile threads "$threads_file" '
@@ -92,6 +114,7 @@ print_snapshot() {
         state: $pr.state,
         headRefOid: $pr.headRefOid,
         reviewDecision: ($pr.reviewDecision // "NONE"),
+        gate: (if $gate == "" then null else $gate end),
         mergeable: $pr.mergeable,
         mergeStateStatus: $pr.mergeStateStatus,
         merge_state: (if $pr.mergeable == "CONFLICTING" then "CONFLICTING"
@@ -229,9 +252,39 @@ snapshot_pr() {
   fi
 }
 
+# gate_verdict prints the GATE cell for pr at the head the snapshot read: the
+# gate's verdict as `pass(<reason>)` or `fail(<clause>)`, or `error` when it
+# printed neither or when there is no head to ask about. Asking about that head
+# makes the verdict certify the revision the row prints; a head the gate no
+# longer sees refuses as `fail(review-read-failed)`, which the caller answers by
+# re-reading the row. The split is bash's rather than sed's: a BSD sed reads a
+# BRE alternation differently, and the first line is read on its own so no
+# producer feeds a reader that exits early.
+gate_verdict() {
+  local pr="$1" head="$2" output="" line="" rest="" verdict=""
+  if [[ -z "$head" ]]; then
+    printf 'error'
+    return 0
+  fi
+  output="$("$PR_REVIEW_STATE_GATE" "$pr" "$head" 2>/dev/null)" || true
+  line="$(head -n 1 <<<"$output")"
+  rest="${line#"review-gate: PR #$pr: "}"
+  case "$rest" in
+    "pass ("*")") verdict="pass(${rest#* (}" ;;
+    "fail ("*")") verdict="fail(${rest#* (}" ;;
+  esac
+  printf '%s' "${verdict:-error}"
+}
+
+# pr_head prints the head GitHub reports for pr: the cheap read that tells a gate
+# refusal caused by a push apart from one that would refuse again.
+pr_head() {
+  gh pr view "$1" --json headRefOid -q .headRefOid 2>/dev/null
+}
+
 snapshot() {
-  local attention="$1" pr
-  shift
+  local attention="$1" computing_gate="$2" pr
+  shift 2
   for pr in "$@"; do
     if [[ ! "$pr" =~ ^[1-9][0-9]*$ ]]; then
       usage_error "expected a pull request number: $pr"
@@ -244,14 +297,36 @@ snapshot() {
   mkdir -p "$object_dir"
   snapshot="$snapshot_dir/snapshot.json"
 
-  local meta_file checks_file threads_file object_file
+  local meta_file checks_file threads_file object_file verdict head current_head attempt
   for pr in "$@"; do
     meta_file="$snapshot_dir/meta-$pr.json"
     checks_file="$snapshot_dir/checks-$pr.json"
     threads_file="$snapshot_dir/threads-$pr.json"
     object_file="$object_dir/$pr.json"
-    snapshot_pr "$pr" "$meta_file" "$checks_file" "$threads_file" || exit 1
-    print_snapshot "$meta_file" "$checks_file" "$threads_file" "$object_file"
+    # A gate refusal that names a read failure is worth one more read when the
+    # head moved under it: the verdict then describes a revision the row does not
+    # print. A refusal with another cause (no checkout, a merge driver, an
+    # unreadable permission) refuses again, so the row keeps its first verdict
+    # instead of paying for the whole snapshot twice. The attempts are bounded so
+    # a head that keeps moving cannot stall a briefing.
+    for ((attempt = 1; attempt <= row_attempts; attempt++)); do
+      snapshot_pr "$pr" "$meta_file" "$checks_file" "$threads_file" || exit 1
+      if ! head="$(jq -r '.data.repository.pullRequest.headRefOid // ""' "$meta_file")"; then
+        printf 'pr-review-state: PR #%s: could not read the head its metadata reports\n' "$pr" >&2
+        exit 1
+      fi
+      verdict=""
+      if [[ "$computing_gate" -eq 1 ]]; then
+        verdict="$(gate_verdict "$pr" "$head")"
+      fi
+      if [[ "$verdict" != "fail(review-read-failed)" ]]; then
+        break
+      fi
+      if ! current_head="$(pr_head "$pr")" || [[ "$current_head" == "$head" ]]; then
+        break
+      fi
+    done
+    print_snapshot "$meta_file" "$checks_file" "$threads_file" "$object_file" "$verdict"
     object_files+=("$object_file")
   done
 
@@ -305,12 +380,18 @@ fi
 
 attention=0
 mine=0
+no_gate=0
 search_query=""
 pr_numbers=()
 while [[ $# -ge 1 ]]; do
   case "$1" in
     --attention)
       attention=1
+      shift
+      ;;
+    --no-gate)
+      [[ "$no_gate" -eq 0 ]] || usage_error "--no-gate given more than once"
+      no_gate=1
       shift
       ;;
     --mine)
@@ -341,6 +422,11 @@ fi
 discovering=0
 [[ "$mine" -eq 1 || -n "$search_query" ]] && discovering=1
 
+# The GATE column costs a gate run per PR, so it is read only for the PRs the
+# user named; a discovery query would multiply the price of a briefing.
+computing_gate=1
+[[ "$discovering" -eq 1 || "$no_gate" -eq 1 ]] && computing_gate=0
+
 if [[ "$discovering" -eq 1 && ${#pr_numbers[@]} -gt 0 ]]; then
   usage_error "pull request numbers are not allowed with --mine or --search"
 fi
@@ -369,4 +455,4 @@ if [[ "$discovering" -eq 1 ]]; then
   fi
 fi
 
-snapshot "$attention" "${pr_numbers[@]}"
+snapshot "$attention" "$computing_gate" "${pr_numbers[@]}"

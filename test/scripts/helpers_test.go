@@ -65,6 +65,11 @@ func fakeGhHandler(args []string) (string, string, int) {
 	if handled, stdout, stderr, status := prReviewStateFakeGh(args); handled {
 		return stdout, stderr, status
 	}
+	// wait-for-review's fake gh serves the head and issue-comment reads; it
+	// activates only when its own tests set WAIT_FOR_REVIEW_FAKE_GH.
+	if handled, stdout, stderr, status := waitForReviewFakeGh(args); handled {
+		return stdout, stderr, status
+	}
 	// The audit derives a PR's commits from the local clone, never the API: fail
 	// any request whose --json field list names `commits`, so a regression to an
 	// API commit fetch is caught in every case instead of passing silently.

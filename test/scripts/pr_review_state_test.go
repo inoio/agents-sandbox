@@ -427,27 +427,49 @@ func TestPrReviewStateAttention(t *testing.T) {
 	t.Run("--attention keeps only the PRs that need action and leaves JSON complete", func(t *testing.T) {
 		t.Parallel()
 		type pull struct {
-			number  int
-			review  prReviewStateReview
-			checks  []prReviewStateCheck
-			threads int // unresolved thread count
+			number      int
+			review      prReviewStateReview
+			checks      []prReviewStateCheck
+			threads     int    // unresolved thread count
+			queueState  string // merge-queue entry state, empty when not queued
+			needsAction bool
 		}
 		cases := map[string]pull{
-			"clean": {number: 10, review: prReviewStateCleanReview(), checks: prReviewStatePassingChecks()},
+			"clean": {
+				number: 10,
+				review: prReviewStateCleanReview(),
+				checks: prReviewStatePassingChecks(),
+			},
+			"decision NONE is no signal": {
+				// This repo's decision is always NONE: no approval rule applies, so
+				// reading it as "not approved" would select every PR.
+				number: 19,
+				review: prReviewStateReview{
+					reviewDecision:   "NONE",
+					mergeStateStatus: "CLEAN",
+					mergeable:        "MERGEABLE",
+				},
+				checks: prReviewStatePassingChecks(),
+			},
 			"skipped check is not attention": {
 				number: 17,
 				review: prReviewStateCleanReview(),
 				checks: append(prReviewStatePassingChecks(), prReviewStateCheck{"attest", "skipping"}),
 			},
 			"failing check": {
-				number: 11,
-				review: prReviewStateCleanReview(),
-				checks: append(prReviewStatePassingChecks(), prReviewStateCheck{"hermetic", "fail"}),
+				number:      11,
+				review:      prReviewStateCleanReview(),
+				checks:      append(prReviewStatePassingChecks(), prReviewStateCheck{"hermetic", "fail"}),
+				needsAction: true,
 			},
 			"pending check": {
 				number: 18,
 				review: prReviewStateCleanReview(),
-				checks: append(prReviewStatePassingChecks(), prReviewStateCheck{"mutation (changed lines)", "pending"}),
+				checks: append(
+					prReviewStatePassingChecks(),
+					prReviewStateCheck{"mutation (changed lines)", "pending"},
+				),
+				needsAction: true,
 			},
 			"review not approved": {
 				number: 13,
@@ -456,7 +478,8 @@ func TestPrReviewStateAttention(t *testing.T) {
 					mergeStateStatus: "CLEAN",
 					mergeable:        "MERGEABLE",
 				},
-				checks: prReviewStatePassingChecks(),
+				checks:      prReviewStatePassingChecks(),
+				needsAction: true,
 			},
 			"merge state DIRTY": {
 				number: 14,
@@ -465,7 +488,8 @@ func TestPrReviewStateAttention(t *testing.T) {
 					mergeStateStatus: "DIRTY",
 					mergeable:        "MERGEABLE",
 				},
-				checks: prReviewStatePassingChecks(),
+				checks:      prReviewStatePassingChecks(),
+				needsAction: true,
 			},
 			"merge state BLOCKED": {
 				number: 15,
@@ -474,17 +498,48 @@ func TestPrReviewStateAttention(t *testing.T) {
 					mergeStateStatus: "BLOCKED",
 					mergeable:        "MERGEABLE",
 				},
-				checks: prReviewStatePassingChecks(),
+				checks:      prReviewStatePassingChecks(),
+				needsAction: true,
+			},
+			"queue entry unmergeable": {
+				number:      20,
+				review:      prReviewStateCleanReview(),
+				checks:      prReviewStatePassingChecks(),
+				queueState:  "UNMERGEABLE",
+				needsAction: true,
+			},
+			"queue entry locked": {
+				// LOCKED is a queue entry making progress (it holds the base
+				// branch), not one that needs action.
+				number:     22,
+				review:     prReviewStateCleanReview(),
+				checks:     prReviewStatePassingChecks(),
+				queueState: "LOCKED",
+			},
+			"failing gate": {
+				number:      21,
+				review:      prReviewStateCleanReview(),
+				checks:      prReviewStatePassingChecks(),
+				needsAction: true,
 			},
 			"unresolved thread": {
-				number:  16,
-				review:  prReviewStateCleanReview(),
-				checks:  prReviewStatePassingChecks(),
-				threads: 1,
+				number:      16,
+				review:      prReviewStateCleanReview(),
+				checks:      prReviewStatePassingChecks(),
+				threads:     1,
+				needsAction: true,
 			},
 		}
 
 		h := newPrReviewStateHarness(t)
+		// One row's gate fails: the filter reads the verdict, so a green board
+		// with a refused PR is not clean.
+		h.writeGate(`if [[ "$1" == "21" ]]; then
+  printf 'review-gate: PR #%s: fail (no-review)\n' "$1"
+  printf 'review-gate: PR #%s: next: request a review\n' "$1"
+  exit 1
+fi
+printf 'review-gate: PR #%s: pass (review at head from delegated)\n' "$1"`)
 		numbers := make([]int, 0, len(cases))
 		names := make([]string, 0, len(cases))
 		for name := range cases {
@@ -493,7 +548,11 @@ func TestPrReviewStateAttention(t *testing.T) {
 		slices.Sort(names)
 		for _, name := range names {
 			spec := cases[name]
-			h.writeMetaReview(spec.number, spec.review, nil, 0)
+			if spec.queueState != "" {
+				h.writeMetaQueue(spec.number, spec.review, spec.queueState)
+			} else {
+				h.writeMetaReview(spec.number, spec.review, nil, 0)
+			}
 			h.writeChecks(spec.number, spec.checks...)
 			h.writeThreads(spec.number, prReviewStateThreads(spec.threads, 0)...)
 			numbers = append(numbers, spec.number)
@@ -508,12 +567,12 @@ func TestPrReviewStateAttention(t *testing.T) {
 		result := h.run(args...)
 
 		assertStatus(t, result, 0)
-		assertContains(t, "table", result.Stdout, "PR\tHEAD\tREVIEW\tMERGE\tCHECKS")
+		assertContains(t, "table", result.Stdout, "PR\tHEAD\tDECISION\tGATE\tMERGE\tCHECKS")
 		assertContains(t, "stdout", result.Stdout, "checks: the full statusCheckRollup set")
 		for name, spec := range cases {
 			number := strconv.Itoa(spec.number)
 			hasRow := prReviewStateTableHasRow(result.Stdout, number)
-			if name == "clean" || name == "skipped check is not attention" {
+			if !spec.needsAction {
 				if hasRow {
 					t.Errorf("PR %s (%s) needs no attention but its row was printed:\n%s", number, name, result.Stdout)
 				}
@@ -523,9 +582,9 @@ func TestPrReviewStateAttention(t *testing.T) {
 				t.Errorf("PR %s (%s) needs attention but its row is missing:\n%s", number, name, result.Stdout)
 			}
 		}
-		assertContains(t, "stdout", result.Stdout, "attention: 6 of 8 pull requests")
+		assertContains(t, "stdout", result.Stdout, "attention: 8 of 12 pull requests")
 		footnote := strings.Index(result.Stdout, "checks: the full statusCheckRollup set")
-		attentionLine := strings.Index(result.Stdout, "attention: 6 of 8")
+		attentionLine := strings.Index(result.Stdout, "attention: 8 of 12")
 		if footnote < 0 || attentionLine < footnote {
 			t.Errorf("the attention line does not follow the checks footnote:\n%s", result.Stdout)
 		}
@@ -537,6 +596,29 @@ func TestPrReviewStateAttention(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("snapshot PRs = %v, want every PR %v (JSON stays complete)", got, want)
 		}
+	})
+
+	t.Run("--attention flags a gate that printed no verdict", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		// Every other signal is clean, so only the unread gate makes the row
+		// need action: a gate that exits without a verdict says nothing about
+		// whether the PR may be enqueued.
+		h.writeGate("printf 'not a checkout\\n' >&2\nexit 3")
+
+		result := h.run("42", "--attention")
+
+		assertStatus(t, result, 0)
+		if !prReviewStateTableHasRow(result.Stdout, "42") {
+			t.Errorf("a row whose gate printed no verdict was hidden:\n%s", result.Stdout)
+		}
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "GATE"); got != "error" {
+			t.Errorf("GATE = %q, want error", got)
+		}
+		assertContains(t, "stdout", result.Stdout, "attention: 1 of 1 pull requests")
 	})
 
 	t.Run("--attention with no PR needing action prints the header and zero", func(t *testing.T) {
@@ -551,7 +633,7 @@ func TestPrReviewStateAttention(t *testing.T) {
 		result := h.run("21", "22", "--attention")
 
 		assertStatus(t, result, 0)
-		assertContains(t, "table", result.Stdout, "PR\tHEAD\tREVIEW")
+		assertContains(t, "table", result.Stdout, "PR\tHEAD\tDECISION")
 		if prReviewStateTableHasRow(result.Stdout, "21") || prReviewStateTableHasRow(result.Stdout, "22") {
 			t.Errorf("a clean row was printed:\n%s", result.Stdout)
 		}
@@ -613,6 +695,253 @@ func TestPrReviewStateAttention(t *testing.T) {
 			t.Errorf("PR 32's row is missing without --attention:\n%s", result.Stdout)
 		}
 		assertNotContains(t, "stdout", result.Stdout, "attention:")
+	})
+}
+
+// TestPrReviewStateGate drives the GATE column: the review gate's verdict is
+// read into the table and the snapshot for the PRs the user named, and is not
+// computed for a discovery query.
+func TestPrReviewStateGate(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a named PR shows the gate's verdict beside GitHub's decision", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		// This repo requires no approval, so GitHub's decision stays NONE while
+		// the gate passes: the two columns say different things.
+		h.writeMetaReview(42, prReviewStateReview{
+			reviewDecision:   "NONE",
+			mergeStateStatus: "CLEAN",
+			mergeable:        "MERGEABLE",
+		}, nil, 0)
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		h.writeGate(`printf 'review-gate: PR #%s: pass (review at head from delegated)\n' "$1"`)
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "table", result.Stdout, "PR\tHEAD\tDECISION\tGATE\tMERGE")
+		assertNotContains(t, "table", result.Stdout, "\tREVIEW\t")
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "DECISION"); got != "NONE" {
+			t.Errorf("DECISION = %q, want GitHub's reviewDecision NONE", got)
+		}
+		want := "pass(review at head from delegated)"
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "GATE"); got != want {
+			t.Errorf("GATE = %q, want %q", got, want)
+		}
+		if got := h.readSnapshot(result.Stdout).Pulls[0].Gate; got != want {
+			t.Errorf("snapshot gate = %q, want %q (table and snapshot agree)", got, want)
+		}
+	})
+
+	t.Run("a failing gate shows the clause it refused on", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		h.writeGate(`printf 'review-gate: PR #%s: fail (no-review)\n' "$1"
+printf 'review-gate: PR #%s: next: request a review\n' "$1"
+exit 1`)
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		want := "fail(no-review)"
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "GATE"); got != want {
+			t.Errorf("GATE = %q, want %q", got, want)
+		}
+		if got := h.readSnapshot(result.Stdout).Pulls[0].Gate; got != want {
+			t.Errorf("snapshot gate = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("a gate that prints no verdict shows error", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		h.writeGate(`printf 'not a checkout\n' >&2
+exit 3`)
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "GATE"); got != "error" {
+			t.Errorf("GATE = %q, want error", got)
+		}
+	})
+
+	t.Run("the gate verdict is parsed without a GNU-only sed", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		h.writeGate(`printf 'review-gate: PR #%s: pass (trivial: no code change)\n' "$1"`)
+		h.refuseGNUSedAlternation()
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		want := "pass(trivial: no code change)"
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "GATE"); got != want {
+			t.Errorf("GATE = %q, want %q: BSD sed reads a BRE alternation as a literal pipe", got, want)
+		}
+	})
+
+	t.Run("a discovery query does not run the gate", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeList(42)
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		// A path that does not exist would make any gate run show error, so a
+		// success with "-" proves the discovery never ran it.
+		h.gatePath = filepath.Join(h.workDir, "no-such-gate")
+
+		result := h.run("--mine")
+
+		assertStatus(t, result, 0)
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "GATE"); got != "-" {
+			t.Errorf("GATE = %q, want - for a discovered PR", got)
+		}
+		if got := h.readSnapshot(result.Stdout).Pulls[0].Gate; got != "" {
+			t.Errorf("snapshot gate = %q, want it absent for a discovered PR", got)
+		}
+	})
+
+	t.Run("a discovered row's absent gate is not attention", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeList(42)
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		h.gatePath = filepath.Join(h.workDir, "no-such-gate")
+
+		result := h.run("--mine", "--attention")
+
+		assertStatus(t, result, 0)
+		if prReviewStateTableHasRow(result.Stdout, "42") {
+			t.Errorf("a clean discovered row needs attention but was printed:\n%s", result.Stdout)
+		}
+		assertContains(t, "stdout", result.Stdout, "attention: 0 of 1 pull requests")
+	})
+
+	t.Run("the gate is asked about the row's head and the row is re-read when it moves", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		// The first gate run lands after a push the snapshot did not see: it
+		// refuses the head it was asked about and moves the metadata on, so the
+		// second run and the printed row both name the new head.
+		const moved = "def456abc1234567"
+		h.writeCountingGate(
+			"if (( calls == 1 )); then\n" +
+				"  jq '.data.repository.pullRequest.headRefOid = \"" + moved + "\"' " +
+				shellQuote(h.dataFile("meta-42.json")) + " > " + shellQuote(h.dataFile("meta-42.json.next")) + "\n" +
+				"  mv " + shellQuote(h.dataFile("meta-42.json.next")) + " " + shellQuote(h.dataFile("meta-42.json")) + "\n" +
+				"  printf 'review-gate: PR #%s: fail (review-read-failed)\\n' \"$1\"\n" +
+				"  printf 'review-gate: PR #%s: next: re-read the pull request and re-run\\n' \"$1\"\n" +
+				"  exit 1\n" +
+				"fi\n" +
+				"printf 'review-gate: PR #%s: pass (review at head from delegated)\\n' \"$1\"\n",
+		)
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		want := "pass(review at head from delegated)"
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "GATE"); got != want {
+			t.Errorf("GATE = %q, want %q", got, want)
+		}
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "HEAD"); got != moved[0:12] {
+			t.Errorf("HEAD = %q, want the re-read head %q (one revision per row)", got, moved[0:12])
+		}
+		if got := h.readSnapshot(result.Stdout).Pulls[0].HeadRefOid; got != moved {
+			t.Errorf("snapshot head = %q, want %q", got, moved)
+		}
+		if got := h.gateHeads(); !slices.Equal(got, []string{"abc123def4567890", moved}) {
+			t.Errorf("gate was asked about %v, want the old head then the re-read one", got)
+		}
+	})
+
+	t.Run("a gate refusal that is not a head race is not retried", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		// The head did not move, so the refusal (a checkout the gate cannot read,
+		// say) would refuse again: the row keeps it rather than paying for the
+		// whole snapshot three times.
+		h.writeCountingGate(`printf 'review-gate: PR #%s: fail (review-read-failed)\n' "$1"
+printf 'review-gate: PR #%s: next: run the gate in the pull request worktree\n' "$1"
+exit 1`)
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		want := "fail(review-read-failed)"
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "GATE"); got != want {
+			t.Errorf("GATE = %q, want %q", got, want)
+		}
+		if got := h.gateCalls(); got != 1 {
+			t.Errorf("gate ran %d times, want 1 (the head did not move)", got)
+		}
+	})
+
+	t.Run("a head that keeps moving is re-read up to the bound", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		// Each run is raced by another push, so no verdict ever describes the row
+		// the snapshot printed; the attempts are bounded.
+		h.writeCountingGate(
+			"jq --arg head \"moved$calls\" '.data.repository.pullRequest.headRefOid = $head' " +
+				shellQuote(h.dataFile("meta-42.json")) + " > " + shellQuote(h.dataFile("meta-42.json.next")) + "\n" +
+				"mv " + shellQuote(h.dataFile("meta-42.json.next")) + " " + shellQuote(h.dataFile("meta-42.json")) + "\n" +
+				"printf 'review-gate: PR #%s: fail (review-read-failed)\\n' \"$1\"\n" +
+				"exit 1\n",
+		)
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		want := "fail(review-read-failed)"
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "GATE"); got != want {
+			t.Errorf("GATE = %q, want %q", got, want)
+		}
+		if got := h.gateCalls(); got != 3 {
+			t.Errorf("gate ran %d times, want the bounded 3", got)
+		}
+	})
+
+	t.Run("a row whose metadata reports no head does not ask the gate", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMetaWithoutHead(42)
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		h.writeCountingGate("printf 'review-gate: PR #%s: pass (review at head from delegated)\\n' \"$1\"\n")
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "GATE"); got != "error" {
+			t.Errorf("GATE = %q, want error for a row with no head", got)
+		}
+		if got := h.gateCalls(); got != 0 {
+			t.Errorf("gate ran %d times, want 0 (there is no head to ask about)", got)
+		}
 	})
 }
 
@@ -723,6 +1052,7 @@ type prReviewStatePull struct {
 	Number                int                           `json:"number"`
 	HeadRefOid            string                        `json:"headRefOid"`
 	ReviewDecision        string                        `json:"reviewDecision"`
+	Gate                  string                        `json:"gate"`
 	MergeState            string                        `json:"merge_state"`
 	Checks                []prReviewStateCheckSnapshot  `json:"checks"`
 	UnresolvedThreadCount int                           `json:"unresolved_thread_count"`
@@ -763,6 +1093,13 @@ type prReviewStateHarness struct {
 	dataDir  string
 	argvPath string
 	shimDir  string
+	// gatePath is the executable the snapshot script runs for the GATE column,
+	// so no case runs the real gate (which needs a checkout and a live GitHub).
+	gatePath string
+	// gateCallsPath and gateHeadsPath are the counting gate's own log of its
+	// calls and of the heads it was asked about, set by writeCountingGate.
+	gateCallsPath string
+	gateHeadsPath string
 }
 
 func newPrReviewStateHarness(t *testing.T) *prReviewStateHarness {
@@ -772,13 +1109,55 @@ func newPrReviewStateHarness(t *testing.T) *prReviewStateHarness {
 	if err := os.MkdirAll(dataDir, 0o750); err != nil {
 		t.Fatalf("create data dir: %v", err)
 	}
-	return &prReviewStateHarness{
+	h := &prReviewStateHarness{
 		t:        t,
 		binDir:   BinDir(t, "gh"),
 		workDir:  root,
 		dataDir:  dataDir,
 		argvPath: filepath.Join(root, "argv.txt"),
 	}
+	h.writeGate(`printf 'review-gate: PR #%s: pass (review at head from delegated)\n' "$1"`)
+	return h
+}
+
+// writeGate writes the fake pr-review-gate.sh the snapshot script runs and points
+// it at the script, so a case drives the GATE cell without a GitHub read or a
+// checkout.
+func (h *prReviewStateHarness) writeGate(script string) {
+	h.t.Helper()
+	path := filepath.Join(h.t.TempDir(), "pr-review-gate.sh")
+	if err := os.WriteFile(path, []byte("#!/usr/bin/env bash\n"+script+"\n"), 0o755); err != nil {
+		h.t.Fatalf("write fake gate: %v", err)
+	}
+	h.gatePath = path
+}
+
+// writeCountingGate writes a fake gate that first records its call number in
+// `calls` and the head it was asked about, then runs script: a case can drive a
+// head that moves between the snapshot and the gate and see how often, and about
+// which head, the gate was asked.
+func (h *prReviewStateHarness) writeCountingGate(script string) {
+	h.t.Helper()
+	h.gateCallsPath = filepath.Join(h.workDir, "gate-calls.txt")
+	h.gateHeadsPath = filepath.Join(h.workDir, "gate-heads.txt")
+	h.writeGate(
+		"printf 'call\\n' >> " + shellQuote(h.gateCallsPath) + "\n" +
+			"printf '%s\\n' \"${2:-}\" >> " + shellQuote(h.gateHeadsPath) + "\n" +
+			"calls=\"$(wc -l < " + shellQuote(h.gateCallsPath) + ")\"\n" +
+			script,
+	)
+}
+
+// gateCalls returns how often the counting gate ran.
+func (h *prReviewStateHarness) gateCalls() int {
+	h.t.Helper()
+	return strings.Count(readText(h.t, h.gateCallsPath), "call\n")
+}
+
+// gateHeads returns the heads the counting gate was asked about, in order.
+func (h *prReviewStateHarness) gateHeads() []string {
+	h.t.Helper()
+	return strings.Fields(readText(h.t, h.gateHeadsPath))
 }
 
 func (h *prReviewStateHarness) run(args ...string) ScriptResult {
@@ -801,6 +1180,7 @@ func (h *prReviewStateHarness) env() map[string]string {
 	return map[string]string{
 		"PR_REVIEW_STATE_FAKE_GH": "1",
 		"PR_REVIEW_STATE_DIR":     h.dataDir,
+		"PR_REVIEW_STATE_GATE":    h.gatePath,
 		"GH_ARGV":                 h.argvPath,
 		"PATH":                    searchPath,
 	}
@@ -819,6 +1199,19 @@ func (h *prReviewStateHarness) writeMeta(number int) {
 		mergeStateStatus: "BLOCKED",
 		mergeable:        "MERGEABLE",
 	}, nil, 0)
+}
+
+// writeMetaWithoutHead writes a metadata envelope whose pull request reports no
+// head, the shape a row with no revision to ask the gate about has.
+func (h *prReviewStateHarness) writeMetaWithoutHead(number int) {
+	h.t.Helper()
+	pull := prReviewStateMetaPull(number, prReviewStateCleanReview())
+	delete(pull, "headRefOid")
+	writeJSON(h.t, h.dataFile(fmt.Sprintf("meta-%d.json", number)), map[string]any{
+		"data": map[string]any{
+			"repository": map[string]any{"pullRequest": pull},
+		},
+	})
 }
 
 // writeMetaWithStack writes the metadata envelope with a non-null stack and its
@@ -841,7 +1234,36 @@ func (h *prReviewStateHarness) writeMetaReview(
 	position int,
 ) {
 	h.t.Helper()
-	pull := map[string]any{
+	pull := prReviewStateMetaPull(number, review)
+	if stack != nil {
+		pull["stack"] = stack
+		pull["stackEntry"] = map[string]any{"position": position}
+	}
+	writeJSON(h.t, h.dataFile(fmt.Sprintf("meta-%d.json", number)), map[string]any{
+		"data": map[string]any{
+			"repository": map[string]any{"pullRequest": pull},
+		},
+	})
+}
+
+// writeMetaQueue writes the metadata envelope for a PR the merge queue holds,
+// with the entry's state.
+func (h *prReviewStateHarness) writeMetaQueue(number int, review prReviewStateReview, state string) {
+	h.t.Helper()
+	pull := prReviewStateMetaPull(number, review)
+	pull["isInMergeQueue"] = true
+	pull["mergeQueueEntry"] = map[string]any{"position": 1, "state": state}
+	writeJSON(h.t, h.dataFile(fmt.Sprintf("meta-%d.json", number)), map[string]any{
+		"data": map[string]any{
+			"repository": map[string]any{"pullRequest": pull},
+		},
+	})
+}
+
+// prReviewStateMetaPull is the pullRequest object the metadata envelopes start
+// from, not queued and without a stack.
+func prReviewStateMetaPull(number int, review prReviewStateReview) map[string]any {
+	return map[string]any{
 		"number":           number,
 		"title":            fmt.Sprintf("PR %d", number),
 		"state":            "OPEN",
@@ -854,15 +1276,6 @@ func (h *prReviewStateHarness) writeMetaReview(
 		"isInMergeQueue":   false,
 		"mergeQueueEntry":  nil,
 	}
-	if stack != nil {
-		pull["stack"] = stack
-		pull["stackEntry"] = map[string]any{"position": position}
-	}
-	writeJSON(h.t, h.dataFile(fmt.Sprintf("meta-%d.json", number)), map[string]any{
-		"data": map[string]any{
-			"repository": map[string]any{"pullRequest": pull},
-		},
-	})
 }
 
 // writeMetaMergeable writes a clean metadata envelope whose merge state is null
@@ -1063,6 +1476,37 @@ func (h *prReviewStateHarness) breakAggregation() {
 	h.shimDir = shimDir
 }
 
+// refuseGNUSedAlternation puts a sed wrapper on PATH that fails when its script
+// uses the GNU BRE alternation `\|`, which BSD sed reads as a literal pipe: the
+// verdict parse must not need it.
+func (h *prReviewStateHarness) refuseGNUSedAlternation() {
+	h.t.Helper()
+	shimDir := filepath.Join(h.workDir, "bsd-sed")
+	if err := os.MkdirAll(shimDir, 0o750); err != nil {
+		h.t.Fatalf("create sed dir: %v", err)
+	}
+	realSed, err := exec.LookPath("sed")
+	if err != nil {
+		h.t.Fatalf("find real sed: %v", err)
+	}
+	realSed, err = filepath.Abs(realSed)
+	if err != nil {
+		h.t.Fatalf("resolve real sed: %v", err)
+	}
+	script := "#!/usr/bin/env bash\n" +
+		"for arg in \"$@\"; do\n" +
+		"  if [[ \"$arg\" == *'\\|'* ]]; then\n" +
+		"    printf 'sed: the \\\\| alternation is a GNU extension\\n' >&2\n" +
+		"    exit 1\n" +
+		"  fi\n" +
+		"done\n" +
+		"exec " + shellQuote(realSed) + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(shimDir, "sed"), []byte(script), 0o755); err != nil {
+		h.t.Fatalf("write sed wrapper: %v", err)
+	}
+	h.shimDir = shimDir
+}
+
 // writeThreadOwner makes the fake answer the thread-scope query for id, naming
 // the pull request and repository it belongs to.
 func (h *prReviewStateHarness) writeThreadOwner(id string, number int, repository string) {
@@ -1179,16 +1623,32 @@ func snapshotHasThread(threads []prReviewStateThreadSnapshot, id string) bool {
 	return false
 }
 
-// prReviewStateTableCount returns the unresolved count field of number's table
-// row.
+// prReviewStateTableCount returns the unresolved count of number's table row.
 func prReviewStateTableCount(t *testing.T, stdout, number string) string {
 	t.Helper()
-	for line := range strings.SplitSeq(stdout, "\n") {
+	return prReviewStateTableCell(t, stdout, number, "UNRESOLVED")
+}
+
+// prReviewStateTableCell returns number's table cell under the named column, so
+// a case reads a column without depending on its position.
+func prReviewStateTableCell(t *testing.T, stdout, number, column string) string {
+	t.Helper()
+	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("stdout has no table:\n%s", stdout)
+	}
+	header := strings.Split(lines[0], "\t")
+	for _, line := range lines[1:] {
 		fields := strings.Split(line, "\t")
-		if len(fields) < 8 || fields[0] != number {
+		if len(fields) != len(header) || fields[0] != number {
 			continue
 		}
-		return fields[5]
+		for index, name := range header {
+			if name == column {
+				return fields[index]
+			}
+		}
+		t.Fatalf("table has no %s column: %v", column, header)
 	}
 	t.Fatalf("no table row for PR %s:\n%s", number, stdout)
 	return ""
@@ -1223,6 +1683,8 @@ func prReviewStateFakeGh(args []string) (handled bool, stdout, stderr string, st
 		return prReviewStateServe("thread-owner-" + prReviewStateGraphQLVariable(args, "id") + ".json")
 	case args[0] == "repo" && len(args) > 1 && args[1] == "view":
 		return true, prReviewStateRepoName() + "\n", "", 0
+	case args[0] == "pr" && args[1] == "view":
+		return prReviewStateServeMetaHead(args)
 	case args[0] == "pr" && args[1] == "list":
 		return prReviewStateServe("list.json")
 	case args[0] == "api" && args[1] == "graphql":
@@ -1254,6 +1716,32 @@ func prReviewStateFakeGh(args []string) (handled bool, stdout, stderr string, st
 // prReviewStateRepoName is the repository the fake `gh repo view` reports.
 func prReviewStateRepoName() string {
 	return "inoio/agents-sandbox"
+}
+
+// prReviewStateServeMetaHead answers the cheap head read from the metadata file
+// the snapshot reads, so a fixture that moves the head is what both see.
+func prReviewStateServeMetaHead(args []string) (bool, string, string, int) {
+	number := ""
+	if len(args) > 2 {
+		number = args[2]
+	}
+	data, err := os.ReadFile(filepath.Join(envOption("PR_REVIEW_STATE_DIR"), "meta-"+number+".json"))
+	if err != nil {
+		return true, "", "fake gh: read meta head: " + err.Error() + "\n", 1
+	}
+	var meta struct {
+		Data struct {
+			Repository struct {
+				PullRequest struct {
+					HeadRefOid string `json:"headRefOid"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return true, "", "fake gh: decode meta head: " + err.Error() + "\n", 1
+	}
+	return true, meta.Data.Repository.PullRequest.HeadRefOid + "\n", "", 0
 }
 
 func prReviewStateServe(name string) (bool, string, string, int) {

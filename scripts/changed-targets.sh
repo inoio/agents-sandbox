@@ -144,6 +144,7 @@ if [[ -z "$selected" ]]; then
       scripts/enqueue-pr.sh|test/scripts/enqueue_pr_test.go) add_targets enqueue-pr-test; known=1 ;;
       scripts/pr-review-gate.sh|test/scripts/pr_review_gate_test.go) add_targets pr-review-gate-test; known=1 ;;
       scripts/pr-review-state.sh|scripts/pr-review-state.jq|scripts/pr-review-resolve.sh|test/scripts/pr_review_state_test.go) add_targets pr-review-state-test; known=1 ;;
+      scripts/wait-for-review.sh|test/scripts/wait_for_review_test.go) add_targets wait-for-review-test; known=1 ;;
       scripts/brain-check.sh|test/scripts/brain_check_test.go) add_targets brain-check brain-check-test; known=1 ;;
       scripts/backport-audit.sh|test/scripts/backport_audit_test.go) add_targets backport-audit-test; known=1 ;;
       scripts/open-backport-pr.sh|test/scripts/open_backport_pr_test.go) add_targets open-backport-pr-test; known=1 ;;

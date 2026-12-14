@@ -3,7 +3,7 @@
 # pr-review-gate.sh - decide whether a pull request may enter the merge queue,
 # from the review it carries.
 #
-# Usage: pr-review-gate.sh <PR_NUMBER>
+# Usage: pr-review-gate.sh <PR_NUMBER> [<EXPECTED_HEAD>]
 #
 # Prints a verdict and, on a failure, the next action:
 #
@@ -12,6 +12,13 @@
 #   review-gate: PR #<n>: next: <action>
 #
 # Exit status: 0 pass, 1 fail, 2 usage.
+#
+# EXPECTED_HEAD, a full 40-character commit, names the revision the caller read:
+# a pass then certifies that revision, and a head the gate reads that differs is
+# refused as a read failure (`review-read-failed`), so a caller that pairs its own
+# read with the verdict never describes one revision with another's. A caller
+# that only wants the current head, such as the enqueue preflight, omits it; an
+# empty or malformed second argument is a usage error rather than that form.
 #
 # It decides clauses 2-4 of the landing gate; clause 1, no standing
 # CHANGES_REQUESTED, is scripts/enqueue-pr.sh's own check.
@@ -50,6 +57,13 @@
 # GitHub records a thread reply as a review by the account that posted it, and
 # that account is the one running this gate, so its unmarked COMMENTED reviews
 # are neither records nor human reviews.
+#
+# A CodeRabbit review counts when it carries a body or when it is an approval.
+# Under auto-approvals, CodeRabbit posts its summary as an issue comment and
+# submits an empty-bodied APPROVED review at the head, so an empty body alone is
+# not a reply. An empty-bodied COMMENTED review is: CodeRabbit answers a resolved
+# thread with one, and reading that as a review would let the gate pass while the
+# round that covers the pushed content is still running.
 #
 # A merge driver can turn a conflict into a clean merge that keeps one side, or
 # that unions both, which would make two different contents compare equal. The
@@ -334,11 +348,18 @@ if [[ $# -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
   usage
   exit 0
 fi
-if [[ $# -ne 1 || ! "$1" =~ ^[1-9][0-9]*$ ]]; then
+if [[ $# -lt 1 || $# -gt 2 || ! "$1" =~ ^[1-9][0-9]*$ ]]; then
   usage >&2
   exit 2
 fi
 pr="$1"
+expected_head="${2:-}"
+# An explicitly empty second argument is a usage error, not the one-argument
+# form: it would otherwise certify whatever head the gate reads.
+if [[ $# -eq 2 && ! "$expected_head" =~ ^[0-9a-f]{40}$ ]]; then
+  usage >&2
+  exit 2
+fi
 
 # The gate resolves the reviewed commit and compares diffs, so it must run in a
 # checkout that holds the pull request's object database.
@@ -362,6 +383,12 @@ fi
 read -r head base base_oid changed_files <<<"$view"
 if [[ -z "$head" || -z "$base" || -z "$base_oid" ]]; then
   fail review-read-failed "the PR's head, base, or base commit is empty"
+fi
+# A caller that names the revision it read gets a verdict about that revision or
+# none: the head GitHub reports now is a different one, so the caller re-reads
+# rather than pairing its row with a verdict on content it never saw.
+if [[ -n "$expected_head" && "$head" != "$expected_head" ]]; then
+  fail review-read-failed "the PR's head is $head, not the expected $expected_head; re-read the pull request and re-run"
 fi
 base_commit=""
 comparison_root=""
@@ -430,7 +457,8 @@ if ! jq -r --arg runner "$runner" '
     ((.user.type // "") == "Bot") or ((.user.login // "") | endswith("[bot]"));
   def source:
     if (record) != null and (is_bot | not) then record
-    elif .user.login == "coderabbitai[bot]" then "coderabbit"
+    elif .user.login == "coderabbitai[bot]" then
+      if (((.body // "") | test("\\S")) or (.state // "") == "APPROVED") then "coderabbit" else "none" end
     elif .user.login == "greptile-apps[bot]" then "greptile"
     elif (.user.login // "") != "" and (.user.login // "") != $runner and (is_bot | not) then "human"
     else "none" end;
@@ -525,8 +553,11 @@ fi
 
 # Unresolved threads still carry findings the review raised; the snapshot script
 # pages them to completion and refuses a truncated read, so a zero here means
-# none, never a partial read that looked empty.
-if ! review_state="$("$repo_root/scripts/pr-review-state.sh" "$pr" 2>"$tmp/state.err")"; then
+# none, never a partial read that looked empty. The state script reads the GATE
+# column for a named PR by running this gate, so it is told to skip it here:
+# this gate needs only the thread count, and the nested run would read the same
+# snapshot again.
+if ! review_state="$("$repo_root/scripts/pr-review-state.sh" "$pr" --no-gate 2>"$tmp/state.err")"; then
   fail review-read-failed "could not read the PR's review threads: $(first_line "$tmp/state.err")"
 fi
 snapshot_path="$(sed -n 's/^snapshot: //p' <<<"$review_state" | tail -n 1)"

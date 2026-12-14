@@ -1,6 +1,6 @@
 ---
-description: 'The development VM''s installed CLI tools, its `GOCACHE` placement, how its Operator preamble version is chosen, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, how to build and inspect the docs site in a container, and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, a project Dockerfile body that cannot verify HTTPS during image builds, and the group-writable-ancestor storage-root refusal).'
-read_if: 'Choosing a CLI tool for a task; running `make test-msb` in the VM; building or inspecting the docs site locally; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, or a "catalog ancestor ... permits path substitution" storage-root refusal on the launcher''s private runtime home; questioning why `GOCACHE` is not on the home volume; or asking which Operator preamble (v2.0 or v2.1) a dev VM gets, or pinning it with `settings.json` in `~/.operator`.'
+description: 'The development VM''s installed CLI tools, its `GOCACHE` placement, how its Operator preamble version is chosen, how a user-level skill shadows a repo one, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, how to build and inspect the docs site in a container, and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, a project Dockerfile body that cannot verify HTTPS during image builds, and the group-writable-ancestor storage-root refusal).'
+read_if: 'Choosing a CLI tool for a task; running `make test-msb` in the VM; building or inspecting the docs site locally; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, or a "catalog ancestor ... permits path substitution" storage-root refusal on the launcher''s private runtime home; questioning why `GOCACHE` is not on the home volume; asking which Operator preamble (v2.0 or v2.1) a dev VM gets, or pinning it with `settings.json` in `~/.operator`; or a loaded repo skill that looks short or lacks a section the repo file has (user-level skill shadowing).'
 ---
 
 # Development environment
@@ -279,6 +279,17 @@ above to `settings.json` in `~/.operator`. operator-helper rewrites a parseable 
 wrongly typed values, so `"beta": "true"` (a string) is dropped and the rollout applies. It leaves an
 unparseable file untouched, uses the default settings, adds a warning to every session's preamble, and reports
 `Settings: Error` in `operator-helper memory check`.
+
+## Skill shadowing
+
+Skills under `~/.config/opencode/skills/` shadow a repo `.agents/skills/` skill of the same name. Seeding
+them is the `provision-host-config` drop-in's job, and that is opt-in and off by default -
+`.agents-sandbox/config.yaml` does not enable it - so a copy there is a leftover from an earlier opt-in
+run, not something a current run keeps in sync. A leftover outlives a repo change: this VM carried a stale
+19-line `handle-pr-feedback` that replaced the repo's 176-line version - its churn protocol, `--watch` rule,
+and `implementer-senior` dispatch - for a whole PR session. A loaded repo skill that looks short, or lacks a
+section the repo file has, is worth comparing with `.agents/skills/<name>/SKILL.md`; the durable fix is
+deleting the host copy, and the VM's copy can be removed directly.
 
 ## Running the msb suites in this VM
 
