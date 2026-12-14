@@ -45,8 +45,9 @@
 # head commit's time, the head, the gate, the notice read - and the poll sleep are
 # bounded by what is left of it. A child that blocks is ended together with its
 # whole process group, so a gate's `gh`, `git`, or state-script child cannot hold
-# the wait either, and its output goes to a file so only the wait decides when the
-# read is over; the timeout is then reported and the wait exits 1. A child that
+# the wait either, and both of its streams go to files the wait owns, so a
+# descendant that leaves the child's process group cannot hold it as well; the
+# timeout is then reported and the wait exits 1. A child that
 # would start with nothing left still gets one second, the granularity of the
 # deadline, so a poll that begins at the boundary can finish rather than being
 # killed before it runs: a child can therefore take about two seconds past
@@ -127,15 +128,21 @@ started="$SECONDS"
 deadline=$((started + timeout))
 last_verdict=""
 
-# The output of the child run_bounded is running. It goes to a file rather than
-# through the caller's pipe: a command substitution cannot return while any writer
-# of its pipe lives, and a gate's `gh`, `git`, or state-script grandchild would
-# outlive the shell the watchdog ends.
-output_file="$(mktemp "${TMPDIR:-/tmp}/wait-for-review.XXXXXX")" || {
+# The output of the child run_bounded is running. Each stream goes to a file the
+# wait owns rather than through the caller's pipe: a command substitution cannot
+# return while any writer of its pipe lives, and a gate's `gh`, `git`, or
+# state-script grandchild would outlive the shell the watchdog ends - and one that
+# left the gate's process group outlives the watchdog too. The streams stay apart
+# so a caller's `2>&1` and `2>/dev/null` keep their meaning, and run_bounded
+# replays both once its child is gone.
+fail_without_temporary_file() {
   printf 'wait-for-review: could not create a temporary file\n' >&2
   exit 1
 }
-trap 'rm -f "$output_file"' EXIT
+
+output_file="$(mktemp "${TMPDIR:-/tmp}/wait-for-review.XXXXXX")" || fail_without_temporary_file
+error_file="$(mktemp "${TMPDIR:-/tmp}/wait-for-review.XXXXXX")" || fail_without_temporary_file
+trap 'rm -f "$output_file" "$error_file"' EXIT
 
 # print_timeout prints the timeout verdict and exits 1: the budget is spent, so
 # no further read can change the outcome.
@@ -210,7 +217,7 @@ cancel_bounded() {
   exit "$exit_status"
 }
 
-# run_bounded runs one child within the budget left, printing its stdout and
+# run_bounded runs one child within the budget left, replaying its output and
 # returning its status. The child runs in the background because bash has no other
 # timer - macOS ships no `timeout` command - and in a process group of its own, so
 # the watchdog ends the gate's whole tree: `set -m` is the portable way to do that
@@ -223,7 +230,7 @@ run_bounded() {
   trap 'cancel_bounded 143' TERM
   trap 'cancel_bounded 130' INT
   set -m
-  "$@" >"$output_file" &
+  "$@" >"$output_file" 2>"$error_file" &
   child=$!
   set +m
   watchdog "$child" "$budget" >/dev/null 2>&1 &
@@ -232,6 +239,7 @@ run_bounded() {
   kill "$watcher" 2>/dev/null
   end_group "$child"
   cat "$output_file"
+  cat "$error_file" >&2
   trap - TERM INT
   return "$status"
 }

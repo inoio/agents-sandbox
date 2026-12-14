@@ -159,8 +159,9 @@ pass whose head cannot be re-read is not reported, and a push during a wait ends
 returning a verdict for a head the caller did not ask about. The timeout is one deadline, set before the
 first read: every read, the gate, and the poll sleep are bounded by the time left. A child that outlasts
 it is ended with its whole process group - the gate's `gh`, `git`, and state-script children included -
-and its output is captured to a file, so no descendant can hold the wait; the timeout is then reported
-and the wait exits 1. A TERM or INT to the wait's process group cancels it the same way: the running
+and each of its streams is captured to a file the wait owns, so a descendant that left the child's group
+cannot hold the caller's read on a pipe either while a caller's `2>&1` and `2>/dev/null` keep their
+meaning; the timeout is then reported and the wait exits 1. A TERM or INT to the wait's process group cancels it the same way: the running
 child's group and its watchdog are ended before the wait ends - death by SIGTERM or SIGINT as a
 supervisor sees it, 143 or 130 as a shell's `$?` reports it - so a canceled gate cannot outlive the
 wait that supervised it, and a signal landing during that cleanup does not leave the child's group

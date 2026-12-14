@@ -518,6 +518,40 @@ func TestWaitForReview(t *testing.T) {
 		}
 	})
 
+	t.Run("a gate child that left the group cannot hold the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments()
+		// The gate's child takes a process group of its own with job control, so
+		// the waiter's cleanup never reaches it, and it keeps the gate's stderr
+		// open while it lives. Stdout already goes to a file the waiter owns, and
+		// stderr must too: left on the caller's pipe, a child the cleanup cannot
+		// reach would keep the caller's command substitution waiting past the
+		// deadline.
+		escapedPIDPath := filepath.Join(h.workDir, "escaped-child-pid.txt")
+		h.extraEnv = map[string]string{"WAIT_FAKE_GATE_ESCAPED_PID": escapedPIDPath}
+		h.writeGateScript(
+			"set -m\n" +
+				"(\n" +
+				"  printf 'gate: escaped child on stderr\\n' >&2\n" +
+				"  sleep 10\n" +
+				") &\n" +
+				"printf '%s\\n' \"$!\" > \"$WAIT_FAKE_GATE_ESCAPED_PID\"\n" +
+				"wait\n",
+		)
+		t.Cleanup(func() { killEscapedChild(t, escapedPIDPath) })
+
+		started := time.Now()
+		result := h.run("42", head, "1")
+
+		assertStatus(t, result, 1)
+		assertEndedWithin(t, time.Since(started))
+		// The gate's stderr is still replayed to the caller's `2>&1` capture, so
+		// the diagnostic belongs to the verdict the timeout prints.
+		assertContains(t, "stdout", result.Stdout, "escaped child on stderr")
+	})
+
 	t.Run("a canceled waiter ends the gate's process tree", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForReviewHarness(t)
@@ -1145,6 +1179,18 @@ func assertGateTreeStopped(t *testing.T, ticksPath string) {
 	if later := strings.Count(readText(t, ticksPath), "tick\n"); later != ticks {
 		t.Errorf("the gate's child kept running after the waiter was canceled: %d ticks, then %d", ticks, later)
 	}
+}
+
+// killEscapedChild ends the gate child a case let out of the gate's process
+// group, so a failed run does not leave it behind: it leads a group of its own,
+// so the signal goes to that group.
+func killEscapedChild(t *testing.T, pidPath string) {
+	t.Helper()
+	pid, err := strconv.Atoi(strings.TrimSpace(readTextNoTest(pidPath)))
+	if err != nil || pid <= 0 {
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL) //testenv:allow the case ends a child it let out of the gate's group
 }
 
 // assertExits waits for cmd to exit, killing its whole process group when it
