@@ -37,9 +37,11 @@ const (
 // whether one is configured. A missing, unparsable, or zero value disables the
 // reset rather than failing the suite on housekeeping.
 func DiskBudget() (uint64, bool) {
+	// ParseMemoryOK reports a missing or unparsable value as zero MiB, so its
+	// ok result adds nothing to the zero check.
 	//testenv:allow the smoke suite reads its own disk-budget override
-	mib, ok := options.ParseMemoryOK(os.Getenv(DiskBudgetEnv))
-	if !ok || mib == 0 {
+	mib, _ := options.ParseMemoryOK(os.Getenv(DiskBudgetEnv))
+	if mib == 0 {
 		return 0, false
 	}
 	return uint64(mib) * mibBytes, true
@@ -56,6 +58,7 @@ func DiskBudget() (uint64, bool) {
 // caller can skip the now-empty volume sweep. Best-effort: a measurement or
 // removal failure is logged, never fatal.
 func EnforceDiskBudget(tb TB, root string, sandboxesSwept bool) bool {
+	// gomutants:disable-next-line STATEMENT_REMOVE reason="Helper only shifts the location a cleanup log reports; no behaviour depends on it"
 	tb.Helper()
 
 	budget, configured := DiskBudget()
@@ -108,6 +111,7 @@ func EnforceDiskBudget(tb TB, root string, sandboxesSwept bool) bool {
 // because it cannot prove a volume unreferenced. A removal or listing failure is
 // logged and retried by the next sweep.
 func SweepVolumes(tb TB, root, binary, when string) {
+	// gomutants:disable-next-line STATEMENT_REMOVE reason="Helper only shifts the location a cleanup log reports; no behaviour depends on it"
 	tb.Helper()
 
 	keep, err := volumeKeepSet(root, binary)
@@ -219,6 +223,7 @@ func collectStateVolumeReferences(stateRoot string, references map[string]struct
 			return nil
 		}
 		relative, err := filepath.Rel(stateRoot, path)
+		// gomutants:disable-next-line BRANCH_IF reason="the walk derives path from stateRoot, so Rel never sees one absolute and one relative path"
 		if err != nil {
 			return err
 		}
@@ -301,9 +306,10 @@ func mountedVolumeNames(root, binary string) (map[string]struct{}, error) {
 			return nil, err
 		}
 		for _, mount := range detail.Mounts {
-			if mount.Kind == namedMountKind && mount.Source != "" {
-				mounted[mount.Source] = struct{}{}
+			if mount.Kind != namedMountKind || mount.Source == "" {
+				continue
 			}
+			mounted[mount.Source] = struct{}{}
 		}
 	}
 	return mounted, nil
@@ -371,6 +377,7 @@ func removeVolume(root, binary, name string) error {
 // returning the apparent size before removal. It logs each failure and keeps
 // going, so one unremovable path does not spare the rest.
 func resetReusedRootCaches(tb TB, root string) uint64 {
+	// gomutants:disable-next-line STATEMENT_REMOVE reason="Helper only shifts the location a cleanup log reports; no behaviour depends on it"
 	tb.Helper()
 
 	stateHomes, err := persistentStateHomes(root)
@@ -417,6 +424,7 @@ func retainedTreeSize(root string) (uint64, error) {
 // subtractFloorZero subtracts part from whole without underflowing, for a size
 // walk that may count an entry the other walk skipped.
 func subtractFloorZero(whole, part uint64) uint64 {
+	// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="part == whole returns zero from either branch; the boundary cannot change the result"
 	if part >= whole {
 		return 0
 	}
@@ -437,12 +445,13 @@ func apparentTreeSize(path string) (uint64, error) {
 		}
 		info, err := entry.Info()
 		if err != nil {
+			// gomutants:disable-next-line BRANCH_IF reason="only a concurrent removal between ReadDir and Info makes the entry vanish"
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
 			return err
 		}
-		if info.Mode().IsRegular() && info.Size() > 0 {
+		if info.Mode().IsRegular() {
 			size += uint64(info.Size())
 		}
 		return nil

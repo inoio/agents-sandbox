@@ -2,6 +2,7 @@ package driver
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -80,9 +81,156 @@ func TestVolumeReferencesTreatsAMissingStateRootAsEmpty(t *testing.T) {
 	}
 }
 
+// TestCollectStateVolumeReferencesReadsOnlyStateDocuments pins the state walk's
+// filter: a project directory that happens to be named state.yaml, and any file
+// that is not a state document, are both left alone rather than read as state.
+func TestCollectStateVolumeReferencesReadsOnlyStateDocuments(t *testing.T) {
+	stateRoot := filepath.Join(t.TempDir(), launcherStateDirName)
+	if err := os.MkdirAll(filepath.Join(stateRoot, "proj-a", stateDocumentName), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(stateRoot, "notes.txt"),
+		[]byte("home_volume: [unclosed\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	references := map[string]struct{}{}
+	if err := collectStateVolumeReferences(stateRoot, references); err != nil {
+		t.Fatalf("collectStateVolumeReferences: %v", err)
+	}
+	if len(references) != 0 {
+		t.Errorf("references = %v, want none", mapKeys(references))
+	}
+}
+
+// TestCollectStateVolumeReferencesReportsAnUninspectableStateRoot pins the
+// stat guard: a state root that cannot be inspected is an error the caller can
+// report, not an empty state.
+func TestCollectStateVolumeReferencesReportsAnUninspectableStateRoot(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, stateDirName), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateRoot := filepath.Join(root, stateDirName, launcherStateDirName)
+
+	err := collectStateVolumeReferences(stateRoot, map[string]struct{}{})
+	if err == nil || !strings.Contains(err.Error(), "inspect state root") {
+		t.Fatalf("collectStateVolumeReferences error = %v, want the failed inspection of %s", err, stateRoot)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("collectStateVolumeReferences error = %v, want the stat failure preserved", err)
+	}
+}
+
+// TestCollectStateVolumeReferencesReportsAnUnreadableSubtree pins the walk's
+// error arm: a state subtree the walk cannot enter aborts the scan instead of
+// silently dropping the references it holds.
+func TestCollectStateVolumeReferencesReportsAnUnreadableSubtree(t *testing.T) {
+	stateRoot := filepath.Join(t.TempDir(), launcherStateDirName)
+	sealed := filepath.Join(stateRoot, "proj-a")
+	writeStateDocument(t, sealed, stateDocumentName, "home_volume: vol-sealed\n")
+	lockDirectoryForTest(t, sealed, 0o000)
+
+	err := collectStateVolumeReferences(stateRoot, map[string]struct{}{})
+	if err == nil || !strings.Contains(err.Error(), "scan state references under") {
+		t.Fatalf("collectStateVolumeReferences error = %v, want the walk failure", err)
+	}
+}
+
+// TestCollectStateVolumeReferencesReportsAnUnreadableDocument pins the read
+// guard: a state document that cannot be read fails the scan, so the sweep
+// cannot treat its references as absent.
+func TestCollectStateVolumeReferencesReportsAnUnreadableDocument(t *testing.T) {
+	stateRoot := filepath.Join(t.TempDir(), launcherStateDirName)
+	if err := os.MkdirAll(filepath.Join(stateRoot, "proj-a"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(
+		filepath.Join(stateRoot, "proj-a", "absent"),
+		filepath.Join(stateRoot, "proj-a", stateDocumentName),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	err := collectStateVolumeReferences(stateRoot, map[string]struct{}{})
+	if err == nil || !strings.Contains(err.Error(), "scan state references under") {
+		t.Fatalf("collectStateVolumeReferences error = %v, want the failed read", err)
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("collectStateVolumeReferences error = %v, want the walk failure preserved", err)
+	}
+}
+
+// TestCollectProjectVolumesPreservesTheParseCause pins the wrap: a project
+// state the sweep cannot parse must carry the parser's cause, not just its
+// message.
+func TestCollectProjectVolumesPreservesTheParseCause(t *testing.T) {
+	err := collectProjectVolumes(stateDocumentName, []byte("home_volume: [unclosed\n"), map[string]struct{}{})
+	if err == nil {
+		t.Fatal("collectProjectVolumes accepted an unparsable state")
+	}
+	if errors.Unwrap(err) == nil || !strings.Contains(err.Error(), "parse state "+stateDocumentName) {
+		t.Errorf("collectProjectVolumes error = %v, want the parse failure wrapped", err)
+	}
+}
+
+// TestCollectAdoptedVolumesReportsAnUnparsableDocument pins the root state's
+// parse guard: an adoption document the sweep cannot parse is an error, so a
+// legacy volume it might name is never treated as unowned.
+func TestCollectAdoptedVolumesReportsAnUnparsableDocument(t *testing.T) {
+	err := collectAdoptedVolumes(stateDocumentName, []byte("adopted_home_volumes: [unclosed\n"), map[string]struct{}{})
+	if err == nil {
+		t.Fatal("collectAdoptedVolumes accepted an unparsable state")
+	}
+	if errors.Unwrap(err) == nil {
+		t.Errorf("collectAdoptedVolumes error = %v, want the parse failure wrapped", err)
+	}
+}
+
+// TestPersistentStateRootsCoversTheRootAndEveryRunHome pins the exact roots a
+// sweep scans: the root state home first, then one per harness run, with no
+// placeholder entry for an absent run home.
+func TestPersistentStateRootsCoversTheRootAndEveryRunHome(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, runsDirName, "opencode"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	stateRoots, err := persistentStateRoots(root)
+	if err != nil {
+		t.Fatalf("persistentStateRoots: %v", err)
+	}
+	want := []string{
+		filepath.Join(root, stateDirName, launcherStateDirName),
+		filepath.Join(root, runsDirName, "opencode", stateDirName, launcherStateDirName),
+	}
+	if !slices.Equal(stateRoots, want) {
+		t.Errorf("state roots = %v, want %v", stateRoots, want)
+	}
+}
+
+// TestPersistentStateRootsReportsUnreadableRunHomes pins the run-home guard: a
+// runs entry that cannot be listed fails the derivation rather than yielding a
+// root list that omits every run's state.
+func TestPersistentStateRootsReportsUnreadableRunHomes(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, runsDirName), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := persistentStateRoots(root); err == nil {
+		t.Fatal("persistentStateRoots accepted an unreadable runs directory")
+	} else if !strings.Contains(err.Error(), "read run homes under "+root) || errors.Unwrap(err) == nil {
+		t.Errorf("persistentStateRoots error = %v, want the listing failure wrapped", err)
+	}
+}
+
 // TestDiskBudgetParsesAHumanSizeAndLeavesUnsetDisabled pins the budget env: a
-// size such as 20G caps a reused root, and unset or invalid leaves the reset
-// disabled rather than failing a suite on housekeeping.
+// size such as 20G caps a reused root, and unset, invalid, or zero leaves the
+// reset disabled rather than failing a suite on housekeeping.
 func TestDiskBudgetParsesAHumanSizeAndLeavesUnsetDisabled(t *testing.T) {
 	for _, test := range []struct {
 		name      string
@@ -108,6 +256,209 @@ func TestDiskBudgetParsesAHumanSizeAndLeavesUnsetDisabled(t *testing.T) {
 	}
 }
 
+// TestEnforceDiskBudgetResetsAnOverBudgetReusedRoot pins the reset: over budget,
+// the msb home and every persistent state root are removed together, so no state
+// outlives the volumes it names, while the retained project data stays, and the
+// run reports what it reclaimed.
+func TestEnforceDiskBudgetResetsAnOverBudgetReusedRoot(t *testing.T) {
+	t.Setenv(DiskBudgetEnv, "1M")
+	root := t.TempDir()
+	createFileOfSize(t, filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin"), 2<<20)
+	createFileOfSize(t, filepath.Join(root, "runs", "opencode", "state", "agents-sandbox", "proj-a", "state.yaml"), 1)
+	createFileOfSize(t, filepath.Join(root, "state", "agents-sandbox", "state.yaml"), 1)
+	createFileOfSize(t, filepath.Join(root, "projects", "proj-a", "README.md"), 16)
+
+	recorder := &recordingTB{TB: t}
+	if !EnforceDiskBudget(recorder, root, true) {
+		t.Fatal("EnforceDiskBudget = false, want an over-budget root reset")
+	}
+
+	for _, removed := range []string{
+		filepath.Join(root, "data", "agents-sandbox", "msb"),
+		filepath.Join(root, "runs", "opencode", "state"),
+		filepath.Join(root, "state"),
+	} {
+		if _, err := os.Stat(removed); !os.IsNotExist(err) {
+			t.Errorf("%s survived the budget reset: %v", removed, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "projects", "proj-a", "README.md")); err != nil {
+		t.Errorf("retained project data was removed: %v", err)
+	}
+	if len(recorder.logs) != 1 ||
+		!strings.Contains(recorder.logs[0], "exceeded the") ||
+		!strings.Contains(recorder.logs[0], "reclaimed") {
+		t.Errorf("logs = %q, want one report of the reset and its reclaimed size", recorder.logs)
+	}
+}
+
+// TestEnforceDiskBudgetKeepsARootWhoseRetainedDataIsTooLarge pins the reset's
+// bound: when the data the reset would keep is itself at or over the budget,
+// removing the cache cannot bring the root under it, so nothing is removed.
+func TestEnforceDiskBudgetKeepsARootWhoseRetainedDataIsTooLarge(t *testing.T) {
+	t.Setenv(DiskBudgetEnv, "1M")
+	root := t.TempDir()
+	msbHome := filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin")
+	createFileOfSize(t, msbHome, 1<<20)
+	createFileOfSize(t, filepath.Join(root, "projects", "proj-a", "blob.bin"), 2<<20)
+
+	recorder := &recordingTB{TB: t}
+	if EnforceDiskBudget(recorder, root, true) {
+		t.Error("EnforceDiskBudget = true, want a skip when the retained data alone is over budget")
+	}
+
+	if _, err := os.Stat(msbHome); err != nil {
+		t.Errorf("msb home was removed although the retained data is over budget: %v", err)
+	}
+	if len(recorder.logs) != 1 || !strings.Contains(recorder.logs[0], "at or over the") {
+		t.Errorf("logs = %q, want one skip report naming the budget", recorder.logs)
+	}
+}
+
+// TestEnforceDiskBudgetKeepsARootWhoseRetainedDataFillsTheBudget pins the bound's
+// boundary: retained data exactly equal to the budget leaves the reset nothing
+// to gain, so it must skip rather than remove the cache.
+func TestEnforceDiskBudgetKeepsARootWhoseRetainedDataFillsTheBudget(t *testing.T) {
+	t.Setenv(DiskBudgetEnv, "1M")
+	root := t.TempDir()
+	msbHome := filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin")
+	createFileOfSize(t, msbHome, 4096)
+	createFileOfSize(t, filepath.Join(root, "projects", "proj-a", "blob.bin"), 1<<20)
+
+	if EnforceDiskBudget(&recordingTB{TB: t}, root, true) {
+		t.Error("EnforceDiskBudget = true, want a skip when the retained data exactly fills the budget")
+	}
+
+	if _, err := os.Stat(msbHome); err != nil {
+		t.Errorf("msb home was removed although the retained data fills the budget: %v", err)
+	}
+}
+
+// TestEnforceDiskBudgetLeavesARootExactlyAtBudget pins the under-budget
+// boundary: a root whose total is exactly the budget is inside it, so no reset
+// happens even though removing the cache would empty most of it.
+func TestEnforceDiskBudgetLeavesARootExactlyAtBudget(t *testing.T) {
+	t.Setenv(DiskBudgetEnv, "1M")
+	root := t.TempDir()
+	msbHome := filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin")
+	createFileOfSize(t, msbHome, 1<<20-4096)
+	createFileOfSize(t, filepath.Join(root, "projects", "proj-a", "blob.bin"), 4096)
+
+	if EnforceDiskBudget(&recordingTB{TB: t}, root, true) {
+		t.Error("EnforceDiskBudget = true, want a root exactly at budget left alone")
+	}
+
+	if _, err := os.Stat(msbHome); err != nil {
+		t.Errorf("msb home was removed from a root exactly at budget: %v", err)
+	}
+}
+
+// TestEnforceDiskBudgetLeavesAnUnconfiguredBudgetAlone pins the disabled
+// default: without a budget the function returns before it measures anything, so
+// it reports nothing even for a root that dwarfs any configured budget.
+func TestEnforceDiskBudgetLeavesAnUnconfiguredBudgetAlone(t *testing.T) {
+	t.Setenv(DiskBudgetEnv, "")
+	root := t.TempDir()
+	msbHome := filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin")
+	createFileOfSize(t, msbHome, 2<<20)
+
+	recorder := &recordingTB{TB: t}
+	if EnforceDiskBudget(recorder, root, true) {
+		t.Error("EnforceDiskBudget = true, want an unconfigured budget to disable the reset")
+	}
+
+	if len(recorder.logs) != 0 {
+		t.Errorf("logs = %q, want none without a configured budget", recorder.logs)
+	}
+	if _, err := os.Stat(msbHome); err != nil {
+		t.Errorf("msb home was removed without a configured budget: %v", err)
+	}
+}
+
+// TestEnforceDiskBudgetReportsAnUnmeasurableRoot pins the abandoned reset: a
+// root the size walk cannot measure is left alone, and the failure is reported.
+func TestEnforceDiskBudgetReportsAnUnmeasurableRoot(t *testing.T) {
+	t.Setenv(DiskBudgetEnv, "1M")
+	holder := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(holder, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(holder, "root")
+
+	recorder := &recordingTB{TB: t}
+	if EnforceDiskBudget(recorder, root, true) {
+		t.Error("EnforceDiskBudget = true, want an unmeasurable root left alone")
+	}
+
+	if len(recorder.logs) != 1 || !strings.Contains(recorder.logs[0], "budget: measure "+root) {
+		t.Errorf("logs = %q, want one report of the failed measurement", recorder.logs)
+	}
+}
+
+// TestEnforceDiskBudgetReportsAnUnmeasurableRetainedSize pins the bound's own
+// guard: when the retained data cannot be measured the reset must stand down,
+// not read the unmeasured data as zero and remove the cache anyway.
+func TestEnforceDiskBudgetReportsAnUnmeasurableRetainedSize(t *testing.T) {
+	t.Setenv(DiskBudgetEnv, "1M")
+	root := t.TempDir()
+	msbHome := filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin")
+	createFileOfSize(t, msbHome, 2<<20)
+	if err := os.WriteFile(filepath.Join(root, runsDirName), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	recorder := &recordingTB{TB: t}
+	if EnforceDiskBudget(recorder, root, true) {
+		t.Error("EnforceDiskBudget = true, want a skip when the retained data cannot be measured")
+	}
+
+	if _, err := os.Stat(msbHome); err != nil {
+		t.Errorf("msb home was removed although the retained data could not be measured: %v", err)
+	}
+	if len(recorder.logs) != 1 || !strings.Contains(recorder.logs[0], "measure retained data under "+root) {
+		t.Errorf("logs = %q, want one report of the failed retained measurement", recorder.logs)
+	}
+}
+
+// TestEnforceDiskBudgetSkipsAnUnconfirmedSweep pins that the reset stands down
+// when the start sandbox sweep could not prove the root idle: a killed suite's
+// VM could still be running against the home the reset would delete.
+func TestEnforceDiskBudgetSkipsAnUnconfirmedSweep(t *testing.T) {
+	t.Setenv(DiskBudgetEnv, "1M")
+	root := t.TempDir()
+	msbHome := filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin")
+	createFileOfSize(t, msbHome, 2<<20)
+
+	recorder := &recordingTB{TB: t}
+	if EnforceDiskBudget(recorder, root, false) {
+		t.Error("EnforceDiskBudget = true, want a skip without a confirmed sweep")
+	}
+
+	if _, err := os.Stat(msbHome); err != nil {
+		t.Errorf("msb home was removed without a confirmed sweep: %v", err)
+	}
+	if len(recorder.logs) != 1 || !strings.Contains(recorder.logs[0], "did not confirm the root is idle") {
+		t.Errorf("logs = %q, want one report of the unconfirmed sweep", recorder.logs)
+	}
+}
+
+// TestEnforceDiskBudgetLeavesAnUnderBudgetRoot pins that a root inside its budget
+// is left untouched.
+func TestEnforceDiskBudgetLeavesAnUnderBudgetRoot(t *testing.T) {
+	t.Setenv(DiskBudgetEnv, "2M")
+	root := t.TempDir()
+	msbHome := filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin")
+	createFileOfSize(t, msbHome, 1<<20)
+
+	if EnforceDiskBudget(&recordingTB{TB: t}, root, true) {
+		t.Error("EnforceDiskBudget = true, want an under-budget root left alone")
+	}
+
+	if _, err := os.Stat(msbHome); err != nil {
+		t.Errorf("msb home was removed from an under-budget root: %v", err)
+	}
+}
+
 // TestApparentTreeSizeDoesNotFollowSymlinks pins the budget's measurement: a
 // symlink is an entry, not its target, so a linked image store outside the root
 // cannot inflate it.
@@ -130,6 +481,176 @@ func TestApparentTreeSizeDoesNotFollowSymlinks(t *testing.T) {
 	}
 	if size != 128 {
 		t.Errorf("apparentTreeSize = %d, want 128", size)
+	}
+}
+
+// TestApparentTreeSizeTreatsAMissingPathAsZero pins the walk's root arm: a path
+// that no longer exists is an empty tree, which is what the budget measures on a
+// cold root.
+func TestApparentTreeSizeTreatsAMissingPathAsZero(t *testing.T) {
+	size, err := apparentTreeSize(filepath.Join(t.TempDir(), "absent"))
+	if err != nil {
+		t.Fatalf("apparentTreeSize: %v", err)
+	}
+	if size != 0 {
+		t.Errorf("apparentTreeSize = %d, want 0 for a missing path", size)
+	}
+}
+
+// TestApparentTreeSizeReportsAWalkFailure pins the propagated walk error: a path
+// the walk cannot enter is an error, not a zero-size tree.
+func TestApparentTreeSizeReportsAWalkFailure(t *testing.T) {
+	holder := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(holder, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if size, err := apparentTreeSize(filepath.Join(holder, "tree")); err == nil || size != 0 {
+		t.Errorf("apparentTreeSize = %d, %v; want the walk failure and no size", size, err)
+	}
+}
+
+// TestApparentTreeSizeReportsAnUnreadableEntry pins the entry guard: an entry
+// whose size cannot be read fails the measurement instead of being counted as
+// absent, which would understate the tree and let an over-budget root through.
+func TestApparentTreeSizeReportsAnUnreadableEntry(t *testing.T) {
+	root := t.TempDir()
+	sealed := filepath.Join(root, "sealed")
+	createFileOfSize(t, filepath.Join(sealed, "entry"), 4096)
+	// Read-only without search: the walk lists the entry but cannot stat it.
+	lockDirectoryForTest(t, sealed, 0o400)
+
+	if size, err := apparentTreeSize(root); err == nil || size != 0 {
+		t.Errorf("apparentTreeSize = %d, %v; want the unreadable entry reported and no size", size, err)
+	}
+}
+
+// TestSubtractFloorZeroNeverUnderflows pins the floor: a part the whole walk
+// missed subtracts to zero rather than wrapping around.
+func TestSubtractFloorZeroNeverUnderflows(t *testing.T) {
+	if got := subtractFloorZero(10, 20); got != 0 {
+		t.Errorf("subtractFloorZero(10, 20) = %d, want 0", got)
+	}
+	if got := subtractFloorZero(20, 10); got != 10 {
+		t.Errorf("subtractFloorZero(20, 10) = %d, want 10", got)
+	}
+	if got := subtractFloorZero(10, 10); got != 0 {
+		t.Errorf("subtractFloorZero(10, 10) = %d, want 0", got)
+	}
+}
+
+// TestRetainedTreeSizeReportsAnUnmeasurableRoot pins the whole-tree measurement:
+// a root the walk cannot enter has no retained size to compare with the budget.
+func TestRetainedTreeSizeReportsAnUnmeasurableRoot(t *testing.T) {
+	root := t.TempDir()
+	createFileOfSize(t, filepath.Join(root, "projects", "proj-a", "blob.bin"), 4096)
+	sealed := filepath.Join(root, "projects", "proj-b")
+	createFileOfSize(t, filepath.Join(sealed, "blob.bin"), 4096)
+	lockDirectoryForTest(t, sealed, 0o000)
+
+	if size, err := retainedTreeSize(root); err == nil || size != 0 {
+		t.Errorf("retainedTreeSize = %d, %v; want the walk failure and no size", size, err)
+	}
+}
+
+// TestRetainedTreeSizeReportsUnreadableRunHomes pins the run-home derivation: a
+// retained size that cannot enumerate every state home is an error, not a bound
+// computed from a partial set.
+func TestRetainedTreeSizeReportsUnreadableRunHomes(t *testing.T) {
+	root := t.TempDir()
+	createFileOfSize(t, filepath.Join(root, "projects", "proj-a", "blob.bin"), 4096)
+	if err := os.WriteFile(filepath.Join(root, runsDirName), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if size, err := retainedTreeSize(root); err == nil || size != 0 {
+		t.Errorf("retainedTreeSize = %d, %v; want the run-home failure and no size", size, err)
+	}
+}
+
+// TestRetainedTreeSizeReportsAnUnmeasurableCachePath pins that a cache path the
+// walk cannot measure fails the bound instead of subtracting zero.
+func TestRetainedTreeSizeReportsAnUnmeasurableCachePath(t *testing.T) {
+	root := t.TempDir()
+	createFileOfSize(t, filepath.Join(root, "data", "agents-sandbox"), 16)
+	createFileOfSize(t, filepath.Join(root, "projects", "proj-a", "blob.bin"), 4096)
+
+	if size, err := retainedTreeSize(root); err == nil || size != 0 {
+		t.Errorf("retainedTreeSize = %d, %v; want the cache-path failure and no size", size, err)
+	}
+}
+
+// TestResetReusedRootCachesSumsEveryRemovedPath pins the reclaimed total: each
+// removed cache path contributes its own size and the retained data is left out.
+func TestResetReusedRootCachesSumsEveryRemovedPath(t *testing.T) {
+	root := t.TempDir()
+	createFileOfSize(t, filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin"), 4096)
+	createFileOfSize(t, filepath.Join(root, "state", "agents-sandbox", "state.yaml"), 2048)
+	createFileOfSize(
+		t,
+		filepath.Join(root, "runs", "opencode", "state", "agents-sandbox", "proj-a", "state.yaml"),
+		1024,
+	)
+	createFileOfSize(t, filepath.Join(root, "projects", "proj-a", "README.md"), 512)
+
+	recorder := &recordingTB{TB: t}
+	if reclaimed := resetReusedRootCaches(recorder, root); reclaimed != 4096+2048+1024 {
+		t.Errorf("reclaimed = %d, want %d", reclaimed, 4096+2048+1024)
+	}
+	if len(recorder.logs) != 0 {
+		t.Errorf("logs = %q, want none for a fully removable cache", recorder.logs)
+	}
+	if _, err := os.Stat(filepath.Join(root, "projects", "proj-a", "README.md")); err != nil {
+		t.Errorf("retained data was removed: %v", err)
+	}
+}
+
+// TestResetReusedRootCachesReportsUnreadableRunHomes pins the best-effort
+// contract for the run-home derivation: the failure is reported, and the msb home
+// the reset could name is still removed.
+func TestResetReusedRootCachesReportsUnreadableRunHomes(t *testing.T) {
+	root := t.TempDir()
+	createFileOfSize(t, filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin"), 4096)
+	if err := os.WriteFile(filepath.Join(root, runsDirName), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	recorder := &recordingTB{TB: t}
+	if reclaimed := resetReusedRootCaches(recorder, root); reclaimed != 4096 {
+		t.Errorf("reclaimed = %d, want the msb home's 4096 bytes", reclaimed)
+	}
+	if len(recorder.logs) != 1 || !strings.Contains(recorder.logs[0], "read run homes under "+root) {
+		t.Errorf("logs = %q, want one report of the unreadable run homes", recorder.logs)
+	}
+	if _, err := os.Stat(filepath.Join(root, "data", "agents-sandbox", "msb")); !os.IsNotExist(err) {
+		t.Errorf("msb home survived the reset: %v", err)
+	}
+}
+
+// TestResetReusedRootCachesLogsAMeasureAndRemoveFailure pins the best-effort
+// contract: a path that can be neither measured nor removed is reported twice and
+// skipped, and the remaining cache paths still go.
+func TestResetReusedRootCachesLogsAMeasureAndRemoveFailure(t *testing.T) {
+	root := t.TempDir()
+	createFileOfSize(t, filepath.Join(root, "data", "agents-sandbox"), 16)
+	createFileOfSize(t, filepath.Join(root, "state", "agents-sandbox", "state.yaml"), 8)
+	msbHome := MsbHomeUnderRoot(root)
+
+	recorder := &recordingTB{TB: t}
+	if reclaimed := resetReusedRootCaches(recorder, root); reclaimed != 8 {
+		t.Errorf("reclaimed = %d, want the state home's 8 bytes after the skipped cache path", reclaimed)
+	}
+	if len(recorder.logs) != 2 {
+		t.Fatalf("logs = %q, want one measure failure and one remove failure", recorder.logs)
+	}
+	if !strings.Contains(recorder.logs[0], "budget: measure "+msbHome) {
+		t.Errorf("first log = %q, want the failed measurement of %s", recorder.logs[0], msbHome)
+	}
+	if !strings.Contains(recorder.logs[1], "budget: remove "+msbHome) {
+		t.Errorf("second log = %q, want the failed removal of %s", recorder.logs[1], msbHome)
+	}
+	if _, err := os.Stat(filepath.Join(root, "state")); !os.IsNotExist(err) {
+		t.Errorf("state home survived the reset: %v", err)
 	}
 }
 
@@ -182,145 +703,255 @@ case "$1 $2" in
 esac
 `)
 
-	SweepVolumes(t, root, binary, "test")
+	recorder := &recordingTB{TB: t}
+	SweepVolumes(recorder, root, binary, "test")
 
 	if removed := callArgs(readCalls(t, log), "volume remove"); len(removed) != 0 {
 		t.Errorf("removed = %v, want nothing when a state is unreadable", removed)
 	}
+	if len(recorder.logs) != 1 || !strings.Contains(recorder.logs[0], "parse state") {
+		t.Errorf("logs = %q, want one report of the unprovable keep set", recorder.logs)
+	}
 }
 
-// TestSweepSandboxesDestroysProjectAndTaskSandboxes pins that the sweep covers
-// both kinds, including the task sandboxes the default listing suppresses, and
-// reports a clean root only once neither remains.
-func TestSweepSandboxesDestroysProjectAndTaskSandboxes(t *testing.T) {
+// TestSweepVolumesFailsClosedOnUnreadableRunHomes pins the keep set's other
+// source: when the run homes cannot be listed, the sweep cannot prove any volume
+// unreferenced, so it removes none.
+func TestSweepVolumesFailsClosedOnUnreadableRunHomes(t *testing.T) {
 	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, runsDirName), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	log := filepath.Join(t.TempDir(), "calls")
-	removedMarker := filepath.Join(t.TempDir(), "removed")
+	binary := writeFakeLauncher(t, `#!/bin/sh
+printf '%s\n' "$*" >> '`+log+`'
+case "$1 $2" in
+"volume list")
+  printf '[{"name":"vol-orphan"}]\n'
+  ;;
+esac
+`)
+
+	recorder := &recordingTB{TB: t}
+	SweepVolumes(recorder, root, binary, "test")
+
+	if removed := callArgs(readCalls(t, log), "volume remove"); len(removed) != 0 {
+		t.Errorf("removed = %v, want nothing when the run homes are unreadable", removed)
+	}
+	if len(recorder.logs) != 1 || !strings.Contains(recorder.logs[0], "read run homes under "+root) {
+		t.Errorf("logs = %q, want one report of the unreadable run homes", recorder.logs)
+	}
+}
+
+// TestSweepVolumesReportsAListingFailure pins the listing gate: a volume listing
+// that cannot run leaves the sweep nothing to remove, and the child's own failure
+// is what it reports, not a misread of an empty listing.
+func TestSweepVolumesReportsAListingFailure(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "calls")
+	binary := writeFakeLauncher(t, `#!/bin/sh
+printf '%s\n' "$*" >> '`+log+`'
+case "$1 $2" in
+"volume list")
+  printf 'volume-list-broke\n' >&2
+  exit 3
+  ;;
+esac
+`)
+
+	recorder := &recordingTB{TB: t}
+	SweepVolumes(recorder, t.TempDir(), binary, "test")
+
+	if removed := callArgs(readCalls(t, log), "volume remove"); len(removed) != 0 {
+		t.Errorf("removed = %v, want nothing when the listing fails", removed)
+	}
+	if len(recorder.logs) != 1 || !strings.Contains(recorder.logs[0], "volume-list-broke") {
+		t.Errorf("logs = %q, want one report of the failed listing", recorder.logs)
+	}
+}
+
+// TestSweepVolumesReportsASandboxListFailure pins the mounted-volume gate: a
+// sandbox listing that cannot run leaves the sweep unable to prove a volume
+// unmounted, so it removes nothing.
+func TestSweepVolumesReportsASandboxListFailure(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "calls")
+	binary := writeFakeLauncher(t, `#!/bin/sh
+printf '%s\n' "$*" >> '`+log+`'
+case "$1 $2" in
+"volume list")
+  printf '[{"name":"vol-orphan"}]\n'
+  ;;
+"sandbox list")
+  printf 'sandbox-list-broke\n' >&2
+  exit 4
+  ;;
+esac
+`)
+
+	recorder := &recordingTB{TB: t}
+	SweepVolumes(recorder, t.TempDir(), binary, "test")
+
+	if removed := callArgs(readCalls(t, log), "volume remove"); len(removed) != 0 {
+		t.Errorf("removed = %v, want nothing when the sandbox listing fails", removed)
+	}
+	if len(recorder.logs) != 1 || !strings.Contains(recorder.logs[0], "sandbox-list-broke") {
+		t.Errorf("logs = %q, want one report of the failed sandbox listing", recorder.logs)
+	}
+}
+
+// TestSweepVolumesReportsASandboxInspectFailure pins the mount-inspection gate: a
+// sandbox whose mounts cannot be read leaves the sweep unable to prove a volume
+// unmounted, so it removes nothing.
+func TestSweepVolumesReportsASandboxInspectFailure(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "calls")
+	binary := writeFakeLauncher(t, `#!/bin/sh
+printf '%s\n' "$*" >> '`+log+`'
+case "$1 $2" in
+"volume list")
+  printf '[{"name":"vol-orphan"}]\n'
+  ;;
+"sandbox list")
+  printf 'sb-1\n'
+  ;;
+"sandbox inspect")
+  printf 'sandbox-inspect-broke\n' >&2
+  exit 5
+  ;;
+esac
+`)
+
+	recorder := &recordingTB{TB: t}
+	SweepVolumes(recorder, t.TempDir(), binary, "test")
+
+	if removed := callArgs(readCalls(t, log), "volume remove"); len(removed) != 0 {
+		t.Errorf("removed = %v, want nothing when a sandbox inspection fails", removed)
+	}
+	if len(recorder.logs) != 1 || !strings.Contains(recorder.logs[0], "sandbox-inspect-broke") {
+		t.Errorf("logs = %q, want one report of the failed inspection", recorder.logs)
+	}
+}
+
+// TestSweepVolumesLogsARemovalFailureAndContinues pins the per-volume arm: a
+// failed removal is reported with the child's stderr, the volume is not reported
+// as removed, and the sweep goes on to the next one.
+func TestSweepVolumesLogsARemovalFailureAndContinues(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "calls")
 	binary := writeFakeLauncher(t, `#!/bin/sh
 printf '%s\n' "$*" >> '`+log+`'
 case "$*" in
-"sandbox list -q")
-  [ -e '`+removedMarker+`' ] || printf 'project-1\n'
+"volume list --format json")
+  printf '[{"name":"vol-stuck"},{"name":"vol-stale"}]\n'
   ;;
-"sandbox list -q --label org.agents-sandbox.type=task")
-  [ -e '`+removedMarker+`' ] || printf 'task-1\n'
-  ;;
-"sandbox remove --force --yes project-1"|"sandbox remove --force --yes task-1")
-  : > '`+removedMarker+`'
+"volume remove --force --yes vol-stuck")
+  printf 'volume-remove-broke\n' >&2
+  exit 6
   ;;
 esac
 `)
 
-	if clean := SweepSandboxes(t, root, binary, "test"); !clean {
-		t.Error("SweepSandboxes = false, want a clean sweep of both kinds")
-	}
-	calls := readCalls(t, log)
-	if removed := callArgs(calls, "sandbox remove"); !slices.Equal(removed, []string{
-		"--force --yes project-1", "--force --yes task-1",
+	recorder := &recordingTB{TB: t}
+	SweepVolumes(recorder, t.TempDir(), binary, "test")
+
+	if removed := callArgs(readCalls(t, log), "volume remove"); !slices.Equal(removed, []string{
+		"--force --yes vol-stuck", "--force --yes vol-stale",
 	}) {
-		t.Errorf("removed = %v, want project-1 and task-1", removed)
+		t.Errorf("removed = %v, want both volumes attempted", removed)
+	}
+	logs := strings.Join(recorder.logs, "\n")
+	if !strings.Contains(logs, "remove volume vol-stuck") || !strings.Contains(logs, "volume-remove-broke") {
+		t.Errorf("logs = %q, want the failed removal with docker's output", recorder.logs)
+	}
+	if strings.Contains(logs, "removed unreferenced home volume vol-stuck") {
+		t.Errorf("logs = %q, want no removal reported for the failed volume", recorder.logs)
+	}
+	if !strings.Contains(logs, "removed unreferenced home volume vol-stale") {
+		t.Errorf("logs = %q, want the successful removal reported", recorder.logs)
 	}
 }
 
-// TestSweepSandboxesReportsAnUnconfirmedSweep pins the budget reset's gate: a
-// sandbox that survives its removal (or a listing that fails) makes the sweep
-// report the root as not clean.
-func TestSweepSandboxesReportsAnUnconfirmedSweep(t *testing.T) {
-	root := t.TempDir()
+// TestMountedVolumeNamesKeepsOnlyNamedMounts pins the mount filter: a named mount
+// pins its source, a bind mount does not, and an empty source is no volume at all.
+// The bind mount comes first, so skipping the loop's entry cannot stand in for
+// skipping the whole list.
+func TestMountedVolumeNamesKeepsOnlyNamedMounts(t *testing.T) {
 	binary := writeFakeLauncher(t, `#!/bin/sh
-case "$*" in
-"sandbox list -q")
-  printf 'project-1\n'
+case "$1 $2" in
+"sandbox list")
+  printf 'sb-1\n'
+  ;;
+"sandbox inspect")
+  printf '%s\n' '{"mounts":[{"kind":"bind","source":"vol-bind"},{"kind":"named","source":"vol-named"},{"kind":"named","source":""}]}'
   ;;
 esac
-exit 0
 `)
 
-	if clean := SweepSandboxes(t, root, binary, "test"); clean {
-		t.Error("SweepSandboxes = true, want false when a sandbox remains")
+	mounted, err := mountedVolumeNames(t.TempDir(), binary)
+	if err != nil {
+		t.Fatalf("mountedVolumeNames: %v", err)
+	}
+	if want := map[string]struct{}{"vol-named": {}}; !maps.Equal(mounted, want) {
+		t.Errorf("mounted = %v, want %v", mapKeys(mounted), mapKeys(want))
 	}
 }
 
-// TestEnforceDiskBudgetResetsAnOverBudgetReusedRoot pins the reset: over budget,
-// the msb home and every persistent state root are removed together, so no state
-// outlives the volumes it names, while the retained project data stays.
-func TestEnforceDiskBudgetResetsAnOverBudgetReusedRoot(t *testing.T) {
-	t.Setenv(DiskBudgetEnv, "1M")
-	root := t.TempDir()
-	createFileOfSize(t, filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin"), 2<<20)
-	createFileOfSize(t, filepath.Join(root, "runs", "opencode", "state", "agents-sandbox", "proj-a", "state.yaml"), 1)
-	createFileOfSize(t, filepath.Join(root, "state", "agents-sandbox", "state.yaml"), 1)
-	createFileOfSize(t, filepath.Join(root, "projects", "proj-a", "README.md"), 16)
+// TestListVolumeNamesReportsALaunchFailure pins the listing pass-through: a
+// launcher that cannot list volumes is reported with its own stderr, not as a
+// parse failure of an output it never produced.
+func TestListVolumeNamesReportsALaunchFailure(t *testing.T) {
+	binary := writeFakeLauncher(t, `#!/bin/sh
+printf 'volume-list-broke\n' >&2
+exit 3
+`)
 
-	if !EnforceDiskBudget(t, root, true) {
-		t.Fatal("EnforceDiskBudget = false, want an over-budget root reset")
-	}
-
-	for _, removed := range []string{
-		filepath.Join(root, "data", "agents-sandbox", "msb"),
-		filepath.Join(root, "runs", "opencode", "state"),
-		filepath.Join(root, "state"),
-	} {
-		if _, err := os.Stat(removed); !os.IsNotExist(err) {
-			t.Errorf("%s survived the budget reset: %v", removed, err)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(root, "projects", "proj-a", "README.md")); err != nil {
-		t.Errorf("retained project data was removed: %v", err)
+	_, err := listVolumeNames(t.TempDir(), binary)
+	if err == nil || !strings.Contains(err.Error(), "volume-list-broke") {
+		t.Fatalf("listVolumeNames error = %v, want the launcher failure", err)
 	}
 }
 
-// TestEnforceDiskBudgetKeepsARootWhoseRetainedDataIsTooLarge pins the reset's
-// bound: when the data the reset would keep is itself at or over the budget,
-// removing the cache cannot bring the root under it, so nothing is removed.
-func TestEnforceDiskBudgetKeepsARootWhoseRetainedDataIsTooLarge(t *testing.T) {
-	t.Setenv(DiskBudgetEnv, "1M")
-	root := t.TempDir()
-	msbHome := filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin")
-	createFileOfSize(t, msbHome, 1<<20)
-	createFileOfSize(t, filepath.Join(root, "projects", "proj-a", "blob.bin"), 2<<20)
+// TestListVolumeNamesPreservesTheJSONSyntaxCause pins the parse wrap: an
+// unparsable listing carries the syntax error, not just its message.
+func TestListVolumeNamesPreservesTheJSONSyntaxCause(t *testing.T) {
+	binary := writeFakeLauncher(t, `#!/bin/sh
+printf 'not json\n'
+`)
 
-	if EnforceDiskBudget(t, root, true) {
-		t.Error("EnforceDiskBudget = true, want a skip when the retained data alone is over budget")
+	_, err := listVolumeNames(t.TempDir(), binary)
+	if err == nil || !strings.Contains(err.Error(), "parse `volume list --format json`") {
+		t.Fatalf("listVolumeNames error = %v, want the parse failure", err)
 	}
-
-	if _, err := os.Stat(msbHome); err != nil {
-		t.Errorf("msb home was removed although the retained data is over budget: %v", err)
+	if errors.Unwrap(err) == nil {
+		t.Errorf("listVolumeNames error = %v, want the syntax error preserved", err)
 	}
 }
 
-// TestEnforceDiskBudgetSkipsAnUnconfirmedSweep pins that the reset stands down
-// when the start sandbox sweep could not prove the root idle: a killed suite's
-// VM could still be running against the home the reset would delete.
-func TestEnforceDiskBudgetSkipsAnUnconfirmedSweep(t *testing.T) {
-	t.Setenv(DiskBudgetEnv, "1M")
-	root := t.TempDir()
-	msbHome := filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin")
-	createFileOfSize(t, msbHome, 2<<20)
+// TestInspectSandboxMountsReportsALaunchFailure pins the inspection
+// pass-through: a launcher that cannot inspect a sandbox is reported with its own
+// stderr, not as a parse failure of an output it never produced.
+func TestInspectSandboxMountsReportsALaunchFailure(t *testing.T) {
+	binary := writeFakeLauncher(t, `#!/bin/sh
+printf 'sandbox-inspect-broke\n' >&2
+exit 4
+`)
 
-	if EnforceDiskBudget(t, root, false) {
-		t.Error("EnforceDiskBudget = true, want a skip without a confirmed sweep")
-	}
-
-	if _, err := os.Stat(msbHome); err != nil {
-		t.Errorf("msb home was removed without a confirmed sweep: %v", err)
+	_, err := inspectSandboxMounts(t.TempDir(), binary, "sb-1")
+	if err == nil || !strings.Contains(err.Error(), "sandbox-inspect-broke") {
+		t.Fatalf("inspectSandboxMounts error = %v, want the launcher failure", err)
 	}
 }
 
-// TestEnforceDiskBudgetLeavesAnUnderBudgetRoot pins that a root inside its budget
-// is left untouched.
-func TestEnforceDiskBudgetLeavesAnUnderBudgetRoot(t *testing.T) {
-	t.Setenv(DiskBudgetEnv, "2M")
-	root := t.TempDir()
-	msbHome := filepath.Join(root, "data", "agents-sandbox", "msb", "image.bin")
-	createFileOfSize(t, msbHome, 1<<20)
+// TestInspectSandboxMountsPreservesTheJSONSyntaxCause pins the inspection parse
+// wrap: an unparsable inspection carries the syntax error, not just its message.
+func TestInspectSandboxMountsPreservesTheJSONSyntaxCause(t *testing.T) {
+	binary := writeFakeLauncher(t, `#!/bin/sh
+printf 'not json\n'
+`)
 
-	if EnforceDiskBudget(t, root, true) {
-		t.Error("EnforceDiskBudget = true, want an under-budget root left alone")
+	_, err := inspectSandboxMounts(t.TempDir(), binary, "sb-1")
+	if err == nil || !strings.Contains(err.Error(), "parse `sandbox inspect sb-1 --format json`") {
+		t.Fatalf("inspectSandboxMounts error = %v, want the parse failure", err)
 	}
-
-	if _, err := os.Stat(msbHome); err != nil {
-		t.Errorf("msb home was removed from an under-budget root: %v", err)
+	if errors.Unwrap(err) == nil {
+		t.Errorf("inspectSandboxMounts error = %v, want the syntax error preserved", err)
 	}
 }
 

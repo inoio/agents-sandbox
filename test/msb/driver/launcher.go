@@ -510,6 +510,7 @@ var sandboxListingFilters = []string{"", naming.LabelType + "=" + naming.Sandbox
 // listEverySandboxNameWithLog returns every project and task sandbox name,
 // logging a listing failure and reporting it as not listed.
 func listEverySandboxNameWithLog(tb TB, root, binary, when string) ([]string, bool) {
+	// gomutants:disable-next-line STATEMENT_REMOVE reason="Helper only shifts the location a listing failure reports; no behaviour depends on it"
 	tb.Helper()
 
 	names, err := listEverySandboxName(root, binary)
