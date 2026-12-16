@@ -137,9 +137,11 @@ connection the runtime will not inspect; see
 A host in the secret's `host`/`hosts` keeps substitution on a TLS-terminated connection, but only in request headers:
 the launcher enables no body or query substitution, so a placeholder in the request body or the URL query is forwarded
 unchanged even to that host. Outside a header the secret substitutes in, the bytes that travel are the marker, which
-cannot authenticate on its own: the real value stays on the host, and only the proxy turns a placeholder into it, for
-an allowed host. A host that echoes a placeholder back still hands the guest a value the proxy will substitute if the
-guest sends it on in a substituted header to an allowed host, subject to `host`/`hosts` and `header_fields`.
+cannot authenticate on its own: the real value stays on the host until substitution, and only the proxy turns a
+placeholder into it, for an allowed host. A host that echoes a placeholder back still hands the guest a value the proxy
+will substitute if the guest sends it on in a substituted header to an allowed host, subject to `host`/`hosts` and
+`header_fields`. An allowed endpoint that echoes a substituted header back returns the real value to the guest;
+`header_fields` limits which headers the proxy substitutes, not whether the endpoint reflects one of them.
 
 Substitution needs TLS. A plain-HTTP request to an allowed host carries the placeholder forward unsubstituted, so the
 upstream rejects it as a bad credential instead of the launcher blocking the request; make that request use HTTPS. See
@@ -434,5 +436,7 @@ stop the sandbox with `agents-sandbox stop` and start it again. If Copilot still
 is in `/tmp/opencode2-copilot-credential.log` inside the sandbox. The credential is kept in the home volume's database,
 so a **reset** home volume gets it again from the hook on its next start.
 
-The credential holds the placeholder like a provisioned `auth.json` does; the real refresh token never enters the VM
-(see [Placeholders in request bodies](#placeholders-in-request-bodies)).
+When the hook registers the placeholder, the credential holds the placeholder like a provisioned `auth.json` does; the
+real refresh token never enters the VM (see [Placeholders in request bodies](#placeholders-in-request-bodies)). The
+hook leaves an existing Copilot credential unchanged, so a credential created by an earlier in-VM login can still hold
+a real token in the home volume.

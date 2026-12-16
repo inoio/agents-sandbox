@@ -53,7 +53,8 @@ with its own fix:
   `tls-bypass` rule;
 - the credential sits in a header the secret's `header_fields` does not list, so that header is forwarded even on an
   allowed host — add the header to `header_fields`, rather than dropping the key, which substitutes in every header and
-  reopens the reflected-header path `header_fields` closes;
+  reopens reflection of any header. `header_fields` narrows substitution to the headers you list, though an allowed
+  endpoint that echoes a listed header still returns the real value to the guest;
 - the credential does not travel in an HTTP request header. A request body, a URL query, or an upgraded WebSocket's
   frames reach an allowed host unchanged, unless a hostname admission under strict mode denies the connection; a
   non-HTTP protocol is never substituted either. For an HTTP client, move the credential into a header.
