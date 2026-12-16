@@ -82,16 +82,21 @@ never a patch.
   the same PR that introduces or removes a deprecation.
 - Every deprecation has a regression test asserting it still resolves with lower
   precedence and emits one warning. A deprecation whose replacement is not an
-  in-band alias (the `allow_any_host_dangerous` secret field) instead pins that
-  the form still works and warns. A removal is tested too: removed environment
+  in-band alias (the `allow_any_host_dangerous` secret field and the retired
+  `secrets.common.allow-placeholder-for` key) instead pins that the form still
+  resolves and warns. A removal is tested too: removed environment
   variables and config keys fail with the migration error, and a removed Dockerfile
   base is rejected. The remaining flag/env/config/profile
   deprecation coverage lives with the owning unit: the `opencode` (v1) profile is
   asserted by `internal/agent/agent_test.go` and its warning by
   `internal/runoptions/runoptions_test.go`. The `allow_any_host_dangerous` secret
   field is covered by `internal/sandbox/envsecret/secrets_test.go`, which asserts
-  the secret stays provisioned and pins the warning's text. A deprecation without a
-  test is incomplete.
+  the secret stays provisioned and pins the warning's text. The retired
+  `secrets.common.allow-placeholder-for` key is covered by
+  `TestBuildSecretsFromSpecsWarnsForDeprecatedAllowPlaceholderFor` and
+  `TestLoadEnvAndSecretsForwardsEveryPlaceholder` in the same package and by
+  `internal/runoptions/runoptions_test.go`, which pin one warning per run and that
+  the built entries ignore the list. A deprecation without a test is incomplete.
 - The docs `deprecations.md` page mirrors the rules above (works/warns/hides,
   replacement precedence, minimum lifetime, clean-break-vs-shim, no undeprecated
   removals) alongside the register, updated from the register by hand (small,
