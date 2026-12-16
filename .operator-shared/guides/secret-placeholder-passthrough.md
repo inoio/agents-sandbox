@@ -10,7 +10,7 @@ default, or `SecretEnvOptions.Placeholder` when set. The network proxy classifie
 (`SecretEnvOptions`):
 
 - `Allow` — the proxy substitutes the real value and forwards the request, but only on a TLS-terminated connection to
-  that host.
+  that host, and only in request headers: the launcher enables no body or query substitution.
 - everywhere else — the proxy forwards the unchanged placeholder. No host list narrows this: `BuildSecretsFromSpecs`
   gives every entry `AllowPlaceholderFor: ["*"]`.
 
@@ -40,17 +40,19 @@ Because the placeholder is forwarded, a request the proxy does not substitute ca
 upstream, typically with `401`/`403`, or sooner at the connection when strict-hostname mode denies a `tls-bypass`ed
 host that a hostname allow rule admitted. A bypassed host admitted any other way — the `public` profile, or an IP or
 CIDR entry — is relayed un-intercepted, so its request reaches the upstream with the marker and fails there.
-Substitution is off in four cases, each with its own fix:
+Substitution is off in five cases, each with its own fix:
 
 - the host is not in the secret's `Allow` — add it;
 - the connection is not TLS, because the request is plain HTTP — use HTTPS;
 - the host is in `network.tls-bypass`, which skips interception even for a host `Allow` lists — remove the matching
   `tls-bypass` rule;
 - the credential sits in a header the secret's `header_fields` does not list, so that header is forwarded even on an
-  allowed host — add the header to `header_fields`, or drop the key to substitute in every header.
+  allowed host — add the header to `header_fields`, or drop the key to substitute in every header;
+- the credential sits in the request body or the URL query — `BuildSecretsFromSpecs` enables header substitution only,
+  so those locations are forwarded to an allowed host unsubstituted — move the credential into a header.
 
 The bypass rule and its interaction with interception are in
-`specs/network-and-secrets/interception-and-proxy.md`; the user-facing switch table is
+`specs/network-and-secrets/interception-and-proxy.md#strict-hostname-mode`; the user-facing switch table is
 `docs/configuration/networking.md`, "TLS interception and the strict-hostname mode". `docs/troubleshooting.md`
 ("The upstream rejects a secret placeholder") walks the same cases from the user's side.
 
