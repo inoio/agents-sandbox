@@ -92,12 +92,13 @@ never a patch.
   `internal/runoptions/runoptions_test.go`. The `allow_any_host_dangerous` secret
   field is covered by `internal/sandbox/envsecret/secrets_test.go`, which asserts
   the secret stays provisioned and pins the warning's text. The retired
-  `secrets.common.allow-placeholder-for` key is covered by
-  `TestBuildSecretsFromSpecsWarnsForDeprecatedAllowPlaceholderFor` and
-  `TestLoadEnvAndSecretsForwardsEveryPlaceholder` in the same package, which pin one warning per run and that
-  the built entries ignore the list;
-  `TestBuildAllowPlaceholderForFromConfig` in `internal/runoptions/runoptions_test.go` pins only that the list
-  still reaches `RunOptions`. A deprecation without a test is incomplete.
+  `secrets.common.allow-placeholder-for` key is covered in the same package:
+  `TestBuildSecretsFromSpecsWarnsForDeprecatedAllowPlaceholderFor` pins one warning per run and that the built
+  entries ignore the list, and `TestLoadEnvAndSecretsForwardsEveryPlaceholder` pins the passthrough through the
+  loader. `TestBuildAllowPlaceholderForFromConfig` in `internal/runoptions/runoptions_test.go` pins that the list
+  still reaches `RunOptions`, and `internal/viperconfig`'s `TestConfigAllowPlaceholderForFromFile` and
+  `TestConfigAllowPlaceholderForEnvIsIgnored` pin that it resolves from a config file and that its environment
+  variable is ignored. A deprecation without a test is incomplete.
 - The docs `deprecations.md` page mirrors the rules above (works/warns/hides,
   replacement precedence, minimum lifetime, clean-break-vs-shim, no undeprecated
   removals) alongside the register, updated from the register by hand (small,
