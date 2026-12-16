@@ -12,8 +12,8 @@ import (
 
 // TestWaitForChecks drives scripts/wait-for-checks.sh: the bounded wait for a
 // pull request's checks, which re-runs `gh pr checks --watch` after a watch that
-// dies mid-flight and reads the checks once to tell a red result from a failed
-// watch.
+// dies mid-flight and reads the checks once after every watch to reach the
+// verdict itself.
 func TestWaitForChecks(t *testing.T) {
 	t.Parallel()
 

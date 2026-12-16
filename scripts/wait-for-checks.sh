@@ -109,10 +109,12 @@ checks_verdict() {
 started="$(date +%s)"
 attempt=1
 while [[ "$attempt" -le "$max_attempts" ]]; do
-  elapsed=$(( $(date +%s) - started ))
-  if [[ "$elapsed" -ge "$timeout" ]]; then
-    printf 'wait-for-checks: timed out after %ss before every check settled\n' "$timeout" >&2
-    exit 1
+  if [[ "$attempt" -gt 1 ]]; then
+    elapsed=$(( $(date +%s) - started ))
+    if [[ "$elapsed" -ge "$timeout" ]]; then
+      printf 'wait-for-checks: timed out after %ss before every check settled\n' "$timeout" >&2
+      exit 1
+    fi
   fi
   watch_ok=0
   if gh pr checks "$pr" --watch --interval "$interval"; then
