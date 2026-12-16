@@ -71,8 +71,8 @@ of the pinned tag; the tag is the module version `go.mod` pins:
 
 ```console
 version="$(go list -m -f '{{.Version}}' github.com/superradcompany/microsandbox/sdk/go)"
-git clone --depth 1 --branch "$version" --filter=blob:none --sparse https://github.com/superradcompany/microsandbox.git
-git -C microsandbox sparse-checkout set crates/network/lib packages/microsandbox-types/rust/lib
+git clone --depth 1 --branch "$version" --filter=blob:none --sparse https://github.com/superradcompany/microsandbox.git /tmp/microsandbox
+git -C /tmp/microsandbox sparse-checkout set crates/network/lib packages/microsandbox-types/rust/lib
 ```
 
 The sparse set carries the network engine (secret substitution, TLS interception, the egress policy) and the shared

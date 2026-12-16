@@ -294,10 +294,10 @@ A pull request that changes a stated behaviour makes every description of the ol
 claims it invalidates usually sit in files the diff does not touch. Two rules belong to the round, not to the
 implementation agent:
 
-- **Sweep the retired wording.** `rg -F` the old message and phrasing across `docs/`, `.operator-shared/`, and
-  `changelog.d/` — the error string a removed block printed, "is blocked", "unchanged everywhere", a retired
-  key's name — and give every hit a disposition: rewritten, or a reason it still holds. A hit in a file the pull
-  request already edits is a finding, not a pre-existing condition.
+- **Sweep the retired wording.** `rg -F` the old message and phrasing across `docs/`, `README.md`,
+  `.agents/skills/`, `.operator-shared/`, and `changelog.d/` — the error string a removed block printed, "is
+  blocked", "unchanged everywhere", a retired key's name — and give every hit a disposition: rewritten, or a reason
+  it still holds. A hit in a file the pull request already edits is a finding, not a pre-existing condition.
 - **Enumerate from the switch.** Build the new behaviour's case list from the code that implements it (the
   fields it sets, the handler's gates), not from the prose the pull request already carries or the reviewer's
   own summary. An enumeration written from prose inherits its gaps; one written from the switch is exhaustive,

@@ -21,13 +21,13 @@
 #
 # After a successful resolve the script prints the thread's path and the last
 # commit that touched it, so the reply can name the fixing commit rather than the
-# branch head. That commit comes from the current directory's history: run the
-# script from the pull request's own worktree, or it names another checkout's
-# commit.
+# branch head. That commit comes from the current work tree's history, anchored
+# at its top so running from a subdirectory still matches the repository-relative
+# path: run the script from the pull request's own worktree, or it names another
+# checkout's commit.
 #
 # Exit status: 0 on success, 1 when a read fails, the thread belongs elsewhere,
 # a mutation fails, or the owning review cannot be submitted, 2 on a usage error.
-
 
 set -euo pipefail
 
@@ -100,7 +100,7 @@ print_fixing_commit() {
   local commit=""
   printf 'thread: %s\n' "${THREAD_PATH:-an unknown path}"
   if [[ -n "${THREAD_PATH:-}" ]] \
-    && commit="$(git log -1 --format='%h %s' -- "$THREAD_PATH" 2>/dev/null)" \
+    && commit="$(git log -1 --format='%h %s' -- ":(top)$THREAD_PATH" 2>/dev/null)" \
     && [[ -n "$commit" ]]; then
     printf 'fixing commit: %s\n' "$commit"
   else
@@ -213,7 +213,7 @@ case "${1:-}" in
   "") usage_error "--reply or --reply-file is required" ;;
   *) usage_error "unknown option $1; expected --reply or --reply-file" ;;
 esac
-[[ $# -eq 0 ]] || usage_error "unexpected argument $1"
+[[ $# -eq 0 ]] || usage_error "unexpected argument $1; pass only one of --reply or --reply-file"
 [[ "$pr" =~ ^[1-9][0-9]*$ ]] || usage_error "expected a pull request number: $pr"
 [[ -n "$thread" ]] || usage_error "thread id must not be empty"
 resolve_thread "$pr" "$thread" "$reply"

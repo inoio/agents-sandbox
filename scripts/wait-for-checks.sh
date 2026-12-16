@@ -8,10 +8,11 @@
 #
 # `gh pr checks <PR> --watch` blocks until every check reports, but it can also
 # exit mid-flight on a transient API failure while checks are still pending.
-# This wrapper re-runs the watch a bounded number of times. When a watch ends
-# without a verdict it reads the checks once to tell a red result from a failed
-# watch: a `fail` bucket ends the wait as red, an all-green set ends it as pass,
-# and a set that still has a pending check retries.
+# This wrapper re-runs the watch a bounded number of times. After each watch it
+# reads the checks once to reach the verdict itself: a `fail` or `cancel` bucket
+# ends the wait as red, a non-empty set whose buckets are all `pass` or
+# `skipping` ends it as pass, a pending check retries, and an empty array,
+# unrecognized bucket, or failed read is an error that retries.
 #
 # The timeout is checked between attempts, so one watch may run past it.
 #
@@ -71,18 +72,26 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 # checks_verdict prints pass, fail, pending, or error for the checks a plain read
-# reports. The read is the arbiter after a watch that ended without a verdict.
+# reports. `pass` needs a non-empty array of recognized buckets, all `pass` or
+# `skipping`; `cancel` is red like `fail`; a pending bucket retries; anything
+# else is `error`.
 checks_verdict() {
   local read_out=""
   if ! read_out="$(gh pr checks "$pr" --json name,bucket 2>/dev/null)"; then
     printf 'error'
     return 0
   fi
-  if ! jq -e . >/dev/null 2>&1 <<<"$read_out"; then
+  if ! jq -e '
+    type == "array"
+    and all(.[];
+      type == "object"
+      and (.bucket == "pass" or .bucket == "fail" or .bucket == "pending"
+        or .bucket == "skipping" or .bucket == "cancel"))
+  ' >/dev/null 2>&1 <<<"$read_out"; then
     printf 'error'
     return 0
   fi
-  if jq -e 'any(.[]; .bucket == "fail")' >/dev/null 2>&1 <<<"$read_out"; then
+  if jq -e 'any(.[]; .bucket == "fail" or .bucket == "cancel")' >/dev/null 2>&1 <<<"$read_out"; then
     printf 'fail'
     return 0
   fi
@@ -90,7 +99,11 @@ checks_verdict() {
     printf 'pending'
     return 0
   fi
-  printf 'pass'
+  if jq -e 'length > 0' >/dev/null 2>&1 <<<"$read_out"; then
+    printf 'pass'
+    return 0
+  fi
+  printf 'error'
 }
 
 started="$(date +%s)"
@@ -101,14 +114,18 @@ while [[ "$attempt" -le "$max_attempts" ]]; do
     printf 'wait-for-checks: timed out after %ss before every check settled\n' "$timeout" >&2
     exit 1
   fi
+  watch_ok=0
   if gh pr checks "$pr" --watch --interval "$interval"; then
-    printf 'checks: all pass\n'
-    exit 0
+    watch_ok=1
   fi
   verdict="$(checks_verdict)"
   case "$verdict" in
     pass)
-      printf 'checks: all pass (the watch ended without a verdict; the checks report none pending or failed)\n'
+      if (( watch_ok )); then
+        printf 'checks: all pass\n'
+      else
+        printf 'checks: all pass (the watch ended without a verdict; the checks report none pending, canceled, or failed)\n'
+      fi
       exit 0
       ;;
     fail)
@@ -116,8 +133,12 @@ while [[ "$attempt" -le "$max_attempts" ]]; do
       exit 1
       ;;
   esac
-  printf 'wait-for-checks: attempt %d/%d did not settle (checks %s); retrying\n' \
-    "$attempt" "$max_attempts" "$verdict" >&2
+  if (( watch_ok )); then
+    printf 'wait-for-checks: the watch reported success but the checks report %s; retrying\n' "$verdict" >&2
+  else
+    printf 'wait-for-checks: attempt %d/%d did not settle (checks %s); retrying\n' \
+      "$attempt" "$max_attempts" "$verdict" >&2
+  fi
   attempt=$((attempt + 1))
 done
 
