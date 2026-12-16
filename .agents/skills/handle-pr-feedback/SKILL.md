@@ -15,7 +15,7 @@ Read every PR's state into a file, not a truncated table: `scripts/pr-review-sta
 
 A non-trivial PR with no review at its current content is the first gap, and `scripts/pr-review-gate.sh <PR>` names the action that closes it: request a hosted review per the guide, or post a delegated record. The request can be in flight while the checks run, so start it before waiting on the check watch rather than after it.
 
-Wait for the checks to settle with `scripts/wait-for-checks.sh <PR>`: it runs `gh pr checks <PR> --watch`, which blocks until every check reports and prints the final table, and retries the watch when it dies mid-flight on a transient API failure. Don't poll `gh pr checks` behind `sleep`s: it burns turns and can read a still-pending state.
+Wait for the checks to settle with `scripts/wait-for-checks.sh <PR> <HEAD_SHA>`: it runs `gh pr checks <PR> --watch`, which blocks until every check reports and prints the final table, and retries the watch when it dies mid-flight on a transient API failure. It binds the verdict to the pushed commit's SHA, refusing a lagging `headRefOid` and stopping if the head moves during the wait, and prints the bound head on success. Don't poll `gh pr checks` behind `sleep`s: it burns turns and can read a still-pending state.
 
 Await a review round the same way with `scripts/wait-for-review.sh <PR> <sha>`, never a sleep loop: exit 0 means the gate reported a review of the content (`pass (...)`, or a `fail (unresolved-threads|hosted-review-required)`, whose clauses fire only after it found one), or that the PR passed trivially and needs no review, and the printed verdict and thread count are what remains to handle; only a failing verdict carries a `next:` line. The other exits are 3 when the head moved, 4 on a rate-limit notice for this round, 5 when waiting cannot fix the gate (a usage error, or three consecutive `review-read-failed`), and 1 on timeout.
 
@@ -32,8 +32,8 @@ The sources, the request order, the records to post, and the freshness rule are 
 delegated or Greptile record with `scripts/pr-review-record.sh <n> delegated|greptile <sha> --body-file
 <file>`: it adds the marker and refuses a stale head or a pending review. Request a
 round on a settled head, reply on each addressed thread with the fixing commit or test, and resolve it
-with `scripts/pr-review-resolve.sh <PR> <THREAD_ID> --reply-file <file>`: it posts the reply, submits a
-PENDING review that would otherwise hide the reply, resolves the thread, and prints the thread's path with
+with `scripts/pr-review-resolve.sh <PR> <THREAD_ID> --reply-file <file>`: it posts the reply, resolves
+the thread, submits the PENDING review that would otherwise hide the reply, and prints the thread's path with
 the last commit that touched it. To name that commit in the reply itself, run the same script with
 `--print-fixing-commit` first: it only reads the thread and prints the path and commit, so the reply file
 can quote them before `--reply-file` posts it. Check that commit's diff contains the fix before quoting

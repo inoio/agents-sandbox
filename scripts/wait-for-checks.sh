@@ -4,7 +4,7 @@
 # across a transient failure.
 #
 # Usage:
-#   wait-for-checks.sh <PR> [--timeout <SECONDS>] [--interval <SECONDS>]
+#   wait-for-checks.sh <PR> <HEAD_SHA> [--timeout <SECONDS>] [--interval <SECONDS>]
 #
 # `gh pr checks <PR> --watch` blocks until every check reports, but it can also
 # exit mid-flight on a transient API failure while checks are still pending.
@@ -16,14 +16,16 @@
 # both the polling interval passed to `gh` and the delay between failed attempts,
 # capped by the time left before `--timeout`.
 #
-# The PR head is read before the first attempt and after every watch-and-read.
-# If the head moved during the wait, the script stops and reports it so a verdict
-# is never accepted for a revision other than the one it names.
+# HEAD_SHA is the pushed commit being checked. The PR head is compared with it
+# before the first watch and after every watch-and-read, so a lagging headRefOid
+# or a head that moves during the wait is refused rather than certified. The
+# success line names the bound head.
 #
 # The timeout is checked between attempts, so one watch may run past it.
 #
-# Exit status: 0 when every check passes; 1 when a check failed, or the wait ran
-# out of attempts or time; 2 on a usage error.
+# Exit status: 0 when every check passes at HEAD_SHA; 1 when a check failed, the
+# head could not be read or did not match HEAD_SHA, or the wait ran out of
+# attempts or time; 2 on a usage error.
 
 set -euo pipefail
 
@@ -42,6 +44,7 @@ usage_error() {
 }
 
 pr=""
+head_sha=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --timeout)
@@ -62,14 +65,21 @@ while [[ $# -gt 0 ]]; do
       usage_error "unknown option $1"
       ;;
     *)
-      [[ -z "$pr" ]] || usage_error "expected one pull request number"
-      pr="$1"
+      if [[ -z "$pr" ]]; then
+        pr="$1"
+      elif [[ -z "$head_sha" ]]; then
+        head_sha="$1"
+      else
+        usage_error "expected a pull request number and head SHA"
+      fi
       ;;
   esac
   shift
 done
 
 [[ "$pr" =~ ^[1-9][0-9]*$ ]] || usage_error "expected a pull request number, not '$pr'"
+[[ "$head_sha" =~ ^[0-9a-fA-F]{40}$ ]] || usage_error "expected a 40-character hex head SHA, not '$head_sha'"
+head_sha="$(printf '%s' "$head_sha" | tr '[:upper:]' '[:lower:]')"
 [[ "$timeout_seconds" =~ ^[1-9][0-9]*$ ]] || usage_error "--timeout must be a positive number of seconds"
 [[ "$interval" =~ ^[1-9][0-9]*$ ]] || usage_error "--interval must be a positive number of seconds"
 if ! command -v jq >/dev/null 2>&1; then
@@ -112,14 +122,20 @@ checks_verdict() {
   printf 'error'
 }
 
-expected_head=""
-if ! expected_head="$(gh pr view "$pr" --json headRefOid --jq .headRefOid 2>/dev/null)"; then
+expected_head="$head_sha"
+head_before=""
+if ! head_before="$(gh pr view "$pr" --json headRefOid --jq .headRefOid 2>/dev/null)"; then
   printf 'wait-for-checks: could not read the head of PR #%s\n' "$pr" >&2
   exit 1
 fi
-expected_head="${expected_head//[$'\r\n']/}"
-if [[ -z "$expected_head" ]]; then
+head_before="${head_before//[$'\r\n']/}"
+if [[ -z "$head_before" ]]; then
   printf 'wait-for-checks: could not read the head of PR #%s\n' "$pr" >&2
+  exit 1
+fi
+if [[ "$head_before" != "$expected_head" ]]; then
+  printf 'wait-for-checks: PR #%s head is %s, not %s; wait for the push to be visible\n' \
+    "$pr" "$head_before" "$expected_head" >&2
   exit 1
 fi
 
@@ -156,36 +172,41 @@ while [[ "$attempt" -le "$max_attempts" ]]; do
   case "$verdict" in
     pass)
       if (( watch_ok )); then
-        printf 'checks: all pass\n'
+        printf 'checks: all pass at %s\n' "$expected_head"
       else
-        printf 'checks: all pass (the watch ended without a verdict; the checks report none pending, canceled, or failed)\n'
+        printf 'checks: all pass at %s (the watch ended without a verdict; the checks report none pending, canceled, or failed)\n' "$expected_head"
       fi
       exit 0
       ;;
     fail)
-      printf 'wait-for-checks: a check failed\n' >&2
+      printf 'wait-for-checks: a check failed at %s\n' "$expected_head" >&2
       exit 1
       ;;
   esac
+  elapsed=$(( $(date +%s) - started ))
+  if [[ "$attempt" -ge "$max_attempts" ]]; then
+    if [[ "$elapsed" -ge "$timeout_seconds" ]]; then
+      printf 'wait-for-checks: timed out after %ss before every check settled\n' "$timeout_seconds" >&2
+      exit 1
+    fi
+    break
+  fi
+  remaining=$(( timeout_seconds - elapsed ))
+  if [[ "$remaining" -le 0 ]]; then
+    printf 'wait-for-checks: timed out after %ss before every check settled\n' "$timeout_seconds" >&2
+    exit 1
+  fi
   if (( watch_ok )); then
     printf 'wait-for-checks: the watch reported success but the checks report %s; retrying\n' "$verdict" >&2
   else
     printf 'wait-for-checks: attempt %d/%d did not settle (checks %s); retrying\n' \
       "$attempt" "$max_attempts" "$verdict" >&2
   fi
-  if [[ "$attempt" -lt "$max_attempts" ]]; then
-    elapsed=$(( $(date +%s) - started ))
-    remaining=$(( timeout_seconds - elapsed ))
-    if [[ "$remaining" -le 0 ]]; then
-      printf 'wait-for-checks: timed out after %ss before every check settled\n' "$timeout_seconds" >&2
-      exit 1
-    fi
-    retry_delay="$interval"
-    if [[ "$interval" -gt "$remaining" ]]; then
-      retry_delay="$remaining"
-    fi
-    sleep "$retry_delay"
+  retry_delay="$interval"
+  if [[ "$interval" -gt "$remaining" ]]; then
+    retry_delay="$remaining"
   fi
+  sleep "$retry_delay"
   attempt=$((attempt + 1))
 done
 
