@@ -34,6 +34,7 @@ This list is the current register. It is also recorded in the `Deprecated` secti
 |---|---|---|
 | `opencode` (v1) agent profile | `opencode2` | 0.9.0 |
 | `allow_any_host_dangerous` secret field | list `host`/`hosts` explicitly, then remove the field (`config harden` rewrites a per-slug or project secret that declares hosts; a generic-user-scope, hostless, or empty-valued secret is reported, as is a project secret whose custom `placeholder` an agent config already references — update that reference and remove the field by hand) | 0.10.0 |
+| `secrets.common.allow-placeholder-for` config key | none — every secret forwards its placeholder unchanged now, so the key is a no-op | 0.10.0 |
 
 The removal column is an **eligibility floor, not a promise**: a removed form only disappears in a minor release, never a
 patch.

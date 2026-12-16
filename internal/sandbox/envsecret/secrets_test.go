@@ -584,93 +584,52 @@ func TestBuildSecretsFromSpecsOnlySingleHost(t *testing.T) {
 	}
 }
 
-func TestBuildSecretsFromSpecsAppliesAllowPlaceholderFor(t *testing.T) {
+// TestBuildSecretsFromSpecsForwardsEverySecretPlaceholder pins the blanket
+// placeholder passthrough: every secret accepts its unchanged placeholder on
+// every host it does not substitute for, so a placeholder quoted into an agent
+// transcript cannot block the model request.
+func TestBuildSecretsFromSpecsForwardsEverySecretPlaceholder(t *testing.T) {
 	testUI := termiotest.NewTestMock(t)
-	in := map[string]SecretSpec{"K": {Value: "v", Hosts: []string{"git.example"}}}
-	secrets := BuildSecretsFromSpecs(in, []string{"model.example"}, &testUI)
-	if len(secrets) != 1 {
-		t.Fatalf("expected 1 secret, got %d", len(secrets))
+	in := map[string]SecretSpec{
+		"SCOPED":   {Value: "v", Host: "git.example"},
+		"ANY_HOST": {Value: "w", AllowAnyHostDangerous: true},
 	}
-	if !slices.Equal(secrets[0].Passthrough, []string{"model.example"}) {
-		t.Errorf("Passthrough = %v, want [model.example]", secrets[0].Passthrough)
-	}
-}
-
-// TestBuildSecretsFromSpecsAllowPlaceholderForExcludesAllowedHost pins that a
-// host a secret already allows keeps substitution: it must not also be a
-// placeholder-passthrough host, because the runtime rejects a host listed in
-// both.
-func TestBuildSecretsFromSpecsAllowPlaceholderForExcludesAllowedHost(t *testing.T) {
-	testUI := termiotest.NewTestMock(t)
-	in := map[string]SecretSpec{"K": {Value: "v", Hosts: []string{"model.example"}}}
-	secrets := BuildSecretsFromSpecs(in, []string{"model.example"}, &testUI)
-	if len(secrets) != 1 {
-		t.Fatalf("expected 1 secret, got %d", len(secrets))
-	}
-	if len(secrets[0].Passthrough) != 0 {
-		t.Errorf("Passthrough = %v, want empty (host is already allowed)", secrets[0].Passthrough)
-	}
-}
-
-// TestBuildSecretsFromSpecsAllowPlaceholderForContinuesPastSkippedHost pins
-// that a skipped host earlier in the list does not stop the scan: the allowed
-// host is excluded with continue, and the later passthrough host must survive.
-// A break would stop at the first host and drop every host after it.
-func TestBuildSecretsFromSpecsAllowPlaceholderForContinuesPastSkippedHost(t *testing.T) {
-	testUI := termiotest.NewTestMock(t)
-	in := map[string]SecretSpec{"K": {Value: "v", Hosts: []string{"git.example"}}}
-	secrets := BuildSecretsFromSpecs(in, []string{"git.example", "model.example"}, &testUI)
-	if len(secrets) != 1 {
-		t.Fatalf("expected 1 secret, got %d", len(secrets))
-	}
-	if !slices.Equal(secrets[0].Passthrough, []string{"model.example"}) {
-		t.Errorf(
-			"Passthrough = %v, want [model.example] (the allowed host is skipped, not a loop stop)",
-			secrets[0].Passthrough,
-		)
-	}
-}
-
-// TestBuildSecretsFromSpecsAllowPlaceholderForSkipsAllowAnyHostSecret pins that
-// a secret allowing every host (Allow ["*"]) gets no placeholder passthrough:
-// it already substitutes everywhere, and the runtime rejects the combination.
-func TestBuildSecretsFromSpecsAllowPlaceholderForSkipsAllowAnyHostSecret(t *testing.T) {
-	testUI := termiotest.NewTestMock(t)
-	in := map[string]SecretSpec{"K": {Value: "v", AllowAnyHostDangerous: true}}
-	secrets := BuildSecretsFromSpecs(in, []string{"model.example"}, &testUI)
-	if len(secrets) != 1 {
-		t.Fatalf("expected 1 secret, got %d", len(secrets))
-	}
-	if len(secrets[0].Passthrough) != 0 {
-		t.Errorf("Passthrough = %v, want empty for an allow-any-host secret", secrets[0].Passthrough)
-	}
-}
-
-func TestBuildSecretsFromSpecsEmptyAllowPlaceholderForLeavesPassthroughNil(t *testing.T) {
-	testUI := termiotest.NewTestMock(t)
-	in := map[string]SecretSpec{"K": {Value: "v", Hosts: []string{"git.example"}}}
 	secrets := BuildSecretsFromSpecs(in, nil, &testUI)
-	if len(secrets) != 1 {
-		t.Fatalf("expected 1 secret, got %d", len(secrets))
+	if len(secrets) != 2 {
+		t.Fatalf("expected 2 secrets, got %d", len(secrets))
 	}
-	if secrets[0].Passthrough != nil {
-		t.Errorf("Passthrough = %v, want nil so the fingerprint does not flip", secrets[0].Passthrough)
+	for _, secret := range secrets {
+		if !slices.Equal(secret.Passthrough, []string{"*"}) {
+			t.Errorf("%s Passthrough = %v, want [*]", secret.EnvVar, secret.Passthrough)
+		}
 	}
 }
 
-// TestBuildSecretsFromSpecsAllowPlaceholderForDedupesAndSorts pins that the
-// placeholder-passthrough hosts are deduplicated and sorted, so the same config
-// with reordered entries yields an identical entry (and an identical
-// fingerprint).
-func TestBuildSecretsFromSpecsAllowPlaceholderForDedupesAndSorts(t *testing.T) {
+// TestBuildSecretsFromSpecsWarnsForDeprecatedAllowPlaceholderFor pins that the
+// retired secrets.common.allow-placeholder-for key still builds and warns once
+// per run: its host list is subsumed by the blanket passthrough.
+func TestBuildSecretsFromSpecsWarnsForDeprecatedAllowPlaceholderFor(t *testing.T) {
 	testUI := termiotest.NewTestMock(t)
-	in := map[string]SecretSpec{"K": {Value: "v", Hosts: []string{"git.example"}}}
-	secrets := BuildSecretsFromSpecs(in, []string{"b.example", "a.example", "b.example"}, &testUI)
-	if len(secrets) != 1 {
-		t.Fatalf("expected 1 secret, got %d", len(secrets))
+	in := map[string]SecretSpec{
+		"FIRST":  {Value: "a", Host: "a.example"},
+		"SECOND": {Value: "b", Host: "b.example"},
 	}
-	if !slices.Equal(secrets[0].Passthrough, []string{"a.example", "b.example"}) {
-		t.Errorf("Passthrough = %v, want [a.example b.example]", secrets[0].Passthrough)
+	secrets := BuildSecretsFromSpecs(in, []string{"model.example"}, &testUI)
+	if len(secrets) != 2 {
+		t.Fatalf("expected 2 secrets, got %d", len(secrets))
+	}
+	for _, secret := range secrets {
+		if !slices.Equal(secret.Passthrough, []string{"*"}) {
+			t.Errorf("%s Passthrough = %v, want [*]", secret.EnvVar, secret.Passthrough)
+		}
+	}
+	warnings := strings.Join(testUI.WarnCalls, "\n")
+	if !strings.Contains(warnings, "secrets.common.allow-placeholder-for") ||
+		!strings.Contains(warnings, "deprecated") {
+		t.Errorf("warnings = %q, want the key's deprecation warning", warnings)
+	}
+	if got := strings.Count(warnings, "secrets.common.allow-placeholder-for"); got != 1 {
+		t.Errorf("the deprecation warning appeared %d times, want once per run", got)
 	}
 }
 

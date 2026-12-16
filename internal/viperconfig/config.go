@@ -130,10 +130,10 @@ type Secrets struct {
 //
 //exhaustruct:ignore
 type SecretCommon struct {
-	// AllowPlaceholderFor lists hosts that may receive any secret's placeholder
-	// unchanged (the allow-placeholder-for key). It is config-file-only: no env
-	// var and no flag, so an LLM model host is trusted deliberately. A host a
-	// secret already allows keeps substitution (see docs/configuration/secrets.md).
+	// AllowPlaceholderFor is the retired allow-placeholder-for key: every secret
+	// now forwards its placeholder unchanged everywhere, so the value only
+	// drives a deprecation warning. It stays config-file-only (no env var, no
+	// flag) until its removal (see docs/deprecations.md).
 	AllowPlaceholderFor []string `mapstructure:"allow-placeholder-for" env:"-"`
 }
 

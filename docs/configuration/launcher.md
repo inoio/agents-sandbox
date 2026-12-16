@@ -169,7 +169,6 @@ Configuration is resolved in this order (later entries override earlier ones):
 | `network.observe.skip-upstream-verify` | —                 | `AGENTS_SANDBOX_NETWORK_OBSERVE_SKIP_UPSTREAM_VERIFY`           | Skip upstream TLS certificate verification in the learn-mode observation proxy (default: false; launcher-side, not part of the VM fingerprint; see [Networking]({% link configuration/networking.md %}#observation-channel))                              |
 | `ports`                         | `--port` / `-p`       | `AGENTS_SANDBOX_PORTS`                                           | Publish VM ports on the host loopback: `<port>` or `<host>:<guest>` (TCP only). Empty by default; applied at VM creation, a change triggers recreation (see [Networking]({% link configuration/networking.md %}#published-ports))                                                          |
 | `mounts`                        | —                        | —                                                               | Additional host directories mounted into the VM (config-file only; see [Host mounts]({% link configuration/mounts.md %}))                                                                                                                               |
-| `secrets.common.allow-placeholder-for` | —                  | —                                                               | Hosts that may receive any secret's placeholder unchanged (config-file only; see [Secrets]({% link configuration/secrets.md %}#placeholders-in-request-bodies))                                                                                           |
 | `agent`                         | `--agent`                | `AGENTS_SANDBOX_AGENT`                                          | Agent profile name to run, build, and provision (default `opencode2`, see [Agent configuration]({% link configuration/agent.md %}))                                                                                                        |
 | `provision-host-config`         | —                        | `AGENTS_SANDBOX_PROVISION_HOST_CONFIG`                          | Copy the agent's host config + credentials into the VM (default: false; set true to opt in, see [Drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in))                                               |
 | `open-links`                    | `--open-links`           | `AGENTS_SANDBOX_OPEN_LINKS`                                     | Open links from the VM (`xdg-open`) in the host's browser (default: true; set false to turn it off, see [Opening links]({% link configuration/opening-links.md %}))                                                                                     |
@@ -192,11 +191,9 @@ Configuration is resolved in this order (later entries override earlier ones):
 | `notify` (override)              | `--notify`               | `AGENTS_SANDBOX_NOTIFY`                                         | Override the notify mode for one invocation: `on`, `off`, `desktop`, or `audio` (see [Notifications]({% link configuration/notifications.md %}))                                                                                                        |
 
 Every field in this table can also be set with its environment variable, except the config-file-only list and map
-fields (`network.egress-allow`, `network.egress-deny`, `network.tls-bypass`, `agents.<agent>.network`,
-`allow-placeholder-for`, and `mounts`)
-and the CLI-only `network.proxy (override)` row. Env vars take precedence over config files
-but lose to an explicitly passed CLI flag. The prefix is `AGENTS_SANDBOX_`; dashes and dots in the field name become
-underscores.
+fields (`network.egress-allow`, `network.egress-deny`, `network.tls-bypass`, `agents.<agent>.network`, and `mounts`)
+and the CLI-only `network.proxy (override)` row. Env vars take precedence over config files but lose to an explicitly
+passed CLI flag. The prefix is `AGENTS_SANDBOX_`; dashes and dots in the field name become underscores.
 
 The environment-variable prefix is `AGENTS_SANDBOX_`; dashes and dots in the field name become
 underscores. This is the only prefix: the pre-rename prefix was removed in 0.8.0.

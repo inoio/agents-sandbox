@@ -10,8 +10,8 @@ nav_order: 20
 
 Secrets are environment variables whose real values stay on the host and are delivered through microsandbox's secret
 mechanism. The VM receives a placeholder, not the real value. The network proxy replaces that placeholder only when a
-request is sent to an allowed host over a TLS-terminated connection; a plain-HTTP request to an allowed host is blocked
-rather than substituted.
+request is sent to an allowed host over a TLS-terminated connection; a plain-HTTP request to an allowed host carries the
+placeholder forward unsubstituted.
 
 This is different from an ordinary entry in `env`: values from `env` are copied into the VM as normal environment
 variables. Put credentials in `env.secret` or `env.secret.yaml`, never in `env`.
@@ -127,40 +127,19 @@ For example, the guest value of `GITHUB_TOKEN` is `$MSB_GITHUB_TOKEN`.
 
 ## Placeholders in request bodies
 
-The proxy blocks a placeholder that reaches a host the secret neither allows nor passes through. That is fatal when
-the placeholder travels in a request the agent does not control. A coding agent sends its whole conversation as the
-completion request body, so once a placeholder enters the transcript — a tool that prints the environment, for
-example — every later completion request is blocked and the session cannot continue.
+The proxy forwards a secret's placeholder unchanged to every host the secret does not substitute for; it never blocks
+one. A coding agent sends its whole conversation — system prompt, history, and tool output — as the completion request
+body, so a placeholder quoted into the transcript (an `env` dump, for example) would otherwise make every later
+completion request fail. A placeholder is a marker, not the credential.
 
-Substitution only happens on a TLS-terminated connection: the proxy rewrites a placeholder on an HTTPS request to a
-host in the secret's `host`/`hosts`, and blocks the same request over plain HTTP (`Request blocked by secret policy.`)
-even though the host is allowed.
+A host in the secret's `host`/`hosts` keeps substitution on a TLS-terminated connection. Everywhere else the bytes
+that travel are the marker, which cannot authenticate on its own: the real value stays on the host, and only the proxy
+turns a placeholder into it, for an allowed host. A host that echoes a placeholder back still hands the guest a value
+the proxy will substitute if the guest sends it on to an allowed host, subject to `host`/`hosts` and `header_fields`.
 
-`secrets.common.allow-placeholder-for` lists the hosts that may receive **any** secret's placeholder unchanged. Set it
-to the agent's model endpoint:
-
-```yaml
-# ~/.config/agents-sandbox/config.yaml
-secrets:
-  common:
-    allow-placeholder-for:
-      - model.example.com
-```
-
-The key is config-file-only: it has no environment variable and no CLI flag, so trusting a host with placeholders is
-a deliberate edit. A forwarded placeholder does not contain the credential — the real value stays on the host, and the
-proxy rewrites a placeholder to the real value only for a host in the secret's `host`/`hosts`. It is still a
-capability, though: an allowed host that echoes the placeholder back hands the guest a value the proxy will substitute
-if the guest later sends it on to that host.
-
-A host cannot be both substituted for and placeholder-passthrough. Two rules keep the lists disjoint:
-
-- A host a secret already lists in `host`/`hosts` keeps substitution and is dropped from that secret's passthrough
-  hosts. The credential that authenticates to the model host is unaffected.
-- A secret with `allow_any_host_dangerous: true` and no explicit `host` or `hosts` substitutes for every host, so it
-  gets no placeholder-passthrough hosts.
-
-Changing this key changes the VM's secret fingerprint, so the next run recreates the project VM once.
+Substitution needs TLS. A plain-HTTP request to an allowed host carries the placeholder forward unsubstituted, so the
+upstream rejects it as a bad credential instead of the launcher blocking the request; make that request use HTTPS. See
+[Troubleshooting]({% link troubleshooting.md %}#the-upstream-rejects-a-secret-placeholder).
 
 ## Header substitution scope
 
@@ -347,11 +326,10 @@ network:
     - .example.ghe.com
 ```
 
-If a secret's hosts do not match the endpoint OpenCode calls, or OpenCode calls an allowed host over plain HTTP, the
-request fails with `Forbidden: Request blocked by secret policy.` The proxy refuses to forward a placeholder to a host
-the secret is not allowed for, and it substitutes a placeholder only on a TLS-terminated connection, so a plain-HTTP
-request to an allowed host is blocked too. For the first cause, add the host from the failing request to the secret's
-`hosts`; for the second, make the request use HTTPS.
+If a secret's hosts do not match the endpoint OpenCode calls, the proxy does not substitute, so the endpoint receives
+the placeholder instead of the credential and rejects the request. Add the host from the failing request to the
+secret's `hosts`. A plain-HTTP request to an allowed host is not substituted either, because substitution needs a
+TLS-terminated connection; make the request use HTTPS.
 
 Use `agents-sandbox config home` to verify the `home:` mapping. `agents-sandbox config agent` shows the agent mirror and
 drop-in candidates, but does not show `home:` mappings or files already present in the persistent home volume.
@@ -445,6 +423,5 @@ stop the sandbox with `agents-sandbox stop` and start it again. If Copilot still
 is in `/tmp/opencode2-copilot-credential.log` inside the sandbox. The credential is kept in the home volume's database,
 so a **reset** home volume gets it again from the hook on its next start.
 
-The credential holds the placeholder like a provisioned `auth.json` does, and the same caution applies: if the agent
-reads it into a conversation, the placeholder is in the transcript (see
-[Placeholders in request bodies](#placeholders-in-request-bodies)).
+The credential holds the placeholder like a provisioned `auth.json` does; the real refresh token never enters the VM
+(see [Placeholders in request bodies](#placeholders-in-request-bodies)).

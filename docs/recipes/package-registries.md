@@ -220,10 +220,9 @@ starts, so the tool sees `NPM_TOKEN` (holding the placeholder) without extra set
   [Forbidden: Request blocked by network policy]({% link troubleshooting.md %}#forbidden-request-blocked-by-network-policy).
 - A name fails to resolve under `profile: none`: an allow entry is also the DNS allow list, so add the host rather
   than a DNS server.
-- The registry returns `401` or `403`, and the error names `Request blocked by secret policy`: the placeholder reached a
-  host the secret does not list, or the tool used plain HTTP. Add the host the tool actually calls to `hosts`, and use
-  HTTPS; see
-  [Forbidden: Request blocked by secret policy]({% link troubleshooting.md %}#forbidden-request-blocked-by-secret-policy).
+- The registry rejects the credential: the placeholder reached a host the secret does not list, or the tool used plain
+  HTTP, so it was not substituted. Add the host the tool actually calls to `hosts`, and use HTTPS; see
+  [The upstream rejects a secret placeholder]({% link troubleshooting.md %}#the-upstream-rejects-a-secret-placeholder).
 - Java fails with `PKIX path building failed` or
   `SunCertPathBuilderException: unable to find valid certification path to requested target`: interception is on
   (`intercept-tls: on` or a configured secret), and the JDK does not read the system trust store. Import the CA with

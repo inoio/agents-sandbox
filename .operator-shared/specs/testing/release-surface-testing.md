@@ -233,22 +233,23 @@ Proves #604/#608/#229: a changed project config is shown, approved once, and enf
 
 ## Task 4 [I]: Secrets
 
-Proves placeholder substitution, `hosts` scoping, `header_fields`, and `allow-placeholder-for`. Shapes:
+Proves placeholder substitution, `hosts` scoping, `header_fields`, and the blanket placeholder passthrough. Shapes:
 `docs/configuration/secrets.md`.
 
 - [ ] **Step 1: Seed secrets.** In `.agents-sandbox/env.secret.yaml`: `DEMO_KEY: {value: sk-demo, host: example.com,
-  header_fields: [authorization]}`; an entry with no hosts (expect a drop-with-warning). Top-level
-  `secrets.common.allow-placeholder-for: [model.example.com]`.
+  header_fields: [authorization]}`; an entry with no hosts (expect a drop-with-warning).
 - [ ] **Step 2: Placeholder in the VM, not the value.** `asb shell` then `env | grep DEMO_KEY`. Expected:
   `DEMO_KEY=$MSB_DEMO_KEY` (placeholder), never `sk-demo`.
 - [ ] **Step 3: Substitution only for allowed hosts/headers.** From inside the VM, a request to an allowed host with the
   placeholder in `authorization` is substituted; the same placeholder in another header is not; a request to a
-  non-allowed host is blocked with `Request blocked by secret policy`. Evidence: curl output from the VM.
+  non-allowed host carries the placeholder through unchanged, so the upstream rejects the credential. Evidence: curl
+  output from the VM.
 - [ ] **Step 4: Dropped entry warns.** Expected: the no-hosts entry is dropped with a warning naming the key (#576).
 - [ ] **Step 5: `header_fields` fingerprint recreate.** Change `header_fields`; run. Expected: the VM is recreated once
   (#499).
-- [ ] **Step 6: `allow-placeholder-for` fingerprint recreate + the model-context block.** Change the key; run. Expected:
-  recreation once (#484). Then confirm the block message when a placeholder reaches the model endpoint.
+- [ ] **Step 6: the retired `allow-placeholder-for` key warns and changes nothing.** Set
+  `secrets.common.allow-placeholder-for: [model.example.com]`; run. Expected: the deprecation warning once per run, no
+  VM recreate (the passthrough is already `*`).
 - [ ] **Step 7: Findings.**
 
 ## Task 5 [I]: Network profiles, TLS interception, and the outbound proxy
