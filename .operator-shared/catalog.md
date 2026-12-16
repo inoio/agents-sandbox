@@ -214,6 +214,9 @@
 - `plans/2026-12-09-strict-transfer-slice-c.md`
   - Description: TDD plan for #849 Slice C: opencode2 policy table, models.dev catalogue, user path tier, strict seed/write-back wiring, refusal report.
   - Read If: Executing strict transfer enablement; changing the transfer walker, `internal/modelsdev`, `learnpatterns`, `configmerge`, or the seed/write-back callers.
+- `plans/2026-12-15-strict-transfer-convergence.md`
+  - Description: The #1151 convergence decision and plan: #1173 as base, opt-in `experimental.strict-config-transfer`, policy simplification, stacked write-back.
+  - Read If: Working on #1151 or PR #1173; gating `SeedFromHost`/`ManagedConfigFindings` on a config key; shrinking `opencode2_policy.go` or `TransferPolicy`; porting tests from PR #1174.
 
 ### `research/` - Findings on external tools and services
 

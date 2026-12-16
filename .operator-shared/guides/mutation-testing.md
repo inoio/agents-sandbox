@@ -76,6 +76,13 @@ would re-derive is not redundant code either: dropping it would ignore an error,
 
 ### Traps
 
+- **`err != nil && !errors.Is(err, X)` can be unable to lose its `err != nil`:** removing the operand runs the `if`
+  body for a nil error too, which is equivalent only when that body yields the same result for nil as falling through;
+  a body that returns a new error, as in the `internal/opener/forward.go` read path, makes the removal observable. Where it is equivalent, route the check through a helper (`ignoreError(err, X)` returning
+  nil for nil or `X`) so the whole family disappears instead of being marked.
+- **A shape rule can hide a policy refusal.** When the transfer's shape rules already refuse a credential-bearing
+  table, the policy's own `ReasonExcludedPath` row for that path never decides; an empty table (`"headers":{}`) passes
+  the shape rules and makes the policy refusal observable.
 - **`EXPRESSION_REMOVE` on `A && B` emits two mutants, one per operand.** If an operand is redundant the mutant is
   equivalent and unfalsifiable: `strings.HasPrefix(p, "!") && p == "!"` with the left operand removed becomes
   `true && p == "!"`, which is the original. A same-line or `disable-next-line` directive is **type-scoped** (it cannot
@@ -246,6 +253,11 @@ would re-derive is not redundant code either: dropping it would ignore an error,
   skipped, so it binds to the next code line). A `BRANCH_IF` reports its line at the body's `{`, i.e. the `if` line, not
   the body line. A mis-placed directive is a **silent no-op**: after adding one, re-run the tool and confirm the
   package's `mutants_lived` drops and its suppressed count rises.
+- **A directive binds to the mutated token's line, not to the statement that encloses it.** An `INVERT_LOOP_CTRL` on a
+  `continue` inside `if … {` reports the `continue` line, so a `disable-next-line` above the `if` misses it; put a bare
+  `disable` on the `continue` line, or a `disable-next-line` directly above it. A `disable-regexp` pattern ends at the first whitespace — spell spaces `\s`
+  (`^\s*return\s(allow\(\)|CompareNone)$`) — and matches the mutant's source line; it covers the whole file, which
+  suits a zero-valued helper such as `allow()` whose every `return allow()` has an identical `RETURN_ZERO`.
 - **A formatter can move an inline `disable` off the mutant's line and silently un-suppress it.** `golangci-lint fmt`
   wraps a call whose inline `// gomutants:disable …` pushes it past the width, so the directive lands on the closing `)`
   line while gomutants reports the mutant (e.g. an argument literal like `64`) on an earlier line; the directive then
