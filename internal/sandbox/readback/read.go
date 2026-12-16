@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -1005,13 +1006,21 @@ func staticCredentialProviderField(key string) (string, string) {
 // the file cannot be read or exceeds the cap: a secret file larger than the cap
 // is not parsed whole into host memory. It is exported so a consumer that reads
 // a declared file under the same cap (the analyser's write-back) shares one
-// bounded-read implementation.
+// bounded-read implementation. Only a regular file is read: the open does not
+// block, so a FIFO or a device at path is refused rather than waited on.
 func ReadCappedFile(path string, maxBytes int64) ([]byte, bool) {
-	file, err := os.Open(path)
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="the permission applies only to a created file, and a read-only open creates none"
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, false
 	}
 	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="fstat of a descriptor the open just returned does not fail, so only the regular-file operand decides"
+	if err != nil ||
+		!info.Mode().IsRegular() {
+		return nil, false
+	}
 	return readCapped(file, maxBytes)
 }
 
