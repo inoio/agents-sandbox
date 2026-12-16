@@ -37,9 +37,10 @@ value the proxy will still substitute if the guest sends it on to an allowed hos
 ## The remaining failure
 
 Because the placeholder is forwarded, a request the proxy does not substitute carries the marker and fails: at the
-upstream, typically with `401`/`403`, or earlier at the connection when a `tls-bypass`ed host admitted by an
-`egress-allow` rule is denied under the default strict-hostname mode. Substitution is off in four cases, each with its
-own fix:
+upstream, typically with `401`/`403`, or sooner at the connection when strict-hostname mode denies a `tls-bypass`ed
+host that a hostname allow rule admitted. A bypassed host admitted any other way — the `public` profile, or an IP or
+CIDR entry — is relayed un-intercepted, so its request reaches the upstream with the marker and fails there.
+Substitution is off in four cases, each with its own fix:
 
 - the host is not in the secret's `Allow` — add it;
 - the connection is not TLS, because the request is plain HTTP — use HTTPS;
@@ -54,8 +55,8 @@ The bypass rule and its interaction with interception are in
 ("The upstream rejects a secret placeholder") walks the same cases from the user's side.
 
 The launcher surfaces no sandbox logs, and the old `runtime.log` violation line no longer appears for
-launcher-created secrets, since none of them is eligible for blocking. (`Sandbox.Logs` with `LogSourceSystem` exists,
-but no launcher path uses it.)
+launcher-created secrets, since none of them is eligible for blocking. The resource-limit detector does tail that
+system log through `Sandbox.Logs` with `LogSourceSystem`, but it reports a limit proposal, not the log.
 
 ## The retired key
 

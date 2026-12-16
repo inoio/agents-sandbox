@@ -363,9 +363,9 @@ and rejects the request, usually with `401` or `403`. Four causes:
 - The application calls a host the secret does not list. Add that host to the secret's `host`/`hosts`; see
   [Placeholders in request bodies]({% link configuration/secrets.md %}#placeholders-in-request-bodies).
 - The application uses plain HTTP for an allowed host. Substitution needs TLS, so make the request use HTTPS.
-- The host is in `network.tls-bypass`, which skips interception even for a host the secret lists; under the default
-  strict-hostname mode the connection is denied instead of reaching the upstream. Remove the matching `tls-bypass`
-  rule; see
+- The host is in `network.tls-bypass`, which skips interception even for a host the secret lists, so the upstream gets
+  the placeholder. When a hostname allow rule admitted the host, the default strict-hostname mode denies the
+  connection before anything reaches the upstream. Remove the matching `tls-bypass` rule; see
   [TLS interception and the strict-hostname mode]({% link configuration/networking.md %}#tls-interception-and-the-strict-hostname-mode).
 - The application sends the credential in a header the secret's `header_fields` does not list. An allowed host over
   HTTPS then receives the placeholder unsubstituted. Add that header to `header_fields`, or move the credential into a
