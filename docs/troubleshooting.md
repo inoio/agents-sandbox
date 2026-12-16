@@ -356,12 +356,17 @@ seconds, use a smaller value.
 ## The upstream rejects a secret placeholder
 
 The proxy substitutes a secret's placeholder only on a TLS-terminated connection to a host in the secret's
-`host`/`hosts`. Anywhere else it forwards the placeholder unchanged, so the upstream receives `$MSB_<NAME>` instead of
-the credential and rejects the request, usually with `401` or `403`. Two causes:
+`host`/`hosts`, and only in the headers the secret's `header_fields` lists (every header when the key is unset).
+Anywhere else it forwards the placeholder unchanged, so the upstream receives `$MSB_<NAME>` instead of the credential
+and rejects the request, usually with `401` or `403`. Three causes:
 
 - The application calls a host the secret does not list. Add that host to the secret's `host`/`hosts`; see
   [Placeholders in request bodies]({% link configuration/secrets.md %}#placeholders-in-request-bodies).
 - The application uses plain HTTP for an allowed host. Substitution needs TLS, so make the request use HTTPS.
+- The application sends the credential in a header the secret's `header_fields` does not list. An allowed host over
+  HTTPS then receives the placeholder unsubstituted. Add that header to `header_fields`, or move the credential into a
+  header it already lists; see
+  [Header substitution scope]({% link configuration/secrets.md %}#header-substitution-scope).
 
 A common case is GitHub Copilot on GitHub Enterprise, where OpenCode calls the enterprise domain instead of
 `api.githubcopilot.com`; see
