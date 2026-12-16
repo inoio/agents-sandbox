@@ -1636,3 +1636,123 @@ func TestPruneDockerImagesExcludesFreshManagedImages(t *testing.T) {
 		t.Errorf("details = %v, want none for a fresh managed image", details)
 	}
 }
+
+// TestPruneImagesNativeSweepSparesRetainedRefs pins that the runtime's
+// image-data prune, which drops every ref whose manifest no sandbox holds, runs
+// only when it cannot take a runner ref the launcher retained.
+func TestPruneImagesNativeSweepSparesRetainedRefs(t *testing.T) {
+	const (
+		held    = "agents-sandbox/runner-held-1mjusbm3wikhb0:opencode-latest"
+		recent  = "agents-sandbox/runner-idle-1mjusbm3wikhb0:opencode-latest"
+		surplus = "agents-sandbox/runner-gone-1mjusbm3wikhb0:orphan"
+		foreign = "manually-loaded:latest"
+	)
+	ref := func(name, manifestDigest string) msb.ImageHandle {
+		return msbtest.MockImageHandle{
+			Reference_:      name,
+			ManifestDigest_: manifestDigest,
+			LastUsedAt_:     time.Now().Add(-time.Hour),
+		}
+	}
+	tests := []struct {
+		name      string
+		images    []msb.ImageHandle
+		removeErr error
+		wantSweep bool
+	}{
+		{
+			name:      "retained ref no sandbox holds",
+			images:    []msb.ImageHandle{ref(held, "sha256:a"), ref(recent, "sha256:b")},
+			wantSweep: false,
+		},
+		{
+			name:      "every retained ref is held",
+			images:    []msb.ImageHandle{ref(held, "sha256:a"), ref(surplus, "sha256:b")},
+			wantSweep: true,
+		},
+		{
+			name:      "retained ref shares a held manifest",
+			images:    []msb.ImageHandle{ref(held, "sha256:a"), ref(recent, "sha256:a")},
+			wantSweep: true,
+		},
+		{
+			name:      "a held ref needs no manifest digest",
+			images:    []msb.ImageHandle{ref(held, "")},
+			wantSweep: true,
+		},
+		{
+			name:      "unknown manifests match nothing",
+			images:    []msb.ImageHandle{ref(held, ""), ref(recent, "")},
+			wantSweep: false,
+		},
+		{
+			name:      "a ref that failed to be removed survives unheld",
+			images:    []msb.ImageHandle{ref(surplus, "sha256:b")},
+			removeErr: errors.New("in use"),
+			wantSweep: false,
+		},
+		{
+			name:      "foreign ref does not hold the sweep back",
+			images:    []msb.ImageHandle{ref(foreign, "sha256:c")},
+			wantSweep: true,
+		},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			swept := false
+			msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+				Images: testCase.images,
+				ImageRemoveFn: func(context.Context, string, bool) error {
+					return testCase.removeErr
+				},
+				ImagePruneFn: func(context.Context) (*msb.ImagePruneReport, error) {
+					swept = true
+					return &msb.ImagePruneReport{}, nil
+				},
+			})
+			dockertest.WithNoopDockerMock(t)
+			pruneState := PruneState{
+				Age: 24 * time.Hour,
+				ToKeep: map[state.Key]msb.SandboxHandle{
+					{Slug: "held-1mjusbm3wikhb0", Agent: "opencode"}: &msbtest.MockSandboxHandle{Image_: held},
+				},
+			}
+
+			_, err := PruneImages(context.Background(), docker.Get(), pruneState, false, &termiotest.Mock{})
+			if err != nil {
+				t.Fatalf("PruneImages: %v", err)
+			}
+			if swept != testCase.wantSweep {
+				t.Errorf("native sweep ran = %v, want %v", swept, testCase.wantSweep)
+			}
+		})
+	}
+}
+
+// TestPruneImagesRetainedKeyDefersNativeSweepEvenWhenSpared pins that a retained
+// key defers the sweep on its own: a run may still be loading the image it
+// retains, which no listed ref can show.
+func TestPruneImagesRetainedKeyDefersNativeSweepEvenWhenSpared(t *testing.T) {
+	const held = "agents-sandbox/runner-held-1mjusbm3wikhb0:opencode-latest"
+	key := state.Key{Slug: "held-1mjusbm3wikhb0", Agent: "opencode"}
+	swept := false
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+		Images: []msb.ImageHandle{msbtest.MockImageHandle{Reference_: held, ManifestDigest_: "sha256:a"}},
+		ImagePruneFn: func(context.Context) (*msb.ImagePruneReport, error) {
+			swept = true
+			return &msb.ImagePruneReport{}, nil
+		},
+	})
+	dockertest.WithNoopDockerMock(t)
+	pruneState := PruneState{
+		ToKeep:     map[state.Key]msb.SandboxHandle{key: &msbtest.MockSandboxHandle{Image_: held}},
+		RetainKeys: map[state.Key]struct{}{key: {}},
+	}
+
+	if _, err := PruneImages(context.Background(), docker.Get(), pruneState, false, &termiotest.Mock{}); err != nil {
+		t.Fatalf("PruneImages: %v", err)
+	}
+	if swept {
+		t.Error("a retained key must defer the native sweep even when it would spare every retained ref")
+	}
+}

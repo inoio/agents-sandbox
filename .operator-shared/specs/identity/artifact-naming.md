@@ -137,8 +137,8 @@ both shapes).
 - `volume list` / `sandbox list` / `image list` show both schemes; task sandboxes stay out of the default
   `sandbox list` and appear only with `--include-tasks`.
 - `pruning` reclaims legacy-named task sandboxes and surplus refs; the launcher keeps the refs a live project VM holds
-  plus its variants used within the prune age, and the native sweep that follows has no age term or ownership check and
-  reclaims cached image data no sandbox or snapshot holds. A leftover stopped task sandbox never makes its live
+  plus its variants used within the prune age, and the native sweep that
+  follows runs only when it cannot take one of them (`../vm/lifecycle.md`). A leftover stopped task sandbox never makes its live
   project's image or unrecorded home volume prunable.
 - A project whose folder begins with a legacy prefix (`agents-sandbox-vm`/`-task`/`-home`) keeps its full slug and is
   not misclassified.
