@@ -358,7 +358,8 @@ seconds, use a smaller value.
 The proxy substitutes a secret's placeholder only on a TLS-terminated connection to a host in the secret's
 `host`/`hosts`, and only in the headers the secret's `header_fields` lists (every header when the key is unset).
 Anywhere else it forwards the placeholder unchanged, so the upstream receives `$MSB_<NAME>` instead of the credential
-and rejects the request, usually with `401` or `403`. Seven causes:
+and rejects the request, usually with `401` or `403` — except when strict-hostname mode denies the connection before
+anything reaches the upstream. Seven causes:
 
 - The application calls a host the secret does not list. Add that host to the secret's `host`/`hosts`; see
   [Format]({% link configuration/secrets.md %}#format).
