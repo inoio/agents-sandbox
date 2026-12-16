@@ -16,7 +16,7 @@ func TestPrReviewResolve(t *testing.T) {
 	t.Run("submits a pending review after the reply and the resolve", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewResolveHarness(t)
-		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox", "docs/example.md")
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
 		h.writeReplyReview("PRR_pending", "PENDING")
 
 		result := h.run("42", "PRRT_abc", "--reply", "Fixed in abc123.")
@@ -63,7 +63,7 @@ func TestPrReviewResolve(t *testing.T) {
 	t.Run("an already-submitted review is left alone", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewResolveHarness(t)
-		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox", "docs/example.md")
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
 		h.writeReplyReview("PRR_done", "COMMENTED")
 
 		result := h.run("42", "PRRT_abc", "--reply", "Fixed in abc123.")
@@ -77,7 +77,7 @@ func TestPrReviewResolve(t *testing.T) {
 	t.Run("a failed submit reports the reply is hidden", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewResolveHarness(t)
-		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox", "docs/example.md")
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
 		h.writeReplyReview("PRR_pending", "PENDING")
 		h.writeSubmitError("HTTP 422: Unprocessable Entity\n")
 
@@ -94,7 +94,7 @@ func TestPrReviewResolve(t *testing.T) {
 	t.Run("refuses a thread from another pull request", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewResolveHarness(t)
-		h.writeThreadOwner("PRRT_elsewhere", 999, "inoio/agents-sandbox", "docs/example.md")
+		h.writeThreadOwner("PRRT_elsewhere", 999, "inoio/agents-sandbox")
 
 		result := h.run("42", "PRRT_elsewhere", "--reply", "Fixed.")
 
@@ -110,7 +110,7 @@ func TestPrReviewResolve(t *testing.T) {
 	t.Run("refuses a thread from another repository", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewResolveHarness(t)
-		h.writeThreadOwner("PRRT_foreign", 42, "someone/else", "docs/example.md")
+		h.writeThreadOwner("PRRT_foreign", 42, "someone/else")
 
 		result := h.run("42", "PRRT_foreign", "--reply", "Fixed.")
 
@@ -133,7 +133,7 @@ func TestPrReviewResolve(t *testing.T) {
 	t.Run("reads the reply from a file", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewResolveHarness(t)
-		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox", "docs/example.md")
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
 		h.writeReplyReview("PRR_done", "COMMENTED")
 		replyPath := filepath.Join(h.workDir, "reply.md")
 		writeDoc(t, replyPath, "Fixed in the guide; the anchor resolves.\n")
@@ -152,7 +152,7 @@ func TestPrReviewResolve(t *testing.T) {
 	t.Run("refuses a reply file it cannot read", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewResolveHarness(t)
-		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox", "docs/example.md")
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
 
 		result := h.run("42", "PRRT_abc", "--reply-file", filepath.Join(h.workDir, "absent.md"))
 
@@ -164,7 +164,7 @@ func TestPrReviewResolve(t *testing.T) {
 	t.Run("refuses both reply forms", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewResolveHarness(t)
-		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox", "docs/example.md")
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
 		replyPath := filepath.Join(h.workDir, "reply.md")
 		writeDoc(t, replyPath, "Fixed.\n")
 
@@ -181,7 +181,7 @@ func TestPrReviewResolve(t *testing.T) {
 		repo := NewAt(t, h.workDir)
 		repo.Write("docs/example.md", "guide\n")
 		repo.Commit("fix the guide")
-		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox", "docs/example.md")
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
 		h.writeReplyReview("PRR_done", "COMMENTED")
 
 		result := h.run("42", "PRRT_abc", "--reply", "Fixed.")
@@ -195,7 +195,7 @@ func TestPrReviewResolve(t *testing.T) {
 	t.Run("reports a path with no commit instead of failing", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewResolveHarness(t)
-		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox", "docs/example.md")
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
 		h.writeReplyReview("PRR_done", "COMMENTED")
 
 		result := h.run("42", "PRRT_abc", "--reply", "Fixed.")
@@ -266,12 +266,12 @@ func (h *prReviewResolveHarness) run(args ...string) ScriptResult {
 
 // writeThreadOwner makes the fake answer the thread-scope query for id, naming
 // the pull request and repository it belongs to and the reviewed path.
-func (h *prReviewResolveHarness) writeThreadOwner(id string, number int, repository, path string) {
+func (h *prReviewResolveHarness) writeThreadOwner(id string, number int, repository string) {
 	h.t.Helper()
 	writeJSON(h.t, h.dataFile("thread-owner-"+id+".json"), map[string]any{
 		"data": map[string]any{
 			"node": map[string]any{
-				"path": path,
+				"path": "docs/example.md",
 				"pullRequest": map[string]any{
 					"number":     number,
 					"repository": map[string]any{"nameWithOwner": repository},

@@ -3,6 +3,7 @@ package scripts
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -272,12 +273,7 @@ func waitForChecksReadStatus(path string) int {
 
 // waitForChecksHasFlag reports whether args carries the given flag.
 func waitForChecksHasFlag(args []string, flag string) bool {
-	for _, arg := range args {
-		if arg == flag {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(args, flag)
 }
 
 // waitForChecksWatchCount returns the number of watch calls served so far.
