@@ -143,17 +143,19 @@ while [[ "$attempt" -le "$max_attempts" ]]; do
     printf 'wait-for-checks: attempt %d/%d did not settle (checks %s); retrying\n' \
       "$attempt" "$max_attempts" "$verdict" >&2
   fi
-  elapsed=$(( $(date +%s) - started ))
-  remaining=$(( timeout_seconds - elapsed ))
-  if [[ "$remaining" -le 0 ]]; then
-    printf 'wait-for-checks: timed out after %ss before every check settled\n' "$timeout_seconds" >&2
-    exit 1
+  if [[ "$attempt" -lt "$max_attempts" ]]; then
+    elapsed=$(( $(date +%s) - started ))
+    remaining=$(( timeout_seconds - elapsed ))
+    if [[ "$remaining" -le 0 ]]; then
+      printf 'wait-for-checks: timed out after %ss before every check settled\n' "$timeout_seconds" >&2
+      exit 1
+    fi
+    retry_delay="$interval"
+    if [[ "$interval" -gt "$remaining" ]]; then
+      retry_delay="$remaining"
+    fi
+    sleep "$retry_delay"
   fi
-  retry_delay="$interval"
-  if [[ "$interval" -gt "$remaining" ]]; then
-    retry_delay="$remaining"
-  fi
-  sleep "$retry_delay"
   attempt=$((attempt + 1))
 done
 

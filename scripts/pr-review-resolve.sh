@@ -217,8 +217,8 @@ case "${1:-}" in
     shift
     mode="print-fixing-commit"
     ;;
-  "") usage_error "--reply or --reply-file is required" ;;
-  *) usage_error "unknown option $1; expected --reply or --reply-file" ;;
+  "") usage_error "--reply, --reply-file, or --print-fixing-commit is required" ;;
+  *) usage_error "unknown option $1; expected --reply, --reply-file, or --print-fixing-commit" ;;
 esac
 [[ $# -eq 0 ]] || usage_error "unexpected argument $1; pass only one of --reply, --reply-file, or --print-fixing-commit"
 [[ "$pr" =~ ^[1-9][0-9]*$ ]] || usage_error "expected a pull request number: $pr"

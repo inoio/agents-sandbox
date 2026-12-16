@@ -123,12 +123,15 @@ func TestWaitForChecks(t *testing.T) {
 			h.writeRead(attempt, `[{"name":"test","bucket":"pending"}]`)
 		}
 
-		result := h.run("42", "--interval", "1")
+		result := h.runWithFakeSleep("42", "--interval", "1")
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "gave up after 5 attempts")
 		if got := h.watches(); got != 5 {
 			t.Errorf("watch ran %d times, want 5", got)
+		}
+		if got := h.fakeSleeps(); !slices.Equal(got, []string{"1", "1", "1", "1"}) {
+			t.Errorf("sleep calls = %v, want one 1s delay between each of the 5 attempts and none after the last", got)
 		}
 	})
 
@@ -298,10 +301,11 @@ func TestWaitForChecks(t *testing.T) {
 // waitForChecksHarness drives the waiter with a fake gh whose answers come from
 // numbered fixture files under WAIT_FOR_CHECKS_DIR.
 type waitForChecksHarness struct {
-	t        *testing.T
-	workDir  string
-	dataDir  string
-	argvPath string
+	t            *testing.T
+	workDir      string
+	dataDir      string
+	argvPath     string
+	sleepLogPath string
 }
 
 func newWaitForChecksHarness(t *testing.T) *waitForChecksHarness {
@@ -312,10 +316,11 @@ func newWaitForChecksHarness(t *testing.T) *waitForChecksHarness {
 		t.Fatalf("create data dir: %v", err)
 	}
 	return &waitForChecksHarness{
-		t:        t,
-		workDir:  root,
-		dataDir:  dataDir,
-		argvPath: filepath.Join(root, "argv.txt"),
+		t:            t,
+		workDir:      root,
+		dataDir:      dataDir,
+		argvPath:     filepath.Join(root, "argv.txt"),
+		sleepLogPath: filepath.Join(root, "sleep.log"),
 	}
 }
 
@@ -328,6 +333,52 @@ func (h *waitForChecksHarness) run(args ...string) ScriptResult {
 		"GH_ARGV":                 h.argvPath,
 		"PATH":                    BinDir(h.t, "gh") + string(os.PathListSeparator) + envOption("PATH"),
 	}, repositoryScript(h.t, "wait-for-checks.sh"), args...)
+}
+
+// runWithFakeSleep runs the waiter with a fake sleep on PATH that records its
+// arguments instead of waiting, so a test can assert how many inter-attempt
+// delays the waiter asked for without spending them in wall time.
+func (h *waitForChecksHarness) runWithFakeSleep(args ...string) ScriptResult {
+	h.t.Helper()
+	_ = os.Remove(h.argvPath)
+	_ = os.Remove(h.sleepLogPath)
+	return RunScript(h.t, h.workDir, map[string]string{
+		"WAIT_FOR_CHECKS_FAKE_GH":   "1",
+		"WAIT_FOR_CHECKS_DIR":       h.dataDir,
+		"GH_ARGV":                   h.argvPath,
+		"WAIT_FOR_CHECKS_SLEEP_LOG": h.sleepLogPath,
+		"PATH": BinDir(h.t, "gh") + string(os.PathListSeparator) +
+			BinDir(h.t, "sleep") + string(os.PathListSeparator) + envOption("PATH"),
+	}, repositoryScript(h.t, "wait-for-checks.sh"), args...)
+}
+
+// fakeSleeps returns the arguments of each fake sleep call, one per call.
+func (h *waitForChecksHarness) fakeSleeps() []string {
+	h.t.Helper()
+	data, err := os.ReadFile(h.sleepLogPath)
+	if err != nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" {
+		return nil
+	}
+	return strings.Split(trimmed, "\n")
+}
+
+// waitForChecksFakeSleep records a sleep call's arguments to the log its test
+// named, so the waiter's retry delays are observable without wall time.
+func waitForChecksFakeSleep(args []string) (string, string, int) {
+	logPath := envOption("WAIT_FOR_CHECKS_SLEEP_LOG")
+	if logPath != "" {
+		file, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			return "", "fake sleep: open log: " + err.Error() + "\n", 1
+		}
+		_, _ = file.WriteString(strings.Join(args, " ") + "\n")
+		_ = file.Close()
+	}
+	return "", "", 0
 }
 
 // writeWatch writes the exit status and output of the nth --watch call.
