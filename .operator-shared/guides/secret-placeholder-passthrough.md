@@ -36,10 +36,20 @@ value the proxy will still substitute if the guest sends it on to an allowed hos
 
 ## The remaining failure
 
-Because the placeholder is forwarded, a request the proxy cannot substitute reaches the upstream with the marker and
-fails there (typically `401`/`403`): the host is not in the secret's `Allow`, or the request is plain HTTP (or TLS
-bypassed), where substitution does not happen. `docs/troubleshooting.md` ("The upstream rejects a secret
-placeholder") covers the fix: add the host, or use HTTPS.
+Because the placeholder is forwarded, a request the proxy does not substitute carries the marker and fails: at the
+upstream, typically with `401`/`403`, or earlier at the connection when a `tls-bypass`ed host admitted by an
+`egress-allow` rule is denied under the default strict-hostname mode. Substitution is off in three cases, each with its
+own fix:
+
+- the host is not in the secret's `Allow` — add it;
+- the connection is not TLS, because the request is plain HTTP — use HTTPS;
+- the host is in `network.tls-bypass`, which skips interception even for a host `Allow` lists — remove the matching
+  `tls-bypass` rule.
+
+The bypass rule and its interaction with interception are in
+`specs/network-and-secrets/interception-and-proxy.md`; the user-facing switch table is
+`docs/configuration/networking.md`, "TLS interception and the strict-hostname mode". `docs/troubleshooting.md`
+("The upstream rejects a secret placeholder") walks the same cases from the user's side.
 
 The launcher surfaces no sandbox logs, and the old `runtime.log` violation line no longer appears for
 launcher-created secrets, since none of them is eligible for blocking. (`Sandbox.Logs` with `LogSourceSystem` exists,
