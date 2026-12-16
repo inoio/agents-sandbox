@@ -53,6 +53,9 @@ outside single and double quotes: a quoted `#` (`"see #1"`) does not end the lin
 assembled from a variable still slips past and a hit inside a quoted string is possible (it errs wide on
 purpose).
 
+Both this gate and `make shellcheck` read `git ls-files '*.sh'`, so a script is unchecked until it is tracked:
+`git add` a new script before trusting a green run.
+
 ## Judgement rules
 
 These are not mechanically scanned; a reviewer enforces them.
