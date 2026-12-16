@@ -378,6 +378,7 @@ func waitForChecksFakeGh(args []string) (handled bool, stdout, stderr string, st
 		}
 		if delay, err := strconv.Atoi(strings.TrimSpace(waitForChecksReadOptional(
 			filepath.Join(dir, "watch-"+itoa(attempt)+".delay-ms")))); err == nil && delay > 0 {
+			//testenv:allow the fake watch dwells to cross the waiter's between-attempts timeout
 			time.Sleep(time.Duration(delay) * time.Millisecond)
 		}
 		return true,
