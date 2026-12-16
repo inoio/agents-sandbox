@@ -16,8 +16,13 @@ const tokenShapedKey = "sk-live-abcdefghijklmnopqrstuvwxyz0123456789"
 func seedDeclared(t *testing.T, document string, declared map[string][]string) TransferResult {
 	t.Helper()
 	return Transfer(TransferRequest{
-		Path: opencode2ConfigPath, Content: []byte(document), Agent: "opencode2", Direction: TransferSeed,
-		UserPatterns: nil, DeclaredEnvVars: declared, LiteralPlaceholders: literalPlaceholders(declared),
+		Path:                opencode2ConfigPath,
+		Content:             []byte(document),
+		Policy:              opencode2TransferPolicy(),
+		Direction:           TransferSeed,
+		UserPatterns:        nil,
+		DeclaredEnvVars:     declared,
+		LiteralPlaceholders: literalPlaceholders(declared),
 	})
 }
 

@@ -128,7 +128,7 @@ func TestTransferOpencode2RecordsTheJourneyKeyAsAStaticCredential(t *testing.T) 
 	t.Parallel()
 
 	walk := walkTransfer(opencode2TransferPolicy(), true, TransferRequest{
-		Path: opencode2ConfigPath, Content: []byte(journeyProviderDocument), Agent: "opencode2",
+		Path: opencode2ConfigPath, Content: []byte(journeyProviderDocument), Policy: opencode2TransferPolicy(),
 		Direction: TransferSeed,
 	})
 

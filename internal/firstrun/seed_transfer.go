@@ -299,7 +299,7 @@ func (run seedRun) transferMember(
 			"Did not copy `%s`: it is unreadable or over the %d-byte cap.", member.hostPath, readback.MaxHashedBytes)
 	}
 	request := readback.TransferRequest{
-		Path: member.path, Content: content, Agent: run.agentName, Direction: readback.TransferSeed,
+		Path: member.path, Content: content, Policy: policy, Direction: readback.TransferSeed,
 		UserPatterns: patterns, DeclaredEnvVars: declared.hosts, LiteralPlaceholders: declared.literalPlaceholders,
 		UnitDocuments: unit.besides(member),
 	}

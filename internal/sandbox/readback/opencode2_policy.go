@@ -116,19 +116,6 @@ var (
 		keyInput, keyOutput, "cache_read", "cache_write", "input_audio", "output_audio", keyReasoning,
 	}
 	opencode2LimitKeys = []string{"context", keyOutput, keyInput}
-	// opencode2TopLevel are the top-level keys a row names.
-	opencode2TopLevel = []string{
-		"$schema", keyProvider, keyModel, keySmallModel, "enabled_providers", "disabled_providers", keyWebsearch,
-		keyPermission, keyPermissions, keyShell, keyShare, keyDefaultAgent, keyCompaction, keySnapshot, keySnapshots,
-		keyFormatter, keyLSP, keyMCP, keyPlugin, keyPlugins, "agent", "command", "instructions",
-	}
-	opencode2ProviderMembers = []string{keyNPM, keyName, keyOptions, keyModels}
-	opencode2OptionMembers   = []string{keyBaseURL, keyAPIKey, "setCacheKey", keyHeaders}
-	opencode2ModelMembers    = []string{
-		keyName, "attachment", keyReasoning, "tool_call", keyCost, keyLimit, keyModalities, "family", keyInterleaved,
-		keyHeaders, keyOptions,
-	}
-	opencode2MCPMembers = []string{"type", "url", "enabled", "timeout", keyHeaders, "oauth", keyEnvironment, "command"}
 	// opencode2SpellingPairs pairs each v1 spelling with the v2 spelling
 	// opencode2 normalizes it to.
 	opencode2SpellingPairs = [][2]string{
@@ -207,211 +194,6 @@ func opencode2Spelling(keyPath []string) ([]string, bool) {
 		}
 	}
 	return nil, false
-}
-
-// StaticSegment names a segment in a refusal only where a row spells the key
-// itself; a provider, model, or MCP server id, a command, or any other
-// user-chosen key renders as "<key N>".
-func (opencode2Policy) StaticSegment(keyPath []string) bool {
-	last := keyPath[len(keyPath)-1]
-	if len(keyPath) == 1 {
-		return slices.Contains(opencode2TopLevel, last)
-	}
-	switch keyPath[0] {
-	case keyProvider:
-		return staticProviderSegment(keyPath)
-	case keyMCP:
-		return len(keyPath) == 3 && slices.Contains(opencode2MCPMembers, last)
-	case keyPermissions:
-		return len(keyPath) == 2 && slices.Contains([]string{keyAction, keyResource, keyEffect}, last)
-	case keyPermission:
-		return len(keyPath) == 2 && opencode2V1Key(last)
-	case keyWebsearch:
-		return len(keyPath) == 2 && last == keyProvider
-	case keyCompaction:
-		return len(keyPath) == 2 && slices.Contains([]string{keyAuto, "prune", "reserved", "buffer"}, last)
-	}
-	return false
-}
-
-func staticProviderSegment(keyPath []string) bool {
-	last := keyPath[len(keyPath)-1]
-	switch len(keyPath) {
-	case 3:
-		return slices.Contains(opencode2ProviderMembers, last)
-	case 4:
-		return keyPath[2] == keyOptions && slices.Contains(opencode2OptionMembers, last)
-	case 5:
-		return keyPath[2] == keyModels && slices.Contains(opencode2ModelMembers, last)
-	case 6:
-		return keyPath[2] == keyModels && (keyPath[4] == keyCost && slices.Contains(opencode2CostKeys, last) ||
-			keyPath[4] == keyLimit && slices.Contains(opencode2LimitKeys, last) ||
-			keyPath[4] == keyModalities && (last == keyInput || last == keyOutput) ||
-			keyPath[4] == keyInterleaved && last == keyField)
-	}
-	return false
-}
-
-func (p opencode2Policy) DecidesContainer(
-	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
-) Decision {
-	return p.Decides(keyPath, node, ctx)
-}
-
-func (p opencode2Policy) Decides(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	if ambiguousSpelling(keyPath, ctx.Document) {
-		return refuse(ReasonAmbiguousDocument)
-	}
-	switch keyPath[0] {
-	case "$schema":
-		return inSet(node, opencode2SchemaURLs)
-	case keyProvider:
-		return p.providerDecision(keyPath, node, ctx)
-	case keyModel, keySmallModel:
-		return p.modelReferenceOK(keyPath, node, ctx)
-	case "enabled_providers", "disabled_providers":
-		return p.providerListDecision(keyPath, node, ctx)
-	case keyWebsearch:
-		return p.websearchDecision(keyPath, node, ctx)
-	case keyPermission, keyPermissions:
-		return permissionRuleAllowed(keyPath, node, ctx)
-	case keyShell:
-		return shellDecision(node)
-	case keyShare:
-		return inSet(node, opencode2Share)
-	case keyDefaultAgent:
-		return inSet(node, opencode2Agents)
-	case keyCompaction:
-		return compactionDecision(keyPath, node)
-	case keySnapshot, keySnapshots, keyFormatter, keyLSP:
-		return boolOnly(keyPath, node)
-	case keyMCP:
-		return mcpEntryAllowed(keyPath, node, ctx)
-	case keyPlugin, keyPlugins:
-		return pluginSelectorAllowed(keyPath, node, ctx)
-	}
-	return unreviewed()
-}
-
-func (p opencode2Policy) providerDecision(
-	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
-) Decision {
-	switch {
-	case len(keyPath) == 1:
-		return objectOnly(node)
-	case len(keyPath) == 2:
-		return p.providerIDOK(keyPath, node, ctx)
-	case keyPath[2] == keyNPM && len(keyPath) == 3:
-		return p.npmMatchesProvider(keyPath, node, ctx)
-	case keyPath[2] == keyName && len(keyPath) == 3:
-		return displayNameAllowed(keyPath, node, ctx)
-	case keyPath[2] == keyOptions:
-		return p.providerOptionDecision(keyPath, node, ctx)
-	case keyPath[2] == keyModels:
-		return p.modelDecision(keyPath, node, ctx)
-	}
-	return unreviewed()
-}
-
-func (p opencode2Policy) providerOptionDecision(
-	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
-) Decision {
-	if len(keyPath) == 3 {
-		return objectOnly(node)
-	}
-	switch member := keyPath[3]; {
-	case len(keyPath) > 4:
-		// gomutants:disable-next-line BRANCH_CASE reason="the switch falls out to the same unreviewed()"
-		return unreviewed()
-	case member == keyBaseURL:
-		return p.baseURLAllowed(keyPath, node, ctx)
-	case member == keyAPIKey:
-		return p.apiKeyDecision(keyPath, node, ctx)
-	case member == "setCacheKey":
-		return boolOnly(keyPath, node)
-	case member == keyHeaders, namesAStoredSecret(member):
-		return refuse(ReasonExcludedPath)
-	}
-	return unreviewed()
-}
-
-func (p opencode2Policy) modelDecision(
-	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
-) Decision {
-	switch len(keyPath) {
-	case 3:
-		return objectOnly(node)
-	case 4:
-		if !opencode2ModelID.MatchString(keyPath[3]) {
-			return refuse(ReasonValueOutsideDomain)
-		}
-		return objectOnly(node)
-	}
-	member := keyPath[4]
-	switch {
-	case member == keyHeaders:
-		return refuse(ReasonExcludedPath)
-	case member == keyOptions:
-		if len(keyPath) > 5 && namesAStoredSecret(keyPath[5]) {
-			return refuse(ReasonExcludedPath)
-		}
-		if len(keyPath) == 5 {
-			return objectOnly(node)
-		}
-		return unreviewed()
-	case len(keyPath) == 5:
-		return p.modelMemberDecision(keyPath, node, ctx)
-	case len(keyPath) == 6:
-		return modelFieldDecision(keyPath, node, ctx)
-	}
-	return unreviewed()
-}
-
-func (p opencode2Policy) modelMemberDecision(
-	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
-) Decision {
-	switch keyPath[4] {
-	case keyName:
-		return displayNameAllowed(keyPath, node, ctx)
-	case "attachment", keyReasoning, "tool_call":
-		return boolOnly(keyPath, node)
-	case keyCost, keyLimit:
-		return objectOnly(node)
-	case keyModalities:
-		return objectOnly(node)
-	case "family":
-		// gomutants:disable-next-line EXPRESSION_REMOVE reason="a number, boolean, or null scalar names no catalogue family"
-		if node.Kind == configdecode.TransferString && p.catalogue.HasFamily(node.Scalar) {
-			return allow()
-		}
-		return refuse(ReasonValueOutsideDomain)
-	case keyInterleaved:
-		if lookupChild(node, keyField) != nil ||
-			node.Kind == configdecode.TransferBool && node.Scalar == jsonTrue {
-			return allow()
-		}
-		return refuse(ReasonValueOutsideDomain)
-	}
-	return unreviewed()
-}
-
-// modelFieldDecision decides a member of a model's cost, limit, modalities,
-// or interleaved object.
-func modelFieldDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	group, field := keyPath[4], keyPath[5]
-	switch {
-	case group == keyCost && slices.Contains(opencode2CostKeys, field):
-		return numberIn(node, 0, maxModelCost, false)
-	case group == keyLimit && slices.Contains(opencode2LimitKeys, field):
-		return numberIn(node, 0, maxModelLimit, true)
-	case group == keyModalities && (field == keyInput || field == keyOutput):
-		return flatListItem(keyPath, node, ctx, allow(), func(item *configdecode.TransferValue) Decision {
-			return inSet(item, opencode2Modality)
-		})
-	case group == keyInterleaved && field == keyField:
-		return inSet(node, opencode2Reasoning)
-	}
-	return unreviewed()
 }
 
 // providerIDOK checks a provider id against the G3 grammar and refuses two
@@ -643,32 +425,12 @@ func (p opencode2Policy) modelReferenceOK(
 func (p opencode2Policy) providerListDecision(
 	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) Decision {
-	if len(keyPath) != 1 {
-		return unreviewed()
-	}
 	return flatListItem(keyPath, node, ctx, allow(), func(item *configdecode.TransferValue) Decision {
 		if item.Kind == configdecode.TransferString && p.knownProvider(ctx, item.Scalar) {
 			return allow()
 		}
 		return refuseNonString(item)
 	})
-}
-
-func (p opencode2Policy) websearchDecision(
-	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
-) Decision {
-	switch {
-	case len(keyPath) == 1:
-		return objectOnly(node)
-	case len(keyPath) == 2 && keyPath[1] == keyProvider:
-		if node.Kind == configdecode.TransferBool && node.Scalar == "false" ||
-			node.Kind == configdecode.TransferString &&
-				(node.Scalar == websearchRandom || p.knownProvider(ctx, node.Scalar)) {
-			return allow()
-		}
-		return refuse(ReasonValueOutsideDomain)
-	}
-	return unreviewed()
 }
 
 // knownProvider reports whether id is a provider the unit or the catalogue
@@ -689,50 +451,6 @@ func unitDeclares(ctx *PolicyContext, names ...string) bool {
 	return slices.ContainsFunc(documents, func(document *configdecode.TransferDocument) bool {
 		return lookupMember(document, names...) != nil
 	})
-}
-
-// permissionRuleAllowed admits the v1 permission object and the v2 rule list:
-// effects allow/ask/deny, the reviewed action names, and a resource or pattern
-// from the bounded alphabet.
-func permissionRuleAllowed(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	if keyPath[0] == keyPermissions {
-		return v2PermissionDecision(keyPath, node, ctx)
-	}
-	switch len(keyPath) {
-	case 1:
-		return objectOnly(node)
-	case 2:
-		if !opencode2V1Key(keyPath[1]) {
-			return refuse(ReasonValueOutsideDomain)
-		}
-		if node.Kind == configdecode.TransferObject {
-			return allow()
-		}
-		return inSet(node, opencode2Effects)
-	case 3:
-		if !permissionResourceOK(keyPath[2]) {
-			return refuse(ReasonValueOutsideDomain)
-		}
-		return inSet(node, opencode2Effects)
-	}
-	return refuse(ReasonValueOutsideDomain)
-}
-
-func v2PermissionDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	if len(keyPath) == 1 {
-		return flatListItem(keyPath, node, ctx, allow(), v2RuleShape)
-	}
-	switch keyPath[1] {
-	case keyAction:
-		return inSet(node, opencode2Actions)
-	case keyEffect:
-		return inSet(node, opencode2Effects)
-	case keyResource:
-		if node.Kind == configdecode.TransferString && permissionResourceOK(node.Scalar) {
-			return allow()
-		}
-	}
-	return refuse(ReasonValueOutsideDomain)
 }
 
 // v2RuleShape admits a rule object with exactly action, resource, and effect.
@@ -777,44 +495,6 @@ func shellDecision(node *configdecode.TransferValue) Decision {
 		return allow()
 	}
 	return refuse(ReasonValueOutsideDomain)
-}
-
-func compactionDecision(keyPath []string, node *configdecode.TransferValue) Decision {
-	if len(keyPath) == 1 {
-		return objectOnly(node)
-	}
-	switch keyPath[1] {
-	case keyAuto, "prune":
-		return boolOnly(keyPath, node)
-	case "reserved", "buffer":
-		// gomutants:disable-next-line EXPRESSION_REMOVE reason="a number, boolean, or null scalar holds no percent sign"
-		if node.Kind == configdecode.TransferString && compactionPercent.MatchString(node.Scalar) {
-			return allow()
-		}
-		return numberIn(node, 0, maxCompactionBuffer, true)
-	}
-	return unreviewed()
-}
-
-// mcpEntryAllowed leaves every MCP server unreviewed until the D7 endpoint
-// path list exists; a server's credential-bearing members never transfer.
-func mcpEntryAllowed(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
-	switch len(keyPath) {
-	case 1:
-		return objectOnly(node)
-	case 2:
-		if !opencode2MCPName.MatchString(keyPath[1]) {
-			return refuse(ReasonValueOutsideDomain)
-		}
-		return unreviewed()
-	}
-	if slices.Contains([]string{keyHeaders, "oauth", keyEnvironment}, keyPath[2]) {
-		return refuse(ReasonExcludedPath)
-	}
-	if len(keyPath) == 3 && keyPath[2] == "timeout" {
-		return numberIn(node, 1, maxMCPTimeoutMillis, true)
-	}
-	return unreviewed()
 }
 
 // pluginSelectorAllowed leaves plugins to the user tier and refuses any
@@ -1034,4 +714,100 @@ func numberIn(node *configdecode.TransferValue, low, high float64, integer bool)
 		return refuse(ReasonValueOutsideDomain)
 	}
 	return allow()
+}
+
+// modelIDDecision admits a model entry whose id the model grammar admits.
+func modelIDDecision(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
+	if !opencode2ModelID.MatchString(keyPath[3]) {
+		return refuse(ReasonValueOutsideDomain)
+	}
+	return objectOnly(node)
+}
+
+// familyDecision admits a model family the catalogue publishes.
+func (p opencode2Policy) familyDecision(
+	_ []string, node *configdecode.TransferValue, _ *PolicyContext,
+) Decision {
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="a number, boolean, or null scalar names no catalogue family"
+	if node.Kind == configdecode.TransferString && p.catalogue.HasFamily(node.Scalar) {
+		return allow()
+	}
+	return refuse(ReasonValueOutsideDomain)
+}
+
+// interleavedDecision admits true or an object naming the reasoning field.
+func interleavedDecision(node *configdecode.TransferValue) Decision {
+	if lookupChild(node, keyField) != nil ||
+		node.Kind == configdecode.TransferBool && node.Scalar == jsonTrue {
+		return allow()
+	}
+	return refuse(ReasonValueOutsideDomain)
+}
+
+// modalityListDecision admits a list of reviewed modalities.
+func modalityListDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	return flatListItem(keyPath, node, ctx, allow(), func(item *configdecode.TransferValue) Decision {
+		return inSet(item, opencode2Modality)
+	})
+}
+
+// websearchProviderDecision admits false, "random", or a known provider.
+func (p opencode2Policy) websearchProviderDecision(
+	_ []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
+	if node.Kind == configdecode.TransferBool && node.Scalar == "false" ||
+		node.Kind == configdecode.TransferString &&
+			(node.Scalar == websearchRandom || p.knownProvider(ctx, node.Scalar)) {
+		return allow()
+	}
+	return refuse(ReasonValueOutsideDomain)
+}
+
+// v2PermissionListDecision admits the v2 rule list: each rule an object with
+// exactly action, resource, and effect.
+func v2PermissionListDecision(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	return flatListItem(keyPath, node, ctx, allow(), v2RuleShape)
+}
+
+// permissionResourceValue admits a v2 rule's resource from the bounded alphabet.
+func permissionResourceValue(node *configdecode.TransferValue) Decision {
+	if node.Kind == configdecode.TransferString && permissionResourceOK(node.Scalar) {
+		return allow()
+	}
+	return refuse(ReasonValueOutsideDomain)
+}
+
+// v1PermissionRuleDecision admits a v1 action's effect, or its object of
+// per-resource effects.
+func v1PermissionRuleDecision(node *configdecode.TransferValue) Decision {
+	if node.Kind == configdecode.TransferObject {
+		return allow()
+	}
+	return inSet(node, opencode2Effects)
+}
+
+// v1PermissionResourceDecision admits one per-resource effect of a v1 action.
+func v1PermissionResourceDecision(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
+	if !permissionResourceOK(keyPath[2]) {
+		return refuse(ReasonValueOutsideDomain)
+	}
+	return inSet(node, opencode2Effects)
+}
+
+// compactionSizeDecision admits a percent of 1 to 99 or a token count.
+func compactionSizeDecision(node *configdecode.TransferValue) Decision {
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="a number, boolean, or null scalar holds no percent sign"
+	if node.Kind == configdecode.TransferString && compactionPercent.MatchString(node.Scalar) {
+		return allow()
+	}
+	return numberIn(node, 0, maxCompactionBuffer, true)
+}
+
+// mcpNameDecision leaves every MCP server unreviewed until the D7 endpoint
+// path list exists, refusing a server name outside the grammar.
+func mcpNameDecision(keyPath []string, _ *configdecode.TransferValue, _ *PolicyContext) Decision {
+	if !opencode2MCPName.MatchString(keyPath[1]) {
+		return refuse(ReasonValueOutsideDomain)
+	}
+	return unreviewed()
 }
