@@ -16,6 +16,10 @@
 # both the polling interval passed to `gh` and the delay between failed attempts,
 # capped by the time left before `--timeout`.
 #
+# The PR head is read before the first attempt and after every watch-and-read.
+# If the head moved during the wait, the script stops and reports it so a verdict
+# is never accepted for a revision other than the one it names.
+#
 # The timeout is checked between attempts, so one watch may run past it.
 #
 # Exit status: 0 when every check passes; 1 when a check failed, or the wait ran
@@ -108,6 +112,17 @@ checks_verdict() {
   printf 'error'
 }
 
+expected_head=""
+if ! expected_head="$(gh pr view "$pr" --json headRefOid --jq .headRefOid 2>/dev/null)"; then
+  printf 'wait-for-checks: could not read the head of PR #%s\n' "$pr" >&2
+  exit 1
+fi
+expected_head="${expected_head//[$'\r\n']/}"
+if [[ -z "$expected_head" ]]; then
+  printf 'wait-for-checks: could not read the head of PR #%s\n' "$pr" >&2
+  exit 1
+fi
+
 started="$(date +%s)"
 attempt=1
 while [[ "$attempt" -le "$max_attempts" ]]; do
@@ -123,6 +138,21 @@ while [[ "$attempt" -le "$max_attempts" ]]; do
     watch_ok=1
   fi
   verdict="$(checks_verdict)"
+  head_after_watch=""
+  if ! head_after_watch="$(gh pr view "$pr" --json headRefOid --jq .headRefOid 2>/dev/null)"; then
+    printf 'wait-for-checks: could not read the head of PR #%s after the watch\n' "$pr" >&2
+    exit 1
+  fi
+  head_after_watch="${head_after_watch//[$'\r\n']/}"
+  if [[ -z "$head_after_watch" ]]; then
+    printf 'wait-for-checks: could not read the head of PR #%s after the watch\n' "$pr" >&2
+    exit 1
+  fi
+  if [[ "$head_after_watch" != "$expected_head" ]]; then
+    printf 'wait-for-checks: PR #%s head moved from %s to %s during the wait; rerun for the new head\n' \
+      "$pr" "$expected_head" "$head_after_watch" >&2
+    exit 1
+  fi
   case "$verdict" in
     pass)
       if (( watch_ok )); then

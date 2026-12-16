@@ -71,14 +71,16 @@ of the pinned tag; the tag is the module version `go.mod` pins:
 
 ```console
 version="$(go list -m -f '{{.Version}}' github.com/superradcompany/microsandbox/sdk/go)"
-git clone --depth 1 --branch "$version" --filter=blob:none --sparse https://github.com/superradcompany/microsandbox.git /tmp/microsandbox
-git -C /tmp/microsandbox sparse-checkout set crates/network/lib packages/microsandbox-types/rust/lib
+runtime_src="$(mktemp -d "${TMPDIR:-/tmp}/microsandbox.XXXXXX")"
+git clone --depth 1 --branch "$version" --filter=blob:none --sparse https://github.com/superradcompany/microsandbox.git "$runtime_src"
+git -C "$runtime_src" sparse-checkout set crates/network/lib packages/microsandbox-types/rust/lib
 ```
 
 The sparse set carries the network engine (secret substitution, TLS interception, the egress policy) and the shared
-model crate that validates secret entries, which is what most launcher questions need. A bump of the pin changes
-`version` and nothing in the recipe. The module cache holds no copy of these paths, so do not search the filesystem
-for one.
+model crate that validates secret entries, which is what most launcher questions need. `runtime_src` is a fresh
+directory each time, so a bumped pin never reuses the previous tag's checkout. A bump of the pin changes
+`version` and nothing else in the recipe. The module cache holds no copy of these paths, so do not search the
+filesystem for one.
 
 ## Current limitations
 

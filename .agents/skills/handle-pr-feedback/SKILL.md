@@ -36,8 +36,9 @@ with `scripts/pr-review-resolve.sh <PR> <THREAD_ID> --reply-file <file>`: it pos
 PENDING review that would otherwise hide the reply, resolves the thread, and prints the thread's path with
 the last commit that touched it. To name that commit in the reply itself, run the same script with
 `--print-fixing-commit` first: it only reads the thread and prints the path and commit, so the reply file
-can quote them before `--reply-file` posts it. Run both from the PR's own worktree, and do not
-post a reply with `gh api -f body=@file` — `-f` is a literal, so it posts the path itself.
+can quote them before `--reply-file` posts it. Check that commit's diff contains the fix before quoting
+it — a later unrelated change to the same file is also the last commit. Run both from the PR's own
+worktree, and do not post a reply with `gh api -f body=@file` — `-f` is a literal, so it posts the path itself.
 
 A fix or a simplification invalidates the standing review. Before asking to land a PR, run
 `scripts/pr-review-gate.sh <PR>`: it prints `pass`, or the failing clause and the action that closes it.

@@ -243,6 +243,22 @@ func TestWaitForChecks(t *testing.T) {
 		}
 	})
 
+	t.Run("stops when the PR head moves during the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeHead(1, "1111111111111111111111111111111111111111")
+		h.writeHead(2, "2222222222222222222222222222222222222222")
+		h.writeWatch(1, 0, "everything is green\n")
+		h.writeRead(1, `[{"name":"test","bucket":"pass"}]`)
+
+		result := h.run("42")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr,
+			"head moved from 1111111111111111111111111111111111111111 to 2222222222222222222222222222222222222222")
+		assertNotContains(t, "stdout", result.Stdout, "checks: all pass")
+	})
+
 	t.Run("times out between attempts", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForChecksHarness(t)
@@ -396,6 +412,12 @@ func (h *waitForChecksHarness) writeWatchDelay(attempt, delayMillis int) {
 	writeDoc(h.t, filepath.Join(h.dataDir, "watch-"+itoa(attempt)+".delay-ms"), itoa(delayMillis)+"\n")
 }
 
+// writeHead writes the head SHA the nth `gh pr view` call reports.
+func (h *waitForChecksHarness) writeHead(view int, sha string) {
+	h.t.Helper()
+	writeDoc(h.t, filepath.Join(h.dataDir, "head-"+itoa(view)), sha+"\n")
+}
+
 // writeRead writes the checks a plain --json read reports after the nth watch.
 func (h *waitForChecksHarness) writeRead(attempt int, body string) {
 	h.t.Helper()
@@ -436,10 +458,27 @@ func waitForChecksFakeGh(args []string) (handled bool, stdout, stderr string, st
 	if envOption("WAIT_FOR_CHECKS_FAKE_GH") == "" || len(args) < 2 {
 		return false, "", "", 0
 	}
-	if args[0] != "pr" || args[1] != "checks" {
+	if args[0] != "pr" {
 		return false, "", "", 0
 	}
 	dir := envOption("WAIT_FOR_CHECKS_DIR")
+	if args[1] == "view" {
+		view, err := waitForChecksBumpHeadViewCount(dir)
+		if err != nil {
+			return true, "", "fake gh: record the head view: " + err.Error() + "\n", 1
+		}
+		head := strings.TrimSpace(waitForChecksReadOptional(filepath.Join(dir, "head-"+itoa(view))))
+		if head == "" {
+			head = strings.TrimSpace(waitForChecksReadOptional(filepath.Join(dir, "head")))
+		}
+		if head == "" {
+			head = "abc123"
+		}
+		return true, head + "\n", "", 0
+	}
+	if args[1] != "checks" {
+		return false, "", "", 0
+	}
 	if waitForChecksHasFlag(args, "--watch") {
 		attempt, err := waitForChecksBumpWatchCount(dir)
 		if err != nil {
@@ -507,4 +546,26 @@ func waitForChecksBumpWatchCount(dir string) (int, error) {
 		return count, err
 	}
 	return count, nil
+}
+
+// waitForChecksBumpHeadViewCount records one more head read and returns its index.
+func waitForChecksBumpHeadViewCount(dir string) (int, error) {
+	count := waitForChecksHeadViewCount(dir) + 1
+	if err := os.WriteFile(filepath.Join(dir, "head-view-count"), []byte(itoa(count)+"\n"), 0o600); err != nil {
+		return count, err
+	}
+	return count, nil
+}
+
+// waitForChecksHeadViewCount returns the number of head reads served so far.
+func waitForChecksHeadViewCount(dir string) int {
+	data, err := os.ReadFile(filepath.Join(dir, "head-view-count"))
+	if err != nil {
+		return 0
+	}
+	count, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		return 0
+	}
+	return count
 }

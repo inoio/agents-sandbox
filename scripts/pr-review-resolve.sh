@@ -95,14 +95,16 @@ assert_thread_in_pr() {
 
 # print_fixing_commit reports the thread's path and the last commit that touched
 # it, so a reply can name the commit that fixed the finding rather than the
-# branch head. Both are informational: a path outside the checkout, a directory
-# that is not a git work tree, and a path with no commit all report `(none for
-# …)` and leave the exit status alone.
+# branch head. The lookup is a top-level literal pathspec, so a thread path with
+# glob characters never matches a sibling file. Both lines are informational: a
+# path outside the checkout, a directory that is not a git work tree, and a path
+# with no commit all report `(none for …)` and leave the exit status alone. The
+# last commit is a hint: check its diff contains the fix before quoting it.
 print_fixing_commit() {
   local commit=""
   printf 'thread: %s\n' "${THREAD_PATH:-an unknown path}"
   if [[ -n "${THREAD_PATH:-}" ]] \
-    && commit="$(git log -1 --format='%h %s' -- ":(top)$THREAD_PATH" 2>/dev/null)" \
+    && commit="$(git log -1 --format='%h %s' -- ":(top,literal)$THREAD_PATH" 2>/dev/null)" \
     && [[ -n "$commit" ]]; then
     printf 'fixing commit: %s\n' "$commit"
   else
@@ -208,7 +210,7 @@ case "${1:-}" in
     reply_file="$1"
     shift
     [[ -f "$reply_file" && -r "$reply_file" ]] || usage_error "cannot read --reply-file $reply_file"
-    if ! reply="$(cat "$reply_file")"; then
+    if ! reply="$(cat <"$reply_file")"; then
       usage_error "cannot read --reply-file $reply_file"
     fi
     [[ -n "$reply" ]] || usage_error "--reply-file $reply_file is empty"

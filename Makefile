@@ -579,7 +579,7 @@ wait-for-review-test:
 
 # Test the bounded wait for a pull request's checks, including the watch retry.
 wait-for-checks-test:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestWaitForChecks
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestWaitForChecks
 
 # Structural checks on the Operator brain (.operator-shared/): frontmatter,
 # relative links, catalog coverage, plan citations, Read If style, partition

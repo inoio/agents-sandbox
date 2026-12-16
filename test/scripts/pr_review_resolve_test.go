@@ -150,6 +150,29 @@ func TestPrReviewResolve(t *testing.T) {
 		assertContains(t, "argv", h.argv(), "The second paragraph names the test.")
 	})
 
+	t.Run("reads reply files whose names look like options", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range []string{"-", "-reply.md"} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				h := newPrReviewResolveHarness(t)
+				h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
+				h.writeReplyReview("PRR_done", "COMMENTED")
+				writeDoc(t, filepath.Join(h.workDir, name), "Fixed from "+name+".\n")
+
+				result := h.run("42", "PRRT_abc", "--reply-file", name)
+
+				assertStatus(t, result, 0)
+				calls := h.calls()
+				reply := prReviewResolveCallIndex(calls, "addPullRequestReviewThreadReply")
+				if reply < 0 {
+					t.Fatalf("no reply call\n%s", strings.Join(calls, "\n"))
+				}
+				assertContains(t, "reply call", calls[reply], "body=Fixed from "+name+".")
+			})
+		}
+	})
+
 	t.Run("refuses an empty reply file", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewResolveHarness(t)
@@ -188,6 +211,25 @@ func TestPrReviewResolve(t *testing.T) {
 		assertStatus(t, result, 2)
 		assertContains(t, "stderr", result.Stderr, "pass only one of --reply")
 		assertNotContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
+	})
+
+	t.Run("does not report a newer glob-matching sibling as the fixing commit", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+		repo := NewAt(t, h.workDir)
+		repo.Write("docs/example[1].md", "guide\n")
+		commit := repo.Commit("fix the bracketed guide")
+		repo.Write("docs/example1.md", "sibling\n")
+		repo.Commit("update the sibling")
+		h.writeThreadOwnerAt("PRRT_abc", 42, "inoio/agents-sandbox", "docs/example[1].md")
+		h.writeReplyReview("PRR_done", "COMMENTED")
+
+		result := h.run("42", "PRRT_abc", "--reply", "Fixed.")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout,
+			"fixing commit: "+commit.String()[:7]+" fix the bracketed guide")
+		assertNotContains(t, "stdout", result.Stdout, "update the sibling")
 	})
 
 	t.Run("prints the fixing commit without posting or resolving", func(t *testing.T) {
@@ -325,10 +367,17 @@ func (h *prReviewResolveHarness) run(args ...string) ScriptResult {
 // the pull request and repository it belongs to and the reviewed path.
 func (h *prReviewResolveHarness) writeThreadOwner(id string, number int, repository string) {
 	h.t.Helper()
+	h.writeThreadOwnerAt(id, number, repository, "docs/example.md")
+}
+
+// writeThreadOwnerAt is writeThreadOwner with an explicit repository-relative
+// thread path.
+func (h *prReviewResolveHarness) writeThreadOwnerAt(id string, number int, repository, path string) {
+	h.t.Helper()
 	writeJSON(h.t, h.dataFile("thread-owner-"+id+".json"), map[string]any{
 		"data": map[string]any{
 			"node": map[string]any{
-				"path": "docs/example.md",
+				"path": path,
 				"pullRequest": map[string]any{
 					"number":     number,
 					"repository": map[string]any{"nameWithOwner": repository},
