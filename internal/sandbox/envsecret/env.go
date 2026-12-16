@@ -95,9 +95,9 @@ type EnvSecrets struct {
 // precedence first, so later scopes override earlier ones. Secret specs are
 // format-tiered: every scope's legacy specs merge before any scope's YAML specs,
 // so a YAML entry beats a legacy entry for the same key even across scopes.
-// allowPlaceholderFor lists hosts that may receive any secret's placeholder
-// unchanged (the secrets.common.allow-placeholder-for config key); each secret
-// still substitutes for the hosts it allows. A YAML secret file that exists but
+// allowPlaceholderFor is the retired secrets.common.allow-placeholder-for
+// config key: every secret now forwards its placeholder everywhere, so the
+// value only drives a deprecation warning. A YAML secret file that exists but
 // cannot be parsed is an error naming the file.
 func LoadEnvAndSecrets(
 	ui termio.Logger,

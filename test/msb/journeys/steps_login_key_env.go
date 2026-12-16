@@ -23,9 +23,9 @@ func StepRemoveExposedLoginKey() Step {
 
 // StepRouteLoginKeyToStub points the harness at the stub through the launcher
 // env file, with no credential of its own, so the moved key's secret is the
-// only one it can send. The secret is scoped to the provider's host, so the
-// stub's host is declared a placeholder passthrough: msb then forwards the
-// guest placeholder there instead of blocking the request.
+// only one it can send. The secret is scoped to the provider's host while the
+// stub is not, so the turn also proves the blanket placeholder passthrough:
+// msb forwards the guest placeholder to the stub instead of blocking it.
 func StepRouteLoginKeyToStub() Step {
 	return Step{
 		Name: "the harness reaches the stub with the moved key as its only credential",
@@ -39,14 +39,7 @@ func StepRouteLoginKeyToStub() Step {
 			}
 			vars := route.StubEndpoint(c.Stub.Addr())
 			vars[journeyEnvMarker] = "1"
-			if err = driver.SeedLauncherEnv(c.Home, vars); err != nil {
-				return err
-			}
-			host, err := contextStubHost(c)
-			if err != nil {
-				return err
-			}
-			return driver.AllowPlaceholderFor(c.Home, host)
+			return driver.SeedLauncherEnv(c.Home, vars)
 		},
 	}
 }

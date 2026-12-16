@@ -353,15 +353,18 @@ BUN_CONFIG_DNS_TIME_TO_LIVE_SECONDS=5
 The next session recreates the VM once to apply it. Check a host's TTL with `dig <host>`; if it is shorter than 5
 seconds, use a smaller value.
 
-## Forbidden: Request blocked by secret policy
+## The upstream rejects a secret placeholder
 
-The proxy refused to forward a request that carried a secret placeholder. Two causes produce the same message: the
-placeholder reached a host the secret is not allowed for, or it reached an allowed host over plain HTTP, where the
-proxy cannot substitute it — substitution only happens on a TLS-terminated connection (see
-[Placeholders in request bodies]({% link configuration/secrets.md %}#placeholders-in-request-bodies)). For the first
-cause, add the host the application actually calls to the secret's `host`/`hosts`. For the second, make the
-application use HTTPS. A common case is GitHub Copilot on GitHub Enterprise, where OpenCode calls the enterprise
-domain instead of `api.githubcopilot.com`; see
+The proxy substitutes a secret's placeholder only on a TLS-terminated connection to a host in the secret's
+`host`/`hosts`. Anywhere else it forwards the placeholder unchanged, so the upstream receives `$MSB_<NAME>` instead of
+the credential and rejects the request, usually with `401` or `403`. Two causes:
+
+- The application calls a host the secret does not list. Add that host to the secret's `host`/`hosts`; see
+  [Placeholders in request bodies]({% link configuration/secrets.md %}#placeholders-in-request-bodies).
+- The application uses plain HTTP for an allowed host. Substitution needs TLS, so make the request use HTTPS.
+
+A common case is GitHub Copilot on GitHub Enterprise, where OpenCode calls the enterprise domain instead of
+`api.githubcopilot.com`; see
 [GitHub Copilot on GitHub Enterprise]({% link configuration/secrets.md %}#github-copilot-on-github-enterprise-ghecom).
 
 ## TLS certificate errors for one application

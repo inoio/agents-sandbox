@@ -74,9 +74,8 @@ are.
   so reordering does not change the digest.
 - Effect depends on the input kind:
   - **structured launcher config** → the resolved values of every key the project layer sets.
-  - **secret files** → the substitution structure (env-var names, hosts, header fields, flags, the
-    `secrets.common.allow-placeholder-for` passthrough), **not** the values. A value rotation does not
-    re-prompt, and the prompt never prints a value from the secret files.
+  - **secret files** → the substitution structure (env-var names, hosts, header fields, flags), **not** the
+    values. A value rotation does not re-prompt, and the prompt never prints a value from the secret files.
   - **file inputs** (the Dockerfile, agent snippets and mirrored files, project files copied by `home:`) →
     the file's content.
 - The projection is the project layer's **own declared contribution**, not composed with the higher

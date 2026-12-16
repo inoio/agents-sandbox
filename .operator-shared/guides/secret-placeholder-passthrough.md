@@ -1,0 +1,54 @@
+# Secret placeholders, the network proxy, and the model transport
+
+How a guest-visible microsandbox placeholder travels, why the launcher forwards it instead of letting the engine
+block it, and when the real value is still substituted.
+
+## The contract
+
+A microsandbox secret's real value never enters the guest. The guest sees a placeholder — `$MSB_<ENV_VAR>` by
+default, or `SecretEnvOptions.Placeholder` when set. The network proxy classifies each destination host per secret
+(`SecretEnvOptions`):
+
+- `Allow` — the proxy substitutes the real value and forwards the request, but only on a TLS-terminated connection to
+  that host.
+- everywhere else — the proxy forwards the unchanged placeholder. No host list narrows this: `BuildSecretsFromSpecs`
+  gives every entry `AllowPlaceholderFor: ["*"]`.
+
+`Allow` wins over passthrough. The handler marks a secret eligible on a host it allows before it reaches the
+passthrough check, so a host that is both allowed and intercepted still receives the value.
+
+## Why passthrough everywhere
+
+The agent's LLM transport POSTs the whole conversation — system prompt, history, tool output, replayable reasoning — as
+the request body to the model server, so a placeholder anywhere in that context reaches a host outside the secret's
+`Allow` on every turn. microsandbox's runtime default for that case is `block-and-log`; the request never reaches the
+model, history is append-only, and the session cannot continue. The placeholder appears easily: the launcher
+provisions it into the guest environment, so a bare `env` puts it in tool output.
+
+Blocking has no confidentiality value: the marker is already in the guest environment, and only the proxy can turn it
+into the value, for an allowed host. The launcher therefore opts out of the engine's block for every secret
+(microsandbox#2014, microsandbox#2218). No Go SDK change was needed: the per-secret `AllowPlaceholderFor` accepts the
+`*` wildcard (the network-wide `SecretsConfig.passthrough_hosts` field is not exposed in the Go SDK).
+
+A forwarded placeholder is not a credential, but it is not inert either: a host that echoes it back hands the guest a
+value the proxy will still substitute if the guest sends it on to an allowed host, subject to `Allow` and
+`header_fields`.
+
+## The remaining failure
+
+Because the placeholder is forwarded, a request the proxy cannot substitute reaches the upstream with the marker and
+fails there (typically `401`/`403`): the host is not in the secret's `Allow`, or the request is plain HTTP (or TLS
+bypassed), where substitution does not happen. `docs/troubleshooting.md` ("The upstream rejects a secret
+placeholder") covers the fix: add the host, or use HTTPS.
+
+The launcher surfaces no sandbox logs, and the old `runtime.log` violation line no longer appears for
+launcher-created secrets, since none of them is eligible for blocking. (`Sandbox.Logs` with `LogSourceSystem` exists,
+but no launcher path uses it.)
+
+## The retired key
+
+`secrets.common.allow-placeholder-for` (`viperconfig.SecretCommon.AllowPlaceholderFor`) used to fan a host list into
+each secret's passthrough, minus each secret's allowed hosts. With blanket passthrough it is a no-op: it still resolves
+(config-file only, `env:"-"`, no flag) and warns once per run, and it is registered for removal in 0.10.0
+(`specs/conventions/deprecation-policy.md`, `docs/deprecations.md`). `runoptions.Build` still copies it to
+`options.RunOptions.AllowPlaceholderFor` only to drive that warning.

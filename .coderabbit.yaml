@@ -52,7 +52,7 @@ reviews:
     This repository is agents-sandbox, a Go CLI that launches coding agents inside an ephemeral microsandbox microVM per project, binding the host checkout as /workspace and using Docker to build the runner image.
 
     Treat as high risk any change that:
-    - alters how secrets are injected or substituted (env.secret, env.secret.yaml, HeaderFields header scoping, allow-placeholder-for, SecretsContentHash, or the microsandbox secret mechanism), including anything that could log, persist, or widen the reach of a raw secret value;
+    - alters how secrets are injected, substituted, or placeholdered (env.secret, env.secret.yaml, HeaderFields header scoping, the blanket placeholder passthrough, SecretsContentHash, or the microsandbox secret mechanism), including anything that could log, persist, or widen the reach of a raw secret value;
     - changes the network policy: network profiles (public/private/host/none), egress-allow/egress-deny rule ordering, gateway-DNS emission, TLS interception or tls-bypass, or the proxy;
     - touches the project-config trust gate (projectguard, verify-on-read, the approve-on-change projection, the non-interactive refusal) or reads the project config layer without the gate;
     - changes the /workspace bind mount options, host_permissions mirroring, or any path that exposes a host directory or file inside the VM (mounts, home:, provision-host-config);

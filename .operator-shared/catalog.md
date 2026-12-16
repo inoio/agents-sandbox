@@ -86,9 +86,9 @@
 - `guides/podman-engine-testing.md`
   - Description: How the alternative-engine claim is verified: the `integration-podman` job, rootless podman's unqualified-image refusal, and why the podman check is CI-only while the dev VM's rootless docker serves the docker-dependent builds.
   - Read If: Verifying podman (or another Docker-API engine) against the integration suite, or investigating a build failure naming an unqualified image.
-- `guides/secret-placeholder-transcript-trap.md`
-  - Description: Why a session dies once a microsandbox secret placeholder reaches the model context, how to observe the block, and the launcher's repair.
-  - Read If: Diagnosing a model turn blocked by a secret violation, working on `secrets.common.allow-placeholder-for`/`BuildSecretsFromSpecs`/`placeholderHostsFor`, or envsecret passthrough hosts.
+- `guides/secret-placeholder-passthrough.md`
+  - Description: How a secret placeholder reaches the model transport, why every secret forwards it unchanged, and the retired `allow-placeholder-for` key.
+  - Read If: Changing `BuildSecretsFromSpecs`, `AllowPlaceholderFor`, or placeholder passthrough; a request reaching an upstream with `$MSB_...`; the retired `allow-placeholder-for` key.
 - `guides/test-runtime-cost.md`
   - Description: Where `go test ./...` wall time goes — the fixed test-binary link cost plus the script suites that now set the test phase — and the seams that set failure latency.
   - Read If: Speeding up `make test`, diagnosing a slow or hanging test run, adding a polling/wait seam or a `TestMain`, adding a real-SDK test, or deciding whether a test may consume a production timeout budget.
