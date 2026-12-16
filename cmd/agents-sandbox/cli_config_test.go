@@ -833,6 +833,14 @@ func enableLearnMode(t *testing.T) {
 	t.Setenv("AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE", "true")
 }
 
+// enableStrictConfigTransfer switches experimental.strict-config-transfer on
+// through its derived env var, so the first-run seed of an agent with a
+// reviewed transfer policy takes the strict path.
+func enableStrictConfigTransfer(t *testing.T) {
+	t.Helper()
+	t.Setenv("AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER", "true")
+}
+
 // setupConfigLearnFixtures builds the root command for a `config learn` test with
 // the gate on. The command refuses while the gate is off (see
 // TestConfigLearnRefusedWhenGatedOff), so the replay-path tests enable it.

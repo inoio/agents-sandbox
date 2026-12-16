@@ -111,7 +111,7 @@ func TestBuildFactsCollectsHostFilesAndPriorDecision(t *testing.T) {
 		t.Fatalf("recordFirstRun: %v", err)
 	}
 
-	f, err := BuildFacts("codex", "widget-abc", hostHome, true, configpaths.Get())
+	f, err := BuildFacts("codex", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestBuildFactsManagedConfigFromAgentConfigDir(t *testing.T) {
 	}
 	testutil.WriteFile(t, dir, "settings.json", "{}")
 
-	f, err := BuildFacts("pi", slug, t.TempDir(), true, configpaths.Get())
+	f, err := BuildFacts("pi", slug, t.TempDir(), Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -171,12 +171,67 @@ func TestBuildFactsManagedConfigFromEnvSecret(t *testing.T) {
 	}
 	testutil.WriteFile(t, dir, "env.secret.yaml", "TOKEN: secret\n")
 
-	f, err := BuildFacts("pi", slug, t.TempDir(), true, configpaths.Get())
+	f, err := BuildFacts("pi", slug, t.TempDir(), Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
 	if !f.ManagedConfig {
 		t.Error("a per-slug env.secret.yaml must count as managed config")
+	}
+}
+
+// TestBuildFactsCountsASecretDeclarationWithoutTheStrictSwitch pins that the
+// strict seed's exemption follows the switch: with it off, opencode2 seeds
+// through the heuristic, so a secret declaration is a managed layer as it is
+// for every other agent.
+func TestBuildFactsCountsASecretDeclarationWithoutTheStrictSwitch(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	slug := "widget-abc"
+	dir := configpaths.Get().UserSlugConfigDir(slug)
+	testutil.WriteFile(t, dir, "env.secret.yaml", "OPENROUTER_API_KEY: {value: v, hosts: [openrouter.ai]}\n")
+
+	f, err := BuildFacts("opencode2", slug, t.TempDir(), Gates{Learn: true}, configpaths.Get())
+	if err != nil {
+		t.Fatalf("BuildFacts: %v", err)
+	}
+	if !f.ManagedConfig {
+		t.Error("a secret declaration must count as managed config without the strict switch")
+	}
+	if f.StrictTransfer {
+		t.Error("Facts.StrictTransfer = true, want the switch's off state")
+	}
+}
+
+// TestBuildFactsLeavesASecretDeclarationToTheStrictSeed pins that, for an
+// agent with a reviewed transfer policy, a secret declaration alone is not a
+// managed config layer: the strict seed needs it to authorize a reference, so
+// it must not hide the menu that runs the seed. The agent's own config still
+// counts.
+func TestBuildFactsLeavesASecretDeclarationToTheStrictSeed(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	slug := "widget-abc"
+	dir := configpaths.Get().UserSlugConfigDir(slug)
+	testutil.WriteFile(t, dir, "env.secret.yaml", "OPENROUTER_API_KEY: {value: v, hosts: [openrouter.ai]}\n")
+	testutil.WriteFile(t, dir, "env.secret", "LEGACY_KEY=v@legacy.example\n")
+
+	f, err := BuildFacts("opencode2", slug, t.TempDir(), Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
+	if err != nil {
+		t.Fatalf("BuildFacts: %v", err)
+	}
+	if f.ManagedConfig {
+		t.Error("a secret declaration alone must not count as managed config for a strict agent")
+	}
+
+	if err := os.MkdirAll(filepath.Join(dir, "opencode2"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	testutil.WriteFile(t, filepath.Join(dir, "opencode2"), "opencode.json", "{}")
+	f, err = BuildFacts("opencode2", slug, t.TempDir(), Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
+	if err != nil {
+		t.Fatalf("BuildFacts: %v", err)
+	}
+	if !f.ManagedConfig {
+		t.Error("the strict agent's own managed config still counts")
 	}
 }
 
@@ -201,7 +256,7 @@ func TestBuildFactsManagedConfigFromGenericUserScope(t *testing.T) {
 	}
 	testutil.WriteFile(t, dir, "config.toml", "model = \"gpt-5\"\n")
 
-	f, err := BuildFacts("codex", slug, t.TempDir(), true, configpaths.Get())
+	f, err := BuildFacts("codex", slug, t.TempDir(), Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -233,7 +288,7 @@ func TestBuildFactsManagedConfigFromProjectScope(t *testing.T) {
 	}
 	testutil.WriteFile(t, dir, "config.toml", "model = \"gpt-5\"\n")
 
-	f, err := BuildFacts("codex", slug, t.TempDir(), true, configpaths.Get())
+	f, err := BuildFacts("codex", slug, t.TempDir(), Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -267,7 +322,7 @@ func TestBuildFactsManagedConfigIgnoresNonRegularEntries(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 
-	f, err := BuildFacts("codex", slug, t.TempDir(), true, configpaths.Get())
+	f, err := BuildFacts("codex", slug, t.TempDir(), Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -290,7 +345,7 @@ func TestBuildFactsManagedConfigFromLegacySecretFile(t *testing.T) {
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: dir}
 	testutil.WriteFile(t, dir, filepath.Base(scope.EnvSecretFile()), "OPENAI_API_KEY=sk-user@api.openai.com\n")
 
-	f, err := BuildFacts("codex", slug, t.TempDir(), true, configpaths.Get())
+	f, err := BuildFacts("codex", slug, t.TempDir(), Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -306,7 +361,13 @@ func TestBuildFactsManagedConfigFromLegacySecretFile(t *testing.T) {
 // name the registry does not know.
 func TestBuildFactsUnknownAgentIsAnError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	if _, err := BuildFacts("not-a-registered-agent", "widget-abc", t.TempDir(), true, configpaths.Get()); err == nil {
+	if _, err := BuildFacts(
+		"not-a-registered-agent",
+		"widget-abc",
+		t.TempDir(),
+		Gates{Learn: true, StrictTransfer: true},
+		configpaths.Get(),
+	); err == nil {
 		t.Fatal("BuildFacts must error for an unknown agent name")
 	}
 }
@@ -328,7 +389,13 @@ func TestBuildFactsErrorsWhenTheAgentConfigDirNameIsInvalid(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	agent.Register(badConfigDirAgent{})
 
-	_, err := BuildFacts(badConfigDirAgent{}.Name(), "widget-abc", t.TempDir(), true, configpaths.Get())
+	_, err := BuildFacts(
+		badConfigDirAgent{}.Name(),
+		"widget-abc",
+		t.TempDir(),
+		Gates{Learn: true, StrictTransfer: true},
+		configpaths.Get(),
+	)
 	if err == nil {
 		t.Fatal("BuildFacts must surface ConfigDirNames' invalid-name refusal")
 	}
@@ -344,7 +411,7 @@ func TestManagedConfigPresentEmptySlugIsNotManaged(t *testing.T) {
 		t.Fatal("pi agent is not registered")
 	}
 
-	present, err := managedConfigPresent(a, "", configpaths.Get())
+	present, err := managedConfigPresent(a, "", configpaths.Get(), true)
 	if err != nil {
 		t.Fatalf("managedConfigPresent: %v", err)
 	}
@@ -364,7 +431,7 @@ func TestBuildFactsErrorsWhenPriorDecisionIsUnreadable(t *testing.T) {
 		t.Fatalf("write corrupt state: %v", err)
 	}
 
-	_, err := BuildFacts("pi", "widget-abc", t.TempDir(), true, configpaths.Get())
+	_, err := BuildFacts("pi", "widget-abc", t.TempDir(), Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
 	if err == nil {
 		t.Fatal("BuildFacts must surface an unreadable prior-decision document")
 	}
@@ -393,7 +460,7 @@ func TestManagedConfigPresentEmptySlugIgnoresSharedScopes(t *testing.T) {
 	}
 	testutil.WriteFile(t, dir, "config.toml", "model = \"gpt-5\"\n")
 
-	present, err := managedConfigPresent(a, "", configpaths.Get())
+	present, err := managedConfigPresent(a, "", configpaths.Get(), true)
 	if err != nil {
 		t.Fatalf("managedConfigPresent: %v", err)
 	}
@@ -410,7 +477,7 @@ func TestManagedConfigPresentReportsFalseWhenConfigDirNamesFails(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	agent.Register(badConfigDirAgent{})
 
-	present, err := managedConfigPresent(badConfigDirAgent{}, "widget-abc", configpaths.Get())
+	present, err := managedConfigPresent(badConfigDirAgent{}, "widget-abc", configpaths.Get(), true)
 	if err == nil {
 		t.Fatal("managedConfigPresent must surface ConfigDirNames' invalid-name refusal")
 	}
@@ -435,7 +502,7 @@ func TestBuildFactsManagedConfigFromEnvFile(t *testing.T) {
 	scope := configpaths.ConfigScope{Kind: configpaths.ScopePerSlugUser, Dir: dir}
 	testutil.WriteFile(t, dir, filepath.Base(scope.EnvFile()), "OPENAI_API_KEY=sk-user\n")
 
-	f, err := BuildFacts("codex", slug, t.TempDir(), true, configpaths.Get())
+	f, err := BuildFacts("codex", slug, t.TempDir(), Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -455,7 +522,7 @@ func TestBuildFactsManagedConfigIgnoresADirectoryAtTheSecretPath(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 
-	f, err := BuildFacts("pi", slug, t.TempDir(), true, configpaths.Get())
+	f, err := BuildFacts("pi", slug, t.TempDir(), Gates{Learn: true, StrictTransfer: true}, configpaths.Get())
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -484,7 +551,13 @@ func TestBuildFactsManagedConfigIgnoresSeededInstructionFiles(t *testing.T) {
 	writeHostFile(t, dir, "CLAUDE.md", "# rules\n")
 	writeHostFile(t, dir, "skills/deploy/SKILL.md", "# deploy\n")
 
-	f, err := BuildFacts("claude-code", "widget-abc", t.TempDir(), true, configpaths.Get())
+	f, err := BuildFacts(
+		"claude-code",
+		"widget-abc",
+		t.TempDir(),
+		Gates{Learn: true, StrictTransfer: true},
+		configpaths.Get(),
+	)
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -493,7 +566,13 @@ func TestBuildFactsManagedConfigIgnoresSeededInstructionFiles(t *testing.T) {
 	}
 
 	writeHostFile(t, dir, "settings.json", "{}")
-	f, err = BuildFacts("claude-code", "widget-abc", t.TempDir(), true, configpaths.Get())
+	f, err = BuildFacts(
+		"claude-code",
+		"widget-abc",
+		t.TempDir(),
+		Gates{Learn: true, StrictTransfer: true},
+		configpaths.Get(),
+	)
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}
@@ -510,7 +589,13 @@ func TestBuildFactsManagedConfigCountsAnInstructionNameOfAnotherAgent(t *testing
 	dir := filepath.Join(configpaths.Get().UserSlugConfigDir("widget-abc"), "claude")
 	writeHostFile(t, dir, "AGENTS.md", "# rules\n")
 
-	f, err := BuildFacts("claude-code", "widget-abc", t.TempDir(), true, configpaths.Get())
+	f, err := BuildFacts(
+		"claude-code",
+		"widget-abc",
+		t.TempDir(),
+		Gates{Learn: true, StrictTransfer: true},
+		configpaths.Get(),
+	)
 	if err != nil {
 		t.Fatalf("BuildFacts: %v", err)
 	}

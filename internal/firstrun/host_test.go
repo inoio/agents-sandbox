@@ -4,7 +4,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -64,7 +68,7 @@ func TestHostFilesExcludesANonMergeableKnownFormatFile(t *testing.T) {
 		{Dir: ".config/widget", Patterns: []string{"**"}},
 	}}
 
-	files, _ := HostFiles(a, hostHome)
+	files, _ := HostFiles(a, hostHome, true)
 
 	want := []string{filepath.Join(hostHome, ".config/widget/config.toml")}
 	if !slices.Equal(files, want) {
@@ -86,7 +90,7 @@ func TestHostFilesPrunesUnselectedDirectoriesAndFiles(t *testing.T) {
 		{Dir: ".config/widget", Patterns: []string{"*.json"}},
 	}}
 
-	files, _ := HostFiles(a, hostHome)
+	files, _ := HostFiles(a, hostHome, true)
 
 	want := []string{filepath.Join(hostHome, ".config/widget/a.json")}
 	if !slices.Equal(files, want) {
@@ -140,7 +144,7 @@ func TestHostFilesExcludesConfigNamedFilesInsideContentTrees(t *testing.T) {
 				t.Fatalf("%s is not registered", tc.agentName)
 			}
 
-			files, _ := HostFiles(a, hostHome)
+			files, _ := HostFiles(a, hostHome, true)
 
 			want := []string{filepath.Join(hostHome, filepath.FromSlash(tc.topLevel))}
 			if !slices.Equal(files, want) {
@@ -163,7 +167,7 @@ func TestHostFilesFindsProvisionedConfig(t *testing.T) {
 		{Dir: ".config/widget", Patterns: []string{"**"}},
 	}}
 
-	files, sourceHash := HostFiles(a, hostHome)
+	files, sourceHash := HostFiles(a, hostHome, true)
 
 	want := []string{
 		filepath.Join(hostHome, ".config/widget/a.json"),
@@ -188,7 +192,7 @@ func TestHostFilesWithholdsClaudeCodeSettings(t *testing.T) {
 		t.Fatal("claude-code is not registered")
 	}
 
-	files, sourceHash := HostFiles(claude, hostHome)
+	files, sourceHash := HostFiles(claude, hostHome, true)
 
 	if len(files) != 0 || sourceHash != "" {
 		t.Errorf("HostFiles = %v (%q), want the host settings.json withheld", files, sourceHash)
@@ -199,7 +203,7 @@ func TestHostFilesWithholdsClaudeCodeSettings(t *testing.T) {
 // provision rules (or none at all) yields no files and no hash, so the caller
 // omits "learn from my host setup".
 func TestHostFilesEmptyForAnAgentWithoutHostSetup(t *testing.T) {
-	files, sourceHash := HostFiles(plainProfile{}, t.TempDir())
+	files, sourceHash := HostFiles(plainProfile{}, t.TempDir(), true)
 	if len(files) != 0 {
 		t.Errorf("HostFiles = %v, want no files for an agent without host setup", files)
 	}
@@ -217,9 +221,9 @@ func TestHostSourceHashChangesWithContent(t *testing.T) {
 		{Dir: ".config/widget", Patterns: []string{"**"}},
 	}}
 
-	_, before := HostFiles(a, hostHome)
+	_, before := HostFiles(a, hostHome, true)
 	writeHostFile(t, hostHome, ".config/widget/a.json", `{"a":2}`)
-	_, after := HostFiles(a, hostHome)
+	_, after := HostFiles(a, hostHome, true)
 
 	if before == after {
 		t.Errorf("source hash %q did not change when a host file's content did", before)
@@ -238,8 +242,8 @@ func TestHostSourceHashIndependentOfHostHome(t *testing.T) {
 	writeHostFile(t, firstHome, ".config/widget/a.json", `{"a":1}`)
 	writeHostFile(t, secondHome, ".config/widget/a.json", `{"a":1}`)
 
-	_, firstHash := HostFiles(a, firstHome)
-	_, secondHash := HostFiles(a, secondHome)
+	_, firstHash := HostFiles(a, firstHome, true)
+	_, secondHash := HostFiles(a, secondHome, true)
 
 	if firstHash != secondHash {
 		t.Errorf("source hash depends on the host home: %q != %q", firstHash, secondHash)
@@ -257,7 +261,7 @@ func TestHostFilesExcludesCredentialStore(t *testing.T) {
 		{Dir: ".local/share/opencode", Patterns: []string{"auth.json"}},
 	}}
 
-	files, sourceHash := HostFiles(a, hostHome)
+	files, sourceHash := HostFiles(a, hostHome, true)
 
 	if len(files) != 0 || sourceHash != "" {
 		t.Fatalf("HostFiles = %v, hash = %q; a credential store must not be seedable", files, sourceHash)
@@ -277,16 +281,16 @@ func TestHostSourceHashIgnoresCredentialStoreChurn(t *testing.T) {
 		{Dir: ".local/share/opencode", Patterns: []string{"auth.json"}},
 	}}
 
-	files, before := HostFiles(a, hostHome)
+	files, before := HostFiles(a, hostHome, true)
 	if len(files) != 1 {
 		t.Fatalf("HostFiles = %v, want only the mergeable config", files)
 	}
 	writeHostFile(t, hostHome, ".local/share/opencode/auth.json", `{"token":"two"}`)
-	if _, afterCredentialChange := HostFiles(a, hostHome); before != afterCredentialChange {
+	if _, afterCredentialChange := HostFiles(a, hostHome, true); before != afterCredentialChange {
 		t.Errorf("a credential-store change re-armed the decision: %q != %q", before, afterCredentialChange)
 	}
 	writeHostFile(t, hostHome, ".config/widget/config.json", `{"a":2}`)
-	if _, afterConfigChange := HostFiles(a, hostHome); before == afterConfigChange {
+	if _, afterConfigChange := HostFiles(a, hostHome, true); before == afterConfigChange {
 		t.Errorf("a config-content change did not re-arm the decision: %q", before)
 	}
 }
@@ -302,7 +306,7 @@ func TestHostFilesExcludesNonConfigFormats(t *testing.T) {
 		{Dir: ".config/widget", Patterns: []string{"**"}},
 	}}
 
-	files, _ := HostFiles(a, hostHome)
+	files, _ := HostFiles(a, hostHome, true)
 
 	want := []string{filepath.Join(hostHome, ".config/widget/a.json")}
 	if !slices.Equal(files, want) {
@@ -321,7 +325,7 @@ func TestHostFilesSkipsOverCapFile(t *testing.T) {
 		{Dir: ".config/widget", Patterns: []string{"**"}},
 	}}
 
-	files, sourceHash := HostFiles(a, hostHome)
+	files, sourceHash := HostFiles(a, hostHome, true)
 
 	want := []string{filepath.Join(hostHome, ".config/widget/a.json")}
 	if !slices.Equal(files, want) {
@@ -346,8 +350,8 @@ func TestHostSourceHashIndependentOfRuleOrder(t *testing.T) {
 	zRule := agent.ProvisionRule{Dir: ".config/z", Patterns: []string{"**"}}
 	aRule := agent.ProvisionRule{Dir: ".config/a", Patterns: []string{"**"}}
 
-	forwardFiles, forwardHash := HostFiles(provisionProfile{rules: []agent.ProvisionRule{aRule, zRule}}, hostHome)
-	reverseFiles, reverseHash := HostFiles(provisionProfile{rules: []agent.ProvisionRule{zRule, aRule}}, hostHome)
+	forwardFiles, forwardHash := HostFiles(provisionProfile{rules: []agent.ProvisionRule{aRule, zRule}}, hostHome, true)
+	reverseFiles, reverseHash := HostFiles(provisionProfile{rules: []agent.ProvisionRule{zRule, aRule}}, hostHome, true)
 
 	if forwardHash != reverseHash {
 		t.Errorf("source hash depends on provision-rule order: %q != %q", reverseHash, forwardHash)
@@ -369,7 +373,7 @@ func TestHostFilesContinuesPastAnOverCapFile(t *testing.T) {
 		{Dir: ".config/widget", Patterns: []string{"**"}},
 	}}
 
-	files, _ := HostFiles(a, hostHome)
+	files, _ := HostFiles(a, hostHome, true)
 
 	want := []string{filepath.Join(hostHome, ".config/widget/a.json")}
 	if !slices.Equal(files, want) {
@@ -389,8 +393,8 @@ func TestHostSourceHashCoversTheRelativePath(t *testing.T) {
 	writeHostFile(t, firstHome, ".config/widget/a.json", `{"a":1}`)
 	writeHostFile(t, secondHome, ".config/widget/b.json", `{"a":1}`)
 
-	_, firstHash := HostFiles(a, firstHome)
-	_, secondHash := HostFiles(a, secondHome)
+	_, firstHash := HostFiles(a, firstHome, true)
+	_, secondHash := HostFiles(a, secondHome, true)
 
 	if firstHash == secondHash {
 		t.Errorf("source hash %q ignored the relative path", firstHash)
@@ -407,7 +411,7 @@ func TestHostSourceHashIsStableForAKnownSet(t *testing.T) {
 		{Dir: ".config/widget", Patterns: []string{"**"}},
 	}}
 
-	_, hash := HostFiles(a, hostHome)
+	_, hash := HostFiles(a, hostHome, true)
 
 	const want = "dc62cd6a2573f2dff3cb628889f54d92a91afd8c7e859f0d71b658bd6e1cf118"
 	if hash != want {
@@ -432,5 +436,79 @@ func TestSelectHostPathsNarrowsBroadGlobToTopLevel(t *testing.T) {
 	}
 	if !slices.Equal(paths, want) {
 		t.Errorf("selectHostPaths = %v, want only the top-level managed file %v", paths, want)
+	}
+}
+
+func TestHostFilesKeepsEveryTransferUnitMember(t *testing.T) {
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/config.json", `{"permission":{"edit":"deny"}}`)
+	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc",
+		`{"x":"`+strings.Repeat("a", readback.MaxHashedBytes)+`"}`)
+	writeHostFile(t, hostHome, ".config/opencode/opencode.json", `{"share":"disabled"}`)
+	a, ok := agent.Lookup("opencode2")
+	require.True(t, ok)
+
+	files, digest := HostFiles(a, hostHome, true)
+
+	require.Equal(t, []string{
+		filepath.Join(hostHome, ".config/opencode/config.json"),
+		filepath.Join(hostHome, ".config/opencode/opencode.json"),
+		filepath.Join(hostHome, ".config/opencode/opencode.jsonc"),
+	}, files, "a check-only and an over-cap member stay in the unit")
+	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc",
+		`{"y":"`+strings.Repeat("a", readback.MaxHashedBytes)+`"}`)
+	_, again := HostFiles(a, hostHome, true)
+	require.Equal(t, digest, again, "an over-cap member hashes as unreadable, not by its content")
+}
+
+// TestHostFilesWithoutTheStrictSwitchSelectsOnlySeedableFiles pins that the
+// transfer unit exists only on the strict path: with the switch off, opencode2's
+// config.json, which its merge never reads, is not a host file.
+func TestHostFilesWithoutTheStrictSwitchSelectsOnlySeedableFiles(t *testing.T) {
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/config.json", `{"permission":{"edit":"deny"}}`)
+	writeHostFile(t, hostHome, ".config/opencode/opencode.json", `{"share":"disabled"}`)
+	a, ok := agent.Lookup("opencode2")
+	require.True(t, ok)
+
+	files, _ := HostFiles(a, hostHome, false)
+
+	require.Equal(t, []string{filepath.Join(hostHome, ".config/opencode/opencode.json")}, files)
+}
+
+func TestHostFilesKeepsOnlyTheUnitBesideTheSeedableFiles(t *testing.T) {
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/notes.txt", "not a config")
+	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", "")
+	a, ok := agent.Lookup("opencode2")
+	require.True(t, ok)
+
+	files, emptyDigest := HostFiles(a, hostHome, true)
+	require.Equal(t, []string{filepath.Join(hostHome, ".config/opencode/opencode.jsonc")}, files)
+
+	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", strings.Repeat("a", readback.MaxHashedBytes+1))
+	_, overCapDigest := HostFiles(a, hostHome, true)
+	require.NotEqual(t, emptyDigest, overCapDigest, "an over-cap member does not hash like an empty one")
+}
+
+func TestHostFilesKeepsANonRegularUnitMemberWithoutOpeningIt(t *testing.T) {
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"share":"disabled"}`)
+	fifo := filepath.Join(hostHome, ".config/opencode/config.json")
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+	a, ok := agent.Lookup("opencode2")
+	require.True(t, ok)
+
+	done := make(chan []string, 1)
+	go func() {
+		files, _ := HostFiles(a, hostHome, true)
+		done <- files
+	}()
+
+	select {
+	case files := <-done:
+		require.Contains(t, files, fifo, "the member stays, so the seed refuses the unit for it")
+	case <-time.After(5 * time.Second):
+		t.Fatal("HostFiles blocked on a FIFO unit member")
 	}
 }
