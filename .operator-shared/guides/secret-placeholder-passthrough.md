@@ -38,13 +38,15 @@ value the proxy will still substitute if the guest sends it on to an allowed hos
 
 Because the placeholder is forwarded, a request the proxy does not substitute carries the marker and fails: at the
 upstream, typically with `401`/`403`, or earlier at the connection when a `tls-bypass`ed host admitted by an
-`egress-allow` rule is denied under the default strict-hostname mode. Substitution is off in three cases, each with its
+`egress-allow` rule is denied under the default strict-hostname mode. Substitution is off in four cases, each with its
 own fix:
 
 - the host is not in the secret's `Allow` — add it;
 - the connection is not TLS, because the request is plain HTTP — use HTTPS;
 - the host is in `network.tls-bypass`, which skips interception even for a host `Allow` lists — remove the matching
-  `tls-bypass` rule.
+  `tls-bypass` rule;
+- the credential sits in a header the secret's `header_fields` does not list, so that header is forwarded even on an
+  allowed host — add the header to `header_fields`, or drop the key to substitute in every header.
 
 The bypass rule and its interaction with interception are in
 `specs/network-and-secrets/interception-and-proxy.md`; the user-facing switch table is
