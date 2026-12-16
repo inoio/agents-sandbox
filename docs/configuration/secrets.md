@@ -174,11 +174,14 @@ $ docker login registry.example.com -u your-user -p '$MSB_REGISTRY_PASSWORD'
 
 The registry host must be in the secret's `host`/`hosts`. Many registries complete a login through a token service
 whose host is named in the `WWW-Authenticate` challenge and can differ from the registry host. The same Basic credential
-is sent to that token-service host, so add it to the secret's `hosts` as well, or the token request is blocked.
+is sent to that token-service host, so add it to the secret's `hosts` as well, or the proxy does not substitute there
+and the token request fails.
 
-The request must also be TLS-terminated, like any other substitution: a plain-HTTP registry is blocked, and so is a
-host under `network.tls-bypass` while strict mode is on. Basic authentication follows the header substitution scope
-described in [Header substitution scope](#header-substitution-scope); with `header_fields` set, include `authorization`.
+The request must also be TLS-terminated, like any other substitution: a plain-HTTP request to an allowed registry is
+not substituted, so the placeholder is forwarded and the registry rejects it as a bad credential. A host under
+`network.tls-bypass` is not intercepted either, so it gets no substitution. Basic authentication follows the header
+substitution scope described in [Header substitution scope](#header-substitution-scope); with `header_fields` set,
+include `authorization`.
 
 > **Warning:** `docker login` writes the credentials to `~/.docker/config.json` in the sandbox home, and that file
 > persists on the home volume. The value is base64-encoded, which is reversible: anything that can read the sandbox home
