@@ -1,6 +1,6 @@
 ---
-description: 'This repo''s review reference: the accepted review sources, request order and budget, the records that count, the enqueue review gate, and the reviewer-round mechanics.'
-read_if: 'Obtaining, recording, or checking a review before landing a PR; a PR refused by scripts/pr-review-gate.sh; changing the reviewer setup or requesting a round.'
+description: 'This repo''s review reference: the accepted review sources, request order and budget, the records that count, the enqueue review gate, the reviewer-round mechanics, and the rules for reviewing a behaviour flip.'
+read_if: 'Obtaining, recording, or checking a review before landing a PR; a PR refused by scripts/pr-review-gate.sh; changing the reviewer setup or requesting a round; reviewing a PR that changes a stated behaviour, which needs the retired wording swept and the case list enumerated from the code.'
 ---
 
 # AI code review
@@ -287,6 +287,21 @@ last commit. Use `@coderabbitai full review`", so comment `@coderabbitai full re
 (see the plan limits below), and a burst of pushes spends it; a review that never arrives because the
 allowance is spent is not a head mismatch. A standing `CHANGES_REQUESTED` still clears only by an
 approving review or a dismissal, whichever of these recovers the review.
+
+## Behaviour flips
+
+A pull request that changes a stated behaviour makes every description of the old behaviour false, and the
+claims it invalidates usually sit in files the diff does not touch. Two rules belong to the round, not to the
+implementation agent:
+
+- **Sweep the retired wording.** `rg -F` the old message and phrasing across `docs/`, `.operator-shared/`, and
+  `changelog.d/` — the error string a removed block printed, "is blocked", "unchanged everywhere", a retired
+  key's name — and give every hit a disposition: rewritten, or a reason it still holds. A hit in a file the pull
+  request already edits is a finding, not a pre-existing condition.
+- **Enumerate from the switch.** Build the new behaviour's case list from the code that implements it (the
+  fields it sets, the handler's gates), not from the prose the pull request already carries or the reviewer's
+  own summary. An enumeration written from prose inherits its gaps; one written from the switch is exhaustive,
+  or the switch is wrong.
 
 ## Recurring findings
 
