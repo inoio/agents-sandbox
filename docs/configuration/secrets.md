@@ -127,10 +127,12 @@ For example, the guest value of `GITHUB_TOKEN` is `$MSB_GITHUB_TOKEN`.
 
 ## Placeholders in request bodies
 
-The proxy forwards a secret's placeholder unchanged to every host the secret does not substitute for; it never blocks
-one. A coding agent sends its whole conversation — system prompt, history, and tool output — as the completion request
-body, so a placeholder quoted into the transcript (an `env` dump, for example) would otherwise make every later
-completion request fail. A placeholder is a marker, not the credential.
+The proxy forwards a secret's placeholder unchanged to every host the secret does not substitute for; the marker alone
+never causes a refusal. A coding agent sends its whole conversation — system prompt, history, and tool output — as the
+completion request body, so a placeholder quoted into the transcript (an `env` dump, for example) would otherwise make
+every later completion request fail. A placeholder is a marker, not the credential. Network policy can still deny a
+connection the runtime will not inspect; see
+[Troubleshooting]({% link troubleshooting.md %}#the-upstream-rejects-a-secret-placeholder).
 
 A host in the secret's `host`/`hosts` keeps substitution on a TLS-terminated connection, but only in request headers:
 the launcher enables no body or query substitution, so a placeholder in the request body or the URL query is forwarded
@@ -181,10 +183,11 @@ and the token request fails.
 
 Substitution also needs a TLS-terminated connection: a plain-HTTP request to an allowed registry is not substituted, so
 the placeholder is forwarded and the registry rejects it as a bad credential. The same happens on a port other than
-443, the only port the runtime intercepts. A host under `network.tls-bypass` is not intercepted at all: when a hostname
-allow rule admitted it and strict mode is on, the default strict-hostname mode denies the connection; with
-`disable-strict: true`, or admitted by the `public` profile or an IP or CIDR entry, it is relayed un-intercepted and the
-registry rejects the placeholder. Basic authentication follows the header
+443, the only port the launcher has the runtime intercept, unless a hostname admission under strict mode denies the
+connection first. A host under `network.tls-bypass` is not intercepted at all: when a hostname allow rule admitted it
+and strict mode (the default) is on, the connection is denied; with `disable-strict: true`, or admitted by a profile or
+an IP or CIDR entry, it is relayed un-intercepted and the registry rejects the placeholder. Basic authentication
+follows the header
 substitution scope described in [Header substitution scope](#header-substitution-scope); with `header_fields` set,
 include `authorization`.
 
