@@ -134,10 +134,10 @@ completion request fail. A placeholder is a marker, not the credential.
 
 A host in the secret's `host`/`hosts` keeps substitution on a TLS-terminated connection, but only in request headers:
 the launcher enables no body or query substitution, so a placeholder in the request body or the URL query is forwarded
-unchanged even to that host. Everywhere else the bytes that travel are the marker, which cannot authenticate on its
-own: the real value stays on the host, and only the proxy turns a placeholder into it, for an allowed host. A host that
-echoes a placeholder back still hands the guest a value the proxy will substitute if the guest sends it on to an
-allowed host, subject to `host`/`hosts` and `header_fields`.
+unchanged even to that host. Outside a substituted header the bytes that travel are the marker, which cannot
+authenticate on its own: the real value stays on the host, and only the proxy turns a placeholder into it, for an
+allowed host. A host that echoes a placeholder back still hands the guest a value the proxy will substitute if the
+guest sends it on in a substituted header to an allowed host, subject to `host`/`hosts` and `header_fields`.
 
 Substitution needs TLS. A plain-HTTP request to an allowed host carries the placeholder forward unsubstituted, so the
 upstream rejects it as a bad credential instead of the launcher blocking the request; make that request use HTTPS. See
@@ -182,7 +182,8 @@ and the token request fails.
 Substitution also needs a TLS-terminated connection: a plain-HTTP request to an allowed registry is not substituted, so
 the placeholder is forwarded and the registry rejects it as a bad credential. A host under `network.tls-bypass` is not
 intercepted at all. When a hostname allow rule admitted it, the default strict-hostname mode denies the connection;
-with strict mode off it is reachable, and the placeholder is forwarded. Basic authentication follows the header
+admitted any other way — the `public` profile, or an IP or CIDR entry — it is relayed un-intercepted and the registry
+rejects the placeholder. Basic authentication follows the header
 substitution scope described in [Header substitution scope](#header-substitution-scope); with `header_fields` set,
 include `authorization`.
 

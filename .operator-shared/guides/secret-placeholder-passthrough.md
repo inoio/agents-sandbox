@@ -40,16 +40,24 @@ Because the placeholder is forwarded, a request the proxy does not substitute ca
 upstream, typically with `401`/`403`, or sooner at the connection when strict-hostname mode denies a `tls-bypass`ed
 host that a hostname allow rule admitted. A bypassed host admitted any other way — the `public` profile, or an IP or
 CIDR entry — is relayed un-intercepted, so its request reaches the upstream with the marker and fails there.
-Substitution is off in five cases, each with its own fix:
+Substitution is off in five configuration cases, each with its own fix:
 
 - the host is not in the secret's `Allow` — add it;
 - the connection is not TLS, because the request is plain HTTP — use HTTPS;
 - the host is in `network.tls-bypass`, which skips interception even for a host `Allow` lists — remove the matching
   `tls-bypass` rule;
 - the credential sits in a header the secret's `header_fields` does not list, so that header is forwarded even on an
-  allowed host — add the header to `header_fields`, or drop the key to substitute in every header;
-- the credential sits in the request body or the URL query — `BuildSecretsFromSpecs` enables header substitution only,
-  so those locations are forwarded to an allowed host unsubstituted — move the credential into a header.
+  allowed host — add the header to `header_fields`, rather than dropping the key, which substitutes in every header and
+  reopens the reflected-header path `header_fields` closes;
+- the credential does not travel in an HTTP request header at all — a request body, a URL query, an upgraded
+  WebSocket's frames, or another protocol over an intercepted connection — because `BuildSecretsFromSpecs` enables
+  header substitution only. Those bytes reach an allowed host unchanged, so move the credential into a header.
+
+One case sits outside that switch. A named allow pattern matches only while the guest's DNS binding for the name is
+live, so an application that connects to an allowed host by IP, or reuses a cached answer past the binding's lifetime,
+is not substituted even though a profile admits it. Fix the resolution rather than the secret: let the application
+resolve the name through the sandbox's resolver instead of pinning an address. `docs/troubleshooting.md`'s
+"Intermittent denials for an allowed host" documents the cached-answer shape.
 
 The bypass rule and its interaction with interception are in
 `specs/network-and-secrets/interception-and-proxy.md#strict-hostname-mode`; the user-facing switch table is

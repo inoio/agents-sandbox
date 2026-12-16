@@ -94,9 +94,10 @@ never a patch.
   the secret stays provisioned and pins the warning's text. The retired
   `secrets.common.allow-placeholder-for` key is covered by
   `TestBuildSecretsFromSpecsWarnsForDeprecatedAllowPlaceholderFor` and
-  `TestLoadEnvAndSecretsForwardsEveryPlaceholder` in the same package and by
-  `internal/runoptions/runoptions_test.go`, which pin one warning per run and that
-  the built entries ignore the list. A deprecation without a test is incomplete.
+  `TestLoadEnvAndSecretsForwardsEveryPlaceholder` in the same package, which pin one warning per run and that
+  the built entries ignore the list;
+  `TestBuildAllowPlaceholderForFromConfig` in `internal/runoptions/runoptions_test.go` pins only that the list
+  still reaches `RunOptions`. A deprecation without a test is incomplete.
 - The docs `deprecations.md` page mirrors the rules above (works/warns/hides,
   replacement precedence, minimum lifetime, clean-break-vs-shim, no undeprecated
   removals) alongside the register, updated from the register by hand (small,
