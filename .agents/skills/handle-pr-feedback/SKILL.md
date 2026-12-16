@@ -13,7 +13,7 @@ Start from the PRs the user named, or from the open PRs you own (`scripts/pr-rev
 
 Read every PR's state into a file, not a truncated table: `scripts/pr-review-state.sh <PR>...` prints a compact table and the path of a snapshot that pages `reviewThreads` to completion. Never dispatch from a partial thread list.
 
-A non-trivial PR with no review at its current content is the first gap, and `scripts/pr-review-gate.sh <PR>` names the action that closes it: request a hosted review per the guide, or post a delegated record. The request can be in flight while the checks run, so start it before waiting on the check watch rather than after it.
+A non-trivial PR with no review at its current content is the first gap, and `scripts/pr-review-gate.sh <PR>` names the action that closes it: request a hosted review per the guide (CodeRabbit only while this account's one CodeRabbit review per hour is unspent, else Greptile; the guide's "Order and budget" has the check), or post a delegated record. The request can be in flight while the checks run, so start it before waiting on the check watch rather than after it.
 
 Wait for the checks to settle with `scripts/wait-for-checks.sh <PR> <HEAD_SHA>`: it runs `gh pr checks <PR> --watch`, which blocks until every check reports and prints the final table, and retries the watch when it dies mid-flight on a transient API failure. It binds the verdict to the pushed commit's SHA, refusing a lagging `headRefOid` and stopping if the head moves during the wait, and prints the bound head on success. Don't poll `gh pr checks` behind `sleep`s: it burns turns and can read a still-pending state.
 
