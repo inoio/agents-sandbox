@@ -53,6 +53,31 @@ key, trailing data, a second YAML document, or JSON5-only syntax. Ordinary confi
 automatic transfer does not. When the copy replaces a credential at its location, it re-serializes the JSON or YAML
 document: member and element order survive, but comments and the original formatting do not.
 
+With `experimental.strict-config-transfer` set to `true` (off by default), the opencode2 copy follows a reviewed
+transfer policy (checked against opencode2 v2.2.5). The setting covers the first-run copy only: configuration saved
+after a learning session still uses the default copy, and every other agent uses it in both cases. `opencode.json` and
+`opencode.jsonc` are copied together or not at all, and `config.json` is checked but never copied; the report names it
+as skipped. Any other `opencode*` file is reported and not copied.
+
+A provider configured in two of these files is not copied, because opencode2 merges them. If a managed copy appears in
+the per-slug config while the seed runs, the seed leaves it as it is and copies nothing. A failed copy removes what the
+seed wrote and puts your `env.secret.yaml` back as it was; anything it cannot remove is named in the report.
+
+A provider's literal `apiKey` becomes a secret scoped to the provider's endpoint host: the `baseURL` host, else the
+host models.dev records, else the reviewed default host of providers such as `anthropic` or `openai`. A region- or
+account-bound provider such as `azure` needs a `baseURL`. A literal key for an `https://host.microsandbox.internal`
+endpoint is not copied, because the sandbox does not substitute the secret on that route; reference a secret you
+declare instead. A `{env:NAME}` reference copies only when a user `env.secret.yaml` or `env.secret` already declares
+`NAME` for that host, read with the same precedence as at startup. A `${NAME}` reference also needs that declaration's
+`placeholder` to be `${NAME}`, because opencode2 sends it verbatim. Such a declaration alone does not count as existing
+configuration, so the first run still offers to learn from your host setup.
+
+A setting outside the policy refuses its file. On a terminal, agents-sandbox offers to allow those paths and, when
+the copy goes ahead, records your answer under `learn.safe-key-patterns.opencode2` in the
+[per-slug config]({% link configuration/launcher.md %}#per-slug-configuration). You can also add patterns there
+yourself: dot-separated keys, `*` for one segment, `**` for any depth. Only a user config can allow paths; a project
+config entry is ignored.
+
 It also copies the agent's instruction files, such as `CLAUDE.md`, `AGENTS.md`, and the `skills/`, `commands/`, and
 `prompts/` trees, up to 200 files and 2 MiB. Only Markdown is copied: a skill with scripts or other assets is skipped
 whole (use [drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in) or copy it yourself),
