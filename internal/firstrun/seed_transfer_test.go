@@ -18,7 +18,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
-func TestDeclareOfferPatternNeedsAnIdentityNormalization(t *testing.T) {
+func TestDeclareOfferPatternSpellsTheExactKeys(t *testing.T) {
 	t.Parallel()
 	offer := DeclareOffer{Agent: "opencode2", HostPath: "h", Paths: nil, decoded: []readback.DeclarablePath{
 		{Path: []string{"mcp", "srv"}, Container: true},
@@ -30,12 +30,14 @@ func TestDeclareOfferPatternNeedsAnIdentityNormalization(t *testing.T) {
 		{Path: []string{"mcp", "*"}, Container: false},
 		{Path: []string{"srv2"}, Container: false},
 	}}
-	for index, want := range map[int]string{0: "mcp.srv.**", 1: "theme", 7: "srv2"} {
+	for index, want := range map[int]string{
+		0: "mcp.srv.**", 1: "theme", 2: "mcp.Srv.**", 3: "mcp.srvName", 4: "mcp.srv_name", 7: "srv2",
+	} {
 		got, ok := offer.Pattern(index)
 		require.True(t, ok, index)
 		require.Equal(t, want, got)
 	}
-	for _, index := range []int{2, 3, 4, 5, 6, -1, 8} {
+	for _, index := range []int{5, 6, -1, 8} {
 		_, ok := offer.Pattern(index)
 		require.False(t, ok, index)
 	}
@@ -115,18 +117,6 @@ func TestDeclareOfferPatternRefusesADoubleWildcardSegment(t *testing.T) {
 
 	_, ok := offer.Pattern(0)
 	require.False(t, ok)
-}
-
-func TestWithinRequiresTheExactPathForALeafOffer(t *testing.T) {
-	t.Parallel()
-	leaf := readback.DeclarablePath{Path: []string{"theme"}, Container: false}
-	container := readback.DeclarablePath{Path: []string{"mcp", "srv"}, Container: true}
-
-	require.True(t, within([]string{"theme"}, leaf))
-	require.False(t, within([]string{"theme", "_"}, leaf), "a leaf's consent names no child it grew")
-	require.True(t, within([]string{"mcp", "srv"}, container))
-	require.True(t, within([]string{"mcp", "srv", "type"}, container))
-	require.False(t, within([]string{"mcp"}, container))
 }
 
 func TestDeclaredEnvVarHostsUsesTheRuntimePrecedence(t *testing.T) {

@@ -261,7 +261,7 @@ func TestTransferAuthorizesAContainerWithItsChildren(t *testing.T) {
 	require.Empty(t, admitted.Refusals)
 	require.Contains(t, admitted.Approved, []string{"mcp", "srv", "command"})
 
-	partial := seedUnsupported(t, document, "mcp", "mcp.*")
+	partial := seedUnsupported(t, document, "mcp", "mcp.srv")
 	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(partial.Refusals))
 	require.Empty(t, partial.Content)
 }
@@ -287,7 +287,7 @@ func TestTransferRefusesASecretShapedValueUnderAUserPath(t *testing.T) {
 func TestTransferRefusesASecretShapedKeyUnderAUserContainer(t *testing.T) {
 	t.Parallel()
 
-	result := seedUnsupported(t, `{"settings":{"apiKey":{}}}`, "settings", "settings.apiKey")
+	result := seedUnsupported(t, `{"settings":{"apiKey":{}}}`, "settings.**")
 
 	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals))
 }
@@ -447,7 +447,7 @@ func TestTransferJudgesALeafByItsKeyOnlyWhereTheKeyIsNamedOrUserAuthorized(t *te
 func TestTransferRecordsAnApprovedPathOnceAndOnlyWhenItsLeafIsAdmitted(t *testing.T) {
 	t.Parallel()
 
-	list := seedUnsupported(t, `{"list":["a","b"],"other":"c"}`, "list", "other")
+	list := seedUnsupported(t, `{"list":["a","b"],"other":"c"}`, "list.**", "other")
 	require.Empty(t, list.Refusals)
 	require.Equal(t, [][]string{{"list"}, {"other"}}, list.Approved)
 	reference := seedUnsupported(t, `{"a":"${X}"}`, "a")
@@ -566,7 +566,7 @@ func TestTransferAppliesTheEnvTableRuleToAUserAuthorizedTable(t *testing.T) {
 func TestTransferJudgesAnArrayElementLeafByItsMemberKey(t *testing.T) {
 	t.Parallel()
 
-	result := seedUnsupported(t, `{"cookie":["plainvalue"]}`, "cookie")
+	result := seedUnsupported(t, `{"cookie":["plainvalue"]}`, "cookie.**")
 
 	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals),
 		"a leaf element keeps its member's key, so a cookie list holds credentials")

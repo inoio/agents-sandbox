@@ -111,7 +111,7 @@ func refuseRow(reason TransferReason) rowDecision {
 
 var (
 	objectRow     = valueRow(objectOnly)
-	boolRow       = valueRow(func(node *configdecode.TransferValue) Decision { return boolOnly(nil, node) })
+	boolRow       = valueRow(boolOnly)
 	excluded      = refuseRow(ReasonExcludedPath)
 	outsideDomain = refuseRow(ReasonValueOutsideDomain)
 )
@@ -171,8 +171,8 @@ var opencode2Rows = func() []policyRow {
 		rowAndBelow(inSetRow(opencode2Share), named(keyShare)),
 		rowAndBelow(inSetRow(opencode2Agents), named(keyDefaultAgent)),
 		row(objectRow, named(keyCompaction)),
-		row(boolRow, named(keyCompaction), named(keyAuto, "prune")),
-		row(valueRow(compactionSizeDecision), named(keyCompaction), named("reserved", "buffer")),
+		rowAndBelow(boolRow, named(keyCompaction), named(keyAuto, "prune")),
+		rowAndBelow(valueRow(compactionSizeDecision), named(keyCompaction), named("reserved", "buffer")),
 		rowAndBelow(boolRow, named(keySnapshot, keySnapshots, keyFormatter, keyLSP)),
 
 		row(objectRow, named(keyMCP)),

@@ -325,7 +325,7 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 	}
 	visitor := transferVisitor{
 		policy:   policy,
-		patterns: req.UserPatterns,
+		patterns: keypattern.NewSet(req.UserPatterns),
 		context: &PolicyContext{
 			Direction: req.Direction, Document: document, DeclaredEnvVars: req.DeclaredEnvVars,
 			LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: req.UnitDocuments,
@@ -382,7 +382,7 @@ func (tierOnlyPolicy) Decides([]string, *configdecode.TransferValue, *PolicyCont
 // transferVisitor walks one document.
 type transferVisitor struct {
 	policy   TransferPolicy
-	patterns []keypattern.Pattern
+	patterns keypattern.Set
 	context  *PolicyContext
 	walk     *transferWalk
 	// unnamed numbers the keys no policy names, per document, in order.
@@ -495,7 +495,7 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 		// records is judged per record.
 		key = ""
 	}
-	if tier && !v.userAuthorized(decoded) {
+	if tier && !v.userAuthorized(decoded, container) {
 		// A path whose own shape refuses, or a container a descendant of
 		// which would still refuse, is never offered: authorizing it could
 		// not clear the refusal.
@@ -612,30 +612,19 @@ func (v *transferVisitor) admitsContainer(rendered []string, node *configdecode.
 	return true
 }
 
-// userAuthorized reports whether a user pattern matches the normalized path.
-func (v *transferVisitor) userAuthorized(decoded []string) bool {
+// userAuthorized reports whether a user pattern authorizes the node at the
+// decoded path, or the walk assumes its offer accepted.
+func (v *transferVisitor) userAuthorized(decoded []string, container bool) bool {
 	if v.assumeAuthorized {
 		return true
 	}
-	normalized := normalizedKeyPath(decoded)
-	return slices.ContainsFunc(v.patterns, func(pattern keypattern.Pattern) bool {
-		return pattern.Match(normalized)
-	})
+	return v.patterns.Match(decoded, container)
 }
 
 func (v *transferVisitor) refuse(reason TransferReason, rendered []string, offset int) {
 	v.walk.refusals = append(v.walk.refusals, TransferRefusal{
 		Reason: reason, Location: slices.Clone(rendered), Offset: offset,
 	})
-}
-
-// normalizedKeyPath normalizes each decoded segment the way user patterns are.
-func normalizedKeyPath(decoded []string) []string {
-	var normalized []string
-	for _, segment := range decoded {
-		normalized = append(normalized, keypattern.NormalizeKeyPath(segment)...)
-	}
-	return normalized
 }
 
 // holdsReference reports whether text carries a reference form, or the

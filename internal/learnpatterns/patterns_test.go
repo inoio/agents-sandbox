@@ -50,12 +50,12 @@ func patternStrings(set learnpatterns.Set) []string {
 func TestLoadReadsGenericAndPerSlugUserScopes(t *testing.T) {
 	t.Parallel()
 	paths := newPaths(t)
-	writeConfig(t, paths.UserConfigDir(), "learn:\n  safe-key-patterns:\n    opencode2: [mcp.*]\n    pi: [theme]\n")
+	writeConfig(t, paths.UserConfigDir(), "learn:\n  safe-key-patterns:\n    opencode2: [mcp.srv]\n    pi: [theme]\n")
 	writeConfig(t, paths.UserSlugConfigDir(slug), "learn:\n  safe-key-patterns:\n    opencode2: [agent.**]\n")
 
 	set := learnpatterns.Load(paths, slug, "opencode2")
 
-	require.Equal(t, []string{"mcp.*", "agent.**"}, patternStrings(set))
+	require.Equal(t, []string{"mcp.srv", "agent.**"}, patternStrings(set))
 	require.Empty(t, set.Diagnostics)
 }
 
@@ -85,7 +85,7 @@ func TestLoadRejectsAnInvalidPattern(t *testing.T) {
 func TestLoadIgnoresAProjectEntryAndDiagnoses(t *testing.T) {
 	t.Parallel()
 	paths := newPaths(t)
-	writeConfig(t, paths.ProjectConfigDir(), "learn:\n  safe-key-patterns:\n    opencode2: [mcp.*]\n")
+	writeConfig(t, paths.ProjectConfigDir(), "learn:\n  safe-key-patterns:\n    opencode2: [mcp.srv]\n")
 	_, _, found, err := configdecode.FindFile(paths.ProjectConfigDir())
 	require.NoError(t, err)
 	require.True(t, found)
@@ -117,10 +117,10 @@ func TestAppendWritesThePerSlugUserScope(t *testing.T) {
 	paths := newPaths(t)
 	writeConfig(t, paths.UserSlugConfigDir(slug), "learn:\n  safe-key-patterns:\n    opencode2: [theme]\n")
 
-	require.NoError(t, learnpatterns.Append(paths, slug, "opencode2", []string{"mcp.*", "theme"}))
-	require.NoError(t, learnpatterns.Append(paths, slug, "opencode2", []string{"mcp.*"}))
+	require.NoError(t, learnpatterns.Append(paths, slug, "opencode2", []string{"mcp.srv", "theme"}))
+	require.NoError(t, learnpatterns.Append(paths, slug, "opencode2", []string{"mcp.srv"}))
 
-	require.Equal(t, []string{"theme", "mcp.*"}, patternStrings(learnpatterns.Load(paths, slug, "opencode2")))
+	require.Equal(t, []string{"theme", "mcp.srv"}, patternStrings(learnpatterns.Load(paths, slug, "opencode2")))
 	_, err := os.Stat(filepath.Join(paths.UserConfigDir(), "config.yaml"))
 	require.ErrorIs(t, err, os.ErrNotExist, "the generic user scope is untouched")
 }

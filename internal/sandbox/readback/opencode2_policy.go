@@ -694,7 +694,7 @@ func objectOnly(node *configdecode.TransferValue) Decision {
 	return refuse(ReasonValueOutsideDomain)
 }
 
-func boolOnly(_ []string, node *configdecode.TransferValue) Decision {
+func boolOnly(node *configdecode.TransferValue) Decision {
 	if node.Kind == configdecode.TransferBool {
 		return allow()
 	}

@@ -142,7 +142,6 @@ func (run seedRun) seedStrict(
 	unit := run.transferSeedUnit(policy, members, loaded, decl)
 	skips.refused = append(skips.refused, unit.refusals...)
 	skips.undeclarable = unit.undeclarable
-	skips.overreachingPatterns = unit.overreaching
 	skips.unmergeable = append(skips.unmergeable, unit.checkedOnly...)
 	migrated := 0
 	admitted, unboundFile := run.admitTransferred(unit.installs, unit.declared)
@@ -324,10 +323,7 @@ type seedSkips struct {
 	unrestoredSecretFile string
 	// unconfirmedWrites are the files the install wrote whose durability could
 	// not be confirmed.
-	unconfirmedWrites []string
-	// overreachingPatterns is true when an accepted pattern would also allow a
-	// path its offer did not name, so none was saved.
-	overreachingPatterns    bool
+	unconfirmedWrites       []string
 	unseedable              []string
 	unbound                 []string
 	unmergeable             []string
@@ -362,7 +358,9 @@ func (s seedSkips) err() error {
 	clauses = append(clauses, s.refused...)
 	if s.undeclarable > 0 {
 		clauses = append(clauses, fmt.Sprintf(
-			"%d unreviewed path(s) could not be offered as a pattern; add them to learn.safe-key-patterns yourself",
+			"%d unreviewed path(s) could not be offered as a pattern because a key holds a character a pattern cannot "+
+				"spell; allow a parent key and everything under it in learn.safe-key-patterns, or, for a top-level key, "+
+				"add the setting to the managed config yourself",
 			s.undeclarable))
 	}
 	if s.unsavedPatterns {
@@ -380,10 +378,6 @@ func (s seedSkips) err() error {
 		clauses = append(clauses, fmt.Sprintf("could not restore %s after a failed install; it may hold "+
 			"declarations the install added beside your own, so restore or reconcile it before you retry",
 			s.unrestoredSecretFile))
-	}
-	if s.overreachingPatterns {
-		clauses = append(clauses, "the accepted paths would also allow settings the offer did not name, so none "+
-			"was saved; add exact patterns to learn.safe-key-patterns yourself")
 	}
 	addList("skipped %d host file(s) that could not be seeded: %s", s.unseedable)
 	addList("skipped %d host config file(s) whose secret could not be bound: %s", s.unbound)

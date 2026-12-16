@@ -13,18 +13,19 @@ func mustCompile(t *testing.T, raw string) Pattern {
 	return pattern
 }
 
-func TestCompileRejectsAPatternWithNoLiteralSegment(t *testing.T) {
+func TestCompileRejectsAPatternWithoutAKey(t *testing.T) {
 	t.Parallel()
-	for _, raw := range []string{"", "**", "*", "*.**"} {
+	for _, raw := range []string{"", "**", ".**", "*"} {
 		_, err := Compile(raw)
 		require.Error(t, err, raw)
 	}
-	mustCompile(t, "mcp.*.command")
 }
 
 func TestCompileRejectsMalformedPattern(t *testing.T) {
 	t.Parallel()
-	for _, raw := range []string{"a..b", "a.***.b", "**a", "a/", "a*", ".a", "a.", "a b"} {
+	for _, raw := range []string{
+		"a..b", "a.***", "**a", "a/", "a*", ".a", "a.", "a b", "mcp.*.command", "a.**.b", "**.a", "a.**.**",
+	} {
 		_, err := Compile(raw)
 		require.Error(t, err, raw)
 	}
@@ -39,77 +40,75 @@ func TestCompileErrorOmitsThePattern(t *testing.T) {
 	require.NotContains(t, err.Error(), "secret-looking")
 }
 
-func TestMatchLiteralAndOneSegmentWildcard(t *testing.T) {
+func TestMatchIsTheExactDecodedPath(t *testing.T) {
 	t.Parallel()
-	pattern := mustCompile(t, "mcp.*.command")
+	pattern := "mcp.srv.command"
 
-	require.True(t, pattern.Match([]string{"mcp", "srv", "command"}))
-	require.False(t, pattern.Match([]string{"mcp", "srv", "x", "command"}))
-	require.False(t, pattern.Match([]string{"mcp", "command"}))
+	require.True(t, matches(t, pattern, []string{"mcp", "srv", "command"}, false))
+	require.False(t, matches(t, pattern, []string{"mcp", "srv"}, false))
+	require.False(t, matches(t, pattern, []string{"mcp", "srv", "command", "0"}, false))
+	require.False(t, matches(t, pattern, []string{"mcp", "srv-other", "command"}, false))
+	require.False(t, matches(t, pattern, []string{"mcp", "Srv", "command"}, false), "keys compare case-sensitively")
+	require.False(t, matches(t, pattern, []string{"mcp", "srv", "command"}, true),
+		"an exact pattern covers a scalar only, never a value that became an object or a list")
 }
 
-func TestMatchDoubleStarAnyDepth(t *testing.T) {
+func TestMatchSubtreeCoversThePathAndEverythingBelow(t *testing.T) {
 	t.Parallel()
-	pattern := mustCompile(t, "agent.**.permission")
+	pattern := "mcp.srv.**"
 
-	require.True(t, pattern.Match([]string{"agent", "build", "permission"}))
-	require.True(t, pattern.Match([]string{"agent", "a", "b", "permission"}))
-	require.True(t, pattern.Match([]string{"agent", "permission"}), "** consumes zero segments")
-	require.False(t, pattern.Match([]string{"build", "permission"}))
-	require.True(t, mustCompile(t, "a.**").Match([]string{"a", "b", "c"}))
-	require.True(t, mustCompile(t, "**.b.**.c").Match([]string{"x", "b", "y", "z", "c"}))
-	require.False(t, mustCompile(t, "**.b.**.c").Match([]string{"x", "b", "y", "z"}))
+	require.True(t, matches(t, pattern, []string{"mcp", "srv"}, true))
+	require.True(t, matches(t, pattern, []string{"mcp", "srv", "command", "0"}, false))
+	require.False(t, matches(t, pattern, []string{"mcp"}, true))
+	require.False(t, matches(t, pattern, []string{"mcp", "srv-other"}, true), "a sibling sharing a prefix is not below")
+	require.False(t, matches(t, pattern, []string{"mcp", "srv_other", "type"}, false))
 }
 
-func TestMatchIsWholePath(t *testing.T) {
+func TestCompileAcceptsDigitsUnderscoresAndHyphensInAKey(t *testing.T) {
 	t.Parallel()
 
-	require.False(t, mustCompile(t, "mcp.*").Match([]string{"mcp", "srv", "command"}))
-	require.False(t, mustCompile(t, "srv.command").Match([]string{"mcp", "srv", "command"}))
+	require.True(t, matches(t, "v2", []string{"v2"}, false))
+	require.True(t, matches(t, "srv_name", []string{"srv_name"}, false))
+	require.True(t, matches(t, "srv-name", []string{"srv-name"}, false))
+	require.False(t, matches(t, "srv-name", []string{"srv", "name"}, false))
 }
 
-// A pattern's literal segments are normalized like the paths it matches, so a
-// pattern spelled as the harness spells a key matches its normalized path.
-func TestCompileNormalizesLiteralSegments(t *testing.T) {
+func TestNameableKeys(t *testing.T) {
 	t.Parallel()
-	pattern := mustCompile(t, "mcpServers.*.command")
 
-	require.True(t, pattern.Match([]string{"mcp", "servers", "srv", "command"}))
-	require.Equal(t, "mcp.servers.*.command", pattern.String())
-}
-
-func TestNormalizeKeyPathSplitsCaseAndSeparators(t *testing.T) {
-	t.Parallel()
-	for _, key := range []string{"mcpServers", "mcp_servers", "mcp-servers", "mcp.servers"} {
-		require.Equal(t, []string{"mcp", "servers"}, NormalizeKeyPath(key), key)
+	for _, key := range []string{"a", "mcpServers", "v2", "_", "-", "srv-name"} {
+		require.True(t, Nameable(key), key)
 	}
-	require.Equal(t, []string{"apikey"}, NormalizeKeyPath("APIKey"))
-	require.Equal(t, []string{"v2config"}, NormalizeKeyPath("v2Config"), "a digit run is never split off")
-	require.Equal(t, []string{"gpt4o", "mini"}, NormalizeKeyPath("gpt4o-mini"))
-	require.Empty(t, NormalizeKeyPath(""))
-}
-
-func TestCompileRejectsALiteralThatNormalizesToNothing(t *testing.T) {
-	t.Parallel()
-
-	for _, raw := range []string{"_.**", "**.-", "_", "-.*"} {
-		_, err := Compile(raw)
-		require.Error(t, err, raw)
+	for _, key := range []string{"", "*", "**", "a.b", "a/b", "a b"} {
+		require.False(t, Nameable(key), key)
 	}
 }
 
-func TestCompileAcceptsDigitsUnderscoresAndHyphensInALiteral(t *testing.T) {
+func TestStringRendersTheWrittenPattern(t *testing.T) {
 	t.Parallel()
 
-	require.True(t, mustCompile(t, "v2").Match([]string{"v2"}))
-	require.True(t, mustCompile(t, "srv_name").Match([]string{"srv", "name"}))
-	require.True(t, mustCompile(t, "srv-name").Match([]string{"srv", "name"}))
+	require.Equal(t, "mcp.srv.**", mustCompile(t, "mcp.srv.**").String())
+	require.Equal(t, "theme", mustCompile(t, "theme").String())
 }
 
-func TestMatchALeadingOneSegmentWildcard(t *testing.T) {
+func TestSetMatchesAnyOfItsPatterns(t *testing.T) {
 	t.Parallel()
-	pattern := mustCompile(t, "*.y")
+	set := NewSet([]Pattern{mustCompile(t, "theme"), mustCompile(t, "mcp.srv.**"), mustCompile(t, "a.b")})
 
-	require.True(t, pattern.Match([]string{"x", "y"}))
-	require.False(t, pattern.Match([]string{"y"}))
+	require.True(t, set.Match([]string{"theme"}, false))
+	require.True(t, set.Match([]string{"mcp", "srv", "type"}, false))
+	require.True(t, set.Match([]string{"a", "b"}, false))
+	require.False(t, set.Match([]string{"a"}, true))
+	require.False(t, set.Match([]string{"a", "b", "c"}, false))
+	require.False(t, NewSet(nil).Match([]string{"theme"}, false))
+	require.False(t, set.Match([]string{"a\x00b"}, false), "one key holding a NUL is not the path a.b")
+	require.True(t, NewSet([]Pattern{mustCompile(t, "mcp.**")}).Match([]string{"mcp", "srv"}, true),
+		"a subtree pattern of one key covers everything below that key")
+	require.False(t, set.Match([]string{"mcp\x00srv", "type"}, false))
+}
+
+// matches reports whether the single pattern raw authorizes the node at path.
+func matches(t *testing.T, raw string, path []string, container bool) bool {
+	t.Helper()
+	return NewSet([]Pattern{mustCompile(t, raw)}).Match(path, container)
 }

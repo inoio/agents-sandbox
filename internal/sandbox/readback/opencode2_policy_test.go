@@ -375,7 +375,7 @@ func TestOpencode2UnreviewedPaths(t *testing.T) {
 		require.Empty(t, authorized.Refusals, document)
 	}
 	for _, selector := range []string{`"file:///tmp/x.js"`, `"git+https://x/y"`, `"./local"`, `"pkg@^1.0.0"`, `{"package":"x"}`} {
-		result := opencode2Seed(t, `{"plugins":[`+selector+`]}`, "plugins")
+		result := opencode2Seed(t, `{"plugins":[`+selector+`]}`, "plugins.**")
 		require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasons(result.Refusals), selector)
 	}
 	require.Equal(t, []TransferReason{ReasonValueOutsideDomain},
@@ -536,7 +536,7 @@ func TestOpencode2ListRowsAdmitOnlyAFlatArrayOfReviewedItems(t *testing.T) {
 		`{"plugin":["a@01.2.3"]}`:             {ReasonValueOutsideDomain},
 		`{"plugin":["a@1.2.3-01"]}`:           {ReasonValueOutsideDomain},
 	} {
-		require.Equal(t, want, reasons(opencode2Seed(t, document, "plugin").Refusals), document)
+		require.Equal(t, want, reasons(opencode2Seed(t, document, "plugin.**").Refusals), document)
 	}
 }
 
@@ -889,7 +889,7 @@ func TestOpencode2StringRowsRefuseAScalarSpelledLikeAProviderID(t *testing.T) {
 	require.Equal(t, []TransferReason{ReasonValueOutsideDomain},
 		reasons(opencode2Seed(t, `{`+declaresTrue+`,"enabled_providers":[true]}`).Refusals))
 	require.Equal(t, []TransferReason{ReasonValueOutsideDomain},
-		reasons(opencode2Seed(t, `{"plugin":[true]}`, "plugin").Refusals))
+		reasons(opencode2Seed(t, `{"plugin":[true]}`, "plugin.**").Refusals))
 	requireRefused(t, ReasonValueOutsideDomain, opencode2Decide(
 		t,
 		`{"provider":{"p":{"models":{"m":{"interleaved":"true"}}}}}`,
@@ -952,7 +952,7 @@ func TestOpencode2PluginListIsLeftToTheUserTierAsAWhole(t *testing.T) {
 
 	unauthorized := opencode2Seed(t, `{"plugin":["a"]}`)
 	require.Equal(t, []DeclarablePath{{Path: []string{"plugin"}, Container: true}}, unauthorized.Declarable)
-	authorized := opencode2Seed(t, `{"plugin":["a"]}`, "plugin")
+	authorized := opencode2Seed(t, `{"plugin":["a"]}`, "plugin.**")
 	require.Empty(t, authorized.Refusals)
 	require.Equal(t, [][]string{{"plugin"}}, authorized.Approved)
 }
@@ -1065,14 +1065,15 @@ func TestOpencode2PermissionsIsAFlatListOfRules(t *testing.T) {
 	}
 }
 
-func TestOpencode2ApprovesAUserAuthorizedContainer(t *testing.T) {
+func TestOpencode2ApprovesOnlyTheUserAuthorizedContainer(t *testing.T) {
 	t.Parallel()
 
 	result := opencode2Seed(t, `{"mcp":{"srv":{"type":"local"},"srv-other":{}}}`, "mcp.srv.**")
 
-	require.Empty(t, result.Refusals)
-	require.Contains(t, result.Approved, []string{"mcp", "srv-other"},
-		"an empty container the pattern admits is approved, so the seed can see it")
+	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(result.Refusals),
+		"a sibling sharing the container's prefix stays unreviewed")
+	require.Contains(t, result.Approved, []string{"mcp", "srv", "type"})
+	require.NotContains(t, result.Approved, []string{"mcp", "srv-other"})
 }
 
 func TestOpencode2DollarReferenceNeedsTheLiteralPlaceholder(t *testing.T) {

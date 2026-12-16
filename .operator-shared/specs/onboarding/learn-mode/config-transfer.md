@@ -142,9 +142,13 @@ in this contract still applies to what it authorizes.
   whether a path may transfer, never how: the one strict decoder, duplicate/ambiguity refusal, ordering
   preservation, structural credential identity, and collision preflight all still apply to content the user
   has authorized.
-- **Path form.** The user writes a structural path pattern over the normalized key path (segments split on
-  separators and camelCase): a literal segment, `*` (one segment), or `**` (any depth). A pattern with no
-  literal segment (`**`, `*`, `**.*`) is rejected, so a user cannot authorize the whole document.
+- **Path form.** The user writes the exact decoded key path, dot-separated and case-sensitive, each key a
+  run of letters, digits, `_` and `-`; a final `.**` also covers everything below that path. An exact
+  pattern covers a scalar only, so consent given for a value never admits the list or object it becomes
+  before the seed's locked re-walk; a container needs the `.**` form, which the offer proposes. There are no
+  wildcards and no normalization, so a pattern never reaches a sibling it does not spell (`mcp.srv.**`
+  does not reach `mcp.srv-other`), and a key no pattern can spell (one holding `.` or `/`) is reported as
+  undeclarable. A pattern names at least one key, so a user cannot authorize the whole document.
 - **Shape rules first.** A recognizable credential is refused even under a user-authorized path: a
   secret-shaped key, a credential header, URL userinfo or a query secret, a `NAME=value` env or `-e`
   argument, a credential flag, a vendor-prefixed token (`sk-`/`sk_live_`, `ghp_`/`github_pat_`, `xox?-`,
