@@ -10,9 +10,10 @@ default, or `SecretEnvOptions.Placeholder` when set. The network proxy classifie
 (`SecretEnvOptions`):
 
 - `Allow` — the proxy substitutes the real value and forwards the request, but only on a TLS-terminated connection to
-  that host, and only in request headers: the launcher enables no body or query substitution.
+  that host, on the intercepted port, and only in request headers: the launcher enables no body or query substitution.
 - everywhere else — the proxy forwards the unchanged placeholder. No host list narrows this: `BuildSecretsFromSpecs`
-  gives every entry `AllowPlaceholderFor: ["*"]`.
+  gives every entry `AllowPlaceholderFor: ["*"]`. Network policy can still deny the connection before the proxy sees
+  it, which is the strict-hostname case in "The remaining failure".
 
 `Allow` wins over passthrough. The handler marks a secret eligible on a host it allows before it reaches the
 passthrough check, so a host that is both allowed and intercepted still receives the value.
@@ -37,23 +38,25 @@ value the proxy will still substitute if the guest sends it on to an allowed hos
 ## The remaining failure
 
 Because the placeholder is forwarded, a request the proxy does not substitute carries the marker and fails: at the
-upstream, typically with `401`/`403`, or sooner at the connection when strict-hostname mode denies a `tls-bypass`ed
-host that a hostname allow rule admitted. A bypassed host is relayed un-intercepted when strict mode is off, or when
-the `public` profile or an IP or CIDR entry admitted it, so its request reaches the upstream with the marker and fails
-there. Substitution is off in six configuration cases, each with its own fix:
+upstream, typically with `401`/`403`, or sooner at the connection when strict-hostname mode denies a hostname-admitted
+connection the runtime cannot inspect — a `tls-bypass`ed one, or one on a port the runtime does not intercept. Such a
+connection is relayed un-intercepted when strict mode is off, or when a profile or an IP or CIDR entry admitted it, so
+its request reaches the upstream with the marker and fails there. Substitution is off in six configuration cases, each
+with its own fix:
 
 - the host is not in the secret's `Allow` — add it;
 - the connection is not TLS, because the request is plain HTTP — use HTTPS;
-- the connection is TLS on a port other than 443, the only port the runtime intercepts — move the service to 443, or
-  accept that the connection is not substituted;
+- the connection is TLS on a port other than 443, the only port the launcher has the runtime intercept. A hostname
+  admission under strict mode denies the connection; otherwise it is relayed and carries the placeholder. Move the
+  service to 443, or accept that the connection is not substituted;
 - the host is in `network.tls-bypass`, which skips interception even for a host `Allow` lists — remove the matching
   `tls-bypass` rule;
 - the credential sits in a header the secret's `header_fields` does not list, so that header is forwarded even on an
   allowed host — add the header to `header_fields`, rather than dropping the key, which substitutes in every header and
   reopens the reflected-header path `header_fields` closes;
-- the credential does not travel in an HTTP request header. A request body, a URL query, or a WebSocket frame
-  reaches an allowed host unchanged; a non-HTTP protocol is never substituted, and on a hostname-admitted connection
-  under strict mode the payload is blocked instead. For an HTTP client, move the credential into a header.
+- the credential does not travel in an HTTP request header. A request body, a URL query, or an upgraded WebSocket's
+  frames reach an allowed host unchanged, unless a hostname admission under strict mode denies the connection; a
+  non-HTTP protocol is never substituted either. For an HTTP client, move the credential into a header.
 
 One case sits outside that switch. A named allow pattern matches only through a verified identity: the SNI must be the
 name, and — outside a CONNECT tunnel — the guest's DNS binding for it must be live. An application that connects to an
