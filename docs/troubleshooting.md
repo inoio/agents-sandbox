@@ -358,25 +358,27 @@ seconds, use a smaller value.
 The proxy substitutes a secret's placeholder only on a TLS-terminated connection to a host in the secret's
 `host`/`hosts`, and only in the headers the secret's `header_fields` lists (every header when the key is unset).
 Anywhere else it forwards the placeholder unchanged, so the upstream receives `$MSB_<NAME>` instead of the credential
-and rejects the request, usually with `401` or `403`. Six causes:
+and rejects the request, usually with `401` or `403`. Seven causes:
 
 - The application calls a host the secret does not list. Add that host to the secret's `host`/`hosts`; see
   [Format]({% link configuration/secrets.md %}#format).
 - The application uses plain HTTP for an allowed host. Substitution needs TLS, so make the request use HTTPS.
-- The host is in `network.tls-bypass`. When a hostname allow rule admitted the host, the default strict-hostname mode
-  denies the connection before anything reaches the upstream; admitted any other way — the `public` profile, or an IP
-  or CIDR entry — it is relayed un-intercepted and the upstream gets the placeholder. Either way, remove the matching
-  `tls-bypass` rule; see
+- The connection is TLS on a port other than 443, the only port the runtime intercepts, so the request is not
+  substituted. Move the service to 443, or accept that the connection carries the placeholder.
+- The host is in `network.tls-bypass`. When a hostname allow rule admitted the host and strict mode is on, the
+  connection is denied before anything reaches the upstream; with `disable-strict: true`, or admitted by the `public`
+  profile or an IP or CIDR entry, it is relayed un-intercepted and the upstream gets the placeholder. Either way,
+  remove the matching `tls-bypass` rule; see
   [TLS interception and the strict-hostname mode]({% link configuration/networking.md %}#tls-interception-and-the-strict-hostname-mode).
 - The application sends the credential in a header the secret's `header_fields` does not list. An allowed host over
   HTTPS then receives the placeholder unsubstituted. Add that header to `header_fields`, or move the credential into a
   header it already lists; see
   [Header substitution scope]({% link configuration/secrets.md %}#header-substitution-scope).
-- The credential does not travel in an HTTP request header at all: a request body, a URL query, a WebSocket frame after
-  the upgrade, or another protocol over an intercepted connection. The launcher enables header substitution only, so
-  those bytes carry the placeholder even to an allowed host. Move the credential into a header.
+- The credential does not travel in an HTTP request header: a request body, a URL query, or a WebSocket frame reaches
+  an allowed host unchanged, and a non-HTTP protocol is never substituted (on a hostname-admitted connection under
+  strict mode the payload is blocked). For an HTTP client, move the credential into a header.
 - The application reaches an allowed host by IP, or reuses a cached DNS answer past the sandbox's binding for the name,
-  so the proxy cannot match the hostname. Let the application resolve the name through the sandbox's resolver; see
+  so the proxy cannot verify the hostname. Let the application resolve the name through the sandbox's resolver; see
   [Intermittent denials for an allowed host](#intermittent-denials-for-an-allowed-host).
 
 A common case is GitHub Copilot on GitHub Enterprise, where OpenCode calls the enterprise domain instead of
