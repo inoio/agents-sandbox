@@ -268,7 +268,7 @@ Disabling the decision does not remove decisions already posted. On an open pull
 ```console
 gh api repos/inoio/agents-sandbox/pulls/<pr>/reviews \
   --jq '.[] | select(.user.login == "coderabbitai[bot]" and .state == "CHANGES_REQUESTED") | .id'
-gh api --method POST repos/inoio/agents-sandbox/pulls/<pr>/reviews/<review-id>/dismissals \
+gh api --method PUT repos/inoio/agents-sandbox/pulls/<pr>/reviews/<review-id>/dismissals \
   -f message='Superseded: CodeRabbit is advisory'
 ```
 
