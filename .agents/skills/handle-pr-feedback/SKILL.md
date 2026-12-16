@@ -34,7 +34,9 @@ delegated or Greptile record with `scripts/pr-review-record.sh <n> delegated|gre
 round on a settled head, reply on each addressed thread with the fixing commit or test, and resolve it
 with `scripts/pr-review-resolve.sh <PR> <THREAD_ID> --reply-file <file>`: it posts the reply, submits a
 PENDING review that would otherwise hide the reply, resolves the thread, and prints the thread's path with
-the last commit that touched it, which is the commit to name. Run it from the PR's own worktree, and do not
+the last commit that touched it. To name that commit in the reply itself, run the same script with
+`--print-fixing-commit` first: it only reads the thread and prints the path and commit, so the reply file
+can quote them before `--reply-file` posts it. Run both from the PR's own worktree, and do not
 post a reply with `gh api -f body=@file` — `-f` is a literal, so it posts the path itself.
 
 A fix or a simplification invalidates the standing review. Before asking to land a PR, run

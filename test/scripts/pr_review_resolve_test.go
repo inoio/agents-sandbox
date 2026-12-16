@@ -186,8 +186,27 @@ func TestPrReviewResolve(t *testing.T) {
 		result := h.run("42", "PRRT_abc", "--reply", "Fixed.", "--reply-file", replyPath)
 
 		assertStatus(t, result, 2)
-		assertContains(t, "stderr", result.Stderr, "pass only one of --reply or --reply-file")
+		assertContains(t, "stderr", result.Stderr, "pass only one of --reply")
 		assertNotContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
+	})
+
+	t.Run("prints the fixing commit without posting or resolving", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+		repo := NewAt(t, h.workDir)
+		repo.Write("docs/example.md", "guide\n")
+		commit := repo.Commit("fix the guide")
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
+
+		result := h.run("42", "PRRT_abc", "--print-fixing-commit")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "thread: docs/example.md")
+		assertContains(t, "stdout", result.Stdout,
+			"fixing commit: "+commit.String()[:7]+" fix the guide")
+		assertNotContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
+		assertNotContains(t, "argv", h.argv(), "resolveReviewThread")
+		assertNotContains(t, "argv", h.argv(), "submitPullRequestReview")
 	})
 
 	t.Run("prints the last commit that touched the thread's path", func(t *testing.T) {

@@ -41,12 +41,30 @@ func TestWaitForChecks(t *testing.T) {
 		h.writeWatch(2, 0, "all done\n")
 		h.writeRead(2, `[{"name":"test","bucket":"pass"}]`)
 
-		result := h.run("42")
+		result := h.run("42", "--interval", "1")
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stderr", result.Stderr, "attempt 1/5 did not settle (checks pending)")
 		if got := h.watches(); got != 2 {
 			t.Errorf("watch ran %d times, want 2", got)
+		}
+	})
+
+	t.Run("waits --interval before retrying", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeWatch(1, 8, "still running\n")
+		h.writeRead(1, `[{"name":"test","bucket":"pending"}]`)
+		h.writeWatch(2, 0, "all done\n")
+		h.writeRead(2, `[{"name":"test","bucket":"pass"}]`)
+
+		started := time.Now()
+		result := h.run("42", "--interval", "1")
+		elapsed := time.Since(started)
+
+		assertStatus(t, result, 0)
+		if elapsed < 900*time.Millisecond {
+			t.Errorf("retry started after %s, want at least the 1s interval", elapsed)
 		}
 	})
 
@@ -88,7 +106,7 @@ func TestWaitForChecks(t *testing.T) {
 		h.writeWatch(2, 0, "all done\n")
 		h.writeRead(2, `[{"name":"test","bucket":"pass"}]`)
 
-		result := h.run("42")
+		result := h.run("42", "--interval", "1")
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stderr", result.Stderr, "attempt 1/5 did not settle (checks error)")
@@ -105,7 +123,7 @@ func TestWaitForChecks(t *testing.T) {
 			h.writeRead(attempt, `[{"name":"test","bucket":"pending"}]`)
 		}
 
-		result := h.run("42")
+		result := h.run("42", "--interval", "1")
 
 		assertStatus(t, result, 1)
 		assertContains(t, "stderr", result.Stderr, "gave up after 5 attempts")
@@ -179,7 +197,7 @@ func TestWaitForChecks(t *testing.T) {
 		h.writeWatch(2, 0, "all done\n")
 		h.writeRead(2, `[{"name":"test","bucket":"pass"}]`)
 
-		result := h.run("42")
+		result := h.run("42", "--interval", "1")
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stderr", result.Stderr, "attempt 1/5 did not settle (checks error)")
@@ -196,7 +214,7 @@ func TestWaitForChecks(t *testing.T) {
 		h.writeWatch(2, 0, "all done\n")
 		h.writeRead(2, `[{"name":"test","bucket":"pass"}]`)
 
-		result := h.run("42")
+		result := h.run("42", "--interval", "1")
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stderr", result.Stderr, "attempt 1/5 did not settle (checks error)")
@@ -213,7 +231,7 @@ func TestWaitForChecks(t *testing.T) {
 		h.writeWatch(2, 0, "all done\n")
 		h.writeRead(2, `[{"name":"test","bucket":"pass"}]`)
 
-		result := h.run("42")
+		result := h.run("42", "--interval", "1")
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stderr", result.Stderr, "attempt 1/5 did not settle (checks error)")

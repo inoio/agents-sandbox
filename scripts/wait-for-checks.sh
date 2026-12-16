@@ -12,7 +12,9 @@
 # reads the checks once to reach the verdict itself: a `fail` or `cancel` bucket
 # ends the wait as red, a non-empty set whose buckets are all `pass` or
 # `skipping` ends it as pass, a pending check retries, and an empty array,
-# unrecognized bucket, or failed read is an error that retries.
+# unrecognized bucket, or failed read is an error that retries. `--interval` is
+# both the polling interval passed to `gh` and the delay between failed attempts,
+# capped by the time left before `--timeout`.
 #
 # The timeout is checked between attempts, so one watch may run past it.
 #
@@ -22,7 +24,7 @@
 set -euo pipefail
 
 max_attempts=5
-timeout=3600
+timeout_seconds=3600
 interval=30
 
 usage() {
@@ -41,7 +43,7 @@ while [[ $# -gt 0 ]]; do
     --timeout)
       shift
       [[ $# -ge 1 ]] || usage_error "--timeout needs a number of seconds"
-      timeout="$1"
+      timeout_seconds="$1"
       ;;
     --interval)
       shift
@@ -64,7 +66,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$pr" =~ ^[1-9][0-9]*$ ]] || usage_error "expected a pull request number, not '$pr'"
-[[ "$timeout" =~ ^[1-9][0-9]*$ ]] || usage_error "--timeout must be a positive number of seconds"
+[[ "$timeout_seconds" =~ ^[1-9][0-9]*$ ]] || usage_error "--timeout must be a positive number of seconds"
 [[ "$interval" =~ ^[1-9][0-9]*$ ]] || usage_error "--interval must be a positive number of seconds"
 if ! command -v jq >/dev/null 2>&1; then
   printf 'wait-for-checks: jq is required\n' >&2
@@ -111,8 +113,8 @@ attempt=1
 while [[ "$attempt" -le "$max_attempts" ]]; do
   if [[ "$attempt" -gt 1 ]]; then
     elapsed=$(( $(date +%s) - started ))
-    if [[ "$elapsed" -ge "$timeout" ]]; then
-      printf 'wait-for-checks: timed out after %ss before every check settled\n' "$timeout" >&2
+    if [[ "$elapsed" -ge "$timeout_seconds" ]]; then
+      printf 'wait-for-checks: timed out after %ss before every check settled\n' "$timeout_seconds" >&2
       exit 1
     fi
   fi
@@ -141,6 +143,17 @@ while [[ "$attempt" -le "$max_attempts" ]]; do
     printf 'wait-for-checks: attempt %d/%d did not settle (checks %s); retrying\n' \
       "$attempt" "$max_attempts" "$verdict" >&2
   fi
+  elapsed=$(( $(date +%s) - started ))
+  remaining=$(( timeout_seconds - elapsed ))
+  if [[ "$remaining" -le 0 ]]; then
+    printf 'wait-for-checks: timed out after %ss before every check settled\n' "$timeout_seconds" >&2
+    exit 1
+  fi
+  retry_delay="$interval"
+  if [[ "$interval" -gt "$remaining" ]]; then
+    retry_delay="$remaining"
+  fi
+  sleep "$retry_delay"
   attempt=$((attempt + 1))
 done
 

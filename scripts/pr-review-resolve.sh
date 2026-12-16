@@ -3,7 +3,7 @@
 # pr-review-resolve.sh - reply to a pull request review thread and resolve it.
 #
 # Usage:
-#   pr-review-resolve.sh <PR> <THREAD_ID> (--reply <TEXT> | --reply-file <PATH>)
+#   pr-review-resolve.sh <PR> <THREAD_ID> (--reply <TEXT> | --reply-file <PATH> | --print-fixing-commit)
 #
 # The script reads the thread's pull request and repository first and refuses a
 # thread that belongs to another pull request or repository, then posts the
@@ -24,7 +24,9 @@
 # branch head. That commit comes from the current work tree's history, anchored
 # at its top so running from a subdirectory still matches the repository-relative
 # path: run the script from the pull request's own worktree, or it names another
-# checkout's commit.
+# checkout's commit. `--print-fixing-commit` is the read-only form: it verifies the
+# thread belongs to the pull request and prints the same two lines without posting
+# or resolving, so a reply can name the commit before it is posted.
 #
 # Exit status: 0 on success, 1 when a read fails, the thread belongs elsewhere,
 # a mutation fails, or the owning review cannot be submitted, 2 on a usage error.
@@ -188,10 +190,11 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 
-[[ $# -ge 2 ]] || usage_error "expected <PR> <THREAD_ID> --reply <TEXT> | --reply-file <PATH>"
+[[ $# -ge 2 ]] || usage_error "expected <PR> <THREAD_ID> (--reply <TEXT> | --reply-file <PATH> | --print-fixing-commit)"
 pr="$1"
 thread="$2"
 shift 2
+mode="resolve"
 case "${1:-}" in
   --reply)
     shift
@@ -210,11 +213,20 @@ case "${1:-}" in
     fi
     [[ -n "$reply" ]] || usage_error "--reply-file $reply_file is empty"
     ;;
+  --print-fixing-commit)
+    shift
+    mode="print-fixing-commit"
+    ;;
   "") usage_error "--reply or --reply-file is required" ;;
   *) usage_error "unknown option $1; expected --reply or --reply-file" ;;
 esac
-[[ $# -eq 0 ]] || usage_error "unexpected argument $1; pass only one of --reply or --reply-file"
+[[ $# -eq 0 ]] || usage_error "unexpected argument $1; pass only one of --reply, --reply-file, or --print-fixing-commit"
 [[ "$pr" =~ ^[1-9][0-9]*$ ]] || usage_error "expected a pull request number: $pr"
 [[ -n "$thread" ]] || usage_error "thread id must not be empty"
+if [[ "$mode" == "print-fixing-commit" ]]; then
+  assert_thread_in_pr "$pr" "$thread" || exit 1
+  print_fixing_commit
+  exit 0
+fi
 resolve_thread "$pr" "$thread" "$reply"
 exit $?
