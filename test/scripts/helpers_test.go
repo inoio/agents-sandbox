@@ -70,6 +70,12 @@ func fakeGhHandler(args []string) (string, string, int) {
 	if handled, stdout, stderr, status := waitForReviewFakeGh(args); handled {
 		return stdout, stderr, status
 	}
+	// wait-for-checks' fake gh serves the watched checks and the plain read that
+	// follows a watch without a verdict; it activates only when its own tests set
+	// WAIT_FOR_CHECKS_FAKE_GH.
+	if handled, stdout, stderr, status := waitForChecksFakeGh(args); handled {
+		return stdout, stderr, status
+	}
 	// pr-review-record's fake gh serves the head, account, review-page, and post
 	// reads; it activates only when its own tests set PR_REVIEW_RECORD_FAKE_GH.
 	if handled, stdout, stderr, status := prReviewRecordFakeGh(args); handled {

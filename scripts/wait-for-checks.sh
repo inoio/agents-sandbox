@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+#
+# wait-for-checks.sh - wait for a pull request's checks, retrying the watch
+# across a transient failure.
+#
+# Usage:
+#   wait-for-checks.sh <PR> [--timeout <SECONDS>] [--interval <SECONDS>]
+#
+# `gh pr checks <PR> --watch` blocks until every check reports, but it can also
+# exit mid-flight on a transient API failure while checks are still pending.
+# This wrapper re-runs the watch a bounded number of times. When a watch ends
+# without a verdict it reads the checks once to tell a red result from a failed
+# watch: a `fail` bucket ends the wait as red, an all-green set ends it as pass,
+# and a set that still has a pending check retries.
+#
+# The timeout is checked between attempts, so one watch may run past it.
+#
+# Exit status: 0 when every check passes; 1 when a check failed, or the wait ran
+# out of attempts or time; 2 on a usage error.
+
+set -euo pipefail
+
+max_attempts=5
+timeout=3600
+interval=30
+
+usage() {
+  sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+usage_error() {
+  printf 'wait-for-checks: %s\n' "$1" >&2
+  usage >&2
+  exit 2
+}
+
+pr=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --timeout)
+      shift
+      [[ $# -ge 1 ]] || usage_error "--timeout needs a number of seconds"
+      timeout="$1"
+      ;;
+    --interval)
+      shift
+      [[ $# -ge 1 ]] || usage_error "--interval needs a number of seconds"
+      interval="$1"
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    -*)
+      usage_error "unknown option $1"
+      ;;
+    *)
+      [[ -z "$pr" ]] || usage_error "expected one pull request number"
+      pr="$1"
+      ;;
+  esac
+  shift
+done
+
+[[ "$pr" =~ ^[1-9][0-9]*$ ]] || usage_error "expected a pull request number, not '$pr'"
+[[ "$timeout" =~ ^[1-9][0-9]*$ ]] || usage_error "--timeout must be a positive number of seconds"
+[[ "$interval" =~ ^[1-9][0-9]*$ ]] || usage_error "--interval must be a positive number of seconds"
+if ! command -v jq >/dev/null 2>&1; then
+  printf 'wait-for-checks: jq is required\n' >&2
+  exit 1
+fi
+
+# checks_verdict prints pass, fail, pending, or error for the checks a plain read
+# reports. The read is the arbiter after a watch that ended without a verdict.
+checks_verdict() {
+  local read_out=""
+  if ! read_out="$(gh pr checks "$pr" --json name,bucket 2>/dev/null)"; then
+    printf 'error'
+    return 0
+  fi
+  if ! jq -e . >/dev/null 2>&1 <<<"$read_out"; then
+    printf 'error'
+    return 0
+  fi
+  if jq -e 'any(.[]; .bucket == "fail")' >/dev/null 2>&1 <<<"$read_out"; then
+    printf 'fail'
+    return 0
+  fi
+  if jq -e 'any(.[]; .bucket == "pending")' >/dev/null 2>&1 <<<"$read_out"; then
+    printf 'pending'
+    return 0
+  fi
+  printf 'pass'
+}
+
+started="$(date +%s)"
+attempt=1
+while [[ "$attempt" -le "$max_attempts" ]]; do
+  elapsed=$(( $(date +%s) - started ))
+  if [[ "$elapsed" -ge "$timeout" ]]; then
+    printf 'wait-for-checks: timed out after %ss before every check settled\n' "$timeout" >&2
+    exit 1
+  fi
+  if gh pr checks "$pr" --watch --interval "$interval"; then
+    printf 'checks: all pass\n'
+    exit 0
+  fi
+  verdict="$(checks_verdict)"
+  case "$verdict" in
+    pass)
+      printf 'checks: all pass (the watch ended without a verdict; the checks report none pending or failed)\n'
+      exit 0
+      ;;
+    fail)
+      printf 'wait-for-checks: a check failed\n' >&2
+      exit 1
+      ;;
+  esac
+  printf 'wait-for-checks: attempt %d/%d did not settle (checks %s); retrying\n' \
+    "$attempt" "$max_attempts" "$verdict" >&2
+  attempt=$((attempt + 1))
+done
+
+printf 'wait-for-checks: gave up after %d attempts; checks did not settle\n' "$max_attempts" >&2
+exit 1

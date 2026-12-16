@@ -42,7 +42,14 @@ type Repo struct {
 // the main default branch. It has no commit until the first Commit call.
 func New(tb testing.TB) *Repo {
 	tb.Helper()
-	dir := tb.TempDir()
+	return NewAt(tb, tb.TempDir())
+}
+
+// NewAt creates a worktree repository in dir, for a harness whose working
+// directory is already a fixture root. It has no commit until the first Commit
+// call.
+func NewAt(tb testing.TB, dir string) *Repo {
+	tb.Helper()
 	return &Repo{tb: tb, dir: dir, repo: initRepository(tb, dir, false)}
 }
 
