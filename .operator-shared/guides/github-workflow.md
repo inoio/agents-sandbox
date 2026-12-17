@@ -141,8 +141,9 @@ rejects its slug on the upper PR; `scripts/enqueue-pr.sh` retargets but does not
 the lower merges, retarget the upper PR and `gh pr update-branch` it so its checks run against the
 narrower diff.
 
-`gh pr checks <n> --watch` (and `gh run watch`) wait for results in one call — prefer them over a
-`sleep`/`gh pr checks` poll loop.
+`scripts/wait-for-checks.sh <n> <sha>` waits for a PR's checks in one call, binding the verdict to the
+pushed head and retrying a watch that dies mid-flight; `gh pr checks <n> --watch` and `gh run watch` are the
+bare one-call waits — prefer any of them over a `sleep`/`gh pr checks` poll loop.
 
 **Iterating on a stack.** Finish the bottom PR's reviewer rounds before pushing the PR above it. Rewriting
 the lower branch (amend, force-push) makes the upper branch's commits sit on a parent that no longer

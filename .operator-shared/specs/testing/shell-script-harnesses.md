@@ -124,10 +124,10 @@ See [test isolation](test-isolation.md) for the Go-side seam contract this sits 
 
 ## Current state
 
-The migration is complete. Twenty-eight harnesses live in the Go `test/scripts` package —
+The migration is complete. Twenty-nine harnesses live in the Go `test/scripts` package —
 `open-backport-pr`, `backport-audit`, `changed-files`, `changed-packages`, `changed-targets`,
 `upstream-drift`, `enqueue-pr`, `pr-review-gate`, `pr-review-state`, `pr-review-record`,
-`pr-review-resolve`, `wait-for-review`, `new-changelog-fragment`, `event-base`, `brain-check`, `check`,
+`pr-review-resolve`, `wait-for-review`, `wait-for-checks`, `new-changelog-fragment`, `event-base`, `brain-check`, `check`,
 `changelog`, `ci-guards`, `shell-portability`, `classify-changes`, `deadcode`, `surface-sweep`, `envelope`,
 `rebase-status`, `cleanup-merged-branches`, `check-docs`, `journeys-summary`, and `with-run-lock` — each
 driving its standalone `scripts/*.sh` or `ci/*.sh` tool through `RunScript` with go-git `gittest` fixtures and

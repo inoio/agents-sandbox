@@ -130,6 +130,179 @@ func TestPrReviewResolve(t *testing.T) {
 		assertNotContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
 	})
 
+	t.Run("reads a multi-paragraph reply from a file", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
+		h.writeReplyReview("PRR_done", "COMMENTED")
+		replyPath := filepath.Join(h.workDir, "reply.md")
+		writeDoc(t, replyPath, "Fixed in the guide; the anchor resolves.\n\nThe second paragraph names the test.\n")
+
+		result := h.run("42", "PRRT_abc", "--reply-file", replyPath)
+
+		assertStatus(t, result, 0)
+		calls := h.calls()
+		reply := prReviewResolveCallIndex(calls, "addPullRequestReviewThreadReply")
+		if reply < 0 {
+			t.Fatalf("no reply call\n%s", strings.Join(calls, "\n"))
+		}
+		assertContains(t, "reply call", calls[reply], "body=Fixed in the guide; the anchor resolves.")
+		assertContains(t, "argv", h.argv(), "The second paragraph names the test.")
+	})
+
+	t.Run("reads reply files whose names look like options", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range []string{"-", "-reply.md"} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				h := newPrReviewResolveHarness(t)
+				h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
+				h.writeReplyReview("PRR_done", "COMMENTED")
+				writeDoc(t, filepath.Join(h.workDir, name), "Fixed from "+name+".\n")
+
+				result := h.run("42", "PRRT_abc", "--reply-file", name)
+
+				assertStatus(t, result, 0)
+				calls := h.calls()
+				reply := prReviewResolveCallIndex(calls, "addPullRequestReviewThreadReply")
+				if reply < 0 {
+					t.Fatalf("no reply call\n%s", strings.Join(calls, "\n"))
+				}
+				assertContains(t, "reply call", calls[reply], "body=Fixed from "+name+".")
+			})
+		}
+	})
+
+	t.Run("refuses an empty reply file", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
+		replyPath := filepath.Join(h.workDir, "empty.md")
+		writeDoc(t, replyPath, "")
+
+		result := h.run("42", "PRRT_abc", "--reply-file", replyPath)
+
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "is empty")
+		assertNotContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
+	})
+
+	t.Run("refuses a reply file it cannot read", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
+
+		result := h.run("42", "PRRT_abc", "--reply-file", filepath.Join(h.workDir, "absent.md"))
+
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "cannot read --reply-file")
+		assertNotContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
+	})
+
+	t.Run("refuses both reply forms", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
+		replyPath := filepath.Join(h.workDir, "reply.md")
+		writeDoc(t, replyPath, "Fixed.\n")
+
+		result := h.run("42", "PRRT_abc", "--reply", "Fixed.", "--reply-file", replyPath)
+
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "pass only one of --reply")
+		assertNotContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
+	})
+
+	t.Run("does not report a newer glob-matching sibling as the fixing commit", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+		repo := NewAt(t, h.workDir)
+		repo.Write("docs/example[1].md", "guide\n")
+		commit := repo.Commit("fix the bracketed guide")
+		repo.Write("docs/example1.md", "sibling\n")
+		repo.Commit("update the sibling")
+		h.writeThreadOwnerAt("PRRT_abc", 42, "inoio/agents-sandbox", "docs/example[1].md")
+		h.writeReplyReview("PRR_done", "COMMENTED")
+
+		result := h.run("42", "PRRT_abc", "--reply", "Fixed.")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout,
+			"fixing commit: "+commit.String()[:7]+" fix the bracketed guide")
+		assertNotContains(t, "stdout", result.Stdout, "update the sibling")
+	})
+
+	t.Run("prints the fixing commit without posting or resolving", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+		repo := NewAt(t, h.workDir)
+		repo.Write("docs/example.md", "guide\n")
+		commit := repo.Commit("fix the guide")
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
+
+		result := h.run("42", "PRRT_abc", "--print-fixing-commit")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "thread: docs/example.md")
+		assertContains(t, "stdout", result.Stdout,
+			"fixing commit: "+commit.String()[:7]+" fix the guide")
+		assertNotContains(t, "argv", h.argv(), "addPullRequestReviewThreadReply")
+		assertNotContains(t, "argv", h.argv(), "resolveReviewThread")
+		assertNotContains(t, "argv", h.argv(), "submitPullRequestReview")
+	})
+
+	t.Run("prints the last commit that touched the thread's path", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+		repo := NewAt(t, h.workDir)
+		repo.Write("docs/example.md", "guide\n")
+		first := repo.Commit("first pass at the guide")
+		repo.Write("docs/example.md", "guide, fixed\n")
+		second := repo.Commit("fix the guide")
+		repo.Write("README.md", "unrelated\n")
+		repo.Commit("update the readme")
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
+		h.writeReplyReview("PRR_done", "COMMENTED")
+
+		result := h.run("42", "PRRT_abc", "--reply", "Fixed.")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "thread: docs/example.md")
+		assertContains(t, "stdout", result.Stdout,
+			"fixing commit: "+second.String()[:7]+" fix the guide")
+		assertNotContains(t, "stdout", result.Stdout, first.String()[:7])
+		assertNotContains(t, "stdout", result.Stdout, "update the readme")
+	})
+
+	t.Run("finds the fixing commit from a subdirectory", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+		repo := NewAt(t, h.workDir)
+		repo.Write("docs/example.md", "guide\n")
+		commit := repo.Commit("fix the guide")
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
+		h.writeReplyReview("PRR_done", "COMMENTED")
+		h.workDir = filepath.Join(h.workDir, "docs")
+
+		result := h.run("42", "PRRT_abc", "--reply", "Fixed.")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout,
+			"fixing commit: "+commit.String()[:7]+" fix the guide")
+	})
+
+	t.Run("reports a path with no commit instead of failing", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewResolveHarness(t)
+		h.writeThreadOwner("PRRT_abc", 42, "inoio/agents-sandbox")
+		h.writeReplyReview("PRR_done", "COMMENTED")
+
+		result := h.run("42", "PRRT_abc", "--reply", "Fixed.")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "fixing commit: (none for docs/example.md)")
+	})
+
 	t.Run("usage errors", func(t *testing.T) {
 		t.Parallel()
 		cases := map[string][]string{
@@ -191,12 +364,20 @@ func (h *prReviewResolveHarness) run(args ...string) ScriptResult {
 }
 
 // writeThreadOwner makes the fake answer the thread-scope query for id, naming
-// the pull request and repository it belongs to.
+// the pull request and repository it belongs to and the reviewed path.
 func (h *prReviewResolveHarness) writeThreadOwner(id string, number int, repository string) {
+	h.t.Helper()
+	h.writeThreadOwnerAt(id, number, repository, "docs/example.md")
+}
+
+// writeThreadOwnerAt is writeThreadOwner with an explicit repository-relative
+// thread path.
+func (h *prReviewResolveHarness) writeThreadOwnerAt(id string, number int, repository, path string) {
 	h.t.Helper()
 	writeJSON(h.t, h.dataFile("thread-owner-"+id+".json"), map[string]any{
 		"data": map[string]any{
 			"node": map[string]any{
+				"path": path,
 				"pullRequest": map[string]any{
 					"number":     number,
 					"repository": map[string]any{"nameWithOwner": repository},

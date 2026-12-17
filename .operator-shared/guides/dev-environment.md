@@ -1,6 +1,6 @@
 ---
-description: 'The development VM''s installed CLI tools, its `GOCACHE` placement, how its Operator preamble version is chosen, how a user-level skill shadows a repo one, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, how to build and inspect the docs site in a container, and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, a project Dockerfile body that cannot verify HTTPS during image builds, and the group-writable-ancestor storage-root refusal).'
-read_if: 'Choosing a CLI tool for a task; running `make test-msb` in the VM; building or inspecting the docs site locally; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, or a "catalog ancestor ... permits path substitution" storage-root refusal on the launcher''s private runtime home; questioning why `GOCACHE` is not on the home volume; asking which Operator preamble (v2.0 or v2.1) a dev VM gets, or pinning it with `settings.json` in `~/.operator`; or a loaded repo skill that looks short or lacks a section the repo file has (user-level skill shadowing).'
+description: 'The development VM''s installed CLI tools, its `GOCACHE` placement, how to obtain the microsandbox runtime source for the pinned tag, how its Operator preamble version is chosen, how a user-level skill shadows a repo one, the in-sandbox `msb` suite path (nested-virt), the build-time CA trust, how to build and inspect the docs site in a container, and the standing environment limitations (remote git over SSH, CI trigger behavior on conflicted PRs, a project Dockerfile body that cannot verify HTTPS during image builds, and the group-writable-ancestor storage-root refusal).'
+read_if: 'Choosing a CLI tool for a task; reading the microsandbox Rust runtime (the proxy handler, TLS interception, the shared secret model) rather than the Go SDK; running `make test-msb` in the VM; building or inspecting the docs site locally; or hitting an environment limitation such as an unusable SSH remote, an absent CI run on a conflicted PR, a project Dockerfile body that cannot verify HTTPS, or a "catalog ancestor ... permits path substitution" storage-root refusal on the launcher''s private runtime home; questioning why `GOCACHE` is not on the home volume; asking which Operator preamble (v2.0 or v2.1) a dev VM gets, or pinning it with `settings.json` in `~/.operator`; or a loaded repo skill that looks short or lacks a section the repo file has (user-level skill shadowing).'
 ---
 
 # Development environment
@@ -37,7 +37,8 @@ Prefer these installed CLI tools over other tools or custom solutions:
 | Drive a child VM's TUI or script a prompt  | `tmux`, `python3-pexpect`                       |
 | Go: navigate, find references, rename      | `gopls` (`definition`, `references`, `rename`)  |
 | Go: add/remove imports after a move        | `goimports`                                     |
-| Wait for PR/CI checks to finish            | `gh pr checks <n> --watch` / `gh run watch --compact -i 30` |
+| Wait for PR checks to finish               | `scripts/wait-for-checks.sh <n> <sha>` (binds the head; retries a dropped watch) |
+| Wait for a CI run to finish                | `gh run watch --compact -i 30` |
 
 `~/go/bin` (GOBIN) is on `PATH`, so a `go install`ed tool is runnable in a later
 shell.
@@ -62,6 +63,25 @@ that small-file IO.
 `/var/tmp` is on the local root disk and is ephemeral, so the cache rebuilds when the VM
 is recreated; Go itself only prunes entries older than five days, so the location is
 what bounds it, not a size cap.
+
+## microsandbox runtime source
+
+The Go module cache carries the Go SDK and the prebuilt FFI library, not the Rust runtime they drive
+(`crates/network/lib/engine/...`, `packages/microsandbox-types/rust/lib/...`). Read the runtime from a checkout
+of the pinned tag; the tag is the module version `go.mod` pins:
+
+```console
+version="$(go list -m -f '{{.Version}}' github.com/superradcompany/microsandbox/sdk/go)"
+runtime_src="$(mktemp -d "${TMPDIR:-/tmp}/microsandbox.XXXXXX")"
+git clone --depth 1 --branch "$version" --filter=blob:none --sparse https://github.com/superradcompany/microsandbox.git "$runtime_src"
+git -C "$runtime_src" sparse-checkout set crates/network/lib packages/microsandbox-types/rust/lib
+```
+
+The sparse set carries the network engine (secret substitution, TLS interception, the egress policy) and the shared
+model crate that validates secret entries, which is what most launcher questions need. `runtime_src` is a fresh
+directory each time, so a bumped pin never reuses the previous tag's checkout. A bump of the pin changes
+`version` and nothing else in the recipe. The module cache holds no copy of these paths, so do not search the
+filesystem for one.
 
 ## Current limitations
 
