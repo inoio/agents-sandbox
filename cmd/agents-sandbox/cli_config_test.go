@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -1114,6 +1115,34 @@ func TestConfigLearnReplaysTheRecordedSession(t *testing.T) {
 	if len(captured.analysis.Observation.Destinations) != 1 ||
 		captured.analysis.Observation.Destinations[0].Host != "api.example.com" {
 		t.Errorf("analysis.Observation = %+v, want the loaded artefact", captured.analysis.Observation)
+	}
+}
+
+// TestConfigLearnCarriesTheStrictTransferSwitch pins that the replay compares
+// the agent's config through the strict write-back exactly when the switch is on.
+func TestConfigLearnCarriesTheStrictTransferSwitch(t *testing.T) {
+	for _, strict := range []bool{false, true} {
+		t.Run(strconv.FormatBool(strict), func(t *testing.T) {
+			initTestProjectDir(t)
+			t.Setenv("AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER", strconv.FormatBool(strict))
+			cmd, _ := setupConfigLearnFixtures(t)
+			stubPrepareMSBRuntime(t)
+			key := learnTestKey(t)
+			artefactPath, err := channel.Save(key.Slug, 1763458200, channel.Observation{})
+			if err != nil {
+				t.Fatalf("save artefact: %v", err)
+			}
+			seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1", ArtefactPath: artefactPath})
+			stubLearnHomeVolume(t, "/home/vol")
+			captured := stubLearnAnalyse(t)
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("config learn: %v", err)
+			}
+			if captured.analysis.StrictTransfer != strict {
+				t.Errorf("analysis.StrictTransfer = %v, want %v", captured.analysis.StrictTransfer, strict)
+			}
+		})
 	}
 }
 

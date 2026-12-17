@@ -168,8 +168,9 @@ type RunOptions struct {
 	// on. It gates a behaviour, it does not select one.
 	LearnModeEnabled bool
 	// StrictConfigTransferEnabled is the resolved
-	// experimental.strict-config-transfer switch: the first-run seed of an agent
-	// with a reviewed transfer policy goes through the strict transfer.
+	// experimental.strict-config-transfer switch: the first-run seed and the
+	// learn-mode write-back of an agent with a reviewed transfer policy go
+	// through the strict transfer.
 	StrictConfigTransferEnabled bool
 	// Seams carries the run's behavior test seams. The zero value is
 	// production (every stage uses its package default); only tests populate a

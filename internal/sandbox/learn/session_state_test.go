@@ -7,7 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 )
 
@@ -141,4 +144,34 @@ func TestReadLearnSessionReportsAnUnreadableState(t *testing.T) {
 	} else if errors.Is(err, state.ErrStateNotFound) {
 		t.Errorf("ReadSession error = %v, want a read failure, not ErrStateNotFound", err)
 	}
+}
+
+// TestClearSessionRetiresTheBaselineOnlyWithTheRecord pins the order: the
+// baseline outlives a record that could not be cleared, and a baseline that
+// cannot be removed does not keep the record.
+func TestClearSessionRetiresTheBaselineOnlyWithTheRecord(t *testing.T) {
+	t.Run("a record it cannot clear", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := state.Key{Slug: "proj", Agent: "opencode2"}
+		require.NoError(t, recordBaseline(k, readback.EffectFingerprint{}))
+		require.NoError(t, os.WriteFile(filepath.Join(state.KeyDir(k), "state.yaml"), []byte("learn: [\n"), 0o600))
+
+		require.Error(t, ClearSession(k))
+
+		_, err := ReadManagedBaseline(k)
+		require.NoError(t, err, "the baseline is kept with the record")
+	})
+	t.Run("a baseline it cannot remove", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := state.Key{Slug: "proj", Agent: "opencode2"}
+		//exhaustruct:ignore // only the record's presence matters
+		require.NoError(t, RecordSession(k, state.LearnSession{HomeVolume: "vol"}))
+		blockPath(t, managedBaselinePath(k))
+
+		require.NoError(t, ClearSession(k))
+
+		_, ok, err := ReadSession(k)
+		require.NoError(t, err)
+		require.False(t, ok, "the record is cleared")
+	})
 }

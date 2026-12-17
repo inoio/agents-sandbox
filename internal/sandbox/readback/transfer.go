@@ -42,7 +42,6 @@ const (
 	ReasonUnauthorizedReference TransferReason = "unauthorized-reference"
 	ReasonWriteBackChanged      TransferReason = "writeback-changed"
 	ReasonBaselineMissing       TransferReason = "baseline-missing"
-	ReasonBaselineUnrecordable  TransferReason = "baseline-unrecordable"
 	ReasonLimitExceeded         TransferReason = "limit-exceeded"
 )
 
@@ -155,6 +154,24 @@ type WriteBackPolicy interface {
 	// Consent reports the individual consent a write-back addition at path
 	// needs; a model target names its provider in the value.
 	Consent(path []string, node *configdecode.TransferValue, ctx *PolicyContext) (Consent, bool)
+	// UnitFiles lists the home-relative paths of the files the harness reads
+	// its config from, the unit the write-back reads.
+	UnitFiles() []string
+	// ManagedFile is the unit member the launcher reconciles its managed
+	// config into, keeping the settings the agent writes there.
+	ManagedFile() string
+	// ProviderEntry is the path of a provider's entry, which a model target
+	// naming the provider needs no consent for once the baseline holds it.
+	ProviderEntry(provider string) []string
+}
+
+// WriteBackPolicyFor returns the harness's reviewed policy when it supports
+// the write-back.
+func WriteBackPolicyFor(agentName string) (WriteBackPolicy, bool) {
+	// An unknown harness has a nil policy, which is no write-back policy.
+	policy, _ := PolicyFor(agentName)
+	writeBack, ok := policy.(WriteBackPolicy)
+	return writeBack, ok
 }
 
 // transferPolicies registers each reviewed policy by harness name.
@@ -292,7 +309,7 @@ func Transfer(req TransferRequest) TransferResult {
 	// one as JSON or YAML.
 	result.Content, _ = configdecode.Encode(walk.document)
 	result.Installed = walk.document
-	result.Dependencies = referenceNames(walk.document.Root)
+	result.Dependencies = ReferenceNames(walk.document.Root)
 	return result
 }
 
@@ -634,9 +651,9 @@ func holdsReference(text string) bool {
 		strings.Contains(text, referenceOpenFile)
 }
 
-// referenceNames returns the env-var names every ${NAME} and {env:NAME}
+// ReferenceNames returns the env-var names every ${NAME} and {env:NAME}
 // reference in the tree names, sorted and unique.
-func referenceNames(node *configdecode.TransferValue) []string {
+func ReferenceNames(node *configdecode.TransferValue) []string {
 	var names []string
 	var visit func(*configdecode.TransferValue)
 	visit = func(value *configdecode.TransferValue) {

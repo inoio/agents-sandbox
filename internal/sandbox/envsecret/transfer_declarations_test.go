@@ -47,7 +47,10 @@ func TestDeclaredForTransferIgnoresTheProjectScope(t *testing.T) {
 	require.NoError(t, WriteSecretSpec(projectDir, "PROJECT",
 		SecretSpec{Value: "v", Hosts: []string{"p.example"}}))
 
-	require.Empty(t, DeclaredForTransfer(paths, "widget-abc").Hosts)
+	declared := DeclaredForTransfer(paths, "widget-abc")
+
+	require.Empty(t, declared.Hosts)
+	require.Equal(t, map[string]bool{"PROJECT": true}, declared.ProjectOwned)
 }
 
 func TestDeclaredForTransferUsesTheRuntimePrecedence(t *testing.T) {
@@ -94,4 +97,17 @@ func writeLegacySecrets(t *testing.T, dir, content string) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, configpaths.EnvSecretFileName), []byte(content), 0o600))
+}
+
+func TestDeclaredForTransferMarksADeclarationHoldingItsOwnPlaceholder(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	require.NoError(t, WriteSecretSpec(paths.UserConfigDir(), "LITERAL",
+		SecretSpec{Value: "v", Host: "a.example", Placeholder: PlaceholderFor("LITERAL")}))
+	require.NoError(t, WriteSecretSpec(paths.UserConfigDir(), "OWN",
+		SecretSpec{Value: "v", Host: "b.example", Placeholder: "custom"}))
+
+	declared := DeclaredForTransfer(paths, "widget-abc")
+
+	require.Equal(t, map[string]bool{"LITERAL": true}, declared.LiteralPlaceholders)
 }

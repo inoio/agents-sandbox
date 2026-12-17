@@ -594,6 +594,93 @@ func TestRunLearnStartsChannelBeforePrepareAndBaselinesBeforeAttach(t *testing.T
 	}
 }
 
+// TestRunRecordsTheManagedBaselineBeforeAttach pins the strict write-back's
+// baseline wiring: with the strict transfer on, a run of an agent with a
+// reviewed policy records the files it provisioned right after the session
+// baseline, before the agent attaches.
+func TestRunRecordsTheManagedBaselineBeforeAttach(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "learnslug", Agent: "opencode2"}
+	launcherFiles := map[string][]byte{"/home/dev/.config/opencode/opencode.jsonc": []byte(`{"share":"manual"}`)}
+	var events []string
+	origPrepare := prepareSandbox
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
+		events = append(events, "prepare")
+		return &fakePrepared{
+			sb:              learnRunSandbox(),
+			target:          "/workspace",
+			key:             key,
+			launcherFiles:   launcherFiles,
+			homeProvisioned: true,
+		}, nil
+	}
+	t.Cleanup(func() { prepareSandbox = origPrepare })
+	fakeLearn := &fakeLearnRun{events: &events}
+	origBegin := learnBegin
+	learnBegin = func(network.Policy) (learnSession, error) { return fakeLearn, nil }
+	t.Cleanup(func() { learnBegin = origBegin })
+
+	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
+		Learn: true, Agent: "opencode2", StrictConfigTransferEnabled: true,
+		ReapPolicy: options.NewReapPolicy(true, 5),
+	}), options.ModeRun, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	want := []string{"prepare", "baseline", "managed-baseline", "finish", "stop"}
+	if !slices.Equal(events, want) {
+		t.Errorf("learn event order = %v, want %v", events, want)
+	}
+	if !reflect.DeepEqual(fakeLearn.managedBaseline, launcherFiles) {
+		t.Errorf("managed baseline = %q, want the launcher's home files %q", fakeLearn.managedBaseline, launcherFiles)
+	}
+	if fakeLearn.baselineGeneration != 7 {
+		t.Errorf("baseline generation = %d, want the prepared session's 7", fakeLearn.baselineGeneration)
+	}
+	if !fakeLearn.finishInput.StrictTransfer {
+		t.Error("the after-run did not get the strict transfer switch")
+	}
+}
+
+func TestRecordManagedBaselineOnlyUnderTheStrictTransferWithAPolicy(t *testing.T) {
+	for name, tc := range map[string]struct {
+		agent  string
+		strict bool
+		want   bool
+	}{
+		"strict with a policy":   {agent: "opencode2", strict: true, want: true},
+		"strict off":             {agent: "opencode2", strict: false, want: false},
+		"agent without a policy": {agent: "claude", strict: true, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeLearn := &fakeLearnRun{}
+			ui := &termiotest.Mock{}
+
+			recordManagedBaseline(fakeLearn, state.Key{Slug: "s", Agent: tc.agent}, &fakePrepared{},
+				tc.strict, ui)
+
+			if recorded := fakeLearn.recordedBaseline; recorded != tc.want {
+				t.Errorf("recorded = %v, want %v", recorded, tc.want)
+			}
+			if len(ui.WarnCalls) != 0 {
+				t.Errorf("warnings = %v, want none", ui.WarnCalls)
+			}
+		})
+	}
+}
+
+func TestRecordManagedBaselineWarnsWhenRecordingFails(t *testing.T) {
+	fakeLearn := &fakeLearnRun{managedBaselineErr: errors.New("disk full")}
+	ui := &termiotest.Mock{}
+
+	recordManagedBaseline(fakeLearn, state.Key{Slug: "s", Agent: "opencode2"}, &fakePrepared{}, true, ui)
+
+	if !warnContains(ui, "recording the managed config baseline failed: disk full") {
+		t.Errorf("warnings = %v, want the recording failure", ui.WarnCalls)
+	}
+}
+
 // learnRunSandbox returns a mock sandbox whose attach and reap probes succeed, so
 // a full Run reaches the learn after-run.
 func learnRunSandbox() *msbtest.MockSandbox {

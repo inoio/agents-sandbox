@@ -359,34 +359,16 @@ func crossMemberResidue(walked []transferredFile) string {
 // the same provider: the harness merges them, so one member's baseURL would
 // redirect the other's key away from the host its secret is scoped to.
 func splitProviderRefusal(walked []transferredFile) string {
-	declaredBy := map[string]string{}
+	originals := make([]*configdecode.TransferDocument, 0, len(walked))
 	for _, file := range walked {
-		for _, provider := range memberNames(file.result.Original, "provider") {
-			// A document cannot name one provider twice, so a seen provider
-			// comes from an earlier member.
-			if _, seen := declaredBy[provider]; seen {
-				return readback.Render(file.hostPath, "", readback.TransferSeed,
-					[]readback.TransferRefusal{readback.FileRefusal(readback.ReasonAmbiguousDocument)})
-			}
-			declaredBy[provider] = file.hostPath
-		}
+		originals = append(originals, file.result.Original)
 	}
-	return ""
-}
-
-// memberNames returns the member names of the document root's object member
-// key.
-func memberNames(document *configdecode.TransferDocument, key string) []string {
-	var names []string
-	for _, member := range document.Root.Members {
-		if member.Key != key {
-			continue
-		}
-		for _, child := range member.Value.Members {
-			names = append(names, child.Key)
-		}
+	index, split := readback.SplitProviderMember(originals)
+	if !split {
+		return ""
 	}
-	return names
+	return readback.Render(walked[index].hostPath, "", readback.TransferSeed,
+		[]readback.TransferRefusal{readback.FileRefusal(readback.ReasonAmbiguousDocument)})
 }
 
 // lookupPath reports whether the member names lead from the document root to

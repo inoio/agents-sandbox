@@ -27,6 +27,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pressure"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
@@ -49,6 +50,8 @@ type preparedSandbox interface {
 	Resizer() msb.SandboxResizer
 	BootMaxMemoryMiB() uint32
 	OfferBootMaxMemoryMiB() uint32
+	LauncherHomeFiles() (map[string][]byte, bool)
+	ProvisioningGeneration() uint64
 }
 
 // resourceSupervision carries the live-resize driver and the VM's creation-time
@@ -112,6 +115,10 @@ type learnSession interface {
 	ContinuedFrom() (time.Time, bool)
 	ReplacedSavedSession() (time.Time, bool)
 	CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error)
+	RecordManagedBaseline(
+		k state.Key, launcherFiles map[string][]byte, provisioned bool, generation uint64,
+		policy readback.WriteBackPolicy,
+	) error
 	Finish(ctx context.Context, in learn.FinishInput) error
 	PreserveForReplay(ui termio.Logger) error
 }
@@ -374,6 +381,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 		} else {
 			learnHome = home
 			reportTakenOverSession(learnRun, k.Agent, ui)
+			recordManagedBaseline(learnRun, k, ses, opts.StrictConfigTransferEnabled, ui)
 		}
 	}
 
@@ -429,7 +437,8 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 			Mode:      mode,
 			SetByFlag: opts.SetByFlag,
 
-			BeforePrompt: guard.release,
+			BeforePrompt:   guard.release,
+			StrictTransfer: opts.StrictConfigTransferEnabled,
 		})
 	}
 	printHostResumeCommand(a, opts.RelaunchFlags, ui)
@@ -884,4 +893,37 @@ func reportTakenOverSession(learnRun learnSession, agentName string, ui termio.U
 	ui.Infof("learn mode: continuing the unfinished %s learning session from %s; its network observation was lost, "+
 		"so this run observes the network afresh and its after-run also covers the earlier home changes.",
 		agentName, learn.StartedLabel(startedAt))
+}
+
+// launcherHomeFiles is the part of the prepared session the write-back
+// baseline reads.
+type launcherHomeFiles interface {
+	LauncherHomeFiles() (map[string][]byte, bool)
+	ProvisioningGeneration() uint64
+}
+
+// recordManagedBaseline records the config the run provisioned as the strict
+// write-back's baseline, when the strict transfer is on and the agent has a
+// reviewed write-back policy. A failure leaves no baseline, so the after-run
+// refuses the write-back instead of comparing against an earlier session's.
+func recordManagedBaseline(
+	learnRun learnSession, k state.Key, provisioned launcherHomeFiles, strictTransfer bool, ui termio.Logger,
+) {
+	if !strictTransfer {
+		return
+	}
+	policy, hasPolicy := readback.WriteBackPolicyFor(k.Agent)
+	if !hasPolicy {
+		return
+	}
+	files, complete := provisioned.LauncherHomeFiles()
+	if err := learnRun.RecordManagedBaseline(
+		k,
+		files,
+		complete,
+		provisioned.ProvisioningGeneration(),
+		policy,
+	); err != nil {
+		ui.Warnf("learn mode: recording the managed config baseline failed: %v", err)
+	}
 }

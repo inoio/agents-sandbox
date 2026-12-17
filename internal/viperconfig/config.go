@@ -159,9 +159,9 @@ type ExperimentalConfig struct {
 	// LearnMode enables the experimental learn mode: the first-run learning
 	// menu, `run --learn`, and `config learn`.
 	LearnMode bool `mapstructure:"learn-mode"`
-	// StrictConfigTransfer seeds an agent with a reviewed transfer policy
-	// through the strict config transfer instead of the heuristic one. It takes
-	// effect only with LearnMode on.
+	// StrictConfigTransfer seeds and writes back the config of an agent with a
+	// reviewed transfer policy through the strict config transfer instead of the
+	// heuristic one. It takes effect only with LearnMode on.
 	StrictConfigTransfer bool `mapstructure:"strict-config-transfer"`
 }
 

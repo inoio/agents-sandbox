@@ -76,3 +76,12 @@ func TestMoveIsOneFindingTwoWrites(t *testing.T) {
 		t.Fatalf("a move must be two scoped writes, got %+v", f.Writes)
 	}
 }
+
+func TestEvidenceWithoutADigestKeepsItsHash(t *testing.T) {
+	//exhaustruct:ignore // only the summary and channel matter here
+	evidence := Evidence{Summary: "the session authored opencode.jsonc", Channel: evidenceChannelReadback}
+
+	if hash := evidence.hash()[:8]; hash != "4078156f" {
+		t.Fatalf("hash = %s, want 4078156f: an existing decline must keep matching", hash)
+	}
+}

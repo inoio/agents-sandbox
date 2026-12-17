@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -74,6 +75,19 @@ func TestBuildMergedPatternFilter(t *testing.T) {
 	}
 	if _, hasX := m["x"]; hasX {
 		t.Error("ignored.json content should not be merged")
+	}
+}
+
+func TestBuildMergedWithoutLeavesTheExcludedSnippetOut(t *testing.T) {
+	dir := t.TempDir()
+	testutil.WriteFile(t, dir, "opencode-a.json", `{"a":1}`)
+	testutil.WriteFile(t, dir, "opencode-b.json", `{`)
+	merged, err := BuildMergedWithout("", "opencode*.json*", []string{dir}, filepath.Join(dir, "opencode-b.json"))
+	if err != nil || len(merged.Skipped) != 0 {
+		t.Fatalf("BuildMergedWithout: skipped=%v err=%v", merged.Skipped, err)
+	}
+	if want := []string{filepath.Join(dir, "opencode-a.json")}; !slices.Equal(merged.Sources, want) {
+		t.Errorf("sources = %v, want %v", merged.Sources, want)
 	}
 }
 
@@ -543,7 +557,7 @@ func TestBuildMergedScansDirectoryAfterMissingDirectory(t *testing.T) {
 }
 
 func TestScanSnippetsReturnsNonNilEmptyMap(t *testing.T) {
-	merged, sources, _ := scanSnippets([]string{t.TempDir()}, "opencode*.json*")
+	merged, sources, _ := scanSnippets([]string{t.TempDir()}, "opencode*.json*", "")
 	if len(sources) != 0 {
 		t.Errorf("sources = %v, want none", sources)
 	}
@@ -571,7 +585,7 @@ func TestScanSnippetsSkipsDirectoryOnPartialReadError(t *testing.T) {
 	}
 	t.Cleanup(func() { readDir = restore })
 
-	merged, sources, _ := scanSnippets([]string{dir}, "opencode*.json*")
+	merged, sources, _ := scanSnippets([]string{dir}, "opencode*.json*", "")
 	if len(sources) != 0 {
 		t.Errorf("sources = %v, want none", sources)
 	}
@@ -803,7 +817,7 @@ func TestScanSnippetsSkipsASnippetChangedSinceItsApproval(t *testing.T) {
 		path: projectguard.ApprovalOf([]byte(`{"a": 1}`)),
 	}))
 	writeSnippet(t, dir, "opencode-a.json", `{"a": 2}`)
-	if merged, _, _ := scanSnippets([]string{dir}, "opencode*.json*"); merged.len() != 0 {
+	if merged, _, _ := scanSnippets([]string{dir}, "opencode*.json*", ""); merged.len() != 0 {
 		t.Errorf("merged = %v, want the changed snippet skipped", merged)
 	}
 	if !errors.Is(projectguard.Violation(), projectguard.ErrNotApproved) {
@@ -888,7 +902,7 @@ func TestScanSnippetsRefusesAnApprovedSnippetThatIsGone(t *testing.T) {
 			if err := gone(dir); err != nil {
 				t.Fatal(err)
 			}
-			scanSnippets([]string{dir}, "opencode*.json*")
+			scanSnippets([]string{dir}, "opencode*.json*", "")
 			if !errors.Is(projectguard.Violation(), projectguard.ErrNotApproved) {
 				t.Errorf("Violation() = %v, want the gone snippet recorded", projectguard.Violation())
 			}
@@ -910,7 +924,7 @@ func TestScanSnippetsAcceptsACompleteListing(t *testing.T) {
 		filepath.Join(dir, "notes.md"):                projectguard.ApprovalOf([]byte(`x`)),
 	})
 	defer restore()
-	if merged, _, _ := scanSnippets([]string{dir}, "opencode*.json*"); merged.len() != 2 {
+	if merged, _, _ := scanSnippets([]string{dir}, "opencode*.json*", ""); merged.len() != 2 {
 		t.Errorf("merged = %v, want both approved snippets", merged)
 	}
 	if projectguard.Violation() != nil {
@@ -934,7 +948,7 @@ func TestScanSnippetsRefusesAfterAFailedListing(t *testing.T) {
 		filepath.Join(dir, "opencode-a.json"): projectguard.ApprovalOf([]byte(`{"a": 1}`)),
 	})
 	defer restore()
-	scanSnippets([]string{dir}, "opencode*.json*")
+	scanSnippets([]string{dir}, "opencode*.json*", "")
 	if !errors.Is(projectguard.Violation(), projectguard.ErrNotApproved) {
 		t.Errorf("Violation() = %v, want the unlisted snippet refused", projectguard.Violation())
 	}

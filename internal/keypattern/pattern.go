@@ -7,6 +7,7 @@ package keypattern
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -86,6 +87,9 @@ func (s Set) Match(path []string, container bool) bool {
 	}
 	return false
 }
+
+// Path returns the keys the pattern names, without a final subtree segment.
+func (p Pattern) Path() []string { return slices.Clone(p.segments) }
 
 // pathKey spells a key path unambiguously: each key is quoted, so a decoded
 // key holding a separator never spells the same path as several keys.

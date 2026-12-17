@@ -258,6 +258,9 @@ type ConfigFiles struct {
 	// "" otherwise.
 	SuggestedSnippetDir string
 	Keys                []string // merged config path first (when snippets exist), then the remaining VM paths sorted
+	// homeProvisioned is set by Provision: it wrote every file into the
+	// sandbox and reconciled the main config.
+	homeProvisioned bool
 }
 
 // configSubject materializes the agent facts the config pipeline needs, derived
@@ -415,6 +418,7 @@ func LoadConfigFilesForHost(
 		Keys:                keys,
 		StateDefaults:       stateDefaultsFor(a.Profile, vmHome),
 		SuggestedSnippetDir: suggestedSnippetDir(src, hostHome),
+		homeProvisioned:     false,
 	}, nil
 }
 
