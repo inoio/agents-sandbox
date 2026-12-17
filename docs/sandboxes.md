@@ -96,10 +96,11 @@ Pruning removes:
   14-character hash — a manually loaded single-segment image, or a registry image — is outside them, the same ownership
   boundary `image list` and `image remove` enforce.
 - Unreferenced image data: after those removals, microsandbox's native image-data prune reclaims cached image data no
-  sandbox or snapshot holds, then the manifests and layers that become unreachable. It has no age term and no ownership
-  check, so it can reclaim a within-age variant no VM boots from and a foreign reference too. `--older-than` does not
-  reach that sweep, and `--dry-run` skips it. It is deferred only where the invocation retains
-  a key — a `run`/`shell`'s startup auto-prune retains its own project key, which is what lets a `build` followed by a
+  sandbox or snapshot holds, then the manifests and layers that become unreachable. It takes no age term, keep list or ownership
+  check, so the launcher runs it only when every runner-image ref it kept is one a project VM holds, or points at the
+  same image as one that does; otherwise it waits for a later prune. It can still reclaim a foreign reference, and a
+  held reference reloaded under the same name after its VM was created, while the image the VM pinned stays.
+  `--dry-run` skips it. It is also deferred where the invocation retains a key — a `run`/`shell`'s startup auto-prune retains its own project key, which is what lets a `build` followed by a
   `run` reuse the built image, and a batch `prune` retains the key of a stale sandbox it leaves in place. Its
   `skipped (in use)` count covers entries the runtime skipped as busy (a concurrent pull, import, or export), so a
   nonzero count means a partial pass, not data kept because a sandbox holds it; a byte count the runtime cannot measure
@@ -120,8 +121,7 @@ Age is applied when deciding which sandboxes are stale, and that decision govern
 project whose sandbox has activity in the age threshold is left alone. Home volumes are never reclaimed by `prune`; a
 project's volume is deleted only by its targeted `prune --purge`, and an orphaned volume (one no state or adoption
 claim points at) only by `volume prune`. A sandbox-less project's runner images lose the launcher's protection as their
-agent refs age out, and a pass whose native sweep runs reclaims them whatever their age — they can always be rebuilt,
-and the next `run` reuses a recent build because that run's startup auto-prune passes its own key and defers the sweep.
+agent refs age out, and are then reclaimed; they can always be rebuilt.
 
 ### Retiring a project
 
