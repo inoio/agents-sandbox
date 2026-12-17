@@ -74,45 +74,52 @@ Each simplification is one commit with the existing tests as the oracle.
 
 ### Step 4: Port from #1174 (Tasks 1–7 only)
 
-The two branches name tests differently, so the port list is behavioural: for each #1174-only test in the Task 1–7
-packages, decide whether #1173 already covers the behaviour, port it, or drop it (wildcard tests that
-Step 3 makes moot). Candidate groups at #1174 `ce6ffe16`:
+Each #1174-only behaviour in the Task 1–7 packages was run against the merged seed. Status:
 
-- [ ] `readback/transfer_credentials_test.go`: a known credential used as a key, a credential inside an array, a
-  static credential outside a provider, a scalar-root credential or reference, embedded references at every value
-  position, reference scope miss by direction, a declared host with a port, deduped repeated bindings.
-- [ ] `readback/transfer_matrix_test.go`: `TestTransferMatrix`, `TestTransferLineBreakMatrix`,
-  `TestTransferValueClassAndLineBreakMatrix`, the `{name,value}` array case. Port the matrix as the strict
-  boundary's AC1 matrix.
-- [ ] `readback/transfer_test.go`, `transfer_refusal_test.go`, `transfer_opencode2_test.go`: shape rules before the
-  tier, control bytes in a static segment, value-free rendering naming the policy revision, the parser probe cases,
-  cross-file spelling conflicts (holder naming, v2 preference).
-- [ ] `readback/opencode2_policy_test.go`: display-name bounds, MCP name grammar, modalities, provider lists,
-  websearch provider id, unknown model subfields, `apiKey` file/unterminated references, compaction buffer percent.
-- [ ] `firstrun/seed_test.go`, `host_test.go`: one provider across two files, two providers deriving one name, the
-  same spelling in both members, a refused unit leaving an older managed copy byte-unchanged, a fixed sibling
-  refusing the unit, an unreadable member, an unsupported JSON5 sibling, a shared path offered once, the
-  declare-offer edges.
-- [ ] `learnpatterns`, `keypattern`: malformed-shape diagnostics, a non-YAML user config, scope read errors.
+- [x] **Ported as tests.**
+  - The AC1 matrix (in `transfer_test.go`): format × line break × context × key class × value class,
+    run through the user tier, since a reviewed `Allow` is authoritative and only the tier meets the shape
+    rules; every cell matches #1174's documented outcome.
+  - A control byte in a key, which renders as `<key N>`: a static segment is a row literal, so input cannot
+    name one.
+  - A refused unit leaving an older managed copy byte-unchanged.
+  - The canonical `compaction.buffer` percent.
+  - The 64/65-character MCP name bound.
+  - A literal `apiKey` without `baseURL` binding to the SDK default host.
+  - Malformed `learn.safe-key-patterns` shapes, a non-YAML per-slug config, and an append into a malformed
+    file.
+- [x] **Fixed.** A malformed tier shape loaded silently; it is now reported by key and refuses an append.
+- [x] **Already covered.**
+  - A known credential used as a key, a credential in an array, embedded references at every value position,
+    a reference scope miss on the seed, deduped bindings, and `{name,value}` records.
+  - Display-name bounds, MCP name grammar, unknown model subfields, the provider lists, and the websearch
+    provider id.
+  - File and unterminated `apiKey` references.
+  - The cross-file spelling and name conflicts, an unreadable member, a snippet outside the unit, a shared
+    path offered once, and the declare-offer edges.
+- [x] **Decided differently, kept.**
+  - A static credential outside a provider refuses as `excluded-path`, not `credential-unclassified`.
+  - An unknown `modalities` key is unreviewed rather than outside the domain.
+  - A reference declared for `localhost:1234` does not match: the runtime substitutes only on TLS port 443,
+    so the key would never reach that endpoint.
+  - One provider in two members refuses the unit.
+  - Two provider ids that derive one env-var name share it only with an equal value and host; otherwise the
+    unit is refused.
+- [x] **Dropped.** The wildcard and normalization tests, which Step 3 made moot.
 
 ### Step 5: Review blockers
 
-The review confirmed these on #1174; check each against #1173 with a failing test before fixing:
-
-- [ ] A literal `apiKey` on `anthropic`/`openai`/`google` without `baseURL` seeds (covered by `DefaultHost`;
-  keep a regression test after Step 3's provider table).
-- [ ] The cross-file spelling check covers the compaction pair (`compaction.reserved`/`compaction.buffer`).
-- [ ] An empty `apiKey` is not a static credential and never becomes an unbindable `${NAME}`.
-- [ ] No prompt runs under the slug lock, and a pathless declarable refusal cannot loop.
-- [ ] Each test passes in the uid-0 hermetic envelope (`make test-hermetic`).
+- [x] A literal `apiKey` on `anthropic`/`openai`/`google` without `baseURL` seeds through `DefaultHost`
+  (regression test added).
+- [x] The cross-file spelling check covers the compaction pair (`compaction.reserved`/`compaction.buffer`).
+- [x] An empty `apiKey` is not a static credential.
+- [x] No prompt runs under the slug lock, and a pathless declarable refusal cannot loop.
+- [x] Each test passes in the uid-0 hermetic envelope (`make test-hermetic`).
 
 ### Step 6: Docs and finalize
 
-- [ ] Spec: `specs/onboarding/learn-mode/config-transfer.md` states the opt-in switch, the seed-only scope, the
-  heuristic as the default boundary, and the model-id rule from Step 3. Fold Tasks 1–7's settled clauses from the
-  Task 0 record.
-- [ ] User docs (`docs/learn-your-setup.md`, the config reference for the new key) and `changelog.d/1173.added.md`.
-- [ ] `make check`, an adversarial review, the PR body; then the reviewer round per `guides/ai-code-review.md`.
+- [x] Spec, user docs, and `changelog.d/1173.added.md` landed with #1173; the reviewer round ran on #1173 and
+  #1206.
 
 ## PR 2 — write-back, stacked on #1173
 

@@ -220,6 +220,34 @@ func TestSeedRefusesTheWholeUnit(t *testing.T) {
 	}
 }
 
+func TestSeedRefusingTheUnitLeavesAnOlderManagedCopyByteUnchanged(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	managedDir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2")
+	require.NoError(t, os.MkdirAll(managedDir, 0o700))
+	older := []byte("{\"older\":true}\n")
+	require.NoError(t, os.WriteFile(filepath.Join(managedDir, "opencode.jsonc"), older, 0o600))
+	hostHome := t.TempDir()
+	hostDir := filepath.Join(hostHome, ".config", "opencode")
+	require.NoError(t, os.MkdirAll(hostDir, 0o700))
+	facts := Facts{Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true}
+	for name, content := range map[string]string{
+		"opencode.json":  `{"share":"auto","share":"manual"}`,
+		"opencode.jsonc": opencode2ProviderConfig,
+	} {
+		path := filepath.Join(hostDir, name)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		facts.HostFiles = append(facts.HostFiles, path)
+	}
+
+	_, err := SeedFromHost(facts, paths, hostHome, SeedOptions{})
+
+	require.ErrorContains(t, err, "ambiguous")
+	unchanged, readErr := os.ReadFile(filepath.Join(managedDir, "opencode.jsonc"))
+	require.NoError(t, readErr)
+	require.Equal(t, older, unchanged)
+}
+
 func TestSeedRefusesTheWholeUnitForConfigJSONWithAFixedGroup(t *testing.T) {
 	slugDir, _, err := opencode2Seed(t, map[string]string{
 		"config.json":    `{"permissions":[{"action":"read","resource":"*","effect":"deny"}]}`,
