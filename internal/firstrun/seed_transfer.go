@@ -3,7 +3,6 @@ package firstrun
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,7 +16,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/learnpatterns"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
-	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // DeclareOffer asks the user to authorize the unreviewed paths that refused
@@ -70,7 +68,7 @@ type transferredFile struct {
 
 // transferUnit is the outcome of the strict seed's unit pass.
 type transferUnit struct {
-	declared     declaredSecrets
+	declared     envsecret.TransferDeclarations
 	installs     []transferredFile
 	refusals     []string
 	undeclarable int
@@ -100,7 +98,7 @@ func (run seedRun) collectDeclarations(
 	policy readback.TransferPolicy, members []seedCandidate, opts SeedOptions,
 ) declarations {
 	var collected declarations
-	declared := declaredEnvVarHosts(run.paths, run.slug)
+	declared := envsecret.DeclaredForTransfer(run.paths, run.slug)
 	unit := parseUnit(policy, members)
 	for _, member := range members {
 		// A passing or unreadable member has no declarable refusal, so the
@@ -167,7 +165,7 @@ func (run seedRun) declareOffer(file transferredFile) (DeclareOffer, []offeredPa
 func (run seedRun) transferSeedUnit(
 	policy readback.TransferPolicy, members []seedCandidate, loaded []keypattern.Pattern, decl declarations,
 ) transferUnit {
-	declared := declaredEnvVarHosts(run.paths, run.slug)
+	declared := envsecret.DeclaredForTransfer(run.paths, run.slug)
 	unit := transferUnit{
 		declared: declared, installs: nil, refusals: nil, undeclarable: decl.undeclarable,
 		unsaved: false, unconfirmed: false, checkedOnly: nil, acceptedPatterns: nil,
@@ -233,7 +231,7 @@ func (run seedRun) saveAcceptedPatterns(unit *transferUnit) bool {
 // it holds no path the write-back would hold fixed.
 func (run seedRun) transferMember(
 	policy readback.TransferPolicy, member seedCandidate, patterns []keypattern.Pattern,
-	declared declaredSecrets, unit parsedUnit,
+	declared envsecret.TransferDeclarations, unit parsedUnit,
 ) (transferredFile, string) {
 	skipped := transferredFile{seedCandidate: member, result: emptyTransferResult(), copied: false}
 	content, ok := readback.ReadCappedFile(member.hostPath, readback.MaxHashedBytes)
@@ -244,7 +242,7 @@ func (run seedRun) transferMember(
 	}
 	request := readback.TransferRequest{
 		Path: member.path, Content: content, Policy: policy, Direction: readback.TransferSeed,
-		UserPatterns: patterns, DeclaredEnvVars: declared.hosts, LiteralPlaceholders: declared.literalPlaceholders,
+		UserPatterns: patterns, DeclaredEnvVars: declared.Hosts, LiteralPlaceholders: declared.LiteralPlaceholders,
 		UnitDocuments: unit.besides(member),
 	}
 	if !policy.FileSupported(member.path) {
@@ -407,82 +405,15 @@ func lookupPath(document *configdecode.TransferDocument, names []string) bool {
 	return true
 }
 
-// declaredSecrets are the secrets the user scopes declare, resolved the way
-// the runtime resolves them.
-type declaredSecrets struct {
-	// hosts maps each declared name to its host scopes.
-	hosts map[string][]string
-	// literalPlaceholders names the declarations whose placeholder is
-	// envsecret.PlaceholderFor(name), the only ones a ${NAME} reference reaches.
-	literalPlaceholders map[string]bool
-	// projectOwned names the secrets the project's env.secret.yaml declares:
-	// it overrides any user-scope secret the seed writes.
-	projectOwned map[string]bool
-}
-
-// declaredEnvVarHosts maps each secret the user scopes declare to its host
-// scopes, resolved the way the runtime resolves it: every scope's legacy
-// env.secret loads before every scope's env.secret.yaml, and a later one wins.
-// A winner from the project scope, one that allows any host, or one limited to
-// named header fields authorizes no reference, so its name is left out: which
-// header a provider sends its key in is not known to the seed.
-func declaredEnvVarHosts(paths configpaths.ConfigPaths, slug string) declaredSecrets {
-	type declaration struct {
-		spec    envsecret.SecretSpec
-		project bool
-		legacy  bool
-	}
-	effective := map[string]declaration{}
-	scopes := configpaths.ConfigScopes(paths, slug)
-	for _, legacy := range []bool{true, false} {
-		for _, scope := range scopes {
-			for name, spec := range scopeSecretSpecs(scope, legacy) {
-				effective[name] = declaration{
-					spec:    spec,
-					project: scope.Kind == configpaths.ScopeProject,
-					legacy:  legacy,
-				}
-			}
-		}
-	}
-	declared := declaredSecrets{
-		hosts: map[string][]string{}, literalPlaceholders: map[string]bool{}, projectOwned: map[string]bool{},
-	}
-	for _, name := range slices.Sorted(maps.Keys(effective)) {
-		winner := effective[name]
-		if winner.project {
-			// The seed writes the per-slug env.secret.yaml, which only the
-			// project's own env.secret.yaml outranks.
-			declared.projectOwned[name] = !winner.legacy
-			continue
-		}
-		if winner.spec.AllowAnyHostDangerous || len(winner.spec.HeaderFields) > 0 {
-			continue
-		}
-		declared.hosts[name] = slices.DeleteFunc(append([]string{winner.spec.Host}, winner.spec.Hosts...),
-			func(host string) bool { return host == "" })
-		if winner.spec.Placeholder == envsecret.PlaceholderFor(name) {
-			declared.literalPlaceholders[name] = true
-		}
-	}
-	return declared
-}
-
-// scopeSecretSpecs reads one scope's legacy or YAML secret declarations; an
-// unreadable or malformed file declares nothing, as at runtime.
-func scopeSecretSpecs(scope configpaths.ConfigScope, legacy bool) map[string]envsecret.SecretSpec {
-	if legacy {
-		return envsecret.ParseSecretSpecLegacy(scope.EnvSecretFile(), termio.DiscardLogger())
-	}
-	return envsecret.ParseSecretSpecYAML(scope.EnvSecretYAMLFile(), termio.DiscardLogger())
-}
-
 // admitTransferred decides every installing member's bindings before the seed
 // writes anything: a credential another member claims differently, one a user
 // scope declares differently, or one whose name the project scope declares
 // refuses the whole unit, and so does a dependency neither introduced nor
 // declared.
-func (run seedRun) admitTransferred(installs []transferredFile, declared declaredSecrets) ([]admittedTransfer, string) {
+func (run seedRun) admitTransferred(
+	installs []transferredFile,
+	declared envsecret.TransferDeclarations,
+) ([]admittedTransfer, string) {
 	var claimed []readback.Credential
 	for _, file := range installs {
 		claimed = append(claimed, file.result.Credentials...)
@@ -492,13 +423,13 @@ func (run seedRun) admitTransferred(installs []transferredFile, declared declare
 	for _, file := range installs {
 		introduced := map[string]bool{}
 		for _, credential := range file.result.Credentials {
-			if declared.projectOwned[credential.EnvVar] {
+			if declared.ProjectOwned[credential.EnvVar] {
 				return nil, file.hostPath + " (" + credential.EnvVar + " is declared in the project's env.secret.yaml, which overrides the seed's secret)"
 			}
 			introduced[credential.EnvVar] = true
 		}
 		for _, name := range file.result.Dependencies {
-			if _, ok := declared.hosts[name]; !ok && !introduced[name] {
+			if _, ok := declared.Hosts[name]; !ok && !introduced[name] {
 				return nil, file.hostPath + " (" + name + " is referenced but not declared)"
 			}
 		}

@@ -1,0 +1,97 @@
+package envsecret
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+)
+
+func TestDeclaredForTransferReadsTheUserScopes(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	require.NoError(t, WriteSecretSpec(paths.UserConfigDir(), "GENERIC",
+		SecretSpec{Value: "v", Host: "a.example", Hosts: []string{"b.example"}}))
+	require.NoError(t, WriteSecretSpec(paths.UserSlugConfigDir("widget-abc"), "SLUG",
+		SecretSpec{Value: "v", Hosts: []string{"c.example"}}))
+	require.NoError(t, WriteSecretSpec(paths.UserSlugConfigDir("widget-abc"), "ANY",
+		SecretSpec{Value: "v", AllowAnyHostDangerous: true}))
+
+	declared := DeclaredForTransfer(paths, "widget-abc")
+
+	require.Equal(t, map[string][]string{
+		"GENERIC": {"a.example", "b.example"},
+		"SLUG":    {"c.example"},
+	}, declared.Hosts)
+}
+
+func TestDeclaredForTransferOffersNoHeaderRestrictedDeclaration(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	require.NoError(t, WriteSecretSpec(paths.UserConfigDir(), "RESTRICTED",
+		SecretSpec{Value: "v", Hosts: []string{"api.openai.com"}, HeaderFields: []string{"x-api-key"}}))
+
+	require.Empty(t, DeclaredForTransfer(paths, "widget-abc").Hosts,
+		"the header a provider sends its key in is unknown, so a header-restricted declaration may never substitute")
+}
+
+func TestDeclaredForTransferIgnoresTheProjectScope(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	projectDir := paths.ProjectConfigDir()
+	require.NotEmpty(t, projectDir)
+	require.NoError(t, WriteSecretSpec(projectDir, "PROJECT",
+		SecretSpec{Value: "v", Hosts: []string{"p.example"}}))
+
+	require.Empty(t, DeclaredForTransfer(paths, "widget-abc").Hosts)
+}
+
+func TestDeclaredForTransferUsesTheRuntimePrecedence(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	require.NoError(t, WriteSecretSpec(slugDir, "SAME_SCOPE",
+		SecretSpec{Value: "v", Hosts: []string{"yaml.example"}}))
+	require.NoError(t, WriteSecretSpec(paths.UserConfigDir(), "CROSS_SCOPE",
+		SecretSpec{Value: "v", Hosts: []string{"generic-yaml.example"}}))
+	require.NoError(t, WriteSecretSpec(slugDir, "UNBOUNDED",
+		SecretSpec{Value: "v", AllowAnyHostDangerous: true}))
+	require.NoError(t, WriteSecretSpec(paths.ProjectConfigDir(), "PROJECT_WINS",
+		SecretSpec{Value: "v", Hosts: []string{"project.example"}}))
+	require.NoError(t, WriteSecretSpec(slugDir, "PROJECT_WINS",
+		SecretSpec{Value: "v", Hosts: []string{"slug.example"}}))
+	writeLegacySecrets(t, slugDir, "SAME_SCOPE=v@legacy.example\nCROSS_SCOPE=v@slug-legacy.example\n"+
+		"UNBOUNDED=v@bounded.example\nLEGACY_ONLY=v@legacy-only.example\n")
+
+	declared := DeclaredForTransfer(paths, "widget-abc")
+
+	require.Equal(t, map[string][]string{
+		"SAME_SCOPE":  {"yaml.example"},
+		"CROSS_SCOPE": {"generic-yaml.example"},
+		"LEGACY_ONLY": {"legacy-only.example"},
+	}, declared.Hosts, "every YAML file loads after every legacy file, and the project scope authorizes nothing")
+}
+
+func TestDeclaredForTransferLeavesAProjectLegacyDeclarationToTheUserScope(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	require.NoError(t, os.MkdirAll(paths.ProjectConfigDir(), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(paths.ProjectConfigDir(), "env.secret"),
+		[]byte("X_API_KEY=v@other.example\n"), 0o600))
+
+	declared := DeclaredForTransfer(paths, "widget-abc")
+
+	require.False(t, declared.ProjectOwned["X_API_KEY"],
+		"every env.secret.yaml loads after every env.secret, so the seed's per-slug YAML wins over it")
+	require.NotContains(t, declared.Hosts, "X_API_KEY", "a project declaration authorizes no reference")
+}
+
+func writeLegacySecrets(t *testing.T, dir, content string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, configpaths.EnvSecretFileName), []byte(content), 0o600))
+}
