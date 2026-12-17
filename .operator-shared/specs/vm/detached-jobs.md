@@ -96,7 +96,9 @@ read_if: Working on the VM's dockerd/agent-serve startup, readiness, or restart 
 - **Guest tools.** The daemon agents declare only `curl` (health/session/worktree/notify); `nohup`/`pkill` are no longer
   daemon runtime prerequisites, since the job owns start/stop.
 - `restartDaemons` (config change) forces a restart via `detached.EnsureDaemon(…, force=true)` even when the current daemon is
-  healthy, because a config change must be picked up by a fresh process.
+  healthy, because a config change must be picked up by a fresh process. `SetUpSandbox` reaches it only for a VM that was
+  already running when the reconfiguration decision was read; a VM this run booted takes the boot path instead
+  (`specs/vm/reconfig-decision.md`).
 
 ## Idle timeout (why re-landing is safe)
 
