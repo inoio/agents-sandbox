@@ -91,21 +91,24 @@ func TestExecuteFailsOnRemovedLegacyEnvVars(t *testing.T) {
 	}
 }
 
-// TestExecuteSilencesUsageAndErrors pins that execute suppresses cobra's own
-// usage and error printing so main() is the sole reporter.
-// TestExecuteAcceptsDockerComposeEnv pins that the new docker-compose
-// environment variable resolves at the CLI boundary and is not mistaken for a
-// removed legacy variable.
-func TestExecuteAcceptsDockerComposeEnv(t *testing.T) {
+// TestExecuteResolvesDockerComposeEnv pins that AGENTS_SANDBOX_DOCKER_COMPOSE
+// resolves at the CLI boundary and its Compose-implies-Docker implication
+// reaches the rendered Dockerfile.
+func TestExecuteResolvesDockerComposeEnv(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_DOCKER_COMPOSE", "true")
 	ui := &termiotest.Mock{}
 
-	if err := execute([]string{"version"}, ui); err != nil {
-		t.Fatalf("execute version with AGENTS_SANDBOX_DOCKER_COMPOSE: %v", err)
+	if err := execute([]string{"build", "dockerfile"}, ui); err != nil {
+		t.Fatalf("execute build dockerfile with AGENTS_SANDBOX_DOCKER_COMPOSE: %v", err)
+	}
+	if out := ui.StdOutBuffer.String(); !strings.Contains(out, "agents-sandbox-docker") {
+		t.Errorf("build dockerfile with docker-compose env must include the docker stage; got:\n%s", out)
 	}
 }
 
+// TestExecuteSilencesUsageAndErrors pins that execute suppresses cobra's own
+// usage and error printing so main() is the sole reporter.
 func TestExecuteSilencesUsageAndErrors(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}

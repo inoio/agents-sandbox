@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -196,7 +197,7 @@ func ResolveDockerSetting(cmd *cobra.Command, cfg *viperconfig.Config) options.D
 	warnings = append(warnings, dockerSourceWarnings(dockerSources)...)
 	warnings = append(warnings, composeSourceWarnings(composeSources)...)
 	var implicationWarnings []string
-	setting, implicationWarnings = applyComposeImplication(setting, dockerWinner, composeWinner)
+	setting, implicationWarnings = applyComposeImplication(setting)
 	warnings = append(warnings, implicationWarnings...)
 	setting.Warnings = warnings
 	return setting
@@ -272,28 +273,38 @@ func resolveExplicitSetting(
 
 // applyComposeImplication enforces "effective Compose on implies effective
 // Docker on" and returns the Compose-overrides-Docker-false warning when Docker
-// was explicitly off.
-func applyComposeImplication(
-	setting options.DockerSetting,
-	dockerWinner viperconfig.DockerSourceValue,
-	composeWinner viperconfig.ComposeSourceValue,
-) (options.DockerSetting, []string) {
-	if composeWinner.Source == viperconfig.ComposeSourceNone || !composeWinner.Value {
+// was explicitly off. It works from the resolved Enabled/Compose values, so
+// non-explicit settings (such as NewResolverWithConfig literals) obey the same
+// invariants; Explicit/Source are marked only when an explicit source drove the
+// result.
+func applyComposeImplication(setting options.DockerSetting) (options.DockerSetting, []string) {
+	if setting.Explicit && !setting.Enabled {
+		if setting.ComposeExplicit && setting.Compose {
+			warning := fmt.Sprintf(
+				"docker-compose: on (%s); overrides docker: off (%s)",
+				setting.ComposeSource,
+				setting.Source,
+			)
+			setting.Enabled = true
+			setting.Source = setting.ComposeSource
+			return setting, []string{warning}
+		}
+		// Explicit Docker false suppresses non-explicit Compose; only explicit
+		// Compose true overrides it above.
+		if !setting.ComposeExplicit {
+			setting.Compose = false
+		}
 		return setting, nil
 	}
-	if dockerWinner.Source == viperconfig.DockerSourceNone || !dockerWinner.Value {
-		setting.Enabled = true
+	if !setting.Compose {
+		return setting, nil
+	}
+	setting.Enabled = true
+	if setting.ComposeExplicit && !setting.Explicit {
 		setting.Explicit = true
-		setting.Source = composeSourceLabel(composeWinner.Source)
+		setting.Source = setting.ComposeSource
 	}
-	if dockerWinner.Source == viperconfig.DockerSourceNone || dockerWinner.Value {
-		return setting, nil
-	}
-	return setting, []string{fmt.Sprintf(
-		"docker-compose: on (%s); overrides docker: off (%s)",
-		composeSourceLabel(composeWinner.Source),
-		dockerSourceLabel(dockerWinner.Source),
-	)}
+	return setting, nil
 }
 
 // changedDockerFlagSources lists the changed --docker flag on cmd with the value
@@ -325,10 +336,16 @@ func changedBoolFlag(cmd *cobra.Command, name string) (bool, bool) {
 		return false, false
 	}
 	flag := cmd.Flags().Lookup(name)
+	if flag == nil {
+		flag = cmd.InheritedFlags().Lookup(name)
+	}
 	if flag == nil || !flag.Changed {
 		return false, false
 	}
-	value, _ := cmd.Flags().GetBool(name)
+	value, err := strconv.ParseBool(flag.Value.String())
+	if err != nil {
+		return false, true
+	}
 	return value, true
 }
 

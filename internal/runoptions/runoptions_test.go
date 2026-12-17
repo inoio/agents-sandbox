@@ -2325,6 +2325,22 @@ func TestResolveDockerSettingSourcesAndWarnings(t *testing.T) {
 			},
 		},
 		{
+			name:  "compose flag overrides compose env",
+			flags: map[string]string{viperconfig.KeyDockerCompose: "true"},
+			env:   map[string]string{"AGENTS_SANDBOX_DOCKER_COMPOSE": "false"},
+			want: options.DockerSetting{
+				Enabled:         true,
+				Explicit:        true,
+				Source:          "flag",
+				Compose:         true,
+				ComposeExplicit: true,
+				ComposeSource:   "flag",
+				Warnings: []string{
+					"docker-compose: on (flag); overrides docker-compose: off (env)",
+				},
+			},
+		},
+		{
 			name:   "compose conflict warning precedes cross-capability override warning",
 			flags:  map[string]string{viperconfig.KeyDockerCompose: "true"},
 			config: map[string]any{viperconfig.KeyDocker: false, viperconfig.KeyDockerCompose: false},
@@ -2426,6 +2442,34 @@ func TestResolveDockerSettingLiteralConfig(t *testing.T) {
 	assertDockerSetting(t, got, options.DockerSetting{
 		Enabled: true,
 		Compose: true,
+	})
+}
+
+// A non-explicit literal Compose true still implies Docker on, without marking
+// either capability explicit or inventing a source label.
+func TestResolveDockerSettingLiteralComposeImpliesDocker(t *testing.T) {
+	r := viperconfig.NewResolverWithConfig(viperconfig.Config{DockerCompose: true})
+	got := ResolveDockerSetting(newRunCommand(), r.Config())
+	assertDockerSetting(t, got, options.DockerSetting{
+		Enabled: true,
+		Compose: true,
+	})
+}
+
+// Explicit Docker false suppresses a non-explicit literal Compose true, since
+// only an explicit Compose true overrides explicit Docker false.
+func TestResolveDockerSettingLiteralComposeSuppressedByExplicitDockerOff(t *testing.T) {
+	r := viperconfig.NewResolverWithConfig(viperconfig.Config{DockerCompose: true})
+	cmd := newRunCommand()
+	if err := cmd.Flags().Set(viperconfig.KeyDocker, "false"); err != nil {
+		t.Fatal(err)
+	}
+	got := ResolveDockerSetting(cmd, r.Config())
+	assertDockerSetting(t, got, options.DockerSetting{
+		Enabled:  false,
+		Explicit: true,
+		Source:   "flag",
+		Compose:  false,
 	})
 }
 

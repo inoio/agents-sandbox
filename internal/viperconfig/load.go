@@ -259,6 +259,7 @@ func configFileBool(fileValues []map[string]any, key string) (bool, bool) {
 		if values == nil {
 			continue
 		}
+		// MergeConfigMap never fails; merging normalizes the keys as a layer would.
 		_ = config.MergeConfigMap(values)
 	}
 	if !config.InConfig(key) {
