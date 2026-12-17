@@ -163,7 +163,7 @@ func TestRenderBaselineOncePerAgent(t *testing.T) {
 func TestRenderNeverSuggestsAPatternForANonObjectRoot(t *testing.T) {
 	t.Parallel()
 	result := Transfer(TransferRequest{
-		Path: ".config/other/settings.json", Content: []byte(`[1]`), Agent: "no-policy-agent",
+		Path: ".config/other/settings.json", Content: []byte(`[1]`), Policy: nil,
 		Direction: TransferSeed, UserPatterns: nil, DeclaredEnvVars: nil,
 	})
 

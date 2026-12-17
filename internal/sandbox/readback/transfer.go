@@ -145,6 +145,13 @@ type TransferPolicy interface {
 	DecidesContainer(path []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision
 	Decides(path []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision
 	Compare(path []string) CompareMode
+}
+
+// WriteBackPolicy is the part of a policy only the after-run write-back needs;
+// a policy that implements it supports the write-back, and the seed never
+// depends on it.
+type WriteBackPolicy interface {
+	TransferPolicy
 	// Consent reports the individual consent a write-back addition at path
 	// needs; a model target names its provider in the value.
 	Consent(path []string, node *configdecode.TransferValue, ctx *PolicyContext) (Consent, bool)
@@ -164,9 +171,11 @@ func PolicyFor(agentName string) (TransferPolicy, bool) {
 
 // TransferRequest is one file to transfer.
 type TransferRequest struct {
-	Path         string
-	Content      []byte
-	Agent        string
+	Path    string
+	Content []byte
+	// Policy is the harness's reviewed policy, resolved by the caller; nil
+	// walks tier-only, so only user-declared paths can be authorized.
+	Policy       TransferPolicy
 	Direction    Direction
 	UserPatterns []keypattern.Pattern
 	// DeclaredEnvVars maps a declared secret's env-var name to the hosts its
@@ -255,16 +264,10 @@ type transferWalk struct {
 // Transfer walks one file through its harness's policy and the user path tier
 // and, when nothing refuses, returns the content to install.
 func Transfer(req TransferRequest) TransferResult {
-	policy, automatic := PolicyFor(req.Agent)
+	policy, automatic := req.Policy, req.Policy != nil
 	if !automatic {
 		policy = tierOnlyPolicy{}
 	}
-	return transferWith(policy, automatic, req)
-}
-
-// transferWith transfers req through policy; automatic is false for the
-// tier-only stand-in.
-func transferWith(policy TransferPolicy, automatic bool, req TransferRequest) TransferResult {
 	walk := walkTransfer(policy, automatic, req)
 	//exhaustruct:ignore // Content, credentials, and dependencies are set once nothing refused
 	result := TransferResult{
@@ -322,7 +325,7 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 	}
 	visitor := transferVisitor{
 		policy:   policy,
-		patterns: req.UserPatterns,
+		patterns: keypattern.NewSet(req.UserPatterns),
 		context: &PolicyContext{
 			Direction: req.Direction, Document: document, DeclaredEnvVars: req.DeclaredEnvVars,
 			LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: req.UnitDocuments,
@@ -367,9 +370,6 @@ func (tierOnlyPolicy) UnitMember(string) bool       { return false }
 func (tierOnlyPolicy) SpellingPairs() [][2]string   { return nil }
 func (tierOnlyPolicy) StaticSegment([]string) bool  { return false }
 func (tierOnlyPolicy) Compare([]string) CompareMode { return CompareNone }
-func (tierOnlyPolicy) Consent([]string, *configdecode.TransferValue, *PolicyContext) (Consent, bool) {
-	return Consent{}, false
-}
 
 func (tierOnlyPolicy) DecidesContainer([]string, *configdecode.TransferValue, *PolicyContext) Decision {
 	return Decision{Disposition: Unreviewed, Reason: ReasonUnsupportedPath, Binding: nil}
@@ -382,7 +382,7 @@ func (tierOnlyPolicy) Decides([]string, *configdecode.TransferValue, *PolicyCont
 // transferVisitor walks one document.
 type transferVisitor struct {
 	policy   TransferPolicy
-	patterns []keypattern.Pattern
+	patterns keypattern.Set
 	context  *PolicyContext
 	walk     *transferWalk
 	// unnamed numbers the keys no policy names, per document, in order.
@@ -495,7 +495,7 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 		// records is judged per record.
 		key = ""
 	}
-	if tier && !v.userAuthorized(decoded) {
+	if tier && !v.userAuthorized(decoded, container) {
 		// A path whose own shape refuses, or a container a descendant of
 		// which would still refuse, is never offered: authorizing it could
 		// not clear the refusal.
@@ -612,30 +612,19 @@ func (v *transferVisitor) admitsContainer(rendered []string, node *configdecode.
 	return true
 }
 
-// userAuthorized reports whether a user pattern matches the normalized path.
-func (v *transferVisitor) userAuthorized(decoded []string) bool {
+// userAuthorized reports whether a user pattern authorizes the node at the
+// decoded path, or the walk assumes its offer accepted.
+func (v *transferVisitor) userAuthorized(decoded []string, container bool) bool {
 	if v.assumeAuthorized {
 		return true
 	}
-	normalized := normalizedKeyPath(decoded)
-	return slices.ContainsFunc(v.patterns, func(pattern keypattern.Pattern) bool {
-		return pattern.Match(normalized)
-	})
+	return v.patterns.Match(decoded, container)
 }
 
 func (v *transferVisitor) refuse(reason TransferReason, rendered []string, offset int) {
 	v.walk.refusals = append(v.walk.refusals, TransferRefusal{
 		Reason: reason, Location: slices.Clone(rendered), Offset: offset,
 	})
-}
-
-// normalizedKeyPath normalizes each decoded segment the way user patterns are.
-func normalizedKeyPath(decoded []string) []string {
-	var normalized []string
-	for _, segment := range decoded {
-		normalized = append(normalized, keypattern.NormalizeKeyPath(segment)...)
-	}
-	return normalized
 }
 
 // holdsReference reports whether text carries a reference form, or the

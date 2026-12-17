@@ -3,7 +3,9 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 > **Amended 2026-12-15:** `plans/2026-12-15-strict-transfer-convergence.md` replaces Tasks 8–10 and the "no heuristic
-> fallback" constraint; strict transfer is opt-in behind `experimental.strict-config-transfer`.
+> fallback" constraint; strict transfer is opt-in behind `experimental.strict-config-transfer`. It also replaces
+> the pattern form of Tasks 2 and 6: `learn.safe-key-patterns` matches exact, case-sensitive decoded paths with an
+> optional final `.**`; there are no wildcards, no `NormalizeKeyPath`, and no identity-normalization check.
 
 **Goal:** Enable #849's strict transfer boundary for opencode2 at both entry points — the first-run host seed and the after-run write-back — with the reviewed policy table, the user-authorized path tier, G4/D8 write-back consent, and the per-run refusal report for every other harness.
 

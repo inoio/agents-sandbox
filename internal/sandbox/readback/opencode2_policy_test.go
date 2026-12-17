@@ -55,7 +55,10 @@ func opencode2Value(t *testing.T, key, raw string) Decision {
 func opencode2Seed(t *testing.T, document string, userPatterns ...string) TransferResult {
 	t.Helper()
 	return Transfer(TransferRequest{
-		Path: opencode2ConfigPath, Content: []byte(document), Agent: "opencode2", Direction: TransferSeed,
+		Path:            opencode2ConfigPath,
+		Content:         []byte(document),
+		Policy:          opencode2TransferPolicy(),
+		Direction:       TransferSeed,
 		UserPatterns:    patterns(t, userPatterns...),
 		DeclaredEnvVars: map[string][]string{"OPENROUTER_API_KEY": {"openrouter.ai"}},
 	})
@@ -163,7 +166,7 @@ func TestOpencode2ResolvesANameAnotherUnitMemberDeclares(t *testing.T) {
 	require.NoError(t, err)
 	selecting := func(model string, unit ...*configdecode.TransferDocument) TransferResult {
 		return Transfer(TransferRequest{
-			Path: opencode2ConfigPath, Agent: "opencode2", Direction: TransferSeed, UnitDocuments: unit,
+			Path: opencode2ConfigPath, Policy: opencode2TransferPolicy(), Direction: TransferSeed, UnitDocuments: unit,
 			Content: []byte(`{"model":"` + model + `","enabled_providers":["local"],"websearch":{"provider":"local"}}`),
 		})
 	}
@@ -372,7 +375,7 @@ func TestOpencode2UnreviewedPaths(t *testing.T) {
 		require.Empty(t, authorized.Refusals, document)
 	}
 	for _, selector := range []string{`"file:///tmp/x.js"`, `"git+https://x/y"`, `"./local"`, `"pkg@^1.0.0"`, `{"package":"x"}`} {
-		result := opencode2Seed(t, `{"plugins":[`+selector+`]}`, "plugins")
+		result := opencode2Seed(t, `{"plugins":[`+selector+`]}`, "plugins.**")
 		require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasons(result.Refusals), selector)
 	}
 	require.Equal(t, []TransferReason{ReasonValueOutsideDomain},
@@ -388,7 +391,10 @@ func TestOpencode2FileSet(t *testing.T) {
 	for _, name := range []string{"config.json", "opencode-model.json", "opencode.json5", "opencode.yaml"} {
 		require.False(t, policy.FileSupported(".config/opencode/"+name), name)
 		result := Transfer(TransferRequest{
-			Path: ".config/opencode/" + name, Content: []byte(`{}`), Agent: "opencode2", Direction: TransferSeed,
+			Path:      ".config/opencode/" + name,
+			Content:   []byte(`{}`),
+			Policy:    opencode2TransferPolicy(),
+			Direction: TransferSeed,
 		})
 		require.Equal(t, []TransferReason{ReasonUnsupportedFile}, reasons(result.Refusals), name)
 	}
@@ -473,7 +479,7 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 		parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), MaxHashedBytes)
 		require.NoError(t, err)
 		ctx := &PolicyContext{Direction: TransferWriteBack, Document: parsed, DeclaredEnvVars: nil}
-		return policy.Consent(keyPath, lookupMember(parsed, keyPath...), ctx)
+		return opencode2WriteBackPolicy(t).Consent(keyPath, lookupMember(parsed, keyPath...), ctx)
 	}
 	for keyPath, want := range map[string]Consent{
 		"provider.local":                {Kind: ConsentProvider, Provider: "local", Host: "models.example.com"},
@@ -496,7 +502,9 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 			MaxHashedBytes,
 		)
 		require.NoError(t, err)
-		_, ok := policy.Consent([]string{"websearch", "provider"}, lookupMember(parsed, "websearch", "provider"),
+		_, ok := opencode2WriteBackPolicy(
+			t,
+		).Consent([]string{"websearch", "provider"}, lookupMember(parsed, "websearch", "provider"),
 			&PolicyContext{Direction: TransferWriteBack, Document: parsed, DeclaredEnvVars: nil})
 		require.False(t, ok, raw)
 	}
@@ -528,7 +536,7 @@ func TestOpencode2ListRowsAdmitOnlyAFlatArrayOfReviewedItems(t *testing.T) {
 		`{"plugin":["a@01.2.3"]}`:             {ReasonValueOutsideDomain},
 		`{"plugin":["a@1.2.3-01"]}`:           {ReasonValueOutsideDomain},
 	} {
-		require.Equal(t, want, reasons(opencode2Seed(t, document, "plugin").Refusals), document)
+		require.Equal(t, want, reasons(opencode2Seed(t, document, "plugin.**").Refusals), document)
 	}
 }
 
@@ -820,7 +828,7 @@ func TestOpencode2ConsentNamesOnlyAProviderTarget(t *testing.T) {
 		parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), MaxHashedBytes)
 		require.NoError(t, err)
 		keyPath := strings.Split(path, ".")
-		_, ok := opencode2TransferPolicy().Consent(keyPath, lookupMember(parsed, keyPath...),
+		_, ok := opencode2WriteBackPolicy(t).Consent(keyPath, lookupMember(parsed, keyPath...),
 			&PolicyContext{Direction: TransferWriteBack, Document: parsed, DeclaredEnvVars: nil})
 		return ok
 	}
@@ -881,7 +889,7 @@ func TestOpencode2StringRowsRefuseAScalarSpelledLikeAProviderID(t *testing.T) {
 	require.Equal(t, []TransferReason{ReasonValueOutsideDomain},
 		reasons(opencode2Seed(t, `{`+declaresTrue+`,"enabled_providers":[true]}`).Refusals))
 	require.Equal(t, []TransferReason{ReasonValueOutsideDomain},
-		reasons(opencode2Seed(t, `{"plugin":[true]}`, "plugin").Refusals))
+		reasons(opencode2Seed(t, `{"plugin":[true]}`, "plugin.**").Refusals))
 	requireRefused(t, ReasonValueOutsideDomain, opencode2Decide(
 		t,
 		`{"provider":{"p":{"models":{"m":{"interleaved":"true"}}}}}`,
@@ -944,7 +952,7 @@ func TestOpencode2PluginListIsLeftToTheUserTierAsAWhole(t *testing.T) {
 
 	unauthorized := opencode2Seed(t, `{"plugin":["a"]}`)
 	require.Equal(t, []DeclarablePath{{Path: []string{"plugin"}, Container: true}}, unauthorized.Declarable)
-	authorized := opencode2Seed(t, `{"plugin":["a"]}`, "plugin")
+	authorized := opencode2Seed(t, `{"plugin":["a"]}`, "plugin.**")
 	require.Empty(t, authorized.Refusals)
 	require.Equal(t, [][]string{{"plugin"}}, authorized.Approved)
 }
@@ -1057,14 +1065,15 @@ func TestOpencode2PermissionsIsAFlatListOfRules(t *testing.T) {
 	}
 }
 
-func TestOpencode2ApprovesAUserAuthorizedContainer(t *testing.T) {
+func TestOpencode2ApprovesOnlyTheUserAuthorizedContainer(t *testing.T) {
 	t.Parallel()
 
 	result := opencode2Seed(t, `{"mcp":{"srv":{"type":"local"},"srv-other":{}}}`, "mcp.srv.**")
 
-	require.Empty(t, result.Refusals)
-	require.Contains(t, result.Approved, []string{"mcp", "srv-other"},
-		"an empty container the pattern admits is approved, so the seed can see it")
+	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(result.Refusals),
+		"a sibling sharing the container's prefix stays unreviewed")
+	require.Contains(t, result.Approved, []string{"mcp", "srv", "type"})
+	require.NotContains(t, result.Approved, []string{"mcp", "srv-other"})
 }
 
 func TestOpencode2DollarReferenceNeedsTheLiteralPlaceholder(t *testing.T) {
@@ -1110,4 +1119,12 @@ func TestHTTPSHostGatewayRejectsAnUnparsableBaseURL(t *testing.T) {
 	require.NoError(t, err)
 
 	require.False(t, httpsHostGateway(parsed, "p"))
+}
+
+// opencode2WriteBackPolicy is the opencode2 policy's write-back part.
+func opencode2WriteBackPolicy(t *testing.T) WriteBackPolicy {
+	t.Helper()
+	policy, ok := opencode2TransferPolicy().(WriteBackPolicy)
+	require.True(t, ok, "the opencode2 policy supports the write-back")
+	return policy
 }

@@ -62,7 +62,7 @@ func TestSeedAsksTheDeclareOfferBeforeItTakesTheLock(t *testing.T) {
 	require.True(t, ok)
 }
 
-func TestSeedRefusesAnAcceptedPatternThatReachesAnUnofferedSibling(t *testing.T) {
+func TestSeedOffersSiblingsSharingAPrefixSeparately(t *testing.T) {
 	declare := func(offer DeclareOffer) ([]string, bool) {
 		var accepted []string
 		for index := range offer.Paths {
@@ -77,10 +77,15 @@ func TestSeedRefusesAnAcceptedPatternThatReachesAnUnofferedSibling(t *testing.T)
 		{"opencode.json", `{"mcp":{"srv":{"type":"local"},"srv-other":{"type":"local","command":["x"]}}}`},
 	}, SeedOptions{Declare: declare})
 
-	require.ErrorContains(t, err, "would also allow settings the offer did not name")
+	require.NoError(t, err)
 	_, ok := managedOpencode2(slugDir, "opencode.json")
-	require.False(t, ok)
-	require.Empty(t, learnpatterns.Load(configpaths.Get(), "widget-abc", "opencode2").Patterns)
+	require.True(t, ok)
+	var saved []string
+	for _, pattern := range learnpatterns.Load(configpaths.Get(), "widget-abc", "opencode2").Patterns {
+		saved = append(saved, pattern.String())
+	}
+	require.ElementsMatch(t, []string{"mcp.srv.**", "mcp.srv-other.**"}, saved,
+		"a prefix-sharing sibling is its own pattern, never reached by the other")
 }
 
 func TestSeedRefusesALiteralKeyThatRecursInAnotherMember(t *testing.T) {
@@ -358,7 +363,24 @@ func TestSeedOffersToDeclareOnlyUnsupportedPaths(t *testing.T) {
 	require.Empty(t, offers, "an excluded path is never offered")
 }
 
-func TestSeedRefusesANormalizationAmbiguousOffer(t *testing.T) {
+func TestSeedRefusesALeafOfferThatBecameAListBeforeTheLock(t *testing.T) {
+	declare := func(offer DeclareOffer) ([]string, bool) {
+		pattern, ok := offer.Pattern(0)
+		require.True(t, ok)
+		require.Equal(t, "theme", pattern, "a scalar is offered as an exact pattern")
+		require.NoError(t, os.WriteFile(offer.HostPath, []byte(`{"theme":["x"]}`), 0o600))
+		return []string{pattern}, true
+	}
+
+	slugDir, _, err := opencode2Seed(t, map[string]string{"opencode.jsonc": `{"theme":"x"}`},
+		SeedOptions{Declare: declare})
+
+	require.Error(t, err)
+	_, installed := managedOpencode2(slugDir, "opencode.jsonc")
+	require.False(t, installed, "the consent for a value does not admit the list it became")
+}
+
+func TestSeedDoesNotOfferAKeyNoPatternCanSpell(t *testing.T) {
 	var offer DeclareOffer
 	declare := func(got DeclareOffer) ([]string, bool) {
 		offer = got
@@ -376,16 +398,15 @@ func TestSeedRefusesANormalizationAmbiguousOffer(t *testing.T) {
 	}, SeedOptions{Declare: declare})
 
 	require.Len(t, offer.Paths, 3)
-	for index := range 2 {
-		_, ok := offer.Pattern(index)
-		require.False(t, ok, index)
+	_, ok := offer.Pattern(0)
+	require.False(t, ok, "a key holding a dot cannot be one pattern segment")
+	for index, want := range map[int]string{1: "srv-example", 2: "srv"} {
+		pattern, ok := offer.Pattern(index)
+		require.True(t, ok, index)
+		require.Equal(t, want, pattern)
 	}
-	pattern, ok := offer.Pattern(2)
-	require.True(t, ok)
-	require.Equal(t, "srv", pattern)
-	require.ErrorContains(t, err, "2 unreviewed path(s) could not be offered as a pattern")
+	require.ErrorContains(t, err, "1 unreviewed path(s) could not be offered as a pattern")
 	require.NotContains(t, err.Error(), "srv.example")
-	require.NotContains(t, err.Error(), "srv-example")
 	_, installed := managedOpencode2(slugDir, "opencode.jsonc")
 	require.False(t, installed, "the unrepresentable paths still refuse the file")
 }
@@ -992,26 +1013,6 @@ func TestSeedDoesNotNeedAReadablePerSlugConfigWhenNothingIsAccepted(t *testing.T
 	require.True(t, ok)
 }
 
-func TestSeedRefusesASiblingOverreachBesideALoadedPattern(t *testing.T) {
-	loaded, err := keypattern.Compile("theme")
-	require.NoError(t, err)
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		var accepted []string
-		for index := range offer.Paths {
-			if pattern, ok := offer.Pattern(index); ok {
-				accepted = append(accepted, pattern)
-			}
-		}
-		return accepted, true
-	}
-
-	_, _, err = opencode2SeedInOrder(t, [][2]string{
-		{"opencode.json", `{"theme":"x","mcp":{"srv":{"type":"local"},"srv-other":{"type":"local","command":["x"]}}}`},
-	}, SeedOptions{Patterns: []keypattern.Pattern{loaded}, Declare: declare})
-
-	require.ErrorContains(t, err, "would also allow settings the offer did not name")
-}
-
 // failSecondManagedCopy makes the second managed copy's write fail.
 func failSecondManagedCopy(t *testing.T) {
 	t.Helper()
@@ -1024,21 +1025,6 @@ func failSecondManagedCopy(t *testing.T) {
 		}
 		return restore(path, data, perm)
 	}
-}
-
-func TestSeedChecksTheApprovalsOfARefusedMemberBeforeSavingConsent(t *testing.T) {
-	declare := func(offer DeclareOffer) ([]string, bool) {
-		pattern, _ := offer.Pattern(0)
-		return []string{pattern}, true
-	}
-
-	_, _, err := opencode2SeedInOrder(t, [][2]string{
-		{"opencode.json", `{"mcp":{"srv":{"type":"local"}}}`},
-		{"opencode.jsonc", `{"mcp":{"srv-other":{"type":"local"}},"share":"bogus"}`},
-	}, SeedOptions{Declare: declare})
-
-	require.ErrorContains(t, err, "would also allow settings the offer did not name")
-	require.Empty(t, learnpatterns.Load(configpaths.Get(), "widget-abc", "opencode2").Patterns)
 }
 
 func TestSeedReportsAPatternWhoseSaveWasNotConfirmedDurable(t *testing.T) {

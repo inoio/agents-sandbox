@@ -57,19 +57,18 @@ D, with #1173 as the base:
 
 Each simplification is one commit with the existing tests as the oracle.
 
-- [ ] **Policy in the request.** `TransferRequest` carries the policy; delete the `transferPolicies` registry and
-  its test swap. The caller (seed, later write-back) resolves the policy.
-- [ ] **Split the interface.** `AuthorizationPolicy` (name, revision, files, unit membership, spelling pairs,
-  static segments, decisions) and an optional `WriteBackPolicy` (`Compare`, `Consent`). The seed depends only on
-  the first.
-- [ ] **Row-table policy.** Rewrite `opencode2_policy.go` as a table of `{path template, type, domain}` rows plus
+- [x] **Policy in the request.** `TransferRequest` carries the policy (nil walks tier-only); the walker no longer
+  looks it up, and `readback.PolicyFor` stays only as the callers' lookup.
+- [x] **Split the interface.** `TransferPolicy` keeps authorization and `Compare` (the seed reads the fixed groups
+  to refuse a unit); the write-back-only `Consent` moves to an optional `WriteBackPolicy`.
+- [x] **Row-table policy.** Rewrite `opencode2_policy.go` as a table of `{path template, type, domain}` rows plus
   one walker; literal segments are static, `*` is candidate-controlled, so `StaticSegment` derives from the table.
   The dynamic predicates (`baseURL`, `npm`, model reference, cross-file spelling) stay named functions.
 - **The models.dev catalogue stays** (decided 2026-12-16, as both PRs have it): model and family ids keep the Task 0
   catalogue-membership rule, and `DefaultHost` keeps covering providers models.dev publishes no host for.
-- [ ] **Shared helpers.** One key-path codec and one unit-membership source that `firstrun` and `readback` share
-  instead of re-deriving opencode2's file names.
-- [ ] **User tier.** Reduce `learn.safe-key-patterns` to exact decoded paths plus an explicit subtree form
+- [x] **Shared helpers.** Nothing to share on this base: #1173's `firstrun` asks the policy for unit membership and
+  re-derives no file names or path codecs (the duplication the review found is #1174's analyser).
+- [x] **User tier.** Reduce `learn.safe-key-patterns` to exact decoded paths plus an explicit subtree form
   (`a.b.**`); drop segment wildcards and the implicit camelCase normalization, which let `srv` match `srv-other`
   and case-folded siblings. Done before the key ships, so no deprecation is needed.
 

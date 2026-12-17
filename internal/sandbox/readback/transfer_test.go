@@ -117,8 +117,9 @@ func patterns(t *testing.T, raw ...string) []keypattern.Pattern {
 // seedFixture transfers content through the fixture policy.
 func seedFixture(t *testing.T, content string, userPatterns ...string) TransferResult {
 	t.Helper()
-	return transferWith(fixturePolicy{}, true, TransferRequest{
-		Path: ".config/fixture/fixture.json", Content: []byte(content), Agent: fixtureAgent,
+	return Transfer(TransferRequest{
+		Policy: fixturePolicy{},
+		Path:   ".config/fixture/fixture.json", Content: []byte(content),
 		Direction: TransferSeed, UserPatterns: patterns(t, userPatterns...),
 		DeclaredEnvVars: map[string][]string{"X_API_KEY": {fixtureProviderHost}},
 	})
@@ -128,7 +129,7 @@ func seedFixture(t *testing.T, content string, userPatterns ...string) TransferR
 func seedUnsupported(t *testing.T, content string, userPatterns ...string) TransferResult {
 	t.Helper()
 	return Transfer(TransferRequest{
-		Path: ".config/other/settings.json", Content: []byte(content), Agent: "no-policy-agent",
+		Path: ".config/other/settings.json", Content: []byte(content), Policy: nil,
 		Direction: TransferSeed, UserPatterns: patterns(t, userPatterns...),
 	})
 }
@@ -196,8 +197,9 @@ func TestTransferRefusesAnAmbiguousDocumentBeforeWalking(t *testing.T) {
 }
 
 func TestTransferRefusesAnUnsupportedFile(t *testing.T) {
-	result := transferWith(fixturePolicy{}, true, TransferRequest{
-		Path: ".config/fixture/other.json", Content: []byte(`{"name":"a"}`), Agent: fixtureAgent,
+	result := Transfer(TransferRequest{
+		Policy: fixturePolicy{},
+		Path:   ".config/fixture/other.json", Content: []byte(`{"name":"a"}`),
 		Direction: TransferSeed,
 	})
 
@@ -208,7 +210,7 @@ func TestTransferRefusesTOMLAsAnUnsupportedFormat(t *testing.T) {
 	t.Parallel()
 
 	result := Transfer(TransferRequest{
-		Path: ".config/other/config.toml", Content: []byte(`theme = "dark"`), Agent: "no-policy-agent",
+		Path: ".config/other/config.toml", Content: []byte(`theme = "dark"`), Policy: nil,
 		Direction: TransferSeed, UserPatterns: patterns(t, "theme"),
 	})
 
@@ -259,7 +261,7 @@ func TestTransferAuthorizesAContainerWithItsChildren(t *testing.T) {
 	require.Empty(t, admitted.Refusals)
 	require.Contains(t, admitted.Approved, []string{"mcp", "srv", "command"})
 
-	partial := seedUnsupported(t, document, "mcp", "mcp.*")
+	partial := seedUnsupported(t, document, "mcp", "mcp.srv")
 	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(partial.Refusals))
 	require.Empty(t, partial.Content)
 }
@@ -285,7 +287,7 @@ func TestTransferRefusesASecretShapedValueUnderAUserPath(t *testing.T) {
 func TestTransferRefusesASecretShapedKeyUnderAUserContainer(t *testing.T) {
 	t.Parallel()
 
-	result := seedUnsupported(t, `{"settings":{"apiKey":{}}}`, "settings", "settings.apiKey")
+	result := seedUnsupported(t, `{"settings":{"apiKey":{}}}`, "settings.**")
 
 	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals))
 }
@@ -333,7 +335,7 @@ func TestTransferExemptsThePolicyNamedKeyOfAnAuthorizedReference(t *testing.T) {
 func TestTransferExemptsAStaticCredentialValueFromTheShapeRules(t *testing.T) {
 	const token = "sk-live-abcdefghijklmnopqrstuvwxyz0123456789"
 	walk := walkTransfer(fixturePolicy{}, true, TransferRequest{
-		Path: ".config/fixture/fixture.json", Agent: fixtureAgent, Direction: TransferSeed,
+		Path: ".config/fixture/fixture.json", Direction: TransferSeed,
 		Content: []byte(`{"provider":{"x":{"options":{"apiKey":"` + token + `"}}}}`),
 	})
 	require.Empty(t, walk.refusals)
@@ -381,8 +383,8 @@ func TestTheTierOnlyPolicyReviewsNothing(t *testing.T) {
 	require.False(t, policy.UnitMember("opencode.json"))
 	require.Empty(t, policy.SpellingPairs())
 	require.Equal(t, CompareNone, policy.Compare([]string{"a"}))
-	_, consents := policy.Consent([]string{"a"}, nil, nil)
-	require.False(t, consents)
+	_, writeBack := policy.(WriteBackPolicy)
+	require.False(t, writeBack, "a tier-only walk supports no write-back consent")
 }
 
 func TestPolicyForReturnsOnlyAReviewedHarness(t *testing.T) {
@@ -410,7 +412,7 @@ func TestTransferRefusesAFileItCannotWalk(t *testing.T) {
 	t.Parallel()
 	request := func(path, content string) TransferRequest {
 		return TransferRequest{
-			Path: path, Content: []byte(content), Agent: "no-policy-agent", Direction: TransferSeed,
+			Path: path, Content: []byte(content), Policy: nil, Direction: TransferSeed,
 			UserPatterns: nil, DeclaredEnvVars: nil,
 		}
 	}
@@ -445,7 +447,7 @@ func TestTransferJudgesALeafByItsKeyOnlyWhereTheKeyIsNamedOrUserAuthorized(t *te
 func TestTransferRecordsAnApprovedPathOnceAndOnlyWhenItsLeafIsAdmitted(t *testing.T) {
 	t.Parallel()
 
-	list := seedUnsupported(t, `{"list":["a","b"],"other":"c"}`, "list", "other")
+	list := seedUnsupported(t, `{"list":["a","b"],"other":"c"}`, "list.**", "other")
 	require.Empty(t, list.Refusals)
 	require.Equal(t, [][]string{{"list"}, {"other"}}, list.Approved)
 	reference := seedUnsupported(t, `{"a":"${X}"}`, "a")
@@ -495,7 +497,7 @@ func TestTransferRefusesAFormatTheParserDoesNotSupport(t *testing.T) {
 	t.Parallel()
 
 	result := Transfer(TransferRequest{
-		Path: ".config/other/config.toml", Content: []byte(`a = 1`), Agent: "no-policy-agent",
+		Path: ".config/other/config.toml", Content: []byte(`a = 1`), Policy: nil,
 		Direction: TransferSeed, UserPatterns: nil, DeclaredEnvVars: nil,
 	})
 
@@ -564,7 +566,7 @@ func TestTransferAppliesTheEnvTableRuleToAUserAuthorizedTable(t *testing.T) {
 func TestTransferJudgesAnArrayElementLeafByItsMemberKey(t *testing.T) {
 	t.Parallel()
 
-	result := seedUnsupported(t, `{"cookie":["plainvalue"]}`, "cookie")
+	result := seedUnsupported(t, `{"cookie":["plainvalue"]}`, "cookie.**")
 
 	require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals),
 		"a leaf element keeps its member's key, so a cookie list holds credentials")

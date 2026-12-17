@@ -75,7 +75,9 @@ configuration, so the first run still offers to learn from your host setup.
 A setting outside the policy refuses its file. On a terminal, agents-sandbox offers to allow those paths and, when
 the copy goes ahead, records your answer under `learn.safe-key-patterns.opencode2` in the
 [per-slug config]({% link configuration/launcher.md %}#per-slug-configuration). You can also add patterns there
-yourself: dot-separated keys, `*` for one segment, `**` for any depth. Only a user config can allow paths; a project
+yourself: the exact dot-separated keys, such as `theme`, with a final `.**` to cover a key and everything under it, such as
+`mcp.my-server.**`. Keys are case-sensitive and there are no wildcards. A pattern without `.**` allows a single
+value only, not a list or an object. Only a user config can allow paths; a project
 config entry is ignored.
 
 It also copies the agent's instruction files, such as `CLAUDE.md`, `AGENTS.md`, and the `skills/`, `commands/`, and

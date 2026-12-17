@@ -33,28 +33,19 @@ type DeclareOffer struct {
 
 // Pattern returns the dot-joined key pattern the Paths entry at index would
 // append, built from the decoded path; a container's pattern also names its
-// descendants. ok is false for an out-of-range index and for a path whose
-// normalization is not the identity for every segment (an empty, "*", or "**"
-// segment, or one keypattern.NormalizeKeyPath would split or lowercase): such
-// a pattern would authorize a raw spelling or a sibling the user never named.
+// descendants. ok is false for an out-of-range index and for a path with a
+// key no pattern can spell (keypattern.Nameable), such as one holding "/".
 func (o DeclareOffer) Pattern(index int) (string, bool) {
 	if index < 0 || index >= len(o.decoded) {
 		return "", false
 	}
 	declarable := o.decoded[index]
-	for _, segment := range declarable.Path {
-		if segment == "*" || segment == "**" ||
-			!slices.Equal(keypattern.NormalizeKeyPath(segment), []string{segment}) {
-			return "", false
-		}
+	if slices.ContainsFunc(declarable.Path, func(key string) bool { return !keypattern.Nameable(key) }) {
+		return "", false
 	}
 	pattern := strings.Join(declarable.Path, ".")
 	if declarable.Container {
 		pattern += ".**"
-	}
-	if _, err := keypattern.Compile(pattern); err != nil {
-		// A key with a character no pattern spells, such as "/".
-		return "", false
 	}
 	return pattern, true
 }
@@ -87,9 +78,6 @@ type transferUnit struct {
 	// unconfirmed is true when the accepted patterns were saved but the save
 	// could not be confirmed durable.
 	unconfirmed bool
-	// overreaching is true when an accepted pattern would also allow a path
-	// the offer did not name.
-	overreaching bool
 	// checkedOnly holds the members checked but never copied (config.json).
 	checkedOnly []string
 	// acceptedPatterns are the offered patterns the installs rely on; they are
@@ -98,11 +86,10 @@ type transferUnit struct {
 }
 
 // declarations is what the declare offers produced before the seed takes its
-// lock: the patterns the user accepted and the paths they were offered for.
+// lock: the patterns the user accepted.
 type declarations struct {
 	raw          []string
 	patterns     []keypattern.Pattern
-	paths        []readback.DeclarablePath
 	undeclarable int
 }
 
@@ -138,7 +125,6 @@ func (run seedRun) collectDeclarations(
 			compiled, _ := keypattern.Compile(candidate.pattern)
 			collected.raw = append(collected.raw, candidate.pattern)
 			collected.patterns = append(collected.patterns, compiled)
-			collected.paths = append(collected.paths, offer.decoded[candidate.index])
 		}
 	}
 	return collected
@@ -176,33 +162,26 @@ func (run seedRun) declareOffer(file transferredFile) (DeclareOffer, []offeredPa
 
 // transferSeedUnit walks every member of the harness's transfer unit through
 // the strict transfer with the loaded and the accepted patterns, and returns
-// what installs: every member or none. It refuses the unit when an accepted
-// pattern reaches a path its offer did not name, and otherwise records the
-// accepted patterns for the install to save.
+// what installs: every member or none. It records the accepted patterns for
+// the install to save.
 func (run seedRun) transferSeedUnit(
 	policy readback.TransferPolicy, members []seedCandidate, loaded []keypattern.Pattern, decl declarations,
 ) transferUnit {
 	declared := declaredEnvVarHosts(run.paths, run.slug)
 	unit := transferUnit{
 		declared: declared, installs: nil, refusals: nil, undeclarable: decl.undeclarable,
-		unsaved: false, unconfirmed: false, overreaching: false, checkedOnly: nil, acceptedPatterns: nil,
+		unsaved: false, unconfirmed: false, checkedOnly: nil, acceptedPatterns: nil,
 	}
 	patterns := slices.Concat(loaded, decl.patterns)
 	parsed := parseUnit(policy, members)
-	var walked, considered []transferredFile
+	var walked []transferredFile
 	for _, member := range members {
 		file, refusal := run.transferMember(policy, member, patterns, declared, parsed)
-		// A refused member's approvals still show what a saved pattern reaches.
-		considered = append(considered, file)
 		if refusal != "" {
 			unit.refusals = append(unit.refusals, refusal)
 			continue
 		}
 		walked = append(walked, file)
-	}
-	if overreaches(considered, loaded, decl.paths) {
-		unit.overreaching = true
-		return unit
 	}
 	if refusal := splitSpellingRefusal(policy, walked); refusal != "" {
 		unit.refusals = append(unit.refusals, refusal)
@@ -249,41 +228,6 @@ func (run seedRun) saveAcceptedPatterns(unit *transferUnit) bool {
 	return true
 }
 
-// overreaches reports whether a member's user-tier path is allowed by neither
-// a loaded pattern nor an accepted offer's own path. A pattern matches the
-// normalized path, so an offered "mcp.srv.**" would also reach "mcp.srv-other".
-func overreaches(walked []transferredFile, loaded []keypattern.Pattern, accepted []readback.DeclarablePath) bool {
-	for _, file := range walked {
-		for _, approved := range file.result.Approved {
-			if matchesAny(loaded, approved) || slices.ContainsFunc(accepted, func(path readback.DeclarablePath) bool {
-				return within(approved, path)
-			}) {
-				continue
-			}
-			return true
-		}
-	}
-	return false
-}
-
-func matchesAny(patterns []keypattern.Pattern, keyPath []string) bool {
-	var normalized []string
-	for _, segment := range keyPath {
-		normalized = append(normalized, keypattern.NormalizeKeyPath(segment)...)
-	}
-	return slices.ContainsFunc(patterns, func(pattern keypattern.Pattern) bool { return pattern.Match(normalized) })
-}
-
-// within reports whether keyPath is the declarable path or, for a container,
-// lies below it, comparing the raw keys. A leaf's consent names only the leaf,
-// so a child the leaf grew while the offer was open is never approved by it.
-func within(keyPath []string, declarable readback.DeclarablePath) bool {
-	if !declarable.Container {
-		return slices.Equal(keyPath, declarable.Path)
-	}
-	return len(keyPath) >= len(declarable.Path) && slices.Equal(keyPath[:len(declarable.Path)], declarable.Path)
-}
-
 // transferMember walks one member and returns its refusal text, empty when it
 // passes. A member the transfer does not copy (config.json) passes only while
 // it holds no path the write-back would hold fixed.
@@ -299,7 +243,7 @@ func (run seedRun) transferMember(
 			"Did not copy `%s`: it is unreadable or over the %d-byte cap.", member.hostPath, readback.MaxHashedBytes)
 	}
 	request := readback.TransferRequest{
-		Path: member.path, Content: content, Agent: run.agentName, Direction: readback.TransferSeed,
+		Path: member.path, Content: content, Policy: policy, Direction: readback.TransferSeed,
 		UserPatterns: patterns, DeclaredEnvVars: declared.hosts, LiteralPlaceholders: declared.literalPlaceholders,
 		UnitDocuments: unit.besides(member),
 	}
