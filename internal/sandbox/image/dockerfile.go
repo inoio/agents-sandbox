@@ -156,6 +156,7 @@ const (
 	projectDockerfileHashLabelKey = "org.agents-sandbox.identity.dockerfile-hash"
 	agentVersionLabelKey          = "org.agents-sandbox.identity.agent-version"
 	dockerLabelKey                = "org.agents-sandbox.identity.docker"
+	composeLabelKey               = "org.agents-sandbox.identity.docker-compose"
 	userLabelKey                  = "org.agents-sandbox.identity.user"
 )
 
@@ -164,6 +165,7 @@ const (
 	projectDockerfileHashArg = "IDENTITY_PROJECT_DOCKERFILE_HASH"
 	agentVersionArg          = "IDENTITY_AGENT_VERSION"
 	dockerArg                = "IDENTITY_DOCKER"
+	composeArg               = "IDENTITY_DOCKER_COMPOSE"
 	userArg                  = "IDENTITY_USER"
 )
 
@@ -192,6 +194,7 @@ type imageIdentity struct {
 	ProjectDockerfileHash string
 	AgentVersion          string
 	Docker                string
+	Compose               string
 	// User is the host "uid:gid" the dev user is created with (hostUserIdentity).
 	User string
 	// BaseImage is the locally cached base as "<ref>@<image id>", compared with
@@ -200,11 +203,12 @@ type imageIdentity struct {
 }
 
 // computeImageIdentity derives the identity components from the build inputs.
-func computeImageIdentity(projectDockerfile []byte, agentVersion string, docker bool) imageIdentity {
+func computeImageIdentity(projectDockerfile []byte, agentVersion string, docker, compose bool) imageIdentity {
 	return imageIdentity{
 		ProjectDockerfileHash: hashOrNone(projectDockerfile),
 		AgentVersion:          valueOrNone(agentVersion),
 		Docker:                strconv.FormatBool(docker),
+		Compose:               strconv.FormatBool(compose),
 		User:                  "", // host-dependent; set by withHostUser
 		BaseImage:             "", // host-dependent; set by planRunnerImage
 	}
@@ -911,6 +915,7 @@ ARG DOCKERFILE_ID
 ARG IDENTITY_PROJECT_DOCKERFILE_HASH
 ARG IDENTITY_AGENT_VERSION
 ARG IDENTITY_DOCKER
+ARG IDENTITY_DOCKER_COMPOSE
 ARG IDENTITY_USER
 
 USER dev
@@ -924,6 +929,7 @@ LABEL org.agents-sandbox.dockerfile-id=$DOCKERFILE_ID
 LABEL org.agents-sandbox.identity.dockerfile-hash=$IDENTITY_PROJECT_DOCKERFILE_HASH
 LABEL org.agents-sandbox.identity.agent-version=$IDENTITY_AGENT_VERSION
 LABEL org.agents-sandbox.identity.docker=$IDENTITY_DOCKER
+LABEL org.agents-sandbox.identity.docker-compose=$IDENTITY_DOCKER_COMPOSE
 LABEL org.agents-sandbox.identity.user=$IDENTITY_USER
 `, pathMergeAsset, pathMergeDest, trustHelperAsset, trustHelperDest, trustHelperLicenseAsset, trustHelperLicenseDest,
 		hostOpenerBlock(), managedLabelKey, managedLabelValue)

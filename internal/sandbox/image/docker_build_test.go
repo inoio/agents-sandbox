@@ -588,6 +588,46 @@ func TestUserBuildArgsDockerVersionFollowsRequestSetting(t *testing.T) {
 	}
 }
 
+// TestUserBuildArgsPluginVersionsFollowRequestSetting pins that the buildx arg
+// follows the raw Docker setting like DOCKER_VERSION and the Compose arg follows
+// the raw Compose setting, so a content-only capability leaves the rendered ARG
+// default authoritative.
+func TestUserBuildArgsPluginVersionsFollowRequestSetting(t *testing.T) {
+	spec := agentOpencode(t).ImageSpec()
+	for _, tc := range []struct {
+		name        string
+		setting     options.DockerSetting
+		wantBuildx  bool
+		wantCompose bool
+	}{
+		{"docker off compose off", options.DockerSetting{}, false, false},
+		{"docker on compose off", options.DockerSetting{Enabled: true, Explicit: true}, true, false},
+		{
+			"docker on compose on",
+			options.DockerSetting{Enabled: true, Explicit: true, Compose: true, ComposeExplicit: true},
+			true,
+			true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := userBuildArgs(1000, 1000, spec, buildRequest{docker: tc.setting}, nil)
+			if got := args["DOCKER_VERSION"]; (got != nil) != tc.setting.Enabled {
+				t.Errorf("DOCKER_VERSION present = %v, want %v", got != nil, tc.setting.Enabled)
+			}
+			if got := args["BUILDX_VERSION"]; (got != nil) != tc.wantBuildx {
+				t.Errorf("BUILDX_VERSION present = %v, want %v", got != nil, tc.wantBuildx)
+			} else if got != nil && *got != buildxVersion {
+				t.Errorf("BUILDX_VERSION = %q, want %q", *got, buildxVersion)
+			}
+			if got := args["COMPOSE_VERSION"]; (got != nil) != tc.wantCompose {
+				t.Errorf("COMPOSE_VERSION present = %v, want %v", got != nil, tc.wantCompose)
+			} else if got != nil && *got != composeVersion {
+				t.Errorf("COMPOSE_VERSION = %q, want %q", *got, composeVersion)
+			}
+		})
+	}
+}
+
 // TestProxyBuildArgsForwardsProxyEnvironment pins the proxy settings the
 // launcher must send itself: BuildKit and Buildah inject proxy variables into
 // RUN steps only as build args, and the launcher calls the engine API directly
@@ -644,6 +684,7 @@ func TestUserBuildArgsCarryIdentityComponents(t *testing.T) {
 		ProjectDockerfileHash: "hash",
 		AgentVersion:          "1.2.3",
 		Docker:                "false",
+		Compose:               "false",
 		User:                  "1000:1000",
 	}
 	args := userBuildArgs(
@@ -655,6 +696,7 @@ func TestUserBuildArgsCarryIdentityComponents(t *testing.T) {
 		projectDockerfileHashArg: "hash",
 		agentVersionArg:          "1.2.3",
 		dockerArg:                "false",
+		composeArg:               "false",
 		userArg:                  "1000:1000",
 	} {
 		if args[key] == nil || *args[key] != want {

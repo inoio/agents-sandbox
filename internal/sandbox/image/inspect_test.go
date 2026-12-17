@@ -57,7 +57,7 @@ func TestExistingAgentVersionMissingLabel(t *testing.T) {
 }
 
 func TestBuildReasonsRebuildsWhenLocalBaseImageChanged(t *testing.T) {
-	built := computeImageIdentity(nil, "1.2.3", false)
+	built := computeImageIdentity(nil, "1.2.3", false, false)
 	built.BaseImage = "debian:trixie-slim@sha256:old"
 	desired := built
 	desired.BaseImage = "debian:trixie-slim@sha256:new"
@@ -74,7 +74,7 @@ func TestBuildReasonsRebuildsWhenLocalBaseImageChanged(t *testing.T) {
 }
 
 func TestBuildReasonsIgnoresUnresolvedLocalBaseImage(t *testing.T) {
-	built := computeImageIdentity(nil, "1.2.3", false)
+	built := computeImageIdentity(nil, "1.2.3", false, false)
 	built.BaseImage = "debian:trixie-slim@sha256:old"
 	desired := built
 	desired.BaseImage = ""
@@ -86,7 +86,7 @@ func TestBuildReasonsIgnoresUnresolvedLocalBaseImage(t *testing.T) {
 }
 
 func TestBuildReasonsIgnoresBaseImageForImageWithoutBaseLabel(t *testing.T) {
-	built := computeImageIdentity(nil, "1.2.3", false)
+	built := computeImageIdentity(nil, "1.2.3", false, false)
 	labels := identityLabels(built)
 	delete(labels, baseLabelKey)
 	desired := built
@@ -99,7 +99,7 @@ func TestBuildReasonsIgnoresBaseImageForImageWithoutBaseLabel(t *testing.T) {
 }
 
 func TestBuildReasonsSkipsWhenDockerfileIDMatches(t *testing.T) {
-	id := computeImageIdentity([]byte("FROM ubuntu:24.04\n"), "1.2.3", false)
+	id := computeImageIdentity([]byte("FROM ubuntu:24.04\n"), "1.2.3", false, false)
 	state := runnerImageState{Present: true, DockerfileID: "abc", Labels: identityLabels(id)}
 	needsBuild, reasons := buildReasons(state, "abc", id)
 	if needsBuild {
@@ -121,18 +121,50 @@ func TestBuildReasonsMissingImage(t *testing.T) {
 }
 
 func TestBuildReasonsNamesChangedComponents(t *testing.T) {
-	existing := identityLabels(computeImageIdentity(nil, "", false))
-	desired := computeImageIdentity([]byte("FROM ubuntu:24.04\n"), "2.0.0", true)
+	existing := identityLabels(computeImageIdentity(nil, "", false, false))
+	desired := computeImageIdentity([]byte("FROM ubuntu:24.04\n"), "2.0.0", true, true)
 	state := runnerImageState{Present: true, DockerfileID: "old", Labels: existing}
 	needsBuild, reasons := buildReasons(state, "new", desired)
 	if !needsBuild {
 		t.Fatal("expected a build when the identity differs")
 	}
 	joined := strings.Join(reasons, "|")
-	for _, want := range []string{"project Dockerfile changed", "agent version changed", "docker-in-docker changed"} {
+	for _, want := range []string{
+		"project Dockerfile changed", "agent version changed",
+		"docker-in-docker changed", "docker-compose changed",
+	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("reasons %v missing %q", reasons, want)
 		}
+	}
+}
+
+// TestBuildReasonsNamesComposeChangeOnly pins that toggling Compose on an
+// otherwise identical identity reports only the Compose reason.
+func TestBuildReasonsNamesComposeChangeOnly(t *testing.T) {
+	existing := identityLabels(computeImageIdentity(nil, "1.2.3", true, false))
+	desired := computeImageIdentity(nil, "1.2.3", true, true)
+	state := runnerImageState{Present: true, DockerfileID: "old", Labels: existing}
+
+	needsBuild, reasons := buildReasons(state, "new", desired)
+
+	if !needsBuild {
+		t.Fatal("expected a build when Compose changed")
+	}
+	if len(reasons) != 1 || reasons[0] != "docker-compose changed" {
+		t.Errorf("reasons = %v, want only the docker-compose reason", reasons)
+	}
+}
+
+// TestHasIdentityLabelsIncludesCompose pins that an image carrying only the
+// Compose identity label is treated as carrying identity labels rather than as
+// a legacy image.
+func TestHasIdentityLabelsIncludesCompose(t *testing.T) {
+	if !hasIdentityLabels(map[string]string{composeLabelKey: "false"}) {
+		t.Error("hasIdentityLabels = false for an image carrying the compose identity label")
+	}
+	if hasIdentityLabels(map[string]string{dockerfileIDLabelKey: "legacy"}) {
+		t.Error("hasIdentityLabels = true for an image without any identity component label")
 	}
 }
 
@@ -152,7 +184,7 @@ func TestBuildReasonsFallsBackForLegacyImage(t *testing.T) {
 }
 
 func TestBuildReasonsRebuildsWhenHostUserChanged(t *testing.T) {
-	built := computeImageIdentity(nil, "1.2.3", false)
+	built := computeImageIdentity(nil, "1.2.3", false, false)
 	built.User = hostUserIdentity(1000, 1000)
 	desired := built
 	desired.User = hostUserIdentity(1001, 1001)
@@ -169,7 +201,7 @@ func TestBuildReasonsRebuildsWhenHostUserChanged(t *testing.T) {
 }
 
 func TestBuildReasonsIgnoresHostUserForImageWithoutUserLabel(t *testing.T) {
-	built := computeImageIdentity(nil, "1.2.3", false)
+	built := computeImageIdentity(nil, "1.2.3", false, false)
 	labels := identityLabels(built)
 	delete(labels, userLabelKey)
 	desired := built
@@ -182,9 +214,9 @@ func TestBuildReasonsIgnoresHostUserForImageWithoutUserLabel(t *testing.T) {
 }
 
 func TestBuildReasonsCombinesSourceAndHostChanges(t *testing.T) {
-	built := computeImageIdentity(nil, "1.2.3", false)
+	built := computeImageIdentity(nil, "1.2.3", false, false)
 	built.User = hostUserIdentity(1000, 1000)
-	desired := computeImageIdentity(nil, "2.0.0", false)
+	desired := computeImageIdentity(nil, "2.0.0", false, false)
 	desired.User = hostUserIdentity(1001, 1001)
 	state := runnerImageState{Present: true, DockerfileID: "old", Labels: identityLabels(built)}
 

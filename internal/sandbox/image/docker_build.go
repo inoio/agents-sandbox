@@ -31,14 +31,16 @@ import (
 // as provenance, and the resolved docker setting. Every build arg is derived from
 // this one object instead of parallel positional values.
 //
-// The one resolved options.DockerSetting feeds two deliberate, different docker
+// The one resolved options.DockerSetting feeds two deliberate, different
 // derivations, and they must not be "simplified" into each other: the
-// DOCKER_VERSION arg (userBuildArgs) reads the raw docker.Enabled, while the
-// IDENTITY_DOCKER label reads the effective value (effectiveDocker, recorded in
-// plan.identity.Docker). They diverge whenever the setting is not explicit but the
-// project Dockerfile's final-stage marker or managed docker base implies docker:
-// then DOCKER_VERSION is absent while IDENTITY_DOCKER is "true". Unifying the two
-// would change the build args.
+// DOCKER_VERSION and BUILDX_VERSION args (userBuildArgs) read the raw
+// docker.Enabled, and COMPOSE_VERSION reads raw docker.Compose, while the
+// IDENTITY_DOCKER and IDENTITY_DOCKER_COMPOSE labels read the effective values
+// (effectiveDocker / effectiveCompose, recorded in plan.identity). They diverge
+// whenever the setting is not explicit but the project Dockerfile's final-stage
+// marker or managed docker base implies a capability: then the version arg is
+// absent while the identity label is "true". Unifying them would change the
+// build args.
 //
 // baseDigest and plan.identity.BaseImage are deliberately named apart: the former
 // is the resolved `<ref>@<image id>` the build records, the latter is the locally
@@ -778,11 +780,12 @@ func proxyBuildArgs(environ []string) map[string]string {
 // user with the host user that owns the bind-mounted /workspace, pin the agent
 // version, record the base image provenance label, carry the identity
 // components recorded as image labels, and forward the proxy settings in
-// environ. Every value comes from the request or environ. The DOCKER_VERSION arg
-// deliberately follows the request's raw docker.Enabled, not the identity's
-// effective docker value (see buildRequest): the two differ for a non-explicit
-// setting that the project Dockerfile nonetheless enables, and switching this to
-// the effective value would change the build args.
+// environ. Every value comes from the request or environ. The DOCKER_VERSION
+// and BUILDX_VERSION args deliberately follow the request's raw docker.Enabled,
+// and COMPOSE_VERSION follows raw docker.Compose, not the identity's effective
+// values (see buildRequest): they differ for a non-explicit setting that the
+// project Dockerfile nonetheless enables, and switching to the effective values
+// would change the build args.
 func userBuildArgs(uid, gid int, spec agent.ImageSpec, req buildRequest, environ []string) map[string]*string {
 	u := strconv.Itoa(uid)
 	g := strconv.Itoa(gid)
@@ -797,11 +800,18 @@ func userBuildArgs(uid, gid int, spec agent.ImageSpec, req buildRequest, environ
 		projectDockerfileHashArg: &identity.ProjectDockerfileHash,
 		agentVersionArg:          &identity.AgentVersion,
 		dockerArg:                &identity.Docker,
+		composeArg:               &identity.Compose,
 		userArg:                  &identity.User,
 	}
 	if req.docker.Enabled {
-		v := dockerVersion
-		args["DOCKER_VERSION"] = &v
+		docker := dockerVersion
+		args["DOCKER_VERSION"] = &docker
+		buildx := buildxVersion
+		args["BUILDX_VERSION"] = &buildx
+	}
+	if req.docker.Compose {
+		compose := composeVersion
+		args["COMPOSE_VERSION"] = &compose
 	}
 	for name, value := range proxyBuildArgs(environ) {
 		args[name] = &value

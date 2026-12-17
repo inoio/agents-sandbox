@@ -17,7 +17,7 @@ import (
 )
 
 func TestComputeImageIdentityNormalizesAbsentInputs(t *testing.T) {
-	id := computeImageIdentity(nil, "", false)
+	id := computeImageIdentity(nil, "", false, false)
 	if id.ProjectDockerfileHash != identityNone {
 		t.Errorf("ProjectDockerfileHash = %q, want %q", id.ProjectDockerfileHash, identityNone)
 	}
@@ -27,10 +27,13 @@ func TestComputeImageIdentityNormalizesAbsentInputs(t *testing.T) {
 	if id.Docker != "false" {
 		t.Errorf("Docker = %q, want false", id.Docker)
 	}
+	if id.Compose != "false" {
+		t.Errorf("Compose = %q, want false", id.Compose)
+	}
 }
 
 func TestComputeImageIdentityRecordsInputs(t *testing.T) {
-	id := computeImageIdentity([]byte("FROM ubuntu:24.04\n"), "1.2.3", true)
+	id := computeImageIdentity([]byte("FROM ubuntu:24.04\n"), "1.2.3", true, false)
 	if id.ProjectDockerfileHash == "" || id.ProjectDockerfileHash == identityNone {
 		t.Errorf("ProjectDockerfileHash = %q, want a content hash", id.ProjectDockerfileHash)
 	}
@@ -39,6 +42,36 @@ func TestComputeImageIdentityRecordsInputs(t *testing.T) {
 	}
 	if id.Docker != "true" {
 		t.Errorf("Docker = %q, want true", id.Docker)
+	}
+	if id.Compose != "false" {
+		t.Errorf("Compose = %q, want false", id.Compose)
+	}
+}
+
+// TestComputeImageIdentityChangesOnComposeToggle pins that Compose is a recorded
+// identity component: toggling it changes the identity even when Docker and all
+// other inputs stay identical.
+func TestComputeImageIdentityChangesOnComposeToggle(t *testing.T) {
+	project := []byte("FROM ubuntu:24.04\n")
+	off := computeImageIdentity(project, "1.2.3", true, false)
+	on := computeImageIdentity(project, "1.2.3", true, true)
+	if off == on {
+		t.Fatal("toggling Compose did not change the image identity")
+	}
+	if off.Docker != on.Docker || off.Docker != "true" {
+		t.Errorf("Docker = %q/%q, want both true", off.Docker, on.Docker)
+	}
+	if off.Compose != "false" || on.Compose != "true" {
+		t.Errorf("Compose = %q/%q, want false/true", off.Compose, on.Compose)
+	}
+}
+
+// TestComputeImageIdentityRecordsDockerOffComposeOff pins the normalized values
+// when both capabilities are off.
+func TestComputeImageIdentityRecordsDockerOffComposeOff(t *testing.T) {
+	id := computeImageIdentity(nil, "1.2.3", false, false)
+	if id.Docker != "false" || id.Compose != "false" {
+		t.Errorf("Docker/Compose = %q/%q, want false/false", id.Docker, id.Compose)
 	}
 }
 
@@ -578,9 +611,11 @@ func TestRenderDockerfileManagedComposition(t *testing.T) {
 		"ARG IDENTITY_PROJECT_DOCKERFILE_HASH",
 		"ARG IDENTITY_AGENT_VERSION",
 		"ARG IDENTITY_DOCKER",
+		"ARG IDENTITY_DOCKER_COMPOSE",
 		"LABEL org.agents-sandbox.identity.dockerfile-hash=$IDENTITY_PROJECT_DOCKERFILE_HASH",
 		"LABEL org.agents-sandbox.identity.agent-version=$IDENTITY_AGENT_VERSION",
 		"LABEL org.agents-sandbox.identity.docker=$IDENTITY_DOCKER",
+		"LABEL org.agents-sandbox.identity.docker-compose=$IDENTITY_DOCKER_COMPOSE",
 		"LABEL org.agents-sandbox.identity.user=$IDENTITY_USER",
 		"> /etc/agents-sandbox/agent-source",
 		"COPY --from=agents-sandbox-agent /opt/agents-sandbox /opt/agents-sandbox",

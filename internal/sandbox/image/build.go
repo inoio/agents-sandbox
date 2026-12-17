@@ -239,7 +239,7 @@ func validBuildPlan(
 	return buildPlan{
 		rendered: rendered,
 		identity: withHostUser(computeImageIdentity(
-			project.raw, identityVersion, project.effectiveDocker(docker),
+			project.raw, identityVersion, project.effectiveDocker(docker), project.effectiveCompose(docker),
 		)),
 		dockerfileID: computeDockerfileID(rendered, identityVersion),
 		agentVersion: agentVersion,

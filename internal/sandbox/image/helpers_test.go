@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -196,8 +197,34 @@ func identityLabels(id imageIdentity) map[string]string {
 		projectDockerfileHashLabelKey: id.ProjectDockerfileHash,
 		agentVersionLabelKey:          id.AgentVersion,
 		dockerLabelKey:                id.Docker,
+		composeLabelKey:               id.Compose,
 		userLabelKey:                  id.User,
 		baseLabelKey:                  id.BaseImage,
+	}
+}
+
+// TestIdentityLabelsMapsEveryIdentityComponent pins the test-side oracle: each
+// identity component appears once under its production label key, including the
+// Compose capability.
+func TestIdentityLabelsMapsEveryIdentityComponent(t *testing.T) {
+	id := imageIdentity{
+		ProjectDockerfileHash: "hash",
+		AgentVersion:          "1.2.3",
+		Docker:                "true",
+		Compose:               "false",
+		User:                  "1000:1000",
+		BaseImage:             "debian:trixie-slim@sha256:base",
+	}
+	want := map[string]string{
+		projectDockerfileHashLabelKey: "hash",
+		agentVersionLabelKey:          "1.2.3",
+		dockerLabelKey:                "true",
+		composeLabelKey:               "false",
+		userLabelKey:                  "1000:1000",
+		baseLabelKey:                  "debian:trixie-slim@sha256:base",
+	}
+	if got := identityLabels(id); !reflect.DeepEqual(got, want) {
+		t.Errorf("identityLabels = %v, want %v", got, want)
 	}
 }
 

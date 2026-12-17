@@ -130,13 +130,18 @@ func changedIdentityReasons(labels map[string]string, identity imageIdentity) []
 	if labels[dockerLabelKey] != identity.Docker {
 		reasons = append(reasons, "docker-in-docker changed")
 	}
+	if labels[composeLabelKey] != identity.Compose {
+		reasons = append(reasons, "docker-compose changed")
+	}
 	return reasons
 }
 
 // hasIdentityLabels reports whether the image carries any identity component
 // labels, distinguishing a legacy image from one with changed components.
 func hasIdentityLabels(labels map[string]string) bool {
-	for _, key := range []string{projectDockerfileHashLabelKey, agentVersionLabelKey, dockerLabelKey} {
+	for _, key := range []string{
+		projectDockerfileHashLabelKey, agentVersionLabelKey, dockerLabelKey, composeLabelKey,
+	} {
 		if _, ok := labels[key]; ok {
 			return true
 		}

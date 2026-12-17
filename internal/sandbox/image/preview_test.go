@@ -102,6 +102,30 @@ func TestPreviewImageReportsReuseWhenDockerfileIDMatches(t *testing.T) {
 	}
 }
 
+// TestPreviewImageReportsComposeIdentityChange pins that the read-only preview
+// names a changed Compose identity component like the real build decision does.
+func TestPreviewImageReportsComposeIdentityChange(t *testing.T) {
+	old := computeImageIdentity(nil, testAgentVersion, true, true)
+	old.User = hostUserIdentity(os.Getuid(), os.Getgid())
+	old.BaseImage = "debian:trixie-slim@sha256:same"
+	labels := identityLabels(old)
+	labels[dockerfileIDLabelKey] = "stale"
+	runnerAndBaseMock(t, labels, "sha256:same")
+
+	p, err := previewRunnerImage(context.Background(), docker.Get(), agentOpencode(t), nil, "proj",
+		BuildOptions{AgentVersion: testAgentVersion, Docker: dockerOn}, &termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("previewRunnerImage: %v", err)
+	}
+	if !p.NeedsBuild {
+		t.Fatal("NeedsBuild = false, want true for a changed Compose identity")
+	}
+	if !slices.Equal(p.Reasons, []string{"docker-compose changed"}) {
+		t.Errorf("Reasons = %v, want [docker-compose changed]", p.Reasons)
+	}
+}
+
 // TestPreviewImageForcedBuild pins that a forced rebuild is reported without
 // inspecting an image.
 func TestPreviewImageForcedBuild(t *testing.T) {
