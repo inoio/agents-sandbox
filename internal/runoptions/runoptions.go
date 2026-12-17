@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -178,50 +179,246 @@ func SingleCacheEntry(value string) []string {
 	return []string{value}
 }
 
-// ResolveDockerSetting returns the effective docker setting for cmd's changed
-// --docker flag folded over cfg, the resolved launcher config, through the
-// shared docker precedence. Both the run/shell path (Build) and the build
-// command resolve the setting here, so the two cannot drift. A nil config
-// leaves the flag result (or zero) in place, so --docker is not dropped in
-// flag-only runs.
+// ResolveDockerSetting returns the effective docker and docker-compose setting
+// for cmd's changed flags folded over cfg, the resolved launcher config, through
+// the shared explicit-source precedence. Both the run/shell path (Build) and the
+// build command resolve the setting here, so the two cannot drift. A nil config
+// leaves the flag results (or zero) in place, so flags are not dropped in
+// flag-only runs. Divergences between explicit layers and between Compose-true
+// and Docker-false are reported in Warnings rather than resolved silently.
 func ResolveDockerSetting(cmd *cobra.Command, cfg *viperconfig.Config) options.DockerSetting {
-	sources := flagDockerSources(cmd)
-	// An explicit config source contributes its value at the config layer's
-	// precedence: --docker wins when it is set, and the docker config key or
-	// AGENTS_SANDBOX_DOCKER applies when it is not.
-	if cfg != nil {
-		if cfg.DockerExplicit() {
-			sources = append(sources, viperconfig.DockerSourceValue{
-				Source: cfg.DockerSource(),
-				Value:  cfg.Docker,
-			})
-		}
-	}
-	winner := viperconfig.EffectiveDockerSource(sources...)
-	if winner.Source != viperconfig.DockerSourceNone {
-		return options.DockerSetting{Enabled: winner.Value, Explicit: true}
-	}
-	// No explicit source: a config value that is set but not explicit still
-	// reaches the boundary with Explicit false, so the project Dockerfile's
-	// content signals decide.
-	enabled := false
-	if cfg != nil {
-		enabled = cfg.Docker
-	}
-	return options.DockerSetting{Enabled: enabled, Explicit: false}
+	dockerSources := collectDockerSources(cmd, cfg)
+	composeSources := collectComposeSources(cmd, cfg)
+	dockerWinner := viperconfig.EffectiveDockerSource(dockerSources...)
+	composeWinner := viperconfig.EffectiveComposeSource(composeSources...)
+
+	setting := resolveExplicitSetting(cfg, dockerWinner, composeWinner)
+	var warnings []string
+	warnings = append(warnings, dockerSourceWarnings(dockerSources)...)
+	warnings = append(warnings, composeSourceWarnings(composeSources)...)
+	var implicationWarnings []string
+	setting, implicationWarnings = applyComposeImplication(setting)
+	warnings = append(warnings, implicationWarnings...)
+	setting.Warnings = warnings
+	return setting
 }
 
-// flagDockerSources lists the changed --docker flag on cmd with the value it
-// carries. A command that does not register the flag contributes nothing.
-func flagDockerSources(cmd *cobra.Command) []viperconfig.DockerSourceValue {
-	var sources []viperconfig.DockerSourceValue
-	if flag := cmd.Flags().Lookup(viperconfig.KeyDocker); flag != nil && flag.Changed {
-		value, _ := cmd.Flags().GetBool(viperconfig.KeyDocker)
-		sources = append(sources, viperconfig.DockerSourceValue{
-			Source: viperconfig.DockerSourceDockerFlag, Value: value,
-		})
+// collectDockerSources combines cmd's changed --docker flag with every explicit
+// docker source layer cfg captured, without duplicating the flag layer.
+func collectDockerSources(
+	cmd *cobra.Command,
+	cfg *viperconfig.Config,
+) []viperconfig.DockerSourceValue {
+	sources := changedDockerFlagSources(cmd)
+	if cfg == nil {
+		return sources
 	}
-	return sources
+	return append(sources, cfg.DockerSources()...)
+}
+
+// collectComposeSources combines cmd's changed --docker-compose flag with every
+// explicit compose source layer cfg captured, without duplicating the flag
+// layer.
+func collectComposeSources(
+	cmd *cobra.Command,
+	cfg *viperconfig.Config,
+) []viperconfig.ComposeSourceValue {
+	sources := changedComposeFlagSources(cmd)
+	if cfg == nil {
+		return sources
+	}
+	return append(sources, cfg.ComposeSources()...)
+}
+
+// resolveExplicitSetting fills the non-implication fields from each capability's
+// winning explicit source, or from cfg's non-explicit value when no source is
+// present (so literal configs and flag-only runs still resolve).
+func resolveExplicitSetting(
+	cfg *viperconfig.Config,
+	dockerWinner viperconfig.DockerSourceValue,
+	composeWinner viperconfig.ComposeSourceValue,
+) options.DockerSetting {
+	var setting options.DockerSetting
+	if dockerWinner.Source != viperconfig.DockerSourceNone {
+		setting.Enabled = dockerWinner.Value
+		setting.Explicit = true
+		setting.Source = dockerSourceLabel(dockerWinner.Source)
+	} else if cfg != nil {
+		// No explicit source: a config value that is set but not explicit still
+		// reaches the boundary with Explicit false, so the project Dockerfile's
+		// content signals decide.
+		setting.Enabled = cfg.Docker
+	}
+	if composeWinner.Source != viperconfig.ComposeSourceNone {
+		setting.Compose = composeWinner.Value
+		setting.ComposeExplicit = true
+		setting.ComposeSource = composeSourceLabel(composeWinner.Source)
+	} else if cfg != nil {
+		setting.Compose = cfg.DockerCompose
+	}
+	return setting
+}
+
+// applyComposeImplication enforces "effective Compose on implies effective
+// Docker on" and returns the Compose-overrides-Docker-false warning when Docker
+// was explicitly off. It works from the resolved Enabled/Compose values, so
+// non-explicit settings (such as NewResolverWithConfig literals) obey the same
+// invariants; Explicit/Source are marked only when an explicit source drove the
+// result.
+func applyComposeImplication(setting options.DockerSetting) (options.DockerSetting, []string) {
+	if setting.Explicit && !setting.Enabled {
+		if setting.ComposeExplicit && setting.Compose {
+			warning := fmt.Sprintf(
+				"docker-compose: on (%s); overrides docker: off (%s)",
+				setting.ComposeSource,
+				setting.Source,
+			)
+			setting.Enabled = true
+			setting.Source = setting.ComposeSource
+			return setting, []string{warning}
+		}
+		// Explicit Docker false suppresses non-explicit Compose; only explicit
+		// Compose true overrides it above.
+		if !setting.ComposeExplicit {
+			setting.Compose = false
+		}
+		return setting, nil
+	}
+	if !setting.Compose {
+		return setting, nil
+	}
+	setting.Enabled = true
+	if setting.ComposeExplicit && !setting.Explicit {
+		setting.Explicit = true
+		setting.Source = setting.ComposeSource
+	}
+	return setting, nil
+}
+
+// changedDockerFlagSources lists the changed --docker flag on cmd with the value
+// it carries.
+func changedDockerFlagSources(cmd *cobra.Command) []viperconfig.DockerSourceValue {
+	value, changed := changedBoolFlag(cmd, viperconfig.KeyDocker)
+	if !changed {
+		return nil
+	}
+	return []viperconfig.DockerSourceValue{{
+		Source: viperconfig.DockerSourceDockerFlag, Value: value,
+	}}
+}
+
+// changedComposeFlagSources lists the changed --docker-compose flag on cmd with
+// the value it carries.
+func changedComposeFlagSources(cmd *cobra.Command) []viperconfig.ComposeSourceValue {
+	value, changed := changedBoolFlag(cmd, viperconfig.KeyDockerCompose)
+	if !changed {
+		return nil
+	}
+	return []viperconfig.ComposeSourceValue{{
+		Source: viperconfig.ComposeSourceFlag, Value: value,
+	}}
+}
+
+func changedBoolFlag(cmd *cobra.Command, name string) (bool, bool) {
+	if cmd == nil {
+		return false, false
+	}
+	flag := cmd.Flags().Lookup(name)
+	if flag == nil {
+		flag = cmd.InheritedFlags().Lookup(name)
+	}
+	if flag == nil || !flag.Changed {
+		return false, false
+	}
+	// An unparsable value resolves as an explicit false, matching ParseBool's
+	// error return.
+	value, _ := strconv.ParseBool(flag.Value.String())
+	return value, true
+}
+
+func dockerSourceLabel(source viperconfig.DockerSource) string {
+	switch source {
+	case viperconfig.DockerSourceNone:
+		return ""
+	case viperconfig.DockerSourceDockerFlag:
+		return "flag"
+	case viperconfig.DockerSourceDockerEnv:
+		return "env"
+	case viperconfig.DockerSourceDockerConfig:
+		return "config"
+	default:
+		return ""
+	}
+}
+
+func composeSourceLabel(source viperconfig.ComposeSource) string {
+	switch source {
+	case viperconfig.ComposeSourceNone:
+		return ""
+	case viperconfig.ComposeSourceFlag:
+		return "flag"
+	case viperconfig.ComposeSourceEnv:
+		return "env"
+	case viperconfig.ComposeSourceConfig:
+		return "config"
+	default:
+		return ""
+	}
+}
+
+func stateLabel(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
+// dockerSourceWarnings reports each lower-precedence explicit docker layer whose
+// value differs from the winning one, in source-precedence order.
+func dockerSourceWarnings(sources []viperconfig.DockerSourceValue) []string {
+	winner := viperconfig.EffectiveDockerSource(sources...)
+	ordered := slices.Clone(sources)
+	slices.SortStableFunc(ordered, func(a, b viperconfig.DockerSourceValue) int {
+		return int(a.Source) - int(b.Source)
+	})
+	var warnings []string
+	for _, source := range ordered {
+		if source.Source <= winner.Source || source.Value == winner.Value {
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf(
+			"docker: %s (%s); overrides docker: %s (%s)",
+			stateLabel(winner.Value),
+			dockerSourceLabel(winner.Source),
+			stateLabel(source.Value),
+			dockerSourceLabel(source.Source),
+		))
+	}
+	return warnings
+}
+
+// composeSourceWarnings reports each lower-precedence explicit compose layer
+// whose value differs from the winning one, in source-precedence order.
+func composeSourceWarnings(sources []viperconfig.ComposeSourceValue) []string {
+	winner := viperconfig.EffectiveComposeSource(sources...)
+	ordered := slices.Clone(sources)
+	slices.SortStableFunc(ordered, func(a, b viperconfig.ComposeSourceValue) int {
+		return int(a.Source) - int(b.Source)
+	})
+	var warnings []string
+	for _, source := range ordered {
+		if source.Source <= winner.Source || source.Value == winner.Value {
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf(
+			"docker-compose: %s (%s); overrides docker-compose: %s (%s)",
+			stateLabel(winner.Value),
+			composeSourceLabel(winner.Source),
+			stateLabel(source.Value),
+			composeSourceLabel(source.Source),
+		))
+	}
+	return warnings
 }
 
 // resolveFlags reads the direct-run flags off the command and returns the

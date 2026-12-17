@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"github.com/titanous/json5"
 
@@ -561,5 +562,162 @@ func TestMergeDirRefusesAGoneApprovedConfig(t *testing.T) {
 	}))
 	if _, err := mergeDir(viper.New(), dir); !errors.Is(err, projectguard.ErrNotApproved) {
 		t.Errorf("mergeDir = %v, want ErrNotApproved", err)
+	}
+}
+
+// invalidBoolFlagValue is a pflag.Value whose String is not a valid bool, so a
+// changed flag carrying it exercises the parse-failure path.
+type invalidBoolFlagValue struct{ raw string }
+
+func (v *invalidBoolFlagValue) String() string   { return v.raw }
+func (v *invalidBoolFlagValue) Set(string) error { return nil }
+func (v *invalidBoolFlagValue) Type() string     { return "invalid-bool" }
+
+func TestChangedFlagBool(t *testing.T) {
+	if value, changed := changedFlagBool(nil, KeyDocker); value || changed {
+		t.Errorf("changedFlagBool(nil) = (%v, %v), want (false, false)", value, changed)
+	}
+
+	absent := &cobra.Command{Use: "absent"}
+	if value, changed := changedFlagBool(absent, KeyDocker); value || changed {
+		t.Errorf("changedFlagBool(absent) = (%v, %v), want (false, false)", value, changed)
+	}
+
+	unchanged := &cobra.Command{Use: "unchanged"}
+	unchanged.Flags().Bool(KeyDocker, true, "")
+	if value, changed := changedFlagBool(unchanged, KeyDocker); value || changed {
+		t.Errorf("changedFlagBool(unchanged) = (%v, %v), want (false, false)", value, changed)
+	}
+
+	changedTrue := &cobra.Command{Use: "true"}
+	changedTrue.Flags().Bool(KeyDocker, false, "")
+	if err := changedTrue.Flags().Set(KeyDocker, "true"); err != nil {
+		t.Fatal(err)
+	}
+	if value, changed := changedFlagBool(changedTrue, KeyDocker); !value || !changed {
+		t.Errorf("changedFlagBool(true) = (%v, %v), want (true, true)", value, changed)
+	}
+
+	changedFalse := &cobra.Command{Use: "false"}
+	changedFalse.Flags().Bool(KeyDocker, true, "")
+	if err := changedFalse.Flags().Set(KeyDocker, "false"); err != nil {
+		t.Fatal(err)
+	}
+	if value, changed := changedFlagBool(changedFalse, KeyDocker); value || !changed {
+		t.Errorf("changedFlagBool(false) = (%v, %v), want (false, true)", value, changed)
+	}
+
+	invalid := &cobra.Command{Use: "invalid"}
+	invalid.Flags().Var(&invalidBoolFlagValue{raw: "not-a-bool"}, KeyDocker, "")
+	if err := invalid.Flags().Set(KeyDocker, "set"); err != nil {
+		t.Fatal(err)
+	}
+	if value, changed := changedFlagBool(invalid, KeyDocker); value || !changed {
+		t.Errorf("changedFlagBool(invalid) = (%v, %v), want (false, true)", value, changed)
+	}
+
+	parent := &cobra.Command{Use: "parent"}
+	parent.PersistentFlags().Bool(KeyDocker, false, "")
+	if err := parent.PersistentFlags().Set(KeyDocker, "true"); err != nil {
+		t.Fatal(err)
+	}
+	child := &cobra.Command{Use: "child"}
+	parent.AddCommand(child)
+	if value, changed := changedFlagBool(child, KeyDocker); !value || !changed {
+		t.Errorf("changedFlagBool(inherited) = (%v, %v), want (true, true)", value, changed)
+	}
+}
+
+func TestEnvBool(t *testing.T) {
+	name := envVarName(EnvPrefix, KeyDocker)
+	t.Run("unset", func(t *testing.T) {
+		testutil.UnsetEnv(t, name)
+		if value, present := envBool(KeyDocker); value || present {
+			t.Errorf("envBool(unset) = (%v, %v), want (false, false)", value, present)
+		}
+	})
+	t.Run("empty", func(t *testing.T) {
+		t.Setenv(name, "")
+		if value, present := envBool(KeyDocker); value || present {
+			t.Errorf("envBool(empty) = (%v, %v), want (false, false)", value, present)
+		}
+	})
+	for _, tc := range []struct {
+		raw      string
+		wantVal  bool
+		wantSeen bool
+	}{
+		{raw: "true", wantVal: true, wantSeen: true},
+		{raw: "false", wantVal: false, wantSeen: true},
+		{raw: "not-a-bool", wantVal: false, wantSeen: true},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			t.Setenv(name, tc.raw)
+			value, present := envBool(KeyDocker)
+			if value != tc.wantVal || present != tc.wantSeen {
+				t.Errorf("envBool(%q) = (%v, %v), want (%v, %v)", tc.raw, value, present, tc.wantVal, tc.wantSeen)
+			}
+		})
+	}
+}
+
+func TestConfigFileBool(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		fileValues []map[string]any
+		wantValue  bool
+		wantSet    bool
+	}{
+		{name: "no layers", fileValues: nil, wantValue: false, wantSet: false},
+		{name: "absent key", fileValues: []map[string]any{{"other": true}}, wantValue: false, wantSet: false},
+		{
+			name:       "nil layer skipped before a later layer with the key",
+			fileValues: []map[string]any{nil, {KeyDocker: true}},
+			wantValue:  true,
+			wantSet:    true,
+		},
+		{name: "key true", fileValues: []map[string]any{{KeyDocker: true}}, wantValue: true, wantSet: true},
+		{name: "key false", fileValues: []map[string]any{{KeyDocker: false}}, wantValue: false, wantSet: true},
+		{
+			name:       "later layer wins",
+			fileValues: []map[string]any{{KeyDocker: false}, {KeyDocker: true}},
+			wantValue:  true,
+			wantSet:    true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			value, present := configFileBool(tc.fileValues, KeyDocker)
+			if value != tc.wantValue || present != tc.wantSet {
+				t.Errorf("configFileBool(%+v) = (%v, %v), want (%v, %v)",
+					tc.fileValues, value, present, tc.wantValue, tc.wantSet)
+			}
+		})
+	}
+}
+
+func TestSnapshotValueNormalisesNestedMapAnyAny(t *testing.T) {
+	input := map[string]any{
+		"Top": map[any]any{
+			"InnerKey": []any{
+				map[any]any{"Deep": 1},
+				map[string]any{"Other": 2},
+				"plain",
+			},
+			7: "seven",
+		},
+	}
+	got := layerSnapshot(input)
+	want := map[string]any{
+		"top": map[string]any{
+			"innerkey": []any{
+				map[string]any{"deep": 1},
+				map[string]any{"other": 2},
+				"plain",
+			},
+			"7": "seven",
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("layerSnapshot(%#v) = %#v, want %#v", input, got, want)
 	}
 }

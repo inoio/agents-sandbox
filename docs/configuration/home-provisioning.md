@@ -116,10 +116,10 @@ the client. To let the VM reach what the VPN routes, add the `private` profile t
 A startup hook runs before the launcher starts the sandbox's Docker engine (when the image has one) and the agent's own
 daemon, so a hook cannot assume either is running. On a fresh boot there is no Docker socket yet, so a hook cannot call
 `docker pull`, `docker push`, or `docker build` directly. Docker is off unless the image declares it or `docker` config,
-`--docker`, or `AGENTS_SANDBOX_DOCKER` turns it on (see [Runner Image]({% link runner-image.md %}#docker-in-docker)); with
-it off there is no engine to wait for. The hook also does not run when the launcher restarts the agent daemon to pick up an
-agent-config change on an already-running sandbox: it restarts that daemon only, never Docker, and without re-running the
-hooks.
+`--docker`, or `AGENTS_SANDBOX_DOCKER` turns it on (a Compose request implies Docker; see
+[Runner Image]({% link runner-image.md %}#docker-in-docker)); with it off there is no engine to wait for. The hook also
+does not run when the launcher restarts the agent daemon to pick up an agent-config change on an already-running
+sandbox: it restarts that daemon only, never Docker, and without re-running the hooks.
 
 A hook that needs Docker must start its work in a new session and wait for the engine there. Do not poll inside the hook
 itself: the launcher starts Docker only after every hook has returned, so waiting in the hook blocks it from ever

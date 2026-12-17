@@ -18,6 +18,7 @@ func TestFlagTypedDefaultUsesConfigFieldType(t *testing.T) {
 		{keyYes, "true", true},
 		{KeyOpenLinks, "false", false},
 		{KeyDocker, "true", true},
+		{KeyDockerCompose, "false", false},
 		{"memory", "4G", "4G"},
 	} {
 		if got := flagTypedDefault(tc.key, &pflag.Flag{DefValue: tc.def}); got != tc.want {

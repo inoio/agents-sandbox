@@ -23,8 +23,10 @@ type Config struct {
 	Quiet          bool          `mapstructure:"quiet"`
 	Agent          string        `mapstructure:"agent"`
 	// Docker bakes the tool's Docker engine block into the runner image.
-	Docker bool  `mapstructure:"docker"`
-	CPUs   uint8 `mapstructure:"cpus"`
+	Docker bool `mapstructure:"docker"`
+	// DockerCompose installs the Docker Compose CLI plugin, implying Docker.
+	DockerCompose bool  `mapstructure:"docker-compose"`
+	CPUs          uint8 `mapstructure:"cpus"`
 	// ImageCacheFrom and ImageCacheTo name the BuildKit build-cache sources and
 	// targets the runner-image build uses (image-cache-from / image-cache-to).
 	// Each holds one BuildKit cache spec per direction; empty means no entry. CI
@@ -95,11 +97,13 @@ type Config struct {
 	// resolved at the run boundary, never read from a config file or env.
 	ConfigSlug string `mapstructure:"-"`
 
-	// dockerSource names the explicit docker source the resolved docker value
-	// came from (DockerSourceNone when none), so the value overrides any
-	// project-Dockerfile content signal. A present-but-false value is an
-	// explicit source.
-	dockerSource DockerSource
+	// dockerSources snapshots every explicit docker source layer present at
+	// resolution time (highest precedence first), so the run/build boundary can
+	// rank and compare layers. A present-but-false value is an explicit source.
+	dockerSources []DockerSourceValue
+	// composeSources snapshots every explicit docker-compose source layer
+	// present at resolution time (highest precedence first).
+	composeSources []ComposeSourceValue
 	// agentNetworks holds each agent's agents.<agent>.network settings,
 	// resolved across the config layers (NetworkFor).
 	agentNetworks map[string]agentNetwork
@@ -236,6 +240,9 @@ const (
 	keyAgent            = "agent"
 	// KeyDocker is the config key and CLI flag name for the docker capability.
 	KeyDocker = "docker"
+	// KeyDockerCompose is the config key and CLI flag name for the compose
+	// capability.
+	KeyDockerCompose = "docker-compose"
 	// keyDind is the removed docker alias; a config file that still sets it is
 	// rejected with a migration error.
 	keyDind            = "dind"

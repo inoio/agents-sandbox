@@ -217,6 +217,9 @@
 - `plans/2026-12-15-strict-transfer-convergence.md`
   - Description: The #1151 convergence decision and plan: #1173 as base, opt-in `experimental.strict-config-transfer`, policy simplification, stacked write-back.
   - Read If: Working on #1151 or PR #1173; gating `SeedFromHost`/`ManagedConfigFindings` on a config key; shrinking `opencode2_policy.go` or `TransferPolicy`; porting tests from PR #1174.
+- `plans/2026-12-17-docker-buildx-compose-plan.md`
+  - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
+  - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
 
 ### `research/` - Findings on external tools and services
 

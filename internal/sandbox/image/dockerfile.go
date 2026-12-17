@@ -44,12 +44,15 @@ const (
 	nodeStageAlias     = "agents-sandbox-node"
 	agentStageAlias    = "agents-sandbox-agent"
 	dockerStageAlias   = "agents-sandbox-docker"
+	buildxStageAlias   = "agents-sandbox-buildx"
+	composeStageAlias  = "agents-sandbox-compose"
 	runnerStageAlias   = "agents-sandbox-runner"
 )
 
 // reservedStageAliases is the set of stage aliases the renderer owns.
 var reservedStageAliases = []string{
-	baseStageAlias, toolbaseStageAlias, nodeStageAlias, agentStageAlias, dockerStageAlias, runnerStageAlias,
+	baseStageAlias, toolbaseStageAlias, nodeStageAlias, agentStageAlias, dockerStageAlias,
+	buildxStageAlias, composeStageAlias, runnerStageAlias,
 }
 
 // Tool artifact contract: every tool lands under toolDir and is exposed through
@@ -58,6 +61,18 @@ var reservedStageAliases = []string{
 const (
 	toolDir = "/opt/agents-sandbox"
 	toolBin = "/opt/agents-sandbox/bin"
+)
+
+// Docker CLI plugins are discovered from the standard plugin directory, not
+// PATH. Each bundled plugin binary lives at one stable path under
+// stagedPluginDir, copied into the final stage once; the runner links it into
+// pluginDir only when no working base- or user-provided plugin exists. A custom
+// base's own toolBin plugin target is never touched.
+const (
+	pluginDir       = "/usr/libexec/docker/cli-plugins"
+	stagedPluginDir = "/opt/agents-sandbox/staged-plugins"
+	buildxBinary    = stagedPluginDir + "/docker-buildx"
+	composeBinary   = stagedPluginDir + "/docker-compose"
 )
 
 // pathMergeAsset is the build-context file carrying the profile.d merge script;
@@ -144,6 +159,7 @@ const (
 	projectDockerfileHashLabelKey = "org.agents-sandbox.identity.dockerfile-hash"
 	agentVersionLabelKey          = "org.agents-sandbox.identity.agent-version"
 	dockerLabelKey                = "org.agents-sandbox.identity.docker"
+	composeLabelKey               = "org.agents-sandbox.identity.docker-compose"
 	userLabelKey                  = "org.agents-sandbox.identity.user"
 )
 
@@ -152,6 +168,7 @@ const (
 	projectDockerfileHashArg = "IDENTITY_PROJECT_DOCKERFILE_HASH"
 	agentVersionArg          = "IDENTITY_AGENT_VERSION"
 	dockerArg                = "IDENTITY_DOCKER"
+	composeArg               = "IDENTITY_DOCKER_COMPOSE"
 	userArg                  = "IDENTITY_USER"
 )
 
@@ -180,6 +197,7 @@ type imageIdentity struct {
 	ProjectDockerfileHash string
 	AgentVersion          string
 	Docker                string
+	Compose               string
 	// User is the host "uid:gid" the dev user is created with (hostUserIdentity).
 	User string
 	// BaseImage is the locally cached base as "<ref>@<image id>", compared with
@@ -188,11 +206,12 @@ type imageIdentity struct {
 }
 
 // computeImageIdentity derives the identity components from the build inputs.
-func computeImageIdentity(projectDockerfile []byte, agentVersion string, docker bool) imageIdentity {
+func computeImageIdentity(projectDockerfile []byte, agentVersion string, docker, compose bool) imageIdentity {
 	return imageIdentity{
 		ProjectDockerfileHash: hashOrNone(projectDockerfile),
 		AgentVersion:          valueOrNone(agentVersion),
 		Docker:                strconv.FormatBool(docker),
+		Compose:               strconv.FormatBool(compose),
 		User:                  "", // host-dependent; set by withHostUser
 		BaseImage:             "", // host-dependent; set by planRunnerImage
 	}
@@ -248,36 +267,48 @@ func computeDockerfileID(rendered []byte, agentVersion string) string {
 // not provide, while v24 (no libatomic on x86_64/arm64) satisfies every npm
 // agent.
 const (
-	nodeVersion   = "v24.24.0"
-	dockerVersion = "29.10.2"
+	nodeVersion    = "v24.24.0"
+	dockerVersion  = "29.10.2"
+	buildxVersion  = "v0.39.1"
+	composeVersion = "v5.8.1"
 )
 
-// dockerMarker is the comment line a project Dockerfile can place in its final
-// stage to control where the thin docker copy/adopt block runs.
-const dockerMarker = "# agents-sandbox:docker"
+// dockerMarker and dockerComposeMarker are the comment lines a project
+// Dockerfile can place in its final stage. The first recognized one controls
+// where the thin docker copy/adopt block runs; the Compose marker additionally
+// requests the Compose capability.
+const (
+	dockerMarker        = "# agents-sandbox:docker"
+	dockerComposeMarker = "# agents-sandbox:docker-compose"
+)
 
 // DockerfileDiagnostics is the classified result for one project Dockerfile:
-// the effective capability, its source, and at most one message per offending
-// line. Pure; no ui.
+// the effective capabilities, their sources, and the capability lines, resolver
+// warnings, and at most one per-line marker message. Pure; no ui.
 type DockerfileDiagnostics struct {
-	Enabled  bool
-	Source   string   // "" | "config" | "Dockerfile marker" | "Dockerfile base"
-	Messages []string // warnings and the suppression notice, in file order
+	Enabled       bool
+	Source        string // "" | "config" | "Dockerfile marker" | "Dockerfile base"
+	Compose       bool
+	ComposeSource string   // "" | "config" | "Dockerfile marker"
+	Messages      []string // capability/suppression notices and warnings in deterministic order
 }
 
 // DiagnoseDockerfile classifies a project Dockerfile against the resolved
-// docker setting. The capability line comes first when present, then one
-// message per offending line in file order; a marker line yields exactly one
-// message, so a legacy marker outside the final stage reports only the
-// ignored-marker notice, never the deprecation spelling.
+// docker setting. The messages are the Docker capability line, the Compose
+// capability/suppression line, the setting's resolver warnings in order, and
+// then one message per offending marker line in file order; a marker line
+// yields exactly one message, so a legacy marker outside the final stage
+// reports only the ignored-marker notice, never the deprecation spelling.
 func DiagnoseDockerfile(project []byte, setting options.DockerSetting) DockerfileDiagnostics {
 	return parseProjectDockerfile(project).diagnostics(setting)
 }
 
-// nearMissDockerMarker reports whether a trimmed line looks like an injection
-// marker but is not the exact spelling: a comment naming the sandbox namespace
-// and docker/dind. The "dind" token also catches the removed legacy marker, so
-// a stale "# agents-sandbox:dind" warns instead of being silently ignored.
+// nearMissDockerMarker reports whether a trimmed line looks like the Docker
+// injection marker but is not an exact recognized marker: a comment naming the
+// sandbox namespace and docker/dind. The "dind" token also catches the removed
+// legacy marker, so a stale "# agents-sandbox:dind" warns instead of being
+// silently ignored. Compose-marker lines are left to nearMissDockerComposeMarker
+// so a Compose case variant does not produce a second, wrong advice message.
 // Exact match enables (case-sensitive); lenient detection warns
 // (case-insensitive), so a case variant is still surfaced.
 func nearMissDockerMarker(line string) bool {
@@ -288,8 +319,25 @@ func nearMissDockerMarker(line string) bool {
 		return false
 	}
 	lower := strings.ToLower(line)
+	if strings.Contains(lower, "docker-compose") {
+		return false
+	}
 	return strings.Contains(lower, "agents-sandbox:") &&
 		(strings.Contains(lower, "docker") || strings.Contains(lower, "dind"))
+}
+
+// nearMissDockerComposeMarker reports whether a trimmed line looks like the
+// Compose injection marker but is not the exact spelling, using the same
+// case-insensitive near-miss rule as the Docker marker.
+func nearMissDockerComposeMarker(line string) bool {
+	if !strings.HasPrefix(line, "#") {
+		return false
+	}
+	if strings.TrimSpace(line) == dockerComposeMarker {
+		return false
+	}
+	lower := strings.ToLower(line)
+	return strings.Contains(lower, "agents-sandbox:") && strings.Contains(lower, "docker-compose")
 }
 
 // EmitDockerfileDiagnostics writes every diagnostic message to the warn channel,
@@ -307,35 +355,48 @@ func EmitProjectDockerfileDiagnostics(ui termio.Logger, project []byte, setting 
 	EmitDockerfileDiagnostics(ui, DiagnoseDockerfile(project, setting))
 }
 
-// dockerMarkerKind reports whether line, ignoring surrounding whitespace, is
-// the docker injection marker, returning the matched marker. It is the single
-// place the marker comparison lives, shared by the diagnostic scan and
-// firstMarkerIndex so the two cannot drift.
+// dockerMarkerKind reports whether line, ignoring surrounding whitespace, is a
+// recognized injection marker (Docker or Compose), returning the matched
+// marker. It is the single place the exact marker comparison lives, shared by
+// the diagnostic scan and finalStageMarkers so the two cannot drift.
 func dockerMarkerKind(line string) (string, bool) {
 	marker := strings.TrimSpace(line)
-	if marker == dockerMarker {
+	if marker == dockerMarker || marker == dockerComposeMarker {
 		return marker, true
 	}
 	return "", false
 }
 
-// firstMarkerIndex returns the index in the final-stage body's lines of the
-// first top-level line at or after bodyStart carrying a docker injection marker,
-// or -1. Heredoc bodies are skipped, so marker text copied into a file is not
-// read as a marker. It reads the one shared walk's top-level indices instead of
+// finalStageMarkers scans the top-level lines at or after bodyStart and returns
+// the index in the final-stage body's lines of the first recognized marker, or
+// -1, together with which recognized marker kinds the final stage carries.
+// Heredoc bodies are skipped, so marker text copied into a file is not read as
+// a marker. It reads the one shared walk's top-level indices instead of
 // re-lexing the body, translating the marker's file index into the body's line
 // space (body line i is file line bodyStart+i).
-func firstMarkerIndex(lines [][]byte, topLevelLines []int, bodyStart int) int {
+func finalStageMarkers(lines [][]byte, topLevelLines []int, bodyStart int) (int, bool, bool) {
+	firstAt := -1
+	hasDocker := false
+	hasCompose := false
 	for _, i := range topLevelLines {
 		if i < bodyStart {
 			continue
 		}
-		if _, ok := dockerMarkerKind(lineText(lines[i])); ok {
-			return i - bodyStart
+		marker, ok := dockerMarkerKind(lineText(lines[i]))
+		if !ok {
+			continue
+		}
+		if firstAt < 0 {
+			firstAt = i - bodyStart
+		}
+		switch marker {
+		case dockerMarker:
+			hasDocker = true
+		case dockerComposeMarker:
+			hasCompose = true
 		}
 	}
-	// gomutants:disable-next-line INTEGER_INCREMENT reason="markerAt is only compared with < 0 and >= 0 so any negative sentinel is equivalent and -1 and -2 both inject nothing"
-	return -1
+	return firstAt, hasDocker, hasCompose
 }
 
 // RenderDockerfile composes the per-project runner Dockerfile from a project
@@ -490,10 +551,49 @@ RUN set -e; mkdir -p %s && \
 `, toolbaseStageAlias, dockerStageAlias, dockerVersion, toolBin, toolBin)
 }
 
+// buildxStage renders the buildx tool stage on the tool base and installs the
+// pinned binary once under stagedPluginDir. It is emitted with every
+// docker-enabled image so plain `docker build` uses BuildKit; the buildx release
+// assets follow the amd64/arm64 Go architecture naming rather than uname -m.
+func buildxStage() string {
+	return fmt.Sprintf(`FROM %s AS %s
+USER root
+ARG BUILDX_VERSION=%s
+RUN set -e; mkdir -p %s && \
+    case "$(uname -m)" in \
+      x86_64) BUILDX_ARCH=amd64 ;; \
+      aarch64) BUILDX_ARCH=arm64 ;; \
+      *) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://github.com/docker/buildx/releases/download/${BUILDX_VERSION}/buildx-${BUILDX_VERSION}.linux-${BUILDX_ARCH}" \
+      -o %s && \
+    chmod +x %s
+`, toolbaseStageAlias, buildxStageAlias, buildxVersion, stagedPluginDir, buildxBinary, buildxBinary)
+}
+
+// composeStage renders the optional Compose tool stage on the tool base and
+// installs the pinned binary once under stagedPluginDir. The Compose release
+// assets use the uname -m spelling (x86_64/aarch64), so only those
+// architectures are accepted.
+func composeStage() string {
+	return fmt.Sprintf(`FROM %s AS %s
+USER root
+ARG COMPOSE_VERSION=%s
+RUN set -e; mkdir -p %s && \
+    case "$(uname -m)" in \
+      x86_64|aarch64) ;; \
+      *) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-linux-$(uname -m)" \
+      -o %s && \
+    chmod +x %s
+`, toolbaseStageAlias, composeStageAlias, composeVersion, stagedPluginDir, composeBinary, composeBinary)
+}
+
 // runnerStage renders the final image stage: it creates the dev user, runs the
 // user body without the tool trees available, merges the tool trees with COPY,
 // records provenance, and finalizes the image contract.
-func runnerStage(a agent.Resolved, baseAlias, body string, docker, dockerInjected bool) string {
+func runnerStage(a agent.Resolved, baseAlias, body string, docker, compose, dockerInjected bool) string {
 	parts := []string{
 		fmt.Sprintf("FROM %s AS %s\n", baseAlias, runnerStageAlias),
 		devUserBlock(),
@@ -501,7 +601,7 @@ func runnerStage(a agent.Resolved, baseAlias, body string, docker, dockerInjecte
 		body,
 	}
 	if docker && !dockerInjected {
-		parts = append(parts, dockerMergeBlock())
+		parts = append(parts, dockerMergeBlock(compose))
 	}
 	parts = append(parts,
 		agentToolTreeCopy(a.Profile),
@@ -537,18 +637,118 @@ func agentToolTreeCopy(a agent.Agent) string {
 // bodyLines (see parsedProjectDockerfile), or -1 when none. A marker inside a
 // heredoc body is never markerAt and is left untouched. It reports whether the
 // block was injected at a marker.
-func injectDockerBlock(bodyLines [][]byte, markerAt int, docker bool) (string, bool) {
+func injectDockerBlock(bodyLines [][]byte, markerAt int, docker, compose bool) (string, bool) {
 	if !docker || markerAt < 0 {
 		return string(bytes.Join(bodyLines, nil)), false
 	}
-	block := dockerMergeBlock()
+	block := dockerMergeBlock(compose)
 	return string(bytes.Join(bodyLines[:markerAt], nil)) + block + string(bytes.Join(bodyLines[markerAt+1:], nil)), true
 }
 
-// dockerMergeBlock copies the docker tool tree into the runner and records its
-// provenance, so steps after the marker see docker.
-func dockerMergeBlock() string {
-	return fmt.Sprintf("COPY --from=%s %s %s\n%s", dockerStageAlias, toolDir, toolDir, dockerAdoptionBlock())
+// dockerMergeBlock copies the docker tool tree and each enabled plugin binary
+// into its stable location, links the plugins into the standard plugin
+// directory, and records the docker provenance, so steps after the marker see
+// docker, buildx, and (when enabled) compose. The plugin binaries never enter
+// toolBin, so a custom base's own toolBin targets are untouched.
+func dockerMergeBlock(compose bool) string {
+	var block strings.Builder
+	fmt.Fprintf(&block, "COPY --from=%s %s %s\n", dockerStageAlias, toolDir, toolDir)
+	fmt.Fprintf(&block, "COPY --from=%s %s %s\n", buildxStageAlias, buildxBinary, buildxBinary)
+	if compose {
+		fmt.Fprintf(&block, "COPY --from=%s %s %s\n", composeStageAlias, composeBinary, composeBinary)
+	}
+	block.WriteString(dockerPluginLinkBlock(compose))
+	block.WriteString(dockerAdoptionBlock())
+	return block.String()
+}
+
+// dockerPluginLinkBlock probes each shipped plugin as dev before linking it
+// into the standard plugin directory, then probes again as dev after the root
+// link step. Both probes point DOCKER_CONFIG at a fresh empty temporary
+// directory, so Docker CLI ignores a home-local plugin under
+// /home/dev/.docker/cli-plugins that a retained home volume would hide at
+// runtime; only a plugin at the system plugin path counts. A working
+// base-provided system plugin that dev can execute wins and its entry and
+// target are untouched; an entry dev cannot execute or that is otherwise broken
+// fails naming the path instead of being replaced. Otherwise the stable bundled
+// binary is linked into pluginDir, and the post-link probe fails when the
+// linked binary is unavailable to the runtime user.
+func dockerPluginLinkBlock(compose bool) string {
+	type plugin struct {
+		name   string
+		binary string
+		marker string
+	}
+	plugins := []plugin{{
+		name:   "buildx",
+		binary: buildxBinary,
+		marker: pluginProbeMarker("buildx"),
+	}}
+	if compose {
+		plugins = append(plugins, plugin{
+			name:   "compose",
+			binary: composeBinary,
+			marker: pluginProbeMarker("compose"),
+		})
+	}
+	var markers []string
+	for _, plugin := range plugins {
+		markers = append(markers, plugin.marker)
+	}
+
+	var block strings.Builder
+	fmt.Fprintf(&block, "USER root\nRUN set -e; install -d %s; rm -f %s\n",
+		pluginDir, strings.Join(markers, " "))
+	// The probes run with an empty DOCKER_CONFIG so a home-local plugin cannot
+	// satisfy them and suppress the system link that survives a fresh home volume.
+	const isolatedConfig = `config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
+    export DOCKER_CONFIG="$config"; \
+    `
+
+	block.WriteString("USER dev\n")
+	for i, plugin := range plugins {
+		if i == 0 {
+			block.WriteString("RUN set -e; " + isolatedConfig)
+		} else {
+			block.WriteString("; \\\n    ")
+		}
+		fmt.Fprintf(&block,
+			"if docker %s version >/dev/null 2>&1; then : > %s; fi",
+			plugin.name, plugin.marker)
+	}
+	block.WriteString("\nUSER root\nRUN set -e")
+	for _, plugin := range plugins {
+		dest := path.Join(pluginDir, "docker-"+plugin.name)
+		fmt.Fprintf(&block, `; \
+    if [ -e %s ]; then \
+      rm -f %s; \
+    else \
+      if [ -e %s ] || [ -L %s ]; then \
+        echo "error: pre-existing docker %s plugin is not working: %s" >&2; exit 1; \
+      fi; \
+      ln -s %s %s; \
+    fi`,
+			plugin.marker, plugin.marker, dest, dest, plugin.name, dest,
+			plugin.binary, dest)
+	}
+	block.WriteString("\nUSER dev\n")
+	for i, plugin := range plugins {
+		dest := path.Join(pluginDir, "docker-"+plugin.name)
+		if i == 0 {
+			block.WriteString("RUN set -e; " + isolatedConfig)
+		} else {
+			block.WriteString("; \\\n    ")
+		}
+		fmt.Fprintf(&block, `docker %s version >/dev/null 2>&1 || \
+      { echo "error: docker %s plugin is unavailable after linking %s" >&2; exit 1; }`,
+			plugin.name, plugin.name, dest)
+	}
+	block.WriteString("\n")
+	return block.String()
+}
+
+func pluginProbeMarker(name string) string {
+	return "/tmp/agents-sandbox-plugin-" + name + "-probe-ok"
 }
 
 // dockerAdoptionBlock records whether dockerd came from the base (user) or the
@@ -767,6 +967,7 @@ ARG DOCKERFILE_ID
 ARG IDENTITY_PROJECT_DOCKERFILE_HASH
 ARG IDENTITY_AGENT_VERSION
 ARG IDENTITY_DOCKER
+ARG IDENTITY_DOCKER_COMPOSE
 ARG IDENTITY_USER
 
 USER dev
@@ -780,6 +981,7 @@ LABEL org.agents-sandbox.dockerfile-id=$DOCKERFILE_ID
 LABEL org.agents-sandbox.identity.dockerfile-hash=$IDENTITY_PROJECT_DOCKERFILE_HASH
 LABEL org.agents-sandbox.identity.agent-version=$IDENTITY_AGENT_VERSION
 LABEL org.agents-sandbox.identity.docker=$IDENTITY_DOCKER
+LABEL org.agents-sandbox.identity.docker-compose=$IDENTITY_DOCKER_COMPOSE
 LABEL org.agents-sandbox.identity.user=$IDENTITY_USER
 `, pathMergeAsset, pathMergeDest, trustHelperAsset, trustHelperDest, trustHelperLicenseAsset, trustHelperLicenseDest,
 		hostOpenerBlock(), managedLabelKey, managedLabelValue)

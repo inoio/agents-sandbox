@@ -3,6 +3,8 @@ package viperconfig
 import (
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/cobra"
@@ -178,32 +180,87 @@ func NewResolver(cmd *cobra.Command, paths configpaths.ConfigPaths, slug string)
 	cfg.Home = homeLayers
 	cfg.hasHome = hasHome
 	cfg.ConfigSlug = slug
-	cfg.dockerSource = resolveDockerSource(v, cmd)
+	cfg.dockerSources = resolveDockerSources(cmd, fileValues)
+	cfg.composeSources = resolveComposeSources(cmd, fileValues)
 	return &Resolver{cfg: cfg, slug: slug}, nil
 }
 
-// resolveDockerSource reports the highest-precedence explicit docker source
-// present: the --docker flag, AGENTS_SANDBOX_DOCKER, or the docker config key.
-func resolveDockerSource(v *viper.Viper, cmd *cobra.Command) DockerSource {
-	switch {
-	case dockerFlagChanged(cmd):
-		return DockerSourceDockerFlag
-	case os.Getenv(envVarName(EnvPrefix, KeyDocker)) != "":
-		return DockerSourceDockerEnv
-	case v.InConfig(KeyDocker):
-		return DockerSourceDockerConfig
+// resolveDockerSources snapshots every explicit docker source layer present:
+// the --docker flag, AGENTS_SANDBOX_DOCKER, and the merged docker config key,
+// highest precedence first. The config-file value is read from the file layers
+// alone so env or flag overrides cannot mask what the files requested.
+func resolveDockerSources(cmd *cobra.Command, fileValues []map[string]any) []DockerSourceValue {
+	var sources []DockerSourceValue
+	if value, changed := changedFlagBool(cmd, KeyDocker); changed {
+		sources = append(sources, DockerSourceValue{Source: DockerSourceDockerFlag, Value: value})
 	}
-	return DockerSourceNone
+	if value, present := envBool(KeyDocker); present {
+		sources = append(sources, DockerSourceValue{Source: DockerSourceDockerEnv, Value: value})
+	}
+	if value, present := configFileBool(fileValues, KeyDocker); present {
+		sources = append(sources, DockerSourceValue{Source: DockerSourceDockerConfig, Value: value})
+	}
+	return sources
 }
 
-// dockerFlagChanged reports whether the --docker flag was explicitly set on cmd,
-// which viper cannot see because it binds the flag's value only.
-func dockerFlagChanged(cmd *cobra.Command) bool {
-	if cmd == nil {
-		return false
+// resolveComposeSources snapshots every explicit docker-compose source layer
+// present, mirroring resolveDockerSources.
+func resolveComposeSources(cmd *cobra.Command, fileValues []map[string]any) []ComposeSourceValue {
+	var sources []ComposeSourceValue
+	if value, changed := changedFlagBool(cmd, KeyDockerCompose); changed {
+		sources = append(sources, ComposeSourceValue{Source: ComposeSourceFlag, Value: value})
 	}
-	flag := findFlag(cmd, KeyDocker)
-	return flag != nil && flag.Changed
+	if value, present := envBool(KeyDockerCompose); present {
+		sources = append(sources, ComposeSourceValue{Source: ComposeSourceEnv, Value: value})
+	}
+	if value, present := configFileBool(fileValues, KeyDockerCompose); present {
+		sources = append(sources, ComposeSourceValue{Source: ComposeSourceConfig, Value: value})
+	}
+	return sources
+}
+
+// changedFlagBool reports whether the named bool flag was explicitly set on cmd
+// and returns its value. viper binds the flag's value but cannot report which
+// layer supplied it.
+func changedFlagBool(cmd *cobra.Command, name string) (bool, bool) {
+	if cmd == nil {
+		return false, false
+	}
+	flag := findFlag(cmd, name)
+	if flag == nil || !flag.Changed {
+		return false, false
+	}
+	// An unparsable value resolves as an explicit false, matching ParseBool's
+	// error return.
+	value, _ := strconv.ParseBool(flag.Value.String())
+	return value, true
+}
+
+// envBool reports whether the canonical env var for key is set and returns its
+// boolean value.
+func envBool(key string) (bool, bool) {
+	raw := os.Getenv(envVarName(EnvPrefix, key))
+	if raw == "" {
+		return false, false
+	}
+	value, _ := strconv.ParseBool(raw)
+	return value, true
+}
+
+// configFileBool reports whether the merged config-file layers set key and its
+// effective boolean value. Only the file layers are consulted, so env and flag
+// overrides leave the config snapshot intact.
+func configFileBool(fileValues []map[string]any, key string) (bool, bool) {
+	config := viper.New()
+	for _, values := range fileValues {
+		// MergeConfigMap never fails; a nil layer is a no-op and merging
+		// normalizes the keys as a layer would.
+		_ = config.MergeConfigMap(values)
+	}
+	if !config.InConfig(key) {
+		return false, false
+	}
+	return config.GetBool(key), true
 }
 
 // NewResolverWithConfig builds a Resolver from an explicit Config. It is
@@ -241,7 +298,40 @@ func mergeDir(v *viper.Viper, dir string) (map[string]any, error) {
 		return nil, err
 	}
 	// Viper keeps the nested maps it merges and a later layer's merge writes
-	// into them, so the layer's own values are snapshotted first.
-	own := normalisedLayer(values).AllSettings()
+	// into them, so the layer's own values are snapshotted first. The snapshot
+	// preserves explicit nulls, which AllSettings drops but a higher layer's
+	// null still clears a lower layer's value during the merge.
+	own := layerSnapshot(values)
 	return own, v.MergeConfigMap(values)
+}
+
+// layerSnapshot returns a private, key-normalized copy of one decoded config
+// layer with explicit null values preserved.
+func layerSnapshot(values map[string]any) map[string]any {
+	snapshot := make(map[string]any, len(values))
+	for key, value := range values {
+		snapshot[strings.ToLower(key)] = snapshotValue(value)
+	}
+	return snapshot
+}
+
+func snapshotValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		return layerSnapshot(typed)
+	case map[any]any:
+		snapshot := make(map[string]any, len(typed))
+		for key, nested := range typed {
+			snapshot[strings.ToLower(fmt.Sprint(key))] = snapshotValue(nested)
+		}
+		return snapshot
+	case []any:
+		snapshot := make([]any, len(typed))
+		for i, item := range typed {
+			snapshot[i] = snapshotValue(item)
+		}
+		return snapshot
+	default:
+		return value
+	}
 }

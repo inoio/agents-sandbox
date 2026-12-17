@@ -298,10 +298,10 @@ Proves profile composition, `profile: none` DNS, the TLS-interception controls, 
   `openssl s_client -connect example.com:443 -showcerts </dev/null` shows the microsandbox CA as issuer. Set a host
   both `tls-bypass` and `egress-allow`: it is **denied** under the default strict mode and **reachable** with
   `network.disable-strict: true`.
-- [ ] **Step 9: docker CA trust (optional).** A `docker build` you run yourself that reaches HTTPS fails certificate
-  verification until the `docs/recipes/docker-ca-trust.md` derived CA-trusting base image adds the CA; then it
-  succeeds. The launcher's own runner-image tool stages need no step — they auto-trust the sandbox CA and keep it out
-  of the final image.
+- [ ] **Step 9: docker CA trust (optional).** A `docker build` or `docker compose build` you run yourself that reaches
+  HTTPS fails certificate verification until the `docs/recipes/docker-ca-trust.md` derived CA-trusting base image adds
+  the CA; then it succeeds. The launcher's own runner-image tool stages need no step — they auto-trust the sandbox CA
+  and keep it out of the final image.
 - [ ] **Step 10: Findings.**
 
 ## Task 6 [I]: Agent matrix (changed bits)
@@ -364,10 +364,21 @@ Shapes: `docs/runner-image.md#docker-in-docker`.
 - [ ] **Step 1b: Registry errors point at the fix.** A project `FROM` on a private registry builds without a prior
   `docker pull` (credentials from the Docker CLI config); an `unauthorized`/`denied` response points at the
   troubleshooting section (#647). (Review focus 4.)
+- [ ] **Step 1c: Plugins follow the capability.** With a base that provides no Compose plugin, an `asb --docker` image
+  has `docker buildx version` succeed and `docker compose version` fail; after a `--docker-compose` build (or a
+  final-stage `# agents-sandbox:docker-compose` marker) both succeed. On a custom base with a working Compose plugin,
+  plain `--docker` does not install or link Compose, so `docker compose version` still succeeds from the base's plugin,
+  while `--docker-compose` keeps the working plugin in place rather than replacing it. Each bundled binary is copied once
+  to its stable path under `/opt/agents-sandbox/staged-plugins` and, when no working plugin is provided at the system
+  plugin path, symlinked from `/usr/libexec/docker/cli-plugins` to that path; a working base-provided system plugin must
+  be executable by `dev` and is left in place, including its target. A working plugin only under
+  `/home/dev/.docker/cli-plugins` does not suppress the system symlink: the isolated `dev` probes ignore the home
+  plugin directory, and the system link remains usable after a retained home volume hides the base home file.
 - [ ] **Step 2: Engine runs rootless as `dev`.** In `asb shell`: `docker info | grep -i rootless`; `id`; attempt
   `docker run --rm alpine mount /` and confirm it does **not** expose root-only files (#624).
-- [ ] **Step 3: fuse-overlayfs.** `docker info | grep -i 'storage driver'` shows `fuse-overlayfs` when `/dev/fuse` is
-  usable, else `vfs` (#489); `docker build -t t .` and `docker run --rm t` work.
+- [ ] **Step 3: fuse-overlayfs and BuildKit.** `docker info | grep -i 'storage driver'` shows `fuse-overlayfs` when
+  `/dev/fuse` is usable, else `vfs` (#489); a plain `docker build -t t .` succeeds through BuildKit with no
+  `DEPRECATED: The legacy builder` warning, and `docker run --rm t` works.
 - [ ] **Step 4: Detach warning.** Leave a container running, detach the last client. Expected: a warning that the idle
   stop will stop the containers.
 - [ ] **Step 5: Findings.**

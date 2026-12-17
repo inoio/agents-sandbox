@@ -2,6 +2,7 @@ package image
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,7 +18,7 @@ import (
 )
 
 func TestComputeImageIdentityNormalizesAbsentInputs(t *testing.T) {
-	id := computeImageIdentity(nil, "", false)
+	id := computeImageIdentity(nil, "", false, false)
 	if id.ProjectDockerfileHash != identityNone {
 		t.Errorf("ProjectDockerfileHash = %q, want %q", id.ProjectDockerfileHash, identityNone)
 	}
@@ -27,10 +28,13 @@ func TestComputeImageIdentityNormalizesAbsentInputs(t *testing.T) {
 	if id.Docker != "false" {
 		t.Errorf("Docker = %q, want false", id.Docker)
 	}
+	if id.Compose != "false" {
+		t.Errorf("Compose = %q, want false", id.Compose)
+	}
 }
 
 func TestComputeImageIdentityRecordsInputs(t *testing.T) {
-	id := computeImageIdentity([]byte("FROM ubuntu:24.04\n"), "1.2.3", true)
+	id := computeImageIdentity([]byte("FROM ubuntu:24.04\n"), "1.2.3", true, false)
 	if id.ProjectDockerfileHash == "" || id.ProjectDockerfileHash == identityNone {
 		t.Errorf("ProjectDockerfileHash = %q, want a content hash", id.ProjectDockerfileHash)
 	}
@@ -39,6 +43,36 @@ func TestComputeImageIdentityRecordsInputs(t *testing.T) {
 	}
 	if id.Docker != "true" {
 		t.Errorf("Docker = %q, want true", id.Docker)
+	}
+	if id.Compose != "false" {
+		t.Errorf("Compose = %q, want false", id.Compose)
+	}
+}
+
+// TestComputeImageIdentityChangesOnComposeToggle pins that Compose is a recorded
+// identity component: toggling it changes the identity even when Docker and all
+// other inputs stay identical.
+func TestComputeImageIdentityChangesOnComposeToggle(t *testing.T) {
+	project := []byte("FROM ubuntu:24.04\n")
+	off := computeImageIdentity(project, "1.2.3", true, false)
+	on := computeImageIdentity(project, "1.2.3", true, true)
+	if off == on {
+		t.Fatal("toggling Compose did not change the image identity")
+	}
+	if off.Docker != on.Docker || off.Docker != "true" {
+		t.Errorf("Docker = %q/%q, want both true", off.Docker, on.Docker)
+	}
+	if off.Compose != "false" || on.Compose != "true" {
+		t.Errorf("Compose = %q/%q, want false/true", off.Compose, on.Compose)
+	}
+}
+
+// TestComputeImageIdentityRecordsDockerOffComposeOff pins the normalized values
+// when both capabilities are off.
+func TestComputeImageIdentityRecordsDockerOffComposeOff(t *testing.T) {
+	id := computeImageIdentity(nil, "1.2.3", false, false)
+	if id.Docker != "false" || id.Compose != "false" {
+		t.Errorf("Docker/Compose = %q/%q, want false/false", id.Docker, id.Compose)
 	}
 }
 
@@ -105,17 +139,28 @@ func TestComputeDockerfileIDFoldsTrustHelperLicense(t *testing.T) {
 // earlier-stage marker, near-miss case handling, and the removed legacy spellings.
 func TestDiagnoseDockerfile(t *testing.T) {
 	earlierWarn := "project Dockerfile has a docker marker outside the final stage; it is ignored — move it into the final stage (after the last FROM)"
+	earlierComposeWarn := "project Dockerfile has a docker-compose marker outside the final stage; it is ignored — move it into the final stage (after the last FROM)"
 	nearMissWarn := `project Dockerfile has a near-miss docker marker "# Agents-Sandbox:docker"; use "# agents-sandbox:docker"`
+	nearMissComposeWarn := `project Dockerfile has a near-miss docker-compose marker "# Agents-Sandbox:docker-compose"; use "# agents-sandbox:docker-compose"`
 	legacyMarkerWarn := `project Dockerfile has a near-miss docker marker "# agents-sandbox:dind"; use "# agents-sandbox:docker"`
 	dockerExplicitOff := options.DockerSetting{Enabled: false, Explicit: true}
 	dockerExplicitOn := options.DockerSetting{Enabled: true, Explicit: true}
+	composeExplicitOff := options.DockerSetting{Compose: false, ComposeExplicit: true, ComposeSource: "config"}
+	composeExplicitOn := options.DockerSetting{Compose: true, ComposeExplicit: true, ComposeSource: "config"}
+	composeExplicitOnDockerOff := options.DockerSetting{
+		Enabled: false, Explicit: true, Source: "config",
+		Compose: true, ComposeExplicit: true, ComposeSource: "flag",
+	}
+	overrideWarn := "docker-compose: on (flag); overrides docker: off (config)"
 	cases := []struct {
-		name    string
-		project string
-		setting options.DockerSetting
-		enabled bool
-		source  string
-		want    []string
+		name          string
+		project       string
+		setting       options.DockerSetting
+		enabled       bool
+		source        string
+		compose       bool
+		composeSource string
+		want          []string
 	}{
 		{name: "empty", setting: dockerOff},
 		{name: "plain body", project: "FROM debian:trixie-slim\nRUN echo hi\n", setting: dockerOff},
@@ -217,12 +262,228 @@ func TestDiagnoseDockerfile(t *testing.T) {
 			project: "FROM debian:trixie-slim\nCOPY <<EOF /tmp/example.Dockerfile\n# Agents-Sandbox:docker\nEOF\nRUN echo hi\n",
 			setting: dockerOff,
 		},
+		{
+			name:          "compose marker enables both",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       dockerOff,
+			enabled:       true,
+			source:        "Dockerfile marker",
+			compose:       true,
+			composeSource: "Dockerfile marker",
+			want: []string{
+				"docker: on (project Dockerfile marker)",
+				"docker-compose: on (project Dockerfile marker)",
+			},
+		},
+		{
+			name:          "both markers are congruent",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\n# agents-sandbox:docker\nRUN echo hi\n",
+			setting:       dockerOff,
+			enabled:       true,
+			source:        "Dockerfile marker",
+			compose:       true,
+			composeSource: "Dockerfile marker",
+			want: []string{
+				"docker: on (project Dockerfile marker)",
+				"docker-compose: on (project Dockerfile marker)",
+			},
+		},
+		{
+			name:          "explicit docker false suppresses compose marker",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       dockerExplicitOff,
+			enabled:       false,
+			source:        "config",
+			composeSource: "config",
+			want: []string{
+				"docker-compose: off (docker: off (config)); project Dockerfile asks for docker-compose",
+			},
+		},
+		{
+			name:          "explicit compose true overrides explicit docker false",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       composeExplicitOnDockerOff,
+			enabled:       true,
+			source:        "config",
+			compose:       true,
+			composeSource: "config",
+			want:          []string{overrideWarn},
+		},
+		{
+			name:    "resolver override warning is not duplicated",
+			project: "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting: options.DockerSetting{
+				Enabled:         false,
+				Explicit:        true,
+				Source:          "config",
+				Compose:         true,
+				ComposeExplicit: true,
+				ComposeSource:   "flag",
+				Warnings:        []string{overrideWarn},
+			},
+			enabled:       true,
+			source:        "config",
+			compose:       true,
+			composeSource: "config",
+			want:          []string{overrideWarn},
+		},
+		{
+			name:    "resolved override shape keeps both on with warning",
+			project: "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting: options.DockerSetting{
+				Enabled:         true,
+				Explicit:        true,
+				Source:          "flag",
+				Compose:         true,
+				ComposeExplicit: true,
+				ComposeSource:   "flag",
+				Warnings:        []string{overrideWarn},
+			},
+			enabled:       true,
+			source:        "config",
+			compose:       true,
+			composeSource: "config",
+			want:          []string{overrideWarn},
+		},
+		{
+			name:    "flag source appears in docker suppression warning",
+			project: "FROM debian:trixie-slim\n# agents-sandbox:docker\nRUN echo hi\n",
+			setting: options.DockerSetting{Enabled: false, Explicit: true, Source: "flag"},
+			source:  "config",
+			want:    []string{"docker: off (flag); project Dockerfile asks for docker"},
+		},
+		{
+			name:          "env source appears in compose suppression warning",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       options.DockerSetting{Compose: false, ComposeExplicit: true, ComposeSource: "env"},
+			composeSource: "config",
+			want:          []string{"docker-compose: off (env); project Dockerfile asks for docker-compose"},
+		},
+		{
+			name:          "flag source appears in docker-off compose suppression warning",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       options.DockerSetting{Enabled: false, Explicit: true, Source: "flag"},
+			source:        "config",
+			composeSource: "config",
+			want: []string{
+				"docker-compose: off (docker: off (flag)); project Dockerfile asks for docker-compose",
+			},
+		},
+		{
+			name:          "explicit compose false suppresses compose marker",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       composeExplicitOff,
+			enabled:       false,
+			source:        "",
+			composeSource: "config",
+			want:          []string{"docker-compose: off (config); project Dockerfile asks for docker-compose"},
+		},
+		{
+			name:          "explicit compose false leaves docker marker on",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       composeExplicitOff,
+			enabled:       true,
+			source:        "Dockerfile marker",
+			composeSource: "config",
+			want: []string{
+				"docker: on (project Dockerfile marker)",
+				"docker-compose: off (config); project Dockerfile asks for docker-compose",
+			},
+		},
+		{
+			name:          "explicit compose false leaves managed docker base on",
+			project:       "FROM agents-sandbox/runner-base-docker\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       composeExplicitOff,
+			enabled:       true,
+			source:        "Dockerfile base",
+			composeSource: "config",
+			want: []string{
+				"docker: on (project Dockerfile base)",
+				"docker-compose: off (config); project Dockerfile asks for docker-compose",
+			},
+		},
+		{
+			name:          "explicit compose false without compose marker emits no compose warning",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker\nRUN echo hi\n",
+			setting:       composeExplicitOff,
+			enabled:       true,
+			source:        "Dockerfile marker",
+			composeSource: "config",
+			want:          []string{"docker: on (project Dockerfile marker)"},
+		},
+		{
+			name:          "explicit docker true plus compose marker enables both",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       dockerExplicitOn,
+			enabled:       true,
+			source:        "config",
+			compose:       true,
+			composeSource: "Dockerfile marker",
+			want:          []string{"docker-compose: on (project Dockerfile marker)"},
+		},
+		{
+			name:          "explicit compose true implies docker without marker",
+			project:       "FROM debian:trixie-slim\nRUN echo hi\n",
+			setting:       composeExplicitOn,
+			enabled:       true,
+			source:        "config",
+			compose:       true,
+			composeSource: "config",
+		},
+		{
+			name:    "earlier-stage compose marker ignored",
+			project: "FROM debian:trixie-slim AS x\n# agents-sandbox:docker-compose\nFROM debian:trixie-slim\nRUN echo hi\n",
+			setting: dockerOff,
+			want:    []string{earlierComposeWarn},
+		},
+		{
+			name:    "compose near miss warns once as a compose near miss",
+			project: "FROM debian:trixie-slim\n# Agents-Sandbox:docker-compose\nRUN echo hi\n",
+			setting: dockerOff,
+			want:    []string{nearMissComposeWarn},
+		},
+		{
+			name:    "heredoc compose marker is inert",
+			project: "FROM debian:trixie-slim\nCOPY <<EOF /tmp/example.Dockerfile\n# agents-sandbox:docker-compose\nEOF\nRUN echo hi\n",
+			setting: dockerOff,
+		},
+		{
+			name:    "continuation compose marker is inert",
+			project: "FROM debian:trixie-slim\nRUN echo hi \\\n# agents-sandbox:docker-compose\nRUN echo bye\n",
+			setting: dockerOff,
+		},
+		{
+			name:    "messages order capability lines then resolver warnings then per-line markers",
+			project: "FROM debian:trixie-slim AS build\n# agents-sandbox:docker-compose\nFROM debian:trixie-slim\n# agents-sandbox:docker\n# agents-sandbox:docker-compose\n# Agents-Sandbox:docker-compose\nRUN echo hi\n",
+			setting: options.DockerSetting{
+				Compose:         false,
+				ComposeExplicit: true,
+				ComposeSource:   "config",
+				Warnings:        []string{"warn-a", "warn-b"},
+			},
+			enabled:       true,
+			source:        "Dockerfile marker",
+			composeSource: "config",
+			want: []string{
+				"docker: on (project Dockerfile marker)",
+				"docker-compose: off (config); project Dockerfile asks for docker-compose",
+				"warn-a",
+				"warn-b",
+				earlierComposeWarn,
+				nearMissComposeWarn,
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := DiagnoseDockerfile([]byte(tc.project), tc.setting)
-			if got.Enabled != tc.enabled || got.Source != tc.source {
-				t.Errorf("Enabled/Source = %v/%q, want %v/%q", got.Enabled, got.Source, tc.enabled, tc.source)
+			if got.Enabled != tc.enabled || got.Source != tc.source ||
+				got.Compose != tc.compose || got.ComposeSource != tc.composeSource {
+				t.Errorf(
+					"Enabled/Source/Compose/ComposeSource = %v/%q/%v/%q, want %v/%q/%v/%q",
+					got.Enabled, got.Source, got.Compose, got.ComposeSource,
+					tc.enabled, tc.source, tc.compose, tc.composeSource,
+				)
 			}
 			if strings.Join(got.Messages, "|") != strings.Join(tc.want, "|") {
 				t.Errorf("Messages = %q, want %q", got.Messages, tc.want)
@@ -242,9 +503,11 @@ func TestNearMissDockerMarker(t *testing.T) {
 		want bool
 	}{
 		{name: "exact current marker", line: dockerMarker, want: false},
+		{name: "exact compose marker", line: dockerComposeMarker, want: false},
 		{name: "former dind marker", line: "# agents-sandbox:dind", want: true},
 		{name: "case variant", line: "# Agents-Sandbox:docker", want: true},
 		{name: "legacy case variant", line: "# agents-sandbox:DIND", want: true},
+		{name: "compose case variant is a compose near miss", line: "# Agents-Sandbox:docker-compose", want: false},
 		{name: "plain comment", line: "# just a comment", want: false},
 		{name: "not a comment", line: "RUN agents-sandbox:docker", want: false},
 		{name: "other namespace", line: "# other:docker", want: false},
@@ -254,6 +517,33 @@ func TestNearMissDockerMarker(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := nearMissDockerMarker(tc.line); got != tc.want {
 				t.Errorf("nearMissDockerMarker(%q) = %v, want %v", tc.line, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestNearMissDockerComposeMarker pins that a case variant of the Compose
+// marker is detected as a Compose near miss, while the exact markers and other
+// comments are not.
+func TestNearMissDockerComposeMarker(t *testing.T) {
+	cases := []struct {
+		name string
+		line string
+		want bool
+	}{
+		{name: "exact compose marker", line: dockerComposeMarker, want: false},
+		{name: "exact docker marker", line: dockerMarker, want: false},
+		{name: "case variant", line: "# Agents-Sandbox:docker-compose", want: true},
+		{name: "plain comment", line: "# just a comment", want: false},
+		{name: "not a comment", line: "RUN agents-sandbox:docker-compose", want: false},
+		{name: "other namespace", line: "# other:docker-compose", want: false},
+		{name: "namespace without compose", line: "# agents-sandbox:network", want: false},
+		{name: "dind marker is not compose", line: "# agents-sandbox:dind", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := nearMissDockerComposeMarker(tc.line); got != tc.want {
+				t.Errorf("nearMissDockerComposeMarker(%q) = %v, want %v", tc.line, got, tc.want)
 			}
 		})
 	}
@@ -322,9 +612,11 @@ func TestRenderDockerfileManagedComposition(t *testing.T) {
 		"ARG IDENTITY_PROJECT_DOCKERFILE_HASH",
 		"ARG IDENTITY_AGENT_VERSION",
 		"ARG IDENTITY_DOCKER",
+		"ARG IDENTITY_DOCKER_COMPOSE",
 		"LABEL org.agents-sandbox.identity.dockerfile-hash=$IDENTITY_PROJECT_DOCKERFILE_HASH",
 		"LABEL org.agents-sandbox.identity.agent-version=$IDENTITY_AGENT_VERSION",
 		"LABEL org.agents-sandbox.identity.docker=$IDENTITY_DOCKER",
+		"LABEL org.agents-sandbox.identity.docker-compose=$IDENTITY_DOCKER_COMPOSE",
 		"LABEL org.agents-sandbox.identity.user=$IDENTITY_USER",
 		"> /etc/agents-sandbox/agent-source",
 		"COPY --from=agents-sandbox-agent /opt/agents-sandbox /opt/agents-sandbox",
@@ -513,6 +805,7 @@ func TestRenderDockerfileStageOrder(t *testing.T) {
 		"FROM docker.io/library/debian:trixie-slim AS agents-sandbox-toolbase",
 		"FROM agents-sandbox-toolbase AS agents-sandbox-agent",
 		"FROM agents-sandbox-toolbase AS agents-sandbox-docker",
+		"FROM agents-sandbox-toolbase AS agents-sandbox-buildx",
 		"FROM docker.io/library/debian:trixie-slim AS agents-sandbox-base",
 		"FROM agents-sandbox-base AS agents-sandbox-runner",
 	}
@@ -1142,6 +1435,40 @@ func TestRenderDockerfileDockerMarkerInjection(t *testing.T) {
 	}
 }
 
+// TestRenderDockerfileComposeMarkerPositionsDockerBlock pins that a Compose
+// marker enables Docker and positions the docker block like a Docker marker;
+// when both marker lines appear, the first positions the block and later marker
+// lines stay inert comments.
+func TestRenderDockerfileComposeMarkerPositionsDockerBlock(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	project := []byte(
+		"FROM ubuntu:24.04\n" +
+			"RUN apt-get install -y iptables\n" +
+			"# agents-sandbox:docker-compose\n" +
+			"RUN echo post-compose\n" +
+			"# agents-sandbox:docker\n",
+	)
+	s := mustRender(t, a, project, dockerOff)
+	if !strings.Contains(s, " AS "+dockerStageAlias) {
+		t.Error("a compose marker must enable the docker stage")
+	}
+	prereqIdx := strings.Index(s, "RUN apt-get install -y iptables")
+	copyIdx := strings.Index(s, "COPY --from=agents-sandbox-docker")
+	tailIdx := strings.Index(s, "RUN echo post-compose")
+	if prereqIdx < 0 || copyIdx < 0 || tailIdx < 0 {
+		t.Fatalf("rendered Dockerfile missing expected markers; got:\n%s", s)
+	}
+	if prereqIdx >= copyIdx || copyIdx >= tailIdx {
+		t.Error("the docker copy must be injected at the first marker, after prerequisites and before the tail")
+	}
+	if !strings.Contains(s, "# agents-sandbox:docker\n") {
+		t.Error("a later marker line must remain a harmless comment")
+	}
+	if strings.Contains(s, "# agents-sandbox:docker-compose") {
+		t.Error("the first marker line must be replaced in the rendered Dockerfile")
+	}
+}
+
 func TestRenderDockerfileDockerMarkerAbsent(t *testing.T) {
 	a, _ := agent.Lookup("opencode")
 	project := []byte("FROM ubuntu:24.04\nRUN echo custom\n")
@@ -1153,10 +1480,418 @@ func TestRenderDockerfileDockerMarkerAbsent(t *testing.T) {
 	}
 }
 
+// TestRenderDockerfileBuildxStageAlwaysWithDocker pins that every
+// docker-enabled image carries the buildx tool stage, whether docker came from
+// a flag or a project marker, and that a docker-off image carries neither plugin
+// stage, binary, version, or plugin directory reference.
+func TestRenderDockerfileBuildxStageAlwaysWithDocker(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	for _, tc := range []struct {
+		name    string
+		project []byte
+		setting options.DockerSetting
+	}{
+		{"docker flag", nil, dockerOn},
+		{"docker marker", []byte("FROM debian:trixie-slim\n# agents-sandbox:docker\nRUN echo hi\n"), dockerOff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := mustRender(t, a, tc.project, tc.setting)
+			if !strings.Contains(s, "FROM "+toolbaseStageAlias+" AS "+buildxStageAlias) {
+				t.Errorf("render must emit FROM %s AS %s; got:\n%s", toolbaseStageAlias, buildxStageAlias, s)
+			}
+			stage := stageBlock(t, s, buildxStageAlias)
+			for _, want := range []string{
+				"ARG BUILDX_VERSION=" + buildxVersion,
+				`case "$(uname -m)" in`,
+				"x86_64) BUILDX_ARCH=amd64 ;;",
+				"aarch64) BUILDX_ARCH=arm64 ;;",
+				`*) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;;`,
+				`https://github.com/docker/buildx/releases/download/${BUILDX_VERSION}/buildx-${BUILDX_VERSION}.linux-${BUILDX_ARCH}`,
+				"-o " + buildxBinary,
+				"chmod +x " + buildxBinary,
+			} {
+				if !strings.Contains(stage, want) {
+					t.Errorf("buildx stage missing %q; got:\n%s", want, stage)
+				}
+			}
+		})
+	}
+
+	off := mustRender(t, a, []byte("FROM debian:trixie-slim\nRUN echo hi\n"), dockerOff)
+	for _, unwanted := range []string{
+		" AS " + buildxStageAlias, " AS " + composeStageAlias,
+		buildxVersion, composeVersion, buildxBinary, composeBinary, stagedPluginDir, pluginDir,
+	} {
+		if strings.Contains(off, unwanted) {
+			t.Errorf("docker-off render must not contain %q; got:\n%s", unwanted, off)
+		}
+	}
+}
+
+// TestRenderDockerfileComposeStageOptional pins that the Compose tool stage is
+// emitted only when effective Compose is on, from either the project marker or
+// an explicit setting, and that Docker-only images omit it.
+func TestRenderDockerfileComposeStageOptional(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	composeMarker := []byte("FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n")
+	composeExplicit := options.DockerSetting{Compose: true, ComposeExplicit: true}
+	for _, tc := range []struct {
+		name    string
+		project []byte
+		setting options.DockerSetting
+	}{
+		{"compose marker", composeMarker, dockerOff},
+		{"explicit compose", []byte("FROM debian:trixie-slim\nRUN echo hi\n"), composeExplicit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := mustRender(t, a, tc.project, tc.setting)
+			if !strings.Contains(s, "FROM "+toolbaseStageAlias+" AS "+composeStageAlias) {
+				t.Errorf("render must emit FROM %s AS %s; got:\n%s", toolbaseStageAlias, composeStageAlias, s)
+			}
+			stage := stageBlock(t, s, composeStageAlias)
+			for _, want := range []string{
+				"ARG COMPOSE_VERSION=" + composeVersion,
+				"x86_64|aarch64) ;;",
+				`*) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;;`,
+				`https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-linux-$(uname -m)`,
+				"-o " + composeBinary,
+				"chmod +x " + composeBinary,
+			} {
+				if !strings.Contains(stage, want) {
+					t.Errorf("compose stage missing %q; got:\n%s", want, stage)
+				}
+			}
+		})
+	}
+
+	dockerOnly := mustRender(t, a, []byte("FROM debian:trixie-slim\n# agents-sandbox:docker\nRUN echo hi\n"), dockerOff)
+	for _, unwanted := range []string{
+		" AS " + composeStageAlias, composeVersion, composeBinary, "docker compose version",
+	} {
+		if strings.Contains(dockerOnly, unwanted) {
+			t.Errorf("docker-only render must not contain %q; got:\n%s", unwanted, dockerOnly)
+		}
+	}
+}
+
+// TestRenderDockerfilePluginStageOrder pins the tool-stage order: the plugin
+// stages follow the docker stage on the shared tool base and precede the base
+// and runner stages, keeping node, agent, docker, buildx, and compose caches
+// independent.
+func TestRenderDockerfilePluginStageOrder(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	s := mustRender(t, a, nil, options.DockerSetting{Compose: true, ComposeExplicit: true})
+	order := []string{
+		"FROM docker.io/library/debian:trixie-slim AS " + toolbaseStageAlias,
+		"FROM " + toolbaseStageAlias + " AS " + agentStageAlias,
+		"FROM " + toolbaseStageAlias + " AS " + dockerStageAlias,
+		"FROM " + toolbaseStageAlias + " AS " + buildxStageAlias,
+		"FROM " + toolbaseStageAlias + " AS " + composeStageAlias,
+		"FROM docker.io/library/debian:trixie-slim AS " + baseStageAlias,
+		"FROM " + baseStageAlias + " AS " + runnerStageAlias,
+	}
+	prev := -1
+	for _, stage := range order {
+		idx := strings.Index(s, stage)
+		if idx < 0 {
+			t.Fatalf("rendered Dockerfile missing stage %q; got:\n%s", stage, s)
+		}
+		if idx < prev {
+			t.Errorf("stage %q out of order; got:\n%s", stage, s)
+		}
+		prev = idx
+	}
+}
+
+const isolatedPluginProbeConfig = `config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
+    export DOCKER_CONFIG="$config"; \
+    `
+
+// TestRenderDockerfilePluginMergeBlock pins the runner merge order (docker tree,
+// buildx binary, optional compose binary, dev probes before and after linking,
+// then adoption checks), the single-copy invariant, and the probe/no-overwrite
+// rules.
+func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	final := finalStage(t, mustRender(t, a, nil, options.DockerSetting{Compose: true, ComposeExplicit: true}))
+	buildxMarker := "/tmp/agents-sandbox-plugin-buildx-probe-ok"
+	composeMarker := "/tmp/agents-sandbox-plugin-compose-probe-ok"
+	for _, want := range []string{
+		"COPY --from=" + dockerStageAlias + " " + toolDir + " " + toolDir,
+		"COPY --from=" + buildxStageAlias + " " + buildxBinary + " " + buildxBinary,
+		"COPY --from=" + composeStageAlias + " " + composeBinary + " " + composeBinary,
+		"install -d " + pluginDir,
+		"USER dev\nRUN set -e; " + isolatedPluginProbeConfig + "if docker buildx version >/dev/null 2>&1; then : > " + buildxMarker + "; fi",
+		"if docker compose version >/dev/null 2>&1; then : > " + composeMarker + "; fi",
+		"if [ -e " + buildxMarker + " ]; then \\\n      rm -f " + buildxMarker + ";",
+		"if [ -e " + composeMarker + " ]; then \\\n      rm -f " + composeMarker + ";",
+		"if [ -e " + pluginDir + "/docker-buildx ] || [ -L " + pluginDir + "/docker-buildx ]; then",
+		"if [ -e " + pluginDir + "/docker-compose ] || [ -L " + pluginDir + "/docker-compose ]; then",
+		"ln -s " + buildxBinary + " " + pluginDir + "/docker-buildx",
+		"ln -s " + composeBinary + " " + pluginDir + "/docker-compose",
+		"pre-existing docker buildx plugin is not working: " + pluginDir + "/docker-buildx",
+		"pre-existing docker compose plugin is not working: " + pluginDir + "/docker-compose",
+		"USER dev\nRUN set -e; " + isolatedPluginProbeConfig + "docker buildx version >/dev/null 2>&1 ||",
+		"docker buildx plugin is unavailable after linking " + pluginDir + "/docker-buildx",
+		"docker compose plugin is unavailable after linking " + pluginDir + "/docker-compose",
+	} {
+		if !strings.Contains(final, want) {
+			t.Errorf("final stage missing %q; got:\n%s", want, final)
+		}
+	}
+	if strings.Contains(final, "mv ") {
+		t.Errorf("plugin binaries must be linked in place, never moved across layers; got:\n%s", final)
+	}
+
+	dockerCopy := strings.Index(final, "COPY --from="+dockerStageAlias)
+	buildxCopy := strings.Index(final, "COPY --from="+buildxStageAlias)
+	composeCopy := strings.Index(final, "COPY --from="+composeStageAlias)
+	initialProbeIdx := strings.Index(
+		final,
+		"USER dev\nRUN set -e; "+isolatedPluginProbeConfig+"if docker buildx version",
+	)
+	linkIdx := strings.Index(final, "if [ -e "+buildxMarker+" ]; then")
+	postProbeIdx := strings.Index(final, "USER dev\nRUN set -e; "+isolatedPluginProbeConfig+"docker buildx version")
+	adoptIdx := strings.Index(final, "> /etc/agents-sandbox/docker-source")
+	if dockerCopy < 0 || buildxCopy < 0 || composeCopy < 0 ||
+		initialProbeIdx < 0 || linkIdx < 0 || postProbeIdx < 0 || adoptIdx < 0 {
+		t.Fatalf("final stage missing expected merge/probe/link/adopt markers; got:\n%s", final)
+	}
+	if dockerCopy >= buildxCopy || buildxCopy >= composeCopy ||
+		composeCopy >= initialProbeIdx || initialProbeIdx >= linkIdx ||
+		linkIdx >= postProbeIdx || postProbeIdx >= adoptIdx {
+		t.Errorf("merge/probe/link/adopt order is wrong; got:\n%s", final)
+	}
+	if got := strings.Count(final, "docker buildx version >/dev/null 2>&1"); got != 2 {
+		t.Errorf("buildx must be probed as dev once before and once after linking, got %d; got:\n%s", got, final)
+	}
+	if got := strings.Count(final, "docker compose version >/dev/null 2>&1"); got != 2 {
+		t.Errorf("compose must be probed as dev once before and once after linking, got %d; got:\n%s", got, final)
+	}
+
+	if got := strings.Count(final, "COPY --from="+buildxStageAlias); got != 1 {
+		t.Errorf("buildx binary must be copied once, got %d COPY lines; got:\n%s", got, final)
+	}
+	if got := strings.Count(final, "COPY --from="+composeStageAlias); got != 1 {
+		t.Errorf("compose binary must be copied once, got %d COPY lines; got:\n%s", got, final)
+	}
+	for line := range strings.SplitSeq(final, "\n") {
+		if !strings.HasPrefix(line, "COPY ") {
+			continue
+		}
+		if strings.Contains(line, pluginDir) {
+			t.Errorf("plugin directory must be linked, not copied: %q", line)
+		}
+		fields := strings.Fields(line)
+		if dest := fields[len(fields)-1]; dest == toolBin+"/docker-buildx" || dest == toolBin+"/docker-compose" {
+			t.Errorf("bundled plugin binary must not overwrite a base toolBin target: %q", line)
+		}
+	}
+}
+
+// TestRenderDockerfilePluginMergeBlockWithoutCompose pins that a Docker-only
+// image links buildx only and carries no Compose copy, probe, or symlink.
+func TestRenderDockerfilePluginMergeBlockWithoutCompose(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	final := finalStage(t, mustRender(t, a, nil, dockerOn))
+	for _, want := range []string{
+		"COPY --from=" + buildxStageAlias + " " + buildxBinary + " " + buildxBinary,
+		"USER dev\nRUN set -e; " + isolatedPluginProbeConfig + "if docker buildx version >/dev/null 2>&1",
+		"USER dev\nRUN set -e; " + isolatedPluginProbeConfig + "docker buildx version >/dev/null 2>&1 ||",
+		"ln -s " + buildxBinary + " " + pluginDir + "/docker-buildx",
+	} {
+		if !strings.Contains(final, want) {
+			t.Errorf("final stage missing %q; got:\n%s", want, final)
+		}
+	}
+	for _, unwanted := range []string{
+		composeStageAlias, composeBinary, "docker compose version", pluginDir + "/docker-compose",
+	} {
+		if strings.Contains(final, unwanted) {
+			t.Errorf("docker-only final stage must not contain %q; got:\n%s", unwanted, final)
+		}
+	}
+}
+
+// TestRenderDockerfilePluginLinkPreservesBaseTargets pins that the bundled
+// plugin binaries live only at their stable path, never in the base-visible
+// toolBin, and that the root link step symlinks directly to that stable path
+// only when the pre-link dev probe failed.
+func TestRenderDockerfilePluginLinkPreservesBaseTargets(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	final := finalStage(t, mustRender(t, a, nil, options.DockerSetting{Compose: true, ComposeExplicit: true}))
+	for _, plugin := range []struct {
+		name   string
+		binary string
+		marker string
+	}{
+		{"docker-buildx", buildxBinary, pluginProbeMarker("buildx")},
+		{"docker-compose", composeBinary, pluginProbeMarker("compose")},
+	} {
+		preserveIdx := strings.Index(final, "if [ -e "+plugin.marker+" ]; then")
+		linkIdx := strings.Index(final, "ln -s "+plugin.binary+" "+pluginDir+"/"+plugin.name+";")
+		if preserveIdx < 0 || linkIdx < 0 {
+			t.Fatalf("final stage missing preserve/link step for %s; got:\n%s", plugin.name, final)
+		}
+		if preserveIdx >= linkIdx {
+			t.Errorf("link of %s must only run in the failed-probe branch; got:\n%s", plugin.name, final)
+		}
+		preserveBranch := final[preserveIdx:linkIdx]
+		if !strings.Contains(preserveBranch, "rm -f "+plugin.marker+";") {
+			t.Errorf(
+				"preserve branch for %s must remove only the probe marker; got:\n%s",
+				plugin.name,
+				preserveBranch,
+			)
+		}
+		if strings.Contains(final, "mv -f "+plugin.binary) ||
+			strings.Contains(final, "rm -f "+plugin.marker+" "+plugin.binary) {
+			t.Errorf(
+				"bundled plugin %s must stay at its stable path and be linked in place; got:\n%s",
+				plugin.name,
+				final,
+			)
+		}
+		for line := range strings.SplitSeq(final, "\n") {
+			if strings.HasPrefix(line, "COPY ") && strings.HasSuffix(line, " "+toolBin+"/"+plugin.name) {
+				t.Errorf("COPY must not target the base plugin path: %q", line)
+			}
+		}
+	}
+}
+
+// TestDockerPluginLinkBlockExact pins the exact generated plugin-link shell
+// block, including the combined probe scripts, separators, root/user resets,
+// marker cleanup, link targets, and trailing newline.
+func TestDockerPluginLinkBlockExact(t *testing.T) {
+	buildxMarker := pluginProbeMarker("buildx")
+	composeMarker := pluginProbeMarker("compose")
+
+	wantCompose := fmt.Sprintf(`USER root
+RUN set -e; install -d %[1]s; rm -f %[2]s %[3]s
+USER dev
+RUN set -e; config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
+    export DOCKER_CONFIG="$config"; \
+    if docker buildx version >/dev/null 2>&1; then : > %[2]s; fi; \
+    if docker compose version >/dev/null 2>&1; then : > %[3]s; fi
+USER root
+RUN set -e; \
+    if [ -e %[2]s ]; then \
+      rm -f %[2]s; \
+    else \
+      if [ -e %[1]s/docker-buildx ] || [ -L %[1]s/docker-buildx ]; then \
+        echo "error: pre-existing docker buildx plugin is not working: %[1]s/docker-buildx" >&2; exit 1; \
+      fi; \
+      ln -s %[4]s %[1]s/docker-buildx; \
+    fi; \
+    if [ -e %[3]s ]; then \
+      rm -f %[3]s; \
+    else \
+      if [ -e %[1]s/docker-compose ] || [ -L %[1]s/docker-compose ]; then \
+        echo "error: pre-existing docker compose plugin is not working: %[1]s/docker-compose" >&2; exit 1; \
+      fi; \
+      ln -s %[5]s %[1]s/docker-compose; \
+    fi
+USER dev
+RUN set -e; config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
+    export DOCKER_CONFIG="$config"; \
+    docker buildx version >/dev/null 2>&1 || \
+      { echo "error: docker buildx plugin is unavailable after linking %[1]s/docker-buildx" >&2; exit 1; }; \
+    docker compose version >/dev/null 2>&1 || \
+      { echo "error: docker compose plugin is unavailable after linking %[1]s/docker-compose" >&2; exit 1; }
+`, pluginDir, buildxMarker, composeMarker, buildxBinary, composeBinary)
+	if got := dockerPluginLinkBlock(true); got != wantCompose {
+		t.Errorf("dockerPluginLinkBlock(true) =\n%q\nwant:\n%q", got, wantCompose)
+	}
+
+	wantDockerOnly := fmt.Sprintf(`USER root
+RUN set -e; install -d %[1]s; rm -f %[2]s
+USER dev
+RUN set -e; config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
+    export DOCKER_CONFIG="$config"; \
+    if docker buildx version >/dev/null 2>&1; then : > %[2]s; fi
+USER root
+RUN set -e; \
+    if [ -e %[2]s ]; then \
+      rm -f %[2]s; \
+    else \
+      if [ -e %[1]s/docker-buildx ] || [ -L %[1]s/docker-buildx ]; then \
+        echo "error: pre-existing docker buildx plugin is not working: %[1]s/docker-buildx" >&2; exit 1; \
+      fi; \
+      ln -s %[3]s %[1]s/docker-buildx; \
+    fi
+USER dev
+RUN set -e; config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
+    export DOCKER_CONFIG="$config"; \
+    docker buildx version >/dev/null 2>&1 || \
+      { echo "error: docker buildx plugin is unavailable after linking %[1]s/docker-buildx" >&2; exit 1; }
+`, pluginDir, buildxMarker, buildxBinary)
+	if got := dockerPluginLinkBlock(false); got != wantDockerOnly {
+		t.Errorf("dockerPluginLinkBlock(false) =\n%q\nwant:\n%q", got, wantDockerOnly)
+	}
+}
+
+// TestRenderDockerfileComposeMarkerPositionsCombinedBlock pins that the first
+// recognized marker positions the combined docker/buildx/compose merge block and
+// leaves later marker lines as inert comments.
+func TestRenderDockerfileComposeMarkerPositionsCombinedBlock(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	for _, tc := range []struct {
+		name         string
+		project      string
+		wantInert    string
+		wantReplaced string
+	}{
+		{
+			name: "compose marker first",
+			project: "FROM ubuntu:24.04\n" +
+				"RUN apt-get install -y iptables\n" +
+				"# agents-sandbox:docker-compose\n" +
+				"RUN echo after-first\n" +
+				"# agents-sandbox:docker\n",
+			wantInert:    "# agents-sandbox:docker\n",
+			wantReplaced: "# agents-sandbox:docker-compose",
+		},
+		{
+			name: "docker marker first",
+			project: "FROM ubuntu:24.04\n" +
+				"RUN apt-get install -y iptables\n" +
+				"# agents-sandbox:docker\n" +
+				"RUN echo after-first\n" +
+				"# agents-sandbox:docker-compose\n",
+			wantInert:    "# agents-sandbox:docker-compose\n",
+			wantReplaced: "# agents-sandbox:docker\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := mustRender(t, a, []byte(tc.project), dockerOff)
+			prereqIdx := strings.Index(s, "RUN apt-get install -y iptables")
+			buildxCopyIdx := strings.Index(s, "COPY --from="+buildxStageAlias)
+			composeCopyIdx := strings.Index(s, "COPY --from="+composeStageAlias)
+			linkIdx := strings.Index(s, "install -d "+pluginDir)
+			tailIdx := strings.Index(s, "RUN echo after-first")
+			if prereqIdx < 0 || buildxCopyIdx < 0 || composeCopyIdx < 0 || linkIdx < 0 || tailIdx < 0 {
+				t.Fatalf("rendered Dockerfile missing expected markers; got:\n%s", s)
+			}
+			if prereqIdx >= buildxCopyIdx || buildxCopyIdx >= composeCopyIdx ||
+				composeCopyIdx >= linkIdx || linkIdx >= tailIdx {
+				t.Errorf("combined block must be injected at the first marker; got:\n%s", s)
+			}
+			if !strings.Contains(s, tc.wantInert) {
+				t.Errorf("a later marker must remain a harmless comment (%q); got:\n%s", tc.wantInert, s)
+			}
+			if strings.Contains(s, tc.wantReplaced) {
+				t.Errorf("the first marker must be replaced (%q); got:\n%s", tc.wantReplaced, s)
+			}
+		})
+	}
+}
+
 func TestRenderDockerfileReservedAliasCollision(t *testing.T) {
 	a, _ := agent.Lookup("opencode")
 	for _, alias := range []string{
-		baseStageAlias, toolbaseStageAlias, nodeStageAlias, agentStageAlias, dockerStageAlias, runnerStageAlias,
+		baseStageAlias, toolbaseStageAlias, nodeStageAlias, agentStageAlias, dockerStageAlias,
+		buildxStageAlias, composeStageAlias, runnerStageAlias,
 	} {
 		project := []byte("FROM ubuntu:24.04 AS " + alias + "\nRUN echo hi\n")
 		if _, err := RenderDockerfile(a, testAgentVersion, project, dockerOff); err == nil {
@@ -1661,11 +2396,11 @@ func TestCustomBaseStageReusesDeclaredAlias(t *testing.T) {
 }
 
 func TestInjectDockerBlockMarkerWithoutTrailingNewline(t *testing.T) {
-	got, injected := injectDockerBlockForTest("RUN prereq\n# agents-sandbox:docker", true)
+	got, injected := injectDockerBlockForTest("RUN prereq\n# agents-sandbox:docker", true, false)
 	if !injected {
 		t.Fatal("expected injection at the docker marker")
 	}
-	want := "RUN prereq\n" + dockerMergeBlock()
+	want := "RUN prereq\n" + dockerMergeBlock(false)
 	if got != want {
 		t.Errorf("injectDockerBlock = %q, want %q", got, want)
 	}
@@ -1673,11 +2408,11 @@ func TestInjectDockerBlockMarkerWithoutTrailingNewline(t *testing.T) {
 
 func TestInjectDockerBlockAtMarker(t *testing.T) {
 	body := "RUN install-prereqs\n# agents-sandbox:docker\nRUN configure\n"
-	got, injected := injectDockerBlockForTest(body, true)
+	got, injected := injectDockerBlockForTest(body, true, false)
 	if !injected {
 		t.Fatal("expected injection at the marker")
 	}
-	want := "RUN install-prereqs\n" + dockerMergeBlock() + "RUN configure\n"
+	want := "RUN install-prereqs\n" + dockerMergeBlock(false) + "RUN configure\n"
 	if got != want {
 		t.Errorf("injectDockerBlock = %q, want %q", got, want)
 	}
@@ -1688,11 +2423,11 @@ func TestInjectDockerBlockAtMarker(t *testing.T) {
 // below zero (a concrete sentinel, not "the first line").
 func TestInjectDockerBlockAtFirstBodyLine(t *testing.T) {
 	body := "# agents-sandbox:docker\nRUN configure\n"
-	got, injected := injectDockerBlockForTest(body, true)
+	got, injected := injectDockerBlockForTest(body, true, false)
 	if !injected {
 		t.Fatal("expected injection at a marker that is the first body line")
 	}
-	want := dockerMergeBlock() + "RUN configure\n"
+	want := dockerMergeBlock(false) + "RUN configure\n"
 	if got != want {
 		t.Errorf("injectDockerBlock = %q, want %q", got, want)
 	}
@@ -1702,14 +2437,14 @@ func TestInjectDockerBlockAtFirstBodyLine(t *testing.T) {
 // does not inject when docker is disabled: the body must be returned untouched.
 func TestInjectDockerBlockDisabledWithMarkerLeavesBody(t *testing.T) {
 	body := "RUN install-prereqs\n# agents-sandbox:docker\nRUN configure\n"
-	got, injected := injectDockerBlockForTest(body, false)
+	got, injected := injectDockerBlockForTest(body, false, false)
 	if injected || got != body {
 		t.Errorf("injectDockerBlock = %q (injected=%v), want the body unchanged", got, injected)
 	}
 }
 
 func TestInjectDockerBlockAppendsWithoutMarker(t *testing.T) {
-	got, injected := injectDockerBlockForTest("RUN install-prereqs\n", true)
+	got, injected := injectDockerBlockForTest("RUN install-prereqs\n", true, false)
 	if injected {
 		t.Error("expected append, not marker injection")
 	}
@@ -1723,7 +2458,7 @@ func TestInjectDockerBlockAppendsWithoutMarker(t *testing.T) {
 // instead of overwriting the copied file.
 func TestInjectDockerBlockSkipsHeredocMarker(t *testing.T) {
 	body := "COPY <<EOF /tmp/example.Dockerfile\n# agents-sandbox:docker\nEOF\n"
-	got, injected := injectDockerBlockForTest(body, true)
+	got, injected := injectDockerBlockForTest(body, true, false)
 	if injected {
 		t.Error("a marker inside a heredoc body must not be an injection point")
 	}
@@ -1733,9 +2468,34 @@ func TestInjectDockerBlockSkipsHeredocMarker(t *testing.T) {
 }
 
 func TestInjectDockerBlockNoopWhenDisabled(t *testing.T) {
-	got, injected := injectDockerBlockForTest("RUN x\n", false)
+	got, injected := injectDockerBlockForTest("RUN x\n", false, false)
 	if injected || got != "RUN x\n" {
 		t.Errorf("injectDockerBlock = %q (injected=%v), want unchanged", got, injected)
+	}
+}
+
+func TestInjectDockerBlockWithCompose(t *testing.T) {
+	body := "RUN prereq\n# agents-sandbox:docker-compose\nRUN configure\n"
+	got, injected := injectDockerBlockForTest(body, true, true)
+	if !injected {
+		t.Fatal("expected injection at the compose marker")
+	}
+	want := "RUN prereq\n" + dockerMergeBlock(true) + "RUN configure\n"
+	if got != want {
+		t.Errorf("injectDockerBlock = %q, want %q", got, want)
+	}
+	if !strings.Contains(got, pluginDir+"/docker-compose") {
+		t.Errorf("compose-enabled injection must link docker-compose; got:\n%s", got)
+	}
+}
+
+// TestInjectDockerBlockDisabledComposeIgnoresCompose pins that Compose cannot
+// inject a block without Docker, even when its flag is set.
+func TestInjectDockerBlockDisabledComposeIgnoresCompose(t *testing.T) {
+	body := "RUN prereq\n# agents-sandbox:docker-compose\nRUN configure\n"
+	got, injected := injectDockerBlockForTest(body, false, true)
+	if injected || got != body {
+		t.Errorf("injectDockerBlock = %q (injected=%v), want the body unchanged", got, injected)
 	}
 }
 
@@ -1871,10 +2631,11 @@ func TestReadProjectDockerfileWithoutProjectLayerReadsNothing(t *testing.T) {
 // injectDockerBlockForTest is the body-level convenience the injection tests
 // use: it lexes the body with the same shared walk parseProjectDockerfile uses
 // and finds the first top-level marker, then injects.
-func injectDockerBlockForTest(body string, docker bool) (string, bool) {
+func injectDockerBlockForTest(body string, docker, compose bool) (string, bool) {
 	lines := dockerfileLines([]byte(body))
 	_, topLevelLines := dockerfileLineIndices(lines)
-	return injectDockerBlock(lines, firstMarkerIndex(lines, topLevelLines, 0), docker)
+	firstAt, _, _ := finalStageMarkers(lines, topLevelLines, 0)
+	return injectDockerBlock(lines, firstAt, docker, compose)
 }
 
 var runnerStageFromLine = regexp.MustCompile(`(?m)^FROM \S+ AS ` + regexp.QuoteMeta(runnerStageAlias) + `$`)

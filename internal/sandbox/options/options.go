@@ -14,14 +14,23 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 )
 
-// DockerSetting is the resolved docker capability: whether the Docker engine
-// is on, and whether that value came from an explicit config/flag/env setting
-// (and therefore overrides any project-Dockerfile content signal). Enablement
-// consults Enabled only when Explicit is true; without an explicit source the
-// project Dockerfile's content signals decide.
+// DockerSetting is the resolved docker and docker-compose capabilities: whether
+// each is on, whether that value came from an explicit config/flag/env setting
+// (and therefore overrides any project-Dockerfile content signal), and which
+// source supplied it. Enablement consults Enabled/Compose only when the matching
+// Explicit field is true; without an explicit source the project Dockerfile's
+// content signals decide. Effective Compose on always implies effective Docker
+// on, and explicit Compose true overrides explicit Docker false.
 type DockerSetting struct {
 	Enabled  bool
 	Explicit bool
+	Source   string // "", "flag", "env", "config"
+	Compose  bool
+	// ComposeExplicit reports whether Compose came from an explicit setting.
+	ComposeExplicit bool
+	ComposeSource   string // "", "flag", "env", "config"
+	// Warnings holds deterministic explicit-source divergence warnings.
+	Warnings []string
 }
 
 // RunOptions controls sandbox lifecycle and configuration.

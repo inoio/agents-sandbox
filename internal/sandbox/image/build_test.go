@@ -25,6 +25,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
+	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
@@ -716,7 +717,7 @@ func TestEnsureImageVerboseNamesChangedInputs(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	withMockAgentVersion(t, "2.0.0")
 	a := agentOpencode(t)
-	oldLabels := identityLabels(computeImageIdentity(nil, "1.0.0", false))
+	oldLabels := identityLabels(computeImageIdentity(nil, "1.0.0", false, false))
 	oldLabels[dockerfileIDLabelKey] = "stale"
 	built := false
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
@@ -1300,6 +1301,187 @@ func TestBuildRequestKeepsRawAndEffectiveDockerApart(t *testing.T) {
 	if got := args[dockerArg]; got == nil || *got != "true" {
 		t.Errorf("IDENTITY_DOCKER = %v, want %q", got, "true")
 	}
+}
+
+// TestBuildRequestComposeMarkerWithoutRawComposeFlag pins the same divergence for
+// Compose and the plugin versions: a Compose marker in the project Dockerfile
+// enables effective Docker and Compose but leaves the raw setting off, so
+// COMPOSE_VERSION, BUILDX_VERSION, and DOCKER_VERSION are absent and the rendered
+// stage ARG defaults stay authoritative.
+func TestBuildRequestComposeMarkerWithoutRawComposeFlag(t *testing.T) {
+	project := []byte("FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n")
+	plan, err := renderBuildPlan(agentOpencode(t), parseProjectDockerfile(project), dockerOff, "1.2.3", "1.2.3")
+	if err != nil {
+		t.Fatalf("renderBuildPlan: %v", err)
+	}
+	if plan.identity.Docker != "true" || plan.identity.Compose != "true" {
+		t.Fatalf("identity Docker/Compose = %q/%q, want true/true", plan.identity.Docker, plan.identity.Compose)
+	}
+
+	args := userBuildArgs(1000, 1000, agentOpencode(t).ImageSpec(), buildRequest{plan: plan, docker: dockerOff}, nil)
+
+	for _, name := range []string{"DOCKER_VERSION", "BUILDX_VERSION", "COMPOSE_VERSION"} {
+		if v := args[name]; v != nil {
+			t.Errorf("%s = %q, want absent for the raw off setting", name, *v)
+		}
+	}
+	if got := args[dockerArg]; got == nil || *got != "true" {
+		t.Errorf("IDENTITY_DOCKER = %v, want %q", got, "true")
+	}
+	if got := args[composeArg]; got == nil || *got != "true" {
+		t.Errorf("IDENTITY_DOCKER_COMPOSE = %v, want %q", got, "true")
+	}
+}
+
+// TestRenderBuildPlanRecordsEffectiveCapabilities pins that the plan identity
+// carries the effective Docker and Compose values, including Docker off and
+// Compose off together.
+func TestRenderBuildPlanRecordsEffectiveCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		project     []byte
+		setting     options.DockerSetting
+		wantDocker  string
+		wantCompose string
+	}{
+		{
+			name:        "docker off compose off",
+			project:     nil,
+			setting:     dockerOff,
+			wantDocker:  "false",
+			wantCompose: "false",
+		},
+		{
+			name:        "docker on compose off",
+			project:     nil,
+			setting:     dockerOn,
+			wantDocker:  "true",
+			wantCompose: "false",
+		},
+		{
+			name:        "compose marker",
+			project:     []byte("FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n"),
+			setting:     dockerOff,
+			wantDocker:  "true",
+			wantCompose: "true",
+		},
+		{
+			name:        "explicit compose on",
+			project:     nil,
+			setting:     options.DockerSetting{Compose: true, ComposeExplicit: true},
+			wantDocker:  "true",
+			wantCompose: "true",
+		},
+		{
+			name:        "explicit compose on overrides docker off",
+			project:     nil,
+			setting:     options.DockerSetting{Enabled: false, Explicit: true, Compose: true, ComposeExplicit: true},
+			wantDocker:  "true",
+			wantCompose: "true",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, err := renderBuildPlan(
+				agentOpencode(t), parseProjectDockerfile(tc.project), tc.setting, testAgentVersion, testAgentVersion,
+			)
+			if err != nil {
+				t.Fatalf("renderBuildPlan: %v", err)
+			}
+			if plan.identity.Docker != tc.wantDocker || plan.identity.Compose != tc.wantCompose {
+				t.Errorf(
+					"identity Docker/Compose = %q/%q, want %q/%q",
+					plan.identity.Docker, plan.identity.Compose, tc.wantDocker, tc.wantCompose,
+				)
+			}
+		})
+	}
+}
+
+// TestEnsureImageAutoBuildsOnPluginRenderChange pins that an existing image
+// whose dockerfile-id predates the plugin stages, or was built with a different
+// plugin pin, is rebuilt automatically by EnsureImage.
+func TestEnsureImageAutoBuildsOnPluginRenderChange(t *testing.T) {
+	a := agentOpencode(t)
+	rendered := renderBytes(t, a, nil, dockerOn)
+	oldPin := []byte(strings.Replace(
+		string(rendered), "ARG BUILDX_VERSION="+buildxVersion, "ARG BUILDX_VERSION=v0.0.1", 1,
+	))
+	if string(oldPin) == string(rendered) {
+		t.Fatal("test setup: buildx pin ARG not found in rendered Dockerfile")
+	}
+	withoutBuildx := removeStage(rendered, buildxStageAlias)
+	if string(withoutBuildx) == string(rendered) {
+		t.Fatal("test setup: buildx stage not found in rendered Dockerfile")
+	}
+	for _, tc := range []struct {
+		name  string
+		bytes []byte
+	}{
+		{"plugin pin changed", oldPin},
+		{"plugin stage absent", withoutBuildx},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			withMockAgentVersion(t, testAgentVersion)
+			built := false
+			runnerWithStaleRenderMock(t, tc.bytes, &built)
+			if _, err := EnsureImage(
+				context.Background(),
+				docker.Get(),
+				configpaths.Get(),
+				a,
+				"proj",
+				nil,
+				BuildOptions{Docker: dockerOn},
+				&termiotest.Mock{},
+			); err != nil {
+				t.Fatalf("EnsureImage: %v", err)
+			}
+			if !built {
+				t.Error(
+					"expected a rebuild when the recorded dockerfile-id was rendered with another plugin set or pin",
+				)
+			}
+		})
+	}
+}
+
+// removeStage drops one tool stage block from rendered so a test can simulate
+// an image rendered before the stage existed.
+func removeStage(rendered []byte, alias string) []byte {
+	s := string(rendered)
+	header := "FROM " + toolbaseStageAlias + " AS " + alias + "\n"
+	before, rest, found := strings.Cut(s, header)
+	if !found {
+		return rendered
+	}
+	_, nextStage, found := strings.Cut(rest, "FROM ")
+	if !found {
+		return rendered
+	}
+	return []byte(before + "FROM " + nextStage)
+}
+
+func runnerWithStaleRenderMock(t *testing.T, staleRendered []byte, built *bool) {
+	t.Helper()
+	labels := map[string]string{
+		dockerfileIDLabelKey: computeDockerfileID(staleRendered, testAgentVersion),
+	}
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == "debian:trixie-slim" {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			return client.ImageInspectResult{
+				ID:     "sha256:existing",
+				Config: &dockerspec.DockerOCIImageConfig{Labels: labels},
+			}, nil
+		},
+		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			*built = true
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+	})
 }
 
 func TestBuildLoadsTheEnsuredImageIntoMicrosandbox(t *testing.T) {

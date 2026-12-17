@@ -369,3 +369,21 @@ func TestLayerSetsReadsOneFileNormalised(t *testing.T) {
 	require.False(t, LayerSets(unreadable, "agents.codex.network.profile"))
 	require.False(t, LayerSets(t.TempDir(), "agents.codex.network.profile"))
 }
+
+// TestLayerAgentNamesSkipsUnsetKeys pins that a known agent key present in the
+// layer's flattened key set but holding null is not treated as a configured
+// agent, while a sibling agent with a set key is still returned.
+func TestLayerAgentNamesSkipsUnsetKeys(t *testing.T) {
+	layer := normalisedLayer(map[string]any{
+		KeyAgents: map[string]any{
+			"codex": map[string]any{"network": map[string]any{"profile": nil}},
+			"pi":    agentLock("none"),
+		},
+	})
+	require.Contains(t, layer.AllKeys(), "agents.codex.network.profile")
+	require.False(t, layer.IsSet("agents.codex.network.profile"))
+
+	names := layerAgentNames(layer)
+	require.NotContains(t, names, "codex")
+	require.Contains(t, names, "pi")
+}

@@ -661,6 +661,35 @@ func buildDockerfileTagOutput(
 	lines *[]string,
 ) {
 	t.Helper()
+	setting := dockerOff
+	if dockerEnabled {
+		setting = dockerOn
+	}
+	buildDockerfileTagSettingOutput(t, a, dockerfile, agentVersion, setting, tag, lines)
+}
+
+func buildDockerfileTagSetting(
+	t *testing.T,
+	a agent.Agent,
+	dockerfile []byte,
+	agentVersion string,
+	dockerSetting options.DockerSetting,
+	tag string,
+) {
+	t.Helper()
+	buildDockerfileTagSettingOutput(t, a, dockerfile, agentVersion, dockerSetting, tag, nil)
+}
+
+func buildDockerfileTagSettingOutput(
+	t *testing.T,
+	a agent.Agent,
+	dockerfile []byte,
+	agentVersion string,
+	dockerSetting options.DockerSetting,
+	tag string,
+	lines *[]string,
+) {
+	t.Helper()
 
 	ctx := context.Background()
 	if _, err := docker.Get().Ping(ctx, client.PingOptions{}); err != nil {
@@ -678,9 +707,7 @@ func buildDockerfileTagOutput(
 	req.plan.rendered, req.plan.dockerfileID = withTestImageLabel(req.plan.rendered, agentVersion)
 	req.buildCACertificates = integrationBuildCACertificates(t)
 	req.cacheFrom, req.cacheTo = imageCacheEnv(sanitizeTag(tag))
-	if dockerEnabled {
-		req.docker = options.DockerSetting{Enabled: true, Explicit: true}
-	}
+	req.docker = dockerSetting
 	if err := buildImage(
 		ctx,
 		docker.Get(),
@@ -932,6 +959,451 @@ func TestRenderDockerfileTrustHelperRunsInImage(t *testing.T) {
 	}
 	if !strings.Contains(string(license), "Apache License") {
 		t.Errorf("installed license at %s is not the vendored Apache-2.0 text:\n%s", trustHelperLicenseDest, license)
+	}
+}
+
+// TestRenderDockerfileDockerPlugins builds real runner images across the Docker
+// and Compose capability states and asserts the in-image plugin contract: buildx
+// works and plain `docker build` uses BuildKit without the legacy-builder
+// deprecation warning, Compose is installed and importable only when enabled,
+// each shipped binary is reached through one plugin-directory symlink, and a
+// Docker-disabled image carries no plugin stage, binary, or symlink.
+//
+//nolint:tparallel // mutates the process-global docker.Get; sibling tests must not overlap
+func TestRenderDockerfileDockerPlugins(t *testing.T) {
+	origGet := docker.Get
+	docker.Get = docker.RealClient
+	t.Cleanup(func() { docker.Get = origGet })
+
+	a := agentOpencode(t)
+	version := integrationAgentVersion(t, a)
+	composeOn := options.DockerSetting{Enabled: true, Explicit: true, Compose: true, ComposeExplicit: true}
+
+	cases := []struct {
+		name        string
+		project     []byte
+		docker      options.DockerSetting
+		wantDocker  bool
+		wantCompose bool
+	}{
+		{"docker-only", nil, dockerOn, true, false},
+		{"compose-enabled", nil, composeOn, true, true},
+		{
+			"compose-marker",
+			[]byte("FROM agents-sandbox/runner-base:latest\n# agents-sandbox:docker-compose\nRUN echo compose\n"),
+			dockerOff, true, true,
+		},
+		{"docker-disabled", nil, dockerOff, false, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tag := "agents-sandbox/it-plugins-" + tc.name
+			t.Cleanup(func() { removeTestImage(tag) })
+
+			rendered := renderBytesVersion(t, a, version, tc.project, tc.docker)
+			buildDockerfileTagSetting(t, a, rendered, version, tc.docker, tag)
+
+			if !tc.wantDocker {
+				requireRenderedOmitsPluginStages(t, rendered)
+				requireImagePluginAbsent(t, tag, buildxBinary, pluginDir+"/docker-buildx")
+				requireImagePluginAbsent(t, tag, composeBinary, pluginDir+"/docker-compose")
+				if out, err := dockerRunOutput(t, tag, "docker", "buildx", "version"); err == nil {
+					t.Fatalf("docker buildx version succeeded in a Docker-disabled image:\n%s", out)
+				}
+				return
+			}
+
+			out, err := dockerRunOutput(t, tag, "docker", "buildx", "version")
+			if err != nil {
+				t.Fatalf("docker buildx version failed in the built image: %v\n%s", err, out)
+			}
+			if !strings.Contains(out, "github.com/docker/buildx") || !strings.Contains(out, buildxVersion) {
+				t.Errorf(
+					"docker buildx version output = %q, want %q and %s",
+					out,
+					"github.com/docker/buildx",
+					buildxVersion,
+				)
+			}
+			requirePluginSymlink(t, tag, buildxBinary, pluginDir+"/docker-buildx")
+
+			if tc.wantCompose {
+				out, err := dockerRunOutput(t, tag, "docker", "compose", "version")
+				if err != nil {
+					t.Fatalf("docker compose version failed in the Compose-enabled image: %v\n%s", err, out)
+				}
+				if !strings.Contains(out, "Docker Compose version") || !strings.Contains(out, composeVersion) {
+					t.Errorf("docker compose version output = %q, want Docker Compose %s", out, composeVersion)
+				}
+				requirePluginSymlink(t, tag, composeBinary, pluginDir+"/docker-compose")
+			} else {
+				if out, err := dockerRunOutput(t, tag, "docker", "compose", "version"); err == nil {
+					t.Fatalf("docker compose version succeeded without Compose enabled:\n%s", out)
+				}
+				requireImagePluginAbsent(t, tag, composeBinary, pluginDir+"/docker-compose")
+			}
+
+			if tc.name == "docker-only" {
+				requirePlainDockerBuildUsesBuildKit(t, tag)
+			}
+		})
+	}
+}
+
+// TestRenderDockerfileBaseProvidedDockerPlugins proves plugin adoption against
+// real custom-base images: a base-provided working plugin is preserved instead
+// of being replaced by the shipped symlink, while a pre-existing broken entry
+// fails the build naming the path rather than being overwritten.
+//
+//nolint:tparallel // mutates the process-global docker.Get; sibling tests must not overlap
+func TestRenderDockerfileBaseProvidedDockerPlugins(t *testing.T) {
+	origGet := docker.Get
+	docker.Get = docker.RealClient
+	t.Cleanup(func() { docker.Get = origGet })
+
+	a := agentOpencode(t)
+	version := integrationAgentVersion(t, a)
+	composeOn := options.DockerSetting{Enabled: true, Explicit: true, Compose: true, ComposeExplicit: true}
+
+	baseWithPlugins := func(pluginSetup string) []byte {
+		return []byte("FROM debian:trixie-slim\n" +
+			"RUN apt-get update && apt-get install -y --no-install-recommends " +
+			"ca-certificates curl tar iptables git procps xz-utils uidmap slirp4netns iproute2 && " +
+			"rm -rf /var/lib/apt/lists/*\n" +
+			pluginSetup)
+	}
+	workingSetup := `RUN mkdir -p ` + pluginDir + ` && \
+    printf '%s\n' \
+      '#!/bin/sh' \
+      'if [ "$1" = docker-cli-plugin-metadata ]; then' \
+      'echo "{\"SchemaVersion\":\"0.1.0\",\"Vendor\":\"test\",\"Version\":\"1.0.0\"}"' \
+      'exit 0' \
+      'fi' \
+      'echo base-provided-buildx' \
+      > ` + pluginDir + `/docker-buildx && \
+    chmod +x ` + pluginDir + `/docker-buildx && \
+    printf '%s\n' \
+      '#!/bin/sh' \
+      'if [ "$1" = docker-cli-plugin-metadata ]; then' \
+      'echo "{\"SchemaVersion\":\"0.1.0\",\"Vendor\":\"test\",\"Version\":\"1.0.0\"}"' \
+      'exit 0' \
+      'fi' \
+      'echo base-provided-compose' \
+      > ` + pluginDir + `/docker-compose && \
+    chmod +x ` + pluginDir + `/docker-compose
+`
+	baseBuildxTarget := toolBin + "/docker-buildx"
+	baseComposeTarget := toolBin + "/docker-compose"
+	symlinkSetup := `RUN mkdir -p ` + pluginDir + ` ` + toolBin + ` && \
+    printf '%s\n' \
+      '#!/bin/sh' \
+      'if [ "$1" = docker-cli-plugin-metadata ]; then' \
+      'echo "{\"SchemaVersion\":\"0.1.0\",\"Vendor\":\"test\",\"Version\":\"1.0.0\"}"' \
+      'exit 0' \
+      'fi' \
+      'echo base-symlinked-buildx' \
+      > ` + baseBuildxTarget + ` && \
+    chmod +x ` + baseBuildxTarget + ` && \
+    ln -s ` + baseBuildxTarget + ` ` + pluginDir + `/docker-buildx && \
+    printf '%s\n' \
+      '#!/bin/sh' \
+      'if [ "$1" = docker-cli-plugin-metadata ]; then' \
+      'echo "{\"SchemaVersion\":\"0.1.0\",\"Vendor\":\"test\",\"Version\":\"1.0.0\"}"' \
+      'exit 0' \
+      'fi' \
+      'echo base-symlinked-compose' \
+      > ` + baseComposeTarget + ` && \
+    chmod +x ` + baseComposeTarget + ` && \
+    ln -s ` + baseComposeTarget + ` ` + pluginDir + `/docker-compose
+`
+	brokenSetup := "RUN mkdir -p " + pluginDir + " && touch " + pluginDir + "/docker-buildx\n"
+	homeLocalSetup := `RUN mkdir -p /home/dev/.docker/cli-plugins && \
+    printf '%s\n' \
+      '#!/bin/sh' \
+      'if [ "$1" = docker-cli-plugin-metadata ]; then' \
+      'echo "{\"SchemaVersion\":\"0.1.0\",\"Vendor\":\"test\",\"Version\":\"1.0.0\"}"' \
+      'exit 0' \
+      'fi' \
+      'echo base-home-buildx' \
+      > /home/dev/.docker/cli-plugins/docker-buildx && \
+    chmod +x /home/dev/.docker/cli-plugins/docker-buildx && \
+    printf '%s\n' \
+      '#!/bin/sh' \
+      'if [ "$1" = docker-cli-plugin-metadata ]; then' \
+      'echo "{\"SchemaVersion\":\"0.1.0\",\"Vendor\":\"test\",\"Version\":\"1.0.0\"}"' \
+      'exit 0' \
+      'fi' \
+      'echo base-home-compose' \
+      > /home/dev/.docker/cli-plugins/docker-compose && \
+    chmod +x /home/dev/.docker/cli-plugins/docker-compose && \
+    chown -R dev:dev /home/dev/.docker
+`
+
+	t.Run("working plugins preserved", func(t *testing.T) {
+		t.Parallel()
+		tag := "agents-sandbox/it-base-plugins-working"
+		t.Cleanup(func() { removeTestImage(tag) })
+
+		rendered := renderBytesVersion(t, a, version, baseWithPlugins(workingSetup), composeOn)
+		buildDockerfileTagSetting(t, a, rendered, version, composeOn, tag)
+
+		out, err := dockerRunOutput(t, tag, "docker", "buildx", "version")
+		if err != nil {
+			t.Fatalf("base-provided docker buildx failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, "base-provided-buildx") {
+			t.Errorf("docker buildx version = %q, want the base-provided plugin", out)
+		}
+		out, err = dockerRunOutput(t, tag, "docker", "compose", "version")
+		if err != nil {
+			t.Fatalf("base-provided docker compose failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, "base-provided-compose") {
+			t.Errorf("docker compose version = %q, want the base-provided plugin", out)
+		}
+
+		for _, plugin := range []struct {
+			path   string
+			stable string
+			marker string
+		}{
+			{pluginDir + "/docker-buildx", buildxBinary, "base-provided-buildx"},
+			{pluginDir + "/docker-compose", composeBinary, "base-provided-compose"},
+		} {
+			requireRegularFile(t, tag, plugin.path)
+			requireRegularFile(t, tag, plugin.stable)
+			content, err := dockerRunOutput(t, tag, "cat", plugin.path)
+			if err != nil {
+				t.Fatalf("cat %s: %v\n%s", plugin.path, err, content)
+			}
+			if !strings.Contains(content, plugin.marker) {
+				t.Errorf("%s = %q, want the base-provided plugin marker %q", plugin.path, content, plugin.marker)
+			}
+		}
+	})
+
+	t.Run("symlink-target plugins preserved", func(t *testing.T) {
+		t.Parallel()
+		tag := "agents-sandbox/it-base-plugins-symlink-target"
+		t.Cleanup(func() { removeTestImage(tag) })
+
+		rendered := renderBytesVersion(t, a, version, baseWithPlugins(symlinkSetup), composeOn)
+		buildDockerfileTagSetting(t, a, rendered, version, composeOn, tag)
+
+		out, err := dockerRunOutput(t, tag, "docker", "buildx", "version")
+		if err != nil {
+			t.Fatalf("base-symlinked docker buildx failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, "base-symlinked-buildx") {
+			t.Errorf("docker buildx version = %q, want the base-symlinked plugin", out)
+		}
+		out, err = dockerRunOutput(t, tag, "docker", "compose", "version")
+		if err != nil {
+			t.Fatalf("base-symlinked docker compose failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, "base-symlinked-compose") {
+			t.Errorf("docker compose version = %q, want the base-symlinked plugin", out)
+		}
+
+		for _, plugin := range []struct {
+			target string
+			path   string
+			stable string
+			marker string
+		}{
+			{baseBuildxTarget, pluginDir + "/docker-buildx", buildxBinary, "base-symlinked-buildx"},
+			{baseComposeTarget, pluginDir + "/docker-compose", composeBinary, "base-symlinked-compose"},
+		} {
+			requirePluginSymlink(t, tag, plugin.target, plugin.path)
+			requireRegularFile(t, tag, plugin.target)
+			requireRegularFile(t, tag, plugin.stable)
+			content, err := dockerRunOutput(t, tag, "cat", plugin.target)
+			if err != nil {
+				t.Fatalf("cat %s: %v\n%s", plugin.target, err, content)
+			}
+			if !strings.Contains(content, plugin.marker) {
+				t.Errorf(
+					"%s = %q, want the base target content %q to survive COPY",
+					plugin.target,
+					content,
+					plugin.marker,
+				)
+			}
+		}
+	})
+
+	t.Run("home-local plugins do not suppress system links", func(t *testing.T) {
+		t.Parallel()
+		tag := "agents-sandbox/it-base-plugins-home-local"
+		t.Cleanup(func() { removeTestImage(tag) })
+
+		rendered := renderBytesVersion(t, a, version, baseWithPlugins(homeLocalSetup), composeOn)
+		buildDockerfileTagSetting(t, a, rendered, version, composeOn, tag)
+
+		for _, plugin := range []struct {
+			name   string
+			binary string
+			dest   string
+			home   string
+		}{
+			{"buildx", buildxBinary, pluginDir + "/docker-buildx", "/home/dev/.docker/cli-plugins/docker-buildx"},
+			{"compose", composeBinary, pluginDir + "/docker-compose", "/home/dev/.docker/cli-plugins/docker-compose"},
+		} {
+			requirePluginSymlink(t, tag, plugin.binary, plugin.dest)
+			requireRegularFile(t, tag, plugin.home)
+
+			out, err := dockerRunOutput(
+				t, tag, "sh", "-c",
+				`d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT; DOCKER_CONFIG="$d" docker "$1" version`,
+				"plugin", plugin.name,
+			)
+			if err != nil {
+				t.Fatalf("system %s plugin failed with an empty DOCKER_CONFIG: %v\n%s", plugin.name, err, out)
+			}
+			want := buildxVersion
+			if plugin.name == "compose" {
+				want = composeVersion
+			}
+			if !strings.Contains(out, want) {
+				t.Errorf(
+					"system %s plugin with an empty DOCKER_CONFIG = %q, want %s",
+					plugin.name,
+					out,
+					want,
+				)
+			}
+		}
+
+		out, err := dockerRunOutput(t, tag, "docker", "buildx", "version")
+		if err != nil {
+			t.Fatalf("home-local docker buildx failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, "base-home-buildx") {
+			t.Errorf("home-local docker buildx version = %q, want the base home-local plugin", out)
+		}
+	})
+
+	t.Run("broken plugin fails the build", func(t *testing.T) {
+		t.Parallel()
+		tag := "agents-sandbox/it-base-plugins-broken"
+		t.Cleanup(func() { removeTestImage(tag) })
+
+		rendered := renderBytesVersion(t, a, version, baseWithPlugins(brokenSetup), dockerOn)
+		ctx := context.Background()
+		if _, err := docker.Get().Ping(ctx, client.PingOptions{}); err != nil {
+			t.Skipf("docker daemon not available: %v", err)
+		}
+		req := testBuildRequest(rendered, version, "", "", imageIdentity{})
+		req.plan.rendered, req.plan.dockerfileID = withTestImageLabel(req.plan.rendered, version)
+		req.buildCACertificates = integrationBuildCACertificates(t)
+		req.docker = dockerOn
+
+		var lines []string
+		buildErr := buildImage(ctx, docker.Get(), a, req, tag, false, func(s string) { lines = append(lines, s) })
+		if buildErr == nil {
+			t.Fatal("the build must fail when the base has a pre-existing broken buildx plugin entry")
+		}
+		want := "pre-existing docker buildx plugin is not working: " + pluginDir + "/docker-buildx"
+		if combined := buildErr.Error() + "\n" + strings.Join(lines, "\n"); !strings.Contains(combined, want) {
+			t.Errorf("failed build must name the broken plugin path %q; got:\n%s", want, combined)
+		}
+	})
+}
+
+func requireRenderedOmitsPluginStages(t *testing.T, rendered []byte) {
+	t.Helper()
+	text := string(rendered)
+	for _, forbidden := range []string{
+		buildxStageAlias, composeStageAlias, buildxBinary, composeBinary,
+		stagedPluginDir, pluginDir, toolBin + "/docker-buildx", toolBin + "/docker-compose",
+	} {
+		if strings.Contains(text, forbidden) {
+			t.Errorf("Docker-disabled render must not contain %q:\n%s", forbidden, text)
+		}
+	}
+}
+
+func dockerRunOutput(t *testing.T, tag string, args ...string) (string, error) {
+	t.Helper()
+	command := exec.Command("docker", append([]string{"run", "--rm", tag}, args...)...)
+	out, err := command.CombinedOutput()
+	return string(out), err
+}
+
+func requirePluginSymlink(t *testing.T, tag, binary, pluginPath string) {
+	t.Helper()
+	out, err := dockerRunOutput(
+		t, tag, "sh", "-c",
+		`test -L "$1" && test -f "$2" && test "$(readlink -f "$1")" = "$2"`,
+		"plugin", pluginPath, binary,
+	)
+	if err != nil {
+		t.Fatalf("%s must be a symlink to the regular executable %s: %v\n%s", pluginPath, binary, err, out)
+	}
+}
+
+func requireImagePluginAbsent(t *testing.T, tag, binary, pluginPath string) {
+	t.Helper()
+	out, err := dockerRunOutput(
+		t, tag, "sh", "-c",
+		`test ! -e "$1" && test ! -L "$1" && test ! -e "$2" && test ! -L "$2"`,
+		"plugin", binary, pluginPath,
+	)
+	if err != nil {
+		t.Fatalf("%s and %s must be absent from the image: %v\n%s", binary, pluginPath, err, out)
+	}
+}
+
+func requireRegularFile(t *testing.T, tag, path string) {
+	t.Helper()
+	out, err := dockerRunOutput(t, tag, "sh", "-c", `test -f "$1" && test ! -L "$1"`, "file", path)
+	if err != nil {
+		t.Fatalf("%s must be a regular file: %v\n%s", path, err, out)
+	}
+}
+
+// requirePlainDockerBuildUsesBuildKit runs a plain `docker build` from inside
+// the built runner image against the host daemon socket, using a BuildKit-only
+// heredoc Dockerfile. Success without the legacy-builder deprecation warning
+// and with buildx's driver banner proves the in-image docker CLI used the
+// bundled buildx plugin and BuildKit rather than the legacy builder.
+func requirePlainDockerBuildUsesBuildKit(t *testing.T, tag string) {
+	t.Helper()
+	const hostSocket = "/var/run/docker.sock"
+	if _, err := os.Stat(hostSocket); err != nil {
+		t.Skipf("in-image plain docker build needs the host docker socket at %s: %v", hostSocket, err)
+	}
+
+	contextDir := t.TempDir()
+	dockerfile := "FROM scratch\nCOPY <<EOF /hello.txt\nhello from buildkit\nEOF\n"
+	if err := os.WriteFile(filepath.Join(contextDir, "Dockerfile"), []byte(dockerfile), 0o600); err != nil {
+		t.Fatalf("write build context Dockerfile: %v", err)
+	}
+	inImageTag := "agents-sandbox/it-inimage-build"
+	t.Cleanup(func() { removeTestImage(inImageTag) })
+
+	// Run as root: on a rootless dev daemon the host socket's owner maps to
+	// container root, so the image's dev user cannot reach the bind-mounted
+	// socket even though it is the engine's runtime user in a real VM.
+	command := exec.Command(
+		"docker", "run", "--rm", "--user", "0:0",
+		"-v", hostSocket+":"+hostSocket,
+		"-v", contextDir+":/context:ro",
+		tag,
+		"docker", "build", "--progress=plain", "-t", inImageTag, "/context",
+	)
+	out, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("in-image plain docker build failed: %v\n%s", err, out)
+	}
+	output := string(out)
+	if strings.Contains(output, "DEPRECATED: The legacy builder") {
+		t.Errorf("plain docker build emitted the legacy-builder deprecation warning:\n%s", output)
+	}
+	if !strings.Contains(output, "building with") || !strings.Contains(output, "docker driver") {
+		t.Errorf("plain docker build did not report the buildx BuildKit driver:\n%s", output)
 	}
 }
 
