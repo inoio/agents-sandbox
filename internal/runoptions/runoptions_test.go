@@ -2654,3 +2654,383 @@ func TestBuildAcceptsDeprecatedProfile(t *testing.T) {
 		t.Errorf("Agent = %q, want opencode", opts.Agent)
 	}
 }
+
+// invalidBoolFlagValue is a pflag.Value whose String is not a valid bool, so a
+// changed flag carrying it exercises the parse-failure path.
+type invalidBoolFlagValue struct{ raw string }
+
+func (v *invalidBoolFlagValue) String() string   { return v.raw }
+func (v *invalidBoolFlagValue) Set(string) error { return nil }
+func (v *invalidBoolFlagValue) Type() string     { return "invalid-bool" }
+
+func TestChangedBoolFlag(t *testing.T) {
+	absent := &cobra.Command{Use: "absent"}
+	if value, changed := changedBoolFlag(absent, viperconfig.KeyDocker); value || changed {
+		t.Errorf("changedBoolFlag(absent) = (%v, %v), want (false, false)", value, changed)
+	}
+
+	unchanged := &cobra.Command{Use: "unchanged"}
+	unchanged.Flags().Bool(viperconfig.KeyDocker, true, "")
+	if value, changed := changedBoolFlag(unchanged, viperconfig.KeyDocker); value || changed {
+		t.Errorf("changedBoolFlag(unchanged) = (%v, %v), want (false, false)", value, changed)
+	}
+
+	changedTrue := newRunCommand()
+	if err := changedTrue.Flags().Set(viperconfig.KeyDocker, "true"); err != nil {
+		t.Fatal(err)
+	}
+	if value, changed := changedBoolFlag(changedTrue, viperconfig.KeyDocker); !value || !changed {
+		t.Errorf("changedBoolFlag(true) = (%v, %v), want (true, true)", value, changed)
+	}
+
+	changedFalse := newRunCommand()
+	if err := changedFalse.Flags().Set(viperconfig.KeyDocker, "false"); err != nil {
+		t.Fatal(err)
+	}
+	if value, changed := changedBoolFlag(changedFalse, viperconfig.KeyDocker); value || !changed {
+		t.Errorf("changedBoolFlag(false) = (%v, %v), want (false, true)", value, changed)
+	}
+
+	parent := &cobra.Command{Use: "parent"}
+	parent.PersistentFlags().Bool(viperconfig.KeyDocker, false, "")
+	if err := parent.PersistentFlags().Set(viperconfig.KeyDocker, "true"); err != nil {
+		t.Fatal(err)
+	}
+	child := &cobra.Command{Use: "child"}
+	parent.AddCommand(child)
+	if value, changed := changedBoolFlag(child, viperconfig.KeyDocker); !value || !changed {
+		t.Errorf("changedBoolFlag(inherited true) = (%v, %v), want (true, true)", value, changed)
+	}
+
+	invalid := &cobra.Command{Use: "invalid"}
+	invalid.Flags().Var(&invalidBoolFlagValue{raw: "not-a-bool"}, viperconfig.KeyDocker, "")
+	if err := invalid.Flags().Set(viperconfig.KeyDocker, "set"); err != nil {
+		t.Fatal(err)
+	}
+	if value, changed := changedBoolFlag(invalid, viperconfig.KeyDocker); value || !changed {
+		t.Errorf("changedBoolFlag(invalid) = (%v, %v), want (false, true)", value, changed)
+	}
+
+	if value, changed := changedBoolFlag(nil, viperconfig.KeyDocker); value || changed {
+		t.Errorf("changedBoolFlag(nil) = (%v, %v), want (false, false)", value, changed)
+	}
+}
+
+func TestDockerSourceLabels(t *testing.T) {
+	for _, tc := range []struct {
+		source viperconfig.DockerSource
+		want   string
+	}{
+		{source: viperconfig.DockerSourceNone, want: ""},
+		{source: viperconfig.DockerSourceDockerFlag, want: "flag"},
+		{source: viperconfig.DockerSourceDockerEnv, want: "env"},
+		{source: viperconfig.DockerSourceDockerConfig, want: "config"},
+		{source: viperconfig.DockerSource(99), want: ""},
+	} {
+		if got := dockerSourceLabel(tc.source); got != tc.want {
+			t.Errorf("dockerSourceLabel(%d) = %q, want %q", tc.source, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		source viperconfig.ComposeSource
+		want   string
+	}{
+		{source: viperconfig.ComposeSourceNone, want: ""},
+		{source: viperconfig.ComposeSourceFlag, want: "flag"},
+		{source: viperconfig.ComposeSourceEnv, want: "env"},
+		{source: viperconfig.ComposeSourceConfig, want: "config"},
+		{source: viperconfig.ComposeSource(99), want: ""},
+	} {
+		if got := composeSourceLabel(tc.source); got != tc.want {
+			t.Errorf("composeSourceLabel(%d) = %q, want %q", tc.source, got, tc.want)
+		}
+	}
+}
+
+func TestApplyComposeImplication(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		setting     options.DockerSetting
+		want        options.DockerSetting
+		wantWarning []string
+	}{
+		{
+			name: "compose off leaves enabled unchanged",
+			setting: options.DockerSetting{
+				Enabled: false, Explicit: true, Source: "flag",
+				Compose: false, ComposeExplicit: true, ComposeSource: "config",
+			},
+			want: options.DockerSetting{
+				Enabled: false, Explicit: true, Source: "flag",
+				Compose: false, ComposeExplicit: true, ComposeSource: "config",
+			},
+		},
+		{
+			name: "explicit compose true overrides explicit docker off",
+			setting: options.DockerSetting{
+				Enabled: false, Explicit: true, Source: "config",
+				Compose: true, ComposeExplicit: true, ComposeSource: "flag",
+			},
+			want: options.DockerSetting{
+				Enabled: true, Explicit: true, Source: "flag",
+				Compose: true, ComposeExplicit: true, ComposeSource: "flag",
+			},
+			wantWarning: []string{"docker-compose: on (flag); overrides docker: off (config)"},
+		},
+		{
+			name: "explicit docker off clears non-explicit compose",
+			setting: options.DockerSetting{
+				Enabled: false, Explicit: true, Source: "flag",
+				Compose: true, ComposeExplicit: false, ComposeSource: "config",
+			},
+			want: options.DockerSetting{
+				Enabled: false, Explicit: true, Source: "flag",
+				Compose: false, ComposeExplicit: false, ComposeSource: "config",
+			},
+		},
+		{
+			name: "explicit docker true keeps its own source",
+			setting: options.DockerSetting{
+				Enabled: true, Explicit: true, Source: "flag",
+				Compose: true, ComposeExplicit: true, ComposeSource: "config",
+			},
+			want: options.DockerSetting{
+				Enabled: true, Explicit: true, Source: "flag",
+				Compose: true, ComposeExplicit: true, ComposeSource: "config",
+			},
+		},
+		{
+			name: "non-explicit compose true implies docker without marking explicit",
+			setting: options.DockerSetting{
+				Compose: true, ComposeExplicit: false, ComposeSource: "config",
+			},
+			want: options.DockerSetting{
+				Enabled: true, Compose: true, ComposeExplicit: false, ComposeSource: "config",
+			},
+		},
+		{
+			name:    "compose false with no docker setting stays off",
+			setting: options.DockerSetting{},
+			want:    options.DockerSetting{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, warnings := applyComposeImplication(tc.setting)
+			assertDockerSetting(t, got, tc.want)
+			if !slices.Equal(warnings, tc.wantWarning) {
+				t.Errorf("warnings = %v, want %v", warnings, tc.wantWarning)
+			}
+		})
+	}
+}
+
+func TestDockerSourceWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		sources []viperconfig.DockerSourceValue
+		want    []string
+	}{
+		{name: "empty", sources: nil, want: nil},
+		{
+			name:    "none source only",
+			sources: []viperconfig.DockerSourceValue{{Source: viperconfig.DockerSourceNone, Value: true}},
+			want:    nil,
+		},
+		{
+			name: "lower sources supplied out of precedence order warn in order",
+			sources: []viperconfig.DockerSourceValue{
+				{Source: viperconfig.DockerSourceDockerConfig, Value: false},
+				{Source: viperconfig.DockerSourceDockerEnv, Value: false},
+				{Source: viperconfig.DockerSourceDockerFlag, Value: true},
+			},
+			want: []string{
+				"docker: on (flag); overrides docker: off (env)",
+				"docker: on (flag); overrides docker: off (config)",
+			},
+		},
+		{
+			name: "same precedence duplicate with differing value does not warn",
+			sources: []viperconfig.DockerSourceValue{
+				{Source: viperconfig.DockerSourceDockerFlag, Value: true},
+				{Source: viperconfig.DockerSourceDockerFlag, Value: false},
+			},
+			want: nil,
+		},
+		{
+			name: "lower source with equal value does not warn",
+			sources: []viperconfig.DockerSourceValue{
+				{Source: viperconfig.DockerSourceDockerFlag, Value: true},
+				{Source: viperconfig.DockerSourceDockerEnv, Value: true},
+			},
+			want: nil,
+		},
+		{
+			name: "lower source with differing value warns",
+			sources: []viperconfig.DockerSourceValue{
+				{Source: viperconfig.DockerSourceDockerFlag, Value: false},
+				{Source: viperconfig.DockerSourceDockerEnv, Value: true},
+			},
+			want: []string{"docker: off (flag); overrides docker: on (env)"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := dockerSourceWarnings(tc.sources)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("dockerSourceWarnings(%+v) = %v, want %v", tc.sources, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestComposeSourceWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		sources []viperconfig.ComposeSourceValue
+		want    []string
+	}{
+		{name: "empty", sources: nil, want: nil},
+		{
+			name:    "none source only",
+			sources: []viperconfig.ComposeSourceValue{{Source: viperconfig.ComposeSourceNone, Value: true}},
+			want:    nil,
+		},
+		{
+			name: "lower sources supplied out of precedence order warn in order",
+			sources: []viperconfig.ComposeSourceValue{
+				{Source: viperconfig.ComposeSourceConfig, Value: false},
+				{Source: viperconfig.ComposeSourceEnv, Value: false},
+				{Source: viperconfig.ComposeSourceFlag, Value: true},
+			},
+			want: []string{
+				"docker-compose: on (flag); overrides docker-compose: off (env)",
+				"docker-compose: on (flag); overrides docker-compose: off (config)",
+			},
+		},
+		{
+			name: "same precedence duplicate with differing value does not warn",
+			sources: []viperconfig.ComposeSourceValue{
+				{Source: viperconfig.ComposeSourceFlag, Value: true},
+				{Source: viperconfig.ComposeSourceFlag, Value: false},
+			},
+			want: nil,
+		},
+		{
+			name: "lower source with equal value does not warn",
+			sources: []viperconfig.ComposeSourceValue{
+				{Source: viperconfig.ComposeSourceFlag, Value: true},
+				{Source: viperconfig.ComposeSourceEnv, Value: true},
+			},
+			want: nil,
+		},
+		{
+			name: "lower source with differing value warns",
+			sources: []viperconfig.ComposeSourceValue{
+				{Source: viperconfig.ComposeSourceFlag, Value: false},
+				{Source: viperconfig.ComposeSourceEnv, Value: true},
+			},
+			want: []string{"docker-compose: off (flag); overrides docker-compose: on (env)"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := composeSourceWarnings(tc.sources)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("composeSourceWarnings(%+v) = %v, want %v", tc.sources, got, tc.want)
+			}
+		})
+	}
+}
+
+// A resolver built from one command keeps its flag source layer even when the
+// setting is resolved against another command with no changed flag.
+func TestResolveDockerSettingKeepsConfigFlagSourceWithoutCommandFlag(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	isolateLauncherEnv(t)
+	flagCmd := newRunCommand()
+	if err := flagCmd.Flags().Set(viperconfig.KeyDocker, "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := flagCmd.Flags().Set(viperconfig.KeyDockerCompose, "true"); err != nil {
+		t.Fatal(err)
+	}
+	r := mustResolver(t, flagCmd)
+
+	got := ResolveDockerSetting(newRunCommand(), r.Config())
+	assertDockerSetting(t, got, options.DockerSetting{
+		Enabled:         true,
+		Explicit:        true,
+		Source:          "flag",
+		Compose:         true,
+		ComposeExplicit: true,
+		ComposeSource:   "flag",
+	})
+}
+
+// The first equal-precedence source wins when the command's flag and the
+// resolver snapshot both carry a flag source.
+func TestResolveDockerSettingFirstEqualPrecedenceFlagWins(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	isolateLauncherEnv(t)
+	flagCmd := newRunCommand()
+	if err := flagCmd.Flags().Set(viperconfig.KeyDocker, "true"); err != nil {
+		t.Fatal(err)
+	}
+	r := mustResolver(t, flagCmd)
+
+	otherCmd := newRunCommand()
+	if err := otherCmd.Flags().Set(viperconfig.KeyDocker, "false"); err != nil {
+		t.Fatal(err)
+	}
+	got := ResolveDockerSetting(otherCmd, r.Config())
+	assertDockerSetting(t, got, options.DockerSetting{
+		Enabled:  false,
+		Explicit: true,
+		Source:   "flag",
+	})
+}
+
+// explicit Docker on and explicit Compose on from distinct sources keep the
+// Docker source label rather than being overwritten by the Compose source.
+func TestResolveDockerSettingExplicitDockerOnKeepsSource(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	isolateLauncherEnv(t)
+	testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", map[string]any{
+		viperconfig.KeyDockerCompose: true,
+	})
+	cmd := newRunCommand()
+	if err := cmd.Flags().Set(viperconfig.KeyDocker, "true"); err != nil {
+		t.Fatal(err)
+	}
+	r := mustResolver(t, cmd)
+	got := ResolveDockerSetting(cmd, r.Config())
+	assertDockerSetting(t, got, options.DockerSetting{
+		Enabled:         true,
+		Explicit:        true,
+		Source:          "flag",
+		Compose:         true,
+		ComposeExplicit: true,
+		ComposeSource:   "config",
+	})
+}
+
+// Explicit Docker off and explicit Compose off stay off with no warning.
+func TestResolveDockerSettingBothExplicitOff(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	isolateLauncherEnv(t)
+	cmd := newRunCommand()
+	if err := cmd.Flags().Set(viperconfig.KeyDocker, "false"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Flags().Set(viperconfig.KeyDockerCompose, "false"); err != nil {
+		t.Fatal(err)
+	}
+	r := mustResolver(t, cmd)
+	got := ResolveDockerSetting(cmd, r.Config())
+	assertDockerSetting(t, got, options.DockerSetting{
+		Enabled:         false,
+		Explicit:        true,
+		Source:          "flag",
+		Compose:         false,
+		ComposeExplicit: true,
+		ComposeSource:   "flag",
+	})
+}

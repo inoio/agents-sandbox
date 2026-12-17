@@ -1,6 +1,7 @@
 package image
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -650,5 +651,307 @@ func TestReservedAliasErrorSortsCollisions(t *testing.T) {
 		if got := p.reservedAliasError(); got == nil || got.Error() != want {
 			t.Fatalf("reservedAliasError() = %v, want %q", got, want)
 		}
+	}
+}
+
+func TestDockerDiagnostic(t *testing.T) {
+	dockerMarkerProject := []byte("FROM debian:trixie-slim\n# agents-sandbox:docker\nRUN echo hi\n")
+	composeMarkerProject := []byte("FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n")
+	dockerBaseProject := []byte("FROM agents-sandbox/runner-base-docker\n")
+	customBaseProject := []byte("FROM debian:trixie-slim\nRUN echo hi\n")
+
+	for _, tc := range []struct {
+		name           string
+		project        []byte
+		setting        options.DockerSetting
+		enabled        bool
+		composeEnabled bool
+		wantSource     string
+		wantMessages   []string
+	}{
+		{
+			name:       "explicit off suppresses docker request",
+			project:    dockerMarkerProject,
+			setting:    options.DockerSetting{Enabled: false, Explicit: true, Source: "flag"},
+			wantSource: diagnosticSourceConfig,
+			wantMessages: []string{
+				"docker: off (flag); project Dockerfile asks for docker",
+			},
+		},
+		{
+			name:       "explicit off without docker request is silent",
+			project:    customBaseProject,
+			setting:    options.DockerSetting{Enabled: false, Explicit: true, Source: "flag"},
+			wantSource: diagnosticSourceConfig,
+		},
+		{
+			name:       "non-explicit disabled with docker request stays silent",
+			project:    dockerMarkerProject,
+			setting:    options.DockerSetting{},
+			enabled:    false,
+			wantSource: "",
+		},
+		{
+			name:           "explicit compose reports config source",
+			project:        customBaseProject,
+			setting:        options.DockerSetting{Compose: true, ComposeExplicit: true, ComposeSource: "flag"},
+			enabled:        true,
+			composeEnabled: true,
+			wantSource:     diagnosticSourceConfig,
+		},
+		{
+			name:         "enabled docker marker reports marker",
+			project:      dockerMarkerProject,
+			setting:      options.DockerSetting{},
+			enabled:      true,
+			wantSource:   diagnosticSourceMarker,
+			wantMessages: []string{"docker: on (project Dockerfile marker)"},
+		},
+		{
+			name:           "enabled compose marker reports marker",
+			project:        composeMarkerProject,
+			setting:        options.DockerSetting{},
+			enabled:        true,
+			composeEnabled: true,
+			wantSource:     diagnosticSourceMarker,
+			wantMessages:   []string{"docker: on (project Dockerfile marker)"},
+		},
+		{
+			name:           "disabled compose-enabled marker stays silent",
+			project:        composeMarkerProject,
+			setting:        options.DockerSetting{},
+			enabled:        false,
+			composeEnabled: true,
+			wantSource:     "",
+		},
+		{
+			name:           "enabled compose-enabled without compose marker stays silent",
+			project:        customBaseProject,
+			setting:        options.DockerSetting{},
+			enabled:        true,
+			composeEnabled: true,
+			wantSource:     "",
+		},
+		{
+			name:         "enabled docker base reports base",
+			project:      dockerBaseProject,
+			setting:      options.DockerSetting{},
+			enabled:      true,
+			wantSource:   diagnosticSourceBase,
+			wantMessages: []string{"docker: on (project Dockerfile base)"},
+		},
+		{
+			name:       "disabled docker base stays silent",
+			project:    dockerBaseProject,
+			setting:    options.DockerSetting{},
+			enabled:    false,
+			wantSource: "",
+		},
+		{
+			name:       "enabled custom base stays silent",
+			project:    customBaseProject,
+			setting:    options.DockerSetting{},
+			enabled:    true,
+			wantSource: "",
+		},
+		{
+			name:       "default stays silent",
+			project:    customBaseProject,
+			setting:    options.DockerSetting{},
+			enabled:    false,
+			wantSource: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, messages := parseProjectDockerfile(tc.project).dockerDiagnostic(
+				tc.setting,
+				tc.enabled,
+				tc.composeEnabled,
+			)
+			if source != tc.wantSource {
+				t.Errorf("source = %q, want %q", source, tc.wantSource)
+			}
+			if !slices.Equal(messages, tc.wantMessages) {
+				t.Errorf("messages = %v, want %v", messages, tc.wantMessages)
+			}
+		})
+	}
+}
+
+func TestComposeDiagnostic(t *testing.T) {
+	composeMarkerProject := []byte("FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n")
+	customBaseProject := []byte("FROM debian:trixie-slim\nRUN echo hi\n")
+
+	for _, tc := range []struct {
+		name           string
+		project        []byte
+		setting        options.DockerSetting
+		composeEnabled bool
+		wantSource     string
+		wantMessages   []string
+	}{
+		{
+			name:           "explicit off suppresses compose request",
+			project:        composeMarkerProject,
+			setting:        options.DockerSetting{Compose: false, ComposeExplicit: true, ComposeSource: "flag"},
+			composeEnabled: false,
+			wantSource:     diagnosticSourceConfig,
+			wantMessages: []string{
+				"docker-compose: off (flag); project Dockerfile asks for docker-compose",
+			},
+		},
+		{
+			name:           "explicit off without compose request is silent",
+			project:        customBaseProject,
+			setting:        options.DockerSetting{Compose: false, ComposeExplicit: true, ComposeSource: "flag"},
+			composeEnabled: false,
+			wantSource:     diagnosticSourceConfig,
+		},
+		{
+			name:           "explicit compose on reports config source",
+			project:        customBaseProject,
+			setting:        options.DockerSetting{Compose: true, ComposeExplicit: true, ComposeSource: "flag"},
+			composeEnabled: true,
+			wantSource:     diagnosticSourceConfig,
+		},
+		{
+			name:           "compose marker enabled reports marker",
+			project:        composeMarkerProject,
+			setting:        options.DockerSetting{},
+			composeEnabled: true,
+			wantSource:     diagnosticSourceMarker,
+			wantMessages:   []string{"docker-compose: on (project Dockerfile marker)"},
+		},
+		{
+			name:           "compose marker suppressed by docker off reports config",
+			project:        composeMarkerProject,
+			setting:        options.DockerSetting{Explicit: true, Enabled: false, Source: "flag"},
+			composeEnabled: false,
+			wantSource:     diagnosticSourceConfig,
+			wantMessages: []string{
+				"docker-compose: off (docker: off (flag)); project Dockerfile asks for docker-compose",
+			},
+		},
+		{
+			name:           "no compose request stays silent",
+			project:        customBaseProject,
+			setting:        options.DockerSetting{},
+			composeEnabled: false,
+			wantSource:     "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, messages := parseProjectDockerfile(tc.project).composeDiagnostic(
+				tc.setting,
+				tc.composeEnabled,
+			)
+			if source != tc.wantSource {
+				t.Errorf("source = %q, want %q", source, tc.wantSource)
+			}
+			if !slices.Equal(messages, tc.wantMessages) {
+				t.Errorf("messages = %v, want %v", messages, tc.wantMessages)
+			}
+		})
+	}
+}
+
+func TestWarningMessages(t *testing.T) {
+	const crossWarning = "docker-compose: on (config); overrides docker: off (flag)"
+	for _, tc := range []struct {
+		name    string
+		setting options.DockerSetting
+		want    []string
+	}{
+		{
+			name:    "no warnings",
+			setting: options.DockerSetting{},
+			want:    nil,
+		},
+		{
+			name:    "existing warnings preserved",
+			setting: options.DockerSetting{Warnings: []string{"first", "second"}},
+			want:    []string{"first", "second"},
+		},
+		{
+			name: "adds cross-capability warning",
+			setting: options.DockerSetting{
+				Explicit: true, Enabled: false, Source: "flag",
+				Compose: true, ComposeExplicit: true, ComposeSource: "config",
+			},
+			want: []string{crossWarning},
+		},
+		{
+			name: "does not duplicate an existing cross-capability warning",
+			setting: options.DockerSetting{
+				Explicit: true, Enabled: false, Source: "flag",
+				Compose: true, ComposeExplicit: true, ComposeSource: "config",
+				Warnings: []string{"earlier", crossWarning},
+			},
+			want: []string{"earlier", crossWarning},
+		},
+		{
+			name: "non-explicit compose true adds no warning",
+			setting: options.DockerSetting{
+				Explicit: true, Enabled: false, Source: "flag",
+				Compose: true, ComposeExplicit: false, ComposeSource: "config",
+			},
+			want: nil,
+		},
+		{
+			name: "explicit compose false adds no warning",
+			setting: options.DockerSetting{
+				Explicit: true, Enabled: false, Source: "flag",
+				Compose: false, ComposeExplicit: true, ComposeSource: "flag",
+			},
+			want: nil,
+		},
+		{
+			name: "empty labels fall back to config",
+			setting: options.DockerSetting{
+				Explicit: true, Enabled: false,
+				Compose: true, ComposeExplicit: true,
+			},
+			want: []string{"docker-compose: on (config); overrides docker: off (config)"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseProjectDockerfile(nil).warningMessages(tc.setting)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("warningMessages(%+v) = %v, want %v", tc.setting, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMarkerDiagnosticMessagesKeepsReportingAfterNearMiss(t *testing.T) {
+	project := parseProjectDockerfile([]byte(
+		"FROM debian:trixie-slim\n" +
+			"# Agents-Sandbox:docker-compose\n" +
+			"# Agents-Sandbox:docker\n" +
+			"RUN echo hi\n",
+	))
+	want := []string{
+		`project Dockerfile has a near-miss docker-compose marker "# Agents-Sandbox:docker-compose"; use "# agents-sandbox:docker-compose"`,
+		`project Dockerfile has a near-miss docker marker "# Agents-Sandbox:docker"; use "# agents-sandbox:docker"`,
+	}
+	if got := project.markerDiagnosticMessages(); !slices.Equal(got, want) {
+		t.Errorf("markerDiagnosticMessages() = %v, want %v", got, want)
+	}
+}
+
+func TestMarkerDiagnosticMessagesEarlierStageThenNearMiss(t *testing.T) {
+	project := parseProjectDockerfile([]byte(
+		"FROM debian:trixie-slim AS build\n" +
+			"# agents-sandbox:docker\n" +
+			"FROM debian:trixie-slim\n" +
+			"# Agents-Sandbox:docker\n" +
+			"RUN echo hi\n",
+	))
+	want := []string{
+		"project Dockerfile has a docker marker outside the final stage; it is ignored — move it into the final stage (after the last FROM)",
+		`project Dockerfile has a near-miss docker marker "# Agents-Sandbox:docker"; use "# agents-sandbox:docker"`,
+	}
+	if got := project.markerDiagnosticMessages(); !slices.Equal(got, want) {
+		t.Errorf("markerDiagnosticMessages() = %v, want %v", got, want)
 	}
 }

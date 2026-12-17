@@ -125,10 +125,10 @@ Resulting cache behaviour:
 
 - Every tool is exposed from **`/opt/agents-sandbox/bin`**, which the runner appends to `PATH` (append, so a base-provided
   binary keeps precedence). Node/npm live under `/opt/agents-sandbox`. The buildx and optional Compose plugin binaries
-  follow the same prefix, are staged under `/opt/agents-sandbox/staged-plugins`, and when no working base- or
-  user-provided plugin exists are moved to `/opt/agents-sandbox/bin` and discovered through symlinks in
-  `/usr/libexec/docker/cli-plugins`; their stage, linking, and adoption contract is in
-  [docker-engine.md](docker-engine.md).
+  are the exception to the `/opt/agents-sandbox/bin` location: they live at stable paths under
+  `/opt/agents-sandbox/staged-plugins`, are copied there once, and when no working base- or user-provided plugin exists
+  are discovered through symlinks in `/usr/libexec/docker/cli-plugins` that point directly at those stable paths; their
+  stage, linking, and adoption contract is in [docker-engine.md](docker-engine.md).
 - The image records its composed `PATH` in **`AGENTS_SANDBOX_IMAGE_PATH`** and installs
   **`/etc/profile.d/agents-sandbox-path.sh`**. The agent attach and the interactive shell run the `dev` account's login
   shell (resolved from `/etc/passwd`) with `-l`, and

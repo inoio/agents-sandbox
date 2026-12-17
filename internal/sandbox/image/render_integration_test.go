@@ -1009,8 +1009,6 @@ func TestRenderDockerfileDockerPlugins(t *testing.T) {
 				requireRenderedOmitsPluginStages(t, rendered)
 				requireImagePluginAbsent(t, tag, buildxBinary, pluginDir+"/docker-buildx")
 				requireImagePluginAbsent(t, tag, composeBinary, pluginDir+"/docker-compose")
-				requireImagePathAbsent(t, tag, buildxStagedBinary)
-				requireImagePathAbsent(t, tag, composeStagedBinary)
 				if out, err := dockerRunOutput(t, tag, "docker", "buildx", "version"); err == nil {
 					t.Fatalf("docker buildx version succeeded in a Docker-disabled image:\n%s", out)
 				}
@@ -1045,7 +1043,6 @@ func TestRenderDockerfileDockerPlugins(t *testing.T) {
 					t.Fatalf("docker compose version succeeded without Compose enabled:\n%s", out)
 				}
 				requireImagePluginAbsent(t, tag, composeBinary, pluginDir+"/docker-compose")
-				requireImagePathAbsent(t, tag, composeStagedBinary)
 			}
 
 			if tc.name == "docker-only" {
@@ -1097,6 +1094,8 @@ func TestRenderDockerfileBaseProvidedDockerPlugins(t *testing.T) {
       > ` + pluginDir + `/docker-compose && \
     chmod +x ` + pluginDir + `/docker-compose
 `
+	baseBuildxTarget := toolBin + "/docker-buildx"
+	baseComposeTarget := toolBin + "/docker-compose"
 	symlinkSetup := `RUN mkdir -p ` + pluginDir + ` ` + toolBin + ` && \
     printf '%s\n' \
       '#!/bin/sh' \
@@ -1105,9 +1104,9 @@ func TestRenderDockerfileBaseProvidedDockerPlugins(t *testing.T) {
       'exit 0' \
       'fi' \
       'echo base-symlinked-buildx' \
-      > ` + buildxBinary + ` && \
-    chmod +x ` + buildxBinary + ` && \
-    ln -s ` + buildxBinary + ` ` + pluginDir + `/docker-buildx && \
+      > ` + baseBuildxTarget + ` && \
+    chmod +x ` + baseBuildxTarget + ` && \
+    ln -s ` + baseBuildxTarget + ` ` + pluginDir + `/docker-buildx && \
     printf '%s\n' \
       '#!/bin/sh' \
       'if [ "$1" = docker-cli-plugin-metadata ]; then' \
@@ -1115,9 +1114,9 @@ func TestRenderDockerfileBaseProvidedDockerPlugins(t *testing.T) {
       'exit 0' \
       'fi' \
       'echo base-symlinked-compose' \
-      > ` + composeBinary + ` && \
-    chmod +x ` + composeBinary + ` && \
-    ln -s ` + composeBinary + ` ` + pluginDir + `/docker-compose
+      > ` + baseComposeTarget + ` && \
+    chmod +x ` + baseComposeTarget + ` && \
+    ln -s ` + baseComposeTarget + ` ` + pluginDir + `/docker-compose
 `
 	brokenSetup := "RUN mkdir -p " + pluginDir + " && touch " + pluginDir + "/docker-buildx\n"
 
@@ -1146,16 +1145,14 @@ func TestRenderDockerfileBaseProvidedDockerPlugins(t *testing.T) {
 
 		for _, plugin := range []struct {
 			path   string
-			binary string
-			staged string
+			stable string
 			marker string
 		}{
-			{pluginDir + "/docker-buildx", buildxBinary, buildxStagedBinary, "base-provided-buildx"},
-			{pluginDir + "/docker-compose", composeBinary, composeStagedBinary, "base-provided-compose"},
+			{pluginDir + "/docker-buildx", buildxBinary, "base-provided-buildx"},
+			{pluginDir + "/docker-compose", composeBinary, "base-provided-compose"},
 		} {
 			requireRegularFile(t, tag, plugin.path)
-			requireImagePathAbsent(t, tag, plugin.binary)
-			requireImagePathAbsent(t, tag, plugin.staged)
+			requireRegularFile(t, tag, plugin.stable)
 			content, err := dockerRunOutput(t, tag, "cat", plugin.path)
 			if err != nil {
 				t.Fatalf("cat %s: %v\n%s", plugin.path, err, content)
@@ -1190,25 +1187,25 @@ func TestRenderDockerfileBaseProvidedDockerPlugins(t *testing.T) {
 		}
 
 		for _, plugin := range []struct {
-			binary string
+			target string
 			path   string
-			staged string
+			stable string
 			marker string
 		}{
-			{buildxBinary, pluginDir + "/docker-buildx", buildxStagedBinary, "base-symlinked-buildx"},
-			{composeBinary, pluginDir + "/docker-compose", composeStagedBinary, "base-symlinked-compose"},
+			{baseBuildxTarget, pluginDir + "/docker-buildx", buildxBinary, "base-symlinked-buildx"},
+			{baseComposeTarget, pluginDir + "/docker-compose", composeBinary, "base-symlinked-compose"},
 		} {
-			requirePluginSymlink(t, tag, plugin.binary, plugin.path)
-			requireRegularFile(t, tag, plugin.binary)
-			requireImagePathAbsent(t, tag, plugin.staged)
-			content, err := dockerRunOutput(t, tag, "cat", plugin.binary)
+			requirePluginSymlink(t, tag, plugin.target, plugin.path)
+			requireRegularFile(t, tag, plugin.target)
+			requireRegularFile(t, tag, plugin.stable)
+			content, err := dockerRunOutput(t, tag, "cat", plugin.target)
 			if err != nil {
-				t.Fatalf("cat %s: %v\n%s", plugin.binary, err, content)
+				t.Fatalf("cat %s: %v\n%s", plugin.target, err, content)
 			}
 			if !strings.Contains(content, plugin.marker) {
 				t.Errorf(
-					"%s = %q, want the base target content %q to survive COPY staging",
-					plugin.binary,
+					"%s = %q, want the base target content %q to survive COPY",
+					plugin.target,
 					content,
 					plugin.marker,
 				)
@@ -1248,7 +1245,7 @@ func requireRenderedOmitsPluginStages(t *testing.T, rendered []byte) {
 	text := string(rendered)
 	for _, forbidden := range []string{
 		buildxStageAlias, composeStageAlias, buildxBinary, composeBinary,
-		buildxStagedBinary, composeStagedBinary, stagedPluginDir, pluginDir,
+		stagedPluginDir, pluginDir, toolBin + "/docker-buildx", toolBin + "/docker-compose",
 	} {
 		if strings.Contains(text, forbidden) {
 			t.Errorf("Docker-disabled render must not contain %q:\n%s", forbidden, text)
@@ -1284,18 +1281,6 @@ func requireImagePluginAbsent(t *testing.T, tag, binary, pluginPath string) {
 	)
 	if err != nil {
 		t.Fatalf("%s and %s must be absent from the image: %v\n%s", binary, pluginPath, err, out)
-	}
-}
-
-func requireImagePathAbsent(t *testing.T, tag, path string) {
-	t.Helper()
-	out, err := dockerRunOutput(
-		t, tag, "sh", "-c",
-		`test ! -e "$1" && test ! -L "$1"`,
-		"path", path,
-	)
-	if err != nil {
-		t.Fatalf("%s must be absent from the image: %v\n%s", path, err, out)
 	}
 }
 

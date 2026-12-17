@@ -213,13 +213,7 @@ func collectDockerSources(
 	if cfg == nil {
 		return sources
 	}
-	for _, source := range cfg.DockerSources() {
-		if source.Source == viperconfig.DockerSourceDockerFlag && len(sources) > 0 {
-			continue
-		}
-		sources = append(sources, source)
-	}
-	return sources
+	return append(sources, cfg.DockerSources()...)
 }
 
 // collectComposeSources combines cmd's changed --docker-compose flag with every
@@ -233,13 +227,7 @@ func collectComposeSources(
 	if cfg == nil {
 		return sources
 	}
-	for _, source := range cfg.ComposeSources() {
-		if source.Source == viperconfig.ComposeSourceFlag && len(sources) > 0 {
-			continue
-		}
-		sources = append(sources, source)
-	}
-	return sources
+	return append(sources, cfg.ComposeSources()...)
 }
 
 // resolveExplicitSetting fills the non-implication fields from each capability's
@@ -342,10 +330,9 @@ func changedBoolFlag(cmd *cobra.Command, name string) (bool, bool) {
 	if flag == nil || !flag.Changed {
 		return false, false
 	}
-	value, err := strconv.ParseBool(flag.Value.String())
-	if err != nil {
-		return false, true
-	}
+	// An unparsable value resolves as an explicit false, matching ParseBool's
+	// error return.
+	value, _ := strconv.ParseBool(flag.Value.String())
 	return value, true
 }
 
@@ -390,9 +377,6 @@ func stateLabel(on bool) string {
 // value differs from the winning one, in source-precedence order.
 func dockerSourceWarnings(sources []viperconfig.DockerSourceValue) []string {
 	winner := viperconfig.EffectiveDockerSource(sources...)
-	if winner.Source == viperconfig.DockerSourceNone {
-		return nil
-	}
 	ordered := slices.Clone(sources)
 	slices.SortStableFunc(ordered, func(a, b viperconfig.DockerSourceValue) int {
 		return int(a.Source) - int(b.Source)
@@ -417,9 +401,6 @@ func dockerSourceWarnings(sources []viperconfig.DockerSourceValue) []string {
 // whose value differs from the winning one, in source-precedence order.
 func composeSourceWarnings(sources []viperconfig.ComposeSourceValue) []string {
 	winner := viperconfig.EffectiveComposeSource(sources...)
-	if winner.Source == viperconfig.ComposeSourceNone {
-		return nil
-	}
 	ordered := slices.Clone(sources)
 	slices.SortStableFunc(ordered, func(a, b viperconfig.ComposeSourceValue) int {
 		return int(a.Source) - int(b.Source)

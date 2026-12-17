@@ -73,6 +73,7 @@ func TestRunAndShellHaveDockerFlags(t *testing.T) {
 // wins over a config-file docker value and carries the explicit-source warning.
 func TestRunDockerFlagOverridesConfig(t *testing.T) {
 	initTestProjectDir(t)
+	isolateLauncherEnv(t)
 	stubFirstRunMenu(t)
 	t.Setenv("AGENTS_SANDBOX_DOCKER", "")
 	t.Setenv("AGENTS_SANDBOX_DOCKER_COMPOSE", "")
@@ -99,6 +100,7 @@ func TestRunDockerFlagOverridesConfig(t *testing.T) {
 // both capabilities with the divergence warning.
 func TestRunDockerComposeFlagOverridesEnv(t *testing.T) {
 	initTestProjectDir(t)
+	isolateLauncherEnv(t)
 	stubFirstRunMenu(t)
 	t.Setenv("AGENTS_SANDBOX_DOCKER_COMPOSE", "")
 	t.Setenv("AGENTS_SANDBOX_DOCKER", "false")

@@ -230,10 +230,9 @@ func changedFlagBool(cmd *cobra.Command, name string) (bool, bool) {
 	if flag == nil || !flag.Changed {
 		return false, false
 	}
-	value, err := strconv.ParseBool(flag.Value.String())
-	if err != nil {
-		return false, true
-	}
+	// An unparsable value resolves as an explicit false, matching ParseBool's
+	// error return.
+	value, _ := strconv.ParseBool(flag.Value.String())
 	return value, true
 }
 
@@ -244,10 +243,7 @@ func envBool(key string) (bool, bool) {
 	if raw == "" {
 		return false, false
 	}
-	value, err := strconv.ParseBool(raw)
-	if err != nil {
-		return false, true
-	}
+	value, _ := strconv.ParseBool(raw)
 	return value, true
 }
 
@@ -257,10 +253,8 @@ func envBool(key string) (bool, bool) {
 func configFileBool(fileValues []map[string]any, key string) (bool, bool) {
 	config := viper.New()
 	for _, values := range fileValues {
-		if values == nil {
-			continue
-		}
-		// MergeConfigMap never fails; merging normalizes the keys as a layer would.
+		// MergeConfigMap never fails; a nil layer is a no-op and merging
+		// normalizes the keys as a layer would.
 		_ = config.MergeConfigMap(values)
 	}
 	if !config.InConfig(key) {

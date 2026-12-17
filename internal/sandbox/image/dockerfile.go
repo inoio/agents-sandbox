@@ -64,17 +64,15 @@ const (
 )
 
 // Docker CLI plugins are discovered from the standard plugin directory, not
-// PATH. Each bundled plugin binary is staged under stagedPluginDir so a custom
-// base's own toolBin target is not overwritten before adoption is decided; the
-// runner moves it to toolBin and links it into pluginDir only when no working
-// base- or user-provided plugin exists.
+// PATH. Each bundled plugin binary lives at one stable path under
+// stagedPluginDir, copied into the final stage once; the runner links it into
+// pluginDir only when no working base- or user-provided plugin exists. A custom
+// base's own toolBin plugin target is never touched.
 const (
-	pluginDir           = "/usr/libexec/docker/cli-plugins"
-	stagedPluginDir     = "/opt/agents-sandbox/staged-plugins"
-	buildxBinary        = "/opt/agents-sandbox/bin/docker-buildx"
-	composeBinary       = "/opt/agents-sandbox/bin/docker-compose"
-	buildxStagedBinary  = stagedPluginDir + "/docker-buildx"
-	composeStagedBinary = stagedPluginDir + "/docker-compose"
+	pluginDir       = "/usr/libexec/docker/cli-plugins"
+	stagedPluginDir = "/opt/agents-sandbox/staged-plugins"
+	buildxBinary    = stagedPluginDir + "/docker-buildx"
+	composeBinary   = stagedPluginDir + "/docker-compose"
 )
 
 // pathMergeAsset is the build-context file carrying the profile.d merge script;
@@ -570,7 +568,7 @@ RUN set -e; mkdir -p %s && \
     curl -fsSL "https://github.com/docker/buildx/releases/download/${BUILDX_VERSION}/buildx-${BUILDX_VERSION}.linux-${BUILDX_ARCH}" \
       -o %s && \
     chmod +x %s
-`, toolbaseStageAlias, buildxStageAlias, buildxVersion, stagedPluginDir, buildxStagedBinary, buildxStagedBinary)
+`, toolbaseStageAlias, buildxStageAlias, buildxVersion, stagedPluginDir, buildxBinary, buildxBinary)
 }
 
 // composeStage renders the optional Compose tool stage on the tool base and
@@ -589,7 +587,7 @@ RUN set -e; mkdir -p %s && \
     curl -fsSL "https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-linux-$(uname -m)" \
       -o %s && \
     chmod +x %s
-`, toolbaseStageAlias, composeStageAlias, composeVersion, stagedPluginDir, composeStagedBinary, composeStagedBinary)
+`, toolbaseStageAlias, composeStageAlias, composeVersion, stagedPluginDir, composeBinary, composeBinary)
 }
 
 // runnerStage renders the final image stage: it creates the dev user, runs the
@@ -648,17 +646,16 @@ func injectDockerBlock(bodyLines [][]byte, markerAt int, docker, compose bool) (
 }
 
 // dockerMergeBlock copies the docker tool tree and each enabled plugin binary
-// into the runner's staging area, links the plugins into the standard plugin
+// into its stable location, links the plugins into the standard plugin
 // directory, and records the docker provenance, so steps after the marker see
-// docker, buildx, and (when enabled) compose. The plugin binaries stay staged
-// until the adoption decision so a custom base's own toolBin binaries are not
-// overwritten beforehand.
+// docker, buildx, and (when enabled) compose. The plugin binaries never enter
+// toolBin, so a custom base's own toolBin targets are untouched.
 func dockerMergeBlock(compose bool) string {
 	var block strings.Builder
 	fmt.Fprintf(&block, "COPY --from=%s %s %s\n", dockerStageAlias, toolDir, toolDir)
-	fmt.Fprintf(&block, "COPY --from=%s %s %s\n", buildxStageAlias, buildxStagedBinary, buildxStagedBinary)
+	fmt.Fprintf(&block, "COPY --from=%s %s %s\n", buildxStageAlias, buildxBinary, buildxBinary)
 	if compose {
-		fmt.Fprintf(&block, "COPY --from=%s %s %s\n", composeStageAlias, composeStagedBinary, composeStagedBinary)
+		fmt.Fprintf(&block, "COPY --from=%s %s %s\n", composeStageAlias, composeBinary, composeBinary)
 	}
 	block.WriteString(dockerPluginLinkBlock(compose))
 	block.WriteString(dockerAdoptionBlock())
@@ -668,29 +665,26 @@ func dockerMergeBlock(compose bool) string {
 // dockerPluginLinkBlock probes each shipped plugin as dev before linking it
 // into the standard plugin directory, then probes again as dev after the root
 // link step. A working base- or user-provided plugin that dev can execute wins
-// and its entry and target are untouched, with the unused staged binary removed;
-// an entry dev cannot execute or that is otherwise broken fails naming the path
-// instead of being replaced. Otherwise the staged binary is moved to toolBin and
-// linked into pluginDir, and the post-link probe fails when the moved binary is
-// unavailable to the runtime user.
+// and its entry and target are untouched; an entry dev cannot execute or that
+// is otherwise broken fails naming the path instead of being replaced.
+// Otherwise the stable bundled binary is linked into pluginDir, and the
+// post-link probe fails when the linked binary is unavailable to the runtime
+// user.
 func dockerPluginLinkBlock(compose bool) string {
 	type plugin struct {
 		name   string
 		binary string
-		staged string
 		marker string
 	}
 	plugins := []plugin{{
 		name:   "buildx",
 		binary: buildxBinary,
-		staged: buildxStagedBinary,
 		marker: pluginProbeMarker("buildx"),
 	}}
 	if compose {
 		plugins = append(plugins, plugin{
 			name:   "compose",
 			binary: composeBinary,
-			staged: composeStagedBinary,
 			marker: pluginProbeMarker("compose"),
 		})
 	}
@@ -718,16 +712,15 @@ func dockerPluginLinkBlock(compose bool) string {
 		dest := path.Join(pluginDir, "docker-"+plugin.name)
 		fmt.Fprintf(&block, `; \
     if [ -e %s ]; then \
-      rm -f %s %s; \
+      rm -f %s; \
     else \
       if [ -e %s ] || [ -L %s ]; then \
         echo "error: pre-existing docker %s plugin is not working: %s" >&2; exit 1; \
       fi; \
-      mv -f %s %s; \
       ln -s %s %s; \
     fi`,
-			plugin.marker, plugin.marker, plugin.staged, dest, dest, plugin.name, dest,
-			plugin.staged, plugin.binary, plugin.binary, dest)
+			plugin.marker, plugin.marker, dest, dest, plugin.name, dest,
+			plugin.binary, dest)
 	}
 	block.WriteString("\nUSER dev\n")
 	for i, plugin := range plugins {
