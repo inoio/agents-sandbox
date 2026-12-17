@@ -281,7 +281,8 @@ base must meet these requirements:
   stage. If one is missing, the build fails and names the missing package. The engine and plugin downloads run on the
   tool base, so docker adds no `curl` or `tar` requirement of its own, and an enabled Compose plugin adds no base
   prerequisite. A working buildx or Compose plugin your base or body already provides in
-  `/usr/libexec/docker/cli-plugins` is kept instead of overwritten.
+  `/usr/libexec/docker/cli-plugins` is kept instead of overwritten; working means the runtime user `dev` can execute
+  it, since the plugin probes run as `dev`.
 - **For the daemon agents (`opencode`, `opencode2`)**: the in-VM tool the launcher uses — `curl`. It reaches the daemon
   (the health probe, session and worktree calls, and notifications); the daemon is launched and stopped as a
   runtime-owned job, so no process-control tool is needed. `curl` is checked after your Dockerfile body runs, so it may
@@ -427,10 +428,11 @@ Because Compose implies Docker and buildx is always bundled with Docker, an enab
 The plugins install from separate cached stages with their own pins (`BUILDX_VERSION` `v0.39.1`, `COMPOSE_VERSION`
 `v5.8.1`), so changing the Docker version, bumping a plugin, or toggling Compose invalidates only its own stage. Each
 binary lives once at `/opt/agents-sandbox/bin/docker-buildx` or `/opt/agents-sandbox/bin/docker-compose` and is symlinked
-into `/usr/libexec/docker/cli-plugins`, which is where the Docker CLI discovers plugins (not `PATH`). A working plugin
-already provided by your base image or Dockerfile is left in place; an existing broken entry at the plugin path fails the
-image build naming it instead of being overwritten, and the build fails if a linked plugin does not answer its version
-probe.
+into `/usr/libexec/docker/cli-plugins`, which is where the Docker CLI discovers plugins (not `PATH`). Plugin probes run
+as the runtime user `dev`, both before and after linking. A working plugin already provided by your base image or
+Dockerfile that `dev` can execute is left in place; an existing entry at the plugin path that `dev` cannot execute (or
+that otherwise does not answer its version probe) fails the image build naming it instead of being overwritten, and the
+build fails if a linked plugin does not answer its post-link probe as `dev`.
 
 Building images inside the sandbox — `docker build`, `docker compose build`, or `docker compose up --build` — still runs
 in containers with their own root store, so HTTPS downloads in those builds need the
@@ -472,10 +474,12 @@ stage where the block should be injected:
 ```dockerfile
 FROM ubuntu:24.04
 
-# The Docker runtime prerequisites are checked after this body runs, so install
-# them here. The engine and plugin downloads run on the tool base, so curl/tar
-# are not needed in your image.
-RUN apt-get update && apt-get install -y iptables git procps xz-utils uidmap slirp4netns iproute2 && \
+# The Docker runtime prerequisites are checked after this body runs, and every
+# runner image must also provide the launcher runtime tools curl and tar. Install
+# them here. The engine and plugin downloads run on the tool base, so curl and
+# tar are not needed for those downloads, but they remain required in the
+# finished image.
+RUN apt-get update && apt-get install -y iptables git procps xz-utils uidmap slirp4netns iproute2 curl tar && \
     rm -rf /var/lib/apt/lists/*
 
 # agents-sandbox:docker-compose

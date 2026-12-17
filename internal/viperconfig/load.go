@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/cobra"
@@ -303,7 +304,40 @@ func mergeDir(v *viper.Viper, dir string) (map[string]any, error) {
 		return nil, err
 	}
 	// Viper keeps the nested maps it merges and a later layer's merge writes
-	// into them, so the layer's own values are snapshotted first.
-	own := normalisedLayer(values).AllSettings()
+	// into them, so the layer's own values are snapshotted first. The snapshot
+	// preserves explicit nulls, which AllSettings drops but a higher layer's
+	// null still clears a lower layer's value during the merge.
+	own := layerSnapshot(values)
 	return own, v.MergeConfigMap(values)
+}
+
+// layerSnapshot returns a private, key-normalized copy of one decoded config
+// layer with explicit null values preserved.
+func layerSnapshot(values map[string]any) map[string]any {
+	snapshot := make(map[string]any, len(values))
+	for key, value := range values {
+		snapshot[strings.ToLower(key)] = snapshotValue(value)
+	}
+	return snapshot
+}
+
+func snapshotValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		return layerSnapshot(typed)
+	case map[any]any:
+		snapshot := make(map[string]any, len(typed))
+		for key, nested := range typed {
+			snapshot[strings.ToLower(fmt.Sprint(key))] = snapshotValue(nested)
+		}
+		return snapshot
+	case []any:
+		snapshot := make([]any, len(typed))
+		for i, item := range typed {
+			snapshot[i] = snapshotValue(item)
+		}
+		return snapshot
+	default:
+		return value
+	}
 }

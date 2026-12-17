@@ -74,6 +74,8 @@ func TestRunAndShellHaveDockerFlags(t *testing.T) {
 func TestRunDockerFlagOverridesConfig(t *testing.T) {
 	initTestProjectDir(t)
 	stubFirstRunMenu(t)
+	t.Setenv("AGENTS_SANDBOX_DOCKER", "")
+	t.Setenv("AGENTS_SANDBOX_DOCKER_COMPOSE", "")
 	captured := captureSessionRun(t)
 	root, _ := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{},
 		cmdRun, "--docker=false")
@@ -98,6 +100,7 @@ func TestRunDockerFlagOverridesConfig(t *testing.T) {
 func TestRunDockerComposeFlagOverridesEnv(t *testing.T) {
 	initTestProjectDir(t)
 	stubFirstRunMenu(t)
+	t.Setenv("AGENTS_SANDBOX_DOCKER_COMPOSE", "")
 	t.Setenv("AGENTS_SANDBOX_DOCKER", "false")
 	captured := captureSessionRun(t)
 	root, _ := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{},

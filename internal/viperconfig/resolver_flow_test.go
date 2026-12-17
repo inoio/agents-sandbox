@@ -273,6 +273,7 @@ func TestConfigDockerSource(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
+			isolateLauncherEnv(t)
 			for _, kv := range tt.env {
 				t.Setenv(kv[0], kv[1])
 			}
@@ -303,6 +304,7 @@ func TestConfigDockerSource(t *testing.T) {
 // so the resolution falls through to the config layers.
 func TestConfigDockerSourceWithoutDockerFlag(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	isolateLauncherEnv(t)
 	root := &cobra.Command{Use: "root"}
 
 	r, err := NewResolver(root, configpaths.Get(), "")
@@ -345,6 +347,7 @@ func TestConfigComposeSource(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
+			isolateLauncherEnv(t)
 			for _, kv := range tt.env {
 				t.Setenv(kv[0], kv[1])
 			}
@@ -376,6 +379,7 @@ func TestConfigComposeSource(t *testing.T) {
 // layer carries the merged config-file value, unaffected by env or flag layers.
 func TestConfigDockerSourcesSnapshot(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	isolateLauncherEnv(t)
 	testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", map[string]any{"docker": false})
 	t.Setenv("AGENTS_SANDBOX_DOCKER", "true")
 	cmd := &cobra.Command{Use: "root"}
@@ -408,6 +412,7 @@ func TestConfigDockerSourcesSnapshot(t *testing.T) {
 // precedence order.
 func TestConfigComposeSourcesSnapshot(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	isolateLauncherEnv(t)
 	testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", map[string]any{"docker-compose": true})
 	t.Setenv("AGENTS_SANDBOX_DOCKER_COMPOSE", "false")
 	cmd := &cobra.Command{Use: "root"}
@@ -451,6 +456,7 @@ func TestConfigComposeKeyFromFile(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
+			isolateLauncherEnv(t)
 			testutil.WriteYAML(
 				t,
 				configpaths.Get().UserConfigDir(),
@@ -481,6 +487,7 @@ func TestConfigComposeKeyFromFile(t *testing.T) {
 // value is what the snapshot records.
 func TestConfigDockerComposeMergedConfigFileSnapshot(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	isolateLauncherEnv(t)
 	cp := configpaths.Get()
 	testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{"docker-compose": false})
 	testutil.WriteYAML(t, cp.ProjectConfigDir(), "config.yaml", map[string]any{"docker-compose": true})
@@ -495,6 +502,68 @@ func TestConfigDockerComposeMergedConfigFileSnapshot(t *testing.T) {
 	}
 	if !r.Config().DockerCompose {
 		t.Error("Config().DockerCompose = false, want true from the merged project config")
+	}
+}
+
+// A higher-precedence config layer's explicit null clears a lower layer's
+// value: the resolved capability stays off and the config layer records no
+// explicit source, so a Dockerfile signal can still enable it.
+func TestConfigNullOverrideClearsDockerAndComposeSources(t *testing.T) {
+	tests := []struct {
+		name   string
+		key    string
+		assert func(*testing.T, *Config)
+	}{
+		{
+			name: "docker",
+			key:  KeyDocker,
+			assert: func(t *testing.T, cfg *Config) {
+				t.Helper()
+				if cfg.Docker {
+					t.Error("Docker = true, want false after the project null override")
+				}
+				if cfg.DockerExplicit() || len(cfg.DockerSources()) != 0 {
+					t.Errorf(
+						"Docker explicit/sources = %v/%+v, want false/none after the project null override",
+						cfg.DockerExplicit(),
+						cfg.DockerSources(),
+					)
+				}
+			},
+		},
+		{
+			name: "docker-compose",
+			key:  KeyDockerCompose,
+			assert: func(t *testing.T, cfg *Config) {
+				t.Helper()
+				if cfg.DockerCompose {
+					t.Error("DockerCompose = true, want false after the project null override")
+				}
+				if cfg.ComposeExplicit() || len(cfg.ComposeSources()) != 0 {
+					t.Errorf(
+						"Compose explicit/sources = %v/%+v, want false/none after the project null override",
+						cfg.ComposeExplicit(),
+						cfg.ComposeSources(),
+					)
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			isolateLauncherEnv(t)
+			cp := configpaths.Get()
+			testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{tc.key: true})
+			testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", tc.key+": null\n")
+
+			r, err := NewResolver(nil, configpaths.Get(), "")
+			if err != nil {
+				t.Fatalf("NewResolver: %v", err)
+			}
+			tc.assert(t, r.Config())
+		})
 	}
 }
 

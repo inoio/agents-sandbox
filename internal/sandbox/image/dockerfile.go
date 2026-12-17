@@ -658,37 +658,80 @@ func dockerMergeBlock(compose bool) string {
 	return block.String()
 }
 
-// dockerPluginLinkBlock probes each shipped plugin before linking it into the
-// standard plugin directory. A working base- or user-provided plugin wins; a
-// broken pre-existing entry fails naming the path instead of being replaced,
-// and the post-link probe fails when the shipped binary is unavailable.
+// dockerPluginLinkBlock probes each shipped plugin as dev before linking it
+// into the standard plugin directory, then probes again as dev after the root
+// link step. A working base- or user-provided plugin that dev can execute wins;
+// an entry dev cannot execute or that is otherwise broken fails naming the path
+// instead of being replaced, and the post-link probe fails when the shipped
+// binary is unavailable to the runtime user.
 func dockerPluginLinkBlock(compose bool) string {
-	plugins := []struct {
+	type plugin struct {
 		name   string
 		binary string
-	}{{name: "buildx", binary: buildxBinary}}
+		marker string
+	}
+	plugins := []plugin{{
+		name:   "buildx",
+		binary: buildxBinary,
+		marker: pluginProbeMarker("buildx"),
+	}}
 	if compose {
-		plugins = append(plugins, struct {
-			name   string
-			binary string
-		}{name: "compose", binary: composeBinary})
+		plugins = append(plugins, plugin{
+			name:   "compose",
+			binary: composeBinary,
+			marker: pluginProbeMarker("compose"),
+		})
+	}
+	var markers []string
+	for _, plugin := range plugins {
+		markers = append(markers, plugin.marker)
 	}
 
-	commands := []string{"install -d " + pluginDir}
+	var block strings.Builder
+	fmt.Fprintf(&block, "USER root\nRUN set -e; install -d %s; rm -f %s\n",
+		pluginDir, strings.Join(markers, " "))
+	block.WriteString("USER dev\n")
+	for i, plugin := range plugins {
+		if i == 0 {
+			block.WriteString("RUN set -e; ")
+		} else {
+			block.WriteString("; \\\n    ")
+		}
+		fmt.Fprintf(&block,
+			"if docker %s version >/dev/null 2>&1; then : > %s; fi",
+			plugin.name, plugin.marker)
+	}
+	block.WriteString("\nUSER root\nRUN set -e")
 	for _, plugin := range plugins {
 		dest := path.Join(pluginDir, "docker-"+plugin.name)
-		commands = append(commands, fmt.Sprintf(`if ! docker %s version >/dev/null 2>&1; then \
+		fmt.Fprintf(&block, `; \
+    if [ -e %s ]; then rm -f %s; else \
       if [ -e %s ] || [ -L %s ]; then \
         echo "error: pre-existing docker %s plugin is not working: %s" >&2; exit 1; \
       fi; \
       ln -s %s %s; \
-      docker %s version >/dev/null 2>&1 || \
-        { echo "error: docker %s plugin is unavailable after linking %s" >&2; exit 1; }; \
     fi`,
-			plugin.name, dest, dest, plugin.name, dest,
-			plugin.binary, dest, plugin.name, plugin.name, dest))
+			plugin.marker, plugin.marker, dest, dest, plugin.name, dest,
+			plugin.binary, dest)
 	}
-	return "USER root\nRUN set -e; " + strings.Join(commands, "; \\\n    ") + "\n"
+	block.WriteString("\nUSER dev\n")
+	for i, plugin := range plugins {
+		dest := path.Join(pluginDir, "docker-"+plugin.name)
+		if i == 0 {
+			block.WriteString("RUN set -e; ")
+		} else {
+			block.WriteString("; \\\n    ")
+		}
+		fmt.Fprintf(&block, `docker %s version >/dev/null 2>&1 || \
+      { echo "error: docker %s plugin is unavailable after linking %s" >&2; exit 1; }`,
+			plugin.name, plugin.name, dest)
+	}
+	block.WriteString("\n")
+	return block.String()
+}
+
+func pluginProbeMarker(name string) string {
+	return "/tmp/agents-sandbox-plugin-" + name + "-probe-ok"
 }
 
 // dockerAdoptionBlock records whether dockerd came from the base (user) or the

@@ -117,14 +117,16 @@ The runner merges each tool tree after the user body: `COPY --from=agents-sandbo
 then one copy of each enabled plugin binary from its stage into `/opt/agents-sandbox/bin`, then the plugin link block,
 then `dockerAdoptionBlock`; at a final-stage marker the same block replaces the marker line. Each binary exists once in
 the image and is never copied a second time into a plugin directory. Docker discovers CLI plugins from the standard
-plugin directories, not `PATH`, so `dockerPluginLinkBlock` runs as root, creates `/usr/libexec/docker/cli-plugins`,
-and for each enabled plugin probes `docker buildx version` or `docker compose version` (no running daemon needed):
+plugin directories, not `PATH`, so `dockerPluginLinkBlock` creates `/usr/libexec/docker/cli-plugins` as root and, for
+each enabled plugin, probes `docker buildx version` or `docker compose version` as the runtime user `dev` (no running
+daemon needed) before the root link step and again as `dev` after linking:
 
-- if the probe succeeds, an existing base- or user-provided plugin wins and no symlink is created;
-- if the probe fails and the target path already holds an entry that is not a working plugin, the build fails naming
+- if the initial `dev` probe succeeds, an existing base- or user-provided plugin that `dev` can execute wins and no
+  symlink is created;
+- if it fails and the target path already holds an entry (including one only root can execute), the build fails naming
   that path rather than replacing it;
 - otherwise it creates the symlink to `/opt/agents-sandbox/bin/{docker-buildx,docker-compose}` and fails the build if the
-  probe still fails.
+  post-link `dev` probe still fails.
 
 Buildx uses its default `docker` driver and dockerd's embedded BuildKit over the daemon's `/grpc` and `/session`
 endpoints; Compose is a CLI plugin talking to the existing Docker API socket. No separate BuildKit container, daemon,
@@ -141,7 +143,9 @@ the Compose toggle, or either plugin pin changes the render. Identity labels rec
 `org.agents-sandbox.identity.docker` (`IDENTITY_DOCKER`) is the engine capability and
 `org.agents-sandbox.identity.docker-compose` (`IDENTITY_DOCKER_COMPOSE`) is the Compose capability, computed by
 `computeImageIdentity(project, agentVersion, docker, compose)` from `effectiveDocker`/`effectiveCompose`, so a Compose
-toggle rebuilds with reason `docker-compose changed`. The `DOCKER_VERSION`/`BUILDX_VERSION` and `COMPOSE_VERSION`
+toggle rebuilds with reason `docker-compose changed`. An image predating the Compose label is compared as Compose off
+(`false`), so staying off reports the generic content change while enabling Compose is still detected. The
+`DOCKER_VERSION`/`BUILDX_VERSION` and `COMPOSE_VERSION`
 build args follow the same convention as the raw resolved settings: `BUILDX_VERSION` is passed when `docker.Enabled`
 is true and `COMPOSE_VERSION` when `docker.Compose` is true, while the rendered stage `ARG` defaults remain
 authoritative for cache invalidation (the args and the effective identity labels differ when a marker enables a

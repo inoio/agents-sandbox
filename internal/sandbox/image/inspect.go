@@ -130,10 +130,20 @@ func changedIdentityReasons(labels map[string]string, identity imageIdentity) []
 	if labels[dockerLabelKey] != identity.Docker {
 		reasons = append(reasons, "docker-in-docker changed")
 	}
-	if labels[composeLabelKey] != identity.Compose {
+	if recordedComposeLabel(labels) != identity.Compose {
 		reasons = append(reasons, "docker-compose changed")
 	}
 	return reasons
+}
+
+// recordedComposeLabel returns the image's Compose capability label, treating a
+// missing label as the pre-label image's Compose-off state.
+func recordedComposeLabel(labels map[string]string) string {
+	value, ok := labels[composeLabelKey]
+	if !ok {
+		return "false"
+	}
+	return value
 }
 
 // hasIdentityLabels reports whether the image carries any identity component

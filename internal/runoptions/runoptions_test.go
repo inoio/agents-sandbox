@@ -920,6 +920,7 @@ func TestBuildPropagatesDocker(t *testing.T) {
 // boundary as Explicit, so it overrides any project-Dockerfile content signal.
 func TestResolveDockerSettingFromConfigExplicitOff(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	isolateLauncherEnv(t)
 	testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", map[string]any{"docker": false})
 
 	cmd := newRunCommand()
@@ -2397,6 +2398,7 @@ func TestResolveDockerSettingSourcesAndWarnings(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
+			isolateLauncherEnv(t)
 			for name, value := range tc.env {
 				t.Setenv(name, value)
 			}

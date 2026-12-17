@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -20,7 +21,20 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
+	"github.com/inoio/agents-sandbox/internal/testutil"
 )
+
+// isolateLauncherEnv clears every AGENTS_SANDBOX_* variable so no host launcher
+// setting changes the resolved value under test.
+func isolateLauncherEnv(t *testing.T) {
+	t.Helper()
+	//testenv:allow lists the host's launcher variables only to clear them
+	for _, entry := range os.Environ() {
+		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "AGENTS_SANDBOX_") {
+			testutil.UnsetEnv(t, name)
+		}
+	}
+}
 
 // withMockAgentVersion pins the agent release the command boundary resolves for
 // a build and the release the run path's upgrade check resolves, restoring both

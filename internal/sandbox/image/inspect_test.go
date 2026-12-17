@@ -156,6 +156,44 @@ func TestBuildReasonsNamesComposeChangeOnly(t *testing.T) {
 	}
 }
 
+// TestBuildReasonsTreatsMissingComposeLabelAsOff pins that an image built before
+// the Compose identity label existed is compared as Compose off: staying off
+// does not report a Compose change (a renderer-only change stays generic), while
+// enabling Compose is still detected.
+func TestBuildReasonsTreatsMissingComposeLabelAsOff(t *testing.T) {
+	existing := computeImageIdentity(nil, "1.2.3", true, false)
+	labels := identityLabels(existing)
+	delete(labels, composeLabelKey)
+
+	t.Run("compose stays off", func(t *testing.T) {
+		desired := computeImageIdentity(nil, "1.2.3", true, false)
+		state := runnerImageState{Present: true, DockerfileID: "old", Labels: labels}
+
+		needsBuild, reasons := buildReasons(state, "new", desired)
+
+		if !needsBuild {
+			t.Fatal("expected a build when the dockerfile-id differs")
+		}
+		if len(reasons) != 1 || !strings.Contains(reasons[0], "content changed") {
+			t.Errorf("reasons = %v, want only the generic content-change reason", reasons)
+		}
+	})
+
+	t.Run("compose enabled", func(t *testing.T) {
+		desired := computeImageIdentity(nil, "1.2.3", true, true)
+		state := runnerImageState{Present: true, DockerfileID: "old", Labels: labels}
+
+		needsBuild, reasons := buildReasons(state, "new", desired)
+
+		if !needsBuild {
+			t.Fatal("expected a build when Compose is enabled")
+		}
+		if len(reasons) != 1 || reasons[0] != "docker-compose changed" {
+			t.Errorf("reasons = %v, want only the docker-compose reason", reasons)
+		}
+	})
+}
+
 // TestHasIdentityLabelsIncludesCompose pins that an image carrying only the
 // Compose identity label is treated as carrying identity labels rather than as
 // a legacy image.

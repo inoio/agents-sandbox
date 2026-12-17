@@ -587,6 +587,7 @@ func TestResolveBuildDockerSetting(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
+			isolateLauncherEnv(t)
 			cmd := buildDockerfileCmd(&termiotest.Mock{})
 			for name, value := range tc.flags {
 				if err := cmd.Flags().Set(name, value); err != nil {

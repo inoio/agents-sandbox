@@ -1603,25 +1603,28 @@ func TestRenderDockerfilePluginStageOrder(t *testing.T) {
 }
 
 // TestRenderDockerfilePluginMergeBlock pins the runner merge order (docker tree,
-// buildx binary, optional compose binary, linking before adoption checks), the
-// single-copy invariant, the probe/no-overwrite rules, and the post-link probe
-// failures naming the plugin paths.
+// buildx binary, optional compose binary, dev probes before and after linking,
+// then adoption checks), the single-copy invariant, and the probe/no-overwrite
+// rules.
 func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 	a, _ := agent.Lookup("opencode")
 	final := finalStage(t, mustRender(t, a, nil, options.DockerSetting{Compose: true, ComposeExplicit: true}))
+	buildxMarker := "/tmp/agents-sandbox-plugin-buildx-probe-ok"
+	composeMarker := "/tmp/agents-sandbox-plugin-compose-probe-ok"
 	for _, want := range []string{
 		"COPY --from=" + dockerStageAlias + " " + toolDir + " " + toolDir,
 		"COPY --from=" + buildxStageAlias + " " + buildxBinary + " " + buildxBinary,
 		"COPY --from=" + composeStageAlias + " " + composeBinary + " " + composeBinary,
 		"install -d " + pluginDir,
-		"if ! docker buildx version >/dev/null 2>&1; then",
-		"if ! docker compose version >/dev/null 2>&1; then",
+		"USER dev\nRUN set -e; if docker buildx version >/dev/null 2>&1; then : > " + buildxMarker + "; fi",
+		"if docker compose version >/dev/null 2>&1; then : > " + composeMarker + "; fi",
 		"if [ -e " + pluginDir + "/docker-buildx ] || [ -L " + pluginDir + "/docker-buildx ]; then",
 		"if [ -e " + pluginDir + "/docker-compose ] || [ -L " + pluginDir + "/docker-compose ]; then",
 		"ln -s " + buildxBinary + " " + pluginDir + "/docker-buildx",
 		"ln -s " + composeBinary + " " + pluginDir + "/docker-compose",
 		"pre-existing docker buildx plugin is not working: " + pluginDir + "/docker-buildx",
 		"pre-existing docker compose plugin is not working: " + pluginDir + "/docker-compose",
+		"USER dev\nRUN set -e; docker buildx version >/dev/null 2>&1 ||",
 		"docker buildx plugin is unavailable after linking " + pluginDir + "/docker-buildx",
 		"docker compose plugin is unavailable after linking " + pluginDir + "/docker-compose",
 	} {
@@ -1633,14 +1636,24 @@ func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 	dockerCopy := strings.Index(final, "COPY --from="+dockerStageAlias)
 	buildxCopy := strings.Index(final, "COPY --from="+buildxStageAlias)
 	composeCopy := strings.Index(final, "COPY --from="+composeStageAlias)
-	linkIdx := strings.Index(final, "install -d "+pluginDir)
+	initialProbeIdx := strings.Index(final, "USER dev\nRUN set -e; if docker buildx version")
+	linkIdx := strings.Index(final, "if [ -e "+buildxMarker+" ]; then")
+	postProbeIdx := strings.Index(final, "USER dev\nRUN set -e; docker buildx version")
 	adoptIdx := strings.Index(final, "> /etc/agents-sandbox/docker-source")
-	if dockerCopy < 0 || buildxCopy < 0 || composeCopy < 0 || linkIdx < 0 || adoptIdx < 0 {
-		t.Fatalf("final stage missing expected merge/link/adopt markers; got:\n%s", final)
+	if dockerCopy < 0 || buildxCopy < 0 || composeCopy < 0 ||
+		initialProbeIdx < 0 || linkIdx < 0 || postProbeIdx < 0 || adoptIdx < 0 {
+		t.Fatalf("final stage missing expected merge/probe/link/adopt markers; got:\n%s", final)
 	}
 	if dockerCopy >= buildxCopy || buildxCopy >= composeCopy ||
-		composeCopy >= linkIdx || linkIdx >= adoptIdx {
-		t.Errorf("merge/link/adopt order is wrong; got:\n%s", final)
+		composeCopy >= initialProbeIdx || initialProbeIdx >= linkIdx ||
+		linkIdx >= postProbeIdx || postProbeIdx >= adoptIdx {
+		t.Errorf("merge/probe/link/adopt order is wrong; got:\n%s", final)
+	}
+	if got := strings.Count(final, "docker buildx version >/dev/null 2>&1"); got != 2 {
+		t.Errorf("buildx must be probed as dev once before and once after linking, got %d; got:\n%s", got, final)
+	}
+	if got := strings.Count(final, "docker compose version >/dev/null 2>&1"); got != 2 {
+		t.Errorf("compose must be probed as dev once before and once after linking, got %d; got:\n%s", got, final)
 	}
 
 	if got := strings.Count(final, "COPY --from="+buildxStageAlias); got != 1 {
@@ -1663,7 +1676,8 @@ func TestRenderDockerfilePluginMergeBlockWithoutCompose(t *testing.T) {
 	final := finalStage(t, mustRender(t, a, nil, dockerOn))
 	for _, want := range []string{
 		"COPY --from=" + buildxStageAlias + " " + buildxBinary + " " + buildxBinary,
-		"docker buildx version",
+		"USER dev\nRUN set -e; if docker buildx version >/dev/null 2>&1",
+		"USER dev\nRUN set -e; docker buildx version >/dev/null 2>&1 ||",
 		"ln -s " + buildxBinary + " " + pluginDir + "/docker-buildx",
 	} {
 		if !strings.Contains(final, want) {

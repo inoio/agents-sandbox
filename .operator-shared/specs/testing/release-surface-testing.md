@@ -364,10 +364,13 @@ Shapes: `docs/runner-image.md#docker-in-docker`.
 - [ ] **Step 1b: Registry errors point at the fix.** A project `FROM` on a private registry builds without a prior
   `docker pull` (credentials from the Docker CLI config); an `unauthorized`/`denied` response points at the
   troubleshooting section (#647). (Review focus 4.)
-- [ ] **Step 1c: Plugins follow the capability.** In an `asb --docker` image, `docker buildx version` succeeds and
-  `docker compose version` fails; after a `--docker-compose` build (or a final-stage `# agents-sandbox:docker-compose`
-  marker) both succeed. Each binary lives once under `/opt/agents-sandbox/bin` and is symlinked from
-  `/usr/libexec/docker/cli-plugins`; a working base-provided plugin is left in place.
+- [ ] **Step 1c: Plugins follow the capability.** With a base that provides no Compose plugin, an `asb --docker` image
+  has `docker buildx version` succeed and `docker compose version` fail; after a `--docker-compose` build (or a
+  final-stage `# agents-sandbox:docker-compose` marker) both succeed. On a custom base with a working Compose plugin,
+  plain `--docker` does not install or link Compose, so `docker compose version` still succeeds from the base's plugin,
+  while `--docker-compose` keeps the working plugin in place rather than replacing it. Each shipped binary lives once
+  under `/opt/agents-sandbox/bin` and is symlinked from `/usr/libexec/docker/cli-plugins`; a working base-provided plugin
+  must be executable by `dev` and is left in place.
 - [ ] **Step 2: Engine runs rootless as `dev`.** In `asb shell`: `docker info | grep -i rootless`; `id`; attempt
   `docker run --rm alpine mount /` and confirm it does **not** expose root-only files (#624).
 - [ ] **Step 3: fuse-overlayfs and BuildKit.** `docker info | grep -i 'storage driver'` shows `fuse-overlayfs` when

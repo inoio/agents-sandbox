@@ -109,7 +109,7 @@ func layerAgentNames(layer *viper.Viper) []string {
 	var names []string
 	for _, key := range layer.AllKeys() {
 		name, _, isAgentKey := ParseAgentNetworkKey(key)
-		if !isAgentKey {
+		if !isAgentKey || !layer.IsSet(key) {
 			continue
 		}
 		if _, known := agent.Lookup(name); known && !slices.Contains(names, name) {
