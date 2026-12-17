@@ -31,14 +31,24 @@ var dockerRunIDPattern = regexp.MustCompile(`^[a-z2-7]{26}$`)
 
 func TestDockerBuildScriptRunsDockerBeforeWritingItsResult(t *testing.T) {
 	for _, test := range []struct {
-		name      string
-		buildExit int
-		runExit   int
-		wantError bool
+		name         string
+		buildOutput  string
+		buildxOutput string
+		buildExit    int
+		buildxExit   int
+		runExit      int
+		wantError    bool
 	}{
 		{name: "build and run succeed"},
 		{name: "build fails", buildExit: 17, wantError: true},
 		{name: "container fails", runExit: 19, wantError: true},
+		{
+			name:        "legacy builder warning fails the journey",
+			buildOutput: "DEPRECATED: The legacy builder is deprecated and will be removed in a future release\n",
+			wantError:   true,
+		},
+		{name: "buildx failure fails the journey", buildxExit: 13, wantError: true},
+		{name: "unexpected buildx output fails the journey", buildxOutput: "not buildx\n", wantError: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			workspace := t.TempDir()
@@ -58,7 +68,15 @@ case "$1" in
     test -f "$context/Dockerfile"
     test -f "$context/dockerd"
     test -f "$context/extra"
+    printf '%s' "${DOCKER_BUILD_OUTPUT:-}"
     exit "$DOCKER_BUILD_EXIT"
+    ;;
+  buildx)
+    test "$2" = version
+    if test "${DOCKER_BUILDX_EXIT:-0}" -ne 0; then
+      exit "$DOCKER_BUILDX_EXIT"
+    fi
+    printf '%s\n' "${DOCKER_BUILDX_OUTPUT:-github.com/docker/buildx v0.39.1 unit-test}"
     ;;
   run)
     test "$2" = --rm
@@ -76,13 +94,20 @@ case "$1" in
 esac
 `)
 
+			buildxOutput := test.buildxOutput
+			if buildxOutput == "" {
+				buildxOutput = "github.com/docker/buildx v0.39.1 unit-test\n"
+			}
 			//testenv:allow executes the guest script with fake tools in a temporary workspace
 			command := exec.Command("/bin/sh", "-c", dockerBuildScript(dockerTestRunID, workspace))
 			command.Env = []string{
 				"PATH=" + bin + ":/usr/bin:/bin",
 				"TMPDIR=" + tmpDir,
 				"DOCKER_CALLS=" + callsPath,
+				"DOCKER_BUILD_OUTPUT=" + test.buildOutput,
+				"DOCKER_BUILDX_OUTPUT=" + buildxOutput,
 				"DOCKER_BUILD_EXIT=" + strconv.Itoa(test.buildExit),
+				"DOCKER_BUILDX_EXIT=" + strconv.Itoa(test.buildxExit),
 				"DOCKER_RUN_EXIT=" + strconv.Itoa(test.runExit),
 			}
 			output, err := command.CombinedOutput()
@@ -115,9 +140,10 @@ esac
 				t.Fatalf("read Docker calls: %v", err)
 			}
 			lines := strings.Split(strings.TrimSpace(string(calls)), "\n")
-			if len(lines) != 2 || !strings.HasPrefix(lines[0], "build -t agents-sandbox-docker-"+dockerTestRunID+" ") ||
-				lines[1] != "run --rm agents-sandbox-docker-"+dockerTestRunID+" /dockerd --version" {
-				t.Errorf("Docker calls = %q, want one build then one container run", lines)
+			if len(lines) != 3 || lines[0] != "buildx version" ||
+				!strings.HasPrefix(lines[1], "build -t agents-sandbox-docker-"+dockerTestRunID+" ") ||
+				lines[2] != "run --rm agents-sandbox-docker-"+dockerTestRunID+" /dockerd --version" {
+				t.Errorf("Docker calls = %q, want buildx version, one build, then one container run", lines)
 			}
 		})
 	}

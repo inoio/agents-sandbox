@@ -43,7 +43,8 @@ var dockerInSandboxJourney = Journey{
 
 // dockerBuildScript builds a registry-free image containing the guest's own
 // dockerd binary, runs it in a container, and writes a per-run result to the
-// project only after both Docker operations succeed.
+// project only after the buildx plugin check, the BuildKit plain-build check,
+// and both Docker operations succeed.
 func dockerBuildScript(runID, guestProject string) string {
 	image := "agents-sandbox-docker-" + runID
 	resultPath := path.Join(guestProject, dockerBuildResultFile)
@@ -53,11 +54,24 @@ set -eu
 build_context=$(mktemp -d)
 trap 'rm -rf "$build_context"' EXIT
 image=` + shellQuote(image) + `
+legacy_warning=$(printf 'DEPRECATED: The legacy%s builder' '')
+
+buildx_version=$(docker buildx version)
+case "$buildx_version" in
+  github.com/docker/buildx*) ;;
+  *) printf 'unexpected docker buildx version output: %s\n' "$buildx_version" >&2; exit 1 ;;
+esac
 
 printf 'FROM scratch\nLABEL ` + driver.TestImageLabelKey + `=` + driver.TestImageLabelValue + `\nCOPY dockerd /dockerd\nCOPY extra /extra\n' > "$build_context/Dockerfile"
 cp "$(command -v dockerd)" "$build_context/dockerd"
 touch "$build_context/extra"
-docker build -t "$image" "$build_context"
+if ! build_output=$(docker build -t "$image" "$build_context" 2>&1); then
+  printf '%s\n' "$build_output" >&2
+  exit 1
+fi
+case "$build_output" in
+  *"$legacy_warning"*) printf 'plain docker build used the legacy builder\n' >&2; exit 1 ;;
+esac
 version=$(docker run --rm "$image" /dockerd --version)
 case "$version" in
   'Docker version '*) ;;

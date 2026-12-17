@@ -57,17 +57,32 @@ func runDockerStorageDriverSmoke(t *testing.T, root, binary string) {
 
 	// A layered build and run that need no registry: scratch plus two COPY
 	// layers, then run the tarball's statically linked dockerd for its version.
+	// The buildx plugin must be importable and the plain build must run through
+	// BuildKit without the legacy-builder deprecation warning. The warning is
+	// assembled at runtime so the pty's echoed command line cannot contain it.
 	script := strings.Join([]string{
 		"mkdir -p /tmp/ctx",
 		`printf 'FROM scratch\nCOPY dockerd /dockerd\nCOPY extra /extra\n' > /tmp/ctx/Dockerfile`,
 		`cp "$(command -v dockerd)" /tmp/ctx/dockerd`,
 		"touch /tmp/ctx/extra",
-		"docker build -t driver-probe /tmp/ctx",
+		`echo "__BUILDX=__$(docker buildx version)__END__"`,
+		`build_output=$(docker build -t driver-probe /tmp/ctx 2>&1)`,
+		`printf '%s\n' "$build_output"`,
+		`legacy_warning=$(printf 'DEPRECATED: The legacy%s builder' '')`,
+		`legacy=no; case "$build_output" in *"$legacy_warning"*) legacy=yes ;; esac`,
+		`printf '__LEGACY%s=__%s\n' _WARNING "$legacy"`,
 		"docker run --rm driver-probe /dockerd --version",
 		"printf '__BUILD%s__\\n' _DONE",
 	}, "; ")
 	writeAndAwaitMarker(t, ses, script+"\n", "__BUILD_DONE__")
 	output := driver.StripANSI(ses.Output())
+	markers := driver.MarkerText(string(ses.Output()))
+	if !strings.Contains(markers, "__BUILDX=__github.com/docker/buildx") {
+		t.Fatalf("in-VM docker buildx plugin did not report its version; output:\n%s", output)
+	}
+	if !strings.Contains(markers, "__LEGACY_WARNING=__no") {
+		t.Fatalf("plain docker build emitted the legacy-builder deprecation warning; output:\n%s", output)
+	}
 	if !strings.Contains(output, "Docker version") {
 		t.Fatalf("layered docker build/run did not report a version; output:\n%s", output)
 	}
