@@ -163,3 +163,167 @@ func TestWithKeyLocksPropagatesFnError(t *testing.T) {
 		t.Fatalf("WithKeyLocks() = %v, want %v", err, wantErr)
 	}
 }
+
+func TestWithDestroyKeyLocksEmptyIsNoOp(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	called := false
+	if err := WithDestroyKeyLocks(nil, func(Key) (func(), error) {
+		t.Fatal("acquireVM must not run for an empty key set")
+		return func() {}, nil
+	}, func() error { called = true; return nil }); err != nil {
+		t.Fatalf("WithDestroyKeyLocks(nil): %v", err)
+	}
+	if !called {
+		t.Fatal("WithDestroyKeyLocks must run fn for an empty key set")
+	}
+}
+
+func TestWithDestroyKeyLocksHoldsHomeAndProjectVMLocks(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testKey()
+	acquired := false
+
+	if err := WithDestroyKeyLocks(
+		[]Key{k},
+		func(key Key) (func(), error) {
+			acquired = true
+			if key != k {
+				t.Errorf("acquireVM called with key=%v, want %v", key, k)
+			}
+			return LockProjectVMForDestroy(key, key.Slug, true, true)
+		},
+		func() error {
+			if _, ok, err := lockHomeState(k, false); err != nil || ok {
+				t.Errorf("home lock not held during fn: ok=%v err=%v", ok, err)
+			}
+			if _, ok, err := lockProjectVM(k, false); err != nil || ok {
+				t.Errorf("project-VM lock not held during fn: ok=%v err=%v", ok, err)
+			}
+			return nil
+		},
+	); err != nil {
+		t.Fatalf("WithDestroyKeyLocks: %v", err)
+	}
+	if !acquired {
+		t.Fatal("acquireVM was not called")
+	}
+
+	releaseHome, _, err := lockHomeState(k, true)
+	if err != nil {
+		t.Fatalf("home lock leaked after WithDestroyKeyLocks: %v", err)
+	}
+	releaseHome()
+	releaseVM, _, err := lockProjectVM(k, true)
+	if err != nil {
+		t.Fatalf("project-VM lock leaked after WithDestroyKeyLocks: %v", err)
+	}
+	releaseVM()
+}
+
+func TestWithDestroyKeyLocksReleasesOnHomeAcquireFailure(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	wantErr := errors.New("mkdir boom")
+	orig := mkdirHomeLock
+	mkdirHomeLock = func(string, os.FileMode) error { return wantErr }
+	t.Cleanup(func() { mkdirHomeLock = orig })
+
+	if err := WithDestroyKeyLocks([]Key{testKey()}, func(Key) (func(), error) {
+		t.Fatal("acquireVM must not run when the home acquire fails")
+		return func() {}, nil
+	}, func() error {
+		t.Fatal("fn must not run when an acquire fails")
+		return nil
+	}); !errors.Is(err, wantErr) {
+		t.Fatalf("WithDestroyKeyLocks() = %v, want %v", err, wantErr)
+	}
+}
+
+// TestWithDestroyKeyLocksReleasesHeldKeysOnLaterHomeFailure pins the release of
+// locks taken before a later key's home acquisition fails: key A holds both its
+// locks when key B's home lock cannot be taken, fn never runs, and key A's
+// locks — and key B's unheld home lock — can be reacquired afterwards.
+func TestWithDestroyKeyLocksReleasesHeldKeysOnLaterHomeFailure(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	first := Key{Slug: "a", Agent: "opencode"}
+	second := Key{Slug: "b", Agent: "opencode"}
+	wantErr := errors.New("mkdir boom")
+	orig := mkdirHomeLock
+	mkdirHomeLock = func(dir string, mode os.FileMode) error {
+		if dir == filepath.Dir(homeLockPath(second)) {
+			return wantErr
+		}
+		return os.MkdirAll(dir, mode)
+	}
+	t.Cleanup(func() { mkdirHomeLock = orig })
+
+	if err := WithDestroyKeyLocks([]Key{first, second}, func(key Key) (func(), error) {
+		return LockProjectVMForDestroy(key, key.Slug, true, true)
+	}, func() error {
+		t.Fatal("fn must not run when an acquire fails")
+		return nil
+	}); !errors.Is(err, wantErr) {
+		t.Fatalf("WithDestroyKeyLocks() = %v, want %v", err, wantErr)
+	}
+	mkdirHomeLock = orig
+
+	releaseHome, _, err := lockHomeState(first, true)
+	if err != nil {
+		t.Fatalf("first key's home lock leaked: %v", err)
+	}
+	releaseHome()
+	releaseVM, _, err := lockProjectVM(first, true)
+	if err != nil {
+		t.Fatalf("first key's project-VM lock leaked: %v", err)
+	}
+	releaseVM()
+	releaseHome, _, err = lockHomeState(second, true)
+	if err != nil {
+		t.Fatalf("second key's home lock leaked: %v", err)
+	}
+	releaseHome()
+}
+
+func TestWithDestroyKeyLocksReleasesEarlierKeysOnLaterFailure(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	first := Key{Slug: "a", Agent: "opencode"}
+	second := Key{Slug: "b", Agent: "opencode"}
+	wantErr := errors.New("acquire boom")
+
+	if err := WithDestroyKeyLocks([]Key{first, second}, func(key Key) (func(), error) {
+		if key == second {
+			return nil, wantErr
+		}
+		return LockProjectVMForDestroy(key, key.Slug, true, true)
+	}, func() error {
+		t.Fatal("fn must not run when an acquire fails")
+		return nil
+	}); !errors.Is(err, wantErr) {
+		t.Fatalf("WithDestroyKeyLocks() = %v, want %v", err, wantErr)
+	}
+
+	releaseHome, _, err := lockHomeState(first, true)
+	if err != nil {
+		t.Fatalf("first key's home lock leaked: %v", err)
+	}
+	releaseHome()
+	releaseVM, _, err := lockProjectVM(first, true)
+	if err != nil {
+		t.Fatalf("first key's project-VM lock leaked: %v", err)
+	}
+	releaseVM()
+	releaseHome, _, err = lockHomeState(second, true)
+	if err != nil {
+		t.Fatalf("second key's home lock leaked: %v", err)
+	}
+	releaseHome()
+}
+
+func TestWithDestroyKeyLocksPropagatesFnError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	wantErr := errors.New("boom")
+	if err := WithDestroyKeyLocks([]Key{testKey()}, func(Key) (func(), error) {
+		return func() {}, nil
+	}, func() error { return wantErr }); !errors.Is(err, wantErr) {
+		t.Fatalf("WithDestroyKeyLocks() = %v, want %v", err, wantErr)
+	}
+}

@@ -3,11 +3,14 @@ package pruning
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -18,6 +21,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
+	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -271,8 +275,13 @@ func TestPlanSandboxesPropagatesErrors(t *testing.T) {
 
 	t.Run("list error", func(t *testing.T) {
 		client := &msbtest.MockMsbClient{ListSandboxesErr: errBoom}
-		if _, _, err := planSandboxes(ctx, client, nil, "", func(state.Key) {}); !errors.Is(err, errBoom) {
+		sandboxes, running, ids, _, err := planSandboxes(ctx, client, nil, "", func(state.Key) {})
+		if !errors.Is(err, errBoom) {
 			t.Fatalf("err = %v, want %v", err, errBoom)
+		}
+		if len(sandboxes) != 0 || running || len(ids) != 0 {
+			t.Errorf("sandboxes = %v, running = %v, ids = %v, want the zero results on the error",
+				sandboxes, running, ids)
 		}
 	})
 
@@ -286,7 +295,7 @@ func TestPlanSandboxesPropagatesErrors(t *testing.T) {
 			},
 		}
 		var keys []state.Key
-		sandboxes, running, err := planSandboxes(
+		sandboxes, running, _, _, err := planSandboxes(
 			ctx,
 			client,
 			map[string]struct{}{"wanted-1mjusbm3wikhb0": {}},
@@ -298,6 +307,136 @@ func TestPlanSandboxesPropagatesErrors(t *testing.T) {
 		}
 		if len(sandboxes) != 0 || running || len(keys) != 0 {
 			t.Errorf("sandboxes = %v, running = %v, keys = %v, want none", sandboxes, running, keys)
+		}
+	})
+
+	t.Run("records the plan-time identity", func(t *testing.T) {
+		client := &msbtest.MockMsbClient{
+			Sandboxes: []msb.SandboxHandle{
+				&msbtest.MockSandboxHandle{
+					Name_:   purgeVMName,
+					ID_:     "plan-id",
+					Status_: msb.SandboxStatusStopped,
+					Cfg: &msb.SandboxConfig{Labels: map[string]string{
+						naming.LabelSlug:  purgeVMKey.Slug,
+						naming.LabelAgent: purgeVMKey.Agent,
+					}},
+				},
+			},
+		}
+		sandboxes, _, ids, identities, err := planSandboxes(
+			ctx,
+			client,
+			map[string]struct{}{purgeVMKey.Slug: {}},
+			"",
+			func(state.Key) {},
+		)
+		if err != nil {
+			t.Fatalf("planSandboxes: %v", err)
+		}
+		if len(sandboxes) != 1 || ids[purgeVMName] != "plan-id" {
+			t.Fatalf("sandboxes = %v, ids = %v, want the planned VM recorded", sandboxes, ids)
+		}
+		want := naming.ArtifactInfo{Slug: purgeVMKey.Slug, Agent: purgeVMKey.Agent}
+		if got := identities[purgeVMName]; got != want {
+			t.Errorf("identity = %+v, want %+v: the plan must record the classification Execute destroys by", got, want)
+		}
+	})
+
+	t.Run("ambiguous name with an unreadable config refuses the plan", func(t *testing.T) {
+		client := &msbtest.MockMsbClient{
+			Sandboxes: []msb.SandboxHandle{
+				&msbtest.MockSandboxHandle{
+					Name_:     naming.LegacyTaskPrefix + "x-1mjusbm3wikhb0-opencode",
+					ID_:       "plan-id",
+					Status_:   msb.SandboxStatusStopped,
+					ConfigErr: errBoom,
+					Cfg: &msb.SandboxConfig{Labels: map[string]string{
+						naming.LabelSlug: purgeVMKey.Slug,
+					}},
+				},
+			},
+		}
+		var keys []state.Key
+		sandboxes, running, _, identities, err := planSandboxes(
+			ctx,
+			client,
+			map[string]struct{}{purgeVMKey.Slug: {}},
+			"",
+			func(k state.Key) { keys = append(keys, k) },
+		)
+		if err == nil || !strings.Contains(err.Error(), "does not pin down its project key") {
+			t.Fatalf("planSandboxes = %v, want the ambiguous-config refusal", err)
+		}
+		if len(sandboxes) != 0 || running || len(keys) != 0 || len(identities) != 0 {
+			t.Errorf("sandboxes = %v, running = %v, keys = %v, identities = %v, want nothing cached on the refusal",
+				sandboxes, running, keys, identities)
+		}
+	})
+
+	t.Run("ambiguous name with readable labels plans from the labels", func(t *testing.T) {
+		client := &msbtest.MockMsbClient{
+			Sandboxes: []msb.SandboxHandle{
+				&msbtest.MockSandboxHandle{
+					Name_:   naming.LegacyTaskPrefix + "x-1mjusbm3wikhb0-opencode",
+					ID_:     "plan-id",
+					Status_: msb.SandboxStatusStopped,
+					Cfg: &msb.SandboxConfig{Labels: map[string]string{
+						naming.LabelSlug:  purgeVMKey.Slug,
+						naming.LabelAgent: purgeVMKey.Agent,
+					}},
+				},
+			},
+		}
+		sandboxes, _, _, identities, err := planSandboxes(
+			ctx,
+			client,
+			map[string]struct{}{purgeVMKey.Slug: {}},
+			"",
+			func(state.Key) {},
+		)
+		if err != nil {
+			t.Fatalf("planSandboxes: %v", err)
+		}
+		if len(sandboxes) != 1 {
+			t.Fatalf("sandboxes = %v, want the labeled VM planned", sandboxes)
+		}
+		want := naming.ArtifactInfo{Slug: purgeVMKey.Slug, Agent: purgeVMKey.Agent}
+		if got := identities[naming.LegacyTaskPrefix+"x-1mjusbm3wikhb0-opencode"]; got != want {
+			t.Errorf("identity = %+v, want the labels' identity %+v", got, want)
+		}
+	})
+
+	t.Run("unambiguous name with an unreadable config degrades to the name parse", func(t *testing.T) {
+		client := &msbtest.MockMsbClient{
+			Sandboxes: []msb.SandboxHandle{
+				&msbtest.MockSandboxHandle{
+					Name_:     purgeVMName,
+					ID_:       "plan-id",
+					Status_:   msb.SandboxStatusStopped,
+					ConfigErr: errBoom,
+					Cfg: &msb.SandboxConfig{Labels: map[string]string{
+						naming.LabelSlug: purgeVMKey.Slug,
+					}},
+				},
+			},
+		}
+		sandboxes, _, _, identities, err := planSandboxes(
+			ctx,
+			client,
+			map[string]struct{}{purgeVMKey.Slug: {}},
+			"",
+			func(state.Key) {},
+		)
+		if err != nil {
+			t.Fatalf("planSandboxes: %v", err)
+		}
+		if len(sandboxes) != 1 {
+			t.Fatalf("sandboxes = %v, want the planned VM", sandboxes)
+		}
+		want := naming.ArtifactInfo{Slug: purgeVMKey.Slug, Agent: purgeVMKey.Agent}
+		if got := identities[purgeVMName]; got != want {
+			t.Errorf("identity = %+v, want the name-parse identity %+v", got, want)
 		}
 	})
 }
@@ -612,22 +751,22 @@ func TestPurgeRoutesThroughSweepSeams(t *testing.T) {
 		}
 	})
 
-	t.Run("sweepStaleState routes through removeHomeStateIf", func(t *testing.T) {
+	t.Run("sweepStaleState routes through removeHomeStateIfLocked", func(t *testing.T) {
 		key := state.Key{Slug: "seam-sweep", Agent: "opencode"}
 		if err := seedHomeState(key, state.HomeState{}); err != nil {
 			t.Fatalf("seed state: %v", err)
 		}
-		stub := removeHomeStateIf
+		stub := removeHomeStateIfLocked
 		var called bool
-		removeHomeStateIf = func(state.Key, func(*state.HomeState) bool) error { called = true; return nil }
-		t.Cleanup(func() { removeHomeStateIf = stub })
+		removeHomeStateIfLocked = func(state.Key, func(*state.HomeState) bool) error { called = true; return nil }
+		t.Cleanup(func() { removeHomeStateIfLocked = stub })
 
 		plan := &RemovalPlan{Slugs: []string{key.Slug}, Keys: []state.Key{key}}
 		if err := plan.sweepStaleState(); err != nil {
 			t.Fatalf("sweepStaleState: %v", err)
 		}
 		if !called {
-			t.Error("sweepStaleState did not route through removeHomeStateIf")
+			t.Error("sweepStaleState did not route through removeHomeStateIfLocked")
 		}
 	})
 
@@ -1177,4 +1316,1433 @@ func TestPlanRemovalContinuesPastForeignAndBlockedArtifacts(t *testing.T) {
 	if want := []string{ownedSandbox}; !slices.Equal(plan.Sandboxes, want) {
 		t.Errorf("plan.Sandboxes = %v, want %v", plan.Sandboxes, want)
 	}
+}
+
+// purgeVMName and purgeVMKey name the project VM the lock tests purge, under
+// the prefix-free naming with an agent.
+const purgeVMName = "proj-1mjusbm3wikhb0-opencode"
+
+var purgeVMKey = state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+
+// purgeVMPlan is a plan targeting only that project VM, with the given handles
+// live under the mock client.
+func purgeVMPlan(t *testing.T, handles ...msb.SandboxHandle) *RemovalPlan {
+	t.Helper()
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: handles})
+	return &RemovalPlan{Sandboxes: []string{purgeVMName}}
+}
+
+// TestExecuteDestroysProjectVMsUnderTheirLock pins the destroy phase's happy paths:
+// a stopped project VM is removed under its key's lock, one already gone is
+// skipped, and a task sandbox is removed without any project-VM lock.
+func TestExecuteDestroysProjectVMsUnderTheirLock(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("destroys a stopped project VM and releases the lock", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		handle := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		plan := purgeVMPlan(t, handle)
+		ui := &termiotest.Mock{}
+
+		if err := plan.Execute(ctx, false, false, ui); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !handle.DidRemove() {
+			t.Error("the stopped project VM was not removed")
+		}
+		release, ok, err := state.TryProjectVMLock(purgeVMKey)
+		if err != nil || !ok {
+			t.Fatalf("project-VM lock after the purge = (ok %v, %v), want it released", ok, err)
+		}
+		release()
+	})
+	t.Run("skips a VM already gone under the lock", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		snapshot := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		calls := 0
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetSandboxFn: func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+				calls++
+				if calls == 1 {
+					return snapshot, nil
+				}
+				return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: purgeVMName}
+			},
+		})
+		plan := &RemovalPlan{Sandboxes: []string{purgeVMName}}
+		ui := &termiotest.Mock{}
+
+		if err := plan.Execute(ctx, false, false, ui); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if snapshot.DidRemove() {
+			t.Error("a VM already gone must not be removed again")
+		}
+		if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), purgeVMName+" was already removed") {
+			t.Errorf("VerboseCalls = %v, want the already-removed skip line", ui.VerboseCalls)
+		}
+	})
+	t.Run("removes a task sandbox without a project-VM lock", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		task := &msbtest.MockSandboxHandle{
+			Name_:   "agents-sandbox-task-fill-1mjusbm3wikhb0-opencode-1729",
+			Status_: msb.SandboxStatusStopped,
+		}
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{task}})
+		plan := &RemovalPlan{Sandboxes: []string{task.Name_}}
+
+		if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !task.DidRemove() {
+			t.Error("the task sandbox was not removed")
+		}
+	})
+}
+
+// TestExecutePurgeRefusesUnderTheProjectVMLock pins the non-forced destroy
+// guard: a held lock (a creation or a starter) and a VM that started while
+// the purge was being confirmed fail the whole purge without deleting
+// anything, and the locks come back released.
+func TestExecutePurgeRefusesUnderTheProjectVMLock(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("fails fast on a running sandbox before anything is deleted", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		handle := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusRunning}
+		plan := purgeVMPlan(t, handle)
+
+		err := plan.Execute(ctx, false, false, &termiotest.Mock{})
+		if err == nil || !strings.Contains(err.Error(), "is running") {
+			t.Fatalf("Execute = %v, want the running-sandbox refusal", err)
+		}
+		if handle.DidRemove() {
+			t.Error("a purge that refused a running sandbox must not have removed the VM")
+		}
+	})
+
+	t.Run("fails without deleting while a creation holds the lock", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		handle := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		plan := purgeVMPlan(t, handle)
+		release, err := state.AcquireProjectVMLock(purgeVMKey)
+		if err != nil {
+			t.Fatalf("AcquireProjectVMLock: %v", err)
+		}
+		defer release()
+		ui := &termiotest.Mock{}
+
+		err = plan.Execute(ctx, false, false, ui)
+		if err == nil || !strings.Contains(err.Error(), "in use") {
+			t.Fatalf("Execute = %v, want the in-use refusal", err)
+		}
+		if handle.DidRemove() {
+			t.Error("a purge that failed on a held lock must not have removed the VM")
+		}
+	})
+	t.Run("fails without deleting while a starter holds the lock", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		handle := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		plan := purgeVMPlan(t, handle)
+		release, err := state.AcquireProjectVMLockShared(purgeVMKey)
+		if err != nil {
+			t.Fatalf("AcquireProjectVMLockShared: %v", err)
+		}
+		defer release()
+
+		err = plan.Execute(ctx, false, false, &termiotest.Mock{})
+		if err == nil || !strings.Contains(err.Error(), "in use") {
+			t.Fatalf("Execute = %v, want the in-use refusal", err)
+		}
+		if handle.DidRemove() {
+			t.Error("a purge that failed on a held lock must not have removed the VM")
+		}
+	})
+	t.Run("refuses a VM that started between the plan and the destroy", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		snapshot := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		live := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusRunning}
+		calls := 0
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetSandboxFn: func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+				calls++
+				if calls == 1 {
+					return snapshot, nil
+				}
+				return live, nil
+			},
+		})
+		plan := &RemovalPlan{Sandboxes: []string{purgeVMName}}
+
+		err := plan.Execute(ctx, false, false, &termiotest.Mock{})
+		if err == nil || !strings.Contains(err.Error(), "started while the purge was being confirmed") {
+			t.Fatalf("Execute = %v, want the started-while-confirming refusal", err)
+		}
+		if snapshot.DidRemove() || live.DidRemove() {
+			t.Error("a purge that refused a started VM must not have removed anything")
+		}
+		release, ok, err := state.TryProjectVMLock(purgeVMKey)
+		if err != nil || !ok {
+			t.Fatalf("project-VM lock after the refusal = (ok %v, %v), want it released", ok, err)
+		}
+		release()
+	})
+	t.Run("deletes nothing when one VM of several started meanwhile", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		const otherName = "zzz-1mjusbm3wikhb0-codex"
+		otherKey := state.Key{Slug: "zzz-1mjusbm3wikhb0", Agent: "codex"}
+		idleSnapshot := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		started := &msbtest.MockSandboxHandle{Name_: otherName, Status_: msb.SandboxStatusRunning}
+		calls := 0
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetSandboxFn: func(_ context.Context, name string) (msb.SandboxHandle, error) {
+				calls++
+				if name == otherName && calls > 2 {
+					return started, nil
+				}
+				if name == purgeVMName {
+					return idleSnapshot, nil
+				}
+				return &msbtest.MockSandboxHandle{Name_: name, Status_: msb.SandboxStatusStopped}, nil
+			},
+		})
+		plan := &RemovalPlan{Sandboxes: []string{purgeVMName, otherName}}
+
+		err := plan.Execute(ctx, false, false, &termiotest.Mock{})
+		if err == nil || !strings.Contains(err.Error(), "started while the purge was being confirmed") {
+			t.Fatalf("Execute = %v, want the started-while-confirming refusal", err)
+		}
+		if idleSnapshot.DidRemove() {
+			t.Error("the idle VM the first lookup returned must stay when a later key started; " +
+				"the refusal must come before any destroy")
+		}
+		release, ok, err := state.TryProjectVMLock(otherKey)
+		if err != nil || !ok {
+			t.Fatalf("other key's lock after the refusal = (ok %v, %v), want it released", ok, err)
+		}
+		release()
+	})
+}
+
+// TestExecuteForcedPurgeWaitsForTheProjectVMLock pins the forced destroy:
+// the purge waits for a held lock and then stops and removes a VM that
+// started meanwhile, through the handle the plan resolved.
+func TestExecuteForcedPurgeWaitsForTheProjectVMLock(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("force waits for the lock and stops a VM that started meanwhile", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		snapshot := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		live := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusRunning}
+		calls := 0
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetSandboxFn: func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+				calls++
+				if calls == 1 {
+					return snapshot, nil
+				}
+				return live, nil
+			},
+		})
+		release, err := state.AcquireProjectVMLock(purgeVMKey)
+		if err != nil {
+			t.Fatalf("AcquireProjectVMLock: %v", err)
+		}
+		go func() {
+			time.Sleep(50 * time.Millisecond) //testenv:allow the holder releases while the blocking acquire waits
+			release()
+		}()
+		plan := &RemovalPlan{Sandboxes: []string{purgeVMName}}
+		ui := &termiotest.Mock{}
+
+		if err := plan.Execute(ctx, true, false, ui); err != nil {
+			t.Fatalf("Execute(force): %v", err)
+		}
+		if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "waiting for the project-VM lock") {
+			t.Errorf("VerboseCalls = %v, want the waiting announcement", ui.VerboseCalls)
+		}
+		if !snapshot.DidStop || !snapshot.DidRemove() {
+			t.Errorf("stopped %v, removed %v; want the forced VM stopped and removed through the resolved handle",
+				snapshot.DidStop, snapshot.DidRemove())
+		}
+		if live.DidStop || live.DidRemove() {
+			t.Error("the destroy must go through the resolved handle, not the re-read one")
+		}
+	})
+
+	t.Run("re-reads and destroys only after the holder releases the lock", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		snapshot := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		live := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusRunning}
+		var gets atomic.Int64
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetSandboxFn: func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+				gets.Add(1)
+				if gets.Load() == 1 {
+					return snapshot, nil
+				}
+				if release, ok, err := state.TryProjectVMLock(purgeVMKey); err != nil || ok {
+					t.Errorf("TryProjectVMLock during the re-read = (%v, %v), want it held", ok, err)
+					if ok {
+						release()
+					}
+				}
+				return live, nil
+			},
+		})
+		release, err := state.AcquireProjectVMLock(purgeVMKey)
+		if err != nil {
+			t.Fatalf("AcquireProjectVMLock: %v", err)
+		}
+		blockedInAcquire := make(chan struct{})
+		mayAcquire := make(chan struct{})
+		orig := lockProjectVM
+		lockProjectVM = func(key state.Key, name string, wait bool) (func(), error) {
+			blockedInAcquire <- struct{}{}
+			<-mayAcquire
+			return orig(key, name, wait)
+		}
+		t.Cleanup(func() { lockProjectVM = orig })
+
+		done := make(chan error, 1)
+		go func() {
+			done <- (&RemovalPlan{Sandboxes: []string{purgeVMName}}).Execute(ctx, true, false, &termiotest.Mock{})
+		}()
+
+		select {
+		case <-blockedInAcquire:
+		case <-time.After(5 * time.Second): //testenv:allow the forced purge must block on the held lock
+			t.Fatal("the forced purge never reached the project-VM acquire")
+		}
+		if gets.Load() != 1 {
+			t.Errorf("GetSandbox calls while the lock is held = %d, want only the plan resolution", gets.Load())
+		}
+		if live.DidStop || live.DidRemove() {
+			t.Error("nothing may be destroyed while the lock is still held")
+		}
+
+		close(mayAcquire)
+		select {
+		case err := <-done:
+			t.Fatalf("Execute(force) = %v while the lock was held, want it to wait", err)
+		case <-time.After(200 * time.Millisecond): //testenv:allow the real acquire must block while the lock is held
+		}
+		if gets.Load() != 1 {
+			t.Errorf("GetSandbox calls while the acquire blocks = %d, want no re-read yet", gets.Load())
+		}
+		release()
+		if err := <-done; err != nil {
+			t.Fatalf("Execute(force): %v", err)
+		}
+		if gets.Load() != 2 {
+			t.Errorf("GetSandbox calls after the release = %d, want the re-read under the lock", gets.Load())
+		}
+		if !snapshot.DidStop || !snapshot.DidRemove() {
+			t.Error("the forced VM must be stopped and removed once the lock frees")
+		}
+	})
+}
+
+// TestExecuteDestroyPhaseFailures pins the destroy phase's error paths: a lock
+// acquire that fails, a status re-read that fails under the lock, and a stop or
+// removal that fails there — each fails the purge without deleting anything
+// that was not already destroyed, and the task sandboxes survive for the later
+// phase.
+func TestExecuteDestroyPhaseFailures(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("fails when the non-forced lock acquire errors", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		handle := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		plan := purgeVMPlan(t, handle)
+		orig := lockProjectVM
+		lockProjectVM = func(state.Key, string, bool) (func(), error) { return nil, errBoom }
+		t.Cleanup(func() { lockProjectVM = orig })
+
+		err := plan.Execute(ctx, false, false, &termiotest.Mock{})
+		if !errors.Is(err, errBoom) {
+			t.Fatalf("Execute = %v, want the lock acquire failure", err)
+		}
+		if handle.DidRemove() {
+			t.Error("a purge that failed to take the lock must not have removed the VM")
+		}
+	})
+
+	t.Run("fails when the forced lock acquire errors", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		handle := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		plan := purgeVMPlan(t, handle)
+		orig := lockProjectVM
+		lockProjectVM = func(state.Key, string, bool) (func(), error) { return nil, errBoom }
+		t.Cleanup(func() { lockProjectVM = orig })
+
+		err := plan.Execute(ctx, true, false, &termiotest.Mock{})
+		if !errors.Is(err, errBoom) {
+			t.Fatalf("Execute(force) = %v, want the lock acquire failure", err)
+		}
+		if handle.DidRemove() {
+			t.Error("a purge that failed to take the lock must not have removed the VM")
+		}
+	})
+
+	t.Run("fails when the status re-read under the lock errors", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		handle := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		calls := 0
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetSandboxFn: func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+				calls++
+				if calls == 1 {
+					return handle, nil
+				}
+				return nil, errBoom
+			},
+		})
+		plan := &RemovalPlan{Sandboxes: []string{purgeVMName}}
+
+		err := plan.Execute(ctx, false, false, &termiotest.Mock{})
+		if !errors.Is(err, errBoom) || !strings.Contains(err.Error(), "re-read sandbox") {
+			t.Fatalf("Execute = %v, want the re-read failure", err)
+		}
+		if handle.DidRemove() {
+			t.Error("a purge that failed to re-read the status must not have removed the VM")
+		}
+	})
+
+	t.Run("warns and joins a failed stop under force", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		handle := &msbtest.MockSandboxHandle{
+			Name_:   purgeVMName,
+			Status_: msb.SandboxStatusStopped,
+			StopErr: errBoom,
+		}
+		live := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusRunning}
+		calls := 0
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetSandboxFn: func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+				calls++
+				if calls == 1 {
+					return handle, nil
+				}
+				return live, nil
+			},
+		})
+		plan := &RemovalPlan{Sandboxes: []string{purgeVMName}}
+		ui := &termiotest.Mock{}
+
+		err := plan.Execute(ctx, true, false, ui)
+		if !errors.Is(err, errBoom) {
+			t.Fatalf("Execute(force) = %v, want the joined stop failure", err)
+		}
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "failed to stop sandbox") {
+			t.Errorf("WarnCalls = %v, want the stop failure warning", ui.WarnCalls)
+		}
+		if handle.DidRemove() {
+			t.Error("a VM whose stop failed must not be removed")
+		}
+	})
+
+	t.Run("warns and joins a failed removal", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		handle := &msbtest.MockSandboxHandle{
+			Name_:     purgeVMName,
+			Status_:   msb.SandboxStatusStopped,
+			RemoveErr: errBoom,
+		}
+		plan := purgeVMPlan(t, handle)
+		ui := &termiotest.Mock{}
+
+		err := plan.Execute(ctx, false, false, ui)
+		if !errors.Is(err, errBoom) {
+			t.Fatalf("Execute = %v, want the joined removal failure", err)
+		}
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "failed to remove sandbox") {
+			t.Errorf("WarnCalls = %v, want the removal failure warning", ui.WarnCalls)
+		}
+	})
+
+	t.Run("joins a task sandbox removal failure", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		task := &msbtest.MockSandboxHandle{
+			Name_:     "agents-sandbox-task-fill-1mjusbm3wikhb0-opencode-1729",
+			Status_:   msb.SandboxStatusStopped,
+			RemoveErr: errBoom,
+		}
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{task}})
+		plan := &RemovalPlan{Sandboxes: []string{task.Name_}}
+
+		err := plan.Execute(ctx, false, false, &termiotest.Mock{})
+		if !errors.Is(err, errBoom) {
+			t.Fatalf("Execute = %v, want the joined task removal failure", err)
+		}
+	})
+
+	t.Run("keeps destroying the VMs after one was already gone", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		const goneName = "aaa-1mjusbm3wikhb0-opencode"
+		gone := &msbtest.MockSandboxHandle{Name_: goneName, Status_: msb.SandboxStatusStopped}
+		staying := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		calls := 0
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetSandboxFn: func(_ context.Context, name string) (msb.SandboxHandle, error) {
+				calls++
+				if name == goneName {
+					if calls > 2 {
+						return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: name}
+					}
+					return gone, nil
+				}
+				return staying, nil
+			},
+		})
+		plan := &RemovalPlan{Sandboxes: []string{goneName, purgeVMName}}
+
+		if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !staying.DidRemove() {
+			t.Error("the surviving VM was not removed after the gone VM was skipped")
+		}
+		if gone.DidRemove() {
+			t.Error("a VM already gone must not be removed again")
+		}
+	})
+
+	t.Run("keeps destroying the other VMs when one stop fails under force", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		const brokenName = "aaa-1mjusbm3wikhb0-opencode"
+		broken := &msbtest.MockSandboxHandle{
+			Name_:   brokenName,
+			Status_: msb.SandboxStatusRunning,
+			StopErr: errBoom,
+		}
+		other := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetSandboxFn: func(_ context.Context, name string) (msb.SandboxHandle, error) {
+				if name == brokenName {
+					return broken, nil
+				}
+				return other, nil
+			},
+		})
+		plan := &RemovalPlan{Sandboxes: []string{brokenName, purgeVMName}}
+		ui := &termiotest.Mock{}
+
+		err := plan.Execute(ctx, true, false, ui)
+		if !errors.Is(err, errBoom) {
+			t.Fatalf("Execute(force) = %v, want the joined stop failure", err)
+		}
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "failed to stop sandbox") {
+			t.Errorf("WarnCalls = %v, want the stop failure warning", ui.WarnCalls)
+		}
+		if !other.DidRemove() {
+			t.Error("the other VM must still be removed when one stop fails")
+		}
+		if broken.DidRemove() {
+			t.Error("a VM whose stop failed must not be removed")
+		}
+	})
+}
+
+// TestExecuteRefusalLeavesEverything pins the refusal guarantee: the locks and
+// the status re-reads run before the stale-state sweep deletes anything, so a
+// purge that fails on a held lock leaves even the safe-tier stale state in
+// place.
+func TestExecuteRefusalLeavesEverything(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("a held lock leaves even the stale state of step 2", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+		if err := seedHomeState(key, state.HomeState{}); err != nil {
+			t.Fatalf("seed state: %v", err)
+		}
+		handle := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{handle}})
+		plan := &RemovalPlan{
+			Slugs:     []string{key.Slug},
+			Keys:      []state.Key{key},
+			Sandboxes: []string{purgeVMName},
+		}
+		release, err := state.AcquireProjectVMLock(key)
+		if err != nil {
+			t.Fatalf("AcquireProjectVMLock: %v", err)
+		}
+		defer release()
+
+		err = plan.Execute(ctx, false, false, &termiotest.Mock{})
+		if err == nil || !strings.Contains(err.Error(), "in use") {
+			t.Fatalf("Execute = %v, want the in-use refusal", err)
+		}
+		if _, readErr := state.ReadState(key); readErr != nil {
+			t.Errorf("state after the refusal = %v, want the stale state file untouched", readErr)
+		}
+	})
+}
+
+// TestExecuteDestroysNonProjectSandboxesWithoutTheVMMachinery pins the split of
+// the destroy phase: a task sandbox and a name that parses to no slug are
+// neither locked nor re-read — they are removed with the task sandboxes — and
+// they do not stop the project VMs around them from being destroyed.
+func TestExecuteDestroysNonProjectSandboxesWithoutTheVMMachinery(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("removes them around a project VM without locking or re-reading them", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		task := &msbtest.MockSandboxHandle{
+			Name_:   "agents-sandbox-task-fill-1mjusbm3wikhb0-opencode-1729",
+			Status_: msb.SandboxStatusStopped,
+		}
+		noSlug := &msbtest.MockSandboxHandle{
+			Name_:   naming.LegacyHomePrefix + "not-a-sandbox",
+			Status_: msb.SandboxStatusStopped,
+		}
+		vm := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		gets := map[string]int{}
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetSandboxFn: func(_ context.Context, name string) (msb.SandboxHandle, error) {
+				gets[name]++
+				switch name {
+				case task.Name_:
+					return task, nil
+				case noSlug.Name_:
+					return noSlug, nil
+				default:
+					return vm, nil
+				}
+			},
+		})
+		plan := &RemovalPlan{Sandboxes: []string{task.Name_, purgeVMName, noSlug.Name_}}
+
+		if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !vm.DidRemove() || !task.DidRemove() || !noSlug.DidRemove() {
+			t.Errorf("removed vm %v, task %v, no-slug %v; want all three removed",
+				vm.DidRemove(), task.DidRemove(), noSlug.DidRemove())
+		}
+		for _, name := range []string{task.Name_, noSlug.Name_} {
+			if gets[name] != 1 {
+				t.Errorf("GetSandbox(%q) calls = %d, want exactly the plan resolution", name, gets[name])
+			}
+		}
+		if gets[purgeVMName] != 2 {
+			t.Errorf("GetSandbox(%q) calls = %d, want the plan resolution and the re-read under the lock",
+				purgeVMName, gets[purgeVMName])
+		}
+		release, ok, err := state.TryProjectVMLock(purgeVMKey)
+		if err != nil || !ok {
+			t.Fatalf("project-VM lock after the purge = (ok %v, %v), want it released", ok, err)
+		}
+		release()
+	})
+
+	t.Run("fails closed on a VM replaced under its name", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		replaced := &msbSdk.Error{Kind: msbSdk.ErrSandboxReplaced, Message: "handle was replaced"}
+		handle := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped, RemoveErr: replaced}
+		plan := purgeVMPlan(t, handle)
+
+		err := plan.Execute(ctx, false, false, &termiotest.Mock{})
+		if err == nil || !msb.IsReplaced(err) || !strings.Contains(err.Error(), "replaced by a different sandbox") {
+			t.Fatalf("Execute = %v, want the classified replaced refusal", err)
+		}
+		if handle.DidRemove() {
+			t.Error("a replaced handle must not mark the sandbox removed")
+		}
+	})
+
+	t.Run("keeps destroying the other VMs when one was replaced", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		const replacedName = "aaa-1mjusbm3wikhb0-opencode"
+		replacedErr := &msbSdk.Error{Kind: msbSdk.ErrSandboxReplaced, Message: "handle was replaced"}
+		replaced := &msbtest.MockSandboxHandle{
+			Name_:     replacedName,
+			Status_:   msb.SandboxStatusStopped,
+			RemoveErr: replacedErr,
+		}
+		other := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetSandboxFn: func(_ context.Context, name string) (msb.SandboxHandle, error) {
+				if name == replacedName {
+					return replaced, nil
+				}
+				return other, nil
+			},
+		})
+		plan := &RemovalPlan{Sandboxes: []string{replacedName, purgeVMName}}
+
+		err := plan.Execute(ctx, false, false, &termiotest.Mock{})
+		if err == nil || !msb.IsReplaced(err) {
+			t.Fatalf("Execute = %v, want the classified replaced refusal", err)
+		}
+		if !other.DidRemove() {
+			t.Error("the other VM must still be removed when one was replaced")
+		}
+		if replaced.DidRemove() {
+			t.Error("a replaced handle must not mark the sandbox removed")
+		}
+	})
+
+	t.Run("keeps destroying the key's other VM after one was already gone", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		const legacyName = "agents-sandbox-vm-proj-1mjusbm3wikhb0"
+		const plainName = "proj-1mjusbm3wikhb0"
+		gone := &msbtest.MockSandboxHandle{Name_: legacyName, Status_: msb.SandboxStatusStopped}
+		staying := &msbtest.MockSandboxHandle{Name_: plainName, Status_: msb.SandboxStatusStopped}
+		calls := 0
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetSandboxFn: func(_ context.Context, name string) (msb.SandboxHandle, error) {
+				calls++
+				if name == legacyName {
+					if calls > 2 {
+						return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: name}
+					}
+					return gone, nil
+				}
+				return staying, nil
+			},
+		})
+		plan := &RemovalPlan{Sandboxes: []string{legacyName, plainName}}
+
+		if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !staying.DidRemove() {
+			t.Error("the key's surviving VM was not removed after its twin was skipped")
+		}
+		if gone.DidRemove() {
+			t.Error("a VM already gone must not be removed again")
+		}
+	})
+}
+
+// TestExecuteTakesTheProjectVMLocksInSortedOrder pins the stable lock order:
+// the keys are sorted before any lock is taken, whatever order the plan's
+// handles resolved in, so two purges can never deadlock on each other's locks.
+func TestExecuteTakesTheProjectVMLocksInSortedOrder(t *testing.T) {
+	ctx := context.Background()
+	configpathstest.WithMockConfigPaths(t)
+
+	const aName = "aaa-1mjusbm3wikhb0-opencode"
+	const bName = "bbb-1mjusbm3wikhb0-opencode"
+	a := &msbtest.MockSandboxHandle{Name_: aName, Status_: msb.SandboxStatusStopped}
+	b := &msbtest.MockSandboxHandle{Name_: bName, Status_: msb.SandboxStatusStopped}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{b, a}})
+	plan := &RemovalPlan{Sandboxes: []string{bName, aName}}
+
+	var order []string
+	orig := lockProjectVM
+	lockProjectVM = func(key state.Key, name string, wait bool) (func(), error) {
+		order = append(order, name)
+		return state.LockProjectVMForDestroy(key, name, wait, true)
+	}
+	t.Cleanup(func() { lockProjectVM = orig })
+
+	if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !slices.Equal(order, []string{aName, bName}) {
+		t.Errorf("lock order = %v, want the sorted keys %v", order, []string{aName, bName})
+	}
+}
+
+// TestExecuteReleasesTheTakenLocksWhenAnAcquireFails pins the partial-acquire
+// cleanup: a failed acquire releases every lock taken before it.
+func TestExecuteReleasesTheTakenLocksWhenAnAcquireFails(t *testing.T) {
+	ctx := context.Background()
+	configpathstest.WithMockConfigPaths(t)
+
+	const aName = "aaa-1mjusbm3wikhb0-opencode"
+	const bName = "bbb-1mjusbm3wikhb0-opencode"
+	aKey := state.Key{Slug: "aaa-1mjusbm3wikhb0", Agent: "opencode"}
+	a := &msbtest.MockSandboxHandle{Name_: aName, Status_: msb.SandboxStatusStopped}
+	b := &msbtest.MockSandboxHandle{Name_: bName, Status_: msb.SandboxStatusStopped}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{a, b}})
+	plan := &RemovalPlan{Sandboxes: []string{aName, bName}}
+
+	orig := lockProjectVM
+	lockProjectVM = func(key state.Key, name string, wait bool) (func(), error) {
+		if key == aKey {
+			return state.LockProjectVMForDestroy(key, name, wait, true)
+		}
+		return nil, errBoom
+	}
+	t.Cleanup(func() { lockProjectVM = orig })
+
+	err := plan.Execute(ctx, false, false, &termiotest.Mock{})
+	if !errors.Is(err, errBoom) {
+		t.Fatalf("Execute = %v, want the failed acquire", err)
+	}
+	release, ok, err := state.TryProjectVMLock(aKey)
+	if err != nil || !ok {
+		t.Fatalf("first key's lock after the failure = (ok %v, %v), want it released", ok, err)
+	}
+	release()
+}
+
+// TestExecuteDestroyFailureAbortsTheLaterPhases pins the deliberate abort: a VM
+// that fails to destroy stops the purge before the images, volumes, state and
+// directories, since a surviving VM still uses its image and its home volume.
+func TestExecuteDestroyFailureAbortsTheLaterPhases(t *testing.T) {
+	ctx := context.Background()
+	configpathstest.WithMockConfigPaths(t)
+
+	handle := &msbtest.MockSandboxHandle{
+		Name_:     purgeVMName,
+		Status_:   msb.SandboxStatusStopped,
+		RemoveErr: errBoom,
+	}
+	const homeVolume = "agents-sandbox-home-1mjusbm3wikhb0"
+	client := &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{handle}}
+	msbtest.WithMsbMock(t, client)
+	plan := &RemovalPlan{Sandboxes: []string{purgeVMName}, Volumes: []string{homeVolume}}
+
+	err := plan.Execute(ctx, false, false, &termiotest.Mock{})
+	if !errors.Is(err, errBoom) {
+		t.Fatalf("Execute = %v, want the joined destroy failure", err)
+	}
+	if len(client.RemovedVolumes) != 0 {
+		t.Errorf("volumes removed = %v, want none: a surviving VM keeps its volume", client.RemovedVolumes)
+	}
+}
+
+// TestExecuteSweepFailureAbortsBeforeDestroying pins the fail-closed sweep: a
+// stale-state failure stops the purge before the destroy phase deletes a VM.
+func TestExecuteSweepFailureAbortsBeforeDestroying(t *testing.T) {
+	ctx := context.Background()
+	configpathstest.WithMockConfigPaths(t)
+
+	handle := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{handle}})
+	plan := &RemovalPlan{
+		Slugs:     []string{purgeVMKey.Slug},
+		Keys:      []state.Key{purgeVMKey},
+		Sandboxes: []string{purgeVMName},
+	}
+	orig := removeHomeStateIfLocked
+	calls := 0
+	removeHomeStateIfLocked = func(state.Key, func(*state.HomeState) bool) error {
+		calls++
+		if calls == 1 {
+			return errBoom
+		}
+		return nil
+	}
+	t.Cleanup(func() { removeHomeStateIfLocked = orig })
+
+	err := plan.Execute(ctx, false, false, &termiotest.Mock{})
+	if !errors.Is(err, errBoom) {
+		t.Fatalf("Execute = %v, want the sweep failure", err)
+	}
+	if handle.DidRemove() {
+		t.Error("a purge whose sweep failed must not have destroyed the VM")
+	}
+}
+
+// TestExecuteLocksPlannedKeysWithoutLiveHandles pins the recreation-gap guard
+// and the plan-time identity: a planned project VM whose sandbox is gone by
+// execution time still yields its key's project-VM lock, so a recreation
+// holding it blocks the purge; under the lock the name is looked up again, and
+// a sandbox whose ID differs from the one the plan recorded is a replacement
+// the purge never confirmed — refused, with force included, and nothing
+// deleted.
+func TestExecuteLocksPlannedKeysWithoutLiveHandles(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("takes the planned key's lock even when the sandbox is gone", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		var locked []string
+		orig := lockProjectVM
+		lockProjectVM = func(key state.Key, name string, wait bool) (func(), error) {
+			locked = append(locked, name)
+			return state.LockProjectVMForDestroy(key, name, wait, true)
+		}
+		t.Cleanup(func() { lockProjectVM = orig })
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetSandboxFn: func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+				return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: purgeVMName}
+			},
+		})
+		plan := &RemovalPlan{Sandboxes: []string{purgeVMName}}
+		ui := &termiotest.Mock{}
+
+		if err := plan.Execute(ctx, false, false, ui); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !slices.Equal(locked, []string{purgeVMName}) {
+			t.Errorf("locked = %v, want the planned VM's key locked despite no live handle", locked)
+		}
+		if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "was already removed") {
+			t.Errorf("VerboseCalls = %v, want the already-removed note", ui.VerboseCalls)
+		}
+	})
+
+	t.Run("refuses a sandbox whose ID differs from the plan", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		replacement := &msbtest.MockSandboxHandle{
+			Name_:   purgeVMName,
+			ID_:     "replacement-id",
+			Status_: msb.SandboxStatusStopped,
+		}
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{replacement}})
+		plan := &RemovalPlan{
+			Sandboxes:  []string{purgeVMName},
+			sandboxIDs: map[string]string{purgeVMName: "planned-id"},
+		}
+
+		err := plan.Execute(ctx, false, false, &termiotest.Mock{})
+		if err == nil || !strings.Contains(err.Error(), "was replaced by a different sandbox") {
+			t.Fatalf("Execute = %v, want the replaced-sandbox refusal", err)
+		}
+		if replacement.DidRemove() {
+			t.Error("a replacement must not be removed: the plan never confirmed it")
+		}
+		release, ok, err := state.TryProjectVMLock(purgeVMKey)
+		if err != nil || !ok {
+			t.Fatalf("project-VM lock after the refusal = (ok %v, %v), want it released", ok, err)
+		}
+		release()
+	})
+
+	t.Run("force does not adopt a replaced sandbox either", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		replacement := &msbtest.MockSandboxHandle{
+			Name_:   purgeVMName,
+			ID_:     "replacement-id",
+			Status_: msb.SandboxStatusStopped,
+		}
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{replacement}})
+		plan := &RemovalPlan{
+			Sandboxes:  []string{purgeVMName},
+			sandboxIDs: map[string]string{purgeVMName: "planned-id"},
+		}
+
+		err := plan.Execute(ctx, true, false, &termiotest.Mock{})
+		if err == nil || !strings.Contains(err.Error(), "was replaced by a different sandbox") {
+			t.Fatalf("Execute(force) = %v, want the replaced-sandbox refusal", err)
+		}
+		if replacement.DidRemove() {
+			t.Error("force must not adopt a replacement the plan never confirmed")
+		}
+	})
+
+	t.Run("allows a sandbox whose ID matches the plan", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		planned := &msbtest.MockSandboxHandle{
+			Name_:   purgeVMName,
+			ID_:     "planned-id",
+			Status_: msb.SandboxStatusStopped,
+		}
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{planned}})
+		plan := &RemovalPlan{
+			Sandboxes:  []string{purgeVMName},
+			sandboxIDs: map[string]string{purgeVMName: "planned-id"},
+		}
+
+		if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !planned.DidRemove() {
+			t.Error("the planned sandbox must be removed when its ID matches the plan")
+		}
+	})
+}
+
+// tryLockHomeFile probes the key's home lock file from outside: true means a
+// flock is already held on it — contention, so some region of the process
+// holds the home lock.
+func tryLockHomeFile(t *testing.T, k state.Key) bool {
+	t.Helper()
+	name := k.Agent + ".lock"
+	if k.Agent == "" {
+		name = "legacy.lock"
+	}
+	path := filepath.Join(configpaths.Get().UserStateDir(), "locks", k.Slug, name)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("open home lock probe %s: %v", path, err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return true
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
+}
+
+// TestExecuteDestroyRegionPins pins the destroy region's wiring that the
+// refusal tests do not observe: the sweep runs under the plan's home locks,
+// the planned VMs are re-read in the stable key order, a replacement between
+// the resolve and the re-read is refused, an unknown ID skips the check, and a
+// VM recreated before the locks were taken is destroyed under them.
+func TestExecuteDestroyRegionPins(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("sweeps under the home locks of the plan's state keys", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		handle := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{handle}})
+		sweepOnly := state.Key{Slug: purgeVMKey.Slug, Agent: "codex"}
+		plan := &RemovalPlan{
+			Slugs:     []string{purgeVMKey.Slug},
+			Keys:      []state.Key{purgeVMKey, sweepOnly},
+			Sandboxes: []string{purgeVMName},
+		}
+		var held bool
+		orig := removeHomeStateIfLocked
+		removeHomeStateIfLocked = func(k state.Key, shouldRemove func(*state.HomeState) bool) error {
+			if k == sweepOnly {
+				held = tryLockHomeFile(t, k)
+			}
+			return orig(k, shouldRemove)
+		}
+		t.Cleanup(func() { removeHomeStateIfLocked = orig })
+
+		if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !held {
+			t.Error("the sweep must run under the plan key's home lock, held across the whole region")
+		}
+	})
+
+	t.Run("re-reads the planned VMs in the stable key order", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		const legacyName = "agents-sandbox-vm-aaa-1mjusbm3wikhb0"
+		const plainName = "aaa-1mjusbm3wikhb0-zzz"
+		legacy := &msbtest.MockSandboxHandle{Name_: legacyName, Status_: msb.SandboxStatusStopped}
+		plain := &msbtest.MockSandboxHandle{Name_: plainName, Status_: msb.SandboxStatusStopped}
+		var reads []string
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetSandboxFn: func(_ context.Context, name string) (msb.SandboxHandle, error) {
+				reads = append(reads, name)
+				if name == legacyName {
+					return legacy, nil
+				}
+				return plain, nil
+			},
+		})
+		plan := &RemovalPlan{Sandboxes: []string{plainName, legacyName}}
+
+		if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		want := []string{legacyName, plainName}
+		rereads := reads[len(reads)/2:]
+		if !slices.Equal(rereads, want) {
+			t.Errorf("re-read order = %v, want the stable key order %v, not the plan's name order", rereads, want)
+		}
+	})
+
+	t.Run("refuses a sandbox replaced between the resolve and the re-read", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		resolved := &msbtest.MockSandboxHandle{
+			Name_: purgeVMName, ID_: "resolved-id", Status_: msb.SandboxStatusStopped,
+		}
+		replacement := &msbtest.MockSandboxHandle{
+			Name_: purgeVMName, ID_: "replacement-id", Status_: msb.SandboxStatusStopped,
+		}
+		calls := 0
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetSandboxFn: func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+				calls++
+				if calls == 1 {
+					return resolved, nil
+				}
+				return replacement, nil
+			},
+		})
+		plan := &RemovalPlan{
+			Sandboxes:  []string{purgeVMName},
+			sandboxIDs: map[string]string{purgeVMName: "resolved-id"},
+		}
+
+		err := plan.Execute(ctx, false, false, &termiotest.Mock{})
+		if err == nil || !strings.Contains(err.Error(), "was replaced by a different sandbox") {
+			t.Fatalf("Execute = %v, want the replaced-sandbox refusal", err)
+		}
+		if resolved.DidRemove() || replacement.DidRemove() {
+			t.Error("nothing may be destroyed when the name changed hands under the purge")
+		}
+	})
+
+	t.Run("skips the ID check when no ID is known", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		resolved := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		live := &msbtest.MockSandboxHandle{Name_: purgeVMName, ID_: "live-id", Status_: msb.SandboxStatusStopped}
+		calls := 0
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetSandboxFn: func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+				calls++
+				if calls == 1 {
+					return resolved, nil
+				}
+				return live, nil
+			},
+		})
+		plan := &RemovalPlan{Sandboxes: []string{purgeVMName}}
+
+		if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !resolved.DidRemove() {
+			t.Error("the destroy must go through the resolved handle when no planned ID is known")
+		}
+	})
+
+	t.Run("destroys a VM recreated before the locks were taken", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		recreated := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		calls := 0
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+			GetSandboxFn: func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+				calls++
+				if calls == 1 {
+					return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: purgeVMName}
+				}
+				return recreated, nil
+			},
+		})
+		plan := &RemovalPlan{Sandboxes: []string{purgeVMName}}
+
+		if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !recreated.DidRemove() {
+			t.Error("a VM recreated before the locks were taken must be destroyed under them")
+		}
+	})
+}
+
+// TestPlanRemovalRecordsThePlannedSandboxIDs pins the plan-time identity: the
+// IDs recorded when the plan was built reach Execute, so a sandbox replaced
+// under its name while the confirmation prompt was open is refused instead of
+// adopted.
+func TestPlanRemovalRecordsThePlannedSandboxIDs(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	seedHomeState(purgeVMKey, state.HomeState{})
+	planned := &msbtest.MockSandboxHandle{
+		Name_: purgeVMName, ID_: "planned-id", Status_: msb.SandboxStatusStopped,
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{planned}})
+	plan, err := PlanRemoval(context.Background(), []string{purgeVMKey.Slug}, "", &ui)
+	if err != nil {
+		t.Fatalf("PlanRemoval: %v", err)
+	}
+
+	replacement := &msbtest.MockSandboxHandle{
+		Name_: purgeVMName, ID_: "replacement-id", Status_: msb.SandboxStatusStopped,
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{replacement}})
+
+	err = plan.Execute(context.Background(), false, false, &termiotest.Mock{})
+	if err == nil || !strings.Contains(err.Error(), "was replaced by a different sandbox") {
+		t.Fatalf("Execute = %v, want the replaced-sandbox refusal", err)
+	}
+	if replacement.DidRemove() {
+		t.Error("a replacement must not be removed: only the plan-time ID knows it was never confirmed")
+	}
+}
+
+// TestExecuteKeepsPlannedProjectVMsOnTheLockedPath pins the plan-time
+// classification: a sandbox the plan recorded as a project VM stays on the
+// locked destroy path even when its runtime config cannot be read and its
+// name alone would parse as a task sandbox, so a config-read failure can
+// never move a planned VM onto the unlocked task path.
+func TestExecuteKeepsPlannedProjectVMsOnTheLockedPath(t *testing.T) {
+	ctx := context.Background()
+	// A folder literally named with the legacy task prefix parses as a task
+	// sandbox, so the name-only fallback would drop the planned VM from the
+	// refs and remove it without the project-VM lock.
+	unreadableName := naming.LegacyTaskPrefix + "x-1mjusbm3wikhb0-opencode"
+	planIdentity := naming.ArtifactInfo{Slug: purgeVMKey.Slug, Agent: purgeVMKey.Agent}
+	configErr := errors.New("config read boom")
+
+	planWithUnreadableConfig := func(t *testing.T) (*RemovalPlan, *msbtest.MockSandboxHandle) {
+		t.Helper()
+		configpathstest.WithMockConfigPaths(t)
+		handle := &msbtest.MockSandboxHandle{
+			Name_:     unreadableName,
+			Status_:   msb.SandboxStatusStopped,
+			ConfigErr: configErr,
+		}
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{handle}})
+		plan := &RemovalPlan{
+			Sandboxes: []string{unreadableName},
+			sandboxIdentities: map[string]naming.ArtifactInfo{
+				unreadableName: planIdentity,
+			},
+		}
+		return plan, handle
+	}
+
+	t.Run("destroys under the plan-time key", func(t *testing.T) {
+		plan, handle := planWithUnreadableConfig(t)
+		var locked []state.Key
+		orig := lockProjectVM
+		lockProjectVM = func(key state.Key, name string, wait bool) (func(), error) {
+			locked = append(locked, key)
+			return orig(key, name, wait)
+		}
+		t.Cleanup(func() { lockProjectVM = orig })
+
+		if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if !handle.DidRemove() {
+			t.Error("the planned project VM was not removed")
+		}
+		if !slices.Equal(locked, []state.Key{purgeVMKey}) {
+			t.Errorf(
+				"locked keys = %v, want the plan-time key %v, not a key re-derived from the unreadable runtime config",
+				locked,
+				purgeVMKey,
+			)
+		}
+	})
+
+	t.Run("refuses on a contended plan-time key", func(t *testing.T) {
+		plan, handle := planWithUnreadableConfig(t)
+		release, err := state.AcquireProjectVMLock(purgeVMKey)
+		if err != nil {
+			t.Fatalf("AcquireProjectVMLock: %v", err)
+		}
+		defer release()
+
+		err = plan.Execute(ctx, false, false, &termiotest.Mock{})
+		if err == nil || !strings.Contains(err.Error(), "is in use") {
+			t.Fatalf("Execute = %v, want the project-VM lock contention refusal", err)
+		}
+		if handle.DidRemove() {
+			t.Error("a planned project VM must not be removed while its plan-time key's lock is held elsewhere")
+		}
+	})
+}
+
+// TestExecuteFallsBackToTheResolvedHandleLabels pins the execution-time
+// classification for plans built without recorded identities: the resolved
+// handle's labels decide the key and kind, whatever the name alone parses to.
+func TestExecuteFallsBackToTheResolvedHandleLabels(t *testing.T) {
+	ctx := context.Background()
+	configpathstest.WithMockConfigPaths(t)
+	// The name parses as a task sandbox, so only the labels keep the VM on
+	// the locked project path.
+	name := naming.LegacyTaskPrefix + "x-1mjusbm3wikhb0-opencode"
+	handle := &msbtest.MockSandboxHandle{
+		Name_:   name,
+		ID_:     "plan-id",
+		Status_: msb.SandboxStatusStopped,
+		Cfg: &msb.SandboxConfig{Labels: map[string]string{
+			naming.LabelSlug:  purgeVMKey.Slug,
+			naming.LabelAgent: purgeVMKey.Agent,
+		}},
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{handle}})
+	plan := &RemovalPlan{Sandboxes: []string{name}}
+
+	var locked []state.Key
+	orig := lockProjectVM
+	lockProjectVM = func(key state.Key, lockName string, wait bool) (func(), error) {
+		locked = append(locked, key)
+		return orig(key, lockName, wait)
+	}
+	t.Cleanup(func() { lockProjectVM = orig })
+
+	if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !handle.DidRemove() {
+		t.Error("the labeled project VM was not removed")
+	}
+	if !slices.Equal(locked, []state.Key{purgeVMKey}) {
+		t.Errorf("locked keys = %v, want the labels' key %v", locked, purgeVMKey)
+	}
+}
+
+// TestExecuteGuardsKeysAndReplacements pins what the purge refuses or locks
+// beyond the listed project VMs.
+func TestExecuteGuardsKeysAndReplacements(t *testing.T) {
+	ctx := context.Background()
+	const imageRef = "planned-image"
+	countingImageRemovals := func(removed *int) func(context.Context, string, bool) error {
+		return func(context.Context, string, bool) error {
+			*removed++
+			return nil
+		}
+	}
+
+	t.Run("a creation for a key without a sandbox fails the purge", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		removed := 0
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{ImageRemoveFn: countingImageRemovals(&removed)})
+		release, err := state.AcquireProjectVMLock(purgeVMKey)
+		if err != nil {
+			t.Fatalf("AcquireProjectVMLock: %v", err)
+		}
+		defer release()
+		plan := &RemovalPlan{Keys: []state.Key{purgeVMKey}, Images: []string{imageRef}}
+
+		err = plan.Execute(ctx, false, false, &termiotest.Mock{})
+		if err == nil || !strings.Contains(err.Error(), purgeVMName+" is in use") {
+			t.Fatalf("Execute = %v, want the in-use refusal", err)
+		}
+		if removed != 0 {
+			t.Error("the runner image must survive a refused purge")
+		}
+	})
+
+	for _, force := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refuses a VM recreated under another name, force=%v", force), func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			removed := 0
+			recreated := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+			msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+				Sandboxes:     []msb.SandboxHandle{recreated},
+				ImageRemoveFn: countingImageRemovals(&removed),
+			})
+			plan := &RemovalPlan{
+				Keys:      []state.Key{purgeVMKey},
+				Sandboxes: []string{naming.LegacyVMPrefix + purgeVMName},
+				Images:    []string{imageRef},
+				scope:     purgeScope{slugs: slugSetOf([]string{purgeVMKey.Slug})},
+			}
+
+			err := plan.Execute(ctx, force, false, &termiotest.Mock{})
+			if err == nil || !strings.Contains(err.Error(), "appeared while the purge was being confirmed") {
+				t.Fatalf("Execute = %v, want the unplanned-VM refusal", err)
+			}
+			if recreated.DidRemove() || removed != 0 {
+				t.Error("a refused purge must delete nothing")
+			}
+		})
+	}
+
+	t.Run("refuses a replaced task sandbox", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		name := "agents-sandbox-task-fill-1mjusbm3wikhb0-opencode-1729"
+		task := &msbtest.MockSandboxHandle{Name_: name, ID_: "replacement-id", Status_: msb.SandboxStatusStopped}
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{task}})
+		plan := &RemovalPlan{Sandboxes: []string{name}, sandboxIDs: map[string]string{name: "planned-id"}}
+
+		err := plan.Execute(ctx, true, false, &termiotest.Mock{})
+		if err == nil || !strings.Contains(err.Error(), "was replaced by a different sandbox") {
+			t.Fatalf("Execute = %v, want the replaced-sandbox refusal", err)
+		}
+		if task.DidRemove() {
+			t.Error("a replacement must not be removed")
+		}
+	})
+
+	t.Run("bounds the stop made under the locks", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		handle := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusRunning}
+		plan := purgeVMPlan(t, handle)
+
+		if err := plan.Execute(ctx, true, false, &termiotest.Mock{}); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if handle.StopOptions.Timeout != options.SandboxStopTimeout {
+			t.Errorf("Stop timeout = %v, want %v", handle.StopOptions.Timeout, options.SandboxStopTimeout)
+		}
+	})
+}
+
+// TestExecuteRefusesUnplannedProjectVMs pins what the unplanned-VM check refuses
+// and what it leaves alone.
+func TestExecuteRefusesUnplannedProjectVMs(t *testing.T) {
+	ctx := context.Background()
+	scope := purgeScope{slugs: slugSetOf([]string{purgeVMKey.Slug})}
+
+	t.Run("fails when the sandboxes cannot be listed", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{ListSandboxesErr: errBoom})
+
+		err := (&RemovalPlan{scope: scope}).Execute(ctx, false, false, &termiotest.Mock{})
+		if !errors.Is(err, errBoom) {
+			t.Fatalf("Execute = %v, want the list failure", err)
+		}
+	})
+
+	t.Run("refuses an unplanned sandbox whose key cannot be determined", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		unreadable := &msbtest.MockSandboxHandle{
+			Name_:     "agents-sandbox-task-x-1mjusbm3wikhb0-opencode",
+			Status_:   msb.SandboxStatusStopped,
+			ConfigErr: errBoom,
+		}
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{unreadable}})
+
+		err := (&RemovalPlan{scope: scope}).Execute(ctx, false, false, &termiotest.Mock{})
+		if err == nil || !strings.Contains(err.Error(), "does not pin down its project key") {
+			t.Fatalf("Execute = %v, want the unreadable-labels refusal", err)
+		}
+	})
+
+	stoppedVM := func(name string) *msbtest.MockSandboxHandle {
+		return &msbtest.MockSandboxHandle{Name_: name, Status_: msb.SandboxStatusStopped}
+	}
+
+	t.Run("finds an unplanned VM behind listed and ignored sandboxes", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		listed := naming.LegacyVMPrefix + purgeVMName
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{
+			stoppedVM(listed),
+			stoppedVM("other-1mjusbm3wikhb0-opencode"),
+			stoppedVM(purgeVMName),
+		}})
+		plan := &RemovalPlan{Sandboxes: []string{listed}, scope: scope}
+
+		err := plan.Execute(ctx, false, false, &termiotest.Mock{})
+		if err == nil || !strings.Contains(err.Error(), purgeVMName+" appeared") {
+			t.Fatalf("Execute = %v, want the unplanned-VM refusal", err)
+		}
+	})
+
+	t.Run("ignores sandboxes whose labels or name settle another owner", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		unreadable := stoppedVM("other-1mjusbm3wikhb0-opencode")
+		unreadable.ConfigErr = errBoom
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{
+			unreadable,
+			// ambiguous by name, settled by readable labels
+			stoppedVM("agents-sandbox-vm-x-1mjusbm3wikhb0-opencode"),
+			// no launcher slug hash: not owned, whatever the scope says
+			stoppedVM("proj-opencode"),
+		}})
+		plan := &RemovalPlan{scope: purgeScope{slugs: slugSetOf([]string{purgeVMKey.Slug, "proj"})}}
+
+		if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+	})
+
+	t.Run("names the planned VM when its key is locked", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		listed := naming.LegacyVMPrefix + purgeVMName
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{stoppedVM(listed)}})
+		release, err := state.AcquireProjectVMLock(purgeVMKey)
+		if err != nil {
+			t.Fatalf("AcquireProjectVMLock: %v", err)
+		}
+		defer release()
+
+		err = (&RemovalPlan{Sandboxes: []string{listed}}).Execute(ctx, false, false, &termiotest.Mock{})
+		if err == nil || !strings.Contains(err.Error(), listed+" is in use") {
+			t.Fatalf("Execute = %v, want the in-use refusal naming %s", err, listed)
+		}
+	})
+
+	t.Run("ignores another project's sandbox and a task sandbox", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{
+			&msbtest.MockSandboxHandle{Name_: "other-1mjusbm3wikhb0-opencode", Status_: msb.SandboxStatusStopped},
+			&msbtest.MockSandboxHandle{Name_: purgeVMName + "-1729", Status_: msb.SandboxStatusStopped},
+		}})
+
+		if err := (&RemovalPlan{scope: scope}).Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+	})
 }

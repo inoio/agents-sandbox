@@ -72,6 +72,41 @@ func TryProjectVMLock(k Key) (release func(), ok bool, err error) {
 	return lockProjectVM(k, false)
 }
 
+// LockProjectVMForDestroy takes key's project-VM lock for a destroyer of the
+// named VM — the purge's destroy phase, `sandbox remove` or `stop`/`kill`:
+// without waiting unless wait, in which case contention fails with the in-use
+// refusal naming the VM, and under wait the call blocks for the lock, whose
+// holders exit and so release the flock. canForce says whether the caller has
+// a --force that would wait for this lock: the refusal then names the flag,
+// while a caller whose --force would not help (stop and kill never wait) gets
+// only the retry instruction. Every acquire failure is wrapped with the VM's
+// name.
+func LockProjectVMForDestroy(key Key, name string, wait, canForce bool) (func(), error) {
+	if wait {
+		release, err := AcquireProjectVMLock(key)
+		if err != nil {
+			return nil, fmt.Errorf("acquire project-VM lock for %s: %w", name, err)
+		}
+		return release, nil
+	}
+	release, locked, err := TryProjectVMLock(key)
+	if err != nil {
+		return nil, fmt.Errorf("acquire project-VM lock for %s: %w", name, err)
+	}
+	if !locked {
+		hint := "retry when it is idle"
+		if canForce {
+			hint += " or pass --force"
+		}
+		return nil, fmt.Errorf(
+			"project VM %s is in use: being created or started; %s",
+			name,
+			hint,
+		)
+	}
+	return release, nil
+}
+
 // lockProjectVM takes the per-(slug, agent) advisory lock that serializes the
 // project VM's creation and destruction, so two launchers cannot build or tear
 // down the same VM at once. The flock auto-releases on process exit, so a

@@ -436,3 +436,22 @@ func TestParseHomeVolumeNameBoundaries(t *testing.T) {
 	// A hash-anchored name with an empty tail.
 	require.Equal(t, ArtifactInfo{Slug: fixtureSlug}, ParseHomeVolumeName(fixtureSlug))
 }
+
+func TestLegacyNameParseIsAmbiguous(t *testing.T) {
+	tests := []struct {
+		name string
+		want bool
+	}{
+		{"myproj-1mjusbm3wikhb0-opencode", false},
+		{LegacyVMPrefix + "proj-aBc1234D", false},
+		{LegacyVMPrefix + "myproj-1mjusbm3wikhb0-opencode", true},
+		{LegacyTaskPrefix + "x-1mjusbm3wikhb0-opencode", true},
+		{LegacyTaskPrefix + "fill-1mjusbm3wikhb0-opencode-1729", true},
+		{"agents-sandbox-home-myproj-1mjusbm3wikhb0", false},
+	}
+	for _, tc := range tests {
+		if got := LegacyNameParseIsAmbiguous(tc.name); got != tc.want {
+			t.Errorf("LegacyNameParseIsAmbiguous(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

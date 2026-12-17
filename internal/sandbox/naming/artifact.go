@@ -439,3 +439,20 @@ func isHomeTimestamp(s string) bool {
 	}
 	return true
 }
+
+// LegacyNameParseIsAmbiguous reports whether name begins with a legacy prefix
+// whose stripped remainder anchors on a slug hash. Such a name could be a
+// genuine legacy sandbox or a prefix-free one whose folder starts with the
+// prefix: the whole-name parse anchors on the same hash, so the two readings
+// yield different slugs — the launcher labels are the only tiebreaker. A
+// legacy-prefixed name whose remainder does not anchor is unambiguously
+// legacy: a prefix-free launcher name always carries the hash anchor.
+func LegacyNameParseIsAmbiguous(name string) bool {
+	for _, prefix := range [...]string{LegacyVMPrefix, LegacyTaskPrefix} {
+		if strings.HasPrefix(name, prefix) {
+			_, anchored := parseSandboxBody(name[len(prefix):], false)
+			return anchored
+		}
+	}
+	return false
+}
