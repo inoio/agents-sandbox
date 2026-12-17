@@ -11,6 +11,16 @@ not here.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-17
+
+### Fixed
+
+- `prune --purge`, `sandbox remove`, and `sandbox stop`/`kill` no longer destroy a project VM that another session is creating or starting: the purge takes every planned project's project-VM lock before it deletes anything (without `--force` an in-use sandbox refuses the purge and deletes nothing; `--force` waits for the lock), a VM whose destroy fails stops the purge before its volumes and state, `sandbox remove` takes the lock after its confirmation and re-checks the VM's status under it, and `stop`/`kill` fail with a retry hint while the lock is held. The purge also locks the keys of planned VMs whose sandbox is already gone, takes each key's home lock before its project-VM lock, refuses a sandbox whose ID differs from the plan or a project sandbox that appeared since, and its lock refusal names `--force` only where waiting helps; `sandbox remove` derives its lock key from the sandbox's labels, refuses a VM replaced under the same name during confirmation, and stops under `--force` give up after 30 seconds instead of holding the lock (#1181).
+- Prune no longer destroys a project VM that another session is creating or starting: it takes the project-VM lock without waiting, skips a VM in use, and re-checks its status before removing it (#1103).
+- `image prune` no longer removes the runner image of a stale, stopped VM it leaves in place, so it agrees with `prune`, which reclaims that image together with the VM. Both commands also keep, from the launcher's removals, every image of a project-and-agent key whose kept VM's image reference cannot be read (#1183).
+- Docker images are reclaimed one by one instead of with a daemon-wide prune, so a concurrent run can no longer fail an image export with a lost containerd lease (#1167).
+- A project VM this run booted now runs its startup hooks and starts Docker and the agent daemon fresh, instead of taking a daemon restart that was decided while the VM was still running and skipping both (#1182).
+
 ## [0.8.0] - 2026-12-12
 
 ### Added
