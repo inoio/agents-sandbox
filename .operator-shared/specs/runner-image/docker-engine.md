@@ -10,11 +10,12 @@ read_if: 'Changing the `# agents-sandbox:docker` or `# agents-sandbox:docker-com
 The heavy docker install lives in the `agents-sandbox-docker` stage; the bundled buildx and optional Compose plugins
 live in their own stages (`## Buildx and Compose plugins`). The final-stage markers are
 `# agents-sandbox:docker` and `# agents-sandbox:docker-compose`. Both request capabilities and position the same thin
-merge block: the first recognized final-stage marker line is replaced by the copy/link/adopt block (so steps after it
-see `docker`, `docker buildx`, and, when Compose is enabled, `docker compose`), later recognized marker lines stay
-inert comments, and with no final-stage marker the block is appended after the body when effective Docker is on. A
-Compose marker requests Compose as well as Docker; every docker-enabled image includes buildx, with no separate
-`docker-buildx` marker, flag, config key, or environment variable. The downloads themselves stay cacheable.
+merge block: whenever effective Docker is on, the first recognized final-stage marker line is replaced by the
+copy/link/adopt block (even when that marker's own capability was suppressed), so steps after it see `docker`,
+`docker buildx`, and, when Compose is enabled, `docker compose`; later recognized marker lines stay inert comments, and
+with no final-stage marker the block is appended after the body. A Compose marker requests Compose as well as Docker;
+every docker-enabled image includes buildx, with no separate `docker-buildx` marker, flag, config key, or environment
+variable. The downloads themselves stay cacheable.
 
 The project Dockerfile is lexed once into a `parsedProjectDockerfile` (`parseProjectDockerfile`), whose `asksDocker()`
 covers the final-stage Docker marker and the managed `runner-base-docker` base (`referencesImage`) and whose
@@ -26,8 +27,11 @@ marker in an earlier stage neither enables nor positions. Markers are read only 
 single walk (`dockerfileLineIndices`) that yields the instruction list: a marker inside a heredoc body — e.g. a
 `COPY <<EOF` copying a sample Dockerfile — or swallowed by a line continuation (for example under a file-level
 `# escape=`, or by the final `FROM`'s own continuation) is inert for enablement, positioning, and diagnostics, so text
-the lexer reads as heredoc body or continuation is never rewritten by the injection. A marker suppressed by explicit
-config positions nothing, and a suppressed Docker capability injects no block.
+the lexer reads as heredoc body or continuation is never rewritten by the injection. Positioning depends only on
+marker presence: the first recognized final-stage marker line positions the merge block whenever effective Docker is
+on, even when that marker's own capability was suppressed. For example, a final-stage `# agents-sandbox:docker-compose`
+with explicit `docker: true` and `docker-compose: false` resolves Compose off / Docker on and replaces the Compose
+marker line with the Docker/buildx block. A suppressed Docker capability injects no block.
 
 **Precedence and implication.** Each capability resolves `flag > env > config > Dockerfile content > off`, and an
 explicit source counts even when its value is `false`, suppressing lower-precedence and content signals. Docker's
@@ -57,14 +61,16 @@ explicit sources are the `docker-compose` config key, the `AGENTS_SANDBOX_DOCKER
 **Case.** Enablement is case-sensitive (`dockerMarkerKind` matches each exact token); near-miss detection is
 deliberately case-insensitive (`nearMissDockerComposeMarker`, `nearMissDockerMarker`) so a case variant is still
 surfaced and told the exact spelling. The token `dind` stays in the Docker near-miss rule, so the removed
-`# agents-sandbox:dind` marker still warns; Compose-marker lines are excluded from the Docker near-miss rule so a
-Compose case variant yields one correct message. Typos inside either token are not caught.
+`# agents-sandbox:dind` marker still warns. A line containing `docker-compose` that is not the exact Compose marker is
+handled by the Compose rule alone, so a Compose case variant yields one correct message. A Compose typo that drops
+`docker-compose` but still contains `docker` (for example `# agents-sandbox:docker-comps`) is reported as a Docker near
+miss, and a typo that breaks both substrings (for example `dockr-compose`) is not caught.
 
-**Diagnostics and divergence warnings.** One pure classifier and one emitter, both in `internal/sandbox/image`
-(`DiagnoseDockerfile`/`DockerfileDiagnostics` and `EmitDockerfileDiagnostics`), serve every emission site:
-`EnsureImageWithClient` (every ensure, cached reuse included), the dry-run preview, and `build dockerfile` (through
-`EmitProjectDockerfileDiagnostics`), while explicit-source warnings also surface from `run`, `shell`, `build`, and
-dry-run preview through the same surface. The bytes are an explicit input end to end: `ReadProjectDockerfile` is the
+**Diagnostics and divergence warnings.** One pure classifier and one emitter in `internal/sandbox/image`
+(`DiagnoseDockerfile`/`DockerfileDiagnostics`, `EmitDockerfileDiagnostics`) serve every emission site —
+`EnsureImageWithClient` (every ensure, cached reuse included), the dry-run preview, `run`, `shell`, `build`, and
+`build dockerfile` (through `EmitProjectDockerfileDiagnostics`) — with explicit-source warnings using the same path.
+The bytes are an explicit input end to end: `ReadProjectDockerfile` is the
 single reader, called once at the CLI and run/shell boundary (`EnsureImage`/`Build`/`PreviewImage`/
 `RenderProjectDockerfile` take the bytes instead of reaching for the process-global path). `DiagnoseDockerfile` is a
 thin wrapper over `parsedProjectDockerfile.diagnostics`. Messages are ordered: the Docker capability line
@@ -210,7 +216,9 @@ The optional Compose plugin uses the token **`docker-compose`** everywhere: CLI 
 four commands), config key `docker-compose`, env `AGENTS_SANDBOX_DOCKER_COMPOSE`, the Go names
 `Config.DockerCompose`/`Config.ComposeSource()`/`Config.ComposeExplicit()`, `viperconfig.ComposeSource`/
 `EffectiveComposeSource`, `options.DockerSetting.Compose`/`ComposeExplicit`/`ComposeSource`, and the stage/alias names
-`agents-sandbox-buildx` and `agents-sandbox-compose`. There is no `docker-buildx` spelling at any layer.
+`agents-sandbox-buildx` and `agents-sandbox-compose`. There is no `docker-buildx` capability: no marker, flag, config
+key, or environment variable. The installed binary is `/opt/agents-sandbox/bin/docker-buildx`, following Docker's
+plugin naming.
 
 The `dind` spelling was removed in 0.8.0: `--dind` is an unknown flag, and the `dind` config key or
 `AGENTS_SANDBOX_DIND` environment variable fails the resolution with an error naming `docker` /
@@ -225,7 +233,7 @@ are both rejected), so the launcher selects a driver the guest supports. `fuse-o
 exposes its own FUSE mount, so neither restriction applies, and its copy-on-write layers cut build time and data-root
 disk use versus `vfs`'s full copy per layer. To provide it, the embedded managed base (`data/Dockerfile`) installs
 `fuse-overlayfs` from apt (the pinned trixie package), which pulls its `libfuse3-4` runtime as a dependency. The `agents-sandbox-docker` stage
-installs only the static docker and rootless-extras tarballs into `/opt/agents-sandbox`, because the runner copies
+installs only the static docker and rootless-extras tarballs into `/opt/agents-sandbox/bin`, because the runner copies
 nothing from that stage except its `/opt/agents-sandbox` tree (the plugin binaries come from the separate
 `agents-sandbox-buildx`/`agents-sandbox-compose` stages), so a system package installed there would not reach the image.
 A custom base must therefore provide `fuse-overlayfs` and `libfuse3` itself, or the probe falls back to `vfs`.

@@ -210,7 +210,7 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   (`pi`) install with `npm install -g --prefix /opt/agents-sandbox <pkg>@$VERSION`; the rest copy the binary produced by
   their upstream installer into `/opt/agents-sandbox/bin`.
 - **`agents-sandbox-docker`** *(with Docker)* — installs the Docker static binaries and rootless extras into
-  `/opt/agents-sandbox`.
+  `/opt/agents-sandbox/bin`.
 - **`agents-sandbox-buildx`** *(with Docker)* — installs the pinned Docker buildx plugin (`v0.39.1`) into
   `/opt/agents-sandbox/bin/docker-buildx`, so plain `docker build` uses BuildKit.
 - **`agents-sandbox-compose`** *(only when Compose is enabled)* — installs the pinned Docker Compose plugin (`v5.8.1`)
@@ -381,15 +381,20 @@ override is never silent — for example `docker-compose: off (config); project 
 layers for one capability disagree. Agreeing inputs, and a Docker marker together with a Compose marker, produce no
 warning. Warnings never fail the build, and `run`, `shell`, `build`, `--dry-run`, and `build dockerfile` all show them.
 
-Only markers in the final stage (after the last `FROM`) enable a capability and place the injection block; both
-`# agents-sandbox:docker` and `# agents-sandbox:docker-compose` position the same thin install block. The first
-recognized marker line places it, later marker lines are harmless comments, and a Compose marker requests Compose as well
-as Docker. A marker in an earlier stage is ignored, with a warning telling you to move it into the final stage.
-Enablement is case-sensitive: a case variant such as `# Agents-Sandbox:docker` or `# Agents-Sandbox:docker-compose` does
-not enable anything, though it is reported as a near-miss warning with the exact spelling. A typo inside either token is
-not caught, while the removed `# agents-sandbox:dind` spelling is reported as a near-miss so a stale marker is not
-silently ignored. A final `FROM agents-sandbox/runner-base-dind` is rejected by the renderer with an error naming
-`agents-sandbox/runner-base-docker` (or `agents-sandbox/runner-base`) rather than being treated as a custom base.
+Only markers in the final stage (after the last `FROM`) enable a capability. Both `# agents-sandbox:docker` and
+`# agents-sandbox:docker-compose` position the same thin install block, and the first recognized marker line places it
+whenever Docker is enabled — even if that marker's own capability was suppressed (for example, explicit `docker: true`
+with `docker-compose: false` replaces a `# agents-sandbox:docker-compose` line with the Docker/buildx block). Later
+marker lines are harmless comments, and a Compose marker requests Compose as well as Docker. A marker in an earlier
+stage is ignored, with a warning telling you to move it into the final stage. Enablement is case-sensitive: a case
+variant such as `# Agents-Sandbox:docker` or `# Agents-Sandbox:docker-compose` does not enable anything, though it is
+reported as a near-miss warning with the exact spelling. A `docker-compose` line that is not the exact Compose marker is
+reported as a Compose near-miss; a Compose typo that still contains `docker` but not `docker-compose` (such as
+`# agents-sandbox:docker-comps`) is reported as a Docker near-miss, while a typo that breaks both (such as
+`# agents-sandbox:dockr-compose`) is not caught. The removed `# agents-sandbox:dind` spelling is reported as a near-miss
+so a stale marker is not silently ignored. A final `FROM agents-sandbox/runner-base-dind` is rejected by the renderer
+with an error naming `agents-sandbox/runner-base-docker` (or `agents-sandbox/runner-base`) rather than being treated as a
+custom base.
 
 The Docker stage installs the engine from a docker static binary tarball; the embedded managed base image installs
 `fuse-overlayfs` and its `libfuse3` runtime (the runner copies only `/opt/agents-sandbox` from the Docker stage, so the
