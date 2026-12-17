@@ -9,10 +9,13 @@
 #   pr-review-state.sh --search <QUERY> [--attention]
 #
 # Snapshot mode prints a compact table (PR, head, GitHub's review decision, the
-# review gate's verdict, merge state, checks, unresolved-thread count, queue
-# position/state, and stack) and writes the full JSON snapshot to a temporary
-# file, then prints that path. The JSON carries every unresolved review thread
-# (id, path, line, title, author) and every check with its derived bucket.
+# review gate's verdict, merge state, checks, latest CodeRabbit review-body
+# summary, unresolved-thread count, queue position/state, and stack) and writes
+# the full JSON snapshot to a temporary file, then prints that path. The JSON
+# carries every unresolved review thread (id, path, line, title, author), every
+# check with its derived bucket, and `review_body`: the latest non-empty
+# CodeRabbit review body with its full text, parsed `findings`, and
+# `failed_pre_merge_checks`.
 #
 # The two review columns answer different questions. DECISION is GitHub's own
 # `reviewDecision`, which this repository leaves NONE: CodeRabbit is advisory and
@@ -47,9 +50,10 @@
 # --attention prints only the rows that need action: a check whose bucket is
 # neither pass nor skipping, a review decision other than APPROVED or NONE (NONE
 # is this repository's resting state, not a signal), a merge state of DIRTY,
-# BLOCKED, or CONFLICTING, an unresolved thread, a merge-queue entry that is
-# UNMERGEABLE, or a GATE verdict of `fail` or `error` (a gate that printed no
-# verdict says nothing about the PR). It ends the table with
+# BLOCKED, or CONFLICTING, an unresolved thread, a review body with a finding or
+# failed pre-merge check, a merge-queue entry that is UNMERGEABLE, or a GATE
+# verdict of `fail` or `error` (a gate that printed no verdict says nothing
+# about the PR). It ends the table with
 # `attention: <n> of <m> pull requests` and filters the table only, so the JSON
 # snapshot always carries every requested PR.
 #
@@ -105,6 +109,57 @@ print_snapshot() {
         else "unknown" end
       else "unknown" end;
 
+    def trim: gsub("^\\s+|\\s+$"; "");
+    def prompt_block($body):
+      ($body | split("\n")) as $lines
+      | ([range(0; $lines | length) | select($lines[.] | contains("Prompt to fix all issues"))] | .[0]) as $index
+      | if $index == null then "" else
+          (($lines[($index + 1):] | join("\n") | split("```")) | .[1] // "" | trim)
+        end;
+    def prompt_findings($prompt):
+      reduce ($prompt | split("\n")[]) as $line (
+        {in_findings: false, current: null, findings: []};
+        if ($line | test("^[A-Za-z][A-Za-z /-]* findings:\\s*$"; "i")) then
+          .in_findings = true
+        elif (.in_findings and (($line | test("^---")) or ($line | test("^[A-Za-z][A-Za-z /-]*:\\s*$")))) then
+          .in_findings = false
+          | (if .current != null then .findings += [.current] | .current = null else . end)
+        elif (.in_findings and ($line | test("^- "))) then
+          .findings = (if .current != null then .findings + [.current] else .findings end)
+          | .current = ($line | sub("^- "; ""))
+        elif (.in_findings and (.current != null) and (($line | trim) != "")) then
+          .current = (.current + " " + ($line | trim))
+        else .
+        end
+      ) | if .current != null then .findings + [.current] else .findings end;
+    def failed_pre_merge_checks($body; $prompt):
+      ($prompt | split("Failed pre-merge checks:") | if length > 1 then .[1] else "" end) as $block
+      | ([ $block | scan("(?m)^-\\s*([^:\\n]+):") | .[0] | trim ]) as $from_prompt
+      | if ($from_prompt | length) > 0 then $from_prompt else
+          [ $body | split("\n")[]
+            | select(test("pre-merge-checks-(warning|failed)") and test("<strong>[^<]+</strong>"))
+            | capture("<strong>(?<name>[^<]+)</strong>").name ]
+        end;
+    def review_body($pr):
+      (($pr.reviews.nodes // [])
+        | map(select((.author.login // "") | test("^coderabbitai(\\[bot\\])?$")))
+        | map(select((.body // "") | test("\\S")))
+        | sort_by(.submittedAt // "")
+        | last) as $review
+      | if $review == null then null else
+          ($review.body // "") as $body
+          | (prompt_block($body)) as $prompt
+          | {
+              author: ($review.author.login // ""),
+              state: ($review.state // ""),
+              commit_id: ($review.commit.oid // ""),
+              submitted_at: ($review.submittedAt // ""),
+              body: $body,
+              findings: prompt_findings($prompt),
+              failed_pre_merge_checks: failed_pre_merge_checks($body; $prompt)
+            }
+        end;
+
     ($meta[0].data.repository.pullRequest) as $pr
     | ($checks[0].nodes // []) as $checks
     | ($threads[0].nodes // []) as $threads
@@ -123,6 +178,7 @@ print_snapshot() {
         headRefName: $pr.headRefName,
         checks: [ $checks[] | . as $check
                   | {name: ($check.name // $check.context // "?"), bucket: ($check | bucket)} ],
+        review_body: review_body($pr),
         unresolved_thread_count: ([$threads[] | select(.isResolved == false)] | length),
         unresolved_threads: [ $threads[]
                              | select(.isResolved == false)
@@ -157,7 +213,7 @@ snapshot_pr() {
   checks_error_file="$(dirname "$checks_file")/checks-error-$pr.txt"
 
   # shellcheck disable=SC2016 # GraphQL variables `$owner`, not shell expansions.
-  local meta_query='query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){number title state headRefOid reviewDecision mergeable mergeStateStatus baseRefName headRefName isInMergeQueue mergeQueueEntry{position state} stack{number size} stackEntry{position}}}}'
+  local meta_query='query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){number title state headRefOid reviewDecision mergeable mergeStateStatus baseRefName headRefName isInMergeQueue mergeQueueEntry{position state} stack{number size} stackEntry{position} reviews(last:50){nodes{author{login} state body commit{oid} submittedAt}}}}}'
   # shellcheck disable=SC2016 # GraphQL variables `$owner`, not shell expansions.
   local checks_query='query($owner:String!,$name:String!,$n:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$n){statusCheckRollup{contexts(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}'
   # shellcheck disable=SC2016 # GraphQL variables `$owner`, not shell expansions.

@@ -46,8 +46,9 @@ A pull request may be enqueued when all of these hold:
 
 Clause 4 is the assurance rule: a delegated review counts for an ordinary change, while a secrets,
 network, trust-gate, mount, image-build, or state-locking change needs a reviewer outside the model family
-that wrote it. When neither hosted reviewer is available, such a PR waits and is reported as blocked
-rather than merging on a delegated review alone.
+that wrote it. Delegated rounds may converge intermediate fixes between hosted rounds, but clause 4 applies
+to the content reported ready: when neither hosted reviewer is available, such a PR waits and is reported
+as blocked rather than merging on a delegated review alone.
 
 ## Records
 
@@ -193,11 +194,13 @@ driver, an unreadable permission) keeps its first verdict. The re-reads are boun
 printed head and verdict name one revision. A row whose metadata reports no head is not sent to the gate;
 its cell is `error`. The gate itself reads the snapshot for the unresolved-thread count: it
 therefore calls the state script with `--no-gate`, because without the flag the two scripts invoke each
-other without bound. The state script's `--attention` filter treats `NONE` as no signal - it flags a
-decision that is neither `APPROVED` nor `NONE`, a check that is not pass or skipping, a
-DIRTY/BLOCKED/CONFLICTING merge state, an unresolved thread, a merge-queue entry that is `UNMERGEABLE`, or
-a GATE verdict of `fail` or `error` (a gate that printed no verdict has not said the PR may be enqueued).
-A discovered row has no gate and is not flagged for it.
+other without bound. The snapshot also carries `review_body`, the latest non-empty CodeRabbit review body
+with its parsed `findings` and `failed_pre_merge_checks`; the table's `BODY` column summarizes them. The
+state script's `--attention` filter treats `NONE` as no signal - it flags a decision that is neither
+`APPROVED` nor `NONE`, a check that is not pass or skipping, a DIRTY/BLOCKED/CONFLICTING merge state, an
+unresolved thread, a review body with a finding or failed pre-merge check, a merge-queue entry that is
+`UNMERGEABLE`, or a GATE verdict of `fail` or `error` (a gate that printed no verdict has not said the PR
+may be enqueued). A discovered row has no gate and is not flagged for it.
 
 A verdict describes one revision. The head is read before the changed files and re-read before a pass, so
 the files, reviews, and threads behind a verdict cannot come from two pushes; a head that moved refuses the

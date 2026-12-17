@@ -49,32 +49,44 @@ role; use `reviewer-senior`.
 
 ## Order and budget
 
-- **Rounds use the delegated reviewer.** It is unbounded, sees the specs, and consumes no hosted
-  allowance.
-- **CodeRabbit first before an enqueue, while its hour is free.** This repository's tier allows one
-  CodeRabbit review per developer per hour, counted from the request, so a second request inside the hour
-  only earns a rate-limit notice. Before requesting, run `scripts/coderabbit-allowance.sh`: it reads this
-  account's CodeRabbit triggers of the last hour on any PR (a request comment or a `review-ready` label add)
-  and prints `free` (exit 0) or `spent until <time>` with the trigger (exit 3). When the hour is spent,
-  request Greptile with `@greptileai` instead, and alternate the two across PRs and rounds. Otherwise add the `review-ready` label or comment `@coderabbitai review`.
-  If its reply is a rate-limit notice - "rate limited by coderabbit.ai", "Next included review available in
-  N minutes" - request Greptile with `@greptileai` instead of waiting out the window; adopt its summary when
-  it lands. CodeRabbit posts the notice by editing its summary in place, so a comment counts from its latest
-  update, not from when it first appeared, and `scripts/wait-for-review.sh` fails a rate-limited round
-  instead of timing it out. That waiter returns 0 as soon as the gate reports a review at the head - a
-  `pass (...)`, or a `fail (unresolved-threads|hosted-review-required)` whose clause follows a found review
-  - and also when the PR passes trivially (`pass (trivial: no code change)`, printed before any review is
-  read), since it needs none. It prints the gate's verdict; only a fail carries a `next:` line naming what
-  remains. It anchors a round at the newest request comment (`@coderabbitai review` or
+- **Mix hosted and non-hosted rounds; never wait idle for a hosted window on an ordinary PR.** The
+  delegated reviewer is unbounded, sees the specs, consumes no hosted allowance, and is an accepted
+  source. Use it for fix rounds and whenever both hosted options are unavailable; post its
+  `review-record` at the head, and an ordinary PR passes the gate on that record alone instead of waiting
+  for CodeRabbit.
+- **Hosted rounds are budgeted.** This repository's tier allows one CodeRabbit review per developer per
+  hour, counted from the request, so a second request inside the hour only earns a rate-limit notice.
+  Before requesting, run `scripts/coderabbit-allowance.sh`: it reads this account's CodeRabbit triggers of
+  the last hour on any PR (a request comment or a `review-ready` label add) and prints `free` (exit 0) or
+  `spent until <time>` with the trigger (exit 3). When the hour is free, add the `review-ready` label or
+  comment `@coderabbitai review`. When it is spent, request Greptile with `@greptileai` if this PR has not
+  used its once-per-batch Greptile round yet and no Greptile summary at the current head exists; otherwise
+  run a delegated round. Alternate CodeRabbit and Greptile across PRs and rounds when both are available.
+  If CodeRabbit's reply is a rate-limit notice - "rate limited by coderabbit.ai", "Next included review
+  available in N minutes" - request Greptile or run a delegated round instead of waiting out the window;
+  adopt Greptile's summary when it lands. CodeRabbit posts the notice by editing its summary in place, so
+  a comment counts from its latest update, not from when it first appeared, and
+  `scripts/wait-for-review.sh` fails a rate-limited round instead of timing it out. That waiter returns 0
+  as soon as the gate reports a review at the head - a `pass (...)`, or a
+  `fail (unresolved-threads|hosted-review-required)` whose clause follows a found review - and also when
+  the PR passes trivially (`pass (trivial: no code change)`, printed before any review is read), since it
+  needs none. It prints the gate's verdict; only a fail carries a `next:` line naming what remains. It
+  anchors a round at the newest request comment (`@coderabbitai review` or
   `@coderabbitai full review`) or `review-ready` label add, so a notice from an earlier round on the same
-  head is ignored. Its deadline bounds the gate and the whole process tree it spawns, not just its sleeping:
-  a blocked `gh` or `git` is ended with the gate, and a child can take about two seconds past the deadline
-  (its one-second floor plus its one-second kill grace), so a last poll that ends in a review can run about
-  ten seconds past the timeout. Each of the gate's streams is captured to a file the wait owns, so a
-  descendant that left the gate's process group cannot hold the caller's read on a pipe; the normal path
-  replays stderr once the child is ended, and a canceled wait discards both.
+  head is ignored. Its deadline bounds the gate and the whole process tree it spawns, not just its
+  sleeping: a blocked `gh` or `git` is ended with the gate, and a child can take about two seconds past
+  the deadline (its one-second floor plus its one-second kill grace), so a last poll that ends in a review
+  can run about ten seconds past the timeout. Each of the gate's streams is captured to a file the wait
+  owns, so a descendant that left the gate's process group cannot hold the caller's read on a pipe; the
+  normal path replays stderr once the child is ended, and a canceled wait discards both.
 - **Greptile at most once per PR per batch**, and not at all when a Greptile summary at the current head
-  already exists.
+  already exists. Keep that one round for the final head of a high-risk PR when CodeRabbit is rate-limited
+  and the content will still change.
+- **High-risk PRs still need one hosted review at the final content.** Clause 4 of the gate requires
+  CodeRabbit, Greptile, or a human covering the content you report ready. Delegated rounds can converge
+  intermediate fixes between hosted rounds, but they do not satisfy clause 4; if both hosted options are
+  unavailable, report the PR blocked on a hosted review and the next CodeRabbit window (or a human review)
+  instead of spinning.
 - **Never request while a review is running**, and settle the head first: see [Review rounds](#review-rounds).
 - **One trigger path.** The loop requests reviews and posts records; subagents neither request nor
   record.
@@ -210,8 +222,9 @@ content it reviewed, so it cannot certify the pushed head. Nothing is posted for
 The one bridge: when that last pass reviewed exactly the commit that gets pushed, its report may be
 posted as the delegated record. Otherwise the gate asks for a review of the pushed head.
 
-Rounds inside `handle-pr-feedback` use the delegated reviewer every time; the gate decides whether an
-ordinary PR has enough, and `enqueue-pr.sh` refuses the rest.
+Rounds inside `handle-pr-feedback` follow the hosted/delegated mix above. The gate decides whether the
+PR has enough: a delegated record at content is enough for an ordinary PR, while a high-risk PR also
+needs a hosted review at content; `enqueue-pr.sh` refuses the rest.
 
 ## Review rounds
 
@@ -248,10 +261,13 @@ observed `CHANGES_REQUESTED`.
 
 **Reading CodeRabbit's status.** The review signal is its check-run status and the summary comment it posts.
 The per-check rows it lists under its pre-merge checks (`Check skipped - ...`) are single checks, not the
-review: a skipped one is not a finding and does not mean the round failed. A push never starts a review
-(`auto_incremental_review: false`), so request `@coderabbitai review` once the head has settled, and treat
-the empty-bodied `COMMENTED` review it posts while answering a thread as a reply, not as that round
-arriving.
+review: a skipped one is not a finding and does not mean the round failed. A failed pre-merge check in the
+review body (for example the Conventional Commits title check) is a real finding: `scripts/pr-review-state.sh`
+parses the latest non-empty CodeRabbit body into `review_body.findings` and
+`review_body.failed_pre_merge_checks` and marks the row `--attention`, even when the gate passes. A push
+never starts a review (`auto_incremental_review: false`), so request `@coderabbitai review` once the head
+has settled, and treat the empty-bodied `COMMENTED` review it posts while answering a thread as a reply,
+not as that round arriving.
 
 Disabling the decision does not remove decisions already posted. On an open pull request still showing a
 `CHANGES_REQUESTED` from `coderabbitai[bot]`, find the review id and dismiss it once with write access:
@@ -269,9 +285,13 @@ fixes.
 `scripts/pr-review-state.sh` snapshots the same state to a file for a briefing. Its `checks` array is the
 full `statusCheckRollup` set with a derived bucket, and `--attention` flags a check that is neither
 `pass` nor `skipping`. It does not classify checks as required or advisory; `scripts/enqueue-pr.sh`'s
-`gh pr checks --required` read is the authoritative merge preflight. `--mine --attention` selects the
-open PRs that need action, and `--search` takes any `gh pr list --search` query; a discovery that reaches
-the list limit is refused rather than truncated.
+`gh pr checks --required` read is the authoritative merge preflight. Its `review_body` field carries the
+latest non-empty CodeRabbit review body with parsed `findings` and `failed_pre_merge_checks`; the table's
+`BODY` column summarizes them, and `--attention` flags a PR whose body has either even when `GATE` passes.
+Read them before reporting a round done. Required-check settlement does not cover the advisory
+`codecov/patch` result or the mutation sweep; inspect both for the head as `handle-pr-feedback` describes.
+`--mine --attention` selects the open PRs that need action, and `--search` takes any `gh pr list --search`
+query; a discovery that reaches the list limit is refused rather than truncated.
 
 The table's two review columns answer different questions, and reading one for the other is how a briefing
 contradicts the gate. `DECISION` is GitHub's `reviewDecision`: on this repo it is `NONE` even when the gate

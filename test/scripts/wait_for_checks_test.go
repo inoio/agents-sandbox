@@ -28,7 +28,7 @@ func TestWaitForChecks(t *testing.T) {
 		result := h.run("42", head)
 
 		assertStatus(t, result, 0)
-		assertContains(t, "stdout", result.Stdout, "everything is green")
+		assertNotContains(t, "stdout", result.Stdout, "everything is green")
 		assertContains(t, "stdout", result.Stdout, "checks: all pass")
 		assertContains(t, "stdout", result.Stdout, "at "+head)
 		if got := h.watches(); got != 1 {
@@ -155,6 +155,105 @@ func TestWaitForChecks(t *testing.T) {
 		if got := h.watches(); got != 1 {
 			t.Errorf("watch ran %d times, want 1 (a canceled read is not retried)", got)
 		}
+	})
+
+	t.Run("an advisory failure does not fail the required checks", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeWatch(1, 1, "codecov/patch\tfail\n")
+		h.writeRead(1, `[{"name":"lint","bucket":"pass"},{"name":"codecov/patch","bucket":"fail"}]`)
+		h.writeRequiredRead(1, `[{"name":"lint","bucket":"pass"}]`)
+
+		result := h.run("42", head)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "checks: required checks pass at "+head)
+		assertContains(t, "stdout", result.Stdout, "advisory: codecov/patch=fail")
+		assertNotContains(t, "stderr", result.Stderr, "a check failed")
+		if got := h.watches(); got != 1 {
+			t.Errorf("watch ran %d times, want 1", got)
+		}
+	})
+
+	t.Run("a canceled advisory check is ignored", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeWatch(1, 1, "publish\tcancel\n")
+		h.writeRead(1, `[{"name":"lint","bucket":"pass"},{"name":"publish","bucket":"cancel"}]`)
+		h.writeRequiredRead(1, `[{"name":"lint","bucket":"pass"}]`)
+
+		result := h.run("42", head)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "checks: required checks pass at "+head)
+		assertContains(t, "stdout", result.Stdout, "advisory: publish=cancel")
+	})
+
+	t.Run("a canceled required check still fails", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeWatch(1, 1, "lint\tcancel\n")
+		h.writeRead(1, `[{"name":"lint","bucket":"cancel"}]`)
+		h.writeRequiredRead(1, `[{"name":"lint","bucket":"cancel"}]`)
+
+		result := h.run("42", head)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "a check failed at "+head+": lint")
+	})
+
+	t.Run("a superseded canceled run is ignored in favor of the newer check", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeRead(1, `[
+			{"name":"lint","bucket":"cancel","startedAt":"2026-12-17T18:00:00Z"},
+			{"name":"lint","bucket":"pass","startedAt":"2026-12-17T19:00:00Z"}
+		]`)
+		h.writeRequiredRead(1, `[
+			{"name":"lint","bucket":"cancel","startedAt":"2026-12-17T18:00:00Z"},
+			{"name":"lint","bucket":"pass","startedAt":"2026-12-17T19:00:00Z"}
+		]`)
+		h.writeWatch(1, 0, "green\n")
+
+		result := h.run("42", head)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "checks: all pass at "+head)
+	})
+
+	t.Run("waits for a pending advisory check before reporting pass", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeWatch(1, 8, "still running\n")
+		h.writeRead(1, `[{"name":"lint","bucket":"pass"},{"name":"mutation (changed lines)","bucket":"pending"}]`)
+		h.writeRequiredRead(1, `[{"name":"lint","bucket":"pass"}]`)
+		h.writeWatch(2, 0, "done\n")
+		h.writeRead(2, `[{"name":"lint","bucket":"pass"},{"name":"mutation (changed lines)","bucket":"pass"}]`)
+		h.writeRequiredRead(2, `[{"name":"lint","bucket":"pass"}]`)
+
+		result := h.run("42", head, "--interval", "1")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stderr", result.Stderr, "attempt 1/5 did not settle (checks pending)")
+		if got := h.watches(); got != 2 {
+			t.Errorf("watch ran %d times, want 2", got)
+		}
+	})
+
+	t.Run("required mode watches and reads only required checks", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeWatch(1, 0, "green\n")
+		h.writeRead(1, `[{"name":"codecov/patch","bucket":"fail"}]`)
+		h.writeRequiredRead(1, `[{"name":"lint","bucket":"pass"}]`)
+
+		result := h.run("42", head, "--required")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "checks: required checks pass at "+head)
+		assertContains(t, "argv", h.argv(), "pr checks 42 --watch --interval 30 --required")
+		assertContains(t, "argv", h.argv(), "pr checks 42 --required --json name,bucket,startedAt")
+		assertNotContains(t, "stdout", result.Stdout, "advisory:")
 	})
 
 	t.Run("does not trust a successful watch when the read is red", func(t *testing.T) {
@@ -497,6 +596,13 @@ func (h *waitForChecksHarness) writeRead(attempt int, body string) {
 	writeDoc(h.t, filepath.Join(h.dataDir, "read-"+itoa(attempt)+".json"), body+"\n")
 }
 
+// writeRequiredRead writes the checks a `gh pr checks --required --json` read
+// reports after the nth watch; without it the fake reuses the plain read.
+func (h *waitForChecksHarness) writeRequiredRead(attempt int, body string) {
+	h.t.Helper()
+	writeDoc(h.t, filepath.Join(h.dataDir, "required-"+itoa(attempt)+".json"), body+"\n")
+}
+
 // writeReadFailing makes the plain read after the nth watch fail.
 func (h *waitForChecksHarness) writeReadFailing(attempt int, message string) {
 	h.t.Helper()
@@ -557,8 +663,15 @@ func waitForChecksFakeGh(args []string) (handled bool, stdout, stderr string, st
 			waitForChecksReadStatus(filepath.Join(dir, "watch-"+itoa(attempt)+".status"))
 	}
 	attempt := waitForChecksWatchCount(dir)
-	body := waitForChecksReadOptional(filepath.Join(dir, "read-"+itoa(attempt)+".json"))
-	if readStatus := waitForChecksReadStatus(filepath.Join(dir, "read-"+itoa(attempt)+".status")); readStatus != 0 {
+	readPath := filepath.Join(dir, "read-"+itoa(attempt)+".json")
+	if waitForChecksHasFlag(args, "--required") {
+		requiredPath := filepath.Join(dir, "required-"+itoa(attempt)+".json")
+		if _, err := os.Stat(requiredPath); err == nil {
+			readPath = requiredPath
+		}
+	}
+	body := waitForChecksReadOptional(readPath)
+	if readStatus := waitForChecksReadStatus(readPath + ".status"); readStatus != 0 {
 		return true, "", body, readStatus
 	}
 	return true, body, "", 0
