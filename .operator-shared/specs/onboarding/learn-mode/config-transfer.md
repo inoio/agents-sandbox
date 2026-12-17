@@ -148,7 +148,10 @@ in this contract still applies to what it authorizes.
   before the seed's locked re-walk; a container needs the `.**` form, which the offer proposes. There are no
   wildcards and no normalization, so a pattern never reaches a sibling it does not spell (`mcp.srv.**`
   does not reach `mcp.srv-other`), and a key no pattern can spell (one holding `.` or `/`) is reported as
-  undeclarable. A pattern names at least one key, so a user cannot authorize the whole document.
+  undeclarable. A pattern names at least one key, so a user cannot authorize the whole document. A tier
+  key of the wrong shape (`learn` or `learn.safe-key-patterns` not a mapping, the harness entry not a list
+  of strings) authorizes nothing in its scope and is reported by key, never by value; saving an accepted
+  offer into such a file is refused and leaves it unchanged. A key left empty (YAML null) reads as absent.
 - **Shape rules first.** A recognizable credential is refused even under a user-authorized path: a
   secret-shaped key, a credential header, URL userinfo or a query secret, a `NAME=value` env or `-e`
   argument, a credential flag, a vendor-prefixed token (`sk-`/`sk_live_`, `ghp_`/`github_pat_`, `xox?-`,

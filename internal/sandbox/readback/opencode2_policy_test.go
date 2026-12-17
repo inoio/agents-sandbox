@@ -95,6 +95,35 @@ func TestOpencode2SchemaRow(t *testing.T) {
 	requireRefused(t, ReasonValueOutsideDomain, opencode2Value(t, "$schema", `"https://example.com/config.json"`))
 }
 
+func TestOpencode2RendersAControlByteKeyAsAnUnnamedSegment(t *testing.T) {
+	t.Parallel()
+
+	result := opencode2Seed(t, `{"provider":{"bad\u001b]0;owned\u0007":{"options":{"apiKey":"${UNDECLARED}"}}},`+
+		`"bad\u001b]0;owned\u0007":1}`)
+
+	require.Equal(t, []string{"provider.<key 1>", "<key 2>"}, locations(result.Refusals))
+	rendered := Render(opencode2ConfigPath, "opencode2", TransferSeed, result.Refusals)
+	require.NotContains(t, rendered, "\x1b")
+	require.NotContains(t, rendered, "\x07")
+	require.NotContains(t, rendered, "owned")
+}
+
+func TestOpencode2BindsALiteralKeyWithoutABaseURLToTheSDKDefaultHost(t *testing.T) {
+	t.Parallel()
+	for provider, host := range map[string]string{
+		"anthropic": "api.anthropic.com",
+		"openai":    "api.openai.com",
+		"google":    "generativelanguage.googleapis.com",
+	} {
+		result := opencode2Seed(t, `{"provider":{"`+provider+`":{"options":{"apiKey":"sk-literal-key1"}}}}`)
+
+		require.Empty(t, result.Refusals, provider)
+		require.Len(t, result.Credentials, 1, provider)
+		require.Equal(t, []string{host}, result.Credentials[0].Hosts, provider)
+		require.NotContains(t, string(result.Content), "sk-literal-key1", provider)
+	}
+}
+
 func TestOpencode2ProviderIDGrammar(t *testing.T) {
 	t.Parallel()
 	for id, allowed := range map[string]bool{
@@ -785,7 +814,13 @@ func TestOpencode2ToolRowsRefuseAValueOfTheWrongShape(t *testing.T) {
 		{`{"compaction":{"buffer":-1}}`, "compaction.buffer", outside},
 		{`{"compaction":{"buffer":1000000}}`, "compaction.buffer", allowed},
 		{`{"compaction":{"buffer":1000001}}`, "compaction.buffer", outside},
+		{`{"compaction":{"buffer":"1%"}}`, "compaction.buffer", allowed},
+		{`{"compaction":{"buffer":"01%"}}`, "compaction.buffer", outside},
+		{`{"compaction":{"buffer":"+1%"}}`, "compaction.buffer", outside},
+		{`{"compaction":{"buffer":"1.5%"}}`, "compaction.buffer", outside},
 		{`{"mcp":"x"}`, "mcp", outside},
+		{`{"mcp":{"` + strings.Repeat("s", 64) + `":{}}}`, "mcp." + strings.Repeat("s", 64), unreviewedAt},
+		{`{"mcp":{"` + strings.Repeat("s", 65) + `":{}}}`, "mcp." + strings.Repeat("s", 65), outside},
 		{`{"mcp":{"s":{"type":"local"}}}`, "mcp.s.type", unreviewedAt},
 		{`{"mcp":{"s":{"timeout":0}}}`, "mcp.s.timeout", outside},
 		{`{"mcp":{"s":{"timeout":1}}}`, "mcp.s.timeout", allowed},
