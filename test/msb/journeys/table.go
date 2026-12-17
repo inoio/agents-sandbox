@@ -10,6 +10,7 @@ var Journeys = []Journey{
 	uc4Journey,
 	configLearnJourney,
 	attributionJourney,
+	strictWriteBackJourney,
 	coreSessionJourney,
 	loginJourney,
 	mcpLoginJourney,
@@ -90,10 +91,12 @@ const (
 // to be covered or exempted with a non-empty reason, so a newly registered
 // harness fails the default suite until it is placed.
 var Exemptions = map[string]map[string]string{
-	uc1Journey.Name:              exemptionsFor(uc1Journey, rolloutLearnReason, learnBlockers),
-	uc4Journey.Name:              exemptionsFor(uc4Journey, rolloutLearnReason, learnBlockers),
-	configLearnJourney.Name:      exemptionsFor(configLearnJourney, rolloutLearnReason, learnBlockers),
-	attributionJourney.Name:      exemptionsFor(attributionJourney, rolloutLearnReason, learnBlockers),
+	uc1Journey.Name:         exemptionsFor(uc1Journey, rolloutLearnReason, learnBlockers),
+	uc4Journey.Name:         exemptionsFor(uc4Journey, rolloutLearnReason, learnBlockers),
+	configLearnJourney.Name: exemptionsFor(configLearnJourney, rolloutLearnReason, learnBlockers),
+	attributionJourney.Name: exemptionsFor(attributionJourney, rolloutLearnReason, learnBlockers),
+	strictWriteBackJourney.Name: exemptionsFor(strictWriteBackJourney,
+		"only opencode2 has a reviewed write-back policy for the strict config transfer (#1151)", nil),
 	coreSessionJourney.Name:      exemptionsFor(coreSessionJourney, rolloutCoreReason, nil),
 	loginJourney.Name:            exemptionsFor(loginJourney, loginReason, nil),
 	mcpLoginJourney.Name:         exemptionsFor(mcpLoginJourney, mcpLoginReason, nil),

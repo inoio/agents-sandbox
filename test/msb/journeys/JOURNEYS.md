@@ -139,6 +139,32 @@ Scenario: attribution-observed-pair
   And the learned network policy locks egress and keeps the stub
 ```
 
+## strict-config-write-back
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: only opencode2 has a reviewed write-back policy for the strict config transfer (#1151)
+
+```gherkin
+Scenario: strict-config-write-back
+  Given the journey runs on a project of its own (strictwriteback)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the launcher merges the agent's config snippets
+  When the user runs `agents-sandbox run --learn`
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  When the user turns compaction off in the agent's config
+  And the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Save all
+  # check
+  Then the per-slug managed config holds only the changed setting
+```
+
 ## core-session
 
 Runs on: opencode2, claude-code, codex, pi, oh-my-pi, hermes, opencode, kimi-code, qwen-code, goose, mistral-vibe, grok-build
