@@ -252,32 +252,42 @@ const (
 	dockerVersion = "29.10.2"
 )
 
-// dockerMarker is the comment line a project Dockerfile can place in its final
-// stage to control where the thin docker copy/adopt block runs.
-const dockerMarker = "# agents-sandbox:docker"
+// dockerMarker and dockerComposeMarker are the comment lines a project
+// Dockerfile can place in its final stage. The first recognized one controls
+// where the thin docker copy/adopt block runs; the Compose marker additionally
+// requests the Compose capability.
+const (
+	dockerMarker        = "# agents-sandbox:docker"
+	dockerComposeMarker = "# agents-sandbox:docker-compose"
+)
 
 // DockerfileDiagnostics is the classified result for one project Dockerfile:
-// the effective capability, its source, and at most one message per offending
-// line. Pure; no ui.
+// the effective capabilities, their sources, and the capability lines, resolver
+// warnings, and at most one per-line marker message. Pure; no ui.
 type DockerfileDiagnostics struct {
-	Enabled  bool
-	Source   string   // "" | "config" | "Dockerfile marker" | "Dockerfile base"
-	Messages []string // warnings and the suppression notice, in file order
+	Enabled       bool
+	Source        string // "" | "config" | "Dockerfile marker" | "Dockerfile base"
+	Compose       bool
+	ComposeSource string   // "" | "config" | "Dockerfile marker"
+	Messages      []string // capability/suppression notices and warnings in deterministic order
 }
 
 // DiagnoseDockerfile classifies a project Dockerfile against the resolved
-// docker setting. The capability line comes first when present, then one
-// message per offending line in file order; a marker line yields exactly one
-// message, so a legacy marker outside the final stage reports only the
-// ignored-marker notice, never the deprecation spelling.
+// docker setting. The messages are the Docker capability line, the Compose
+// capability/suppression line, the setting's resolver warnings in order, and
+// then one message per offending marker line in file order; a marker line
+// yields exactly one message, so a legacy marker outside the final stage
+// reports only the ignored-marker notice, never the deprecation spelling.
 func DiagnoseDockerfile(project []byte, setting options.DockerSetting) DockerfileDiagnostics {
 	return parseProjectDockerfile(project).diagnostics(setting)
 }
 
-// nearMissDockerMarker reports whether a trimmed line looks like an injection
-// marker but is not the exact spelling: a comment naming the sandbox namespace
-// and docker/dind. The "dind" token also catches the removed legacy marker, so
-// a stale "# agents-sandbox:dind" warns instead of being silently ignored.
+// nearMissDockerMarker reports whether a trimmed line looks like the Docker
+// injection marker but is not an exact recognized marker: a comment naming the
+// sandbox namespace and docker/dind. The "dind" token also catches the removed
+// legacy marker, so a stale "# agents-sandbox:dind" warns instead of being
+// silently ignored. Compose-marker lines are left to nearMissDockerComposeMarker
+// so a Compose case variant does not produce a second, wrong advice message.
 // Exact match enables (case-sensitive); lenient detection warns
 // (case-insensitive), so a case variant is still surfaced.
 func nearMissDockerMarker(line string) bool {
@@ -288,8 +298,25 @@ func nearMissDockerMarker(line string) bool {
 		return false
 	}
 	lower := strings.ToLower(line)
+	if strings.Contains(lower, "docker-compose") {
+		return false
+	}
 	return strings.Contains(lower, "agents-sandbox:") &&
 		(strings.Contains(lower, "docker") || strings.Contains(lower, "dind"))
+}
+
+// nearMissDockerComposeMarker reports whether a trimmed line looks like the
+// Compose injection marker but is not the exact spelling, using the same
+// case-insensitive near-miss rule as the Docker marker.
+func nearMissDockerComposeMarker(line string) bool {
+	if !strings.HasPrefix(line, "#") {
+		return false
+	}
+	if strings.TrimSpace(line) == dockerComposeMarker {
+		return false
+	}
+	lower := strings.ToLower(line)
+	return strings.Contains(lower, "agents-sandbox:") && strings.Contains(lower, "docker-compose")
 }
 
 // EmitDockerfileDiagnostics writes every diagnostic message to the warn channel,
@@ -307,35 +334,56 @@ func EmitProjectDockerfileDiagnostics(ui termio.Logger, project []byte, setting 
 	EmitDockerfileDiagnostics(ui, DiagnoseDockerfile(project, setting))
 }
 
-// dockerMarkerKind reports whether line, ignoring surrounding whitespace, is
-// the docker injection marker, returning the matched marker. It is the single
-// place the marker comparison lives, shared by the diagnostic scan and
-// firstMarkerIndex so the two cannot drift.
+// dockerMarkerKind reports whether line, ignoring surrounding whitespace, is a
+// recognized injection marker (Docker or Compose), returning the matched
+// marker. It is the single place the exact marker comparison lives, shared by
+// the diagnostic scan and finalStageMarkers so the two cannot drift.
 func dockerMarkerKind(line string) (string, bool) {
 	marker := strings.TrimSpace(line)
-	if marker == dockerMarker {
+	if marker == dockerMarker || marker == dockerComposeMarker {
 		return marker, true
 	}
 	return "", false
 }
 
-// firstMarkerIndex returns the index in the final-stage body's lines of the
-// first top-level line at or after bodyStart carrying a docker injection marker,
-// or -1. Heredoc bodies are skipped, so marker text copied into a file is not
-// read as a marker. It reads the one shared walk's top-level indices instead of
+// finalStageMarkers scans the top-level lines at or after bodyStart and returns
+// the index in the final-stage body's lines of the first recognized marker, or
+// -1, together with which recognized marker kinds the final stage carries.
+// Heredoc bodies are skipped, so marker text copied into a file is not read as
+// a marker. It reads the one shared walk's top-level indices instead of
 // re-lexing the body, translating the marker's file index into the body's line
 // space (body line i is file line bodyStart+i).
-func firstMarkerIndex(lines [][]byte, topLevelLines []int, bodyStart int) int {
+func finalStageMarkers(lines [][]byte, topLevelLines []int, bodyStart int) (int, bool, bool) {
+	firstAt := -1
+	hasDocker := false
+	hasCompose := false
 	for _, i := range topLevelLines {
 		if i < bodyStart {
 			continue
 		}
-		if _, ok := dockerMarkerKind(lineText(lines[i])); ok {
-			return i - bodyStart
+		marker, ok := dockerMarkerKind(lineText(lines[i]))
+		if !ok {
+			continue
+		}
+		if firstAt < 0 {
+			firstAt = i - bodyStart
+		}
+		switch marker {
+		case dockerMarker:
+			hasDocker = true
+		case dockerComposeMarker:
+			hasCompose = true
 		}
 	}
-	// gomutants:disable-next-line INTEGER_INCREMENT reason="markerAt is only compared with < 0 and >= 0 so any negative sentinel is equivalent and -1 and -2 both inject nothing"
-	return -1
+	return firstAt, hasDocker, hasCompose
+}
+
+// firstMarkerIndex returns the index in the final-stage body's lines of the
+// first top-level line at or after bodyStart carrying a recognized injection
+// marker, or -1.
+func firstMarkerIndex(lines [][]byte, topLevelLines []int, bodyStart int) int {
+	firstAt, _, _ := finalStageMarkers(lines, topLevelLines, bodyStart)
+	return firstAt
 }
 
 // RenderDockerfile composes the per-project runner Dockerfile from a project

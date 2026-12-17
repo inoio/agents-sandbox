@@ -89,16 +89,114 @@ func TestParseProjectDockerfileSplitsTheFinalStage(t *testing.T) {
 // no final FROM is not a body marker: without a final stage there is no body to
 // inject into, so the content signal must stay off.
 func TestParseProjectDockerfileNoFromMarkerIsNotABodyMarker(t *testing.T) {
-	project := []byte("RUN echo hi\n# agents-sandbox:docker\n")
-	p := parseProjectDockerfile(project)
-	if p.marker != "" {
-		t.Errorf("marker = %q, want none (a no-FROM file has no final-stage body)", p.marker)
+	for _, marker := range []string{dockerMarker, dockerComposeMarker} {
+		project := []byte("RUN echo hi\n" + marker + "\n")
+		p := parseProjectDockerfile(project)
+		if p.marker != "" {
+			t.Errorf("marker = %q, want none (a no-FROM file has no final-stage body)", p.marker)
+		}
+		if p.asksDocker() || p.asksCompose() {
+			t.Error("asksDocker/asksCompose = true, want false: a no-FROM marker is not a body marker")
+		}
+		if p.effectiveDocker(dockerOff) || p.effectiveCompose(dockerOff) {
+			t.Error("effectiveDocker/effectiveCompose = true, want false: a no-FROM marker must not enable anything")
+		}
 	}
-	if p.asksDocker() {
-		t.Error("asksDocker() = true, want false: a no-FROM marker is not a body marker")
+}
+
+// TestParseProjectDockerfileMarkerKinds pins that the parser records both
+// recognized final-stage marker kinds, positions the block at the first one,
+// and ignores near-misses, earlier stages, heredocs, and continuations.
+func TestParseProjectDockerfileMarkerKinds(t *testing.T) {
+	cases := []struct {
+		name        string
+		project     string
+		wantMarker  string
+		wantAt      int
+		wantDocker  bool
+		wantCompose bool
+	}{
+		{
+			name:       "docker marker",
+			project:    "FROM debian:trixie-slim\nRUN echo hi\n# agents-sandbox:docker\n",
+			wantMarker: dockerMarker,
+			wantAt:     1,
+			wantDocker: true,
+		},
+		{
+			name:        "compose marker",
+			project:     "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			wantMarker:  dockerComposeMarker,
+			wantAt:      0,
+			wantCompose: true,
+		},
+		{
+			name:        "compose marker first positions the block",
+			project:     "FROM debian:trixie-slim\nRUN echo hi\n# agents-sandbox:docker-compose\nRUN echo mid\n# agents-sandbox:docker\n",
+			wantMarker:  dockerComposeMarker,
+			wantAt:      1,
+			wantDocker:  true,
+			wantCompose: true,
+		},
+		{
+			name:        "docker marker first positions the block",
+			project:     "FROM debian:trixie-slim\n# agents-sandbox:docker\n# agents-sandbox:docker-compose\n",
+			wantMarker:  dockerMarker,
+			wantAt:      0,
+			wantDocker:  true,
+			wantCompose: true,
+		},
+		{
+			name:        "both marker kinds are recorded from any final-stage position",
+			project:     "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo mid\n# agents-sandbox:docker\nRUN echo tail\n",
+			wantMarker:  dockerComposeMarker,
+			wantAt:      0,
+			wantDocker:  true,
+			wantCompose: true,
+		},
+		{
+			name:    "case variant is not a marker",
+			project: "FROM debian:trixie-slim\n# Agents-Sandbox:docker-compose\n",
+			wantAt:  -1,
+		},
+		{
+			name:    "earlier-stage compose marker is not a final-stage marker",
+			project: "FROM debian:trixie-slim AS x\n# agents-sandbox:docker-compose\nFROM debian:trixie-slim\nRUN echo hi\n",
+			wantAt:  -1,
+		},
+		{
+			name:    "heredoc compose marker is inert",
+			project: "FROM debian:trixie-slim\nCOPY <<EOF /tmp/example.Dockerfile\n# agents-sandbox:docker-compose\nEOF\n",
+			wantAt:  -1,
+		},
+		{
+			name:    "continuation swallows compose marker",
+			project: "FROM debian:trixie-slim\nRUN echo hi \\\n# agents-sandbox:docker-compose\nRUN echo bye\n",
+			wantAt:  -1,
+		},
+		{
+			name:    "no FROM records no marker",
+			project: "RUN echo hi\n# agents-sandbox:docker-compose\n",
+			wantAt:  -1,
+		},
 	}
-	if p.effectiveDocker(dockerOff) {
-		t.Error("effectiveDocker(off) = true, want false: a no-FROM marker must not enable docker")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := parseProjectDockerfile([]byte(tc.project))
+			if p.marker != tc.wantMarker || p.markerAt != tc.wantAt {
+				t.Errorf("marker/markerAt = %q/%d, want %q/%d", p.marker, p.markerAt, tc.wantMarker, tc.wantAt)
+			}
+			if p.hasDockerMarker != tc.wantDocker || p.hasComposeMarker != tc.wantCompose {
+				t.Errorf("hasDockerMarker/hasComposeMarker = %v/%v, want %v/%v",
+					p.hasDockerMarker, p.hasComposeMarker, tc.wantDocker, tc.wantCompose)
+			}
+			if got := p.asksDocker(); got != tc.wantDocker {
+				t.Errorf("asksDocker() = %v, want %v", got, tc.wantDocker)
+			}
+			if got := p.asksCompose(); got != tc.wantCompose {
+				t.Errorf("asksCompose() = %v, want %v", got, tc.wantCompose)
+			}
+		})
 	}
 }
 
@@ -321,6 +419,137 @@ func TestEffectiveDockerContentSignals(t *testing.T) {
 	}
 }
 
+// TestEffectiveComposeResolution covers the enablement and implication table
+// for both capabilities: content signals, explicit precedence, Compose
+// implying Docker, explicit Docker false suppressing content, and explicit
+// Compose false suppressing only the Compose marker.
+func TestEffectiveComposeResolution(t *testing.T) {
+	dockerMarkerProject := []byte("FROM debian:trixie-slim\n# agents-sandbox:docker\nRUN echo hi\n")
+	composeMarkerProject := []byte("FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n")
+	bothMarkersProject := []byte(
+		"FROM debian:trixie-slim\n# agents-sandbox:docker\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+	)
+	dockerBaseProject := []byte("FROM agents-sandbox/runner-base-docker\n")
+	customBaseProject := []byte("FROM debian:trixie-slim\nRUN echo hi\n")
+	dockerExplicitOff := options.DockerSetting{Enabled: false, Explicit: true}
+	dockerExplicitOn := options.DockerSetting{Enabled: true, Explicit: true}
+	composeExplicitOff := options.DockerSetting{Compose: false, ComposeExplicit: true}
+	composeExplicitOn := options.DockerSetting{Compose: true, ComposeExplicit: true}
+	composeExplicitOnDockerOff := options.DockerSetting{
+		Enabled: false, Explicit: true, Compose: true, ComposeExplicit: true,
+	}
+	cases := []struct {
+		name        string
+		project     []byte
+		setting     options.DockerSetting
+		wantDocker  bool
+		wantCompose bool
+	}{
+		{"no signals", customBaseProject, dockerOff, false, false},
+		{"docker marker enables docker only", dockerMarkerProject, dockerOff, true, false},
+		{"compose marker alone enables both", composeMarkerProject, dockerOff, true, true},
+		{"both markers congruent", bothMarkersProject, dockerOff, true, true},
+		{"managed docker base enables docker only", dockerBaseProject, dockerOff, true, false},
+		{"explicit docker true without marker enables docker only", customBaseProject, dockerExplicitOn, true, false},
+		{"explicit docker true with compose marker enables both", composeMarkerProject, dockerExplicitOn, true, true},
+		{"explicit docker false suppresses docker marker", dockerMarkerProject, dockerExplicitOff, false, false},
+		{"explicit docker false suppresses compose marker", composeMarkerProject, dockerExplicitOff, false, false},
+		{"explicit docker false suppresses managed docker base", dockerBaseProject, dockerExplicitOff, false, false},
+		{"explicit docker false suppresses both markers", bothMarkersProject, dockerExplicitOff, false, false},
+		{"explicit compose true implies docker", customBaseProject, composeExplicitOn, true, true},
+		{
+			"explicit compose true overrides explicit docker false",
+			composeMarkerProject,
+			composeExplicitOnDockerOff,
+			true,
+			true,
+		},
+		{
+			"explicit compose true overrides docker false without marker",
+			customBaseProject,
+			composeExplicitOnDockerOff,
+			true,
+			true,
+		},
+		{
+			"explicit compose false suppresses compose marker only",
+			composeMarkerProject,
+			composeExplicitOff,
+			false,
+			false,
+		},
+		{"explicit compose false leaves docker marker on", dockerMarkerProject, composeExplicitOff, true, false},
+		{"explicit compose false leaves managed docker base on", dockerBaseProject, composeExplicitOff, true, false},
+		{
+			"explicit compose false with explicit docker true leaves docker on",
+			composeMarkerProject,
+			options.DockerSetting{Enabled: true, Explicit: true, Compose: false, ComposeExplicit: true},
+			true,
+			false,
+		},
+		{
+			"explicit compose true with explicit docker true enables both",
+			composeMarkerProject,
+			options.DockerSetting{Enabled: true, Explicit: true, Compose: true, ComposeExplicit: true},
+			true,
+			true,
+		},
+		{
+			"explicit compose false with explicit docker false leaves both off",
+			composeMarkerProject,
+			options.DockerSetting{Enabled: false, Explicit: true, Compose: false, ComposeExplicit: true},
+			false,
+			false,
+		},
+		{
+			"earlier-stage compose marker does not enable",
+			[]byte(
+				"FROM debian:trixie-slim AS x\n# agents-sandbox:docker-compose\nFROM debian:trixie-slim\nRUN echo hi\n",
+			),
+			dockerOff,
+			false,
+			false,
+		},
+		{
+			"heredoc compose marker does not enable",
+			[]byte(
+				"FROM debian:trixie-slim\nCOPY <<EOF /tmp/example.Dockerfile\n# agents-sandbox:docker-compose\nEOF\n",
+			),
+			dockerOff,
+			false,
+			false,
+		},
+		{
+			"continuation compose marker does not enable",
+			[]byte("FROM debian:trixie-slim\nRUN echo hi \\\n# agents-sandbox:docker-compose\nRUN echo bye\n"),
+			dockerOff,
+			false,
+			false,
+		},
+		{
+			"non-explicit compose value defers to content",
+			customBaseProject,
+			options.DockerSetting{Compose: true},
+			false,
+			false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := parseProjectDockerfile(tc.project)
+			if got := p.effectiveDocker(tc.setting); got != tc.wantDocker {
+				t.Errorf("effectiveDocker = %v, want %v", got, tc.wantDocker)
+			}
+			if got := p.effectiveCompose(tc.setting); got != tc.wantCompose {
+				t.Errorf("effectiveCompose = %v, want %v", got, tc.wantCompose)
+			}
+			if tc.wantCompose && !tc.wantDocker {
+				t.Error("test case violates Compose-implies-Docker: effective compose on requires docker on")
+			}
+		})
+	}
+}
+
 // TestParsedProjectDockerfileSignalsAgree pins the single-parse contract: the
 // diagnostic enablement, the rendered enablement, and the image identity's
 // docker field all derive from one parsedProjectDockerfile, so for the same
@@ -333,12 +562,32 @@ func TestParsedProjectDockerfileSignalsAgree(t *testing.T) {
 		setting options.DockerSetting
 	}{
 		{"no content, no config", []byte("FROM debian:trixie-slim\nRUN echo hi\n"), dockerOff},
-		{"marker enables", []byte("FROM debian:trixie-slim\n# agents-sandbox:docker\nRUN echo hi\n"), dockerOff},
+		{"docker marker enables", []byte("FROM debian:trixie-slim\n# agents-sandbox:docker\nRUN echo hi\n"), dockerOff},
+		{
+			"compose marker enables both",
+			[]byte("FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n"),
+			dockerOff,
+		},
 		{"managed docker base enables", []byte("FROM agents-sandbox/runner-base-docker\n"), dockerOff},
 		{
-			"explicit off beats marker",
+			"explicit off beats docker marker",
 			[]byte("FROM debian:trixie-slim\n# agents-sandbox:docker\n"),
 			options.DockerSetting{Enabled: false, Explicit: true},
+		},
+		{
+			"explicit off beats compose marker",
+			[]byte("FROM debian:trixie-slim\n# agents-sandbox:docker-compose\n"),
+			options.DockerSetting{Enabled: false, Explicit: true},
+		},
+		{
+			"explicit compose false leaves docker marker on",
+			[]byte("FROM debian:trixie-slim\n# agents-sandbox:docker\n# agents-sandbox:docker-compose\n"),
+			options.DockerSetting{Compose: false, ComposeExplicit: true},
+		},
+		{
+			"explicit compose true overrides docker false",
+			[]byte("FROM debian:trixie-slim\n# agents-sandbox:docker-compose\n"),
+			options.DockerSetting{Enabled: false, Explicit: true, Compose: true, ComposeExplicit: true},
 		},
 		{"explicit on without content", []byte("FROM debian:trixie-slim\n"), dockerOn},
 	}
@@ -361,6 +610,9 @@ func TestParsedProjectDockerfileSignalsAgree(t *testing.T) {
 			}
 			if got := project.effectiveDocker(tc.setting); got != diagnostics.Enabled {
 				t.Errorf("render enablement = %v, diagnostics Enabled = %v", got, diagnostics.Enabled)
+			}
+			if got := project.effectiveCompose(tc.setting); got != diagnostics.Compose {
+				t.Errorf("effectiveCompose = %v, diagnostics Compose = %v", got, diagnostics.Compose)
 			}
 			rendered := string(plan.rendered)
 			if hasStage := strings.Contains(rendered, " AS "+dockerStageAlias); hasStage != identityDocker {

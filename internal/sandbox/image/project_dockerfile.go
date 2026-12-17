@@ -3,6 +3,7 @@ package image
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,8 +53,13 @@ type parsedProjectDockerfile struct {
 	// dockerBase reports whether the final stage's base is the managed docker
 	// base.
 	dockerBase bool
-	// marker is the first top-level docker marker in body, or "" when none.
+	// marker is the first recognized top-level marker in body (dockerMarker or
+	// dockerComposeMarker), or "" when none.
 	marker string
+	// hasDockerMarker and hasComposeMarker report whether the final stage's
+	// body carries each recognized marker kind.
+	hasDockerMarker  bool
+	hasComposeMarker bool
 	// markerAt is the index in bodyLines of marker, or -1.
 	markerAt int
 }
@@ -115,7 +121,7 @@ func parseProjectDockerfile(data []byte) parsedProjectDockerfile {
 		// start the scan at the end of the file, where nothing qualifies.
 		bodyStart = len(p.lines)
 	}
-	p.markerAt = firstMarkerIndex(p.lines, p.topLevelLines, bodyStart)
+	p.markerAt, p.hasDockerMarker, p.hasComposeMarker = finalStageMarkers(p.lines, p.topLevelLines, bodyStart)
 	if p.markerAt >= 0 {
 		p.marker, _ = dockerMarkerKind(lineText(p.bodyLines[p.markerAt]))
 	}
@@ -130,69 +136,194 @@ func (p parsedProjectDockerfile) referencesImage(imageRef string) bool {
 
 // asksDocker reports whether the project Dockerfile's content asks for docker:
 // its final stage builds on the managed docker base, or its final-stage body
-// carries a marker. It is independent of the resolved setting.
+// carries a Docker marker. The Compose marker is covered by asksCompose and
+// implies Docker through effectiveDocker. It is independent of the resolved
+// setting.
 func (p parsedProjectDockerfile) asksDocker() bool {
-	return p.marker != "" || p.dockerBase
+	return p.hasDockerMarker || p.dockerBase
 }
 
-// effectiveDocker reports whether the docker capability is enabled: an explicit
-// config/flag/env setting wins in both directions, otherwise the content
-// signals decide.
+// asksCompose reports whether the project Dockerfile's content asks for Compose:
+// its final-stage body carries a Compose marker. It is independent of the
+// resolved setting.
+func (p parsedProjectDockerfile) asksCompose() bool {
+	return p.hasComposeMarker
+}
+
+// effectiveDocker reports whether the docker capability is enabled. Effective
+// Compose on always implies effective Docker on; otherwise an explicit
+// config/flag/env setting wins in both directions and content signals decide
+// when no explicit Docker setting is present.
 func (p parsedProjectDockerfile) effectiveDocker(setting options.DockerSetting) bool {
+	if p.effectiveCompose(setting) {
+		return true
+	}
 	if setting.Explicit {
 		return setting.Enabled
 	}
 	return p.asksDocker()
 }
 
-// diagnostics classifies the project Dockerfile against the resolved docker
-// setting: the effective capability, its source, and at most one message per
-// offending line, in file order.
-func (p parsedProjectDockerfile) diagnostics(setting options.DockerSetting) DockerfileDiagnostics {
-	contentAsks := p.asksDocker()
-	enabled := p.effectiveDocker(setting)
-
-	d := DockerfileDiagnostics{Enabled: enabled, Source: "", Messages: nil}
-
-	// Capability line first: the source when content enables, the suppression
-	// notice when explicit config turns content off.
-	switch {
-	case setting.Explicit && !setting.Enabled && contentAsks:
-		d.Source = "config"
-		d.Messages = append(d.Messages, "docker: off (config); project Dockerfile asks for docker")
-	case setting.Explicit:
-		d.Source = "config"
-	// A body marker here implies enabled: an explicit setting is handled above,
-	// so enabled can only be false from content, which a body marker would set.
-	case p.marker != "":
-		d.Source = "Dockerfile marker"
-		d.Messages = append(d.Messages, "docker: on (project Dockerfile marker)")
-	case enabled:
-		d.Source = "Dockerfile base"
-		d.Messages = append(d.Messages, "docker: on (project Dockerfile base)")
+// effectiveCompose reports whether the docker-compose capability is enabled.
+// An explicit Compose setting wins in both directions. Without one, the Compose
+// marker decides unless an explicit Docker false suppresses Dockerfile content.
+func (p parsedProjectDockerfile) effectiveCompose(setting options.DockerSetting) bool {
+	if setting.ComposeExplicit {
+		return setting.Compose
 	}
+	if setting.Explicit && !setting.Enabled {
+		return false
+	}
+	return p.asksCompose()
+}
 
-	// Per-line marker scan: exactly one message per marker line. Heredoc bodies
-	// are skipped, so marker-like text inside a copied file stays inert.
+const (
+	diagnosticSourceConfig = "config"
+	diagnosticSourceMarker = "Dockerfile marker"
+	diagnosticSourceBase   = "Dockerfile base"
+)
+
+// diagnosticSourceLabel returns source, or "config" when a literal setting
+// carries no source label.
+func diagnosticSourceLabel(source string) string {
+	if source == "" {
+		return diagnosticSourceConfig
+	}
+	return source
+}
+
+// diagnostics classifies the project Dockerfile against the resolved docker
+// setting: the effective capabilities, their sources, and the capability,
+// warning, and per-line marker messages in deterministic order.
+func (p parsedProjectDockerfile) diagnostics(setting options.DockerSetting) DockerfileDiagnostics {
+	enabled := p.effectiveDocker(setting)
+	composeEnabled := p.effectiveCompose(setting)
+	source, dockerMessages := p.dockerDiagnostic(setting, enabled, composeEnabled)
+	composeSource, composeMessages := p.composeDiagnostic(setting, composeEnabled)
+
+	var messages []string
+	messages = append(messages, dockerMessages...)
+	messages = append(messages, composeMessages...)
+	messages = append(messages, p.warningMessages(setting)...)
+	messages = append(messages, p.markerDiagnosticMessages()...)
+
+	return DockerfileDiagnostics{
+		Enabled:       enabled,
+		Source:        source,
+		Compose:       composeEnabled,
+		ComposeSource: composeSource,
+		Messages:      messages,
+	}
+}
+
+// dockerDiagnostic returns the Docker capability line's source and message.
+// Explicit Docker turns content off with a suppression notice; content markers
+// or the managed docker base report their enablement source.
+func (p parsedProjectDockerfile) dockerDiagnostic(
+	setting options.DockerSetting,
+	enabled, composeEnabled bool,
+) (string, []string) {
+	switch {
+	case setting.Explicit && !enabled && p.asksDocker():
+		return diagnosticSourceConfig, []string{fmt.Sprintf(
+			"docker: off (%s); project Dockerfile asks for docker",
+			diagnosticSourceLabel(setting.Source),
+		)}
+	case setting.Explicit || (setting.ComposeExplicit && composeEnabled):
+		return diagnosticSourceConfig, nil
+	case enabled && p.hasDockerMarker:
+		return diagnosticSourceMarker, []string{"docker: on (project Dockerfile marker)"}
+	case enabled && composeEnabled && p.asksCompose():
+		return diagnosticSourceMarker, []string{"docker: on (project Dockerfile marker)"}
+	case enabled && p.dockerBase:
+		return diagnosticSourceBase, []string{"docker: on (project Dockerfile base)"}
+	default:
+		return "", nil
+	}
+}
+
+// composeDiagnostic returns the Compose capability line's source and message.
+// A suppressed Compose marker names either the explicit Compose setting or the
+// explicit Docker false that suppressed it.
+func (p parsedProjectDockerfile) composeDiagnostic(
+	setting options.DockerSetting,
+	composeEnabled bool,
+) (string, []string) {
+	switch {
+	case setting.ComposeExplicit && !composeEnabled && p.asksCompose():
+		return diagnosticSourceConfig, []string{fmt.Sprintf(
+			"docker-compose: off (%s); project Dockerfile asks for docker-compose",
+			diagnosticSourceLabel(setting.ComposeSource),
+		)}
+	case setting.ComposeExplicit:
+		return diagnosticSourceConfig, nil
+	case p.asksCompose():
+		if composeEnabled {
+			return diagnosticSourceMarker, []string{"docker-compose: on (project Dockerfile marker)"}
+		}
+		return diagnosticSourceConfig, []string{fmt.Sprintf(
+			"docker-compose: off (docker: off (%s)); project Dockerfile asks for docker-compose",
+			diagnosticSourceLabel(setting.Source),
+		)}
+	default:
+		return "", nil
+	}
+}
+
+// warningMessages returns the resolver's warnings in order. A literal setting
+// that did not carry Task 1's cross-capability warning still surfaces it when
+// explicit Compose true overrides explicit Docker false; a warning already
+// present from the resolver is not duplicated.
+func (p parsedProjectDockerfile) warningMessages(setting options.DockerSetting) []string {
+	warnings := slices.Clone(setting.Warnings)
+	if setting.Explicit && !setting.Enabled && setting.ComposeExplicit && setting.Compose {
+		warning := fmt.Sprintf(
+			"docker-compose: on (%s); overrides docker: off (%s)",
+			diagnosticSourceLabel(setting.ComposeSource),
+			diagnosticSourceLabel(setting.Source),
+		)
+		if !slices.Contains(warnings, warning) {
+			warnings = append(warnings, warning)
+		}
+	}
+	return warnings
+}
+
+// markerDiagnosticMessages scans every top-level line for marker diagnostics:
+// exactly one message per marker line. Heredoc bodies are skipped, so
+// marker-like text inside a copied file stays inert.
+func (p parsedProjectDockerfile) markerDiagnosticMessages() []string {
+	var messages []string
 	for _, i := range p.topLevelLines {
 		text := strings.TrimSpace(lineText(p.lines[i]))
-		if _, ok := dockerMarkerKind(text); ok {
+		if marker, ok := dockerMarkerKind(text); ok {
 			// The FROM line is not a marker line, so i == lastFrom never occurs.
 			// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="a marker line is never the final FROM line, so i == lastFrom is unreachable"
 			if i <= p.lastFrom {
-				d.Messages = append(
-					d.Messages,
-					"project Dockerfile has a docker marker outside the final stage; it is ignored — move it into the final stage (after the last FROM)",
-				)
+				capability := "docker"
+				if marker == dockerComposeMarker {
+					capability = "docker-compose"
+				}
+				messages = append(messages, fmt.Sprintf(
+					"project Dockerfile has a %s marker outside the final stage; it is ignored — move it into the final stage (after the last FROM)",
+					capability,
+				))
 			}
 			continue
 		}
+		if nearMissDockerComposeMarker(text) {
+			messages = append(messages, fmt.Sprintf(
+				"project Dockerfile has a near-miss docker-compose marker %q; use %q",
+				text, dockerComposeMarker,
+			))
+			continue
+		}
 		if nearMissDockerMarker(text) {
-			d.Messages = append(d.Messages,
+			messages = append(messages,
 				fmt.Sprintf("project Dockerfile has a near-miss docker marker %q; use %q", text, dockerMarker))
 		}
 	}
-	return d
+	return messages
 }
 
 // reservedAliasError rejects a project Dockerfile that declares one of the

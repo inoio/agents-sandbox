@@ -105,17 +105,28 @@ func TestComputeDockerfileIDFoldsTrustHelperLicense(t *testing.T) {
 // earlier-stage marker, near-miss case handling, and the removed legacy spellings.
 func TestDiagnoseDockerfile(t *testing.T) {
 	earlierWarn := "project Dockerfile has a docker marker outside the final stage; it is ignored — move it into the final stage (after the last FROM)"
+	earlierComposeWarn := "project Dockerfile has a docker-compose marker outside the final stage; it is ignored — move it into the final stage (after the last FROM)"
 	nearMissWarn := `project Dockerfile has a near-miss docker marker "# Agents-Sandbox:docker"; use "# agents-sandbox:docker"`
+	nearMissComposeWarn := `project Dockerfile has a near-miss docker-compose marker "# Agents-Sandbox:docker-compose"; use "# agents-sandbox:docker-compose"`
 	legacyMarkerWarn := `project Dockerfile has a near-miss docker marker "# agents-sandbox:dind"; use "# agents-sandbox:docker"`
 	dockerExplicitOff := options.DockerSetting{Enabled: false, Explicit: true}
 	dockerExplicitOn := options.DockerSetting{Enabled: true, Explicit: true}
+	composeExplicitOff := options.DockerSetting{Compose: false, ComposeExplicit: true, ComposeSource: "config"}
+	composeExplicitOn := options.DockerSetting{Compose: true, ComposeExplicit: true, ComposeSource: "config"}
+	composeExplicitOnDockerOff := options.DockerSetting{
+		Enabled: false, Explicit: true, Source: "config",
+		Compose: true, ComposeExplicit: true, ComposeSource: "flag",
+	}
+	overrideWarn := "docker-compose: on (flag); overrides docker: off (config)"
 	cases := []struct {
-		name    string
-		project string
-		setting options.DockerSetting
-		enabled bool
-		source  string
-		want    []string
+		name          string
+		project       string
+		setting       options.DockerSetting
+		enabled       bool
+		source        string
+		compose       bool
+		composeSource string
+		want          []string
 	}{
 		{name: "empty", setting: dockerOff},
 		{name: "plain body", project: "FROM debian:trixie-slim\nRUN echo hi\n", setting: dockerOff},
@@ -217,12 +228,228 @@ func TestDiagnoseDockerfile(t *testing.T) {
 			project: "FROM debian:trixie-slim\nCOPY <<EOF /tmp/example.Dockerfile\n# Agents-Sandbox:docker\nEOF\nRUN echo hi\n",
 			setting: dockerOff,
 		},
+		{
+			name:          "compose marker enables both",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       dockerOff,
+			enabled:       true,
+			source:        "Dockerfile marker",
+			compose:       true,
+			composeSource: "Dockerfile marker",
+			want: []string{
+				"docker: on (project Dockerfile marker)",
+				"docker-compose: on (project Dockerfile marker)",
+			},
+		},
+		{
+			name:          "both markers are congruent",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\n# agents-sandbox:docker\nRUN echo hi\n",
+			setting:       dockerOff,
+			enabled:       true,
+			source:        "Dockerfile marker",
+			compose:       true,
+			composeSource: "Dockerfile marker",
+			want: []string{
+				"docker: on (project Dockerfile marker)",
+				"docker-compose: on (project Dockerfile marker)",
+			},
+		},
+		{
+			name:          "explicit docker false suppresses compose marker",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       dockerExplicitOff,
+			enabled:       false,
+			source:        "config",
+			composeSource: "config",
+			want: []string{
+				"docker-compose: off (docker: off (config)); project Dockerfile asks for docker-compose",
+			},
+		},
+		{
+			name:          "explicit compose true overrides explicit docker false",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       composeExplicitOnDockerOff,
+			enabled:       true,
+			source:        "config",
+			compose:       true,
+			composeSource: "config",
+			want:          []string{overrideWarn},
+		},
+		{
+			name:    "resolver override warning is not duplicated",
+			project: "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting: options.DockerSetting{
+				Enabled:         false,
+				Explicit:        true,
+				Source:          "config",
+				Compose:         true,
+				ComposeExplicit: true,
+				ComposeSource:   "flag",
+				Warnings:        []string{overrideWarn},
+			},
+			enabled:       true,
+			source:        "config",
+			compose:       true,
+			composeSource: "config",
+			want:          []string{overrideWarn},
+		},
+		{
+			name:    "resolved override shape keeps both on with warning",
+			project: "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting: options.DockerSetting{
+				Enabled:         true,
+				Explicit:        true,
+				Source:          "flag",
+				Compose:         true,
+				ComposeExplicit: true,
+				ComposeSource:   "flag",
+				Warnings:        []string{overrideWarn},
+			},
+			enabled:       true,
+			source:        "config",
+			compose:       true,
+			composeSource: "config",
+			want:          []string{overrideWarn},
+		},
+		{
+			name:    "flag source appears in docker suppression warning",
+			project: "FROM debian:trixie-slim\n# agents-sandbox:docker\nRUN echo hi\n",
+			setting: options.DockerSetting{Enabled: false, Explicit: true, Source: "flag"},
+			source:  "config",
+			want:    []string{"docker: off (flag); project Dockerfile asks for docker"},
+		},
+		{
+			name:          "env source appears in compose suppression warning",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       options.DockerSetting{Compose: false, ComposeExplicit: true, ComposeSource: "env"},
+			composeSource: "config",
+			want:          []string{"docker-compose: off (env); project Dockerfile asks for docker-compose"},
+		},
+		{
+			name:          "flag source appears in docker-off compose suppression warning",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       options.DockerSetting{Enabled: false, Explicit: true, Source: "flag"},
+			source:        "config",
+			composeSource: "config",
+			want: []string{
+				"docker-compose: off (docker: off (flag)); project Dockerfile asks for docker-compose",
+			},
+		},
+		{
+			name:          "explicit compose false suppresses compose marker",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       composeExplicitOff,
+			enabled:       false,
+			source:        "",
+			composeSource: "config",
+			want:          []string{"docker-compose: off (config); project Dockerfile asks for docker-compose"},
+		},
+		{
+			name:          "explicit compose false leaves docker marker on",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       composeExplicitOff,
+			enabled:       true,
+			source:        "Dockerfile marker",
+			composeSource: "config",
+			want: []string{
+				"docker: on (project Dockerfile marker)",
+				"docker-compose: off (config); project Dockerfile asks for docker-compose",
+			},
+		},
+		{
+			name:          "explicit compose false leaves managed docker base on",
+			project:       "FROM agents-sandbox/runner-base-docker\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       composeExplicitOff,
+			enabled:       true,
+			source:        "Dockerfile base",
+			composeSource: "config",
+			want: []string{
+				"docker: on (project Dockerfile base)",
+				"docker-compose: off (config); project Dockerfile asks for docker-compose",
+			},
+		},
+		{
+			name:          "explicit compose false without compose marker emits no compose warning",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker\nRUN echo hi\n",
+			setting:       composeExplicitOff,
+			enabled:       true,
+			source:        "Dockerfile marker",
+			composeSource: "config",
+			want:          []string{"docker: on (project Dockerfile marker)"},
+		},
+		{
+			name:          "explicit docker true plus compose marker enables both",
+			project:       "FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n",
+			setting:       dockerExplicitOn,
+			enabled:       true,
+			source:        "config",
+			compose:       true,
+			composeSource: "Dockerfile marker",
+			want:          []string{"docker-compose: on (project Dockerfile marker)"},
+		},
+		{
+			name:          "explicit compose true implies docker without marker",
+			project:       "FROM debian:trixie-slim\nRUN echo hi\n",
+			setting:       composeExplicitOn,
+			enabled:       true,
+			source:        "config",
+			compose:       true,
+			composeSource: "config",
+		},
+		{
+			name:    "earlier-stage compose marker ignored",
+			project: "FROM debian:trixie-slim AS x\n# agents-sandbox:docker-compose\nFROM debian:trixie-slim\nRUN echo hi\n",
+			setting: dockerOff,
+			want:    []string{earlierComposeWarn},
+		},
+		{
+			name:    "compose near miss warns once as a compose near miss",
+			project: "FROM debian:trixie-slim\n# Agents-Sandbox:docker-compose\nRUN echo hi\n",
+			setting: dockerOff,
+			want:    []string{nearMissComposeWarn},
+		},
+		{
+			name:    "heredoc compose marker is inert",
+			project: "FROM debian:trixie-slim\nCOPY <<EOF /tmp/example.Dockerfile\n# agents-sandbox:docker-compose\nEOF\nRUN echo hi\n",
+			setting: dockerOff,
+		},
+		{
+			name:    "continuation compose marker is inert",
+			project: "FROM debian:trixie-slim\nRUN echo hi \\\n# agents-sandbox:docker-compose\nRUN echo bye\n",
+			setting: dockerOff,
+		},
+		{
+			name:    "messages order capability lines then resolver warnings then per-line markers",
+			project: "FROM debian:trixie-slim AS build\n# agents-sandbox:docker-compose\nFROM debian:trixie-slim\n# agents-sandbox:docker\n# agents-sandbox:docker-compose\n# Agents-Sandbox:docker-compose\nRUN echo hi\n",
+			setting: options.DockerSetting{
+				Compose:         false,
+				ComposeExplicit: true,
+				ComposeSource:   "config",
+				Warnings:        []string{"warn-a", "warn-b"},
+			},
+			enabled:       true,
+			source:        "Dockerfile marker",
+			composeSource: "config",
+			want: []string{
+				"docker: on (project Dockerfile marker)",
+				"docker-compose: off (config); project Dockerfile asks for docker-compose",
+				"warn-a",
+				"warn-b",
+				earlierComposeWarn,
+				nearMissComposeWarn,
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := DiagnoseDockerfile([]byte(tc.project), tc.setting)
-			if got.Enabled != tc.enabled || got.Source != tc.source {
-				t.Errorf("Enabled/Source = %v/%q, want %v/%q", got.Enabled, got.Source, tc.enabled, tc.source)
+			if got.Enabled != tc.enabled || got.Source != tc.source ||
+				got.Compose != tc.compose || got.ComposeSource != tc.composeSource {
+				t.Errorf(
+					"Enabled/Source/Compose/ComposeSource = %v/%q/%v/%q, want %v/%q/%v/%q",
+					got.Enabled, got.Source, got.Compose, got.ComposeSource,
+					tc.enabled, tc.source, tc.compose, tc.composeSource,
+				)
 			}
 			if strings.Join(got.Messages, "|") != strings.Join(tc.want, "|") {
 				t.Errorf("Messages = %q, want %q", got.Messages, tc.want)
@@ -242,9 +469,11 @@ func TestNearMissDockerMarker(t *testing.T) {
 		want bool
 	}{
 		{name: "exact current marker", line: dockerMarker, want: false},
+		{name: "exact compose marker", line: dockerComposeMarker, want: false},
 		{name: "former dind marker", line: "# agents-sandbox:dind", want: true},
 		{name: "case variant", line: "# Agents-Sandbox:docker", want: true},
 		{name: "legacy case variant", line: "# agents-sandbox:DIND", want: true},
+		{name: "compose case variant is a compose near miss", line: "# Agents-Sandbox:docker-compose", want: false},
 		{name: "plain comment", line: "# just a comment", want: false},
 		{name: "not a comment", line: "RUN agents-sandbox:docker", want: false},
 		{name: "other namespace", line: "# other:docker", want: false},
@@ -254,6 +483,33 @@ func TestNearMissDockerMarker(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := nearMissDockerMarker(tc.line); got != tc.want {
 				t.Errorf("nearMissDockerMarker(%q) = %v, want %v", tc.line, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestNearMissDockerComposeMarker pins that a case variant of the Compose
+// marker is detected as a Compose near miss, while the exact markers and other
+// comments are not.
+func TestNearMissDockerComposeMarker(t *testing.T) {
+	cases := []struct {
+		name string
+		line string
+		want bool
+	}{
+		{name: "exact compose marker", line: dockerComposeMarker, want: false},
+		{name: "exact docker marker", line: dockerMarker, want: false},
+		{name: "case variant", line: "# Agents-Sandbox:docker-compose", want: true},
+		{name: "plain comment", line: "# just a comment", want: false},
+		{name: "not a comment", line: "RUN agents-sandbox:docker-compose", want: false},
+		{name: "other namespace", line: "# other:docker-compose", want: false},
+		{name: "namespace without compose", line: "# agents-sandbox:network", want: false},
+		{name: "dind marker is not compose", line: "# agents-sandbox:dind", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := nearMissDockerComposeMarker(tc.line); got != tc.want {
+				t.Errorf("nearMissDockerComposeMarker(%q) = %v, want %v", tc.line, got, tc.want)
 			}
 		})
 	}
@@ -1139,6 +1395,40 @@ func TestRenderDockerfileDockerMarkerInjection(t *testing.T) {
 	}
 	if prereqIdx >= copyIdx || copyIdx >= tailIdx {
 		t.Error("the docker copy must be injected at the marker, after prerequisites and before the tail")
+	}
+}
+
+// TestRenderDockerfileComposeMarkerPositionsDockerBlock pins that a Compose
+// marker enables Docker and positions the docker block like a Docker marker;
+// when both marker lines appear, the first positions the block and later marker
+// lines stay inert comments.
+func TestRenderDockerfileComposeMarkerPositionsDockerBlock(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	project := []byte(
+		"FROM ubuntu:24.04\n" +
+			"RUN apt-get install -y iptables\n" +
+			"# agents-sandbox:docker-compose\n" +
+			"RUN echo post-compose\n" +
+			"# agents-sandbox:docker\n",
+	)
+	s := mustRender(t, a, project, dockerOff)
+	if !strings.Contains(s, " AS "+dockerStageAlias) {
+		t.Error("a compose marker must enable the docker stage")
+	}
+	prereqIdx := strings.Index(s, "RUN apt-get install -y iptables")
+	copyIdx := strings.Index(s, "COPY --from=agents-sandbox-docker")
+	tailIdx := strings.Index(s, "RUN echo post-compose")
+	if prereqIdx < 0 || copyIdx < 0 || tailIdx < 0 {
+		t.Fatalf("rendered Dockerfile missing expected markers; got:\n%s", s)
+	}
+	if prereqIdx >= copyIdx || copyIdx >= tailIdx {
+		t.Error("the docker copy must be injected at the first marker, after prerequisites and before the tail")
+	}
+	if !strings.Contains(s, "# agents-sandbox:docker\n") {
+		t.Error("a later marker line must remain a harmless comment")
+	}
+	if strings.Contains(s, "# agents-sandbox:docker-compose") {
+		t.Error("the first marker line must be replaced in the rendered Dockerfile")
 	}
 }
 
