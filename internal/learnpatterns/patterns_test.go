@@ -79,6 +79,7 @@ func TestLoadRejectsAnInvalidPattern(t *testing.T) {
 	require.Len(t, set.Diagnostics, 1)
 	require.Equal(t, "repository user", set.Diagnostics[0].Scope)
 	require.Equal(t, "**", set.Diagnostics[0].Entry)
+	require.Equal(t, "learn.safe-key-patterns.opencode2", set.Diagnostics[0].Key)
 	require.NotEmpty(t, set.Diagnostics[0].Reason)
 }
 
@@ -94,7 +95,8 @@ func TestLoadIgnoresAProjectEntryAndDiagnoses(t *testing.T) {
 
 	require.Empty(t, set.Patterns)
 	require.Equal(t, []learnpatterns.Diagnostic{{
-		Scope: "project", Entry: "", Reason: "ignored: only a user config can authorize paths",
+		Scope: "project", Key: "learn.safe-key-patterns.opencode2", Entry: "",
+		Reason: "ignored: only a user config can authorize paths",
 	}}, set.Diagnostics)
 }
 
@@ -108,7 +110,7 @@ func TestLoadDiagnosesAnUnreadableConfig(t *testing.T) {
 
 	require.Equal(t, []string{"theme"}, patternStrings(set), "a later scope still loads")
 	require.Equal(t, []learnpatterns.Diagnostic{{
-		Scope: "user", Entry: "", Reason: "the config file could not be read",
+		Scope: "user", Key: "learn.safe-key-patterns.opencode2", Entry: "", Reason: "the config file could not be read",
 	}}, set.Diagnostics)
 }
 
@@ -182,6 +184,104 @@ func TestLoadDiagnosesAnUnreadableProjectConfigByItsScope(t *testing.T) {
 
 	require.Empty(t, set.Patterns)
 	require.Equal(t, []learnpatterns.Diagnostic{{
-		Scope: "project", Entry: "", Reason: "the config file could not be read",
+		Scope: "project", Key: "learn.safe-key-patterns.opencode2", Entry: "",
+		Reason: "the config file could not be read",
 	}}, set.Diagnostics)
+}
+
+func TestLoadDiagnosesAMalformedShape(t *testing.T) {
+	t.Parallel()
+	for content, want := range map[string]learnpatterns.Diagnostic{
+		"learn: enabled\n": {Scope: "user", Key: "learn", Reason: "is not a mapping"},
+		"learn:\n  safe-key-patterns: mcp.srv.command\n": {
+			Scope: "user", Key: "learn.safe-key-patterns", Reason: "is not a mapping",
+		},
+		"learn:\n  safe-key-patterns:\n    opencode2: mcp.srv.command\n": {
+			Scope: "user", Key: "learn.safe-key-patterns.opencode2", Reason: "is not a list of strings",
+		},
+		"learn:\n  safe-key-patterns:\n    opencode2: [theme, {mcp: srv}]\n": {
+			Scope: "user", Key: "learn.safe-key-patterns.opencode2", Reason: "is not a list of strings",
+		},
+	} {
+		paths := newPaths(t)
+		writeConfig(t, paths.UserConfigDir(), content)
+		writeConfig(t, paths.UserSlugConfigDir(slug), "learn:\n  safe-key-patterns:\n    opencode2: [share]\n")
+
+		set := learnpatterns.Load(paths, slug, "opencode2")
+
+		require.Equal(t, []string{"share"}, patternStrings(set), "a later scope still loads: %q", content)
+		require.Equal(t, []learnpatterns.Diagnostic{want}, set.Diagnostics, content)
+	}
+}
+
+func TestLoadIsSilentForAConfigWithoutATierEntry(t *testing.T) {
+	t.Parallel()
+	for _, content := range []string{
+		"network:\n  profile: none\n",
+		"learn:\n  enabled: true\n",
+		"learn:\n  safe-key-patterns:\n    other: [theme]\n",
+		"learn:\n  safe-key-patterns:\n    opencode2:\n",
+		"learn:\n  safe-key-patterns:\n",
+		"learn:\n",
+	} {
+		paths := newPaths(t)
+		writeConfig(t, paths.UserConfigDir(), content)
+
+		set := learnpatterns.Load(paths, slug, "opencode2")
+
+		require.Empty(t, set.Patterns, content)
+		require.Empty(t, set.Diagnostics, content)
+	}
+}
+
+func TestLoadIgnoresAnotherHarnessesMalformedEntry(t *testing.T) {
+	t.Parallel()
+	paths := newPaths(t)
+	writeConfig(t, paths.UserConfigDir(), "learn:\n  safe-key-patterns:\n    other: theme\n    opencode2: [share]\n")
+
+	set := learnpatterns.Load(paths, slug, "opencode2")
+
+	require.Equal(t, []string{"share"}, patternStrings(set))
+	require.Empty(t, set.Diagnostics)
+}
+
+func TestAppendFillsAnEmptyHarnessEntry(t *testing.T) {
+	t.Parallel()
+	paths := newPaths(t)
+	writeConfig(t, paths.UserSlugConfigDir(slug), "learn:\n  safe-key-patterns:\n    opencode2:\n")
+
+	require.NoError(t, learnpatterns.Append(paths, slug, "opencode2", []string{"theme"}))
+
+	set := learnpatterns.Load(paths, slug, "opencode2")
+	require.Equal(t, []string{"theme"}, patternStrings(set))
+	require.Empty(t, set.Diagnostics)
+}
+
+func TestAppendRefusesAMalformedShapeAndLeavesTheFile(t *testing.T) {
+	t.Parallel()
+	paths := newPaths(t)
+	const original = "learn: enabled\n"
+	writeConfig(t, paths.UserSlugConfigDir(slug), original)
+
+	err := learnpatterns.Append(paths, slug, "opencode2", []string{"theme"})
+
+	require.EqualError(t, err, "learn is not a mapping")
+	data, readErr := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "config.yaml"))
+	require.NoError(t, readErr)
+	require.Equal(t, original, string(data))
+}
+
+func TestAppendRefusesANonYAMLUserConfig(t *testing.T) {
+	t.Parallel()
+	paths := newPaths(t)
+	dir := paths.UserSlugConfigDir(slug)
+	const original = `{"learn": {"safe-key-patterns": {"opencode2": ["mcp.srv"]}}}`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.jsonc"), []byte(original), 0o600))
+
+	require.Error(t, learnpatterns.Append(paths, slug, "opencode2", []string{"theme"}))
+
+	data, readErr := os.ReadFile(filepath.Join(dir, "config.jsonc"))
+	require.NoError(t, readErr)
+	require.JSONEq(t, original, string(data))
+	require.NoFileExists(t, filepath.Join(dir, "config.yaml"))
 }

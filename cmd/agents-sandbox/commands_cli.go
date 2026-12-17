@@ -106,8 +106,7 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 func seedOptions(ui termio.UI, paths configpaths.ConfigPaths, slug, agentName string) firstrun.SeedOptions {
 	tier := learnpatterns.Load(paths, slug, agentName)
 	for _, diagnostic := range tier.Diagnostics {
-		ui.Warnf("first-run setup: learn.safe-key-patterns.%s in the %s config: %s",
-			agentName, diagnostic.Scope, diagnostic.Reason)
+		ui.Warnf("first-run setup: %s in the %s config: %s", diagnostic.Key, diagnostic.Scope, diagnostic.Reason)
 	}
 	options := firstrun.SeedOptions{Patterns: tier.Patterns, Declare: nil}
 	if ui.IsInteractive() {

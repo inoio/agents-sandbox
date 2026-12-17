@@ -215,3 +215,24 @@ func writeFirstRunHostConfig(t *testing.T, agentDir, name, content string) {
 func containsSubstring(haystack []string, needle string) bool {
 	return strings.Contains(strings.Join(haystack, "\n"), needle)
 }
+
+// TestSeedOptionsWarnsByTheMalformedKey pins that a tier diagnostic names the
+// key it is about: a malformed parent mapping is reported by its own key, not
+// by the harness's tier key it hides.
+func TestSeedOptionsWarnsByTheMalformedKey(t *testing.T) {
+	for content, want := range map[string]string{
+		"learn: enabled\n":                                     "first-run setup: learn in the user config: is not a mapping",
+		"learn:\n  safe-key-patterns: share\n":                 "first-run setup: learn.safe-key-patterns in the user config: is not a mapping",
+		"learn:\n  safe-key-patterns:\n    opencode2: share\n": "first-run setup: learn.safe-key-patterns.opencode2 in the user config: is not a list of strings",
+	} {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
+		require.NoError(t, os.MkdirAll(paths.UserConfigDir(), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(paths.UserConfigDir(), "config.yaml"), []byte(content), 0o600))
+		ui := &termiotest.Mock{}
+
+		seedOptions(ui, paths, "widget-abc", "opencode2")
+
+		require.Equal(t, []string{want}, ui.WarnCalls, content)
+	}
+}
