@@ -234,6 +234,10 @@ func writeSetting(dir string, keyPath []string, value any, caseSensitive bool) e
 	if err != nil {
 		return err
 	}
+	// An edit the next load would refuse is never published.
+	if len(edit.data) > configread.MaxBytes {
+		return fmt.Errorf("edit config file %s: %w", edit.path, configread.ErrTooLarge)
+	}
 	if err := atomicwrite.WriteFileMode(edit.path, edit.data, edit.mode); err != nil {
 		return err
 	}

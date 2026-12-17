@@ -50,6 +50,17 @@ type Facts struct {
 	// LearnEnabled is the experimental gate: with it off the menu is never
 	// offered and the run proceeds with defaults.
 	LearnEnabled bool
+	// StrictTransfer selects the strict config transfer for an agent with a
+	// reviewed transfer policy; off, every agent seeds through the heuristic.
+	StrictTransfer bool
+}
+
+// Gates are the experimental switches the first run honours.
+type Gates struct {
+	// Learn is experimental.learn-mode.
+	Learn bool
+	// StrictTransfer is experimental.strict-config-transfer.
+	StrictTransfer bool
 }
 
 // Offer reports whether the first-run menu should be shown: the experimental
@@ -84,16 +95,16 @@ func (f Facts) HasHostSetup() bool {
 // learn gate; paths resolves the per-slug user scope. An agent name the registry
 // does not know is an error: the caller resolves the agent before offering
 // anything.
-func BuildFacts(agentName, slug, hostHome string, learnEnabled bool, paths configpaths.ConfigPaths) (Facts, error) {
+func BuildFacts(agentName, slug, hostHome string, gates Gates, paths configpaths.ConfigPaths) (Facts, error) {
 	a, ok := agent.Lookup(agentName)
 	if !ok {
 		return Facts{}, fmt.Errorf("firstrun: unknown agent %q", agentName)
 	}
-	managedConfig, err := managedConfigPresent(a, slug, paths)
+	managedConfig, err := managedConfigPresent(a, slug, paths, gates.StrictTransfer)
 	if err != nil {
 		return Facts{}, err
 	}
-	hostFiles, hostSourceHash := HostFiles(a, hostHome)
+	hostFiles, hostSourceHash := HostFiles(a, hostHome, gates.StrictTransfer)
 	prior, _, err := ReadFirstRun(slug, agentName)
 	if err != nil {
 		return Facts{}, fmt.Errorf("firstrun: read prior decision: %w", err)
@@ -106,20 +117,26 @@ func BuildFacts(agentName, slug, hostHome string, learnEnabled bool, paths confi
 		HostSourceHash:   hostSourceHash,
 		InstructionFiles: HostInstructionFiles(a, hostHome),
 		Prior:            prior,
-		LearnEnabled:     learnEnabled,
+		LearnEnabled:     gates.Learn,
+		StrictTransfer:   gates.StrictTransfer,
 	}, nil
 }
 
 // managedConfigPresent reports whether a managed config layer already exists for
 // a: at least one regular file directly in one of the agent's launcher config
-// dirs (primary or alias) other than one of the agent's instruction files, or a scope's secret file (env.secret.yaml, the legacy
-// env.secret, or env), in any scope the config merge reads (generic user,
+// dirs (primary or alias) other than one of the agent's instruction files, or a scope's env file or, for an
+// agent without a reviewed transfer policy, its secret file (env.secret.yaml or the legacy env.secret), in any scope the config merge reads (generic user,
 // per-slug user, project). An empty slug has no per-slug scope and no decision
 // key, so it reports false. A missing dir, or one holding only subdirectories, is
 // not a managed config layer, and neither is a dir holding only instruction files
 // (a host seed of CLAUDE.md alone configures nothing, so the recorded decision,
 // not those files, keeps a later run quiet).
-func managedConfigPresent(a agent.Agent, slug string, paths configpaths.ConfigPaths) (bool, error) {
+func managedConfigPresent(
+	a agent.Agent,
+	slug string,
+	paths configpaths.ConfigPaths,
+	strictTransfer bool,
+) (bool, error) {
 	if slug == "" {
 		return false, nil
 	}
@@ -128,13 +145,17 @@ func managedConfigPresent(a agent.Agent, slug string, paths configpaths.ConfigPa
 		return false, fmt.Errorf("firstrun: agent %s config dir names: %w", a.Name(), err)
 	}
 	instructionNames := instructionFileNames(a)
+	// A secret declaration is what the strict seed's references need, so for
+	// an agent seeding through the strict transfer it configures nothing by itself.
+	_, strict := strictTransferPolicy(a.Name(), strictTransfer)
 	for _, scope := range configpaths.ConfigScopes(paths, slug) {
 		for _, dirName := range dirNames {
 			if dirHasRegularFile(scope.AgentConfigDir(dirName), instructionNames) {
 				return true, nil
 			}
 		}
-		if fileExists(scope.EnvSecretYAMLFile()) || fileExists(scope.EnvSecretFile()) || fileExists(scope.EnvFile()) {
+		if fileExists(scope.EnvFile()) || !strict && (fileExists(scope.EnvSecretYAMLFile()) ||
+			fileExists(scope.EnvSecretFile())) {
 			return true, nil
 		}
 	}

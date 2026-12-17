@@ -61,7 +61,7 @@ func TestSeedFromHostPlaceholdersStaticSecret(t *testing.T) {
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, ".hermes/config.yaml", hermesHostConfig)
 
-	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err)
 	require.Equal(t, 1, migrated.Secrets)
@@ -97,7 +97,7 @@ func TestSeedFromHostDropsLoginEntry(t *testing.T) {
 		Agent:     "codex",
 		Slug:      "widget-abc",
 		HostFiles: []string{filepath.Join(hostHome, ".codex/auth.json")},
-	}, paths, hostHome)
+	}, paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err)
 	require.Zero(t, migrated.Secrets)
@@ -119,7 +119,7 @@ func TestSeedFromHostDerivesHostFromTheEntry(t *testing.T) {
 		"model:\n  provider: moonshot\n  api_key: sk-inline\n"+
 			"  base_url: https://api.notcurated.example:8443/v1\n")
 
-	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err)
 	secrets := readSeedSecrets(t, paths.UserSlugConfigDir("widget-abc"))
@@ -136,7 +136,7 @@ func TestSeedFromHostWritesOnlyThePerSlugScope(t *testing.T) {
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, ".hermes/config.yaml", hermesHostConfig)
 
-	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err)
 	_, projectCopyErr := os.Stat(filepath.Join(paths.ProjectConfigDir(), "hermes", "config.yaml"))
@@ -165,7 +165,7 @@ func TestSeedFromHostReportsAnUndecodableFile(t *testing.T) {
 			filepath.Join(hostHome, ".hermes/config.yaml"),
 			filepath.Join(hostHome, ".hermes/config-broken.yaml"),
 		},
-	}, paths, hostHome)
+	}, paths, hostHome, SeedOptions{})
 
 	require.Equal(t, 1, migrated.Secrets, "the readable sibling is still seeded")
 	require.Error(t, err, "the undecodable file is reported")
@@ -193,7 +193,7 @@ func TestSeedFromHostSilentlySkipsANonConfigFile(t *testing.T) {
 			filepath.Join(hostHome, ".hermes/config.yaml"),
 			filepath.Join(hostHome, ".hermes/notes.txt"),
 		},
-	}, paths, hostHome)
+	}, paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err, "a non-config file is an expected skip, not a failure")
 	require.Equal(t, 1, migrated.Secrets)
@@ -221,7 +221,7 @@ func TestSeedFromHostSkipsANonMergeableConfigFile(t *testing.T) {
 			filepath.Join(hostHome, ".config/opencode/opencode.jsonc"),
 			filepath.Join(hostHome, ".config/opencode/config.json"),
 		},
-	}, paths, hostHome)
+	}, paths, hostHome, SeedOptions{})
 
 	require.Equal(t, 1, migrated.Secrets, "the mergeable snippet is still seeded")
 	require.Error(t, err, "the non-mergeable config file is reported")
@@ -251,7 +251,7 @@ func TestSeedFromHostRefusesAnMCPAuthorizationHeader(t *testing.T) {
 		Agent:     "opencode",
 		Slug:      "widget-abc",
 		HostFiles: []string{filepath.Join(hostHome, ".config/opencode/opencode.jsonc")},
-	}, paths, hostHome)
+	}, paths, hostHome, SeedOptions{})
 
 	require.Zero(t, migrated.Secrets)
 	require.Error(t, err, "a raw Authorization header must refuse the file")
@@ -275,7 +275,7 @@ func TestSeedFromHostRefusesAnUndeclaredAccessToken(t *testing.T) {
 		Agent:     "opencode",
 		Slug:      "widget-abc",
 		HostFiles: []string{filepath.Join(hostHome, ".config/opencode/opencode.jsonc")},
-	}, paths, hostHome)
+	}, paths, hostHome, SeedOptions{})
 
 	require.Zero(t, migrated.Secrets)
 	require.Error(t, err)
@@ -296,7 +296,7 @@ func TestSeedFromHostRefusesAnUndeclaredSecretArray(t *testing.T) {
 		Agent:     "opencode",
 		Slug:      "widget-abc",
 		HostFiles: []string{filepath.Join(hostHome, ".config/opencode/opencode.jsonc")},
-	}, paths, hostHome)
+	}, paths, hostHome, SeedOptions{})
 
 	require.Zero(t, migrated.Secrets)
 	require.Error(t, err, "a raw secret in an array under a secret-shaped key must refuse the file")
@@ -317,7 +317,7 @@ func TestSeedFromHostRefusesAPluralSecretFamilyKey(t *testing.T) {
 		Agent:     "opencode",
 		Slug:      "widget-abc",
 		HostFiles: []string{filepath.Join(hostHome, ".config/opencode/opencode.jsonc")},
-	}, paths, hostHome)
+	}, paths, hostHome, SeedOptions{})
 
 	require.Zero(t, migrated.Secrets)
 	require.Error(t, err, "a raw secret under a plural secret-list key must refuse the file")
@@ -341,7 +341,7 @@ func TestSeedFromHostAcceptsAPluralKeyOfReferences(t *testing.T) {
 		Agent:     "opencode",
 		Slug:      "widget-abc",
 		HostFiles: []string{filepath.Join(hostHome, ".config/opencode/opencode.jsonc")},
-	}, paths, hostHome)
+	}, paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err)
 	require.Equal(t, 1, migrated.Secrets, "a plural key of non-string values is still seeded")
@@ -367,7 +367,7 @@ func TestSeedFromHostRefusesOnlyTheLeakingFile(t *testing.T) {
 			filepath.Join(hostHome, ".config/opencode/opencode-good.jsonc"),
 			filepath.Join(hostHome, ".config/opencode/opencode-bad.jsonc"),
 		},
-	}, paths, hostHome)
+	}, paths, hostHome, SeedOptions{})
 
 	require.Equal(t, 1, migrated.Secrets, "the clean sibling is still seeded")
 	require.Error(t, err)
@@ -396,7 +396,7 @@ func TestSeedFromHostLeavesAnUnscopableFileUnseeded(t *testing.T) {
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, ".hermes/config.yaml", "model:\n  provider: moonshot\n  api_key: sk-inline\n")
 
-	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
 
 	require.Zero(t, migrated.Secrets)
 	require.Error(t, err)
@@ -412,7 +412,7 @@ func TestSeedFromHostLeavesAnUnscopableFileUnseeded(t *testing.T) {
 func TestSeedFromHostRejectsAnEmptySlug(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	migrated, err := SeedFromHost(Facts{Agent: "hermes"}, configpaths.Get(), t.TempDir())
+	migrated, err := SeedFromHost(Facts{Agent: "hermes"}, configpaths.Get(), t.TempDir(), SeedOptions{})
 
 	require.Error(t, err)
 	require.Zero(t, migrated.Secrets)
@@ -426,7 +426,7 @@ func TestSeedFromHostRejectsAnUnknownAgent(t *testing.T) {
 	migrated, err := SeedFromHost(
 		Facts{Agent: "not-a-registered-agent", Slug: "widget-abc"},
 		configpaths.Get(),
-		t.TempDir(),
+		t.TempDir(), SeedOptions{},
 	)
 
 	require.Error(t, err)
@@ -443,7 +443,7 @@ func TestSeedFromHostRejectsAnInvalidAgentConfigDirName(t *testing.T) {
 	migrated, err := SeedFromHost(
 		Facts{Agent: badConfigDirAgent{}.Name(), Slug: "widget-abc"},
 		configpaths.Get(),
-		t.TempDir(),
+		t.TempDir(), SeedOptions{},
 	)
 
 	require.Error(t, err)
@@ -459,7 +459,7 @@ func TestSeedFromHostReportsAnOverCapFile(t *testing.T) {
 	hostHome := t.TempDir()
 	writeHostFile(t, hostHome, hermesHostConfigPath, strings.Repeat("x", readback.MaxHashedBytes+1))
 
-	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
 
 	require.Zero(t, migrated.Secrets)
 	require.Error(t, err)
@@ -480,7 +480,7 @@ func TestSeedFromHostReportsAnUnwritableSecretFile(t *testing.T) {
 		0o600,
 	))
 
-	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
 
 	require.Zero(t, migrated.Secrets)
 	require.Error(t, err)
@@ -512,7 +512,7 @@ func TestSeedFromHostReportsAFailedManagedWrite(t *testing.T) {
 	scopeDir := paths.UserSlugConfigDir("widget-abc")
 	require.NoError(t, os.WriteFile(filepath.Join(scopeDir, "hermes"), []byte("x"), 0o644))
 
-	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
 
 	require.Zero(t, migrated.Secrets)
 	require.Error(t, err)
@@ -701,7 +701,7 @@ func TestSeedFromHostSeedsEveryFileInTheList(t *testing.T) {
 			filepath.Join(hostHome, ".hermes/config.yaml"),
 			filepath.Join(hostHome, ".hermes/config-second.yaml"),
 		},
-	}, paths, hostHome)
+	}, paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err)
 	require.Equal(t, 2, migrated.Secrets, "both seedable files must contribute to the count")
@@ -728,7 +728,7 @@ func TestSeedFromHostContinuesPastASkippedFile(t *testing.T) {
 				filepath.Join(hostHome, ".local/share/opencode/auth.json"),
 				filepath.Join(hostHome, ".config/opencode/opencode.jsonc"),
 			},
-		}, paths, hostHome)
+		}, paths, hostHome, SeedOptions{})
 
 		require.NoError(t, err)
 		require.Equal(t, 1, migrated.Secrets, "a skipped value store must not stop the later seedable file")
@@ -746,7 +746,7 @@ func TestSeedFromHostContinuesPastASkippedFile(t *testing.T) {
 				filepath.Join(hostHome, ".hermes/notes.txt"),
 				filepath.Join(hostHome, ".hermes/config.yaml"),
 			},
-		}, paths, hostHome)
+		}, paths, hostHome, SeedOptions{})
 
 		require.NoError(t, err)
 		require.Equal(t, 1, migrated.Secrets, "a skipped non-config file must not stop the later seedable file")
@@ -764,7 +764,7 @@ func TestSeedFromHostContinuesPastASkippedFile(t *testing.T) {
 				filepath.Join(hostHome, ".hermes/settings.yaml"),
 				filepath.Join(hostHome, ".hermes/config.yaml"),
 			},
-		}, paths, hostHome)
+		}, paths, hostHome, SeedOptions{})
 
 		require.Equal(t, 1, migrated.Secrets, "a skipped non-mergeable file must not stop the later seedable file")
 		require.Error(t, err, "the non-mergeable file is still reported")
@@ -810,7 +810,7 @@ experimental_bearer_token = "sk-corp-inline"
 		HostFiles: []string{filepath.Join(hostHome, ".codex/config.toml")},
 	}
 
-	migrated, err := SeedFromHost(facts, paths, hostHome)
+	migrated, err := SeedFromHost(facts, paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err)
 	require.Equal(t, 1, migrated.Secrets)
@@ -840,7 +840,7 @@ http_headers = { "X-Corp-Auth" = "corp-secret-value-123" }
 		HostFiles: []string{filepath.Join(hostHome, ".codex/config.toml")},
 	}
 
-	_, err := SeedFromHost(facts, paths, hostHome)
+	_, err := SeedFromHost(facts, paths, hostHome, SeedOptions{})
 
 	require.Error(t, err)
 	_, statErr := os.Stat(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "codex", "config.toml"))
@@ -871,7 +871,7 @@ query_params = `+test.params+"\n")
 				Slug:      "widget-abc",
 				HostFiles: []string{filepath.Join(hostHome, ".codex/config.toml")},
 			}
-			_, err := SeedFromHost(facts, paths, hostHome)
+			_, err := SeedFromHost(facts, paths, hostHome, SeedOptions{})
 			_, statErr := os.Stat(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "codex", "config.toml"))
 			if test.seeded {
 				require.NoError(t, err)
@@ -902,7 +902,7 @@ experimental_bearer_token = "sk-corp-inline"
 		HostFiles: []string{filepath.Join(hostHome, ".codex/config.toml")},
 	}
 
-	_, err := SeedFromHost(facts, paths, hostHome)
+	_, err := SeedFromHost(facts, paths, hostHome, SeedOptions{})
 
 	require.Error(t, err)
 }
@@ -925,7 +925,7 @@ api_key = "sk-moon-inline"
 		HostFiles: []string{filepath.Join(hostHome, ".kimi-code/config.toml")},
 	}
 
-	migrated, err := SeedFromHost(facts, paths, hostHome)
+	migrated, err := SeedFromHost(facts, paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err)
 	require.Equal(t, 1, migrated.Secrets)
@@ -1005,7 +1005,7 @@ func TestSeedFromHostRefusesANameTwoFilesClaimDifferently(t *testing.T) {
 		writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
 		writeHostFile(t, hostHome, secondHermesConfigPath, hermesConfigWithKey("sk-other"))
 
-		migrated, err := SeedFromHost(twoHermesFiles(hostHome, order...), paths, hostHome)
+		migrated, err := SeedFromHost(twoHermesFiles(hostHome, order...), paths, hostHome, SeedOptions{})
 
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "config-second.yaml")
@@ -1029,7 +1029,7 @@ func TestSeedFromHostSeedsANameTwoFilesClaimAlike(t *testing.T) {
 	writeHostFile(t, hostHome, secondHermesConfigPath, hermesHostConfig)
 
 	migrated, err := SeedFromHost(
-		twoHermesFiles(hostHome, hermesHostConfigPath, secondHermesConfigPath), paths, hostHome)
+		twoHermesFiles(hostHome, hermesHostConfigPath, secondHermesConfigPath), paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err)
 	require.Equal(t, 2, migrated.Secrets)
@@ -1051,7 +1051,7 @@ func TestSeedFromHostKeepsADifferentUserSecret(t *testing.T) {
 	before, err := os.ReadFile(filepath.Join(paths.UserConfigDir(), "env.secret.yaml"))
 	require.NoError(t, err)
 
-	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
 
 	require.Error(t, err)
 	require.Zero(t, migrated.Secrets)
@@ -1073,7 +1073,7 @@ func TestSeedFromHostReusesTheSameUserSecret(t *testing.T) {
 		"  placeholder: ${MOONSHOT_API_KEY}\n"
 	require.NoError(t, os.WriteFile(filepath.Join(slugDir, "env.secret.yaml"), []byte(testSecrets), 0o600))
 
-	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err)
 	require.Equal(t, 1, migrated.Secrets)
@@ -1097,7 +1097,7 @@ func TestSeedFromHostRefusesToActivateAnOlderManagedConfig(t *testing.T) {
 		require.NoError(t, os.MkdirAll(agentDir, 0o700))
 		require.NoError(t, os.WriteFile(filepath.Join(agentDir, name), []byte("api_key: ${MOONSHOT_API_KEY}\n"), 0o600))
 
-		_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+		_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
 
 		require.Error(t, err, name)
 		require.Contains(t, err.Error(), filepath.Join(agentDir, name), name)
@@ -1120,14 +1120,14 @@ func TestSeedFromHostTakesTheSlugLock(t *testing.T) {
 		return func() {}, nil
 	}
 
-	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
 
 	require.NoError(t, err)
 	require.Equal(t, []string{"widget-abc/" + secretbinding.LockName}, locked)
 
 	acquireSeedLock = func(string, string) (func(), error) { return nil, errors.New("lock unavailable") }
 
-	_, err = SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	_, err = SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
 
 	require.ErrorContains(t, err, "lock unavailable")
 }
@@ -1145,7 +1145,7 @@ func TestSeedFromHostRefusesWhenTheBindingStateCannotBeRead(t *testing.T) {
 		os.WriteFile(filepath.Join(paths.UserConfigDir(), "env.secret.yaml"), []byte("\tnot: [valid"), 0o600),
 	)
 
-	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome)
+	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
 
 	require.Error(t, err)
 	require.Zero(t, migrated.Secrets)
@@ -1166,7 +1166,7 @@ func TestSeedFromHostKeepsTheOlderCopyOfARefusedFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(olderCopy, []byte("api_key: ${MOONSHOT_API_KEY}\n"), 0o600))
 
 	migrated, err := SeedFromHost(
-		twoHermesFiles(hostHome, hermesHostConfigPath, secondHermesConfigPath), paths, hostHome)
+		twoHermesFiles(hostHome, hermesHostConfigPath, secondHermesConfigPath), paths, hostHome, SeedOptions{})
 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "could not be bound")
@@ -1185,7 +1185,7 @@ func TestSeedFromHostSeedsTheFilesAfterAnUnpreparableOne(t *testing.T) {
 	writeHostFile(t, hostHome, secondHermesConfigPath, hermesHostConfig)
 
 	migrated, err := SeedFromHost(
-		twoHermesFiles(hostHome, hermesHostConfigPath, secondHermesConfigPath), paths, hostHome)
+		twoHermesFiles(hostHome, hermesHostConfigPath, secondHermesConfigPath), paths, hostHome, SeedOptions{})
 
 	require.Error(t, err)
 	require.Equal(t, 1, migrated.Secrets)
@@ -1201,7 +1201,7 @@ func TestSeedFromHostWrapsTheLockError(t *testing.T) {
 	unavailable := errors.New("lock unavailable")
 	acquireSeedLock = func(string, string) (func(), error) { return nil, unavailable }
 
-	_, err := SeedFromHost(seedFacts(hostHome), configpaths.Get(), hostHome)
+	_, err := SeedFromHost(seedFacts(hostHome), configpaths.Get(), hostHome, SeedOptions{})
 
 	require.ErrorIs(t, err, unavailable)
 }

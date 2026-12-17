@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/runoptions"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
@@ -357,6 +360,213 @@ func TestRunFirstRunMenuSeedsFromHostAndStartsLearning(t *testing.T) {
 	}
 }
 
+// TestRunFirstRunSeedRunsTheDeclareOfferInteractively drives the production
+// seed for opencode2 with a host config holding a local MCP server, an
+// unreviewed path: the interactive run offers it once, and accepting writes the
+// pattern to the per-slug scope and installs the managed config; declining
+// installs nothing.
+func TestRunFirstRunSeedRunsTheDeclareOfferInteractively(t *testing.T) {
+	for _, accept := range []bool{true, false} {
+		t.Run(fmt.Sprintf("accept=%v", accept), func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			enableStrictConfigTransfer(t)
+
+			captureSessionRun(t)
+			root, ui := setupRunMocks(
+				t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2",
+			)
+			paths := configpaths.Get()
+			hostHome, err := paths.UserHomeDir()
+			if err != nil {
+				t.Fatalf("UserHomeDir: %v", err)
+			}
+			hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
+			if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+				t.Fatalf("create host config dir: %v", err)
+			}
+			testutil.WriteFile(t, hostConfigDir, "opencode.jsonc",
+				`{"share":"disabled","mcp":{"srv":{"type":"local","command":["npx","server"]}}}`)
+			slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+
+			ui.IsInteractiveResult = true
+			ui.ConfirmResult = accept
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				return string(firstrun.ChoiceLearnFromHost), nil
+			}
+			if err := root.Execute(); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+
+			if len(ui.ConfirmCalls) != 1 {
+				t.Errorf("Confirm calls = %d, want the declare offer asked once", len(ui.ConfirmCalls))
+			}
+			managed := filepath.Join(paths.UserSlugConfigDir(slug), "opencode2", "opencode.jsonc")
+			_, statErr := os.Stat(managed)
+			if accept != (statErr == nil) {
+				t.Errorf("managed config present = %v, want %v", statErr == nil, accept)
+			}
+			config, _ := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "config.yaml"))
+			if accept != strings.Contains(string(config), "mcp.srv.**") {
+				t.Errorf("per-slug config = %q, want the pattern written only on acceptance", config)
+			}
+		})
+	}
+}
+
+// TestRunFirstRunSeedUsesTheHeuristicWithoutTheStrictSwitch pins the switch's
+// default: with experimental.strict-config-transfer off, opencode2 seeds
+// through the heuristic transfer, so a local MCP server is copied without a
+// declare offer or a saved pattern.
+func TestRunFirstRunSeedUsesTheHeuristicWithoutTheStrictSwitch(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	t.Setenv("AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER", "false")
+
+	captureSessionRun(t)
+	root, ui := setupRunMocks(
+		t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2",
+	)
+	paths := configpaths.Get()
+	hostHome, err := paths.UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
+	if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+		t.Fatalf("create host config dir: %v", err)
+	}
+	testutil.WriteFile(t, hostConfigDir, "opencode.jsonc",
+		`{"share":"disabled","mcp":{"srv":{"type":"local","command":["npx","server"]}}}`)
+	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+
+	ui.IsInteractiveResult = true
+	ui.ConfirmResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("Confirm calls = %q, want no declare offer on the heuristic path", ui.ConfirmCalls)
+	}
+	managed, err := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "opencode2", "opencode.jsonc"))
+	if err != nil {
+		t.Fatalf("the heuristic seed installed no managed config: %v (warnings %q)", err, ui.WarnCalls)
+	}
+	if !strings.Contains(string(managed), `"srv"`) {
+		t.Errorf("managed config = %q, want the MCP server copied by the heuristic", managed)
+	}
+	config, _ := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "config.yaml"))
+	if strings.Contains(string(config), "safe-key-patterns") {
+		t.Errorf("per-slug config = %q, want no saved pattern", config)
+	}
+}
+
+// TestRunFirstRunSeedNamesEveryOfferedPathAndWarnsAboutTheTier pins the offer's
+// display and answer: each path shows as the pattern it saves (a container with
+// everything below it, a path no pattern names says so), an accepted offer is
+// saved only when the unit installs, an offer that names nothing asks nothing,
+// a failed confirmation saves nothing, and an unusable tier entry is reported
+// before the seed runs.
+func TestRunFirstRunSeedNamesEveryOfferedPathAndWarnsAboutTheTier(t *testing.T) {
+	cases := map[string]struct {
+		document   string
+		confirmErr error
+		wantAsked  bool
+		wantSaved  bool
+		wantPrompt []string
+	}{
+		"every kind of path": {
+			// The path no pattern names keeps the unit from installing, so
+			// the accepted patterns are not saved.
+			document:  `{"**":1,"mcp":{"srv":{"type":"local","command":["x"]}},"theme":"x"}`,
+			wantAsked: true, wantSaved: false,
+			wantPrompt: []string{
+				"holds settings outside the reviewed transfer policy for opencode2:\n",
+				"  <key 1> (cannot be named by a pattern)\n", "  mcp.srv and everything below it\n", "  theme\n",
+				"Allow these settings to be copied",
+			},
+		},
+		"every path nameable": {
+			document: `{"theme":"x"}`, wantAsked: true, wantSaved: true,
+			wantPrompt: []string{"  theme\n", "Allow these settings to be copied"},
+		},
+		"nothing nameable": {document: `{"**":1}`, wantAsked: false, wantSaved: false, wantPrompt: nil},
+		"confirmation fails": {
+			document: `{"theme":"x"}`, confirmErr: errors.New("terminal closed"),
+			wantAsked: true, wantSaved: false, wantPrompt: nil,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			enableStrictConfigTransfer(t)
+
+			captureSessionRun(t)
+			root, ui := setupRunMocks(
+				t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2",
+			)
+			paths := configpaths.Get()
+			hostHome, err := paths.UserHomeDir()
+			if err != nil {
+				t.Fatalf("UserHomeDir: %v", err)
+			}
+			hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
+			if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+				t.Fatalf("create host config dir: %v", err)
+			}
+			testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", tc.document)
+			if err := os.MkdirAll(paths.UserConfigDir(), 0o755); err != nil {
+				t.Fatalf("create user config dir: %v", err)
+			}
+			testutil.WriteFile(t, paths.UserConfigDir(), "config.yaml",
+				"learn:\n  safe-key-patterns:\n    opencode2: ['a/b']\n")
+			slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+
+			ui.IsInteractiveResult = true
+			ui.ConfirmResult = true
+			ui.ConfirmErr = tc.confirmErr
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				return string(firstrun.ChoiceLearnFromHost), nil
+			}
+			if err := root.Execute(); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+
+			if asked := len(ui.ConfirmCalls) == 1; asked != tc.wantAsked {
+				t.Errorf("declare offer asked = %v, want %v", asked, tc.wantAsked)
+			}
+			config, _ := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "config.yaml"))
+			if saved := strings.Contains(string(config), "theme"); saved != tc.wantSaved {
+				t.Errorf("per-slug config = %q, want a saved pattern %v", config, tc.wantSaved)
+			}
+			prompt := strings.Join(ui.ConfirmCalls, "\n")
+			for _, want := range tc.wantPrompt {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("confirmation prompt = %q, want it to contain %q", prompt, want)
+				}
+			}
+			if infos := strings.Join(
+				ui.InfoCalls,
+				"\n",
+			); strings.Contains(
+				infos,
+				"outside the reviewed transfer policy",
+			) {
+				t.Errorf("info messages = %q, want the preview only in the prompt, which no log level hides", infos)
+			}
+			if warnings := strings.Join(ui.WarnCalls, "\n"); !strings.Contains(warnings,
+				"learn.safe-key-patterns.opencode2 in the user config") {
+				t.Errorf("warnings = %q, want the unusable tier entry reported", warnings)
+			}
+		})
+	}
+}
+
 // TestRunFirstRunMenuManualCarriesProvisioning drives the PRODUCTION first-run
 // seam end to end for the manual path: choosing "configure it myself" and
 // confirming the warning must reach session.Run as the provisioning opt-in, so
@@ -522,5 +732,54 @@ func TestContinueUnfinishedLearningWithoutAnIdentity(t *testing.T) {
 
 	if len(*asked) != 0 || opts.Learn {
 		t.Errorf("asked = %v, Learn = %v; want no offer without an identity", *asked, opts.Learn)
+	}
+}
+
+// TestRunFirstRunOffersTheStrictSeedBesideOnlyASecretDeclaration pins that a
+// checkout whose only managed state is the declaration a reference needs still
+// gets the first-run menu, and the strict seed installs the reference.
+func TestRunFirstRunOffersTheStrictSeedBesideOnlyASecretDeclaration(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	enableStrictConfigTransfer(t)
+	captureSessionRun(t)
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2")
+	paths := configpaths.Get()
+	hostHome, err := paths.UserHomeDir()
+	if err != nil {
+		t.Fatalf("UserHomeDir: %v", err)
+	}
+	hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
+	if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+		t.Fatalf("create host config dir: %v", err)
+	}
+	testutil.WriteFile(t, hostConfigDir, "opencode.jsonc",
+		`{"provider":{"openrouter":{"options":{"apiKey":"{env:OPENROUTER_API_KEY}"}}}}`)
+	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+	slugDir := paths.UserSlugConfigDir(slug)
+	if err := envsecret.WriteSecretSpec(slugDir, "OPENROUTER_API_KEY",
+		envsecret.SecretSpec{Value: "v", Hosts: []string{"openrouter.ai"}}); err != nil {
+		t.Fatalf("declare the secret: %v", err)
+	}
+	offered := false
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		offered = true
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	if !offered {
+		t.Fatal("the first-run menu was not offered beside a secret declaration alone")
+	}
+	managed, err := os.ReadFile(filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
+	if err != nil {
+		t.Fatalf("the strict seed installed no managed config: %v (warnings %q)", err, ui.WarnCalls)
+	}
+	if !strings.Contains(string(managed), "{env:OPENROUTER_API_KEY}") {
+		t.Errorf("managed config = %s, want the declared reference", managed)
 	}
 }

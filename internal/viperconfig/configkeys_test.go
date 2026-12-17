@@ -176,7 +176,7 @@ func TestConfigBindKeysGoldenSet(t *testing.T) {
 		"network.proxy.username", "network.proxy.password-env",
 		"network.observe.skip-upstream-verify",
 		keyUpgradeMode, keyUpgradeInterval, keyUpgradeChannel,
-		keyExperimentalLearnMode,
+		keyExperimentalLearnMode, keyExperimentalStrictConfigTransfer,
 		KeyHomeVolumeOnImageChange,
 		"memory-autogrow.enabled", "memory-autogrow.max",
 		"image-cache-from", "image-cache-to",

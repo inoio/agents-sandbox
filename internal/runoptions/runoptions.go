@@ -71,6 +71,12 @@ func notifyEnvOverride() (string, string) {
 	return "", ""
 }
 
+// applyExperimentalGates copies the resolved experimental switches into opts.
+func applyExperimentalGates(cfg *viperconfig.Config, opts *options.RunOptions) {
+	opts.LearnModeEnabled = cfg.LearnModeEnabled()
+	opts.StrictConfigTransferEnabled = cfg.Experimental.StrictConfigTransfer
+}
+
 // Build resolves the shared run/shell options from the command's flags and the
 // resolved launcher config, with precedence flag > env > config > default. A
 // nil config resolves the options from the command's flags alone, still applying
@@ -114,7 +120,7 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 		provisionHostConfig := cfg.ProvisionHostConfig
 		opts.ProvisionHostConfig = &provisionHostConfig
 		opts.OpenLinks = cfg.OpenLinks
-		opts.LearnModeEnabled = cfg.LearnModeEnabled()
+		applyExperimentalGates(cfg, &opts)
 		opts.HomeVolumeOnImageChange = cfg.HomeVolume.OnImageChange
 		opts.AllowPlaceholderFor = cfg.Secrets.Common.AllowPlaceholderFor
 		opts.CacheFrom = SingleCacheEntry(cfg.ImageCacheFrom)

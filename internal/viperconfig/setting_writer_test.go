@@ -12,6 +12,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/configread"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -107,6 +108,46 @@ func TestWriteSettingAtReportsAWriteFailure(t *testing.T) {
 	got, readErr := os.ReadFile(blocker)
 	if readErr != nil || string(got) != "unchanged" {
 		t.Fatalf("write failure changed the parent file: %q, %v", got, readErr)
+	}
+}
+
+func TestWriteSettingAtRefusesAnEditPastTheReadBound(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	original := "# " + strings.Repeat("a", configread.MaxBytes-20) + "\nkey: v\n"
+	testutil.WritePath(t, path, original)
+
+	err := WriteSettingAt(dir, []string{"other"}, strings.Repeat("b", 64))
+
+	if !errors.Is(err, configread.ErrTooLarge) {
+		t.Fatalf("an edit past the read bound was not refused as too large: %v", err)
+	}
+	if got, readErr := os.ReadFile(path); readErr != nil || string(got) != original {
+		t.Fatalf("the refused edit changed the file: %v", readErr)
+	}
+}
+
+func TestWriteSettingAtPublishesAnEditOfExactlyTheReadBound(t *testing.T) {
+	growth := func(dir, original string) int {
+		t.Helper()
+		path := filepath.Join(dir, "config.yaml")
+		testutil.WritePath(t, path, original)
+		if err := WriteSettingAt(dir, []string{"other"}, "v"); err != nil {
+			t.Fatalf("an edit of %d bytes was refused: %v", len(original), err)
+		}
+		written, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(written)
+	}
+	probe := "# a\nkey: v\n"
+	added := growth(t.TempDir(), probe) - len(probe)
+
+	written := growth(t.TempDir(), "# "+strings.Repeat("a", configread.MaxBytes-added-len(probe)+1)+"\nkey: v\n")
+
+	if written != configread.MaxBytes {
+		t.Fatalf("the edit wrote %d bytes, want exactly the read bound %d", written, configread.MaxBytes)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
@@ -48,7 +49,7 @@ const managedConfigMode = 0o644
 // a symlink leaving the home, and the files past the seed cap are skipped and
 // reported. A nil error therefore means every candidate was seeded or silently
 // skipped.
-func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (SeedResult, error) {
+func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts SeedOptions) (SeedResult, error) {
 	if f.Slug == "" {
 		return SeedResult{}, errors.New("firstrun: seed needs a repo slug for the per-slug scope")
 	}
@@ -65,12 +66,6 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (Seed
 		Kind: configpaths.ScopePerSlugUser,
 		Dir:  scopeDir,
 	}.AgentConfigDir(dirNames[0])
-	release, err := acquireSeedLock(f.Slug, secretbinding.LockName)
-	if err != nil {
-		return SeedResult{}, fmt.Errorf("firstrun: %w", err)
-	}
-	defer release()
-
 	candidates, unmergeable := seedCandidates(f, hostHome)
 	run := seedRun{
 		agentName: f.Agent,
@@ -80,6 +75,26 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (Seed
 		targetDir: targetDir,
 		// The conflicts are computed from the prepared files below.
 		conflicted: nil,
+	}
+	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
+	var decl declarations
+	if strict && opts.Declare != nil {
+		// The offers prompt, so they run before the lock; the seed revalidates
+		// what they accepted under it.
+		members, _, _ := unitMembers(policy, run.agentName, hostHome, candidates, unmergeable)
+		decl = run.collectDeclarations(policy, members, opts)
+	}
+	release, err := acquireSeedLock(f.Slug, secretbinding.LockName)
+	if err != nil {
+		return SeedResult{}, fmt.Errorf("firstrun: %w", err)
+	}
+	defer release()
+	if strict {
+		// A unit member created while the offer was open must still refuse the
+		// unit, so the members are discovered again under the lock.
+		f.HostFiles = refreshUnitMembers(f.HostFiles, profile, hostHome)
+		candidates, unmergeable = seedCandidates(f, hostHome)
+		return run.seedStrict(policy, profile, hostHome, candidates, unmergeable, opts.Patterns, decl)
 	}
 	var unseedable []string
 	var prepared []preparedFile
@@ -91,7 +106,11 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (Seed
 		}
 		prepared = append(prepared, file)
 	}
-	run.conflicted = conflictedSeedEnvVars(prepared)
+	var claimed []readback.Credential
+	for _, file := range prepared {
+		claimed = append(claimed, file.credentials...)
+	}
+	run.conflicted = conflictedSeedEnvVars(claimed)
 	admitted, unbound := run.admit(prepared)
 	migrated := 0
 	for _, file := range admitted {
@@ -102,17 +121,111 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string) (Seed
 		}
 	}
 	instructions := seedInstructions(profile, hostHome, targetDir)
-	skips := seedSkips{
-		unseedable:              append(unseedable, instructions.unseedable...),
-		unbound:                 unbound,
-		unmergeable:             unmergeable,
-		secretShapedInstruction: instructions.secretShaped,
-		scriptedSkills:          instructions.scriptedSkills,
-		escapingLinks:           instructions.escapingLinks,
-		overCapInstructions:     instructions.overCap,
-	}
+	//exhaustruct:ignore // the rest stays empty on this path or comes from addInstructions
+	skips := seedSkips{unseedable: unseedable, unbound: unbound, unmergeable: unmergeable}
+	skips.addInstructions(instructions)
 	result := SeedResult{Secrets: migrated, InstructionFiles: instructions.copied, InstructionDir: targetDir}
 	return result, skips.err()
+}
+
+// seedStrict seeds a harness with a reviewed transfer policy: its transfer
+// unit installs whole or not at all, a unit member the transfer never copies
+// is checked but not installed, and every other config file is reported as
+// not transferred.
+func (run seedRun) seedStrict(
+	policy readback.TransferPolicy, profile agent.Agent, hostHome string,
+	candidates []seedCandidate, unmergeable []string, loaded []keypattern.Pattern, decl declarations,
+) (SeedResult, error) {
+	var skips seedSkips
+	members, refused, unmerged := unitMembers(policy, run.agentName, hostHome, candidates, unmergeable)
+	skips.refused, skips.unmergeable = refused, unmerged
+	unit := run.transferSeedUnit(policy, members, loaded, decl)
+	skips.refused = append(skips.refused, unit.refusals...)
+	skips.undeclarable = unit.undeclarable
+	skips.overreachingPatterns = unit.overreaching
+	skips.unmergeable = append(skips.unmergeable, unit.checkedOnly...)
+	migrated := 0
+	admitted, unboundFile := run.admitTransferred(unit.installs, unit.declared)
+	invalidSecretFile := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(run.paths, run.slug))
+	switch {
+	case unboundFile != "":
+		skips.unbound = append(skips.unbound, unboundFile)
+	case invalidSecretFile != nil:
+		// A session refuses to start on it, and which declaration wins is
+		// unknown until it is fixed.
+		skips.refused = append(skips.refused, fmt.Sprintf(
+			"Did not copy the transfer unit: %v; fix it and run again.", invalidSecretFile))
+	case len(run.existingCopies(policy)) > 0:
+		skips.refused = append(skips.refused, fmt.Sprintf(
+			"Did not copy the transfer unit: the managed config `%s` already exists.", run.existingCopies(policy)[0]))
+	case writesSecrets(admitted) && run.secretFileIsLink():
+		skips.refused = append(skips.refused, fmt.Sprintf(
+			"Did not copy the transfer unit: the secret file `%s` is a symbolic link, which other repositories "+
+				"may share, so a failed install could not be undone safely; replace it with a regular file or "+
+				"declare the secrets yourself.", run.secretFile()))
+	default:
+		outcome, err := run.installTransferred(admitted, &unit)
+		skips.partial = outcome.leftoverCopies
+		skips.unrestoredSecretFile = outcome.unrestoredSecretFile
+		skips.unconfirmedWrites = outcome.unconfirmed
+		if err != nil {
+			for _, file := range admitted {
+				skips.unseedable = append(skips.unseedable, file.hostPath)
+			}
+		} else {
+			migrated = outcome.migrated
+		}
+	}
+	skips.unsavedPatterns = unit.unsaved
+	skips.unconfirmedPatterns = unit.unconfirmed
+	instructions := seedInstructions(profile, hostHome, run.targetDir)
+	skips.addInstructions(instructions)
+	result := SeedResult{Secrets: migrated, InstructionFiles: instructions.copied, InstructionDir: run.targetDir}
+	return result, skips.err()
+}
+
+// refreshUnitMembers replaces the transfer-unit members among hostFiles with
+// the ones the host holds now, keeping every other file. Only the strict seed
+// calls it.
+func refreshUnitMembers(hostFiles []string, profile agent.Agent, hostHome string) []string {
+	isMember := func(hostPath string) bool {
+		return transferUnitMember(profile.Name(), hostRelativePath(hostHome, hostPath), true)
+	}
+	current, _ := HostFiles(profile, hostHome, true)
+	refreshed := slices.DeleteFunc(slices.Clone(hostFiles), isMember)
+	for _, hostPath := range current {
+		if isMember(hostPath) {
+			refreshed = append(refreshed, hostPath)
+		}
+	}
+	return refreshed
+}
+
+// unitMembers splits the strict seed's host files into the transfer unit's
+// members, the refusal text of each config file outside the unit, and the
+// unmergeable files outside it.
+func unitMembers(
+	policy readback.TransferPolicy, agentName, hostHome string, candidates []seedCandidate, unmergeable []string,
+) ([]seedCandidate, []string, []string) {
+	var members []seedCandidate
+	var refused, unmerged []string
+	for _, candidate := range candidates {
+		if policy.UnitMember(candidate.path) {
+			members = append(members, candidate)
+		} else {
+			refused = append(refused, readback.Render(candidate.hostPath, agentName, readback.TransferSeed,
+				[]readback.TransferRefusal{readback.FileRefusal(readback.ReasonUnsupportedFile)}))
+		}
+	}
+	for _, hostPath := range unmergeable {
+		path := hostRelativePath(hostHome, hostPath)
+		if policy.UnitMember(path) {
+			members = append(members, seedCandidate{hostPath: hostPath, path: path})
+		} else {
+			unmerged = append(unmerged, hostPath)
+		}
+	}
+	return members, refused, unmerged
 }
 
 // acquireSeedLock takes the per-slug lock the learn applier takes too, so the
@@ -154,16 +267,14 @@ func seedCandidates(f Facts, hostHome string) ([]seedCandidate, []string) {
 	return candidates, unmergeable
 }
 
-// conflictedSeedEnvVars returns the env-var names two prepared files'
+// conflictedSeedEnvVars returns the env-var names two host files'
 // credentials claim with a different value or host scope. Such a name is not a
 // credential identity: whichever file the seed wrote first would win, so every
 // file claiming it is left unseeded instead, whatever the file order.
-func conflictedSeedEnvVars(prepared []preparedFile) map[string]bool {
+func conflictedSeedEnvVars(credentials []readback.Credential) map[string]bool {
 	claims := map[string][]envsecret.SecretSpec{}
-	for _, file := range prepared {
-		for _, credential := range file.credentials {
-			claims[credential.EnvVar] = append(claims[credential.EnvVar], seedSecretSpec(credential))
-		}
+	for _, credential := range credentials {
+		claims[credential.EnvVar] = append(claims[credential.EnvVar], seedSecretSpec(credential))
 	}
 	conflicted := map[string]bool{}
 	for envVar, specs := range claims {
@@ -196,6 +307,27 @@ type SeedResult struct {
 
 // seedSkips are the host files the seed left uncopied, by reason.
 type seedSkips struct {
+	// refused holds the strict transfer's rendered refusals, one per file.
+	refused []string
+	// undeclarable counts unreviewed paths no pattern could name exactly.
+	undeclarable int
+	// unsavedPatterns is true when accepted patterns could not be written.
+	unsavedPatterns bool
+	// unconfirmedPatterns is true when accepted patterns were written but the
+	// write could not be confirmed durable.
+	unconfirmedPatterns bool
+	// partial holds the managed copies a failed install's rollback left in
+	// place.
+	partial []string
+	// unrestoredSecretFile is the secret file a failed install's rollback could
+	// not restore.
+	unrestoredSecretFile string
+	// unconfirmedWrites are the files the install wrote whose durability could
+	// not be confirmed.
+	unconfirmedWrites []string
+	// overreachingPatterns is true when an accepted pattern would also allow a
+	// path its offer did not name, so none was saved.
+	overreachingPatterns    bool
 	unseedable              []string
 	unbound                 []string
 	unmergeable             []string
@@ -211,12 +343,47 @@ type seedSkips struct {
 // non-Markdown files, the symlinks leaving the home, and the number of
 // instruction files past the seed cap. It is the one reporting point, so the
 // caller's warning covers every reason; nil when nothing was skipped.
+// addInstructions records the instruction files the seed skipped.
+func (s *seedSkips) addInstructions(instructions instructionSeedOutcome) {
+	s.unseedable = append(s.unseedable, instructions.unseedable...)
+	s.secretShapedInstruction = instructions.secretShaped
+	s.scriptedSkills = instructions.scriptedSkills
+	s.escapingLinks = instructions.escapingLinks
+	s.overCapInstructions = instructions.overCap
+}
+
 func (s seedSkips) err() error {
 	var clauses []string
 	addList := func(format string, paths []string) {
 		if len(paths) > 0 {
 			clauses = append(clauses, fmt.Sprintf(format, len(paths), truncatedList(paths)))
 		}
+	}
+	clauses = append(clauses, s.refused...)
+	if s.undeclarable > 0 {
+		clauses = append(clauses, fmt.Sprintf(
+			"%d unreviewed path(s) could not be offered as a pattern; add them to learn.safe-key-patterns yourself",
+			s.undeclarable))
+	}
+	if s.unsavedPatterns {
+		clauses = append(clauses, "the accepted paths could not be saved to learn.safe-key-patterns")
+	}
+	if s.unconfirmedPatterns {
+		clauses = append(clauses, "the accepted paths were saved to learn.safe-key-patterns, but the save could "+
+			"not be confirmed durable; check the per-repository config")
+	}
+	addList("left %d managed config file(s) from a failed install in place; remove them before you retry: %s",
+		s.partial)
+	addList("wrote %d file(s) whose durability could not be confirmed; check them after a crash or power loss: %s",
+		s.unconfirmedWrites)
+	if s.unrestoredSecretFile != "" {
+		clauses = append(clauses, fmt.Sprintf("could not restore %s after a failed install; it may hold "+
+			"declarations the install added beside your own, so restore or reconcile it before you retry",
+			s.unrestoredSecretFile))
+	}
+	if s.overreachingPatterns {
+		clauses = append(clauses, "the accepted paths would also allow settings the offer did not name, so none "+
+			"was saved; add exact patterns to learn.safe-key-patterns yourself")
 	}
 	addList("skipped %d host file(s) that could not be seeded: %s", s.unseedable)
 	addList("skipped %d host config file(s) whose secret could not be bound: %s", s.unbound)

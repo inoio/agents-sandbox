@@ -19,6 +19,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/git"
+	"github.com/inoio/agents-sandbox/internal/learnpatterns"
 	"github.com/inoio/agents-sandbox/internal/maintenance"
 	"github.com/inoio/agents-sandbox/internal/runoptions"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -75,7 +76,8 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 	if err != nil {
 		return fmt.Errorf("resolve the host home for the first-run menu: %w", err)
 	}
-	facts, err := firstrun.BuildFacts(agentName, slug, hostHome, opts.LearnModeEnabled, paths)
+	gates := firstrun.Gates{Learn: opts.LearnModeEnabled, StrictTransfer: opts.StrictConfigTransferEnabled}
+	facts, err := firstrun.BuildFacts(agentName, slug, hostHome, gates, paths)
 	if err != nil {
 		return err
 	}
@@ -84,7 +86,7 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 		return nil
 	}
 	if outcome.Choice == firstrun.ChoiceLearnFromHost {
-		seeded, err := firstrun.SeedFromHost(facts, paths, hostHome)
+		seeded, err := firstrun.SeedFromHost(facts, paths, hostHome, seedOptions(ui, paths, slug, agentName))
 		if err != nil {
 			ui.Warnf("first-run setup: seeding from your host config was incomplete: %v", err)
 		} else if seeded.Secrets > 0 {
@@ -96,6 +98,56 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 		}
 	}
 	return outcome.Apply(opts, slug, agentName)
+}
+
+// seedOptions loads the user path tier the first-run seed applies and, on an
+// interactive terminal, offers to authorize the unreviewed paths that refuse a
+// host file. A tier entry that authorizes nothing is reported by scope.
+func seedOptions(ui termio.UI, paths configpaths.ConfigPaths, slug, agentName string) firstrun.SeedOptions {
+	tier := learnpatterns.Load(paths, slug, agentName)
+	for _, diagnostic := range tier.Diagnostics {
+		ui.Warnf("first-run setup: learn.safe-key-patterns.%s in the %s config: %s",
+			agentName, diagnostic.Scope, diagnostic.Reason)
+	}
+	options := firstrun.SeedOptions{Patterns: tier.Patterns, Declare: nil}
+	if ui.IsInteractive() {
+		options.Declare = func(offer firstrun.DeclareOffer) ([]string, bool) {
+			return declareUnreviewedPaths(ui, offer)
+		}
+	}
+	return options
+}
+
+// declareUnreviewedPaths asks, in one confirmation prompt, whether to save
+// each refused path as the pattern that would be saved for it, naming a path
+// no pattern can name by its rendered location. The preview is part of the
+// prompt, so a log level that hides info messages never hides what is saved.
+// On confirmation it returns the patterns.
+func declareUnreviewedPaths(ui termio.UI, offer firstrun.DeclareOffer) ([]string, bool) {
+	var patterns []string
+	lines := []string{fmt.Sprintf("`%s` holds settings outside the reviewed transfer policy for %s:",
+		offer.HostPath, offer.Agent)}
+	for index, location := range offer.Paths {
+		pattern, ok := offer.Pattern(index)
+		if !ok {
+			lines = append(lines, "  "+strings.Join(location, ".")+" (cannot be named by a pattern)")
+			continue
+		}
+		// The pattern is what gets saved, so it is what the user confirms.
+		if container, isContainer := strings.CutSuffix(pattern, ".**"); isContainer {
+			lines = append(lines, "  "+container+" and everything below it")
+		} else {
+			lines = append(lines, "  "+pattern)
+		}
+		patterns = append(patterns, pattern)
+	}
+	if len(patterns) == 0 {
+		// gomutants:disable-next-line RETURN_TRUE reason="accepting no patterns saves nothing"
+		return nil, false
+	}
+	lines = append(lines, "Allow these settings to be copied for this repository (saved to learn.safe-key-patterns)?")
+	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
+	return patterns, err == nil && accepted
 }
 
 // sessionRun is the session-start seam: a variable so a cmd test can capture the

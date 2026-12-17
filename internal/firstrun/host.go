@@ -28,6 +28,8 @@ import (
 // decision), a file no config format's extension matches, and a name the agent's
 // merge never reads are all left out. Each included file is read through
 // readback.ReadCappedFile, so an over-cap file is skipped rather than loaded.
+// A member of a reviewed transfer unit is kept even when the merge never reads
+// it or it is over the cap, since the seed refuses the unit for it.
 //
 // The nested content trees (skills, commands, agents, prompts, extensions,
 // themes, workflows) are not walked: a config-shaped file inside one (a codex
@@ -42,7 +44,7 @@ import (
 // stable across a moved home and is what a recorded decision compares against. A
 // walk error yields no files and an empty hash: a host config the probe cannot
 // read offers no seed rather than a partial one.
-func HostFiles(a agent.Agent, hostHome string) ([]string, string) {
+func HostFiles(a agent.Agent, hostHome string, strictTransfer bool) ([]string, string) {
 	provisioner, ok := agent.AsProvisioner(a)
 	if !ok {
 		return nil, ""
@@ -60,12 +62,18 @@ func HostFiles(a agent.Agent, hostHome string) ([]string, string) {
 			continue
 		}
 		for _, hostPath := range selectHostPaths(rule, hostHome) {
-			if !seedableHostFile(agentName, hostHome, hostPath) {
+			unitMember := transferUnitMember(agentName, hostRelativePath(hostHome, hostPath), strictTransfer)
+			if !unitMember && !seedableHostFile(agentName, hostHome, hostPath) {
 				continue
 			}
 			content, ok := readback.ReadCappedFile(hostPath, readback.MaxHashedBytes)
-			if !ok {
+			if !ok && !unitMember {
 				continue
+			}
+			if !ok {
+				// The seed refuses a unit with an unreadable member, so the
+				// member stays; its content is unknown, so it hashes as a marker.
+				content = []byte(unreadableMemberMarker)
 			}
 			selected = append(selected, hostFile{
 				rel:  hostRelativePath(hostHome, hostPath),
@@ -120,6 +128,29 @@ func selectHostPaths(rule agent.ProvisionRule, hostHome string) []string {
 		return nil
 	})
 	return paths
+}
+
+// unreadableMemberMarker is the content an unreadable transfer-unit member
+// hashes as. A NUL byte keeps it from equalling any config file's text.
+const unreadableMemberMarker = "\x00unreadable transfer-unit member"
+
+// strictTransferPolicy returns the reviewed transfer policy an agent seeds
+// through, or false when the agent seeds through the heuristic: the switch is
+// off or the agent has no policy.
+func strictTransferPolicy(agentName string, strictTransfer bool) (readback.TransferPolicy, bool) {
+	if !strictTransfer {
+		return nil, false
+	}
+	return readback.PolicyFor(agentName)
+}
+
+// transferUnitMember reports whether a host file belongs to the transfer unit
+// of an agent seeding through the strict transfer. The unit installs whole or
+// not at all, so every member reaches the seed, including one the merge never
+// reads (opencode2's config.json) or one over the read cap.
+func transferUnitMember(agentName, relativePath string, strictTransfer bool) bool {
+	policy, strict := strictTransferPolicy(agentName, strictTransfer)
+	return strict && policy.UnitMember(relativePath)
 }
 
 // seedableHostFile reports whether the seed (SeedFromHost) would read hostPath:

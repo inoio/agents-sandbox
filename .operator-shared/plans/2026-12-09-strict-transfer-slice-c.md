@@ -2,6 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **Amended 2026-12-15:** `plans/2026-12-15-strict-transfer-convergence.md` replaces Tasks 8–10 and the "no heuristic
+> fallback" constraint; strict transfer is opt-in behind `experimental.strict-config-transfer`.
+
 **Goal:** Enable #849's strict transfer boundary for opencode2 at both entry points — the first-run host seed and the after-run write-back — with the reviewed policy table, the user-authorized path tier, G4/D8 write-back consent, and the per-run refusal report for every other harness.
 
 **Architecture:** The Slice B transfer document (`configdecode.ParseTransfer`/`Encode`) is the only interpretation. A per-harness `TransferPolicy` authorizes every entry by decoded path; one walker in `readback` collects refusals, classifies and replaces credentials at their paths, checks dependencies, and applies the user path tier. A pinned `models.dev` catalogue supplies the provider/model/family/path domains, and `learn.safe-key-patterns` (user scopes only) supplies the tier. Both callers pass the provisioned merged effect for the write-back's G4/D8 decisions.
@@ -76,7 +79,7 @@
   func Extract(raw []byte, sourceURL string, fetchedAt time.Time, sourceSHA256 string) ([]byte, error)
   ```
 
-- [ ] **Step 1: Write the failing extractor tests**
+- [x] **Step 1: Write the failing extractor tests**
 
 `internal/modelsdev/gen/extract_test.go`, fixture JSON shaped like `models.dev/api.json` (`{"<id>": {"npm": "...", "api": "https://api.example.com/v1", "models": {"<model>": {"family": "..."}}}}`):
 
@@ -87,16 +90,16 @@
 - `TestExtractIsDeterministic`: two runs over the same fixture produce identical bytes (providers and models sorted).
 - `TestExtractRecordsProvenance`: the output's `source`, `fetchedAt`, and `sourceSha256` equal the arguments.
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `go test ./internal/modelsdev/gen -run TestExtract -v`
 Expected: build failure, `undefined: Extract`.
 
-- [ ] **Step 3: Implement `Extract` and the generator `main`**
+- [x] **Step 3: Implement `Extract` and the generator `main`**
 
 `Extract` decodes the upstream document into `map[string]struct{NPM string; API string; Models map[string]struct{Family string}}`, validates each `api` (empty allowed), keeps `Host` and the cleaned `Path`, sorts ids, and marshals the `Catalogue` with two-space indentation. `api` validation accepts `https://` as today and `http://` only when the host is loopback (`net.ParseIP(host).IsLoopback()` for `127.0.0.1`/`::1`, or the host `localhost`); an unparseable URL and a non-loopback `http://` URL fail with the provider id named. models.dev publishes loopback `http://` endpoints for local model servers (e.g. `lmstudio`) and templated URLs, so a URL containing `{` or `}` is not parsed: it contributes no host and no path — the provider keeps its models, families, and `npm` with `APIHost`/`APIPath` empty — and does not fail the feed. This matches Task 0 D1 ("templated URLs contribute nothing"). `main` reads `-source` (default `https://models.dev/api.json`), `-out` (default `internal/modelsdev/data/catalogue.json`), fetches over HTTPS, hashes the body with SHA-256, calls `Extract` with `time.Now().UTC()`, and writes the file with `0o644`.
 
-- [ ] **Step 4: Add the make target and generate the pinned file**
+- [x] **Step 4: Add the make target and generate the pinned file**
 
 ```make
 modelsdev-catalogue:
@@ -105,7 +108,7 @@ modelsdev-catalogue:
 
 Run it once, verify the file records the source URL, fetch time, and SHA-256, and commit it.
 
-- [ ] **Step 5: Write the failing catalogue tests**
+- [x] **Step 5: Write the failing catalogue tests**
 
 `internal/modelsdev/catalogue_test.go`:
 - `TestParseRejectsMissingProvenance`: a document without `sourceSha256` or `fetchedAt` fails.
@@ -113,21 +116,21 @@ Run it once, verify the file records the source URL, fetch time, and SHA-256, an
 - `TestProviderLookups`: a known provider answers `ProviderFor`; `HasModel(provider, model)` is false for another provider's model; `HasFamily` follows the pinned families.
 - `TestProviderBasePath`: an `https://host/v1` API yields `/v1`; a bare host yields `""`; an unknown provider reports `ok=false`.
 
-- [ ] **Step 6: Run the tests to verify they fail**
+- [x] **Step 6: Run the tests to verify they fail**
 
 Run: `go test ./internal/modelsdev -run 'TestParse|TestPin|TestProvider' -v`
 Expected: build failure, `undefined: Parse`.
 
-- [ ] **Step 7: Implement the catalogue and embed**
+- [x] **Step 7: Implement the catalogue and embed**
 
 Embed `data/catalogue.json` with `//go:embed`, parse once in `sync.OnceValue`, panic only on a checked-in file that fails to parse (a build-time invariant), and implement the four lookups over the parsed maps.
 
-- [ ] **Step 8: Run the tests to verify they pass**
+- [x] **Step 8: Run the tests to verify they pass**
 
 Run: `go test ./internal/modelsdev ./internal/modelsdev/gen`
 Expected: PASS.
 
-- [ ] **Step 9: Commit**
+- [x] **Step 9: Commit**
 
 ```bash
 git add internal/modelsdev Makefile
@@ -153,7 +156,7 @@ git commit -m "feat(modelsdev): pin the catalogue the transfer policies read (#8
   func NormalizeKeyPath(key string) []string
   ```
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `internal/keypattern/pattern_test.go`:
 - `TestCompileRejectsAPatternWithNoLiteralSegment`: `""`, `"**"`, `"*"`, `"*.**"` fail; `"mcp.*.command"` compiles.
@@ -163,21 +166,21 @@ git commit -m "feat(modelsdev): pin the catalogue the transfer policies read (#8
 - `TestMatchIsWholePath`: `"mcp.*"` does not match `["mcp","srv","command"]`.
 - `TestNormalizeKeyPathSplitsCaseAndSeparators`: `"mcpServers"`, `"mcp_servers"`, `"mcp-servers"` all normalize to `["mcp","servers"]`; `"APIKey"` normalizes to `["apikey"]`.
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `go test ./internal/keypattern -v`
 Expected: build failure, `undefined: Compile`.
 
-- [ ] **Step 3: Implement the matcher**
+- [x] **Step 3: Implement the matcher**
 
-Compile splits on `.`; a segment is literal, `*`, or `**`. Validation: a whole-segment `**` only, no empty segment, at least one non-wildcard segment. `Match` is a two-row dynamic program over pattern and path indexes (`*` consumes one path segment, `**` consumes zero or more). `NormalizeKeyPath` splits on `.`, `_`, `-`, and camel-case boundaries, lowercasing each segment, and never splits a digit run from its neighbours. The user tier matches the normalized key path, so a decoded path whose normalization is not the identity cannot be offered exactly: `NormalizeKeyPath` collapses `srv.example` and `srv-example` to the same normalized path, and offering the normalized form would authorize either raw spelling. Task 7 refuses it rather than silently broadening the pattern. No grammar change.
+Compile splits on `.`; a segment is literal, `*`, or `**`, and each literal segment is normalized with `NormalizeKeyPath` (so `mcpServers.*` compiles to `mcp.servers.*` and matches the normalized path it is compared with). Validation: a whole-segment `**` only, no empty segment, at least one non-wildcard segment. `Match` is a two-row dynamic program over pattern and path indexes (`*` consumes one path segment, `**` consumes zero or more). `NormalizeKeyPath` splits on `.`, `_`, `-`, and camel-case boundaries, lowercasing each segment, and never splits a digit run from its neighbours. The user tier matches the normalized key path, so a decoded path whose normalization is not the identity cannot be offered exactly: `NormalizeKeyPath` collapses `srv.example` and `srv-example` to the same normalized path, and offering the normalized form would authorize either raw spelling. Task 7 refuses it rather than silently broadening the pattern. No grammar change.
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `go test ./internal/keypattern -count=2`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/keypattern
@@ -332,7 +335,7 @@ git commit -m "feat(keypattern): add the user path-pattern matcher (#849)"
   func RenderBaseline(agent string, reason TransferReason) string
   ```
 
-- [ ] **Step 1: Write the failing walker tests**
+- [x] **Step 1: Write the failing walker tests**
 
 `internal/sandbox/readback/transfer_test.go`, with a test policy fixture (a small allow/refuse predicate over paths that answers `Allow`/`Refuse`/`Unreviewed`/`StaticCredential`/`AuthorizedReference` and honours `DeclaredEnvVars` host scoping, so the disposition and negative-reference cases below can drive it):
 - `TestTransferRunsTierOnlyForAHarnessWithoutAPolicy`: no policy plus one matching pattern approves that leaf and sets `Automatic == false`; a sibling unreviewed leaf still refuses `unsupported-path`.
@@ -351,25 +354,28 @@ git commit -m "feat(keypattern): add the user path-pattern matcher (#849)"
 - `TestTransferExemptsAStaticCredentialValueFromTheShapeRules`: a token-shaped literal at `provider.x.options.apiKey` — a policy `StaticCredential` — passes the walk without `excluded-path`; the same value at a display name and at a user-declared path still refuses `excluded-path`; and the literal the accepted location carries is the original value, so Task 5 replaces that value with `${X_API_KEY}`.
 - `TestRefusalPrecedence`: refusals spanning every class render the highest class only, and the message never contains input text.
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `go test -tags microsandbox_ffi_path ./internal/sandbox/readback -run 'TestTransfer|TestRefusal' -v`
 Expected: build failure, `undefined: Transfer`.
 
-- [ ] **Step 3: Implement the walker and decisions**
+- [x] **Step 3: Implement the walker and decisions**
 
 `Transfer` resolves `PolicyFor(req.Agent)`. With a policy, it refuses a policy-unsupported file as `unsupported-file`. Without one it runs tier-only: `Automatic` is false, the known formats are file-supported, every path is `Unreviewed`, and only a matching user pattern can authorize an entry. Either way it calls `configdecode.ParseTransfer` and walks the tree in document order. Every object member and container asks `DecidesContainer` then `Decides`; a `Refuse`/`Unreviewed` appends a refusal; `StaticCredential` records the location for Task 5; `AuthorizedReference` records the binding — the reference name, the provider path and id, and the hosts its declaration scopes — so the write-back's D8 consent (Task 8) reads the same binding a literal produces. The tier is applied during the walk: an `Unreviewed` leaf becomes `Approved` when a pattern matches its path, and an `Unreviewed` container is cleared only when a pattern matches the container's path — its member keys are checked first and its children are still walked, each authorized on its own. A leaf or member key that carries a reference (`${…}`, `{env:…}`, `{file:…}`, or an unterminated opening) stays `unauthorized-reference` even when a pattern matches; the tier admits paths, never references (G1). The shape rules (secret-shaped key or value, credential header or connection string, env/header table entry) run on every value leaf, every dynamic or unnamed member key, and the member keys of a cleared container, whether authorized by a reviewed policy or by the tier; a recognizable credential refuses as `excluded-path`. Two exemptions keep the authorized transform possible. First, a value leaf whose policy decision is `StaticCredential` is never shape-checked: Task 5 replaces it with its `${<ID>_API_KEY}` placeholder, so a literal that happens to look credential-shaped at `provider.<id>.options.apiKey` still reaches the replacement instead of being refused `excluded-path`. Second, the member key at that same path — one whose exact path the reviewed policy statically names — is never shape-checked either, because a reviewed policy is expected to name it and the leaf's own decision carries the reason. A value leaf at an `AuthorizedReference` path is a reference, not a static credential: it is not shape-checked as a literal but still needs its declaration and host scope, and a refused reference keeps its refusal reason — an undeclared `${X}`, a wrong host scope, or a `{file:…}` yields `unauthorized-reference`/`credential-conflict`, never `excluded-path`. `{file:…}` at `apiKey` therefore renders `unauthorized-reference`, matching Task 0 §6 and Task 5. Every other value leaf — a display name, a permission resource, a user-declared path, any path no policy classifies as `StaticCredential` — is still shape-checked, so the same secret-shaped literal there refuses `excluded-path`, and a numeric or enum-looking `apiKey` the policy does not classify as `StaticCredential` refuses too. Every dynamic or unnamed member key, and every key at a path no policy names, is still shape-checked, so a secret-shaped key there refuses `excluded-path`; a reference at a path no policy authorizes refuses `unauthorized-reference`. A refusal's `Location` is rendered at the moment it is recorded — statically named segments stay literal, every other segment is `<key N>` from one document-level counter — so raw decoded key text never reaches `Render`, a log, or a finding. After the walk it collects `Dependencies` from every reference in the encoded content, introduced or pre-existing, and encodes only when `len(Refusals) == 0`.
 
-- [ ] **Step 4: Implement the refusal rendering**
+- [x] **Step 4: Implement the refusal rendering**
 
 `transfer_refusal.go`: reason rank table, `Highest([]TransferRefusal) (TransferRefusal, bool)`, `Render(file string, direction Direction, refusals []TransferRefusal) string` producing the Task 0 §6 texts. The precedence table carries every reason code, including the write-back-only `baseline-missing` and `baseline-unrecordable`, which sit in the same tier. Both are the baseline condition, not a path: they are session-level, carry no location or byte offset, omit the `(at …)` clause, and are rendered once per agent rather than per config file, so they get their own `RenderBaseline(agent string, reason TransferReason) string` instead of going through the per-file `Render`. `baseline-missing` says the launch baseline was not recorded, no new managed version is installed, and the agent should be started again with learn mode to record one. `baseline-unrecordable` says nothing was recorded because the launch content held a credential that could not be replaced by a secret placeholder, no new managed version is installed, and the value should be moved into `env.secret.yaml` and the agent started again. `Render` receives only the file name, the direction, and the already-rendered locations; it never receives content, a raw key, or a value.
 
-- [ ] **Step 5: Run the tests to verify they pass**
+- [x] **Step 5: Run the tests to verify they pass**
 
 Run: `go test -tags microsandbox_ffi_path ./internal/sandbox/readback -run 'TestTransfer|TestRefusal' -count=2`
 Expected: PASS.
 
-- [ ] **Step 6: Commit**
+
+**As built (deviations from the interface above):** `TransferPolicy` also has `StaticSegment(path []string) bool`, so the walker knows which member names a location may show; `TransferRefusal` carries an `Offset` (-1 when none); `Render` takes the harness name (`Render(file, agentName, direction, refusals)`) for the user-scope directory and the `harness-unsupported` text; an array's elements are decided at the array's own path, and the array is shape-checked as a whole (a flag and its credential argument); a member key no policy names is shape-checked as a stored-secret name (`looksLikeSecretShapedKey` and `namesAStoredSecret`, so a `maxTokens` count passes); and a non-object root refuses `value-outside-domain`, since no pattern could authorize it. A list row (modalities, a provider allow/deny list, `plugin`) admits only a flat array of reviewed items, and a name/value record that carries a value under a credential-shaped name refuses as a container. The `sanitize.go` document path stays until Task 9 retires the heuristic, since the seed and write-back still call it.
+
+- [x] **Step 6: Commit**
 
 ```bash
 git add internal/sandbox/readback/transfer.go internal/sandbox/readback/transfer_refusal.go \
@@ -390,7 +396,7 @@ git commit -m "feat(readback): add the strict transfer walker (#849)"
 - Consumes: `TransferPolicy`, `Decision`, `PolicyContext` (Task 3); `modelsdev.Catalogue` (Task 1); `keypattern.NormalizeKeyPath` (Task 2).
 - Produces: `func opencode2TransferPolicy() TransferPolicy` and its `PolicyFor` registration. Predicates, one per non-trivial row: `providerIDOK`, `baseURLAllowed`, `npmMatchesProvider`, `modelReferenceOK`, `permissionRuleAllowed`, `mcpEntryAllowed`, `pluginSelectorAllowed`, `displayNameAllowed`. Each has the signature `func(path []string, value *configdecode.TransferValue, ctx *PolicyContext) Decision`.
 
-- [ ] **Step 1: Write the failing policy tests**
+- [x] **Step 1: Write the failing policy tests**
 
 `internal/sandbox/readback/opencode2_policy_test.go`, one test per row family, using catalogue fixtures and the Task 0 §2 table. Each test asserts the decision for a positive value and for the boundary cases Task 0 names:
 - `TestOpencode2SchemaRow`: both cited `$schema` URLs are allowed; a third URL is `value-outside-domain`.
@@ -407,25 +413,28 @@ git commit -m "feat(readback): add the strict transfer walker (#849)"
 - `TestOpencode2ShapeRulesAddRefusals`: a token-shaped display name, a credential header inside a permission resource, and a secret-shaped `baseURL` host label each refuse, so a reviewed domain does not authorize a recognizable credential.
 - `TestOpencode2G4AndConsentRows`: the `Compare` mapping covers exactly G4's groups (permissions as an ordered group; `npm`, `plugins`, `shell`, `baseURL`, `apiKey` references, every `mcp.*`, `share`, `default_agent`, `formatter`, `lsp`), and `Consent` reports `ConsentProvider` for a provider entry the baseline lacks, for a `model`, `small_model`, or `websearch.provider` that names a provider the baseline lacks (even when that provider is keyless and the candidate adds no `provider` entry or `apiKey`), and `ConsentAPIKey` for an `apiKey` it lacks — whether the candidate supplies that key as a literal (transformed to `${<ID>_API_KEY}`) or as a declared reference (`${X_API_KEY}`); `Consent` keys on the path, not the value form, so both produce the same individual consent. The policy's `Consent` fills only `Kind`, `Provider`, and `Host` and leaves `EnvVar` empty — the path decides *that* a key is consented, not which env var it binds; the write-back comparison fills `EnvVar` from the candidate binding (the reference's name, or the literal's derived `<ID>_API_KEY`). A model-targeting consent carries the named provider id in `Provider` (Task 8 Step 5), no `EnvVar`, and the merged endpoint host — the provider's merged `baseURL` host when present, else the snapshot `api` host — and carries that host whenever either resolves; `websearch.provider` values `false` and `"random"` name no provider and produce no consent (O7).
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `go test -tags microsandbox_ffi_path ./internal/sandbox/readback -run 'TestOpencode2' -v`
 Expected: build failure, `undefined: opencode2TransferPolicy`.
 
-- [ ] **Step 3: Implement the policy**
+- [x] **Step 3: Implement the policy**
 
 `opencode2_policy.go` implements `TransferPolicy` with a switch on `path[0]` and delegated predicates. It embeds the reviewed version (`"v2.2.5"`) and the catalogue from `modelsdev.Pin()`. The two spellings normalize through one helper (`opencode2Spelling(path) (v2 []string, ok bool)`) so the G4 comparison uses v2 names and the unit pass can detect a pair split across files: `SpellingPairs() [][2]string` names each pair, and a policy helper maps an existing key set to its v2 spelling. `Compare` and `Consent` are a second switch over the same paths: `CompareOrderedGroup` for `permission`/`permissions` and `agent.<name>.permission(s)`, `CompareExact` for the remaining G4 paths, `CompareNone` elsewhere; `Consent` reports `ConsentProvider` for a provider entry, for the `model`/`small_model`/`websearch.provider` provider-target rows (a whole-value read the write-back comparison turns into consent only when the baseline lacks that provider), and `ConsentAPIKey` for a credential path. Being part of the policy, this table is reviewed against Task 0 G4, not inferred in the analyser. Domain facts come from Task 0 §2; no predicate invents a host table.
 
-- [ ] **Step 4: Add the whole-config fixtures**
+- [x] **Step 4: Add the whole-config fixtures**
 
 `transfer_opencode2_test.go` carries the journey's `opencodeProviderDocument`, a quoted JSONC copy of the two `docs/configuration/agent.md` permission examples, the probe cases from Task 0 §1, and the refused real-config shape (local MCP only) as table cases through `Transfer`.
 
-- [ ] **Step 5: Run the tests to verify they pass**
+- [x] **Step 5: Run the tests to verify they pass**
 
 Run: `go test -tags microsandbox_ffi_path ./internal/sandbox/readback -run 'TestOpencode2|TestTransferOpencode2' -count=2`
 Expected: PASS.
 
-- [ ] **Step 6: Commit**
+
+**As built:** `Consent` takes the node and the `PolicyContext` (`Consent(path, node, ctx)`), since a model or websearch target names its provider in the value and the host comes from the document; Task 3's interface changed with it. A dynamic key under a reviewed path (a provider id, a v1 permission pattern) is judged by the policy, not by the stored-secret key-name rule, so a `"**/secrets/**": "deny"` rule transfers; it still refuses a reference or a secret-shaped value in the key. A string `apiKey` is a `StaticCredential` whatever it reads (`"deny"` included, G2); a number or boolean refuses `credential-unclassified`, as does a key whose provider has no endpoint host. Two provider ids that derive the same `<ID>_API_KEY` refuse `credential-conflict` within the document, counted once per document so the check stays linear; the cross-file and cross-layer check belongs to the unit pass. Tests inject a policy through `transferWith` instead of swapping the `PolicyFor` registry.
+
+- [x] **Step 6: Commit**
 
 ```bash
 git add internal/sandbox/readback/opencode2_policy.go internal/sandbox/readback/opencode2_policy_test.go \
@@ -453,7 +462,7 @@ git commit -m "feat(readback): add the reviewed opencode2 transfer policy (#849)
   ```
   `TransferResult.References` (Task 3) gains no new function: Task 5 populates it.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `internal/sandbox/readback/transfer_credentials_test.go`:
 - `TestTransferReplacesAStaticKeyAtItsLocation`: `provider.x.options.apiKey` becomes `${X_API_KEY}`, the returned credential carries `Path`, `Provider`, `EnvVar`, `Hosts`, and the member order is unchanged; the literal reaching replacement is the token-shaped value Task 3 exempts from the shape rules, so the walk accepts it and the replacement runs.
@@ -465,21 +474,24 @@ git commit -m "feat(readback): add the reviewed opencode2 transfer policy (#849)
 - `TestTransferSharesOneSecretAcrossProvidersOnOneHost`: two providers on one host may reuse one name and host scope.
 - `TestTransferCollectsEveryReferenceAsADependency`: a pre-existing `${ENVVAR}` in the authorized content is listed, not only substituted names.
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `go test -tags microsandbox_ffi_path ./internal/sandbox/readback -run 'TestTransfer' -v`
 Expected: build failure, `undefined: replaceTransferNode`.
 
-- [ ] **Step 3: Implement replacement, references, and dependencies**
+- [x] **Step 3: Implement replacement, references, and dependencies**
 
 The walker collects credential decisions and calls `replaceTransferNode` for each; identical records for one path coalesce, a conflicting record refuses. A leaf the walk exempted from the shape rules by its `StaticCredential` decision is exactly what replacement consumes; a value at any other path that the shape rules refused never reaches here. Each `StaticCredential` replacement appends a `Credential` to `TransferResult.Credentials`; each accepted `AuthorizedReference` location (its declaration and host scope already checked by D6a, unchanged) appends a `CredentialReference` to `TransferResult.References` carrying the provider id, the env-var name, and the hosts that cover it. The `References` entry is a candidate binding, not a literal: it is what the write-back's D8 consent names for a provider whose key the candidate binds by declaration rather than by a literal it transformed. `referenceName` lexes exactly `${…}`, `{env:…}`, `{file:…}`, and an unterminated opening; every other string is a literal. `hostsForProvider` returns the provider's `baseURL` host, else the snapshot `api` host. The dependency list is every reference in the encoded content, introduced or pre-existing, and it is the authoritative requirement list for both entry points: the seed's `admit` and the write-back's `RequiresEnvVars` consume `Dependencies`, not the credential list.
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `go test -tags microsandbox_ffi_path ./internal/sandbox/readback -run 'TestTransfer' -count=2`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+
+**As built:** the policy, not the walker, resolves a credential's binding: a `StaticCredential` or `AuthorizedReference` decision carries a `Binding` (`CredentialBinding{Provider, EnvVar, Hosts}`), so the walker stays harness-agnostic, and `credentialForNode` takes the walk's static location and the source. `hostsForProvider` is the opencode2 policy's endpoint-host lookup, taking the transfer document; it returns one host. A reference's `Hosts` are the declared scopes that cover the endpoint host. After replacement, a literal still present anywhere in the tree (a string or number value, or a member name) refuses the candidate `excluded-path`. `TransferResult.Original` is a deep copy taken before the replacement.
+
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/sandbox/readback/transfer_credentials.go internal/sandbox/readback/transfer_credentials_test.go \
@@ -513,7 +525,7 @@ git commit -m "feat(readback): replace credentials and resolve references in the
   func Append(paths configpaths.ConfigPaths, slug, agentName string, raw []string) error
   ```
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `internal/learnpatterns/patterns_test.go`:
 - `TestLoadReadsGenericAndPerSlugUserScopes`: a pattern in either user scope compiles; both are returned.
@@ -524,25 +536,28 @@ git commit -m "feat(readback): replace credentials and resolve references in the
 
 The project-entry coverage lives in `internal/learnpatterns/patterns_test.go`, not in `internal/viperconfig/load_test.go`: `viperconfig`'s tests are `package viperconfig`, and a test there cannot call `Load` because `learnpatterns` imports `viperconfig` for `WriteSettingAt` — an import cycle. The `learnpatterns` test writes the project-scope entry through `configdecode`, the same read path `Load` uses. Validation does not run on the merged config, which cannot tell the project layer it must ignore from a user layer; validating there would fail every launcher command on a project entry that the tier already drops.
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `go test ./internal/learnpatterns -run 'TestLoad|TestAppend' -v`
 Expected: build failure, `undefined: Load`.
 
-- [ ] **Step 3: Implement the tier store**
+- [x] **Step 3: Implement the tier store**
 
 `Load` iterates `configpaths.ConfigScopes(paths, slug)`, reads each scope's `config.<ext>` through `configdecode.FindFile`/`DecodeFile`, and reads the nested `learn.safe-key-patterns.<agent>` list. A generic-user or per-slug-user entry compiles into `Patterns`; a project-scope entry is dropped with one diagnostic; an invalid user entry is dropped with a diagnostic naming the scope and the raw pattern, and never authorizes a path. `Append` compiles every raw pattern first, reads the per-slug scope's current list, appends the new ones without duplicates, and writes through `viperconfig.WriteSettingAt(scope.Dir, []string{"learn", "safe-key-patterns", agentName}, merged)`. A pattern `Append` cannot compile is rejected before any write, with an error that names the harness key and omits the raw pattern.
 
-- [ ] **Step 4: Validate the user scope, not the merged config**
+- [x] **Step 4: Validate the user scope, not the merged config**
 
 Validation happens where the scope is known, not in `viperconfig`'s `NewResolver`/`validate`. `learnpatterns.Load` validates each user-scope entry and drops an invalid one with its diagnostic; `Append` rejects an uncompilable pattern before writing. The tests live in `learnpatterns` so they can call `Load` without the `viperconfig` ↔ `learnpatterns` import cycle; `viperconfig` itself does not validate `learn.safe-key-patterns`. In particular `validate.go` does not validate `learn.safe-key-patterns`: it runs on the merged viper config, which includes the project layer that `Load` must ignore, and it runs for every launcher command even when learn mode is off — so a project entry like `["**"]` must not fail launcher config loading. The consequence is that an invalid user entry is dropped with a diagnostic and never authorizes a path; it does not fail the whole launcher config for unrelated commands.
 
-- [ ] **Step 5: Run the tests to verify they pass**
+- [x] **Step 5: Run the tests to verify they pass**
 
 Run: `go test ./internal/learnpatterns -count=2`
 Expected: PASS.
 
-- [ ] **Step 6: Commit**
+
+**As built:** a project-scope diagnostic carries no `Entry` (one diagnostic for the scope, not per pattern); an unreadable scope config yields a diagnostic for that scope and authorizes nothing from it; `Append` needs a slug and writes nothing when every pattern is already present.
+
+- [x] **Step 6: Commit**
 
 ```bash
 git add internal/learnpatterns
@@ -598,7 +613,7 @@ git commit -m "feat(learn): add the user-authorized path tier (#849)"
   ```
   `SeedResult` gains `TransferUnsupported bool`.
 
-- [ ] **Step 1: Write the failing seed tests**
+- [x] **Step 1: Write the failing seed tests**
 
 `internal/firstrun/seed_test.go`:
 - `TestSeedTransfersTheOpencode2Unit`: an `opencode.jsonc` with a provider literal and a permission rule is installed with `${PROVIDER_API_KEY}` and the rule in source order; the secret is written to `env.secret.yaml`.
@@ -614,21 +629,24 @@ git commit -m "feat(learn): add the user-authorized path tier (#849)"
 
 `cmd/agents-sandbox/cli_cli_test.go`: `TestCLISeedRunsTheDeclareOfferOnlyInteractively` — an interactive first run prompts once and a non-interactive run does not.
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `go test -tags microsandbox_ffi_path ./internal/firstrun ./cmd/agents-sandbox -run 'TestSeed|TestCLISeed' -v`
 Expected: build failure, `unknown field opts`.
 
-- [ ] **Step 3: Replace sanitization with the transfer**
+- [x] **Step 3: Replace sanitization with the transfer**
 
 `prepareHostFile` calls `readback.Transfer` with `Direction: TransferSeed`, the resolved patterns, and the declared env vars (from `envsecret` across user scopes). It stores `TransferResult` in `preparedFile`; `placeholderStaticValues` and the `readback.ClassifyConfigContent` pre-check are removed here (the transfer classifies). `seedCandidates` treats the harness's merged names as one unit. `config.json` is a member even though the launcher merges no snippet by its name: it is unseeded, and it refuses the unit only when it holds a path the policy marks `CompareExact`/`CompareOrderedGroup` (O3's "holding G4-class content"); a benign `config.json` is reported and skipped. The unit pass parses each member and refuses the unit as `ambiguous-document` when the v1 and v2 spellings of one pair are split across files. `admit` decides every name in `TransferResult.Dependencies`, not the credential list, so a pre-existing reference needs its declaration like an introduced one. When any member refuses, `installHostFile` skips the whole unit with `Render`. The declare offer runs after the prepare pass: if every refusal for a file is `unsupported-path`, build a `DeclareOffer` whose `Paths` holds the rendered locations for display and whose unexported `decoded` holds the corresponding decoded key paths, then call `opts.Declare`. On acceptance, build the appended patterns from `offer.Pattern(index)` over the accepted entries. Any `Pattern(index)` that reports `ok == false` — a normalization that is not the identity for every decoded segment (an empty, `*`, or `**` segment, or one `NormalizeKeyPath` would split or lowercase, so two raw spellings share the pattern) — is skipped rather than appended. The offer never writes a lossy or wildcard pattern that could authorize a raw spelling or sibling the user never named, and the run reports it as a value-free diagnostic (no raw key, no pattern). The appended pattern is built from each identity-normalized decoded path, so the re-walk matches the same key path it matches against. Pass the appended patterns to `learnpatterns.Append`, then re-prepare that file once.
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `go test -tags microsandbox_ffi_path ./internal/firstrun ./cmd/agents-sandbox -run 'TestSeed|TestCLISeed' -count=2`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+
+**As built:** only a harness with a reviewed policy (opencode2) takes the strict path in Task 7; every other harness keeps the heuristic seed until Task 9 retires it. `TransferPolicy` gained `UnitMember` (the unit, `config.json` included) and `SpellingPairs` (the split-pair check), and `TransferResult.Declarable` is `[]DeclarablePath{Path, Container}`, parallel to the unsupported-path refusals. A refused container's offer pattern names its descendants (`mcp.srv.**`): the tier authorizes a container's children only through a pattern that matches them, so `mcp.srv` alone would leave the re-walk refusing. `Declare` returns the patterns it accepted; the seed appends only patterns the offer itself made. A snippet-pattern file outside the unit (`opencode-model.json`) is reported with the `unsupported-file` text and does not refuse the unit. The CLI loads the tier with `learnpatterns.Load`, warns per diagnostic, and offers the declare prompt only on an interactive terminal (`seedOptions` in `commands_cli.go`; the test is `TestRunFirstRunSeedRunsTheDeclareOfferInteractively` in `cli_run_options_test.go`, beside the other first-run seam tests). `Pattern.String`, `opencode2Spelling`, and `RenderBaseline` carry `//deadcode:ignore` markers until Task 8 wires them. The unit pass refuses a provider two members both declare (the harness merges them, so one member's `baseURL` would redirect the other's key) and a credential two members claim with different values or scopes, writes every secret before any managed copy, and removes the copies it wrote when a later one fails; a pattern accepted for one member applies to the later members' walks, and a pattern that could not be saved is reported. The declare offers run before the seed takes its slug lock (no lock is held across a prompt); under the lock the seed re-walks the unit with the accepted patterns and refuses the unit, saving nothing, when one of them allows a path its offer did not name (a pattern matches the normalized path, so `mcp.srv.**` also reaches `mcp.srv-other`). A literal one member replaced that recurs in another member's output refuses the unit `excluded-path`. `HostFiles` keeps every unit member, `config.json` and an over-cap member included, so the CLI seed sees what the unit pass refuses; an over-cap member hashes as a marker. The offer shows each path as the pattern it saves, and a key no pattern can spell (`a/b`) is not offered. An empty `apiKey` holds no credential and transfers as is; a catalogue host is compared without its port. A catalogued provider without an API host whose SDK addresses one fixed endpoint (`anthropic`, `openai`, `google`, and eight more) binds its key to the reviewed `modelsdev.DefaultHost` entry (D6a, amended 2026-12-13; a catalogue refresh must classify every new hostless provider, see Task 0 §4 item 6); a region- or account-bound provider (`azure`, `amazon-bedrock`, `google-vertex`) still refuses a literal key as `credential-unclassified` unless the document sets a `baseURL`.
+
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/firstrun cmd/agents-sandbox

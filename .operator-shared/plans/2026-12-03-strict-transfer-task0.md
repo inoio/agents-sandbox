@@ -271,7 +271,7 @@ display name or permission pattern can hold a token inside its allowed alphabet,
   not values (O4). Stated limitation: a provider's own path can name a key-like segment
   (one entry is `/proxy/kloker-key/v1`); the list admits it because a catalogued provider publishes it.
 - **D2 — provider and model ids (2026-12-03): a pinned snapshot.** A reference to a provider or model declared in
-  the same document is checked exactly; a built-in id against the models.dev snapshot pinned in the repo; an id
+  the same document, or on the seed in another copied member of its unit (the harness merges them), is checked exactly; a built-in id against the models.dev snapshot pinned in the repo; an id
   neither has refuses; the tier admits paths, not values (O4). Declared ids follow G3, a stated limitation.
 - **D3 — permission `resource` (2026-12-03): seed yes, write-back no.** On the seed, a resource from the bounded
   alphabet plus the shape refusals passes; stated limitation: a token inside that alphabet is indistinguishable
@@ -293,7 +293,9 @@ display name or permission pattern can hold a token inside its allowed alphabet,
   data, so a target provider outside the managed baseline needs D8 even when keyless (O7).
 - **D6a — credential binding of `apiKey` (confirmed 2026-12-09).** It follows from D6: a provider's `apiKey` reference must name a secret whose host scope
   covers that provider's endpoint host (seed and write-back): the `baseURL` host, else the host of the
-  provider's `api` URL in the snapshot; with neither, the credential refuses (`credential-unclassified`), never
+  provider's `api` URL in the snapshot, else (amended 2026-12-13) the reviewed default host of a catalogued provider whose
+  SDK addresses one fixed endpoint (`modelsdev.DefaultHost`: anthropic, openai, google, groq, mistral, xai, cerebras, cohere,
+  deepinfra, perplexity, togetherai, each read from its `@ai-sdk/*` package); with none of these, the credential refuses (`credential-unclassified`), never
   an any-host scope. On the write-back a managed reference must be unchanged; any different candidate value,
   a literal included, refuses with `writeback-changed` (a managed config never holds a literal: it is
   sanitized). A reference whose secret's host scope does not cover this provider's endpoint host refuses
@@ -370,6 +372,11 @@ outside #849's transfer boundary; the specific `service.json` leak was tracked i
   4. A schema or catalogue update alone authorizes no new path: it can only widen an existing row's id domain.
   5. hujson is untagged, so `go get -u ./...` can move it to a newer pseudo-version: any hujson bump re-runs
      the §1 grammar cases before it merges.
+  6. A snapshot refresh that adds a provider without an API URL fails `TestEveryHostlessProviderIsClassified`
+     until it is classified in `internal/modelsdev/default_hosts.go`: into `sdkDefaultHosts` only after reading the
+     default base URL from its SDK package (record the version), else into `providersWithoutDefaultHost`. A
+     harness version bump re-reads the default base URL of every `sdkDefaultHosts` provider from the SDK version
+     the harness bundles.
 - No update bot is required to close #849.
 
 ## 5. The strict transfer-document API

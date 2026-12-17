@@ -583,6 +583,32 @@ func TestBuildResolvesLearn(t *testing.T) {
 	}
 }
 
+// TestBuildResolvesStrictConfigTransfer pins that the strict-transfer switch
+// reaches the run options from the config and is off by default.
+func TestBuildResolvesStrictConfigTransfer(t *testing.T) {
+	isolateLauncherEnv(t)
+	on, err := Build(viperconfig.NewResolverWithConfig(viperconfig.Config{
+		Experimental: viperconfig.ExperimentalConfig{LearnMode: true, StrictConfigTransfer: true},
+	}).Config(), newRunCommand(), &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !on.StrictConfigTransferEnabled {
+		t.Error("StrictConfigTransferEnabled = false, want the config's true")
+	}
+	off, err := Build(
+		viperconfig.NewResolverWithConfig(viperconfig.Config{}).Config(),
+		newRunCommand(),
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if off.StrictConfigTransferEnabled {
+		t.Error("StrictConfigTransferEnabled = true, want off by default")
+	}
+}
+
 // TestBuildRefusesLearnWhenGatedOff pins that a --learn run fails at option
 // resolution when the experimental gate is off, naming the env var.
 func TestBuildRefusesLearnWhenGatedOff(t *testing.T) {

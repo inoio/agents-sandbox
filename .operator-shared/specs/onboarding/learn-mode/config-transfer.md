@@ -16,14 +16,19 @@ adds transfer-wide identity and dependency requirements.
 The contract covers the first-run host seed and the after-run managed-config write-back, including
 `config learn`. Both use the same authorization and transformation boundary. A candidate is one complete
 agent config file; files the harness itself merges are one transfer unit, and a refused member refuses the
-unit. Rejection of a candidate does not prevent independent, valid candidates from being considered.
+unit. A provider or model one copied member declares resolves in another member's references; a provider declared
+in two members refuses the unit. Rejection of a candidate does not prevent independent, valid candidates from being considered.
 The target remains full transfer of supported semantic configuration, with authorized credential
 transformations and non-semantic comment removal. There is no silent provider-only projection.
 
 Learn mode is default-off (`experimental.learn-mode` / `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE`, the #947
-gate), and this boundary gates the 0.9.0-beta, not the gated 0.8.0 release. Nothing here is user-reachable
-until the gate is flipped. Release sequencing and implementation order live with the #849 work; this
-contract states what must stay true of the boundary.
+gate). Inside it, the strict boundary is **opt-in**: `experimental.strict-config-transfer`
+(`AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER`, default off) routes an agent that has a reviewed
+policy (opencode2) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
+transfer, so the "no heuristic fallback" target holds only for an opted-in agent. The switch covers the host
+seed; the write-back keeps the heuristic until the strict write-back lands (#1151). The heuristic retires,
+and the switch is deprecated, in the release that turns the strict boundary on by default. This contract
+states what must stay true of the strict boundary wherever it applies.
 
 ## Threat model per source
 
@@ -86,7 +91,9 @@ meaningful is the harness's declared native indirection, where it is an authoriz
 matched against the declaration the transfer writes — not a general exemption. The launcher-generated
 placeholder (`${ENVVAR}` in managed config, microsandbox's default `$MSB_<NAME>` guest value) is a
 declaration binding, never a user reference. Recognising a reference form authorizes nothing on its own:
-the declaration it names must exist and be compatible.
+the declaration it names must exist and be compatible. The harness's reference semantics decide what a
+form reaches: opencode2 expands `{env:NAME}` but sends `${NAME}` verbatim, so a `${NAME}` reference is
+authorized only when the effective declaration's placeholder is exactly `${NAME}`.
 
 A permitting rule states:
 
@@ -149,7 +156,8 @@ in this contract still applies to what it authorizes.
   string, a boolean, or null clears nothing on its own; a leaf is accepted only where a reviewed policy or a
   user pattern authorizes its path.
 - **Paths, not values.** Authorization admits a path; it never admits an off-list value at a reviewed path,
-  and a value-outside-domain refusal is not declarable. The interactive declare offer runs on the host seed
+  and a value-outside-domain refusal is not declarable, nor is a container one of whose members would still
+  refuse once the container is authorized. The interactive declare offer runs on the host seed
   only. On the write-back the authorized path is held at its managed value, so the agent cannot use the tier
   to change what the user provisioned.
 - **Provenance is marked.** An entry accepted by user authorization rather than a reviewed policy is marked
@@ -188,7 +196,9 @@ through the transfer document and serializer, or refuse a shape whose semantics 
 ## Credential transformation and identity
 
 A credential is never sent to a plaintext `http://` endpoint. The exception is a loopback host or the
-sandbox's host gateway, for a local model server.
+sandbox's host gateway, for a local model server. A literal key for an `https` endpoint on the host gateway
+is not migrated: the recorded spike shows that route delivers the placeholder unsubstituted, so the key
+could never authenticate there. A user-declared reference stays the user's choice.
 
 A classified credential carries its exact source location and endpoint association in memory.
 Transformation changes only authorized credential locations. Equal text in another setting is not a
@@ -206,7 +216,10 @@ is refused with a non-value-bearing conflict reason.
 An existing declaration is reused only when its value binding, placeholder, host/header scope, effective
 precedence, and harness reference semantics are compatible. A broader existing scope, a different value,
 an unresolved/shadowed declaration, or ambiguous duplicate names is a conflict, not permission to
-overwrite, widen, or select a first/last credential. New declarations never set a dangerous-any-host flag.
+overwrite, widen, or select a first/last credential. New declarations never set a dangerous-any-host flag. The seed reuses no
+declaration limited to named header fields: it cannot tell which header a provider sends its key in. It
+writes no secret under a name the project's `env.secret.yaml` declares, since that declaration overrides the
+per-slug one at startup.
 
 Credential values stay in memory and the secret writer; they do not enter findings, logs, or persisted
 dependency records. Dependency metadata identifies structural bindings, not raw values or persistent
@@ -229,10 +242,20 @@ installation must not race with another cooperating transfer writing the same pe
 scope follows the shared repo-slug destination, not only the checkout or agent. Locks are not held across
 interactive prompts. Preflight is revalidated under the write lock; all participating automatic secret
 mutation paths must honor the same coordination. Arbitrary external edits are not a transactional guarantee.
+The slug lock cannot serialize a per-slug `env.secret.yaml` that is a symlink, resolving or dangling, since
+another repository's may point at the same target, so the host seed refuses a unit that would write secrets
+through one. It also refuses the unit while any scope's `env.secret.yaml` is invalid YAML: a session refuses
+to start on it, and which declaration wins is unknown until it is fixed.
 
-There is **no claim of crash-atomic multi-file installation**. If a new secret write succeeds and config
-installation fails, the new secret may remain and the failure is reported; existing user declarations
-are never automatically rolled back or deleted. No config is intentionally installed after a dependency
+There is **no claim of crash-atomic multi-file installation**. The host seed refuses the unit when any
+managed unit member already exists under the lock (it appeared while the offer was open), whether or not
+the unit would write it, so it never overwrites a file it did not write nor installs beside one the
+harness would merge. The accepted patterns are the install's last write, saved only for a unit with a
+copy to install, so consent is recorded exactly when the copy goes ahead. If a secret, config, or pattern
+write then fails, the seed removes the copies it wrote and restores the secret file to the bytes and mode it held before the seed's first write, or removes
+it when there was none, so a failed seed leaves no declaration that would hide the first-run menu. A copy
+the rollback cannot remove is reported for removal; a secret file it cannot restore is reported apart, to
+restore or reconcile, never for removal, since it may hold the user's own declarations. Declarations the user wrote are never deleted. No config is intentionally installed after a dependency
 failure. Per-file installed-but-not-durable errors retain their meaning from the
 [atomic-write contract](../../state/state-model.md#installed-write-marker); do not report an already
 installed file as untouched or destructively roll it back.

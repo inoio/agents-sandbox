@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1858,4 +1859,23 @@ func TestReadRecordsTheCredentialPath(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, login, 1)
 	require.Nil(t, login[0].Path)
+}
+
+func TestReadCappedFileRefusesANonRegularFileWithoutBlocking(t *testing.T) {
+	t.Parallel()
+	fifo := filepath.Join(t.TempDir(), "config.json")
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := ReadCappedFile(fifo, 16)
+		done <- ok
+	}()
+
+	select {
+	case ok := <-done:
+		require.False(t, ok, "a FIFO is not a config file")
+	case <-time.After(5 * time.Second):
+		t.Fatal("ReadCappedFile blocked on a FIFO with no writer")
+	}
 }
