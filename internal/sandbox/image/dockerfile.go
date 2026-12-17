@@ -396,14 +396,6 @@ func finalStageMarkers(lines [][]byte, topLevelLines []int, bodyStart int) (int,
 	return firstAt, hasDocker, hasCompose
 }
 
-// firstMarkerIndex returns the index in the final-stage body's lines of the
-// first top-level line at or after bodyStart carrying a recognized injection
-// marker, or -1.
-func firstMarkerIndex(lines [][]byte, topLevelLines []int, bodyStart int) int {
-	firstAt, _, _ := finalStageMarkers(lines, topLevelLines, bodyStart)
-	return firstAt
-}
-
 // RenderDockerfile composes the per-project runner Dockerfile from a project
 // Dockerfile's bytes. It parses the bytes once (parseProjectDockerfile) and
 // renders from the resulting value, so the renderer cannot re-derive the docker

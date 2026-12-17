@@ -608,6 +608,13 @@ func TestParsedProjectDockerfileSignalsAgree(t *testing.T) {
 			if identityDocker != diagnostics.Enabled {
 				t.Errorf("identity docker = %v, diagnostics Enabled = %v", identityDocker, diagnostics.Enabled)
 			}
+			identityCompose, err := strconv.ParseBool(plan.identity.Compose)
+			if err != nil {
+				t.Fatalf("identity Compose = %q: %v", plan.identity.Compose, err)
+			}
+			if identityCompose != diagnostics.Compose {
+				t.Errorf("identity compose = %v, diagnostics Compose = %v", identityCompose, diagnostics.Compose)
+			}
 			if got := project.effectiveDocker(tc.setting); got != diagnostics.Enabled {
 				t.Errorf("render enablement = %v, diagnostics Enabled = %v", got, diagnostics.Enabled)
 			}

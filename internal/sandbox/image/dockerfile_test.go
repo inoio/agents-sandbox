@@ -2482,7 +2482,8 @@ func TestReadProjectDockerfileWithoutProjectLayerReadsNothing(t *testing.T) {
 func injectDockerBlockForTest(body string, docker, compose bool) (string, bool) {
 	lines := dockerfileLines([]byte(body))
 	_, topLevelLines := dockerfileLineIndices(lines)
-	return injectDockerBlock(lines, firstMarkerIndex(lines, topLevelLines, 0), docker, compose)
+	firstAt, _, _ := finalStageMarkers(lines, topLevelLines, 0)
+	return injectDockerBlock(lines, firstAt, docker, compose)
 }
 
 var runnerStageFromLine = regexp.MustCompile(`(?m)^FROM \S+ AS ` + regexp.QuoteMeta(runnerStageAlias) + `$`)

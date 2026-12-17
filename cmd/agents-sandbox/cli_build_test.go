@@ -427,7 +427,10 @@ func TestBuildDockerfileCommand(t *testing.T) {
 				}
 
 				out := ui.StdOutBuffer.String()
-				for _, want := range []string{"agents-sandbox-docker", "DOCKER_VERSION"} {
+				for _, want := range []string{
+					"agents-sandbox-docker", "DOCKER_VERSION",
+					"agents-sandbox-compose", "COMPOSE_VERSION",
+				} {
 					if !strings.Contains(out, want) {
 						t.Errorf("dockerfile output with --docker-compose missing %q; got:\n%s", want, out)
 					}
