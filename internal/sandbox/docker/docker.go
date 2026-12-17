@@ -35,15 +35,16 @@ type Client interface {
 		imageIDs []string,
 		saveOpts ...client.ImageSaveOption,
 	) (client.ImageSaveResult, error)
+	ImageRemove(
+		ctx context.Context,
+		imageID string,
+		opts client.ImageRemoveOptions,
+	) (client.ImageRemoveResult, error)
 	ImagePull(
 		ctx context.Context,
 		ref string,
 		opts client.ImagePullOptions,
 	) (client.ImagePullResponse, error)
-	ImagePrune(
-		ctx context.Context,
-		opts client.ImagePruneOptions,
-	) (client.ImagePruneResult, error)
 	Ping(ctx context.Context, opts client.PingOptions) (client.PingResult, error)
 }
 
@@ -112,6 +113,17 @@ func (realDockerClient) ImageInspect(
 	return mobyClient.ImageInspect(ctx, imageID, inspectOpts...)
 }
 
+func (realDockerClient) ImageRemove(
+	ctx context.Context,
+	imageID string,
+	opts client.ImageRemoveOptions,
+) (client.ImageRemoveResult, error) {
+	if err := ensureMobyClient(); err != nil {
+		return client.ImageRemoveResult{}, err
+	}
+	return mobyClient.ImageRemove(ctx, imageID, opts)
+}
+
 func (realDockerClient) ImageList(
 	ctx context.Context,
 	opts client.ImageListOptions,
@@ -145,16 +157,6 @@ func (realDockerClient) ImagePull(
 	}
 	opts.RegistryAuth = pullRegistryAuth(ref)
 	return mobyClient.ImagePull(ctx, ref, opts)
-}
-
-func (realDockerClient) ImagePrune(
-	ctx context.Context,
-	options client.ImagePruneOptions,
-) (client.ImagePruneResult, error) {
-	if err := ensureMobyClient(); err != nil {
-		return client.ImagePruneResult{}, err
-	}
-	return mobyClient.ImagePrune(ctx, options)
 }
 
 func (realDockerClient) Ping(

@@ -62,8 +62,8 @@ func TestFailFastDockerClientPanics(t *testing.T) {
 		{"ImageInspect", func() { _, _ = f.ImageInspect(ctx, "ref") }},
 		{"ImageList", func() { _, _ = f.ImageList(ctx, client.ImageListOptions{}) }},
 		{"ImageSave", func() { _, _ = f.ImageSave(ctx, nil) }},
+		{"ImageRemove", func() { _, _ = f.ImageRemove(ctx, "ref", client.ImageRemoveOptions{}) }},
 		{"ImagePull", func() { _, _ = f.ImagePull(ctx, "ref", client.ImagePullOptions{}) }},
-		{"ImagePrune", func() { _, _ = f.ImagePrune(ctx, client.ImagePruneOptions{}) }},
 		{"Ping", func() { _, _ = f.Ping(ctx, client.PingOptions{}) }},
 	}
 	for _, tc := range tests {
