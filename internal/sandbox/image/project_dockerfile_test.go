@@ -618,6 +618,12 @@ func TestParsedProjectDockerfileSignalsAgree(t *testing.T) {
 			if hasStage := strings.Contains(rendered, " AS "+dockerStageAlias); hasStage != identityDocker {
 				t.Errorf("rendered docker stage present = %v, identity docker = %v", hasStage, identityDocker)
 			}
+			if hasStage := strings.Contains(rendered, " AS "+buildxStageAlias); hasStage != identityDocker {
+				t.Errorf("rendered buildx stage present = %v, identity docker = %v", hasStage, identityDocker)
+			}
+			if hasStage := strings.Contains(rendered, " AS "+composeStageAlias); hasStage != diagnostics.Compose {
+				t.Errorf("rendered compose stage present = %v, diagnostics compose = %v", hasStage, diagnostics.Compose)
+			}
 		})
 	}
 }

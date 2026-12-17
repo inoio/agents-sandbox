@@ -481,10 +481,11 @@ func (p parsedProjectDockerfile) reservedError() error {
 // base stage and merges the tool trees with COPY after the user body.
 //
 // agentVersion is the resolved agent release baked into the agent stage's
-// install ARG default. Every tool stage (node, agent, docker) states its pinned
-// version as an ARG default in the rendered content, so a version bump changes
-// the content identity and invalidates that stage's install layer even when the
-// builder does not fold the version build arg into the cache key.
+// install ARG default. Every tool stage (node, agent, docker, buildx, compose)
+// states its pinned version as an ARG default in the rendered content, so a
+// version bump changes the content identity and invalidates that stage's
+// install layer even when the builder does not fold the version build arg into
+// the cache key.
 //
 // It returns an error when the project Dockerfile declares or builds on a
 // reserved stage alias, or uses the removed dind base.
@@ -510,6 +511,7 @@ func (p parsedProjectDockerfile) renderValid(
 	docker options.DockerSetting,
 ) []byte {
 	dockerEnabled := p.effectiveDocker(docker)
+	composeEnabled := p.effectiveCompose(docker)
 
 	var baseStage, baseAlias string
 	if p.managed {
@@ -518,7 +520,7 @@ func (p parsedProjectDockerfile) renderValid(
 		baseStage, baseAlias = customBaseStage(p.finalBase)
 	}
 
-	body, dockerInjected := injectDockerBlock(p.bodyLines, p.markerAt, dockerEnabled)
+	body, dockerInjected := injectDockerBlock(p.bodyLines, p.markerAt, dockerEnabled, composeEnabled)
 
 	// Resolve the profile's capabilities once for the whole render, so the
 	// block builders read them instead of each re-asserting an interface.
@@ -535,8 +537,15 @@ func (p parsedProjectDockerfile) renderValid(
 	}
 	blocks = append(blocks, agentStage(a, agentParent, agentVersion))
 	if dockerEnabled {
-		blocks = append(blocks, dockerStage())
+		blocks = append(blocks, dockerStage(), buildxStage())
 	}
-	blocks = append(blocks, baseStage, runnerStage(resolved, baseAlias, body, dockerEnabled, dockerInjected))
+	if composeEnabled {
+		blocks = append(blocks, composeStage())
+	}
+	blocks = append(
+		blocks,
+		baseStage,
+		runnerStage(resolved, baseAlias, body, dockerEnabled, composeEnabled, dockerInjected),
+	)
 	return []byte(joinBlocks(blocks...))
 }

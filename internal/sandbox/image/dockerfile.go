@@ -44,12 +44,15 @@ const (
 	nodeStageAlias     = "agents-sandbox-node"
 	agentStageAlias    = "agents-sandbox-agent"
 	dockerStageAlias   = "agents-sandbox-docker"
+	buildxStageAlias   = "agents-sandbox-buildx"
+	composeStageAlias  = "agents-sandbox-compose"
 	runnerStageAlias   = "agents-sandbox-runner"
 )
 
 // reservedStageAliases is the set of stage aliases the renderer owns.
 var reservedStageAliases = []string{
-	baseStageAlias, toolbaseStageAlias, nodeStageAlias, agentStageAlias, dockerStageAlias, runnerStageAlias,
+	baseStageAlias, toolbaseStageAlias, nodeStageAlias, agentStageAlias, dockerStageAlias,
+	buildxStageAlias, composeStageAlias, runnerStageAlias,
 }
 
 // Tool artifact contract: every tool lands under toolDir and is exposed through
@@ -58,6 +61,15 @@ var reservedStageAliases = []string{
 const (
 	toolDir = "/opt/agents-sandbox"
 	toolBin = "/opt/agents-sandbox/bin"
+)
+
+// Docker CLI plugins are discovered from the standard plugin directory, not
+// PATH. Each plugin binary is installed once under toolBin; the runner links it
+// into pluginDir so direct invocation and inspection still see the binary.
+const (
+	pluginDir     = "/usr/libexec/docker/cli-plugins"
+	buildxBinary  = "/opt/agents-sandbox/bin/docker-buildx"
+	composeBinary = "/opt/agents-sandbox/bin/docker-compose"
 )
 
 // pathMergeAsset is the build-context file carrying the profile.d merge script;
@@ -248,8 +260,10 @@ func computeDockerfileID(rendered []byte, agentVersion string) string {
 // not provide, while v24 (no libatomic on x86_64/arm64) satisfies every npm
 // agent.
 const (
-	nodeVersion   = "v24.24.0"
-	dockerVersion = "29.10.2"
+	nodeVersion    = "v24.24.0"
+	dockerVersion  = "29.10.2"
+	buildxVersion  = "v0.39.1"
+	composeVersion = "v5.8.1"
 )
 
 // dockerMarker and dockerComposeMarker are the comment lines a project
@@ -538,10 +552,49 @@ RUN set -e; mkdir -p %s && \
 `, toolbaseStageAlias, dockerStageAlias, dockerVersion, toolBin, toolBin)
 }
 
+// buildxStage renders the buildx tool stage on the tool base and installs the
+// pinned binary once under toolBin. It is emitted with every docker-enabled
+// image so plain `docker build` uses BuildKit; the buildx release assets follow
+// the amd64/arm64 Go architecture naming rather than uname -m.
+func buildxStage() string {
+	return fmt.Sprintf(`FROM %s AS %s
+USER root
+ARG BUILDX_VERSION=%s
+RUN set -e; mkdir -p %s && \
+    case "$(uname -m)" in \
+      x86_64) BUILDX_ARCH=amd64 ;; \
+      aarch64) BUILDX_ARCH=arm64 ;; \
+      *) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://github.com/docker/buildx/releases/download/${BUILDX_VERSION}/buildx-${BUILDX_VERSION}.linux-${BUILDX_ARCH}" \
+      -o %s && \
+    chmod +x %s
+`, toolbaseStageAlias, buildxStageAlias, buildxVersion, toolBin, buildxBinary, buildxBinary)
+}
+
+// composeStage renders the optional Compose tool stage on the tool base and
+// installs the pinned binary once under toolBin. The Compose release assets use
+// the uname -m spelling (x86_64/aarch64), so only those architectures are
+// accepted.
+func composeStage() string {
+	return fmt.Sprintf(`FROM %s AS %s
+USER root
+ARG COMPOSE_VERSION=%s
+RUN set -e; mkdir -p %s && \
+    case "$(uname -m)" in \
+      x86_64|aarch64) ;; \
+      *) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-linux-$(uname -m)" \
+      -o %s && \
+    chmod +x %s
+`, toolbaseStageAlias, composeStageAlias, composeVersion, toolBin, composeBinary, composeBinary)
+}
+
 // runnerStage renders the final image stage: it creates the dev user, runs the
 // user body without the tool trees available, merges the tool trees with COPY,
 // records provenance, and finalizes the image contract.
-func runnerStage(a agent.Resolved, baseAlias, body string, docker, dockerInjected bool) string {
+func runnerStage(a agent.Resolved, baseAlias, body string, docker, compose, dockerInjected bool) string {
 	parts := []string{
 		fmt.Sprintf("FROM %s AS %s\n", baseAlias, runnerStageAlias),
 		devUserBlock(),
@@ -549,7 +602,7 @@ func runnerStage(a agent.Resolved, baseAlias, body string, docker, dockerInjecte
 		body,
 	}
 	if docker && !dockerInjected {
-		parts = append(parts, dockerMergeBlock())
+		parts = append(parts, dockerMergeBlock(compose))
 	}
 	parts = append(parts,
 		agentToolTreeCopy(a.Profile),
@@ -585,18 +638,61 @@ func agentToolTreeCopy(a agent.Agent) string {
 // bodyLines (see parsedProjectDockerfile), or -1 when none. A marker inside a
 // heredoc body is never markerAt and is left untouched. It reports whether the
 // block was injected at a marker.
-func injectDockerBlock(bodyLines [][]byte, markerAt int, docker bool) (string, bool) {
+func injectDockerBlock(bodyLines [][]byte, markerAt int, docker, compose bool) (string, bool) {
 	if !docker || markerAt < 0 {
 		return string(bytes.Join(bodyLines, nil)), false
 	}
-	block := dockerMergeBlock()
+	block := dockerMergeBlock(compose)
 	return string(bytes.Join(bodyLines[:markerAt], nil)) + block + string(bytes.Join(bodyLines[markerAt+1:], nil)), true
 }
 
-// dockerMergeBlock copies the docker tool tree into the runner and records its
-// provenance, so steps after the marker see docker.
-func dockerMergeBlock() string {
-	return fmt.Sprintf("COPY --from=%s %s %s\n%s", dockerStageAlias, toolDir, toolDir, dockerAdoptionBlock())
+// dockerMergeBlock copies the docker tool tree and each enabled plugin binary
+// into the runner, links the plugins into the standard plugin directory, and
+// records the docker provenance, so steps after the marker see docker, buildx,
+// and (when enabled) compose.
+func dockerMergeBlock(compose bool) string {
+	var block strings.Builder
+	fmt.Fprintf(&block, "COPY --from=%s %s %s\n", dockerStageAlias, toolDir, toolDir)
+	fmt.Fprintf(&block, "COPY --from=%s %s %s\n", buildxStageAlias, buildxBinary, buildxBinary)
+	if compose {
+		fmt.Fprintf(&block, "COPY --from=%s %s %s\n", composeStageAlias, composeBinary, composeBinary)
+	}
+	block.WriteString(dockerPluginLinkBlock(compose))
+	block.WriteString(dockerAdoptionBlock())
+	return block.String()
+}
+
+// dockerPluginLinkBlock probes each shipped plugin before linking it into the
+// standard plugin directory. A working base- or user-provided plugin wins; a
+// broken pre-existing entry fails naming the path instead of being replaced,
+// and the post-link probe fails when the shipped binary is unavailable.
+func dockerPluginLinkBlock(compose bool) string {
+	plugins := []struct {
+		name   string
+		binary string
+	}{{name: "buildx", binary: buildxBinary}}
+	if compose {
+		plugins = append(plugins, struct {
+			name   string
+			binary string
+		}{name: "compose", binary: composeBinary})
+	}
+
+	commands := []string{"install -d " + pluginDir}
+	for _, plugin := range plugins {
+		dest := path.Join(pluginDir, "docker-"+plugin.name)
+		commands = append(commands, fmt.Sprintf(`if ! docker %s version >/dev/null 2>&1; then \
+      if [ -e %s ] || [ -L %s ]; then \
+        echo "error: pre-existing docker %s plugin is not working: %s" >&2; exit 1; \
+      fi; \
+      ln -s %s %s; \
+      docker %s version >/dev/null 2>&1 || \
+        { echo "error: docker %s plugin is unavailable after linking %s" >&2; exit 1; }; \
+    fi`,
+			plugin.name, dest, dest, plugin.name, dest,
+			plugin.binary, dest, plugin.name, plugin.name, dest))
+	}
+	return "USER root\nRUN set -e; " + strings.Join(commands, "; \\\n    ") + "\n"
 }
 
 // dockerAdoptionBlock records whether dockerd came from the base (user) or the
