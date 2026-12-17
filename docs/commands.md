@@ -230,7 +230,9 @@ agents-sandbox cp ./patch.diff vm:/workspace/patches/patch.diff --format json
 ### prune
 
 Prune stale VMs, runner images, dangling Docker images, unused runtime RAM, and stale internal state in one pass.
-Staleness is determined by age — resources older than the threshold are pruned. Batch `prune` is the **safe tier**: it
+Staleness is determined by age — resources older than the threshold are pruned — except for the native image-data sweep,
+which reclaims the image data no sandbox or snapshot holds, whatever its age (see
+[`image prune`](#image-prune)). Batch `prune` is the **safe tier**: it
 never removes a home volume or the state that points at a surviving one, so `prune --yes` can never destroy agent state.
 To prune a single artifact type, use the `image prune`, `volume prune`, or `sandbox prune` subcommands.
 
@@ -307,15 +309,28 @@ agents-sandbox prune --purge --force                        # stop a running san
 
 ### image prune
 
-Prune cached runner images. Images of stale projects (older than the threshold) are removed entirely; for projects with a
-surviving VM, the runner-image variants used within the threshold and any image a kept VM currently references are
-retained, while older variants and surplus digest refs are removed. Ownership follows `image list` and `image remove`: a
-reference whose parsed slug does not embed the launcher's 14-character hash — a manually loaded single-segment image, or a
-registry image — is left untouched. Native microsandbox image pruning also reclaims
-unreferenced manifests and layers left behind by refreshing an image while an older VM still points at the previous
-manifest. Its report is surfaced: `N skipped (in use)` counts the image data retained because a live sandbox holds it,
-and the reclaimed byte count renders as `-` when the runtime cannot measure it. An msb image's `stale_for_seconds`
-detail is filled from its last use (falling back to its creation time), not always `0`.
+Prune cached runner images. It removes no VM, so it keeps every image a project VM still references, including the
+runner image of a stale, stopped VM: that image is reclaimed by [`prune`](#prune), which removes the VM holding it.
+
+The launcher keeps the runner-image refs it still needs under `--older-than`: a ref a kept VM holds, an agent ref used
+within the threshold and — for a kept VM whose own reference cannot be read, so none can be ruled out as the one it
+boots from — every ref of that project-and-agent key. A key with no VM keeps its agent refs until they age out; a ref
+that parses no agent — an orphaned digest ref — is surplus at any age. It removes every other runner-image ref, and
+those removals are the `images` count and the `msb-image` entries of `--format json` (whose `details` also carries the
+Docker-phase entries). Their ownership boundary is the one `image list` and
+`image remove` enforce: a reference whose parsed slug does not embed the launcher's 14-character hash — a manually
+loaded single-segment image, or a registry image — is never removed by the launcher.
+
+After them it runs microsandbox's native image-data prune, which reclaims cached image data no sandbox or snapshot
+holds. That sweep has no age term and no ownership check, so it can reclaim a within-age variant that no VM boots from
+and a foreign reference too. `--older-than` does not reach the sweep, and `--dry-run` skips it along with the
+launcher's own removals. Because it cannot be told which keys to keep, it runs only when the invocation retains none:
+`image prune` always does (it removes no VM, so it retires no key), a `run`/`shell` startup auto-prune passes its own
+key and defers it, and a batch `prune` defers it only when it leaves a stale VM in place. Its `N skipped (in use)`
+counts entries the runtime skipped as busy — a concurrent pull, import, or export — so a nonzero count means a partial
+pass, not data kept because a sandbox holds it; its reclaimed byte count renders as `-` when the runtime cannot
+measure it. An msb image's `stale_for_seconds` detail is filled from its last use (falling back to its creation
+time), never a hardcoded `0`.
 
 Dangling Docker images are pruned with the same `--older-than` threshold: `--dry-run` enumerates and lists them without
 deleting, and `--format json` reports each as a `docker-image` detail. Tagged images (base images and the current
