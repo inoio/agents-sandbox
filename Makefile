@@ -569,9 +569,9 @@ enqueue-pr-test:
 pr-review-gate-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestReviewGate
 
-# Test the PR review-state snapshot, resolve, and record scripts.
+# Test the PR review-state snapshot, resolve, and record scripts and the CodeRabbit allowance check.
 pr-review-state-test:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestPrReview
+	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run 'TestPrReview|TestCoderabbitAllowance'
 
 # Test the bounded wait for a review round at one head.
 wait-for-review-test:

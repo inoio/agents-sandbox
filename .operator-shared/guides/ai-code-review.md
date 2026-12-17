@@ -53,19 +53,10 @@ role; use `reviewer-senior`.
   allowance.
 - **CodeRabbit first before an enqueue, while its hour is free.** This repository's tier allows one
   CodeRabbit review per developer per hour, counted from the request, so a second request inside the hour
-  only earns a rate-limit notice. Before requesting, check whether this account triggered CodeRabbit in the
-  last hour (a request comment or a `review-ready` label add on any PR):
-
-  ```sh
-  me=$(gh api user --jq .login)
-  gh api "repos/{owner}/{repo}/issues/comments?sort=created&direction=desc&per_page=100" --jq \
-    ".[] | select(.user.login == \"$me\" and (.body | test(\"@coderabbitai (full )?review\")) and (.created_at | fromdate) > now - 3600) | .html_url"
-  gh api "repos/{owner}/{repo}/issues/events?per_page=100" --jq \
-    ".[] | select(.event == \"labeled\" and .label.name == \"review-ready\" and .actor.login == \"$me\" and (.created_at | fromdate) > now - 3600) | .issue.html_url"
-  ```
-
-  If either prints a line, the hour is spent: request Greptile with `@greptileai` instead, and alternate
-  the two across PRs and rounds. Otherwise add the `review-ready` label or comment `@coderabbitai review`.
+  only earns a rate-limit notice. Before requesting, run `scripts/coderabbit-allowance.sh`: it reads this
+  account's CodeRabbit triggers of the last hour on any PR (a request comment or a `review-ready` label add)
+  and prints `free` (exit 0) or `spent until <time>` with the trigger (exit 3). When the hour is spent,
+  request Greptile with `@greptileai` instead, and alternate the two across PRs and rounds. Otherwise add the `review-ready` label or comment `@coderabbitai review`.
   If its reply is a rate-limit notice - "rate limited by coderabbit.ai", "Next included review available in
   N minutes" - request Greptile with `@greptileai` instead of waiting out the window; adopt its summary when
   it lands. CodeRabbit posts the notice by editing its summary in place, so a comment counts from its latest
