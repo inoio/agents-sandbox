@@ -9,7 +9,7 @@ This package drives microsandbox VMs and is security- and migration-sensitive. C
 
 Flag anything that weakens:
 
-- secret substitution or header scoping (`HeaderFields`, `allow-placeholder-for`, the msb secret mechanism), or that could log or persist a raw secret value;
+- secret substitution, header scoping (`HeaderFields`), the blanket placeholder passthrough, the msb secret mechanism, or anything that could log or persist a raw secret value;
 - network policy: profile composition (public/private/host/none), egress-allow/egress-deny rule order, gateway-DNS emission, TLS interception/tls-bypass, or the proxy;
 - the project-config trust gate and its verify-on-read (`projectguard`), or any read of the project config layer that bypasses the gate;
 - the `/workspace` bind permissions, or any path that exposes a host directory or file inside the VM (`mounts`, `home:`, `provision-host-config`);

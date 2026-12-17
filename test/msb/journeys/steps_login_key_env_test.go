@@ -58,27 +58,6 @@ func TestStepRouteLoginKeyToStubWritesOnlyTheEndpoint(t *testing.T) {
 	if strings.Contains(env, "ANTHROPIC_AUTH_TOKEN") || strings.Contains(env, "ANTHROPIC_API_KEY") {
 		t.Errorf("the env file carries a credential of its own:\n%s", env)
 	}
-	host, err := contextStubHost(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config, err := os.ReadFile(filepath.Join(c.Home, "config", launcherConfigDirName, "config.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var decoded struct {
-		Secrets struct {
-			Common struct {
-				AllowPlaceholderFor []string `json:"allow-placeholder-for"`
-			} `json:"common"`
-		} `json:"secrets"`
-	}
-	if err = json.Unmarshal(config, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	if got := decoded.Secrets.Common.AllowPlaceholderFor; len(got) != 1 || got[0] != host {
-		t.Errorf("allow-placeholder-for = %v, want the stub's host %q", got, host)
-	}
 }
 
 func TestStepRouteLoginKeyToStubNeedsAnEnvRoute(t *testing.T) {

@@ -47,9 +47,9 @@ read_if: 'Working on a learn-mode journey (UC1, UC4, the `config learn` replay, 
 - **`learn-login-key-env-route`** (claude-code) — the other half for a harness that reads the moved key from its
   environment: after the same learn run and "Save all", the journey provisions `~/.claude.json` without
   `primaryApiKey` (what the follow-up's `/logout` leaves) and points claude-code at the stub through the env file
-  with no credential of its own, and declares the stub's host in `secrets.common.allow-placeholder-for`. The learned
-  secret is scoped to `api.anthropic.com`, and msb applies the secret policy on the gateway route too: without the
-  passthrough it blocks the turn ("403 Request blocked by secret policy"). On the next `run` claude-code asks once
+  with no credential of its own. The learned secret is scoped to `api.anthropic.com` while the stub's host is not,
+  so the turn also proves the blanket placeholder passthrough: msb forwards the placeholder to the stub instead of
+  blocking the turn. On the next `run` claude-code asks once
   whether to use the `ANTHROPIC_API_KEY` it found ("Detected a custom API key in your environment", "No"
   preselected); the journey accepts and requires every turn to carry the learned secret's placeholder
   `${ANTHROPIC_API_KEY}` in `x-api-key`. Only the turn shows that the key was taken: the start screen reads "API

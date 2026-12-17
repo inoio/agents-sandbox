@@ -265,9 +265,9 @@ func TestBuildOpenLinksFromFlagWithoutConfig(t *testing.T) {
 	}
 }
 
-// TestBuildAllowPlaceholderForFromConfig pins that the config-file-only
+// TestBuildAllowPlaceholderForFromConfig pins that the retired config-file-only
 // allow-placeholder-for list reaches RunOptions, where the env/secret load
-// reads it to build the secret entries' placeholder passthrough.
+// reads it only to warn about the key.
 func TestBuildAllowPlaceholderForFromConfig(t *testing.T) {
 	r := viperconfig.NewResolverWithConfig(viperconfig.Config{
 		Secrets: viperconfig.Secrets{

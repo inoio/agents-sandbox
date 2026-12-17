@@ -294,18 +294,17 @@ func TestValidateSecretFilesRefusesOnlyAnUnparseableYAMLFile(t *testing.T) {
 	}
 }
 
-// TestLoadEnvAndSecretsAppliesAllowPlaceholderFor pins that the global
-// allow-placeholder-for list reaches the built entries: a listed host becomes a
-// placeholder-passthrough host, while a host the secret already allows keeps
-// substitution and is excluded from passthrough.
-func TestLoadEnvAndSecretsAppliesAllowPlaceholderFor(t *testing.T) {
+// TestLoadEnvAndSecretsForwardsEveryPlaceholder pins that the loader builds the
+// blanket placeholder passthrough, and still warns about the retired
+// allow-placeholder-for key it is handed.
+func TestLoadEnvAndSecretsForwardsEveryPlaceholder(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	scopes := configpaths.ConfigScopes(configpaths.Get(), "")
 
 	testutil.WritePath(t, scopes[1].EnvSecretFile(), "SECRET_A=value-a@a.example\n")
 
 	ui := termiotest.NewTestMock(t)
-	loaded, err := LoadEnvAndSecrets(&ui, scopes, []string{"model.example", "a.example"})
+	loaded, err := LoadEnvAndSecrets(&ui, scopes, []string{"model.example"})
 	if err != nil {
 		t.Fatalf("LoadEnvAndSecrets: %v", err)
 	}
@@ -313,8 +312,11 @@ func TestLoadEnvAndSecretsAppliesAllowPlaceholderFor(t *testing.T) {
 	if len(loaded.Secrets) != 1 {
 		t.Fatalf("expected 1 secret, got %d: %#v", len(loaded.Secrets), loaded.Secrets)
 	}
-	if !slices.Equal(loaded.Secrets[0].Passthrough, []string{"model.example"}) {
-		t.Errorf("Passthrough = %v, want [model.example]", loaded.Secrets[0].Passthrough)
+	if !slices.Equal(loaded.Secrets[0].Passthrough, []string{"*"}) {
+		t.Errorf("Passthrough = %v, want [*]", loaded.Secrets[0].Passthrough)
+	}
+	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "allow-placeholder-for") {
+		t.Errorf("WarnCalls = %v, want the retired key's deprecation warning", ui.WarnCalls)
 	}
 }
 
