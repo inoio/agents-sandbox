@@ -664,12 +664,15 @@ func dockerMergeBlock(compose bool) string {
 
 // dockerPluginLinkBlock probes each shipped plugin as dev before linking it
 // into the standard plugin directory, then probes again as dev after the root
-// link step. A working base- or user-provided plugin that dev can execute wins
-// and its entry and target are untouched; an entry dev cannot execute or that
-// is otherwise broken fails naming the path instead of being replaced.
-// Otherwise the stable bundled binary is linked into pluginDir, and the
-// post-link probe fails when the linked binary is unavailable to the runtime
-// user.
+// link step. Both probes point DOCKER_CONFIG at a fresh empty temporary
+// directory, so Docker CLI ignores a home-local plugin under
+// /home/dev/.docker/cli-plugins that a retained home volume would hide at
+// runtime; only a plugin at the system plugin path counts. A working
+// base-provided system plugin that dev can execute wins and its entry and
+// target are untouched; an entry dev cannot execute or that is otherwise broken
+// fails naming the path instead of being replaced. Otherwise the stable bundled
+// binary is linked into pluginDir, and the post-link probe fails when the
+// linked binary is unavailable to the runtime user.
 func dockerPluginLinkBlock(compose bool) string {
 	type plugin struct {
 		name   string
@@ -696,10 +699,16 @@ func dockerPluginLinkBlock(compose bool) string {
 	var block strings.Builder
 	fmt.Fprintf(&block, "USER root\nRUN set -e; install -d %s; rm -f %s\n",
 		pluginDir, strings.Join(markers, " "))
+	// The probes run with an empty DOCKER_CONFIG so a home-local plugin cannot
+	// satisfy them and suppress the system link that survives a fresh home volume.
+	const isolatedConfig = `config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
+    export DOCKER_CONFIG="$config"; \
+    `
+
 	block.WriteString("USER dev\n")
 	for i, plugin := range plugins {
 		if i == 0 {
-			block.WriteString("RUN set -e; ")
+			block.WriteString("RUN set -e; " + isolatedConfig)
 		} else {
 			block.WriteString("; \\\n    ")
 		}
@@ -726,7 +735,7 @@ func dockerPluginLinkBlock(compose bool) string {
 	for i, plugin := range plugins {
 		dest := path.Join(pluginDir, "docker-"+plugin.name)
 		if i == 0 {
-			block.WriteString("RUN set -e; ")
+			block.WriteString("RUN set -e; " + isolatedConfig)
 		} else {
 			block.WriteString("; \\\n    ")
 		}

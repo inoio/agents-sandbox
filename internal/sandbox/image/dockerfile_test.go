@@ -1603,6 +1603,10 @@ func TestRenderDockerfilePluginStageOrder(t *testing.T) {
 	}
 }
 
+const isolatedPluginProbeConfig = `config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
+    export DOCKER_CONFIG="$config"; \
+    `
+
 // TestRenderDockerfilePluginMergeBlock pins the runner merge order (docker tree,
 // buildx binary, optional compose binary, dev probes before and after linking,
 // then adoption checks), the single-copy invariant, and the probe/no-overwrite
@@ -1617,7 +1621,7 @@ func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 		"COPY --from=" + buildxStageAlias + " " + buildxBinary + " " + buildxBinary,
 		"COPY --from=" + composeStageAlias + " " + composeBinary + " " + composeBinary,
 		"install -d " + pluginDir,
-		"USER dev\nRUN set -e; if docker buildx version >/dev/null 2>&1; then : > " + buildxMarker + "; fi",
+		"USER dev\nRUN set -e; " + isolatedPluginProbeConfig + "if docker buildx version >/dev/null 2>&1; then : > " + buildxMarker + "; fi",
 		"if docker compose version >/dev/null 2>&1; then : > " + composeMarker + "; fi",
 		"if [ -e " + buildxMarker + " ]; then \\\n      rm -f " + buildxMarker + ";",
 		"if [ -e " + composeMarker + " ]; then \\\n      rm -f " + composeMarker + ";",
@@ -1627,7 +1631,7 @@ func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 		"ln -s " + composeBinary + " " + pluginDir + "/docker-compose",
 		"pre-existing docker buildx plugin is not working: " + pluginDir + "/docker-buildx",
 		"pre-existing docker compose plugin is not working: " + pluginDir + "/docker-compose",
-		"USER dev\nRUN set -e; docker buildx version >/dev/null 2>&1 ||",
+		"USER dev\nRUN set -e; " + isolatedPluginProbeConfig + "docker buildx version >/dev/null 2>&1 ||",
 		"docker buildx plugin is unavailable after linking " + pluginDir + "/docker-buildx",
 		"docker compose plugin is unavailable after linking " + pluginDir + "/docker-compose",
 	} {
@@ -1642,9 +1646,12 @@ func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 	dockerCopy := strings.Index(final, "COPY --from="+dockerStageAlias)
 	buildxCopy := strings.Index(final, "COPY --from="+buildxStageAlias)
 	composeCopy := strings.Index(final, "COPY --from="+composeStageAlias)
-	initialProbeIdx := strings.Index(final, "USER dev\nRUN set -e; if docker buildx version")
+	initialProbeIdx := strings.Index(
+		final,
+		"USER dev\nRUN set -e; "+isolatedPluginProbeConfig+"if docker buildx version",
+	)
 	linkIdx := strings.Index(final, "if [ -e "+buildxMarker+" ]; then")
-	postProbeIdx := strings.Index(final, "USER dev\nRUN set -e; docker buildx version")
+	postProbeIdx := strings.Index(final, "USER dev\nRUN set -e; "+isolatedPluginProbeConfig+"docker buildx version")
 	adoptIdx := strings.Index(final, "> /etc/agents-sandbox/docker-source")
 	if dockerCopy < 0 || buildxCopy < 0 || composeCopy < 0 ||
 		initialProbeIdx < 0 || linkIdx < 0 || postProbeIdx < 0 || adoptIdx < 0 {
@@ -1689,8 +1696,8 @@ func TestRenderDockerfilePluginMergeBlockWithoutCompose(t *testing.T) {
 	final := finalStage(t, mustRender(t, a, nil, dockerOn))
 	for _, want := range []string{
 		"COPY --from=" + buildxStageAlias + " " + buildxBinary + " " + buildxBinary,
-		"USER dev\nRUN set -e; if docker buildx version >/dev/null 2>&1",
-		"USER dev\nRUN set -e; docker buildx version >/dev/null 2>&1 ||",
+		"USER dev\nRUN set -e; " + isolatedPluginProbeConfig + "if docker buildx version >/dev/null 2>&1",
+		"USER dev\nRUN set -e; " + isolatedPluginProbeConfig + "docker buildx version >/dev/null 2>&1 ||",
 		"ln -s " + buildxBinary + " " + pluginDir + "/docker-buildx",
 	} {
 		if !strings.Contains(final, want) {
@@ -1763,7 +1770,9 @@ func TestDockerPluginLinkBlockExact(t *testing.T) {
 	wantCompose := fmt.Sprintf(`USER root
 RUN set -e; install -d %[1]s; rm -f %[2]s %[3]s
 USER dev
-RUN set -e; if docker buildx version >/dev/null 2>&1; then : > %[2]s; fi; \
+RUN set -e; config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
+    export DOCKER_CONFIG="$config"; \
+    if docker buildx version >/dev/null 2>&1; then : > %[2]s; fi; \
     if docker compose version >/dev/null 2>&1; then : > %[3]s; fi
 USER root
 RUN set -e; \
@@ -1784,7 +1793,9 @@ RUN set -e; \
       ln -s %[5]s %[1]s/docker-compose; \
     fi
 USER dev
-RUN set -e; docker buildx version >/dev/null 2>&1 || \
+RUN set -e; config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
+    export DOCKER_CONFIG="$config"; \
+    docker buildx version >/dev/null 2>&1 || \
       { echo "error: docker buildx plugin is unavailable after linking %[1]s/docker-buildx" >&2; exit 1; }; \
     docker compose version >/dev/null 2>&1 || \
       { echo "error: docker compose plugin is unavailable after linking %[1]s/docker-compose" >&2; exit 1; }
@@ -1796,7 +1807,9 @@ RUN set -e; docker buildx version >/dev/null 2>&1 || \
 	wantDockerOnly := fmt.Sprintf(`USER root
 RUN set -e; install -d %[1]s; rm -f %[2]s
 USER dev
-RUN set -e; if docker buildx version >/dev/null 2>&1; then : > %[2]s; fi
+RUN set -e; config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
+    export DOCKER_CONFIG="$config"; \
+    if docker buildx version >/dev/null 2>&1; then : > %[2]s; fi
 USER root
 RUN set -e; \
     if [ -e %[2]s ]; then \
@@ -1808,7 +1821,9 @@ RUN set -e; \
       ln -s %[3]s %[1]s/docker-buildx; \
     fi
 USER dev
-RUN set -e; docker buildx version >/dev/null 2>&1 || \
+RUN set -e; config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
+    export DOCKER_CONFIG="$config"; \
+    docker buildx version >/dev/null 2>&1 || \
       { echo "error: docker buildx plugin is unavailable after linking %[1]s/docker-buildx" >&2; exit 1; }
 `, pluginDir, buildxMarker, buildxBinary)
 	if got := dockerPluginLinkBlock(false); got != wantDockerOnly {

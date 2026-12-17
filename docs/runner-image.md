@@ -219,7 +219,7 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
 - **`agents-sandbox-runner`** — `FROM agents-sandbox-base`, creates the `dev` user, runs your Dockerfile body **without**
   the tool trees available, then `COPY`s the tool trees in and links the bundled Docker plugins from their stable
   `/opt/agents-sandbox/staged-plugins` paths into Docker's plugin directory only when no working plugin is already
-  provided.
+  provided at the system plugin path.
 
 Each tool layer caches independently of the user body, the base, and each other. Editing the user body no longer re-runs
 the Node/Docker/agent installs, the same tool layers are reused across projects on one machine, and a base that already
@@ -284,7 +284,9 @@ base must meet these requirements:
   tool base, so docker adds no `curl` or `tar` requirement of its own, and an enabled Compose plugin adds no base
   prerequisite. A working buildx or Compose plugin your base or body already provides in
   `/usr/libexec/docker/cli-plugins` is kept instead of overwritten, including its target under `/opt/agents-sandbox/bin`;
-  working means the runtime user `dev` can execute it, since the plugin probes run as `dev`.
+  working means the runtime user `dev` can execute it, since the plugin probes run as `dev`. A plugin only in
+  `/home/dev/.docker/cli-plugins` does not count: the probes ignore the home plugin directory, because a retained home
+  volume would hide that base file at runtime.
 - **For the daemon agents (`opencode`, `opencode2`)**: the in-VM tool the launcher uses — `curl`. It reaches the daemon
   (the health probe, session and worktree calls, and notifications); the daemon is launched and stopped as a
   runtime-owned job, so no process-control tool is needed. `curl` is checked after your Dockerfile body runs, so it may
@@ -431,13 +433,16 @@ The plugins install from separate cached stages with their own pins (`BUILDX_VER
 `v5.8.1`), so changing the Docker version, bumping a plugin, or toggling Compose invalidates only its own stage. The
 bundled binaries live at their stable paths under `/opt/agents-sandbox/staged-plugins`, so a custom base's
 `/opt/agents-sandbox/bin/docker-buildx` or `/opt/agents-sandbox/bin/docker-compose` target is never touched. Plugin
-probes run as the runtime user `dev`, both before and after linking. A working plugin already provided by your base
-image or Dockerfile that `dev` can execute is left in place, including its plugin entry and target, and only the probe
-marker is removed; an existing entry at the plugin path that `dev` cannot execute (or that otherwise does not answer its
-version probe) fails the image build naming it instead of being overwritten. Otherwise the runner symlinks the plugin
-entry in `/usr/libexec/docker/cli-plugins` (which is where the Docker CLI discovers plugins, not `PATH`) directly to the
-bundled binary's stable path under `/opt/agents-sandbox/staged-plugins`, and fails the build if the linked plugin does
-not answer its post-link probe as `dev`.
+probes run as the runtime user `dev`, both before and after linking, with `DOCKER_CONFIG` pointing at a fresh empty
+temporary directory. That keeps the probes limited to the system plugin directories and ignores a plugin under
+`/home/dev/.docker/cli-plugins`, which a retained home volume would hide at runtime. A working plugin already provided
+at `/usr/libexec/docker/cli-plugins` by your base image or Dockerfile that `dev` can execute is left in place, including
+its plugin entry and target, and only the probe marker is removed; an existing entry at that plugin path that `dev`
+cannot execute (or that otherwise does not answer its version probe) fails the image build naming it instead of being
+overwritten. Otherwise the runner symlinks the plugin entry in `/usr/libexec/docker/cli-plugins` (which is where the
+Docker CLI discovers plugins, not `PATH`) directly to the bundled binary's stable path under
+`/opt/agents-sandbox/staged-plugins`, and fails the build if the linked system plugin does not answer its isolated
+post-link probe as `dev`.
 
 Building images inside the sandbox — `docker build`, `docker compose build`, or `docker compose up --build` — still runs
 in containers with their own root store, so HTTPS downloads in those builds need the

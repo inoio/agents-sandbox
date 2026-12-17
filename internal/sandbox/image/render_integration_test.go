@@ -1119,6 +1119,27 @@ func TestRenderDockerfileBaseProvidedDockerPlugins(t *testing.T) {
     ln -s ` + baseComposeTarget + ` ` + pluginDir + `/docker-compose
 `
 	brokenSetup := "RUN mkdir -p " + pluginDir + " && touch " + pluginDir + "/docker-buildx\n"
+	homeLocalSetup := `RUN mkdir -p /home/dev/.docker/cli-plugins && \
+    printf '%s\n' \
+      '#!/bin/sh' \
+      'if [ "$1" = docker-cli-plugin-metadata ]; then' \
+      'echo "{\"SchemaVersion\":\"0.1.0\",\"Vendor\":\"test\",\"Version\":\"1.0.0\"}"' \
+      'exit 0' \
+      'fi' \
+      'echo base-home-buildx' \
+      > /home/dev/.docker/cli-plugins/docker-buildx && \
+    chmod +x /home/dev/.docker/cli-plugins/docker-buildx && \
+    printf '%s\n' \
+      '#!/bin/sh' \
+      'if [ "$1" = docker-cli-plugin-metadata ]; then' \
+      'echo "{\"SchemaVersion\":\"0.1.0\",\"Vendor\":\"test\",\"Version\":\"1.0.0\"}"' \
+      'exit 0' \
+      'fi' \
+      'echo base-home-compose' \
+      > /home/dev/.docker/cli-plugins/docker-compose && \
+    chmod +x /home/dev/.docker/cli-plugins/docker-compose && \
+    chown -R dev:dev /home/dev/.docker
+`
 
 	t.Run("working plugins preserved", func(t *testing.T) {
 		t.Parallel()
@@ -1210,6 +1231,57 @@ func TestRenderDockerfileBaseProvidedDockerPlugins(t *testing.T) {
 					plugin.marker,
 				)
 			}
+		}
+	})
+
+	t.Run("home-local plugins do not suppress system links", func(t *testing.T) {
+		t.Parallel()
+		tag := "agents-sandbox/it-base-plugins-home-local"
+		t.Cleanup(func() { removeTestImage(tag) })
+
+		rendered := renderBytesVersion(t, a, version, baseWithPlugins(homeLocalSetup), composeOn)
+		buildDockerfileTagSetting(t, a, rendered, version, composeOn, tag)
+
+		for _, plugin := range []struct {
+			name   string
+			binary string
+			dest   string
+			home   string
+		}{
+			{"buildx", buildxBinary, pluginDir + "/docker-buildx", "/home/dev/.docker/cli-plugins/docker-buildx"},
+			{"compose", composeBinary, pluginDir + "/docker-compose", "/home/dev/.docker/cli-plugins/docker-compose"},
+		} {
+			requirePluginSymlink(t, tag, plugin.binary, plugin.dest)
+			requireRegularFile(t, tag, plugin.home)
+
+			out, err := dockerRunOutput(
+				t, tag, "sh", "-c",
+				`d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT; DOCKER_CONFIG="$d" docker "$1" version`,
+				"plugin", plugin.name,
+			)
+			if err != nil {
+				t.Fatalf("system %s plugin failed with an empty DOCKER_CONFIG: %v\n%s", plugin.name, err, out)
+			}
+			want := buildxVersion
+			if plugin.name == "compose" {
+				want = composeVersion
+			}
+			if !strings.Contains(out, want) {
+				t.Errorf(
+					"system %s plugin with an empty DOCKER_CONFIG = %q, want %s",
+					plugin.name,
+					out,
+					want,
+				)
+			}
+		}
+
+		out, err := dockerRunOutput(t, tag, "docker", "buildx", "version")
+		if err != nil {
+			t.Fatalf("home-local docker buildx failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, "base-home-buildx") {
+			t.Errorf("home-local docker buildx version = %q, want the base home-local plugin", out)
 		}
 	})
 

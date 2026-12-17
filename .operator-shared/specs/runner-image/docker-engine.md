@@ -122,15 +122,18 @@ a base-provided plugin symlink — is never touched. Each binary is copied once 
 path; the plugin entry is only a symlink to it, never a second copy. Docker discovers CLI plugins from the standard
 plugin directories, not `PATH`, so `dockerPluginLinkBlock` creates `/usr/libexec/docker/cli-plugins` as root and, for
 each enabled plugin, probes `docker buildx version` or `docker compose version` as the runtime user `dev` (no running
-daemon needed) before the root link step and again as `dev` after linking:
+daemon needed) before the root link step and again as `dev` after linking. Both probes run with `DOCKER_CONFIG` set to
+a fresh empty temporary directory (removed by an exit trap) and therefore ignore `/home/dev/.docker/cli-plugins`: a
+home-local plugin cannot suppress the system link, because a retained home volume would hide that base file at runtime.
 
-- if the initial `dev` probe succeeds, an existing base- or user-provided plugin that `dev` can execute wins: its plugin
-  entry and target are neither overwritten nor relinked, and only the probe marker is removed;
-- if it fails and the plugin path already holds an entry (including one only root can execute), the build fails naming
-  that path rather than replacing it;
+- if the initial isolated `dev` probe succeeds, an existing base-provided plugin at the system plugin path that `dev`
+  can execute wins: its plugin entry and target are neither overwritten nor relinked, and only the probe marker is
+  removed;
+- if it fails and the system plugin path already holds an entry (including one only root can execute), the build fails
+  naming that path rather than replacing it;
 - otherwise the root step creates the symlink from `/usr/libexec/docker/cli-plugins/docker-<name>` directly to the
-  bundled binary's stable path under `/opt/agents-sandbox/staged-plugins`, and fails the build if the post-link `dev`
-  probe still fails.
+  bundled binary's stable path under `/opt/agents-sandbox/staged-plugins`, and fails the build if the isolated
+  post-link `dev` probe still fails. The post-link probe validates the system plugin rather than a home-local plugin.
 
 Buildx uses its default `docker` driver and dockerd's embedded BuildKit over the daemon's `/grpc` and `/session`
 endpoints; Compose is a CLI plugin talking to the existing Docker API socket. No separate BuildKit container, daemon,

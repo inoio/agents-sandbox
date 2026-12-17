@@ -127,8 +127,9 @@ Resulting cache behaviour:
   binary keeps precedence). Node/npm live under `/opt/agents-sandbox`. The buildx and optional Compose plugin binaries
   are the exception to the `/opt/agents-sandbox/bin` location: they live at stable paths under
   `/opt/agents-sandbox/staged-plugins`, are copied there once, and when no working base- or user-provided plugin exists
-  are discovered through symlinks in `/usr/libexec/docker/cli-plugins` that point directly at those stable paths; their
-  stage, linking, and adoption contract is in [docker-engine.md](docker-engine.md).
+  at the system plugin path are discovered through symlinks in `/usr/libexec/docker/cli-plugins` that point directly at
+  those stable paths; probes isolate `DOCKER_CONFIG` so a home-local plugin does not suppress the link. Their stage,
+  linking, and adoption contract is in [docker-engine.md](docker-engine.md).
 - The image records its composed `PATH` in **`AGENTS_SANDBOX_IMAGE_PATH`** and installs
   **`/etc/profile.d/agents-sandbox-path.sh`**. The agent attach and the interactive shell run the `dev` account's login
   shell (resolved from `/etc/passwd`) with `-l`, and
