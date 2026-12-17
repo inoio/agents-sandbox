@@ -61,9 +61,59 @@ func TestRunAndShellHaveDockerFlags(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Find %q: %v", name, err)
 		}
-		if flag := foundCmd.Flags().Lookup(flagDocker); flag == nil {
-			t.Errorf("%s command must have --docker flag", name)
+		for _, flagName := range []string{flagDocker, flagDockerCompose} {
+			if flag := foundCmd.Flags().Lookup(flagName); flag == nil {
+				t.Errorf("%s command must have --%s flag", name, flagName)
+			}
 		}
+	}
+}
+
+// TestRunDockerFlagOverridesConfig pins the CLI path: the parsed --docker flag
+// wins over a config-file docker value and carries the explicit-source warning.
+func TestRunDockerFlagOverridesConfig(t *testing.T) {
+	initTestProjectDir(t)
+	stubFirstRunMenu(t)
+	captured := captureSessionRun(t)
+	root, _ := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{},
+		cmdRun, "--docker=false")
+	testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", map[string]any{"docker": true})
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	got := captured().Docker
+	if got.Enabled || !got.Explicit || got.Source != "flag" {
+		t.Errorf("RunOptions.Docker = %+v, want explicit flag off", got)
+	}
+	wantWarning := "docker: off (flag); overrides docker: on (config)"
+	if !slices.Equal(got.Warnings, []string{wantWarning}) {
+		t.Errorf("RunOptions.Docker.Warnings = %q, want %q", got.Warnings, []string{wantWarning})
+	}
+}
+
+// TestRunDockerComposeFlagOverridesEnv pins the Compose capability at the CLI
+// boundary: --docker-compose true beats AGENTS_SANDBOX_DOCKER=false and enables
+// both capabilities with the divergence warning.
+func TestRunDockerComposeFlagOverridesEnv(t *testing.T) {
+	initTestProjectDir(t)
+	stubFirstRunMenu(t)
+	t.Setenv("AGENTS_SANDBOX_DOCKER", "false")
+	captured := captureSessionRun(t)
+	root, _ := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{},
+		cmdRun, "--docker-compose")
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	got := captured().Docker
+	if !got.Enabled || !got.Explicit || got.Source != "flag" ||
+		!got.Compose || !got.ComposeExplicit || got.ComposeSource != "flag" {
+		t.Errorf("RunOptions.Docker = %+v, want flag-selected compose and docker", got)
+	}
+	wantWarning := "docker-compose: on (flag); overrides docker: off (env)"
+	if !slices.Equal(got.Warnings, []string{wantWarning}) {
+		t.Errorf("RunOptions.Docker.Warnings = %q, want %q", got.Warnings, []string{wantWarning})
 	}
 }
 

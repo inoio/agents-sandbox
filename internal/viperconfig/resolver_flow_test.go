@@ -314,6 +314,190 @@ func TestConfigDockerSourceWithoutDockerFlag(t *testing.T) {
 	}
 }
 
+// Config.ComposeSource reports the layer the resolved docker-compose value came
+// from, mirroring Config.DockerSource.
+func TestConfigComposeSource(t *testing.T) {
+	tests := []struct {
+		name      string
+		env       [][2]string
+		configYML string
+		flag      string
+		want      ComposeSource
+	}{
+		{name: "nothing set", want: ComposeSourceNone},
+		{
+			name:      "canonical config key",
+			configYML: "docker-compose: false\n",
+			want:      ComposeSourceConfig,
+		},
+		{
+			name: "canonical env",
+			env:  [][2]string{{"AGENTS_SANDBOX_DOCKER_COMPOSE", "true"}},
+			want: ComposeSourceEnv,
+		},
+		{
+			name: "canonical flag",
+			flag: KeyDockerCompose,
+			want: ComposeSourceFlag,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			for _, kv := range tt.env {
+				t.Setenv(kv[0], kv[1])
+			}
+			if tt.configYML != "" {
+				testutil.WriteFile(t, configpaths.Get().UserConfigDir(), "config.yaml", tt.configYML)
+			}
+			var cmd *cobra.Command
+			if tt.flag != "" {
+				cmd = &cobra.Command{Use: "root"}
+				cmd.Flags().Bool(tt.flag, false, "")
+				if err := cmd.Flags().Set(tt.flag, "true"); err != nil {
+					t.Fatalf("set %s: %v", tt.flag, err)
+				}
+			}
+
+			r, err := NewResolver(cmd, configpaths.Get(), "")
+			if err != nil {
+				t.Fatalf("NewResolver: %v", err)
+			}
+			if got := r.Config().ComposeSource(); got != tt.want {
+				t.Errorf("Config().ComposeSource() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+// Config.DockerSources snapshots every explicit layer's value, not only the
+// winning one, so later diagnostics can name the overridden sources. The config
+// layer carries the merged config-file value, unaffected by env or flag layers.
+func TestConfigDockerSourcesSnapshot(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", map[string]any{"docker": false})
+	t.Setenv("AGENTS_SANDBOX_DOCKER", "true")
+	cmd := &cobra.Command{Use: "root"}
+	cmd.Flags().Bool(KeyDocker, false, "")
+	if err := cmd.Flags().Set(KeyDocker, "true"); err != nil {
+		t.Fatalf("set %s: %v", KeyDocker, err)
+	}
+
+	r, err := NewResolver(cmd, configpaths.Get(), "")
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	want := []DockerSourceValue{
+		{Source: DockerSourceDockerFlag, Value: true},
+		{Source: DockerSourceDockerEnv, Value: true},
+		{Source: DockerSourceDockerConfig, Value: false},
+	}
+	if got := r.Config().DockerSources(); !slices.Equal(got, want) {
+		t.Errorf("Config().DockerSources() = %+v, want %+v", got, want)
+	}
+	if got := r.Config().DockerSource(); got != DockerSourceDockerFlag {
+		t.Errorf("Config().DockerSource() = %d, want flag", got)
+	}
+	if !r.Config().DockerExplicit() {
+		t.Error("Config().DockerExplicit() = false, want true")
+	}
+}
+
+// Config.ComposeSources snapshots every explicit docker-compose layer's value in
+// precedence order.
+func TestConfigComposeSourcesSnapshot(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", map[string]any{"docker-compose": true})
+	t.Setenv("AGENTS_SANDBOX_DOCKER_COMPOSE", "false")
+	cmd := &cobra.Command{Use: "root"}
+	cmd.Flags().Bool(KeyDockerCompose, false, "")
+	if err := cmd.Flags().Set(KeyDockerCompose, "true"); err != nil {
+		t.Fatalf("set %s: %v", KeyDockerCompose, err)
+	}
+
+	r, err := NewResolver(cmd, configpaths.Get(), "")
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	want := []ComposeSourceValue{
+		{Source: ComposeSourceFlag, Value: true},
+		{Source: ComposeSourceEnv, Value: false},
+		{Source: ComposeSourceConfig, Value: true},
+	}
+	if got := r.Config().ComposeSources(); !slices.Equal(got, want) {
+		t.Errorf("Config().ComposeSources() = %+v, want %+v", got, want)
+	}
+	if got := r.Config().ComposeSource(); got != ComposeSourceFlag {
+		t.Errorf("Config().ComposeSource() = %d, want flag", got)
+	}
+	if !r.Config().ComposeExplicit() {
+		t.Error("Config().ComposeExplicit() = false, want true")
+	}
+	if !r.Config().DockerCompose {
+		t.Error("Config().DockerCompose = false, want true from the winning flag")
+	}
+}
+
+// The docker-compose config key works with no env or flag, and an explicit
+// false is still an explicit source.
+func TestConfigComposeKeyFromFile(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value bool
+	}{
+		{name: "true", value: true},
+		{name: "false", value: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			testutil.WriteYAML(
+				t,
+				configpaths.Get().UserConfigDir(),
+				"config.yaml",
+				map[string]any{KeyDockerCompose: tc.value},
+			)
+
+			r, err := NewResolver(nil, configpaths.Get(), "")
+			if err != nil {
+				t.Fatalf("NewResolver: %v", err)
+			}
+			cfg := r.Config()
+			if cfg.DockerCompose != tc.value {
+				t.Errorf("DockerCompose = %v, want %v", cfg.DockerCompose, tc.value)
+			}
+			if !cfg.ComposeExplicit() || cfg.ComposeSource() != ComposeSourceConfig {
+				t.Errorf(
+					"compose explicit/source = %v/%d, want true/config",
+					cfg.ComposeExplicit(),
+					cfg.ComposeSource(),
+				)
+			}
+		})
+	}
+}
+
+// Config files merge into one config-layer value: the higher-precedence file's
+// value is what the snapshot records.
+func TestConfigDockerComposeMergedConfigFileSnapshot(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteYAML(t, cp.UserConfigDir(), "config.yaml", map[string]any{"docker-compose": false})
+	testutil.WriteYAML(t, cp.ProjectConfigDir(), "config.yaml", map[string]any{"docker-compose": true})
+
+	r, err := NewResolver(nil, configpaths.Get(), "")
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	want := []ComposeSourceValue{{Source: ComposeSourceConfig, Value: true}}
+	if got := r.Config().ComposeSources(); !slices.Equal(got, want) {
+		t.Errorf("Config().ComposeSources() = %+v, want %+v", got, want)
+	}
+	if !r.Config().DockerCompose {
+		t.Error("Config().DockerCompose = false, want true from the merged project config")
+	}
+}
+
 func TestResolverAgentsSandboxEnvPrefix(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()

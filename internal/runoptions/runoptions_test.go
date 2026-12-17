@@ -57,6 +57,22 @@ func registerRunFlags(cmd *cobra.Command) {
 	cmd.Flags().String(FlagDiskSize, "", "disk-size")
 	cmd.Flags().String(FlagWorkspaceQuota, "16G", "workspace-quota")
 	cmd.Flags().Bool("docker", false, "docker")
+	cmd.Flags().Bool("docker-compose", false, "docker-compose")
+}
+
+// assertDockerSetting compares every resolved field; DockerSetting holds a
+// warnings slice, so it is no longer comparable with ==.
+func assertDockerSetting(t *testing.T, got, want options.DockerSetting) {
+	t.Helper()
+	if got.Enabled != want.Enabled ||
+		got.Explicit != want.Explicit ||
+		got.Source != want.Source ||
+		got.Compose != want.Compose ||
+		got.ComposeExplicit != want.ComposeExplicit ||
+		got.ComposeSource != want.ComposeSource ||
+		!slices.Equal(got.Warnings, want.Warnings) {
+		t.Errorf("DockerSetting = %+v, want %+v", got, want)
+	}
 }
 
 // newRunCommand builds a "run"-style command (no --root flag).
@@ -912,9 +928,11 @@ func TestResolveDockerSettingFromConfigExplicitOff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if want := (options.DockerSetting{Enabled: false, Explicit: true}); opts.Docker != want {
-		t.Errorf("opts.Docker = %+v, want %+v", opts.Docker, want)
-	}
+	assertDockerSetting(t, opts.Docker, options.DockerSetting{
+		Enabled:  false,
+		Explicit: true,
+		Source:   "config",
+	})
 }
 
 func TestBuildAgentVersionFlag(t *testing.T) {
@@ -2096,9 +2114,7 @@ func TestBuildPropagatesConfigResourceLimits(t *testing.T) {
 func TestResolveDockerSettingWithoutDockerFlag(t *testing.T) {
 	got := ResolveDockerSetting(&cobra.Command{Use: "run"}, nil)
 
-	if got != (options.DockerSetting{}) {
-		t.Errorf("ResolveDockerSetting = %+v; want the zero setting", got)
-	}
+	assertDockerSetting(t, got, options.DockerSetting{})
 }
 
 func TestBuildDockerSettingFromFlagsWithoutConfig(t *testing.T) {
@@ -2110,9 +2126,307 @@ func TestBuildDockerSettingFromFlagsWithoutConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if !opts.Docker.Enabled || !opts.Docker.Explicit {
-		t.Errorf("got %+v, want enabled and explicit from --docker with nil config", opts.Docker)
+	assertDockerSetting(t, opts.Docker, options.DockerSetting{
+		Enabled:  true,
+		Explicit: true,
+		Source:   "flag",
+	})
+}
+
+// ResolveDockerSetting fills the combined Docker + Compose fields and emits a
+// deterministic warning for every explicit-source disagreement. Precedence is
+// flag > env > config per capability, Compose true always implies Docker true,
+// and explicit Compose true overrides explicit Docker false.
+func TestResolveDockerSettingSourcesAndWarnings(t *testing.T) {
+	cases := []struct {
+		name   string
+		flags  map[string]string
+		env    map[string]string
+		config map[string]any
+		want   options.DockerSetting
+	}{
+		{
+			name: "no source",
+			want: options.DockerSetting{},
+		},
+		{
+			name:   "config key enables compose and implies docker",
+			config: map[string]any{viperconfig.KeyDockerCompose: true},
+			want: options.DockerSetting{
+				Enabled:         true,
+				Explicit:        true,
+				Source:          "config",
+				Compose:         true,
+				ComposeExplicit: true,
+				ComposeSource:   "config",
+			},
+		},
+		{
+			name: "compose env enables compose and implies docker",
+			env:  map[string]string{"AGENTS_SANDBOX_DOCKER_COMPOSE": "true"},
+			want: options.DockerSetting{
+				Enabled:         true,
+				Explicit:        true,
+				Source:          "env",
+				Compose:         true,
+				ComposeExplicit: true,
+				ComposeSource:   "env",
+			},
+		},
+		{
+			name:  "compose flag enables compose and implies docker",
+			flags: map[string]string{viperconfig.KeyDockerCompose: "true"},
+			want: options.DockerSetting{
+				Enabled:         true,
+				Explicit:        true,
+				Source:          "flag",
+				Compose:         true,
+				ComposeExplicit: true,
+				ComposeSource:   "flag",
+			},
+		},
+		{
+			name:   "config compose false is explicit off without touching docker",
+			config: map[string]any{viperconfig.KeyDockerCompose: false},
+			want: options.DockerSetting{
+				ComposeExplicit: true,
+				ComposeSource:   "config",
+			},
+		},
+		{
+			name:   "compose flag overrides docker config false",
+			flags:  map[string]string{viperconfig.KeyDockerCompose: "true"},
+			config: map[string]any{viperconfig.KeyDocker: false},
+			want: options.DockerSetting{
+				Enabled:         true,
+				Explicit:        true,
+				Source:          "flag",
+				Compose:         true,
+				ComposeExplicit: true,
+				ComposeSource:   "flag",
+				Warnings:        []string{"docker-compose: on (flag); overrides docker: off (config)"},
+			},
+		},
+		{
+			name:   "compose config true overrides docker flag false",
+			flags:  map[string]string{viperconfig.KeyDocker: "false"},
+			config: map[string]any{viperconfig.KeyDockerCompose: true},
+			want: options.DockerSetting{
+				Enabled:         true,
+				Explicit:        true,
+				Source:          "config",
+				Compose:         true,
+				ComposeExplicit: true,
+				ComposeSource:   "config",
+				Warnings:        []string{"docker-compose: on (config); overrides docker: off (flag)"},
+			},
+		},
+		{
+			name:  "docker flag overrides docker env",
+			flags: map[string]string{viperconfig.KeyDocker: "true"},
+			env:   map[string]string{"AGENTS_SANDBOX_DOCKER": "false"},
+			want: options.DockerSetting{
+				Enabled:  true,
+				Explicit: true,
+				Source:   "flag",
+				Warnings: []string{"docker: on (flag); overrides docker: off (env)"},
+			},
+		},
+		{
+			name:   "docker flag overrides docker config",
+			flags:  map[string]string{viperconfig.KeyDocker: "false"},
+			config: map[string]any{viperconfig.KeyDocker: true},
+			want: options.DockerSetting{
+				Explicit: true,
+				Source:   "flag",
+				Warnings: []string{"docker: off (flag); overrides docker: on (config)"},
+			},
+		},
+		{
+			name:   "docker env overrides docker config",
+			env:    map[string]string{"AGENTS_SANDBOX_DOCKER": "true"},
+			config: map[string]any{viperconfig.KeyDocker: false},
+			want: options.DockerSetting{
+				Enabled:  true,
+				Explicit: true,
+				Source:   "env",
+				Warnings: []string{"docker: on (env); overrides docker: off (config)"},
+			},
+		},
+		{
+			name:   "agreeing lower docker source emits no warning",
+			flags:  map[string]string{viperconfig.KeyDocker: "true"},
+			env:    map[string]string{"AGENTS_SANDBOX_DOCKER": "true"},
+			config: map[string]any{viperconfig.KeyDocker: false},
+			want: options.DockerSetting{
+				Enabled:  true,
+				Explicit: true,
+				Source:   "flag",
+				Warnings: []string{"docker: on (flag); overrides docker: off (config)"},
+			},
+		},
+		{
+			name:   "two lower differing docker sources warn in precedence order",
+			flags:  map[string]string{viperconfig.KeyDocker: "true"},
+			env:    map[string]string{"AGENTS_SANDBOX_DOCKER": "false"},
+			config: map[string]any{viperconfig.KeyDocker: false},
+			want: options.DockerSetting{
+				Enabled:  true,
+				Explicit: true,
+				Source:   "flag",
+				Warnings: []string{
+					"docker: on (flag); overrides docker: off (env)",
+					"docker: on (flag); overrides docker: off (config)",
+				},
+			},
+		},
+		{
+			name:   "compose flag overrides compose config and implies docker",
+			flags:  map[string]string{viperconfig.KeyDockerCompose: "true"},
+			config: map[string]any{viperconfig.KeyDockerCompose: false},
+			want: options.DockerSetting{
+				Enabled:         true,
+				Explicit:        true,
+				Source:          "flag",
+				Compose:         true,
+				ComposeExplicit: true,
+				ComposeSource:   "flag",
+				Warnings: []string{
+					"docker-compose: on (flag); overrides docker-compose: off (config)",
+				},
+			},
+		},
+		{
+			name:   "compose flag false overrides compose config true",
+			flags:  map[string]string{viperconfig.KeyDockerCompose: "false"},
+			config: map[string]any{viperconfig.KeyDockerCompose: true},
+			want: options.DockerSetting{
+				ComposeExplicit: true,
+				ComposeSource:   "flag",
+				Warnings: []string{
+					"docker-compose: off (flag); overrides docker-compose: on (config)",
+				},
+			},
+		},
+		{
+			name:   "compose env overrides compose config",
+			env:    map[string]string{"AGENTS_SANDBOX_DOCKER_COMPOSE": "true"},
+			config: map[string]any{viperconfig.KeyDockerCompose: false},
+			want: options.DockerSetting{
+				Enabled:         true,
+				Explicit:        true,
+				Source:          "env",
+				Compose:         true,
+				ComposeExplicit: true,
+				ComposeSource:   "env",
+				Warnings: []string{
+					"docker-compose: on (env); overrides docker-compose: off (config)",
+				},
+			},
+		},
+		{
+			name:   "compose conflict warning precedes cross-capability override warning",
+			flags:  map[string]string{viperconfig.KeyDockerCompose: "true"},
+			config: map[string]any{viperconfig.KeyDocker: false, viperconfig.KeyDockerCompose: false},
+			want: options.DockerSetting{
+				Enabled:         true,
+				Explicit:        true,
+				Source:          "flag",
+				Compose:         true,
+				ComposeExplicit: true,
+				ComposeSource:   "flag",
+				Warnings: []string{
+					"docker-compose: on (flag); overrides docker-compose: off (config)",
+					"docker-compose: on (flag); overrides docker: off (config)",
+				},
+			},
+		},
+		{
+			name:   "agreeing docker sources emit no warning",
+			flags:  map[string]string{viperconfig.KeyDocker: "true"},
+			env:    map[string]string{"AGENTS_SANDBOX_DOCKER": "true"},
+			config: map[string]any{viperconfig.KeyDocker: true},
+			want: options.DockerSetting{
+				Enabled:  true,
+				Explicit: true,
+				Source:   "flag",
+			},
+		},
+		{
+			name:  "docker and compose both on agree",
+			flags: map[string]string{viperconfig.KeyDocker: "true", viperconfig.KeyDockerCompose: "true"},
+			want: options.DockerSetting{
+				Enabled:         true,
+				Explicit:        true,
+				Source:          "flag",
+				Compose:         true,
+				ComposeExplicit: true,
+				ComposeSource:   "flag",
+			},
+		},
+		{
+			name:   "compose off does not conflict with docker on",
+			flags:  map[string]string{viperconfig.KeyDocker: "true"},
+			config: map[string]any{viperconfig.KeyDockerCompose: false},
+			want: options.DockerSetting{
+				Enabled:         true,
+				Explicit:        true,
+				Source:          "flag",
+				ComposeExplicit: true,
+				ComposeSource:   "config",
+			},
+		},
 	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			for name, value := range tc.env {
+				t.Setenv(name, value)
+			}
+			if tc.config != nil {
+				testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", tc.config)
+			}
+			cmd := newRunCommand()
+			for name, value := range tc.flags {
+				if err := cmd.Flags().Set(name, value); err != nil {
+					t.Fatalf("set --%s: %v", name, err)
+				}
+			}
+			r := mustResolver(t, cmd)
+			got := ResolveDockerSetting(cmd, r.Config())
+			assertDockerSetting(t, got, tc.want)
+		})
+	}
+}
+
+// A flag-only ResolveDockerSetting (nil config) resolves --docker-compose too,
+// with the Compose-implies-Docker implication applied.
+func TestResolveDockerSettingFlagOnlyCompose(t *testing.T) {
+	cmd := newRunCommand()
+	if err := cmd.Flags().Set(viperconfig.KeyDockerCompose, "true"); err != nil {
+		t.Fatal(err)
+	}
+	got := ResolveDockerSetting(cmd, nil)
+	assertDockerSetting(t, got, options.DockerSetting{
+		Enabled:         true,
+		Explicit:        true,
+		Source:          "flag",
+		Compose:         true,
+		ComposeExplicit: true,
+		ComposeSource:   "flag",
+	})
+}
+
+// A literal Config (NewResolverWithConfig) has no source metadata: its values
+// still reach the setting non-explicitly, with empty source labels.
+func TestResolveDockerSettingLiteralConfig(t *testing.T) {
+	r := viperconfig.NewResolverWithConfig(viperconfig.Config{Docker: true, DockerCompose: true})
+	got := ResolveDockerSetting(newRunCommand(), r.Config())
+	assertDockerSetting(t, got, options.DockerSetting{
+		Enabled: true,
+		Compose: true,
+	})
 }
 
 // A config-provided agent name wins over the flag default.

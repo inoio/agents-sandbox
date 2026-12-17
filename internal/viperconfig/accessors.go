@@ -25,7 +25,15 @@ func (r *Resolver) Slug() string {
 // same precedence. Both docker reads live on Config, which Resolver.Config
 // exposes: a Resolver wrapper for the same value would be test-only, and the
 // resolver's any-typed context value hides that from the dead-code gate.
-func (c Config) DockerSource() DockerSource { return c.dockerSource }
+func (c Config) DockerSource() DockerSource {
+	return EffectiveDockerSource(c.dockerSources...).Source
+}
+
+// DockerSources returns a copy of every explicit docker source layer captured
+// at resolution time, highest precedence first.
+func (c Config) DockerSources() []DockerSourceValue {
+	return slices.Clone(c.dockerSources)
+}
 
 // LearnModeEnabled reports whether the experimental learn mode is switched on.
 // A nil or zero config is off.
@@ -35,7 +43,7 @@ func (c *Config) LearnModeEnabled() bool {
 
 // DockerExplicit reports whether the config's docker value came from an
 // explicit source, so it overrides any project-Dockerfile content signal.
-func (c Config) DockerExplicit() bool { return c.dockerSource != DockerSourceNone }
+func (c Config) DockerExplicit() bool { return len(c.dockerSources) > 0 }
 
 func (r *Resolver) Yes() bool { return r.cfg.Yes }
 
@@ -67,6 +75,8 @@ func (r *Resolver) Config() *Config {
 // shares no mutable state with the original.
 func (c Config) clone() *Config {
 	out := c
+	out.dockerSources = slices.Clone(c.dockerSources)
+	out.composeSources = slices.Clone(c.composeSources)
 	out.Ports = slices.Clone(c.Ports)
 	out.Network.Profiles = slices.Clone(c.Network.Profiles)
 	out.Network.EgressAllow = slices.Clone(c.Network.EgressAllow)

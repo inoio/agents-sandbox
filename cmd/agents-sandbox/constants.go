@@ -78,6 +78,7 @@ const (
 	flagOpenLinks          = runoptions.FlagOpenLinks
 	flagNestedVirt         = runoptions.FlagNestedVirt
 	flagDocker             = "docker"
+	flagDockerCompose      = "docker-compose"
 	flagAgentVersion       = "agent-version"
 	flagChannel            = "channel"
 	flagLabel              = "label"

@@ -164,7 +164,7 @@ func TestConfigBindKeysGoldenSet(t *testing.T) {
 		keyAutoPruneAge, keyManualPruneAge,
 		"memory", "tmp-size", "disk-size", "workspace-quota",
 		keyYes, "log-level", keyQuiet,
-		keyAgent, KeyDocker, keyCPUs,
+		keyAgent, KeyDocker, KeyDockerCompose, keyCPUs,
 		keyProvisionHostConfig, KeyOpenLinks,
 		keyAutoStopOnActiveSessions, keyAutoStopTimeout, keyAutoStopMaxSessionRetries,
 		keyMaxLifetime,
@@ -217,7 +217,7 @@ func TestEnvKeysCoverEveryEnvironmentVariable(t *testing.T) {
 func TestConfigBindKeysCoverTheConfigBackedFlags(t *testing.T) {
 	for _, key := range []string{
 		keyCPUs, "memory", "tmp-size", "disk-size", "workspace-quota",
-		keyYes, keyQuiet, "log-level", keyAgent, KeyDocker, KeyOpenLinks,
+		keyYes, keyQuiet, "log-level", keyAgent, KeyDocker, KeyDockerCompose, KeyOpenLinks,
 		keyDockerReadyTimeout, keyDaemonReadyTimeout,
 	} {
 		if !slices.Contains(configBindKeys, key) {

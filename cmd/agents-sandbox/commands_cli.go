@@ -715,9 +715,11 @@ func registerSharedRunShellFlags(cmd *cobra.Command) {
 	registerDockerFlags(cmd)
 }
 
-// registerDockerFlags registers the --docker flag on cmd.
+// registerDockerFlags registers the --docker and --docker-compose flags on cmd.
 func registerDockerFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool(flagDocker, false, "Bake the Docker engine into the runner image")
+	cmd.Flags().
+		Bool(flagDockerCompose, false, "Install the Docker Compose plugin (implies Docker)")
 }
 
 func buildStopCmd(ui termio.UI) *cobra.Command {

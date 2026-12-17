@@ -148,6 +148,9 @@ func TestBuildCommandHasDockerFlags(t *testing.T) {
 	if flag := foundCmd.Flags().Lookup(flagDocker); flag == nil {
 		t.Error("build command must have --docker flag")
 	}
+	if flag := foundCmd.Flags().Lookup(flagDockerCompose); flag == nil {
+		t.Error("build command must have --docker-compose flag")
+	}
 }
 
 func TestBuildCommandHasAgentVersionFlag(t *testing.T) {
@@ -415,6 +418,24 @@ func TestBuildDockerfileCommand(t *testing.T) {
 		)
 
 		t.Run(
+			fmt.Sprintf("%s --docker-compose adds the docker stage", strings.Join(commands, " ")),
+			func(t *testing.T) {
+				cmd, ui := setupCommandFixtures(t, append(commands, "--docker-compose")...)
+
+				if err := cmd.Execute(); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+
+				out := ui.StdOutBuffer.String()
+				for _, want := range []string{"agents-sandbox-docker", "DOCKER_VERSION"} {
+					if !strings.Contains(out, want) {
+						t.Errorf("dockerfile output with --docker-compose missing %q; got:\n%s", want, out)
+					}
+				}
+			},
+		)
+
+		t.Run(
 			fmt.Sprintf("%s does not invoke docker", strings.Join(commands, " ")),
 			func(t *testing.T) {
 				cmd, ui := setupCommandFixtures(t, commands...)
@@ -439,6 +460,9 @@ func TestBuildDockerfileCommandHasDockerFlags(t *testing.T) {
 	}
 	if flag := foundCmd.Flags().Lookup(flagDocker); flag == nil {
 		t.Error("build dockerfile command must have --docker flag")
+	}
+	if flag := foundCmd.Flags().Lookup(flagDockerCompose); flag == nil {
+		t.Error("build dockerfile command must have --docker-compose flag")
 	}
 	if flag := foundCmd.Flags().Lookup(flagAgent); flag == nil {
 		t.Error("build dockerfile command must have --agent flag")
@@ -496,14 +520,66 @@ func TestResolveBuildDockerSetting(t *testing.T) {
 		{
 			name:  "--docker",
 			flags: map[string]string{flagDocker: "true"},
-			want:  options.DockerSetting{Enabled: true, Explicit: true},
+			want:  options.DockerSetting{Enabled: true, Explicit: true, Source: "flag"},
 		},
 		{
 			name:   "config on",
 			config: map[string]any{"docker": true},
-			want:   options.DockerSetting{Enabled: true, Explicit: true},
+			want:   options.DockerSetting{Enabled: true, Explicit: true, Source: "config"},
 		},
-		{name: "config off", config: map[string]any{"docker": false}, want: options.DockerSetting{Explicit: true}},
+		{
+			name:   "config off",
+			config: map[string]any{"docker": false},
+			want:   options.DockerSetting{Explicit: true, Source: "config"},
+		},
+		{
+			name:  "--docker-compose",
+			flags: map[string]string{flagDockerCompose: "true"},
+			want: options.DockerSetting{
+				Enabled:         true,
+				Explicit:        true,
+				Source:          "flag",
+				Compose:         true,
+				ComposeExplicit: true,
+				ComposeSource:   "flag",
+			},
+		},
+		{
+			name:   "config docker-compose on",
+			config: map[string]any{"docker-compose": true},
+			want: options.DockerSetting{
+				Enabled:         true,
+				Explicit:        true,
+				Source:          "config",
+				Compose:         true,
+				ComposeExplicit: true,
+				ComposeSource:   "config",
+			},
+		},
+		{
+			name:   "docker flag overrides config",
+			flags:  map[string]string{flagDocker: "false"},
+			config: map[string]any{"docker": true},
+			want: options.DockerSetting{
+				Explicit: true,
+				Source:   "flag",
+				Warnings: []string{"docker: off (flag); overrides docker: on (config)"},
+			},
+		},
+		{
+			name:   "compose flag overrides docker config off",
+			flags:  map[string]string{flagDockerCompose: "true"},
+			config: map[string]any{"docker": false},
+			want: options.DockerSetting{
+				Enabled:         true,
+				Explicit:        true,
+				Source:          "flag",
+				Compose:         true,
+				ComposeExplicit: true,
+				ComposeSource:   "flag",
+				Warnings:        []string{"docker-compose: on (flag); overrides docker: off (config)"},
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -516,10 +592,19 @@ func TestResolveBuildDockerSetting(t *testing.T) {
 			}
 			if tc.config != nil {
 				testutil.WriteYAML(t, configpaths.Get().UserConfigDir(), "config.yaml", tc.config)
-				cmd.SetContext(context.WithValue(context.Background(), (*launcherConfigKey)(nil), mustResolver(t, cmd)))
 			}
+			// Always install a resolver: it is what snapshots the config, env,
+			// and flag source layers that ResolveDockerSetting compares.
+			cmd.SetContext(context.WithValue(context.Background(), (*launcherConfigKey)(nil), mustResolver(t, cmd)))
 
-			if got := resolveBuildDockerSetting(cmd); got != tc.want {
+			got := resolveBuildDockerSetting(cmd)
+			if got.Enabled != tc.want.Enabled ||
+				got.Explicit != tc.want.Explicit ||
+				got.Source != tc.want.Source ||
+				got.Compose != tc.want.Compose ||
+				got.ComposeExplicit != tc.want.ComposeExplicit ||
+				got.ComposeSource != tc.want.ComposeSource ||
+				!slices.Equal(got.Warnings, tc.want.Warnings) {
 				t.Errorf("resolveBuildDockerSetting = %+v, want %+v", got, tc.want)
 			}
 		})

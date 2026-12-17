@@ -93,6 +93,19 @@ func TestExecuteFailsOnRemovedLegacyEnvVars(t *testing.T) {
 
 // TestExecuteSilencesUsageAndErrors pins that execute suppresses cobra's own
 // usage and error printing so main() is the sole reporter.
+// TestExecuteAcceptsDockerComposeEnv pins that the new docker-compose
+// environment variable resolves at the CLI boundary and is not mistaken for a
+// removed legacy variable.
+func TestExecuteAcceptsDockerComposeEnv(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_DOCKER_COMPOSE", "true")
+	ui := &termiotest.Mock{}
+
+	if err := execute([]string{"version"}, ui); err != nil {
+		t.Fatalf("execute version with AGENTS_SANDBOX_DOCKER_COMPOSE: %v", err)
+	}
+}
+
 func TestExecuteSilencesUsageAndErrors(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
