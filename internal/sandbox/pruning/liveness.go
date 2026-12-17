@@ -2,6 +2,7 @@ package pruning
 
 import (
 	"context"
+	"maps"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -82,6 +83,24 @@ func buildPruneState(ctx context.Context, age time.Duration, retain ...state.Key
 func (pruneState PruneState) retires(key state.Key) bool {
 	_, retired := pruneState.ToPrune[key]
 	return retired
+}
+
+// keeping returns the state retaining the leftInPlace VMs as well: stale
+// project VMs the sandbox phase did not remove. Their keys are retained, which
+// covers a survivor under the same name that uses another image than the listed
+// VM, and the listed VMs count as kept, which covers a reference that names no
+// agent. The sets are copied, so the snapshot this was derived from is unchanged.
+func (pruneState PruneState) keeping(leftInPlace map[state.Key]msb.SandboxHandle) PruneState {
+	result := pruneState
+	result.ToKeep = make(map[state.Key]msb.SandboxHandle)
+	maps.Copy(result.ToKeep, pruneState.ToKeep)
+	maps.Copy(result.ToKeep, leftInPlace)
+	result.RetainKeys = make(map[state.Key]struct{})
+	maps.Copy(result.RetainKeys, pruneState.RetainKeys)
+	for key := range leftInPlace {
+		result.RetainKeys[key] = struct{}{}
+	}
+	return result
 }
 
 // keepsVolume reports whether key's home volume survives this pass: a key with a

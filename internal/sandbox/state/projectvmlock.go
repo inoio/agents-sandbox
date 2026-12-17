@@ -50,6 +50,28 @@ func AcquireProjectVMLock(k Key) (func(), error) {
 	return hostlock.AcquireExclusive(dir, ProjectVMLockName)
 }
 
+// AcquireProjectVMLockShared takes the project-VM lock shared, blocking while a
+// creation or a prune holds it exclusively. vm.EnsureProjectVM holds it while it
+// connects to or starts an existing VM: starters do not serialize on each other,
+// but a prune cannot destroy the VM while one is starting it. Like
+// AcquireProjectVMLock it bypasses the same-process registry.
+func AcquireProjectVMLockShared(k Key) (func(), error) {
+	dir := ProjectVMLockDir(k)
+	if err := requireAbsoluteStatePath(dir); err != nil {
+		return nil, err
+	}
+	return hostlock.AcquireShared(dir, ProjectVMLockName)
+}
+
+// TryProjectVMLock takes the project-VM lock exclusively without waiting, for a
+// prune that destroys the VM: ok=false with a nil release means a creation or a
+// starter holds it, and the caller skips the VM rather than queueing behind it.
+//
+//nolint:nonamedreturns // the documented (release, ok, err) signature is the contract
+func TryProjectVMLock(k Key) (release func(), ok bool, err error) {
+	return lockProjectVM(k, false)
+}
+
 // lockProjectVM takes the per-(slug, agent) advisory lock that serializes the
 // project VM's creation and destruction, so two launchers cannot build or tear
 // down the same VM at once. The flock auto-releases on process exit, so a

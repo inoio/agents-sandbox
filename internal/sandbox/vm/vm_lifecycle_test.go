@@ -175,11 +175,13 @@ func TestAcquireProjectVMLockRejectsARelativeStateRoot(t *testing.T) {
 	}
 }
 
-// lockRecorder is a project-VM lock seam that records whether it is held.
-type lockRecorder struct{ held bool }
+// lockRecorder is a project-VM lock seam that records whether it is held and
+// whether it was ever acquired.
+type lockRecorder struct{ held, acquired bool }
 
 func (l *lockRecorder) acquire(options.ProjectVMKey) (func(), error) {
 	l.held = true
+	l.acquired = true
 	return func() { l.held = false }, nil
 }
 
@@ -203,7 +205,7 @@ func missingVMCreation(t *testing.T, client *msbtest.MockMsbClient, ui *termiote
 		RepoPath:     "/workspace",
 		Key:          testVMKey(),
 		RepoSlug:     testVMKey().Slug,
-		Seams:        options.Seams{ProjectVMLock: noProjectVMLock},
+		Seams:        options.Seams{ProjectVMLock: noProjectVMLock, ProjectVMStartLock: noProjectVMLock},
 		UI:           ui,
 	}
 }
@@ -722,7 +724,7 @@ func TestEnsureProjectVMResolvesAnExistingVM(t *testing.T) {
 					RepoPath:   "/workspace",
 					Key:        testVMKey(),
 					RepoSlug:   testVMKey().Slug,
-					Seams:      options.Seams{ProjectVMLock: noProjectVMLock},
+					Seams:      options.Seams{ProjectVMLock: noProjectVMLock, ProjectVMStartLock: noProjectVMLock},
 					UI:         &ui,
 				}
 				want := &msbtest.MockSandbox{Name_: existingVMName}
@@ -1416,5 +1418,183 @@ func TestBootMemoryMiBKeepsTheConfiguredMemoryOnAnUnknownHost(t *testing.T) {
 	}
 	if len(ui.WarnCalls) != 0 {
 		t.Errorf("warnings %q, want none for an unknown host maximum", ui.WarnCalls)
+	}
+}
+
+// TestProjectVMStartLockSeamResolution pins the start lock's seam contract: a
+// nil options.Seams.ProjectVMStartLock uses the production shared lock
+// (acquireProjectVMStartLock), while a set field is called with the mapped key.
+func TestProjectVMStartLockSeamResolution(t *testing.T) {
+	orig := acquireProjectVMStartLock
+	t.Cleanup(func() { acquireProjectVMStartLock = orig })
+
+	defaultErr := errors.New("production default start lock")
+	acquireProjectVMStartLock = func(state.Key) (func(), error) { return nil, defaultErr }
+	if _, err := projectVMStartLock(options.Seams{})(testVMKey()); !errors.Is(err, defaultErr) {
+		t.Errorf("nil seam start lock error = %v, want the production default %v", err, defaultErr)
+	}
+
+	seamErr := errors.New("injected start lock")
+	var gotKey options.ProjectVMKey
+	seam := func(k options.ProjectVMKey) (func(), error) { gotKey = k; return nil, seamErr }
+	if _, err := projectVMStartLock(options.Seams{ProjectVMStartLock: seam})(testVMKey()); !errors.Is(err, seamErr) {
+		t.Errorf("set seam start lock error = %v, want %v", err, seamErr)
+	}
+	if wantKey := (options.ProjectVMKey{Slug: "testproj", Agent: "opencode"}); gotKey != wantKey {
+		t.Errorf("seam key = %+v, want %+v", gotKey, wantKey)
+	}
+}
+
+// TestEnsureProjectVMStartsAnExistingVMUnderTheStartLock pins the fast path to
+// the shared start lock: connect-or-start runs while it is held, so a prune
+// cannot destroy the VM mid-start, and the lock is released afterwards. The
+// creation lock is not taken.
+func TestEnsureProjectVMStartsAnExistingVMUnderTheStartLock(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	startLock := &lockRecorder{}
+	creationLock := &lockRecorder{}
+	want := &msbtest.MockSandbox{Name_: existingVMName}
+	existing := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		Status_: msb.SandboxStatusStopped,
+		ConnectOrStartFn: func(context.Context) (msb.Sandbox, bool, error) {
+			if !startLock.held {
+				t.Error("connect-or-start ran outside the start lock")
+			}
+			return want, true, nil
+		},
+	}
+	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
+	creation.Existing = existing
+	creation.Seams.ProjectVMLock = creationLock.acquire
+	creation.Seams.ProjectVMStartLock = startLock.acquire
+
+	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	if err != nil {
+		t.Fatalf("EnsureProjectVM: %v", err)
+	}
+	if sb != want || boot != VMBootStarted {
+		t.Errorf("EnsureProjectVM = %v, %v; want the started VM", sb, boot)
+	}
+	if startLock.held {
+		t.Error("the start lock is still held after EnsureProjectVM returned")
+	}
+	if creationLock.acquired {
+		t.Error("the fast path took the creation lock")
+	}
+}
+
+// TestEnsureProjectVMStartLockFailureLeavesTheVMAlone pins a failed start-lock
+// acquire: it is reported with its cause and the VM is not touched.
+func TestEnsureProjectVMStartLockFailureLeavesTheVMAlone(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	cause := errors.New("start lock failed")
+	touched := false
+	existing := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		Status_: msb.SandboxStatusStopped,
+		ConnectOrStartFn: func(context.Context) (msb.Sandbox, bool, error) {
+			touched = true
+			return nil, false, nil
+		},
+	}
+	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
+	creation.Existing = existing
+	creation.Seams.ProjectVMStartLock = func(options.ProjectVMKey) (func(), error) { return nil, cause }
+
+	sb, _, err := EnsureProjectVM(context.Background(), creation)
+	if !errors.Is(err, cause) || sb != nil {
+		t.Fatalf("EnsureProjectVM = %v, %v; want the start-lock failure and no sandbox", sb, err)
+	}
+	if !strings.Contains(err.Error(), "acquire project VM start lock") {
+		t.Errorf("error = %v, want it to name the start lock", err)
+	}
+	if touched {
+		t.Error("connect-or-start ran after the start lock failed")
+	}
+	if len(ui.SpinnerStopErrors) != 1 {
+		t.Errorf("spinner stop errors = %v, want the lookup spinner stopped with the failure", ui.SpinnerStopErrors)
+	}
+}
+
+// TestEnsureProjectVMRecheckDoesNotTakeTheStartLock pins the post-lock
+// re-check: it already holds the creation lock exclusively, so taking the
+// shared start lock on another file description would wait on itself forever.
+func TestEnsureProjectVMRecheckDoesNotTakeTheStartLock(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	startLock := &lockRecorder{}
+	client := &msbtest.MockMsbClient{}
+	creation := missingVMCreation(t, client, &ui)
+	client.SetGotSandbox(runningVM(&msbtest.MockSandbox{Name_: existingVMName}))
+	creation.Seams.ProjectVMStartLock = startLock.acquire
+
+	if _, boot, err := EnsureProjectVM(context.Background(), creation); err != nil || boot != VMBootConnected {
+		t.Fatalf("EnsureProjectVM = %v, %v; want the re-checked VM connected", boot, err)
+	}
+	if startLock.acquired {
+		t.Error("the re-check under the creation lock took the start lock")
+	}
+}
+
+// TestEnsureProjectVMFailsForAVMRemovedBeforeItStarted pins the fast path when
+// a prune removed the VM between plan-reconfig's lookup and the start, or another
+// run replaced it since: the run fails with a rerun hint rather than creating or
+// adopting a VM from a plan made for the kept one.
+func TestEnsureProjectVMFailsForAVMRemovedBeforeItStarted(t *testing.T) {
+	kinds := map[string]msbSdk.ErrorKind{"removed": msbSdk.ErrSandboxNotFound, "replaced": msbSdk.ErrSandboxReplaced}
+	for name, kind := range kinds {
+		t.Run(name, func(t *testing.T) {
+			ui := termiotest.NewTestMock(t)
+			client := &msbtest.MockMsbClient{}
+			creation := missingVMCreation(t, client, &ui)
+			cause := &msbSdk.Error{Kind: kind, Message: "gone"}
+			creation.Existing = &msbtest.MockSandboxHandle{
+				Name_:   existingVMName,
+				Status_: msb.SandboxStatusStopped,
+				ConnectOrStartFn: func(context.Context) (msb.Sandbox, bool, error) {
+					return nil, false, cause
+				},
+			}
+
+			sb, _, err := EnsureProjectVM(context.Background(), creation)
+			if !errors.Is(err, cause) || sb != nil {
+				t.Fatalf("EnsureProjectVM = %v, %v; want the %s error and no sandbox", sb, err, name)
+			}
+			if !strings.Contains(err.Error(), "removed or replaced while this run was starting it; rerun") {
+				t.Errorf("error = %v, want the rerun hint", err)
+			}
+			if len(client.CreatedSandboxes) != 0 {
+				t.Errorf("created sandboxes = %v, want none from a kept VM's plan", client.CreatedSandboxes)
+			}
+		})
+	}
+}
+
+// TestProjectVMStartLockDefaultIsShared pins the production start lock to the
+// shared mode: two starters of one key hold it at once. An exclusive default
+// would serialize every attach to a running VM.
+func TestProjectVMStartLockDefaultIsShared(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	first, err := projectVMStartLock(options.Seams{})(testVMKey())
+	if err != nil {
+		t.Fatalf("first start lock: %v", err)
+	}
+	defer first()
+
+	acquired := make(chan error, 1)
+	go func() {
+		release, lockErr := projectVMStartLock(options.Seams{})(testVMKey())
+		if lockErr == nil {
+			release()
+		}
+		acquired <- lockErr
+	}()
+	select {
+	case err := <-acquired:
+		if err != nil {
+			t.Fatalf("second start lock: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a second starter waited on the first: the default start lock is not shared")
 	}
 }

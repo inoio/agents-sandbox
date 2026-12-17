@@ -128,3 +128,60 @@ func openFile(t *testing.T, path string) *os.File {
 	t.Cleanup(func() { _ = f.Close() })
 	return f
 }
+
+func TestAcquireSharedAdmitsSharersAndExcludesExclusive(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.lock")
+	release, err := AcquireShared(dir, "test.lock")
+	if err != nil {
+		t.Fatalf("AcquireShared: %v", err)
+	}
+
+	if err := trySharedLock(t, path); err != nil {
+		t.Fatalf("second shared lock while shared is held: %v", err)
+	}
+	if err := tryLock(t, path); !IsContention(err) {
+		t.Fatalf("exclusive lock while shared is held: error = %v, want contention", err)
+	}
+	release()
+}
+
+func TestAcquireSharedReleaseAdmitsExclusive(t *testing.T) {
+	dir := t.TempDir()
+	release, err := AcquireShared(dir, "test.lock")
+	if err != nil {
+		t.Fatalf("AcquireShared: %v", err)
+	}
+	release()
+
+	if err := tryLock(t, filepath.Join(dir, "test.lock")); err != nil {
+		t.Fatalf("exclusive lock after shared release: %v", err)
+	}
+}
+
+func TestSharedNonBlockingContendsWithExclusive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.lock")
+	if err := Exclusive(openFile(t, path)); err != nil {
+		t.Fatalf("Exclusive: %v", err)
+	}
+
+	if err := trySharedLock(t, path); !IsContention(err) {
+		t.Fatalf("shared lock while exclusive is held: error = %v, want contention", err)
+	}
+}
+
+func TestAcquireSharedFlockError(t *testing.T) {
+	wantErr := errors.New("flock failed")
+	original := flock
+	flock = func(int, int) error { return wantErr }
+	t.Cleanup(func() { flock = original })
+
+	if _, err := AcquireShared(t.TempDir(), "test.lock"); !errors.Is(err, wantErr) {
+		t.Fatalf("AcquireShared() error = %v, want %v", err, wantErr)
+	}
+}
+
+func trySharedLock(t *testing.T, path string) error {
+	t.Helper()
+	return flock(int(openFile(t, path).Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+}

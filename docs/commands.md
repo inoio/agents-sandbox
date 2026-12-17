@@ -254,7 +254,8 @@ seconds, so a subsecond `--older-than` (for example `500ms`) rounds up to one se
 
 Unless `--dry-run` is set, prune asks for confirmation before removing anything (defaulting to no). Pass the global
 `--yes` to skip the prompt; non-interactively, `--yes` is required or the command fails fast instead of blocking.
-`--dry-run` only previews and never prompts. `--older-than` rejects a non-positive value.
+`--dry-run` only previews and never prompts. `--older-than` rejects a non-positive value. A stale VM that another
+session is creating or starting at that moment is skipped and reclaimed by a later prune.
 
 ```console
 agents-sandbox prune                       # use --older-than, else manual-prune-age from config, else 7d
@@ -367,7 +368,8 @@ agents-sandbox volume prune --format json       # machine-readable report on std
 ### sandbox prune
 
 Prune stale sandboxes and leftover task workers. Task sandboxes fold into the VM count and have **no age gate** — a
-stopped task worker is transient and reclaimed regardless of age. Only project VMs are age-gated.
+stopped task worker is transient and reclaimed regardless of age. Only project VMs are age-gated. A project VM that
+another session is creating or starting at that moment is skipped and reclaimed by a later prune.
 
 ```console
 agents-sandbox sandbox prune                    # use manual-prune-age from config (default: 7d)
