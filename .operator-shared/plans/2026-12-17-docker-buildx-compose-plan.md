@@ -8,7 +8,9 @@
 
 **Tech Stack:** Go 1.27, Cobra/Viper, Dockerfile rendering and Docker integration tests, `msb` smoke tests, Jekyll docs, Operator brain contracts.
 
-**Spec:** [`.operator-shared/plans/2026-12-17-docker-buildx-compose-design.md`](2026-12-17-docker-buildx-compose-design.md)
+**Durable contracts:** the design's clauses are folded into
+[`specs/runner-image/docker-engine.md`](../specs/runner-image/docker-engine.md) and
+[`specs/runner-image/image-composition.md`](../specs/runner-image/image-composition.md).
 
 ## Global Constraints
 

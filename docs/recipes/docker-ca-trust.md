@@ -1,6 +1,6 @@
 ---
 title: Trust the Sandbox CA in Docker
-description: "Make an in-VM docker build or docker run container trust the microsandbox interception CA, so HTTPS from inside a container succeeds."
+description: "Make an in-VM docker build, docker compose build, or docker run container trust the microsandbox interception CA, so HTTPS from inside a container succeeds."
 layout: default
 parent: Recipes
 nav_order: 60
@@ -9,14 +9,15 @@ nav_order: 60
 # Trust the Sandbox CA in Docker
 
 Inside the sandbox, a browser or a command-line tool that uses the system trust store already trusts the interception
-CA. A container does not: it carries its own root store, so an HTTPS download from inside a `docker build` or
-`docker run` fails certificate verification. This recipe makes that container trust the CA.
+CA. A container does not: it carries its own root store, so an HTTPS download from inside a `docker build`,
+`docker compose build`/`up --build`, or `docker run` fails certificate verification. This recipe makes that container
+trust the CA.
 
 The launcher's own runner-image build needs no step: it auto-detects the sandbox interception CA and adds any CA files
-listed in `build-ca-certificates`, then trusts the bundle only in the earlier tool stages (the agent, Node, and Docker
-installs), carried as a build-context file. Those stages are not part of the final image, so the tool-stage trust and
-its CA-only environment do not reach the runner. This recipe is for your project Dockerfile's body (the final stage) and
-for `docker run`.
+listed in `build-ca-certificates`, then trusts the bundle only in the earlier tool stages (the agent, Node, Docker,
+buildx, and Compose installs), carried as a build-context file. Those stages are not part of the final image, so the
+tool-stage trust and its CA-only environment do not reach the runner. This recipe is for your project Dockerfile's body
+(the final stage), Compose builds inside the sandbox, and `docker run`.
 
 > **Note:** The `Dockerfile` snippets in this recipe add the microsandbox CA to the container's bundle. Everything here
 > applies when interception is active — when a [secret]({% link configuration/secrets.md %}) is configured,

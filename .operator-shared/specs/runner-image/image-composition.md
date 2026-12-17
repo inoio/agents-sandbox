@@ -1,6 +1,6 @@
 ---
-description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, node, agent, docker) cache independently of the user body, the base, and each other; includes when the node stage is emitted (agent node dependency), the native vs npm agent install methods, and the `docker` capability token.'
-read_if: 'Changing RenderDockerfile/stage composition, image layer caching, build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine and the final-stage guest tool, runtime library, and `RunnerCommand` checks.'
+description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, node, agent, docker, buildx, compose) cache independently of the user body, the base, and each other; includes when the node/buildx/compose stages are emitted, the native vs npm agent install methods, and the `docker` capability token.'
+read_if: 'Changing RenderDockerfile/stage composition, image layer caching, build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage guest tool, runtime library, and `RunnerCommand` checks.'
 ---
 
 # Runner image composition and tool-layer caching
@@ -31,12 +31,18 @@ FROM <agents-sandbox-node | agents-sandbox-toolbase> AS agents-sandbox-agent
   ARG <AGENT>_VERSION=<resolvedVersion>        # <agent> -> /opt/agents-sandbox
 FROM agents-sandbox-toolbase AS agents-sandbox-docker  # only when docker is enabled
   ARG DOCKER_VERSION=<dockerVersion>           # docker -> /opt/agents-sandbox/bin
+FROM agents-sandbox-toolbase AS agents-sandbox-buildx  # only when docker is enabled
+  ARG BUILDX_VERSION=<buildxVersion>           # docker-buildx -> /opt/agents-sandbox/bin
+FROM agents-sandbox-toolbase AS agents-sandbox-compose # only when docker-compose is enabled
+  ARG COMPOSE_VERSION=<composeVersion>         # docker-compose -> /opt/agents-sandbox/bin
 FROM <baseRoot> AS agents-sandbox-base         # managed: debian:trixie-slim + embedded apt tools; custom: user image
 FROM agents-sandbox-base AS runner
   [dev user] [ENV PATH+=/opt/agents-sandbox/bin] [user body]
   COPY --from=agents-sandbox-agent /opt/agents-sandbox ...
-  COPY --from=agents-sandbox-docker /opt/agents-sandbox/bin ...  # at the marker when present, else after the body
-  [adoption] [runner command] [finalize] [guest tool and runtime library checks]
+  COPY --from=agents-sandbox-docker /opt/agents-sandbox ...  # at the first marker when present, else after the body
+  COPY --from=agents-sandbox-buildx /opt/agents-sandbox/bin/docker-buildx ...
+  COPY --from=agents-sandbox-compose /opt/agents-sandbox/bin/docker-compose ...  # compose only
+  [plugin link] [adoption] [runner command] [finalize] [guest tool and runtime library checks]
 ```
 
 The final-stage checks are the runner's contract with the base. `ImageSpec.RunnerCommand` runs before the finalize
@@ -97,24 +103,30 @@ the group only makes the build and the runtime agree and moves any failure to bu
 
 ### Pinned versions are rendered into the content
 
-Every tool stage states its pinned version as an `ARG` default in the rendered Dockerfile (node, agent, docker), and
-each install `RUN` consumes it. The version is therefore part of the Dockerfile content, so a bump invalidates that
-stage's install layer from the `ARG` line — independent of whether the builder folds the version build arg into its
-cache key. (The agent version is also still passed as a build arg, and the agent ARG default is the resolved release.)
+Every tool stage states its pinned version as an `ARG` default in the rendered Dockerfile (node, agent, docker,
+buildx, compose), and each install `RUN` consumes it. The version is therefore part of the Dockerfile content, so a
+bump invalidates that stage's install layer from the `ARG` line — independent of whether the builder folds the version
+build arg into its cache key. (The agent version is also still passed as a build arg, and the agent ARG default is the
+resolved release.)
 An empty agent version (e.g. a `build dockerfile` preview without `--agent-version`) renders the ARG without a default.
 
 Resulting cache behaviour:
 
 - Edit the user body → body and the cheap `COPY`/adopt layers re-run; no tool is re-downloaded.
 - Bump the agent version → the agent layer re-runs; node, docker and the user body stay cached.
-- Toggle docker → the docker stage appears/disappears; node, agent and the user body stay cached.
+- Toggle docker → the docker and buildx stages appear/disappear; node, agent and the user body stay cached.
+- Toggle docker-compose → only the compose stage appears/disappears; docker, buildx, node, agent and the user body stay
+  cached.
+- Bump docker, buildx, or compose independently → only that tool's stage re-runs.
 - Second project with the same base and versions → the tool stages are a full cache hit.
 - Managed base → the tool base and the managed base block share one `debian:trixie-slim` layer, so it is pulled once.
 
 ## Tool artifact contract
 
 - Every tool is exposed from **`/opt/agents-sandbox/bin`**, which the runner appends to `PATH` (append, so a base-provided
-  binary keeps precedence). Node/npm live under `/opt/agents-sandbox`.
+  binary keeps precedence). Node/npm live under `/opt/agents-sandbox`. The buildx and optional Compose plugin binaries
+  follow the same prefix and are discovered through symlinks in `/usr/libexec/docker/cli-plugins`; their stage,
+  linking, and base-provided-plugin adoption contract is in [docker-engine.md](docker-engine.md).
 - The image records its composed `PATH` in **`AGENTS_SANDBOX_IMAGE_PATH`** and installs
   **`/etc/profile.d/agents-sandbox-path.sh`**. The agent attach and the interactive shell run the `dev` account's login
   shell (resolved from `/etc/passwd`) with `-l`, and
@@ -209,10 +221,11 @@ must provide git 2.48 or later itself for that layout.
 
 ## Invariants
 
-- Stage aliases are deterministic and reserved (`agents-sandbox-base|toolbase|node|agent|docker|runner`); a user Dockerfile
-  declaring one is a hard error, and the `node` alias stays reserved even when no node stage is emitted. They must not
-  contain a random uuid/hash — the `dockerfile-id` is a content hash of the rendered Dockerfile, and nondeterminism would
-  defeat the skip-build check in `specs/runner-image/image-build.md`.
+- Stage aliases are deterministic and reserved
+  (`agents-sandbox-base|toolbase|node|agent|docker|buildx|compose|runner`); a user Dockerfile declaring or referencing one
+  is a hard error, and the `node`, `buildx`, and `compose` aliases stay reserved even when their stages are not emitted.
+  They must not contain a random uuid/hash — the `dockerfile-id` is a content hash of the rendered Dockerfile, and
+  nondeterminism would defeat the skip-build check in `specs/runner-image/image-build.md`.
 - `baseImageRef`/`resolveBaseDigest` resolve the `agents-sandbox-base` stage's underlying image (the embedded
   `debian:trixie-slim` for managed, the user's image for custom), never the `runner` stage alias or the tool base.
 - `resolveBaseDigest` waits on the pull stream (moby `ImagePullResponse.Wait`) and routes a failed pull — the call error
@@ -261,4 +274,6 @@ prune; see [lifecycle](../vm/lifecycle.md).
 ## Non-goals
 
 - No separately persisted/tagged toolchain image (the intermediate stages are the cache).
-- No BuildKit cache mounts / `docker buildx` migration.
+- No BuildKit cache mounts or `docker buildx` migration for the launcher's host-side runner-image build, which keeps
+  its own BuildKit client and classic fallback (`buildkit-build.md`); the in-sandbox buildx plugin bundled with Docker
+  is a shipped image tool, owned by `docker-engine.md`.

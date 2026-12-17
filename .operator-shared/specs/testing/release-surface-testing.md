@@ -298,10 +298,10 @@ Proves profile composition, `profile: none` DNS, the TLS-interception controls, 
   `openssl s_client -connect example.com:443 -showcerts </dev/null` shows the microsandbox CA as issuer. Set a host
   both `tls-bypass` and `egress-allow`: it is **denied** under the default strict mode and **reachable** with
   `network.disable-strict: true`.
-- [ ] **Step 9: docker CA trust (optional).** A `docker build` you run yourself that reaches HTTPS fails certificate
-  verification until the `docs/recipes/docker-ca-trust.md` derived CA-trusting base image adds the CA; then it
-  succeeds. The launcher's own runner-image tool stages need no step — they auto-trust the sandbox CA and keep it out
-  of the final image.
+- [ ] **Step 9: docker CA trust (optional).** A `docker build` or `docker compose build` you run yourself that reaches
+  HTTPS fails certificate verification until the `docs/recipes/docker-ca-trust.md` derived CA-trusting base image adds
+  the CA; then it succeeds. The launcher's own runner-image tool stages need no step — they auto-trust the sandbox CA
+  and keep it out of the final image.
 - [ ] **Step 10: Findings.**
 
 ## Task 6 [I]: Agent matrix (changed bits)
@@ -364,10 +364,15 @@ Shapes: `docs/runner-image.md#docker-in-docker`.
 - [ ] **Step 1b: Registry errors point at the fix.** A project `FROM` on a private registry builds without a prior
   `docker pull` (credentials from the Docker CLI config); an `unauthorized`/`denied` response points at the
   troubleshooting section (#647). (Review focus 4.)
+- [ ] **Step 1c: Plugins follow the capability.** In an `asb --docker` image, `docker buildx version` succeeds and
+  `docker compose version` fails; after a `--docker-compose` build (or a final-stage `# agents-sandbox:docker-compose`
+  marker) both succeed. Each binary lives once under `/opt/agents-sandbox/bin` and is symlinked from
+  `/usr/libexec/docker/cli-plugins`; a working base-provided plugin is left in place.
 - [ ] **Step 2: Engine runs rootless as `dev`.** In `asb shell`: `docker info | grep -i rootless`; `id`; attempt
   `docker run --rm alpine mount /` and confirm it does **not** expose root-only files (#624).
-- [ ] **Step 3: fuse-overlayfs.** `docker info | grep -i 'storage driver'` shows `fuse-overlayfs` when `/dev/fuse` is
-  usable, else `vfs` (#489); `docker build -t t .` and `docker run --rm t` work.
+- [ ] **Step 3: fuse-overlayfs and BuildKit.** `docker info | grep -i 'storage driver'` shows `fuse-overlayfs` when
+  `/dev/fuse` is usable, else `vfs` (#489); a plain `docker build -t t .` succeeds through BuildKit with no
+  `DEPRECATED: The legacy builder` warning, and `docker run --rm t` works.
 - [ ] **Step 4: Detach warning.** Leave a container running, detach the last client. Expected: a warning that the idle
   stop will stop the containers.
 - [ ] **Step 5: Findings.**

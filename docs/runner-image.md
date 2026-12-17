@@ -12,13 +12,15 @@ agents-sandbox builds a Docker image for each sandbox. The image contains the se
 CLI tools.
 Projects can extend the image with their own tooling.
 
-The image is built to rebuild fast and stay lean. Its tools — the base CLI tools, Node, the selected agent, and the
-optional Docker engine — live in separate build stages whose layers are reused unchanged, so editing your project's
-Dockerfile body does not re-run the tool installs, and the same tool layers are shared across every project on the machine. Node
+The image is built to rebuild fast and stay lean. Its tools — the base CLI tools, Node, the selected agent, and, when
+enabled, the Docker engine, its buildx plugin, and the optional Compose plugin — live in separate build stages whose
+layers are reused unchanged, so editing your project's Dockerfile body does not re-run the tool installs, and the same
+tool layers are shared across every project on the machine. Node
 is present only for the agent that needs it, and the image build's downloads need no `curl` or `tar` from your base — they
 run on the tool base. The tool stages also trust the CA a TLS-intercepting environment publishes (the sandbox's
 interception CA, or the host CA bundle a sandbox ships) plus any files listed in `build-ca-certificates`, so the agent
-and Node downloads succeed without adding the CA to your project Dockerfile; that trust and its CA-only environment
+and Node downloads succeed without adding the CA to your project Dockerfile, as do the Docker, buildx, and Compose
+downloads; that trust and its CA-only environment
 never reach the final image. The bundle is one of the synthetic build context's files, so a project body that broadly
 copies the context (`COPY . …`) copies the public certificate too, without installing or trusting it. A project
 Dockerfile body that fetches over HTTPS still needs the CA — see
@@ -89,13 +91,14 @@ script and the CA-trust helper), and the agent version, so an image already buil
 instead of being rebuilt.
 
 Each tool stage pins its version as an `ARG` default in the rendered Dockerfile (`NODE_VERSION`, the agent's
-`<AGENT>_VERSION`, `DOCKER_VERSION`). The version is therefore part of the build content, so bumping it changes the
-build identity and invalidates that stage's install layer — the agent layer re-runs on an agent upgrade while the node
-and Docker layers stay cached — regardless of how the builder tracks version build arguments.
+`<AGENT>_VERSION`, `DOCKER_VERSION`, `BUILDX_VERSION`, `COMPOSE_VERSION`). The version is therefore part of the build
+content, so bumping it changes the build identity and invalidates that stage's install layer — the agent layer re-runs
+on an agent upgrade while the node and Docker layers stay cached, and a Docker version bump, a buildx bump, and a
+Compose toggle each invalidate only their own stage — regardless of how the builder tracks version build arguments.
 
 With `--log-level verbose`, the launcher reports why a build happens on every rebuild path. Before building, each image
-also records its individual inputs as `org.agents-sandbox.identity.*` labels (project Dockerfile hash, agent version, and
-Docker-in-Docker), so the verbose line names the changed input — for example `rebuilding runner image
+also records its individual inputs as `org.agents-sandbox.identity.*` labels (project Dockerfile hash, agent version,
+Docker, and Docker Compose), so the verbose line names the changed input — for example `rebuilding runner image
 …: project Dockerfile changed; agent version changed` — or `forced by --rebuild` / `runner image not present locally`.
 A reuse logs `reusing runner image …: content identity unchanged`; an image without these identity labels (built by an
 older version) is reported as a generic content change.
@@ -206,9 +209,15 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   node stage when one was emitted, otherwise from the tool base, and creates `/opt/agents-sandbox/bin` itself. npm agents
   (`pi`) install with `npm install -g --prefix /opt/agents-sandbox <pkg>@$VERSION`; the rest copy the binary produced by
   their upstream installer into `/opt/agents-sandbox/bin`.
-- **`agents-sandbox-docker`** *(optional)* — installs the Docker static binaries into `/opt/agents-sandbox/bin`.
+- **`agents-sandbox-docker`** *(with Docker)* — installs the Docker static binaries and rootless extras into
+  `/opt/agents-sandbox`.
+- **`agents-sandbox-buildx`** *(with Docker)* — installs the pinned Docker buildx plugin (`v0.39.1`) into
+  `/opt/agents-sandbox/bin/docker-buildx`, so plain `docker build` uses BuildKit.
+- **`agents-sandbox-compose`** *(only when Compose is enabled)* — installs the pinned Docker Compose plugin (`v5.8.1`)
+  into `/opt/agents-sandbox/bin/docker-compose`. Compose is opt-in; see
+  [Buildx and Compose plugins](#buildx-and-compose-plugins).
 - **`agents-sandbox-runner`** — `FROM agents-sandbox-base`, creates the `dev` user, runs your Dockerfile body **without**
-  the tool trees available, then `COPY`s the tool trees in.
+  the tool trees available, then `COPY`s the tool trees in and links the Docker plugins into Docker's plugin directory.
 
 Each tool layer caches independently of the user body, the base, and each other. Editing the user body no longer re-runs
 the Node/Docker/agent installs, the same tool layers are reused across projects on one machine, and a base that already
@@ -269,8 +278,10 @@ base must meet these requirements:
 - **For Docker only**: the runtime prerequisites `iptables`, `git`, `ps`, and `xz`, plus what the rootless engine needs:
   `newuidmap` and `newgidmap` (Debian/Ubuntu package `uidmap`, Fedora `shadow-utils`), `slirp4netns`, and `ip`
   (`iproute2`). These are checked after your Dockerfile body runs, so they may be installed in the body or an earlier
-  stage. If one is missing, the build fails and names the missing package. The engine download itself runs on the tool
-  base, so docker adds no `curl` or `tar` requirement of its own.
+  stage. If one is missing, the build fails and names the missing package. The engine and plugin downloads run on the
+  tool base, so docker adds no `curl` or `tar` requirement of its own, and an enabled Compose plugin adds no base
+  prerequisite. A working buildx or Compose plugin your base or body already provides in
+  `/usr/libexec/docker/cli-plugins` is kept instead of overwritten.
 - **For the daemon agents (`opencode`, `opencode2`)**: the in-VM tool the launcher uses — `curl`. It reaches the daemon
   (the health probe, session and worktree calls, and notifications); the daemon is launched and stopped as a
   runtime-owned job, so no process-control tool is needed. `curl` is checked after your Dockerfile body runs, so it may
@@ -341,22 +352,44 @@ script of your own, not `ENV PATH`.
 
 Your project Dockerfile declares the Docker engine on its own. The engine is enabled when the final stage starts `FROM
 agents-sandbox/runner-base-docker:latest` or when the final-stage body carries a `# agents-sandbox:docker` comment line.
-This holds for a custom base and a managed base alike, so a Dockerfile that asks for Docker needs no launcher config.
+Docker Compose is opt-in: either the final stage carries `# agents-sandbox:docker-compose`, or you set the
+`docker-compose` config key, `AGENTS_SANDBOX_DOCKER_COMPOSE`, or the `--docker-compose` flag on `build`, `run`, `shell`,
+or `build dockerfile`. This holds for a custom base and a managed base alike, so a Dockerfile that asks for Docker (or
+Compose) needs no launcher config.
 
-Explicit config overrides that declaration **in both directions**. The `--docker` flag (on `build`, `run`, `shell`, or
-`build dockerfile`), the `docker` config key, and the `AGENTS_SANDBOX_DOCKER` environment variable turn the engine off
-even when the Dockerfile asks for it, and on with no Dockerfile signal. The precedence is explicit config > Dockerfile
-content > off. A present-but-`false` value counts as explicit, so `docker: false` suppresses a Dockerfile signal rather
-than letting it re-enable the engine.
+Explicit settings override the Dockerfile **in both directions**. For Docker, the `--docker` flag (on `build`, `run`,
+`shell`, or `build dockerfile`), the `docker` config key, and the `AGENTS_SANDBOX_DOCKER` environment variable turn the
+engine off even when the Dockerfile asks for it, and on with no Dockerfile signal. For Compose, the `--docker-compose`
+flag, `docker-compose` config key, and `AGENTS_SANDBOX_DOCKER_COMPOSE` variable do the same for the Compose plugin.
+Each capability resolves `flag > env > config > Dockerfile content > off`, and a present-but-`false` value counts as
+explicit, so `docker: false` suppresses a Dockerfile signal rather than letting it re-enable the engine.
 
-Only a marker in the final stage (after the last `FROM`) enables Docker and places the injection block. A marker in an
-earlier stage is ignored, with a warning telling you to move it into the final stage. Enablement is case-sensitive:
-`# agents-sandbox:docker` enables and a case variant such as `# Agents-Sandbox:docker` does not, though it is reported as
-a near-miss warning so a case variant of the marker is caught. A typo inside the token (`# agents-sandbox:dockr`) is not
-caught and leaves the engine off without a diagnostic, while the removed `# agents-sandbox:dind` spelling is reported as a
-near-miss so a stale marker is not silently ignored. A final `FROM agents-sandbox/runner-base-dind` is rejected by the
-renderer with an error naming `agents-sandbox/runner-base-docker` (or `agents-sandbox/runner-base`) rather than being
-treated as a custom base.
+Compose implies Docker, and explicit values interact as follows:
+
+- `docker-compose: true` (from config, environment, or flag) enables Docker and buildx even when `docker: false` or
+  `--docker=false` is also set; the Compose source wins and the launcher warns.
+- `docker: false` suppresses every Dockerfile marker, including `# agents-sandbox:docker-compose`, unless Compose is
+  explicitly `true`.
+- `docker-compose: false` suppresses only the Compose marker; Docker still follows its own explicit source, Docker
+  marker, or `runner-base-docker` base.
+- `# agents-sandbox:docker-compose` alone enables Docker (with buildx) and Compose; a Docker marker or docker base
+  alone enables Docker and buildx only, and explicit `docker: true` does not enable Compose.
+
+Any disagreement between capability inputs warns with the winning source and the resolved state, so a suppression or
+override is never silent — for example `docker-compose: off (config); project Dockerfile asks for docker-compose` or
+`docker-compose: on (flag); overrides docker: off (config)`. The same applies when the flag, environment, and config
+layers for one capability disagree. Agreeing inputs, and a Docker marker together with a Compose marker, produce no
+warning. Warnings never fail the build, and `run`, `shell`, `build`, `--dry-run`, and `build dockerfile` all show them.
+
+Only markers in the final stage (after the last `FROM`) enable a capability and place the injection block; both
+`# agents-sandbox:docker` and `# agents-sandbox:docker-compose` position the same thin install block. The first
+recognized marker line places it, later marker lines are harmless comments, and a Compose marker requests Compose as well
+as Docker. A marker in an earlier stage is ignored, with a warning telling you to move it into the final stage.
+Enablement is case-sensitive: a case variant such as `# Agents-Sandbox:docker` or `# Agents-Sandbox:docker-compose` does
+not enable anything, though it is reported as a near-miss warning with the exact spelling. A typo inside either token is
+not caught, while the removed `# agents-sandbox:dind` spelling is reported as a near-miss so a stale marker is not
+silently ignored. A final `FROM agents-sandbox/runner-base-dind` is rejected by the renderer with an error naming
+`agents-sandbox/runner-base-docker` (or `agents-sandbox/runner-base`) rather than being treated as a custom base.
 
 The Docker stage installs the engine from a docker static binary tarball; the embedded managed base image installs
 `fuse-overlayfs` and its `libfuse3` runtime (the runner copies only `/opt/agents-sandbox` from the Docker stage, so the
@@ -370,8 +403,34 @@ sets `"storage-driver"` to `vfs` or `fuse-overlayfs`, agents-sandbox leaves the 
 the flag (passing both makes the engine refuse to start); if it sets any other driver, start-up fails with an error
 naming the two accepted drivers. The launcher starts the engine (and the agent's `serve` daemon) as a microsandbox runtime-owned
 detached job inside the VM: startup is confirmed by health probe, and if the job fails the launcher reports its exit code
-and a log tail (there is no `dockerd.log`). `buildx` and `docker compose` are **not** installed — install them in your
-project Dockerfile if you need them. The static tarball's platform is selected by `uname -m` (`x86_64`/`aarch64`).
+and a log tail (there is no `dockerd.log`). The static tarball's platform is selected by `uname -m` (`x86_64`/`aarch64`).
+
+### Buildx and Compose plugins
+
+Every image with the Docker engine includes the pinned `buildx` plugin, so plain `docker build` uses BuildKit instead of
+the deprecated legacy builder and prints no deprecation warning. Buildx uses its default `docker` driver and the
+BuildKit embedded in the Docker daemon; no separate BuildKit container, daemon, socket, or systemd unit is added. That
+driver is for local builds — it does not configure multi-platform emulation, cache exporters, or a remote/cloud builder.
+The rootless engine runs builds inside `dev`'s rootless user namespace, and both `fuse-overlayfs` and the `vfs` fallback
+work.
+
+The Compose plugin is opt-in: select it with the `# agents-sandbox:docker-compose` marker or the `docker-compose` config
+key, `AGENTS_SANDBOX_DOCKER_COMPOSE`, or `--docker-compose` flag described in [Docker-in-Docker](#docker-in-docker).
+Because Compose implies Docker and buildx is always bundled with Docker, an enabled Compose capability always has both
+`docker compose` and `docker buildx` available, including for `docker compose build` and `up --build`.
+
+The plugins install from separate cached stages with their own pins (`BUILDX_VERSION` `v0.39.1`, `COMPOSE_VERSION`
+`v5.8.1`), so changing the Docker version, bumping a plugin, or toggling Compose invalidates only its own stage. Each
+binary lives once at `/opt/agents-sandbox/bin/docker-buildx` or `/opt/agents-sandbox/bin/docker-compose` and is symlinked
+into `/usr/libexec/docker/cli-plugins`, which is where the Docker CLI discovers plugins (not `PATH`). A working plugin
+already provided by your base image or Dockerfile is left in place; an existing broken entry at the plugin path fails the
+image build naming it instead of being overwritten, and the build fails if a linked plugin does not answer its version
+probe.
+
+Building images inside the sandbox — `docker build`, `docker compose build`, or `docker compose up --build` — still runs
+in containers with their own root store, so HTTPS downloads in those builds need the
+[CA-trust recipe]({% link recipes/docker-ca-trust.md %}). The plugin downloads themselves happen when the runner image is
+built and do not change that boundary.
 
 ### The engine runs rootless
 
@@ -399,24 +458,26 @@ The engine reads your image's `/etc/docker/daemon.json`. If it sets `"data-root"
 
 ### Placing the Docker install
 
-With a custom base, a thin `COPY --from=agents-sandbox-docker` plus an adopt step is appended after your Dockerfile body
-by default, so steps after it see `docker` (the heavy download stays in the cacheable Docker stage). To run your own steps
-immediately after the engine is installed, place a `# agents-sandbox:docker` comment line in the final stage where the
-block should be injected:
+With a custom base, a thin `COPY --from=agents-sandbox-docker` plus the plugin copy/link and adopt steps is appended
+after your Dockerfile body by default, so steps after it see `docker`, `docker buildx`, and (when enabled)
+`docker compose` (the heavy downloads stay in the cacheable tool stages). To run your own steps immediately after the
+engine is installed, place a `# agents-sandbox:docker` or `# agents-sandbox:docker-compose` comment line in the final
+stage where the block should be injected:
 
 ```dockerfile
 FROM ubuntu:24.04
 
 # The Docker runtime prerequisites are checked after this body runs, so install
-# them here. The engine download runs on the tool base, so curl/tar are not
-# needed in your image.
+# them here. The engine and plugin downloads run on the tool base, so curl/tar
+# are not needed in your image.
 RUN apt-get update && apt-get install -y iptables git procps xz-utils uidmap slirp4netns iproute2 && \
     rm -rf /var/lib/apt/lists/*
 
-# agents-sandbox:docker
+# agents-sandbox:docker-compose
 
-# Steps that need docker, e.g. buildx and docker compose
-RUN install -Dm755 /usr/local/bin/docker-buildx /usr/libexec/docker/cli-plugins/docker-buildx
+# Steps that need Docker, buildx, or Compose. Buildx is included with Docker, and
+# this marker also installs and links the Compose plugin.
+RUN docker compose version
 ```
 
 ## Node and the agent

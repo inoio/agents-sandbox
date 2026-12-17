@@ -77,7 +77,8 @@ password, are printed as `<credentials>`; fill them in again.
 | `--notify`     | —     | `off`     | Notify on session status: `on`, `off`, `desktop`, or `audio` (both `--notify <mode>` and `--notify=<mode>` work; bare `--notify` = `on`). Overridable via `AGENTS_SANDBOX_NOTIFY`. Only applies to the `opencode` and `opencode2` agents (the only agents with a session event stream). |
 | `--open-links` | —    | `true`   | Open links from the VM (`xdg-open`) in the host's browser; `--open-links false` or `--open-links=false` turns it off. Overridable via `AGENTS_SANDBOX_OPEN_LINKS`. See [Opening links]({% link configuration/opening-links.md %}). |
 | `--nested-virt` | —   | `false`  | Enable nested virtualization (guest KVM), so the VM can run its own VMs — for example a microsandbox inside the sandbox. Off by default. Applied at VM creation; on each boot the launcher attempts to open the guest KVM device to the sandbox user, warning and continuing if it cannot, and a change to the setting on an existing VM — enabling or disabling — triggers a recreation (deferred when another client is attached; applied with a warning when alone); if the runtime cannot report the live setting, a change may go undetected; to be certain, set `nested-virt` to the value you want and make `AGENTS_SANDBOX_NESTED_VIRT` agree — the environment variable overrides the config key, so unset it or set it to the same value — then `agents-sandbox stop --force` and re-run `agents-sandbox run`, passing `--agent <name>` to both if you did not start with the configured or default agent. Requires host nesting support (Linux x86-64 or Apple Silicon macOS). Also settable via the `nested-virt` config key and `AGENTS_SANDBOX_NESTED_VIRT`. |
-| `--docker`     | —     | `false`  | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions                                                               |
+| `--docker`     | —     | `false`  | Bake the Docker engine and its bundled buildx plugin into the runner image; overrides the project Dockerfile's declaration in both directions                                                               |
+| `--docker-compose` | — | `false`  | Bake the Docker Compose CLI plugin into the runner image; implies `--docker` and overrides the project Dockerfile's Compose marker in both directions. Explicit true overrides explicit `--docker=false`. Diverging sources warn with the resolved state. |
 
 **Aliases:** `sandbox run`
 
@@ -99,7 +100,8 @@ agents-sandbox shell -w bugfix-fix-thing
 | Flag       | Short | Default | Purpose                                                          |
 |------------|-------|---------|------------------------------------------------------------------|
 | `--root`   | —     | `false` | Attach the shell as root (debug/maintenance). Only available on shell. |
-| `--docker` | —     | `false` | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions |
+| `--docker` | —     | `false` | Bake the Docker engine and its bundled buildx plugin into the runner image; overrides the project Dockerfile's declaration in both directions |
+| `--docker-compose` | — | `false` | Bake the Docker Compose CLI plugin into the runner image; implies Docker and overrides the project Dockerfile's Compose marker in both directions. Diverging sources warn with the resolved state. |
 
 **Aliases:** `sh`, `sandbox shell`
 
@@ -107,7 +109,7 @@ agents-sandbox shell -w bugfix-fix-thing
 
 ### build
 
-Build or rebuild the runner Docker image. If `.agents-sandbox/Dockerfile` exists in the project directory, it's layered on top of the base image. In a bare checkout the project directory is the bare root next to `.git`, so the Dockerfile is read from there; a worktree-level `.agents-sandbox/` is ignored, with a warning. The Docker engine is included when the project Dockerfile declares it — a final-stage `# agents-sandbox:docker` marker or a `runner-base-docker` base — or when explicit `docker` config, `--docker`, or `AGENTS_SANDBOX_DOCKER` asks for it. Explicit config overrides the Dockerfile declaration in both directions, so `docker: false` turns the engine off even for a Dockerfile that asks for it. The precedence is explicit config > Dockerfile content > off. See [Runner Image]({% link runner-image.md %}#docker-in-docker).
+Build or rebuild the runner Docker image. If `.agents-sandbox/Dockerfile` exists in the project directory, it's layered on top of the base image. In a bare checkout the project directory is the bare root next to `.git`, so the Dockerfile is read from there; a worktree-level `.agents-sandbox/` is ignored, with a warning. The Docker engine (with its bundled buildx plugin) is included when the project Dockerfile declares it — a final-stage `# agents-sandbox:docker` marker or a `runner-base-docker` base — or when explicit `docker` config, `--docker`, or `AGENTS_SANDBOX_DOCKER` asks for it. The optional Compose plugin is included when the final stage carries an `# agents-sandbox:docker-compose` marker or explicit `docker-compose` config, `--docker-compose`, or `AGENTS_SANDBOX_DOCKER_COMPOSE` asks for it; Compose implies Docker, and explicit Compose `true` wins over explicit Docker `false`. Each capability follows explicit config > Dockerfile content > off, with a present-but-`false` explicit value suppressing content, and any divergence among markers, base, config, environment, or flags warns with the winning source and resolved state. See [Runner Image]({% link runner-image.md %}#docker-in-docker).
 
 ```console
 agents-sandbox build        # build or update if needed
@@ -123,7 +125,8 @@ agents-sandbox build --agent-version 0.5.0  # pin a specific agent version
 | `--dry-run`          | `-n`  | `false`  | Dry run without building or installing the microsandbox runtime |
 | `--agent`            | —     | `opencode2` | Coding-agent profile to build: `opencode2` (default), `opencode`, `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents). Without it, the configured `agent` (or `AGENTS_SANDBOX_AGENT`). |
 | `--agent-version`    | —     | `""`     | Pin the version agents-sandbox installs into the image (default: latest). Ignored for a user-provided agent |
-| `--docker`           | —     | `false`  | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions |
+| `--docker`           | —     | `false`  | Bake the Docker engine and its bundled buildx plugin into the runner image; overrides the project Dockerfile's declaration in both directions |
+| `--docker-compose`   | —     | `false`  | Bake the Docker Compose CLI plugin into the runner image; implies Docker and overrides the project Dockerfile's Compose marker in both directions. Explicit true overrides explicit `--docker=false`. Diverging sources warn with the resolved state. |
 
 > The version flag does not replace an agent already supplied by a custom base or project Dockerfile.
 
@@ -131,7 +134,7 @@ agents-sandbox build --agent-version 0.5.0  # pin a specific agent version
 
 #### build dockerfile
 
-Print the runner Dockerfile exactly as it would be built for the current project, without invoking docker. The output reflects the selected agent profile and the docker setting, and layers the project's `.agents-sandbox/Dockerfile` (if any) on top of the base image. The docker setting follows the same precedence as `build` (explicit config > Dockerfile content > off). Diagnostics — a legacy or near-miss marker, an ignored earlier-stage marker, or a config override of a Dockerfile signal — are printed to stderr, so stdout stays a clean, pasteable Dockerfile. In a bare checkout the project Dockerfile is read from the bare root next to `.git`, not the launched worktree.
+Print the runner Dockerfile exactly as it would be built for the current project, without invoking docker. The output reflects the selected agent profile, the Docker and Docker Compose settings (including the `# agents-sandbox:docker-compose` marker's plugin stages), and layers the project's `.agents-sandbox/Dockerfile` (if any) on top of the base image. Both capabilities follow the same precedence as `build` (explicit config > Dockerfile content > off), with Compose implying Docker and explicit Compose `true` overriding explicit Docker `false`. Diagnostics — a legacy or near-miss marker, an ignored earlier-stage marker, a config override or suppression of a Dockerfile signal, or diverging capability sources — are printed to stderr, so stdout stays a clean, pasteable Dockerfile. In a bare checkout the project Dockerfile is read from the bare root next to `.git`, not the launched worktree.
 
 ```console
 agents-sandbox build dockerfile            # default agent, no docker
@@ -145,7 +148,8 @@ agents-sandbox build dockerfile --agent claude-code
 |-------------------|-------|------------|-------------------------------------------------------------|
 | `--agent`         | —     | `opencode2` | Coding-agent profile to build: `opencode2`, `opencode`, `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents). Without it, the configured `agent` (or `AGENTS_SANDBOX_AGENT`). |
 | `--agent-version` | —     | `""`       | Pin the agent version rendered into the preview (default: no pinned default) |
-| `--docker`        | —     | `false`    | Bake the Docker engine into the runner image; overrides the project Dockerfile's declaration in both directions |
+| `--docker`        | —     | `false`    | Bake the Docker engine and its bundled buildx plugin into the runner image; overrides the project Dockerfile's declaration in both directions |
+| `--docker-compose` | —    | `false`    | Bake the Docker Compose CLI plugin into the runner image; implies Docker and overrides the project Dockerfile's Compose marker in both directions. Diverging sources warn with the resolved state. |
 
 **Aliases:** `image build dockerfile`
 
