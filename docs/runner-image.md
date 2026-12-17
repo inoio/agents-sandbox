@@ -211,13 +211,14 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   their upstream installer into `/opt/agents-sandbox/bin`.
 - **`agents-sandbox-docker`** *(with Docker)* — installs the Docker static binaries and rootless extras into
   `/opt/agents-sandbox/bin`.
-- **`agents-sandbox-buildx`** *(with Docker)* — installs the pinned Docker buildx plugin (`v0.39.1`) into
-  `/opt/agents-sandbox/bin/docker-buildx`, so plain `docker build` uses BuildKit.
+- **`agents-sandbox-buildx`** *(with Docker)* — installs the pinned Docker buildx plugin (`v0.39.1`) staged at
+  `/opt/agents-sandbox/staged-plugins/docker-buildx`, so plain `docker build` uses BuildKit.
 - **`agents-sandbox-compose`** *(only when Compose is enabled)* — installs the pinned Docker Compose plugin (`v5.8.1`)
-  into `/opt/agents-sandbox/bin/docker-compose`. Compose is opt-in; see
+  staged at `/opt/agents-sandbox/staged-plugins/docker-compose`. Compose is opt-in; see
   [Buildx and Compose plugins](#buildx-and-compose-plugins).
 - **`agents-sandbox-runner`** — `FROM agents-sandbox-base`, creates the `dev` user, runs your Dockerfile body **without**
-  the tool trees available, then `COPY`s the tool trees in and links the Docker plugins into Docker's plugin directory.
+  the tool trees available, then `COPY`s the tool trees in, adopts or links staged Docker plugins into Docker's plugin
+  directory, and exposes a bundled plugin at `/opt/agents-sandbox/bin` only when no working plugin is already provided.
 
 Each tool layer caches independently of the user body, the base, and each other. Editing the user body no longer re-runs
 the Node/Docker/agent installs, the same tool layers are reused across projects on one machine, and a base that already
@@ -281,8 +282,8 @@ base must meet these requirements:
   stage. If one is missing, the build fails and names the missing package. The engine and plugin downloads run on the
   tool base, so docker adds no `curl` or `tar` requirement of its own, and an enabled Compose plugin adds no base
   prerequisite. A working buildx or Compose plugin your base or body already provides in
-  `/usr/libexec/docker/cli-plugins` is kept instead of overwritten; working means the runtime user `dev` can execute
-  it, since the plugin probes run as `dev`.
+  `/usr/libexec/docker/cli-plugins` is kept instead of overwritten, including its target under `/opt/agents-sandbox/bin`;
+  working means the runtime user `dev` can execute it, since the plugin probes run as `dev`.
 - **For the daemon agents (`opencode`, `opencode2`)**: the in-VM tool the launcher uses — `curl`. It reaches the daemon
   (the health probe, session and worktree calls, and notifications); the daemon is launched and stopped as a
   runtime-owned job, so no process-control tool is needed. `curl` is checked after your Dockerfile body runs, so it may
@@ -426,13 +427,17 @@ Because Compose implies Docker and buildx is always bundled with Docker, an enab
 `docker compose` and `docker buildx` available, including for `docker compose build` and `up --build`.
 
 The plugins install from separate cached stages with their own pins (`BUILDX_VERSION` `v0.39.1`, `COMPOSE_VERSION`
-`v5.8.1`), so changing the Docker version, bumping a plugin, or toggling Compose invalidates only its own stage. Each
-binary lives once at `/opt/agents-sandbox/bin/docker-buildx` or `/opt/agents-sandbox/bin/docker-compose` and is symlinked
-into `/usr/libexec/docker/cli-plugins`, which is where the Docker CLI discovers plugins (not `PATH`). Plugin probes run
-as the runtime user `dev`, both before and after linking. A working plugin already provided by your base image or
-Dockerfile that `dev` can execute is left in place; an existing entry at the plugin path that `dev` cannot execute (or
-that otherwise does not answer its version probe) fails the image build naming it instead of being overwritten, and the
-build fails if a linked plugin does not answer its post-link probe as `dev`.
+`v5.8.1`), so changing the Docker version, bumping a plugin, or toggling Compose invalidates only its own stage. The
+bundled binaries are staged under `/opt/agents-sandbox/staged-plugins` until the runner decides whether your base already
+provides a working plugin, so a custom base's `/opt/agents-sandbox/bin/docker-buildx` or
+`/opt/agents-sandbox/bin/docker-compose` target is not overwritten beforehand. Plugin probes run as the runtime user
+`dev`, both before and after linking. A working plugin already provided by your base image or Dockerfile that `dev` can
+execute is left in place, including its plugin entry and target, and the unused staged binary is removed; an existing
+entry at the plugin path that `dev` cannot execute (or that otherwise does not answer its version probe) fails the image
+build naming it instead of being overwritten. Otherwise the runner moves the staged binary to
+`/opt/agents-sandbox/bin/docker-buildx` or `/opt/agents-sandbox/bin/docker-compose`, symlinks it into
+`/usr/libexec/docker/cli-plugins` (which is where the Docker CLI discovers plugins, not `PATH`), and fails the build if
+the linked plugin does not answer its post-link probe as `dev`.
 
 Building images inside the sandbox — `docker build`, `docker compose build`, or `docker compose up --build` — still runs
 in containers with their own root store, so HTTPS downloads in those builds need the

@@ -20,7 +20,7 @@
 - Any divergence between markers, bases, flags, environment, or config values emits a warning naming sources and resolved state; agreeing inputs and congruent Docker + Compose markers emit none.
 - Buildx pin: `v0.39.1`; Compose pin: `v5.8.1`. Both rendered as `ARG` defaults in their stages; separate stages keep versions/caches independent.
 - Buildx assets use `amd64`/`arm64`; Compose/Docker assets use `x86_64`/`aarch64`.
-- Plugin binaries live once at `/opt/agents-sandbox/bin/{docker-buildx,docker-compose}`; runner creates symlinks in `/usr/libexec/docker/cli-plugins/`, never overwrites a working base/user plugin, and fails if the verified plugin is unavailable.
+- Plugin binaries are staged under `/opt/agents-sandbox/staged-plugins`, then moved to `/opt/agents-sandbox/bin/{docker-buildx,docker-compose}` only when no working base/user plugin exists; runner creates symlinks in `/usr/libexec/docker/cli-plugins/`, never overwrites a working base/user plugin or its target, and fails if the verified plugin is unavailable.
 - Rootless Docker, `fuse-overlayfs` and `vfs` fallback, CA-trust recipes, existing Docker marker semantics, and host-side `buildkit-build.md` behavior remain unchanged.
 - Use `make fmt`/`make lint` (never `go fmt`/`go vet`); tests follow repository unit/flow naming rules and TDD order.
 

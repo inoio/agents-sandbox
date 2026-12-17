@@ -32,16 +32,16 @@ FROM <agents-sandbox-node | agents-sandbox-toolbase> AS agents-sandbox-agent
 FROM agents-sandbox-toolbase AS agents-sandbox-docker  # only when docker is enabled
   ARG DOCKER_VERSION=<dockerVersion>           # docker -> /opt/agents-sandbox/bin
 FROM agents-sandbox-toolbase AS agents-sandbox-buildx  # only when docker is enabled
-  ARG BUILDX_VERSION=<buildxVersion>           # docker-buildx -> /opt/agents-sandbox/bin
+  ARG BUILDX_VERSION=<buildxVersion>           # docker-buildx -> /opt/agents-sandbox/staged-plugins
 FROM agents-sandbox-toolbase AS agents-sandbox-compose # only when docker-compose is enabled
-  ARG COMPOSE_VERSION=<composeVersion>         # docker-compose -> /opt/agents-sandbox/bin
+  ARG COMPOSE_VERSION=<composeVersion>         # docker-compose -> /opt/agents-sandbox/staged-plugins
 FROM <baseRoot> AS agents-sandbox-base         # managed: debian:trixie-slim + embedded apt tools; custom: user image
 FROM agents-sandbox-base AS runner
   [dev user] [ENV PATH+=/opt/agents-sandbox/bin] [user body]
   COPY --from=agents-sandbox-agent /opt/agents-sandbox ...
   COPY --from=agents-sandbox-docker /opt/agents-sandbox ...  # at the first marker when present, else after the body
-  COPY --from=agents-sandbox-buildx /opt/agents-sandbox/bin/docker-buildx ...
-  COPY --from=agents-sandbox-compose /opt/agents-sandbox/bin/docker-compose ...  # compose only
+  COPY --from=agents-sandbox-buildx /opt/agents-sandbox/staged-plugins/docker-buildx ...
+  COPY --from=agents-sandbox-compose /opt/agents-sandbox/staged-plugins/docker-compose ...  # compose only
   [plugin link] [adoption] [runner command] [finalize] [guest tool and runtime library checks]
 ```
 
@@ -125,8 +125,10 @@ Resulting cache behaviour:
 
 - Every tool is exposed from **`/opt/agents-sandbox/bin`**, which the runner appends to `PATH` (append, so a base-provided
   binary keeps precedence). Node/npm live under `/opt/agents-sandbox`. The buildx and optional Compose plugin binaries
-  follow the same prefix and are discovered through symlinks in `/usr/libexec/docker/cli-plugins`; their stage,
-  linking, and base-provided-plugin adoption contract is in [docker-engine.md](docker-engine.md).
+  follow the same prefix, are staged under `/opt/agents-sandbox/staged-plugins`, and when no working base- or
+  user-provided plugin exists are moved to `/opt/agents-sandbox/bin` and discovered through symlinks in
+  `/usr/libexec/docker/cli-plugins`; their stage, linking, and adoption contract is in
+  [docker-engine.md](docker-engine.md).
 - The image records its composed `PATH` in **`AGENTS_SANDBOX_IMAGE_PATH`** and installs
   **`/etc/profile.d/agents-sandbox-path.sh`**. The agent attach and the interactive shell run the `dev` account's login
   shell (resolved from `/etc/passwd`) with `-l`, and

@@ -368,9 +368,10 @@ Shapes: `docs/runner-image.md#docker-in-docker`.
   has `docker buildx version` succeed and `docker compose version` fail; after a `--docker-compose` build (or a
   final-stage `# agents-sandbox:docker-compose` marker) both succeed. On a custom base with a working Compose plugin,
   plain `--docker` does not install or link Compose, so `docker compose version` still succeeds from the base's plugin,
-  while `--docker-compose` keeps the working plugin in place rather than replacing it. Each shipped binary lives once
-  under `/opt/agents-sandbox/bin` and is symlinked from `/usr/libexec/docker/cli-plugins`; a working base-provided plugin
-  must be executable by `dev` and is left in place.
+  while `--docker-compose` keeps the working plugin in place rather than replacing it. Each bundled binary is staged
+  once under `/opt/agents-sandbox/staged-plugins` and, when no working plugin is provided, moved to
+  `/opt/agents-sandbox/bin` and symlinked from `/usr/libexec/docker/cli-plugins`; a working base-provided plugin must be
+  executable by `dev` and is left in place, including its target.
 - [ ] **Step 2: Engine runs rootless as `dev`.** In `asb shell`: `docker info | grep -i rootless`; `id`; attempt
   `docker run --rm alpine mount /` and confirm it does **not** expose root-only files (#624).
 - [ ] **Step 3: fuse-overlayfs and BuildKit.** `docker info | grep -i 'storage driver'` shows `fuse-overlayfs` when

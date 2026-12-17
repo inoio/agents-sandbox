@@ -1506,8 +1506,8 @@ func TestRenderDockerfileBuildxStageAlwaysWithDocker(t *testing.T) {
 				"aarch64) BUILDX_ARCH=arm64 ;;",
 				`*) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;;`,
 				`https://github.com/docker/buildx/releases/download/${BUILDX_VERSION}/buildx-${BUILDX_VERSION}.linux-${BUILDX_ARCH}`,
-				"-o " + buildxBinary,
-				"chmod +x " + buildxBinary,
+				"-o " + buildxStagedBinary,
+				"chmod +x " + buildxStagedBinary,
 			} {
 				if !strings.Contains(stage, want) {
 					t.Errorf("buildx stage missing %q; got:\n%s", want, stage)
@@ -1519,7 +1519,7 @@ func TestRenderDockerfileBuildxStageAlwaysWithDocker(t *testing.T) {
 	off := mustRender(t, a, []byte("FROM debian:trixie-slim\nRUN echo hi\n"), dockerOff)
 	for _, unwanted := range []string{
 		" AS " + buildxStageAlias, " AS " + composeStageAlias,
-		buildxVersion, composeVersion, buildxBinary, composeBinary, pluginDir,
+		buildxVersion, composeVersion, buildxBinary, composeBinary, stagedPluginDir, pluginDir,
 	} {
 		if strings.Contains(off, unwanted) {
 			t.Errorf("docker-off render must not contain %q; got:\n%s", unwanted, off)
@@ -1553,8 +1553,8 @@ func TestRenderDockerfileComposeStageOptional(t *testing.T) {
 				"x86_64|aarch64) ;;",
 				`*) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;;`,
 				`https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-linux-$(uname -m)`,
-				"-o " + composeBinary,
-				"chmod +x " + composeBinary,
+				"-o " + composeStagedBinary,
+				"chmod +x " + composeStagedBinary,
 			} {
 				if !strings.Contains(stage, want) {
 					t.Errorf("compose stage missing %q; got:\n%s", want, stage)
@@ -1565,7 +1565,7 @@ func TestRenderDockerfileComposeStageOptional(t *testing.T) {
 
 	dockerOnly := mustRender(t, a, []byte("FROM debian:trixie-slim\n# agents-sandbox:docker\nRUN echo hi\n"), dockerOff)
 	for _, unwanted := range []string{
-		" AS " + composeStageAlias, composeVersion, composeBinary, "docker compose version",
+		" AS " + composeStageAlias, composeVersion, composeBinary, composeStagedBinary, "docker compose version",
 	} {
 		if strings.Contains(dockerOnly, unwanted) {
 			t.Errorf("docker-only render must not contain %q; got:\n%s", unwanted, dockerOnly)
@@ -1613,13 +1613,17 @@ func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 	composeMarker := "/tmp/agents-sandbox-plugin-compose-probe-ok"
 	for _, want := range []string{
 		"COPY --from=" + dockerStageAlias + " " + toolDir + " " + toolDir,
-		"COPY --from=" + buildxStageAlias + " " + buildxBinary + " " + buildxBinary,
-		"COPY --from=" + composeStageAlias + " " + composeBinary + " " + composeBinary,
+		"COPY --from=" + buildxStageAlias + " " + buildxStagedBinary + " " + buildxStagedBinary,
+		"COPY --from=" + composeStageAlias + " " + composeStagedBinary + " " + composeStagedBinary,
 		"install -d " + pluginDir,
 		"USER dev\nRUN set -e; if docker buildx version >/dev/null 2>&1; then : > " + buildxMarker + "; fi",
 		"if docker compose version >/dev/null 2>&1; then : > " + composeMarker + "; fi",
+		"if [ -e " + buildxMarker + " ]; then \\\n      rm -f " + buildxMarker + " " + buildxStagedBinary + ";",
+		"if [ -e " + composeMarker + " ]; then \\\n      rm -f " + composeMarker + " " + composeStagedBinary + ";",
 		"if [ -e " + pluginDir + "/docker-buildx ] || [ -L " + pluginDir + "/docker-buildx ]; then",
 		"if [ -e " + pluginDir + "/docker-compose ] || [ -L " + pluginDir + "/docker-compose ]; then",
+		"mv -f " + buildxStagedBinary + " " + buildxBinary,
+		"mv -f " + composeStagedBinary + " " + composeBinary,
 		"ln -s " + buildxBinary + " " + pluginDir + "/docker-buildx",
 		"ln -s " + composeBinary + " " + pluginDir + "/docker-compose",
 		"pre-existing docker buildx plugin is not working: " + pluginDir + "/docker-buildx",
@@ -1663,8 +1667,15 @@ func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 		t.Errorf("compose binary must be copied once, got %d COPY lines; got:\n%s", got, final)
 	}
 	for line := range strings.SplitSeq(final, "\n") {
-		if strings.HasPrefix(line, "COPY ") && strings.Contains(line, pluginDir) {
+		if !strings.HasPrefix(line, "COPY ") {
+			continue
+		}
+		if strings.Contains(line, pluginDir) {
 			t.Errorf("plugin directory must be linked, not copied: %q", line)
+		}
+		fields := strings.Fields(line)
+		if dest := fields[len(fields)-1]; dest == buildxBinary || dest == composeBinary {
+			t.Errorf("bundled plugin binary must be staged, not copied over the base target: %q", line)
 		}
 	}
 }
@@ -1675,9 +1686,10 @@ func TestRenderDockerfilePluginMergeBlockWithoutCompose(t *testing.T) {
 	a, _ := agent.Lookup("opencode")
 	final := finalStage(t, mustRender(t, a, nil, dockerOn))
 	for _, want := range []string{
-		"COPY --from=" + buildxStageAlias + " " + buildxBinary + " " + buildxBinary,
+		"COPY --from=" + buildxStageAlias + " " + buildxStagedBinary + " " + buildxStagedBinary,
 		"USER dev\nRUN set -e; if docker buildx version >/dev/null 2>&1",
 		"USER dev\nRUN set -e; docker buildx version >/dev/null 2>&1 ||",
+		"mv -f " + buildxStagedBinary + " " + buildxBinary,
 		"ln -s " + buildxBinary + " " + pluginDir + "/docker-buildx",
 	} {
 		if !strings.Contains(final, want) {
@@ -1685,10 +1697,49 @@ func TestRenderDockerfilePluginMergeBlockWithoutCompose(t *testing.T) {
 		}
 	}
 	for _, unwanted := range []string{
-		composeStageAlias, composeBinary, "docker compose version", pluginDir + "/docker-compose",
+		composeStageAlias, composeBinary, composeStagedBinary, "docker compose version", pluginDir + "/docker-compose",
 	} {
 		if strings.Contains(final, unwanted) {
 			t.Errorf("docker-only final stage must not contain %q; got:\n%s", unwanted, final)
+		}
+	}
+}
+
+// TestRenderDockerfilePluginStagingPreservesBaseTarget pins that the bundled
+// plugin binaries are staged away from the base-visible toolBin targets and are
+// only moved there by the root link step when the pre-link dev probe failed.
+func TestRenderDockerfilePluginStagingPreservesBaseTarget(t *testing.T) {
+	a, _ := agent.Lookup("opencode")
+	final := finalStage(t, mustRender(t, a, nil, options.DockerSetting{Compose: true, ComposeExplicit: true}))
+	for _, plugin := range []struct {
+		name   string
+		binary string
+		staged string
+		marker string
+	}{
+		{"docker-buildx", buildxBinary, buildxStagedBinary, pluginProbeMarker("buildx")},
+		{"docker-compose", composeBinary, composeStagedBinary, pluginProbeMarker("compose")},
+	} {
+		preserveIdx := strings.Index(final, "if [ -e "+plugin.marker+" ]; then")
+		moveIdx := strings.Index(final, "mv -f "+plugin.staged+" "+plugin.binary+";")
+		if preserveIdx < 0 || moveIdx < 0 {
+			t.Fatalf("final stage missing preserve/move step for %s; got:\n%s", plugin.name, final)
+		}
+		if preserveIdx >= moveIdx {
+			t.Errorf("move of %s must only run in the failed-probe branch; got:\n%s", plugin.name, final)
+		}
+		preserveBranch := final[preserveIdx:moveIdx]
+		if !strings.Contains(preserveBranch, "rm -f "+plugin.marker+" "+plugin.staged+";") {
+			t.Errorf(
+				"preserve branch for %s must remove only the marker and staged binary; got:\n%s",
+				plugin.name,
+				preserveBranch,
+			)
+		}
+		for line := range strings.SplitSeq(final, "\n") {
+			if strings.HasPrefix(line, "COPY ") && strings.HasSuffix(line, " "+plugin.binary) {
+				t.Errorf("COPY must stage %s away from its base target: %q", plugin.name, line)
+			}
 		}
 	}
 }

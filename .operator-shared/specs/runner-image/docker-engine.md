@@ -99,11 +99,11 @@ on `agents-sandbox-toolbase`, with reserved deterministic aliases:
 - `agents-sandbox-buildx` — emitted whenever Docker is effective on, with `ARG BUILDX_VERSION=v0.39.1` as the rendered
   default. It maps `uname -m` (`x86_64` -> `amd64`, `aarch64` -> `arm64`, any other architecture failing the build),
   downloads the `docker/buildx` release `buildx-${BUILDX_VERSION}.linux-${BUILDX_ARCH}`, and installs
-  `/opt/agents-sandbox/bin/docker-buildx` executable.
+  `/opt/agents-sandbox/staged-plugins/docker-buildx` executable.
 - `agents-sandbox-compose` — emitted only when Compose is effective on, with `ARG COMPOSE_VERSION=v5.8.1`. It accepts
   `x86_64`/`aarch64` (the release asset's `uname -m` spelling), downloads
-  `docker/compose` release `docker-compose-linux-$(uname -m)`, and installs `/opt/agents-sandbox/bin/docker-compose`
-  executable.
+  `docker/compose` release `docker-compose-linux-$(uname -m)`, and installs
+  `/opt/agents-sandbox/staged-plugins/docker-compose` executable.
 
 Both stages consume the tool base's `curl` and build CA trust like every other tool stage, download over HTTPS, and
 perform no checksum/signature verification beyond that model; no system package is added to the managed base, and a
@@ -114,19 +114,22 @@ invalidates only its own tool layer. A project Dockerfile declaring or referenci
 other reserved alias.
 
 The runner merges each tool tree after the user body: `COPY --from=agents-sandbox-docker /opt/agents-sandbox ...`,
-then one copy of each enabled plugin binary from its stage into `/opt/agents-sandbox/bin`, then the plugin link block,
-then `dockerAdoptionBlock`; at a final-stage marker the same block replaces the marker line. Each binary exists once in
-the image and is never copied a second time into a plugin directory. Docker discovers CLI plugins from the standard
-plugin directories, not `PATH`, so `dockerPluginLinkBlock` creates `/usr/libexec/docker/cli-plugins` as root and, for
-each enabled plugin, probes `docker buildx version` or `docker compose version` as the runtime user `dev` (no running
-daemon needed) before the root link step and again as `dev` after linking:
+then one copy of each enabled plugin binary from its stage into `/opt/agents-sandbox/staged-plugins`, then the plugin
+link block, then `dockerAdoptionBlock`; at a final-stage marker the same block replaces the marker line. Staging keeps
+the bundled binaries away from `/opt/agents-sandbox/bin/{docker-buildx,docker-compose}`, so a custom base's own binary
+there — including the target of a base-provided plugin symlink — survives until adoption is decided. Each binary is
+copied once from its stage and is never copied a second time into a plugin directory. Docker discovers CLI plugins from
+the standard plugin directories, not `PATH`, so `dockerPluginLinkBlock` creates `/usr/libexec/docker/cli-plugins` as root
+and, for each enabled plugin, probes `docker buildx version` or `docker compose version` as the runtime user `dev` (no
+running daemon needed) before the root link step and again as `dev` after linking:
 
-- if the initial `dev` probe succeeds, an existing base- or user-provided plugin that `dev` can execute wins and no
-  symlink is created;
-- if it fails and the target path already holds an entry (including one only root can execute), the build fails naming
+- if the initial `dev` probe succeeds, an existing base- or user-provided plugin that `dev` can execute wins: its plugin
+  entry and target are neither overwritten nor relinked, and the unused staged binary is removed;
+- if it fails and the plugin path already holds an entry (including one only root can execute), the build fails naming
   that path rather than replacing it;
-- otherwise it creates the symlink to `/opt/agents-sandbox/bin/{docker-buildx,docker-compose}` and fails the build if the
-  post-link `dev` probe still fails.
+- otherwise the root step moves the staged binary to `/opt/agents-sandbox/bin/{docker-buildx,docker-compose}`, creates
+  the symlink from `/usr/libexec/docker/cli-plugins/docker-<name>` to that path, and fails the build if the post-link
+  `dev` probe still fails.
 
 Buildx uses its default `docker` driver and dockerd's embedded BuildKit over the daemon's `/grpc` and `/session`
 endpoints; Compose is a CLI plugin talking to the existing Docker API socket. No separate BuildKit container, daemon,
@@ -221,8 +224,8 @@ four commands), config key `docker-compose`, env `AGENTS_SANDBOX_DOCKER_COMPOSE`
 `Config.DockerCompose`/`Config.ComposeSource()`/`Config.ComposeExplicit()`, `viperconfig.ComposeSource`/
 `EffectiveComposeSource`, `options.DockerSetting.Compose`/`ComposeExplicit`/`ComposeSource`, and the stage/alias names
 `agents-sandbox-buildx` and `agents-sandbox-compose`. There is no `docker-buildx` capability: no marker, flag, config
-key, or environment variable. The installed binary is `/opt/agents-sandbox/bin/docker-buildx`, following Docker's
-plugin naming.
+key, or environment variable. The bundled binary is staged at `/opt/agents-sandbox/staged-plugins/docker-buildx` and
+exposed at `/opt/agents-sandbox/bin/docker-buildx` when adopted, following Docker's plugin naming.
 
 The `dind` spelling was removed in 0.8.0: `--dind` is an unknown flag, and the `dind` config key or
 `AGENTS_SANDBOX_DIND` environment variable fails the resolution with an error naming `docker` /
