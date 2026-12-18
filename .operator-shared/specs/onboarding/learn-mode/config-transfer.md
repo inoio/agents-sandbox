@@ -151,7 +151,11 @@ structural and secrecy checks.
   proposes; without it the write-back refuses. A literal under an unchanged setting is not written into a snippet patch; without a snippet
   the whole checked effect is written, so an unchanged literal credential there needs its proposed secret too, or
   the write-back refuses. Each secret a
-  written reference names is required again when the finding is applied. Only the consents a written change needs
+  written reference names is required again when the finding is applied, and its binding is checked again at
+  commit under the per-slug lock: the effective declaration must still cover the provider host the analysis
+  checked, be scoped by named hosts rather than any host or header fields, and keep the `${NAME}` placeholder a `${NAME}`
+  reference needs; otherwise the save is refused with a note (a name the same batch proposes is checked the same
+  way: the dependency check admits it only when the declaration in place equals the proposal). Only the consents a written change needs
   are asked for. The written file must fit the cap the next session reads. The finding carries a digest of the
   per-slug file it was derived from (or its absence), and applying refuses a file changed since; an existing
   file keeps its mode, a new one is 0644.

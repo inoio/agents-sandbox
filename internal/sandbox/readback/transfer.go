@@ -72,11 +72,13 @@ type Decision struct {
 }
 
 // CredentialBinding is what a credential path binds: the provider, the
-// env-var name of its secret, and the hosts the secret is scoped to.
+// env-var name of its secret, the hosts the secret is scoped to, and the
+// provider endpoint host those scopes cover.
 type CredentialBinding struct {
 	Provider string
 	EnvVar   string
 	Hosts    []string
+	Host     string
 }
 
 // PolicyContext is what a policy may consult beyond the entry itself.
@@ -219,12 +221,25 @@ type TransferRefusal struct {
 }
 
 // CredentialReference is a declared, host-scope-checked reference the walker
-// accepted at a credential path.
+// accepted at a credential path. Host is the provider endpoint the declaration
+// had to cover, and Form the reference's spelling, which for ${NAME} needs the
+// declaration's placeholder to be that literal.
 type CredentialReference struct {
 	Path     []string
 	Provider string
 	EnvVar   string
 	Hosts    []string
+	Host     string
+	Form     ReferenceForm
+}
+
+// BoundBy reports whether the declarations still bind the reference the way the
+// walker accepted it: hosts maps each usable declaration to its host scopes and
+// literal names those whose placeholder is ${NAME}, as
+// envsecret.DeclaredForTransfer reports them.
+func (r CredentialReference) BoundBy(hosts map[string][]string, literal map[string]bool) bool {
+	// An undeclared name has no scopes, so none covers the host.
+	return (r.Form != ReferenceDollar || literal[r.EnvVar]) && len(coveringScopes(hosts[r.EnvVar], r.Host)) > 0
 }
 
 // TransferResult is what a transfer produced. Content is set only when nothing
@@ -534,8 +549,10 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 		return
 	case AuthorizedReference:
 		binding := bindingOf(decision)
+		form, _, _ := referenceName(node.Scalar)
 		v.walk.references = append(v.walk.references, CredentialReference{
 			Path: slices.Clone(decoded), Provider: binding.Provider, EnvVar: binding.EnvVar, Hosts: binding.Hosts,
+			Host: binding.Host, Form: form,
 		})
 		return
 	case Refuse, Allow, Unreviewed:

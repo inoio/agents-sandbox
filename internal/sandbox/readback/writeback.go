@@ -37,7 +37,10 @@ type WriteBackResult struct {
 	// Consents are the individual consents the changes need.
 	Consents    []Consent
 	Credentials []Credential
-	Refusals    []UnitRefusal
+	// References are the declared secrets the effect references at a
+	// credential path, as the walk accepted them.
+	References []CredentialReference
+	Refusals   []UnitRefusal
 	// consentPaths are the consents by the path each admits.
 	consentPaths []consentAt
 }
@@ -91,7 +94,7 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 	result := WriteBackResult{
 		Effect: installed, Changes: comparison.changes(nil, original.Root),
 		RemovesSettings: req.Baseline.lacksAny(original), Consents: nil,
-		Credentials: walked.credentials, Refusals: nil,
+		Credentials: walked.credentials, References: walked.references, Refusals: nil,
 		consentPaths: comparison.consents,
 	}
 	for _, consent := range comparison.consents {
@@ -110,6 +113,7 @@ func refusedWriteBack(refusals []UnitRefusal) WriteBackResult {
 		RemovesSettings: false,
 		Consents:        nil,
 		Credentials:     nil,
+		References:      nil,
 		Refusals:        refusals,
 		consentPaths:    nil,
 	}

@@ -4379,3 +4379,154 @@ func TestLockApplyDestinationSaysWhyItWaits(t *testing.T) {
 	require.NoError(t, err)
 	release()
 }
+
+// referencingFinding is a managed config referencing ANTHROPIC_API_KEY by the
+// given form, as the strict write-back checked it against api.anthropic.com.
+func referencingFinding(form readback.ReferenceForm) Finding {
+	finding := managedConfigFinding("opencode.jsonc",
+		`{"provider":{"anthropic":{"options":{"apiKey":"{env:ANTHROPIC_API_KEY}"}}}}`)
+	managed := finding.Writes[0].ManagedConfig()
+	managed.RequiresEnvVars = []string{"ANTHROPIC_API_KEY"}
+	managed.References = []readback.CredentialReference{{
+		Path: []string{"provider", "anthropic", "options", "apiKey"}, Provider: "anthropic",
+		EnvVar: "ANTHROPIC_API_KEY", Hosts: []string{"api.anthropic.com"}, Host: "api.anthropic.com", Form: form,
+	}}
+	return finding
+}
+
+func TestApplyRechecksTheBindingOfAReferencedSecret(t *testing.T) {
+	for name, test := range map[string]struct {
+		form    readback.ReferenceForm
+		spec    envsecret.SecretSpec
+		applied bool
+	}{
+		"a declaration still covering the host": {
+			readback.ReferenceEnv, envsecret.SecretSpec{Value: "v", Hosts: []string{"api.anthropic.com"}}, true,
+		},
+		"a declaration moved to another host": {
+			readback.ReferenceEnv, envsecret.SecretSpec{Value: "v", Hosts: []string{"other.example"}}, false,
+		},
+		"a declaration allowing any host": {
+			readback.ReferenceEnv,
+			envsecret.SecretSpec{Value: "v", Hosts: []string{"api.anthropic.com"}, AllowAnyHostDangerous: true},
+			false,
+		},
+		"a declaration limited to header fields": {
+			readback.ReferenceEnv,
+			envsecret.SecretSpec{Value: "v", Hosts: []string{"api.anthropic.com"}, HeaderFields: []string{"x-api-key"}},
+			false,
+		},
+		"a dollar reference whose placeholder is no longer literal": {
+			readback.ReferenceDollar,
+			envsecret.SecretSpec{Value: "v", Hosts: []string{"api.anthropic.com"}, Placeholder: "$MSB_custom"},
+			false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			require.NoError(t, envsecret.WriteSecretSpec(cp.UserConfigDir(), "ANTHROPIC_API_KEY", test.spec))
+			ui, _ := interactiveUI()
+
+			results := Apply([]Finding{referencingFinding(test.form)},
+				ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun})
+
+			target := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc")
+			if test.applied {
+				require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+				require.FileExists(t, target)
+				return
+			}
+			require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+			require.Contains(t, results[0].Note, "ANTHROPIC_API_KEY")
+			assertNoFile(t, target)
+		})
+	}
+}
+
+func TestApplyRefusesAReferenceWhoseDeclarationChangedDuringThePrompt(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	require.NoError(t, envsecret.WriteSecretSpec(cp.UserConfigDir(), "ANTHROPIC_API_KEY",
+		envsecret.SecretSpec{Value: "v", Hosts: []string{"api.anthropic.com"}}))
+	ui, _ := interactiveUI()
+	ui.SelectFn = func(_ string, _ []termio.Choice, _ string) (string, error) {
+		require.NoError(t, envsecret.WriteSecretSpec(cp.UserConfigDir(), "ANTHROPIC_API_KEY",
+			envsecret.SecretSpec{Value: "v", Hosts: []string{"other.example"}}))
+		return applyFindingKey, nil
+	}
+
+	results := Apply([]Finding{referencingFinding(readback.ReferenceEnv)},
+		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun})
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "ANTHROPIC_API_KEY")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
+}
+
+// TestApplyChecksAProposedReferenceAgainstTheProposal: a referenced name the
+// batch proposes is still checked against the reference's host; a proposal
+// scoped elsewhere does not bind a reference to another provider's endpoint.
+func TestApplyChecksAProposedReferenceAgainstTheProposal(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	require.NoError(t, envsecret.WriteSecretSpec(
+		cp.UserSlugConfigDir(testSlug),
+		"OPENAI_API_KEY",
+		envsecret.SecretSpec{
+			Value:       "sk-learned",
+			Hosts:       []string{"api.openai.example"},
+			Placeholder: "${OPENAI_API_KEY}",
+		},
+	))
+	ui, _ := interactiveUI()
+	finding := managedConfigFinding("opencode.jsonc", `{"a":"{env:OPENAI_API_KEY}"}`)
+	managed := finding.Writes[0].ManagedConfig()
+	managed.RequiresEnvVars = []string{"OPENAI_API_KEY"}
+	managed.References = []readback.CredentialReference{
+		{EnvVar: "OPENAI_API_KEY", Host: "other.example", Form: readback.ReferenceEnv},
+	}
+
+	results := Apply(
+		[]Finding{staticSecretFinding([]string{"api.openai.example"}), finding},
+		learnedSecretOptions(cp, ui),
+	)
+
+	require.Equal(t, OutcomeSkipped, results[1].Outcome, "%+v", results[1])
+	require.Contains(t, results[1].Note, "other.example")
+}
+
+// TestApplyChecksEveryReferenceAfterAProposedOne: a proposed name does not end
+// the check; a later reference whose declaration no longer binds it refuses
+// the file.
+func TestApplyChecksEveryReferenceAfterAProposedOne(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	require.NoError(t, envsecret.WriteSecretSpec(
+		cp.UserSlugConfigDir(testSlug),
+		"OPENAI_API_KEY",
+		envsecret.SecretSpec{
+			Value:       "sk-learned",
+			Hosts:       []string{"api.openai.example"},
+			Placeholder: "${OPENAI_API_KEY}",
+		},
+	))
+	require.NoError(t, envsecret.WriteSecretSpec(cp.UserConfigDir(), "ANTHROPIC_API_KEY",
+		envsecret.SecretSpec{Value: "v", Hosts: []string{"other.example"}}))
+	ui, _ := interactiveUI()
+	finding := managedConfigFinding("opencode.jsonc", `{"a":"{env:OPENAI_API_KEY}","b":"{env:ANTHROPIC_API_KEY}"}`)
+	managed := finding.Writes[0].ManagedConfig()
+	managed.RequiresEnvVars = []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY"}
+	managed.References = []readback.CredentialReference{
+		{EnvVar: "OPENAI_API_KEY", Host: "api.openai.example", Form: readback.ReferenceEnv},
+		{EnvVar: "ANTHROPIC_API_KEY", Host: "api.anthropic.com", Form: readback.ReferenceEnv},
+	}
+
+	results := Apply(
+		[]Finding{staticSecretFinding([]string{"api.openai.example"}), finding},
+		learnedSecretOptions(cp, ui),
+	)
+
+	require.Equal(t, OutcomeSkipped, results[1].Outcome, "%+v", results[1])
+	require.Contains(t, results[1].Note, "ANTHROPIC_API_KEY")
+}

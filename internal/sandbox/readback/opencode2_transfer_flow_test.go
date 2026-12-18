@@ -137,6 +137,7 @@ func TestTransferOpencode2RecordsTheJourneyKeyAsAStaticCredential(t *testing.T) 
 		path: []string{"provider", "stub", "options", "apiKey"}, value: "sk-stub-not-a-real-key",
 		binding: CredentialBinding{
 			Provider: "stub", EnvVar: "STUB_API_KEY", Hosts: []string{"host.microsandbox.internal"},
+			Host: "host.microsandbox.internal",
 		},
 	}}, walk.statics)
 	require.True(t, walk.automatic)

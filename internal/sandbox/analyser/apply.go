@@ -589,6 +589,28 @@ func planManagedConfig(managed *ManagedConfigWrite, _ string, opts ApplyOptions,
 			err: "",
 		}
 	}
+	return planReferences(managed, opts)
+}
+
+// planReferences refuses managed when a secret it references no longer binds
+// the reference the way the analysis checked it: its declaration moved to
+// another host, allows any host, was limited to header fields, or no longer has
+// the ${NAME} placeholder a ${NAME} reference needs. A name the batch proposes
+// is checked the same way: the dependency check admits it only when the
+// declaration in place equals the proposal.
+func planReferences(managed *ManagedConfigWrite, opts ApplyOptions) *refusal {
+	declared := envsecret.DeclaredForTransfer(opts.Paths, opts.Slug)
+	for _, reference := range managed.References {
+		if !reference.BoundBy(declared.Hosts, declared.LiteralPlaceholders) {
+			//exhaustruct:ignore // a changed declaration has no underlying error
+			return &refusal{note: fmt.Sprintf(
+				"managed agent config %s references %s, whose secret declaration changed and no longer binds it "+
+					"for %s (host scope, any host, header fields, or placeholder); it is not written. "+
+					"Start a new learning session to review it.",
+				managed.Name, reference.EnvVar, reference.Host,
+			)}
+		}
+	}
 	return nil
 }
 

@@ -289,6 +289,17 @@ func TestWriteBackNamesTheSecretANewKeyReferences(t *testing.T) {
 	})
 }
 
+func TestWriteBackReportsTheReferencesItAccepted(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`,
+		`{"provider":{"openrouter":{"options":{"apiKey":"{env:OPENROUTER_API_KEY}"}}}}`)
+
+	require.Equal(t, []CredentialReference{{
+		Path: []string{"provider", "openrouter", "options", "apiKey"}, Provider: "openrouter",
+		EnvVar: "OPENROUTER_API_KEY", Hosts: []string{"openrouter.ai"}, Host: "openrouter.ai", Form: ReferenceEnv,
+	}}, result.References)
+}
+
 func TestConsentsForNamesTheConsentsOfTheGivenChangesOnce(t *testing.T) {
 	t.Parallel()
 	result := writeBackOf(t, `{}`,
