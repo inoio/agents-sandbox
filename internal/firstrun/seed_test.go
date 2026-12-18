@@ -711,10 +711,9 @@ func TestSeedFromHostSeedsEveryFileInTheList(t *testing.T) {
 // loop: a skipped file earlier in the list must not stop a later seedable file
 // from being migrated.Secrets.
 func TestSeedFromHostContinuesPastASkippedFile(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-
 	t.Run("an inline-credential store", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
 		hostHome := t.TempDir()
 		writeHostFile(t, hostHome, ".local/share/opencode/auth.json", `{"openai":{"type":"api","key":"sk-a"}}`)
 		writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc",
@@ -735,6 +734,8 @@ func TestSeedFromHostContinuesPastASkippedFile(t *testing.T) {
 	})
 
 	t.Run("a non-config file", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
 		hostHome := t.TempDir()
 		writeHostFile(t, hostHome, ".hermes/notes.txt", "provider: moonshot\napi_key: sk-raw\n")
 		writeHostFile(t, hostHome, ".hermes/config.yaml", hermesHostConfig)
@@ -753,6 +754,8 @@ func TestSeedFromHostContinuesPastASkippedFile(t *testing.T) {
 	})
 
 	t.Run("a non-mergeable config file", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
 		hostHome := t.TempDir()
 		writeHostFile(t, hostHome, ".hermes/settings.yaml", "model:\n  provider: openai\n")
 		writeHostFile(t, hostHome, ".hermes/config.yaml", hermesHostConfig)
@@ -1105,6 +1108,28 @@ func TestSeedFromHostRefusesToActivateAnOlderManagedConfig(t *testing.T) {
 	}
 }
 
+// TestSeedFromHostKeepsAManagedCopyThatAlreadyExists pins that a managed copy
+// in place when the seed holds the lock, such as one a learn review saved while
+// the seed waited, is kept: the host copy and its secret are not written, and
+// the seed names the kept file.
+func TestSeedFromHostKeepsAManagedCopyThatAlreadyExists(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	saved := filepath.Join(slugDir, "hermes", "config.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(saved), 0o700))
+	require.NoError(t, os.WriteFile(saved, []byte("model:\n  provider: saved-by-review\n"), 0o644))
+
+	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
+
+	require.ErrorContains(t, err, "kept 1 managed config file(s) that already exist instead of the host copy: "+saved)
+	require.Zero(t, migrated.Secrets)
+	require.Equal(t, "model:\n  provider: saved-by-review\n", readFileString(t, saved))
+	require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"), "the kept file's secret is not written")
+}
+
 // TestSeedFromHostTakesTheSlugLock pins that the seed writes under the per-slug
 // lock the learn applier takes, and writes nothing when it cannot take it.
 func TestSeedFromHostTakesTheSlugLock(t *testing.T) {
@@ -1115,17 +1140,20 @@ func TestSeedFromHostTakesTheSlugLock(t *testing.T) {
 	restore := acquireSeedLock
 	t.Cleanup(func() { acquireSeedLock = restore })
 	var locked []string
-	acquireSeedLock = func(slug, name string) (func(), error) {
+	acquireSeedLock = func(slug, name string, onWait func()) (func(), error) {
 		locked = append(locked, slug+"/"+name)
+		onWait()
 		return func() {}, nil
 	}
+	waits := 0
 
-	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
+	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{OnLockWait: func() { waits++ }})
 
 	require.NoError(t, err)
 	require.Equal(t, []string{"widget-abc/" + secretbinding.LockName}, locked)
+	require.Equal(t, 1, waits, "the seed says why it waits")
 
-	acquireSeedLock = func(string, string) (func(), error) { return nil, errors.New("lock unavailable") }
+	acquireSeedLock = func(string, string, func()) (func(), error) { return nil, errors.New("lock unavailable") }
 
 	_, err = SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
 
@@ -1199,7 +1227,7 @@ func TestSeedFromHostWrapsTheLockError(t *testing.T) {
 	restore := acquireSeedLock
 	t.Cleanup(func() { acquireSeedLock = restore })
 	unavailable := errors.New("lock unavailable")
-	acquireSeedLock = func(string, string) (func(), error) { return nil, unavailable }
+	acquireSeedLock = func(string, string, func()) (func(), error) { return nil, unavailable }
 
 	_, err := SeedFromHost(seedFacts(hostHome), configpaths.Get(), hostHome, SeedOptions{})
 
@@ -1225,4 +1253,11 @@ func TestInstallHostFileWritesNoCopyWithoutItsSecrets(t *testing.T) {
 
 	require.Error(t, err)
 	require.NoFileExists(t, filepath.Join(targetDir, "config.yaml"))
+}
+
+func readFileString(t *testing.T, path string) string {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return string(content)
 }

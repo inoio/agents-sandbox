@@ -443,6 +443,33 @@ func TestApplyRefusesAnUnreadableProjectHomeManifestBeforeWriting(t *testing.T) 
 	require.NoDirExists(t, filepath.Join(slugDirectory, "home"))
 }
 
+// TestApplyRefusesAProjectHomeManifestBrokenDuringThePrompt pins that the
+// project home mappings are read again after the prompt, so a project config
+// changed while the prompt is open refuses the transfer before its first write.
+func TestApplyRefusesAProjectHomeManifestBrokenDuringThePrompt(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	slugDirectory := paths.UserSlugConfigDir(testSlug)
+	ui, answered := interactiveUI()
+	ui.SelectFn = func(_ string, _ []termio.Choice, _ string) (string, error) {
+		*answered++
+		testutil.WritePath(t, filepath.Join(paths.ProjectConfigDir(), "config.yaml"), "home: [\n")
+		return applyFindingKey, nil
+	}
+
+	results := Apply([]Finding{exposedKeyFindingFor(t, exposedCodexKey)}, ApplyOptions{
+		Paths: paths, Slug: testSlug, Agent: "codex", UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return exposedCodexKey.Value, true },
+	})
+
+	require.Equal(t, 1, *answered)
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "cannot be read for editing")
+	require.Empty(t, results[0].WroteDirs)
+	require.NoFileExists(t, filepath.Join(slugDirectory, "env.secret.yaml"))
+	require.NoDirExists(t, filepath.Join(slugDirectory, "home"))
+}
+
 // TestApplyManagedConfigWritesEveryWrite pins that every managed-config write of
 // a finding is written: the plan loop must continue past a managed-config write
 // rather than stop at it, so a finding carrying more than one managed file lands
@@ -783,6 +810,32 @@ func TestApplySkipsProjectOwnedKey(t *testing.T) {
 	if after := readFile(t, projectFile); after != before {
 		t.Errorf("project config changed to %q; want it untouched %q", after, before)
 	}
+}
+
+// TestApplySkipsAKeyTheProjectTakesOverDuringThePrompt pins that the plan is
+// checked again after the prompt: a key the project starts defining while the
+// prompt is open is skipped, not written to the per-slug config it would lose to.
+func TestApplySkipsAKeyTheProjectTakesOverDuringThePrompt(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	unsetKeyEnvironment(t, "network.egress-allow")
+	cp := configpaths.Get()
+	ui, answered := interactiveUI()
+	ui.SelectFn = func(_ string, _ []termio.Choice, _ string) (string, error) {
+		*answered++
+		require.NoError(t, viperconfig.WriteSetting(cp.ProjectConfigDir(), "network.egress-allow",
+			[]string{"api.example"}))
+		return applyFindingKey, nil
+	}
+
+	results := Apply(
+		[]Finding{perSlugWrite("network.egress-allow", []string{"api.example", "new.example"})},
+		ApplyOptions{Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun},
+	)
+
+	require.Equal(t, 1, *answered)
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.NotEmpty(t, results[0].Note)
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "config.yaml"))
 }
 
 func TestApplyUnsupportedFormatSkips(t *testing.T) {
@@ -1673,6 +1726,48 @@ func TestApplyProjectSecretMoveKeepsTheApproval(t *testing.T) {
 			"moving a project secret left the project config needing approval; ApproveSecretWrite was not called",
 		)
 	}
+}
+
+// TestApplyKeepsAProjectSecretRotatedDuringThePrompt pins that a move does not
+// delete a project entry rotated while the prompt is open: the value re-read
+// after the prompt no longer matches the planned one, so nothing is written and
+// the rotated entry stays.
+func TestApplyKeepsAProjectSecretRotatedDuringThePrompt(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml",
+		"WIDGET_TOKEN:\n  value: sk-project\n  host: api.widget.example\n")
+	approveProjectLayer(t, cp)
+	current := "sk-project"
+	ui, _ := interactiveUI()
+	ui.SelectFn = func(_ string, _ []termio.Choice, _ string) (string, error) {
+		current = "sk-rotated"
+		return applyFindingKey, nil
+	}
+	finding := Finding{
+		Evidence: Evidence{Summary: "WIDGET_TOKEN is committed in the project scope"},
+		Writes: []Write{
+			{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
+			{
+				Scope:  ScopePerSlugUser,
+				Secret: &SecretWrite{EnvVar: "WIDGET_TOKEN", Hosts: []string{"api.widget.example"}},
+			},
+		},
+		Kind: KindConfig,
+	}
+
+	results := Apply([]Finding{finding}, ApplyOptions{
+		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return current, true },
+	})
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "changed while the proposal was open")
+	require.Contains(t, readFile(t, filepath.Join(cp.ProjectConfigDir(), "env.secret.yaml")), "WIDGET_TOKEN")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
+
+	require.Contains(t, readFile(t, filepath.Join(cp.ProjectConfigDir(), "env.secret.yaml")), "WIDGET_TOKEN")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
 }
 
 // TestApplyFailsWhenTheProjectApprovalCannotBeRecorded pins that a project-scope
@@ -2752,10 +2847,11 @@ func TestApplyIgnoresAProjectScopeDeclaration(t *testing.T) {
 	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
 }
 
-// TestApplyRevalidatesUnderTheLock: the plan the user accepted is rebuilt under
-// the lock, so a declaration a cooperating launcher removed while the prompt was
-// open refuses the dependent config instead of installing an orphan placeholder.
-func TestApplyRevalidatesUnderTheLock(t *testing.T) {
+// TestApplyPlansAgainstTheDeclarationsUnderTheLock: the plan reads the
+// declarations under the lock, so one a cooperating launcher removed before
+// the lock was granted refuses the dependent config instead of installing an
+// orphan placeholder.
+func TestApplyPlansAgainstTheDeclarationsUnderTheLock(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
 	scopeDir := cp.UserSlugConfigDir(testSlug)
@@ -2764,9 +2860,9 @@ func TestApplyRevalidatesUnderTheLock(t *testing.T) {
 		Hosts: []string{"api.openai.example"},
 	}))
 	restore := acquireApplyLock
-	acquireApplyLock = func(string, string) (func(), error) {
-		// The prompt was open while a cooperating launcher dropped the
-		// declaration this finding depends on.
+	acquireApplyLock = func(string, string, func()) (func(), error) {
+		// A cooperating launcher dropped the declaration this finding depends
+		// on while this one waited for the lock.
 		if err := os.Remove(filepath.Join(scopeDir, "env.secret.yaml")); err != nil {
 			return nil, err
 		}
@@ -2781,15 +2877,15 @@ func TestApplyRevalidatesUnderTheLock(t *testing.T) {
 	)
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome,
-		"%+v; the pre-prompt plan passed but the declaration is gone under the lock", results[0])
+		"%+v; the declaration is gone by the time the lock is granted", results[0])
 	require.Contains(t, results[0].Note, "OPENAI_API_KEY")
 	assertNoFile(t, filepath.Join(scopeDir, "opencode2", "opencode.jsonc"))
 }
 
-// TestApplyRevalidationReportsAReadError: a declaration that becomes unreadable
-// while the prompt is open refuses the file with the read error on the result, so
-// the failure is not reported as a merely missing declaration.
-func TestApplyRevalidationReportsAReadError(t *testing.T) {
+// TestApplyReportsADeclarationReadErrorUnderTheLock: a declaration that is
+// unreadable when the lock is granted refuses the file with the read error on
+// the result, so the failure is not reported as a merely missing declaration.
+func TestApplyReportsADeclarationReadErrorUnderTheLock(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
 	scopeDir := cp.UserSlugConfigDir(testSlug)
@@ -2798,7 +2894,7 @@ func TestApplyRevalidationReportsAReadError(t *testing.T) {
 		Hosts: []string{"api.openai.example"},
 	}))
 	restore := acquireApplyLock
-	acquireApplyLock = func(string, string) (func(), error) {
+	acquireApplyLock = func(string, string, func()) (func(), error) {
 		broken := []byte("OPENAI_API_KEY: [broken\n")
 		if err := os.WriteFile(filepath.Join(scopeDir, "env.secret.yaml"), broken, 0o600); err != nil {
 			return nil, err
@@ -2828,7 +2924,7 @@ func TestApplyTakesThePerSlugLockForAPerSlugWrite(t *testing.T) {
 	var acquired []string
 	released := 0
 	restore := acquireApplyLock
-	acquireApplyLock = func(slug, name string) (func(), error) {
+	acquireApplyLock = func(slug, name string, _ func()) (func(), error) {
 		acquired = append(acquired, slug+"/"+name)
 		return func() { released++ }, nil
 	}
@@ -2848,18 +2944,56 @@ func TestApplyTakesThePerSlugLockForAPerSlugWrite(t *testing.T) {
 	require.Equal(t, 1, released, "the lock is released after the write")
 }
 
+// TestApplyHoldsTheLockAcrossThePrompt pins that a per-slug finding is planned
+// under the slug lock, that the lock stays held while the user answers, and
+// that the plan is checked once more before the write, so the plan accepted is
+// the plan written.
+func TestApplyHoldsTheLockAcrossThePrompt(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	held := false
+	restore := acquireApplyLock
+	acquireApplyLock = func(string, string, func()) (func(), error) {
+		held = true
+		return func() { held = false }, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+	ui, answered := interactiveUI()
+	ui.SelectFn = func(_ string, _ []termio.Choice, _ string) (string, error) {
+		*answered++
+		require.True(t, held, "the prompt runs under the lock")
+		return applyFindingKey, nil
+	}
+	finding := staticSecretFinding([]string{"api.openai.com"})
+	finding.Kind = KindConfig
+	finding.Writes[0].Secret.Source = cp.UserSlugConfigDir(testSlug)
+	applyOptions := learnedSecretOptions(cp, ui)
+	plans := 0
+	applyOptions.SecretPlaceholder = func(SecretWrite) (string, bool) {
+		plans++
+		return "", false
+	}
+
+	results := Apply([]Finding{finding}, applyOptions)
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	require.Equal(t, 1, *answered)
+	require.Equal(t, 2, plans, "the finding is planned for the prompt and checked again before the write")
+	require.False(t, held, "the lock is released after the write")
+}
+
 // TestApplyFailsWhenThePerSlugLockCannotBeTaken pins that a lock failure fails
 // the finding rather than writing without coordination.
 func TestApplyFailsWhenThePerSlugLockCannotBeTaken(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
 	restore := acquireApplyLock
-	acquireApplyLock = func(string, string) (func(), error) {
+	acquireApplyLock = func(string, string, func()) (func(), error) {
 		return nil, errors.New("lock unavailable")
 	}
 	t.Cleanup(func() { acquireApplyLock = restore })
 
-	ui, _ := interactiveUI()
+	ui, answered := interactiveUI()
 	results := Apply(
 		[]Finding{staticSecretFinding([]string{"api.openai.example"})},
 		ApplyOptions{
@@ -2870,63 +3004,7 @@ func TestApplyFailsWhenThePerSlugLockCannotBeTaken(t *testing.T) {
 
 	require.Equal(t, OutcomeFailed, results[0].Outcome, "%+v", results[0])
 	require.Contains(t, results[0].Err, "lock unavailable")
-}
-
-// TestLockApplyDestinationKeysOnThePerSlugScope pins the lock's scope: a per-slug
-// write (the scope dir itself, or a managed-config file in its agent dir) takes
-// the slug lock, a project-scope write does not (the trust approvals gate it, and
-// the two lock kinds must not be held in an unbounded order), and a write with no
-// slug takes none.
-func TestLockApplyDestinationKeysOnThePerSlugScope(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	cp := configpaths.Get()
-	called := false
-	restore := acquireApplyLock
-	acquireApplyLock = func(string, string) (func(), error) {
-		called = true
-		return func() {}, nil
-	}
-	t.Cleanup(func() { acquireApplyLock = restore })
-
-	for _, tc := range []struct {
-		name string
-		plan plannedWrite
-		opts ApplyOptions
-		want bool
-	}{
-		{
-			name: "project scope",
-			plan: plannedWrite{dir: cp.ProjectConfigDir()},
-			opts: ApplyOptions{Paths: cp, Slug: testSlug},
-			want: false,
-		},
-		{
-			name: "per-slug scope dir",
-			plan: plannedWrite{dir: cp.UserSlugConfigDir(testSlug)},
-			opts: ApplyOptions{Paths: cp, Slug: testSlug},
-			want: true,
-		},
-		{
-			name: "per-slug agent dir",
-			plan: plannedWrite{dir: filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")},
-			opts: ApplyOptions{Paths: cp, Slug: testSlug},
-			want: true,
-		},
-		{
-			name: "no slug",
-			plan: plannedWrite{dir: cp.UserSlugConfigDir(testSlug)},
-			opts: ApplyOptions{Paths: cp},
-			want: false,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			called = false
-			release, err := lockApplyDestination(Finding{}, []plannedWrite{tc.plan}, tc.opts)
-			require.NoError(t, err)
-			release()
-			require.Equal(t, tc.want, called, "lock taken = %v; want %v", called, tc.want)
-		})
-	}
+	require.Zero(t, *answered, "a finding that cannot take the lock is not put to the user")
 }
 
 // projectSecretFiles are the two formats a project secret can be defined in, with
@@ -2970,6 +3048,32 @@ func TestApplySkipsAPerSlugSecretTheProjectDefines(t *testing.T) {
 			assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
 		})
 	}
+}
+
+// TestApplySkipsAPerSlugSecretTheProjectDefinesAfterThePrompt pins the recheck
+// after the prompt: the per-slug lock does not hold the checkout, so a project
+// declaration of the learned name that appears while the prompt is open still
+// refuses the finding before its first write.
+func TestApplySkipsAPerSlugSecretTheProjectDefinesAfterThePrompt(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ui, answered := interactiveUI()
+	ui.SelectFn = func(_ string, _ []termio.Choice, _ string) (string, error) {
+		*answered++
+		testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml",
+			"OPENAI_API_KEY:\n  value: sk-project\n  host: api.openai.com\n")
+		return applyFindingKey, nil
+	}
+
+	results := Apply([]Finding{staticSecretFinding([]string{"other.example"})}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+	})
+
+	require.Equal(t, 1, *answered)
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "OPENAI_API_KEY")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
 }
 
 // TestApplySkipsAnExposedKeyTheProjectDefines: the exposed-login-key finding
@@ -3019,6 +3123,36 @@ func TestApplySkipsAManagedConfigWhoseSecretTheProjectDefines(t *testing.T) {
 			assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
 		})
 	}
+}
+
+// TestApplyChecksThePlanAfterHoldingTheComparison pins the order after the
+// prompt: the comparison is held first and the plan is checked after it, so a
+// change made while the applier waited for the comparison still refuses the
+// finding.
+func TestApplyChecksThePlanAfterHoldingTheComparison(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	require.NoError(t, envsecret.WriteSecretSpec(cp.UserConfigDir(), "OPENAI_API_KEY", envsecret.SecretSpec{
+		Value: "sk-user",
+		Hosts: []string{"api.openai.example"},
+	}))
+	ui, _ := interactiveUI()
+
+	results := Apply(
+		[]Finding{dependentManagedConfigFinding()},
+		ApplyOptions{
+			Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
+			HoldComparison: func() (func(), error) {
+				testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml",
+					"OPENAI_API_KEY:\n  value: sk-project\n  host: api.openai.example\n")
+				return func() {}, nil
+			},
+		},
+	)
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "OPENAI_API_KEY")
+	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
 }
 
 // TestApplyRefusesAPerSlugSecretWhenTheProjectSecretsCannotBeRead: an
@@ -3422,15 +3556,15 @@ func TestApplyRefusesADependentConfigWhenTheProposedBindingCannotBeDecided(t *te
 	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc"))
 }
 
-// TestApplyRevalidatesTheBindingUnderTheLock: a cooperating launcher that
-// declares the name differently while the prompt is open makes the plan,
-// rebuilt under the lock, refuse the write.
-func TestApplyRevalidatesTheBindingUnderTheLock(t *testing.T) {
+// TestApplyPlansTheBindingUnderTheLock: a cooperating launcher that declared
+// the name differently before the lock was granted makes the plan, made under
+// the lock, refuse the write.
+func TestApplyPlansTheBindingUnderTheLock(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
 	scopeDir := cp.UserSlugConfigDir(testSlug)
 	restore := acquireApplyLock
-	acquireApplyLock = func(string, string) (func(), error) {
+	acquireApplyLock = func(string, string, func()) (func(), error) {
 		if err := envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
 			Value: "sk-other-launcher", Hosts: []string{"api.openai.com"},
 		}); err != nil {
@@ -3448,8 +3582,9 @@ func TestApplyRevalidatesTheBindingUnderTheLock(t *testing.T) {
 }
 
 // TestApplyReResolvesThePlaceholderUnderTheLock: a rewritten secret resolves its
-// placeholder from the source at apply time, so a placeholder changed while the
-// prompt was open is written current rather than stale.
+// placeholder from the source when it is planned under the lock, so a
+// placeholder changed since the finding was derived is written current rather
+// than stale.
 func TestApplyReResolvesThePlaceholderUnderTheLock(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
@@ -3458,7 +3593,7 @@ func TestApplyReResolvesThePlaceholderUnderTheLock(t *testing.T) {
 		Value: "sk-learned", Hosts: []string{"api.openai.com", "wide.example"}, Placeholder: "msb-before",
 	}))
 	restore := acquireApplyLock
-	acquireApplyLock = func(string, string) (func(), error) {
+	acquireApplyLock = func(string, string, func()) (func(), error) {
 		if err := envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
 			Value: "sk-learned", Hosts: []string{"api.openai.com", "wide.example"}, Placeholder: "msb-after",
 		}); err != nil {
@@ -3468,7 +3603,7 @@ func TestApplyReResolvesThePlaceholderUnderTheLock(t *testing.T) {
 	}
 	t.Cleanup(func() { acquireApplyLock = restore })
 
-	// The finding captured msb-before before the prompt; the plan rebuilt under
+	// The finding captured msb-before when it was derived; the plan made under
 	// the lock has to write what the source declares by then.
 	finding := staticSecretFinding([]string{"api.openai.com"})
 	finding.Kind = KindConfig
@@ -3489,7 +3624,7 @@ func TestApplyReResolvesThePlaceholderUnderTheLock(t *testing.T) {
 	require.Contains(t, written, "placeholder: msb-after")
 	require.NotContains(t, written, "msb-before")
 	require.Equal(t, "msb-before", finding.Writes[0].Secret.Placeholder,
-		"the rebuilt plan leaves the finding's own write untouched")
+		"the plan leaves the finding's own write untouched")
 }
 
 // TestApplyKeepsTheCarriedPlaceholderWithoutAResolver: a session proposal has no
@@ -3945,28 +4080,6 @@ func TestApplyRefusesADifferentlySpelledProvisionedStore(t *testing.T) {
 	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
 }
 
-// TestLockApplyDestinationLocksForAReusedPerSlugSecret: a per-slug secret that
-// planned no write before the prompt can be written by the plan rebuilt under
-// the lock, so it takes the lock.
-func TestLockApplyDestinationLocksForAReusedPerSlugSecret(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	cp := configpaths.Get()
-	called := false
-	restore := acquireApplyLock
-	acquireApplyLock = func(string, string) (func(), error) {
-		called = true
-		return func() {}, nil
-	}
-	t.Cleanup(func() { acquireApplyLock = restore })
-
-	release, err := lockApplyDestination(staticSecretFinding([]string{"api.openai.com"}), nil,
-		ApplyOptions{Paths: cp, Slug: testSlug})
-
-	require.NoError(t, err)
-	release()
-	require.True(t, called)
-}
-
 // TestApplyKeepsTheUsersStepWhenTheSecretIsReused: a reused secret still names
 // the step the finding leaves to the user, such as replacing the inline value.
 func TestApplyKeepsTheUsersStepWhenTheSecretIsReused(t *testing.T) {
@@ -4053,31 +4166,6 @@ func TestNothingToApplyNoteNamesOnlyTheUsersSteps(t *testing.T) {
 
 	require.Equal(t, "nothing to apply; your secret declaration already matches. Replace the inline value.",
 		nothingToApplyNote(finding, ApplyOptions{}))
-}
-
-// TestLockApplyDestinationIgnoresWritesThatAreNotPerSlugSecrets pins that a
-// finding with no plans takes no lock for a project secret or a per-slug write
-// that is not a secret.
-func TestLockApplyDestinationIgnoresWritesThatAreNotPerSlugSecrets(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	cp := configpaths.Get()
-	restore := acquireApplyLock
-	acquireApplyLock = func(string, string) (func(), error) {
-		t.Fatal("no lock expected")
-		return func() {}, nil
-	}
-	t.Cleanup(func() { acquireApplyLock = restore })
-
-	for _, write := range []Write{
-		{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "KEY"}},
-		{Scope: ScopePerSlugUser, Text: "Do it."},
-	} {
-		release, err := lockApplyDestination(Finding{Writes: []Write{write}}, nil,
-			ApplyOptions{Paths: cp, Slug: testSlug})
-
-		require.NoError(t, err)
-		release()
-	}
 }
 
 // TestIsLearnedAdditionCoversOnlyPerSlugAdditions pins that a removal and a
@@ -4193,4 +4281,75 @@ func TestApplyRefusesAnAgentLockTheEnvironmentOverrides(t *testing.T) {
 
 	require.Equal(t, OutcomeSkipped, result.Outcome)
 	require.Contains(t, result.Note, "network.profile is set by the")
+}
+
+// TestLockApplyDestinationLocksForAPerSlugWrite pins that a finding takes the
+// slug lock exactly when one of its writes changes the per-slug scope: a
+// project write is gated by the project approvals, and a write that only
+// renders text changes nothing.
+func TestLockApplyDestinationLocksForAPerSlugWrite(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	called := false
+	restore := acquireApplyLock
+	acquireApplyLock = func(string, string, func()) (func(), error) {
+		called = true
+		return func() {}, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+
+	for _, tc := range []struct {
+		name  string
+		write Write
+		slug  string
+		want  bool
+	}{
+		{name: "per-slug secret", write: Write{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}}, slug: testSlug, want: true},
+		{name: "per-slug config key", write: Write{Scope: ScopePerSlugUser, ConfigKey: "network.profile"}, slug: testSlug, want: true},
+		{name: "per-slug managed config", write: Write{Scope: ScopePerSlugUser, ManagedConfig: &ManagedConfigWrite{Name: "opencode.jsonc"}}, slug: testSlug, want: true},
+		{name: "per-slug file mode", write: Write{Scope: ScopePerSlugUser, FileMode: &FileModeWrite{Mode: 0o600}}, slug: testSlug, want: true},
+		{name: "project secret", write: Write{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "KEY"}}, slug: testSlug, want: false},
+		{name: "per-slug text only", write: Write{Scope: ScopePerSlugUser, Text: "Do it."}, slug: testSlug, want: false},
+		{name: "no slug", write: Write{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}}, slug: "", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called = false
+			release, err := lockApplyDestination(
+				Finding{Writes: []Write{tc.write}},
+				ApplyOptions{Paths: cp, Slug: tc.slug},
+			)
+			require.NoError(t, err)
+			release()
+			require.Equal(t, tc.want, called)
+		})
+	}
+}
+
+// TestLockApplyDestinationSaysWhyItWaits pins that a finding waiting for the
+// slug lock another launcher holds says so through the logger, and that a run
+// without one waits silently.
+func TestLockApplyDestinationSaysWhyItWaits(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	restore := acquireApplyLock
+	acquireApplyLock = func(_, _ string, onWait func()) (func(), error) {
+		onWait()
+		return func() {}, nil
+	}
+	t.Cleanup(func() { acquireApplyLock = restore })
+	finding := Finding{Writes: []Write{{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}}}}
+	logger := &termiotest.Mock{}
+
+	release, err := lockApplyDestination(finding, ApplyOptions{Paths: cp, Slug: testSlug, Logger: logger})
+	require.NoError(t, err)
+	release()
+	require.Equal(
+		t,
+		[]string{secretbinding.LockWaitNotice(testSlug)},
+		logger.InfoCalls,
+	)
+
+	release, err = lockApplyDestination(finding, ApplyOptions{Paths: cp, Slug: testSlug})
+	require.NoError(t, err)
+	release()
 }

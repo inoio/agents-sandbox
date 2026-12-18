@@ -55,6 +55,10 @@ type SeedOptions struct {
 	// patterns (from offer.Pattern) the user accepted. nil means
 	// non-interactive: it writes no pattern and does not re-walk.
 	Declare func(DeclareOffer) (raw []string, accepted bool)
+	// OnLockWait is called once before the seed waits for the per-slug lock
+	// another launcher holds, which a learn review may hold across its prompt;
+	// nil waits silently.
+	OnLockWait func()
 }
 
 // transferredFile is one transfer-unit member after its walk.

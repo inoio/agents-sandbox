@@ -191,6 +191,11 @@ another checkout of the repository saved for the same agent while this session r
 policy had does not come back, and this session's hosts are added to it. A sign-in's renewal host is added only if that
 policy still lets it through; otherwise the prompt and the summary name it.
 
+While you answer a proposal that saves to the repository's per-slug config, another checkout or agent of the same
+repository that wants to save there, or to set up a first run from your host config, waits and says so. Don't change
+that config with `agents-sandbox config set` or by hand while a proposal is open: saving it writes what you were shown
+and can overwrite your edit.
+
 If agents-sandbox cannot attribute a secret to a destination, it leaves the secret in the sandbox home rather than
 guessing where it is safe to send.
 

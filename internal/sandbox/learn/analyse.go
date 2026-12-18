@@ -229,6 +229,7 @@ func analyse(
 		CheckoutSlug: a.CheckoutSlug,
 		Agent:        a.Agent,
 		UI:           ui,
+		Logger:       ui,
 		Mode:         mode,
 		SetByFlag:    setByFlag,
 		SecretValue:  a.SecretValue(),
