@@ -2006,7 +2006,7 @@ func prReviewStateFakeGh(args []string) (handled bool, stdout, stderr string, st
 		return false, "", "", 0
 	}
 	joined := strings.Join(args, " ")
-	if args[0] == "api" && args[1] == "graphql" {
+	if prReviewStateIsGraphQL(args) {
 		// A GraphQL call must supply a variable under the name its query
 		// declares; anything else reaches GitHub as an unused argument and fails
 		// the call. Rejecting it here reports the mistake as the fake's error
@@ -2027,44 +2027,55 @@ func prReviewStateFakeGh(args []string) (handled bool, stdout, stderr string, st
 		return true, `{"data":{"submitPullRequestReview":{"pullRequestReview":{"id":"PRR_pending","state":"COMMENTED"}}}}`, "", 0
 	case strings.Contains(joined, "resolveReviewThread"):
 		return true, `{"data":{"resolveReviewThread":{"thread":{"id":"PRRT_abc","isResolved":true}}}}`, "", 0
-	case args[0] == "api" && args[1] == "graphql" && strings.Contains(joined, "PullRequestReviewComment"):
+	case prReviewStateIsGraphQL(args) && strings.Contains(joined, "PullRequestReviewComment"):
 		return prReviewStateServe("reply-review.json")
-	case args[0] == "api" && args[1] == "graphql" && strings.Contains(joined, "PullRequestReviewThread"):
+	case prReviewStateIsGraphQL(args) && strings.Contains(joined, "PullRequestReviewThread"):
 		return prReviewStateServe("thread-owner-" + prReviewStateGraphQLVariable(args, "id") + ".json")
-	case args[0] == "repo" && len(args) > 1 && args[1] == "view":
+	case args[0] == "repo" && args[1] == "view":
 		return true, prReviewStateRepoName() + "\n", "", 0
 	case args[0] == "pr" && args[1] == "view":
 		return prReviewStateServeMetaHead(args)
 	case args[0] == "pr" && args[1] == "list":
 		return prReviewStateServe("list.json")
-	case args[0] == "api" && args[1] == "graphql":
-		number := prReviewStateGraphQLVariable(args, "n")
-		if strings.Contains(joined, "statusCheckRollup") {
-			if message, err := os.ReadFile(
-				filepath.Join(envOption("PR_REVIEW_STATE_DIR"), "checks-error-"+number+".txt"),
-			); err == nil {
-				return true, "", string(message), 1
-			}
-			name := "checks-" + number
-			if cursor := prReviewStateGraphQLVariable(args, "cursor"); cursor != "" {
-				name += "-page-" + cursor
-			}
-			return prReviewStateServe(name + ".json")
-		}
-		if strings.Contains(joined, "reviewThreads") {
-			name := "threads-" + number
-			if cursor := prReviewStateGraphQLVariable(args, "cursor"); cursor != "" {
-				name += "-page-" + cursor
-			}
-			return prReviewStateServe(name + ".json")
-		}
-		if strings.Contains(joined, "reviews(last:50,before:") {
-			cursor := prReviewStateGraphQLVariable(args, "cursor")
-			return prReviewStateServe("reviews-" + number + "-page-" + cursor + ".json")
-		}
-		return prReviewStateServe("meta-" + number + ".json")
+	case prReviewStateIsGraphQL(args):
+		return prReviewStateServeQuery(args, joined)
 	}
 	return true, "", "fake gh: unexpected call: " + joined + "\n", 1
+}
+
+func prReviewStateIsGraphQL(args []string) bool {
+	return args[0] == "api" && args[1] == "graphql"
+}
+
+// prReviewStatePaginationName returns base with a cursor page suffix when the
+// call supplies one.
+func prReviewStatePaginationName(base string, args []string) string {
+	if cursor := prReviewStateGraphQLVariable(args, "cursor"); cursor != "" {
+		return base + "-page-" + cursor
+	}
+	return base
+}
+
+// prReviewStateServeQuery answers the snapshot's non-review GraphQL queries from
+// their fixture files.
+func prReviewStateServeQuery(args []string, joined string) (bool, string, string, int) {
+	number := prReviewStateGraphQLVariable(args, "n")
+	if strings.Contains(joined, "statusCheckRollup") {
+		if message, err := os.ReadFile(
+			filepath.Join(envOption("PR_REVIEW_STATE_DIR"), "checks-error-"+number+".txt"),
+		); err == nil {
+			return true, "", string(message), 1
+		}
+		return prReviewStateServe(prReviewStatePaginationName("checks-"+number, args) + ".json")
+	}
+	if strings.Contains(joined, "reviewThreads") {
+		return prReviewStateServe(prReviewStatePaginationName("threads-"+number, args) + ".json")
+	}
+	if strings.Contains(joined, "reviews(last:50,before:") {
+		cursor := prReviewStateGraphQLVariable(args, "cursor")
+		return prReviewStateServe("reviews-" + number + "-page-" + cursor + ".json")
+	}
+	return prReviewStateServe("meta-" + number + ".json")
 }
 
 // prReviewStateRepoName is the repository the fake `gh repo view` reports.
