@@ -145,7 +145,7 @@ Runs on: opencode2
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: only opencode2 has a reviewed write-back policy for the strict config transfer (#1151)
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: only opencode2 has a reviewed write-back policy for the strict config transfer (#1151)
 
 ```gherkin
 Scenario: strict-config-write-back

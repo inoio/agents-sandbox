@@ -621,7 +621,6 @@ func TestRunRecordsTheManagedBaselineBeforeAttach(t *testing.T) {
 
 	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
 		Learn: true, Agent: "opencode2", StrictConfigTransferEnabled: true,
-		ReapPolicy: options.NewReapPolicy(true, 5),
 	}), options.ModeRun, &termiotest.Mock{})
 	if err != nil {
 		t.Fatalf("Run: %v", err)

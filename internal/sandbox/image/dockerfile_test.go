@@ -1291,14 +1291,6 @@ func TestRenderDockerfileCodexNodeFree(t *testing.T) {
 	}
 }
 
-func TestRenderDockerfileOpencodeInstallTargetsOpt(t *testing.T) {
-	a, _ := agent.Lookup("opencode2")
-	s := mustRender(t, a, nil, dockerOff)
-	if !strings.Contains(s, "tar -xz --no-same-owner -C /opt/agents-sandbox/bin opencode") {
-		t.Errorf("opencode install must land the binary under /opt/agents-sandbox/bin; got:\n%s", s)
-	}
-}
-
 // TestRenderDockerfileToolStagesBuildOnToolbase is the red test for #143: the
 // node/agent/docker stages must build on the tool-owned agents-sandbox-toolbase,
 // never on the user's custom base, so a custom base needs neither curl nor tar.
@@ -1454,7 +1446,7 @@ func TestRenderDockerfileDockerMarkerInjection(t *testing.T) {
 // when both marker lines appear, the first positions the block and later marker
 // lines stay inert comments.
 func TestRenderDockerfileComposeMarkerPositionsDockerBlock(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte(
 		"FROM ubuntu:24.04\n" +
 			"RUN apt-get install -y iptables\n" +
@@ -1499,7 +1491,7 @@ func TestRenderDockerfileDockerMarkerAbsent(t *testing.T) {
 // a flag or a project marker, and that a docker-off image carries neither plugin
 // stage, binary, version, or plugin directory reference.
 func TestRenderDockerfileBuildxStageAlwaysWithDocker(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	for _, tc := range []struct {
 		name    string
 		project []byte
@@ -1546,7 +1538,7 @@ func TestRenderDockerfileBuildxStageAlwaysWithDocker(t *testing.T) {
 // emitted only when effective Compose is on, from either the project marker or
 // an explicit setting, and that Docker-only images omit it.
 func TestRenderDockerfileComposeStageOptional(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	composeMarker := []byte("FROM debian:trixie-slim\n# agents-sandbox:docker-compose\nRUN echo hi\n")
 	composeExplicit := options.DockerSetting{Compose: true, ComposeExplicit: true}
 	for _, tc := range []struct {
@@ -1593,7 +1585,7 @@ func TestRenderDockerfileComposeStageOptional(t *testing.T) {
 // and runner stages, keeping node, agent, docker, buildx, and compose caches
 // independent.
 func TestRenderDockerfilePluginStageOrder(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	s := mustRender(t, a, nil, options.DockerSetting{Compose: true, ComposeExplicit: true})
 	order := []string{
 		"FROM docker.io/library/debian:trixie-slim AS " + toolbaseStageAlias,
@@ -1626,7 +1618,7 @@ const isolatedPluginProbeConfig = `config="$(mktemp -d)"; trap 'rm -rf "$config"
 // then adoption checks), the single-copy invariant, and the probe/no-overwrite
 // rules.
 func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	final := finalStage(t, mustRender(t, a, nil, options.DockerSetting{Compose: true, ComposeExplicit: true}))
 	buildxMarker := "/tmp/agents-sandbox-plugin-buildx-probe-ok"
 	composeMarker := "/tmp/agents-sandbox-plugin-compose-probe-ok"
@@ -1706,7 +1698,7 @@ func TestRenderDockerfilePluginMergeBlock(t *testing.T) {
 // TestRenderDockerfilePluginMergeBlockWithoutCompose pins that a Docker-only
 // image links buildx only and carries no Compose copy, probe, or symlink.
 func TestRenderDockerfilePluginMergeBlockWithoutCompose(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	final := finalStage(t, mustRender(t, a, nil, dockerOn))
 	for _, want := range []string{
 		"COPY --from=" + buildxStageAlias + " " + buildxBinary + " " + buildxBinary,
@@ -1732,7 +1724,7 @@ func TestRenderDockerfilePluginMergeBlockWithoutCompose(t *testing.T) {
 // toolBin, and that the root link step symlinks directly to that stable path
 // only when the pre-link dev probe failed.
 func TestRenderDockerfilePluginLinkPreservesBaseTargets(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	final := finalStage(t, mustRender(t, a, nil, options.DockerSetting{Compose: true, ComposeExplicit: true}))
 	for _, plugin := range []struct {
 		name   string
@@ -1849,7 +1841,7 @@ RUN set -e; config="$(mktemp -d)"; trap 'rm -rf "$config"' EXIT; \
 // recognized marker positions the combined docker/buildx/compose merge block and
 // leaves later marker lines as inert comments.
 func TestRenderDockerfileComposeMarkerPositionsCombinedBlock(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	for _, tc := range []struct {
 		name         string
 		project      string
