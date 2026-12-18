@@ -134,7 +134,7 @@ checks_verdict() {
           or .bucket == "skipping" or .bucket == "cancel"));
     def latest:
       group_by(.name)
-      | map(sort_by(.startedAt // "") | last);
+      | map(sort_by(if (.startedAt // "") == "" then "\uffff" else .startedAt end) | last);
     if (($all | valid_checks) and ($required | valid_checks)) then
       ($all | latest) as $all_latest
       | ($required | latest) as $required_latest

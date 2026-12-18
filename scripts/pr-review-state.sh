@@ -110,6 +110,9 @@ print_snapshot() {
       else "unknown" end;
 
     def trim: gsub("^\\s+|\\s+$"; "");
+    def section_heading:
+      test("^[[:space:]]*#+[[:space:]]") or test("^---")
+      or test("^[A-Za-z][^:]*:[[:space:]]*$");
     def prompt_block($body):
       ($body | split("\n")) as $lines
       | ([range(0; $lines | length) | select($lines[.] | contains("Prompt to fix all issues"))] | .[0]) as $index
@@ -119,9 +122,9 @@ print_snapshot() {
     def prompt_findings($prompt):
       reduce ($prompt | split("\n")[]) as $line (
         {in_findings: false, current: null, findings: []};
-        if ($line | test("^[A-Za-z][A-Za-z /-]* findings:\\s*$"; "i")) then
+        if ($line | test("^[A-Za-z][^:]* findings:\\s*$"; "i")) then
           .in_findings = true
-        elif (.in_findings and (($line | test("^---")) or ($line | test("^[A-Za-z][A-Za-z /-]*:\\s*$")))) then
+        elif (.in_findings and ($line | section_heading)) then
           .in_findings = false
           | (if .current != null then .findings += [.current] | .current = null else . end)
         elif (.in_findings and ($line | test("^- "))) then
@@ -133,8 +136,17 @@ print_snapshot() {
         end
       ) | if .current != null then .findings + [.current] else .findings end;
     def failed_pre_merge_checks($body; $prompt):
-      ($prompt | split("Failed pre-merge checks:") | if length > 1 then .[1] else "" end) as $block
-      | ([ $block | scan("(?m)^-\\s*([^:\\n]+):") | .[0] | trim ]) as $from_prompt
+      (reduce ($prompt | split("\n")[]) as $line (
+        {inside: false, checks: []};
+        if ($line | test("^Failed pre-merge checks:\\s*$"; "i")) then
+          .inside = true
+        elif (.inside and ($line | section_heading)) then
+          .inside = false
+        elif (.inside and ($line | test("^-\\s*[^:\\n]+:"))) then
+          .checks += [($line | capture("^-\\s*(?<name>[^:\\n]+):").name | trim)]
+        else .
+        end
+      ) | .checks) as $from_prompt
       | if ($from_prompt | length) > 0 then $from_prompt else
           [ $body | split("\n")[]
             | select(test("pre-merge-checks-(warning|failed)") and test("<strong>[^<]+</strong>"))
@@ -213,7 +225,7 @@ snapshot_pr() {
   checks_error_file="$(dirname "$checks_file")/checks-error-$pr.txt"
 
   # shellcheck disable=SC2016 # GraphQL variables `$owner`, not shell expansions.
-  local meta_query='query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){number title state headRefOid reviewDecision mergeable mergeStateStatus baseRefName headRefName isInMergeQueue mergeQueueEntry{position state} stack{number size} stackEntry{position} reviews(last:50){nodes{author{login} state body commit{oid} submittedAt}}}}}'
+  local meta_query='query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){number title state headRefOid reviewDecision mergeable mergeStateStatus baseRefName headRefName isInMergeQueue mergeQueueEntry{position state} stack{number size} stackEntry{position} reviews(last:50){pageInfo{hasPreviousPage startCursor} nodes{author{login} state body commit{oid} submittedAt}}}}}'
   # shellcheck disable=SC2016 # GraphQL variables `$owner`, not shell expansions.
   local checks_query='query($owner:String!,$name:String!,$n:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$n){statusCheckRollup{contexts(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}'
   # shellcheck disable=SC2016 # GraphQL variables `$owner`, not shell expansions.
@@ -223,6 +235,63 @@ snapshot_pr() {
     -f query="$meta_query" >"$meta_file"; then
     printf 'pr-review-state: PR #%s: could not read its metadata\n' "$pr" >&2
     return 1
+  fi
+
+  local reviews_file reviews_query reviews_page reviews_source reviews_cursor reviews_has_prev
+  local reviews_page_index=0
+  reviews_file="$(dirname "$meta_file")/reviews-$pr.json"
+  if ! jq '.data.repository.pullRequest.reviews.nodes // []' "$meta_file" >"$reviews_file"; then
+    printf 'pr-review-state: PR #%s: could not read its reviews\n' "$pr" >&2
+    return 1
+  fi
+  # shellcheck disable=SC2016 # GraphQL variable `$cursor`, not a shell expansion.
+  reviews_query='query($owner:String!,$name:String!,$n:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$n){reviews(last:50,before:$cursor){pageInfo{hasPreviousPage startCursor} nodes{author{login} state body commit{oid} submittedAt}}}}}'
+  reviews_source="$meta_file"
+  if ! reviews_has_prev="$(jq -r '.data.repository.pullRequest.reviews.pageInfo.hasPreviousPage // false' "$meta_file")"; then
+    printf 'pr-review-state: PR #%s: could not read whether reviews have another page; refusing an incomplete snapshot\n' "$pr" >&2
+    return 1
+  fi
+  while [[ "$reviews_has_prev" == "true" ]]; do
+    if jq -e 'any(.[]; ((.author.login // "") | test("^coderabbitai(\\[bot\\])?$")) and ((.body // "") | test("\\S")))' "$reviews_file" >/dev/null 2>&1; then
+      break
+    fi
+    if ! reviews_cursor="$(jq -r '.data.repository.pullRequest.reviews.pageInfo.startCursor // ""' "$reviews_source")"; then
+      printf 'pr-review-state: PR #%s: could not read the reviews cursor; refusing an incomplete snapshot\n' "$pr" >&2
+      return 1
+    fi
+    if [[ -z "$reviews_cursor" ]]; then
+      printf 'pr-review-state: PR #%s: reviews report another page but no startCursor; refusing an incomplete snapshot\n' "$pr" >&2
+      return 1
+    fi
+    reviews_page="$(dirname "$meta_file")/reviews-$pr.page.$reviews_page_index.json"
+    if ! gh api graphql -F owner='{owner}' -F name='{repo}' -F n="$pr" \
+      -f query="$reviews_query" -f cursor="$reviews_cursor" >"$reviews_page"; then
+      printf 'pr-review-state: PR #%s: could not read its older reviews\n' "$pr" >&2
+      return 1
+    fi
+    if ! jq -s '(.[1].data.repository.pullRequest.reviews.nodes // []) + .[0]' "$reviews_file" "$reviews_page" >"$reviews_file.next"; then
+      printf 'pr-review-state: PR #%s: could not aggregate its review pages; refusing an incomplete snapshot\n' "$pr" >&2
+      return 1
+    fi
+    mv "$reviews_file.next" "$reviews_file"
+    if ! reviews_has_prev="$(jq -r '.data.repository.pullRequest.reviews.pageInfo.hasPreviousPage // false' "$reviews_page")"; then
+      printf 'pr-review-state: PR #%s: could not read whether reviews have another page; refusing an incomplete snapshot\n' "$pr" >&2
+      return 1
+    fi
+    reviews_source="$reviews_page"
+    reviews_page_index=$((reviews_page_index + 1))
+    if [[ "$reviews_page_index" -ge 1000 ]]; then
+      printf 'pr-review-state: PR #%s: reviews did not finish after 1000 pages; refusing an incomplete snapshot\n' "$pr" >&2
+      return 1
+    fi
+  done
+  if [[ "$reviews_page_index" -gt 0 ]]; then
+    if ! jq --slurpfile reviews "$reviews_file" \
+      '.data.repository.pullRequest.reviews.nodes = $reviews[0]' "$meta_file" >"$meta_file.next"; then
+      printf 'pr-review-state: PR #%s: could not attach its older reviews; refusing an incomplete snapshot\n' "$pr" >&2
+      return 1
+    fi
+    mv "$meta_file.next" "$meta_file"
   fi
 
   while :; do

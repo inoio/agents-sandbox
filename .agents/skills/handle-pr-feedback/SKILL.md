@@ -23,25 +23,33 @@ After the checks settle, inspect the head's advisory quality feedback before rep
   ```sh
   sha="$(gh pr view <n> --json headRefOid -q .headRefOid)"
   codecov_run="$(gh api "repos/{owner}/{repo}/commits/$sha/check-runs" \
-    --jq '.check_runs | map(select(.name == "codecov/patch")) | max_by(.started_at) | .id')"
-  gh api "repos/{owner}/{repo}/check-runs/$codecov_run/annotations" \
-    --jq '.[] | "\(.path):\(.start_line)-\(.end_line) \(.message)"'
+    --jq '.check_runs | map(select(.name == "codecov/patch")) | max_by(.started_at) | .id // empty')"
+  if [[ -n "$codecov_run" ]]; then
+    gh api "repos/{owner}/{repo}/check-runs/$codecov_run/annotations" \
+      --jq '.[] | "\(.path):\(.start_line)-\(.end_line) \(.message)"'
+  else
+    echo "no codecov/patch check run at $sha"
+  fi
   ```
 - **Mutation survivors:** read the sticky comment whose marker is `<!-- mutation-sweep -->` and verify its run is for `HEAD_SHA`; download the `mutation-report` artifact when the comment's table is truncated or absent:
   ```sh
   gh api "repos/{owner}/{repo}/issues/<n>/comments" --paginate \
     --jq '.[] | select(.body | contains("<!-- mutation-sweep -->")) | .body'
   sha="$(gh pr view <n> --json headRefOid -q .headRefOid)"
-  run="$(gh run list --workflow mutation --commit "$sha" --limit 1 --json databaseId --jq '.[0].databaseId')"
-  gh run view "$run" --json headSha,status,conclusion --jq '[.headSha, .status, .conclusion] | @tsv'
-  gh run watch --compact --exit-status -i 30 "$run"
-  report="$(mktemp -d)"
-  gh run download "$run" -n mutation-report -D "$report"
-  jq -r '.mutants_lived,
-    (.files[] | .file_name as $file | .mutations[]
-      | select(.status == "LIVED")
-      | "\($file):\(.line) \(.type) \(.original) -> \(.replacement)")' \
-    "$report/mutation-report.json"
+  run="$(gh run list --workflow mutation --commit "$sha" --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+  if [[ -n "$run" ]]; then
+    gh run view "$run" --json headSha,status,conclusion --jq '[.headSha, .status, .conclusion] | @tsv'
+    gh run watch --compact --exit-status -i 30 "$run"
+    report="$(mktemp -d)"
+    gh run download "$run" -n mutation-report -D "$report"
+    jq -r '.mutants_lived,
+      (.files[] | .file_name as $file | .mutations[]
+        | select(.status == "LIVED")
+        | "\($file):\(.line) \(.type) \(.original) -> \(.replacement)")' \
+      "$report/mutation-report.json"
+  else
+    echo "no mutation run at $sha"
+  fi
   ```
   If the comment or run is not for `HEAD_SHA` or the sweep is still pending, wait for the sweep first; a docs-only PR has no sweep. Triage every LIVED survivor per `specs/ci/mutation-testing.md` (strengthen the test, delete the redundant construct, or record a reason); do not run mutation tests locally.
 

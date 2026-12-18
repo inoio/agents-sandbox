@@ -13,9 +13,9 @@ def needs_attention:
 def review_body_summary:
   if .review_body == null then "-"
   else
-    ([ (if (.review_body.findings | length) > 0
+    ([ (if ((.review_body.findings // []) | length) > 0
         then "findings=\(.review_body.findings | length)" else empty end),
-       (if (.review_body.failed_pre_merge_checks | length) > 0
+       (if ((.review_body.failed_pre_merge_checks // []) | length) > 0
         then "premerge=\(.review_body.failed_pre_merge_checks | join(","))" else empty end) ]
      | if length == 0 then "body" else join(";") end)
   end;

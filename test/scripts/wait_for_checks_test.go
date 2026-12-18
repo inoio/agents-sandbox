@@ -221,6 +221,31 @@ func TestWaitForChecks(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "checks: all pass at "+head)
 	})
 
+	t.Run("a queued replacement with no startedAt supersedes a canceled run", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeRead(1, `[
+			{"name":"lint","bucket":"cancel","startedAt":"2026-12-17T18:00:00Z"},
+			{"name":"lint","bucket":"pending","startedAt":""}
+		]`)
+		h.writeRequiredRead(1, `[
+			{"name":"lint","bucket":"cancel","startedAt":"2026-12-17T18:00:00Z"},
+			{"name":"lint","bucket":"pending","startedAt":""}
+		]`)
+		h.writeWatch(1, 8, "still running\n")
+		h.writeWatch(2, 0, "done\n")
+		h.writeRead(2, `[{"name":"lint","bucket":"pass"}]`)
+		h.writeRequiredRead(2, `[{"name":"lint","bucket":"pass"}]`)
+
+		result := h.run("42", head, "--interval", "1")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stderr", result.Stderr, "attempt 1/5 did not settle (checks pending)")
+		if got := h.watches(); got != 2 {
+			t.Errorf("watch ran %d times, want 2", got)
+		}
+	})
+
 	t.Run("waits for a pending advisory check before reporting pass", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForChecksHarness(t)
