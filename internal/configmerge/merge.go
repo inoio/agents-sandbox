@@ -77,7 +77,7 @@ func checkSnippetListing(dir, pattern string, entries []os.DirEntry) {
 	})
 }
 
-func scanSnippets(dirs []string, pattern string) (*object, []string, []SkippedSnippet) {
+func scanSnippets(dirs []string, pattern, excluded string) (*object, []string, []SkippedSnippet) {
 	var merged *object
 	var sources []string
 	var skipped []SkippedSnippet
@@ -101,7 +101,7 @@ func scanSnippets(dirs []string, pattern string) (*object, []string, []SkippedSn
 			// gomutants:disable-next-line CONDITIONALS_BOUNDARY,RETURN_FALSE reason="filenames within a directory are unique and ReadDir already sorted them, so < and <= agree and always-false leaves the order unchanged"
 			return entries[i].Name() < entries[j].Name()
 		})
-		for _, entry := range entries {
+		for _, entry := range withoutPath(dir, entries, excluded) {
 			// gomutants:disable-next-line EXPRESSION_REMOVE reason="a directory that slips past reaches os.ReadFile, which errors and the guard below continues, so IsDir is redundant"
 			if entry.IsDir() || !SnippetNameMatches(pattern, entry.Name()) {
 				continue
@@ -125,6 +125,13 @@ func scanSnippets(dirs []string, pattern string) (*object, []string, []SkippedSn
 		merged = newObject()
 	}
 	return merged, sources, skipped
+}
+
+// withoutPath returns the entries of dir but the one at excluded.
+func withoutPath(dir string, entries []os.DirEntry, excluded string) []os.DirEntry {
+	return slices.DeleteFunc(entries, func(entry os.DirEntry) bool {
+		return filepath.Join(dir, entry.Name()) == excluded
+	})
 }
 
 // SkippedSnippet is a snippet file that matched the agent's pattern but could
@@ -151,7 +158,13 @@ type MergedConfig struct {
 // configPath ends in .yaml/.yml, TOML when it ends in .toml, indented JSON
 // otherwise.
 func BuildMerged(configPath, pattern string, dirs []string) (MergedConfig, error) {
-	merged, sources, skipped := scanSnippets(dirs, pattern)
+	return BuildMergedWithout(configPath, pattern, dirs, "")
+}
+
+// BuildMergedWithout merges like BuildMerged but leaves the snippet at the
+// path excluded out, so a caller can see what the other snippets set.
+func BuildMergedWithout(configPath, pattern string, dirs []string, excluded string) (MergedConfig, error) {
+	merged, sources, skipped := scanSnippets(dirs, pattern, excluded)
 	if len(sources) == 0 {
 		// No snippet merged: still report the matching files that could not be
 		// read or parsed.

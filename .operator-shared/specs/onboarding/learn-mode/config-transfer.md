@@ -25,8 +25,8 @@ Learn mode is default-off (`experimental.learn-mode` / `AGENTS_SANDBOX_EXPERIMEN
 gate). Inside it, the strict boundary is **opt-in**: `experimental.strict-config-transfer`
 (`AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER`, default off) routes an agent that has a reviewed
 policy (opencode2) through it; off, and for every agent without a policy, the heuristic sanitizer stays the
-transfer, so the "no heuristic fallback" target holds only for an opted-in agent. The switch covers the host
-seed; the write-back keeps the heuristic until the strict write-back lands (#1151). The heuristic retires,
+transfer, so the "no heuristic fallback" target holds only for an opted-in agent. The switch covers both the host
+seed and the after-run write-back, `config learn` included. The heuristic retires,
 and the switch is deprecated, in the release that turns the strict boundary on by default. This contract
 states what must stay true of the strict boundary wherever it applies.
 
@@ -72,6 +72,89 @@ Confirmation occurs only after structural authorization and never overrides a re
 dependency. A new arbitrary MCP command or prompt is not authorized by accepting a confirmation. Host seed
 has no additional write-back-integrity confirmation beyond the first-run choice, but obeys the same
 structural and secrecy checks.
+
+## Write-back comparison
+
+- **Baseline.** With the switch on and a reviewed write-back policy, the session records, before the agent
+  attaches, the effect of the unit the launcher provisioned, once provisioning wrote all of it (a failed or
+  partial provisioning, or a main config left unread, records none): its content for the managed file (the merged host
+  snippets, or the host drop-in without them) and any other member it overwrites at every start (a `home:` or
+  mirror file), never the agent-editable VM files, so an edit an earlier session left in the home volume is
+  still compared. The record holds only digests (each decoded key path mapped to the unsalted SHA-256 of its
+  canonical value, and the marker of a path the policy compares), never a key or a value; a guessed low-entropy
+  value can still be confirmed against it, so it is owner-only (0600) like the state it sits in. It is a
+  versioned sidecar beside the learn session record: a new session removes an earlier one once its own record
+  replaced the earlier session's, and clearing the session removes it after the record is cleared. Both removals
+  are best effort and never wait for the lock, so they never keep a session from being recorded or cleared: a
+  baseline left behind still has to match the next provisioning. Every run that provisions the home (a run in either mode, a shell, a continued
+  session; also one whose setup fails after provisioning) keeps it only while it provisioned the whole unit with
+  the same effect, so a session is never compared against provisioning it did not start from; a dropped baseline
+  is reported. Provisioning runs under one per-key lock with its check, and recording and every removal hold the
+  same lock, so a baseline is recorded either before a provisioning, which then judges it, or after it. Before
+  it writes the home, each provisioning draws a new random per-key generation; the sidecar is bound to the
+  generation of the provisioning it describes and is no baseline under any other, and a provisioning that
+  confirms it rebinds it to its own. So a provisioning interrupted before its check, or one that could not remove
+  a baseline it did not confirm, leaves none to pair with the home it wrote, and since the generation is drawn,
+  never counted, an unreadable one cannot recur. A provisioning that cannot record its draw removes the
+  current generation and the baseline before it writes the home, so no learner holding the previous one records
+  against it; a lock dir that accepts neither write nor removal is outside this guarantee, and the home is still
+  provisioned, since a run must not start on an unprovisioned home. A session records its baseline only while the generation is the
+  one its own provisioning drew, so a run that started provisioning the home since is never taken for its start.
+  Without the lock the home is still provisioned, after a generation is drawn and the baseline dropped unlocked;
+  that fallback is outside the ordering above, which holds only while every run gets the lock (recording a
+  baseline needs it too, so an unusable lock dir records none). A strict analysis of an agent with a write-back policy
+  reads the home back and the baseline and derives its findings under the same lock, so it never pairs a newly provisioned home with the
+  baseline that provisioning is about to drop. The interactive review runs after the lock is released; an
+  accepted write-back retakes the lock and is written only while the baseline is still the one it was derived
+  from, holding the lock until it is written, and its destination recheck neither blocks on nor replaces a
+  special file or a dangling symlink. The finding's evidence carries a digest of the written content, so a
+  decline holds only for the same write. A missing, malformed, other-version, or other-generation sidecar refuses
+  the write-back (`baseline-missing`), reported only when the session changed a unit member; there is no
+  heuristic fallback. The comparison runs on every strict analysis, whether or not the session changed a member. A lock that cannot be taken, or a sidecar,
+  generation, or per-slug managed config that exists but cannot be read (also a read that fails partway), fails
+  the analysis or the save instead, so a replayed session is kept for a retry. A failed save keeps the session and its capture in the live after-run
+  as in `config learn`, when a session record points to the capture, so the review can be retried. The analysis
+  and the commit-time check wait for the lock only while the review's context lasts, and stop once it is
+  cancelled.
+- **Candidate.** The session home's unit: every file the policy lists that exists. Each copied member walks the
+  strict boundary in the write-back direction; an uncopied member (opencode2's `config.json`) holding a compared
+  path refuses. Members must not overlap — one value set in two members, one ordered group split across them, or
+  the two spellings of one pair refuse as `ambiguous-document` — because the harness's merge order across its
+  files is not a reviewed fact. The merged members are the candidate effect.
+- **Integrity.** A path the policy compares (`CompareExact`, `CompareOrderedGroup`) whose value the session
+  added, changed, removed, or reordered refuses the unit (`writeback-changed`); so does a user-tier path whose
+  value differs from the baseline, and so does removing the path a user pattern names. A leaf removed below a
+  `.**` pattern has no name in the digest baseline and is not caught (#1225). An addition a consent covers is
+  admitted.
+- **Consent.** A provider entry the baseline lacks, a key the baseline lacks, and a `model`/`small_model`/
+  `websearch.provider` changed to a provider the baseline has no entry for each need individual consent: the
+  finding names them with their hosts in one question it asks even under `Save all`.
+- **Write.** Only the leaves the session added or changed in the managed file are written, into the per-slug
+  managed `opencode.jsonc`; every other setting in that file stays, re-encoded without its comments. An array is
+  one leaf. Without any snippet the written file replaces the drop-in on the next run, so it holds the whole
+  checked effect instead, less the other members' settings: there a removed uncompared setting is removed too,
+  and a removal alone is a write while the managed file is the unit's only copied member (the baseline does not
+  say which member held a removed setting). A leaf patched in under one spelling of a pair (opencode2's
+  `compaction.reserved`/`compaction.buffer`) removes the other spelling the effect no longer holds; a pair the
+  patch writes neither spelling of stays as it is; the write is
+  refused while another snippet still sets that spelling, judged on the other snippets merged as provisioning reads
+  them. An emptied object is not patched over one the per-slug
+  file holds. A change another member holds (a `home:` file, or one
+  the agent wrote) is reported by file and left out: saved to the managed file it would be set in two members,
+  which the next write-back refuses. The write is refused while the agent's config dirs resolve to a legacy alias
+  (opencode2's `opencode/`), which a new primary per-slug file would displace, and while a per-slug snippet merges
+  after the managed file and could override it. A snippet provisioning would skip as unreadable refuses the
+  write, since it would be overwritten unread. A leaf the project layer sets, or sits below a non-object value it
+  sets, is reported and left out, since the project merges last. With a snippet, a removed uncompared setting is not written back: the digest baseline cannot
+  name it. A
+  literal credential in a written leaf is replaced by its placeholder and needs the secret the analysis
+  proposes; without it the write-back refuses. A literal under an unchanged setting is not written into a snippet patch; without a snippet
+  the whole checked effect is written, so an unchanged literal credential there needs its proposed secret too, or
+  the write-back refuses. Each secret a
+  written reference names is required again when the finding is applied. Only the consents a written change needs
+  are asked for. The written file must fit the cap the next session reads. The finding carries a digest of the
+  per-slug file it was derived from (or its absence), and applying refuses a file changed since; an existing
+  file keeps its mode, a new one is 0644.
 
 ## Authorization
 

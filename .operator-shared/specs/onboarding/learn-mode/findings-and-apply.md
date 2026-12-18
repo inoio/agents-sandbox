@@ -65,9 +65,10 @@ a finding that cannot produce a provisionable spec writes nothing.
 
 ## The agent-config write-back
 
-The [strict automatic-transfer contract](config-transfer.md) is the target replacement for #849. The
-heuristic behavior described below is the current implementation, not evidence that the strict target
-is implemented. In particular, a declaration's `placeholder:` and host/header scope are not yet checked
+The [strict automatic-transfer contract](config-transfer.md) is the target replacement for #849. With
+`experimental.strict-config-transfer` on, opencode2's write-back follows its
+[write-back comparison](config-transfer.md#write-back-comparison) instead of what follows; the heuristic
+behavior described below is the default, not evidence that the strict target is implemented. In particular, a declaration's `placeholder:` and host/header scope are not yet checked
 against the config's use; only the declaration's presence is verified.
 
 A learned per-slug secret addition is decided against the user scopes (generic and per-slug) by

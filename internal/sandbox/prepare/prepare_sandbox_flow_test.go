@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
@@ -24,12 +25,15 @@ import (
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
@@ -1788,6 +1792,12 @@ func TestPrepareSandboxDryRunVMSkipsTheVM(t *testing.T) {
 	if sess.GuestCWD() != "/workspace" {
 		t.Errorf("expected guest CWD /workspace, got %q", sess.GuestCWD())
 	}
+	if generation := sess.ProvisioningGeneration(); generation != 0 {
+		t.Errorf("ProvisioningGeneration() = %d, want 0 without a provisioning", generation)
+	}
+	if !slices.Contains(ui.VerboseCalls, "attach target: /workspace") {
+		t.Errorf("verbose = %v, want the attach target", ui.VerboseCalls)
+	}
 }
 
 // TestPrepareSandboxDryRunVMFreshProjectCreatesNoHome pins #429 end to end: a
@@ -2665,6 +2675,87 @@ func TestPrepareSandboxStopsBeforeTheVMOnAnUnapprovedRead(t *testing.T) {
 			projectVM := vm.ProjectVMName(state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode"})
 			if slices.Contains(mock.CreatedSandboxes, projectVM) {
 				t.Errorf("created the project VM %s after an unapproved read", projectVM)
+			}
+		})
+	}
+}
+
+// seedWriteBackBaseline records a strict write-back baseline for k that no
+// provisioning of an empty host config matches.
+// It returns the generation of the provisioning the baseline describes.
+func seedWriteBackBaseline(t *testing.T, k state.Key) uint64 {
+	t.Helper()
+	policy, ok := readback.WriteBackPolicyFor(k.Agent)
+	if !ok {
+		t.Fatalf("agent %q has no write-back policy", k.Agent)
+	}
+	//exhaustruct:ignore // a learning run that started a session
+	run := &learn.Run{}
+	files := map[string][]byte{"/home/dev/.config/opencode/opencode.jsonc": []byte(`{"share":"manual"}`)}
+	generation, _ := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) { return files, true })
+	if err := run.RecordManagedBaseline(k, files, true, generation, policy); err != nil {
+		t.Fatalf("RecordManagedBaseline: %v", err)
+	}
+	return generation
+}
+
+// TestPrepareSandboxDropsAWriteBackBaselineItsProvisioningDoesNotMatch pins
+// the check every run makes once it provisioned the home: a learning
+// session's baseline that no longer matches is dropped and reported, also
+// when a setup step after the provisioning fails.
+func TestPrepareSandboxDropsAWriteBackBaselineItsProvisioningDoesNotMatch(t *testing.T) {
+	for name, daemonFails := range map[string]bool{"a prepared sandbox": false, "a failed daemon start": true} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			t.Chdir(testutil.InitRepo(t))
+			k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+			installPrepareSandboxDockerMock(t)
+			mock := installPrepareSandboxMSBMock(t)
+			created, ok := mock.CreatedSandbox.(*msbtest.MockSandbox)
+			if !ok {
+				t.Fatalf("created sandbox is %T, want *msbtest.MockSandbox", mock.CreatedSandbox)
+			}
+			created.ExecDetachedCalls = &[]msbtest.MockDetachedCall{}
+			seedMatchingHomeState(t, k)
+			seeded := seedWriteBackBaseline(t, k)
+			opts := options.RunOptions{
+				Agent: "opencode2", DaemonReadyTimeout: 50 * time.Millisecond,
+				Ports: []ports.PortMapping{{HostPort: 18080, GuestPort: 8080}},
+				Seams: options.Seams{DaemonHealth: func(context.Context, msb.Sandbox, string) (string, int, error) {
+					if daemonFails {
+						return "", 1, nil
+					}
+					return `{"healthy":true,"version":"test"}`, 0, nil
+				}},
+			}
+
+			ui := termiotest.NewTestMock(t)
+			sess, err := PrepareSandbox(context.Background(), resolvedRunOptions(t, opts), false, &ui)
+			if err == nil {
+				if generation := sess.ProvisioningGeneration(); generation == 0 || generation == seeded {
+					t.Errorf("ProvisioningGeneration() = %d, want this run's new one", generation)
+				}
+				if sess.Target() == "" {
+					t.Error("the prepared session has no attach target")
+				}
+				if !slices.ContainsFunc(ui.InfoCalls, func(info string) bool {
+					return strings.Contains(info, "published port: 127.0.0.1:18080")
+				}) {
+					t.Errorf("infos = %v, want the published port reported", ui.InfoCalls)
+				}
+				sess.Cleanup()
+			}
+
+			if (err != nil) != daemonFails {
+				t.Fatalf("PrepareSandbox error = %v, want a failure only when the daemon fails", err)
+			}
+			if _, err := learn.ReadManagedBaseline(k); !errors.Is(err, learn.ErrManagedBaselineMissing) {
+				t.Errorf("ReadManagedBaseline() error = %v, want the baseline dropped", err)
+			}
+			if !slices.ContainsFunc(ui.WarnCalls, func(warning string) bool {
+				return strings.Contains(warning, "learning session will not be saved")
+			}) {
+				t.Errorf("warnings = %v, want the dropped baseline reported", ui.WarnCalls)
 			}
 		})
 	}

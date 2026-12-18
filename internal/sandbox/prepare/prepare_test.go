@@ -28,6 +28,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
+	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
@@ -1322,6 +1323,37 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 	}
 }
 
+func TestNewSessionExposesTheLauncherHomeFiles(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 32 }))
+	identity := sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode2"}}
+	newWith := func(configFiles *reprovision.ConfigFiles) *Session {
+		return newSession(&msbtest.MockSandbox{Name_: "vm"}, identity, "/target", "", options.RunOptions{},
+			reconfigPlan{configFiles: configFiles}, vm.VMBootConnected)
+	}
+	//exhaustruct:ignore // only the provisioned files matter here
+	configFiles := &reprovision.ConfigFiles{
+		MergedPath: "/home/dev/.config/opencode/opencode.jsonc", Merged: []byte(`{"share":"manual"}`),
+		HasSnippets: true,
+	}
+	if _, provisioned := newWith(configFiles).LauncherHomeFiles(); provisioned {
+		t.Error("LauncherHomeFiles() reports a home no provisioning wrote")
+	}
+	sb := &msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(nil), ShellCalls: &[]string{}, ExecCalls: &[]string{}}
+	if err := reprovision.Provision(context.Background(), sb, configFiles, &termiotest.Mock{}); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+
+	files, provisioned := newWith(configFiles).LauncherHomeFiles()
+
+	want := map[string][]byte{"/home/dev/.config/opencode/opencode.jsonc": []byte(`{"share":"manual"}`)}
+	if !provisioned || !reflect.DeepEqual(files, want) {
+		t.Errorf("LauncherHomeFiles() = %q, %v; want %q, true", files, provisioned, want)
+	}
+	if got, provisioned := newWith(nil).LauncherHomeFiles(); got != nil || provisioned {
+		t.Errorf("LauncherHomeFiles() = %q, %v without config files, want none", got, provisioned)
+	}
+}
+
 // TestNewSessionKeepsThePlanBootMaxWhenTheCreatedVMFigureIsUnknown pins the
 // created-VM override: an unreadable created maximum must not overwrite the
 // plan's recorded value.
@@ -1743,5 +1775,40 @@ func TestPlanReconfigStageSkipVMSuppressesMemoryRaise(t *testing.T) {
 	}
 	if selects != 2 {
 		t.Fatalf("selects=%d on a real prepare, want 2 (the memory and the /tmp hit)", selects)
+	}
+}
+
+func TestGuardWriteBackBaselineReportsACheckItCannotMake(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	lockPath := filepath.Join(state.ProjectVMLockDir(k), "managed-baseline.lock", "blocked")
+	if err := os.MkdirAll(lockPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ui := termiotest.NewTestMock(t)
+
+	provisioned := false
+
+	guardWriteBackBaseline(k, nil, func() { provisioned = true }, &ui)
+
+	if !provisioned {
+		t.Error("the home was not provisioned without the baseline lock")
+	}
+
+	if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], "checking the managed config baseline failed") {
+		t.Errorf("warnings = %v, want the failed check reported", ui.WarnCalls)
+	}
+}
+
+func TestGuardWriteBackBaselineOnlyProvisionsForAnAgentWithoutAPolicy(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	provisioned := false
+
+	generation := guardWriteBackBaseline(state.Key{Slug: "proj", Agent: "opencode"}, nil,
+		func() { provisioned = true }, &ui)
+
+	if !provisioned || generation != 0 {
+		t.Errorf("provisioned = %v, generation = %d; want provisioned at generation 0", provisioned, generation)
 	}
 }

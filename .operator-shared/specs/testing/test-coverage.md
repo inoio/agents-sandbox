@@ -92,4 +92,6 @@ tests never execute is the failure mode this catches.
 `make coverage` runs the suite and prints the total; `make coverage-junit` also writes `junit.xml`. Neither is a gate and
 neither computes patch coverage — the per-PR patch number comes only from Codecov. So there is nothing to run locally
 that reproduces the check exactly; the honest local substitute is reading `go tool cover -func` output for the files a
-change touches and confirming every added line appears.
+change touches and confirming every added line appears. Read the profile `make coverage` writes, never one taken with
+`-coverpkg`: CI measures each package by its own tests only, so a line only another package's tests execute is a
+patch miss.
