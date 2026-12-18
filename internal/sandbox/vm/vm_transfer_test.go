@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -13,12 +12,9 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
-	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
-	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
-	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 // runningCopyHandle returns a running project VM whose sandbox exposes fs.
@@ -29,11 +25,6 @@ func runningCopyHandle(fs *msbtest.TestFS) *msbtest.MockSandboxHandle {
 		ConnectSb: &msbtest.MockSandbox{FSValue_: fs},
 	}
 }
-
-// The isolated tests below chdir to a non-repo temp dir, so the repo and
-// checkout slugs coincide and AdoptLegacyIdentity has no legacy source to adopt
-// as a side effect. The explicit TestCopyProjectFileAppliesAPendingLegacyIdentity
-// uses an origin clone to assert the adoption deliberately.
 
 func TestCopyProjectFileHostToVMCreatesNestedGuestParent(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
@@ -438,36 +429,6 @@ func TestCopyProjectFileErrorsWhenIdentityUnresolvable(t *testing.T) {
 	}
 }
 
-// TestCopyProjectFileAdoptionFailureFailsClosed pins the fail-closed adoption
-// wiring on copy: an unreadable legacy state aborts before the VM lookup, so a
-// first post-upgrade copy cannot act on a half-understood identity.
-func TestCopyProjectFileAdoptionFailureFailsClosed(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	t.Chdir(newOriginClone(t))
-	identity, resolveErr := git.ResolveIdentity(".")
-	if resolveErr != nil {
-		t.Fatalf("resolve identity: %v", resolveErr)
-	}
-	if identity.RepoSlug == identity.CheckoutSlug {
-		t.Fatalf("fixture must have distinct repo and checkout slugs")
-	}
-
-	legacyDir := state.KeyDir(state.Key{Slug: identity.RepoSlug, Agent: "opencode2"})
-	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
-		t.Fatalf("create legacy state dir: %v", err)
-	}
-	testutil.WriteFile(t, legacyDir, "state.yaml", `": [`)
-
-	ui := termiotest.NewTestMock(t)
-	_, err := CopyProjectFile(context.Background(), configpaths.Get(), &msbtest.MockMsbClient{},
-		CopyHostToVM, "/host/a", "/workspace/a", &ui, "opencode2")
-	if err == nil || !strings.Contains(err.Error(), "check for a pending legacy identity") {
-		t.Fatalf("error = %v, want the fail-closed predicate error", err)
-	}
-}
-
-// TestCopyProjectFilePropagatesVMLookupError pins that a non-not-found lookup
-// failure surfaces rather than being read as an absent VM.
 func TestCopyProjectFilePropagatesVMLookupError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Chdir(t.TempDir())
@@ -568,54 +529,5 @@ func TestCopyDirectionString(t *testing.T) {
 	}
 	if got := CopyVMToHost.String(); got != "vm-to-host" {
 		t.Errorf("CopyVMToHost = %q, want vm-to-host", got)
-	}
-}
-
-// TestCopyProjectFileAppliesAPendingLegacyIdentity pins the deliberate adoption:
-// with a distinct repo slug carrying legacy state, cp applies the migration
-// (apply=true) before resolving the checkout project VM, rather than copying
-// from a half-understood identity.
-func TestCopyProjectFileAppliesAPendingLegacyIdentity(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	t.Chdir(newOriginClone(t))
-	identity := mustIdentity(t, ".")
-	if identity.RepoSlug == identity.CheckoutSlug {
-		t.Fatalf("fixture must have distinct repo and checkout slugs")
-	}
-	legacyKey := state.Key{Slug: identity.RepoSlug, Agent: "opencode2"}
-	if err := seedHomeState(legacyKey, state.HomeState{HomeVolume: "home-legacy"}); err != nil {
-		t.Fatalf("seed legacy state: %v", err)
-	}
-
-	fs := msbtest.NewTestFS(nil)
-	checkoutKey := state.Key{Slug: identity.CheckoutSlug, Agent: "opencode2"}
-	client := &msbtest.MockMsbClient{}
-	client.GetSandboxFn = func(_ context.Context, name string) (msb.SandboxHandle, error) {
-		// Only the checkout VM exists; the legacy name must look absent so the
-		// pending trigger comes from state, not from a name-agnostic stub.
-		if name == ProjectVMName(checkoutKey) {
-			return runningCopyHandle(fs), nil
-		}
-		return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: "gone"}
-	}
-	ui := termiotest.NewTestMock(t)
-
-	if _, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-		CopyHostToVM, "/host/patch.diff", "/workspace/patch.diff", &ui, "opencode2"); err != nil {
-		t.Fatalf("CopyProjectFile() error = %v", err)
-	}
-	if len(fs.CopiedFromHost) != 1 {
-		t.Errorf("CopiedFromHost = %+v, want the copy to run under the checkout identity", fs.CopiedFromHost)
-	}
-	if !statePresent(t, checkoutKey) {
-		t.Error("the pending legacy state must be adopted onto the checkout")
-	}
-	if statePresent(t, legacyKey) {
-		t.Error("the legacy state must be gone after the applied adoption")
-	}
-	if !slices.ContainsFunc(ui.WarnCalls, func(c string) bool {
-		return strings.Contains(c, "Migrating this checkout")
-	}) {
-		t.Errorf("WarnCalls = %v, want the applied-adoption notice", ui.WarnCalls)
 	}
 }

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -13,7 +12,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	sandboxmsb "github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
-	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -533,44 +531,6 @@ func TestStopKillActionError(t *testing.T) {
 	}
 }
 
-// writeUnparsableLegacyState seeds a corrupt legacy state file at the key's
-// directory, the shape a fail-closed adoption must refuse to interpret.
-func writeUnparsableLegacyState(t *testing.T, key state.Key) {
-	t.Helper()
-	dir := state.KeyDir(key)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("create legacy state dir: %v", err)
-	}
-	testutil.WriteFile(t, dir, "state.yaml", `": [`)
-}
-
-// TestStopKillAdoptionFailureFailsClosed pins the fail-closed adoption wiring:
-// an unreadable legacy state aborts stop/kill before they look up the VM, so a
-// first post-upgrade stop cannot act on a half-understood identity.
-func TestStopKillAdoptionFailureFailsClosed(t *testing.T) {
-	for _, cmdName := range []string{cmdStop, cmdKill} {
-		t.Run(cmdName, func(t *testing.T) {
-			// An origin-holding clone gives distinct repo and checkout slugs, so the
-			// corrupt document is a *legacy* state, whose unreadable read still fails
-			// closed (a corrupt checkout state is skipped so recovery can repair it).
-			t.Chdir(newOriginClone(t))
-			// setupStopKillConfig installs the config-paths mock, so the seed
-			// and the command resolve the same isolated state root.
-			cmd, _ := setupStopKillConfig(t, []string{cmdName}, nil)
-			identity := mustIdentity(t, ".")
-			if identity.RepoSlug == identity.CheckoutSlug {
-				t.Fatalf("fixture must have distinct repo and checkout slugs")
-			}
-			writeUnparsableLegacyState(t, state.Key{Slug: identity.RepoSlug, Agent: defaultAgentName})
-
-			assertErrContains(t, cmd.Execute(), "check for a pending legacy identity")
-		})
-	}
-}
-
-// TestStopKillUseTheConfiguredAgent pins that stop and kill act on the agent the
-// launcher config or AGENTS_SANDBOX_AGENT names, as run does, and that an
-// explicit --agent still wins over both.
 func TestStopKillUseTheConfiguredAgent(t *testing.T) {
 	for _, command := range []string{cmdStop, cmdKill} {
 		for name, tc := range map[string]struct {

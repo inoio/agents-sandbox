@@ -8,13 +8,26 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 )
 
+// putAdoptionClaim seeds one claim directly in the root document. The writer
+// that production adoption used was removed with identity adoption; the
+// read-side registry stays for claims already recorded by 0.6–0.8.
+func putAdoptionClaim(root *state.RootState, slug, agent, checkoutSlug, volume string) {
+	if root.AdoptedHomeVolumes == nil {
+		root.AdoptedHomeVolumes = map[string]state.AdoptedHomeVolume{}
+	}
+	root.AdoptedHomeVolumes[slug+"/"+agent] = state.AdoptedHomeVolume{
+		CheckoutSlug: checkoutSlug,
+		Volume:       volume,
+	}
+}
+
 // TestRootStateAdoptedHomeVolumeRoundTrip pins that a claim survives the root
 // state write under its legacy "<slug>/<agent>" identity and does not leak to
 // another agent.
 func TestRootStateAdoptedHomeVolumeRoundTrip(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	if _, err := state.WithRootState(true, func(txn *state.RootTxn) error {
-		ClaimAdoptedHomeVolume(txn.State(), "widget-aaa", "opencode", "widget-bbb", "home-1")
+		putAdoptionClaim(txn.State(), "widget-aaa", "opencode", "widget-bbb", "home-1")
 		return txn.Commit()
 	}); err != nil {
 		t.Fatalf("seed claim: %v", err)
@@ -36,9 +49,9 @@ func TestRootStateAdoptedHomeVolumeRoundTrip(t *testing.T) {
 // forgetting removes only the claims naming both the checkout and the volume.
 func TestRootStateForgetAdoptedHomeVolumeMatchesCheckoutAndVolume(t *testing.T) {
 	var root state.RootState
-	ClaimAdoptedHomeVolume(&root, "r", "opencode", "checkout-a", "vol-a")
-	ClaimAdoptedHomeVolume(&root, "r", "pi", "checkout-a", "vol-b")
-	ClaimAdoptedHomeVolume(&root, "r2", "opencode", "checkout-b", "vol-a")
+	putAdoptionClaim(&root, "r", "opencode", "checkout-a", "vol-a")
+	putAdoptionClaim(&root, "r", "pi", "checkout-a", "vol-b")
+	putAdoptionClaim(&root, "r2", "opencode", "checkout-b", "vol-a")
 
 	forgetAdoptedHomeVolume(&root, "checkout-a", "vol-a")
 
@@ -53,13 +66,13 @@ func TestRootStateForgetAdoptedHomeVolumeMatchesCheckoutAndVolume(t *testing.T) 
 	}
 }
 
-// TestClaimAdoptedHomeVolumeIsIdempotentPerLegacyIdentity pins that a legacy
+// TestAdoptionClaimIsIdempotentPerLegacyIdentity pins that a legacy
 // identity holds one claim: a second claim replaces the first rather than
 // adding a second entry.
-func TestClaimAdoptedHomeVolumeIsIdempotentPerLegacyIdentity(t *testing.T) {
+func TestAdoptionClaimIsIdempotentPerLegacyIdentity(t *testing.T) {
 	var root state.RootState
-	ClaimAdoptedHomeVolume(&root, "legacy", "opencode", "checkout-a", "vol-a")
-	ClaimAdoptedHomeVolume(&root, "legacy", "opencode", "checkout-b", "vol-b")
+	putAdoptionClaim(&root, "legacy", "opencode", "checkout-a", "vol-a")
+	putAdoptionClaim(&root, "legacy", "opencode", "checkout-b", "vol-b")
 
 	if len(root.AdoptedHomeVolumes) != 1 {
 		t.Fatalf("AdoptedHomeVolumes = %+v, want exactly one claim", root.AdoptedHomeVolumes)
@@ -75,9 +88,9 @@ func TestClaimAdoptedHomeVolumeIsIdempotentPerLegacyIdentity(t *testing.T) {
 // order, independent of insertion order.
 func TestAdoptionClaimsAreSortedAndCarryTheLegacyKey(t *testing.T) {
 	var root state.RootState
-	ClaimAdoptedHomeVolume(&root, "b", "pi", "checkout-b", "vol-b")
-	ClaimAdoptedHomeVolume(&root, "a", "opencode", "checkout-a", "vol-a")
-	ClaimAdoptedHomeVolume(&root, "a", "pi", "checkout-a", "vol-a-pi")
+	putAdoptionClaim(&root, "b", "pi", "checkout-b", "vol-b")
+	putAdoptionClaim(&root, "a", "opencode", "checkout-a", "vol-a")
+	putAdoptionClaim(&root, "a", "pi", "checkout-a", "vol-a-pi")
 
 	claims := AdoptionClaims(&root)
 	want := []AdoptionClaim{
@@ -183,8 +196,8 @@ func TestAdoptionClaimsSurfacesAMalformedKey(t *testing.T) {
 // reconstructed legacy identity and reports whether the claim was present.
 func TestRemoveAdoptionClaimRemovesOnlyTheNamedClaim(t *testing.T) {
 	var root state.RootState
-	ClaimAdoptedHomeVolume(&root, "a", "opencode", "checkout-a", "vol-a")
-	ClaimAdoptedHomeVolume(&root, "b", "pi", "checkout-b", "vol-b")
+	putAdoptionClaim(&root, "a", "opencode", "checkout-a", "vol-a")
+	putAdoptionClaim(&root, "b", "pi", "checkout-b", "vol-b")
 
 	if !RemoveAdoptionClaim(&root, AdoptionClaim{Slug: "a", Agent: "opencode"}) {
 		t.Fatal("RemoveAdoptionClaim = false for a present claim")
@@ -200,14 +213,14 @@ func TestRemoveAdoptionClaimRemovesOnlyTheNamedClaim(t *testing.T) {
 	}
 }
 
-// TestClaimAdoptedHomeVolumeRunsInsideAnOpenRootTransaction pins that the claim
-// is a pure document function. Adoption calls it inside an open
+// TestAdoptionClaimRunsInsideAnOpenRootTransaction pins that the claim
+// is a pure document function. The former adoption called it inside an open
 // state.WithRootState closure, where a second flock of the root lock would
 // deadlock.
-func TestClaimAdoptedHomeVolumeRunsInsideAnOpenRootTransaction(t *testing.T) {
+func TestAdoptionClaimRunsInsideAnOpenRootTransaction(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	if _, err := state.WithRootState(true, func(txn *state.RootTxn) error {
-		ClaimAdoptedHomeVolume(txn.State(), "legacy", "opencode", "checkout-a", "vol-a")
+		putAdoptionClaim(txn.State(), "legacy", "opencode", "checkout-a", "vol-a")
 		return txn.Commit()
 	}); err != nil {
 		t.Fatalf("claim inside an open root transaction: %v", err)

@@ -82,8 +82,8 @@ portability features.
   back to `/bin/sh` instead of running a volume-provided executable. Beyond that, the check is lexical: an image symlink
   that resolves into a mount is not detected, so a custom base must not configure one. A non-dry-run `volume edit`
   refuses without an operator terminal, before creating the replacement: no interactive session could run. The refusal
-  comes before any preparation that changes state — a pending legacy identity adoption, the retirement of a legacy VM,
-  or the agent-version record — so it leaves project identity and VM ownership untouched. `volume edit --dry-run` points
+  comes before any preparation that changes state — the retirement of a legacy VM or the agent-version record — so
+  it leaves project identity and VM ownership untouched. `volume edit --dry-run` points
   the same command at the dry-run path, which creates nothing and needs no terminal. A session that exits with status 0
   is not yet verified: the attach result carries no interactivity signal, so a login profile can exit 0 during startup,
   before the operator reaches a prompt. The edit therefore asks the operator to confirm recording the replacement (and,
@@ -176,11 +176,11 @@ portability features.
   the current checkout's project VM, either direction. Exactly one operand is a host
   path and the other a `vm:<guest-path>` (an absolute path inside the VM); both `vm:`
   or neither is an error. The VM is the cwd checkout's project VM (resolved like
-  `sandbox stop`/`kill`, including a legacy adopted slug) and must be **running** —
-  cp never boots a stopped VM, naming `run`/`shell` in the error. Identity resolution
-  matches `stop`/`kill`, so a checkout with a pending legacy project identity applies
-  that migration first (not dry-runnable); the transfer itself is not destructive, so
-  there is no confirmation, no reference guard, and `--dry-run` is not meaningful. A
+  `sandbox stop`/`kill`) and must be **running** — cp never boots a stopped VM,
+  naming `run`/`shell` in the error. Identity resolution matches `stop`/`kill`;
+  legacy pre-split state is not migrated, and the transfer itself is not
+  destructive, so there is no confirmation, no reference guard, and `--dry-run` is
+  not meaningful. A
   nested guest destination's parent directory is created before the copy. A host→VM
   copy whose guest destination resolves to the same host file through the managed
   `/workspace` bind or a configured read-write bind mount is refused rather than
@@ -273,18 +273,17 @@ portability features.
   would hold the per-key locks across the root-locked volume phase, which the
   fixed lock order forbids. Task sandboxes take no lock of their own, and
   one replaced since the plan is refused like a VM. Home-volume and
-  adoption-claim ownership is not the name's alone: a
-  legacy identity adoption moves the state to a checkout slug without renaming
-  its volume, and a root-state adoption claim records the checkout that owns a
-  lost-state volume. A volume is therefore removed when its name parses into the
+  adoption-claim ownership is not the name's alone: a state adopted by 0.6–0.8
+  points at a volume whose name still embeds the legacy slug, and a root-state
+  adoption claim records the checkout that owns a lost-state volume. A volume is therefore removed when its name parses into the
   target, a state key in the target references it, or an in-target checkout holds
   its adoption claim, and is refused (with a warning) when an out-of-target state
   key or checkout still owns it — so purging a legacy slug can never delete
   another checkout's saved home, and purging a checkout reclaims the
   legacy-named volume its state points at. Ownership is re-derived at execution
-  under the launcher-global root lock — the lock an identity adoption serializes
-  on — so a volume another checkout adopts while the confirmation prompt is open
-  is refused rather than deleted. An adoption claim is owned by its
+  under the launcher-global root lock — the lock claim changes serialize on — so
+  a volume another checkout claims while the confirmation prompt is open is
+  refused rather than deleted. An adoption claim is owned by its
   `checkout_slug`, so purging a checkout retires its own claims while purging a
   legacy slug leaves a live checkout's claim intact; a claim is dropped only once
   its volume was removed or found absent, so a volume that survives a failed

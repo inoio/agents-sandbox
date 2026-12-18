@@ -658,99 +658,6 @@ func TestBuildUsesCheckoutSlug(t *testing.T) {
 	}
 }
 
-// TestBuildDryRunPrintsMigrationNoticeAndMovesNothing pins the all-or-nothing dry
-// run for build: adoption prints the "Would migrate" notice but leaves the
-// migration pending — the legacy state survives and no checkout state appears.
-//
-// It deliberately does not assert the effective slug: build --dry-run returns
-// before image.Build, and the notice always prints both the legacy and the
-// target tag, so neither seam could falsify a slug here. The effective-slug pin
-// is TestVolumeOpsKeepLegacySlugWhileMigrationPending, which observes the tag
-// the op ensured through a docker inspect mock.
-func TestBuildDryRunPrintsMigrationNoticeAndMovesNothing(t *testing.T) {
-	clone := newOriginClone(t)
-	identity := mustIdentity(t, clone)
-	t.Chdir(clone)
-
-	cmd, ui := setupCommandFixtures(t, cmdBuild, "--dry-run")
-	mock := &msbtest.MockMsbClient{}
-	msbtest.WithMsbMock(t, mock)
-
-	repoKey := state.Key{Slug: identity.RepoSlug, Agent: defaultAgentName}
-	checkoutKey := state.Key{Slug: identity.CheckoutSlug, Agent: defaultAgentName}
-	if err := seedHomeState(repoKey, state.HomeState{
-		HomeVolume: fmt.Sprintf("agents-sandbox-home-%s-20260101T000000", identity.RepoSlug),
-	}); err != nil {
-		t.Fatalf("seed legacy state: %v", err)
-	}
-
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("build --dry-run: %v", err)
-	}
-
-	if _, err := state.ReadState(repoKey); err != nil {
-		t.Errorf("legacy state must survive a dry run: %v", err)
-	}
-	if _, err := state.ReadState(checkoutKey); !errors.Is(err, state.ErrStateNotFound) {
-		t.Errorf("dry run must not create the checkout-keyed state; got %v", err)
-	}
-
-	notice := strings.Join(ui.WarnCalls, "\n")
-	if !strings.Contains(notice, "Would migrate this checkout to its own project identity") {
-		t.Errorf("expected the dry-run migration notice, got:\n%s", notice)
-	}
-}
-
-// TestBuildChecksDockerBeforeAdoption pins that build resolves its Docker
-// prerequisite before adopting. On a host with broken Docker the command must
-// fail without destroying the legacy VM or moving the state, matching run/shell
-// and the volume ops, which all check their prerequisites before adopting.
-func TestBuildChecksDockerBeforeAdoption(t *testing.T) {
-	clone := newOriginClone(t)
-	identity := mustIdentity(t, clone)
-	t.Chdir(clone)
-
-	cmd, _ := setupCommandFixtures(t, cmdBuild)
-	doctortest.MockedCheckDocker(t, false)
-
-	// A running legacy VM that adoption would destroy if it ran first.
-	legacyVM := &msbtest.MockSandboxHandle{
-		Name_:   naming.LegacyVMPrefix + identity.RepoSlug + "-" + defaultAgentName,
-		Status_: msb.SandboxStatusRunning,
-	}
-	mock := &msbtest.MockMsbClient{
-		GetSandboxFn: func(_ context.Context, _ string) (msb.SandboxHandle, error) {
-			return legacyVM, nil
-		},
-	}
-	msbtest.WithMsbMock(t, mock)
-
-	repoKey := state.Key{Slug: identity.RepoSlug, Agent: defaultAgentName}
-	checkoutKey := state.Key{Slug: identity.CheckoutSlug, Agent: defaultAgentName}
-	if err := seedHomeState(repoKey, state.HomeState{
-		HomeVolume: fmt.Sprintf("agents-sandbox-home-%s-20260101T000000", identity.RepoSlug),
-	}); err != nil {
-		t.Fatalf("seed legacy state: %v", err)
-	}
-
-	err := cmd.Execute()
-	if err == nil || !strings.Contains(err.Error(), "docker not available") {
-		t.Fatalf("build with broken docker: error = %v, want a 'docker not available' error", err)
-	}
-	if legacyVM.DidDestroy() {
-		t.Error("build must not destroy the legacy VM before its Docker prerequisite passes")
-	}
-	if _, err := state.ReadState(repoKey); err != nil {
-		t.Errorf("the legacy state must stay in place when the Docker check fails first: %v", err)
-	}
-	if _, err := state.ReadState(checkoutKey); !errors.Is(err, state.ErrStateNotFound) {
-		t.Errorf("the state must not move before the Docker check passes; checkout state = %v", err)
-	}
-}
-
-// TestBuildRejectsRemovedOpenCodeVersionFlag pins that the removed
-// --opencode-version alias is no longer accepted by build; only --agent-version
-// remains.
 func TestBuildRejectsRemovedOpenCodeVersionFlag(t *testing.T) {
 	cmd := buildBuildCmd(&termiotest.Mock{})
 	if err := cmd.Flags().Parse([]string{"--opencode-version", "9.9.9"}); err == nil {
@@ -774,29 +681,6 @@ func TestBuildDockerCheckErrorWrapsCause(t *testing.T) {
 	}
 }
 
-// TestBuildAdoptionFailureFailsClosed pins that a build whose legacy-identity
-// adoption fails stops with the adoption wrapper instead of proceeding against
-// a zero identity.
-func TestBuildAdoptionFailureFailsClosed(t *testing.T) {
-	clone := newOriginClone(t)
-	identity := mustIdentity(t, clone)
-	t.Chdir(clone)
-
-	cmd, _ := setupCommandFixtures(t, cmdBuild)
-	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
-	writeUnparsableLegacyState(t, state.Key{Slug: identity.RepoSlug, Agent: defaultAgentName})
-
-	err := cmd.Execute()
-	if err == nil || !strings.Contains(err.Error(), "adopt legacy identity") {
-		t.Fatalf("build with an unreadable legacy state: error = %v, want the adoption wrapper", err)
-	}
-	if errors.Unwrap(err) == nil {
-		t.Errorf("error %v is not wrapped with %%w", err)
-	}
-}
-
-// TestBuildCommandsRejectAnUnknownAgent pins that `build` and `build
-// dockerfile` refuse an agent name that is not registered.
 func TestBuildCommandsRejectAnUnknownAgent(t *testing.T) {
 	for _, args := range [][]string{{"build", "--agent", "bogus"}, {"build", "dockerfile", "--agent", "bogus"}} {
 		t.Run(strings.Join(args[:len(args)-2], " "), func(t *testing.T) {

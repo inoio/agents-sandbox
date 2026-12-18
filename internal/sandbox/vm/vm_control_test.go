@@ -14,7 +14,6 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
-	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -382,84 +381,6 @@ func TestStopKillProjectVMErrorsWhenIdentityUnresolvable(t *testing.T) {
 	}
 }
 
-// TestStopKillProjectVMAdoptionFailureFailsClosed pins the fail-closed adoption
-// wiring on stop/kill: an unreadable legacy state aborts before the VM lookup,
-// so a first post-upgrade stop cannot act on a half-understood identity.
-func TestStopKillProjectVMAdoptionFailureFailsClosed(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	t.Chdir(newOriginClone(t))
-	identity := mustIdentity(t, ".")
-	if identity.RepoSlug == identity.CheckoutSlug {
-		t.Fatalf("fixture must have distinct repo and checkout slugs")
-	}
-
-	legacyDir := state.KeyDir(state.Key{Slug: identity.RepoSlug, Agent: "opencode"})
-	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
-		t.Fatalf("create legacy state dir: %v", err)
-	}
-	testutil.WriteFile(t, legacyDir, "state.yaml", `": [`)
-
-	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
-
-	for _, action := range stopAndKillCommands {
-		t.Run(action.name, func(t *testing.T) {
-			ui := termiotest.NewTestMock(t)
-			err := action.run(
-				context.Background(), configpaths.Get(), msb.Get(), false, false, &ui, "opencode",
-			)
-			if err == nil || !strings.Contains(err.Error(), "check for a pending legacy identity") {
-				t.Fatalf("error = %v, want the fail-closed predicate error", err)
-			}
-		})
-	}
-}
-
-// TestStopKillProjectVMDryRunLeavesLegacyState pins the apply flag on the
-// adoption call: a dry run passes apply=false, so a pending legacy migration is
-// left in place rather than applied as a side effect of a read-only stop/kill.
-func TestStopKillProjectVMDryRunLeavesLegacyState(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	t.Chdir(newOriginClone(t))
-	identity := mustIdentity(t, ".")
-	if identity.RepoSlug == identity.CheckoutSlug {
-		t.Fatalf("fixture must have distinct repo and checkout slugs")
-	}
-
-	legacyKey := state.Key{Slug: identity.RepoSlug, Agent: "opencode"}
-	if err := seedHomeState(legacyKey, state.HomeState{HomeVolume: "home-legacy"}); err != nil {
-		t.Fatalf("seed legacy state: %v", err)
-	}
-
-	client := &msbtest.MockMsbClient{}
-	client.GetSandboxFn = func(context.Context, string) (msb.SandboxHandle, error) {
-		return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: "gone"}
-	}
-	msbtest.WithMsbMock(t, client)
-
-	for _, action := range stopAndKillCommands {
-		t.Run(action.name, func(t *testing.T) {
-			ui := termiotest.NewTestMock(t)
-			if err := action.run(
-				context.Background(), configpaths.Get(), client, false, true, &ui, "opencode",
-			); err != nil {
-				t.Fatalf("%s dry run: %v", action.name, err)
-			}
-			if !statePresent(t, legacyKey) {
-				t.Error("a dry run must not apply the pending legacy migration")
-			}
-		})
-	}
-}
-
-// mustIdentity resolves a fixture cwd to its project identity, failing the test
-// on the now-fallible ResolveIdentity: fixtures always point at real paths.
-func mustIdentity(t testing.TB, cwd string) git.Identity {
-	t.Helper()
-	identity, err := git.ResolveIdentity(cwd)
-	require.NoError(t, err)
-	return identity
-}
-
 // unresolvableIdentityDir returns a directory whose .git file points at a git
 // directory that does not exist, so git.ResolveIdentity fails for it while the
 // directory itself still resolves.
@@ -472,30 +393,6 @@ func unresolvableIdentityDir(t testing.TB) string {
 		0o644,
 	))
 	return dir
-}
-
-// cloneOrigin is the shared origin URL for the identity fixtures, so two clones
-// map to one repo slug while keeping distinct checkout slugs.
-const cloneOrigin = "https://example.com/acme/widget.git"
-
-// newOriginClone builds a minimal origin-holding repo layout (a .git dir whose
-// config names the shared origin), the same fixture shape used by internal/git's
-// identity tests. It returns the symlink-resolved path so assertions match what
-// ResolveIdentity derives.
-func newOriginClone(t *testing.T) string {
-	t.Helper()
-	root := t.TempDir()
-	if resolved, err := filepath.EvalSymlinks(root); err == nil {
-		root = resolved
-	}
-	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
-		t.Fatalf("mkdir .git: %v", err)
-	}
-	config := "[remote \"origin\"]\n\turl = " + cloneOrigin + "\n"
-	if err := os.WriteFile(filepath.Join(root, ".git", "config"), []byte(config), 0o644); err != nil {
-		t.Fatalf("write git config: %v", err)
-	}
-	return root
 }
 
 // inactiveStatuses are the statuses IsSandboxInactive treats as having no live

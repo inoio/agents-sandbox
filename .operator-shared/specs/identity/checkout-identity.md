@@ -1,11 +1,11 @@
 ---
-description: 'Contract for splitting project identity in two (issue #144): a repo-scoped slug (origin-derived) driving the per-slug user config dir and the sandbox grouping label, and a checkout-scoped slug (resolved git common dir) driving state, VM name, home volume, locks/claims, and the runner image tag. Two clones of one remote get separate VMs/volumes; a checkout and the worktrees inside it share one. Covers the derivation, the artifact-to-slug table, the prune home-volume reference guard, the side-effect-free dry-run, and the rule that a worktree outside its checkout gets its own identity.'
-read_if: 'Two checkouts sharing one VM (issue #144), the repo-vs-checkout slug derivation, the runner-image tag identity, the `config paths` command, the prune reference guard, or the identity of a worktree outside its checkout; for the automatic legacy-identity adoption and its retirement, see checkout-identity-migration.md.'
+description: 'Contract for splitting project identity in two (issue #144): a repo-scoped slug (origin-derived) driving the per-slug user config dir and the sandbox grouping label, and a checkout-scoped slug (resolved git common dir) driving state, VM name, home volume, locks/claims, and the runner image tag. Two clones of one remote get separate VMs/volumes; a checkout and the worktrees inside it share one. Covers the derivation, the artifact-to-slug table, the no-migration rule for pre-split identities, the prune home-volume reference guard, the side-effect-free dry-run, and the rule that a worktree outside its checkout gets its own identity.'
+read_if: 'Two checkouts sharing one VM (issue #144), the repo-vs-checkout slug derivation, the runner-image tag identity, the `config paths` command, the prune reference guard, a pre-split legacy identity/state/home-volume marker, or the identity of a worktree outside its checkout.'
 ---
 
 # Per-checkout project identity (issue #144)
 
-Status: implemented. The multi-agent/concurrency hardening, the lost-state recovery, the corrupt-state skip, and the shared-legacy volume claim are described below.
+Status: implemented. The multi-agent/concurrency hardening, the read-side remnants of the retired 0.6–0.8 identity adoption, and the prune reference guard are described below.
 Date: 2026-10-19.
 
 ## Problem
@@ -42,8 +42,8 @@ slugs keep the `<folder>-<hash>` shape they already parse.
   the checkout folder/basename when there is no origin, and to the CWD path when not in a repo. This is
   the current `projectSlug`/`identitySlugs` behavior, unchanged. **Exception:** a bare root (a bare repository, which
   has no worktree) records the old path-derived slug as an additional legacy identity
-  (`Identity.LegacyRepoSlugs`) instead of dropping it, because that is where its pre-split state and
-  per-slug config live; see [Migration](checkout-identity-migration.md).
+  (`Identity.LegacyRepoSlugs`) instead of dropping it, because that is where its pre-split per-slug
+  config lives.
 - **checkout slug** = `sanitize(origin repo last path segment, or checkout basename when no origin) +
   "-" + HashID(resolved git common dir path)`. The folder name still comes from the origin so two
   clones read `foo-<hashA>`, `foo-<hashB>`. The hash input is the symlink-resolved common dir, so all
@@ -108,23 +108,22 @@ content-addressed; verify msb keys by digest). This trades the guaranteed single
 for correctness, and it means an identical pair costs one extra cached build rather than zero.
 
 Consequence for upgrades: the msb seam exposes no image tag/retag operation (`ImageLoad`,
-`ImageRemove`, `ImageInspect`, `ImageInspectDetail`, `ImageList`, `ImagePrune`, `ImageGet` only), so a migrated project
-cannot re-point its existing image at the new tag — it rebuilds. Cache-assisted, but it needs the
-builder working and, on a cold cache or offline, network for the base/agent layers.
+`ImageRemove`, `ImageInspect`, `ImageInspectDetail`, `ImageList`, `ImagePrune`, `ImageGet` only), so a
+checkout with an image under another tag cannot re-point it — it rebuilds. Cache-assisted, but it needs
+the builder working and, on a cold cache or offline, network for the base/agent layers.
 
 ## Config
 
 Config stays on the **repo slug**, so its path is byte-identical to today and is shared by every clone
-of a remote. No config migration — except for a bare root, whose pre-split per-slug config directory
-(the path-derived slug) is renamed onto the repo slug during adoption, and only when the target does not
-already exist (see [Migration](checkout-identity-migration.md)). Because the launcher-config resolver is built *before* adoption runs, the
-resolver reads the **legacy** per-slug dir when it holds a config file and the repo-slug dir does not
-(`effectiveConfigSlug` in `cmd/agents-sandbox`); otherwise the triggering run would load defaults instead
-of the user's saved settings. That fallback is read-only, so `--dry-run` stays side-effect-free.
+of a remote. A bare root's pre-split per-slug config directory (the path-derived slug) is never renamed.
+The launcher-config resolver reads that **legacy** per-slug dir when the repo-slug dir holds no per-slug
+input (`effectiveConfigSlug` in `cmd/agents-sandbox`, backed by `reprovision.EffectiveConfigSlug`);
+otherwise the user's saved settings would be ignored. That fallback is read-only, so `--dry-run` stays
+side-effect-free.
 
 The only real gap is discoverability: nothing today prints the slug or the per-slug dir. Add
 `agents-sandbox config paths` (plural) printing every config layer in precedence order, including the
-concrete per-slug user dir (the effective layer, i.e. a bare root's legacy dir while it is still pending)
+concrete per-slug user dir (the effective layer, i.e. a bare root's legacy dir when its repo-slug dir is empty)
 and the resolved repo slug, and stating that repo-wide knobs belong in the committed project config
 (`.agents-sandbox/config.yaml`) or the generic user config. A `config edit` helper to create/open the
 per-slug `config.yaml` is optional. The ordered-multi-dir resolver machinery from
@@ -169,22 +168,29 @@ sibling worktrees, so it onboards and authenticates on its own. "One VM per chec
 per enclosing checkout root, or one per detached worktree". The #145 layout is still the cheaper one:
 worktrees kept *inside* the checkout share its VM, state, volume and image.
 
-An outside worktree's *legacy* identity was the origin-derived repo slug, so adoption applies to it like any
-other checkout — and it therefore suffers the same asymmetry as a second clone: whichever cwd adopts first
-takes the legacy state, and the others start fresh.
+## Legacy pre-split identities
 
-## Migration
+There is no automatic migration from the origin-keyed pre-split identity. As of 0.9.0, state, VMs and
+home volumes left under a legacy slug by 0.5 or earlier are ignored: a checkout starts under its
+checkout slug with a fresh state file and home volume. Nothing is moved or destroyed, and prune may
+reclaim the legacy VM or volume as orphaned.
 
-Adoption of a legacy origin-keyed identity — its trigger, destroy-before-move actions, notice, retirement
-criterion, and the compatibility guarantee — has its own contract: [checkout-identity-migration.md](checkout-identity-migration.md).
+Read-side support for artifacts already written by the 0.6–0.8 adoption stays so those states cannot
+strand a volume:
+- A pending `HomeState.RecoveredHomeVolume` marker (recorded before a legacy VM was destroyed) is still
+  recovered by `volume.Manager.ResolveHomeVolume` and used as the source by a first volume op, then
+  cleared with its claim. No writer remains.
+- `RootState.AdoptedHomeVolumes` claims are still read by prune and volume ownership, and removed when
+  their owner recovers the volume or a purge claims the target. No writer remains.
+- A bare root's `LegacyRepoSlugs` and the `effectiveConfigSlug` read fallback keep reading its pre-split
+  per-slug config; nothing renames it.
 
 ## Prune safety
 
-A migrated project keeps a home volume whose name embeds the **legacy** repo slug (`home_volume` rides
-along), while the legacy slug is now stale. Because `pruneHomeVolumes` removes any volume whose
-name-parsed key is in `ToPrune`, and the just-upgraded legacy VM can land in `ToPrune[<repoSlug>]`, a
-`prune` run *before* the first post-upgrade `run` would otherwise delete the preserved volume and then
-`state.RemoveHomeStateIf(<repoSlug>)` the very state adoption needs — losing auth and state.
+A state migrated by the 0.6–0.8 adoption keeps a home volume whose name embeds the **legacy** repo slug
+(`home_volume` rides along), while the legacy slug is now stale. Because `pruneHomeVolumes` removes any
+volume whose name-parsed key is in `ToPrune`, the preserved volume would be deleted unless the
+reference guard keeps it.
 
 Fix: `pruneHomeVolumes` must **fail closed on any volume name referenced by an existing state file**
 (via `state.HomeVolumeReferences()`, as `volume remove` already does), so prune never deletes a volume a
@@ -192,14 +198,11 @@ state file points at. Failing closed means **skip that volume and report it**, n
 treatment `pruneSandboxes` already gives a replaced sandbox; the
 skip happens before the dry-run branch, so a dry run reports the same kept set — and a
 skipped volume's key must not reach `removeStateForGoneKeys`
-(`internal/sandbox/pruning/volumes.go`), which would otherwise delete the very state adoption needs.
+(`internal/sandbox/pruning/volumes.go`), which would otherwise delete the state the reference guard protects.
 An unreadable state file surfaces as a `HomeVolumeReferences()` error, which aborts the volume pass as it
-does in `volume remove`. `HomeVolumeReferences()` also reports a pending `recovered_home_volume` (the
-VM-only adoption arm), so prune protects the volume during the window between adoption and the first
-recovery. Images already have their own removal guard. Prune cannot trigger adoption
-(recovery needs the checkout context, which prune is cwd-agnostic about and which state files do not
-record), so the reference guard is the whole fix. Reclaiming the legacy **VM** by prune is accepted:
-its absence does not block adoption, which recreates it over the preserved volume.
+does in `volume remove`. `HomeVolumeReferences()` also reports a pending `recovered_home_volume` (left
+by a 0.6–0.8 VM-only adoption), so prune protects the volume until the next home resolution recovers
+it. Images already have their own removal guard.
 
 ## Non-goals
 
@@ -210,9 +213,8 @@ its absence does not block adoption, which recreates it over the preserved volum
 ## Known limitations
 
 - **Moving a checkout changes checkout identity.** The common dir path is the hash input, so a moved
-  or renamed checkout gets a new checkout slug, a fresh VM/volume/image, and does not find the state it
-  adopted under the old path. (Today a move keeps the origin slug.) A git-dir identity marker would fix
-  this and was deliberately deferred.
+  or renamed checkout gets a new checkout slug, a fresh VM/volume/image, and does not find its previous
+  state. A git-dir identity marker would fix this and was deliberately deferred.
 - **A symlinked path resolves once, for good.** Identity derivation resolves symlinks internally, so a
   project **without an origin** that is reached through a symlink hashes the physical path from now on and
   gets a new repo slug — hence a new per-slug user config dir and a new state directory — the first time it

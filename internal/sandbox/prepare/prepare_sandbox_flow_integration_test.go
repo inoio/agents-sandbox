@@ -22,14 +22,12 @@ import (
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
-// TestPrepareSandboxRecomputesConfigSlugAfterAdoption pins the P1 fix: a bare
-// root's per-slug config dir is renamed onto the repo slug during
-// resolve-identity, so a ConfigSlug resolved before adoption (the CLI boundary's
-// legacy slug) is stale. The later readers must recompute it, or the user's env,
-// secrets, home files and agent config are silently skipped on the migration
-// run. The per-slug env file is the observable: it feeds the env fingerprint
-// persisted on VM creation.
-func TestPrepareSandboxRecomputesConfigSlugAfterAdoption(t *testing.T) {
+// TestPrepareSandboxReadsBareRootLegacyConfigWithoutMigration pins that a bare
+// root's pre-split per-slug config directory still feeds the run: the CLI
+// boundary resolves it as the effective config slug, and the launcher never
+// renames it. The per-slug env file is the observable: it feeds the env
+// fingerprint persisted on VM creation.
+func TestPrepareSandboxReadsBareRootLegacyConfigWithoutMigration(t *testing.T) {
 	origin := testutil.InitRepo(t)
 	root := t.TempDir()
 	testutil.RunGit(t, root, "clone", "--bare", origin, ".git")
@@ -47,8 +45,8 @@ func TestPrepareSandboxRecomputesConfigSlugAfterAdoption(t *testing.T) {
 	if len(identity.LegacyRepoSlugs) == 0 {
 		t.Fatal("bare root must record a legacy config slug")
 	}
-	// The CLI resolves the config slug before adoption, while only the legacy
-	// dir holds inputs, so it passes the legacy slug into the run.
+	// Only the legacy dir holds inputs, so the CLI passes the legacy slug into
+	// the run.
 	legacySlug := identity.LegacyRepoSlugs[0]
 	legacyDir := configpaths.Get().UserSlugConfigDir(legacySlug)
 	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
@@ -58,17 +56,6 @@ func TestPrepareSandboxRecomputesConfigSlugAfterAdoption(t *testing.T) {
 
 	installPrepareSandboxDockerMock(t)
 	installPrepareSandboxMSBMock(t)
-
-	// A legacy state file makes adoption pending: its state and config dir move
-	// onto the checkout/repo identity before the config readers run.
-	if err := seedHomeState(state.Key{Slug: legacySlug, Agent: "opencode2"}, state.HomeState{
-		HomeVolume:   "home-vol",
-		ImageDigest:  "sha256:abc123",
-		AgentVersion: "1.0.0",
-		AgentSource:  state.AgentSourceTool,
-	}); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
 
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
@@ -88,7 +75,7 @@ func TestPrepareSandboxRecomputesConfigSlugAfterAdoption(t *testing.T) {
 	}
 	if !slices.Contains(hs.EnvState.Entries, "FOO") {
 		t.Errorf(
-			"env fingerprint entries = %v, want FOO read from the adopted repo-slug config dir",
+			"env fingerprint entries = %v, want FOO read from the legacy per-slug config dir",
 			hs.EnvState.Entries,
 		)
 	}

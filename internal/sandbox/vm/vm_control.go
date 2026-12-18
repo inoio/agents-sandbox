@@ -138,11 +138,7 @@ func StopProjectVM(
 	if err != nil {
 		return err
 	}
-	adoption, err := AdoptLegacyIdentity(ctx, paths, mclient, identity, resolved, !dryRun, ui)
-	if err != nil {
-		return err
-	}
-	k := state.Key{Slug: adoption.Slug, Agent: resolved}
+	k := state.Key{Slug: identity.CheckoutSlug, Agent: resolved}
 	return stopOrKillProjectVM(ctx, remove, dryRun, ui, k, "stop", "Stopping", mclient,
 		func(h msb.SandboxHandle, c context.Context) error {
 			// Bounded: the stop runs under the project-VM lock, which kill needs.
@@ -170,11 +166,7 @@ func KillProjectVM(
 	if err != nil {
 		return err
 	}
-	adoption, err := AdoptLegacyIdentity(ctx, paths, mclient, identity, resolved, !dryRun, ui)
-	if err != nil {
-		return err
-	}
-	k := state.Key{Slug: adoption.Slug, Agent: resolved}
+	k := state.Key{Slug: identity.CheckoutSlug, Agent: resolved}
 	return stopOrKillProjectVM(ctx, remove, dryRun, ui, k, "kill", "Force-killing", mclient,
 		func(h msb.SandboxHandle, c context.Context) error { return h.Kill(c, msb.LifecycleOptions{}) })
 }

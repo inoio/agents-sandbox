@@ -42,7 +42,8 @@ The harm of skipping the migration decides how it is removed:
   as the #144 identity adoption. Replace the migration with a guard that detects the unsupported source
   and fails closed with a message naming the stepping-stone release, before touching the resource.
   Delete the guard only when the window has moved past it, or by an explicit decision recorded with the
-  migration.
+  migration. The #144 adoption was removed without a guard by explicit decision in 0.9.0: it was far
+  outside the window and its source population was negligible.
 
 An internal state file's removal needs no entry in the user-facing deprecation register (which covers
 flags, config keys, env vars, and commands), but the release notes must announce it and name the
@@ -55,7 +56,7 @@ stepping-stone minor.
 | `upgrade.json` → `updates.launcher` fold (`internal/upgrade`) | ≤0.5 | 0.8.0 | removed in 0.8.0 |
 | `updater.yaml` → `updates.agents` fold (`internal/sandbox/prepare`) | ≤0.5 | 0.8.0 | removed in 0.8.0 |
 | legacy top-level `agents:` → `updates.agents` normalization (`state` parse) | ≤0.5 | 0.8.0 | retained (read-side, harmless) |
-| #144 identity adoption (`internal/sandbox/vm/adopt.go`) | ≤0.5 | 0.8.0 | retained; guard-only endpoint defined in [checkout-identity-migration.md](../identity/checkout-identity-migration.md) (#827) |
+| #144 identity adoption (`internal/sandbox/vm/adopt.go`) | ≤0.5 | 0.8.0 | removed in 0.9.0 without a guard; legacy slugs are ignored |
 
 ## Non-goals
 

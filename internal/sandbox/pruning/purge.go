@@ -108,9 +108,9 @@ func (s purgeScope) ownsKey(k state.Key) bool {
 // never planned: volumes, images and sandboxes are filtered through the naming
 // ownership predicates. The result is deduped and sorted for stable output.
 //
-// Home-volume ownership is not the name's alone: a legacy identity adoption
-// moves the state to a checkout slug without renaming its HomeVolume, and a
-// root-state adoption claim records the checkout that owns a lost-state volume.
+// Home-volume ownership is not the name's alone: a state adopted by 0.6–0.8
+// still points at a volume named for the legacy slug, and a root-state adoption
+// claim records the checkout that owns a lost-state volume.
 // A volume is therefore planned when its name parses into the scope, when a
 // state key in scope references it, or when an in-scope checkout's adoption
 // claim references it, and it is refused (with a warning through ui) when a state
@@ -927,10 +927,10 @@ func removeSandboxes(ctx context.Context, handles []msb.SandboxHandle, ui termio
 
 // removeVolumes removes the planned home volumes and prunes the adoption claims
 // of the ones it removed, returning the names removed successfully. Ownership is
-// re-derived under the launcher-global root lock — the lock an identity adoption
-// serializes on — so a volume another checkout adopts while the confirmation
+// re-derived under the launcher-global root lock — the lock claim changes
+// serialize on — so a volume another checkout claims while the confirmation
 // prompt is open is refused instead of deleted, and the lock is held across the
-// removals so no adoption can interleave. A failed removal joins the error and
+// removals so no claim change can interleave. A failed removal joins the error and
 // continues; the name is absent from the returned set, so its key's state file
 // and its adoption claim (the surviving home's owner record) are kept.
 func (p *RemovalPlan) removeVolumes(

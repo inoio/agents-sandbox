@@ -15,9 +15,10 @@ A direct upgrade is supported from the current minor and the two preceding minor
 releases need no intermediate step.
 
 Migrations from an older minor are not guaranteed. The `upgrade.json` and `updater.yaml` files are
-ignored and left on disk; other out-of-window migrations, such as runtime-home copying and identity
-adoption, may still run. Running 0.6 first preserves the launcher's check cadence and dismissed
-versions. If you set `upgrade.mode` to `auto` or `auto-exit`, an extra check can install a newer
+ignored and left on disk; other out-of-window migrations, such as runtime-home copying, may still
+run. Identity adoption for pre-0.6 state was removed in 0.9.0: to carry that state or its home volume
+forward, run a 0.6–0.8 release once for the checkout first. Running 0.6 first preserves the
+launcher's check cadence and dismissed versions. If you set `upgrade.mode` to `auto` or `auto-exit`, an extra check can install a newer
 release immediately, including one you dismissed; switch to `notify` before upgrading, or use the
 0.6 step.
 

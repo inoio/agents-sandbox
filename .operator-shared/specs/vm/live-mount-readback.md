@@ -77,8 +77,7 @@ launcher sets.
     It returns `(volume, exists, err)` and is **fail-closed**: a mounts-read failure returns `exists=true` with the
     error, so a caller that might destroy the VM on the strength of the result can fail closed instead of dropping its
     volume. `prepare.liveHomeVolume` is a verbose-logging wrapper that discards the error (so home-volume recovery and the
-    dry-run preview keep the previous degrade behaviour), while `vm.legacyAdoptionPending` propagates it and aborts
-    adoption.
+    dry-run preview keep the previous degrade behaviour).
   - `vm.InspectSandbox` — the mount list rendered by `sandbox inspect`
     (`specs/volumes/runtime-management-commands.md`, Slice 3). It reports the read failure like its `Config()` read does, so
     `sandbox inspect` never silently shows zero mounts for a VM that has them.

@@ -48,12 +48,9 @@ const defaultAgentName = agent.DefaultAgentName
 
 // effectiveConfigSlug returns the slug whose per-slug user config directory the
 // launcher should read at the CLI boundary. It is the repo slug — shared by
-// every clone of a remote — except for a bare root whose legacy config directory
-// has not been migrated: its legacy config lives under the path-derived legacy
-// slug, which adoption renames onto the repo slug. The resolver is built before
-// adoption runs, so without this the triggering run would load defaults instead
-// of the user's saved settings. The fallback is read-only, so a dry run stays
-// side-effect-free.
+// every clone of a remote — except for a bare root whose config only lives under
+// its path-derived legacy slug, which is never renamed. The fallback is
+// read-only, so a dry run stays side-effect-free.
 func effectiveConfigSlug(identity git.Identity) string {
 	return reprovision.EffectiveConfigSlug(identity.RepoSlug, identity.LegacyRepoSlugs)
 }

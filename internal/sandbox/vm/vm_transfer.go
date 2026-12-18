@@ -63,12 +63,7 @@ func CopyProjectFile(
 	if err != nil {
 		return CopyResult{}, err
 	}
-	// cp has no dry run, so a pending legacy identity is applied as run does.
-	adoption, err := AdoptLegacyIdentity(ctx, paths, mclient, identity, a.Name(), true, ui)
-	if err != nil {
-		return CopyResult{}, err
-	}
-	k := state.Key{Slug: adoption.Slug, Agent: a.Name()}
+	k := state.Key{Slug: identity.CheckoutSlug, Agent: a.Name()}
 
 	handle, found, err := FindProjectVM(ctx, mclient, k)
 	if err != nil {

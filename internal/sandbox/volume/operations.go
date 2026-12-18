@@ -205,7 +205,7 @@ func volumeOp(
 	if oldVolume == "" {
 		oldVolume = st.HomeVolume
 		if oldVolume == "" {
-			// A VM-only identity adoption records the legacy home volume in
+			// A 0.6–0.8 VM-only identity adoption recorded the legacy home volume in
 			// RecoveredHomeVolume before destroying the legacy VM, leaving HomeVolume
 			// empty until home resolution runs. Use the pending volume as the source
 			// so a first volume op works instead of failing.

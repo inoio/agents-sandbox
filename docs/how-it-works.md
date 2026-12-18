@@ -34,7 +34,7 @@ describes that flow and how a project's identity and state are laid out.
 See the [Commands]({% link commands.md %}) reference for the full API and [Configuration]({% link configuration/index.md %}) for tuning
 behavior.
 
-## Project identity and migration
+## Project identity
 
 Each checkout gets its own project identity. A **checkout-scoped** slug (the hash of the checkout's resolved git common
 dir) keys the state directory, VM name, home volume, locks, and runner image tag; a **repo-scoped** slug (the hash of the
@@ -52,14 +52,11 @@ prefix — including a 0.6.0 microsandbox image cached under the prefix-free nam
 and are still found and reused, never rebuilt or reimported; only newly created artifacts use the prefix-free
 names, so a reused legacy VM is renamed to the new scheme the next time it is recreated.
 
-The first run after upgrading from a version that keyed everything by the origin slug migrates automatically, with a
-warning notice rather than a prompt. It destroys the legacy origin-keyed VM first, then recursively merges the legacy
-state directory onto the checkout slug. The merge never overwrites an existing file: anything it cannot move is reported
-and left in place. A `--dry-run` does neither and keeps resolving against the legacy layout.
-
-If the legacy VM survives but its state file was lost, its mounted home volume is recorded in the checkout state before
-the VM is destroyed, and the next run reuses that volume — so a lost state file never costs the saved credentials or
-files, whichever command triggers the migration.
+There is no automatic migration from the pre-0.6 origin-keyed identity. State, VMs, and home volumes created by 0.5
+or earlier under the origin slug are ignored and left in place; a checkout starts under its own checkout slug with a
+fresh state file and home volume. If you need to carry pre-0.6 state or credentials forward, run a 0.6–0.8 release
+once for that checkout before upgrading to 0.9 or later. A bare root's pre-split per-slug config directory is still
+read when its repo-slug directory is empty.
 
 ## System context
 

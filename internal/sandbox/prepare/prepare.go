@@ -234,8 +234,8 @@ func PrepareSandbox(
 	client := msb.Get()
 	dclient := docker.Get()
 	paths := configpaths.Get()
-	// The identity stage may adopt a legacy identity, destroying its VM, so a
-	// secret file the home stage would refuse must stop the run first.
+	// A secret file the home stage would refuse must stop the run before any
+	// image or state work.
 	if err := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(paths, opts.ConfigSlug)); err != nil {
 		return nil, err
 	}
@@ -253,22 +253,11 @@ func PrepareSandbox(
 	stages := []lifecycle.Stage{
 		{ID: lifecycle.ResolveIdentity, Run: func() error {
 			var err error
-			session, err = resolveIdentityStage(ctx, client, paths, opts, skipVM, ui)
+			session, err = resolveIdentityStage(opts)
 			if err != nil {
 				return err
 			}
 			opts.Mounts = withSharedGitDirMount(opts.Mounts, session.identity, ui)
-			// Adoption renames a bare root's legacy per-slug config dir onto the
-			// repo slug, so the slug resolved at the CLI boundary (before
-			// adoption) can be stale. Recompute it here, after adoption, so the
-			// later readers (LoadConfigFiles, the env/secret fingerprints) read
-			// the dir now actually holding the user's inputs. A read-only run
-			// leaves the legacy dir in place, and the recomputation then keeps
-			// naming it.
-			opts.ConfigSlug = reprovision.EffectiveConfigSlug(
-				session.identity.RepoSlug,
-				session.identity.LegacyRepoSlugs,
-			)
 			return nil
 		}},
 		{ID: lifecycle.ResolveVersion, Run: func() error {
@@ -439,16 +428,9 @@ type sessionIdentity struct {
 }
 
 // resolveIdentityStage is the resolve-identity stage: it resolves the physical
-// workspace directory, the agent and the workspace identity, adopting a legacy
-// identity first, and derives the effective key and the guest start directory.
-func resolveIdentityStage(
-	ctx context.Context,
-	client msb.Client,
-	paths configpaths.ConfigPaths,
-	opts options.RunOptions,
-	skipVM bool,
-	ui termio.Logger,
-) (sessionIdentity, error) {
+// workspace directory, the agent and the workspace identity, and derives the
+// effective key and the guest start directory.
+func resolveIdentityStage(opts options.RunOptions) (sessionIdentity, error) {
 	if opts.ResolvedAgent.Profile == nil {
 		return sessionIdentity{}, fmt.Errorf("unknown agent %q", opts.Agent)
 	}
@@ -456,16 +438,16 @@ func resolveIdentityStage(
 	if err != nil {
 		return sessionIdentity{}, err
 	}
-	a, identity, adoption, err := resolveSessionIdentity(ctx, client, paths, cwd, opts.ResolvedAgent, skipVM, ui)
+	identity, err := git.ResolveIdentity(cwd)
 	if err != nil {
 		return sessionIdentity{}, err
 	}
 	return sessionIdentity{
 		cwd:      cwd,
 		guestCWD: guestWorkspacePath(identity.BindRoot, cwd),
-		agent:    a,
+		agent:    opts.ResolvedAgent,
 		identity: identity,
-		key:      state.Key{Slug: adoption.Slug, Agent: a.Profile.Name()},
+		key:      state.Key{Slug: identity.CheckoutSlug, Agent: opts.ResolvedAgent.Profile.Name()},
 	}, nil
 }
 
@@ -859,34 +841,6 @@ func guardWriteBackBaseline(
 	return generation
 }
 
-// resolveSessionIdentity derives the workspace identity for cwd from the
-// run's already-resolved agent, then adopts a legacy origin-keyed identity.
-// Adoption runs before any other work so its notice explains the pause
-// and the runner image builds under the effective (checkout-scoped) tag; a
-// skipVM prepare makes it read-only, so the rest of the run keeps resolving
-// against the legacy location. It returns the adoption so the caller can use the
-// effective slug; a home volume a VM-only adoption preserved is recorded in the
-// checkout state, not in the adoption value.
-func resolveSessionIdentity(
-	ctx context.Context,
-	client msb.Client,
-	paths configpaths.ConfigPaths,
-	cwd string,
-	a agent.Resolved,
-	skipVM bool,
-	ui termio.Logger,
-) (agent.Resolved, git.Identity, vm.IdentityAdoption, error) {
-	identity, err := git.ResolveIdentity(cwd)
-	if err != nil {
-		return agent.Resolved{}, git.Identity{}, vm.IdentityAdoption{}, err
-	}
-	adoption, err := vm.AdoptLegacyIdentity(ctx, paths, client, identity, a.Profile.Name(), !skipVM, ui)
-	if err != nil {
-		return agent.Resolved{}, git.Identity{}, vm.IdentityAdoption{}, err
-	}
-	return a, identity, adoption, nil
-}
-
 func buildOptions(
 	opts options.RunOptions,
 	agentVersion string,
@@ -995,10 +949,10 @@ func resolveServeHostPort(opts options.RunOptions, planned int) (int, error) {
 // project's home volume and its state. It returns the volume manager for the
 // caller's subsequent reconfig/VM steps.
 //
-// A home volume preserved by a VM-only identity adoption is not passed
-// here: adoption records it in the checkout state's RecoveredHomeVolume, which
-// ResolveHomeVolume recovers, so the reference survives any caller that discards
-// the adoption result or any step that fails before home resolution.
+// A home volume pending recovery is not passed here: a legacy recovery marker
+// lives in the checkout state's RecoveredHomeVolume, which ResolveHomeVolume
+// recovers, so the reference survives any step that fails before home
+// resolution.
 func prepareHomeVolume(
 	ctx context.Context,
 	client msb.Client,

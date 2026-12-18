@@ -244,7 +244,7 @@ this version refuses to change the file. Upgrade with `agents-sandbox upgrade`, 
 
 ### "parse root state file ... run `agents-sandbox state repair`"
 
-The launcher-global `state.yaml` is corrupt, which blocks update checks, the runtime migration, and identity adoption.
+The launcher-global `state.yaml` is corrupt, which blocks update checks and the runtime migration.
 Run [`agents-sandbox state repair`]({% link commands.md %}#state-repair) to move it aside as
 `state.yaml.corrupt-<timestamp>`. The next run starts from a fresh launcher state.
 

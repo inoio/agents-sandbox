@@ -491,7 +491,7 @@ func TestExecuteRemovesAdoptionClaim(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	const slug = "purge-claim-1mjusbm3wikhb0"
 	if _, err := state.WithRootState(true, func(txn *state.RootTxn) error {
-		volume.ClaimAdoptedHomeVolume(txn.State(), slug, "pi", slug, "legacy-volume")
+		setAdoptionClaim(txn.State(), slug, "pi", slug, "legacy-volume")
 		return txn.Commit()
 	}); err != nil {
 		t.Fatalf("seed adoption claim: %v", err)
@@ -526,7 +526,7 @@ func TestExecuteKeepsValidClaimWhenMalformedClaimBlocksItsVolume(t *testing.T) {
 	const legacy = "purge-claimlegacy-2nkvtdn4xjlic1"
 	volumeName := naming.HomeVolumeName(checkout, "opencode", "20260101T000000")
 	if _, err := state.WithRootState(true, func(txn *state.RootTxn) error {
-		volume.ClaimAdoptedHomeVolume(txn.State(), legacy, "opencode", checkout, volumeName)
+		setAdoptionClaim(txn.State(), legacy, "opencode", checkout, volumeName)
 		txn.State().AdoptedHomeVolumes["no-separator"] = state.AdoptedHomeVolume{
 			CheckoutSlug: checkout,
 			Volume:       volumeName,
