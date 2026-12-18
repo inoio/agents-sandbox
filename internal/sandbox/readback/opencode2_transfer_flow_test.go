@@ -111,6 +111,20 @@ func TestTransferOpencode2WholeConfigs(t *testing.T) {
 			document: `{"provider":{"a/b":{}}}`,
 			want:     []TransferReason{ReasonValueOutsideDomain},
 		},
+		"a permission resource with a curl basic-auth pair": {
+			document: `{"permissions":[{"action":"execute","resource":"curl -u alice:s3cretpass *","effect":"allow"}]}`,
+			want:     []TransferReason{ReasonExcludedPath},
+		},
+		"a user-authorized MCP url with schemeless userinfo": {
+			document:     `{"mcp":{"remote":{"type":"remote","url":"alice:s3cretpass@mcp.example.com/mcp"}}}`,
+			userPatterns: []string{"mcp.**"},
+			want:         []TransferReason{ReasonExcludedPath},
+		},
+		"a user-authorized MCP url without userinfo": {
+			document:     `{"mcp":{"remote":{"type":"remote","url":"mcp.example.com/mcp"}}}`,
+			userPatterns: []string{"mcp.**"},
+			want:         nil,
+		},
 		"a remote MCP server with headers": {
 			document:     `{"mcp":{"remote":{"type":"remote","url":"https://mcp.example.com/mcp","headers":{"A":"b"}}}}`,
 			userPatterns: []string{"mcp.**"},
