@@ -570,3 +570,13 @@ func TestDecideNamesTheFirstHomeSourceInOrder(t *testing.T) {
 		require.Contains(t, decision.Reason, filepath.Join(sources, "a"))
 	}
 }
+
+// TestLockWaitNoticeNamesTheSlugConfig pins that the wait notice names the
+// repository config the waiting writer saves to, without naming a holder it
+// cannot know.
+func TestLockWaitNoticeNamesTheSlugConfig(t *testing.T) {
+	if got, want := LockWaitNotice("widget-abc"),
+		"Waiting for another agents-sandbox run to finish saving to the widget-abc config…"; got != want {
+		t.Errorf("LockWaitNotice = %q, want %q", got, want)
+	}
+}

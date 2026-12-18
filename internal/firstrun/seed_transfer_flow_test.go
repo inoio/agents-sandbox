@@ -41,8 +41,8 @@ func TestSeedAsksTheDeclareOfferBeforeItTakesTheLock(t *testing.T) {
 	restore := acquireSeedLock
 	t.Cleanup(func() { acquireSeedLock = restore })
 	locked := false
-	acquireSeedLock = func(slug, name string) (func(), error) {
-		release, err := restore(slug, name)
+	acquireSeedLock = func(slug, name string, onWait func()) (func(), error) {
+		release, err := restore(slug, name, onWait)
 		locked = err == nil
 		return func() { locked = false; release() }, err
 	}

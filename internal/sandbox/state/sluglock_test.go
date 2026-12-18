@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/hostlock"
 )
 
 // TestAcquireSlugLockSerializesOneSlug pins the per-slug lock: a second acquire
@@ -17,30 +18,30 @@ import (
 func TestAcquireSlugLockSerializesOneSlug(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	release, err := AcquireSlugLock("proj", "learn-apply.lock")
+	release, err := AcquireSlugLock("proj", "learn-apply.lock", nil)
 	if err != nil {
 		t.Fatalf("AcquireSlugLock: %v", err)
 	}
 
-	if _, err := AcquireSlugLock("proj", "learn-apply.lock"); err == nil {
+	if _, err := AcquireSlugLock("proj", "learn-apply.lock", nil); err == nil {
 		t.Fatal("second acquire of the same lock: err = nil, want already held")
 	} else if !strings.Contains(err.Error(), "already held") {
 		t.Fatalf("second acquire err = %v; want it to report the lock is already held", err)
 	}
 
-	otherSlug, err := AcquireSlugLock("other", "learn-apply.lock")
+	otherSlug, err := AcquireSlugLock("other", "learn-apply.lock", nil)
 	if err != nil {
 		t.Fatalf("a different slug should lock independently: %v", err)
 	}
 	otherSlug()
-	otherName, err := AcquireSlugLock("proj", "another.lock")
+	otherName, err := AcquireSlugLock("proj", "another.lock", nil)
 	if err != nil {
 		t.Fatalf("a different name should lock independently: %v", err)
 	}
 	otherName()
 
 	release()
-	again, err := AcquireSlugLock("proj", "learn-apply.lock")
+	again, err := AcquireSlugLock("proj", "learn-apply.lock", nil)
 	if err != nil {
 		t.Fatalf("reacquire after release: %v", err)
 	}
@@ -51,10 +52,10 @@ func TestAcquireSlugLockSerializesOneSlug(t *testing.T) {
 // refused: a lock with no identity would serialize unrelated slugs.
 func TestAcquireSlugLockNeedsASlugAndName(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	if _, err := AcquireSlugLock("", "learn-apply.lock"); err == nil {
+	if _, err := AcquireSlugLock("", "learn-apply.lock", nil); err == nil {
 		t.Error("empty slug: err = nil, want an error")
 	}
-	if _, err := AcquireSlugLock("proj", ""); err == nil {
+	if _, err := AcquireSlugLock("proj", "", nil); err == nil {
 		t.Error("empty name: err = nil, want an error")
 	}
 }
@@ -65,7 +66,7 @@ func TestAcquireSlugLockNeedsASlugAndName(t *testing.T) {
 func TestAcquireSlugLockCreatesANarrowLockFile(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	release, err := AcquireSlugLock("proj", "learn-apply.lock")
+	release, err := AcquireSlugLock("proj", "learn-apply.lock", nil)
 	if err != nil {
 		t.Fatalf("AcquireSlugLock: %v", err)
 	}
@@ -100,7 +101,7 @@ func TestAcquireSlugLockReportsAMkdirFailure(t *testing.T) {
 	mkdirSlugLock = func(string, os.FileMode) error { return errSlugLockBoom }
 	t.Cleanup(func() { mkdirSlugLock = restore })
 
-	_, err := AcquireSlugLock("proj", "learn-apply.lock")
+	_, err := AcquireSlugLock("proj", "learn-apply.lock", nil)
 	if !errors.Is(err, errSlugLockBoom) {
 		t.Fatalf("err = %v; want the mkdir failure wrapped", err)
 	}
@@ -114,13 +115,13 @@ func TestAcquireSlugLockReleasesItsClaimAfterAFailedOpen(t *testing.T) {
 	restore := openSlugLock
 	openSlugLock = func(string, int, os.FileMode) (*os.File, error) { return nil, errSlugLockBoom }
 
-	_, err := AcquireSlugLock("proj", "learn-apply.lock")
+	_, err := AcquireSlugLock("proj", "learn-apply.lock", nil)
 	if !errors.Is(err, errSlugLockBoom) {
 		t.Fatalf("err = %v; want the open failure wrapped", err)
 	}
 
 	openSlugLock = restore
-	release, err := AcquireSlugLock("proj", "learn-apply.lock")
+	release, err := AcquireSlugLock("proj", "learn-apply.lock", nil)
 	if err != nil {
 		t.Fatalf("reacquire after a failed open: %v; want the failed attempt to release its claim", err)
 	}
@@ -134,15 +135,83 @@ func TestAcquireSlugLockReleasesItsClaimAfterAFailedFlock(t *testing.T) {
 	restore := flockSlugLock
 	flockSlugLock = func(*os.File) error { return errSlugLockBoom }
 
-	_, err := AcquireSlugLock("proj", "learn-apply.lock")
+	_, err := AcquireSlugLock("proj", "learn-apply.lock", nil)
 	if !errors.Is(err, errSlugLockBoom) {
 		t.Fatalf("err = %v; want the flock failure wrapped", err)
 	}
 
 	flockSlugLock = restore
-	release, err := AcquireSlugLock("proj", "learn-apply.lock")
+	release, err := AcquireSlugLock("proj", "learn-apply.lock", nil)
 	if err != nil {
 		t.Fatalf("reacquire after a failed flock: %v; want the failed attempt to release its claim", err)
 	}
 	release()
+}
+
+// TestAcquireSlugLockSaysWhenItWaits pins that the waiting variant
+// calls onWait once before it blocks on a lock another process holds, and not
+// at all for a free lock.
+func TestAcquireSlugLockSaysWhenItWaits(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	path := slugLockPath("proj", "learn-apply.lock")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hostlock.Exclusive(other); err != nil {
+		t.Fatal(err)
+	}
+	waits := 0
+
+	release, err := AcquireSlugLock("proj", "learn-apply.lock", func() {
+		waits++
+		// The other process finishes while this one waits.
+		_ = other.Close()
+	})
+	if err != nil {
+		t.Fatalf("AcquireSlugLock: %v", err)
+	}
+	release()
+	if waits != 1 {
+		t.Fatalf("onWait calls on a held lock = %d, want 1", waits)
+	}
+
+	release, err = AcquireSlugLock("proj", "learn-apply.lock", func() { waits++ })
+	if err != nil {
+		t.Fatalf("AcquireSlugLock on a free lock: %v", err)
+	}
+	release()
+	if waits != 1 {
+		t.Fatalf("onWait was called for a free lock")
+	}
+}
+
+// TestAcquireSlugLockReportsAFailedWait pins that a wait that ends in a
+// flock failure fails the acquire instead of reporting a lock it does not hold.
+func TestAcquireSlugLockReportsAFailedWait(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	path := slugLockPath("proj", "learn-apply.lock")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+	if err := hostlock.Exclusive(other); err != nil {
+		t.Fatal(err)
+	}
+	restore := flockSlugLock
+	flockSlugLock = func(*os.File) error { return errSlugLockBoom }
+	t.Cleanup(func() { flockSlugLock = restore })
+
+	_, err = AcquireSlugLock("proj", "learn-apply.lock", func() {})
+
+	if !errors.Is(err, errSlugLockBoom) {
+		t.Fatalf("err = %v; want the failed wait reported", err)
+	}
 }

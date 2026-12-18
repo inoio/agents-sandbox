@@ -30,6 +30,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pruning"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/session"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
@@ -108,7 +109,10 @@ func seedOptions(ui termio.UI, paths configpaths.ConfigPaths, slug, agentName st
 	for _, diagnostic := range tier.Diagnostics {
 		ui.Warnf("first-run setup: %s in the %s config: %s", diagnostic.Key, diagnostic.Scope, diagnostic.Reason)
 	}
-	options := firstrun.SeedOptions{Patterns: tier.Patterns, Declare: nil}
+	options := firstrun.SeedOptions{
+		Patterns: tier.Patterns, Declare: nil,
+		OnLockWait: func() { ui.Info(secretbinding.LockWaitNotice(slug)) },
+	}
 	if ui.IsInteractive() {
 		options.Declare = func(offer firstrun.DeclareOffer) ([]string, bool) {
 			return declareUnreviewedPaths(ui, offer)

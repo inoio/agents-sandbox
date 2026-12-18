@@ -93,8 +93,8 @@ func findingAsPlanned(finding Finding, plans []plannedWrite) Finding {
 }
 
 // planAddedEntries resolves an additive allow-list write's list against the
-// policy configured when it is planned; the plan rebuilt under the slug lock
-// is the one written. Any other write is returned as it is.
+// policy configured when it is planned under the slug lock, which is the list
+// written. Any other write is returned as it is.
 func planAddedEntries(plan plannedWrite, opts ApplyOptions) (plannedWrite, error) {
 	if plan.write.AddEntries == nil {
 		return plan, nil

@@ -72,8 +72,8 @@ behavior described below is the default, not evidence that the strict target is 
 against the config's use; only the declaration's presence is verified.
 
 A learned per-slug secret addition is decided against the user scopes (generic and per-slug) by
-`secretbinding.Decide`, shared with the UC4 seed and run under the per-slug `learn-apply.lock`, again when the
-plan is rebuilt under that lock. Every existing declaration of the name, structured or legacy, must be the same binding
+`secretbinding.Decide`, shared with the UC4 seed and run under the per-slug `learn-apply.lock`, when the
+finding is planned under that lock. Every existing declaration of the name, structured or legacy, must be the same binding
 (`envsecret.SpecsCompatible`: value, placeholder, case-folded host and header-field sets, no any-host flag; a legacy
 line without a host still declares its name and is never compatible); then the
 write is dropped and the declaration reused. Any other declaration refuses the secret, never overwriting, widening,
@@ -244,8 +244,7 @@ finding.
   hosts and the kept login hosts); the applier resolves the list when it plans the write, as the
   list the key holds then (config files and environment, read by a fresh resolver; for an agent's list, which adds up
   across layers, only the per-slug file's own entries, and no host the agent's sandbox already allows) ∪ those hosts;
-  that resolved list replaces the analysed `ConfigValue` in the prompt, and the plan rebuilt under the slug lock after
-  acceptance is the one written. The allow-list write runs before the
+  that resolved list replaces the analysed `ConfigValue` in the prompt, and is the one written. The allow-list write runs before the
   profile write, so a lock that fails between them leaves a wider list under the old profile and a retry still admits
   the login hosts. A proposal applied after another checkout saved a policy for the same agent
   (the session ran for hours, or `config learn` replays it later) therefore keeps that policy's entries and never
@@ -368,16 +367,26 @@ plain text in the home volume is the weaker outcome.
   and re-armed when the evidence changes. The hash is canonical — list fields are sorted — so it is stable across runs
   for the same observation and changes with any evidence change. The record lives in the user state dir, keyed by
   repo slug, so it survives a config-dir reset and is shared by clones.
-- A per-slug finding's writes are planned and written under the repo slug's mutation lock
-  (`state.AcquireSlugLock`, under the never-deleted state lock directory), taken after the prompt, so two cooperating
-  launchers on different checkouts or agents of the same remote cannot interleave their secret and managed-config
-  writes. The plan is rebuilt under the lock, so the declarations and target state it read while the prompt was open
-  are the ones it writes against. A rewritten secret re-resolves both the value and the `placeholder` it keeps from its
-  source then, following the value's rule: a declaration at the source is authoritative, its absent placeholder included,
-  and only a source that declares nothing falls through to the scopes. The binding decision uses that resolved
-  placeholder too, so the binding judged and the note shown are the ones that would be written, and a placeholder changed
-  while the prompt was open is never written stale. A project-scope write takes no per-slug lock: the trust approvals
-  gate it, and holding the two lock kinds in an unbounded order would risk a deadlock.
+- A per-slug finding is planned once, asked about, and written under the repo slug's mutation lock
+  (`state.AcquireSlugLock`, under the never-deleted state lock directory), taken before the plan and held across
+  the prompt, so two cooperating launchers on different checkouts or agents of the same remote cannot interleave their
+  secret and managed-config writes, and the plan the user accepts is the one written. A launcher that finds the lock held
+  says it is waiting for another review and blocks until the answer; the UC4 seed takes the same lock. A rewritten secret
+  resolves both the value and the `placeholder` it keeps from its source when it is planned, following the value's rule:
+  a declaration at the source is authoritative, its absent placeholder included, and only a source that declares nothing
+  falls through to the scopes. The binding decision uses that resolved placeholder too, so the binding judged and the
+  note shown are the ones written, and a placeholder changed since the finding was derived is never written stale. A
+  source outside the per-slug scope (the project scope, another slug's file behind a link, or an agent config file
+  `config harden` reads) is not held by the lock, so after the prompt, with the managed-config comparison held, and
+  before the first write the finding is planned again: when that plan refuses or differs from the accepted one, the finding is skipped and nothing is written. Only
+  the accepted plan is ever written; an edit outside the slug between that check and the writes is not caught. The lock
+  binds only the launchers that take it (the applier and the UC4 seed): a `config set` or a hand edit of the per-slug
+  config made while the prompt is open is overwritten when it leaves the plan unchanged. The
+  comparison a managed-config write was derived from is held only after the prompt, since a provisioning may change it
+  while the user answers. A per-slug secret takes the lock even when it turns out to reuse a declaration and writes
+  nothing, since the reuse is decided under it. A finding whose writes are all project-scope or only render text
+  takes no per-slug lock: the
+  trust approvals gate a project write, and holding the two lock kinds in an unbounded order would risk a deadlock.
 - A **report-only** finding (a write that carries only text) makes no machine change: the applier asks nothing and
   records no decline, and every caller that applies findings (the after-run summary and the `config learn` replay)
   prints its evidence and guidance as a warning.

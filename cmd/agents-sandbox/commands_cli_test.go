@@ -13,6 +13,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
@@ -235,4 +236,15 @@ func TestSeedOptionsWarnsByTheMalformedKey(t *testing.T) {
 
 		require.Equal(t, []string{want}, ui.WarnCalls, content)
 	}
+}
+
+// TestSeedOptionsSaysWhyTheSeedWaits pins that a seed waiting for the per-slug
+// lock another launcher holds names the config it waits for.
+func TestSeedOptionsSaysWhyTheSeedWaits(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := &termiotest.Mock{}
+
+	seedOptions(ui, configpaths.Get(), "widget-abc", "opencode2").OnLockWait()
+
+	require.Equal(t, []string{secretbinding.LockWaitNotice("widget-abc")}, ui.InfoCalls)
 }

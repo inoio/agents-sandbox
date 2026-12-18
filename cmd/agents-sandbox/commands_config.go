@@ -652,6 +652,7 @@ func runConfigHarden(cmd *cobra.Command, ui termio.UI) error {
 		Slug:              slug,
 		CheckoutSlug:      identity.CheckoutSlug,
 		UI:                ui,
+		Logger:            ui,
 		Mode:              runoptions.ResolveMode(cmd),
 		SetByFlag:         func(string) bool { return false },
 		SecretValue:       hardenSecretValue(scopes, agentNameForHarden(cmd), ui),
