@@ -337,21 +337,21 @@ func TestPrReviewStateReviewBody(t *testing.T) {
 		h.writeThreads(42)
 		h.writeReviews(42,
 			prReviewStateReviewEntry{
-				Author:      "coderabbitai",
+				Author:      "coderabbitai[bot]",
 				State:       "COMMENTED",
 				Body:        "Architecture findings:\n- minor: Old finding\n",
 				CommitID:    "abc123def4567890",
 				SubmittedAt: "2026-12-17T18:00:00Z",
 			},
 			prReviewStateReviewEntry{
-				Author:      "coderabbitai",
+				Author:      "coderabbitai[bot]",
 				State:       "COMMENTED",
 				Body:        promptBody,
 				CommitID:    "abc123def4567890",
 				SubmittedAt: "2026-12-17T19:00:00Z",
 			},
 			prReviewStateReviewEntry{
-				Author:      "coderabbitai",
+				Author:      "coderabbitai[bot]",
 				State:       "COMMENTED",
 				Body:        "",
 				CommitID:    "abc123def4567890",
@@ -374,8 +374,8 @@ func TestPrReviewStateReviewBody(t *testing.T) {
 		if pull.ReviewBody == nil {
 			t.Fatal("review_body is null, want the latest CodeRabbit review body")
 		}
-		if pull.ReviewBody.Author != "coderabbitai" {
-			t.Errorf("review_body.author = %q, want coderabbitai", pull.ReviewBody.Author)
+		if pull.ReviewBody.Author != "coderabbitai[bot]" {
+			t.Errorf("review_body.author = %q, want coderabbitai[bot]", pull.ReviewBody.Author)
 		}
 		if pull.ReviewBody.CommitID != "abc123def4567890" {
 			t.Errorf("review_body.commit_id = %q, want the head commit", pull.ReviewBody.CommitID)
@@ -404,7 +404,7 @@ func TestPrReviewStateReviewBody(t *testing.T) {
 		h.writeChecks(42, prReviewStatePassingChecks()...)
 		h.writeThreads(42)
 		h.writeReviews(42, prReviewStateReviewEntry{
-			Author:      "coderabbitai",
+			Author:      "coderabbitai[bot]",
 			State:       "COMMENTED",
 			Body:        promptBody,
 			CommitID:    "abc123def4567890",

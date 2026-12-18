@@ -30,12 +30,15 @@
 # A discovered row shows `-`; `--no-gate` asks for the same for named PRs, and is
 # what the gate itself passes when it reads this script's snapshot.
 #
-# The snapshot's reads go through `gh api graphql`: the pull request metadata, the
-# statusCheckRollup contexts, and the reviewThreads pages, while the cheap head
-# re-read in `pr_head` uses `gh pr view`. Both connections page
-# to completion; a failed page read or aggregation aborts the run rather than
-# producing a shorter snapshot. A PR with no checks has an empty rollup and a PR
-# with no threads has an empty connection, so neither is a read failure.
+# The snapshot's reads go through `gh api graphql`: the pull request metadata
+# (with its latest 50 reviews), the statusCheckRollup contexts, older review
+# history pages when the latest 50 hold no non-empty CodeRabbit body, and the
+# reviewThreads pages, while the cheap head re-read in `pr_head` uses
+# `gh pr view`. The checks and thread connections page to completion, and the
+# review history pages backward until a non-empty CodeRabbit body is found or no
+# earlier page remains; a failed page read or aggregation aborts the run rather
+# than producing a shorter snapshot. A PR with no checks has an empty rollup and
+# a PR with no threads has an empty connection, so neither is a read failure.
 #
 # The `checks` array is GitHub's full statusCheckRollup set with one of the
 # buckets pass, skipping, pending, fail, or unknown. It does not classify
@@ -76,7 +79,7 @@ row_attempts=3
 # a test can drive its verdicts without a GitHub read or a checkout.
 PR_REVIEW_STATE_GATE="${PR_REVIEW_STATE_GATE:-$script_dir/pr-review-gate.sh}"
 # The author login CodeRabbit posts its review summaries under.
-coderabbit_author='^coderabbitai(\\[bot\\])?$'
+coderabbit_author='^coderabbitai(\[bot\])?$'
 
 usage() {
   sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
