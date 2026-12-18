@@ -167,11 +167,12 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 
 // warnDeprecatedAutoStopKeys warns once for each auto-stop key that no longer
 // affects session teardown; both remain accepted no-op keys until 0.10.0.
+// Presence, not value, decides: an explicit false or 0 still warns.
 func warnDeprecatedAutoStopKeys(cfg *viperconfig.Config, ui termio.Logger) {
-	if cfg.AutoStopOnActiveSessions {
+	if cfg.AutoStopOnActiveSessionsSet() {
 		ui.Warnf("auto-stop-on-active-sessions is deprecated and has no effect; it is eligible for removal in 0.10.0")
 	}
-	if cfg.AutoStopMaxSessionRetries != 0 {
+	if cfg.AutoStopMaxSessionRetriesSet() {
 		ui.Warnf("auto-stop-max-session-retries is deprecated and has no effect; it is eligible for removal in 0.10.0")
 	}
 }

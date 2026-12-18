@@ -252,10 +252,11 @@ connection in every new project, while API-key providers configured in `opencode
 
 Register the placeholder with the `opencode2` daemon instead, from a startup hook. Once the daemon is up, the hook stores
 the value of `$GH_COPILOT_REFRESH_TOKEN` (the placeholder, not your token) as the Copilot credential. It does nothing
-when a Copilot credential already exists or the sandbox runs another agent. `opencode2` sends that token to
-`copilot-api.<domain>`, which `GH_COPILOT_REFRESH_TOKEN` must list in its `hosts`; with a GitHub Enterprise domain,
-also allow that domain in the network policy. The script is written for GitHub Enterprise (GHE.com); set
-`ENTERPRISE_DOMAIN` to your domain.
+when a Copilot credential already exists or the sandbox runs another agent. `opencode2` sends that token to the Copilot
+endpoint for your account: `copilot-api.<domain>` on GitHub Enterprise, or `api.githubcopilot.com` on github.com.
+`GH_COPILOT_REFRESH_TOKEN` must list that endpoint in its `hosts`; with a GitHub Enterprise domain, also allow that
+domain in the network policy. The script is written for GitHub Enterprise (GHE.com); set `ENTERPRISE_DOMAIN` to your
+domain, or leave it empty for github.com.
 
 The hook stores the same token as the credential's `refresh` and `access`, which `opencode2` sends directly to Copilot.
 `GH_COPILOT_ACCESS_TOKEN` is therefore not used.
@@ -294,9 +295,9 @@ register() {
 	fi
 	jq -n --arg domain "$ENTERPRISE_DOMAIN" '{
 		integrationID: "github-copilot", label: "msb secret", activate: true,
-		value: {type: "oauth", methodID: "device",
-			refresh: env.GH_COPILOT_REFRESH_TOKEN, access: env.GH_COPILOT_REFRESH_TOKEN, expires: 0,
-			metadata: {enterpriseUrl: $domain}}
+		value: ({type: "oauth", methodID: "device",
+			refresh: env.GH_COPILOT_REFRESH_TOKEN, access: env.GH_COPILOT_REFRESH_TOKEN, expires: 0}
+			+ (if $domain != "" then {metadata: {enterpriseUrl: $domain}} else {} end))
 	}' | curl -fsS -m 30 -u "$AUTH" -H "Content-Type: application/json" \
 		-X POST --data @- "$SERVER/api/credential" >/dev/null
 }
@@ -318,6 +319,28 @@ home:
     source: opencode2-copilot-credential.sh
     hook: startup
 ```
+
+For GitHub Enterprise (GHE.com), define the token with both hosts `opencode2` calls for the domain `example.ghe.com`,
+and allow that domain in the network policy:
+
+```yaml
+# ~/.config/agents-sandbox/env.secret.yaml
+GH_COPILOT_REFRESH_TOKEN:
+  value: "<refresh-token>"
+  hosts:
+    - copilot-api.example.ghe.com
+    - api.example.ghe.com
+```
+
+```yaml
+# ~/.config/agents-sandbox/config.yaml
+network:
+  egress-allow:
+    - .example.ghe.com
+```
+
+For github.com, list `api.githubcopilot.com` in `hosts` instead and leave `ENTERPRISE_DOMAIN` empty. The default
+`public` network profile allows `api.githubcopilot.com`; a `profile: none` setup needs it in `egress-allow`.
 
 The hook needs `curl`, `jq`, and `setsid` in the runner image. The managed base provides all three; a custom base must
 install them (`setsid` is part of util-linux). Startup hooks run only when the sandbox boots, so after adding the hook,

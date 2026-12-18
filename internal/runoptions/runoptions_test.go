@@ -131,19 +131,74 @@ func TestBuildNoLongerCarriesReapPolicy(t *testing.T) {
 }
 
 func TestBuildWarnsForDeprecatedAutoStopKeys(t *testing.T) {
-	ui := &termiotest.Mock{}
-	r := viperconfig.NewResolverWithConfig(viperconfig.Config{
-		AutoStopOnActiveSessions:  true,
-		AutoStopMaxSessionRetries: 5,
-	})
-	if _, err := Build(r.Config(), newRunCommand(), ui); err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	joined := strings.Join(ui.WarnCalls, "\n")
-	for _, want := range []string{"auto-stop-on-active-sessions", "auto-stop-max-session-retries", "0.10.0"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("warnings %q missing %q", joined, want)
-		}
+	for _, tc := range []struct {
+		name       string
+		config     map[string]any
+		env        map[string]string
+		wantWarned []string
+	}{
+		{
+			name: "values set",
+			config: map[string]any{
+				"auto-stop-on-active-sessions":  true,
+				"auto-stop-max-session-retries": 5,
+			},
+			wantWarned: []string{"auto-stop-on-active-sessions", "auto-stop-max-session-retries"},
+		},
+		{
+			name: "explicit false and zero",
+			config: map[string]any{
+				"auto-stop-on-active-sessions":  false,
+				"auto-stop-max-session-retries": 0,
+			},
+			wantWarned: []string{"auto-stop-on-active-sessions", "auto-stop-max-session-retries"},
+		},
+		{
+			name: "env false and zero",
+			env: map[string]string{
+				"AGENTS_SANDBOX_AUTO_STOP_ON_ACTIVE_SESSIONS":  "false",
+				"AGENTS_SANDBOX_AUTO_STOP_MAX_SESSION_RETRIES": "0",
+			},
+			wantWarned: []string{"auto-stop-on-active-sessions", "auto-stop-max-session-retries"},
+		},
+		{
+			name: "absent keys do not warn",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateLauncherEnv(t)
+			configpathstest.WithMockConfigPaths(t)
+			for name, value := range tc.env {
+				t.Setenv(name, value)
+			}
+			if tc.config != nil {
+				testutil.WriteYAML(
+					t,
+					configpaths.Get().UserConfigDir(),
+					"config.yaml",
+					tc.config,
+				)
+			}
+			r := mustResolver(t, newRunCommand())
+			ui := &termiotest.Mock{}
+			if _, err := Build(r.Config(), newRunCommand(), ui); err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			joined := strings.Join(ui.WarnCalls, "\n")
+			for _, want := range tc.wantWarned {
+				if !strings.Contains(joined, want) {
+					t.Errorf("warnings %q missing %q", joined, want)
+				}
+			}
+			for _, key := range []string{"auto-stop-on-active-sessions", "auto-stop-max-session-retries"} {
+				if slices.Contains(tc.wantWarned, key) {
+					continue
+				}
+				if strings.Contains(joined, key) {
+					t.Errorf("warnings %q unexpectedly mention %q", joined, key)
+				}
+			}
+		})
 	}
 }
 

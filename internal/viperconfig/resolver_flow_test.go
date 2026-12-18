@@ -1333,6 +1333,58 @@ func TestResolverAutoStopKeysDefaultZero(t *testing.T) {
 	if r.cfg.AutoStopMaxSessionRetries != 0 {
 		t.Errorf("expected AutoStopMaxSessionRetries 0 by default, got %d", r.cfg.AutoStopMaxSessionRetries)
 	}
+	if r.cfg.AutoStopOnActiveSessionsSet() || r.cfg.AutoStopMaxSessionRetriesSet() {
+		t.Error("absent auto-stop keys must not report presence")
+	}
+}
+
+func TestResolverAutoStopKeyPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config map[string]any
+		env    map[string]string
+	}{
+		{
+			name: "config explicit false and zero",
+			config: map[string]any{
+				"auto-stop-on-active-sessions":  false,
+				"auto-stop-max-session-retries": 0,
+			},
+		},
+		{
+			name: "env false and zero",
+			env: map[string]string{
+				"AGENTS_SANDBOX_AUTO_STOP_ON_ACTIVE_SESSIONS":  "false",
+				"AGENTS_SANDBOX_AUTO_STOP_MAX_SESSION_RETRIES": "0",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateLauncherEnv(t)
+			configpathstest.WithMockConfigPaths(t)
+			for name, value := range tc.env {
+				t.Setenv(name, value)
+			}
+			if tc.config != nil {
+				testutil.WriteYAML(
+					t,
+					configpaths.Get().UserConfigDir(),
+					"config.yaml",
+					tc.config,
+				)
+			}
+			r, err := NewResolver(nil, configpaths.Get(), "")
+			if err != nil {
+				t.Fatalf("NewResolver: %v", err)
+			}
+			if !r.cfg.AutoStopOnActiveSessionsSet() {
+				t.Error("AutoStopOnActiveSessionsSet = false, want true")
+			}
+			if !r.cfg.AutoStopMaxSessionRetriesSet() {
+				t.Error("AutoStopMaxSessionRetriesSet = false, want true")
+			}
+		})
+	}
 }
 
 // TestResolverIdleTimeoutUnsetFromConfig pins that the config layer does not
