@@ -70,7 +70,7 @@ func looksLikeSecretValue(value string) bool {
 			return true
 		}
 	}
-	if commandStringLeaksValue(value) {
+	if commandStringLeaksValue(value) || schemelessUserinfoLeaks(value) {
 		return true
 	}
 	for _, pattern := range digitTokenPatterns {
@@ -99,7 +99,13 @@ func argumentsLeakValue(arguments []any) bool {
 			return true
 		}
 	}
-	return false
+	var words []shellWord
+	for _, argument := range arguments {
+		if word, isString := argument.(string); isString {
+			words = append(words, argumentWord(word))
+		}
+	}
+	return curlCommandLeaks(words)
 }
 
 // argumentFlagLeaksValue reports whether one argument leaks as a flag, judged by
@@ -203,7 +209,45 @@ func commandStringLeaksValue(value string) bool {
 			return true
 		}
 	}
-	return false
+	// A user:password pair carries its colon in the text as written.
+	// gomutants:disable-next-line EXPRESSION_REMOVE,BRANCH_IF reason="only skips work the curl scan would do for nothing"
+	if !strings.Contains(value, ":") {
+		return false
+	}
+	// Read whole, as a quoted password may span lines. Text an apostrophe in
+	// prose swallows into one word is still read as a command of its own.
+	return curlTextLeaks(joinContinuedLines(value), quotedCommandDepth)
+}
+
+// schemelessUserinfo matches a user:password@host pair outside a URL scheme
+// (curl accepts "alice:pass@api.example.com"). The host is a domain whose last
+// label is letters only, an IPv4 address, or localhost, each with an optional
+// port, or a single label with a port (a compose service, "db:5432"). A digest
+// ("nginx:1.25@sha256:…") and a package version ("npm:preact@10.19.3",
+// "x@1.2.3-rc1") name no host, and a placeholder password is no literal.
+var schemelessUserinfo = regexp.MustCompile(
+	userinfoBoundary + `[A-Za-z0-9._~%+-]+:[^\s/@'"$\{` + "`" + `][^\s/@'"` + "`" + `]*@` +
+		`(?:(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|localhost)(?::\d{1,5})?|` +
+		`[A-Za-z0-9-]+:\d{1,5})` +
+		`(?:[^A-Za-z0-9.:-]|\.(?:\s|$)|$)`,
+)
+
+// userinfoBoundary is what may precede a user name: the start, a space, a
+// quote, an assignment, or an opening bracket, inline-code mark, or comma.
+const userinfoBoundary = "(?:^|[\\s'\"=(<,`\\[])"
+
+// schemesWithoutAuthority match the schemes written scheme:user@host
+// ("mailto:dev@example.com"), which name a user, not a user:password pair. A
+// scheme opens a value, so one inside a password ("alice:tel:pw@host") is not
+// one.
+var schemesWithoutAuthority = regexp.MustCompile(`(` + userinfoBoundary + `)(?i:mailto|sips?|xmpp|im|pres|tel):`)
+
+// schemelessUserinfoLeaks reports whether value holds a user:password@host pair
+// outside a URL scheme.
+func schemelessUserinfoLeaks(value string) bool {
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="only skips work the pattern would do for nothing; it requires the '@'"
+	return strings.Contains(value, "@") &&
+		schemelessUserinfo.MatchString(schemesWithoutAuthority.ReplaceAllString(value, "$1 "))
 }
 
 // flagTokenLeaksValue reports whether one whitespace-separated command token
