@@ -74,6 +74,8 @@ row_attempts=3
 # The review gate the GATE column reports. It is a sibling script, overridable so
 # a test can drive its verdicts without a GitHub read or a checkout.
 PR_REVIEW_STATE_GATE="${PR_REVIEW_STATE_GATE:-$script_dir/pr-review-gate.sh}"
+# The author login CodeRabbit posts its review summaries under.
+coderabbit_author='^coderabbitai(\\[bot\\])?$'
 
 usage() {
   sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
@@ -90,6 +92,7 @@ print_snapshot() {
   # shellcheck disable=SC2016 # jq variables, not shell expansions.
   jq -n \
     --arg gate "$gate" \
+    --arg coderabbit_author "$coderabbit_author" \
     --slurpfile meta "$meta_file" \
     --slurpfile checks "$checks_file" \
     --slurpfile threads "$threads_file" '
@@ -154,7 +157,7 @@ print_snapshot() {
         end;
     def review_body($pr):
       (($pr.reviews.nodes // [])
-        | map(select((.author.login // "") | test("^coderabbitai(\\[bot\\])?$")))
+        | map(select((.author.login // "") | test($coderabbit_author)))
         | map(select((.body // "") | test("\\S")))
         | sort_by(.submittedAt // "")
         | last) as $review
@@ -252,7 +255,9 @@ snapshot_pr() {
     return 1
   fi
   while [[ "$reviews_has_prev" == "true" ]]; do
-    if jq -e 'any(.[]; ((.author.login // "") | test("^coderabbitai(\\[bot\\])?$")) and ((.body // "") | test("\\S")))' "$reviews_file" >/dev/null 2>&1; then
+    if jq -e --arg coderabbit_author "$coderabbit_author" \
+      'any(.[]; ((.author.login // "") | test($coderabbit_author)) and ((.body // "") | test("\\S")))' \
+      "$reviews_file" >/dev/null 2>&1; then
       break
     fi
     if ! reviews_cursor="$(jq -r '.data.repository.pullRequest.reviews.pageInfo.startCursor // ""' "$reviews_source")"; then

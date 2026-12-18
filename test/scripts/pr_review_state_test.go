@@ -1520,9 +1520,9 @@ func prReviewStateReviewNodes(reviews ...prReviewStateReviewEntry) []map[string]
 	return nodes
 }
 
-// writeReviews attaches reviews to PR number's metadata envelope, preserving
-// the envelope's other fields.
-func (h *prReviewStateHarness) writeReviews(number int, reviews ...prReviewStateReviewEntry) {
+// mutateMetaPull edits PR number's metadata pullRequest object in place,
+// preserving the envelope's other fields.
+func (h *prReviewStateHarness) mutateMetaPull(number int, mutate func(pull map[string]any)) {
 	h.t.Helper()
 	path := h.dataFile(fmt.Sprintf("meta-%d.json", number))
 	raw, err := os.ReadFile(path)
@@ -1535,30 +1535,26 @@ func (h *prReviewStateHarness) writeReviews(number int, reviews ...prReviewState
 	}
 	data := document["data"].(map[string]any)
 	repository := data["repository"].(map[string]any)
-	pull := repository["pullRequest"].(map[string]any)
-	pull["reviews"] = map[string]any{"nodes": prReviewStateReviewNodes(reviews...)}
+	mutate(repository["pullRequest"].(map[string]any))
 	writeJSON(h.t, path, document)
+}
+
+// writeReviews attaches reviews to PR number's metadata envelope.
+func (h *prReviewStateHarness) writeReviews(number int, reviews ...prReviewStateReviewEntry) {
+	h.t.Helper()
+	h.mutateMetaPull(number, func(pull map[string]any) {
+		pull["reviews"] = map[string]any{"nodes": prReviewStateReviewNodes(reviews...)}
+	})
 }
 
 // setReviewsPageInfo records whether the metadata review page has older pages
 // and the cursor to request the next one.
 func (h *prReviewStateHarness) setReviewsPageInfo(number int, hasPrevious bool, startCursor string) {
 	h.t.Helper()
-	path := h.dataFile(fmt.Sprintf("meta-%d.json", number))
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		h.t.Fatalf("read meta %d: %v", number, err)
-	}
-	var document map[string]any
-	if err := json.Unmarshal(raw, &document); err != nil {
-		h.t.Fatalf("parse meta %d: %v", number, err)
-	}
-	data := document["data"].(map[string]any)
-	repository := data["repository"].(map[string]any)
-	pull := repository["pullRequest"].(map[string]any)
-	reviews := pull["reviews"].(map[string]any)
-	reviews["pageInfo"] = map[string]any{"hasPreviousPage": hasPrevious, "startCursor": startCursor}
-	writeJSON(h.t, path, document)
+	h.mutateMetaPull(number, func(pull map[string]any) {
+		reviews := pull["reviews"].(map[string]any)
+		reviews["pageInfo"] = map[string]any{"hasPreviousPage": hasPrevious, "startCursor": startCursor}
+	})
 }
 
 // writeReviewPage writes an older reviews page the fake GraphQL read serves for

@@ -107,22 +107,19 @@ fi
 # a newer check is not red. A pending check retries; an empty required set,
 # unrecognized bucket, or failed read is `error`.
 checks_verdict() {
-  local all_out="" required_out="" verdict=""
+  local all_out="" required_out="" verdict="" scope_args=()
   if [[ "$required_only" -eq 1 ]]; then
-    if ! required_out="$(gh pr checks "$pr" --required --json name,bucket,startedAt 2>/dev/null)"; then
-      printf 'error'
-      return 0
-    fi
-    all_out="$required_out"
-  else
-    if ! all_out="$(gh pr checks "$pr" --json name,bucket,startedAt 2>/dev/null)"; then
-      printf 'error'
-      return 0
-    fi
-    if ! required_out="$(gh pr checks "$pr" --required --json name,bucket,startedAt 2>/dev/null)"; then
-      printf 'error'
-      return 0
-    fi
+    scope_args=(--required)
+  fi
+  if ! all_out="$(gh pr checks "$pr" ${scope_args[@]+"${scope_args[@]}"} --json name,bucket,startedAt 2>/dev/null)"; then
+    printf 'error'
+    return 0
+  fi
+  if [[ "$required_only" -eq 1 ]]; then
+    required_out="$all_out"
+  elif ! required_out="$(gh pr checks "$pr" --required --json name,bucket,startedAt 2>/dev/null)"; then
+    printf 'error'
+    return 0
   fi
   if ! verdict="$(jq -rn --argjson all "$all_out" --argjson required "$required_out" --argjson required_only "$required_only" '
     def valid_checks:
@@ -196,14 +193,12 @@ while [[ "$attempt" -le "$max_attempts" ]]; do
     fi
   fi
   watch_ok=0
+  watch_args=()
   if [[ "$required_only" -eq 1 ]]; then
-    if gh pr checks "$pr" --watch --interval "$interval" --required >/dev/null 2>&1; then
-      watch_ok=1
-    fi
-  else
-    if gh pr checks "$pr" --watch --interval "$interval" >/dev/null 2>&1; then
-      watch_ok=1
-    fi
+    watch_args=(--required)
+  fi
+  if gh pr checks "$pr" --watch --interval "$interval" ${watch_args[@]+"${watch_args[@]}"} >/dev/null 2>&1; then
+    watch_ok=1
   fi
   verdict="$(checks_verdict)"
   head_after_watch=""
