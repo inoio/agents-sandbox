@@ -84,7 +84,7 @@ func TestParseFromIgnoresFromage(t *testing.T) {
 // label's familiar spelling is applied by resolveBaseDigest, covered separately.
 // A token that is no valid reference is returned as is.
 func TestBaseImageRefResolvesTheFinalStageUnchanged(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	if got := baseImageRef(renderBytes(t, a, nil, dockerOff)); got != distroBaseRef {
 		t.Errorf("managed baseImageRef = %q, want %q", got, distroBaseRef)
 	}

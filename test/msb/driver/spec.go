@@ -7,8 +7,8 @@ package driver
 
 import "time"
 
-// Terminal keys that leave a harness's full-screen TUI: Ctrl-D is `opencode`'s,
-// `opencode2`'s, `pi`'s, and `oh-my-pi`'s documented `app_exit`/`app.exit`, and Ctrl-C is the
+// Terminal keys that leave a harness's full-screen TUI: Ctrl-D is `opencode2`'s,
+// `pi`'s, and `oh-my-pi`'s documented `app_exit`/`app.exit`, and Ctrl-C is the
 // interrupt `claude-code` announces as its exit ("Press Ctrl-C again to exit")
 // and `codex`, `qwen-code`, `grok-build`, and `mistral-vibe` quit on.
 const (
@@ -24,9 +24,9 @@ const PublicNetwork = "public"
 // its spec names no network.
 const NetworkNone = "none"
 
-// opencodeAgentName is the agent the docker-storage smoke and the runner-image
-// prebuild both build.
-const opencodeAgentName = "opencode"
+// dockerStorageAgentName is the agent the docker-storage smoke and the
+// runner-image prebuild both build.
+const dockerStorageAgentName = "opencode2"
 
 // Spec describes how to drive one harness to its TUI and out of it.
 type Spec struct {
@@ -147,8 +147,6 @@ var Specs = map[string]Spec{
 	// mistral-vibe's Rust TUI draws on the alternate screen. Ctrl-C leaves it,
 	// including from the folder-trust dialog it may show before the session.
 	"mistral-vibe": {QuitKey: []byte{CtrlC}, Network: "", KeepsNormalBuffer: false},
-	// opencode's editor owns Ctrl-C, so its TUI leaves on Ctrl-D.
-	opencodeAgentName: {QuitKey: []byte{CtrlD}, Network: "", KeepsNormalBuffer: false},
 	// opencode2's fresh home makes the first start after an update open its
 	// "What's new" highlights dialog, whose modal keymap binds only Enter and the
 	// scrolling keys, so it swallows the Ctrl-D quit taps instead of passing them

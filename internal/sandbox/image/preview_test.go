@@ -57,7 +57,7 @@ func TestPreviewImageNeverResolvesVersion(t *testing.T) {
 	if !p.NeedsBuild {
 		t.Error("NeedsBuild = false, want true")
 	}
-	if want := runnerTag("slug", "opencode"); p.Tag != want {
+	if want := runnerTag("slug", "opencode2"); p.Tag != want {
 		t.Errorf("Tag = %q, want %q", p.Tag, want)
 	}
 	if p.AgentVersion != testAgentVersion {
@@ -193,7 +193,7 @@ func TestPreviewImageDelegatesToReadOnlyPlan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PreviewImage: %v", err)
 	}
-	if want := runnerTag("slug", "opencode"); p.Tag != want {
+	if want := runnerTag("slug", "opencode2"); p.Tag != want {
 		t.Errorf("Tag = %q, want %q", p.Tag, want)
 	}
 }

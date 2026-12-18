@@ -388,8 +388,7 @@ private. Existing file-mode and scope/trust rules are not relaxed by transfer au
 
 ## Support and compatibility acceptance
 
-Today the heuristic transfer serves every harness that declares read-back or seed config paths (opencode,
-opencode2, codex, hermes, kimi-code, oh-my-pi, pi, among others). The strict boundary refuses a harness
+Today the heuristic transfer serves every harness that declares read-back or seed config paths (opencode2, codex, hermes, kimi-code, oh-my-pi, pi, among others). The strict boundary refuses a harness
 without policies, so enabling it without coverage silently ends automatic transfer for those harnesses.
 Each harness whose config the heuristic transfers today either gets policies for at least its provider
 entry and credential form before the strict path replaces the heuristic, or its loss of automatic transfer

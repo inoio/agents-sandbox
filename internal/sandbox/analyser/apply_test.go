@@ -1758,7 +1758,7 @@ func TestApplyNonStringProjectWriteKeepsTheApproval(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			unsetKeyEnvironment(t, tc.key)
 			cp := configpaths.Get()
-			testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", "agent: opencode\n")
+			testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", "agent: opencode2\n")
 			approveProjectLayer(t, cp)
 
 			ui, _ := interactiveUI()
@@ -3613,7 +3613,7 @@ func TestApplyRefusesAMoveThatActivatesACustomPlaceholder(t *testing.T) {
 			projectSecret := filepath.Join(cp.ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml")
 			testutil.WriteFile(t, cp.ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml",
 				"OPENAI_API_KEY:\n  value: sk-project\n  host: api.openai.com\n  placeholder: msb-custom\n")
-			agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+			agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
 			require.NoError(t, os.MkdirAll(agentDir, 0o750))
 			testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"note":"`+tc.reference+`"}`)
 
@@ -3709,7 +3709,7 @@ func TestApplyAllowsAMoveWithADefaultPlaceholder(t *testing.T) {
 	cp := configpaths.Get()
 	testutil.WriteFile(t, cp.ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml",
 		"OPENAI_API_KEY:\n  value: sk-project\n  host: api.openai.com\n")
-	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
 	require.NoError(t, os.MkdirAll(agentDir, 0o750))
 	testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"note":"${OPENAI_API_KEY}"}`)
 
@@ -3734,7 +3734,7 @@ func TestApplyAllowsAMoveWithADefaultPlaceholder(t *testing.T) {
 func TestPlaceholderReferencesWalksALinkCycleOnce(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
-	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
 	require.NoError(t, os.MkdirAll(filepath.Join(agentDir, "nested"), 0o750))
 	require.NoError(t, os.Symlink(agentDir, filepath.Join(agentDir, "nested", "loop")))
 	testutil.WriteFile(t, agentDir, "nested.jsonc", `{"note":"msb-custom"}`)
@@ -3750,7 +3750,7 @@ func TestPlaceholderReferencesWalksALinkCycleOnce(t *testing.T) {
 func TestPlaceholderReferencesDoesNotOpenAFifo(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
-	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
 	require.NoError(t, os.MkdirAll(agentDir, 0o750))
 	require.NoError(t, unix.Mkfifo(filepath.Join(agentDir, "a-pipe"), 0o600))
 
@@ -3780,7 +3780,7 @@ func TestPlaceholderReferencesDoesNotOpenAFifo(t *testing.T) {
 func TestPlaceholderReferencesFollowsAFileSymlink(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
-	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
 	require.NoError(t, os.MkdirAll(agentDir, 0o750))
 	target := filepath.Join(t.TempDir(), "config.jsonc")
 	testutil.WritePath(t, target, `{"note":"msb-custom"}`)
@@ -3797,7 +3797,7 @@ func TestPlaceholderReferencesFollowsAFileSymlink(t *testing.T) {
 func TestPlaceholderReferencesSkipsProseAndSecretFiles(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
-	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
 	require.NoError(t, os.MkdirAll(agentDir, 0o750))
 	testutil.WriteFile(t, agentDir, "AGENTS.md", "Use msb-custom here.")
 	if found, err := placeholderReferences(

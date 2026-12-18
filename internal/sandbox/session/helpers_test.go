@@ -39,29 +39,15 @@ func stubHostOpener(t *testing.T, volumePath string, report opener.Report, watch
 	return &watchedPaths
 }
 
-// opencodeResolved returns the registered opencode profile with its
-// capabilities resolved, which implements SessionStatusProvider (the v1
-// session-status endpoints the quiescence wait polls).
+// opencodeResolved returns the opencode2 profile with its capabilities resolved.
 func opencodeResolved(t *testing.T) agent.Resolved {
 	t.Helper()
-	a, ok := agent.Lookup("opencode")
+	a, ok := agent.Lookup("opencode2")
 	if !ok {
-		t.Fatal("opencode agent not registered")
+		t.Fatal("opencode2 agent not registered")
 	}
 	return agent.Resolve(a)
 }
-
-// noSessionStatusAgent implements agent.Agent without SessionStatusProvider,
-// modeling daemons whose servers expose no v1 session-status endpoints.
-type noSessionStatusAgent struct{}
-
-func (noSessionStatusAgent) Name() string { return "no-session-status" }
-
-func (noSessionStatusAgent) Experimental() bool { return false }
-
-func (noSessionStatusAgent) ConfigDirName() string { return "nosessionstatus" }
-
-func (noSessionStatusAgent) ImageSpec() agent.ImageSpec { return agent.ImageSpec{} }
 
 // errWithResultSandbox returns output alongside a Shell error, modeling a client
 // that produced a partial result before failing. A plain MockSandbox cannot: it

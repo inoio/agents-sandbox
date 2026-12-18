@@ -20,7 +20,7 @@ By default, agents-sandbox runs in the current directory (`/workspace`). To star
 > with it.
 
 > **Note:** Requires a daemon-based agent. Worktrees are created through the agent daemon's worktree API, so `--worktree` only
-> works with daemon-based agents (opencode, opencode2); it is rejected for all other agents, which run through the
+> works with daemon-based agents (`opencode2`); it is rejected for all other agents, which run through the
 > interactive TUI instead.
 
 ## Basic usage
@@ -36,21 +36,19 @@ agents-sandbox -w bugfix-fix-thing:main -y # worktree from local base ref
 When you pass `--worktree <name>`:
 
 1. The launcher passes the name to the agent daemon inside the running VM via its worktree API.
-2. The daemon creates or reuses a worktree inside the VM under the guest home volume (`~/.local/share/opencode/worktree/`); for `opencode2` (v2) the exact layout is `~/.local/share/opencode/worktree/<short-project-id>/<name>` (the id is a truncated project hash). The daemon's `git worktree add` runs against the checkout bound at `/workspace`, whose git dir is the host's — inside the bound root for a normal or bare checkout, and bind-mounted in separately for an outside worktree — so the worktree also registers on the host under `worktrees/<name>` in that git dir (`.git/worktrees/<name>` in a normal checkout).
-3. The launcher attaches the agent with the worktree directory as its working directory — `opencode attach` takes it via `--dir`, while `opencode2` takes it as a positional argument. This is where the agent reads source files and writes edits.
+2. The daemon creates or reuses a worktree inside the VM under the guest home volume (`~/.local/share/opencode/worktree/<short-project-id>/<name>`, where the id is a truncated project hash). The daemon's `git worktree add` runs against the checkout bound at `/workspace`, whose git dir is the host's — inside the bound root for a normal or bare checkout, and bind-mounted in separately for an outside worktree — so the worktree also registers on the host under `worktrees/<name>` in that git dir (`.git/worktrees/<name>` in a normal checkout).
+3. The launcher attaches the agent with the worktree directory as its working directory — `opencode2` takes it as a positional argument. This is where the agent reads source files and writes edits.
 4. The host repository's working files are not modified, but the host's git dir is not left untouched: it holds the `worktrees/<name>` registration from step 2 (`.git/worktrees/<name>` in a normal checkout). Host `git worktree list` shows the entry as prunable, but a host `git worktree prune` while any guest worktree exists would orphan them and their commits.
 
 ## Name and base semantics
 
 - `--worktree <name>`: opens the agent in an isolated worktree named `<name>`, reusing it if it already exists or creating it otherwise.
 - `--worktree <name>:<base>`: on a **fresh create**, bases the worktree on the local base ref `<base>`; on **reuse**, the base is ignored and a warning is printed. The base must already resolve among the repository's local refs (no fetch is performed), and it is validated before the worktree is created — an unresolvable base fails without creating anything.
-- **Checkout state depends on the agent:**
-  - `opencode` (v1) leaves the worktree on its own `opencode/<name>` branch; a given base is reset into it via the daemon's `startCommand`.
-  - `opencode2` (v2) leaves a **detached HEAD** at the base ref (or at the source tip without a base), so run `git switch -c <branch>` to work on a branch.
+- **Checkout state:** `opencode2` leaves a **detached HEAD** at the base ref (or at the source tip without a base), so run `git switch -c <branch>` to work on a branch.
 
 ## Validation
 
-- **`<name>` must be a slug for both agents**: only lowercase letters, digits, and single hyphens. Names like `feature/foo` are rejected immediately.
+- **`<name>` must be a slug**: only lowercase letters, digits, and single hyphens. Names like `feature/foo` are rejected immediately.
 - **`<base>` must already exist as a local ref**: agents-sandbox never fetches from remotes.
 
 ## Outside worktrees on the host

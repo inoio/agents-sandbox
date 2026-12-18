@@ -87,7 +87,7 @@ func TestSetUpSandboxContinuesWhenProvisioningFails(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		withTestReadiness(options.RunOptions{Agent: "opencode2"}),
 		seams,
 		cfs,
 		&ui,
@@ -131,7 +131,7 @@ func TestSetUpSandboxReportsADaemonThatCannotStart(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		withTestReadiness(options.RunOptions{Agent: "opencode2"}),
 		seams,
 		cfs,
 		&ui,
@@ -306,7 +306,7 @@ func TestSetUpSandboxReportsWhatItDoes(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		withTestReadiness(options.RunOptions{Agent: "opencode2"}),
 		seams,
 		cfs,
 		&ui,
@@ -324,7 +324,7 @@ func TestSetUpSandboxReportsWhatItDoes(t *testing.T) {
 	}{
 		{ui.VerboseCalls, "expected config files: [/home/dev/.config/example]"},
 		{ui.InfoCalls, "running startup hook /home/dev/.hello.sh (as dev, via /home/dev/.hello.sh)"},
-		{ui.InfoCalls, "opencode serve restarting…"},
+		{ui.InfoCalls, "opencode2 serve restarting…"},
 	} {
 		if !slices.ContainsFunc(want.calls, func(call string) bool { return strings.Contains(call, want.message) }) {
 			t.Errorf("missing message %q in %v", want.message, want.calls)
@@ -388,7 +388,7 @@ func TestSetUpSandboxStartsDaemonInsteadOfRestartingOnStartedVM(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		withTestReadiness(options.RunOptions{Agent: "opencode2"}),
 		seams,
 		cfs,
 		&ui,
@@ -412,8 +412,8 @@ func TestSetUpSandboxStartsDaemonInsteadOfRestartingOnStartedVM(t *testing.T) {
 	if len(*calls) != 1 {
 		t.Fatalf("detached calls = %+v, want one daemon start", *calls)
 	}
-	if (*calls)[0].Cmd != "opencode" {
-		t.Errorf("launched %q, want the opencode daemon", (*calls)[0].Cmd)
+	if (*calls)[0].Cmd != "opencode2" {
+		t.Errorf("launched %q, want the opencode2 daemon", (*calls)[0].Cmd)
 	}
 	if slices.ContainsFunc(ui.InfoCalls, func(call string) bool { return strings.Contains(call, "serve restarting") }) {
 		t.Errorf("a VM this run booted reported a daemon restart: %v", ui.InfoCalls)
@@ -458,7 +458,7 @@ func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		withTestReadiness(options.RunOptions{Agent: "opencode2"}),
 		seams,
 		cfs,
 		&ui,
@@ -474,9 +474,9 @@ func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
 		t.Error("expected a resolved target")
 	}
 	if len(*calls) != 1 {
-		t.Errorf("expected opencode serve restart on restartDaemons=true, got %+v", *calls)
+		t.Errorf("expected opencode2 serve restart on restartDaemons=true, got %+v", *calls)
 	}
-	assertDetachedHelperLaunch(t, *calls, "opencode")
+	assertDetachedHelperLaunch(t, *calls, "opencode2")
 	// Only the daemon is restarted: the boot guard already keeps startup hooks
 	// off a connected VM (TestSetUpSandboxRunsHooksOnlyOnBoot), while a restart
 	// branch that fell through to the boot path would start Docker here.
@@ -514,7 +514,7 @@ func TestSetUpSandboxSkipsRestartOnProvisionError(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		withTestReadiness(options.RunOptions{Agent: "opencode2"}),
 		seams,
 		cfs,
 		&ui,
@@ -578,7 +578,7 @@ func TestSetUpSandboxBootsWhenProvisionFailsDespiteRestartPlan(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		withTestReadiness(options.RunOptions{Agent: "opencode2"}),
 		seams,
 		cfs,
 		&ui,
@@ -648,7 +648,7 @@ func TestSetUpSandboxProvisionsUpdatedConfigOnKeep(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		withTestReadiness(options.RunOptions{Agent: "opencode2"}),
 		seams,
 		cfs,
 		ui,
@@ -701,7 +701,7 @@ func TestSetUpSandboxRunsHooksOnlyOnBoot(t *testing.T) {
 				testVMKey(),
 				sb,
 				opencodeResolved(t),
-				withTestReadiness(options.RunOptions{Agent: "opencode"}),
+				withTestReadiness(options.RunOptions{Agent: "opencode2"}),
 				seams,
 				cfs,
 				ui,
@@ -746,7 +746,7 @@ func TestSetUpSandboxRunsHooksNonInteractivelyUnderServeOnly(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode", ServeOnly: true}),
+		withTestReadiness(options.RunOptions{Agent: "opencode2", ServeOnly: true}),
 		seams,
 		cfs,
 		ui,
@@ -807,7 +807,7 @@ func TestSetUpSandboxAbortsTheRunOnInterruptedHook(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		withTestReadiness(options.RunOptions{Agent: "opencode2"}),
 		seams,
 		cfs,
 		ui,
@@ -855,7 +855,7 @@ func TestSetUpSandboxReturnsGuestCWD(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		withTestReadiness(options.RunOptions{Agent: "opencode2"}),
 		seams,
 		cfs,
 		ui,
@@ -902,7 +902,7 @@ func setUpOpencodeSandbox(
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		withTestReadiness(options.RunOptions{Agent: "opencode2"}),
 		seams,
 		cfs,
 		ui,
@@ -952,7 +952,7 @@ func setUpSandboxProvisionsConfig(t *testing.T) {
 		testVMKey(),
 		sb,
 		opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode"}),
+		withTestReadiness(options.RunOptions{Agent: "opencode2"}),
 		seams,
 		cfs,
 		ui,
@@ -983,16 +983,16 @@ func TestSetUpSandboxShowsTheSnippetTipOnlyOnANewProjectVM(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		ui := termiotest.NewTestMock(t)
 		sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellCalls: &[]string{}}
-		cfs := &reprovision.ConfigFiles{SuggestedSnippetDir: "~/.config/agents-sandbox/opencode"}
+		cfs := &reprovision.ConfigFiles{SuggestedSnippetDir: "~/.config/agents-sandbox/opencode2"}
 
 		if _, err := SetUpSandbox(context.Background(), testVMKey(), sb, opencodeResolved(t),
-			withTestReadiness(options.RunOptions{Agent: "opencode"}), healthyOpencodeDaemon(t), cfs, &ui, false, boot,
+			withTestReadiness(options.RunOptions{Agent: "opencode2"}), healthyOpencodeDaemon(t), cfs, &ui, false, boot,
 			"",
 			mounts.WorkspaceMountPath, nil); err != nil {
 			t.Fatalf("boot %v: SetUpSandbox: %v", boot, err)
 		}
 
-		gotTip := strings.Contains(strings.Join(ui.InfoCalls, "\n"), "~/.config/agents-sandbox/opencode")
+		gotTip := strings.Contains(strings.Join(ui.InfoCalls, "\n"), "~/.config/agents-sandbox/opencode2")
 		if gotTip != wantTip {
 			t.Errorf("boot %v: tip shown = %v, want %v (info: %v)", boot, gotTip, wantTip, ui.InfoCalls)
 		}
@@ -1010,7 +1010,7 @@ func TestSetUpSandboxShowsNoSnippetTipOnceAConfigDirExists(t *testing.T) {
 		sb,
 		opencodeResolved(t),
 		withTestReadiness(
-			options.RunOptions{Agent: "opencode"},
+			options.RunOptions{Agent: "opencode2"},
 		),
 		healthyOpencodeDaemon(t),
 		&reprovision.ConfigFiles{},

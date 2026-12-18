@@ -339,7 +339,6 @@ linters:
         - ^github\.com/inoio/agents-sandbox/internal/sandbox/readback\.(Credential|ExposedKey|loginCredentialStore|probeOutcome|probeResult)$
         - ^github\.com/inoio/agents-sandbox/internal/sandbox/reconfig\.(Change|Plan)$
         - ^github\.com/inoio/agents-sandbox/internal/sandbox/runtime\.(Inspection)$
-        - ^github\.com/inoio/agents-sandbox/internal/sandbox/session\.(sessionPoll)$
         - ^github\.com/inoio/agents-sandbox/internal/sandbox/state\.(AdoptedHomeVolume|AgentCheckState|ApprovedProjectLayer|FirstRunRecord|HomeState|LearnDecline|Migration|RootState|TrustedInput)$
         - ^github\.com/inoio/agents-sandbox/internal/sandbox/storage\.(Category|Object|Report|Totals|msbCategorySource)$
         - ^github\.com/inoio/agents-sandbox/internal/sandbox/vm\.(IdentityAdoption|ListOption)$

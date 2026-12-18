@@ -67,8 +67,8 @@ learning session. The warning line is harmless and unreserved. The menu itself i
 **`--no-rebuild` keeps the runs off the release-resolution endpoints.** Both the harness `run` and the docker-storage
 `shell` pass `--no-rebuild`. The suite prebuilt every image, so the flag cannot change what is built; what it removes is
 the agent upgrade check. That check runs against the run's isolated root state (`XDG_STATE_HOME` is per run), so its
-once-a-day window is always expired and every harness would otherwise re-resolve its agent's newest release. For the five
-GitHub-backed agents (`opencode`, `codex`, `goose`, `hermes`, `oh-my-pi`) those lookups share the anonymous
+once-a-day window is always expired and every harness would otherwise re-resolve its agent's newest release. For the four
+GitHub-backed agents (`codex`, `goose`, `hermes`, `oh-my-pi`) those lookups share the anonymous
 60-requests/hour `api.github.com` budget, which the suite has to stay under. The prebuild's `build` still resolves an
 unpinned version, so the suite pays that budget once per GitHub-backed agent there — authenticated when the environment
 carries a GitHub token (see Isolation).
@@ -155,7 +155,6 @@ coverage.
 
 | harness | key | how it ends |
 | --- | --- | --- |
-| `opencode` | `0x04` (Ctrl-D) | its documented `app_exit`; it leaves once a tap lands after the TUI has finished coming up |
 | `opencode2` | `0x04` (Ctrl-D) | its documented `app.exit`; seeded (below) past the release-highlights dialog, which binds no exit key and otherwise swallows the taps |
 | `pi` | `0x04` (Ctrl-D) | documented `app.exit`; leaves on the first tap |
 | `oh-my-pi` | `0x04` (Ctrl-D) | documented `app.exit`, inherited from pi, which it forks; readied on its no-model startup warning |
@@ -169,8 +168,7 @@ coverage.
 | `mistral-vibe` | `0x03` (Ctrl-C) | its Rust TUI draws on the alternate screen and leaves on Ctrl-C, also from the folder-trust dialog it can show before a session; needs no seed and no egress |
 
 Five harnesses keep the terminal's normal buffer (`KeepsNormalBuffer`) and are all readied by a marker:
-`claude-code`, `hermes`, `oh-my-pi`, `kimi-code`, and `goose`. The alternate-screen harnesses are `opencode`,
-`opencode2`, `pi`, `codex`, `qwen-code`, `grok-build`, and `mistral-vibe`.
+`claude-code`, `hermes`, `oh-my-pi`, `kimi-code`, and `goose`. The alternate-screen harnesses are `opencode2`, `pi`, `codex`, `qwen-code`, `grok-build`, and `mistral-vibe`.
 
 **Seeded home files.** A harness whose host-side state decides whether its CLI starts headful declares `Seeds.HomeFiles`,
 a map of home-relative path to content written under the harness's isolated HOME
@@ -237,7 +235,7 @@ signals above — keep a further press out of the teardown. The older exponentia
 was rejected because its longer gaps break the chaining window.
 A fixed sequence is wrong for two measured reasons. A TUI paints its screen seconds before it accepts input, so taps made in that window are ignored: on a KVM host
 `opencode2` leaves on a tap ~3s after the alternate-screen marker and ignores the same key at ~0ms and ~350ms, and
-`opencode` ignores a tap at ~3s while its screen still shows the launcher's own output. Whether those early bytes sit
+`opencode2` ignores a tap at ~3s while its screen still shows the launcher's own output. Whether those early bytes sit
 buffered in the guest and are consumed once the harness reads, or are delivered and ignored while it initialises, is not
 pinned down; what is measured is that tapping on is what carries the timing, and that a fixed readiness wait does not.
 A harness can also need the key more than once — `claude-code` leaves on a repeated Ctrl-C. An early probe concluded from
@@ -412,7 +410,7 @@ would otherwise sweep every sandbox in the shared home, destroying the other's l
 and `codex` do, with `public`: `claude-code` offline exits `1` (`ECONNREFUSED api.anthropic.com`), because it checks
 in with its API before drawing anything, and `codex` may reach its API at startup. `hermes` and `goose` run under the
 default `none` — their seeded provider endpoints are loopback, so they need no egress to reach their REPLs. The other
-seven (`opencode`, `opencode2`, `pi`, `oh-my-pi`, `kimi-code`, `qwen-code`, `grok-build`) render identically with and
+six (`opencode2`, `pi`, `oh-my-pi`, `kimi-code`, `qwen-code`, `grok-build`) render identically with and
 without egress; `mistral-vibe` is verified under `none` only.
 
 ### Reclaimed root

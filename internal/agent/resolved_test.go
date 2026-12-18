@@ -44,7 +44,6 @@ func TestResolveMaterializesEveryConsumedCapability(t *testing.T) {
 				{"Provisioner", r.Provisioner != nil, capabilityPresent(agent.AsProvisioner(a))},
 				{"AttachRunner", r.Attach != nil, capabilityPresent(agent.AsAttachRunner(a))},
 				{"EventStreamProvider", r.EventStream != nil, capabilityPresent(agent.AsEventStreamProvider(a))},
-				{"SessionStatusProvider", r.SessionStatus != nil, capabilityPresent(agent.AsSessionStatusProvider(a))},
 				{"SessionResumer", r.Resume != nil, capabilityPresent(agent.AsSessionResumer(a))},
 			}
 			for _, c := range cases {
@@ -77,7 +76,6 @@ func TestResolveOfPlainProfileHasNoCapabilities(t *testing.T) {
 		{"Provisioner", r.Provisioner != nil},
 		{"AttachRunner", r.Attach != nil},
 		{"EventStreamProvider", r.EventStream != nil},
-		{"SessionStatusProvider", r.SessionStatus != nil},
 		{"SessionResumer", r.Resume != nil},
 	}
 	for _, c := range absent {
@@ -97,7 +95,7 @@ func TestSessionResumerArgs(t *testing.T) {
 	}{
 		{"claude-code", []string{"--continue"}},
 		{"codex", []string{"resume", "--last"}},
-		{"opencode", nil},
+		{"opencode2", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, ok := agent.Lookup(tc.name)

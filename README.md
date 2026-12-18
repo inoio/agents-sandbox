@@ -8,7 +8,7 @@
 [![Security](https://img.shields.io/badge/security-policy-purple.svg)](SECURITY.md)
 [![Docs](https://img.shields.io/badge/docs-github--pages-blue)](https://inoio.github.io/agents-sandbox/)
 
-agents-sandbox allows you to isolate your coding agents from the rest of your dev environment. You are put in control over what parts of your host machine and network environment are available to each agent. agents-sandbox acts as a launcher for coding agents such as [opencode](https://opencode.ai),
+agents-sandbox allows you to isolate your coding agents from the rest of your dev environment. You are put in control over what parts of your host machine and network environment are available to each agent. agents-sandbox acts as a launcher for coding agents such as [OpenCode 2](https://opencode.ai),
 [Claude Code](https://claude.com/product/claude-code), [Codex](https://github.com/openai/codex), and [pi](https://pi.dev) — see
 [all supported agents](https://inoio.github.io/agents-sandbox/configuration/agent.html#built-in-agents). It builds or reuses a dedicated [microsandbox](https://microsandbox.dev/) VM per
 project and agent, then attaches the selected agent inside that VM. A system-wide microsandbox installation is not
@@ -46,7 +46,7 @@ nono, smolvm, Docker Sandboxes, and others, and helps you pick the right tool.
 
 > **Credential warning:** Host agent configuration is not copied into the VM by default. Opt in with
 > `provision-host-config: true` to copy the active agent's host configuration; for
-> opencode, that can include `~/.local/share/opencode/auth.json`. Because the default is off, previously drop-in-copied
+> opencode2, that can include `~/.local/share/opencode/auth.json`. Because the default is off, previously drop-in-copied
 > host config and credentials are removed from existing sandboxes on the next run; opt in again to keep the drop-in
 > copy. If credentials must not be stored in the VM, leave
 > provisioning off and use the secret mechanism, and keep credentials out of `/workspace`, `home:`, `env`, and
@@ -75,7 +75,7 @@ Use agents-sandbox when you already use a supported coding agent and want:
 ## Quick start
 
 Install agents-sandbox using the [Get started guide](https://inoio.github.io/agents-sandbox/get-started.html), then
-start the configured agent (OpenCode 2 by default):
+start the configured agent (OpenCode 2 by default; its runner image also exposes the `opencode` command as an alias for `opencode2` inside the sandbox):
 
 ```console
 agents-sandbox
@@ -100,9 +100,8 @@ provided by a custom base or project Dockerfile.
 Built-in profiles cover the most widely used agents — `opencode2` (default, opencode 2 beta), `claude-code`
 (Claude Code), `codex` (OpenAI Codex), and `pi` — and further profiles; the
 [agent docs](https://inoio.github.io/agents-sandbox/configuration/agent.html#built-in-agents) list every profile with its install method and capabilities.
-`opencode2`, `pi`, `claude-code`, and `codex` are the tested agents; `opencode` (v1) is deprecated in favour of
-`opencode2` and is eligible for removal in 0.9.0; every other profile is experimental — not well tested with
-agents-sandbox.
+`opencode2`, `pi`, `claude-code`, and `codex` are the tested agents; every other profile is experimental — not well
+tested with agents-sandbox.
 
 ## Documentation
 
