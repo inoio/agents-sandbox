@@ -48,8 +48,7 @@ only what its signature names. Stage 11 runs in `session`.
 stages 4–10, the `--dry-run` preview and the decisions only they make: the agent version and upgrade prompt
 (`resolveBuildVersion`), the reconfig decision and home action (`resolveReconfigDecision`, `applyReconfigHomeAction`)
 and the fingerprints. `vm` holds the capabilities that act on a project VM; `prepare` reaches them only through `vm`'s
-exported API (`FindProjectVM`, `ProjectVMName`, `ProjectVMHomeVolume`, `EnsureProjectVM`, `SetUpSandbox`,
-`AdoptLegacyIdentity`).
+exported API (`FindProjectVM`, `ProjectVMName`, `ProjectVMHomeVolume`, `EnsureProjectVM`, `SetUpSandbox`).
 
 Two inputs are loaded once per startup and shared by every consumer instead of being re-read: the host env/secret
 files (`loadEnvFingerprints`, at the start of `ensure-home`; consumed by its state seed, `plan-reconfig` and
@@ -114,10 +113,9 @@ a serve-only teardown does not abort a pending sweep. The one-time legacy runtim
 is shown at the same post-drain point: after a prepared, non-preview session, and only when the migration decision is
 made or there is nothing left to decide.
 
-**`resolve-identity`.** Looks up the agent, resolves the workspace identity (`git.ResolveIdentity`: bind root, repo
-slug, checkout slug) and adopts a legacy origin-keyed identity (`AdoptLegacyIdentity`) before any artifact is touched,
-so every later stage keys on the effective checkout slug. Under `--dry-run-vm` the adoption is read-only and the run
-keeps resolving against the legacy location. See `specs/identity/checkout-identity-migration.md`, `specs/worktrees/worktree-layout.md`.
+**`resolve-identity`.** Looks up the agent and resolves the workspace identity (`git.ResolveIdentity`: bind root, repo
+slug, checkout slug) before any artifact is touched, so every later stage keys on the checkout slug. Pre-split
+legacy state is not migrated. See `specs/identity/checkout-identity.md`, `specs/worktrees/worktree-layout.md`.
 
 **`resolve-version`.** Decides the agent release to bake: an explicit pin, else the release the existing image's label
 reports, else the `agent_version` cache, then the upgrade prompt, which may raise it. A user-provided agent is the one
@@ -346,6 +344,6 @@ A change to any stage must keep all of these. Each names the spec that owns the 
   across msb I/O (`specs/state/state-model.md`).
 - Reconfig and every other state rewrite carry the fingerprints forward; only VM creation writes them
   (`specs/vm/reconfig-decision.md`).
-- Identity adoption happens before any artifact is created under the new slug (`specs/identity/checkout-identity-migration.md`).
+- Pre-split legacy state is not migrated; every artifact is keyed by the checkout slug (`specs/identity/checkout-identity.md`).
 - A lost state recovers the live VM's home volume before minting a new one (`specs/volumes/home-volume-recovery.md`).
 - `--dry-run` performs no mutation and no network request (`specs/architecture/dry-run-preview.md`).

@@ -99,9 +99,8 @@ Create}` plus the session line) so it is asserted as data in unit tests and as t
   `ModeRun`/`ModeSkipVM` and returns the preview before reaching it, so the hub never runs under `--dry-run` and its
   migration offer and version determination are simply never reached. The preview entry point
   (`session.previewAndRender`) is unchanged.
-- Project identity is resolved read-only too: the preview runs `vm.AdoptLegacyIdentity` with `apply=false`, so it
-  reports against the slug a real run would find first (the legacy slug while a migration is pending) without moving
-  state, and an error from that resolution (e.g. a corrupt legacy state document) surfaces rather than being ignored.
+- Project identity is resolved read-only too: the preview resolves the checkout slug with `git.ResolveIdentity` and
+  never moves or interprets legacy pre-split state.
 - The root preflight provisions no runtime for a preview (#424): the `cmd` root preflight checks
   `runoptions.ResolveMode(cmd).Previews()` and, instead of `PrepareRuntime`, only applies the private `MSB_HOME`
   (`runtime.ApplyPreviewHome`, inspect/install skipped). A fresh host thus renders the plan with no download and no
@@ -126,8 +125,8 @@ asserting `CreateVolume`/`ImageBuild` are absent from the mock call history.
 
 ### `volume <name> --dry-run`
 
-`volume migrate/reset/edit --dry-run` must honour the same flag contract. The shared `adoptAndPrepareImage` (used by
-the volume ops and `build`) returns right after adoption under `--dry-run`, before the image operation runs, because the dry-run message needs only the state-derived old volume, not the
+`volume migrate/reset/edit --dry-run` must honour the same flag contract. The shared `prepareProjectImage` (used by
+the volume ops and `build`) returns right after resolving the checkout key under `--dry-run`, before the image operation runs, because the dry-run message needs only the state-derived old volume, not the
 image info, and the volume op already tolerates a zero `image.ImageInfo`. Tests cover that `--dry-run` performs no
 `ImageInspect`/`ImageBuild` and still reports the would-do message.
 

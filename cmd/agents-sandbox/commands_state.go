@@ -29,8 +29,8 @@ func buildStateRepairCmd(ui termio.Output) *cobra.Command {
 		Args:  cobra.NoArgs,
 		Short: "Quarantine a corrupt launcher-global state file",
 		Long: "Quarantine a corrupt launcher-global state file.\n\n" +
-			"An unparsable state.yaml at the top of the state directory blocks update checks, the runtime\n" +
-			"migration, and identity adoption. This command renames it to state.yaml.corrupt-<timestamp>\n" +
+			"An unparsable state.yaml at the top of the state directory blocks update checks and the runtime\n" +
+			"migration. This command renames it to state.yaml.corrupt-<timestamp>\n" +
 			"so the next run starts from a fresh launcher state. A healthy or missing file is left alone.",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			quarantinedPath, err := state.RepairRootState()

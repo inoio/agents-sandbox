@@ -100,18 +100,6 @@ func RemoveAdoptionClaim(root *state.RootState, claim AdoptionClaim) bool {
 	return true
 }
 
-// ClaimAdoptedHomeVolume records checkoutSlug as the owner of the home volume a
-// legacy project identity's VM mounted, initializing the registry if nil.
-func ClaimAdoptedHomeVolume(root *state.RootState, slug, agent, checkoutSlug, volume string) {
-	if root.AdoptedHomeVolumes == nil {
-		root.AdoptedHomeVolumes = map[string]state.AdoptedHomeVolume{}
-	}
-	root.AdoptedHomeVolumes[adoptionClaimKey(slug, agent)] = state.AdoptedHomeVolume{
-		CheckoutSlug: checkoutSlug,
-		Volume:       volume,
-	}
-}
-
 // forgetAdoptedHomeVolume removes every claim a checkout holds for the given
 // volume, once the volume has been recovered into the checkout's own state.
 func forgetAdoptedHomeVolume(root *state.RootState, checkoutSlug, volume string) {

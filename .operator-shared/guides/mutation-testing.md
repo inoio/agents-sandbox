@@ -179,10 +179,10 @@ would re-derive is not redundant code either: dropping it would ignore an error,
   exercises the path it meant to — a `RETURN_ERROR_NIL` on the pruner's error return stayed green that way.
 - **A `RETURN_ERROR_NIL` on a function's sole `return x` orphans the variable and fails to compile (`NOT VIABLE`).**
   Wrap it as `if x != nil { return x }; return nil` so the mutant compiles; the non-nil branch is then killable.
-- **A guard whose error is re-derived identically downstream needs to add its own context.** `buildBuildCmd`'s adoption
-  failure fell through to a later step that re-raised the same "check for a pending legacy identity" message, so the
-  branch-body removal was invisible; wrapping the guard as `fmt.Errorf("adopt legacy identity: %w", err)` makes the
-  wrapper text (kills the `BRANCH_IF`) and the preserved cause (kills the `ERRORF_WRAP`) observable.
+- **A guard whose error is re-derived identically downstream needs to add its own context.** If the step a guard
+  protects re-raises the same failure and message, removing the guard's branch is invisible; wrapping the guard as
+  `fmt.Errorf("<context>: %w", err)` makes the wrapper text (kills the `BRANCH_IF`) and the preserved cause (kills the
+  `ERRORF_WRAP`) observable.
 - **A sub-unit factor mutant can be equivalent over small inputs; test one near a unit boundary.** `mibString`'s
   `1024`→`1025` leaves `mibString(1) == "1 MiB"` unchanged, but `mibString(1023)` flips `"1023 MiB"`→`"1024 MiB"`.
 - **A guard can be operationally equivalent to its fall-through.** `if err := json.Unmarshal(...); err != nil { return
@@ -346,16 +346,14 @@ would re-derive is not redundant code either: dropping it would ignore an error,
   `now.Add(time.Hour)` so `time.Since` is negative, and the fall-through returns true — that single subtest kills the
   `BRANCH_IF`, the `<=`→`<` boundary, and the `0`→`-1`/`0`→`1` decrement/increment. Only the downstream `<` vs `<=` on
   the final comparison (nanosecond equality, no injectable clock) still needs a record.
-- **Two calls to the same test seam need an invocation count, not a presence flag.** `adoptKeysLockedHook` fires once
-  before the destroy and again after the state move; a test that sets `probed = true` in the hook passes when either
-  call alone is removed, so the `BRANCH_IF` and `STATEMENT_REMOVE` at *both* sites stayed LIVED. Count the calls and
-  assert the exact number.
+- **Two calls to the same test seam need an invocation count, not a presence flag.** A hook that fires at two sites;
+  a test that sets `probed = true` in the hook passes when either call alone is removed, so the `BRANCH_IF` and
+  `STATEMENT_REMOVE` at *both* sites stay LIVED. Count the calls and assert the exact number.
 - **A guard whose error is re-derived identically by the step it protects is unobservable until the guard adds its own
-  context.** `adoptLegacyIdentity`'s `if err != nil { return err }` after the lock-set derivation falls through, under
-  the mutant, into the migration that re-derives the same enumeration and fails with the same message — so a
-  message-only assertion still passes. Wrap the guard's error (`fmt.Errorf("derive adoption lock set: %w", err)`),
-  assert the wrapper's text to kill the `BRANCH_IF`, and assert `errors.Is` to the cause to kill the `ERRORF_WRAP`
-  (`%w`→`%v`) the wrapper itself introduces.
+  context.** `if err != nil { return err }` after a derivation falls through, under the mutant, into a step that
+  re-derives the same work and fails with the same message — so a message-only assertion still passes. Wrap the
+  guard's error, assert the wrapper's text to kill the `BRANCH_IF`, and assert `errors.Is` to the cause to kill the
+  `ERRORF_WRAP` (`%w`→`%v`) the wrapper itself introduces.
 - **Assert a mode literal through the injected seam, not by `os.Stat`.** `os.MkdirAll(dir, 0o700)` /
   `OpenFile(…, 0o600)` mutate to `0o701`/`0o601`, which the process umask may or may not preserve (`0o701 &^ 0o022`
   is `0o701`, but `&^ 0o077` is `0o700`). Replacing the `mkdir`/`open` seams with a recorder makes the argument

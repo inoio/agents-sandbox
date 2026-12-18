@@ -192,9 +192,8 @@ func EnsureProjectVM(ctx context.Context, creation ProjectVMCreation) (msb.Sandb
 // A handle whose identity was replaced fails closed: its name now refers to a
 // different persisted sandbox than the one this handle was resolved for, so
 // destroying it would stop-and-remove a stranger's VM. The error says so and
-// carries onReplaced, the caller's own instruction for what to do next, because
-// replacing a reconfigured VM and completing a legacy identity adoption ask the
-// user different things. An already-gone name is a success reported through the
+// carries onReplaced, the caller's own instruction for what to do next. An
+// already-gone name is a success reported through the
 // boolean so callers can log it distinctly; any other destroy failure is
 // returned as-is.
 func destroyProjectVMHandle(

@@ -2,7 +2,6 @@ package vm
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -28,22 +27,6 @@ func withTestReadiness(opts options.RunOptions) options.RunOptions {
 	opts.DockerReadyTimeout = testReadinessTimeout
 	opts.DaemonReadyTimeout = testReadinessTimeout
 	return opts
-}
-
-// statePresent reports whether the key has a readable state file, failing the
-// test on any read error other than a missing file.
-func statePresent(t *testing.T, k state.Key) bool {
-	t.Helper()
-	_, err := state.ReadState(k)
-	switch {
-	case err == nil:
-		return true
-	case errors.Is(err, state.ErrStateNotFound):
-		return false
-	default:
-		t.Fatalf("ReadState(%v): %v", k, err)
-		return false
-	}
 }
 
 // fakeAgent implements only the core Agent interface with no capabilities, so

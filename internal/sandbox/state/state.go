@@ -111,13 +111,13 @@ type HomeState struct {
 	// LoginShell records the guest account's login shell for the runner image.
 	LoginShell *LoginShellState `yaml:"login_shell,omitempty"`
 
-	// RecoveredHomeVolume is the home volume a VM-only identity adoption
-	// preserved by destroying a legacy VM whose state file was lost. Adoption
-	// records it before the destroy, because the legacy VM is then gone and its
-	// mount can no longer be read; home resolution recovers it into HomeVolume
-	// (with the current digest and fingerprints) and clears the field. It is set
-	// only while a recovery is pending, so an empty value means the state is
-	// settled.
+	// RecoveredHomeVolume is the home volume a 0.6–0.8 VM-only identity adoption
+	// preserved by destroying a legacy VM whose state file was lost. That
+	// adoption recorded it before the destroy, because the legacy VM was then
+	// gone and its mount could no longer be read; home resolution recovers it
+	// into HomeVolume (with the current digest and fingerprints) and clears the
+	// field. No writer remains, so the field is only ever read; an empty value
+	// means the state is settled.
 	RecoveredHomeVolume string `yaml:"recovered_home_volume,omitempty"`
 
 	// ResourcePressure records a detected VM resource-limit hit and whether the

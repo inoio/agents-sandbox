@@ -12,7 +12,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
-	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -65,14 +64,7 @@ func PreviewSandbox(ctx context.Context, opts options.RunOptions, ui termio.Logg
 	}
 	dclient := docker.Get()
 	client := msb.Get()
-	// Read-only adoption: apply=false so the preview never moves state, but it
-	// still resolves against the location a real run would find first (the
-	// legacy slug while a migration is pending), matching the volume dry runs.
-	adoption, err := vm.AdoptLegacyIdentity(ctx, paths, client, identity, a.Name(), false, ui)
-	if err != nil {
-		return Preview{}, err
-	}
-	k := state.Key{Slug: adoption.Slug, Agent: a.Name()}
+	k := state.Key{Slug: identity.CheckoutSlug, Agent: a.Name()}
 
 	_, userProvided := ResolveAgentVersionForBuild(k, opts.AgentVersion)
 	version := previewAgentVersion(ctx, dclient, k, opts, userProvided)

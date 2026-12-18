@@ -71,7 +71,7 @@ scheme-shaped fixtures from the exported prefixes.
   legacy name until it is next recreated (reconfig, or a fresh session after it is gone), which is not a rebuild
   caused by the rename.
 
-`state.ImageReferences` and `vm/adopt.go`, which recompute the legacy runner-image ref for ownership/adoption, must
+`state.ImageReferences`, which recomputes the legacy runner-image ref for ownership, must
 consider both refs; a content ref needs no state entry because the live-sandbox scan (`image.InUseImageReferences`)
 protects whatever ref a kept sandbox holds via its `config.Image`.
 

@@ -49,21 +49,21 @@ func recordingImageOperation(
 	return operation, &calls
 }
 
-func setupProjectImageFixture(t *testing.T) (configpaths.ConfigPaths, state.Key) {
+func setupProjectImageFixture(t *testing.T) state.Key {
 	t.Helper()
 	initTestProjectDir(t)
 	configpathstest.WithMockConfigPaths(t)
 	checkoutKey := state.Key{Slug: git.MustCheckoutSlug(), Agent: defaultAgentName}
 	require.NoError(t, seedHomeState(checkoutKey, state.HomeState{HomeVolume: "home-vol"}))
-	return configpaths.Get(), checkoutKey
+	return checkoutKey
 }
 
-func TestAdoptAndPrepareImageRunsTheOperationForTheAdoptedKeyAndRecordsItsVersion(t *testing.T) {
-	paths, checkoutKey := setupProjectImageFixture(t)
+func TestPrepareProjectImageRunsTheOperationForTheAdoptedKeyAndRecordsItsVersion(t *testing.T) {
+	checkoutKey := setupProjectImageFixture(t)
 	operation, calls := recordingImageOperation(image.ImageInfo{AgentVersion: "4.5.6"}, nil)
 
-	key, info, err := adoptAndPrepareImage(
-		context.Background(), paths, &msbtest.MockMsbClient{}, defaultAgentName, false, &termiotest.Mock{}, operation,
+	key, info, err := prepareProjectImage(
+		context.Background(), defaultAgentName, false, &termiotest.Mock{}, operation,
 	)
 
 	require.NoError(t, err)
@@ -75,16 +75,16 @@ func TestAdoptAndPrepareImageRunsTheOperationForTheAdoptedKeyAndRecordsItsVersio
 	require.Equal(t, "4.5.6", recorded.AgentVersion)
 }
 
-func TestAdoptAndPrepareImagePassesTheResolvedBindRoot(t *testing.T) {
-	paths, _ := setupProjectImageFixture(t)
+func TestPrepareProjectImagePassesTheResolvedBindRoot(t *testing.T) {
+	setupProjectImageFixture(t)
 	var gotBindRoot string
 	operation := func(_ context.Context, _ state.Key, bindRoot string) (image.ImageInfo, error) {
 		gotBindRoot = bindRoot
 		return image.ImageInfo{AgentVersion: "4.5.6"}, nil
 	}
 
-	_, _, err := adoptAndPrepareImage(
-		context.Background(), paths, &msbtest.MockMsbClient{}, defaultAgentName, false, &termiotest.Mock{}, operation,
+	_, _, err := prepareProjectImage(
+		context.Background(), defaultAgentName, false, &termiotest.Mock{}, operation,
 	)
 	require.NoError(t, err)
 
@@ -131,12 +131,12 @@ func TestPrepareVolumeOpPassesTheResolvedBindRoot(t *testing.T) {
 	require.NotEqual(t, cwd, got.ProjectRoot, "the bind root must not be the working directory")
 }
 
-func TestAdoptAndPrepareImageDryRunSkipsTheOperation(t *testing.T) {
-	paths, checkoutKey := setupProjectImageFixture(t)
+func TestPrepareProjectImageDryRunSkipsTheOperation(t *testing.T) {
+	checkoutKey := setupProjectImageFixture(t)
 	operation, calls := recordingImageOperation(image.ImageInfo{AgentVersion: "4.5.6"}, nil)
 
-	key, info, err := adoptAndPrepareImage(
-		context.Background(), paths, &msbtest.MockMsbClient{}, defaultAgentName, true, &termiotest.Mock{}, operation,
+	key, info, err := prepareProjectImage(
+		context.Background(), defaultAgentName, true, &termiotest.Mock{}, operation,
 	)
 
 	require.NoError(t, err)
@@ -148,13 +148,13 @@ func TestAdoptAndPrepareImageDryRunSkipsTheOperation(t *testing.T) {
 	require.Empty(t, recorded.AgentVersion)
 }
 
-func TestAdoptAndPrepareImageReturnsTheOperationErrorWithoutRecording(t *testing.T) {
-	paths, checkoutKey := setupProjectImageFixture(t)
+func TestPrepareProjectImageReturnsTheOperationErrorWithoutRecording(t *testing.T) {
+	checkoutKey := setupProjectImageFixture(t)
 	operationErr := errors.New("image failed")
 	operation, _ := recordingImageOperation(image.ImageInfo{AgentVersion: "4.5.6"}, operationErr)
 
-	_, _, err := adoptAndPrepareImage(
-		context.Background(), paths, &msbtest.MockMsbClient{}, defaultAgentName, false, &termiotest.Mock{}, operation,
+	_, _, err := prepareProjectImage(
+		context.Background(), defaultAgentName, false, &termiotest.Mock{}, operation,
 	)
 
 	require.ErrorIs(t, err, operationErr)
@@ -163,7 +163,7 @@ func TestAdoptAndPrepareImageReturnsTheOperationErrorWithoutRecording(t *testing
 	require.Empty(t, recorded.AgentVersion)
 }
 
-func TestAdoptAndPrepareImageWarnsWhenRecordingTheVersionFails(t *testing.T) {
+func TestPrepareProjectImageWarnsWhenRecordingTheVersionFails(t *testing.T) {
 	initTestProjectDir(t)
 	configpathstest.WithMockConfigPaths(t)
 	checkoutKey := state.Key{Slug: git.MustCheckoutSlug(), Agent: defaultAgentName}
@@ -172,8 +172,8 @@ func TestAdoptAndPrepareImageWarnsWhenRecordingTheVersionFails(t *testing.T) {
 	operation, _ := recordingImageOperation(image.ImageInfo{AgentVersion: "4.5.6"}, nil)
 	ui := &termiotest.Mock{}
 
-	_, info, err := adoptAndPrepareImage(
-		context.Background(), configpaths.Get(), &msbtest.MockMsbClient{}, defaultAgentName, false, ui, operation,
+	_, info, err := prepareProjectImage(
+		context.Background(), defaultAgentName, false, ui, operation,
 	)
 
 	require.NoError(t, err)
@@ -181,31 +181,13 @@ func TestAdoptAndPrepareImageWarnsWhenRecordingTheVersionFails(t *testing.T) {
 	assertWarnContains(t, ui, "could not persist the agent version")
 }
 
-func TestAdoptAndPrepareImageFailsClosedOnAnAdoptionError(t *testing.T) {
-	clone := newOriginClone(t)
-	identity := mustIdentity(t, clone)
-	t.Chdir(clone)
-	configpathstest.WithMockConfigPaths(t)
-	writeUnparsableLegacyState(t, state.Key{Slug: identity.RepoSlug, Agent: defaultAgentName})
-	operation, calls := recordingImageOperation(image.ImageInfo{}, nil)
-
-	_, _, err := adoptAndPrepareImage(
-		context.Background(), configpaths.Get(), &msbtest.MockMsbClient{}, defaultAgentName, false, &termiotest.Mock{},
-		operation,
-	)
-
-	require.ErrorContains(t, err, "adopt legacy identity")
-	require.Error(t, errors.Unwrap(err))
-	require.Empty(t, *calls)
-}
-
-func TestAdoptAndPrepareImageFailsOnAnUnresolvableIdentity(t *testing.T) {
+func TestPrepareProjectImageFailsOnAnUnresolvableIdentity(t *testing.T) {
 	t.Chdir(unresolvableIdentityDir(t))
 	configpathstest.WithMockConfigPaths(t)
 	operation, calls := recordingImageOperation(image.ImageInfo{}, nil)
 
-	_, _, err := adoptAndPrepareImage(
-		context.Background(), configpaths.Get(), &msbtest.MockMsbClient{}, defaultAgentName, false, &termiotest.Mock{},
+	_, _, err := prepareProjectImage(
+		context.Background(), defaultAgentName, false, &termiotest.Mock{},
 		operation,
 	)
 

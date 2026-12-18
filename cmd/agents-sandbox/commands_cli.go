@@ -325,9 +325,7 @@ func continueUnfinishedLearning(ctx context.Context, ui termio.UI, opts *options
 	if err != nil {
 		return
 	}
-	// Only the checkout slug: whether a legacy slug's state is this checkout's
-	// to adopt is decided in prepare, against the runtime. A pre-migration
-	// session is offered on the run after its adoption moved it here.
+	// Only the checkout slug: legacy pre-split state is not migrated.
 	key := state.Key{Slug: identity.CheckoutSlug, Agent: opts.Agent}
 	if offerUnfinishedLearn(ctx, ui, key, opts.Learn) {
 		opts.Learn = true

@@ -18,7 +18,8 @@ type RootState struct {
 	Migrations map[string]Migration `yaml:"migrations,omitempty"`
 	Updates    Updates              `yaml:"updates,omitempty"`
 	// AdoptedHomeVolumes records, per legacy project identity, the checkout that
-	// adopted its lost-state home volume. See AdoptedHomeVolume.
+	// adopted its lost-state home volume in 0.6–0.8. Only the read side remains.
+	// See AdoptedHomeVolume.
 	AdoptedHomeVolumes map[string]AdoptedHomeVolume `yaml:"adopted_home_volumes,omitempty"`
 	// ProjectTrust records, per checkout slug, the project config layer the
 	// user approved. See ApprovedProjectLayer.

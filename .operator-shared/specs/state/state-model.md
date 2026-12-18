@@ -1,5 +1,5 @@
 ---
-description: 'Contract for how the launcher persists state - launcher-global state is one root `state.yaml` document (with the `updates:` namespace and silent legacy read-side normalization), every read-modify-write goes through one locked transaction per document (`WithHomeState`/`RecoverHomeState`/`WithRootState`/`WithKeyLocks`/`RemoveHomeStateIf`), locks live under `<root>/locks/` and are never deleted, and `internal/atomicwrite` makes each write crash-durable with an installed-write error marker.'
+description: 'Contract for how the launcher persists state - launcher-global state is one root `state.yaml` document (with the `updates:` namespace and silent legacy read-side normalization), every read-modify-write goes through one locked transaction per document (`WithHomeState`/`RecoverHomeState`/`WithRootState`/`RemoveHomeStateIf`), locks live under `<root>/locks/` and are never deleted, and `internal/atomicwrite` makes each write crash-durable with an installed-write error marker.'
 read_if: 'Adding or changing launcher-global persisted state or the root `state.yaml` shape; registering a feature-owned section in the state registry; changing any project/launcher state read-modify-write; the state locking primitives or recovery; `internal/upgrade`''s state seam; the legacy top-level `agents:` normalization; the upgrade window that retires old-state migrations; or `internal/atomicwrite` and the callers that roll back a resource after a failed state write (the volume home actions).'
 ---
 
@@ -45,13 +45,13 @@ The document schema stays in `state`; each feature section's accessors and polic
 
 | Document field | Wire type in `state` | Owning package | Accessors |
 |---|---|---|---|
-| `home.recovered_home_volume` | `HomeState.RecoveredHomeVolume` (`string`) | `internal/sandbox/volume` | `volume.RecordRecoveredHomeVolume` (`txn`, repair semantics) |
+| `home.recovered_home_volume` | `HomeState.RecoveredHomeVolume` (`string`) | `internal/sandbox/volume` | read-side only: recovered by `volume.Manager.ResolveHomeVolume` and used as a volume-op source; its former writer was removed with identity adoption |
 | `home.resource_pressure` | `ResourcePressureState` | `internal/sandbox/resourceproposal` | unexported `recordResourcePressure`, `markResourcePressureOffered` (`txn`), reached through the `...BestEffort` wrappers |
 | `home.disk_pressure` | `DiskPressureState` | `internal/sandbox/resourceproposal` | unexported `recordDiskPressure`, `markDiskPressureOffered`, `clearDiskPressure` (`txn`), reached through the `...BestEffort` wrappers |
 | `home.learn` | `LearnSession`, `LearnManifestEntry` | `internal/sandbox/learn` | `learn.RecordSession` (`txn`), `learn.ReadSession` (snapshot read), `learn.ClearSession` (`txn`) |
 | `home.login_shell` | `LoginShellState` | `internal/sandbox/loginshell` | `loginshell.Ensure` (lock-free `state.ReadState` snapshot; best-effort record inside its own `WithHomeState`) |
 | `root.migrations` | `Migration`, `MigrationStatus` | `internal/sandbox/runtimemigration` | unexported `migration`/`setMigration` (`pure`) |
-| `root.adopted_home_volumes` | `AdoptedHomeVolume` | `internal/sandbox/volume` | `volume.AdoptedHomeVolume`, `volume.AdoptionClaims`, `volume.ClaimAdoptedHomeVolume`, `volume.RemoveAdoptionClaim` (`pure`); unexported `forgetAdoptedHomeVolume` (`pure`), `clearAdoptedHomeVolume` (`txn`) |
+| `root.adopted_home_volumes` | `AdoptedHomeVolume` | `internal/sandbox/volume` | read-side only: `volume.AdoptedHomeVolume`, `volume.AdoptionClaims`, `volume.RemoveAdoptionClaim` (`pure`); unexported `forgetAdoptedHomeVolume` (`pure`), `clearAdoptedHomeVolume` (`txn`); the claim writer was removed with identity adoption |
 | `root.project_trust` | `ApprovedProjectLayer`, `TrustedInput` | `internal/projecttrust` | unexported `approvedProjectLayer`/`approveProjectLayer` (`pure`) |
 | `root.learn_declines` | `LearnDecline` | `internal/sandbox/analyser` | unexported `recordLearnDecline`/`learnDeclined` (`txn`) |
 | `root.first_runs` | `FirstRunRecord`, `FirstRunChoice` | `internal/firstrun` | `firstrun.ReadFirstRun` (`txn`); unexported `recordFirstRun` (`txn`) |
@@ -194,8 +194,8 @@ The execution mode lives at the session/CLI boundary (`options.Mode`, resolved b
 ### API after this change
 
 - Exported reads (lock-free snapshots, safe): `ReadState`, `ReadRootState`.
-- Exported mutations: `WithHomeState`, `RecoverHomeState`, `WithRootState`, `WithKeyLocks`, `RemoveHomeStateIf`.
-- `WithKeyLocks` is the multi-key transaction primitive: it holds the per-key home and project-VM locks for a set of `(slug, agent)` keys, taken sorted by `(slug, agent)` (home before project-VM within a key) under the root lock, and runs one closure. It and `WithDestroyKeyLocks`, which takes the same locks with a caller-supplied project-VM acquire, are the only points at which two per-key locks are held at once, so a multi-key operation (identity adoption) cannot be interleaved by a single-key state writer or VM creation.
+- Exported mutations: `WithHomeState`, `RecoverHomeState`, `WithRootState`, `WithDestroyKeyLocks`, `RemoveHomeStateIf`.
+- `WithDestroyKeyLocks` is the multi-key transaction primitive: it holds the per-key home and project-VM locks for a set of `(slug, agent)` keys, taken sorted by `(slug, agent)` (home before project-VM within a key) under the root lock, and runs one closure. It is the one point at which two per-key locks are held at once, so a multi-key operation cannot be interleaved by a single-key state writer or VM creation.
 - Unexported: `writeState`, `writeRootState`, lock acquisition primitives.
 - **No exported raw write path.** Test seeding uses the transaction API itself; a deliberately corrupt fixture is written as raw bytes with `os.WriteFile(filepath.Join(state.KeyDir(k), "state.yaml"), …)`.
 

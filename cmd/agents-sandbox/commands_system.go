@@ -59,8 +59,8 @@ type volumeOp struct {
 	short      string
 	removeHelp string
 	// rejectsHeadless refuses a non-dry-run invocation without an operator
-	// terminal here, before preparation, so the refusal cannot follow a legacy
-	// identity adoption or a recorded agent version. Only an op whose whole run
+	// terminal here, before preparation, so the refusal cannot follow a recorded
+	// agent version or another state-changing step. Only an op whose whole run
 	// is interactive sets it; its run-level check is the same shared refusal.
 	rejectsHeadless bool
 }
@@ -139,7 +139,7 @@ func buildCACertificatesFromContext(ctx context.Context) []string {
 }
 
 // prepareVolumeOp resolves the agent and ensures the runner image a volume op
-// seeds from through adoptAndPrepareImage. These ops resolve the latest release,
+// seeds from through prepareProjectImage. These ops resolve the latest release,
 // not the recorded baseline, but whatever they bake is still recorded as the
 // project's release. A dry run only reports the state-derived old volume, so it
 // leaves the runner image untouched.
@@ -178,7 +178,7 @@ func prepareVolumeOp(c *cobra.Command, ui termio.UI, dryRun bool) (state.Key, im
 		}
 		return info, nil
 	}
-	return adoptAndPrepareImage(c.Context(), paths, msb.Get(), a.Name(), dryRun, ui, ensureImage)
+	return prepareProjectImage(c.Context(), a.Name(), dryRun, ui, ensureImage)
 }
 
 func buildDoctorCmd(ui termio.Logger) *cobra.Command {
@@ -292,9 +292,9 @@ func buildBuildCmd(ui termio.UI) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// Check the Docker prerequisite before adopting, like run/shell and
-			// the volume ops do: the check does not need the slug, and a failing
-			// build must not destroy the legacy VM and move the state first.
+			// Check the Docker prerequisite before touching state, like run/shell
+			// and the volume ops do: the check does not need the slug, and a
+			// failing build must not leave partial state behind.
 			if !dryRun {
 				if dockerErr := doctor.CheckDocker(cmd.Context(), docker.Get()); dockerErr != nil {
 					return fmt.Errorf("docker not available: %w", dockerErr)
@@ -337,10 +337,8 @@ func buildBuildCmd(ui termio.UI) *cobra.Command {
 					ui,
 				)
 			}
-			if _, _, err := adoptAndPrepareImage(
+			if _, _, err := prepareProjectImage(
 				cmd.Context(),
-				paths,
-				client,
 				a.Name(),
 				dryRun,
 				ui,

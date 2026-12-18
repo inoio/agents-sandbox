@@ -134,8 +134,8 @@
 #### `specs/identity/` - Project, artifact, and sandbox identity and naming
 
 - `specs/identity/`
-  - Description: Identity contracts: `artifact-naming.md`, `checkout-identity.md`, `checkout-identity-migration.md`, `sandbox-identity.md`.
-  - Read If: Changing naming/reference constructors or artifact discovery; repo-vs-checkout slugs; the identity migration; sandbox create/remove/attach, `ErrSandboxReplaced`, or two checkouts sharing a VM.
+  - Description: Identity contracts: `artifact-naming.md`, `checkout-identity.md`, `sandbox-identity.md`.
+  - Read If: Changing naming/reference constructors or artifact discovery; repo-vs-checkout slugs; pre-split legacy identities or the read-side recovery marker/claims; sandbox create/remove/attach, `ErrSandboxReplaced`, or two checkouts sharing a VM.
 
 #### `specs/network-and-secrets/` - Network profiles and secret scoping
 

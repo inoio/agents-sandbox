@@ -357,21 +357,13 @@ func TestEnsureVMStageFailureSkipsFingerprints(t *testing.T) {
 	}
 }
 
-// TestResolveSessionIdentityErrorsWhenIdentityUnresolvable pins #354 on the run
+// TestResolveIdentityStageErrorsWhenIdentityUnresolvable pins #354 on the run
 // path: a cwd whose git dir cannot be resolved aborts before any VM work.
-func TestResolveSessionIdentityErrorsWhenIdentityUnresolvable(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	_, _, _, err := resolveSessionIdentity(
-		context.Background(),
-		&msbtest.MockMsbClient{},
-		configpaths.Get(),
-		unresolvableIdentityDir(t),
-		opencodeResolved(t),
-		false,
-		&ui,
-	)
+func TestResolveIdentityStageErrorsWhenIdentityUnresolvable(t *testing.T) {
+	t.Chdir(unresolvableIdentityDir(t))
+	_, err := resolveIdentityStage(options.RunOptions{ResolvedAgent: opencodeResolved(t)})
 	if err == nil {
-		t.Fatal("resolveSessionIdentity succeeded with an unresolvable identity, want an error")
+		t.Fatal("resolveIdentityStage succeeded with an unresolvable identity, want an error")
 	}
 }
 

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -51,7 +50,7 @@ func TestClearAdoptedHomeVolumeCommitError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	if _, err := state.WithRootState(true, func(txn *state.RootTxn) error {
-		ClaimAdoptedHomeVolume(txn.State(), "widget-aaa", "opencode", "checkout-a", "vol-a")
+		putAdoptionClaim(txn.State(), "widget-aaa", "opencode", "checkout-a", "vol-a")
 		return txn.Commit()
 	}); err != nil {
 		t.Fatalf("seed claim: %v", err)
@@ -80,65 +79,5 @@ func TestClearAdoptedHomeVolumeEmptyVolumeSkipsLock(t *testing.T) {
 
 	if err := clearAdoptedHomeVolume("checkout-a", ""); err != nil {
 		t.Fatalf("clearAdoptedHomeVolume with an empty volume = %v, want nil (no-op)", err)
-	}
-}
-
-// TestRecordRecoveredHomeVolumeWritesOnlyANonEmptyVolume pins the marker write:
-// a VM with no home mount has nothing to preserve and stays state-less, while a
-// real volume is recorded as the recovered reference without disturbing the
-// document's own HomeVolume.
-func TestRecordRecoveredHomeVolumeWritesOnlyANonEmptyVolume(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "checkout-a", Agent: "opencode"}
-
-	if err := RecordRecoveredHomeVolume(k, ""); err != nil {
-		t.Fatalf("RecordRecoveredHomeVolume with an empty volume: %v", err)
-	}
-	if _, err := state.ReadState(k); !errors.Is(err, state.ErrStateNotFound) {
-		t.Fatalf("an empty recovered volume wrote state: err = %v", err)
-	}
-
-	if err := state.RecoverHomeState(k, func(cur *state.HomeState, _ bool) (bool, error) {
-		cur.HomeVolume = "home-existing"
-		return true, nil
-	}); err != nil {
-		t.Fatalf("seed home volume: %v", err)
-	}
-
-	if err := RecordRecoveredHomeVolume(k, "vol-1"); err != nil {
-		t.Fatalf("RecordRecoveredHomeVolume: %v", err)
-	}
-	st, err := state.ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	if st.RecoveredHomeVolume != "vol-1" {
-		t.Errorf("RecoveredHomeVolume = %q, want vol-1", st.RecoveredHomeVolume)
-	}
-	if st.HomeVolume != "home-existing" {
-		t.Errorf("HomeVolume = %q, want the existing volume untouched", st.HomeVolume)
-	}
-}
-
-// TestRecordRecoveredHomeVolumeReadError pins the write failure's wrapping: a
-// directory at the state file path makes the recovery read fail with a
-// non-not-found error, so the recorded volume is reported rather than lost.
-func TestRecordRecoveredHomeVolumeReadError(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-
-	k := state.Key{Slug: "checkout-a", Agent: "opencode"}
-	if err := os.MkdirAll(filepath.Join(state.KeyDir(k), "state.yaml"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	err := RecordRecoveredHomeVolume(k, "vol-1")
-	if err == nil {
-		t.Fatal("expected a read error to fail the recovered-volume write")
-	}
-	if !strings.Contains(err.Error(), "record the recovered home volume") {
-		t.Errorf("error = %v, want it to name the recovered-volume write", err)
-	}
-	if !errors.As(err, new(*os.PathError)) {
-		t.Errorf("error = %v, want it to preserve the filesystem cause", err)
 	}
 }

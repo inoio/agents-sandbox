@@ -32,12 +32,12 @@ type Identity struct {
 	RecordedSharedGitDir string
 	RepoSlug             string // origin-derived; shared by every clone of a remote
 	CheckoutSlug         string // common-dir-derived, or worktree-root-derived when outside
-	// LegacyRepoSlugs lists additional origin-keyed identities whose project state
-	// and per-slug config predate this one and must still be adopted. It is only
-	// non-empty for the bare root itself: a bare repository has no worktree, so
-	// the old ProjectSlug fell back to the cwd path there while every worktree
-	// inside it kept the origin-derived slug. Adopting both keeps a bare-root
-	// user's saved home and config instead of stranding them.
+	// LegacyRepoSlugs lists additional origin-keyed identities whose per-slug
+	// config predates this one and is still read. It is only non-empty for the
+	// bare root itself: a bare repository has no worktree, so the old
+	// ProjectSlug fell back to the cwd path there while every worktree inside it
+	// kept the origin-derived slug. Keeping both keeps a bare-root user's saved
+	// config reachable; pre-split state is not migrated.
 	LegacyRepoSlugs []string
 	OutsideWorktree bool // cwd is a linked worktree outside CheckoutRoot; gets its own checkout slug
 	Bare            bool // the shared git dir is a bare repository

@@ -351,10 +351,20 @@ func TestEnumerateCandidatesIncludesAdoptionClaims(t *testing.T) {
 	}
 }
 
+func setAdoptionClaim(root *state.RootState, slug, agent, checkoutSlug, volumeName string) {
+	if root.AdoptedHomeVolumes == nil {
+		root.AdoptedHomeVolumes = map[string]state.AdoptedHomeVolume{}
+	}
+	root.AdoptedHomeVolumes[slug+"/"+agent] = state.AdoptedHomeVolume{
+		CheckoutSlug: checkoutSlug,
+		Volume:       volumeName,
+	}
+}
+
 func seedAdoptionClaim(t *testing.T, slug, agent, checkoutSlug, volumeName string) {
 	t.Helper()
 	_, err := state.WithRootState(true, func(txn *state.RootTxn) error {
-		volume.ClaimAdoptedHomeVolume(txn.State(), slug, agent, checkoutSlug, volumeName)
+		setAdoptionClaim(txn.State(), slug, agent, checkoutSlug, volumeName)
 		return txn.Commit()
 	})
 	if err != nil {

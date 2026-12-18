@@ -174,8 +174,8 @@ func setupBareCheckoutCommandFixtures(t *testing.T, args ...string) (*cobra.Comm
 }
 
 // bareRootLegacyConfigDir returns the bare root's pre-split per-slug user config
-// directory, the layer the resolver must read before adoption renames it onto the
-// repo slug, failing the test if the fixture has no legacy slug.
+// directory, the layer the resolver reads because the legacy directory is never
+// renamed, failing the test if the fixture has no legacy slug.
 func bareRootLegacyConfigDir(t *testing.T) (git.Identity, string) {
 	t.Helper()
 	identity := mustIdentity(t, ".")
@@ -185,11 +185,11 @@ func bareRootLegacyConfigDir(t *testing.T) (git.Identity, string) {
 	return identity, filepath.Join(configpaths.Get().UserConfigDir(), identity.LegacyRepoSlugs[0])
 }
 
-// TestBareRootReadsLegacyConfigBeforeMigration asserts the resolver reads a bare
-// root's pre-split per-slug config: adoption renames that directory onto the repo
-// slug only later in the run, so loading the repo-slug layer would use defaults
-// instead of the user's saved settings (PR #244 review).
-func TestBareRootReadsLegacyConfigBeforeMigration(t *testing.T) {
+// TestBareRootReadsLegacyConfig asserts the resolver reads a bare root's
+// pre-split per-slug config: nothing renames that directory onto the repo slug,
+// so loading only the repo-slug layer would use defaults instead of the user's
+// saved settings (PR #244 review).
+func TestBareRootReadsLegacyConfig(t *testing.T) {
 	cmd, ui := setupBareCheckoutCommandFixtures(t, cmdConfig, cmdAgent, "opencode")
 	_, legacyDir := bareRootLegacyConfigDir(t)
 	if err := os.MkdirAll(legacyDir, 0o755); err != nil {

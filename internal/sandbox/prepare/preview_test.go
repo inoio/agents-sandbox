@@ -451,30 +451,6 @@ func TestPreviewSandboxSurfacesRenderError(t *testing.T) {
 	}
 }
 
-// TestPreviewSandboxSurfacesAdoptionError pins that a corrupt legacy state
-// document surfaces from the read-only adoption check instead of being ignored.
-func TestPreviewSandboxSurfacesAdoptionError(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	legacySlug := git.MustRepoSlug()
-	if legacySlug == git.MustCheckoutSlug() {
-		t.Skip("no distinct legacy identity in this checkout")
-	}
-	legacyKey := state.Key{Slug: legacySlug, Agent: "opencode"}
-	if err := os.MkdirAll(state.KeyDir(legacyKey), 0o700); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
-	}
-	testutil.WriteFile(t, state.KeyDir(legacyKey), "state.yaml", `": [`)
-
-	ui := termiotest.NewTestMock(t)
-	if _, err := PreviewSandbox(
-		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{Agent: "opencode"}),
-		&ui,
-	); err == nil {
-		t.Fatal("expected the pending-identity check error to surface")
-	}
-}
-
 // TestPreviewSandboxSurfacesHomeVolumeLookupError pins that a recorded volume
 // whose lookup fails transiently (not true absence) is reported as an error,
 // not as "would create", matching the real run's fail-closed check.
