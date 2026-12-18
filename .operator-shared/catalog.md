@@ -220,6 +220,12 @@
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
+- `plans/2026-12-18-remove-opencode-v1.md`
+  - Description: Design for removing the deprecated opencode (v1) profile in 0.9.0, with name-only stop/kill, kept opencode2 config fallback, in-sandbox `opencode` alias, and quiescence removal.
+  - Read If: Planning/executing the 0.9.0 opencode v1 removal; changing removed-profile errors, stop/kill targeting, opencode2 shared code, or auto-stop session quiescence/config keys.
+- `plans/2026-12-18-remove-opencode-v1-plan.md`
+  - Description: TDD implementation plan for the 0.9.0 opencode v1 removal, from removed-profile metadata through docs and changelog.
+  - Read If: Executing the opencode v1 removal task-by-task; changing removed-profile errors, opencode2 install alias, stop/kill targeting, readback auth-store scoping, or auto-stop deprecations.
 
 ### `research/` - Findings on external tools and services
 
