@@ -244,6 +244,9 @@
 - `research/msb-base64-secret-substitution.md`
   - Description: Verified: the secret proxy substitutes a placeholder inside a Basic-auth base64 header; #999's premise is wrong, the blocker is hook ordering.
   - Read If: Whether base64/Basic placeholders substitute; docker login from a startup hook; the "base64 defeats substitution" claim.
+- `research/python-venv-host-permissions.md`
+  - Description: Host `uv run` Permission denied on a guest-created `/workspace/.venv/bin/python3`: Linux strict file-backed symlinks, why `host-permissions=mirror` cannot fix them, and host/uv/launcher mitigations.
+  - Read If: A host `uv`/Python venv `Permission denied (os error 13)` under `/workspace`; whether recreating the VM with `host_permissions=mirror`, host `chmod`, or `uv --link-mode`/`--relocatable` fixes it; changing `/workspace` mirror defaults or `PlanReconfig` migration.
 - `research/release-binary-hardening.md`
   - Description: Sourced survey of Go release-binary hardening: trimpath/buildvcs/ldflags, why Go ignores SOURCE_DATE_EPOCH, CGO/reproducibility, the glibc floor.
   - Read If: Changing release build flags or workflow jobs; adding attestation/SBOM/signing; deciding the Zig glibc target or whether a property is achievable.
