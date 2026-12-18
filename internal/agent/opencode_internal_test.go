@@ -1,7 +1,11 @@
 package agent
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -80,5 +84,66 @@ func TestParseOpencodeV1SessionList(t *testing.T) {
 	}
 	if got := parseOpencodeV1SessionList([]byte("not json")); got != nil {
 		t.Errorf("malformed payload = %v, want nil", got)
+	}
+}
+
+// TestOpencodeReleaseAssetURLNamesOneTagForBothPinForms evaluates the URL as
+// the image build's shell does: a pin with and without its v prefix names the
+// same release tag.
+func TestOpencodeReleaseAssetURLNamesOneTagForBothPinForms(t *testing.T) {
+	for _, pin := range []string{"1.19.6", "v1.19.6"} {
+		command := exec.Command("sh", "-c", `printf %s "`+opencodeReleaseAssetURL+`"`)
+		command.Env = []string{"OPENCODE_VERSION=" + pin, "opencode_asset=opencode-linux-x64"}
+		out, err := command.Output()
+		if err != nil {
+			t.Fatalf("pin %s: %v", pin, err)
+		}
+		want := "https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-x64.tar.gz"
+		if string(out) != want {
+			t.Errorf("pin %s: URL = %q, want %q", pin, out, want)
+		}
+	}
+}
+
+// TestOpencodeResolveAssetPicksTheBuildForTheCPU runs the asset selection as
+// the image build's shell does, with uname and /proc/cpuinfo replaced.
+func TestOpencodeResolveAssetPicksTheBuildForTheCPU(t *testing.T) {
+	for _, tc := range []struct {
+		machine, cpuFlags, want string
+		fails                   bool
+	}{
+		{machine: "x86_64", cpuFlags: "fpu sse4_2 avx avx2 bmi2", want: "opencode-linux-x64"},
+		{machine: "amd64", cpuFlags: "fpu sse4_2 avx2", want: "opencode-linux-x64"},
+		{machine: "x86_64", cpuFlags: "fpu sse4_2 avx", want: "opencode-linux-x64-baseline"},
+		{machine: "aarch64", cpuFlags: "fp asimd", want: "opencode-linux-arm64"},
+		{machine: "arm64", cpuFlags: "fp asimd", want: "opencode-linux-arm64"},
+		{machine: "riscv64", cpuFlags: "rv64imafdc", fails: true},
+	} {
+		t.Run(tc.machine+"/"+tc.want, func(t *testing.T) {
+			dir := t.TempDir()
+			uname := filepath.Join(dir, "uname")
+			if err := os.WriteFile(uname, []byte("#!/bin/sh\necho "+tc.machine+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cpuinfo := filepath.Join(dir, "cpuinfo")
+			if err := os.WriteFile(cpuinfo, []byte("flags\t\t: "+tc.cpuFlags+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			resolve := strings.Replace(opencodeResolveAsset, "/proc/cpuinfo", cpuinfo, 1)
+			command := exec.Command("sh", "-c", resolve+` && printf %s "$opencode_asset"`)
+			// The fake uname comes first; the system dirs supply grep on Linux and macOS.
+			command.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
+			out, err := command.Output()
+
+			if tc.fails {
+				if err == nil {
+					t.Fatalf("machine %s: selected %q, want an unsupported-architecture failure", tc.machine, out)
+				}
+				return
+			}
+			if err != nil || string(out) != tc.want {
+				t.Errorf("machine %s, flags %q: asset = %q, %v, want %q", tc.machine, tc.cpuFlags, out, err, tc.want)
+			}
+		})
 	}
 }

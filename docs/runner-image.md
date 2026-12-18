@@ -513,9 +513,11 @@ architecture, so a custom base needs no extra library to run the tool-installed 
 
 Of the [built-in agents]({% link configuration/agent.md %}#built-in-agents), only `pi` needs node: its published package is an npm-installed `#!/usr/bin/env node` bundle, so it installs
 through `npm install -g --prefix /opt/agents-sandbox @earendil-works/pi-coding-agent@$PI_VERSION`. The others ship
-self-contained native binaries or provision their own runtime — `opencode` and `opencode2` via their upstream
-installers `https://opencode.ai/install` and `https://opencode.ai/v2/install`, `claude-code` via
-`https://claude.ai/install.sh`, copying the binary into `/opt/agents-sandbox/bin`, and `codex` from the static
+self-contained native binaries or provision their own runtime — `opencode2` via its upstream installer
+`https://opencode.ai/v2/install` and `claude-code` via `https://claude.ai/install.sh`, copying the binary into
+`/opt/agents-sandbox/bin`, `opencode` from the `opencode-linux-<arch>` tarball of its `anomalyco/opencode` GitHub
+release (the `x64-baseline` build on an x86-64 CPU without AVX2; releases before 1.0.93 publish no tarball), and
+`codex` from the static
 `codex-package-<arch>-unknown-linux-musl` asset of its `openai/codex` GitHub release, unpacked into
 `/opt/agents-sandbox/codex` (codex runs commands through helpers in that package) and linked into
 `/opt/agents-sandbox/bin`, and `oh-my-pi` from the standalone `omp-linux-<arch>` binary of its `can1357/oh-my-pi`
