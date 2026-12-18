@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # coderabbit-allowance.sh - report whether this account may request a CodeRabbit
-# review now, or should request Greptile instead.
+# review now, or should request Greptile / run a delegated round instead.
 #
 # Usage:
 #   coderabbit-allowance.sh
@@ -13,7 +13,7 @@
 # CodeRabbit ignores), or a `review-ready` label add - and prints one line:
 #
 #   coderabbit-allowance: free - request CodeRabbit
-#   coderabbit-allowance: spent until <UTC time> (<trigger url>) - request Greptile with @greptileai
+#   coderabbit-allowance: spent until <UTC time> (<trigger url>) - request Greptile with @greptileai or run a delegated round
 #
 # It pages the repository's issue comments and issue events, newest first, until
 # a page reaches past the hour.
@@ -87,5 +87,5 @@ if [[ -z $latest ]]; then
   exit 0
 fi
 until=$(jq -rn --argjson at "${latest%% *}" '$at + 3600 | todate')
-printf 'coderabbit-allowance: spent until %s (%s) - request Greptile with @greptileai\n' "$until" "${latest#* }"
+printf 'coderabbit-allowance: spent until %s (%s) - request Greptile with @greptileai or run a delegated round\n' "$until" "${latest#* }"
 exit 3
