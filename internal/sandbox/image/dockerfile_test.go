@@ -1280,8 +1280,8 @@ func TestRenderDockerfileCodexNodeFree(t *testing.T) {
 func TestRenderDockerfileOpencodeInstallTargetsOpt(t *testing.T) {
 	a, _ := agent.Lookup("opencode")
 	s := mustRender(t, a, nil, dockerOff)
-	if !strings.Contains(s, "cp /root/.opencode/bin/opencode /opt/agents-sandbox/bin") {
-		t.Errorf("opencode installer must land the binary under /opt/agents-sandbox/bin; got:\n%s", s)
+	if !strings.Contains(s, "tar -xz --no-same-owner -C /opt/agents-sandbox/bin opencode") {
+		t.Errorf("opencode install must land the binary under /opt/agents-sandbox/bin; got:\n%s", s)
 	}
 }
 
