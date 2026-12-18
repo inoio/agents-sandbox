@@ -432,6 +432,14 @@ func TestConfigAgentUnknownAgent(t *testing.T) {
 	}
 }
 
+func TestConfigAgentRejectsRemovedOpencode(t *testing.T) {
+	cmd, _ := setupCommandFixtures(t, "config", "agent", "opencode")
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), `agent "opencode" was removed in 0.9.0; use "opencode2" instead`) {
+		t.Fatalf("config agent opencode error = %v, want removed-profile error", err)
+	}
+}
+
 // TestConfigProvisionMaterializesAgentConfigIntoTarget pins the host-target
 // materializer at the command boundary: the agent's provisioned merged config
 // lands as a real file under --target, mapped from the VM home.

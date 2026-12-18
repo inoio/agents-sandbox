@@ -3180,7 +3180,7 @@ func TestDetectAndOfferDiskRaiseAtLaunch(t *testing.T) {
 }
 
 func TestIsDaemonless(t *testing.T) {
-	for name, want := range map[string]bool{"codex": true, "claude-code": true, "pi": true, "opencode": false, "opencode2": false} {
+	for name, want := range map[string]bool{"codex": true, "claude-code": true, "pi": true, "opencode2": false} {
 		profile, ok := agent.Lookup(name)
 		if !ok {
 			t.Fatalf("%s is not registered", name)

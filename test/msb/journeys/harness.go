@@ -189,7 +189,6 @@ type MCPFacts struct {
 // Harnesses maps an agent name to its adapter. Every harness a journey drives
 // has one (TestEveryDrivenHarnessHasAnAdapter).
 var Harnesses = map[string]Harness{
-	opencodeAgentName:    opencodeHarness,
 	kimiAgentName:        kimiHarness,
 	qwenAgentName:        qwenHarness,
 	gooseAgentName:       gooseHarness,

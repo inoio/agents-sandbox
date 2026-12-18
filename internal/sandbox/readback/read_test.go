@@ -459,9 +459,9 @@ func TestLoginStoreForUnknownIsAbsent(t *testing.T) {
 }
 
 // TestIsCredentialStorePath is agent-independent: it reports a store path true
-// whether or not the caller's agent classifies it a login. The opencode store is
-// scoped to agent "opencode", yet its path is still a credential store for any
-// agent that reaches it; an ordinary config path is not.
+// whether or not the caller's agent classifies it a login. The opencode auth
+// store is classified as a login for no agent, yet its path is still a
+// credential store for inline-scan skipping; an ordinary config path is not.
 func TestIsCredentialStorePath(t *testing.T) {
 	require.True(t, IsCredentialStorePath(".local/share/opencode/auth.json"),
 		"a store scoped to another agent is still a credential-store path")
@@ -496,21 +496,18 @@ func TestReadClassifiesADirectoryLoginStore(t *testing.T) {
 	)
 }
 
-// TestReadScopesSharedAuthStoreToOpenCode: the shared opencode auth.json is a
-// login for opencode (v1) only. opencode2 keeps credentials in its database and
-// never imports the file, so it must not report a login for it.
-func TestReadScopesSharedAuthStoreToOpenCode(t *testing.T) {
+func TestReadDoesNotClassifySharedAuthStoreAsLogin(t *testing.T) {
 	home := t.TempDir()
 	writeFile(t, home, ".local/share/opencode/auth.json", `{"openai":{"type":"api"}}`)
-
-	openCodeReadBack, err := Read(home, "opencode", Manifest{})
+	rb, err := Read(home, "opencode2", Manifest{})
 	require.NoError(t, err)
-	require.Len(t, openCodeReadBack.Login, 1)
-	require.Equal(t, "opencode", openCodeReadBack.Login[0].Provider)
-
-	openCode2ReadBack, err := Read(home, "opencode2", Manifest{})
-	require.NoError(t, err)
-	require.Empty(t, openCode2ReadBack.Login, "opencode2 must not report the v1 auth store as a login")
+	require.Empty(t, rb.Login)
+	require.True(t, IsCredentialStorePath(".local/share/opencode/auth.json"),
+		"the path stays a credential store so inline scanning skips it")
+	store, ok := loginStoreFor(".local/share/opencode/auth.json")
+	require.True(t, ok)
+	require.False(t, store.appliesTo("opencode2"))
+	require.False(t, store.appliesTo("opencode"), "no agent classifies the shared file as a login anymore")
 }
 
 // TestReadClassifiesStaticDotenv: a declared .env file yields one static

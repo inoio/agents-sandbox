@@ -1590,43 +1590,15 @@ func TestBuildNoticesExperimentalAgents(t *testing.T) {
 	}
 }
 
-// TestBuildWarnsWhenADeprecatedAgentIsSelected pins the deprecation warning:
-// only the retired profile warns, and the warning names its replacement and
-// removal release.
-func TestBuildWarnsWhenADeprecatedAgentIsSelected(t *testing.T) {
-	for _, name := range agent.Names() {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv(notifyEnvVar, "")
-			cmd := newRunCommand()
-			if err := cmd.Flags().Set(FlagAgent, name); err != nil {
-				t.Fatalf("set agent: %v", err)
-			}
-			ui := &termiotest.Mock{}
-			var r *viperconfig.Resolver
-			if _, err := Build(r.Config(), cmd, ui); err != nil {
-				t.Fatalf("Build: %v", err)
-			}
-			var warnings []string
-			for _, m := range ui.WarnCalls {
-				if strings.Contains(m, "deprecated") {
-					warnings = append(warnings, m)
-				}
-			}
-			if name != "opencode" {
-				if len(warnings) != 0 {
-					t.Errorf("deprecation warning for %q: %q", name, warnings)
-				}
-				return
-			}
-			if len(warnings) != 1 {
-				t.Fatalf("deprecation warnings = %q, want exactly one", warnings)
-			}
-			for _, want := range []string{"opencode", "opencode2", "0.9.0"} {
-				if !strings.Contains(warnings[0], want) {
-					t.Errorf("warning %q does not name %q", warnings[0], want)
-				}
-			}
-		})
+func TestBuildRejectsRemovedOpencodeAgent(t *testing.T) {
+	cmd := newRunCommand()
+	if err := cmd.Flags().Set(FlagAgent, "opencode"); err != nil {
+		t.Fatal(err)
+	}
+	var r *viperconfig.Resolver
+	_, err := Build(r.Config(), cmd, &termiotest.Mock{})
+	if err == nil || !strings.Contains(err.Error(), `agent "opencode" was removed in 0.9.0; use "opencode2" instead`) {
+		t.Fatalf("Build(agent=opencode) error = %v, want removed-profile error", err)
 	}
 }
 
@@ -1806,9 +1778,9 @@ func TestBuildAllowsNonDaemonPlainRun(t *testing.T) {
 	}
 }
 
-func TestBuildAllowsOpencodeWithDaemonFlags(t *testing.T) {
+func TestBuildAllowsOpencode2WithDaemonFlags(t *testing.T) {
 	cmd := newRunCommand()
-	if err := cmd.Flags().Set(FlagAgent, "opencode"); err != nil {
+	if err := cmd.Flags().Set(FlagAgent, "opencode2"); err != nil {
 		t.Fatalf("set agent: %v", err)
 	}
 	if err := cmd.Flags().Set(FlagWorktree, "x"); err != nil {
@@ -1819,7 +1791,7 @@ func TestBuildAllowsOpencodeWithDaemonFlags(t *testing.T) {
 	}
 	var r *viperconfig.Resolver
 	if _, err := Build(r.Config(), cmd, &termiotest.Mock{}); err != nil {
-		t.Fatalf("unexpected error for opencode with --worktree/--serve-only: %v", err)
+		t.Fatalf("unexpected error for opencode2 with --worktree/--serve-only: %v", err)
 	}
 }
 
@@ -2634,24 +2606,6 @@ func TestBuildHomeVolumeOnImageChangeFromConfig(t *testing.T) {
 	}
 	if opts.HomeVolumeOnImageChange != "ask" {
 		t.Errorf("opts.HomeVolumeOnImageChange = %q, want ask from the config", opts.HomeVolumeOnImageChange)
-	}
-}
-
-// TestBuildAcceptsDeprecatedProfile pins that a deprecated profile stays
-// selectable: it is hidden from advertised lists, not removed.
-func TestBuildAcceptsDeprecatedProfile(t *testing.T) {
-	t.Setenv(notifyEnvVar, "")
-	cmd := newRunCommand()
-	if err := cmd.Flags().Set(FlagAgent, "opencode"); err != nil {
-		t.Fatalf("set agent: %v", err)
-	}
-	var r *viperconfig.Resolver
-	opts, err := Build(r.Config(), cmd, &termiotest.Mock{})
-	if err != nil {
-		t.Fatalf("Build with deprecated agent: %v", err)
-	}
-	if opts.Agent != "opencode" {
-		t.Errorf("Agent = %q, want opencode", opts.Agent)
 	}
 }
 

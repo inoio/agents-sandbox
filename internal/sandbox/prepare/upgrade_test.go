@@ -778,52 +778,6 @@ func TestResolveBuildVersionSkipsCheckWhenCheckedToday(t *testing.T) {
 	}
 }
 
-// TestResolveBuildVersionRefreshesAnIncompatibleCachedVersion pins the stale
-// cache repair: an older launcher cached a 2.x release for the shared opencode
-// repository, which the deprecated v1 profile cannot install. The cached value
-// must be discarded and re-resolved to a 1.x release rather than offered.
-func TestResolveBuildVersionRefreshesAnIncompatibleCachedVersion(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	v1, ok := agent.Lookup("opencode")
-	if !ok {
-		t.Fatal("opencode agent not registered")
-	}
-	k := state.Key{Slug: "proj", Agent: "opencode"}
-	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
-	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now(), LatestVersion: "2.4.4"},
-	}}}); err != nil {
-		t.Fatalf("seedRootState: %v", err)
-	}
-
-	origLatest := agentLatestVersion
-	defer func() { agentLatestVersion = origLatest }()
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) {
-		return "1.19.6", nil
-	}
-
-	opts := options.RunOptions{Agent: "opencode"}
-	ui := &termiotest.Mock{IsInteractiveResult: true}
-
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, agent.Resolve(v1), ui, opts)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got != "1.19.6" {
-		t.Errorf("expected the refreshed 1.19.6 release, got %q", got)
-	}
-	if !upgraded {
-		t.Error("expected the refreshed 1.x release to be offered")
-	}
-	root, err := state.ReadRootState()
-	if err != nil {
-		t.Fatalf("ReadRootState: %v", err)
-	}
-	if cached := root.AgentCheck("opencode").LatestVersion; cached != "1.19.6" {
-		t.Errorf("cached latest = %q, want the refresh to replace 2.4.4", cached)
-	}
-}
-
 // TestResolveBuildVersionRefreshesACachedPreGABeta pins the post-GA repair: a
 // cached 0.0.0-beta-<build> latest is re-resolved instead of compared against
 // the recorded beta, where plain semver orders the build numbers lexically.

@@ -97,7 +97,7 @@ func TestSessionResumerArgs(t *testing.T) {
 	}{
 		{"claude-code", []string{"--continue"}},
 		{"codex", []string{"resume", "--last"}},
-		{"opencode", nil},
+		{"opencode2", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, ok := agent.Lookup(tc.name)

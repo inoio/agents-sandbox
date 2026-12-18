@@ -475,11 +475,7 @@ func resolveAgentAndValidate(
 		opts.Agent = name
 	}
 	if !slices.Contains(agent.Names(), opts.Agent) {
-		return agent.Resolved{}, fmt.Errorf(
-			"unknown agent %q: must be one of %s",
-			opts.Agent,
-			strings.Join(agent.AdvertisedNames(), ", "),
-		)
+		return agent.Resolved{}, agent.SelectionError(opts.Agent)
 	}
 	a, _ := agent.Lookup(opts.Agent)
 	resolved := agent.Resolve(a)
