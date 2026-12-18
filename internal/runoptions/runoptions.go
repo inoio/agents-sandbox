@@ -10,7 +10,6 @@ import (
 	"os"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -108,7 +107,6 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 		opts.WorkspaceQuota = cfg.WorkspaceQuota
 		opts.MemoryAutogrowEnabled = cfg.MemoryAutogrow.Enabled
 		opts.MemoryAutogrowMax = cfg.MemoryAutogrow.Max
-		opts.ReapPolicy = options.NewReapPolicy(cfg.AutoStopOnActiveSessions, cfg.AutoStopMaxSessionRetries)
 		opts.IdleTimeout = cfg.AutoStopTimeout
 		opts.MaxLifetime = cfg.MaxLifetime
 		opts.NestedVirt = cfg.NestedVirt
@@ -128,6 +126,7 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 		opts.CacheTo = SingleCacheEntry(cfg.ImageCacheTo)
 		opts.BuildCACertificates = cfg.BuildCACertificates
 		opts.ConfigSlug = cfg.ConfigSlug
+		warnDeprecatedAutoStopKeys(cfg, ui)
 	} else {
 		opts.OpenLinks, _ = cmd.Flags().GetBool(FlagOpenLinks)
 		opts.NestedVirt, _ = cmd.Flags().GetBool(FlagNestedVirt)
@@ -164,6 +163,18 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 	}
 
 	return opts, nil
+}
+
+// warnDeprecatedAutoStopKeys warns once for each auto-stop key that no longer
+// affects session teardown; both remain accepted no-op keys until 0.10.0.
+// Presence, not value, decides: an explicit false or 0 still warns.
+func warnDeprecatedAutoStopKeys(cfg *viperconfig.Config, ui termio.Logger) {
+	if cfg.AutoStopOnActiveSessionsSet() {
+		ui.Warnf("auto-stop-on-active-sessions is deprecated and has no effect; it is eligible for removal in 0.10.0")
+	}
+	if cfg.AutoStopMaxSessionRetriesSet() {
+		ui.Warnf("auto-stop-max-session-retries is deprecated and has no effect; it is eligible for removal in 0.10.0")
+	}
 }
 
 // SingleCacheEntry wraps a configured BuildKit cache spec into the one-element
@@ -475,11 +486,7 @@ func resolveAgentAndValidate(
 		opts.Agent = name
 	}
 	if !slices.Contains(agent.Names(), opts.Agent) {
-		return agent.Resolved{}, fmt.Errorf(
-			"unknown agent %q: must be one of %s",
-			opts.Agent,
-			strings.Join(agent.AdvertisedNames(), ", "),
-		)
+		return agent.Resolved{}, agent.SelectionError(opts.Agent)
 	}
 	a, _ := agent.Lookup(opts.Agent)
 	resolved := agent.Resolve(a)

@@ -20,7 +20,7 @@ The three execution contexts therefore disagree:
 | Context | Observed PATH (trimmed) |
 |---|---|
 | `shell` (login) | `~/.local/bin:/.msb/scripts:/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games` |
-| `!` command in opencode | same as `shell` (inherits the attach client) |
+| `!` command in opencode2 | same as `shell` (inherits the attach client) |
 | agent-executed command | `/.msb/scripts:<full image ENV PATH including /opt/agents-sandbox/bin, /usr/local/go/bin, /usr/local/zig, sbin>` |
 
 The agent context is correct because the agent daemon is started through a **non-login** shell that honours the image

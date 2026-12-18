@@ -11,7 +11,7 @@ nav_order: 40
 Own the sandbox's configuration declaratively: self-contained, reproducible, and able to keep raw secret values out of the VM.
 This extends **[Switch from your existing agent]({% link switch.md %})**.
 
-> **Note:** If you are new to coding agents, set up your agent (for example opencode, Claude Code, Codex, or pi) on your host first,
+> **Note:** If you are new to coding agents, set up your agent (for example opencode2, Claude Code, Codex, or pi) on your host first,
 > then come back here.
 
 ## 1. Host-config fallback is off by default
@@ -35,17 +35,17 @@ the experimental learn gate on, a first run also offers to learn your setup from
 Copy your existing agent config into the sandbox snippet directory and adapt it:
 
 ```shell
-mkdir -p ~/.config/agents-sandbox/opencode
+mkdir -p ~/.config/agents-sandbox/opencode2
 for f in "$HOME"/.config/opencode/* "$HOME"/.config/opencode/.[!.]*; do
   case "$(basename "$f")" in
     node_modules|package.json|bun.lock|service.json) continue ;;
   esac
-  cp -R "$f" ~/.config/agents-sandbox/opencode
+  cp -R "$f" ~/.config/agents-sandbox/opencode2
 done
 ```
 
-(For another agent, use `~/.config/agents-sandbox/<agent>/` — `.../claude/` for claude-code. An
-`opencode2` dir is separate from the `opencode` one; see the fallback note in
+(For another agent, use `~/.config/agents-sandbox/<agent>/` — `.../claude/` for claude-code. `opencode2/` is the primary
+launcher dir; a legacy `opencode/` dir is read while no `opencode2/` exists, see the fallback note in
 [Agent configuration]({% link configuration/agent.md %}).) Snippets matching
 the agent's pattern (e.g. `opencode*.json*`) are deep-merged into the VM config; see
 [Agent configuration]({% link configuration/agent.md %}).
@@ -62,7 +62,7 @@ ANTHROPIC_API_KEY:
   host: provider.example
 ```
 
-Then reference it in your config with `{env:ANTHROPIC_API_KEY}` (opencode) instead of the literal key.
+Then reference it in your config with `{env:ANTHROPIC_API_KEY}` (opencode2) instead of the literal key.
 
 For keys that are specific to one project rather than every project, put them in the per-slug secrets file
 `~/.config/agents-sandbox/<slug>/env.secret.yaml` (slug = the project's repo slug, so every clone of one remote shares

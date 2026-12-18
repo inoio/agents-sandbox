@@ -112,7 +112,6 @@ func TestBrowserLoginAdaptersDeclareLoopbackFlows(t *testing.T) {
 
 func TestMCPJourneyAdaptersDeclareRemoteOAuth(t *testing.T) {
 	for _, name := range []string{
-		"opencode",
 		codexAgentName,
 		claudeCodeAgentName,
 		opencode2AgentName,

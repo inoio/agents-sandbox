@@ -45,6 +45,20 @@ func (c *Config) LearnModeEnabled() bool {
 // explicit source, so it overrides any project-Dockerfile content signal.
 func (c Config) DockerExplicit() bool { return len(c.dockerSources) > 0 }
 
+// AutoStopOnActiveSessionsSet reports whether the deprecated
+// auto-stop-on-active-sessions key was explicitly present at resolution time,
+// regardless of its value.
+func (c Config) AutoStopOnActiveSessionsSet() bool {
+	return c.autoStopOnActiveSessionsSet
+}
+
+// AutoStopMaxSessionRetriesSet reports whether the deprecated
+// auto-stop-max-session-retries key was explicitly present at resolution time,
+// regardless of its value.
+func (c Config) AutoStopMaxSessionRetriesSet() bool {
+	return c.autoStopMaxSessionRetriesSet
+}
+
 func (r *Resolver) Yes() bool { return r.cfg.Yes }
 
 func (r *Resolver) Quiet() bool { return r.cfg.Quiet }

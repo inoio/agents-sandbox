@@ -470,7 +470,7 @@ Every sanctioned use carries a `//testenv:allow <reason>` marker. Three residual
   `session`'s offer tests failed on any host with ≤ 8 GiB RAM (the boot maximum came out below the tests' fixed
   8192 MiB metric limit, `SuggestRaise` clamped to it, and the "already the host maximum" branch suppressed the
   prompt). The reads are now injected through the `bootMaxMemoryMiB`/`hostAvailableMemoryMiB` var seams, pinned in
-  the package's `TestMain` like `waitQuiescentPollInterval`. When a production read of a host figure becomes
+  the package's `TestMain` like `daemonReadyTimeout`. When a production read of a host figure becomes
   reachable from a test, route it through a seam the same way rather than asserting against the runner's hardware.
   The gate's `hostProbeCalls` list should grow with each such production read, so a direct call from a test cannot
   reintroduce the dependency unnoticed.

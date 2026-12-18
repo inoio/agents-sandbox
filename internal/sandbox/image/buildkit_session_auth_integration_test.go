@@ -245,9 +245,9 @@ func TestBuildKitSessionAuthPullsPrivateBaseImage(t *testing.T) {
 	registry := newProbeRegistry(t)
 	testProbeRegistryConfig(t, registry.host())
 
-	a, ok := agent.Lookup("opencode")
+	a, ok := agent.Lookup("opencode2")
 	if !ok {
-		t.Fatal("opencode agent not registered")
+		t.Fatal("opencode2 agent not registered")
 	}
 
 	tag := "agents-sandbox/it-session-auth"

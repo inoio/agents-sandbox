@@ -247,7 +247,7 @@ func configAgentFor(c *cobra.Command, args []string) (agent.Agent, error) {
 	}
 	a, ok := agent.Lookup(name)
 	if !ok {
-		return nil, fmt.Errorf("unknown agent %q: must be one of %s", name, strings.Join(agent.AdvertisedNames(), ", "))
+		return nil, agent.SelectionError(name)
 	}
 	return a, nil
 }
@@ -652,6 +652,7 @@ func runConfigHarden(cmd *cobra.Command, ui termio.UI) error {
 		Slug:              slug,
 		CheckoutSlug:      identity.CheckoutSlug,
 		UI:                ui,
+		Logger:            ui,
 		Mode:              runoptions.ResolveMode(cmd),
 		SetByFlag:         func(string) bool { return false },
 		SecretValue:       hardenSecretValue(scopes, agentNameForHarden(cmd), ui),

@@ -96,7 +96,7 @@ func TestBuildDockerImageSetsHostUserBuildArgs(t *testing.T) {
 	}
 	dockertest.WithDockerMock(t, m)
 
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	if err := buildImage(
 		context.Background(),
 		docker.Get(),
@@ -286,7 +286,7 @@ func TestBuildImageSendsTheRenderedDockerfileAsBuildContext(t *testing.T) {
 
 func TestBuildImageNoCacheFollowsParameter(t *testing.T) {
 	dockerfile := []byte("FROM debian:trixie-slim\nRUN echo hi\n")
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 
 	for _, noCache := range []bool{true, false} {
 		t.Run(strconv.FormatBool(noCache), func(t *testing.T) {
@@ -316,7 +316,7 @@ func TestBuildImageNoCacheFollowsParameter(t *testing.T) {
 }
 
 func TestBuildImagePassesAgentVersionBuildArg(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	configpathstest.WithMockConfigPaths(t)
 	orig := defaultAgentVersionResolver
 	defaultAgentVersionResolver = func(_ context.Context, _ agent.Agent, requested string) (string, error) {
@@ -347,9 +347,9 @@ func TestBuildImagePassesAgentVersionBuildArg(t *testing.T) {
 	if captured == nil {
 		t.Fatal("expected build args to be captured")
 	}
-	v := captured["OPENCODE_VERSION"]
+	v := captured["OPENCODE2_VERSION"]
 	if v == nil || *v != "1.2.3" {
-		t.Errorf("OPENCODE_VERSION build arg = %v, want %q", v, "1.2.3")
+		t.Errorf("OPENCODE2_VERSION build arg = %v, want %q", v, "1.2.3")
 	}
 	if base := captured["BASE_IMAGE"]; base == nil || *base != "debian:trixie-slim@sha256:base" {
 		t.Errorf("BASE_IMAGE build arg = %v, want %q", base, "debian:trixie-slim@sha256:base")

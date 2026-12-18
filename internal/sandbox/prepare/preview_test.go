@@ -35,7 +35,7 @@ func TestPreviewSandboxReportsBuildAndCreate(t *testing.T) {
 	resolutions := noVolumeCreateMock(t)
 
 	ui := termiotest.NewTestMock(t)
-	p, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode"}), &ui)
+	p, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}), &ui)
 	if err != nil {
 		t.Fatalf("PreviewSandbox() error = %v", err)
 	}
@@ -72,7 +72,7 @@ func TestPreviewSandboxRefusesAnUnparseableSecretFile(t *testing.T) {
 	testutil.WritePath(t, secretFile, "API_KEY: [\n")
 
 	ui := termiotest.NewTestMock(t)
-	_, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode"}), &ui)
+	_, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}), &ui)
 
 	if err == nil || !strings.Contains(err.Error(), secretFile) {
 		t.Fatalf("PreviewSandbox error = %v, want one naming %s", err, secretFile)
@@ -107,7 +107,7 @@ func TestPreviewSandboxReportsReuse(t *testing.T) {
 	}
 
 	ui := termiotest.NewTestMock(t)
-	p, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode"}), &ui)
+	p, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}), &ui)
 	if err != nil {
 		t.Fatalf("PreviewSandbox() error = %v", err)
 	}
@@ -171,7 +171,7 @@ func TestPreviewSandboxReconcilesStaleRecordedVersionWithImageLabel(t *testing.T
 	}
 
 	ui := termiotest.NewTestMock(t)
-	p, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode"}), &ui)
+	p, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}), &ui)
 	if err != nil {
 		t.Fatalf("PreviewSandbox() error = %v", err)
 	}
@@ -204,7 +204,7 @@ func TestPreviewSandboxRecoversVersionFromImageLabelReadOnly(t *testing.T) {
 	noVolumeCreateMock(t)
 
 	ui := termiotest.NewTestMock(t)
-	p, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode"}), &ui)
+	p, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}), &ui)
 	if err != nil {
 		t.Fatalf("PreviewSandbox() error = %v", err)
 	}
@@ -236,7 +236,7 @@ func TestPreviewSandboxPinnedVersionWinsAndNeverChecksNetwork(t *testing.T) {
 	p, err := PreviewSandbox(
 		context.Background(),
 		resolvedRunOptions(t, options.RunOptions{
-			Agent: "opencode", AgentVersion: "2.0.0",
+			Agent: "opencode2", AgentVersion: "2.0.0",
 			Seams: options.Seams{AgentLatestVersion: fatalLatest},
 		}),
 		&ui,
@@ -266,7 +266,7 @@ func TestPreviewSandboxCorruptStateReportsCreate(t *testing.T) {
 	testutil.WriteFile(t, state.KeyDir(k), "state.yaml", string(corrupt))
 
 	ui := termiotest.NewTestMock(t)
-	p, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode"}), &ui)
+	p, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}), &ui)
 	if err != nil {
 		t.Fatalf("PreviewSandbox() error = %v, want a tolerated corrupt state", err)
 	}
@@ -318,7 +318,7 @@ func TestPreviewSandboxUserProvidedAgentIgnoresPin(t *testing.T) {
 	p, err := PreviewSandbox(
 		context.Background(),
 		resolvedRunOptions(t, options.RunOptions{
-			Agent: "opencode", AgentVersion: "9.9.9",
+			Agent: "opencode2", AgentVersion: "9.9.9",
 			Seams: options.Seams{AgentLatestVersion: fatalLatest},
 		}),
 		&ui,
@@ -354,7 +354,7 @@ func TestPreviewSandboxUserProvidedAgentNeverRecoversVersion(t *testing.T) {
 	t.Cleanup(func() { existingAgentVersion = orig })
 
 	ui := termiotest.NewTestMock(t)
-	p, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode"}), &ui)
+	p, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}), &ui)
 	if err != nil {
 		t.Fatalf("PreviewSandbox() error = %v", err)
 	}
@@ -411,7 +411,7 @@ func TestPreviewSandboxWorkspaceDirError(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	if _, err := PreviewSandbox(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		&ui,
 	); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("PreviewSandbox error = %v, want fs.ErrNotExist", err)
@@ -424,7 +424,7 @@ func TestPreviewSandboxErrorsWhenIdentityUnresolvable(t *testing.T) {
 	t.Chdir(unresolvableIdentityDir(t))
 
 	ui := termiotest.NewTestMock(t)
-	_, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode"}), &ui)
+	_, err := PreviewSandbox(context.Background(), resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}), &ui)
 	if err == nil {
 		t.Fatal("PreviewSandbox succeeded with an unresolvable identity, want an error")
 	}
@@ -444,7 +444,7 @@ func TestPreviewSandboxSurfacesRenderError(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	if _, err := PreviewSandbox(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		&ui,
 	); err == nil {
 		t.Fatal("expected the render error for a reserved stage alias to surface")
@@ -469,7 +469,7 @@ func TestPreviewSandboxSurfacesHomeVolumeLookupError(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	if _, err := PreviewSandbox(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		&ui,
 	); err == nil {
 		t.Fatal("expected the home-volume lookup error to surface")
@@ -511,5 +511,5 @@ func noVolumeCreateMock(t *testing.T) *int {
 }
 
 func previewKey() state.Key {
-	return state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode"}
+	return state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
 }

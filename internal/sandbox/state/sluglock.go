@@ -16,6 +16,21 @@ var (
 // flockSlugLock takes the exclusive advisory lock on the slug lock file.
 var flockSlugLock = hostlock.Exclusive
 
+// flockSlugLockWaiting takes the lock without blocking first, and calls onWait
+// before it blocks when another process holds it.
+func flockSlugLockWaiting(f *os.File, onWait func()) error {
+	if onWait == nil {
+		return flockSlugLock(f)
+	}
+	err := hostlock.ExclusiveNonBlocking(f)
+	if !hostlock.IsContention(err) {
+		// gomutants:disable-next-line RETURN_ERROR_NIL reason="flock of a lock file the open just returned fails only by contention"
+		return err
+	}
+	onWait()
+	return flockSlugLock(f)
+}
+
 // slugLockPath returns the per-slug advisory lock file path for name, under the
 // never-deleted locksDir so the lock outlives the removable key directory and is
 // shared by every checkout and agent of the repo slug.
@@ -32,7 +47,10 @@ func slugLockPath(slug, name string) string {
 // protects. The flock auto-releases on process exit, so a crashed holder never
 // pins it. It is not reentrant: a call path must never take the same (slug,
 // name) twice, since flock locks a file description per open.
-func AcquireSlugLock(slug, name string) (func(), error) {
+//
+// It calls onWait, when set, once before it blocks on a lock another process
+// holds, so a caller can say why it waits.
+func AcquireSlugLock(slug, name string, onWait func()) (func(), error) {
 	if slug == "" || name == "" {
 		return nil, fmt.Errorf("a slug lock needs a slug and a name")
 	}
@@ -51,7 +69,7 @@ func AcquireSlugLock(slug, name string) (func(), error) {
 		releaseLockPath(path)
 		return nil, fmt.Errorf("open slug lock: %w", err)
 	}
-	if err := flockSlugLock(f); err != nil {
+	if err := flockSlugLockWaiting(f, onWait); err != nil {
 		_ = f.Close()
 		releaseLockPath(path)
 		return nil, fmt.Errorf("flock slug lock: %w", err)

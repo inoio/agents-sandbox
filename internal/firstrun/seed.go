@@ -3,6 +3,7 @@ package firstrun
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -84,7 +85,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		members, _, _ := unitMembers(policy, run.agentName, hostHome, candidates, unmergeable)
 		decl = run.collectDeclarations(policy, members, opts)
 	}
-	release, err := acquireSeedLock(f.Slug, secretbinding.LockName)
+	release, err := acquireSeedLock(f.Slug, secretbinding.LockName, opts.OnLockWait)
 	if err != nil {
 		return SeedResult{}, fmt.Errorf("firstrun: %w", err)
 	}
@@ -112,17 +113,11 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	}
 	run.conflicted = conflictedSeedEnvVars(claimed)
 	admitted, unbound := run.admit(prepared)
-	migrated := 0
-	for _, file := range admitted {
-		if seeded, err := run.installHostFile(file); err != nil {
-			unseedable = append(unseedable, file.hostPath)
-		} else {
-			migrated += seeded
-		}
-	}
+	migrated, failed, existing := run.installAdmitted(admitted)
+	unseedable = append(unseedable, failed...)
 	instructions := seedInstructions(profile, hostHome, targetDir)
 	//exhaustruct:ignore // the rest stays empty on this path or comes from addInstructions
-	skips := seedSkips{unseedable: unseedable, unbound: unbound, unmergeable: unmergeable}
+	skips := seedSkips{unseedable: unseedable, unbound: unbound, unmergeable: unmergeable, existing: existing}
 	skips.addInstructions(instructions)
 	result := SeedResult{Secrets: migrated, InstructionFiles: instructions.copied, InstructionDir: targetDir}
 	return result, skips.err()
@@ -323,8 +318,11 @@ type seedSkips struct {
 	unrestoredSecretFile string
 	// unconfirmedWrites are the files the install wrote whose durability could
 	// not be confirmed.
-	unconfirmedWrites       []string
-	unseedable              []string
+	unconfirmedWrites []string
+	unseedable        []string
+	// existing holds the managed copies already in place, which the seed
+	// does not replace.
+	existing                []string
 	unbound                 []string
 	unmergeable             []string
 	secretShapedInstruction []string
@@ -380,6 +378,7 @@ func (s seedSkips) err() error {
 			s.unrestoredSecretFile))
 	}
 	addList("skipped %d host file(s) that could not be seeded: %s", s.unseedable)
+	addList("kept %d managed config file(s) that already exist instead of the host copy: %s", s.existing)
 	addList("skipped %d host config file(s) whose secret could not be bound: %s", s.unbound)
 	addList("skipped %d host config file(s) the agent merges no snippet for: %s", s.unmergeable)
 	addList("skipped %d instruction file(s) that look like they hold a secret: %s", s.secretShapedInstruction)
@@ -475,6 +474,27 @@ func (run seedRun) admit(prepared []preparedFile) ([]admittedFile, []string) {
 // managedCopy is the path of candidate's managed copy.
 func (run seedRun) managedCopy(candidate seedCandidate) string {
 	return filepath.Join(run.targetDir, filepath.Base(candidate.hostPath))
+}
+
+// installAdmitted installs each admitted file and returns the static secrets
+// it migrated, the host files it could not install, and the managed copies it
+// kept. A managed copy already in place, such as one a learn review saved
+// while the seed waited for the lock, is the user's newer choice: the host
+// copy does not replace it.
+func (run seedRun) installAdmitted(admitted []admittedFile) (int, []string, []string) {
+	migrated := 0
+	var failed, existing []string
+	for _, file := range admitted {
+		managedCopy := run.managedCopy(file.seedCandidate)
+		if _, err := os.Lstat(managedCopy); err == nil {
+			existing = append(existing, managedCopy)
+		} else if seeded, err := run.installHostFile(file); err != nil {
+			failed = append(failed, file.hostPath)
+		} else {
+			migrated += seeded
+		}
+	}
+	return migrated, failed, existing
 }
 
 // installHostFile writes an admitted file's new secrets, then its managed copy,

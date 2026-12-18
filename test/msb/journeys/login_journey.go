@@ -53,7 +53,6 @@ var loginJourney = Journey{
 var mcpLoginJourney = Journey{
 	Name: "mcp-oauth-login",
 	Harnesses: []string{
-		opencodeAgentName,
 		codexAgentName,
 		claudeCodeAgentName,
 		opencode2AgentName,

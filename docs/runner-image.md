@@ -73,9 +73,9 @@ project's variants — with and without the Docker engine, a different agent ver
 therefore coexist in the cache, and switching between them reimports nothing after the first load. The
 `<slug>:<agent>-latest` name reference is the older prefix-free form (a 0.6.0 cache); it is still read, never produced.
 
-For example, with a checkout slug of `my-project`, the opencode image is tagged
-`agents-sandbox/runner-my-project:opencode-latest` and referenced in microsandbox as
-`my-project:opencode.9f2c1a7b4d6e0f31`; the pi image is tagged `agents-sandbox/runner-my-project:pi-latest` and
+For example, with a checkout slug of `my-project`, the opencode2 image is tagged
+`agents-sandbox/runner-my-project:opencode2-latest` and referenced in microsandbox as
+`my-project:opencode2.9f2c1a7b4d6e0f31`; the pi image is tagged `agents-sandbox/runner-my-project:pi-latest` and
 referenced as `my-project:pi.4b8d0e6f2a1c3b57`.
 
 An image loaded by an earlier version sits under the old prefixed microsandbox reference
@@ -287,7 +287,9 @@ base must meet these requirements:
   working means the runtime user `dev` can execute it, since the plugin probes run as `dev`. A plugin only in
   `/home/dev/.docker/cli-plugins` does not count: the probes ignore the home plugin directory, because a retained home
   volume would hide that base file at runtime.
-- **For the daemon agents (`opencode`, `opencode2`)**: the in-VM tool the launcher uses — `curl`. It reaches the daemon
+  stage. If one is missing, the build fails and names the missing package. The engine download itself runs on the tool
+  base, so docker adds no `curl` or `tar` requirement of its own.
+- **For the daemon agent (`opencode2`)**: the in-VM tool the launcher uses — `curl`. It reaches the daemon
   (the health probe, session and worktree calls, and notifications); the daemon is launched and stopped as a
   runtime-owned job, so no process-control tool is needed. `curl` is checked after your Dockerfile body runs, so it may
   be installed in the body or an earlier stage; if it is missing, the build fails and names the tool. Every other agent
@@ -514,10 +516,9 @@ architecture, so a custom base needs no extra library to run the tool-installed 
 Of the [built-in agents]({% link configuration/agent.md %}#built-in-agents), only `pi` needs node: its published package is an npm-installed `#!/usr/bin/env node` bundle, so it installs
 through `npm install -g --prefix /opt/agents-sandbox @earendil-works/pi-coding-agent@$PI_VERSION`. The others ship
 self-contained native binaries or provision their own runtime — `opencode2` via its upstream installer
-`https://opencode.ai/v2/install` and `claude-code` via `https://claude.ai/install.sh`, copying the binary into
-`/opt/agents-sandbox/bin`, `opencode` from the `opencode-linux-<arch>` tarball of its `anomalyco/opencode` GitHub
-release (the `x64-baseline` build on an x86-64 CPU without AVX2; releases before 1.0.93 publish no tarball), and
-`codex` from the static
+`https://opencode.ai/v2/install`, copying the binary into `/opt/agents-sandbox/bin/opencode2` and symlinking
+`/opt/agents-sandbox/bin/opencode` to it, `claude-code` via `https://claude.ai/install.sh`, copying the binary into
+`/opt/agents-sandbox/bin`, and `codex` from the static
 `codex-package-<arch>-unknown-linux-musl` asset of its `openai/codex` GitHub release, unpacked into
 `/opt/agents-sandbox/codex` (codex runs commands through helpers in that package) and linked into
 `/opt/agents-sandbox/bin`, and `oh-my-pi` from the standalone `omp-linux-<arch>` binary of its `can1357/oh-my-pi`
@@ -549,7 +550,7 @@ a `COPY --chown=dev:dev` emitted for agents that write into their own installati
 dependency ledger and bytecode markers there. The launcher the stage publishes is therefore a small shim: it keeps user state in
 `$HERMES_HOME` (`/home/dev/.hermes`, so config, sessions, and memories persist on the home volume) and links the tool
 store, uv cache, and dependency environments from the image into it, so a fresh home volume starts Hermes without
-reinstalling its dependencies. All of them resolve their latest version for an unpinned build — opencode, codex, hermes,
+reinstalling its dependencies. All of them resolve their latest version for an unpinned build — codex, hermes,
 oh-my-pi, and goose via the GitHub API, opencode2 via the opencode update API (`/update/api/latest/cli/npm`, the installer's
 own source), pi via `pi.dev`, claude-code, kimi-code, qwen-code, and grok-build via the npm registry's `latest` dist-tag, and mistral-vibe via PyPI's
 JSON API — as a host-side HTTP query,

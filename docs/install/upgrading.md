@@ -142,6 +142,7 @@ killed. They do not read the removed `OPENCODE_SANDBOX_AGENT`; pass
 - `sandbox list --names` → the global `-q` / `--quiet` (removed in 0.8.0)
 - `prune --age` (and `-a`) → `--older-than` (removed in 0.8.0)
 - `--opencode-version` → `--agent-version` (removed in 0.7.0)
+- `opencode` (v1) agent profile → `opencode2` (removed in 0.9.0); `stop`/`kill --agent opencode` still target an existing opencode-keyed VM, and `sandbox remove --purge <slug>-opencode` cleans its artifacts
 - `volume migrate|reset|edit --rebuild` → run `agents-sandbox build` first (removed in 0.8.0)
 
 One behaviour changed rather than being aliased: `prune` and its `image`,

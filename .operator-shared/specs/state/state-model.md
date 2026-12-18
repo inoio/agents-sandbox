@@ -27,7 +27,7 @@ updates:
     last_checked: "2026-10-21T09:00:00Z"
     dismissed_versions: ["1.5.2"]
   agents:                   # was the top-level `agents:` key
-    opencode:
+    opencode2:
       last_checked: "2026-10-21T09:00:00Z"
       latest_version: "0.8.0"
 ```

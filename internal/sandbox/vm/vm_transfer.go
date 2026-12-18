@@ -57,7 +57,7 @@ func CopyProjectFile(
 ) (CopyResult, error) {
 	a, ok := agent.Lookup(agentName)
 	if !ok {
-		return CopyResult{}, fmt.Errorf("unknown agent %q", agentName)
+		return CopyResult{}, agent.SelectionError(agentName)
 	}
 	identity, err := git.ResolveIdentity(".")
 	if err != nil {

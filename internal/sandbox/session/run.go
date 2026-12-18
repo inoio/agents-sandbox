@@ -398,7 +398,6 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 			a,
 			k,
 			sb,
-			opts.ReapPolicy,
 			ui,
 			ses.ServeHostPort(),
 			effectiveIdleTimeout(opts.IdleTimeout),
@@ -524,8 +523,6 @@ func withClientSession(
 	ctx context.Context,
 	k state.Key,
 	sb msb.Sandbox,
-	policy options.ReapPolicy,
-	idleTimeout time.Duration,
 	ui termio.UI,
 	shouldReap func(sessionErr error) bool,
 	a agent.Resolved,
@@ -553,14 +550,7 @@ func withClientSession(
 	}
 
 	if shouldReap(sessionErr) {
-		err := reapOnLastClient(ctx, a, k, sb, policy, idleTimeout, ui)
-		switch {
-		case err == nil:
-		case errors.Is(context.Cause(ctx), errTeardownInterrupted):
-			ui.Verbosef("reap cut short by an interrupt: %v", err)
-		default:
-			ui.Warnf("reap failed: %v", err)
-		}
+		reapOnLastClient(ctx, k, sb, ui)
 	}
 
 	return sessionErr
@@ -585,16 +575,12 @@ func serveOnlyShouldReap(sessionErr error) bool {
 //
 // A deferred keep has no reachable serve binding, so nothing is served: it
 // reports the unreachability and returns without taking a client lease or
-// running the reaper. The last-client quiescence wait starts its own Touch
-// keepalive (waitQuiescent), which would hold the VM and defeat the warning's
-// own remedy ("stop the attached clients and re-run to recreate the VM"); the
-// VM idles out on its own instead.
+// running the reaper.
 func runServeOnlySession(
 	ctx context.Context,
 	a agent.Resolved,
 	k state.Key,
 	sb msb.Sandbox,
-	policy options.ReapPolicy,
 	ui termio.UI,
 	hostPort int,
 	idleTimeout time.Duration,
@@ -611,8 +597,6 @@ func runServeOnlySession(
 		ctx,
 		k,
 		sb,
-		policy,
-		idleTimeout,
 		ui,
 		serveOnlyShouldReap,
 		a,
@@ -694,7 +678,7 @@ func runAttach(
 }
 
 // runGuardedAttach is runAttach with an interrupt guard that holds from the end
-// of the attach on and can cut the reaper's wait short.
+// of the attach on.
 func runGuardedAttach(
 	ctx context.Context,
 	guard *interruptGuard,
@@ -710,8 +694,6 @@ func runGuardedAttach(
 		guard.teardown(ctx),
 		k,
 		sb,
-		opts.ReapPolicy,
-		effectiveIdleTimeout(opts.IdleTimeout),
 		ui,
 		alwaysReap,
 		opts.ResolvedAgent,

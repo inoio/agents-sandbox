@@ -114,59 +114,91 @@ func TestBuildCarriesConfigSlug(t *testing.T) {
 	}
 }
 
-// A zero-value Config produces the expected defaults.
-func TestBuildDefaults(t *testing.T) {
+func TestBuildNoLongerCarriesReapPolicy(t *testing.T) {
 	ui := &termiotest.Mock{}
-	r := viperconfig.NewResolverWithConfig(viperconfig.Config{}) // zero value
-	cmd := newRunCommand()
-
-	opts, err := Build(r.Config(), cmd, ui)
+	r := viperconfig.NewResolverWithConfig(viperconfig.Config{})
+	opts, err := Build(r.Config(), newRunCommand(), ui)
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-
-	expectedPolicy := options.ReapPolicy{
-		AutoStopOnActiveSessions: false,
-		MaxSessionRetries:        10,
-	}
-	if opts.ReapPolicy != expectedPolicy {
-		t.Errorf("ReapPolicy = %+v; want %+v", opts.ReapPolicy, expectedPolicy)
-	}
 	if opts.IdleTimeout != 0 {
-		t.Errorf("IdleTimeout = %v; want 0 (the VM layer applies options.DefaultVMIdleTimeout)", opts.IdleTimeout)
+		t.Errorf("IdleTimeout = %v; want 0", opts.IdleTimeout)
+	}
+	if len(ui.WarnCalls) != 0 {
+		t.Errorf("default config warned: %v", ui.WarnCalls)
 	}
 	wantNetworkProfiles(t, opts.Network, network.ProfilePublic)
 }
 
-// AutoStopOnActiveSessions: true propagates to ReapPolicy.
-func TestBuildAutoStopOnActiveSessions(t *testing.T) {
-	ui := &termiotest.Mock{}
-	r := viperconfig.NewResolverWithConfig(viperconfig.Config{AutoStopOnActiveSessions: true})
-	cmd := newRunCommand()
-
-	opts, err := Build(r.Config(), cmd, ui)
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-
-	if !opts.ReapPolicy.AutoStopOnActiveSessions {
-		t.Errorf("ReapPolicy.AutoStopOnActiveSessions = false; want true")
-	}
-}
-
-// Custom AutoStopMaxSessionRetries propagates to ReapPolicy.
-func TestBuildCustomMaxSessionRetries(t *testing.T) {
-	ui := &termiotest.Mock{}
-	r := viperconfig.NewResolverWithConfig(viperconfig.Config{AutoStopMaxSessionRetries: 5})
-	cmd := newRunCommand()
-
-	opts, err := Build(r.Config(), cmd, ui)
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-
-	if opts.ReapPolicy.MaxSessionRetries != 5 {
-		t.Errorf("ReapPolicy.MaxSessionRetries = %d; want 5", opts.ReapPolicy.MaxSessionRetries)
+func TestBuildWarnsForDeprecatedAutoStopKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		config     map[string]any
+		env        map[string]string
+		wantWarned []string
+	}{
+		{
+			name: "values set",
+			config: map[string]any{
+				"auto-stop-on-active-sessions":  true,
+				"auto-stop-max-session-retries": 5,
+			},
+			wantWarned: []string{"auto-stop-on-active-sessions", "auto-stop-max-session-retries"},
+		},
+		{
+			name: "explicit false and zero",
+			config: map[string]any{
+				"auto-stop-on-active-sessions":  false,
+				"auto-stop-max-session-retries": 0,
+			},
+			wantWarned: []string{"auto-stop-on-active-sessions", "auto-stop-max-session-retries"},
+		},
+		{
+			name: "env false and zero",
+			env: map[string]string{
+				"AGENTS_SANDBOX_AUTO_STOP_ON_ACTIVE_SESSIONS":  "false",
+				"AGENTS_SANDBOX_AUTO_STOP_MAX_SESSION_RETRIES": "0",
+			},
+			wantWarned: []string{"auto-stop-on-active-sessions", "auto-stop-max-session-retries"},
+		},
+		{
+			name: "absent keys do not warn",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateLauncherEnv(t)
+			configpathstest.WithMockConfigPaths(t)
+			for name, value := range tc.env {
+				t.Setenv(name, value)
+			}
+			if tc.config != nil {
+				testutil.WriteYAML(
+					t,
+					configpaths.Get().UserConfigDir(),
+					"config.yaml",
+					tc.config,
+				)
+			}
+			r := mustResolver(t, newRunCommand())
+			ui := &termiotest.Mock{}
+			if _, err := Build(r.Config(), newRunCommand(), ui); err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			joined := strings.Join(ui.WarnCalls, "\n")
+			for _, want := range tc.wantWarned {
+				if !strings.Contains(joined, want) {
+					t.Errorf("warnings %q missing %q", joined, want)
+				}
+			}
+			for _, key := range []string{"auto-stop-on-active-sessions", "auto-stop-max-session-retries"} {
+				if slices.Contains(tc.wantWarned, key) {
+					continue
+				}
+				if strings.Contains(joined, key) {
+					t.Errorf("warnings %q unexpectedly mention %q", joined, key)
+				}
+			}
+		})
 	}
 }
 
@@ -489,12 +521,6 @@ func TestBuildNilResolver(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 
-	if opts.ReapPolicy.AutoStopOnActiveSessions {
-		t.Error("unexpected ReapPolicy.AutoStopOnActiveSessions without config")
-	}
-	if opts.ReapPolicy.MaxSessionRetries != 0 {
-		t.Errorf("ReapPolicy.MaxSessionRetries = %d; want 0 (zero value)", opts.ReapPolicy.MaxSessionRetries)
-	}
 	if opts.IdleTimeout != 0 {
 		t.Errorf("IdleTimeout = %v; want 0 (zero value)", opts.IdleTimeout)
 	}
@@ -514,13 +540,6 @@ func TestBuildShellCommand(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 
-	expectedPolicy := options.ReapPolicy{
-		AutoStopOnActiveSessions: true,
-		MaxSessionRetries:        7,
-	}
-	if opts.ReapPolicy != expectedPolicy {
-		t.Errorf("ReapPolicy = %+v; want %+v", opts.ReapPolicy, expectedPolicy)
-	}
 	if opts.IdleTimeout != 25*time.Second {
 		t.Errorf("IdleTimeout = %v; want 25s", opts.IdleTimeout)
 	}
@@ -1590,43 +1609,15 @@ func TestBuildNoticesExperimentalAgents(t *testing.T) {
 	}
 }
 
-// TestBuildWarnsWhenADeprecatedAgentIsSelected pins the deprecation warning:
-// only the retired profile warns, and the warning names its replacement and
-// removal release.
-func TestBuildWarnsWhenADeprecatedAgentIsSelected(t *testing.T) {
-	for _, name := range agent.Names() {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv(notifyEnvVar, "")
-			cmd := newRunCommand()
-			if err := cmd.Flags().Set(FlagAgent, name); err != nil {
-				t.Fatalf("set agent: %v", err)
-			}
-			ui := &termiotest.Mock{}
-			var r *viperconfig.Resolver
-			if _, err := Build(r.Config(), cmd, ui); err != nil {
-				t.Fatalf("Build: %v", err)
-			}
-			var warnings []string
-			for _, m := range ui.WarnCalls {
-				if strings.Contains(m, "deprecated") {
-					warnings = append(warnings, m)
-				}
-			}
-			if name != "opencode" {
-				if len(warnings) != 0 {
-					t.Errorf("deprecation warning for %q: %q", name, warnings)
-				}
-				return
-			}
-			if len(warnings) != 1 {
-				t.Fatalf("deprecation warnings = %q, want exactly one", warnings)
-			}
-			for _, want := range []string{"opencode", "opencode2", "0.9.0"} {
-				if !strings.Contains(warnings[0], want) {
-					t.Errorf("warning %q does not name %q", warnings[0], want)
-				}
-			}
-		})
+func TestBuildRejectsRemovedOpencodeAgent(t *testing.T) {
+	cmd := newRunCommand()
+	if err := cmd.Flags().Set(FlagAgent, "opencode"); err != nil {
+		t.Fatal(err)
+	}
+	var r *viperconfig.Resolver
+	_, err := Build(r.Config(), cmd, &termiotest.Mock{})
+	if err == nil || !strings.Contains(err.Error(), `agent "opencode" was removed in 0.9.0; use "opencode2" instead`) {
+		t.Fatalf("Build(agent=opencode) error = %v, want removed-profile error", err)
 	}
 }
 
@@ -1806,9 +1797,9 @@ func TestBuildAllowsNonDaemonPlainRun(t *testing.T) {
 	}
 }
 
-func TestBuildAllowsOpencodeWithDaemonFlags(t *testing.T) {
+func TestBuildAllowsOpencode2WithDaemonFlags(t *testing.T) {
 	cmd := newRunCommand()
-	if err := cmd.Flags().Set(FlagAgent, "opencode"); err != nil {
+	if err := cmd.Flags().Set(FlagAgent, "opencode2"); err != nil {
 		t.Fatalf("set agent: %v", err)
 	}
 	if err := cmd.Flags().Set(FlagWorktree, "x"); err != nil {
@@ -1819,7 +1810,7 @@ func TestBuildAllowsOpencodeWithDaemonFlags(t *testing.T) {
 	}
 	var r *viperconfig.Resolver
 	if _, err := Build(r.Config(), cmd, &termiotest.Mock{}); err != nil {
-		t.Fatalf("unexpected error for opencode with --worktree/--serve-only: %v", err)
+		t.Fatalf("unexpected error for opencode2 with --worktree/--serve-only: %v", err)
 	}
 }
 
@@ -2634,24 +2625,6 @@ func TestBuildHomeVolumeOnImageChangeFromConfig(t *testing.T) {
 	}
 	if opts.HomeVolumeOnImageChange != "ask" {
 		t.Errorf("opts.HomeVolumeOnImageChange = %q, want ask from the config", opts.HomeVolumeOnImageChange)
-	}
-}
-
-// TestBuildAcceptsDeprecatedProfile pins that a deprecated profile stays
-// selectable: it is hidden from advertised lists, not removed.
-func TestBuildAcceptsDeprecatedProfile(t *testing.T) {
-	t.Setenv(notifyEnvVar, "")
-	cmd := newRunCommand()
-	if err := cmd.Flags().Set(FlagAgent, "opencode"); err != nil {
-		t.Fatalf("set agent: %v", err)
-	}
-	var r *viperconfig.Resolver
-	opts, err := Build(r.Config(), cmd, &termiotest.Mock{})
-	if err != nil {
-		t.Fatalf("Build with deprecated agent: %v", err)
-	}
-	if opts.Agent != "opencode" {
-		t.Errorf("Agent = %q, want opencode", opts.Agent)
 	}
 }
 

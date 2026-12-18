@@ -220,6 +220,9 @@
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
+- `plans/2026-12-18-learn-applier-refactor.md`
+  - Description: Plan for #1226: plan each finding once under the slug lock, typed writes, authorization out of `readback`, an `analyser` split, and learn-mode docs cut to the contract.
+  - Read If: Executing or resuming #1226; changing how the applier plans, locks, or prompts for a finding, the shape of `analyser.Write`, or the `readback`/`analyser` package seams.
 
 ### `research/` - Findings on external tools and services
 

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -52,16 +53,19 @@ type ApplyOptions struct {
 	// Agent is the agent whose config-dir name a managed-config write targets.
 	Agent string
 	UI    termio.Prompter
-	Mode  options.Mode
+	// Logger says why a finding waits for the slug lock another launcher
+	// holds; nil says nothing.
+	Logger termio.Logger
+	Mode   options.Mode
 	// SetByFlag reports whether a flag set a launcher config key.
 	SetByFlag func(key string) bool
 	// SecretValue resolves a finding's static secret value in memory (from the
 	// read-back); it is never persisted and never logged. nil for config-only.
 	SecretValue func(w SecretWrite) (string, bool)
 	// SecretPlaceholder re-resolves the placeholder a rewritten declaration
-	// keeps, from the same source the value came from, when the plan is rebuilt
-	// at apply time. A non-empty result replaces the placeholder the finding
-	// carried, so a placeholder changed while the prompt was open is not written
+	// keeps, from the same source the value came from, when the finding is
+	// planned. A non-empty result replaces the placeholder the finding carried,
+	// so a placeholder changed since the finding was derived is not written
 	// stale. nil keeps the carried placeholder (a session proposal).
 	SecretPlaceholder func(w SecretWrite) (string, bool)
 	// AcceptAll applies every finding without asking. It is set only by an
@@ -169,8 +173,11 @@ func SkipStatedElsewhere(note string) bool {
 }
 
 // applyFinding decides and performs one finding's writes. It consults the
-// decline memory, validates every write before touching the filesystem, asks
-// once, and applies the writes in order.
+// decline memory, takes the slug lock a per-slug finding writes under, plans
+// and validates every write under it before touching the filesystem, asks
+// once, and applies the writes in order. The lock is held across the prompt,
+// so the plan the user accepts is the one written: a cooperating launcher of
+// the same remote waits for the answer instead of changing what the plan read.
 func applyFinding(finding Finding, opts ApplyOptions, batch applyBatch) ApplyResult {
 	result := newApplyResult(finding, "", "", "")
 
@@ -188,6 +195,13 @@ func applyFinding(finding Finding, opts ApplyOptions, batch applyBatch) ApplyRes
 		}
 	}
 
+	release, lockErr := lockApplyDestination(finding, opts)
+	if lockErr != nil {
+		result.Outcome = OutcomeFailed
+		result.Err = lockErr.Error()
+		return result
+	}
+	defer release()
 	plans, refusal, err := planWrites(finding, opts, batch)
 	if stopped, ok := stopPlanning(result, refusal, err); ok {
 		return stopped
@@ -214,7 +228,7 @@ func applyFinding(finding Finding, opts ApplyOptions, batch applyBatch) ApplyRes
 		}
 		return result
 	}
-	return applyAcceptedFinding(finding, plans, opts, batch, result)
+	return writeAcceptedFinding(finding, plans, opts, batch, result)
 }
 
 // nothingToApplyNote explains a finding that plans no write. A secret write
@@ -276,35 +290,29 @@ func confirmedSecretPlaceholders(finding Finding, opts ApplyOptions) map[Scope]m
 	return confirmed
 }
 
-// applyAcceptedFinding performs an accepted finding's writes. A per-slug finding
-// is planned and written under the slug's mutation lock, so two cooperating
-// launchers on the same remote (different checkouts or agents) cannot interleave
-// their secret and managed-config writes. The lock is taken after the prompt, so
-// a prompt never holds it, and the plan is rebuilt under it: the declarations and
-// target state the plan read while the prompt was open are the ones it writes
-// against.
-func applyAcceptedFinding(
-	finding Finding,
-	plans []plannedWrite,
-	opts ApplyOptions,
-	batch applyBatch,
-	result ApplyResult,
+// writeAcceptedFinding performs an accepted finding's plans, which were made
+// under the slug lock the caller still holds. A finding with a managed-config
+// write first holds the comparison it was derived from, which a provisioning
+// may have changed while the prompt was open.
+func writeAcceptedFinding(
+	finding Finding, plans []plannedWrite, opts ApplyOptions, batch applyBatch, result ApplyResult,
 ) ApplyResult {
-	release, lockErr := lockApplyDestination(finding, plans, opts)
-	if lockErr != nil {
-		result.Outcome = OutcomeFailed
-		result.Err = lockErr.Error()
-		return result
-	}
-	defer release()
-	releaseComparison, refusal, err := holdComparison(finding, opts)
-	if stopped, ok := stopPlanning(result, refusal, err); ok {
+	releaseComparison, comparisonChanged, err := holdComparison(finding, opts)
+	if stopped, ok := stopPlanning(result, comparisonChanged, err); ok {
 		return stopped
 	}
 	defer releaseComparison()
 
-	plans, refusal, err = planWrites(finding, opts, batch)
-	if stopped, ok := stopPlanning(result, refusal, err); ok {
+	// The per-slug lock keeps other launchers out, not a checkout update or an
+	// edit of a file outside the slug: with the comparison held, the accepted
+	// finding is planned again before its first write, and only the plan the
+	// user accepted is written.
+	current, refused, err := planWrites(finding, opts, batch)
+	if stopped, ok := stopPlanning(result, refused, err); ok {
+		return stopped
+	}
+	if !reflect.DeepEqual(current, plans) {
+		stopped, _ := stopPlanning(result, &refusal{note: planChangedNote, err: ""}, nil)
 		return stopped
 	}
 
@@ -326,6 +334,11 @@ func applyAcceptedFinding(
 	result.Outcome = OutcomeApplied
 	return result
 }
+
+// planChangedNote reports an accepted finding whose plan changed while the
+// proposal was open.
+const planChangedNote = "what this finding would write changed while the proposal was open; it is not written. " +
+	"Start a new learning session, or run config harden again, to review the current proposal."
 
 // holdComparison holds opts.HoldComparison for a finding with a managed-config
 // write. A changed comparison refuses the finding; a comparison that cannot be
@@ -370,30 +383,22 @@ func recordDecline(slug, evidenceHash string) error {
 // the repo slug in the never-deleted state lock directory (shared by every
 // checkout and agent of the remote), not on a config scope, so two clones of the
 // same remote take the same lock. A finding whose writes are all project-scope
-// takes no per-slug lock: the project trust approvals gate those, and holding the
-// two kinds in an unbounded order would risk a deadlock.
-func lockApplyDestination(finding Finding, plans []plannedWrite, opts ApplyOptions) (func(), error) {
-	// A reused secret plans no write before the prompt, but the plan rebuilt
-	// under the lock may write it, so the finding's writes decide too.
-	perSlugSecret := slices.ContainsFunc(finding.Writes, func(write Write) bool {
-		return write.Scope == ScopePerSlugUser && write.Secret != nil
+// or only render text takes no per-slug lock; any other write (a home file
+// included) writes under the per-slug scope and takes it. The project trust
+// approvals gate project writes, and holding the two kinds in an unbounded order would risk a
+// deadlock. A launcher that finds the lock held says it is waiting.
+func lockApplyDestination(finding Finding, opts ApplyOptions) (func(), error) {
+	perSlug := slices.ContainsFunc(finding.Writes, func(write Write) bool {
+		return write.Scope != ScopeProject && !writeOnlyRendersText(write)
 	})
-	if opts.Slug == "" || !perSlugSecret && !anyPerSlugPlan(plans, opts) {
+	if opts.Slug == "" || !perSlug {
 		return func() {}, nil
 	}
-	return acquireApplyLock(opts.Slug, secretbinding.LockName)
-}
-
-// anyPerSlugPlan reports whether a plan writes inside the per-slug user scope
-// (a secret, config-key, or managed-config write).
-func anyPerSlugPlan(plans []plannedWrite, opts ApplyOptions) bool {
-	scopeDir := opts.Paths.UserSlugConfigDir(opts.Slug)
-	for _, plan := range plans {
-		if plan.dir == scopeDir || strings.HasPrefix(plan.dir, scopeDir+string(filepath.Separator)) {
-			return true
+	return acquireApplyLock(opts.Slug, secretbinding.LockName, func() {
+		if opts.Logger != nil {
+			opts.Logger.Info(secretbinding.LockWaitNotice(opts.Slug))
 		}
-	}
-	return false
+	})
 }
 
 // plannedWrite is one write resolved to its target directory, with a static
@@ -1108,7 +1113,7 @@ func movesAProjectSecret(finding Finding, plan plannedWrite) bool {
 // any of its writes run. A static secret is never migrated without a host and
 // never gains allow_any_host_dangerous; a login credential is never read. The
 // placeholder is re-read too: a rewrite keeps the source's current placeholder,
-// not the one the finding captured before the prompt.
+// not the one the finding captured when it was derived.
 func planSecret(write Write, dir string, opts ApplyOptions) (plannedWrite, *refusal) {
 	if err := envsecret.ValidateSecretFile(dir); err != nil {
 		return plannedWrite{}, &refusal{

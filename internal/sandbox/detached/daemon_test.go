@@ -102,17 +102,17 @@ func TestEnsureDaemonStartsWhenUnhealthy(t *testing.T) {
 	if err := EnsureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0); err != nil {
 		t.Fatalf("EnsureDaemon failed: %v", err)
 	}
-	assertDetachedHelperLaunch(t, *calls, "opencode")
+	assertDetachedHelperLaunch(t, *calls, "opencode2")
 	// The daemon runs as the sandbox default user, so its detached launch
 	// carries no exec user; a helper that added one would launch it as
 	// the wrong user.
 	if (*calls)[0].Spec.User != "" {
 		t.Errorf("daemon launch exec user = %q, want empty (default user)", (*calls)[0].Spec.User)
 	}
-	if !slices.Contains(testUI.VerboseCalls, "opencode daemon is healthy") {
+	if !slices.Contains(testUI.VerboseCalls, "opencode2 daemon is healthy") {
 		t.Errorf("expected a verbose healthy note, got %v", testUI.VerboseCalls)
 	}
-	if !slices.Contains(testUI.VerboseCalls, "starting opencode serve daemon") {
+	if !slices.Contains(testUI.VerboseCalls, "starting opencode2 serve daemon") {
 		t.Errorf("expected the starting-daemon verbose note, got %v", testUI.VerboseCalls)
 	}
 }
@@ -138,7 +138,7 @@ func TestEnsureDaemonStartsServeOnlyOnExternalInterface(t *testing.T) {
 	if !strings.Contains(strings.Join((*calls)[0].Args, " "), "--hostname 0.0.0.0") {
 		t.Fatalf("serve-only daemon was not started with external-interface binding: %+v", *calls)
 	}
-	assertDetachedHelperLaunch(t, *calls, "opencode")
+	assertDetachedHelperLaunch(t, *calls, "opencode2")
 }
 
 // TestEnsureDaemonProbesBeforeWaiting verifies that after launching the daemon
@@ -186,7 +186,7 @@ func TestEnsureDaemonSkipsHealthyDaemon(t *testing.T) {
 	if len(*calls) != 0 {
 		t.Fatalf("a healthy daemon must not be restarted, got %+v", *calls)
 	}
-	if !slices.Contains(testUI.VerboseCalls, "opencode daemon already healthy") {
+	if !slices.Contains(testUI.VerboseCalls, "opencode2 daemon already healthy") {
 		t.Fatalf("verbose calls = %q, want an already-healthy note", testUI.VerboseCalls)
 	}
 }
@@ -204,7 +204,7 @@ func TestEnsureDaemonLogsUnhealthyProbeDetail(t *testing.T) {
 	if err := EnsureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0); err != nil {
 		t.Fatalf("EnsureDaemon: %v", err)
 	}
-	want := "opencode daemon not healthy: health probe exit 1: (no output)"
+	want := "opencode2 daemon not healthy: health probe exit 1: (no output)"
 	if !slices.Contains(testUI.VerboseCalls, want) {
 		t.Fatalf("verbose calls = %q, want %q", testUI.VerboseCalls, want)
 	}
@@ -237,7 +237,7 @@ func TestEnsureDaemonKillsStaleJobByChangedArgs(t *testing.T) {
 	// serve hostname, so matching the current command missed it (#343).
 	sb := &msbtest.MockSandbox{
 		Jobs: []msb.JobInfo{
-			{ID: "stale-daemon", Command: []string{"opencode", "serve", "--hostname", "0.0.0.0", "--port", "4096"}},
+			{ID: "stale-daemon", Command: []string{"opencode2", "serve", "--hostname", "0.0.0.0", "--port", "4096"}},
 		},
 		GetJobFn: func(context.Context, string) (msb.Job, error) { return stale, nil },
 	}
@@ -259,7 +259,7 @@ func TestEnsureDaemonReportsCloseFailure(t *testing.T) {
 	if err := EnsureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0); err != nil {
 		t.Fatalf("EnsureDaemon failed: %v", err)
 	}
-	if !strings.Contains(strings.Join(testUI.VerboseCalls, "\n"), "closing opencode job handle") {
+	if !strings.Contains(strings.Join(testUI.VerboseCalls, "\n"), "closing opencode2 job handle") {
 		t.Errorf("expected a verbose close failure, got %v", testUI.VerboseCalls)
 	}
 }
@@ -298,7 +298,7 @@ func TestEnsureDaemonExecError(t *testing.T) {
 	}
 
 	err := EnsureDaemon(context.Background(), opencodeResolved(t), false, false, sb, &testUI, seams, 0)
-	if err == nil || !strings.Contains(err.Error(), "start opencode serve") {
+	if err == nil || !strings.Contains(err.Error(), "start opencode2 serve") {
 		t.Fatalf("EnsureDaemon() = %v, want start failure", err)
 	}
 	if !errors.Is(err, wantErr) {
@@ -536,7 +536,7 @@ func healthQueue(responses ...mockShellResp) options.Seams {
 	index := 0
 	return options.Seams{DaemonHealth: func(context.Context, msb.Sandbox, string) (string, int, error) {
 		if index >= len(responses) {
-			return `{"healthy":true}`, 0, nil
+			return `{"version":"2.0.0"}`, 0, nil
 		}
 		response := responses[index]
 		index++

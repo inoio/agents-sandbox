@@ -8,7 +8,7 @@ nav_order: 45
 
 # Install Opencode Plugin Dependencies
 
-This recipe applies to `opencode` and `opencode2` when a local plugin or custom tool in `~/.config/opencode` imports
+This recipe applies to `opencode2` when a local plugin or custom tool in `~/.config/opencode` imports
 an npm package, or an MCP server runs from `~/.config/opencode/node_modules`. Without it, those plugins load on your
 machine but not in the sandbox, and the only trace is a `failed to load plugin ... Cannot find package` line in the
 opencode log inside the VM.
@@ -17,7 +17,7 @@ When you opt in to drop-in provisioning, the launcher copies your `~/.config/ope
 `node_modules/` or `package*.json` (see
 [Drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in)). Copying them would
 not help: your machine and the Linux VM are different platforms, so a package with native code would be built for the
-wrong one, and a copy goes stale silently after you change the packages on your machine. opencode does not install the
+wrong one, and a copy goes stale silently after you change the packages on your machine. opencode2 does not install the
 packages of a local plugin either. Instead, you install them inside the VM, where they are built for Linux and kept in
 the sandbox's home volume.
 
@@ -57,7 +57,7 @@ another tool, such as `bun`, manages the directory and updates only its own lock
 
 ## Add node to the image
 
-The opencode images contain no node or npm. Add them in your project's `.agents-sandbox/Dockerfile`:
+The `opencode2` image contains no node or npm. Add them in your project's `.agents-sandbox/Dockerfile`:
 
 ```dockerfile
 # .agents-sandbox/Dockerfile

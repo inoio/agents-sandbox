@@ -9,8 +9,8 @@ nav_order: 70
 # Notifications
 
 agents-sandbox can alert you when the agent session status changes (input needed, done, error) via desktop and/or
-audio notifications. The `opencode` and `opencode2` agents expose a session event stream; every other agent does not,
-so the notify config is ignored for them.
+audio notifications. The `opencode2` agent exposes a session event stream; every other agent does not, so the notify
+config is ignored for them.
 
 The `notify:` block controls the channels and the triggers:
 
@@ -32,13 +32,13 @@ The trigger defaults hold whether or not you set any `notify:` key: `on-input`, 
 `false`.
 
 A done alert fires when its pending reasons are enabled. `on-done` gates the empty set (the session is fully at rest),
-and each reason toggle gates its own reason. `opencode2` reports the reasons; `opencode` (v1) never carries any, so its
-`on-done` behaves as before. Under the defaults a done that still has live work stays silent — only the genuinely-quiet
-done alerts, and it arrives as the session's later, real execution-succeeded event once the tree is quiet.
+and each reason toggle gates its own reason. Under the defaults a done that still has live work stays silent — only the
+genuinely-quiet done alerts, and it arrives as the session's later, real execution-succeeded event once the tree is
+quiet.
 
 A subagent (child) session carries a `parentID`. `opencode2` tracks the whole session tree: a child never notifies for
 its own done or error, but its input request surfaces as the top-level session's input, since the tree is blocked on
-you. `opencode` (v1) keeps its original trigger semantics and only shares the message wording.
+you.
 
 Alerts use a fixed `agents-sandbox:` title and the body `in session '<title>'` when the session title is known:
 

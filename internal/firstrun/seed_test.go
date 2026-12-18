@@ -203,7 +203,7 @@ func TestSeedFromHostSilentlySkipsANonConfigFile(t *testing.T) {
 
 // TestSeedFromHostSkipsANonMergeableConfigFile pins that a known-format host
 // file the agent's merge never reads is skipped and reported, while a mergeable
-// snippet is still seeded: for opencode, config.json is not matched by
+// snippet is still seeded: for opencode2, config.json is not matched by
 // opencode*.json*, so a managed copy of it would take no effect.
 func TestSeedFromHostSkipsANonMergeableConfigFile(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
@@ -215,7 +215,7 @@ func TestSeedFromHostSkipsANonMergeableConfigFile(t *testing.T) {
 	writeHostFile(t, hostHome, ".config/opencode/config.json", `{"theme":"dark"}`)
 
 	migrated, err := SeedFromHost(Facts{
-		Agent: "opencode",
+		Agent: "opencode2",
 		Slug:  "widget-abc",
 		HostFiles: []string{
 			filepath.Join(hostHome, ".config/opencode/opencode.jsonc"),
@@ -230,8 +230,8 @@ func TestSeedFromHostSkipsANonMergeableConfigFile(t *testing.T) {
 	require.NotContains(t, err.Error(), "could not be seeded",
 		"an unmergeable-only report must not name the unseedable clause")
 	slugDir := paths.UserSlugConfigDir("widget-abc")
-	require.Contains(t, readSlugFile(t, slugDir, "opencode", "opencode.jsonc"), "${OPENAI_API_KEY}")
-	_, configCopyErr := os.Stat(filepath.Join(slugDir, "opencode", "config.json"))
+	require.Contains(t, readSlugFile(t, slugDir, "opencode2", "opencode.jsonc"), "${OPENAI_API_KEY}")
+	_, configCopyErr := os.Stat(filepath.Join(slugDir, "opencode2", "config.json"))
 	require.True(t, os.IsNotExist(configCopyErr),
 		"a non-mergeable config file is never written as an ineffective managed file")
 }
@@ -248,7 +248,7 @@ func TestSeedFromHostRefusesAnMCPAuthorizationHeader(t *testing.T) {
 		`{"mcp":{"github":{"headers":{"Authorization":"Bearer sk-mcp-secret"}}}}`)
 
 	migrated, err := SeedFromHost(Facts{
-		Agent:     "opencode",
+		Agent:     "opencode2",
 		Slug:      "widget-abc",
 		HostFiles: []string{filepath.Join(hostHome, ".config/opencode/opencode.jsonc")},
 	}, paths, hostHome, SeedOptions{})
@@ -256,7 +256,7 @@ func TestSeedFromHostRefusesAnMCPAuthorizationHeader(t *testing.T) {
 	require.Zero(t, migrated.Secrets)
 	require.Error(t, err, "a raw Authorization header must refuse the file")
 	slugDir := paths.UserSlugConfigDir("widget-abc")
-	_, copyErr := os.Stat(filepath.Join(slugDir, "opencode", "opencode.jsonc"))
+	_, copyErr := os.Stat(filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
 	require.True(t, os.IsNotExist(copyErr), "the file is never copied with a raw Authorization header")
 }
 
@@ -272,14 +272,14 @@ func TestSeedFromHostRefusesAnUndeclaredAccessToken(t *testing.T) {
 			`"baseURL":"https://api.openai.com/v1"}}}}`)
 
 	migrated, err := SeedFromHost(Facts{
-		Agent:     "opencode",
+		Agent:     "opencode2",
 		Slug:      "widget-abc",
 		HostFiles: []string{filepath.Join(hostHome, ".config/opencode/opencode.jsonc")},
 	}, paths, hostHome, SeedOptions{})
 
 	require.Zero(t, migrated.Secrets)
 	require.Error(t, err)
-	_, copyErr := os.Stat(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode", "opencode.jsonc"))
+	_, copyErr := os.Stat(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2", "opencode.jsonc"))
 	require.True(t, os.IsNotExist(copyErr))
 }
 
@@ -293,14 +293,14 @@ func TestSeedFromHostRefusesAnUndeclaredSecretArray(t *testing.T) {
 	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"apiKeys":["sk-raw"]}`)
 
 	migrated, err := SeedFromHost(Facts{
-		Agent:     "opencode",
+		Agent:     "opencode2",
 		Slug:      "widget-abc",
 		HostFiles: []string{filepath.Join(hostHome, ".config/opencode/opencode.jsonc")},
 	}, paths, hostHome, SeedOptions{})
 
 	require.Zero(t, migrated.Secrets)
 	require.Error(t, err, "a raw secret in an array under a secret-shaped key must refuse the file")
-	_, copyErr := os.Stat(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode", "opencode.jsonc"))
+	_, copyErr := os.Stat(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2", "opencode.jsonc"))
 	require.True(t, os.IsNotExist(copyErr), "the file is never copied with a raw array secret")
 }
 
@@ -314,14 +314,14 @@ func TestSeedFromHostRefusesAPluralSecretFamilyKey(t *testing.T) {
 	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"tokens":["sk-raw"]}`)
 
 	migrated, err := SeedFromHost(Facts{
-		Agent:     "opencode",
+		Agent:     "opencode2",
 		Slug:      "widget-abc",
 		HostFiles: []string{filepath.Join(hostHome, ".config/opencode/opencode.jsonc")},
 	}, paths, hostHome, SeedOptions{})
 
 	require.Zero(t, migrated.Secrets)
 	require.Error(t, err, "a raw secret under a plural secret-list key must refuse the file")
-	_, copyErr := os.Stat(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode", "opencode.jsonc"))
+	_, copyErr := os.Stat(filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2", "opencode.jsonc"))
 	require.True(t, os.IsNotExist(copyErr), "the file is never copied with a raw plural-key secret")
 }
 
@@ -338,7 +338,7 @@ func TestSeedFromHostAcceptsAPluralKeyOfReferences(t *testing.T) {
 			`"baseURL":"https://api.openai.com/v1"}}},"tokens":[4096,true,null]}`)
 
 	migrated, err := SeedFromHost(Facts{
-		Agent:     "opencode",
+		Agent:     "opencode2",
 		Slug:      "widget-abc",
 		HostFiles: []string{filepath.Join(hostHome, ".config/opencode/opencode.jsonc")},
 	}, paths, hostHome, SeedOptions{})
@@ -361,7 +361,7 @@ func TestSeedFromHostRefusesOnlyTheLeakingFile(t *testing.T) {
 		`{"mcp":{"github":{"headers":{"Authorization":"Bearer sk-mcp-secret"}}}}`)
 
 	migrated, err := SeedFromHost(Facts{
-		Agent: "opencode",
+		Agent: "opencode2",
 		Slug:  "widget-abc",
 		HostFiles: []string{
 			filepath.Join(hostHome, ".config/opencode/opencode-good.jsonc"),
@@ -373,8 +373,8 @@ func TestSeedFromHostRefusesOnlyTheLeakingFile(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "opencode-bad.jsonc")
 	slugDir := paths.UserSlugConfigDir("widget-abc")
-	require.Contains(t, readSlugFile(t, slugDir, "opencode", "opencode-good.jsonc"), "${OPENAI_API_KEY}")
-	_, badCopyErr := os.Stat(filepath.Join(slugDir, "opencode", "opencode-bad.jsonc"))
+	require.Contains(t, readSlugFile(t, slugDir, "opencode2", "opencode-good.jsonc"), "${OPENAI_API_KEY}")
+	_, badCopyErr := os.Stat(filepath.Join(slugDir, "opencode2", "opencode-bad.jsonc"))
 	require.True(t, os.IsNotExist(badCopyErr), "the leaking file is left unseeded")
 }
 
@@ -711,10 +711,9 @@ func TestSeedFromHostSeedsEveryFileInTheList(t *testing.T) {
 // loop: a skipped file earlier in the list must not stop a later seedable file
 // from being migrated.Secrets.
 func TestSeedFromHostContinuesPastASkippedFile(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-
 	t.Run("an inline-credential store", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
 		hostHome := t.TempDir()
 		writeHostFile(t, hostHome, ".local/share/opencode/auth.json", `{"openai":{"type":"api","key":"sk-a"}}`)
 		writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc",
@@ -722,7 +721,7 @@ func TestSeedFromHostContinuesPastASkippedFile(t *testing.T) {
 				`"baseURL":"https://api.openai.com/v1"}}}}`)
 
 		migrated, err := SeedFromHost(Facts{
-			Agent: "opencode",
+			Agent: "opencode2",
 			Slug:  "widget-abc",
 			HostFiles: []string{
 				filepath.Join(hostHome, ".local/share/opencode/auth.json"),
@@ -735,6 +734,8 @@ func TestSeedFromHostContinuesPastASkippedFile(t *testing.T) {
 	})
 
 	t.Run("a non-config file", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
 		hostHome := t.TempDir()
 		writeHostFile(t, hostHome, ".hermes/notes.txt", "provider: moonshot\napi_key: sk-raw\n")
 		writeHostFile(t, hostHome, ".hermes/config.yaml", hermesHostConfig)
@@ -753,6 +754,8 @@ func TestSeedFromHostContinuesPastASkippedFile(t *testing.T) {
 	})
 
 	t.Run("a non-mergeable config file", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		paths := configpaths.Get()
 		hostHome := t.TempDir()
 		writeHostFile(t, hostHome, ".hermes/settings.yaml", "model:\n  provider: openai\n")
 		writeHostFile(t, hostHome, ".hermes/config.yaml", hermesHostConfig)
@@ -1105,6 +1108,28 @@ func TestSeedFromHostRefusesToActivateAnOlderManagedConfig(t *testing.T) {
 	}
 }
 
+// TestSeedFromHostKeepsAManagedCopyThatAlreadyExists pins that a managed copy
+// in place when the seed holds the lock, such as one a learn review saved while
+// the seed waited, is kept: the host copy and its secret are not written, and
+// the seed names the kept file.
+func TestSeedFromHostKeepsAManagedCopyThatAlreadyExists(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, hermesHostConfigPath, hermesHostConfig)
+	slugDir := paths.UserSlugConfigDir("widget-abc")
+	saved := filepath.Join(slugDir, "hermes", "config.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(saved), 0o700))
+	require.NoError(t, os.WriteFile(saved, []byte("model:\n  provider: saved-by-review\n"), 0o644))
+
+	migrated, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
+
+	require.ErrorContains(t, err, "kept 1 managed config file(s) that already exist instead of the host copy: "+saved)
+	require.Zero(t, migrated.Secrets)
+	require.Equal(t, "model:\n  provider: saved-by-review\n", readFileString(t, saved))
+	require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"), "the kept file's secret is not written")
+}
+
 // TestSeedFromHostTakesTheSlugLock pins that the seed writes under the per-slug
 // lock the learn applier takes, and writes nothing when it cannot take it.
 func TestSeedFromHostTakesTheSlugLock(t *testing.T) {
@@ -1115,17 +1140,20 @@ func TestSeedFromHostTakesTheSlugLock(t *testing.T) {
 	restore := acquireSeedLock
 	t.Cleanup(func() { acquireSeedLock = restore })
 	var locked []string
-	acquireSeedLock = func(slug, name string) (func(), error) {
+	acquireSeedLock = func(slug, name string, onWait func()) (func(), error) {
 		locked = append(locked, slug+"/"+name)
+		onWait()
 		return func() {}, nil
 	}
+	waits := 0
 
-	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
+	_, err := SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{OnLockWait: func() { waits++ }})
 
 	require.NoError(t, err)
 	require.Equal(t, []string{"widget-abc/" + secretbinding.LockName}, locked)
+	require.Equal(t, 1, waits, "the seed says why it waits")
 
-	acquireSeedLock = func(string, string) (func(), error) { return nil, errors.New("lock unavailable") }
+	acquireSeedLock = func(string, string, func()) (func(), error) { return nil, errors.New("lock unavailable") }
 
 	_, err = SeedFromHost(seedFacts(hostHome), paths, hostHome, SeedOptions{})
 
@@ -1199,7 +1227,7 @@ func TestSeedFromHostWrapsTheLockError(t *testing.T) {
 	restore := acquireSeedLock
 	t.Cleanup(func() { acquireSeedLock = restore })
 	unavailable := errors.New("lock unavailable")
-	acquireSeedLock = func(string, string) (func(), error) { return nil, unavailable }
+	acquireSeedLock = func(string, string, func()) (func(), error) { return nil, unavailable }
 
 	_, err := SeedFromHost(seedFacts(hostHome), configpaths.Get(), hostHome, SeedOptions{})
 
@@ -1225,4 +1253,11 @@ func TestInstallHostFileWritesNoCopyWithoutItsSecrets(t *testing.T) {
 
 	require.Error(t, err)
 	require.NoFileExists(t, filepath.Join(targetDir, "config.yaml"))
+}
+
+func readFileString(t *testing.T, path string) string {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return string(content)
 }

@@ -83,7 +83,7 @@ func TestStateWriteFunnelsRejectARelativeRoot(t *testing.T) {
 			return release, false, err
 		}},
 		{"AcquireSlugLock", func() (func(), bool, error) {
-			release, err := AcquireSlugLock(k.Slug, "learn-apply.lock")
+			release, err := AcquireSlugLock(k.Slug, "learn-apply.lock", nil)
 			return release, false, err
 		}},
 	}

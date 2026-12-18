@@ -48,7 +48,12 @@ of every deprecation currently in force.
   stopped; every command that starts or builds a VM still fails fast. They do not
   read the removed `OPENCODE_SANDBOX_AGENT`: without an explicit `--agent <name>`
   (or canonical `AGENTS_SANDBOX_AGENT`), they refuse rather than target the
-  default agent's VM.
+  default agent's VM. `stop`/`kill` also accept a removed profile name as a
+  name-only target: after `opencode` was removed in 0.9.0, `stop`/`kill --agent
+  opencode` still target an existing `opencode`-keyed VM, while every other
+  profile-using command rejects `opencode` with an error naming `opencode2`.
+  The opencode2 runner image provides an `opencode` command alias inside the
+  sandbox; it does not alias the launcher agent name or any artifact/state key.
 
 ## Clean break vs shim
 
@@ -69,9 +74,10 @@ of every deprecation currently in force.
 
 | Deprecated form | Replacement | Eligible removal |
 |---|---|---|
-| `opencode` (v1) agent profile | `opencode2` | 0.9.0 |
 | `allow_any_host_dangerous` secret field | list `host`/`hosts` explicitly, then remove the field (`config harden` rewrites a per-slug or project secret that declares hosts; a generic-user-scope, hostless, or empty-valued secret is reported, as is a project secret whose custom `placeholder` an agent config already references — update that reference and remove the field by hand) | 0.10.0 |
 | `secrets.common.allow-placeholder-for` config key | none — every secret forwards its placeholder unchanged wherever the proxy does not substitute, so the key is a no-op | 0.10.0 |
+| `auto-stop-on-active-sessions` config key | none — every agent stops via `auto-stop-timeout` after the last client detaches; the key is a no-op | 0.10.0 |
+| `auto-stop-max-session-retries` config key | none — session quiescence was removed with the `opencode` profile, so the key is a no-op | 0.10.0 |
 
 Eligibility is a floor, not a promise; a removal only lands in a minor release,
 never a patch.
@@ -87,9 +93,14 @@ never a patch.
   resolves and warns. A removal is tested too: removed environment
   variables and config keys fail with the migration error, and a removed Dockerfile
   base is rejected. The remaining flag/env/config/profile
-  deprecation coverage lives with the owning unit: the `opencode` (v1) profile is
-  asserted by `internal/agent/agent_test.go` and its warning by
-  `internal/runoptions/runoptions_test.go`. The `allow_any_host_dangerous` secret
+  deprecation coverage lives with the owning unit: the removed `opencode` (v1)
+  profile is asserted by `internal/agent/agent_test.go`, its rejection by
+  `internal/runoptions/runoptions_test.go` and the CLI tests, and the name-only
+  stop/kill target by `internal/sandbox/vm/vm_control_test.go` and
+  `cmd/agents-sandbox/cli_stop_kill_test.go`. The two deprecated auto-stop keys
+  are pinned by `internal/runoptions/runoptions_test.go` (accepted with a warning
+  naming their 0.10.0 eligibility) and by the validation tests in
+  `internal/viperconfig/validate_test.go`. The `allow_any_host_dangerous` secret
   field is covered by `internal/sandbox/envsecret/secrets_test.go`, which asserts
   the secret stays provisioned and pins the warning's text. The retired
   `secrets.common.allow-placeholder-for` key is covered in the same package:

@@ -139,6 +139,27 @@ func TestStopKillAllowRemovedLauncherEnv(t *testing.T) {
 	}
 }
 
+func TestStopKillAcceptRemovedOpencodeAgent(t *testing.T) {
+	for _, cmdName := range []string{cmdStop, cmdKill} {
+		t.Run(cmdName, func(t *testing.T) {
+			initTestProjectDir(t)
+			var looked string
+			cmd, _ := setupStopKillConfig(t, []string{cmdName, "--agent", "opencode"}, func(m *msbtest.MockMsbClient) {
+				m.GetSandboxFn = func(_ context.Context, name string) (sandboxmsb.SandboxHandle, error) {
+					looked = name
+					return &msbtest.MockSandboxHandle{Status_: sandboxmsb.SandboxStatusRunning}, nil
+				}
+			})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !strings.HasSuffix(looked, "-opencode") {
+				t.Errorf("GetSandbox name = %q, want legacy -opencode suffix", looked)
+			}
+		})
+	}
+}
+
 // TestStopKillRequireExplicitAgentForRemovedAgentSelector pins that the
 // containment commands do not silently target the default agent when the removed
 // OPENCODE_SANDBOX_AGENT selected another VM: they refuse without an explicit

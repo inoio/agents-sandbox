@@ -30,6 +30,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pruning"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/session"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
@@ -108,7 +109,10 @@ func seedOptions(ui termio.UI, paths configpaths.ConfigPaths, slug, agentName st
 	for _, diagnostic := range tier.Diagnostics {
 		ui.Warnf("first-run setup: %s in the %s config: %s", diagnostic.Key, diagnostic.Scope, diagnostic.Reason)
 	}
-	options := firstrun.SeedOptions{Patterns: tier.Patterns, Declare: nil}
+	options := firstrun.SeedOptions{
+		Patterns: tier.Patterns, Declare: nil,
+		OnLockWait: func() { ui.Info(secretbinding.LockWaitNotice(slug)) },
+	}
 	if ui.IsInteractive() {
 		options.Declare = func(offer firstrun.DeclareOffer) ([]string, bool) {
 			return declareUnreviewedPaths(ui, offer)
@@ -668,7 +672,7 @@ func registerRunFlags(cmd *cobra.Command) {
 	cmd.Flags().
 		StringP(flagWorktree, "w", "", "(opencode2) Run in an isolated worktree named <name>, optionally starting from the local base ref <name>:<base>")
 	cmd.Flags().
-		BoolP(flagServeOnly, "s", false, "(opencode, opencode2) Serve on a dynamically allocated host port (http://127.0.0.1:<port>) for clients like Opencode Desktop, without attaching the TUI")
+		BoolP(flagServeOnly, "s", false, "(opencode2) Serve on a dynamically allocated host port (http://127.0.0.1:<port>) for clients like Opencode Desktop, without attaching the TUI")
 	cmd.Flags().
 		Bool(flagLearn, false, "let agents-sandbox learn your config from this session")
 	cmd.Flags().
@@ -765,10 +769,10 @@ func projectVMControlRunE(
 	return func(cmd *cobra.Command, _ []string) error {
 		force, _ := cmd.Flags().GetBool(flagForce)
 		dryRun, _ := cmd.Flags().GetBool(flagDryRun)
-		a, err := resolveAgentFlag(cmd)
+		name, err := resolveLifecycleAgentName(cmd)
 		if err != nil {
 			return err
 		}
-		return apply(cmd.Context(), configpaths.Get(), msb.Get(), force, dryRun, ui, a.Name())
+		return apply(cmd.Context(), configpaths.Get(), msb.Get(), force, dryRun, ui, name)
 	}
 }

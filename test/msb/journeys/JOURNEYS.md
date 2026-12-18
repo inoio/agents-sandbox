@@ -11,7 +11,7 @@ Not yet:
 
 - claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
 - codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but #849's planned strict config transfer will admit codex only once it has a reviewed key-path policy, which does not exist yet (#849, #873)
-- goose, grok-build, hermes, kimi-code, mistral-vibe, opencode, qwen-code: learn mode on this harness lands with the full rollout, #794
+- goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#820, #849)
 
 ```gherkin
@@ -43,7 +43,7 @@ Not yet:
 
 - claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
 - codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but #849's planned strict config transfer will admit codex only once it has a reviewed key-path policy, which does not exist yet (#849, #873)
-- goose, grok-build, hermes, kimi-code, mistral-vibe, opencode, qwen-code: learn mode on this harness lands with the full rollout, #794
+- goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#820, #849)
 
 ```gherkin
@@ -74,7 +74,7 @@ Not yet:
 
 - claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
 - codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but #849's planned strict config transfer will admit codex only once it has a reviewed key-path policy, which does not exist yet (#849, #873)
-- goose, grok-build, hermes, kimi-code, mistral-vibe, opencode, qwen-code: learn mode on this harness lands with the full rollout, #794
+- goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#820, #849)
 
 ```gherkin
@@ -108,7 +108,7 @@ Not yet:
 
 - claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
 - codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but #849's planned strict config transfer will admit codex only once it has a reviewed key-path policy, which does not exist yet (#849, #873)
-- goose, grok-build, hermes, kimi-code, mistral-vibe, opencode, qwen-code: learn mode on this harness lands with the full rollout, #794
+- goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#820, #849)
 
 ```gherkin
@@ -145,7 +145,7 @@ Runs on: opencode2
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: only opencode2 has a reviewed write-back policy for the strict config transfer (#1151)
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: only opencode2 has a reviewed write-back policy for the strict config transfer (#1151)
 
 ```gherkin
 Scenario: strict-config-write-back
@@ -167,7 +167,7 @@ Scenario: strict-config-write-back
 
 ## core-session
 
-Runs on: opencode2, claude-code, codex, pi, oh-my-pi, hermes, opencode, kimi-code, qwen-code, goose, mistral-vibe, grok-build
+Runs on: opencode2, claude-code, codex, pi, oh-my-pi, hermes, kimi-code, qwen-code, goose, mistral-vibe, grok-build
 
 Network profile: `host`
 
@@ -224,7 +224,7 @@ Harnesses run serially (shared host callback ports).
 
 Not yet:
 
-- goose, grok-build, hermes, kimi-code, mistral-vibe, opencode, qwen-code: the provider-login journey covers loopback browser flows in the current adapter set; other auth modes remain in the harness rollout (#794, #875)
+- goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: the provider-login journey covers loopback browser flows in the current adapter set; other auth modes remain in the harness rollout (#794, #875)
 
 ```gherkin
 Scenario: harness-login
@@ -251,7 +251,7 @@ Scenario: harness-login
 
 ## mcp-oauth-login
 
-Runs on: opencode, codex, claude-code, opencode2, pi, oh-my-pi, hermes
+Runs on: codex, claude-code, opencode2, pi, oh-my-pi, hermes
 
 Network profile: `host`
 
@@ -291,7 +291,7 @@ Network profile: `host`
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: whether a stub route passes the learn proxy does not depend on the harness; one answers it (#955)
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: whether a stub route passes the learn proxy does not depend on the harness; one answers it (#955)
 
 ```gherkin
 Scenario: proxy-observes-the-stub
@@ -317,7 +317,7 @@ Runs on: codex, claude-code
 
 Not yet:
 
-- goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, opencode2, pi, qwen-code: learn mode inspects only codex's and claude-code's login stores for a plain-text API key (#873, #892)
+- goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: learn mode inspects only codex's and claude-code's login stores for a plain-text API key (#873, #892)
 
 ```gherkin
 Scenario: learn-exposed-login-key
@@ -349,7 +349,7 @@ Network profile: `public,host`
 Not yet:
 
 - codex: codex reads its moved key from the provisioned auth.json, which learn-exposed-login-key covers; only claude-code reads it from its environment (#873, #892)
-- goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, opencode2, pi, qwen-code: learn mode inspects only codex's and claude-code's login stores for a plain-text API key (#873, #892)
+- goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode2, pi, qwen-code: learn mode inspects only codex's and claude-code's login stores for a plain-text API key (#873, #892)
 
 ```gherkin
 Scenario: learn-login-key-env-route
@@ -385,7 +385,7 @@ Network profile: `host`
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: the secret-substitution route spike starts with opencode2 (#794)
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the secret-substitution route spike starts with opencode2 (#794)
 
 ```gherkin
 Scenario: secret-substitution-spike
@@ -413,7 +413,7 @@ Runs on: opencode2
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: the home-hook journey drives opencode2; the startup-hook and provisioning contract is harness-independent (#791)
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the home-hook journey drives opencode2; the startup-hook and provisioning contract is harness-independent (#791)
 
 ```gherkin
 Scenario: home-hook
@@ -437,7 +437,7 @@ Runs on: opencode2
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: the agent-config merge journey drives opencode2; the snippet-over-drop-in merge contract is harness-independent (#791, #794)
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the agent-config merge journey drives opencode2; the snippet-over-drop-in merge contract is harness-independent (#791, #794)
 
 ```gherkin
 Scenario: agent-config-merge
@@ -461,7 +461,7 @@ Runs on: opencode2
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: the serve-only journey drives opencode2, the profile with a serve daemon; serve-only is a launcher-level mode (#791)
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the serve-only journey drives opencode2, the profile with a serve daemon; serve-only is a launcher-level mode (#791)
 
 ```gherkin
 Scenario: serve-only
@@ -492,7 +492,6 @@ Network profile: `host`
 Not yet:
 
 - claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: `--worktree` needs a daemon-based agent; the other profiles run through the interactive TUI (#791)
-- opencode: opencode supports `--worktree` too, through its own worktree API; the journey drives opencode2 first (#791)
 
 ```gherkin
 Scenario: worktree-session
@@ -550,7 +549,7 @@ Network profile: `host`
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, opencode, pi, qwen-code: the Docker-in-sandbox journey drives opencode2; Docker is a launcher-level capability (#791)
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the Docker-in-sandbox journey drives opencode2; Docker is a launcher-level capability (#791)
 
 ```gherkin
 Scenario: docker-in-sandbox
@@ -579,8 +578,7 @@ Network profile: `host`
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: notifications read the agent daemon's session event stream, which only opencode and opencode2 expose (#791)
-- opencode: opencode exposes a session event stream too; the journey drives opencode2 first (#791)
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: notifications read the agent daemon's session event stream, which only opencode2 exposes (#791)
 
 ```gherkin
 Scenario: notify
