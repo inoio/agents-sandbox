@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"sort"
 	"strings"
 
@@ -39,11 +38,28 @@ func PlaceholderFor(envVar string) string {
 // that configures no placeholder of its own: $MSB_<SECRET_NAME>.
 const DefaultPlaceholderPrefix = "$MSB_"
 
+// placeholderEveryHost is the SDK host pattern that matches every destination.
+// Every secret carries it so the proxy forwards the unchanged placeholder
+// wherever the secret does not substitute: a placeholder is a marker, and an
+// agent sends its whole transcript to the model endpoint, so blocking one
+// there kills the session.
+const placeholderEveryHost = "*"
+
+// BuildSecretsFromSpecs builds one SDK secret entry per spec. Every entry
+// allows its unchanged placeholder on every host (placeholderEveryHost); the
+// hosts in Allow still substitute the real value. allowPlaceholderFor is the
+// retired secrets.common.allow-placeholder-for list, kept only to warn.
 func BuildSecretsFromSpecs(
 	specs map[string]SecretSpec,
 	allowPlaceholderFor []string,
 	ui termio.Logger,
 ) []msb.SecretEntry {
+	if len(allowPlaceholderFor) > 0 {
+		ui.Warnf(
+			"secrets.common.allow-placeholder-for is deprecated: every secret's placeholder is now forwarded " +
+				"unchanged to every host the secret does not substitute for; remove the key.",
+		)
+	}
 	envVars := make([]string, 0, len(specs))
 	for envVar := range specs {
 		envVars = append(envVars, envVar)
@@ -77,7 +93,7 @@ func BuildSecretsFromSpecs(
 			spec.Value,
 			msb.SecretEnvOptions{
 				Allow:               hosts,
-				AllowPlaceholderFor: placeholderHostsFor(hosts, allowPlaceholderFor),
+				AllowPlaceholderFor: []string{placeholderEveryHost},
 				Placeholder:         spec.Placeholder,
 				Substitution: msb.SecretSubstitution{
 					HeaderFields: normalizeHeaderFields(spec.HeaderFields),
@@ -107,30 +123,6 @@ func normalizeHeaderFields(fields []string) []string {
 	}
 	sort.Strings(normalized)
 	return normalized
-}
-
-// placeholderHostsFor returns the hosts from allowPlaceholderFor that may
-// receive spec's unchanged placeholder: the launcher-wide list minus the hosts
-// the secret already allows, deduplicated and sorted. A host cannot be both
-// substituted for and placeholder-passthrough, so the runtime rejects an entry
-// that lists one host in both; excluding an allowed host keeps substitution
-// (Allow wins). A secret that allows every host already substitutes
-// everywhere, so it gets no placeholder passthrough at all. The result is nil
-// when nothing remains, so an unset allow-placeholder-for does not change the
-// built entry.
-func placeholderHostsFor(allowHosts, allowPlaceholderFor []string) []string {
-	if slices.Contains(allowHosts, "*") {
-		return nil
-	}
-	var placeholderHosts []string
-	for _, host := range allowPlaceholderFor {
-		if slices.Contains(allowHosts, host) || slices.Contains(placeholderHosts, host) {
-			continue
-		}
-		placeholderHosts = append(placeholderHosts, host)
-	}
-	sort.Strings(placeholderHosts)
-	return placeholderHosts
 }
 
 func ParseSecretSpecLegacy(filename string, ui termio.Logger) map[string]SecretSpec {

@@ -13,8 +13,7 @@ scopes substitution to named header fields, closing that reflected-header exfilt
 ## Contract
 
 - `envsecret.SecretSpec` carries `HeaderFields []string` (`yaml:"header_fields"`), parsed only from
-  `env.secret.yaml` / JSON. The legacy `env.secret` line format cannot carry it, like the deferred
-  per-secret `allow_placeholder_for`.
+  `env.secret.yaml` / JSON. The legacy `env.secret` line format cannot carry it.
 - `envsecret.BuildSecretsFromSpecs` normalizes the list once — lowercase, dedupe, sort — and uses that
   same slice for both the built entry's `Substitution.HeaderFields` and the fingerprint. A header name
   carries no meaningful case, so the normalization is lossless and makes a case- or order-only edit
