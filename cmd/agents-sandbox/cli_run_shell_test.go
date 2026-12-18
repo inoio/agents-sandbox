@@ -68,39 +68,23 @@ func setupShellRunMocks(t *testing.T, mock *msbtest.MockMsbClient, sandboxToRetu
 ) (*cobra.Command, *termiotest.Mock) {
 	t.Helper()
 
-	// Ensure shell responses include a JSON worktree response for curl commands.
+	// Ensure shell responses include the opencode2 worktree API responses.
 	if sb, ok := sandboxToReturn.(*msbtest.MockSandbox); ok {
 		if sb.ShellOut == nil {
 			sb.ShellOut = make(map[string]sandboxmsb.ShellResult)
 		}
-		sb.ShellOut["curl -sf http://127.0.0.1:4096/experimental/worktree"] = msbtest.NewTestResult(
-			true,
-			0,
-			`[]`,
-			"",
-			nil,
+		a, _ := agent.Lookup("opencode2")
+		provider, _ := agent.AsWorktreeProvider(a)
+		project := agent.WorktreeProject{ID: "abc", Canonical: "/repo"}
+		sb.ShellOut[provider.WorktreeResolveCmd(mounts.WorkspaceMountPath)] = msbtest.NewTestResult(
+			true, 0, `{"project":{"id":"abc","canonical":"/repo"}}`, "", nil,
 		)
-		sb.ShellOut["curl -sf -X POST http://127.0.0.1:4096/experimental/worktree -H 'Content-Type: application/json' -d '{\"name\":\"x\"}'"] = msbtest.NewTestResult(
-			true,
-			0,
-			`{"directory":"/workspace/worktrees/x"}`,
-			"",
-			nil,
-		)
-		sb.ShellOut["curl -sf -X POST http://127.0.0.1:4096/experimental/worktree -H 'Content-Type: application/json' -d '{\"name\":\"main\"}'"] = msbtest.NewTestResult(
-			true,
-			0,
-			`{"directory":"/workspace/worktrees/main"}`,
-			"",
-			nil,
-		)
-		sb.ShellOut["curl -sf -X POST http://127.0.0.1:4096/experimental/worktree -H 'Content-Type: application/json' -d '{\"name\":\"foo\"}'"] = msbtest.NewTestResult(
-			true,
-			0,
-			`{"directory":"/workspace/worktrees/foo"}`,
-			"",
-			nil,
-		)
+		sb.ShellOut[provider.WorktreeListCmd(project)] = msbtest.NewTestResult(true, 0, `[]`, "", nil)
+		for _, name := range []string{"x", "main", "foo"} {
+			sb.ShellOut[provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: name}, project)] = msbtest.NewTestResult(
+				true, 0, `{"directory":"/workspace/worktrees/`+name+`"}`, "", nil,
+			)
+		}
 	}
 
 	return setupRunMocks(t, mock, sandboxToReturn, args...)
@@ -313,42 +297,6 @@ func TestRunShellCleanExitNoError(t *testing.T) {
 	err := root.Execute()
 	if err != nil {
 		t.Fatalf("expected no error on clean exit, got: %T (%v)", err, err)
-	}
-}
-
-func TestRunShellWorktreeReusesExisting(t *testing.T) {
-	initTestProjectDir(t)
-
-	mock := &msbtest.MockMsbClient{}
-	sb := &msbtest.MockSandbox{
-		AttachErr:  errors.New("fail"),
-		ShellOut:   map[string]sandboxmsb.ShellResult{},
-		ShellCalls: &[]string{},
-	}
-	sb.ShellOut["curl -sf http://127.0.0.1:4096/experimental/worktree"] = msbtest.NewTestResult(
-		true,
-		0,
-		`["/home/dev/.local/share/opencode/worktree/abc/bugfix-exit-zero"]`,
-		"",
-		nil,
-	)
-	root, ui := setupRunMocks(t, mock, sb, "run", "--agent", "opencode", "--worktree", "bugfix-exit-zero")
-	_ = root.Execute()
-
-	found := false
-	for _, call := range ui.InfoCalls {
-		if strings.Contains(call, "reusing existing worktree \"bugfix-exit-zero\"") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("expected default-visible 'reusing existing worktree'; got: %v", ui.InfoCalls)
-	}
-	for _, call := range *sb.ShellCalls {
-		if strings.Contains(call, "POST") {
-			t.Errorf("expected reuse without create, but created a new worktree: %q", call)
-		}
 	}
 }
 
@@ -1129,19 +1077,9 @@ func TestRunDryRunVMReportsMaxLifetimeFromConfig(t *testing.T) {
 	}
 }
 
-// TestResolveAgentAcceptsDeprecatedProfile pins that a deprecated profile stays
-// resolvable while staying out of the unknown-agent error's name list.
-func TestResolveAgentAcceptsDeprecatedProfile(t *testing.T) {
-	if _, err := resolveAgent("opencode"); err != nil {
-		t.Fatalf("resolveAgent(opencode) = %v, want the deprecated profile accepted", err)
-	}
-	_, err := resolveAgent("bogus")
-	if err == nil {
-		t.Fatal("expected an unknown-agent error")
-	}
-	for token := range strings.SplitSeq(err.Error(), ", ") {
-		if strings.TrimSpace(token) == "opencode" {
-			t.Errorf("error advertises the deprecated profile: %v", err)
-		}
+func TestResolveAgentRejectsRemovedOpencode(t *testing.T) {
+	_, err := resolveAgent("opencode")
+	if err == nil || !strings.Contains(err.Error(), `agent "opencode" was removed in 0.9.0; use "opencode2" instead`) {
+		t.Fatalf("resolveAgent(opencode) = %v, want removed-profile error", err)
 	}
 }

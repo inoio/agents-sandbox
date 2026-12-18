@@ -94,6 +94,13 @@ analyser's unit tests only. Without the secrets' hand-over to the proxy both che
 (tried on both harnesses). It runs under `host` rather than the agent spec's default `none`, so the stub is a used
 destination, and `StepAssertNetworkLockedToStub` checks the lock the analyser derives (`none` plus the stub).
 
+**Strict write-back journey.** `strict-config-write-back` (`test/msb/journeys/strict_writeback.go`, opencode2 only)
+runs `run --learn` with `experimental.strict-config-transfer` on and a launcher snippet beside the stub provider's
+`home:` file, flips the snippet's setting in the VM's managed config from a shell, and saves all. It asserts the
+per-slug `opencode.jsonc` holds exactly that setting: the recorded baseline covered the snippet and the `home:`
+member, and nothing else was written. The edit step fails when the file does not hold the provisioned value, so a
+home volume left by an earlier run cannot pass for the session's change.
+
 This also absorbs #252's project-scaffolding check: `StepAssertNoProjectScaffolding` asserts the run
 creates no `.agents-sandbox` directory in the project, which belongs to a journey, not to the minimal
 startup gate. It does **not** assert #252's other first-run prompts (upgrade, migration offer,

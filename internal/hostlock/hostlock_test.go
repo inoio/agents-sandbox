@@ -185,3 +185,21 @@ func trySharedLock(t *testing.T, path string) error {
 	t.Helper()
 	return flock(int(openFile(t, path).Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
 }
+
+func TestAcquireWithTakesTheLockItIsGiven(t *testing.T) {
+	dir := t.TempDir()
+	release, err := AcquireExclusive(dir, "test.lock")
+	if err != nil {
+		t.Fatalf("AcquireExclusive: %v", err)
+	}
+
+	if _, err := AcquireWith(dir, "test.lock", ExclusiveNonBlocking); !IsContention(err) {
+		t.Fatalf("AcquireWith(ExclusiveNonBlocking) on a held lock = %v, want contention", err)
+	}
+	release()
+	second, err := AcquireWith(dir, "test.lock", ExclusiveNonBlocking)
+	if err != nil {
+		t.Fatalf("AcquireWith(ExclusiveNonBlocking) on a free lock: %v", err)
+	}
+	second()
+}

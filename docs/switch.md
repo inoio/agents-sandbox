@@ -1,6 +1,6 @@
 ---
 title: Switch from your existing agent
-description: "Run your existing Claude Code, Codex, opencode, pi, or other agent setup inside an agents-sandbox microVM without writing any config."
+description: "Run your existing OpenCode 2, Claude Code, Codex, pi, or other agent setup inside an agents-sandbox microVM without writing any config."
 layout: default
 parent: Get started
 nav_order: 30
@@ -36,7 +36,7 @@ provision-host-config: true
 
 ## What to know
 
-The fast path shares your host config **and** credentials (for opencode, `auth.json`) into the
+The fast path shares your host config **and** credentials (for opencode2, its guest config dir and credential paths) into the
 VM. This is fine for trying it out or low-sensitivity work. When you want no secrets exposed to agents, 
 not even the provider API keys, or you want a self-contained, reproducible setup, see
 [Manage config in the sandbox]({% link manage-config.md %}) and

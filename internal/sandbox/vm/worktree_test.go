@@ -278,35 +278,6 @@ func TestResolveTargetResolvesThenPassesProjectToProvider(t *testing.T) {
 	}
 }
 
-// TestResolveTargetV1SkipsResolveStep pins that an agent without a resolve
-// command (v1) shells out only for the list and create.
-func TestResolveTargetV1SkipsResolveStep(t *testing.T) {
-	ui := &termiotest.Mock{}
-	provider := mustWorktreeProvider(t)
-	sb := &msbtest.MockSandbox{
-		ShellOut: map[string]msb.ShellResult{
-			provider.WorktreeListCmd(agent.WorktreeProject{}): msbtest.NewTestResult(true, 0, `[]`, "", nil),
-			provider.WorktreeCreateCmd(
-				agent.WorktreeSpec{Name: "feat-x"}, agent.WorktreeProject{},
-			): msbtest.NewTestResult(true, 0, `{"directory":"/workspace/wt/feat-x"}`, "", nil),
-		},
-		ShellCalls: &[]string{},
-	}
-	if _, err := ResolveTarget(
-		context.Background(),
-		opencodeResolved(t),
-		sb,
-		options.WorktreeSpec{Name: "feat-x"},
-		mounts.WorkspaceMountPath,
-		ui,
-	); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(*sb.ShellCalls) != 2 {
-		t.Errorf("v1 should shell out exactly twice (list, create); calls: %v", *sb.ShellCalls)
-	}
-}
-
 func TestResolveTargetEmptySpecReturnsWorkspace(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{ShellCalls: &[]string{}}
@@ -356,8 +327,9 @@ func TestResolveTargetReusesExistingWorktree(t *testing.T) {
 	provider := mustWorktreeProvider(t)
 	sb := &msbtest.MockSandbox{
 		ShellOut: map[string]msb.ShellResult{
-			provider.WorktreeListCmd(agent.WorktreeProject{}): msbtest.NewTestResult(true, 0,
-				`["/home/dev/.local/share/opencode/worktree/abc/bugfix-exit-zero"]`, "", nil),
+			provider.WorktreeResolveCmd(mounts.WorkspaceMountPath): worktreeResolveResult(),
+			provider.WorktreeListCmd(testWorktreeProject): msbtest.NewTestResult(true, 0,
+				`[{"directory":"/home/dev/.local/share/opencode/worktree/abc/bugfix-exit-zero"}]`, "", nil),
 		},
 		ShellCalls: &[]string{},
 	}
@@ -387,8 +359,9 @@ func TestResolveTargetReuseWarnsIgnoredBase(t *testing.T) {
 	provider := mustWorktreeProvider(t)
 	sb := &msbtest.MockSandbox{
 		ShellOut: map[string]msb.ShellResult{
-			provider.WorktreeListCmd(agent.WorktreeProject{}): msbtest.NewTestResult(true, 0,
-				`["/home/dev/.local/share/opencode/worktree/abc/foo"]`, "", nil),
+			provider.WorktreeResolveCmd(mounts.WorkspaceMountPath): worktreeResolveResult(),
+			provider.WorktreeListCmd(testWorktreeProject): msbtest.NewTestResult(true, 0,
+				`[{"directory":"/home/dev/.local/share/opencode/worktree/abc/foo"}]`, "", nil),
 		},
 		ShellCalls: &[]string{},
 	}
@@ -437,8 +410,9 @@ func TestResolveTargetReuseIgnoresUnresolvableBase(t *testing.T) {
 	existing := "/home/dev/.local/share/opencode/worktree/abc/foo"
 	sb := &msbtest.MockSandbox{
 		ShellOut: map[string]msb.ShellResult{
-			provider.WorktreeListCmd(agent.WorktreeProject{}): msbtest.NewTestResult(true, 0,
-				`["`+existing+`"]`, "", nil),
+			provider.WorktreeResolveCmd(mounts.WorkspaceMountPath): worktreeResolveResult(),
+			provider.WorktreeListCmd(testWorktreeProject): msbtest.NewTestResult(true, 0,
+				`[{"directory":"`+existing+`"}]`, "", nil),
 		},
 		ShellCalls: &[]string{},
 	}
@@ -478,8 +452,9 @@ func TestResolveTargetCreatesWithoutBase(t *testing.T) {
 	provider := mustWorktreeProvider(t)
 	sb := &msbtest.MockSandbox{
 		ShellOut: map[string]msb.ShellResult{
-			provider.WorktreeListCmd(agent.WorktreeProject{}): msbtest.NewTestResult(true, 0, `[]`, "", nil),
-			provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feat-x"}, agent.WorktreeProject{}): msbtest.NewTestResult(
+			provider.WorktreeResolveCmd(mounts.WorkspaceMountPath): worktreeResolveResult(),
+			provider.WorktreeListCmd(testWorktreeProject):          msbtest.NewTestResult(true, 0, `[]`, "", nil),
+			provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject): msbtest.NewTestResult(
 				true,
 				0,
 				`{"directory":"/workspace/worktrees/feat-x"}`,
@@ -516,10 +491,11 @@ func TestResolveTargetCreatesWithBaseValidatesAndSendsStartCommand(t *testing.T)
 
 	ui := &termiotest.Mock{}
 	provider := mustWorktreeProvider(t)
-	createCmd := provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feat-x", Base: "main"}, agent.WorktreeProject{})
+	createCmd := provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feat-x", Base: "main"}, testWorktreeProject)
 	sb := &msbtest.MockSandbox{
 		ShellOut: map[string]msb.ShellResult{
-			provider.WorktreeListCmd(agent.WorktreeProject{}): msbtest.NewTestResult(true, 0, `[]`, "", nil),
+			provider.WorktreeResolveCmd(mounts.WorkspaceMountPath): worktreeResolveResult(),
+			provider.WorktreeListCmd(testWorktreeProject):          msbtest.NewTestResult(true, 0, `[]`, "", nil),
 			createCmd: msbtest.NewTestResult(
 				true,
 				0,
@@ -549,13 +525,13 @@ func TestResolveTargetCreatesWithBaseValidatesAndSendsStartCommand(t *testing.T)
 	}
 	found := false
 	for _, call := range *sb.ShellCalls {
-		if strings.Contains(call, `git reset --hard main`) {
+		if strings.Contains(call, `"branch":"main"`) {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Errorf("expected create body to carry startCommand reset; got: %v", *sb.ShellCalls)
+		t.Errorf("expected create body to carry the branch; got: %v", *sb.ShellCalls)
 	}
 }
 
@@ -566,10 +542,11 @@ func TestResolveTargetCreateFailsOnUnresolvableBase(t *testing.T) {
 
 	ui := &termiotest.Mock{}
 	provider := mustWorktreeProvider(t)
-	createCmd := provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feat-x", Base: "nope"}, agent.WorktreeProject{})
+	createCmd := provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feat-x", Base: "nope"}, testWorktreeProject)
 	sb := &msbtest.MockSandbox{
 		ShellOut: map[string]msb.ShellResult{
-			provider.WorktreeListCmd(agent.WorktreeProject{}): msbtest.NewTestResult(true, 0, `[]`, "", nil),
+			provider.WorktreeResolveCmd(mounts.WorkspaceMountPath): worktreeResolveResult(),
+			provider.WorktreeListCmd(testWorktreeProject):          msbtest.NewTestResult(true, 0, `[]`, "", nil),
 			createCmd: msbtest.NewTestResult(
 				true,
 				0,
@@ -604,8 +581,9 @@ func TestResolveTargetCreateReportsWorktree(t *testing.T) {
 	provider := mustWorktreeProvider(t)
 	sb := &msbtest.MockSandbox{
 		ShellOut: map[string]msb.ShellResult{
-			provider.WorktreeListCmd(agent.WorktreeProject{}): msbtest.NewTestResult(true, 0, `[]`, "", nil),
-			provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feat-x"}, agent.WorktreeProject{}): msbtest.NewTestResult(
+			provider.WorktreeResolveCmd(mounts.WorkspaceMountPath): worktreeResolveResult(),
+			provider.WorktreeListCmd(testWorktreeProject):          msbtest.NewTestResult(true, 0, `[]`, "", nil),
+			provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject): msbtest.NewTestResult(
 				true,
 				0,
 				`{"directory":"/workspace/worktrees/feat-x"}`,
@@ -639,8 +617,9 @@ func TestResolveTargetReuseReportsWorktree(t *testing.T) {
 	dir := "/home/dev/.local/share/opencode/worktree/abc/feat-x"
 	sb := &msbtest.MockSandbox{
 		ShellOut: map[string]msb.ShellResult{
-			provider.WorktreeListCmd(agent.WorktreeProject{}): msbtest.NewTestResult(true, 0,
-				`["`+dir+`"]`, "", nil),
+			provider.WorktreeResolveCmd(mounts.WorkspaceMountPath): worktreeResolveResult(),
+			provider.WorktreeListCmd(testWorktreeProject): msbtest.NewTestResult(true, 0,
+				`[{"directory":"`+dir+`"}]`, "", nil),
 		},
 	}
 	if _, err := ResolveTarget(
@@ -732,40 +711,6 @@ func TestResolveTargetOpencode2ReuseDoesNotClaimDetachedHead(t *testing.T) {
 	}
 }
 
-// TestResolveTargetOpencodeDoesNotReportDetachedHead pins that v1 (which keeps a
-// branch) never claims a detached HEAD.
-func TestResolveTargetOpencodeDoesNotReportDetachedHead(t *testing.T) {
-	ui := &termiotest.Mock{}
-	provider := mustWorktreeProvider(t)
-	sb := &msbtest.MockSandbox{
-		ShellOut: map[string]msb.ShellResult{
-			provider.WorktreeListCmd(agent.WorktreeProject{}): msbtest.NewTestResult(true, 0, `[]`, "", nil),
-			provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feat-x"}, agent.WorktreeProject{}): msbtest.NewTestResult(
-				true,
-				0,
-				`{"directory":"/workspace/worktrees/feat-x"}`,
-				"",
-				nil,
-			),
-		},
-	}
-	if _, err := ResolveTarget(
-		context.Background(),
-		opencodeResolved(t),
-		sb,
-		options.WorktreeSpec{Name: "feat-x"},
-		mounts.WorkspaceMountPath,
-		ui,
-	); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	for _, msg := range append(append([]string{}, ui.InfoCalls...), ui.WarnCalls...) {
-		if strings.Contains(msg, "detached") {
-			t.Errorf("opencode v1 must not report a detached HEAD: %q", msg)
-		}
-	}
-}
-
 // TestResolveTargetWarnsHostGitSideEffectOnCreate pins that a fresh create
 // warns that the daemon's worktree registration is visible in the host git dir
 // (the bind-mounted checkout makes the daemon's `git worktree add` write a
@@ -775,13 +720,14 @@ func TestResolveTargetOpencodeDoesNotReportDetachedHead(t *testing.T) {
 // exists; reuse stays silent: a reused worktree registers nothing new.
 func TestResolveTargetWarnsHostGitSideEffectOnCreate(t *testing.T) {
 	provider := mustWorktreeProvider(t)
-	create := provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feat-x"}, agent.WorktreeProject{})
+	create := provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject)
 	existing := "/home/dev/.local/share/opencode/worktree/abc/feat-x"
 
 	t.Run("create warns", func(t *testing.T) {
 		ui := &termiotest.Mock{}
 		sb := &msbtest.MockSandbox{ShellOut: map[string]msb.ShellResult{
-			provider.WorktreeListCmd(agent.WorktreeProject{}): msbtest.NewTestResult(true, 0, `[]`, "", nil),
+			provider.WorktreeResolveCmd(mounts.WorkspaceMountPath): worktreeResolveResult(),
+			provider.WorktreeListCmd(testWorktreeProject):          msbtest.NewTestResult(true, 0, `[]`, "", nil),
 			create: msbtest.NewTestResult(true, 0, `{"directory":"/workspace/worktrees/feat-x"}`, "", nil),
 		}}
 		if _, err := ResolveTarget(
@@ -813,10 +759,11 @@ func TestResolveTargetWarnsHostGitSideEffectOnCreate(t *testing.T) {
 	t.Run("reuse stays silent", func(t *testing.T) {
 		ui := &termiotest.Mock{}
 		sb := &msbtest.MockSandbox{ShellOut: map[string]msb.ShellResult{
-			provider.WorktreeListCmd(agent.WorktreeProject{}): msbtest.NewTestResult(
+			provider.WorktreeResolveCmd(mounts.WorkspaceMountPath): worktreeResolveResult(),
+			provider.WorktreeListCmd(testWorktreeProject): msbtest.NewTestResult(
 				true,
 				0,
-				`["`+existing+`"]`,
+				`[{"directory":"`+existing+`"}]`,
 				"",
 				nil,
 			),
@@ -847,8 +794,9 @@ func TestResolveTargetWarnsOnRenamedWorktree(t *testing.T) {
 	provider := mustWorktreeProvider(t)
 	sb := &msbtest.MockSandbox{
 		ShellOut: map[string]msb.ShellResult{
-			provider.WorktreeListCmd(agent.WorktreeProject{}): msbtest.NewTestResult(true, 0, `[]`, "", nil),
-			provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feat-x"}, agent.WorktreeProject{}): msbtest.NewTestResult(
+			provider.WorktreeResolveCmd(mounts.WorkspaceMountPath): worktreeResolveResult(),
+			provider.WorktreeListCmd(testWorktreeProject):          msbtest.NewTestResult(true, 0, `[]`, "", nil),
+			provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject): msbtest.NewTestResult(
 				true,
 				0,
 				`{"directory":"/workspace/worktrees/feat-x-2"}`,
@@ -882,6 +830,14 @@ func assertVerboseContains(t *testing.T, calls []string, want string) {
 	if !slices.ContainsFunc(calls, func(call string) bool { return strings.Contains(call, want) }) {
 		t.Errorf("expected a verbose %q note; got %v", want, calls)
 	}
+}
+
+var testWorktreeProject = agent.WorktreeProject{ID: "abc", Canonical: "/repo"}
+
+const testWorktreeResolvePayload = `{"project":{"id":"abc","canonical":"/repo"}}`
+
+func worktreeResolveResult() msb.ShellResult {
+	return msbtest.NewTestResult(true, 0, testWorktreeResolvePayload, "", nil)
 }
 
 // mustWorktreeProvider returns the opencode profile's WorktreeProvider so tests
@@ -1285,11 +1241,17 @@ func TestResolveWorktreeProjectDoesNotRetryAPermanentFailure(t *testing.T) {
 
 // TestResolveWorktreeProjectSkipsAnAgentWithoutAResolveCommand pins that the v1
 // path, which has no resolve route, never shells out.
+type noResolveWorktreeProvider struct{ agent.WorktreeProvider }
+
+func (noResolveWorktreeProvider) WorktreeResolveCmd(string) string { return "" }
+
 func TestResolveWorktreeProjectSkipsAnAgentWithoutAResolveCommand(t *testing.T) {
 	sb := &sequencedResolveSandbox{}
 
 	project, err := resolveWorktreeProject(
-		context.Background(), sb, mustWorktreeProvider(t), mounts.WorkspaceMountPath,
+		context.Background(), sb,
+		noResolveWorktreeProvider{mustWorktreeProvider(t)},
+		mounts.WorkspaceMountPath,
 	)
 	if err != nil {
 		t.Fatalf("resolveWorktreeProject: %v", err)

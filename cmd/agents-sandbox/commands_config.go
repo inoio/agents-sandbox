@@ -247,7 +247,7 @@ func configAgentFor(c *cobra.Command, args []string) (agent.Agent, error) {
 	}
 	a, ok := agent.Lookup(name)
 	if !ok {
-		return nil, fmt.Errorf("unknown agent %q: must be one of %s", name, strings.Join(agent.AdvertisedNames(), ", "))
+		return nil, agent.SelectionError(name)
 	}
 	return a, nil
 }
@@ -473,8 +473,10 @@ func reviewLearnedSession(
 
 	//exhaustruct:ignore // the zero policy resolves to the default (public) profile
 	current := network.Policy{}
+	strictTransfer := false
 	if r != nil {
 		current = r.Config().NetworkFor(agentName).Effective()
+		strictTransfer = r.Config().Experimental.StrictConfigTransfer
 	}
 
 	//exhaustruct:ignore // ReadBack is filled by the analysis from the home volume
@@ -488,6 +490,8 @@ func reviewLearnedSession(
 		Baseline:     learn.ManifestFromState(record.Baseline),
 		Observation:  observation,
 		Current:      current,
+
+		StrictTransfer: strictTransfer,
 	}
 	summary, err := learnAnalyse(cmd.Context(), analysis, ui, options.ModeRun, nil)
 	if err != nil {
@@ -497,7 +501,7 @@ func reviewLearnedSession(
 	// A finding whose write failed is retryable against the recorded session, so
 	// keep the record and its capture for the next review instead of consuming
 	// the only copy of the observation.
-	if applyFailed(summary.Results) {
+	if learn.ApplyFailed(summary.Results) {
 		ui.Warnf(
 			"A finding could not be applied; keeping the learning session and its capture so the review can be retried.",
 		)
@@ -591,17 +595,6 @@ func printReview(ui termio.UI, summary learn.Summary) {
 	if len(summary.Results) == 0 && len(summary.Undetermined) == 0 {
 		ui.Infof("The learning session found nothing to review.")
 	}
-}
-
-// applyFailed reports whether any finding failed to write, the unexpected
-// execution-time failure a retry of the retained session can complete.
-func applyFailed(results []analyser.ApplyResult) bool {
-	for _, result := range results {
-		if result.Outcome == analyser.OutcomeFailed {
-			return true
-		}
-	}
-	return false
 }
 
 // buildConfigHardenCmd returns the config harden subcommand: it audits the

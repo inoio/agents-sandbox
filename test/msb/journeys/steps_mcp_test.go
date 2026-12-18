@@ -14,7 +14,6 @@ import (
 
 func TestStepLaunchMCPLoginBypassesOpenCodeAttachCommands(t *testing.T) {
 	for name, command := range map[string]string{
-		opencodeAgentName:  "opencode mcp auth 'journeys'",
 		opencode2AgentName: opencode2OnLoadedServer("opencode2 mcp auth 'journeys'"),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -89,16 +88,16 @@ func TestStepResetMCPCallsRequiresAServerAndASignIn(t *testing.T) {
 // claude-code's MCP server is declared in the project: the step writes the
 // project file and the approving settings snippet.
 func TestStepCallMCPServerHandlesMissingFactsAndSessions(t *testing.T) {
-	if err := StepCallMCPServer().Run(&Context{TB: t, Agent: opencodeAgentName, Harness: Harness{}}); err == nil ||
+	if err := StepCallMCPServer().Run(&Context{TB: t, Agent: opencode2AgentName, Harness: Harness{}}); err == nil ||
 		!strings.Contains(err.Error(), "declares no MCP facts") {
 		t.Errorf("no facts: err = %v, want the missing-facts error", err)
 	}
 	noPrompt := Harness{MCP: &MCPFacts{}}
-	if err := StepCallMCPServer().Run(&Context{TB: t, Agent: opencodeAgentName, Harness: noPrompt}); err != nil {
+	if err := StepCallMCPServer().Run(&Context{TB: t, Agent: opencode2AgentName, Harness: noPrompt}); err != nil {
 		t.Errorf("no call prompt: err = %v, want nil without a session", err)
 	}
 	withPrompt := Harness{MCP: &MCPFacts{CallPrompt: func(string) string { return "/mcp test" }}}
-	if err := StepCallMCPServer().Run(&Context{TB: t, Agent: opencodeAgentName, Harness: withPrompt}); err == nil {
+	if err := StepCallMCPServer().Run(&Context{TB: t, Agent: opencode2AgentName, Harness: withPrompt}); err == nil {
 		t.Error("a call prompt without an active session: got nil error")
 	}
 }

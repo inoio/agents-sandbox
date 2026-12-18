@@ -1,0 +1,79 @@
+package envsecret
+
+import (
+	"maps"
+	"slices"
+
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/termio"
+)
+
+// TransferDeclarations are the secrets the config scopes declare, resolved the
+// way the runtime resolves them, as the strict config transfer reads them.
+type TransferDeclarations struct {
+	// Hosts maps each declared name to its host scopes.
+	Hosts map[string][]string
+	// LiteralPlaceholders names the declarations whose placeholder is
+	// PlaceholderFor(name), the only ones a ${NAME} reference reaches.
+	LiteralPlaceholders map[string]bool
+	// ProjectOwned names the secrets the project's env.secret.yaml declares:
+	// it overrides any user-scope secret the seed writes.
+	ProjectOwned map[string]bool
+}
+
+// DeclaredForTransfer maps each secret the user scopes declare to its host
+// scopes, resolved the way the runtime resolves it: every scope's legacy
+// env.secret loads before every scope's env.secret.yaml, and a later one wins.
+// A winner from the project scope, one that allows any host, or one limited to
+// named header fields authorizes no reference, so its name is left out: which
+// header a provider sends its key in is not known to the transfer.
+func DeclaredForTransfer(paths configpaths.ConfigPaths, slug string) TransferDeclarations {
+	type declaration struct {
+		spec    SecretSpec
+		project bool
+		legacy  bool
+	}
+	effective := map[string]declaration{}
+	scopes := configpaths.ConfigScopes(paths, slug)
+	for _, legacy := range []bool{true, false} {
+		for _, scope := range scopes {
+			for name, spec := range scopeSecretSpecs(scope, legacy) {
+				effective[name] = declaration{
+					spec:    spec,
+					project: scope.Kind == configpaths.ScopeProject,
+					legacy:  legacy,
+				}
+			}
+		}
+	}
+	declared := TransferDeclarations{
+		Hosts: map[string][]string{}, LiteralPlaceholders: map[string]bool{}, ProjectOwned: map[string]bool{},
+	}
+	for _, name := range slices.Sorted(maps.Keys(effective)) {
+		winner := effective[name]
+		if winner.project {
+			// The seed writes the per-slug env.secret.yaml, which only the
+			// project's own env.secret.yaml outranks.
+			declared.ProjectOwned[name] = !winner.legacy
+			continue
+		}
+		if winner.spec.AllowAnyHostDangerous || len(winner.spec.HeaderFields) > 0 {
+			continue
+		}
+		declared.Hosts[name] = slices.DeleteFunc(append([]string{winner.spec.Host}, winner.spec.Hosts...),
+			func(host string) bool { return host == "" })
+		if winner.spec.Placeholder == PlaceholderFor(name) {
+			declared.LiteralPlaceholders[name] = true
+		}
+	}
+	return declared
+}
+
+// scopeSecretSpecs reads one scope's legacy or YAML secret declarations; an
+// unreadable or malformed file declares nothing, as at runtime.
+func scopeSecretSpecs(scope configpaths.ConfigScope, legacy bool) map[string]SecretSpec {
+	if legacy {
+		return ParseSecretSpecLegacy(scope.EnvSecretFile(), termio.DiscardLogger())
+	}
+	return ParseSecretSpecYAML(scope.EnvSecretYAMLFile(), termio.DiscardLogger())
+}

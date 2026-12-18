@@ -25,16 +25,19 @@ profile keeps working with a one-time warning before it is removed.
   rejected where the launcher parses it; a removed marker spelling warns as a near miss. The `stop` and `kill` commands
   are exempt, so an already-running VM can always be stopped or killed. They do not read the removed
   `OPENCODE_SANDBOX_AGENT`; pass `--agent <name>` (for example `agents-sandbox stop --agent pi`) to target the VM it
-  selected.
+  selected. The same exemption keeps `stop`/`kill --agent opencode` able to target an existing `opencode`-keyed VM after
+  the `opencode` profile's removal; profile-using commands reject `opencode` with an error naming `opencode2`, and the
+  opencode2 image provides an `opencode` command alias inside the sandbox.
 
 This list is the current register. It is also recorded in the `Deprecated` section of the
 [changelog](https://github.com/inoio/agents-sandbox/blob/main/CHANGELOG.md).
 
 | Deprecated form | Replacement | Eligible removal |
 |---|---|---|
-| `opencode` (v1) agent profile | `opencode2` | 0.9.0 |
 | `allow_any_host_dangerous` secret field | list `host`/`hosts` explicitly, then remove the field (`config harden` rewrites a per-slug or project secret that declares hosts; a generic-user-scope, hostless, or empty-valued secret is reported, as is a project secret whose custom `placeholder` an agent config already references — update that reference and remove the field by hand) | 0.10.0 |
 | `secrets.common.allow-placeholder-for` config key | none — every secret forwards its placeholder unchanged wherever the proxy does not substitute, so the key is a no-op | 0.10.0 |
+| `auto-stop-on-active-sessions` config key | none — every agent stops via `auto-stop-timeout` after the last client detaches; the key is a no-op | 0.10.0 |
+| `auto-stop-max-session-retries` config key | none — session quiescence was removed with the `opencode` profile, so the key is a no-op | 0.10.0 |
 
 The removal column is an **eligibility floor, not a promise**: a removed form only disappears in a minor release, never a
 patch.
@@ -50,7 +53,9 @@ commands began confirming by default in 0.6.0, with `--yes` as the escape.
 
 A user-facing flag, config key, environment variable, command, or agent profile is **never removed outright**: it is
 deprecated first. A change that drops one without a deprecation cycle is not accepted. A deprecated agent profile keeps
-working and warns until its removal release; [Agents]({% link configuration/agent.md %}) names the recommended profile.
+working and warns until its removal release; after removal its name fails with an error naming the replacement, while
+`stop`/`kill` keep targeting an existing VM by its legacy name. [Agents]({% link configuration/agent.md %}) names the
+recommended profile; the opencode2 image also provides the `opencode` in-sandbox command alias.
 
 ## Project Dockerfiles
 

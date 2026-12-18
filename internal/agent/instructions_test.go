@@ -20,7 +20,6 @@ func TestInstructionPaths(t *testing.T) {
 			"AGENTS.md", "AGENTS.MD", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.MD",
 			"SYSTEM.md", "APPEND_SYSTEM.md", "prompts/", "skills/",
 		},
-		"opencode":     opencodePaths,
 		"opencode2":    opencodePaths,
 		"qwen-code":    {"QWEN.md", "AGENTS.md", "commands/", "skills/", "agents/", "workflows/"},
 		"mistral-vibe": {"AGENTS.md", "agents/", "prompts/", "skills/"},

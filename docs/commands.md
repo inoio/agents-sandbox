@@ -71,10 +71,10 @@ password, are printed as `<credentials>`; fill them in again.
 | `--tmp-size`   | —     | `""`     | Size of `/tmp` tmpfs in the sandbox; unset defaults to `min(2G, memory/2)`. An invalid value, or one at least the memory limit, is rejected with an error. |
 | `--workspace-quota` | — | `16G` | Guest-write quota for the `/workspace` bind mount (e.g. `32G`), bounding writes on top of the host repo. Applied at VM creation; a change triggers recreation. An invalid value is rejected with an error. |
 | `--dry-run-vm` | —     | `false`  | Skip the VM lifecycle but prepare everything else. A project without a home volume gets none: creating it needs a VM, so the first run with a VM creates it. |
-| `--serve-only` | `-s`  | `false`  | Start the agent server published on host loopback at a dynamically allocated host port (no in-VM TUI); press `Ctrl-D` to exit, or send `SIGINT`/`SIGTERM` when stdin is not a terminal. The printed `http://127.0.0.1:<port>` URL is authoritative — use it (rather than assuming a fixed port) to connect from clients like Opencode Desktop. Set `OPENCODE_SERVER_PASSWORD` for basic auth (opencode); opencode2's server requires the baked credential `opencode:opencode` (username:password). |
+| `--serve-only` | `-s`  | `false`  | Start the agent server published on host loopback at a dynamically allocated host port (no in-VM TUI); press `Ctrl-D` to exit, or send `SIGINT`/`SIGTERM` when stdin is not a terminal. The printed `http://127.0.0.1:<port>` URL is authoritative — use it (rather than assuming a fixed port) to connect from clients like Opencode Desktop. opencode2's server requires the baked credential `opencode:opencode` (username:password). |
 | `--port` | `-p` | `[]` | Publish a VM port on the host loopback: `<port>` or `<host>:<guest>` (TCP only, e.g. `3000` or `8080:3000`); comma-separated or repeated. Opt-in — no ports are published by default. Applied at VM creation; a change triggers recreation. Also settable via the `ports:` config key and `AGENTS_SANDBOX_PORTS`. See [Networking]({% link configuration/networking.md %}#published-ports). |
-| `--agent`      | —     | `opencode2` | Coding-agent profile to run: `opencode2` (default), `opencode`, `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents).                                                      |
-| `--notify`     | —     | `off`     | Notify on session status: `on`, `off`, `desktop`, or `audio` (both `--notify <mode>` and `--notify=<mode>` work; bare `--notify` = `on`). Overridable via `AGENTS_SANDBOX_NOTIFY`. Only applies to the `opencode` and `opencode2` agents (the only agents with a session event stream). |
+| `--agent`      | —     | `opencode2` | Coding-agent profile to run: `opencode2` (default), `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents).                                                      |
+| `--notify`     | —     | `off`     | Notify on session status: `on`, `off`, `desktop`, or `audio` (both `--notify <mode>` and `--notify=<mode>` work; bare `--notify` = `on`). Overridable via `AGENTS_SANDBOX_NOTIFY`. Only applies to the `opencode2` agent (the only agent with a session event stream). |
 | `--open-links` | —    | `true`   | Open links from the VM (`xdg-open`) in the host's browser; `--open-links false` or `--open-links=false` turns it off. Overridable via `AGENTS_SANDBOX_OPEN_LINKS`. See [Opening links]({% link configuration/opening-links.md %}). |
 | `--nested-virt` | —   | `false`  | Enable nested virtualization (guest KVM), so the VM can run its own VMs — for example a microsandbox inside the sandbox. Off by default. Applied at VM creation; on each boot the launcher attempts to open the guest KVM device to the sandbox user, warning and continuing if it cannot, and a change to the setting on an existing VM — enabling or disabling — triggers a recreation (deferred when another client is attached; applied with a warning when alone); if the runtime cannot report the live setting, a change may go undetected; to be certain, set `nested-virt` to the value you want and make `AGENTS_SANDBOX_NESTED_VIRT` agree — the environment variable overrides the config key, so unset it or set it to the same value — then `agents-sandbox stop --force` and re-run `agents-sandbox run`, passing `--agent <name>` to both if you did not start with the configured or default agent. Requires host nesting support (Linux x86-64 or Apple Silicon macOS). Also settable via the `nested-virt` config key and `AGENTS_SANDBOX_NESTED_VIRT`. |
 | `--docker`     | —     | `false`  | Bake the Docker engine and its bundled buildx plugin into the runner image; overrides the project Dockerfile's declaration in both directions                                                               |
@@ -123,7 +123,7 @@ agents-sandbox build --agent-version 0.5.0  # pin a specific agent version
 |----------------------|-------|----------|-----------------------------------------------------------------|
 | `--rebuild`          | `-r`  | `false`  | Force a clean rebuild that pulls the latest base image          |
 | `--dry-run`          | `-n`  | `false`  | Dry run without building or installing the microsandbox runtime |
-| `--agent`            | —     | `opencode2` | Coding-agent profile to build: `opencode2` (default), `opencode`, `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents). Without it, the configured `agent` (or `AGENTS_SANDBOX_AGENT`). |
+| `--agent`            | —     | `opencode2` | Coding-agent profile to build: `opencode2` (default), `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents). Without it, the configured `agent` (or `AGENTS_SANDBOX_AGENT`). |
 | `--agent-version`    | —     | `""`     | Pin the version agents-sandbox installs into the image (default: latest). Ignored for a user-provided agent |
 | `--docker`           | —     | `false`  | Bake the Docker engine and its bundled buildx plugin into the runner image; overrides the project Dockerfile's declaration in both directions |
 | `--docker-compose`   | —     | `false`  | Bake the Docker Compose CLI plugin into the runner image; implies Docker and overrides the project Dockerfile's Compose marker in both directions. Explicit true overrides explicit `--docker=false`. Diverging sources warn with the resolved state. |
@@ -146,7 +146,7 @@ agents-sandbox build dockerfile --agent claude-code
 
 | Flag              | Short | Default    | Purpose                                                     |
 |-------------------|-------|------------|-------------------------------------------------------------|
-| `--agent`         | —     | `opencode2` | Coding-agent profile to build: `opencode2`, `opencode`, `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents). Without it, the configured `agent` (or `AGENTS_SANDBOX_AGENT`). |
+| `--agent`         | —     | `opencode2` | Coding-agent profile to build: `opencode2`, `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents). Without it, the configured `agent` (or `AGENTS_SANDBOX_AGENT`). |
 | `--agent-version` | —     | `""`       | Pin the agent version rendered into the preview (default: no pinned default) |
 | `--docker`        | —     | `false`    | Bake the Docker engine and its bundled buildx plugin into the runner image; overrides the project Dockerfile's declaration in both directions |
 | `--docker-compose` | —    | `false`    | Bake the Docker Compose CLI plugin into the runner image; implies Docker and overrides the project Dockerfile's Compose marker in both directions. Diverging sources warn with the resolved state. |
@@ -318,7 +318,7 @@ A forced purge waits at most 30 seconds for a project sandbox to shut down.
 ```console
 agents-sandbox prune --purge                                # purge the current checkout
 agents-sandbox prune --purge myproj-1mjusbm3wikhb0          # whole project
-agents-sandbox prune --purge myproj-1mjusbm3wikhb0-opencode # one agent key
+agents-sandbox prune --purge myproj-1mjusbm3wikhb0-opencode2 # one agent key
 agents-sandbox prune --purge --dry-run                      # preview the plan
 agents-sandbox prune --purge --yes                          # skip the confirmation
 agents-sandbox prune --purge --force                        # stop a running sandbox first
@@ -539,7 +539,7 @@ agents-sandbox cfg
 Show the merged snippet config, the verbatim config-dir mirror files, and the host files drop-in-provisioned into the VM for an agent (default: the configured agent, `opencode2`).
 
 ```console
-agents-sandbox config agent opencode
+agents-sandbox config agent opencode2
 agents-sandbox config agent --agent pi
 ```
 
@@ -547,7 +547,7 @@ agents-sandbox config agent --agent pi
 
 | Flag       | Short | Default    | Purpose                                                                 |
 |------------|-------|------------|-------------------------------------------------------------------------|
-| `--agent`  | —     | `opencode2` | Coding-agent profile to inspect: `opencode2` (default), `opencode`, `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents). |
+| `--agent`  | —     | `opencode2` | Coding-agent profile to inspect: `opencode2` (default), `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents). |
 
 The agent is resolved from the `--agent` flag, then the positional `[name]`, then the configured agent, then `opencode2`. Passing both `--agent` and a positional `[name]` (conflicting values) returns an "ambiguous" error.
 
@@ -561,7 +561,7 @@ config dirs (primary):
   project: "/work/repo/.agents-sandbox/opencode2"
 ```
 
-One `user:` line is printed per user scope in precedence order — the generic user dir, then the per-slug user dir — and the project dir follows last. A dir that does not exist is marked `(missing)`, e.g. `user: "/home/me/.config/agents-sandbox/opencode2" (missing)`. The header label is `primary` when the agent's own namespace is used, or `legacy fallback "<namespace>"` when the agent is reading a shared legacy namespace (see [agent configuration]({% link configuration/agent.md %})). These are host launcher-config dirs; the guest agent config path is always `~/.config/opencode` regardless.
+One `user:` line is printed per user scope in precedence order — the generic user dir, then the per-slug user dir — and the project dir follows last. A dir that does not exist is marked `(missing)`, e.g. `user: "/home/me/.config/agents-sandbox/opencode2" (missing)`. The header label is `primary` when the agent's own namespace is used, or `legacy fallback "<namespace>"` when the agent is reading its legacy namespace (see [agent configuration]({% link configuration/agent.md %})). These are host launcher-config dirs; the guest agent config path is always `~/.config/opencode` regardless.
 
 Each host file is listed as `merged` (its VM path is the main config path, reconciled with the agent's own settings, or one of its removed siblings) or `not merged` (copied verbatim). Verbatim mirror files are listed as their host source path → VM path.
 
@@ -574,7 +574,7 @@ a machine that runs the agent directly, or another host-side tool that needs the
 
 ```console
 agents-sandbox config provision --target /home/dev
-agents-sandbox config provision opencode --target ./staging
+agents-sandbox config provision opencode2 --target ./staging
 ```
 
 **Flags:**
@@ -756,7 +756,7 @@ entrypoint, working dir, user, labels, stop signal), and every layer (diff ID,
 blob digest, media type, compressed and erofs sizes).
 
 ```console
-agents-sandbox image inspect myproj-1mjusbm3wikhb0:opencode-latest
+agents-sandbox image inspect myproj-1mjusbm3wikhb0:opencode2-latest
 agents-sandbox image inspect <ref> --format json   # structured output
 agents-sandbox image inspect <ref> --quiet         # reference only
 ```
@@ -783,7 +783,7 @@ confirmation unless the global `--yes` is set; non-interactively, `--yes` is
 required.
 
 ```console
-agents-sandbox image remove myproj-1mjusbm3wikhb0:opencode-latest
+agents-sandbox image remove myproj-1mjusbm3wikhb0:opencode2-latest
 agents-sandbox image remove <ref>... --force   # remove even when still in use
 ```
 
@@ -814,7 +814,7 @@ agents-sandbox sandbox list
 agents-sandbox sandbox shell
 agents-sandbox sandbox stop
 agents-sandbox sandbox kill
-agents-sandbox sandbox inspect myproj-aBc1234D-opencode
+agents-sandbox sandbox inspect myproj-aBc1234D-opencode2
 ```
 
 **Aliases:** `sb`
@@ -826,7 +826,7 @@ backend kind, creation and update times, labels, mounts (guest path, kind, and
 source), and resources (memory and CPUs).
 
 ```console
-agents-sandbox sandbox inspect myproj-aBc1234D-opencode
+agents-sandbox sandbox inspect myproj-aBc1234D-opencode2
 agents-sandbox sandbox inspect <name> --format json   # structured output
 agents-sandbox sandbox inspect <name> --quiet         # name only
 ```
@@ -866,7 +866,7 @@ home volumes, runner images, and sandboxes are removed. A running sandbox fails
 fast unless `--force` stops it first.
 
 ```console
-agents-sandbox sandbox remove myproj-aBc1234D-opencode
+agents-sandbox sandbox remove myproj-aBc1234D-opencode2
 agents-sandbox sandbox remove <name> --force                 # stop a running VM first
 agents-sandbox sandbox remove <task-name> --force            # reclaim a leftover task sandbox
 agents-sandbox sandbox remove --purge                        # purge the current checkout
@@ -1022,7 +1022,7 @@ Show the full detail of a home volume: its name, kind, host path, quota, used
 bytes, capacity, disk format, disk fstype, labels, and creation time.
 
 ```console
-agents-sandbox volume inspect myproj-aBc1234D-opencode-20260812T123456
+agents-sandbox volume inspect myproj-aBc1234D-opencode2-20260812T123456
 agents-sandbox volume inspect <name> --format json   # structured output
 agents-sandbox volume inspect <name> --quiet         # name only
 ```
@@ -1117,7 +1117,7 @@ non-interactively, `--yes` is required. The next run of an affected project then
 starts a fresh home.
 
 ```console
-agents-sandbox volume remove myproj-aBc1234D-opencode-20260812T123456
+agents-sandbox volume remove myproj-aBc1234D-opencode2-20260812T123456
 ```
 
 - **Args:** one or more `volume-name`

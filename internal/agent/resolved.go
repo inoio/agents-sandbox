@@ -21,7 +21,6 @@ type Resolved struct {
 	Provisioner      Provisioner
 	Attach           AttachRunner
 	EventStream      EventStreamProvider
-	SessionStatus    SessionStatusProvider
 	Resume           SessionResumer
 }
 
@@ -43,7 +42,6 @@ func Resolve(a Agent) Resolved {
 	r.Provisioner, _ = AsProvisioner(a)
 	r.Attach, _ = AsAttachRunner(a)
 	r.EventStream, _ = AsEventStreamProvider(a)
-	r.SessionStatus, _ = AsSessionStatusProvider(a)
 	r.Resume, _ = AsSessionResumer(a)
 	return r
 }

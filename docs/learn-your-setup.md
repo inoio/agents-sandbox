@@ -54,8 +54,8 @@ automatic transfer does not. When the copy replaces a credential at its location
 document: member and element order survive, but comments and the original formatting do not.
 
 With `experimental.strict-config-transfer` set to `true` (off by default), the opencode2 copy follows a reviewed
-transfer policy (checked against opencode2 v2.2.5). The setting covers the first-run copy only: configuration saved
-after a learning session still uses the default copy, and every other agent uses it in both cases. `opencode.json` and
+transfer policy (checked against opencode2 v2.2.5). The setting covers the first-run copy and the configuration saved
+after a learning session; every other agent uses the default copy in both cases. `opencode.json` and
 `opencode.jsonc` are copied together or not at all, and `config.json` is checked but never copied; the report names it
 as skipped. Any other `opencode*` file is reported and not copied.
 
@@ -114,7 +114,7 @@ When you exit, agents-sandbox reports what it learned and offers three choices:
 | Choice | What it does |
 | --- | --- |
 | Review and save | Ask about each proposed change in turn |
-| Save all | Write every proposed change without asking, except a key whose host was learned from the session, which is still asked |
+| Save all | Write every proposed change without asking, except a key whose host was learned from the session, or an agent config change that adds a provider, an API key, or a model target, which are still asked |
 | Not now | Write nothing |
 
 If the proxy cannot complete a TLS handshake, the report names the host or IP when it can identify the tunnel. This
@@ -158,6 +158,25 @@ so every clone of it shares the same settings. It proposes:
   stays in the sandbox. That last case covers a duplicate key, trailing data, a second YAML document, and JSON5-only
   syntax; ordinary config loading still accepts JSON5. A JSON or YAML copy is re-serialized when its credential is
   replaced: member and element order survive, comments do not.
+
+  With `experimental.strict-config-transfer` on, opencode2's config is compared with what agents-sandbox provisioned
+  when the session started, and only the settings the session added or changed in opencode2's `opencode.jsonc` are
+  saved, into the per-slug `opencode.jsonc`. A setting an earlier session left in the sandbox home and that was not
+  saved then counts as a change too. The file's other settings stay, but it is rewritten: comments and
+  formatting are not kept. If you have no such config yet and the session started from your host's own opencode2
+  config, the saved file holds that whole config as the session left it, so a setting the session removed is not in it.
+
+  Nothing is saved if the session changed a setting the policy holds fixed, such as a permission rule, an MCP server,
+  or a provider's `baseURL` or `apiKey`, if the same setting appears in two of opencode2's config files, if your
+  opencode2 config is still in the legacy `opencode` directory, or if another per-slug `opencode*` file merges after
+  `opencode.jsonc`. A change that adds a provider, an API key, or a model switched to a provider you had not
+  configured is asked about before it is saved, even under Save all: one question names each of them. A setting your project's agent config sets is left out, because the project
+  config overrides it, and so is a change in opencode2's other config files, such as `opencode.json`. Otherwise a
+  setting the session removed is not removed from your config, but a list is saved as one value, so a list the
+  session shortened is saved shorter. If agents-sandbox could not record the starting point, or a later start of
+  the agent (with or without learn mode, or `agents-sandbox shell`) provisioned different agent config before the
+  session's changes were saved, it saves nothing and asks you to start the agent again with learn mode; that start
+  warns when it happens.
 
 It never removes a setting you wrote or adds an unobserved destination other than a sign-in's renewal host your policy
 already lets through: the proposed allow set is your current set plus destinations with a successful response or a

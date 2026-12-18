@@ -338,8 +338,8 @@ Shapes: `docs/recipes/connect-desktop.md`, `docs/commands.md` (`run`).
 
 - [ ] **Step 1: Extra is authoritative.** `asb -s`; capture the printed `http://127.0.0.1:<port>`. Expected: the URL is
   printed and reachable.
-- [ ] **Step 2: Basic auth.** With `OPENCODE_SERVER_PASSWORD` set (opencode), `curl` without credentials is rejected;
-  with them it succeeds. For opencode2, the baked `opencode:opencode` credential works.
+- [ ] **Step 2: Basic auth.** opencode2's baked `opencode:opencode` credential is required; `curl` without
+  credentials is rejected and with them it succeeds.
 - [ ] **Step 3: Exit.** `Ctrl-D` in a tty exits; when stdin is not a tty, `SIGINT`/`SIGTERM` exits. Expected: clean exit.
 - [ ] **Step 4: Findings.**
 
@@ -442,7 +442,7 @@ Shapes: `docs/configuration/opening-links.md`, `docs/configuration/notifications
 
 - [ ] **Step 1: Open links.** With `--open-links` (default), open a URL from the VM (xdg-open) and confirm the host
   opener channel handles it; `--open-links=false` disables it.
-- [ ] **Step 2: Notify.** `--notify on|off|desktop|audio` with an opencode/opencode2 session; confirm the event fires
+- [ ] **Step 2: Notify.** `--notify on|off|desktop|audio` with an opencode2 session; confirm the event fires
   (on-input/on-done/on-error) and is suppressed when off. Other agents ignore it.
 - [ ] **Step 3: Home provisioning + hook.** A `home:` entry with `hook: startup` runs on VM start only (not on attach),
   interactively when the launcher's stdin and stdout are both terminals (never under `--serve-only`), as `dev` or
@@ -457,7 +457,7 @@ Shapes: `docs/configuration/opening-links.md`, `docs/configuration/notifications
 
 The exploratory twin of the spine's `make test-msb-journeys` run (Task 0 Step 4): hand-drive the first-run menu and the
 learn exit prompt, where wording and legibility carry signal the automated tier cannot assert, and confirm the learned
-scope by hand. v1 covers opencode2. Shapes: `docs/get-started.md`, `docs/configuration/agent.md`,
+scope by hand. This covers opencode2. Shapes: `docs/get-started.md`, `docs/configuration/agent.md`,
 `docs/configuration/secrets.md`.
 
 Enter this journey's environment (`eval "$(bash scripts/surface-sweep.sh env learnmode)"`, then

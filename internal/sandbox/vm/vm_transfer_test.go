@@ -44,7 +44,7 @@ func TestCopyProjectFileHostToVMCreatesNestedGuestParent(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 
 	result, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-		CopyHostToVM, "/host/patch.diff", "/workspace/sub/patch.diff", &ui, "opencode")
+		CopyHostToVM, "/host/patch.diff", "/workspace/sub/patch.diff", &ui, "opencode2")
 	if err != nil {
 		t.Fatalf("CopyProjectFile() error = %v", err)
 	}
@@ -80,7 +80,7 @@ func TestCopyProjectFileRefusesWorkspaceSelfCopy(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 
 	_, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-		CopyHostToVM, source, "/workspace/big.bin", &ui, "opencode")
+		CopyHostToVM, source, "/workspace/big.bin", &ui, "opencode2")
 	if err == nil || !strings.Contains(err.Error(), "would overwrite its own source") {
 		t.Fatalf("error = %v, want a self-copy refusal naming the overwrite", err)
 	}
@@ -115,7 +115,7 @@ func TestCopyProjectFileAllowsWorkspaceDestinationThatIsNotTheSource(t *testing.
 	ui := termiotest.NewTestMock(t)
 
 	if _, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-		CopyHostToVM, source, "/workspace/other.diff", &ui, "opencode"); err != nil {
+		CopyHostToVM, source, "/workspace/other.diff", &ui, "opencode2"); err != nil {
 		t.Fatalf("CopyProjectFile() error = %v", err)
 	}
 	want := msbtest.MockCopyCall{Source: source, Destination: "/workspace/other.diff"}
@@ -144,7 +144,7 @@ func TestCopyProjectFileAllowsExistingDistinctWorkspaceDestination(t *testing.T)
 	ui := termiotest.NewTestMock(t)
 
 	if _, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-		CopyHostToVM, source, "/workspace/dst.diff", &ui, "opencode"); err != nil {
+		CopyHostToVM, source, "/workspace/dst.diff", &ui, "opencode2"); err != nil {
 		t.Fatalf("CopyProjectFile() error = %v", err)
 	}
 	want := msbtest.MockCopyCall{Source: source, Destination: "/workspace/dst.diff"}
@@ -204,7 +204,7 @@ func TestCopyProjectFileRefusesConfiguredBindSelfCopy(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 
 	_, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-		CopyHostToVM, source, "/data/big.bin", &ui, "opencode")
+		CopyHostToVM, source, "/data/big.bin", &ui, "opencode2")
 	if err == nil || !strings.Contains(err.Error(), "would overwrite its own source") {
 		t.Fatalf("error = %v, want a self-copy refusal through the configured bind", err)
 	}
@@ -237,7 +237,7 @@ func TestCopyProjectFileAllowsReadonlyBindSelfCopy(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 
 	if _, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-		CopyHostToVM, source, "/data/big.bin", &ui, "opencode"); err != nil {
+		CopyHostToVM, source, "/data/big.bin", &ui, "opencode2"); err != nil {
 		t.Fatalf("CopyProjectFile() error = %v, want a readonly bind to be excluded", err)
 	}
 	if len(fs.CopiedFromHost) != 1 {
@@ -263,7 +263,7 @@ func TestCopyProjectFileIgnoresNonHostBackedMounts(t *testing.T) {
 			ui := termiotest.NewTestMock(t)
 
 			if _, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-				CopyHostToVM, "/host/big.bin", "/data/big.bin", &ui, "opencode"); err != nil {
+				CopyHostToVM, "/host/big.bin", "/data/big.bin", &ui, "opencode2"); err != nil {
 				t.Fatalf("CopyProjectFile() error = %v, want the mount ignored", err)
 			}
 			if len(fs.CopiedFromHost) != 1 {
@@ -293,7 +293,7 @@ func TestCopyProjectFileWorkspaceGuardSurvivesMountReadError(t *testing.T) {
 		ui := termiotest.NewTestMock(t)
 
 		_, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-			CopyHostToVM, source, "/workspace/big.bin", &ui, "opencode")
+			CopyHostToVM, source, "/workspace/big.bin", &ui, "opencode2")
 		if err == nil || !strings.Contains(err.Error(), "would overwrite its own source") {
 			t.Fatalf("error = %v, want the static /workspace mapping to still refuse", err)
 		}
@@ -318,7 +318,7 @@ func TestCopyProjectFileWorkspaceGuardSurvivesMountReadError(t *testing.T) {
 		ui := termiotest.NewTestMock(t)
 
 		if _, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-			CopyHostToVM, source, "/workspace/other.diff", &ui, "opencode"); err != nil {
+			CopyHostToVM, source, "/workspace/other.diff", &ui, "opencode2"); err != nil {
 			t.Fatalf("CopyProjectFile() error = %v", err)
 		}
 		if len(fs.CopiedFromHost) != 1 {
@@ -336,7 +336,7 @@ func TestCopyProjectFileVMToHostCopiesWithoutMkdir(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 
 	if _, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-		CopyVMToHost, "/host/out.diff", "/workspace/out.diff", &ui, "opencode"); err != nil {
+		CopyVMToHost, "/host/out.diff", "/workspace/out.diff", &ui, "opencode2"); err != nil {
 		t.Fatalf("CopyProjectFile() error = %v", err)
 	}
 	want := msbtest.MockCopyCall{Source: "/workspace/out.diff", Destination: "/host/out.diff"}
@@ -364,7 +364,7 @@ func TestCopyProjectFileRequiresARunningVM(t *testing.T) {
 			ui := termiotest.NewTestMock(t)
 
 			_, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-				CopyHostToVM, "/host/patch.diff", "/workspace/patch.diff", &ui, "opencode")
+				CopyHostToVM, "/host/patch.diff", "/workspace/patch.diff", &ui, "opencode2")
 			if err == nil || !strings.Contains(err.Error(), "not running") {
 				t.Fatalf("error = %v, want a not-running refusal naming how to start", err)
 			}
@@ -383,7 +383,7 @@ func TestCopyProjectFileNoProjectVM(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 
 	_, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-		CopyHostToVM, "/host/patch.diff", "/workspace/patch.diff", &ui, "opencode")
+		CopyHostToVM, "/host/patch.diff", "/workspace/patch.diff", &ui, "opencode2")
 	if err == nil || !strings.Contains(err.Error(), "no project VM") {
 		t.Fatalf("error = %v, want a no-project-VM refusal", err)
 	}
@@ -400,7 +400,7 @@ func TestCopyProjectFilePropagatesCopyError(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 
 	_, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-		CopyHostToVM, "/host/patch.diff", "/workspace/patch.diff", &ui, "opencode")
+		CopyHostToVM, "/host/patch.diff", "/workspace/patch.diff", &ui, "opencode2")
 	if !errors.Is(err, cause) {
 		t.Fatalf("error = %v, want the copy failure %v", err, cause)
 	}
@@ -417,13 +417,22 @@ func TestCopyProjectFileRejectsAnUnknownAgent(t *testing.T) {
 	}
 }
 
+func TestCopyProjectFileRejectsRemovedOpencode(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	_, err := CopyProjectFile(context.Background(), configpaths.Get(), &msbtest.MockMsbClient{},
+		CopyHostToVM, "/host/a", "/workspace/a", &ui, "opencode")
+	if err == nil || !strings.Contains(err.Error(), `agent "opencode" was removed in 0.9.0; use "opencode2" instead`) {
+		t.Fatalf("error = %v, want removed-profile error", err)
+	}
+}
+
 // TestCopyProjectFileErrorsWhenIdentityUnresolvable pins that a cwd whose git dir
 // cannot be resolved aborts before the legacy identity adoption could act on it.
 func TestCopyProjectFileErrorsWhenIdentityUnresolvable(t *testing.T) {
 	t.Chdir(unresolvableIdentityDir(t))
 	ui := termiotest.NewTestMock(t)
 	_, err := CopyProjectFile(context.Background(), configpaths.Get(), &msbtest.MockMsbClient{},
-		CopyHostToVM, "/host/a", "/workspace/a", &ui, "opencode")
+		CopyHostToVM, "/host/a", "/workspace/a", &ui, "opencode2")
 	if err == nil {
 		t.Fatal("succeeded with an unresolvable identity, want an error")
 	}
@@ -443,7 +452,7 @@ func TestCopyProjectFileAdoptionFailureFailsClosed(t *testing.T) {
 		t.Fatalf("fixture must have distinct repo and checkout slugs")
 	}
 
-	legacyDir := state.KeyDir(state.Key{Slug: identity.RepoSlug, Agent: "opencode"})
+	legacyDir := state.KeyDir(state.Key{Slug: identity.RepoSlug, Agent: "opencode2"})
 	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
 		t.Fatalf("create legacy state dir: %v", err)
 	}
@@ -451,7 +460,7 @@ func TestCopyProjectFileAdoptionFailureFailsClosed(t *testing.T) {
 
 	ui := termiotest.NewTestMock(t)
 	_, err := CopyProjectFile(context.Background(), configpaths.Get(), &msbtest.MockMsbClient{},
-		CopyHostToVM, "/host/a", "/workspace/a", &ui, "opencode")
+		CopyHostToVM, "/host/a", "/workspace/a", &ui, "opencode2")
 	if err == nil || !strings.Contains(err.Error(), "check for a pending legacy identity") {
 		t.Fatalf("error = %v, want the fail-closed predicate error", err)
 	}
@@ -470,7 +479,7 @@ func TestCopyProjectFilePropagatesVMLookupError(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 
 	_, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-		CopyHostToVM, "/host/a", "/workspace/a", &ui, "opencode")
+		CopyHostToVM, "/host/a", "/workspace/a", &ui, "opencode2")
 	if !errors.Is(err, cause) {
 		t.Fatalf("error = %v, want the lookup failure %v", err, cause)
 	}
@@ -488,7 +497,7 @@ func TestCopyProjectFilePropagatesConnectError(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 
 	_, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-		CopyHostToVM, "/host/a", "/workspace/a", &ui, "opencode")
+		CopyHostToVM, "/host/a", "/workspace/a", &ui, "opencode2")
 	if !errors.Is(err, cause) {
 		t.Fatalf("error = %v, want the connect failure %v", err, cause)
 	}
@@ -507,7 +516,7 @@ func TestCopyProjectFileVMToHostPropagatesCopyError(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 
 	_, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-		CopyVMToHost, "/host/out.diff", "/workspace/out.diff", &ui, "opencode")
+		CopyVMToHost, "/host/out.diff", "/workspace/out.diff", &ui, "opencode2")
 	if !errors.Is(err, cause) {
 		t.Fatalf("error = %v, want the copy failure %v", err, cause)
 	}
@@ -526,7 +535,7 @@ func TestCopyProjectFileHostToVMPropagatesMkdirError(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 
 	_, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-		CopyHostToVM, "/host/a", "/workspace/sub/a", &ui, "opencode")
+		CopyHostToVM, "/host/a", "/workspace/sub/a", &ui, "opencode2")
 	if !errors.Is(err, cause) {
 		t.Fatalf("error = %v, want the mkdir failure %v", err, cause)
 	}
@@ -544,7 +553,7 @@ func TestCopyProjectFileHostToVMCopiesOutsideTheWorkspaceBind(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 
 	if _, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-		CopyHostToVM, "/host/patch.diff", "/tmp/out.diff", &ui, "opencode"); err != nil {
+		CopyHostToVM, "/host/patch.diff", "/tmp/out.diff", &ui, "opencode2"); err != nil {
 		t.Fatalf("CopyProjectFile() error = %v", err)
 	}
 	want := msbtest.MockCopyCall{Source: "/host/patch.diff", Destination: "/tmp/out.diff"}
@@ -573,13 +582,13 @@ func TestCopyProjectFileAppliesAPendingLegacyIdentity(t *testing.T) {
 	if identity.RepoSlug == identity.CheckoutSlug {
 		t.Fatalf("fixture must have distinct repo and checkout slugs")
 	}
-	legacyKey := state.Key{Slug: identity.RepoSlug, Agent: "opencode"}
+	legacyKey := state.Key{Slug: identity.RepoSlug, Agent: "opencode2"}
 	if err := seedHomeState(legacyKey, state.HomeState{HomeVolume: "home-legacy"}); err != nil {
 		t.Fatalf("seed legacy state: %v", err)
 	}
 
 	fs := msbtest.NewTestFS(nil)
-	checkoutKey := state.Key{Slug: identity.CheckoutSlug, Agent: "opencode"}
+	checkoutKey := state.Key{Slug: identity.CheckoutSlug, Agent: "opencode2"}
 	client := &msbtest.MockMsbClient{}
 	client.GetSandboxFn = func(_ context.Context, name string) (msb.SandboxHandle, error) {
 		// Only the checkout VM exists; the legacy name must look absent so the
@@ -592,7 +601,7 @@ func TestCopyProjectFileAppliesAPendingLegacyIdentity(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 
 	if _, err := CopyProjectFile(context.Background(), configpaths.Get(), client,
-		CopyHostToVM, "/host/patch.diff", "/workspace/patch.diff", &ui, "opencode"); err != nil {
+		CopyHostToVM, "/host/patch.diff", "/workspace/patch.diff", &ui, "opencode2"); err != nil {
 		t.Fatalf("CopyProjectFile() error = %v", err)
 	}
 	if len(fs.CopiedFromHost) != 1 {

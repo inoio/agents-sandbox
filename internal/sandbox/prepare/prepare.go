@@ -21,11 +21,13 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/hostenv"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
@@ -51,6 +53,11 @@ type Session struct {
 	resizer               msb.SandboxResizer
 	bootMaxMemoryMiB      uint32
 	offerBootMaxMemoryMiB uint32
+	launcherHomeFiles     map[string][]byte
+	homeProvisioned       bool
+	// provisioningGeneration is the key's provisioning generation this run's
+	// provisioning advanced to (learn.GuardProvisioning); 0 without one.
+	provisioningGeneration uint64
 }
 
 // Cleanup releases the sandbox handle. It is safe to call on a nil session.
@@ -113,6 +120,22 @@ func (s *Session) ServeHostPort() int {
 // server is unreachable until the VM is recreated.
 func (s *Session) ServePortDeferred() bool {
 	return s.servePortDeferred
+}
+
+// LauncherHomeFiles returns, by VM absolute path, what this run provisioned
+// into the home before any edit the agent makes: the launcher's content for the
+// agent's main config and the files it overwrites at every start. The bool is
+// false when this run did not provision the home completely, so the files are
+// not what it holds.
+func (s *Session) LauncherHomeFiles() (map[string][]byte, bool) {
+	return s.launcherHomeFiles, s.homeProvisioned
+}
+
+// ProvisioningGeneration is the key's provisioning generation this run's
+// provisioning advanced to; a baseline is recorded only while no later run
+// provisioned the home.
+func (s *Session) ProvisioningGeneration() uint64 {
+	return s.provisioningGeneration
 }
 
 // HomeVolume returns the name of the home volume mounted at /home/dev.
@@ -225,6 +248,7 @@ func PrepareSandbox(
 		sb            msb.Sandbox
 		boot          vm.VMBoot
 		sandboxTarget string
+		generation    uint64
 	)
 	stages := []lifecycle.Stage{
 		{ID: lifecycle.ResolveIdentity, Run: func() error {
@@ -298,7 +322,7 @@ func PrepareSandbox(
 		}},
 		{ID: lifecycle.SetupSandbox, Run: func() error {
 			var err error
-			sandboxTarget, err = setupSandboxStage(ctx, session, sb, boot, plan, imageInfo, opts, ui)
+			sandboxTarget, generation, err = setupSandboxStage(ctx, session, sb, boot, plan, imageInfo, opts, ui)
 			return err
 		}},
 	}
@@ -309,7 +333,9 @@ func PrepareSandbox(
 	imageDigest := connectedImageDigest(
 		imageInfo.Digest, home.homeState.ImageDigest, plan.connectedImageRef, boot,
 	)
-	return newSession(sb, session, sandboxTarget, imageDigest, opts, plan, boot), nil
+	prepared := newSession(sb, session, sandboxTarget, imageDigest, opts, plan, boot)
+	prepared.provisioningGeneration = generation
+	return prepared, nil
 }
 
 // connectedImageDigest returns the runner-image digest the VM this session
@@ -349,6 +375,7 @@ func newSession(
 	boot vm.VMBoot,
 ) *Session {
 	resizer, _ := sb.(msb.SandboxResizer)
+	launcherHomeFiles, homeProvisioned := launcherHomeFilesOf(plan.configFiles)
 	bootMaxMemoryMiB := plan.bootMaxMemoryMiB
 	if boot == vm.VMBootCreated {
 		// gomutants:disable-next-line INTEGER_INCREMENT reason="the created VM maximum is a whole number of GiB (a multiple of 1024 MiB), so >0 and >1 agree on every value"
@@ -384,7 +411,20 @@ func newSession(
 		resizer:               resizer,
 		bootMaxMemoryMiB:      bootMaxMemoryMiB,
 		offerBootMaxMemoryMiB: offerBootMaxMemoryMiB,
+		launcherHomeFiles:     launcherHomeFiles,
+		homeProvisioned:       homeProvisioned,
+		// Set by PrepareSandbox from the setup stage.
+		provisioningGeneration: 0, // gomutants:disable INTEGER_INCREMENT reason="PrepareSandbox sets the generation its provisioning returned"
 	}
+}
+
+// launcherHomeFilesOf reads what a run provisioned into the home from its
+// loaded config files, which may be absent.
+func launcherHomeFilesOf(configFiles *reprovision.ConfigFiles) (map[string][]byte, bool) {
+	if configFiles == nil {
+		return nil, false
+	}
+	return configFiles.LauncherHomeFiles()
 }
 
 // sessionIdentity is what resolve-identity hands to the later stages: the
@@ -758,33 +798,65 @@ func setupSandboxStage(
 	imageInfo image.ImageInfo,
 	opts options.RunOptions,
 	ui termio.UI,
-) (string, error) {
-	sandboxTarget := session.guestCWD
+) (string, uint64, error) {
 	if sb == nil {
 		ui.Infof("VM lifecycle skipped (--dry-run-vm)")
-	} else {
-		var err error
-		sandboxTarget, err = vm.SetUpSandbox(
-			ctx,
-			session.key,
-			sb,
-			session.agent,
-			opts,
-			opts.Seams,
-			plan.configFiles,
-			ui,
-			plan.decision.Restart,
-			boot,
-			imageInfo.Digest,
-			session.guestCWD,
-		)
-		if err != nil {
-			return "", err
-		}
-		reportActivePorts(opts, plan, ui)
+		ui.Verbosef("attach target: %s", session.guestCWD)
+		return session.guestCWD, 0, nil
 	}
+	var generation uint64
+	guard := func(provision func()) {
+		generation = guardWriteBackBaseline(session.key, plan.configFiles, provision, ui)
+	}
+	sandboxTarget, err := vm.SetUpSandbox(
+		ctx,
+		session.key,
+		sb,
+		session.agent,
+		opts,
+		opts.Seams,
+		plan.configFiles,
+		ui,
+		plan.decision.Restart,
+		boot,
+		imageInfo.Digest,
+		session.guestCWD,
+		guard,
+	)
+	if err != nil {
+		return "", 0, err // gomutants:disable INTEGER_INCREMENT reason="a failed stage's results are discarded"
+	}
+	reportActivePorts(opts, plan, ui)
 	ui.Verbosef("attach target: %s", sandboxTarget)
-	return sandboxTarget, nil
+	return sandboxTarget, generation, nil
+}
+
+// guardWriteBackBaseline provisions the home through learn.GuardProvisioning
+// for an agent with a write-back policy, which drops the strict write-back
+// baseline of the key's learning session once this run provisioned different
+// agent config, or not all of it, and tells the user why that session's
+// config will not be saved. It returns the provisioning generation.
+func guardWriteBackBaseline(
+	k state.Key, configFiles *reprovision.ConfigFiles, provision func(), ui termio.Logger,
+) uint64 {
+	policy, hasPolicy := readback.WriteBackPolicyFor(k.Agent)
+	if !hasPolicy {
+		provision()
+		return 0
+	}
+	generation, err := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) {
+		provision()
+		return launcherHomeFilesOf(configFiles)
+	})
+	switch {
+	case err == nil, errors.Is(err, learn.ErrManagedBaselineMissing):
+	case errors.Is(err, learn.ErrManagedBaselineChanged), errors.Is(err, learn.ErrHomeNotProvisioned):
+		ui.Warnf("learn mode: %v, so the config changes of the %s learning session will not be saved.",
+			err, k.Agent)
+	default:
+		ui.Warnf("learn mode: checking the managed config baseline failed: %v", err)
+	}
+	return generation
 }
 
 // resolveSessionIdentity derives the workspace identity for cwd from the

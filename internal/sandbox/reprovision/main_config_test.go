@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 )
 
@@ -187,6 +188,50 @@ func TestProvisionRemovesAMainConfigLeftWithoutKeys(t *testing.T) {
 	}
 }
 
+// TestProvisionReportsAMainConfigItCannotRemove pins that a home still holding
+// the launcher's dropped keys is not reported provisioned.
+func TestProvisionReportsAMainConfigItCannotRemove(t *testing.T) {
+	fs := removeFailingFS{TestFS: msbtest.NewTestFS(map[string][]byte{
+		codexMainConfig: []byte("model = \"gpt-5\"\n"),
+		codexBase:       []byte("model = \"gpt-5\"\n"),
+	}), failPath: codexMainConfig}
+	cf := codexConfigFiles("")
+	sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
+
+	err := Provision(context.Background(), sb, cf, testLogger(t))
+
+	if err == nil || !strings.Contains(err.Error(), "remove boom") {
+		t.Errorf("Provision() error = %v, want the failed removal", err)
+	}
+	if _, provisioned := cf.LauncherHomeFiles(); provisioned {
+		t.Error("a home whose main config could not be removed counts as provisioned")
+	}
+}
+
+// TestProvisionReportsABaseItCannotRemove pins that a base left behind is an
+// error, since the next run would read it as the launcher's keys, while a base
+// already gone counts as removed.
+func TestProvisionReportsABaseItCannotRemove(t *testing.T) {
+	for name, tc := range map[string]struct {
+		files   map[string][]byte
+		wantErr bool
+	}{
+		"a base it cannot remove": {files: map[string][]byte{codexBase: []byte("model = \"gpt-5\"\n")}, wantErr: true},
+		"no base to remove":       {files: nil, wantErr: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fs := removeFailingFS{TestFS: msbtest.NewTestFS(tc.files), failPath: codexBase}
+			sb := &msbtest.MockSandbox{FSValue_: fs, ShellCalls: &[]string{}}
+
+			err := Provision(context.Background(), sb, codexConfigFiles(""), testLogger(t))
+
+			if (err != nil) != tc.wantErr {
+				t.Errorf("Provision() error = %v, want an error = %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestProvisionReportsABaseWriteFailure(t *testing.T) {
 	cf := codexConfigFiles("model = \"gpt-5\"\n")
 	sb := &msbtest.MockSandbox{
@@ -335,8 +380,8 @@ func TestMaterializeKeepsTheBasePrivateAndTheMainConfigDefault(t *testing.T) {
 }
 
 func TestReconcileMainConfigWithoutAMainConfigDoesNothing(t *testing.T) {
-	if err := reconcileMainConfig(hostConfigStore{}, &ConfigFiles{}); err != nil {
-		t.Errorf("reconcileMainConfig = %v", err)
+	if reconciled, err := reconcileMainConfig(hostConfigStore{}, &ConfigFiles{}); err != nil || !reconciled {
+		t.Errorf("reconcileMainConfig = %v, %v; want nothing to reconcile, done", reconciled, err)
 	}
 }
 
@@ -344,7 +389,8 @@ func TestReconcileMainConfigWithoutAMainConfigDoesNothing(t *testing.T) {
 // across reconciliations, so a test can drive the same VM file and base through
 // consecutive runs.
 type memoryMainConfigStore struct {
-	files map[string][]byte
+	files     map[string][]byte
+	removeErr error
 }
 
 func newMemoryMainConfigStore(files map[string][]byte) *memoryMainConfigStore {
@@ -361,7 +407,13 @@ func (s *memoryMainConfigStore) write(path string, data []byte, _ os.FileMode) e
 	return nil
 }
 
-func (s *memoryMainConfigStore) remove(path string) { delete(s.files, path) }
+func (s *memoryMainConfigStore) remove(path string) error {
+	if s.removeErr != nil {
+		return s.removeErr
+	}
+	delete(s.files, path)
+	return nil
+}
 
 // TestReconcileMainConfigKeylessLauncherIsAFixedPoint pins the review finding
 // that a keyless launcher document (a snippet merging to no keys, or a host
@@ -387,7 +439,7 @@ func TestReconcileMainConfigKeylessLauncherIsAFixedPoint(t *testing.T) {
 			}
 
 			for run := range 4 {
-				if err := reconcileMainConfig(store, cf); err != nil {
+				if _, err := reconcileMainConfig(store, cf); err != nil {
 					t.Fatalf("run %d: reconcileMainConfig = %v", run, err)
 				}
 				if got, _ := store.read(opencodeMergedPath); string(got) != live {
@@ -415,7 +467,7 @@ func TestReconcileMainConfigKeylessDropInIsAFixedPoint(t *testing.T) {
 	}
 
 	for run := range 4 {
-		if err := reconcileMainConfig(store, cf); err != nil {
+		if _, err := reconcileMainConfig(store, cf); err != nil {
 			t.Fatalf("run %d: reconcileMainConfig = %v", run, err)
 		}
 		if got, _ := store.read(opencodeMergedPath); string(got) != `{"theme":"dark"}` {
@@ -538,5 +590,134 @@ func TestMaterializeRemovesAMainConfigLeftWithoutKeys(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(target, rel)); !os.IsNotExist(err) {
 			t.Errorf("%s still exists (%v), want it removed", rel, err)
 		}
+	}
+}
+
+func TestLauncherHomeFilesAreWhatProvisioningWrites(t *testing.T) {
+	const (
+		homeFile   = "/home/dev/.journeys/note.txt"
+		dropIn     = "/home/dev/.codex/AGENTS.md"
+		mirrorFile = "/home/dev/.codex/prompts/review.md"
+		loginStore = "/home/dev/.codex/auth.json"
+	)
+	withFiles := func(snippet string) *ConfigFiles {
+		files := codexConfigFiles(snippet)
+		files.HomeFiles = map[string][]byte{homeFile: []byte("note"), loginStore: []byte("{}")}
+		files.KeepLogin = map[string]bool{loginStore: true}
+		files.Provisioned = map[string][]byte{dropIn: []byte("rules"), codexMainConfig: []byte("model = \"o4\"\n")}
+		files.Mirror = map[string][]byte{mirrorFile: []byte("prompt")}
+		files.homeProvisioned = true
+		return files
+	}
+	for name, tc := range map[string]struct {
+		files      *ConfigFiles
+		mainConfig string
+	}{
+		"the merged snippets":          {files: withFiles("model = \"o3\"\n"), mainConfig: "model = \"o3\"\n"},
+		"the drop-in without snippets": {files: withFiles(""), mainConfig: "model = \"o4\"\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			want := map[string][]byte{
+				codexMainConfig: []byte(tc.mainConfig), homeFile: []byte("note"),
+				dropIn: []byte("rules"), mirrorFile: []byte("prompt"),
+			}
+			if got, ok := tc.files.LauncherHomeFiles(); !ok || !maps.EqualFunc(got, want, slices.Equal) {
+				t.Errorf("LauncherHomeFiles() = %q, %v; want %q, true", got, ok, want)
+			}
+		})
+	}
+}
+
+func TestLauncherHomeFilesOmitAKeylessMainConfig(t *testing.T) {
+	files := codexConfigFiles("# only a comment\n")
+	files.homeProvisioned = true
+	if got, _ := files.LauncherHomeFiles(); len(got) != 0 {
+		t.Errorf("LauncherHomeFiles() = %q, want none for a keyless main config", got)
+	}
+}
+
+// TestProvisionReportsWhetherItProvisionedTheHome pins the flag the write-back
+// baseline trusts: only a provisioning that wrote every file and reconciled
+// the main config reports the launcher's files as what the home holds.
+func TestProvisionReportsWhetherItProvisionedTheHome(t *testing.T) {
+	unreadable := msbtest.NewTestFS(map[string][]byte{codexMainConfig: []byte(agentTrust)})
+	unreadable.ReadErr = errors.New("read boom")
+	failing := msbtest.NewTestFS(nil)
+	failing.WriteErr = errors.New("write boom")
+	for name, tc := range map[string]struct {
+		fs   msb.SandboxFS
+		want bool
+	}{
+		"every file written":           {fs: msbtest.NewTestFS(nil), want: true},
+		"a main config it cannot read": {fs: unreadable, want: false},
+		"a failed write":               {fs: failing, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cf := codexConfigFiles("model = \"gpt-5\"\n")
+			sb := &msbtest.MockSandbox{FSValue_: tc.fs, ShellCalls: &[]string{}, ExecCalls: &[]string{}}
+
+			_ = Provision(context.Background(), sb, cf, testLogger(t))
+
+			if _, provisioned := cf.LauncherHomeFiles(); provisioned != tc.want {
+				t.Errorf("provisioned = %v, want %v", provisioned, tc.want)
+			}
+		})
+	}
+}
+
+func TestLauncherHomeFilesAreUnknownBeforeProvisioning(t *testing.T) {
+	if files, provisioned := codexConfigFiles("model = \"o3\"\n").LauncherHomeFiles(); provisioned || files != nil {
+		t.Errorf("LauncherHomeFiles() = %q, %v; want nothing before Provision ran", files, provisioned)
+	}
+}
+
+// TestProvisionCountsNoHomeWhoseFilesItCouldNotHandOver pins that a home whose
+// files stay root-owned is not provisioned, though its config was reconciled.
+func TestProvisionCountsNoHomeWhoseFilesItCouldNotHandOver(t *testing.T) {
+	cf := codexConfigFiles("model = \"gpt-5\"\n")
+	sb := &msbtest.MockSandbox{
+		FSValue_:   msbtest.NewTestFS(nil),
+		ShellCalls: &[]string{},
+		ShellErr:   errors.New("chown boom"),
+	}
+
+	err := Provision(context.Background(), sb, cf, testLogger(t))
+
+	if err == nil || !strings.Contains(err.Error(), "chown boom") {
+		t.Fatalf("Provision() error = %v, want the failed chown", err)
+	}
+	if _, provisioned := cf.LauncherHomeFiles(); provisioned {
+		t.Error("a home whose files could not be handed over counts as provisioned")
+	}
+}
+
+var errRemove = errors.New("remove boom")
+
+// unremovableFS can neither remove a file nor tell whether it exists.
+type unremovableFS struct{ *msbtest.TestFS }
+
+func (unremovableFS) Remove(context.Context, string) error { return errRemove }
+
+func (unremovableFS) Exists(context.Context, string) (bool, error) {
+	return false, errors.New("exists boom")
+}
+
+func TestSandboxConfigStoreReportsARemovalItCannotConfirm(t *testing.T) {
+	store := &sandboxConfigStore{ctx: context.Background(), fs: unremovableFS{msbtest.NewTestFS(nil)}}
+
+	err := store.remove(codexBase)
+
+	if !errors.Is(err, errRemove) {
+		t.Errorf("remove() error = %v, want the removal's own error", err)
+	}
+}
+
+func TestLauncherHomeFilesHoldNoMainConfigWithoutItsPath(t *testing.T) {
+	cf := &ConfigFiles{HasSnippets: true, Merged: []byte(`{"a":1}`), homeProvisioned: true}
+
+	files, provisioned := cf.LauncherHomeFiles()
+
+	if !provisioned || len(files) != 0 {
+		t.Errorf("LauncherHomeFiles() = %q, %v; want no files", files, provisioned)
 	}
 }

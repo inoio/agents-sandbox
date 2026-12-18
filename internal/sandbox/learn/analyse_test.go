@@ -6,20 +6,33 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
+
+// findingsOf derives the analysis's findings, which must not fail.
+func findingsOf(t *testing.T, analysis Analysis, logger termio.Logger) []analyser.Finding {
+	t.Helper()
+	findings, err := analysis.Findings(logger)
+	require.NoError(t, err)
+	return findings
+}
 
 // networkFinding returns the network finding from findings, or nil.
 func networkFinding(findings []analyser.Finding) *analyser.Finding {
@@ -60,7 +73,7 @@ func TestFindingsNetworkDiffUsesCurrentNotOverlay(t *testing.T) {
 		}},
 	}
 
-	finding := networkFinding(analysis.Findings(nil))
+	finding := networkFinding(findingsOf(t, analysis, nil))
 	if finding == nil {
 		t.Fatal("no network finding, want one")
 	}
@@ -83,7 +96,7 @@ func TestFindingsLockKeepsTheSessionAgentsLoginHosts(t *testing.T) {
 		}},
 	}
 
-	finding := networkFinding(analysis.Findings(nil))
+	finding := networkFinding(findingsOf(t, analysis, nil))
 	if finding == nil {
 		t.Fatal("no network finding, want one")
 	}
@@ -114,7 +127,7 @@ func TestFindingsSecretFromConfigEntryFallback(t *testing.T) {
 		}},
 	}
 
-	findings := analysis.Findings(nil)
+	findings := findingsOf(t, analysis, nil)
 	if len(findings) != 1 {
 		t.Fatalf("findings = %+v, want one secret finding", findings)
 	}
@@ -136,7 +149,7 @@ func TestFindingsNoHostNoSecret(t *testing.T) {
 		}},
 	}
 
-	if findings := analysis.Findings(nil); len(findings) != 0 {
+	if findings := findingsOf(t, analysis, nil); len(findings) != 0 {
 		t.Errorf("findings = %+v, want none for an unattributable credential", findings)
 	}
 }
@@ -188,7 +201,7 @@ func TestAnalysisFindingsIncludeManagedConfig(t *testing.T) {
 		},
 	}
 
-	findings := analysis.Findings(nil)
+	findings := findingsOf(t, analysis, nil)
 
 	var managed *analyser.Finding
 	for i := range findings {
@@ -236,7 +249,7 @@ func TestFindingsMovesAQwenAuthKey(t *testing.T) {
 	readBack, err := readback.Read(home, "qwen-code", readback.Manifest{})
 	require.NoError(t, err)
 
-	findings := Analysis{Agent: "qwen-code", Home: home, ReadBack: readBack}.Findings(nil)
+	findings := findingsOf(t, Analysis{Agent: "qwen-code", Home: home, ReadBack: readBack}, nil)
 
 	var secretFinding, managed *analyser.Finding
 	for i := range findings {
@@ -286,7 +299,7 @@ func TestFindingsRefusesAnUnboundQwenAuthKey(t *testing.T) {
 	require.NoError(t, err)
 	logger := &termiotest.Mock{}
 
-	findings := Analysis{Agent: "qwen-code", Home: home, ReadBack: readBack}.Findings(logger)
+	findings := findingsOf(t, Analysis{Agent: "qwen-code", Home: home, ReadBack: readBack}, logger)
 
 	require.Empty(t, findings, "an unbound key is not proposed and its file is not copied")
 	require.Contains(t, strings.Join(logger.WarnCalls, "\n"), "credential that cannot be replaced")
@@ -319,7 +332,7 @@ func TestFindingsMovesAnUnboundQwenAuthKeySeenOnTheWire(t *testing.T) {
 		},
 	}
 
-	findings := analysis.Findings(nil)
+	findings := findingsOf(t, analysis, nil)
 
 	var secretFinding, managed *analyser.Finding
 	for i := range findings {
@@ -607,5 +620,58 @@ func TestAnalyseCarriesTheUndeterminedSources(t *testing.T) {
 	}
 	if want := []string{".kimi-code/credentials/*.json"}; !slices.Equal(summary.Undetermined, want) {
 		t.Errorf("Undetermined = %v, want %v", summary.Undetermined, want)
+	}
+}
+
+// TestAnalyseFailsTheStrictAnalysisWithoutTheBaselineLock pins that a lock it
+// cannot take fails the analysis, which a replayed session retries, before the
+// home is read back.
+func TestAnalyseFailsTheStrictAnalysisWithoutTheBaselineLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	require.NoError(
+		t,
+		os.MkdirAll(filepath.Join(state.ProjectVMLockDir(key), managedBaselineLockName, "blocked"), 0o700),
+	)
+	origRead := readBack
+	t.Cleanup(func() { readBack = origRead })
+	readBack = func(string, string, readback.Manifest) (readback.ReadBack, error) {
+		t.Fatal("the home is not read back")
+		return readback.ReadBack{}, nil
+	}
+
+	//exhaustruct:ignore // only the lock matters
+	_, err := Analyse(context.Background(), Analysis{Key: key, Agent: "opencode2", StrictTransfer: true},
+		&termiotest.Mock{}, options.ModeRun, nil)
+
+	require.ErrorContains(t, err, "lock the managed config baseline")
+	var cause syscall.Errno
+	require.ErrorAs(t, err, &cause)
+}
+
+func TestAnalyseWithoutTheStrictTransferDoesNotWaitForTheBaselineLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	release, err := hostlock.AcquireExclusive(state.ProjectVMLockDir(key), managedBaselineLockName)
+	require.NoError(t, err)
+	defer release()
+	origRead, origApply := readBack, applyFindings
+	t.Cleanup(func() { readBack, applyFindings = origRead, origApply })
+	readBack = func(string, string, readback.Manifest) (readback.ReadBack, error) { return readback.ReadBack{}, nil }
+	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult { return nil }
+
+	done := make(chan error, 1)
+	go func() {
+		//exhaustruct:ignore // a heuristic review
+		_, err := Analyse(context.Background(), Analysis{Key: key, Agent: "opencode2"}, &termiotest.Mock{},
+			options.ModeRun, nil)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("a heuristic review waits for the baseline lock")
 	}
 }

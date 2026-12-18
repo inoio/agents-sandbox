@@ -38,13 +38,13 @@ func attachEndingWith(t *testing.T, attachErr error) (*termiotest.Mock, error) {
 	sb := &msbtest.MockSandbox{AttachErr: attachErr}
 	err := runAttach(
 		context.Background(),
-		state.Key{Slug: "vmstopped", Agent: "opencode"},
+		state.Key{Slug: "vmstopped", Agent: "opencode2"},
 		sb,
 		"/workspace",
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	return ui, err
@@ -109,7 +109,7 @@ func TestRunAttachLooksTheVMUpOnlyAfterAFailedAttach(t *testing.T) {
 }
 
 func TestDefaultProjectVMStatus(t *testing.T) {
-	k := state.Key{Slug: "lookup", Agent: "opencode"}
+	k := state.Key{Slug: "lookup", Agent: "opencode2"}
 	for name, tc := range map[string]struct {
 		lookup  func(context.Context, string) (msb.SandboxHandle, error)
 		status  msb.SandboxStatus
@@ -157,13 +157,13 @@ func TestRunAttachLeavesASignalEndedAttachAlone(t *testing.T) {
 
 	err := runAttach(
 		context.Background(),
-		state.Key{Slug: "signalstop", Agent: "opencode"},
+		state.Key{Slug: "signalstop", Agent: "opencode2"},
 		sb,
 		"/workspace",
 		"",
 		&termiotest.Mock{},
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 

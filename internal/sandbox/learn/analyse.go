@@ -2,6 +2,8 @@ package learn
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"sort"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -44,11 +46,18 @@ type Analysis struct {
 	// ReadBack is the home read-back the findings derive from. The live path and
 	// config learn leave it zero; Analyse fills it before deriving the findings.
 	ReadBack readback.ReadBack
+	// ManagedBaseline is the strict write-back's baseline for Key, read with
+	// ReadBack; Analyse fills it, and the write-back refuses without it.
+	ManagedBaseline readback.EffectFingerprint
+	// StrictTransfer selects the strict write-back of the agent's config,
+	// compared against the managed baseline recorded for Key.
+	StrictTransfer bool
 }
 
 // Findings derives every finding the analysis supports (network, secrets, and
-// the session's managed agent config).
-func (a Analysis) Findings(logger termio.Logger) []analyser.Finding {
+// the session's managed agent config). Its error is a managed agent config the
+// strict write-back cannot read.
+func (a Analysis) Findings(logger termio.Logger) ([]analyser.Finding, error) {
 	findings := analyser.ObservationFindings(analyser.SessionFacts{
 		Paths:       a.Paths,
 		Slug:        a.Slug,
@@ -60,7 +69,7 @@ func (a Analysis) Findings(logger termio.Logger) []analyser.Finding {
 		ConfiguredSecrets: a.ConfiguredSecrets,
 		HomeKeys:          a.HomeKeys,
 	})
-	return append(findings, analyser.ManagedConfigFindings(analyser.ManagedConfigFacts{
+	managed, err := analyser.ManagedConfigFindings(analyser.ManagedConfigFacts{
 		Paths:         a.Paths,
 		Slug:          a.Slug,
 		Home:          a.Home,
@@ -68,7 +77,72 @@ func (a Analysis) Findings(logger termio.Logger) []analyser.Finding {
 		ReadBack:      a.ReadBack,
 		SecretEnvVars: proposedSecretEnvVars(findings),
 		Logger:        logger,
-	})...)
+
+		StrictTransfer: a.StrictTransfer,
+		Baseline:       a.ManagedBaseline,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return append(findings, managed...), nil
+}
+
+// derivedFindings reads the home back and derives the findings; for the strict
+// write-back of an agent with a write-back policy it does so, and reads the key's managed baseline, under the
+// baseline lock. A run provisions the home and then keeps or drops the baseline
+// under that lock, so the findings compare one provisioning's files against its
+// own baseline. Without a baseline there is none to compare against; a lock
+// that cannot be taken or a baseline that cannot be read is an error, so a
+// replayed session keeps it for a retry. The returned analysis carries the
+// read-back and the baseline.
+func (a Analysis) derivedFindings(ctx context.Context, logger termio.Logger) (Analysis, []analyser.Finding, error) {
+	_, hasPolicy := readback.WriteBackPolicyFor(a.Agent)
+	strict := a.StrictTransfer && hasPolicy
+	if strict {
+		release, err := acquireManagedBaselineLock(ctx, a.Key)
+		if err != nil {
+			return Analysis{}, nil, err
+		}
+		defer release()
+	}
+	readBackState, err := readBack(a.Home, a.Agent, a.Baseline)
+	if err != nil {
+		return Analysis{}, nil, err
+	}
+	a.ReadBack = readBackState
+	if strict {
+		baseline, baselineErr := ReadManagedBaseline(a.Key)
+		if baselineErr != nil && !errors.Is(baselineErr, ErrManagedBaselineMissing) {
+			return Analysis{}, nil, baselineErr
+		}
+		a.ManagedBaseline = baseline
+	}
+	findings, err := a.Findings(logger)
+	return a, findings, err
+}
+
+// holdComparison is the applier's HoldComparison for the strict write-back:
+// it takes the baseline lock and keeps it while the key's baseline is still
+// the one the findings were derived from, so no provisioning runs between the
+// check and the write. A provisioning that dropped the baseline, or one that
+// did not finish, changed the comparison, and so did a baseline replaced
+// meanwhile. A baseline that cannot be read is an error, which a replayed
+// session keeps for a retry.
+func (a Analysis) holdComparison(ctx context.Context) (func(), error) {
+	release, err := acquireManagedBaselineLock(ctx, a.Key)
+	if err != nil {
+		return nil, err
+	}
+	current, err := ReadManagedBaseline(a.Key)
+	switch {
+	case err != nil && !errors.Is(err, ErrManagedBaselineMissing):
+		release()
+		return nil, err
+	case err != nil || !maps.Equal(current, a.ManagedBaseline):
+		release()
+		return nil, analyser.ErrComparisonChanged
+	}
+	return release, nil
 }
 
 // proposedSecretEnvVars returns the env-var names the observation findings
@@ -130,26 +204,26 @@ func Analyse(
 	mode options.Mode,
 	setByFlag func(string) bool,
 ) (Summary, error) {
-	return analyse(a, ui, mode, setByFlag, false)
+	return analyse(ctx, a, ui, mode, setByFlag, false)
 }
 
 // analyse is the shared body of Analyse and the live after-run's Save all:
 // acceptAll applies every finding without asking.
 func analyse(
+	ctx context.Context,
 	a Analysis,
 	ui termio.UI,
 	mode options.Mode,
 	setByFlag func(string) bool,
 	acceptAll bool,
 ) (Summary, error) {
-	readBackState, err := readBack(a.Home, a.Agent, a.Baseline)
+	a, findings, err := a.derivedFindings(ctx, ui)
 	if err != nil {
 		return Summary{}, err
 	}
-	a.ReadBack = readBackState
 
-	//exhaustruct:ignore // a session proposal keeps the placeholder its read-back resolved; it has no source to re-read it from
-	results := applyFindings(a.Findings(ui), analyser.ApplyOptions{
+	//exhaustruct:ignore // a session proposal keeps the placeholder its read-back resolved; it has no source to re-read it from; HoldComparison is set below
+	opts := analyser.ApplyOptions{
 		Paths:        a.Paths,
 		Slug:         a.Slug,
 		CheckoutSlug: a.CheckoutSlug,
@@ -159,7 +233,11 @@ func analyse(
 		SetByFlag:    setByFlag,
 		SecretValue:  a.SecretValue(),
 		AcceptAll:    acceptAll,
-	})
+	}
+	if a.ManagedBaseline != nil {
+		opts.HoldComparison = func() (func(), error) { return a.holdComparison(ctx) }
+	}
+	results := applyFindings(findings, opts)
 	return summarize(a, results), nil
 }
 
