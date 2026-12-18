@@ -91,6 +91,17 @@ func resolveAgentFlag(cmd *cobra.Command) (agent.Agent, error) {
 	return resolveAgent(name)
 }
 
+// resolveLifecycleAgentName resolves the target of stop/kill: a live profile
+// name or a removed profile name whose legacy VM may still exist, without
+// resolving a profile.
+func resolveLifecycleAgentName(cmd *cobra.Command) (string, error) {
+	name, _ := cmd.Flags().GetString(flagAgent)
+	if r := resolverFromContext(cmd.Context()); r != nil {
+		name = r.Agent()
+	}
+	return agent.ResolveLifecycleName(name)
+}
+
 func buildMinimalRootFlagsCmd() *cobra.Command {
 	rootFlagsCmd := &cobra.Command{
 		Use:   naming.Prefix,

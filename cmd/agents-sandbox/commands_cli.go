@@ -767,10 +767,10 @@ func projectVMControlRunE(
 	return func(cmd *cobra.Command, _ []string) error {
 		force, _ := cmd.Flags().GetBool(flagForce)
 		dryRun, _ := cmd.Flags().GetBool(flagDryRun)
-		a, err := resolveAgentFlag(cmd)
+		name, err := resolveLifecycleAgentName(cmd)
 		if err != nil {
 			return err
 		}
-		return apply(cmd.Context(), configpaths.Get(), msb.Get(), force, dryRun, ui, a.Name())
+		return apply(cmd.Context(), configpaths.Get(), msb.Get(), force, dryRun, ui, name)
 	}
 }
