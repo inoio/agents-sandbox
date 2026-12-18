@@ -1163,3 +1163,22 @@ func opencode2WriteBackPolicy(t *testing.T) WriteBackPolicy {
 	require.True(t, ok, "the opencode2 policy supports the write-back")
 	return policy
 }
+
+func TestSplitProviderMemberNamesTheSecondDeclaration(t *testing.T) {
+	t.Parallel()
+	parse := func(content string) *configdecode.TransferDocument {
+		document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), MaxHashedBytes)
+		require.NoError(t, err)
+		return document
+	}
+	documents := []*configdecode.TransferDocument{
+		parse(`{"provider":{"a":{},"b":{}}}`), parse(`{"model":"a/x"}`), parse(`{"provider":{"c":{},"b":{}}}`),
+	}
+
+	index, split := SplitProviderMember(documents)
+
+	require.True(t, split)
+	require.Equal(t, 2, index)
+	_, split = SplitProviderMember(documents[:2])
+	require.False(t, split)
+}

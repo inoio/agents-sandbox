@@ -56,7 +56,7 @@ func TestCoderabbitAllowance(t *testing.T) {
 		assertStatus(t, result, 3)
 		assertContains(t, "stdout", result.Stdout,
 			"spent until "+recent.Add(time.Hour).Format(time.RFC3339)+" (https://example.test/pull/6#c)")
-		assertContains(t, "stdout", result.Stdout, "request Greptile with @greptileai")
+		assertContains(t, "stdout", result.Stdout, "request Greptile with @greptileai or run a delegated round")
 	})
 
 	t.Run("is spent by a review-ready label and names the latest trigger", func(t *testing.T) {

@@ -314,6 +314,34 @@ func TestStopAndKillProjectVMRunTheirAction(t *testing.T) {
 	}
 }
 
+func TestStopAndKillProjectVMAcceptsRemovedOpencodeName(t *testing.T) {
+	for _, command := range stopAndKillCommands {
+		t.Run(command.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			t.Chdir(testutil.InitRepo(t))
+			var looked string
+			handle := &msbtest.MockSandboxHandle{Name_: "legacy-vm", Status_: msb.SandboxStatusRunning}
+			client := &msbtest.MockMsbClient{}
+			client.GetSandboxFn = func(_ context.Context, name string) (msb.SandboxHandle, error) {
+				looked = name
+				return handle, nil
+			}
+			ui := termiotest.NewTestMock(t)
+
+			err := command.run(context.Background(), configpaths.Get(), client, false, false, &ui, "opencode")
+			if err != nil {
+				t.Fatalf("%s: %v", command.name, err)
+			}
+			if !strings.HasSuffix(looked, "-opencode") {
+				t.Errorf("looked up %q, want legacy -opencode suffix", looked)
+			}
+			if handle.DidStop != (command.name == "stop") || handle.DidKill != (command.name == "kill") {
+				t.Errorf("stopped %v, killed %v; want only %s", handle.DidStop, handle.DidKill, command.name)
+			}
+		})
+	}
+}
+
 // TestStopAndKillProjectVMRejectAnUnknownAgent pins that both commands refuse
 // an agent name that is not registered.
 func TestStopAndKillProjectVMRejectAnUnknownAgent(t *testing.T) {

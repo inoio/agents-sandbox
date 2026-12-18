@@ -324,6 +324,78 @@ func TestCaptureBaselineRecordsTheSession(t *testing.T) {
 	}
 }
 
+// TestCaptureBaselineRemovesAnEarlierWriteBackBaseline pins that a new
+// session never inherits the write-back baseline an earlier one recorded,
+// whether this run records its own or not.
+func TestCaptureBaselineRemovesAnEarlierWriteBackBaseline(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{Entries: nil})
+	if err := recordBaseline(k, readback.EffectFingerprint{}); err != nil {
+		t.Fatalf("RecordManagedBaseline: %v", err)
+	}
+
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode2"); err != nil {
+		t.Fatalf("CaptureBaseline: %v", err)
+	}
+
+	if _, err := ReadManagedBaseline(k); !errors.Is(err, ErrManagedBaselineMissing) {
+		t.Errorf("ReadManagedBaseline() error = %v, want the earlier baseline gone", err)
+	}
+}
+
+// TestCaptureBaselineRecordsTheSessionWhenItCannotRemoveAnEarlierBaseline pins
+// that the strict baseline's cleanup never keeps a session from being recorded.
+func TestCaptureBaselineRecordsTheSessionWhenItCannotRemoveAnEarlierBaseline(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{Entries: nil})
+	if err := os.MkdirAll(filepath.Join(managedBaselinePath(k), "blocked"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	_, err := run.CaptureBaseline(context.Background(), k, "opencode2")
+	if err != nil {
+		t.Fatalf("CaptureBaseline() error = %v, want the session recorded", err)
+	}
+	if _, ok, err := ReadSession(k); err != nil || !ok {
+		t.Errorf("ReadSession: ok=%v err=%v, want the session recorded", ok, err)
+	}
+}
+
+// TestCaptureBaselineKeepsTheEarlierBaselineWhenItCannotRecordTheSession pins
+// that a new session retires its predecessor's baseline only once its own
+// record replaced the predecessor's.
+func TestCaptureBaselineKeepsTheEarlierBaselineWhenItCannotRecordTheSession(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{Entries: nil})
+	if err := recordBaseline(k, readback.EffectFingerprint{}); err != nil {
+		t.Fatal(err)
+	}
+	origRecord := recordLearnSession
+	recordLearnSession = func(state.Key, state.LearnSession) error { return errors.New("disk full") }
+	t.Cleanup(func() { recordLearnSession = origRecord })
+
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	_, err := run.CaptureBaseline(context.Background(), k, "opencode2")
+
+	if err == nil {
+		t.Fatal("CaptureBaseline() error = nil, want the failed record")
+	}
+	if _, err := ReadManagedBaseline(k); err != nil {
+		t.Errorf("ReadManagedBaseline: %v, want the earlier baseline kept", err)
+	}
+}
+
 func TestCaptureBaselineNoHomeVolume(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode"}

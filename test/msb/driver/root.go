@@ -203,7 +203,7 @@ func HarnessRunArgs(name, network string) []string {
 // subtest drives: a docker-enabled opencode VM under the given network. It
 // carries --no-rebuild for the same reason HarnessRunArgs does.
 func DockerStorageShellArgs(network string) []string {
-	return []string{"shell", agentFlag, opencodeAgentName, "--docker", "--network", network, "--no-rebuild"}
+	return []string{"shell", agentFlag, dockerStorageAgentName, "--docker", "--network", network, "--no-rebuild"}
 }
 
 // smokeVMCPUsEnv caps each smoke VM's vCPU count. Unset (the default) leaves the

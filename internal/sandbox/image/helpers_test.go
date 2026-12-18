@@ -113,9 +113,9 @@ var (
 
 func agentOpencode(t *testing.T) agent.Agent {
 	t.Helper()
-	a, ok := agent.Lookup("opencode")
+	a, ok := agent.Lookup("opencode2")
 	if !ok {
-		t.Fatal("opencode agent not registered")
+		t.Fatal("opencode2 agent not registered")
 	}
 	return a
 }

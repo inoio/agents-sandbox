@@ -33,7 +33,7 @@ agents-sandbox
 ```
 
 The first run builds the runner image and creates the sandbox; later runs reuse it. To start a different agent, pass
-`--agent`: `agents-sandbox --agent opencode`, `agents-sandbox --agent claude-code`, `agents-sandbox --agent codex`,
+`--agent`: `agents-sandbox --agent opencode2`, `agents-sandbox --agent claude-code`, `agents-sandbox --agent codex`,
 `agents-sandbox --agent pi`, or any other [built-in agent]({% link configuration/agent.md %}#built-in-agents).
 
 ## What you see

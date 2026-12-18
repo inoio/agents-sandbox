@@ -80,9 +80,9 @@ func TestRenderDockerfileBuilds(t *testing.T) {
 	docker.Get = docker.RealClient
 	t.Cleanup(func() { docker.Get = origGet })
 
-	a, ok := agent.Lookup("opencode")
+	a, ok := agent.Lookup("opencode2")
 	if !ok {
-		t.Fatal("opencode agent not registered")
+		t.Fatal("opencode2 agent not registered")
 	}
 
 	version := integrationAgentVersion(t, a)
@@ -194,9 +194,9 @@ func TestRenderDockerfileMissingGuestToolFailsBuild(t *testing.T) {
 	docker.Get = docker.RealClient
 	t.Cleanup(func() { docker.Get = origGet })
 
-	a, ok := agent.Lookup("opencode")
+	a, ok := agent.Lookup("opencode2")
 	if !ok {
-		t.Fatal("opencode agent not registered")
+		t.Fatal("opencode2 agent not registered")
 	}
 	version := integrationAgentVersion(t, a)
 
@@ -902,7 +902,7 @@ func TestRenderDockerfileLoginShellHasImagePath(t *testing.T) {
 	docker.Get = docker.RealClient
 	t.Cleanup(func() { docker.Get = origGet })
 
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	version := integrationAgentVersion(t, a)
 	project := []byte("FROM agents-sandbox/runner-base:latest\nENV PATH=\"/opt/my-tools:${PATH}\"\n")
 
@@ -935,9 +935,9 @@ func TestRenderDockerfileTrustHelperRunsInImage(t *testing.T) {
 	docker.Get = docker.RealClient
 	t.Cleanup(func() { docker.Get = origGet })
 
-	a, ok := agent.Lookup("opencode")
+	a, ok := agent.Lookup("opencode2")
 	if !ok {
-		t.Fatal("opencode agent not registered")
+		t.Fatal("opencode2 agent not registered")
 	}
 	version := integrationAgentVersion(t, a)
 

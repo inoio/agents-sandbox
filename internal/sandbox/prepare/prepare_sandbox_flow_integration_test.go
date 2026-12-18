@@ -61,7 +61,7 @@ func TestPrepareSandboxRecomputesConfigSlugAfterAdoption(t *testing.T) {
 
 	// A legacy state file makes adoption pending: its state and config dir move
 	// onto the checkout/repo identity before the config readers run.
-	if err := seedHomeState(state.Key{Slug: legacySlug, Agent: "opencode"}, state.HomeState{
+	if err := seedHomeState(state.Key{Slug: legacySlug, Agent: "opencode2"}, state.HomeState{
 		HomeVolume:   "home-vol",
 		ImageDigest:  "sha256:abc123",
 		AgentVersion: "1.0.0",
@@ -73,7 +73,7 @@ func TestPrepareSandboxRecomputesConfigSlugAfterAdoption(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode", ConfigSlug: legacySlug}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", ConfigSlug: legacySlug}),
 		false,
 		&ui,
 	)
@@ -82,7 +82,7 @@ func TestPrepareSandboxRecomputesConfigSlugAfterAdoption(t *testing.T) {
 	}
 	defer sess.Cleanup()
 
-	hs, err := state.ReadState(state.Key{Slug: identity.CheckoutSlug, Agent: "opencode"})
+	hs, err := state.ReadState(state.Key{Slug: identity.CheckoutSlug, Agent: "opencode2"})
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
@@ -125,13 +125,13 @@ func TestPrepareSandboxOutsideWorktreeUsesItsOwnKey(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 
 	t.Chdir(outside)
-	key := state.Key{Slug: identity.CheckoutSlug, Agent: "opencode"}
+	key := state.Key{Slug: identity.CheckoutSlug, Agent: "opencode2"}
 	seedMatchingHomeState(t, key)
 	mock := installPrepareSandboxMSBMock(t)
 
 	session, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
 		&ui,
 	)
@@ -147,7 +147,7 @@ func TestPrepareSandboxOutsideWorktreeUsesItsOwnKey(t *testing.T) {
 		t.Errorf("created sandboxes = %v, want the worktree-root-derived %q",
 			got, vm.ProjectVMName(key))
 	}
-	if *inspectedTag != naming.DockerImageRef(identity.CheckoutSlug, "opencode") {
+	if *inspectedTag != naming.DockerImageRef(identity.CheckoutSlug, "opencode2") {
 		t.Errorf("image tag = %q, want the worktree-root-derived tag", *inspectedTag)
 	}
 	// The slug is only half the identity: /workspace must bind the worktree

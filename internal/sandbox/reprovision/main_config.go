@@ -35,7 +35,8 @@ type mainConfigStore interface {
 	read(path string) ([]byte, bool)
 	// write writes data with mode, or with the store's default for mode 0.
 	write(path string, data []byte, mode os.FileMode) error
-	remove(path string)
+	// remove removes a file; one that does not exist counts as removed.
+	remove(path string) error
 }
 
 // mainConfigContent is the launcher's content for the agent's main config: the
@@ -45,6 +46,30 @@ func (cf *ConfigFiles) mainConfigContent() []byte {
 		return cf.Merged
 	}
 	return cf.Provisioned[cf.MergedPath]
+}
+
+// LauncherHomeFiles returns, by VM absolute path, the content the launcher
+// provisions into the home at every start: its content for the agent's main
+// config (launcherMainConfigContent), before any setting the agent writes beside
+// it, and the home, drop-in, and mirror files it overwrites. A keep-login home
+// file is left out, since whether it is written depends on the sandbox. The
+// bool is false unless Provision wrote all of it into a sandbox and reconciled
+// the main config, so the content is what the home holds.
+func (cf *ConfigFiles) LauncherHomeFiles() (map[string][]byte, bool) {
+	if !cf.homeProvisioned {
+		return nil, false
+	}
+	files := make(map[string][]byte)
+	for _, group := range []map[string][]byte{cf.filesBesideMainConfig(cf.Provisioned), cf.Mirror, cf.HomeFiles} {
+		maps.Copy(files, group)
+	}
+	for path := range cf.KeepLogin {
+		delete(files, path)
+	}
+	if content := cf.launcherMainConfigContent(); cf.MergedPath != "" && content != nil {
+		files[cf.MergedPath] = content
+	}
+	return files, true
 }
 
 // launcherMainConfigContent is mainConfigContent with a document that decodes to
@@ -75,31 +100,34 @@ func (cf *ConfigFiles) filesBesideMainConfig(files map[string][]byte) map[string
 // own settings: configmerge.Reconcile against the recorded base decides, and the
 // launcher's content becomes the new base. A launcher document with no keys owns
 // nothing, so it is neither merged nor recorded as a base, and the outcome stays
-// the same on every run. A file that cannot be read is left alone with its base;
-// one that does not decode is replaced by the launcher's content.
-func reconcileMainConfig(store mainConfigStore, cf *ConfigFiles) error {
+// the same on every run. A file that cannot be read is left alone with its base,
+// and the bool reports false; one that does not decode is replaced by the
+// launcher's content.
+func reconcileMainConfig(store mainConfigStore, cf *ConfigFiles) (bool, error) {
 	// gomutants:disable-next-line BRANCH_IF reason="without a merger there is no launcher content and no base path, so the reconciliation would keep and record nothing; the guard only spares the store a read of an empty path"
 	if cf.MergedPath == "" {
-		return nil
+		return true, nil
 	}
 	live, readable := store.read(cf.MergedPath)
 	if !readable {
 		// The agent's settings may be in it: leave it, and the base, for the
 		// next run.
-		return nil
+		return false, nil
 	}
 	launcher := cf.launcherMainConfigContent()
 	outcome := decideMainConfig(store, cf, live, launcher)
 	switch outcome.Action {
 	case config.ReconcileWrite:
 		if err := store.write(cf.MergedPath, outcome.Content, cf.Modes[cf.MergedPath]); err != nil {
-			return err
+			return false, err // gomutants:disable RETURN_TRUE reason="Provision counts a home provisioned only without an error"
 		}
 	case config.ReconcileRemove:
-		store.remove(cf.MergedPath)
+		if err := store.remove(cf.MergedPath); err != nil {
+			return false, err // gomutants:disable RETURN_TRUE reason="Provision counts a home provisioned only without an error"
+		}
 	case config.ReconcileKeep:
 	}
-	return recordMainConfigBase(store, cf.MergedBasePath, launcher)
+	return true, recordMainConfigBase(store, cf.MergedBasePath, launcher)
 }
 
 // decideMainConfig reads the live file and the base and returns what to do with
@@ -130,8 +158,7 @@ func recordMainConfigBase(store mainConfigStore, basePath string, launcher []byt
 		return nil
 	}
 	if len(launcher) == 0 {
-		store.remove(basePath)
-		return nil
+		return store.remove(basePath)
 	}
 	return store.write(basePath, launcher, baseFileMode)
 }

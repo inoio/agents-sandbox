@@ -57,7 +57,6 @@ type RunOptions struct {
 	// on the resolved config; it is not a config key or a CLI flag, mirroring
 	// ResolvedAgent.
 	ConfigSlug  string
-	ReapPolicy  ReapPolicy
 	IdleTimeout time.Duration
 	// MaxLifetime bounds a project VM's uptime since its last start; zero
 	// means unlimited. It is a create-time option, not compared against a live
@@ -168,40 +167,14 @@ type RunOptions struct {
 	// on. It gates a behaviour, it does not select one.
 	LearnModeEnabled bool
 	// StrictConfigTransferEnabled is the resolved
-	// experimental.strict-config-transfer switch: the first-run seed of an agent
-	// with a reviewed transfer policy goes through the strict transfer.
+	// experimental.strict-config-transfer switch: the first-run seed and the
+	// learn-mode write-back of an agent with a reviewed transfer policy go
+	// through the strict transfer.
 	StrictConfigTransferEnabled bool
 	// Seams carries the run's behavior test seams. The zero value is
 	// production (every stage uses its package default); only tests populate a
 	// field.
 	Seams Seams
-}
-
-// ReapPolicy controls what happens after the last client detaches from a VM.
-type ReapPolicy struct {
-	// AutoStopOnActiveSessions, when true, behaves like "auto-stop active sessions":
-	// the VM is NOT held for in-flight agent work and stops promptly (via the msb
-	// idle timeout) even while sessions are busy. When false (default), the reaper
-	// holds the VM (an SDK `Touch` keepalive) while any session is busy or retrying below
-	// MaxSessionRetries, then detaches and the idle timeout stops the VM.
-	AutoStopOnActiveSessions bool
-	// MaxSessionRetries is how many retry attempts a detach tolerates before
-	// letting the VM idle out: a session retrying with an attempt below this cap
-	// holds the VM, and one at or beyond it does not. 0 means use the package
-	// default (10).
-	MaxSessionRetries int
-}
-
-// NewReapPolicy builds a ReapPolicy. A non-positive maxSessionRetries uses
-// the package default (10).
-func NewReapPolicy(autoStopOnActiveSessions bool, maxSessionRetries int) ReapPolicy {
-	if maxSessionRetries <= 0 {
-		maxSessionRetries = 10
-	}
-	return ReapPolicy{
-		AutoStopOnActiveSessions: autoStopOnActiveSessions,
-		MaxSessionRetries:        maxSessionRetries,
-	}
 }
 
 // WorktreeSpec is a parsed --worktree flag value: a required name (which must

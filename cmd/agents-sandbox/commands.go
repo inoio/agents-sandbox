@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -64,11 +63,7 @@ func effectiveConfigSlug(identity git.Identity) string {
 // unknown names.
 func resolveAgent(name string) (agent.Agent, error) {
 	if !slices.Contains(agent.Names(), name) {
-		return nil, fmt.Errorf(
-			"unknown agent %q: must be one of %s",
-			name,
-			strings.Join(agent.AdvertisedNames(), ", "),
-		)
+		return nil, agent.SelectionError(name)
 	}
 	a, _ := agent.Lookup(name)
 	return a, nil
@@ -96,11 +91,22 @@ func resolveAgentFlag(cmd *cobra.Command) (agent.Agent, error) {
 	return resolveAgent(name)
 }
 
+// resolveLifecycleAgentName resolves the target of stop/kill: a live profile
+// name or a removed profile name whose legacy VM may still exist, without
+// resolving a profile.
+func resolveLifecycleAgentName(cmd *cobra.Command) (string, error) {
+	name, _ := cmd.Flags().GetString(flagAgent)
+	if r := resolverFromContext(cmd.Context()); r != nil {
+		name = r.Agent()
+	}
+	return agent.ResolveLifecycleName(name)
+}
+
 func buildMinimalRootFlagsCmd() *cobra.Command {
 	rootFlagsCmd := &cobra.Command{
 		Use:   naming.Prefix,
-		Short: "Run opencode inside an ephemeral microsandbox VM",
-		Long: "Run opencode inside an ephemeral microsandbox VM.\n\n" +
+		Short: "Run a coding agent inside an ephemeral microsandbox VM",
+		Long: "Run a coding agent inside an ephemeral microsandbox VM.\n\n" +
 			"When invoked without a subcommand, the \"run\" command is implied.",
 	}
 

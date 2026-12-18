@@ -147,16 +147,15 @@ before failing. The catchable package vars and their production values:
 
 - `vm`: `daemonReadyTimeout` 60 s / `daemonPollInterval` 2 s; `dockerdReadyTimeout` 30 s /
   `dockerdPollInterval` 1 s; `sandboxLifecyclePollInterval` 100 ms.
-- `session`: `waitQuiescentPollInterval` 2 s.
 - `termio`: `spinnerInterval` 100 ms.
 - `options`: `SandboxStopTimeout` 30 s; `DefaultVMIdleTimeout` 10 s (consts).
 - `notify`: `backoffStart` 1 s / `backoffMax` 30 s / `longLived` 30 s (the reconnect timing reads `watchClock`'s
   `now`/`wait`, which the backoff test fakes instead of sleeping); HTTP clients in `agent`/`upgrade` use
   10 s (and a 5 min download).
 
-`vm`'s and `session`'s `TestMain`s cap `daemonReadyTimeout`/`daemonPollInterval`,
-`dockerdReadyTimeout`/`dockerdPollInterval`, `sandboxLifecyclePollInterval`, and `waitQuiescentPollInterval`,
-so a mock that never answers fails in ~2 s or ~10 ms instead of the production budget. A test that needs the
+`vm`'s `TestMain` caps `daemonReadyTimeout`/`daemonPollInterval`,
+`dockerdReadyTimeout`/`dockerdPollInterval`, and `sandboxLifecyclePollInterval`, so a mock that never answers fails in
+~2 s or ~10 ms instead of the production budget. A test that needs the
 production window (or a deliberately expired one) saves and restores the var itself. The dockerd production
 default is a named const (`dockerdReadyTimeoutDefault`) so `TestDockerdReadyTimeoutAllowsFailOver` keeps
 asserting the default, not the test-shortened var.
@@ -185,7 +184,7 @@ host-tier changes below):
 After the 2026-11-07 host-tier changes (same host, warm caches, the caching `make test-msb`):
 
 - `make test-msb` ~20s (from ~13m37s): `internal/sandbox/msb` ~10s runs concurrently, so `test/msb/startup` is
-  ~20s. That package is now one top-level test, `TestHarnessSmoke`, whose parallel subtests are the seven harnesses
+  ~20s. That package is now one top-level test, `TestHarnessSmoke`, whose parallel subtests are the six harnesses
   plus the docker-storage smoke as a sibling — so it is bounded by its slowest subtest (hermes ~15s) rather than a
   sum. Both oh-my-pi and the docker-storage shell ready on a real signal (a startup marker; the shell's first echoed
   command, retried) instead of the 25s `settledReadyTimeout` sleep, which had been the floor.
@@ -291,8 +290,7 @@ Inside `make check` that leaves two necessary variants: the unit set (A) and the
   `ptyWriteTimeoutDefault`/`ptyWriteTimeout`, shortened per test by `shortenPTYWriteTimeout`). Four stall tests each
   waited the production 5 s bound out; at 100 ms they cost the driver package ~0.2 s instead of ~20 s. Shorten it
   in the test that waits it, with `t.Cleanup` restoring the original, not in `TestMain` — that leaves the
-  production value visible and scopes the change to the stall cases, matching `spinnerInterval` and
-  `waitQuiescentPollInterval`. Because the tests shorten it, nothing else fails if the default drifts, so pin the
+  production value visible and scopes the change to the stall cases, matching `spinnerInterval`. Because the tests shorten it, nothing else fails if the default drifts, so pin the
   literal in one test (`TestPTYWriteTimeoutDefaultsToFiveSeconds`, as pruning pins `autoPruneDefaultThreshold`):
   compare the var production reads as well as the constant, since an initializer is not the constant's value, and
   never let that test run in parallel with a shortening one.

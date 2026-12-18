@@ -20,6 +20,18 @@ const managedConfigTestPath = ".config/opencode/opencode.jsonc"
 
 // writeManagedConfig writes content to rel under home, creating parent
 // directories.
+
+// managedConfigFindings derives the managed-config findings, which must not
+// fail.
+func managedConfigFindings(t *testing.T, f ManagedConfigFacts) []Finding {
+	t.Helper()
+	findings, err := ManagedConfigFindings(f)
+	if err != nil {
+		t.Fatalf("ManagedConfigFindings: %v", err)
+	}
+	return findings
+}
+
 func writeManagedConfig(t *testing.T, home, rel, content string) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(home, rel)), 0o750))
@@ -58,7 +70,7 @@ func TestManagedConfigReplacesStaticSecretValues(t *testing.T) {
 }
 `)
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:          home,
 		Agent:         "opencode2",
 		SecretEnvVars: []string{"OPENAI_API_KEY"},
@@ -89,7 +101,7 @@ func TestManagedConfigReplacesATopLevelEnvSecret(t *testing.T) {
 	content := `{"env":{"DASHSCOPE_API_KEY":"` + secret + `","OPENAI_BASE_URL":"https://dashscope.example/v1"}}`
 	writeManagedConfig(t, home, configPath, content)
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:          home,
 		Agent:         "qwen-code",
 		SecretEnvVars: []string{"DASHSCOPE_API_KEY"},
@@ -108,6 +120,22 @@ func TestManagedConfigReplacesATopLevelEnvSecret(t *testing.T) {
 	require.Equal(t, []string{"DASHSCOPE_API_KEY"}, write.ManagedConfig.RequiresEnvVars)
 }
 
+// TestManagedConfigCopiesTheFileOfAHarnessWithoutAStrictWriteBack pins that
+// the strict switch changes only a harness with a reviewed write-back policy.
+func TestManagedConfigCopiesTheFileOfAHarnessWithoutAStrictWriteBack(t *testing.T) {
+	home := t.TempDir()
+	const configPath = ".qwen/settings.json"
+	writeManagedConfig(t, home, configPath, `{"model":{"name":"qwen3"}}`)
+
+	//exhaustruct:ignore // a qwen-code session under the strict switch
+	findings := managedConfigFindings(t, ManagedConfigFacts{
+		Home: home, Agent: "qwen-code", StrictTransfer: true, ReadBack: changedConfigBack(configPath),
+	})
+
+	require.Len(t, findings, 1)
+	require.JSONEq(t, `{"model":{"name":"qwen3"}}`, string(findings[0].Writes[0].ManagedConfig.Content))
+}
+
 // TestManagedConfigRefusesAnUnclassifiedSecret pins that the write-back applies
 // the same guard as the host seed: a credential the walk does not classify (a
 // header value in an env table) leaves the file uncopied instead of copying it
@@ -121,7 +149,7 @@ func TestManagedConfigRefusesAnUnclassifiedSecret(t *testing.T) {
 		`{"mcp": {"otel": {"environment": {"OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer abcdefgh12345678"}}}}`,
 	)
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home: home, Agent: "opencode2", ReadBack: changedConfigBack(managedConfigTestPath),
 	})
 
@@ -141,7 +169,7 @@ func TestManagedConfigRefusesAQwenNestedEnvCredential(t *testing.T) {
 	}`
 	writeManagedConfig(t, home, configPath, content)
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:          home,
 		Agent:         "qwen-code",
 		SecretEnvVars: []string{"DASHSCOPE_API_KEY"},
@@ -171,7 +199,7 @@ func TestManagedConfigSubstitutesAnUnboundTopLevelEnvKey(t *testing.T) {
 	}`
 	writeManagedConfig(t, home, configPath, content)
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:          home,
 		Agent:         "qwen-code",
 		SecretEnvVars: []string{"DASHSCOPE_API_KEY"},
@@ -204,7 +232,7 @@ func TestManagedConfigSkipsLoginStores(t *testing.T) {
 		}},
 	}
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{Home: home, Agent: "claude-code", ReadBack: readBack})
+	findings := managedConfigFindings(t, ManagedConfigFacts{Home: home, Agent: "claude-code", ReadBack: readBack})
 
 	require.Empty(t, findings)
 }
@@ -218,7 +246,7 @@ func TestManagedConfigSkipsUnreadable(t *testing.T) {
 		home := t.TempDir()
 		logger := &termiotest.Mock{}
 
-		findings := ManagedConfigFindings(ManagedConfigFacts{
+		findings := managedConfigFindings(t, ManagedConfigFacts{
 			Home:     home,
 			Agent:    "opencode2",
 			ReadBack: changedConfigBack(managedConfigTestPath),
@@ -234,7 +262,7 @@ func TestManagedConfigSkipsUnreadable(t *testing.T) {
 		logger := &termiotest.Mock{}
 		writeManagedConfig(t, home, managedConfigTestPath, strings.Repeat("a", readback.MaxHashedBytes+1))
 
-		findings := ManagedConfigFindings(ManagedConfigFacts{
+		findings := managedConfigFindings(t, ManagedConfigFacts{
 			Home:     home,
 			Agent:    "opencode2",
 			ReadBack: changedConfigBack(managedConfigTestPath),
@@ -261,7 +289,7 @@ func TestManagedConfigOnlyChangedFiles(t *testing.T) {
 		Changed:     []string{"opencode2:opencode2-sqlite", managedConfigTestPath},
 	}
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{Home: home, Agent: "opencode2", ReadBack: readBack})
+	findings := managedConfigFindings(t, ManagedConfigFacts{Home: home, Agent: "opencode2", ReadBack: readBack})
 
 	require.Len(t, findings, 1)
 	require.Equal(t, "opencode.jsonc", findings[0].Writes[0].ManagedConfig.Name)
@@ -282,7 +310,7 @@ func TestManagedConfigOnlyChangedSnippetCandidates(t *testing.T) {
 		Changed:     []string{changedPath},
 	}
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{Home: home, Agent: "opencode2", ReadBack: readBack})
+	findings := managedConfigFindings(t, ManagedConfigFacts{Home: home, Agent: "opencode2", ReadBack: readBack})
 
 	require.Len(t, findings, 1)
 	require.Equal(t, "opencode.jsonc", findings[0].Writes[0].ManagedConfig.Name)
@@ -303,7 +331,7 @@ func TestManagedConfigContinuesPastASkippedCandidate(t *testing.T) {
 		Changed:     []string{unreadablePath, validPath},
 	}
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{Home: home, Agent: "opencode2", ReadBack: readBack})
+	findings := managedConfigFindings(t, ManagedConfigFacts{Home: home, Agent: "opencode2", ReadBack: readBack})
 
 	require.Len(t, findings, 1)
 	require.Equal(t, "opencode.jsonc", findings[0].Writes[0].ManagedConfig.Name)
@@ -319,7 +347,7 @@ func TestManagedConfigSkipsAnUnreadableDecodableEmptyCandidate(t *testing.T) {
 	const configPath = ".hermes/config.yaml"
 	require.True(t, snippetNameMatches("hermes", configPath), "the premise: hermes merges this snippet")
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:     home,
 		Agent:    "hermes",
 		ReadBack: changedConfigBack(configPath),
@@ -341,7 +369,7 @@ func TestManagedConfigSkipsAnUnsubstitutableCredentialOnADecodableFormat(t *test
 	logger := &termiotest.Mock{}
 	require.True(t, snippetNameMatches("hermes", configPath), "the premise: hermes merges this snippet")
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:  home,
 		Agent: "hermes",
 		// The credential has a value but no proposed secret, so it cannot be
@@ -364,7 +392,7 @@ func TestManagedConfigNeverCarriesAValue(t *testing.T) {
 	const secret = "sk-never-persisted"
 	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"apiKey\": \""+secret+"\"\n}\n")
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:          home,
 		Agent:         "opencode2",
 		SecretEnvVars: []string{"OPENAI_API_KEY"},
@@ -403,7 +431,7 @@ func TestManagedConfigSkipsAValueItCannotReplace(t *testing.T) {
 	writeManagedConfig(t, home, configPath, "# note that merely mentions "+secret+"\n")
 	logger := &termiotest.Mock{}
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:  home,
 		Agent: "kimi-code",
 		ReadBack: changedConfigBack(
@@ -436,7 +464,7 @@ func TestManagedConfigSkipsCredentialStoreForAnyAgent(t *testing.T) {
 		// so opencode2's read-back does not classify it a login.
 	}
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{Home: home, Agent: "opencode2", ReadBack: readBack})
+	findings := managedConfigFindings(t, ManagedConfigFacts{Home: home, Agent: "opencode2", ReadBack: readBack})
 
 	require.Empty(t, findings)
 }
@@ -452,7 +480,7 @@ func TestManagedConfigSkipsAnEscapedStaticValue(t *testing.T) {
 	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"apiKey\": \"sk-a\\\"b\"\n}\n")
 	logger := &termiotest.Mock{}
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:  home,
 		Agent: "opencode2",
 		ReadBack: changedConfigBack(
@@ -480,7 +508,7 @@ func TestManagedConfigRefusesAValueFromAnotherSource(t *testing.T) {
 	writeManagedConfig(t, home, candidatePath, "{\n  \"note\": \""+secret+"\"\n}\n")
 	logger := &termiotest.Mock{}
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:  home,
 		Agent: "opencode2",
 		ReadBack: readback.ReadBack{
@@ -504,7 +532,7 @@ func TestManagedConfigRefusesACredentialWithNoEnvVar(t *testing.T) {
 	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"apiKey\": \""+secret+"\"\n}\n")
 	logger := &termiotest.Mock{}
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:     home,
 		Agent:    "opencode2",
 		ReadBack: changedConfigBack(managedConfigTestPath, testStaticCredential(managedConfigTestPath, "", secret)),
@@ -525,7 +553,7 @@ func TestManagedConfigUsesNativeEnvIndirection(t *testing.T) {
 	const secret = "sk-kimi-secret"
 	writeManagedConfig(t, home, configPath, `api_key = "`+secret+`"`+"\n")
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:  home,
 		Agent: "kimi-code",
 		ReadBack: changedConfigBack(
@@ -577,7 +605,7 @@ func TestManagedConfigNativeIndirectionRewritesKeyForms(t *testing.T) {
 			home := t.TempDir()
 			writeManagedConfig(t, home, configPath, test.content)
 
-			findings := ManagedConfigFindings(ManagedConfigFacts{
+			findings := managedConfigFindings(t, ManagedConfigFacts{
 				Home:  home,
 				Agent: "kimi-code",
 				ReadBack: changedConfigBack(
@@ -602,7 +630,7 @@ func TestManagedConfigIgnoresAStaticCredentialWithNoValue(t *testing.T) {
 	home := t.TempDir()
 	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"model\": \"sonnet\"\n}\n")
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:  home,
 		Agent: "opencode2",
 		ReadBack: changedConfigBack(
@@ -625,7 +653,7 @@ func TestManagedConfigUnknownAgentUsesTheDefaultPlaceholder(t *testing.T) {
 	const secret = "sk-unknown-agent"
 	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"apiKey\": \""+secret+"\"\n}\n")
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:          home,
 		Agent:         "no-such-agent",
 		SecretEnvVars: []string{"OPENAI_API_KEY"},
@@ -647,7 +675,7 @@ func TestManagedConfigRecordsTheReferencedSecrets(t *testing.T) {
 	const secret = "sk-referenced"
 	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"apiKey\": \""+secret+"\"\n}\n")
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:          home,
 		Agent:         "opencode2",
 		SecretEnvVars: []string{"OPENAI_API_KEY"},
@@ -685,7 +713,7 @@ func TestManagedConfigRefusesAConflictedNameEvenWhenAllowed(t *testing.T) {
 	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"apiKey\": \""+secret+"\"\n}\n")
 	logger := &termiotest.Mock{}
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:          home,
 		Agent:         "opencode2",
 		SecretEnvVars: []string{"OPENAI_API_KEY"},
@@ -719,7 +747,7 @@ func TestManagedConfigRefusesAHeaderOnlyConflictedName(t *testing.T) {
 	inEnv := testStaticCredential(".env", "OPENAI_API_KEY", secret)
 	inEnv.Field = "x-api-key"
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:          home,
 		Agent:         "opencode2",
 		SecretEnvVars: []string{"OPENAI_API_KEY"},
@@ -743,7 +771,7 @@ func TestManagedConfigKeepsGoingAfterAConflictedFile(t *testing.T) {
 	const cleanValue = "sk-clean"
 	writeManagedConfig(t, home, cleanPath, "{\n  \"apiKey\": \""+cleanValue+"\"\n}\n")
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:          home,
 		Agent:         "opencode2",
 		SecretEnvVars: []string{"OPENAI_API_KEY", "MOONSHOT_API_KEY"},
@@ -775,7 +803,7 @@ func TestManagedConfigSkipsANonSnippetName(t *testing.T) {
 	writeManagedConfig(t, home, snippetPath, "{\n  \"model\": \"sonnet\"\n}\n")
 	logger := &termiotest.Mock{}
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:  home,
 		Agent: "opencode2",
 		ReadBack: readback.ReadBack{
@@ -799,7 +827,7 @@ func TestManagedConfigRefusesAFileThatDoesNotDecode(t *testing.T) {
 	writeManagedConfig(t, home, managedConfigTestPath, "[1, 2\n")
 	logger := &termiotest.Mock{}
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:     home,
 		Agent:    "opencode2",
 		ReadBack: changedConfigBack(managedConfigTestPath),
@@ -821,7 +849,7 @@ func TestManagedConfigRefusesACredentialThatWillNotBeASecret(t *testing.T) {
 	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"apiKey\": \""+secret+"\"\n}\n")
 	logger := &termiotest.Mock{}
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:  home,
 		Agent: "opencode2",
 		ReadBack: changedConfigBack(
@@ -846,7 +874,7 @@ func TestManagedConfigNativeIndirectionLeavesAnEnvTableKey(t *testing.T) {
 	const secret = "sk-declared"
 	writeManagedConfig(t, home, configPath, "[providers.x.env]\nKIMI_API_KEY = \""+secret+"\"\n")
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:  home,
 		Agent: "kimi-code",
 		ReadBack: changedConfigBack(
@@ -873,7 +901,7 @@ func TestManagedConfigReplacesPrefixValuesLongestFirst(t *testing.T) {
 	const long = "sk-abcdef"
 	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"a\": \""+short+"\",\n  \"b\": \""+long+"\"\n}\n")
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:          home,
 		Agent:         "opencode2",
 		SecretEnvVars: []string{"A_API_KEY", "B_API_KEY"},
@@ -903,7 +931,7 @@ func TestManagedConfigRefusesAnEscapedValueInAnArray(t *testing.T) {
 	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"keys\": [\"sk-a\\\"b\"]\n}\n")
 	logger := &termiotest.Mock{}
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:  home,
 		Agent: "opencode2",
 		ReadBack: changedConfigBack(
@@ -928,7 +956,7 @@ func TestManagedConfigIgnoresAnEmptyValueEvenWhenProposedAsASecret(t *testing.T)
 	const content = "{\n  \"model\": \"sonnet\"\n}\n"
 	writeManagedConfig(t, home, managedConfigTestPath, content)
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:          home,
 		Agent:         "opencode2",
 		SecretEnvVars: []string{"OPENAI_API_KEY"},
@@ -953,7 +981,7 @@ func TestManagedConfigRefusesAnEscapedStaticValueInAKey(t *testing.T) {
 	writeManagedConfig(t, home, managedConfigTestPath, "{\n  \"sk-a\\\"b\": \"x\"\n}\n")
 	logger := &termiotest.Mock{}
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:          home,
 		Agent:         "opencode2",
 		SecretEnvVars: []string{"OPENAI_API_KEY"},
@@ -976,7 +1004,7 @@ func TestManagedConfigRefusesAYAMLFileWithANonStringKey(t *testing.T) {
 	const configPath = ".hermes/config.yaml"
 	writeManagedConfig(t, home, configPath, "model:\n  provider: openai\n  123: x\n")
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:     home,
 		Agent:    "hermes",
 		ReadBack: changedConfigBack(configPath),
@@ -998,7 +1026,7 @@ func TestManagedConfigRefusesAnEscapedValueBehindANonStringKey(t *testing.T) {
 	writeManagedConfig(t, home, configPath, "model:\n  provider: openai\n  api_key: \"sk-a\\\"b\"\n  123: x\n")
 	logger := &termiotest.Mock{}
 
-	findings := ManagedConfigFindings(ManagedConfigFacts{
+	findings := managedConfigFindings(t, ManagedConfigFacts{
 		Home:          home,
 		Agent:         "hermes",
 		SecretEnvVars: []string{"OPENAI_API_KEY"},
@@ -1041,4 +1069,12 @@ func TestSnippetNameMatchesIsPermissiveWithoutASnippetPattern(t *testing.T) {
 	withSnippetlessAgent(t, "codex")
 
 	require.True(t, snippetNameMatches("codex", ".config/codex/anything.txt"))
+}
+
+func TestStrictWriteBackOnlyUnderTheSwitch(t *testing.T) {
+	facts, ui := strictFacts(t, `{"share":"manual"}`, `{"share":"auto"}`)
+	facts.StrictTransfer = false
+
+	require.Len(t, managedConfigFindings(t, facts), 1, "the heuristic write-back copies the file")
+	require.Empty(t, ui.WarnCalls)
 }

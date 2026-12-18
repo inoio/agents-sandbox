@@ -12,7 +12,6 @@ import (
 // is asserted explicitly.
 func TestReadBackPaths(t *testing.T) {
 	want := map[string][]string{
-		"opencode":    {".config/opencode/*", ".local/share/opencode/auth.json"},
 		"opencode2":   {".config/opencode/*", ".local/share/opencode/auth.json"},
 		"codex":       {".codex/auth.json", ".codex/config.toml"},
 		"claude-code": {".claude/.credentials.json", ".config/anthropic/credentials/*.json"},

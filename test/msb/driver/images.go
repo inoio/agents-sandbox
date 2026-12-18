@@ -190,7 +190,7 @@ func SuiteProjectAgents() []ProjectAgent {
 	for _, name := range names {
 		pairs = append(pairs, ProjectAgent{Project: name, Agent: name, Docker: false})
 	}
-	return append(pairs, ProjectAgent{Project: DockerStorageProject, Agent: opencodeAgentName, Docker: true})
+	return append(pairs, ProjectAgent{Project: DockerStorageProject, Agent: dockerStorageAgentName, Docker: true})
 }
 
 // HarnessRunnerImageTags returns the Docker runner-image tags the suite built,

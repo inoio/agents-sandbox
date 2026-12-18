@@ -17,7 +17,7 @@ push), `CSI ? u` (kitty query) and `CSI > 4 ; Ps m` (xterm modifyOtherKeys).
 
 | Harness | Sets (DEC private modes) | Keyboard |
 |---|---|---|
-| opencode, opencode2 | 1049, 1000, 1002, 1003, 1006, 2004, 2026, 2027, 2031 | modifyOtherKeys 1; kitty query |
+| opencode2 | 1049, 1000, 1002, 1003, 1006, 2004, 2026, 2027, 2031 | modifyOtherKeys 1; kitty query |
 | codex | 1049, 1000, 1002, 1003, 1004, 1006, 1007, 2004, 2026 | kitty push `>7u`; modifyOtherKeys 0 |
 | pi | 1049, 1000, 1002, 1003, 1004, 1006, 2004, 2026, 2031 | kitty push `>7u` |
 | claude-code | 1004, 2004, 2031 | kitty query |
@@ -29,7 +29,7 @@ reporting; 1006 SGR mouse encoding; 1007 alternate scroll; 1004 focus in/out eve
 synchronized output; 2027 grapheme clusters; 2031 color-scheme change notifications; 7 autowrap; 5522 unidentified.
 
 The pty answers no queries, so a harness that only pushes the kitty keyboard protocol after a terminal confirms it
-(opencode, claude-code, oh-my-pi query with `CSI ? u`) did not push here; in kitty, Ghostty or WezTerm it likely
+(opencode2, claude-code, oh-my-pi query with `CSI ? u`) did not push here; in kitty, Ghostty or WezTerm it likely
 does. Repeat the measurement in such a terminal (see below) before trusting the table for the keyboard column.
 
 ## Simulating the kill
@@ -38,10 +38,10 @@ An OOM kill picks the process with the largest footprint, which is rarely the TU
 deterministic simulation. The effect on the terminal is the same: the TUI gets no chance to restore its modes.
 
 1. Build the launcher on the host: `make build` (produces `./agents-sandbox`).
-2. Terminal A, in a project directory: `./agents-sandbox run --agent opencode` (repeat per harness: `codex`, `pi`,
+2. Terminal A, in a project directory: `./agents-sandbox run --agent opencode2` (repeat per harness: `codex`, `pi`,
    `claude-code`, ...). Wait for the TUI, move the mouse over it once.
 3. Terminal B, same project directory: `./agents-sandbox shell`, then kill the TUI process inside the VM, e.g.
-   `pkill -KILL -f 'opencode attach'` (codex: `pkill -KILL -x codex`; others: find it with `ps -ef`). The attach in
+   `pkill -KILL -f 'opencode2 --server'` (codex: `pkill -KILL -x codex`; others: find it with `ps -ef`). The attach in
    terminal A ends with exit code -1, which is an abnormal end, so the launcher emits the reset.
 4. Baseline without any reset: in terminal B on the host, `pkill -KILL -f 'agents-sandbox run'` kills the launcher
    itself. The SDK's termios restore is skipped too, so type `stty sane` and Enter blindly in terminal A first.
@@ -54,7 +54,7 @@ tool. The kernel line in the post-attach offer names the victim; terminal residu
 TUI.
 
 To capture the bytes a harness sends in a real terminal (for the keyboard column), wrap the launcher in
-`script -q /tmp/tui.log ./agents-sandbox run --agent opencode`, quit, and scan `/tmp/tui.log` with
+`script -q /tmp/tui.log ./agents-sandbox run --agent opencode2`, quit, and scan `/tmp/tui.log` with
 `grep -aoE $'\e\\[[?<>=]?[0-9;]*[hlum]' /tmp/tui.log | sort | uniq -c`.
 
 ## Checklist after the kill

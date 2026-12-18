@@ -31,9 +31,9 @@ func FuzzRenderDockerfile(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, projectDockerfile string, docker bool) {
-		a, ok := agent.Lookup("opencode")
+		a, ok := agent.Lookup("opencode2")
 		if !ok {
-			t.Fatal("agent opencode is not registered")
+			t.Fatal("agent opencode2 is not registered")
 		}
 		out, err := RenderDockerfile(
 			a, "1.2.3", []byte(projectDockerfile), options.DockerSetting{Enabled: docker, Explicit: docker},

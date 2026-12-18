@@ -103,7 +103,7 @@ func TestHostFilesPrunesUnselectedDirectoriesAndFiles(t *testing.T) {
 // codex skill bundling config.toml, a qwen skill or command shipping
 // settings.json) is not reported as seedable setup, so the seed, which writes
 // under the config dir by base name, cannot overwrite the agent's real config
-// with it. opencode declares a broad "**" rule rather than named trees, so its
+// with it. opencode2 declares a broad "**" rule rather than named trees, so its
 // nested config-named files must be excluded by the broad-glob narrowing. The
 // top-level config file is still reported.
 func TestHostFilesExcludesConfigNamedFilesInsideContentTrees(t *testing.T) {
@@ -123,7 +123,7 @@ func TestHostFilesExcludesConfigNamedFilesInsideContentTrees(t *testing.T) {
 			nested:    []string{".pi/agent/skills/foo/settings.json", ".pi/agent/extensions/foo/settings.json"},
 		},
 		{
-			agentName: "opencode",
+			agentName: "opencode2",
 			topLevel:  ".config/opencode/opencode.json",
 			nested: []string{
 				".config/opencode/skills/foo/opencode.json",

@@ -193,7 +193,7 @@ Each run follows this lifecycle:
 - Provisioning: Copy agent config etc. (updated configs are re-provisioned).
 - Daemon verify/start: Ensure/start microsandbox internal services
 - Branch resolve: If `--worktree` (`-w`) specified, reuse or create an agent sandbox-internal worktree via daemon API
-- Agent run: Execute the agent's attach command (e.g. `opencode attach`) against the worktree inside the sandbox
+- Agent run: Execute the agent's attach command (e.g. `opencode2 --server http://127.0.0.1:4096`) against the worktree inside the sandbox
 - Cleanup: Detach
 ```
 
@@ -225,7 +225,7 @@ Project identity splits into two slugs, each governing the artifacts whose unit 
 Both slugs have the `<folder>-<hash>` shape; `<folder>` is the origin's repository name, or the checkout's own name when
 there is no origin. The repo slug hashes the origin URL; the checkout slug hashes the resolved git common dir. For
 example, a repo cloned from `git@github.com:inoio/myproject.git` gets a sandbox named
-`myproject-<hash>-opencode`, where `<hash>` comes from that checkout's common dir — so two clones read
+`myproject-<hash>-opencode2`, where `<hash>` comes from that checkout's common dir — so two clones read
 the same folder name but different hashes. Runner images are built per checkout, so two clones with identical
 Dockerfiles each build their own tag; the second build is a cache hit against the shared BuildKit cache.
 
@@ -241,7 +241,7 @@ be recreated, but it keeps its name. The home volume is untouched, so no user st
 [Home volumes](#home-volumes).
 
 Sandboxes, home volumes, and state are scoped per `--agent`, so switching agents no longer tears down the project
-sandbox, and multiple agents (e.g. `opencode` and `opencode2`) can serve the same project concurrently. Sandboxes
+sandbox, and multiple agents (e.g. `opencode2` and `pi`) can serve the same project concurrently. Sandboxes
 created by earlier per-project versions (which did not carry an agent suffix) are abandoned rather than migrated —
 they are not picked up by the agent-scoped names, and are reclaimed by `prune`.
 
@@ -331,25 +331,12 @@ Home volumes are pruned when:
 
 ## Idle timeout: when a sandbox stops
 
-opencode is the only agent that waits for its sessions to finish before the sandbox stops; every other agent skips that
-wait and stops as soon as the idle timeout expires. The idle timeout is `auto-stop-timeout`, which
-defaults to 10 seconds.
-
-When the last client detaches, the sandbox is not stopped immediately. The launcher first evaluates
-`auto-stop-on-active-sessions`:
-
-| `auto-stop-on-active-sessions` | Behaviour |
-| --- | --- |
-| `false` (default) | Wait for quiescence. The sandbox is held while opencode sessions are in flight and is allowed to stop once every session is quiescent. |
-| `true` | Stop immediately. The sandbox is not held for in-flight work; it stops via the idle timeout even while sessions are busy. |
-
-The sandbox is quiescent once no session is `busy` and none is in `retry` with an `attempt` under `auto-stop-max-session-retries`
-(default 10): a retry under the cap is in-flight work and holds the sandbox, one that has reached the cap has spent the tolerated
-attempts and no longer does.
-A `busy` session with a pending, unanswered question also counts as quiescent, because the agent is waiting for you
-rather than working; a `busy` session blocked without such a question (and with no client connected) is left alone
-rather than interrupted, and it blocks the stop. A graceful stop keeps the sandbox and its home volume, so the next run
-restarts in under a second. To clean up a stale sandbox, stop it manually or let `prune` reclaim it.
+The idle timeout is `auto-stop-timeout`, which defaults to 10 seconds. When the last client detaches, the sandbox is not
+stopped immediately; it stops once the idle timeout expires. Every agent, including `opencode2`, follows this path: the
+sandbox is never held for in-flight sessions. The deprecated `auto-stop-on-active-sessions` and
+`auto-stop-max-session-retries` keys are accepted as no-ops until they are eligible for removal in 0.10.0. A graceful
+stop keeps the sandbox and its home volume, so the next run restarts in under a second. To clean up a stale sandbox,
+stop it manually or let `prune` reclaim it.
 
 The idle stop tears down everything inside the sandbox, including Docker containers. A container running in a
 Docker-enabled sandbox is stopped with the VM; its definition survives in the sandbox's Docker state, so `docker start`
@@ -375,14 +362,12 @@ Set these fields in launcher config:
 
 ```yaml
 auto-stop-timeout: "10s"
-auto-stop-on-active-sessions: false
-auto-stop-max-session-retries: 10
 # max-lifetime: "7d"  # optional; unset = unlimited
 # nested-virt: true   # optional; enable guest KVM (VM can run its own VMs)
 ```
 
 See [Launcher configuration]({% link configuration/launcher.md %}#configuration-file) for the full field table. Of
-these, only `nested-virt` has a CLI flag (`--nested-virt`); the auto-stop settings and `max-lifetime` are config-only.
+these, only `nested-virt` has a CLI flag (`--nested-virt`); `auto-stop-timeout` and `max-lifetime` are config-only.
 
 ## Concurrency
 
