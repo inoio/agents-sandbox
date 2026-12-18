@@ -410,7 +410,7 @@ would otherwise sweep every sandbox in the shared home, destroying the other's l
 and `codex` do, with `public`: `claude-code` offline exits `1` (`ECONNREFUSED api.anthropic.com`), because it checks
 in with its API before drawing anything, and `codex` may reach its API at startup. `hermes` and `goose` run under the
 default `none` — their seeded provider endpoints are loopback, so they need no egress to reach their REPLs. The other
-seven (`opencode`, `opencode2`, `pi`, `oh-my-pi`, `kimi-code`, `qwen-code`, `grok-build`) render identically with and
+six (`opencode2`, `pi`, `oh-my-pi`, `kimi-code`, `qwen-code`, `grok-build`) render identically with and
 without egress; `mistral-vibe` is verified under `none` only.
 
 ### Reclaimed root

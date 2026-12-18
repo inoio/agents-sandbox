@@ -27,7 +27,7 @@ func RemovedProfileFor(name string) (RemovedProfile, bool) {
 // removed (naming the replacement) or it is unknown (listing the advertised
 // profiles).
 func SelectionError(name string) error {
-	if r, ok := removedProfiles[name]; ok {
+	if r, ok := RemovedProfileFor(name); ok {
 		return fmt.Errorf("agent %q was removed in %s; use %q instead", name, r.Removed, r.Replacement)
 	}
 	return fmt.Errorf("unknown agent %q: must be one of %s", name, strings.Join(AdvertisedNames(), ", "))
@@ -43,7 +43,7 @@ func ResolveLifecycleName(name string) (string, error) {
 	if _, ok := registry[name]; ok {
 		return name, nil
 	}
-	if _, ok := removedProfiles[name]; ok {
+	if _, ok := RemovedProfileFor(name); ok {
 		return name, nil
 	}
 	return "", SelectionError(name)

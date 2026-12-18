@@ -155,7 +155,7 @@ adapters provide the shell command that stores a login, a status command, and a 
   `primaryApiKey`. Offline, a synthetic unexpired token there makes `claude auth status` report `oauth_token` and
   the start screen drop "Not logged in"; without the profile files the token alone does not count.
 
-**`mcp-oauth-login`** (opencode, codex, claude-code, opencode2, pi, oh-my-pi, hermes; `MCP` facts) runs under `host`, which admits only the host
+**`mcp-oauth-login`** (codex, claude-code, opencode2, pi, oh-my-pi, hermes; `MCP` facts) runs under `host`, which admits only the host
 gateway (disjoint from `public`), so no connection reaches a real provider (DNS queries still resolve upstream):
 
 - **A full OAuth login.** A stub authorization server on the host (`StubOAuthServer`) guards a stub MCP server
@@ -176,8 +176,7 @@ gateway (disjoint from `public`), so no connection reaches a real provider (DNS 
   stub.
 - **Harness-specific declarations and commands.** OpenCode uses a merged config snippet; Pi and oh-my-pi use their
   user-level `mcp.json` files through `MCP.HomeFiles`; Hermes uses a YAML config snippet. `MCP.LoginArgs` invokes
-  Codex's auth subcommand through `run`. `MCP.LoginCommand` invokes OpenCode v1, Claude Code, opencode2, Pi,
-  oh-my-pi, and Hermes from `agents-sandbox shell`, where their commands are available without changing the attach
+  Codex's auth subcommand through `run`. `MCP.LoginCommand` invokes Claude Code, opencode2, Pi, oh-my-pi, and Hermes from `agents-sandbox shell`, where their commands are available without changing the attach
   command's arguments. opencode2 explicitly targets the launcher's server on port 4096. `stubSeeds` includes
   `MCP.HomeFiles` only when the OAuth server is present, so core-session
   does not inherit these MCP declarations.
