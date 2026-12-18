@@ -136,7 +136,7 @@ The stub is a host-side loopback HTTP listener (`test/msb/journeys/stub_provider
 closed by `tb.Cleanup`. It records every request it served (`StubProvider.Requests`) and answers a chat completion
 with a numbered reply (`stub-reply-<n>`), streamed when the request asks for a stream, so a journey can assert that a turn
 reached the stub and completed. The provider config declares a separate `small_model` (`stub/stub-title`), which
-opencode uses for side requests such as the session title, and the stub answers it with a different text: a title
+opencode2 uses for side requests such as the session title, and the stub answers it with a different text: a title
 on screen cannot pass for the turn's reply, and a title request does not count as the turn.
 
 - **Protocol: HTTP by default.** The default stub needs no CA, and the run needs no
@@ -150,8 +150,8 @@ on screen cannot pass for the turn's reply, and a title request does not count a
   header values; missing, empty, or duplicate credentials cannot satisfy the check. Auth checks must name
   the expected credential explicitly: recording a request alone does not authenticate it.
 - **Provider config.** The harness adapter's `Stub.HomeFiles(addr)` returns the VM-home-relative config manifest
-  (`driver.SeedLauncherConfig`'s target→content map); for opencode2 it is one target, opencode's `.config/opencode/opencode.json`
-  (the file opencode actually reads; `config.json < opencode.json < opencode.jsonc`), holding an
+  (`driver.SeedLauncherConfig`'s target→content map); for opencode2 it is one target, opencode2's `.config/opencode/opencode.json`
+  (the file opencode2 actually reads; `config.json < opencode.json < opencode.jsonc`), holding an
   OpenAI-compatible provider `stub` whose `options.baseURL` is `<advertised>/v1` plus the top-level
   `model: stub/stub`. `StepSeedStub` provisions it through the launcher's `home:` manifest. That path
   matters: seeding a launcher snippet under `XDG_CONFIG_HOME/agents-sandbox/<agent dir>` makes
@@ -181,7 +181,7 @@ on screen cannot pass for the turn's reply, and a title request does not count a
 
 #### Typing into a harness
 
-A TUI can paint before it takes input: opencode answers its terminal-capability queries first and, on the host,
+A TUI can paint before it takes input: opencode2 answers its terminal-capability queries first and, on the host,
 swallowed an early write whole. `StepSendPrompt` therefore types the prompt, waits for the harness to echo it (only
 output printed after the write counts), and retypes on a missing echo before it presses Enter. A partly swallowed
 write or a late echo could leave stray characters before the retyped prompt; a journey only needs the turn to be
@@ -283,9 +283,9 @@ source of truth and its steps are type-checked. It reads as Gherkin anyway:
   launcher-config fallback. The adapter grows a field only when a journey needs it.
 
 The learn-mode journeys cover **opencode2 and oh-my-pi** (the exposed-login-key journeys cover codex and
-claude-code); core-session covers opencode, opencode2, claude-code, codex,
+claude-code); core-session covers opencode2, claude-code, codex,
 pi, oh-my-pi, hermes, kimi-code, qwen-code, goose, grok-build, and mistral-vibe; `harness-login` covers codex, claude-code, opencode2, pi, and oh-my-pi; `mcp-oauth-login`
-covers opencode, codex, claude-code, opencode2, pi, oh-my-pi, and hermes. Only codex and claude-code have the
+covers codex, claude-code, opencode2, pi, oh-my-pi, and hermes. Only codex and claude-code have the
 provider-login journey's stored-login check. The rest of the #852 slice waits for the product: on claude-code and pi the
 read-back finds no host-scoped credential to learn. codex's inline token is learned, but its journeys wait for a
 codex key-path policy under #849's planned strict config transfer, and need codex `Learn` facts for its `env_key`

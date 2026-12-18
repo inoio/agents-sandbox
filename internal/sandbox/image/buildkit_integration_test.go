@@ -36,9 +36,9 @@ func TestBuildImageBuildKitRealDocker(t *testing.T) {
 		t.Skipf("engine does not advertise BuildKit (Builder-Version=%q)", ping.BuilderVersion)
 	}
 
-	a, ok := agent.Lookup("opencode")
+	a, ok := agent.Lookup("opencode2")
 	if !ok {
-		t.Fatal("opencode agent not registered")
+		t.Fatal("opencode2 agent not registered")
 	}
 
 	tag := "agents-sandbox/it-buildkit"

@@ -654,7 +654,13 @@ func TestFinishScopesAHomeKeyByTheValueTheChannelResolved(t *testing.T) {
 func TestFinishSuccessSavesDeletesAndPrints(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
 	stubFinishAnalysis(t)
+	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult {
+		//exhaustruct:ignore // only the outcome matters
+		return []analyser.ApplyResult{{Outcome: analyser.OutcomeApplied}, {Outcome: analyser.OutcomeSkipped}}
+	}
 
 	savedPath := ""
 	origSave := saveArtefact
@@ -668,6 +674,10 @@ func TestFinishSuccessSavesDeletesAndPrints(t *testing.T) {
 	run, err := Begin(network.Policy{Profiles: []network.Profile{network.ProfileNone}})
 	if err != nil {
 		t.Fatalf("Begin: %v", err)
+	}
+	t.Cleanup(run.Close)
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode"); err != nil {
+		t.Fatalf("CaptureBaseline: %v", err)
 	}
 	ui := &termiotest.Mock{}
 
@@ -692,6 +702,126 @@ func TestFinishSuccessSavesDeletesAndPrints(t *testing.T) {
 	}
 	if len(ui.InfoCalls) == 0 || !strings.Contains(ui.InfoCalls[0], "learned:") {
 		t.Errorf("InfoCalls = %v, want the printed summary", ui.InfoCalls)
+	}
+}
+
+// TestFinishKeepsTheSessionWhenAFindingFailed pins that a finding whose write
+// failed leaves the record and its capture for config learn to retry, as the
+// replay does.
+func TestFinishKeepsTheSessionWhenAFindingFailed(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+	stubFinishAnalysis(t)
+	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult {
+		//exhaustruct:ignore // only the failed outcome matters
+		return []analyser.ApplyResult{{Outcome: analyser.OutcomeFailed, Err: "lock failed"}}
+	}
+	savedPath := ""
+	origSave := saveArtefact
+	saveArtefact = func(slug string, unix int64, obs channel.Observation) (string, error) {
+		path, err := channel.Save(slug, unix, obs)
+		savedPath = path
+		return path, err
+	}
+	t.Cleanup(func() { saveArtefact = origSave })
+	run, err := Begin(network.Policy{Profiles: []network.Profile{network.ProfileNone}})
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	t.Cleanup(run.Close)
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode"); err != nil {
+		t.Fatalf("CaptureBaseline: %v", err)
+	}
+	ui := &termiotest.Mock{}
+
+	if err := run.Finish(context.Background(), FinishInput{
+		Key: k, Slug: "proj", Agent: "opencode", Paths: configpaths.Get(), Home: "/home/vol", UI: ui,
+	}); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	if _, ok, err := ReadSession(k); err != nil || !ok {
+		t.Errorf("ReadSession: ok=%v err=%v, want the session kept", ok, err)
+	}
+	if _, err := os.Stat(savedPath); err != nil {
+		t.Errorf("the capture was deleted: %v", err)
+	}
+	if !slices.ContainsFunc(ui.WarnCalls, func(warning string) bool {
+		return strings.Contains(warning, "config learn` can retry")
+	}) {
+		t.Errorf("warnings = %v, want the retry named", ui.WarnCalls)
+	}
+	if len(ui.InfoCalls) == 0 || !strings.Contains(ui.InfoCalls[0], "learned:") {
+		t.Errorf("InfoCalls = %v, want the summary printed", ui.InfoCalls)
+	}
+}
+
+// TestFinishKeepsNoCaptureNoRecordPointsTo pins that a failed finding keeps
+// the capture only for a session record config learn can replay it from.
+func TestFinishKeepsNoCaptureNoRecordPointsTo(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode"}
+	stubFinishAnalysis(t)
+	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult {
+		//exhaustruct:ignore // only the failed outcome matters
+		return []analyser.ApplyResult{{Outcome: analyser.OutcomeFailed, Err: "lock failed"}}
+	}
+	savedPath := ""
+	origSave := saveArtefact
+	saveArtefact = func(slug string, unix int64, obs channel.Observation) (string, error) {
+		path, err := channel.Save(slug, unix, obs)
+		savedPath = path
+		return path, err
+	}
+	t.Cleanup(func() { saveArtefact = origSave })
+	run, err := Begin(network.Policy{Profiles: []network.Profile{network.ProfileNone}})
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	ui := &termiotest.Mock{}
+
+	if err := run.Finish(context.Background(), FinishInput{
+		Key: k, Slug: "proj", Agent: "opencode", Paths: configpaths.Get(), Home: "/home/vol", UI: ui,
+	}); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	if _, err := os.Stat(savedPath); !os.IsNotExist(err) {
+		t.Errorf("an unreferenced capture was kept (err = %v)", err)
+	}
+	if slices.ContainsFunc(ui.WarnCalls, func(warning string) bool { return strings.Contains(warning, "retry") }) {
+		t.Errorf("warnings = %v, want no retry offered", ui.WarnCalls)
+	}
+}
+
+// TestFinishClearsAPassiveSessionWhenAFindingFailed pins that only a session
+// with a capture is kept for a retry: a passive run has none to replay.
+func TestFinishClearsAPassiveSessionWhenAFindingFailed(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+	stubFinishAnalysis(t)
+	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult {
+		//exhaustruct:ignore // only the failed outcome matters
+		return []analyser.ApplyResult{{Outcome: analyser.OutcomeFailed, Err: "lock failed"}}
+	}
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	if _, err := run.CaptureBaseline(context.Background(), k, "opencode"); err != nil {
+		t.Fatalf("CaptureBaseline: %v", err)
+	}
+
+	if err := run.Finish(context.Background(), FinishInput{
+		Key: k, Slug: "proj", Agent: "opencode", Paths: configpaths.Get(), Home: "/home/vol", UI: &termiotest.Mock{},
+	}); err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+
+	if _, ok, err := ReadSession(k); err != nil || ok {
+		t.Errorf("ReadSession: ok=%v err=%v, want the passive session cleared", ok, err)
 	}
 }
 

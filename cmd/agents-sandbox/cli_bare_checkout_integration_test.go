@@ -190,7 +190,7 @@ func bareRootLegacyConfigDir(t *testing.T) (git.Identity, string) {
 // slug only later in the run, so loading the repo-slug layer would use defaults
 // instead of the user's saved settings (PR #244 review).
 func TestBareRootReadsLegacyConfigBeforeMigration(t *testing.T) {
-	cmd, ui := setupBareCheckoutCommandFixtures(t, cmdConfig, cmdAgent, "opencode")
+	cmd, ui := setupBareCheckoutCommandFixtures(t, cmdConfig, cmdAgent, "opencode2")
 	_, legacyDir := bareRootLegacyConfigDir(t)
 	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
 		t.Fatal(err)

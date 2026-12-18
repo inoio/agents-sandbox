@@ -255,6 +255,10 @@ func exitReason(exitCode int, tail string) string {
 // on the signal both report 130 to a wrapping script.
 const interruptedExitCode = 130
 
+// ProvisionGuard runs provision, the home provisioning, inside whatever must
+// stay ordered with it; nil provisions unguarded.
+type ProvisionGuard func(provision func())
+
 // SetUpSandbox provisions a running project VM and returns the attach target.
 // It writes the agent config files, records image provenance on a fresh boot,
 // and then either restarts the agent daemon (restart, for a config change a VM
@@ -275,6 +279,7 @@ func SetUpSandbox(
 	boot VMBoot,
 	imageDigest string,
 	guestCWD string,
+	guardProvisioning ProvisionGuard,
 ) (string, error) {
 	ui.Verbosef("expected config files: %v", cfs.Keys)
 
@@ -284,9 +289,16 @@ func SetUpSandbox(
 	// restart flag): on a "keep" decision the files are still updated on disk so
 	// the next daemon start sees them, without disturbing the running instance.
 	provisioned := true
-	if provErr := reprovision.Provision(ctx, sb, cfs, ui); provErr != nil {
-		ui.Warnf("provision failed: %v (continuing)", provErr)
-		provisioned = false
+	provisionHome := func() {
+		if provErr := reprovision.Provision(ctx, sb, cfs, ui); provErr != nil {
+			ui.Warnf("provision failed: %v (continuing)", provErr)
+			provisioned = false
+		}
+	}
+	if guardProvisioning == nil {
+		provisionHome()
+	} else {
+		guardProvisioning(provisionHome)
 	}
 
 	if boot == VMBootCreated && cfs.SuggestedSnippetDir != "" {

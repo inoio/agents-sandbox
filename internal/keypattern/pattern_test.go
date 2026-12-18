@@ -1,6 +1,7 @@
 package keypattern
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -111,4 +112,16 @@ func TestSetMatchesAnyOfItsPatterns(t *testing.T) {
 func matches(t *testing.T, raw string, path []string, container bool) bool {
 	t.Helper()
 	return NewSet([]Pattern{mustCompile(t, raw)}).Match(path, container)
+}
+
+func TestPatternPathNamesTheKeysWithoutTheSubtreeSegment(t *testing.T) {
+	for raw, want := range map[string][]string{"theme": {"theme"}, "tui.**": {"tui"}, "a.b.c": {"a", "b", "c"}} {
+		pattern, err := Compile(raw)
+		if err != nil {
+			t.Fatalf("Compile(%q): %v", raw, err)
+		}
+		if got := pattern.Path(); !slices.Equal(got, want) {
+			t.Errorf("Compile(%q).Path() = %v, want %v", raw, got, want)
+		}
+	}
 }

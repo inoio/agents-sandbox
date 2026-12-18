@@ -237,9 +237,6 @@ func TestHermesHasNoDaemonOrWorktree(t *testing.T) {
 	if _, ok := agent.AsWorktreeProvider(a); ok {
 		t.Error("hermes must not implement WorktreeProvider")
 	}
-	if _, ok := agent.AsSessionStatusProvider(a); ok {
-		t.Error("hermes must not implement SessionStatusProvider")
-	}
 	if _, ok := agent.AsEventStreamProvider(a); ok {
 		t.Error("hermes must not implement EventStreamProvider")
 	}

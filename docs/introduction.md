@@ -1,6 +1,6 @@
 ---
 title: Why?
-description: "Why run coding agents like Claude Code, Codex, opencode, opencode2, pi or hermes in a microVM: a separate guest kernel instead of a shared-kernel container or process sandbox."
+description: "Why run coding agents like Claude Code, Codex, opencode2, pi or hermes in a microVM: a separate guest kernel instead of a shared-kernel container or process sandbox."
 layout: default
 parent: Concepts
 nav_order: 10
@@ -32,7 +32,7 @@ on the host and the guest receives a placeholder; the microsandbox proxy can sub
 verifiable destination. Ordinary `env`, `home:`, mounts, and files in `/workspace` are not protected by that mechanism.
 
 Host agent configuration is not copied by default. When you opt in with `provision-host-config: true`, it is copied for
-convenience; for opencode that may include `~/.local/share/opencode/auth.json`, which means credentials can be present
+convenience; for opencode2 that may include `~/.local/share/opencode/auth.json`, which means credentials can be present
 in the VM. Leave it off and use secret-backed configuration when that is not acceptable. Project `.env` files are also
 visible because `/workspace` is shared; they are not hidden by the VM boundary.
 

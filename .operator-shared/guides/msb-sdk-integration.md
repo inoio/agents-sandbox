@@ -84,7 +84,7 @@ never blocked it.
 
 ### 1.2 Idle and lifecycle: pause/resume, drain, ping/touch, wait, max-lifetime — settled (#916)
 
-`Touch` is adopted: the session reaper's `waitQuiescent` and `runServeOnly` hold the VM with it (`SandboxActivity`) at
+`Touch` is adopted: the directory-load wait and `runServeOnly` hold the VM with it (`SandboxActivity`) at
 `clamp(idleTimeout/2, 1s, 2s)`, replacing the silent `sleep` exec session that relied on the idle monitor treating
 `active_exec_sessions > 0` as never-idle — an assumption v0.7.11 removed
 (`specs/vm/detached-jobs.md`, `specs/vm/lifecycle.md`). `WithMaxDuration`, the create option that bounds a VM's

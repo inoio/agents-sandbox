@@ -1,27 +1,37 @@
 ---
-description: 'Contract for the opencode2 (opencode v2) agent - its own launcher config namespace (`opencode2/`) with an `opencode` fallback while the guest path stays `opencode`, the baked fixed `OPENCODE_SERVER_PASSWORD` and `opencode:<password>` basic auth on every `/api/*` call, and the v2 worktree API (project-scoped routes, the `WorktreeProvider` seam with no guest `jq`, base-ref handling).'
-read_if: 'Changing the opencode2 profile, its config-namespace fork / `ConfigDirAliaser` / snippet merge / mirror resolution, `OPENCODE_SERVER_PASSWORD` / `DaemonHealthCmd` / the daemon health probe, the `DirectoryLoader` wait before an attach, the v2 worktree routes or `WorktreeProvider` seam, or `vm.ResolveTarget`/`validateWorktreeBase`; or diagnosing a session on `opencode/big-pickle` instead of the configured model, a dead-looking opencode2 daemon, `--worktree` that 404s or attaches to the main checkout, or a custom base without `jq` breaking `--worktree`.'
+description: 'Contract for the opencode2 (opencode v2) agent - its own launcher config namespace (`opencode2/`) with an open-ended `opencode/` fallback while the guest path stays `opencode`, the in-sandbox `opencode` command alias, the baked fixed `OPENCODE_SERVER_PASSWORD` and `opencode:<password>` basic auth on every `/api/*` call, and the v2 worktree API (project-scoped routes, the `WorktreeProvider` seam with no guest `jq`, base-ref handling).'
+read_if: 'Changing the opencode2 profile, its in-sandbox `opencode` alias, its config-namespace fork / `ConfigDirAliaser` / snippet merge / mirror resolution, `OPENCODE_SERVER_PASSWORD` / `DaemonHealthCmd` / the daemon health probe, the `DirectoryLoader` wait before an attach, the v2 worktree routes or `WorktreeProvider` seam, or `vm.ResolveTarget`/`validateWorktreeBase`; or diagnosing a session on `opencode/big-pickle` instead of the configured model, a dead-looking opencode2 daemon, `--worktree` that 404s or attaches to the main checkout, or a custom base without `jq` breaking `--worktree`.'
 ---
 
 # opencode2
 
-opencode2 is opencode **v2**. Unlike v1, its `serve` enforces HTTP basic auth on every `/api/*` route, uses project-scoped worktree routes, and reads the same on-disk config locations as v1.
+opencode2 is opencode **v2**. Its `serve` enforces HTTP basic auth on every `/api/*` route, uses project-scoped worktree routes, and keeps its guest config at `~/.config/opencode/opencode.jsonc`.
 
-## Launcher config namespace fork
+## In-sandbox `opencode` command alias
 
-`opencode` (v1) and `opencode2` share one launcher config directory by default (`~/.config/agents-sandbox/opencode/` and the project equivalent), because `opencode2Profile` embeds `opencodeConfig`, whose `ConfigDirName()` returns `"opencode"`. That would make the two agents' merged snippets and verbatim mirror byte-identical by construction, with no way to give v1 and v2 divergent launcher config — and v2 has a native config schema (e.g. structured `providers.*.models.*.capabilities.reasoning`) that v1 cannot understand.
+The opencode2 runner image copies the upstream binary to `/opt/agents-sandbox/bin/opencode2` and creates
+`/opt/agents-sandbox/bin/opencode -> opencode2`. Users typing `opencode` in `shell` or scripts inside the VM get
+opencode2, while the launcher invokes the canonical `opencode2` command. This is an in-VM command alias only; it does
+not affect launcher agent selection, state keys, or host commands. Base-provided agent detection keeps probing
+`opencode2`, not the alias, so a custom base that still ships a v1 `opencode` is not mistaken for an opencode2-provided
+agent. The runner appends the tool bin after the base PATH and `~/.local/bin` is prepended at finalization, so a
+base-provided or user-installed `opencode` shadows the symlink.
 
-`opencode2` therefore owns its launcher namespace (`.../opencode2/`) so the two can diverge, **without** changing anything the VM sees: the guest config path stays `~/.config/opencode/opencode.jsonc` and the host drop-in stays `~/.config/opencode/` (v2 reads the same on-disk locations as v1).
+## Launcher config namespace and legacy fallback
 
-### The fork
+`opencode2Profile` owns its launcher namespace (`.../opencode2/`) so snippets and mirror read there, **without** changing
+anything the VM sees: the guest config path stays `~/.config/opencode/opencode.jsonc` and the host drop-in stays
+`~/.config/opencode/`.
 
-`opencode2Profile` overrides `ConfigDirName() string` to return `"opencode2"`. Snippet merge and mirror then read `.../opencode2/`, while `VMConfigPath`/`ProvisionRules`/`ConfigFileNames`/`SnippetPattern` continue to come from the embedded `opencodeConfig` and remain `opencode`.
-
-opencode (v1) behavior is unchanged. The one deliberate exception: the shared resolver `os.Stat`s candidate dirs for every agent, so a non-"not exist" stat error on a candidate surfaces instead of being swallowed. The `home:` manifest and hooks are read from the launcher **root** (`~/.config/agents-sandbox/`), one level above the agent subdir, and stay shared.
+`opencode2Profile` overrides `ConfigDirName() string` to return `"opencode2"`. Snippet merge and mirror then read
+`.../opencode2/`, while `VMConfigPath`/`ProvisionRules`/`ConfigFileNames`/`SnippetPattern` continue to come from the
+embedded `opencodeConfig` and remain `opencode`. The shared resolver `os.Stat`s candidate dirs for every agent, so a
+non-"not exist" stat error on a candidate surfaces instead of being swallowed. The `home:` manifest and hooks are read
+from the launcher **root** (`~/.config/agents-sandbox/`), one level above the agent subdir, and stay shared.
 
 ### Fallback: declarative aliases + consumer-side resolver
 
-`opencode2Profile` implements the optional `ConfigDirAliaser` capability (`agent.ConfigDirAliaser`, `agent.AsConfigDirAliaser`), returning `[]string{"opencode"}`; agents that never shared a dir (opencode, pi, claude-code) do not implement it, so the agent owns declarative names only. This is chosen over "agent resolves concrete paths" (violates the config-paths seam and puts host I/O in pure profiles) and over "configpaths stats the filesystem" (smears an I/O decision into the pure path factory).
+`opencode2Profile` implements the optional `ConfigDirAliaser` capability (`agent.ConfigDirAliaser`, `agent.AsConfigDirAliaser`), returning `[]string{"opencode"}`; agents that never shared a dir (pi, claude-code, and the others) do not implement it, so the agent owns declarative names only. The fallback is open-ended. This is chosen over "agent resolves concrete paths" (violates the config-paths seam and puts host I/O in pure profiles) and over "configpaths stats the filesystem" (smears an I/O decision into the pure path factory).
 
 Name→path resolution is a pure function, `agent.ConfigDirNames(a) ([]string, error)`: the primary `ConfigDirName()` first, then each alias. `reprovision.absoluteAgentConfigDir` joins those names under each config scope via `ConfigScope.AgentConfigDir`. Each name is validated as a single clean path element (rejecting `""`, `.`, `..`, and any name containing the path separator — including a bare `/`) by `validateConfigDirName`, which **returns an error**; `ConfigDirNames` and `ResolveConfigSource` propagate it. Without this, `filepath.Join` cleans `..`, so an unvalidated `..` would resolve to the launcher config root and the mirror would copy its files — including `env.secret` — into the VM, bypassing the msb-secret rule. Resolution is pure name→path and never creates a directory.
 
@@ -47,7 +57,7 @@ At any time the agent reads exactly one source per scope — never both, never m
 
 ### Warning
 
-Emitted at the single config-load boundary (`reprovision.LoadConfigFilesForHost`) when `Fallback != ""` (which by construction implies a legacy dir exists), always — not gated to once. It names the agent, the full legacy user/project paths actually read (`reprovision.SourceDirs`, verbatim so display cannot diverge from what was read), and the primary paths to migrate into. It says **copy** (do not move) because the legacy dir is also the `opencode` agent's live dir; it states that an `opencode2` dir in either scope switches both scopes, that a partial copy will not fall back for the rest, and that the guest `~/.config/opencode` path is unchanged. It names only the legacy scopes whose dir exists. Paths are absolute (the project dir resolves through `configpaths.ProjectConfigDirAbs`). The load runs once per process; `config agent` invokes it once. A regression test asserts the warning fires exactly once per load.
+Emitted at the single config-load boundary (`reprovision.LoadConfigFilesForHost`) when `Fallback != ""` (which by construction implies a legacy dir exists), always — not gated to once. It names the agent, the full legacy user/project paths actually read (`reprovision.SourceDirs`, verbatim so display cannot diverge from what was read), and the primary paths to migrate into. It says to **copy** everything needed in one go into the `opencode2/` namespace; it states that an `opencode2` dir in either scope switches both scopes, that a partial copy will not fall back for the rest, and that the guest `~/.config/opencode` path is unchanged. It names only the legacy scopes whose dir exists. Paths are absolute (the project dir resolves through `configpaths.ProjectConfigDirAbs`). The load runs once per process; `config agent` invokes it once. A regression test asserts the warning fires exactly once per load.
 
 ### Deprecation stance
 
@@ -55,7 +65,7 @@ No register entry and no alias cycle: the legacy **path** is not a flag/key/env/
 
 ### Reconfig / fingerprints
 
-Guest keys (`ConfigFiles.Keys` = VM paths) are unchanged, so reconfig fingerprints are unaffected. Content differences between v1 and v2 dirs produce different materialized config per agent VM, as designed. Known pre-existing limitation (now reachable via the source switch): `reprovision.ChangedAgentConfigPaths` compares content but not mirror *removals*, so moving to a source with strictly fewer mirror files leaves the stale VM copies without a daemon restart. Out of scope; noted for a follow-up.
+Guest keys (`ConfigFiles.Keys` = VM paths) are unchanged, so reconfig fingerprints are unaffected. Content differences between the primary and legacy dirs produce different materialized config for an opencode2 VM, as designed. Known pre-existing limitation (now reachable via the source switch): `reprovision.ChangedAgentConfigPaths` compares content but not mirror *removals*, so moving to a source with strictly fewer mirror files leaves the stale VM copies without a daemon restart. Out of scope; noted for a follow-up.
 
 ### Accepted tradeoff
 
@@ -69,10 +79,8 @@ v2's `serve` enforces HTTP basic auth on every `/api/*` route and on the `/opena
 
 - The opencode2 runner image bakes a fixed `OPENCODE_SERVER_PASSWORD` (`ImageSpec.AgentEnv`). The value is a constant in the profile, not a secret: it only gates a loopback/tunnel-exposed dev server, and a known value is what lets the launcher and client agree without a state round-trip.
 - v2 hardcodes the basic-auth username to `opencode`; `OPENCODE_SERVER_USERNAME` no longer exists. The effective credential is `opencode:<password>`.
-- **Every** request the launcher makes to the v2 server must authenticate: `DaemonHealthCmd`, the project-id lookup, and the worktree list/create calls carry the `-u opencode:<password>` curl flag. `DaemonHealthCmd` targets `/api/info` and its parser accepts any decoded `ServerInfo` with a version (v2 has no `/api/health` route and no `healthy` field; `/api/health` is a v1-preview route that returns 404). The in-VM attach client (`opencode2 --server …`) inherits the baked env var, so it needs no explicit flag — this relies on the image `ENV` reaching both the serve daemon and the login-shell attach session.
+- **Every** request the launcher makes to the v2 server must authenticate: `DaemonHealthCmd`, the project-id lookup, and the worktree list/create calls carry the `-u opencode:<password>` curl flag. `DaemonHealthCmd` targets `/api/info` and its parser accepts any decoded `ServerInfo` with a version (there is no `/api/health` route; it returns 404). The in-VM attach client (`opencode2 --server …`) inherits the baked env var, so it needs no explicit flag — this relies on the image `ENV` reaching both the serve daemon and the login-shell attach session.
 - Changing the fixed password is a breaking change for already-built images and for external `--serve-only` clients, which must connect as `opencode` with the baked password. A VM keeps serving the password baked into its image until it is rebuilt.
-
-v1 (`opencode`) is unaffected: its `/global/health` is unauthenticated and its `OPENCODE_SERVER_PASSWORD` is genuinely opt-in.
 
 Non-goals: no per-VM random password and no state persistence of a credential (a fixed env value is simpler); no reliance on an unauthenticated endpoint (`/` web UI reports "listening", not "healthy"); no reliance on making `serve` unauthenticated when the password is unset.
 
@@ -90,14 +98,14 @@ v2's server loads a directory's config when a client first asks for that directo
 
 Verified on opencode2 2.2.6:
 
-- v2 keeps provider credentials in `opencode.db` (table `credential`), not in `auth.json`. The `import_legacy_credentials` migration reads `~/.local/share/opencode/auth.json` only when it migrates an existing database. A fresh database, which every new home volume starts with, is bootstrapped with every migration marked done, so a provisioned `auth.json` is never imported.
+- opencode2 keeps provider credentials in `opencode.db` (table `credential`), not in `auth.json`. The `import_legacy_credentials` migration reads `~/.local/share/opencode/auth.json` only when it migrates an existing database. A fresh database, which every new home volume starts with, is bootstrapped with every migration marked done, so a provisioned `auth.json` is never imported.
 - Copilot activates only through a connection backed by an `oauth` credential; the integration removes the key method. A config `options.apiKey` does not create one. API-key providers declared in `opencode.jsonc` keep working without a credential.
-- `POST /api/credential` (`{integrationID, label, value, activate}`, basic auth like every `/api/*` route) stores a credential. v2's own Copilot device login stores `value: {type: "oauth", methodID: "device", refresh: <GitHub OAuth token>, access: <same>, expires: 0, metadata: {enterpriseUrl?}}` and uses both: `refresh` as the Bearer token for the model list at `copilot-api.<domain>` (or the default endpoint), `access` as the API key for model requests. Unlike v1, it does not exchange the GitHub OAuth token for a short-lived Copilot token, so both fields hold the same token. Storing an msb placeholder there keeps the real token out of the VM, which is the documented user workaround (`docs/configuration/secrets.md`, "GitHub Copilot with opencode2").
+- `POST /api/credential` (`{integrationID, label, value, activate}`, basic auth like every `/api/*` route) stores a credential. opencode2's own Copilot device login stores `value: {type: "oauth", methodID: "device", refresh: <GitHub OAuth token>, access: <same>, expires: 0, metadata: {enterpriseUrl?}}` and uses both: `refresh` as the Bearer token for the model list at `copilot-api.<domain>` (or the default endpoint), `access` as the API key for model requests. It sends the GitHub OAuth token directly to Copilot rather than exchanging it for a short-lived token, so both fields hold the same token. Storing an msb placeholder there keeps the real token out of the VM, which is the documented user workaround (`docs/configuration/secrets.md`, "GitHub Copilot with opencode2").
 - This is user-side coupling to an undocumented API. The launcher does not register credentials itself; doing so would put v2 field names into the profile and is not decided.
 
 ## Worktree API (v2 routes, project scoping, base refs)
 
-`--worktree <name>` with opencode2 previously issued v1 worktree routes that v2 does not serve (`GET /api/project/current`, `GET /api/worktree/$PID`, `POST /api/worktree/$PID` all 404 on v2). The credential fixed authentication only. Three v2 facts make this more than a route rename: the worktree routes are **project-scoped** (the id comes from a separate response and nothing registers the project before `ResolveTarget` runs), the v1 create body does not fit v2's `additionalProperties: false` schema, and base refs differ (v1 uses `startCommand: "git reset --hard <base>"`, v2 uses `branch`).
+`--worktree <name>` with opencode2 uses v2's project-scoped worktree API. Three v2 facts matter: the worktree routes are **project-scoped** (the id comes from a separate response and nothing registers the project before `ResolveTarget` runs), the create body follows v2's `additionalProperties: false` schema, and base refs use `branch`.
 
 ### Verified v2.0.32 API
 
@@ -113,11 +121,11 @@ Every v2 worktree command runs in the guest via `sb.Shell`, and `jq` is not part
 
 The seam exposes v2's protocol as explicit steps instead of one merged shell command:
 
-- `WorktreeResolveCmd(target string) string` — resolves the launch directory to a project. Empty for an agent whose routes are global (v1), which then skips the step.
+- `WorktreeResolveCmd(target string) string` — resolves the launch directory to a project. Empty for a provider with no resolve step, which then skips the step.
 - `WorktreeParseProject(stdout string) (WorktreeProject, bool)` — decodes the resolve response into `WorktreeProject{ID, Canonical}`, both required non-empty. `ok` is false otherwise, so a request is never sent with an empty `projectID`.
-- `WorktreeListCmd(project WorktreeProject) string` — lists the project's worktrees. v1 ignores `project`.
-- `WorktreeParseList(stdout string, project WorktreeProject) ([]string, bool)` — decodes the list into a **normalized, already-filtered list of directories**. Both providers fail closed: a non-array payload, or any entry lacking a non-empty string `directory`, returns `ok == false` (v1 flattens the array of path strings or `{directory}` objects; v2 additionally drops the canonical root entry). The strict shape check is load-bearing: an entry whose field was renamed, blanked, or retyped would otherwise be skipped by the base-name match and a second worktree created beside it.
-- `WorktreeCreateCmd(spec WorktreeSpec, project WorktreeProject) string` — creates a worktree. For v2 the request body is built as JSON in Go and shell-quoted, so arbitrary names and refs need no guest tooling; v1's create body is unchanged.
+- `WorktreeListCmd(project WorktreeProject) string` — lists the project's worktrees.
+- `WorktreeParseList(stdout string, project WorktreeProject) ([]string, bool)` — decodes the list into a **normalized, already-filtered list of directories**. It fails closed: a non-array payload, or any entry lacking a non-empty string `directory`, returns `ok == false`; the canonical root entry is dropped. The strict shape check is load-bearing: an entry whose field was renamed, blanked, or retyped would otherwise be skipped by the base-name match and a second worktree created beside it.
+- `WorktreeCreateCmd(spec WorktreeSpec, project WorktreeProject) string` — creates a worktree. The request body is built as JSON in Go and shell-quoted, so arbitrary names and refs need no guest tooling.
 - `WorktreeParseDir(stdout string) (string, bool)` — unchanged.
 
 `agent.WorktreeSpec.Target` is removed: the resolved project replaces it, and the launch directory is passed only to `WorktreeResolveCmd`.
@@ -128,19 +136,19 @@ The seam exposes v2's protocol as explicit steps instead of one merged shell com
 
 - **v2 resolves the project through `/api/location`**, not by scanning `/api/project`; the resolve command seeds `location[directory]=<target>` (shell-quoted) and reads `.project.id` and `.project.canonical`. This deviates from the prescribed `GET /api/project` + canonical matching: `/api/project` lists only projects the server has already seen, and nothing registers this project before `ResolveTarget` runs.
 - **v2 lists with `GET /api/worktree?projectID=<id>`** and the parsed list **excludes the canonical root entry**. Otherwise a worktree name equal to the repository directory name would silently "reuse" the main checkout.
-- **A failed or unparsable worktree list must never be read as "no worktrees".** curl's own non-zero exit propagates (`-fsS`), a non-success list aborts in `ResolveTarget`, and `WorktreeParseList` fails closed on a bad payload **for both providers**. A silent fall-through would abandon an existing worktree for a new server-suffixed one and hide a daemon route or field rename. For v1 this tightens behavior: a malformed exit-0 list previously read as "no worktrees"; it now aborts. v1's global route returns `[]` when the project has no worktrees, so a non-success result is a genuine failure.
-- **v2 creates with `POST /api/worktree`** and the body `{"projectID": …, "name": …}`, plus `"branch": <base>` when a base is given. Deliberately absent: `strategy`, `directory`, `from`, `startCommand`. No `directory`: the launcher keeps v1's convention of letting the daemon choose the location under the opencode data dir on the home volume. No `from`: `--worktree` has no stacked-worktree concept.
+- **A failed or unparsable worktree list must never be read as "no worktrees".** curl's own non-zero exit propagates (`-fsS`), a non-success list aborts in `ResolveTarget`, and `WorktreeParseList` fails closed on a bad payload. A silent fall-through would abandon an existing worktree for a new server-suffixed one and hide a daemon route or field rename.
+- **v2 creates with `POST /api/worktree`** and the body `{"projectID": …, "name": …}`, plus `"branch": <base>` when a base is given. Deliberately absent: `strategy`, `directory`, `from`, `startCommand`. No `directory`: the launcher lets the daemon choose the location under the opencode data dir on the home volume. No `from`: `--worktree` has no stacked-worktree concept.
 - **All v2 calls keep the baked credential** (`-u opencode:opencode`, `opencode2CurlAuth`) and the bounded flags (`opencode2CurlFlags`, `-fsS -m 30`), so a hung daemon cannot block a run.
 - **Reuse matching is unchanged in effect**: `findWorktreeDir(dirs []string, slug string)` over the normalized directory list, exact because `--worktree` names are slugs. It lives in `vm`, not the profile: the base-name rule is not daemon-shape knowledge.
-- **Worktree reporting is user-visible.** On both create and reuse the resolved directory is reported at info level. When the daemon auto-suffixes a name, a warning names the directory actually used. An agent whose daemon creates worktrees detached (opencode2) appends a detached-HEAD note via the optional `DetachedWorktreeReporter` capability, naming the `git switch -c <branch>` recovery; the note is **create-only** — a reused worktree's checkout state is unknown. v1 adds no note.
-- **Base handling: the base is validated *before* the create, on the host, for both providers.** `validateWorktreeBase` calls `internal/git.ResolveCommit` (go-git, no fetch) against the launch directory; the guest `/workspace` bind is the same repository, so no in-guest `git rev-parse --verify` is needed. `ResolveCommit` resolves upstream selectors (`@{u}`/`@{upstream}` and `<branch>@{u}`, mapped through the branch's remote fetch refspec) and reflog selectors before delegating to go-git, which resolves neither. `@{n}` reads the current branch's reflog when attached and the worktree's HEAD reflog when detached; `@{-n}` reads the worktree's HEAD reflog and counts every checkout entry, including detached-HEAD hashes and since-deleted branches, so the n-th source is selected before resolution. It tolerates negative fetch refspecs that go-git's config parser rejects, and rejects non-commit object selectors such as `^{tree}`. This keeps git out of the guest tool floor, as `specs/worktrees/worktree-layout.md:32` requires. The post-create validation is dropped. On reuse the base is still ignored with the existing warning. v1 keeps `startCommand: "git reset --hard <base>"`; v2 uses `branch`.
+- **Worktree reporting is user-visible.** On both create and reuse the resolved directory is reported at info level. When the daemon auto-suffixes a name, a warning names the directory actually used. opencode2's daemon creates worktrees detached, so the launcher appends a detached-HEAD note via the optional `DetachedWorktreeReporter` capability, naming the `git switch -c <branch>` recovery; the note is **create-only** — a reused worktree's checkout state is unknown.
+- **Base handling: the base is validated *before* the create, on the host.** `validateWorktreeBase` calls `internal/git.ResolveCommit` (go-git, no fetch) against the launch directory; the guest `/workspace` bind is the same repository, so no in-guest `git rev-parse --verify` is needed. `ResolveCommit` resolves upstream selectors (`@{u}`/`@{upstream}` and `<branch>@{u}`, mapped through the branch's remote fetch refspec) and reflog selectors before delegating to go-git, which resolves neither. `@{n}` reads the current branch's reflog when attached and the worktree's HEAD reflog when detached; `@{-n}` reads the worktree's HEAD reflog and counts every checkout entry, including detached-HEAD hashes and since-deleted branches, so the n-th source is selected before resolution. It tolerates negative fetch refspecs that go-git's config parser rejects, and rejects non-commit object selectors such as `^{tree}`. This keeps git out of the guest tool floor, as `specs/worktrees/worktree-layout.md:32` requires. The post-create validation is dropped. On reuse the base is still ignored with the existing warning. The create uses `branch`.
 
 ### Deviations (must be reflected in docs)
 
 - Project resolution uses `/api/location`, not the prescribed `GET /api/project` + canonical matching.
-- Checkout state: v1 leaves the worktree on its own branch with the base reset into it; v2 leaves a **detached HEAD** at the base ref (or the source tip without a base). `docs/branch-sessions.md` states this per agent.
+- Checkout state: opencode2 leaves a **detached HEAD** at the base ref (or the source tip without a base). `docs/branch-sessions.md` states this.
 - Name validation is stricter than a naive repro: `ResolveWorktreeSpec` rejects anything that is not a slug, so `--worktree feature/x` never reaches the daemon; the repro command is `--worktree feature-x`.
-- **`curl` remains an in-guest prerequisite for opencode/opencode2** (health probe, event stream, session list, worktree calls). It is an enforced custom-base requirement: the daemon profiles declare it via `agent.GuestToolRequirer`, and the image build checks it, so a base without it fails the build naming the tool.
+- **`curl` remains an in-guest prerequisite for opencode2** (health probe, event stream, session list, worktree calls). It is an enforced custom-base requirement: the daemon profiles declare it via `agent.GuestToolRequirer`, and the image build checks it, so a base without it fails the build naming the tool.
 
 ### Non-goals
 
@@ -148,13 +156,11 @@ The seam exposes v2's protocol as explicit steps instead of one merged shell com
 - No `from`/stacked worktrees, no `--worktree` CLI surface change.
 - No daemon-side worktree removal or `refresh` wiring, and no worktree listing command in the CLI.
 - No caching of project ids or worktree lists: resolution happens per run, only when `--worktree` is set.
-- No change to v1's routes or create body. v1 gains the new seam signatures it ignores, its resolve command is empty, and its list parser fails closed on a malformed payload.
 - No removal of `curl`.
 
 ### Verification
 
 - `opencode2Profile` unit tests: the resolve command is the `/api/location` curl and carries no `jq`; the list command is the `/api/worktree?projectID=` curl and carries no `jq`; the create command carries the Go-built JSON body (`projectID`/`name`/`branch`, no `strategy`) and no `jq`.
 - `parseOpencode2WorktreeProject`/`parseOpencode2WorktreeList` fixtures: a valid response yields `{ID, Canonical}`; an empty/missing `id`/`canonical` is not-ok; the canonical root is dropped (including a server-suffixed `name-2`); a non-array payload or an entry without a non-empty string `directory` is not-ok.
-- `opencodeProfile` tests: routes and create body unchanged; the resolve command is empty; the list parser flattens strings and objects and returns not-ok on a malformed payload.
-- `vm.ResolveTarget` tests: an empty resolve command skips the step; a failed or unparsable resolve aborts before the list; the base is validated before the create; the create carries the detached-HEAD note for opencode2 while a reuse does not; the create reuses the project from the list.
+- `vm.ResolveTarget` tests: a failed or unparsable resolve aborts before the list; the base is validated before the create; the create carries the detached-HEAD note for opencode2 while a reuse does not; the create reuses the project from the list.
 - Manual end-to-end (user-side; needs a KVM host or the nested-virt development VM): `agents-sandbox run --agent opencode2 --worktree feature-x` creates, attaches, and a second run reuses the same directory; `-w feature-x:main` checks out at `main` (detached); against a custom base without `jq`, `--worktree` works.

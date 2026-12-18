@@ -53,14 +53,14 @@ func TestEnsureImageWithClientSetsContentRef(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureImageWithClient: %v", err)
 	}
-	if want := "myproj-1abc1234defg5:opencode.9f2c1a7b4d6e0f31"; info.Ref != want {
+	if want := "myproj-1abc1234defg5:opencode2.9f2c1a7b4d6e0f31"; info.Ref != want {
 		t.Errorf("info.Ref = %q, want the content ref %q", info.Ref, want)
 	}
-	if want := naming.DockerImageRef("myproj-1abc1234defg5", "opencode"); info.DockerTag != want {
+	if want := naming.DockerImageRef("myproj-1abc1234defg5", "opencode2"); info.DockerTag != want {
 		t.Errorf("info.DockerTag = %q, want the unchanged Docker tag %q", info.DockerTag, want)
 	}
 	if want := (naming.ImageIdentity{
-		Slug: "myproj-1abc1234defg5", Agent: "opencode", ContentID: "9f2c1a7b4d6e0f31",
+		Slug: "myproj-1abc1234defg5", Agent: "opencode2", ContentID: "9f2c1a7b4d6e0f31",
 	}); info.Identity != want {
 		t.Errorf("info.Identity = %+v, want the structured identity %+v", info.Identity, want)
 	}
@@ -88,10 +88,10 @@ func TestEnsureImageWithClientFallsBackToNameRefWhenContentIDEmpty(t *testing.T)
 	if err != nil {
 		t.Fatalf("EnsureImageWithClient: %v", err)
 	}
-	if want := naming.RunnerImageRef("myproj-1abc1234defg5", "opencode"); info.Ref != want {
+	if want := naming.RunnerImageRef("myproj-1abc1234defg5", "opencode2"); info.Ref != want {
 		t.Errorf("info.Ref = %q, want the name ref %q", info.Ref, want)
 	}
-	if want := (naming.ImageIdentity{Slug: "myproj-1abc1234defg5", Agent: "opencode"}); info.Identity != want {
+	if want := (naming.ImageIdentity{Slug: "myproj-1abc1234defg5", Agent: "opencode2"}); info.Identity != want {
 		t.Errorf("info.Identity = %+v, want the identity with no content id %+v", info.Identity, want)
 	}
 }
@@ -538,8 +538,8 @@ func TestEnsureImageBuildArgsIncludeBaseAndAgentVersion(t *testing.T) {
 		t.Fatalf("EnsureImage: %v", err)
 	}
 	for key, want := range map[string]string{
-		"BASE_IMAGE":       "debian:trixie-slim@sha256:base",
-		"OPENCODE_VERSION": "1.2.3",
+		"BASE_IMAGE":        "debian:trixie-slim@sha256:base",
+		"OPENCODE2_VERSION": "1.2.3",
 	} {
 		if gotArgs == nil || gotArgs[key] == nil || *gotArgs[key] != want {
 			t.Errorf("build arg %s = %v, want %q", key, gotArgs, want)
@@ -582,11 +582,11 @@ func TestEnsureImageResolvesAnUnpinnedAgentVersion(t *testing.T) {
 	if requested != "" {
 		t.Errorf("resolver requested = %q, want empty version", requested)
 	}
-	if gotArgs == nil || gotArgs["OPENCODE_VERSION"] == nil {
-		t.Fatalf("OPENCODE_VERSION build arg missing: %v", gotArgs)
+	if gotArgs == nil || gotArgs["OPENCODE2_VERSION"] == nil {
+		t.Fatalf("OPENCODE2_VERSION build arg missing: %v", gotArgs)
 	}
-	if got := *gotArgs["OPENCODE_VERSION"]; got != "1.2.3" {
-		t.Errorf("OPENCODE_VERSION build arg = %q, want 1.2.3", got)
+	if got := *gotArgs["OPENCODE2_VERSION"]; got != "1.2.3" {
+		t.Errorf("OPENCODE2_VERSION build arg = %q, want 1.2.3", got)
 	}
 }
 
@@ -675,8 +675,8 @@ func TestEnsureImageResolvesUnknownUserAgentOnlyForARebuild(t *testing.T) {
 	); err != nil {
 		t.Fatalf("EnsureImage: %v", err)
 	}
-	if gotArgs == nil || gotArgs["OPENCODE_VERSION"] == nil || *gotArgs["OPENCODE_VERSION"] != "1.2.3" {
-		t.Errorf("OPENCODE_VERSION build arg = %v, want 1.2.3", gotArgs)
+	if gotArgs == nil || gotArgs["OPENCODE2_VERSION"] == nil || *gotArgs["OPENCODE2_VERSION"] != "1.2.3" {
+		t.Errorf("OPENCODE2_VERSION build arg = %v, want 1.2.3", gotArgs)
 	}
 	wantID := computeDockerfileID(renderBytes(t, a, nil, dockerOff), "1.2.3")
 	if gotDockerfileID != wantID {
@@ -998,7 +998,7 @@ func TestEnsureImageWarnsOnStaleDindMarker(t *testing.T) {
 }
 
 func TestEnsureImageDoesNotLoadIntoMSB(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	configpathstest.WithMockConfigPaths(t)
 	withMockAgentVersion(t, "1.2.3")
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
@@ -1037,7 +1037,7 @@ func TestEnsureImageDoesNotLoadIntoMSB(t *testing.T) {
 // the engine maps the name to a mirror or a private registry. The recorded
 // BASE_IMAGE label keeps the familiar spelling either way.
 func TestEnsureImageResolvesBaseDigestByRenderedRef(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	configpathstest.WithMockConfigPaths(t)
 	orig := defaultAgentVersionResolver
 	defaultAgentVersionResolver = func(_ context.Context, _ agent.Agent, requested string) (string, error) {
@@ -1115,7 +1115,7 @@ func TestEnsureImageResolvesBaseDigestByRenderedRef(t *testing.T) {
 }
 
 func TestEnsureImageReadsVersionAndEnvFromDocker(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	configpathstest.WithMockConfigPaths(t)
 	orig := defaultAgentVersionResolver
 	defaultAgentVersionResolver = func(_ context.Context, _ agent.Agent, _ string) (string, error) {
@@ -1154,7 +1154,7 @@ func TestEnsureImageReadsVersionAndEnvFromDocker(t *testing.T) {
 }
 
 func TestEnsureImageReturnsDigestImageRefAsTag(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	configpathstest.WithMockConfigPaths(t)
 	withMockAgentVersion(t, "1.2.3")
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
@@ -1176,14 +1176,14 @@ func TestEnsureImageReturnsDigestImageRefAsTag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := "agents-sandbox/runner-test-project:opencode-latest"
+	want := "agents-sandbox/runner-test-project:opencode2-latest"
 	if info.DockerTag != want {
 		t.Errorf("info.DockerTag = %q, want agent-based image ref %q", info.DockerTag, want)
 	}
 }
 
 func TestEnsureImageReadsVersionFromDocker(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	configpathstest.WithMockConfigPaths(t)
 	orig := defaultAgentVersionResolver
 	defaultAgentVersionResolver = func(_ context.Context, _ agent.Agent, _ string) (string, error) {
@@ -1487,7 +1487,7 @@ func runnerWithStaleRenderMock(t *testing.T, staleRendered []byte, built *bool) 
 func TestBuildLoadsTheEnsuredImageIntoMicrosandbox(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	withMockAgentVersion(t, "1.2.3")
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
 		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
 			return client.ImageInspectResult{

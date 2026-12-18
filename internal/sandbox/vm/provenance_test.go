@@ -22,7 +22,7 @@ import (
 // that cannot be read is a warning and nothing is recorded.
 func TestRecordImageProvenanceWarnsOnUnreadableState(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	// Make the state file resolve to a directory so os.ReadFile fails with a
 	// non-not-exist error, forcing ReadState to return an error.
 	if err := os.MkdirAll(filepath.Join(state.KeyDir(k), "state.yaml"), 0o700); err != nil {
@@ -43,7 +43,7 @@ func TestRecordImageProvenanceWarnsOnUnreadableState(t *testing.T) {
 // state that cannot be written is a warning, not a setup failure.
 func TestRecordImageProvenanceWarnsWhenStateCannotBeWritten(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	// Persist an initial state first so the subsequent ReadState call succeeds,
 	// then deny the write through the seam so it fails while loading still works:
 	// chmod 0555 no longer denies once the suite runs as uid 0.
@@ -71,7 +71,7 @@ func TestRecordImageProvenanceWarnsWhenStateCannotBeWritten(t *testing.T) {
 // field of the existing project state survives.
 func TestRecordImageProvenancePreservesUnrelatedFields(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seed := state.HomeState{
 		HomeVolume:      "vol",
 		ImageDigest:     "d",
@@ -117,10 +117,10 @@ func TestRecordImageProvenanceDetectsToolAgentVersion(t *testing.T) {
 	sb := &msbtest.MockSandbox{
 		FSValue_: fs,
 		ShellOut: map[string]msb.ShellResult{
-			"opencode --version": msbtest.NewTestResult(true, 0, "0.5.0\n", "", nil),
+			"opencode2 --version": msbtest.NewTestResult(true, 0, "0.5.0\n", "", nil),
 		},
 	}
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	if err := seedHomeState(k, state.NewHomeState("vol", "digest")); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestRecordImageProvenanceDetectsToolAgentVersion(t *testing.T) {
 // the image digest changing.
 func TestRecordImageProvenanceSkipsVersionDetectionForUnchangedImage(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seed := state.NewHomeState("vol", "image-digest")
 	seed.AgentVersion = "1.0.0"
 	if err := seedHomeState(k, seed); err != nil {
@@ -157,7 +157,7 @@ func TestRecordImageProvenanceSkipsVersionDetectionForUnchangedImage(t *testing.
 		FSValue_:   fs,
 		ShellCalls: &shellCalls,
 		ShellOut: map[string]msb.ShellResult{
-			"opencode --version": msbtest.NewTestResult(true, 0, "9.9.9\n", "", nil),
+			"opencode2 --version": msbtest.NewTestResult(true, 0, "9.9.9\n", "", nil),
 		},
 	}
 
@@ -183,7 +183,7 @@ func TestRecordImageProvenanceSkipsVersionDetectionForUnchangedImage(t *testing.
 // detection) still runs the version command.
 func TestRecordImageProvenanceDetectsVersionWhenOnlyDigestMatches(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	if err := seedHomeState(k, state.NewHomeState("vol", "image-digest")); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestRecordImageProvenanceDetectsVersionWhenOnlyDigestMatches(t *testing.T) 
 	sb := &msbtest.MockSandbox{
 		FSValue_: fs,
 		ShellOut: map[string]msb.ShellResult{
-			"opencode --version": msbtest.NewTestResult(true, 0, "0.5.0\n", "", nil),
+			"opencode2 --version": msbtest.NewTestResult(true, 0, "0.5.0\n", "", nil),
 		},
 	}
 
@@ -213,7 +213,7 @@ func TestRecordImageProvenanceDetectsVersionWhenOnlyDigestMatches(t *testing.T) 
 // document with home_volume: "" (#430).
 func TestRecordImageProvenanceSkipsMissingState(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "freshproj", Agent: "opencode"}
+	k := state.Key{Slug: "freshproj", Agent: "opencode2"}
 	fs := msbtest.NewTestFS(map[string][]byte{
 		agentSourcePath:  []byte(state.AgentSourceUser + "\n"),
 		dockerSourcePath: []byte(state.AgentSourceUser + "\n"),
@@ -282,7 +282,7 @@ func TestAgentVersionNeedsDetection(t *testing.T) {
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			k := state.Key{Slug: fmt.Sprintf("proj-%d", i), Agent: "opencode"}
+			k := state.Key{Slug: fmt.Sprintf("proj-%d", i), Agent: "opencode2"}
 			if tc.seed != nil {
 				if err := seedHomeState(k, *tc.seed); err != nil {
 					t.Fatalf("seedHomeState: %v", err)
@@ -329,10 +329,10 @@ func TestRecordImageProvenanceSkipsVersionForUserAgent(t *testing.T) {
 		FSValue_:   fs,
 		ShellCalls: &shellCalls,
 		ShellOut: map[string]msb.ShellResult{
-			"opencode --version": msbtest.NewTestResult(true, 0, "0.5.0\n", "", nil),
+			"opencode2 --version": msbtest.NewTestResult(true, 0, "0.5.0\n", "", nil),
 		},
 	}
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	if err := seedHomeState(k, state.NewHomeState("vol", "digest")); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
 	}
@@ -358,7 +358,7 @@ func TestRecordImageProvenanceSkipsVersionForUserAgent(t *testing.T) {
 // anything (so an existing provenance survives) and log the skip.
 func TestRecordImageProvenanceReadErrorLeavesStateUntouched(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	if err := seedHomeState(k, state.HomeState{AgentSource: state.AgentSourceUser}); err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +400,7 @@ func TestDetectToolAgentVersion(t *testing.T) {
 			name:  "unparsable version output",
 			agent: opencodeResolved(t),
 			sb: &msbtest.MockSandbox{ShellOut: map[string]msb.ShellResult{
-				"opencode --version": msbtest.NewTestResult(true, 0, "not a version string", "", nil),
+				"opencode2 --version": msbtest.NewTestResult(true, 0, "not a version string", "", nil),
 			}},
 			wantWarn: "could not parse agent version",
 		},

@@ -152,8 +152,9 @@ Resulting cache behaviour:
   [agent-link-opening.md](../../guides/agent-link-opening.md)).
 - `ImageSpec.InstallCommand` is responsible for landing the agent in that prefix: npm agents (pi) use
   `npm install -g --prefix /opt/agents-sandbox <pkg>@$VERSION`; every other agent copies the binary produced by its
-  upstream installer to `/opt/agents-sandbox/bin` (opencode v1 and opencode2 copy the native installer's binary;
-  claude-code copies its launcher with `cp -L` because the launcher is a symlink into a versions directory). The agent
+  upstream installer to `/opt/agents-sandbox/bin` (opencode2 copies the native installer's binary to
+  `/opt/agents-sandbox/bin/opencode2` and symlinks `/opt/agents-sandbox/bin/opencode` to it; claude-code copies its
+  launcher with `cp -L` because the launcher is a symlink into a versions directory). The agent
   stage must `mkdir -p /opt/agents-sandbox/bin` itself so the `COPY` source always exists, independent of the node
   stage.
 - Every tool is installed into `/opt` unconditionally: the tool stages build on the tool base, which carries no tool, so
@@ -167,12 +168,12 @@ The node stage exists to install/run npm-based agents.
 
 - The `agents-sandbox-node` stage is emitted only for agents whose `ImageSpec.RequiresNode` is true. Today only `pi`
   sets it: its published package is a `#!/usr/bin/env node` bundle installed through npm, so it needs node at install and
-  at runtime. opencode v1, opencode2, and claude-code ship self-contained native binaries and need neither node nor npm;
-  opencode v1 is a native Bun binary.
+  at runtime. opencode2 and claude-code ship self-contained native binaries and need neither node nor npm;
+  opencode2 is a native Bun binary.
 - When the node stage is emitted, `agents-sandbox-agent` starts from it; otherwise it starts from
   `agents-sandbox-toolbase`.
 - Version pinning and resolution are unaffected: the pinned version is still passed to the upstream installer (npm
-  dependency specifier, opencode `--version`, or claude positional version), still travels as a build `ARG` referenced by
+  dependency specifier, opencode2 `--version`, or claude positional version), still travels as a build `ARG` referenced by
   the install `RUN`, and is still folded into the `dockerfile-id`. Agent version discovery stays a host-side HTTP query
   (npm registry / pi.dev); it never runs in the image.
 - Keep the pin **below v25**; it sits on the **v24 LTS line (`v24.24.0`)**. Node v25 and v26 official tarballs carry a
@@ -187,11 +188,11 @@ The node stage exists to install/run npm-based agents.
   `node --version`/`npm --version` in each image; the custom case is the one that guards the pin now that the managed base
   carries `libatomic1`, and `TestRenderDockerfileBuildsEveryAgent` (integration) builds and runs
   every profile — including the npm agent `pi`, whose version probe executes its node bundle — on the managed and a custom
-  non-Debian base; a suite that built only the native `opencode` could not catch a broken node. A future pin that
+  non-Debian base; a suite that built only native `opencode2` could not catch a broken node. A future pin that
   reintroduces libatomic fails the libatomic-free case; accepting it would make `libatomic` a documented custom-base
   requirement for every node agent, not only hermes.
 - Direction: don't depend on node where possible, for image size/build speed
-  ([#133](https://github.com/inoio/agents-sandbox/issues/133)). opencode v1, opencode2, and claude-code each ship a native
+  ([#133](https://github.com/inoio/agents-sandbox/issues/133)). opencode2 and claude-code each ship a native
   installer (`curl | bash`) needing no node at install or runtime; **pi still needs node** (its installer calls
   `npm install`, its node-bootstrap path is interactive, and its package is a `#!/usr/bin/env node` bundle). Native
   binaries embed Bun, not node, so JS-based LSP servers launched via `node`/`npx` need another route; agents-sandbox does

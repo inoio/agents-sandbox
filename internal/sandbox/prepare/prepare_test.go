@@ -28,6 +28,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
+	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
@@ -91,7 +92,7 @@ func TestPlanReconfigStageWarnsAboutUnprovisionedConfigDirDependencies(t *testin
 
 	if _, err := planReconfigStage(
 		context.Background(), configpaths.Get(), session, image.ImageInfo{}, home, false,
-		options.RunOptions{Agent: "opencode"}, &ui,
+		options.RunOptions{Agent: "opencode2"}, &ui,
 	); err != nil {
 		t.Fatalf("planReconfigStage: %v", err)
 	}
@@ -116,7 +117,7 @@ func TestPlanReconfigStageLiveVMReadError(t *testing.T) {
 	client := (&msbtest.MockMsbClient{}).SetGetSandboxErr(lookupErr)
 	msbtest.WithMsbMock(t, client)
 	provisionHostConfig := false
-	opts := options.RunOptions{Agent: "opencode", ProvisionHostConfig: &provisionHostConfig}
+	opts := options.RunOptions{Agent: "opencode2", ProvisionHostConfig: &provisionHostConfig}
 	session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
 	home := preparedHome{client: client, volumes: volume.NewManager(docker.Get()), homeVolume: "vol"}
 
@@ -149,7 +150,7 @@ func TestPlanReconfigStageRejectsOffWithSecrets(t *testing.T) {
 	msbtest.WithMsbMock(t, client)
 	provisionHostConfig := false
 	opts := options.RunOptions{
-		Agent:               "opencode",
+		Agent:               "opencode2",
 		ProvisionHostConfig: &provisionHostConfig,
 		Network: network.Policy{
 			Profiles:     []network.Profile{network.ProfileNone},
@@ -194,7 +195,7 @@ func TestPlanReconfigStageAllowsOffWithoutSecrets(t *testing.T) {
 	msbtest.WithMsbMock(t, client)
 	provisionHostConfig := false
 	opts := options.RunOptions{
-		Agent:               "opencode",
+		Agent:               "opencode2",
 		ProvisionHostConfig: &provisionHostConfig,
 		Network: network.Policy{
 			Profiles:     []network.Profile{network.ProfileNone},
@@ -236,7 +237,7 @@ func TestPlanAndEnsureVMLookUpProjectVMOnce(t *testing.T) {
 	}}
 	msbtest.WithMsbMock(t, client)
 	provisionHostConfig := false
-	opts := options.RunOptions{Agent: "opencode", ProvisionHostConfig: &provisionHostConfig}
+	opts := options.RunOptions{Agent: "opencode2", ProvisionHostConfig: &provisionHostConfig}
 	session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
 	home := preparedHome{
 		client:     client,
@@ -296,7 +297,7 @@ func TestEnsureVMStageAppliesThePlannedMemory(t *testing.T) {
 		preparedHome{client: client, homeVolume: "vol"},
 		reconfigPlan{existingVM: handle, homeVolume: "vol", limits: plannedLimits{memory: "8G"}},
 		false,
-		options.RunOptions{Agent: "opencode", Memory: "4G"},
+		options.RunOptions{Agent: "opencode2", Memory: "4G"},
 		&ui,
 	)
 	if err != nil {
@@ -314,9 +315,9 @@ func TestPlannedLimitsApplyToTheRun(t *testing.T) {
 		memory: "8192M", diskSize: "6144M", workspaceQuota: "24576M", tmpSize: "3072M",
 		autogrowEnabled: true, autogrowMax: "12288M",
 	}
-	opts := limits.applyTo(options.RunOptions{Agent: "opencode", Memory: "4G", TmpSize: "2G"})
+	opts := limits.applyTo(options.RunOptions{Agent: "opencode2", Memory: "4G", TmpSize: "2G"})
 	if opts.Memory != "8192M" || opts.DiskSize != "6144M" || opts.WorkspaceQuota != "24576M" ||
-		opts.TmpSize != "3072M" || opts.Agent != "opencode" ||
+		opts.TmpSize != "3072M" || opts.Agent != "opencode2" ||
 		!opts.MemoryAutogrowEnabled || opts.MemoryAutogrowMax != "12288M" {
 		t.Errorf("applyTo = %+v, want the planned limits and the rest kept", opts)
 	}
@@ -332,7 +333,7 @@ func TestEnsureVMStageFailureSkipsFingerprints(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	lockErr := errors.New("flock boom")
 	seams := options.Seams{ProjectVMLock: func(options.ProjectVMKey) (func(), error) { return nil, lockErr }}
-	k := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+	k := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode2"}
 	ui := termiotest.NewTestMock(t)
 
 	sb, _, err := ensureVMStage(
@@ -410,7 +411,7 @@ func TestResolveVersionStageLeavesLegacyUpdaterStateUntouched(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read root state: %v", err)
 	}
-	if !root.AgentCheck("opencode").LastChecked.IsZero() {
+	if !root.AgentCheck("opencode2").LastChecked.IsZero() {
 		t.Fatal("legacy updater cadence reached the root state")
 	}
 }
@@ -554,7 +555,7 @@ func TestResolveServeHostPort(t *testing.T) {
 	serveOnly := options.RunOptions{ServeOnly: true}
 
 	t.Run("not serve-only", func(t *testing.T) {
-		got, err := resolveServeHostPort(options.RunOptions{Agent: "opencode"}, 0)
+		got, err := resolveServeHostPort(options.RunOptions{Agent: "opencode2"}, 0)
 		if err != nil || got != 0 {
 			t.Errorf("resolveServeHostPort = %d, %v; want 0, nil", got, err)
 		}
@@ -649,7 +650,7 @@ func TestPrepareHomeVolumeAlwaysOffersRuntimeHomeMigration(t *testing.T) {
 		},
 	}
 
-	k := state.Key{Slug: "slug", Agent: "opencode"}
+	k := state.Key{Slug: "slug", Agent: "opencode2"}
 	if err := seedHomeState(k, state.HomeState{HomeVolume: "home-vol", ImageDigest: "sha256:abc123"}); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
 	}
@@ -682,7 +683,7 @@ func TestPrepareHomeVolumeAlwaysOffersRuntimeHomeMigration(t *testing.T) {
 func TestPrepareHomeVolumeOfferErrorPropagates(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	k := state.Key{Slug: "slug", Agent: "opencode"}
+	k := state.Key{Slug: "slug", Agent: "opencode2"}
 	wantErr := errors.New("offer boom")
 	origOffer := offerRuntimeHomeMigration
 	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ termio.UI) error {
@@ -715,7 +716,7 @@ func TestPrepareHomeVolumeRecoversLostStateFromLiveVM(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	const recovered = "agents-sandbox-home-slug-20260101T000000"
-	k := state.Key{Slug: "slug", Agent: "opencode"}
+	k := state.Key{Slug: "slug", Agent: "opencode2"}
 
 	mock := &msbtest.MockMsbClient{
 		GetSandboxFn: func(_ context.Context, _ string) (msb.SandboxHandle, error) {
@@ -783,7 +784,7 @@ func TestPrepareHomeVolumeRecoversPersistedAdoptionVolume(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	const recovered = "agents-sandbox-home-widget-aaa-opencode-9"
-	k := state.Key{Slug: "widget-bbb", Agent: "opencode"}
+	k := state.Key{Slug: "widget-bbb", Agent: "opencode2"}
 	if err := seedHomeState(k, state.HomeState{RecoveredHomeVolume: recovered}); err != nil {
 		t.Fatalf("seed adoption-recovered state: %v", err)
 	}
@@ -833,7 +834,7 @@ func TestPrepareHomeVolumeRecoversPersistedAdoptionVolume(t *testing.T) {
 // baked agent version only warns: recording must never fail a run.
 func TestPersistAgentVersionWarnsOnError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	if err := os.MkdirAll(filepath.Join(state.KeyDir(k), "state.yaml"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -848,7 +849,7 @@ func TestPersistAgentVersionWarnsOnError(t *testing.T) {
 
 func TestPersistOfferedVersionMarksExistingState(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	if err := seedHomeState(k, state.HomeState{HomeVolume: "vol"}); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
 	}
@@ -866,7 +867,7 @@ func TestPersistOfferedVersionMarksExistingState(t *testing.T) {
 
 func TestPersistOfferedVersionSkipsMissingState(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 
 	persistOfferedVersion(k, "2.0.0", &termiotest.Mock{})
 
@@ -877,7 +878,7 @@ func TestPersistOfferedVersionSkipsMissingState(t *testing.T) {
 
 func TestPersistOfferedVersionNoVersionIsNoop(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	if err := seedHomeState(k, state.HomeState{HomeVolume: "vol"}); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
 	}
@@ -895,7 +896,7 @@ func TestPersistOfferedVersionNoVersionIsNoop(t *testing.T) {
 
 func TestPersistOfferedVersionWarnsOnError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	if err := os.MkdirAll(filepath.Join(state.KeyDir(k), "state.yaml"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1010,7 +1011,7 @@ func TestHomeWritersPreserveUnrelatedFields(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
-			k := state.Key{Slug: "proj", Agent: "opencode"}
+			k := state.Key{Slug: "proj", Agent: "opencode2"}
 			if err := seedHomeState(k, seed()); err != nil {
 				t.Fatalf("seed home state: %v", err)
 			}
@@ -1029,7 +1030,7 @@ func TestHomeWritersPreserveUnrelatedFields(t *testing.T) {
 func TestLiveHomeVolumeReturnsMountedVolume(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	k := state.Key{Slug: "slug", Agent: "opencode"}
+	k := state.Key{Slug: "slug", Agent: "opencode2"}
 	mock := &msbtest.MockMsbClient{
 		GetSandboxFn: func(_ context.Context, _ string) (msb.SandboxHandle, error) {
 			return &msbtest.MockSandboxHandle{
@@ -1050,7 +1051,7 @@ func TestLiveHomeVolumeReturnsMountedVolume(t *testing.T) {
 func TestLiveHomeVolumeNoVM(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	k := state.Key{Slug: "slug", Agent: "opencode"}
+	k := state.Key{Slug: "slug", Agent: "opencode2"}
 	ui := termiotest.NewTestMock(t)
 	if got := liveHomeVolume(context.Background(), &msbtest.MockMsbClient{}, k, &ui); got != "" {
 		t.Errorf("liveHomeVolume() = %q, want empty when no VM exists", got)
@@ -1062,7 +1063,7 @@ func TestLiveHomeVolumeNoVM(t *testing.T) {
 func TestLiveHomeVolumeMountsError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	k := state.Key{Slug: "slug", Agent: "opencode"}
+	k := state.Key{Slug: "slug", Agent: "opencode2"}
 	mock := &msbtest.MockMsbClient{
 		GetSandboxFn: func(_ context.Context, _ string) (msb.SandboxHandle, error) {
 			return &msbtest.MockSandboxHandle{
@@ -1087,7 +1088,7 @@ func TestLiveHomeVolumeMountsError(t *testing.T) {
 func TestLiveHomeVolumeLookupErrorLogs(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	k := state.Key{Slug: "slug", Agent: "opencode"}
+	k := state.Key{Slug: "slug", Agent: "opencode2"}
 	mock := &msbtest.MockMsbClient{
 		GetSandboxFn: func(_ context.Context, _ string) (msb.SandboxHandle, error) {
 			return nil, errors.New("lookup boom")
@@ -1108,7 +1109,7 @@ func TestLiveHomeVolumeLookupErrorLogs(t *testing.T) {
 func TestLiveHomeVolumeNilHandle(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	k := state.Key{Slug: "slug", Agent: "opencode"}
+	k := state.Key{Slug: "slug", Agent: "opencode2"}
 	mock := &msbtest.MockMsbClient{
 		GetSandboxFn: func(_ context.Context, _ string) (msb.SandboxHandle, error) {
 			return nil, nil //nolint:nilnil // exercises the defensive nil-handle branch
@@ -1128,7 +1129,7 @@ func TestPersistConfigHashesRecordsFingerprints(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 
 	slug := "hashproj"
-	k := state.Key{Slug: slug, Agent: "opencode"}
+	k := state.Key{Slug: slug, Agent: "opencode2"}
 	if err := seedHomeState(k, state.NewHomeState("vol", "digest")); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
 	}
@@ -1162,14 +1163,14 @@ func TestPersistConfigHashesWarnsOnError(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 
 	slug := "corrupthashproj"
-	sdir := filepath.Join(configpaths.Get().UserStateDir(), slug, "opencode")
+	sdir := filepath.Join(configpaths.Get().UserStateDir(), slug, "opencode2")
 	if err := os.MkdirAll(sdir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	testutil.WriteFile(t, sdir, "state.yaml", "{ corrupted: yaml: [")
 
 	persistConfigHashes(
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		state.Fingerprints{
 			Network: state.BuildNetworkState(network.Policy{Profiles: []network.Profile{network.ProfileNone}}),
 		},
@@ -1189,7 +1190,7 @@ func TestProvisionHostConfig(t *testing.T) {
 		opts options.RunOptions
 		want bool
 	}{
-		{name: "nil enables by default", opts: options.RunOptions{Agent: "opencode"}, want: true},
+		{name: "nil enables by default", opts: options.RunOptions{Agent: "opencode2"}, want: true},
 		{name: "explicit true", opts: options.RunOptions{ProvisionHostConfig: &truePtr}, want: true},
 		{name: "explicit false", opts: options.RunOptions{ProvisionHostConfig: &falsePtr}, want: false},
 	}
@@ -1254,7 +1255,7 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 	// Pin the host figure so the fallback and offer assertions are deterministic.
 	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 32 }))
 	sb := &resizeTrackingSandbox{MockSandbox: &msbtest.MockSandbox{Name_: "vm"}}
-	identity := sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}}
+	identity := sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode2"}}
 
 	kept := newSession(
 		sb,
@@ -1322,6 +1323,37 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 	}
 }
 
+func TestNewSessionExposesTheLauncherHomeFiles(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 32 }))
+	identity := sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode2"}}
+	newWith := func(configFiles *reprovision.ConfigFiles) *Session {
+		return newSession(&msbtest.MockSandbox{Name_: "vm"}, identity, "/target", "", options.RunOptions{},
+			reconfigPlan{configFiles: configFiles}, vm.VMBootConnected)
+	}
+	//exhaustruct:ignore // only the provisioned files matter here
+	configFiles := &reprovision.ConfigFiles{
+		MergedPath: "/home/dev/.config/opencode/opencode.jsonc", Merged: []byte(`{"share":"manual"}`),
+		HasSnippets: true,
+	}
+	if _, provisioned := newWith(configFiles).LauncherHomeFiles(); provisioned {
+		t.Error("LauncherHomeFiles() reports a home no provisioning wrote")
+	}
+	sb := &msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(nil), ShellCalls: &[]string{}, ExecCalls: &[]string{}}
+	if err := reprovision.Provision(context.Background(), sb, configFiles, &termiotest.Mock{}); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+
+	files, provisioned := newWith(configFiles).LauncherHomeFiles()
+
+	want := map[string][]byte{"/home/dev/.config/opencode/opencode.jsonc": []byte(`{"share":"manual"}`)}
+	if !provisioned || !reflect.DeepEqual(files, want) {
+		t.Errorf("LauncherHomeFiles() = %q, %v; want %q, true", files, provisioned, want)
+	}
+	if got, provisioned := newWith(nil).LauncherHomeFiles(); got != nil || provisioned {
+		t.Errorf("LauncherHomeFiles() = %q, %v without config files, want none", got, provisioned)
+	}
+}
+
 // TestNewSessionKeepsThePlanBootMaxWhenTheCreatedVMFigureIsUnknown pins the
 // created-VM override: an unreadable created maximum must not overwrite the
 // plan's recorded value.
@@ -1331,7 +1363,7 @@ func TestNewSessionKeepsThePlanBootMaxWhenTheCreatedVMFigureIsUnknown(t *testing
 
 	session := newSession(
 		sb,
-		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
+		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode2"}},
 		"/target",
 		"",
 		options.RunOptions{},
@@ -1375,7 +1407,7 @@ func TestSessionGuestCWD(t *testing.T) {
 func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
 	opts := options.RunOptions{
-		Agent: "opencode", Memory: "4G", DiskSize: "2G", WorkspaceQuota: "8G", TmpSize: "1G",
+		Agent: "opencode2", Memory: "4G", DiskSize: "2G", WorkspaceQuota: "8G", TmpSize: "1G",
 		ServeHostPort: 4096,
 	}
 	plan := reconfigPlan{limits: plannedLimits{
@@ -1385,7 +1417,7 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 
 	s := newSession(
 		nil,
-		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode"}},
+		sessionIdentity{key: state.Key{Slug: "s", Agent: "opencode2"}},
 		"/target",
 		"sha256:runner",
 		opts,
@@ -1521,7 +1553,7 @@ func TestPlanReconfigStageAppliesAnAcceptedRaiseToThisRun(t *testing.T) {
 			msbtest.WithMsbMock(t, client)
 			provisionHostConfig := false
 			opts := options.RunOptions{
-				Agent: "opencode", Memory: "4G", TmpSize: "2G", ProvisionHostConfig: &provisionHostConfig,
+				Agent: "opencode2", Memory: "4G", TmpSize: "2G", ProvisionHostConfig: &provisionHostConfig,
 			}
 			session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
 			ui := &termiotest.Mock{
@@ -1582,7 +1614,7 @@ func TestPlanReconfigStageAppliesAnAcceptedCeilingRaiseToThisRun(t *testing.T) {
 	msbtest.WithMsbMock(t, client)
 	provisionHostConfig := false
 	opts := options.RunOptions{
-		Agent:                 "opencode",
+		Agent:                 "opencode2",
 		Memory:                "4G",
 		MemoryAutogrowEnabled: true,
 		MemoryAutogrowMax:     "6G",
@@ -1641,7 +1673,7 @@ func TestPlanReconfigStageAppliesAnAcceptedAutogrowEnableToThisRun(t *testing.T)
 	msbtest.WithMsbMock(t, client)
 	provisionHostConfig := false
 	opts := options.RunOptions{
-		Agent: "opencode", Memory: "4G", ProvisionHostConfig: &provisionHostConfig,
+		Agent: "opencode2", Memory: "4G", ProvisionHostConfig: &provisionHostConfig,
 	}
 	session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
 	ui := &termiotest.Mock{
@@ -1692,7 +1724,7 @@ func TestPlanReconfigStageSkipVMSuppressesMemoryRaise(t *testing.T) {
 	}}
 	msbtest.WithMsbMock(t, client)
 	provisionHostConfig := false
-	opts := options.RunOptions{Agent: "opencode", ProvisionHostConfig: &provisionHostConfig}
+	opts := options.RunOptions{Agent: "opencode2", ProvisionHostConfig: &provisionHostConfig}
 	session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
 	var selects int
 	ui := &termiotest.Mock{
@@ -1743,5 +1775,40 @@ func TestPlanReconfigStageSkipVMSuppressesMemoryRaise(t *testing.T) {
 	}
 	if selects != 2 {
 		t.Fatalf("selects=%d on a real prepare, want 2 (the memory and the /tmp hit)", selects)
+	}
+}
+
+func TestGuardWriteBackBaselineReportsACheckItCannotMake(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	lockPath := filepath.Join(state.ProjectVMLockDir(k), "managed-baseline.lock", "blocked")
+	if err := os.MkdirAll(lockPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ui := termiotest.NewTestMock(t)
+
+	provisioned := false
+
+	guardWriteBackBaseline(k, nil, func() { provisioned = true }, &ui)
+
+	if !provisioned {
+		t.Error("the home was not provisioned without the baseline lock")
+	}
+
+	if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], "checking the managed config baseline failed") {
+		t.Errorf("warnings = %v, want the failed check reported", ui.WarnCalls)
+	}
+}
+
+func TestGuardWriteBackBaselineOnlyProvisionsForAnAgentWithoutAPolicy(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	provisioned := false
+
+	generation := guardWriteBackBaseline(state.Key{Slug: "proj", Agent: "opencode"}, nil,
+		func() { provisioned = true }, &ui)
+
+	if !provisioned || generation != 0 {
+		t.Errorf("provisioned = %v, generation = %d; want provisioned at generation 0", provisioned, generation)
 	}
 }

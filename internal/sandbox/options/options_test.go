@@ -53,41 +53,10 @@ func TestResolveTmpSizeParsesSpec(t *testing.T) {
 	}
 }
 
-func TestNewReapPolicyExplicitValues(t *testing.T) {
-	rp := NewReapPolicy(true, 5)
-	if !rp.AutoStopOnActiveSessions {
-		t.Error("expected AutoStopOnActiveSessions true")
-	}
-	if rp.MaxSessionRetries != 5 {
-		t.Errorf("expected MaxSessionRetries 5, got %d", rp.MaxSessionRetries)
-	}
-}
-
 func TestRunOptionsNetworkZeroValueEmpty(t *testing.T) {
 	opts := RunOptions{}
 	if !opts.Network.Empty() {
 		t.Error("zero-value RunOptions.Network should be Empty (unset => secure default)")
-	}
-}
-
-func TestNewReapPolicyDefaultMaxSessionRetries(t *testing.T) {
-	rp := NewReapPolicy(false, 0)
-	if rp.AutoStopOnActiveSessions {
-		t.Error("expected AutoStopOnActiveSessions false")
-	}
-	if rp.MaxSessionRetries != 10 {
-		t.Errorf("expected MaxSessionRetries 10 (default), got %d", rp.MaxSessionRetries)
-	}
-
-	rp = NewReapPolicy(false, -1)
-	if rp.MaxSessionRetries != 10 {
-		t.Errorf("expected MaxSessionRetries 10 (default for negative), got %d", rp.MaxSessionRetries)
-	}
-}
-
-func TestNewReapPolicyKeepsSingleRetry(t *testing.T) {
-	if got := NewReapPolicy(false, 1).MaxSessionRetries; got != 1 {
-		t.Errorf("NewReapPolicy(false, 1).MaxSessionRetries = %d, want 1 (only <=0 clamps)", got)
 	}
 }
 

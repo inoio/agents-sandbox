@@ -61,7 +61,6 @@ type WorktreeSpec struct {
 // builtinRegistry returns the built-in agent profiles keyed by canonical name.
 func builtinRegistry() map[string]Agent {
 	profiles := []Agent{
-		opencodeProfile{opencodeConfig: opencodeConfig{}},
 		opencode2Profile{opencodeConfig: opencodeConfig{}},
 		claudeCodeProfile{},
 		codexProfile{},

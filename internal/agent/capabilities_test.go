@@ -101,15 +101,15 @@ func TestMergesSnippetName(t *testing.T) {
 	})
 }
 
-// opencode must expose a distinct WorktreeProvider capability, separate from
+// opencode2 must expose a distinct WorktreeProvider capability, separate from
 // DaemonProvider.
-func TestOpencodeImplementsWorktreeProvider(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+func TestOpencode2ImplementsWorktreeProvider(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
 	if _, ok := agent.AsWorktreeProvider(a); !ok {
-		t.Fatal("opencode should implement WorktreeProvider")
+		t.Fatal("opencode2 should implement WorktreeProvider")
 	}
 	if _, ok := agent.AsDaemonProvider(a); !ok {
-		t.Fatal("opencode should implement DaemonProvider")
+		t.Fatal("opencode2 should implement DaemonProvider")
 	}
 }
 
@@ -119,7 +119,7 @@ func TestGuestToolRequirer(t *testing.T) {
 	for _, name := range agent.Names() {
 		a, _ := agent.Lookup(name)
 		requirer, ok := agent.AsGuestToolRequirer(a)
-		wantDaemon := name == "opencode" || name == "opencode2"
+		wantDaemon := name == "opencode2"
 		if ok != wantDaemon {
 			t.Errorf("%s: AsGuestToolRequirer = %v, want %v", name, ok, wantDaemon)
 			continue
@@ -138,7 +138,7 @@ func TestAgentEventStreamProviders(t *testing.T) {
 	for _, name := range agent.Names() {
 		a, _ := agent.Lookup(name)
 		_, ok := agent.AsEventStreamProvider(a)
-		want := name == "opencode" || name == "opencode2"
+		want := name == "opencode2"
 		if ok != want {
 			t.Errorf("%s: AsEventStreamProvider = %v, want %v", name, ok, want)
 		}

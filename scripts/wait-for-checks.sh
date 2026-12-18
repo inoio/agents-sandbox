@@ -4,17 +4,27 @@
 # across a transient failure.
 #
 # Usage:
-#   wait-for-checks.sh <PR> <HEAD_SHA> [--timeout <SECONDS>] [--interval <SECONDS>]
+#   wait-for-checks.sh <PR> <HEAD_SHA> [--required] [--timeout <SECONDS>] [--interval <SECONDS>]
 #
 # `gh pr checks <PR> --watch` blocks until every check reports, but it can also
 # exit mid-flight on a transient API failure while checks are still pending.
-# This wrapper re-runs the watch a bounded number of times. After each watch it
-# reads the checks once to reach the verdict itself: a `fail` or `cancel` bucket
-# ends the wait as red, a non-empty set whose buckets are all `pass` or
-# `skipping` ends it as pass, a pending check retries, and an empty array,
-# unrecognized bucket, or failed read is an error that retries. `--interval` is
-# both the polling interval passed to `gh` and the delay between failed attempts,
-# capped by the time left before `--timeout`.
+# This wrapper re-runs the watch a bounded number of times and suppresses the
+# watch's repeated status table on stdout (its stderr diagnostics still pass
+# through); it prints its own bound-head verdict.
+# After each watch it reads the checks once to reach the verdict itself.
+#
+# The verdict is scoped to the PR's required checks, like the merge preflight:
+# a required `fail` or `cancel` bucket ends the wait as red, a pending check
+# retries, and an advisory `fail` or `cancel` does not fail the wait. The latest
+# check per name wins when GitHub reports a superseded run alongside its
+# replacement; a check without startedAt is treated as newer than a dated one
+# (a queued replacement can have no start time). With the default scope the
+# watch still waits for advisory checks
+# to settle and names any advisory failures on the success line; `--required`
+# watches and reads only the required checks, skipping advisory waits and output.
+# An empty required set, unrecognized bucket, or failed read is an error that
+# retries. `--interval` is both the polling interval passed to `gh` and the delay
+# between failed attempts, capped by the time left before `--timeout`.
 #
 # HEAD_SHA is the pushed commit being checked. The PR head is compared with it
 # before the first watch and after every watch-and-read, so a lagging headRefOid
@@ -23,15 +33,16 @@
 #
 # The timeout is checked between attempts, so one watch may run past it.
 #
-# Exit status: 0 when every check passes at HEAD_SHA; 1 when a check failed, the
-# head could not be read or did not match HEAD_SHA, or the wait ran out of
-# attempts or time; 2 on a usage error.
+# Exit status: 0 when the required checks pass at HEAD_SHA; 1 when a required
+# check failed, the head could not be read or did not match HEAD_SHA, or the wait
+# ran out of attempts or time; 2 on a usage error.
 
 set -euo pipefail
 
 max_attempts=5
 timeout_seconds=3600
 interval=30
+required_only=0
 
 usage() {
   sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
@@ -56,6 +67,10 @@ while [[ $# -gt 0 ]]; do
       shift
       [[ $# -ge 1 ]] || usage_error "--interval needs a number of seconds"
       interval="$1"
+      ;;
+    --required)
+      [[ "$required_only" -eq 0 ]] || usage_error "--required given more than once"
+      required_only=1
       ;;
     -h | --help)
       usage
@@ -87,39 +102,70 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 
-# checks_verdict prints pass, fail, pending, or error for the checks a plain read
-# reports. `pass` needs a non-empty array of recognized buckets, all `pass` or
-# `skipping`; `cancel` is red like `fail`; a pending bucket retries; anything
-# else is `error`.
+# checks_verdict prints pass, pass:<advisory>, fail:<names>, pending, or error.
+# `pass` means every required check is pass or skipping; the default scope also
+# waits for every advisory check to settle and names any failed or canceled
+# advisory checks in the `pass:<advisory>` suffix. `--required` reads only the
+# required set. The latest check per name wins, so a canceled run superseded by
+# a newer check is not red. A pending check retries; an empty required set,
+# unrecognized bucket, or failed read is `error`.
 checks_verdict() {
-  local read_out=""
-  if ! read_out="$(gh pr checks "$pr" --json name,bucket 2>/dev/null)"; then
+  local all_out="" required_out="" verdict="" scope_args=()
+  if [[ "$required_only" -eq 1 ]]; then
+    scope_args=(--required)
+  fi
+  if ! all_out="$(gh pr checks "$pr" ${scope_args[@]+"${scope_args[@]}"} --json name,bucket,startedAt 2>/dev/null)"; then
     printf 'error'
     return 0
   fi
-  if ! jq -e '
-    type == "array"
-    and all(.[];
-      type == "object"
-      and (.bucket == "pass" or .bucket == "fail" or .bucket == "pending"
-        or .bucket == "skipping" or .bucket == "cancel"))
-  ' >/dev/null 2>&1 <<<"$read_out"; then
+  if [[ "$required_only" -eq 1 ]]; then
+    required_out="$all_out"
+  elif ! required_out="$(gh pr checks "$pr" --required --json name,bucket,startedAt 2>/dev/null)"; then
     printf 'error'
     return 0
   fi
-  if jq -e 'any(.[]; .bucket == "fail" or .bucket == "cancel")' >/dev/null 2>&1 <<<"$read_out"; then
-    printf 'fail'
+  if ! verdict="$(jq -rn --argjson all "$all_out" --argjson required "$required_out" --argjson required_only "$required_only" '
+    def valid_checks:
+      type == "array"
+      and all(.[];
+        type == "object"
+        and (.name | type == "string")
+        and (.bucket == "pass" or .bucket == "fail" or .bucket == "pending"
+          or .bucket == "skipping" or .bucket == "cancel"));
+    def latest:
+      group_by(.name)
+      | map(sort_by(if (.startedAt // "") == "" then "\uffff" else .startedAt end) | last);
+    if (($all | valid_checks) and ($required | valid_checks)) then
+      ($all | latest) as $all_latest
+      | ($required | latest) as $required_latest
+      | ($required_latest | map(.name)) as $required_names
+      | if ($required_latest | length) == 0 then
+          "error"
+        elif any($required_latest[]; .bucket == "fail" or .bucket == "cancel") then
+          "fail:" + ([$required_latest[] | select(.bucket == "fail" or .bucket == "cancel") | .name] | join(","))
+        elif any($all_latest[]; .bucket == "pending") then
+          "pending"
+        else
+          ([$all_latest[]
+            | select((.bucket == "fail" or .bucket == "cancel")
+              and ((.name as $name | $required_names | index($name)) == null))
+            | "\(.name)=\(.bucket)"] | join(",")) as $advisory
+          | if $required_only == 1 then
+              "pass"
+            elif $advisory != "" then
+              "pass:" + $advisory
+            else
+              "pass"
+            end
+        end
+    else
+      error("unrecognized checks payload")
+    end
+  ' 2>/dev/null)"; then
+    printf 'error'
     return 0
   fi
-  if jq -e 'any(.[]; .bucket == "pending")' >/dev/null 2>&1 <<<"$read_out"; then
-    printf 'pending'
-    return 0
-  fi
-  if jq -e 'length > 0' >/dev/null 2>&1 <<<"$read_out"; then
-    printf 'pass'
-    return 0
-  fi
-  printf 'error'
+  printf '%s' "$verdict"
 }
 
 expected_head="$head_sha"
@@ -150,7 +196,11 @@ while [[ "$attempt" -le "$max_attempts" ]]; do
     fi
   fi
   watch_ok=0
-  if gh pr checks "$pr" --watch --interval "$interval"; then
+  watch_args=()
+  if [[ "$required_only" -eq 1 ]]; then
+    watch_args=(--required)
+  fi
+  if gh pr checks "$pr" --watch --interval "$interval" ${watch_args[@]+"${watch_args[@]}"} >/dev/null; then
     watch_ok=1
   fi
   verdict="$(checks_verdict)"
@@ -172,17 +222,32 @@ while [[ "$attempt" -le "$max_attempts" ]]; do
   case "$verdict" in
     pass)
       if (( watch_ok )); then
-        printf 'checks: all pass at %s\n' "$expected_head"
+        if [[ "$required_only" -eq 1 ]]; then
+          printf 'checks: required checks pass at %s\n' "$expected_head"
+        else
+          printf 'checks: all pass at %s\n' "$expected_head"
+        fi
       else
-        printf 'checks: all pass at %s (the watch ended without a verdict; the checks report none pending, canceled, or failed)\n' "$expected_head"
+        if [[ "$required_only" -eq 1 ]]; then
+          printf 'checks: required checks pass at %s (the watch ended without a verdict; the required checks report none pending, canceled, or failed)\n' "$expected_head"
+        else
+          printf 'checks: all pass at %s (the watch ended without a verdict; the checks report none pending, canceled, or failed)\n' "$expected_head"
+        fi
       fi
       exit 0
       ;;
-    fail)
-      printf 'wait-for-checks: a check failed at %s\n' "$expected_head" >&2
+    pass:*)
+      advisory="${verdict#pass:}"
+      printf 'checks: required checks pass at %s; advisory: %s\n' "$expected_head" "$advisory"
+      exit 0
+      ;;
+    fail:*)
+      failed_checks="${verdict#fail:}"
+      printf 'wait-for-checks: a check failed at %s: %s\n' "$expected_head" "$failed_checks" >&2
       exit 1
       ;;
   esac
+  verdict_kind="${verdict%%:*}"
   elapsed=$(( $(date +%s) - started ))
   if [[ "$attempt" -ge "$max_attempts" ]]; then
     if [[ "$elapsed" -ge "$timeout_seconds" ]]; then
@@ -197,10 +262,10 @@ while [[ "$attempt" -le "$max_attempts" ]]; do
     exit 1
   fi
   if (( watch_ok )); then
-    printf 'wait-for-checks: the watch reported success but the checks report %s; retrying\n' "$verdict" >&2
+    printf 'wait-for-checks: the watch reported success but the checks report %s; retrying\n' "$verdict_kind" >&2
   else
     printf 'wait-for-checks: attempt %d/%d did not settle (checks %s); retrying\n' \
-      "$attempt" "$max_attempts" "$verdict" >&2
+      "$attempt" "$max_attempts" "$verdict_kind" >&2
   fi
   retry_delay="$interval"
   if [[ "$interval" -gt "$remaining" ]]; then

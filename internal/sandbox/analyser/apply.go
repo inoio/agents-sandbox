@@ -1,11 +1,15 @@
 package analyser
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
@@ -15,6 +19,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/projecttrust"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
@@ -62,7 +67,17 @@ type ApplyOptions struct {
 	// AcceptAll applies every finding without asking. It is set only by an
 	// explicit top-level "Save all", never by --yes.
 	AcceptAll bool
+	// HoldComparison, when set, holds the comparison a finding's managed-config
+	// writes were derived from while they are planned and written, and returns
+	// its release: it fails with ErrComparisonChanged once that comparison no
+	// longer holds, so a write derived from it is not saved. nil holds none.
+	HoldComparison func() (func(), error)
 }
+
+// ErrComparisonChanged reports that the comparison a managed-config write was
+// derived from changed since the findings were derived.
+var ErrComparisonChanged = errors.New("the agent config the launcher provisions changed since the session's " +
+	"config was compared")
 
 // Apply walks findings, applying each finding's writes together after one
 // explicit acceptance. It writes nothing under a preview mode, prints one line
@@ -282,8 +297,13 @@ func applyAcceptedFinding(
 		return result
 	}
 	defer release()
+	releaseComparison, refusal, err := holdComparison(finding, opts)
+	if stopped, ok := stopPlanning(result, refusal, err); ok {
+		return stopped
+	}
+	defer releaseComparison()
 
-	plans, refusal, err := planWrites(finding, opts, batch)
+	plans, refusal, err = planWrites(finding, opts, batch)
 	if stopped, ok := stopPlanning(result, refusal, err); ok {
 		return stopped
 	}
@@ -305,6 +325,35 @@ func applyAcceptedFinding(
 	}
 	result.Outcome = OutcomeApplied
 	return result
+}
+
+// holdComparison holds opts.HoldComparison for a finding with a managed-config
+// write. A changed comparison refuses the finding; a comparison that cannot be
+// held fails it, which a retry of a replayed session can complete.
+func holdComparison(finding Finding, opts ApplyOptions) (func(), *refusal, error) {
+	if opts.HoldComparison == nil || !writesManagedConfig(finding) {
+		return func() {}, nil, nil
+	}
+	release, err := opts.HoldComparison()
+	switch {
+	case errors.Is(err, ErrComparisonChanged):
+		return nil, &refusal{
+			note: fmt.Sprintf("%v; it is not written. Start a new learning session to save the change.", err),
+			err:  "",
+		}, nil
+	case err != nil:
+		return nil, nil, err
+	}
+	return release, nil, nil
+}
+
+func writesManagedConfig(finding Finding) bool {
+	for _, write := range finding.Writes {
+		if write.ManagedConfig != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // recordDecline remembers a declined finding. An empty evidence hash has no
@@ -441,6 +490,11 @@ func planWrite(
 // resolving an additive allow list against the policy configured now.
 func planSettingWrite(write Write, dir string, opts ApplyOptions, batch applyBatch) (plannedWrite, *refusal, error) {
 	plan := plannedWrite{write: write, dir: dir, secretValue: "", note: ""}
+	if write.ManagedConfig != nil {
+		if refusal, err := planManagedDestination(write.ManagedConfig, dir); refusal != nil || err != nil {
+			return plannedWrite{}, refusal, err
+		}
+	}
 	if refusal := planConfigWrite(write, dir, opts, batch); refusal != nil {
 		return plannedWrite{}, refusal, nil
 	}
@@ -453,7 +507,7 @@ func planConfigWrite(write Write, dir string, opts ApplyOptions, batch applyBatc
 		return planHomeFile(write.HomeFile, dir, opts)
 	}
 	if write.ManagedConfig != nil {
-		return planManagedConfig(write.ManagedConfig, opts, batch)
+		return planManagedConfig(write.ManagedConfig, dir, opts, batch)
 	}
 	return planConfigKey(write, dir, opts)
 }
@@ -467,7 +521,7 @@ func planConfigWrite(write Write, dir string, opts ApplyOptions, batch applyBatc
 // the declaration must be compatible with it, so an existing incompatible one
 // does not satisfy the dependency. The generic and per-slug user scopes are
 // consulted, the two a placeholder can be declared in.
-func planManagedConfig(managed *ManagedConfigWrite, opts ApplyOptions, batch applyBatch) *refusal {
+func planManagedConfig(managed *ManagedConfigWrite, _ string, opts ApplyOptions, batch applyBatch) *refusal {
 	if len(managed.RequiresEnvVars) == 0 {
 		return nil
 	}
@@ -502,6 +556,93 @@ func planManagedConfig(managed *ManagedConfigWrite, opts ApplyOptions, batch app
 		}
 	}
 	return nil
+}
+
+// errManagedDestinationChanged reports that a managed-config write's
+// destination no longer holds what its content was derived from.
+var errManagedDestinationChanged = errors.New("the managed config destination changed")
+
+// checkManagedDestination reports errManagedDestinationChanged when managed's
+// destination no longer holds what Content was derived from, and the error of
+// a destination it cannot read, which a retry of a replayed session can
+// complete.
+func checkManagedDestination(managed *ManagedConfigWrite, dir string) error {
+	if managed.Replaces == "" {
+		return nil
+	}
+	current, err := destinationDigest(filepath.Join(dir, managed.Name))
+	if err != nil {
+		return fmt.Errorf("read the managed agent config %s: %w", managed.Name, err)
+	}
+	if current != managed.Replaces {
+		return errManagedDestinationChanged
+	}
+	return nil
+}
+
+// planManagedDestination turns checkManagedDestination into a refusal of a
+// changed destination or a planning error.
+func planManagedDestination(managed *ManagedConfigWrite, dir string) (*refusal, error) {
+	err := checkManagedDestination(managed, dir)
+	if !errors.Is(err, errManagedDestinationChanged) {
+		return nil, err
+	}
+	return &refusal{
+		note: fmt.Sprintf("managed agent config %s changed since the session ended; it is not written. "+
+			"Start a new learning session to save the change.", managed.Name),
+		err: "",
+	}, nil
+}
+
+// destinationDigest is the ManagedConfigWrite.Replaces of path as it is now:
+// ManagedConfigAbsent when no entry is there, "", which no derived write
+// replaces, for an entry readManagedFile reads no content from, and the digest
+// of the content otherwise.
+func destinationDigest(path string) (string, error) {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return ManagedConfigAbsent, nil
+	}
+	content, ok, err := readManagedFile(path)
+	if !ok {
+		return "", err
+	}
+	return managedConfigDigest(content), nil
+}
+
+// readManagedContent reads an opened managed config. A seam: a regular file
+// the open just checked fails to read only on an I/O fault, which a test
+// substitutes.
+var readManagedContent = io.ReadAll
+
+// readManagedFile reads path for the managed-config write-back. ok is false
+// for an entry it reads no content from (none, a special file, or a dangling
+// symlink); a file beyond the read cap is read one byte past it, so its digest
+// matches no write derived within the cap and its parse fails the cap. The open
+// does not block, so a FIFO is refused rather than waited on. Its error is one
+// that a retry of a replayed session can get past, and ok is false with it.
+func readManagedFile(path string) ([]byte, bool, error) {
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="the permission applies only to a created file, and a read-only open creates none"
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		// gomutants:disable-next-line RETURN_TRUE reason="no caller reads ok beside an error"
+		return nil, false, err
+	}
+	defer func() { _ = file.Close() }()
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="fstat of a descriptor the open just returned does not fail, so only the regular-file operand decides"
+	if info, statErr := file.Stat(); statErr != nil || !info.Mode().IsRegular() {
+		// gomutants:disable-next-line RETURN_ERROR_NIL reason="fstat of a descriptor the open just returned does not fail"
+		return nil, false, statErr
+	}
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="reading two bytes past the cap is refused by the same digest and parse checks as one"
+	content, err := readManagedContent(io.LimitReader(file, readback.MaxHashedBytes+1))
+	if err != nil {
+		// gomutants:disable-next-line RETURN_TRUE reason="no caller reads ok beside an error"
+		return nil, false, err
+	}
+	return content, true, nil
 }
 
 // planSecretDependency refuses managed when the binding the transfer proposes for
@@ -1368,11 +1509,18 @@ func homeFileSetting(home *HomeFileWrite) map[string]any {
 }
 
 // executeManagedConfig writes one managed agent config file atomically, creating
-// the agent config directory. The file is world-readable (0o644) because it is
-// configuration, not a credential: the secret values in it are placeholders.
+// the agent config directory. A new file is world-readable (0o644) because it
+// is configuration, not a credential: the secret values the launcher writes in
+// it are placeholders. A file that exists keeps its mode, so a narrower one
+// the user set over a value of their own is never widened.
 func executeManagedConfig(plan plannedWrite) error {
 	managed := plan.write.ManagedConfig
-	return atomicwrite.WriteFileMode(filepath.Join(plan.dir, managed.Name), managed.Content, 0o644)
+	path := filepath.Join(plan.dir, managed.Name)
+	mode := os.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	}
+	return atomicwrite.WriteFileMode(path, managed.Content, mode)
 }
 
 // executeSecret writes or removes one static secret of a planned write.

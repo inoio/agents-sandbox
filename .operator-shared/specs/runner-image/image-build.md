@@ -36,8 +36,8 @@ Which cached references a prune retains is owned by `../vm/lifecycle.md`; this s
 
 The msb reference is a deterministic function of the image **content**; the Docker tag stays a stable name.
 
-- **msb reference (content-addressed):** `<slug>:<agent>.<contentid>`, e.g. `myproject-1mjusbm3wikhb0:opencode.9f2c1a7b4d6e0f31`. `<contentid>` is a short, lowercase, filesystem-safe encoding of the image content identity: the Docker image ID (the `sha256:` config digest) with the `sha256:` prefix stripped, truncated to a fixed-length prefix (16 hex chars is the working choice; collision risk within one project is negligible). The `:` and any `sha256:` prefix must not appear, because the reference is `<slug>:<tag>` and the tag charset is `[A-Za-z0-9._-]`.
-- The `.` separates the agent from the content id. Agent names are `[a-z0-9-]` (`opencode`, `opencode2`, `pi`, `claude-code`), so `.` is unambiguous and round-trips.
+- **msb reference (content-addressed):** `<slug>:<agent>.<contentid>`, e.g. `myproject-1mjusbm3wikhb0:opencode2.9f2c1a7b4d6e0f31`. `<contentid>` is a short, lowercase, filesystem-safe encoding of the image content identity: the Docker image ID (the `sha256:` config digest) with the `sha256:` prefix stripped, truncated to a fixed-length prefix (16 hex chars is the working choice; collision risk within one project is negligible). The `:` and any `sha256:` prefix must not appear, because the reference is `<slug>:<tag>` and the tag charset is `[A-Za-z0-9._-]`.
+- The `.` separates the agent from the content id. Agent names are `[a-z0-9-]` (`opencode2`, `pi`, `claude-code`), so `.` is unambiguous and round-trips.
 - **Docker tag (unchanged, stable):** `naming.DockerImageRef(slug, agent)` → `<DockerImagePrefix><slug>:<agent>-latest`. Only the msb reference is content-addressed; the Docker tag keeps holding the latest build for the project/agent (Docker retags cheaply, and `buildDecision`/`docker.ImageInspect`/`ImageSave`/`readImageInfoFromDocker` keep working unchanged).
 
 `image.EnsureImageWithClient` sets `ImageInfo.Ref` from the inspected Docker image ID (it already inspects the built image for `Digest`), not from `naming.RunnerImageRef`. `ImageInfo.DockerTag` stays the Docker tag. A preview (`--dry-run`) keeps reporting the Docker tag, which is known before the build; the content ref is not knowable pre-build and is not previewed.
@@ -89,7 +89,7 @@ The image-ensuring paths are the writers of record for the baseline: `image.Ensu
 
 Each profile's `LatestVersion` (the upgrade-check source) must mirror the source that profile's upstream installer actually resolves, so the pinned version is always one the installer can fetch:
 
-- `opencode` → GitHub `releases/latest`; `pi` → `pi.dev`; `claude-code` → npm `latest` dist-tag.
+- `pi` → `pi.dev`; `claude-code` → npm `latest` dist-tag.
 - `opencode2` → the opencode update API's `latest` channel (`https://opencode.ai/update/api/latest/cli/npm`), the same endpoint `https://opencode.ai/v2/install` queries when unpinned. Do **not** read an npm dist-tag here: the deprecated `@opencode-ai/cli` `beta` tag resolves to a version whose platform tarball ships `bin/opencode2`, which the v2 installer (expecting `bin/opencode`) cannot install, so the runner-image build fails at the installer's `mv` step. The `0.0.0-beta-<build>` shape needs no comparison of its own: the profile's `AcceptsVersion` guard rejects it whether it is cached or freshly resolved, so `checkAgentUpgrade` re-resolves a cached beta to a GA release and defers (warn, no offer, window open) on a freshly fetched one instead of ordering build numbers as semver.
 
 ## Callers

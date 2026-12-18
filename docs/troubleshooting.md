@@ -293,7 +293,7 @@ If you need a tool that isn't in the base image (e.g., `go`, `rustc`, `python3`)
 
 ## Opencode plugins do not load in the sandbox
 
-opencode and opencode2 only: a local plugin or custom tool that imports an npm package works on your machine but not
+opencode2 only: a local plugin or custom tool that imports an npm package works on your machine but not
 in the sandbox, and the opencode log in the VM shows `failed to load plugin ... Cannot find package`. The packages in
 `~/.config/opencode/node_modules` are not copied into the VM. Install them inside the VM as described in
 [Install Opencode Plugin Dependencies]({% link recipes/opencode-plugin-dependencies.md %}).
@@ -383,9 +383,9 @@ anything reaches the upstream. Seven causes:
   so the proxy cannot verify the hostname. Let the application resolve the name through the sandbox's resolver; see
   [Intermittent denials for an allowed host](#intermittent-denials-for-an-allowed-host).
 
-A common case is GitHub Copilot on GitHub Enterprise, where OpenCode calls the enterprise domain instead of
+A common case is GitHub Copilot on GitHub Enterprise, where OpenCode 2 calls the enterprise domain instead of
 `api.githubcopilot.com`; see
-[GitHub Copilot on GitHub Enterprise]({% link configuration/secrets.md %}#github-copilot-on-github-enterprise-ghecom).
+[GitHub Copilot with opencode2]({% link configuration/secrets.md %}#github-copilot-with-opencode2).
 
 ## TLS certificate errors for one application
 

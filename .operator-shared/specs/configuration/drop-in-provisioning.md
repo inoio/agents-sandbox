@@ -23,7 +23,7 @@ broader selection and is never a content tree. The instruction files (`CLAUDE.md
 `agent.ProvisionRulesWithoutContentTrees` returns the rules with the tree patterns removed (dropping
 a rule left with no patterns), keeping single-file patterns and negations.
 
-A rule may also select everything with a broad recursive glob. opencode declares no named trees: its
+A rule may also select everything with a broad recursive glob. opencode2 declares no named trees: its
 `.config/opencode` rule is `"**"` (with negations), which selects every nested file, so a
 launcher-managed config file cannot be told from the user-authored trees by shape.
 `agent.SelectManagedProvisionFile` therefore narrows a broad-glob rule to the rule dir's top level,
@@ -48,7 +48,7 @@ UI, so a path that disappears has a visible cause.
 
 Narrowing a rule leaves an earlier copy in existing home volumes, and the stale-removal set cannot
 reach it, because it is built from the current rules. An agent names such files through
-`agent.ProvisionRetirer` (opencode's host-service `service.json`), and `LoadConfigFilesForHost` lists
+`agent.ProvisionRetirer` (opencode2's host-service `service.json`), and `LoadConfigFilesForHost` lists
 them in `ConfigFiles.Retired` on every run, with provisioning on or off. `Provision` deletes them from
 the VM; `Materialize` (`config provision --target`) does not, because its target is a machine where the
 agent runs directly and may write that file itself. A retired path must be one the agent
@@ -62,7 +62,7 @@ The first-run host probe (`firstrun.HostFiles`) and its UC4 seed consider only t
 launcher-managed files. The seed writes each selected file under the managed config dir by base name,
 so a config-named file inside a content tree (a codex skill bundling `config.toml`, a claude-code
 skill shipping `settings.json`) would collide with — and overwrite — the agent's real config. The
-probe walks with the same broad-glob narrowing, so opencode's top-level `opencode.json` is offered
+probe walks with the same broad-glob narrowing, so opencode2's top-level `opencode.json` is offered
 while a `skills/<name>/opencode.json` the glob also selects is not. Walking only the single-file
 provision rules removes that collision and keeps a skill change from re-arming the first-run
 decision.

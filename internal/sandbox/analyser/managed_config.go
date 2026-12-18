@@ -32,6 +32,12 @@ type ManagedConfigFacts struct {
 	// Logger reports a candidate the write-back could not sanitize or read. It
 	// may be nil.
 	Logger termio.Logger
+	// StrictTransfer selects the strict write-back for an agent with a
+	// reviewed write-back policy.
+	StrictTransfer bool
+	// Baseline is the session's recorded managed baseline the strict
+	// write-back compares against; nil when none could be read.
+	Baseline readback.EffectFingerprint
 }
 
 // ManagedConfigFindings returns one finding per changed, non-credential agent
@@ -43,8 +49,12 @@ type ManagedConfigFacts struct {
 // any file the read-back's glob declared, so a value classified from a
 // different file must still refuse it. A file that is a credential store, cannot
 // be read under readback.MaxHashedBytes, or still holds any static value after
-// substitution is reported through Logger and yields no finding.
-func ManagedConfigFindings(f ManagedConfigFacts) []Finding {
+// substitution is reported through Logger and yields no finding. Its error is
+// the strict write-back's: a per-slug managed config it cannot read.
+func ManagedConfigFindings(f ManagedConfigFacts) ([]Finding, error) {
+	if policy, strict := readback.WriteBackPolicyFor(f.Agent); strict && f.StrictTransfer {
+		return strictManagedConfigFindings(f, policy)
+	}
 	credentialsBySource := staticCredentialsBySource(f.ReadBack.Static)
 	conflicted := conflictedEnvVars(f.ReadBack)
 	indirectionKey := nativeEnvIndirectionKey(f.Agent)
@@ -101,7 +111,7 @@ func ManagedConfigFindings(f ManagedConfigFacts) []Finding {
 			requiredEnvVars(credentials, secretEnvVars),
 		))
 	}
-	return findings
+	return findings, nil
 }
 
 // stringSet indexes values for membership, or an empty set when none are given.

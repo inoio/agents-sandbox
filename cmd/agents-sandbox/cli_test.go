@@ -326,14 +326,14 @@ func TestNewConfigSetsUserDirs(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", "")
 	configpathstest.WithRealConfigPaths(t)
 	cfg := configpaths.Get()
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	if cfg.UserStateDir() != "/testhome/.local/state/agents-sandbox" {
 		t.Errorf("unexpected state dir: %q", cfg.UserStateDir())
 	}
 	if cfg.UserConfigDir() != "/testhome/.config/agents-sandbox" {
 		t.Errorf("unexpected user config dir: %q", cfg.UserConfigDir())
 	}
-	if filepath.Join(cfg.UserConfigDir(), a.ConfigDirName()) != "/testhome/.config/agents-sandbox/opencode" {
+	if filepath.Join(cfg.UserConfigDir(), a.ConfigDirName()) != "/testhome/.config/agents-sandbox/opencode2" {
 		t.Errorf("unexpected agent config dir: %q", filepath.Join(cfg.UserConfigDir(), a.ConfigDirName()))
 	}
 	if cfg.UserCacheDir() != "/testhome/.cache/agents-sandbox" {
@@ -348,14 +348,14 @@ func TestNewConfigHonorsXdgEnv(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", "/xdg/state")
 	configpathstest.WithRealConfigPaths(t)
 	cfg := configpaths.Get()
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	if cfg.UserStateDir() != "/xdg/state/agents-sandbox" {
 		t.Errorf("unexpected state dir: %q", cfg.UserStateDir())
 	}
 	if cfg.UserConfigDir() != "/xdg/config/agents-sandbox" {
 		t.Errorf("unexpected user config dir: %q", cfg.UserConfigDir())
 	}
-	if filepath.Join(cfg.UserConfigDir(), a.ConfigDirName()) != "/xdg/config/agents-sandbox/opencode" {
+	if filepath.Join(cfg.UserConfigDir(), a.ConfigDirName()) != "/xdg/config/agents-sandbox/opencode2" {
 		t.Errorf("unexpected agent config dir: %q", filepath.Join(cfg.UserConfigDir(), a.ConfigDirName()))
 	}
 	if cfg.UserCacheDir() != "/xdg/cache/agents-sandbox" {

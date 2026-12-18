@@ -231,7 +231,6 @@ func TestBrowserLoginJourneyCoversLoopbackHarnesses(t *testing.T) {
 
 func TestMCPLoginJourneyCoversOAuthHarnesses(t *testing.T) {
 	want := []string{
-		"opencode",
 		codexAgentName,
 		claudeCodeAgentName,
 		opencode2AgentName,
