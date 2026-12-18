@@ -85,10 +85,10 @@ func TestManagedConfigReplacesStaticSecretValues(t *testing.T) {
 	require.NotEmpty(t, findings[0].EvidenceHash)
 	write := findings[0].Writes[0]
 	require.Equal(t, ScopePerSlugUser, write.Scope)
-	require.NotNil(t, write.ManagedConfig)
-	require.Equal(t, "opencode.jsonc", write.ManagedConfig.Name)
-	require.Contains(t, string(write.ManagedConfig.Content), "${OPENAI_API_KEY}")
-	require.NotContains(t, string(write.ManagedConfig.Content), secret)
+	require.NotNil(t, write.ManagedConfig())
+	require.Equal(t, "opencode.jsonc", write.ManagedConfig().Name)
+	require.Contains(t, string(write.ManagedConfig().Content), "${OPENAI_API_KEY}")
+	require.NotContains(t, string(write.ManagedConfig().Content), secret)
 }
 
 // TestManagedConfigReplacesATopLevelEnvSecret: a qwen-code settings.json whose
@@ -113,11 +113,11 @@ func TestManagedConfigReplacesATopLevelEnvSecret(t *testing.T) {
 
 	require.Len(t, findings, 1)
 	write := findings[0].Writes[0]
-	require.NotNil(t, write.ManagedConfig)
-	require.Equal(t, "settings.json", write.ManagedConfig.Name)
-	require.Contains(t, string(write.ManagedConfig.Content), "${DASHSCOPE_API_KEY}")
-	require.NotContains(t, string(write.ManagedConfig.Content), secret)
-	require.Equal(t, []string{"DASHSCOPE_API_KEY"}, write.ManagedConfig.RequiresEnvVars)
+	require.NotNil(t, write.ManagedConfig())
+	require.Equal(t, "settings.json", write.ManagedConfig().Name)
+	require.Contains(t, string(write.ManagedConfig().Content), "${DASHSCOPE_API_KEY}")
+	require.NotContains(t, string(write.ManagedConfig().Content), secret)
+	require.Equal(t, []string{"DASHSCOPE_API_KEY"}, write.ManagedConfig().RequiresEnvVars)
 }
 
 // TestManagedConfigCopiesTheFileOfAHarnessWithoutAStrictWriteBack pins that
@@ -133,7 +133,7 @@ func TestManagedConfigCopiesTheFileOfAHarnessWithoutAStrictWriteBack(t *testing.
 	})
 
 	require.Len(t, findings, 1)
-	require.JSONEq(t, `{"model":{"name":"qwen3"}}`, string(findings[0].Writes[0].ManagedConfig.Content))
+	require.JSONEq(t, `{"model":{"name":"qwen3"}}`, string(findings[0].Writes[0].ManagedConfig().Content))
 }
 
 // TestManagedConfigRefusesAnUnclassifiedSecret pins that the write-back applies
@@ -211,9 +211,9 @@ func TestManagedConfigSubstitutesAnUnboundTopLevelEnvKey(t *testing.T) {
 
 	require.Len(t, findings, 1)
 	write := findings[0].Writes[0]
-	require.NotNil(t, write.ManagedConfig)
-	require.Contains(t, string(write.ManagedConfig.Content), "${DASHSCOPE_API_KEY}")
-	require.NotContains(t, string(write.ManagedConfig.Content), secret)
+	require.NotNil(t, write.ManagedConfig())
+	require.Contains(t, string(write.ManagedConfig().Content), "${DASHSCOPE_API_KEY}")
+	require.NotContains(t, string(write.ManagedConfig().Content), secret)
 }
 
 // TestManagedConfigSkipsLoginStores pins that a changed login store is never
@@ -292,7 +292,7 @@ func TestManagedConfigOnlyChangedFiles(t *testing.T) {
 	findings := managedConfigFindings(t, ManagedConfigFacts{Home: home, Agent: "opencode2", ReadBack: readBack})
 
 	require.Len(t, findings, 1)
-	require.Equal(t, "opencode.jsonc", findings[0].Writes[0].ManagedConfig.Name)
+	require.Equal(t, "opencode.jsonc", findings[0].Writes[0].ManagedConfig().Name)
 }
 
 // TestManagedConfigOnlyChangedSnippetCandidates pins that the changed check is
@@ -313,7 +313,7 @@ func TestManagedConfigOnlyChangedSnippetCandidates(t *testing.T) {
 	findings := managedConfigFindings(t, ManagedConfigFacts{Home: home, Agent: "opencode2", ReadBack: readBack})
 
 	require.Len(t, findings, 1)
-	require.Equal(t, "opencode.jsonc", findings[0].Writes[0].ManagedConfig.Name)
+	require.Equal(t, "opencode.jsonc", findings[0].Writes[0].ManagedConfig().Name)
 }
 
 // TestManagedConfigContinuesPastASkippedCandidate pins that a candidate the
@@ -334,7 +334,7 @@ func TestManagedConfigContinuesPastASkippedCandidate(t *testing.T) {
 	findings := managedConfigFindings(t, ManagedConfigFacts{Home: home, Agent: "opencode2", ReadBack: readBack})
 
 	require.Len(t, findings, 1)
-	require.Equal(t, "opencode.jsonc", findings[0].Writes[0].ManagedConfig.Name)
+	require.Equal(t, "opencode.jsonc", findings[0].Writes[0].ManagedConfig().Name)
 }
 
 // TestManagedConfigSkipsAnUnreadableDecodableEmptyCandidate pins that the
@@ -410,10 +410,10 @@ func TestManagedConfigNeverCarriesAValue(t *testing.T) {
 		strings.Join(finding.Evidence.Denied, "\n"),
 		finding.Evidence.Channel,
 		strings.Join(finding.Evidence.HeaderFields, "\n"),
-		finding.Writes[0].ConfigKey,
+		keyOf(finding.Writes[0]),
 		finding.Writes[0].Text,
-		finding.Writes[0].ManagedConfig.Name,
-		string(finding.Writes[0].ManagedConfig.Content),
+		finding.Writes[0].ManagedConfig().Name,
+		string(finding.Writes[0].ManagedConfig().Content),
 	}
 	for _, field := range passwordFields {
 		require.NotContains(t, field, secret)
@@ -564,7 +564,7 @@ func TestManagedConfigUsesNativeEnvIndirection(t *testing.T) {
 	})
 
 	require.Len(t, findings, 1)
-	content := string(findings[0].Writes[0].ManagedConfig.Content)
+	content := string(findings[0].Writes[0].ManagedConfig().Content)
 	require.Contains(t, content, `api_key_env = "MOONSHOT_API_KEY"`)
 	require.NotContains(t, content, "${", "the native form is not a ${VAR} literal")
 	require.NotContains(t, content, secret)
@@ -616,7 +616,7 @@ func TestManagedConfigNativeIndirectionRewritesKeyForms(t *testing.T) {
 			})
 
 			require.Len(t, findings, 1)
-			content := string(findings[0].Writes[0].ManagedConfig.Content)
+			content := string(findings[0].Writes[0].ManagedConfig().Content)
 			require.Contains(t, content, test.want)
 			require.NotContains(t, content, secret)
 		})
@@ -640,8 +640,8 @@ func TestManagedConfigIgnoresAStaticCredentialWithNoValue(t *testing.T) {
 	})
 
 	require.Len(t, findings, 1)
-	require.NotContains(t, string(findings[0].Writes[0].ManagedConfig.Content), "${")
-	require.Empty(t, findings[0].Writes[0].ManagedConfig.RequiresEnvVars,
+	require.NotContains(t, string(findings[0].Writes[0].ManagedConfig().Content), "${")
+	require.Empty(t, findings[0].Writes[0].ManagedConfig().RequiresEnvVars,
 		"a substituteless file declares no dependency")
 }
 
@@ -664,7 +664,7 @@ func TestManagedConfigUnknownAgentUsesTheDefaultPlaceholder(t *testing.T) {
 	})
 
 	require.Len(t, findings, 1)
-	require.Contains(t, string(findings[0].Writes[0].ManagedConfig.Content), "${OPENAI_API_KEY}")
+	require.Contains(t, string(findings[0].Writes[0].ManagedConfig().Content), "${OPENAI_API_KEY}")
 }
 
 // TestManagedConfigRecordsTheReferencedSecrets pins that a managed-config finding
@@ -686,7 +686,7 @@ func TestManagedConfigRecordsTheReferencedSecrets(t *testing.T) {
 	})
 
 	require.Len(t, findings, 1)
-	require.Equal(t, []string{"OPENAI_API_KEY"}, findings[0].Writes[0].ManagedConfig.RequiresEnvVars)
+	require.Equal(t, []string{"OPENAI_API_KEY"}, findings[0].Writes[0].ManagedConfig().RequiresEnvVars)
 }
 
 // TestRequiredEnvVarsSelectsOnlyAllowedNonEmptyNames pins the dependency set: an
@@ -787,7 +787,7 @@ func TestManagedConfigKeepsGoingAfterAConflictedFile(t *testing.T) {
 	})
 
 	require.Len(t, findings, 1, "the conflicted file is refused and the clean one is processed")
-	require.Equal(t, "opencode.clean.jsonc", findings[0].Writes[0].ManagedConfig.Name)
+	require.Equal(t, "opencode.clean.jsonc", findings[0].Writes[0].ManagedConfig().Name)
 }
 
 // TestManagedConfigSkipsANonSnippetName pins that a candidate the agent's
@@ -814,7 +814,7 @@ func TestManagedConfigSkipsANonSnippetName(t *testing.T) {
 	})
 
 	require.Len(t, findings, 1)
-	require.Equal(t, "opencode.jsonc", findings[0].Writes[0].ManagedConfig.Name)
+	require.Equal(t, "opencode.jsonc", findings[0].Writes[0].ManagedConfig().Name)
 	require.NotEmpty(t, logger.WarnCalls, "a non-snippet candidate must be reported")
 }
 
@@ -885,7 +885,7 @@ func TestManagedConfigNativeIndirectionLeavesAnEnvTableKey(t *testing.T) {
 	})
 
 	require.Len(t, findings, 1)
-	content := string(findings[0].Writes[0].ManagedConfig.Content)
+	content := string(findings[0].Writes[0].ManagedConfig().Content)
 	require.Contains(t, content, `KIMI_API_KEY = "${KIMI_API_KEY}"`)
 	require.NotContains(t, content, "api_key_env", "the env-var key is not renamed to the indirection key")
 	require.NotContains(t, content, secret)
@@ -913,7 +913,7 @@ func TestManagedConfigReplacesPrefixValuesLongestFirst(t *testing.T) {
 	})
 
 	require.Len(t, findings, 1)
-	content := string(findings[0].Writes[0].ManagedConfig.Content)
+	content := string(findings[0].Writes[0].ManagedConfig().Content)
 	require.Contains(t, content, "${B_API_KEY}", "the longer value keeps its own placeholder")
 	require.NotContains(t, content, "${A_API_KEY}def", "the shorter value must not corrupt the longer one")
 	require.NotContains(t, content, short)
@@ -967,7 +967,7 @@ func TestManagedConfigIgnoresAnEmptyValueEvenWhenProposedAsASecret(t *testing.T)
 	})
 
 	require.Len(t, findings, 1)
-	require.JSONEq(t, content, string(findings[0].Writes[0].ManagedConfig.Content))
+	require.JSONEq(t, content, string(findings[0].Writes[0].ManagedConfig().Content))
 }
 
 // TestManagedConfigRefusesAnEscapedStaticValueInAKey pins the decoded walk's

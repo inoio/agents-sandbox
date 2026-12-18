@@ -47,10 +47,10 @@ func networkFinding(findings []analyser.Finding) *analyser.Finding {
 func egressAllowOf(t *testing.T, finding analyser.Finding) []string {
 	t.Helper()
 	for _, write := range finding.Writes {
-		if strings.HasSuffix(write.ConfigKey, "network.egress-allow") {
-			allow, ok := write.ConfigValue.([]string)
+		if setting := write.ConfigKey(); setting != nil && strings.HasSuffix(setting.Key, "network.egress-allow") {
+			allow, ok := setting.Value.([]string)
 			if !ok {
-				t.Fatalf("egress-allow value = %#v, want []string", write.ConfigValue)
+				t.Fatalf("egress-allow value = %#v, want []string", setting.Value)
 			}
 			return allow
 		}
@@ -105,8 +105,8 @@ func TestFindingsLockKeepsTheSessionAgentsLoginHosts(t *testing.T) {
 		t.Errorf("egress-allow = %v, want %v", got, want)
 	}
 	for _, write := range finding.Writes {
-		if !strings.HasPrefix(write.ConfigKey, "agents.codex.network.") {
-			t.Errorf("write %s is not codex's own lock", write.ConfigKey)
+		if setting := write.ConfigKey(); setting == nil || !strings.HasPrefix(setting.Key, "agents.codex.network.") {
+			t.Errorf("write %+v is not codex's own lock", write)
 		}
 	}
 }
@@ -132,11 +132,11 @@ func TestFindingsSecretFromConfigEntryFallback(t *testing.T) {
 		t.Fatalf("findings = %+v, want one secret finding", findings)
 	}
 	write := findings[0].Writes[0]
-	if write.Secret == nil {
+	if write.Secret() == nil {
 		t.Fatal("the finding carries no secret write")
 	}
-	if !slices.Equal(write.Secret.Hosts, []string{"api.openai.com"}) {
-		t.Errorf("secret hosts = %v, want [api.openai.com]", write.Secret.Hosts)
+	if !slices.Equal(write.Secret().Hosts, []string{"api.openai.com"}) {
+		t.Errorf("secret hosts = %v, want [api.openai.com]", write.Secret().Hosts)
 	}
 }
 
@@ -208,14 +208,14 @@ func TestAnalysisFindingsIncludeManagedConfig(t *testing.T) {
 		if len(findings[i].Writes) == 0 {
 			continue
 		}
-		if findings[i].Writes[0].ManagedConfig != nil {
+		if findings[i].Writes[0].ManagedConfig() != nil {
 			managed = &findings[i]
 		}
 	}
 	if managed == nil {
 		t.Fatalf("findings = %+v, want a managed-config finding", findings)
 	}
-	written := managed.Writes[0].ManagedConfig
+	written := managed.Writes[0].ManagedConfig()
 	if written.Name != "opencode.jsonc" {
 		t.Errorf("managed config name = %q, want opencode.jsonc", written.Name)
 	}
@@ -254,20 +254,20 @@ func TestFindingsMovesAQwenAuthKey(t *testing.T) {
 	var secretFinding, managed *analyser.Finding
 	for i := range findings {
 		for _, write := range findings[i].Writes {
-			if write.Secret != nil && write.Secret.EnvVar == "DASHSCOPE_API_KEY" {
+			if write.Secret() != nil && write.Secret().EnvVar == "DASHSCOPE_API_KEY" {
 				secretFinding = &findings[i]
 			}
-			if write.ManagedConfig != nil {
+			if write.ManagedConfig() != nil {
 				managed = &findings[i]
 			}
 		}
 	}
 	require.NotNil(t, secretFinding, "the bound key must be proposed as a secret")
-	hosts := secretFinding.Writes[0].Secret.Hosts
+	hosts := secretFinding.Writes[0].Secret().Hosts
 	require.Equal(t, []string{"dashscope.aliyuncs.com"}, hosts)
 
 	require.NotNil(t, managed, "the changed settings file must be written back")
-	content := string(managed.Writes[0].ManagedConfig.Content)
+	content := string(managed.Writes[0].ManagedConfig().Content)
 	require.Contains(t, content, envsecret.PlaceholderFor("DASHSCOPE_API_KEY"))
 	require.NotContains(t, content, secret)
 }
@@ -337,19 +337,19 @@ func TestFindingsMovesAnUnboundQwenAuthKeySeenOnTheWire(t *testing.T) {
 	var secretFinding, managed *analyser.Finding
 	for i := range findings {
 		for _, write := range findings[i].Writes {
-			if write.Secret != nil && write.Secret.EnvVar == "DASHSCOPE_API_KEY" {
+			if write.Secret() != nil && write.Secret().EnvVar == "DASHSCOPE_API_KEY" {
 				secretFinding = &findings[i]
 			}
-			if write.ManagedConfig != nil {
+			if write.ManagedConfig() != nil {
 				managed = &findings[i]
 			}
 		}
 	}
 	require.NotNil(t, secretFinding, "an observed key must be proposed as a secret")
-	require.Equal(t, []string{"dashscope.aliyuncs.com"}, secretFinding.Writes[0].Secret.Hosts)
+	require.Equal(t, []string{"dashscope.aliyuncs.com"}, secretFinding.Writes[0].Secret().Hosts)
 
 	require.NotNil(t, managed, "the changed settings file must be written back")
-	content := string(managed.Writes[0].ManagedConfig.Content)
+	content := string(managed.Writes[0].ManagedConfig().Content)
 	require.Contains(t, content, envsecret.PlaceholderFor("DASHSCOPE_API_KEY"))
 	require.NotContains(t, content, secret)
 }
@@ -466,15 +466,15 @@ func TestSummarizeCountsServicesDeniedAndKeys(t *testing.T) {
 		{
 			Outcome: analyser.OutcomeSkipped,
 			Finding: analyser.Finding{Writes: []analyser.Write{
-				{Secret: &analyser.SecretWrite{EnvVar: "SKIPPED_KEY"}},
+				{Action: &analyser.SecretWrite{EnvVar: "SKIPPED_KEY"}},
 			}},
 		},
 		{
 			Outcome: analyser.OutcomeApplied,
 			Finding: analyser.Finding{Writes: []analyser.Write{
-				{ConfigKey: "network.egress-allow"},
-				{Secret: &analyser.SecretWrite{EnvVar: "OPENAI_API_KEY"}},
-				{Secret: &analyser.SecretWrite{EnvVar: "REMOVED_KEY", Remove: true}},
+				{Action: &analyser.ConfigKeyWrite{Key: "network.egress-allow"}},
+				{Action: &analyser.SecretWrite{EnvVar: "OPENAI_API_KEY"}},
+				{Action: &analyser.SecretWrite{EnvVar: "REMOVED_KEY", Remove: true}},
 			}},
 		},
 	}
@@ -575,7 +575,7 @@ func TestAnalyseDerivesSecretFindingFromReadBack(t *testing.T) {
 	if len(applied) != 1 {
 		t.Fatalf("applied findings = %+v, want the derived secret finding", applied)
 	}
-	if applied[0].Writes[0].Secret == nil || applied[0].Writes[0].Secret.EnvVar != "OPENAI_API_KEY" {
+	if applied[0].Writes[0].Secret() == nil || applied[0].Writes[0].Secret().EnvVar != "OPENAI_API_KEY" {
 		t.Errorf("finding = %+v, want the OPENAI_API_KEY secret write", applied[0])
 	}
 }

@@ -57,7 +57,7 @@ func findingWithSecretFor(t *testing.T, findings []Finding, envVar string) Findi
 	t.Helper()
 	for _, finding := range findings {
 		for _, write := range finding.Writes {
-			if write.Secret != nil && write.Secret.EnvVar == envVar {
+			if write.Secret() != nil && write.Secret().EnvVar == envVar {
 				return finding
 			}
 		}
@@ -70,7 +70,7 @@ func findingWithSecretFor(t *testing.T, findings []Finding, envVar string) Findi
 func secretWriteFor(t *testing.T, finding Finding, remove bool) Write {
 	t.Helper()
 	for _, write := range finding.Writes {
-		if write.Secret != nil && write.Secret.Remove == remove {
+		if write.Secret() != nil && write.Secret().Remove == remove {
 			return write
 		}
 	}
@@ -82,7 +82,7 @@ func secretWriteFor(t *testing.T, finding Finding, remove bool) Write {
 func referenceWrite(t *testing.T, finding Finding) Write {
 	t.Helper()
 	for _, write := range finding.Writes {
-		if write.Secret == nil && write.FileMode == nil && write.ConfigKey == "" {
+		if write.Reference() != nil {
 			return write
 		}
 	}
@@ -95,7 +95,7 @@ func configWriteFor(t *testing.T, findings []Finding, key string) Write {
 	t.Helper()
 	for _, finding := range findings {
 		for _, write := range finding.Writes {
-			if write.ConfigKey == key {
+			if keyOf(write) == key {
 				return write
 			}
 		}
@@ -122,7 +122,7 @@ func fileModeFinding(t *testing.T, findings []Finding) Finding {
 	t.Helper()
 	for _, finding := range findings {
 		for _, write := range finding.Writes {
-			if write.FileMode != nil {
+			if fileModeOf(write) != nil {
 				return finding
 			}
 		}
@@ -135,17 +135,17 @@ func fileModeFinding(t *testing.T, findings []Finding) Finding {
 // configuration or relocates a secret to a lower-precedence scope.
 func writeNarrowsOrRelocates(write Write, currentAllow []string) bool {
 	switch {
-	case write.Remove, write.FileMode != nil, writeOnlyRendersText(write):
+	case write.ConfigKey() != nil && write.ConfigKey().Remove, fileModeOf(write) != nil, writeOnlyRendersText(write):
 		return true
-	case write.Secret != nil:
-		return !slices.Contains(write.Secret.Hosts, "*")
-	case write.ConfigKey == "network.profile":
-		return write.ConfigValue == network.ProfileNone.String()
-	case write.ConfigKey == "network.egress-allow":
-		proposed, ok := write.ConfigValue.([]string)
+	case write.Secret() != nil:
+		return !slices.Contains(write.Secret().Hosts, "*")
+	case keyOf(write) == "network.profile":
+		return write.ConfigKey().Value == network.ProfileNone.String()
+	case keyOf(write) == "network.egress-allow":
+		proposed, ok := write.ConfigKey().Value.([]string)
 		return ok && isSubset(proposed, currentAllow)
-	case write.ConfigKey == "provision-host-config":
-		return write.ConfigValue == false
+	case keyOf(write) == "provision-host-config":
+		return write.ConfigKey().Value == false
 	default:
 		return false
 	}
@@ -175,13 +175,13 @@ func TestConfigFindingsMovesAProjectSecret(t *testing.T) {
 
 	remove := secretWriteFor(t, finding, true)
 	require.Equal(t, ScopeProject, remove.Scope)
-	require.Equal(t, []string{"api.openai.com"}, remove.Secret.Hosts)
+	require.Equal(t, []string{"api.openai.com"}, remove.Secret().Hosts)
 	require.Contains(t, remove.Text, "git history")
 	require.Contains(t, remove.Text, "rotate")
 
 	add := secretWriteFor(t, finding, false)
 	require.Equal(t, ScopePerSlugUser, add.Scope)
-	require.Equal(t, []string{"api.openai.com"}, add.Secret.Hosts)
+	require.Equal(t, []string{"api.openai.com"}, add.Secret().Hosts)
 }
 
 // TestConfigFindingsDropsDangerousFlagWithHosts pins C2: a secret that allows
@@ -196,7 +196,7 @@ func TestConfigFindingsDropsDangerousFlagWithHosts(t *testing.T) {
 	finding := findingWithSecretFor(t, findings, "CUSTOM_TOKEN")
 	write := secretWriteFor(t, finding, false)
 	require.Equal(t, ScopePerSlugUser, write.Scope)
-	require.Equal(t, []string{"api.example"}, write.Secret.Hosts)
+	require.Equal(t, []string{"api.example"}, write.Secret().Hosts)
 	require.Contains(t, write.Text, "allow_any_host_dangerous")
 }
 
@@ -215,12 +215,12 @@ func TestConfigFindingsKeepsThePlaceholderItRewrites(t *testing.T) {
 
 	move := findingWithSecretFor(t, findings, "PROJECT_KEY")
 	add := secretWriteFor(t, move, false)
-	require.Equal(t, "msb-project", add.Secret.Placeholder)
-	require.Empty(t, secretWriteFor(t, move, true).Secret.Placeholder,
+	require.Equal(t, "msb-project", add.Secret().Placeholder)
+	require.Empty(t, secretWriteFor(t, move, true).Secret().Placeholder,
 		"the removal write carries no placeholder")
 
 	narrow := findingWithSecretFor(t, findings, "CUSTOM_TOKEN")
-	require.Equal(t, "msb-custom", secretWriteFor(t, narrow, false).Secret.Placeholder)
+	require.Equal(t, "msb-custom", secretWriteFor(t, narrow, false).Secret().Placeholder)
 }
 
 // TestConfigFindingsReportsDangerousWithoutHosts pins C2's foot-gun: a
@@ -250,10 +250,10 @@ func TestConfigFindingsNarrowsBroadProfile(t *testing.T) {
 
 	profile := configWriteFor(t, findings, "network.profile")
 	require.Equal(t, ScopePerSlugUser, profile.Scope)
-	require.Equal(t, network.ProfileNone.String(), profile.ConfigValue)
+	require.Equal(t, network.ProfileNone.String(), profile.ConfigKey().Value)
 	for _, finding := range findings {
 		for _, write := range finding.Writes {
-			require.NotEqual(t, "network.egress-allow", write.ConfigKey,
+			require.NotEqual(t, "network.egress-allow", keyOf(write),
 				"narrowing the profile keeps the allow list; it does not rewrite it")
 		}
 	}
@@ -302,7 +302,7 @@ func TestConfigFindingsRemovesWildcardEntry(t *testing.T) {
 
 	write := configWriteFor(t, findings, "network.egress-allow")
 	require.Equal(t, ScopePerSlugUser, write.Scope)
-	require.Equal(t, []string{"api.example"}, write.ConfigValue)
+	require.Equal(t, []string{"api.example"}, write.ConfigKey().Value)
 }
 
 // TestConfigFindingsAllWildcardEgressIsReportedNotWritten pins the C3/C4
@@ -376,8 +376,8 @@ func TestConfigFindingsSecretFileMode(t *testing.T) {
 	finding := fileModeFinding(t, findings)
 	write := finding.Writes[0]
 	require.Equal(t, ScopePerSlugUser, write.Scope)
-	require.NotNil(t, write.FileMode)
-	require.Equal(t, os.FileMode(0o600), write.FileMode.Mode)
+	require.NotNil(t, fileModeOf(write))
+	require.Equal(t, os.FileMode(0o600), fileModeOf(write).Mode)
 }
 
 // TestConfigFindingsProvisionHostConfig pins C6: provisioning on yields a
@@ -388,7 +388,7 @@ func TestConfigFindingsProvisionHostConfig(t *testing.T) {
 	findings := ConfigFindings(f)
 
 	write := configWriteFor(t, findings, "provision-host-config")
-	require.Equal(t, false, write.ConfigValue)
+	require.Equal(t, false, write.ConfigKey().Value)
 	require.Contains(t, write.Text, "run --learn")
 }
 
@@ -409,14 +409,12 @@ func TestConfigFindingsMovesAnInlineConfigSecret(t *testing.T) {
 
 	secret := secretWriteFor(t, finding, false)
 	require.Equal(t, ScopePerSlugUser, secret.Scope)
-	require.Equal(t, "openai", secret.Secret.Provider)
-	require.Equal(t, []string{"api.openai.com"}, secret.Secret.Hosts)
+	require.Equal(t, "openai", secret.Secret().Provider)
+	require.Equal(t, []string{"api.openai.com"}, secret.Secret().Hosts)
 
 	reference := referenceWrite(t, finding)
 	require.Contains(t, reference.Text, "${OPENAI_API_KEY}")
-	require.Empty(t, reference.ConfigKey)
-	require.Nil(t, reference.Secret)
-	require.Nil(t, reference.FileMode)
+	require.Equal(t, "OPENAI_API_KEY", reference.Reference().EnvVar)
 }
 
 // TestConfigFindingsRefusesAnInlineNameTwoEntriesClaimWithDifferentValues: one
@@ -519,7 +517,7 @@ func TestConfigFindingsMovesAnInlineSecretPastAnEmptyEnvValue(t *testing.T) {
 
 	finding := findingWithSecretFor(t, findings, "OPENAI_API_KEY")
 	secret := secretWriteFor(t, finding, false)
-	require.Equal(t, []string{"api.openai.com"}, secret.Secret.Hosts)
+	require.Equal(t, []string{"api.openai.com"}, secret.Secret().Hosts)
 }
 
 // TestConfigFindingsReportsAnAmbiguousInlineName: a name two entries claim with
@@ -551,7 +549,7 @@ func TestConfigFindingsReportsAnAmbiguousInlineName(t *testing.T) {
 		require.NotContains(t, finding.Evidence.Summary, "ALPHA_API_KEY")
 	}
 	finding := findingWithSecretFor(t, findings, "ZETA_API_KEY")
-	require.Equal(t, []string{"zeta.example"}, secretWriteFor(t, finding, false).Secret.Hosts)
+	require.Equal(t, []string{"zeta.example"}, secretWriteFor(t, finding, false).Secret().Hosts)
 }
 
 // TestConfigFindingsInlineSecretKeepsAProjectPlaceholder pins C7's placeholder
@@ -575,7 +573,7 @@ func TestConfigFindingsInlineSecretKeepsAProjectPlaceholder(t *testing.T) {
 	finding := findingWithSummaryContaining(t, findings, "is inline in the managed agent config")
 	require.Contains(t, finding.Evidence.Summary, "CUSTOM_KEY")
 	secret := secretWriteFor(t, finding, false)
-	require.Equal(t, "msb-custom", secret.Secret.Placeholder)
+	require.Equal(t, "msb-custom", secret.Secret().Placeholder)
 	reference := referenceWrite(t, finding)
 	require.Contains(t, reference.Text, "msb-custom")
 	require.NotContains(t, reference.Text, "${OPENAI_API_KEY}")
@@ -598,7 +596,7 @@ func TestConfigFindingsInlineSecretTakesThePerSlugPlaceholderOverTheProjectOne(t
 
 	finding := findingWithSecretFor(t, findings, "OPENAI_API_KEY")
 	secret := secretWriteFor(t, finding, false)
-	require.Equal(t, "${OPENAI_API_KEY}", secret.Secret.Placeholder,
+	require.Equal(t, "${OPENAI_API_KEY}", secret.Secret().Placeholder,
 		"another env var's per-slug placeholder must not be borrowed")
 }
 
@@ -618,7 +616,7 @@ func TestConfigFindingsToleratesAMalformedScopeSecret(t *testing.T) {
 
 	finding := findingWithSecretFor(t, findings, "OPENAI_API_KEY")
 	secret := secretWriteFor(t, finding, false)
-	require.Equal(t, "${OPENAI_API_KEY}", secret.Secret.Placeholder,
+	require.Equal(t, "${OPENAI_API_KEY}", secret.Secret().Placeholder,
 		"an unparseable declaration supplies no custom placeholder")
 }
 
@@ -1196,7 +1194,7 @@ func TestSortFindingsDiscriminatesEveryKeyComponent(t *testing.T) {
 
 	perSlug := Write{Scope: ScopePerSlugUser}
 	secret := func(envVar string) Write {
-		return Write{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: envVar}}
+		return Write{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: envVar}}
 	}
 
 	for _, tc := range []struct {
@@ -1224,23 +1222,23 @@ func TestSortFindingsDiscriminatesEveryKeyComponent(t *testing.T) {
 		},
 		{
 			name:   "config key",
-			low:    withWrite(Write{Scope: ScopePerSlugUser, ConfigKey: "a"}),
-			high:   withWrite(Write{Scope: ScopePerSlugUser, ConfigKey: "b"}),
+			low:    withWrite(Write{Scope: ScopePerSlugUser, Action: &ConfigKeyWrite{Key: "a"}}),
+			high:   withWrite(Write{Scope: ScopePerSlugUser, Action: &ConfigKeyWrite{Key: "b"}}),
 			lowKey: "a", highKey: "b",
-			probe: func(f Finding) string { return f.Writes[0].ConfigKey },
+			probe: func(f Finding) string { return keyOf(f.Writes[0]) },
 		},
 		{
 			name: "secret env var", low: withWrite(secret("A")), high: withWrite(secret("B")),
 			lowKey: "A", highKey: "B",
-			probe: func(f Finding) string { return f.Writes[0].Secret.EnvVar },
+			probe: func(f Finding) string { return f.Writes[0].Secret().EnvVar },
 		},
 		{
 			name:   "file mode",
 			low:    withWrite(perSlug),
-			high:   withWrite(Write{Scope: ScopePerSlugUser, FileMode: &FileModeWrite{Mode: 0o600}}),
+			high:   withWrite(Write{Scope: ScopePerSlugUser, Action: &FileModeWrite{Mode: 0o600}}),
 			lowKey: "plain", highKey: "file-mode",
 			probe: func(f Finding) string {
-				if f.Writes[0].FileMode != nil {
+				if fileModeOf(f.Writes[0]) != nil {
 					return "file-mode"
 				}
 				return "plain"
@@ -1248,10 +1246,10 @@ func TestSortFindingsDiscriminatesEveryKeyComponent(t *testing.T) {
 		},
 		{
 			name:   "second write",
-			low:    withWrites([]Write{perSlug, {Scope: ScopePerSlugUser, ConfigKey: "a"}}),
-			high:   withWrites([]Write{perSlug, {Scope: ScopePerSlugUser, ConfigKey: "b"}}),
+			low:    withWrites([]Write{perSlug, {Scope: ScopePerSlugUser, Action: &ConfigKeyWrite{Key: "a"}}}),
+			high:   withWrites([]Write{perSlug, {Scope: ScopePerSlugUser, Action: &ConfigKeyWrite{Key: "b"}}}),
 			lowKey: "a", highKey: "b",
-			probe: func(f Finding) string { return f.Writes[1].ConfigKey },
+			probe: func(f Finding) string { return keyOf(f.Writes[1]) },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1314,4 +1312,10 @@ func TestConfigFindingsJudgesAnAgentSectionOnItsOwnValues(t *testing.T) {
 
 	require.Equal(t, []string{"agents.codex.network gives codex broad egress of its own: the profile public; " +
 		"narrow that section to harden it"}, reported)
+}
+
+// fileModeOf returns the write's secret-file mode change, or nil.
+func fileModeOf(write Write) *FileModeWrite {
+	action, _ := write.Action.(*FileModeWrite)
+	return action
 }

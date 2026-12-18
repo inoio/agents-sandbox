@@ -68,7 +68,7 @@ and is reported, never forced when refused.
 text-only write naming the reference the config should keep: the placeholder the binding is confirmed or written with
 (the existing declaration's custom one, else `${<ENVVAR>}`), since the finding is harness-agnostic and the declarative
 write edits no config. The step prints also when the move is a zero-plan reuse: the matching declaration needs no write,
-but the inline literal stays until the user replaces it by hand. The step carries its env var (`Write.Reference`), so the applier renders it for the binding it
+but the inline literal stays until the user replaces it by hand. The step is a `Reference` action carrying its env var, so the applier renders it for the binding it
 actually resolves at plan time rather than the scan's guess: the binding decision and the note of a zero-plan reuse
 re-read the declaration's placeholder, so a token edited between the scan and the apply is the one the user is told to
 keep. Choosing the reference form — including a harness's native `api_key_env = "<ENVVAR>"` where it does not expand

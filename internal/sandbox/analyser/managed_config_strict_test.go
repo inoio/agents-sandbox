@@ -63,7 +63,7 @@ func managedContent(t *testing.T, findings []Finding) string {
 	t.Helper()
 	require.Len(t, findings, 1)
 	require.Len(t, findings[0].Writes, 1)
-	managed := findings[0].Writes[0].ManagedConfig
+	managed := findings[0].Writes[0].ManagedConfig()
 	require.NotNil(t, managed)
 	require.Equal(t, "opencode.jsonc", managed.Name)
 	return string(managed.Content)
@@ -138,7 +138,7 @@ func TestStrictWriteBackAsksIndividuallyForANewProviderKey(t *testing.T) {
 	require.NotContains(t, content, secret)
 	require.Contains(t, content, "${ANTHROPIC_API_KEY}")
 	require.True(t, findings[0].AlwaysAsk, "a new provider and key are never saved by Save all")
-	require.Equal(t, []string{"ANTHROPIC_API_KEY"}, findings[0].Writes[0].ManagedConfig.RequiresEnvVars)
+	require.Equal(t, []string{"ANTHROPIC_API_KEY"}, findings[0].Writes[0].ManagedConfig().RequiresEnvVars)
 	require.Contains(t, findings[0].Evidence.Summary, "an API key for anthropic (secret ANTHROPIC_API_KEY)")
 	require.Empty(t, ui.WarnCalls)
 }
@@ -394,7 +394,7 @@ func TestStrictWriteBackRequiresTheSecretAWrittenReferenceNames(t *testing.T) {
 	findings := managedConfigFindings(t, facts)
 
 	require.Len(t, findings, 1)
-	require.Equal(t, []string{"ANTHROPIC_API_KEY"}, findings[0].Writes[0].ManagedConfig.RequiresEnvVars)
+	require.Equal(t, []string{"ANTHROPIC_API_KEY"}, findings[0].Writes[0].ManagedConfig().RequiresEnvVars)
 }
 
 // TestStrictWriteBackKeysTheDeclineMemoryByTheWrittenContent pins that a
@@ -580,9 +580,9 @@ func TestStrictWriteBackRecordsTheFileItPatched(t *testing.T) {
 	patched := managedConfigFindings(t, facts)
 
 	require.Len(t, newFile, 1)
-	require.Equal(t, ManagedConfigAbsent, newFile[0].Writes[0].ManagedConfig.Replaces)
+	require.Equal(t, ManagedConfigAbsent, newFile[0].Writes[0].ManagedConfig().Replaces)
 	require.Len(t, patched, 1)
-	require.Equal(t, managedConfigDigest([]byte(existing)), patched[0].Writes[0].ManagedConfig.Replaces)
+	require.Equal(t, managedConfigDigest([]byte(existing)), patched[0].Writes[0].ManagedConfig().Replaces)
 }
 
 func TestStrictWriteBackReplacesAPerSlugValueTheSessionChanged(t *testing.T) {
@@ -791,7 +791,7 @@ func TestStrictWriteBackWithoutASnippetRequiresTheSecretsOfUnchangedReferences(t
 	findings := managedConfigFindings(t, facts)
 
 	require.Len(t, findings, 1)
-	require.Equal(t, []string{"OPENROUTER_API_KEY"}, findings[0].Writes[0].ManagedConfig.RequiresEnvVars)
+	require.Equal(t, []string{"OPENROUTER_API_KEY"}, findings[0].Writes[0].ManagedConfig().RequiresEnvVars)
 }
 
 func TestStrictWriteBackWithoutASnippetNeedsASecretForALiteralNoOtherFileHolds(t *testing.T) {
@@ -886,7 +886,7 @@ func TestStrictWriteBackRecordsAnAbsentPerSlugFileBesideAnotherSnippet(t *testin
 	findings := managedConfigFindings(t, facts)
 
 	require.Len(t, findings, 1)
-	require.Equal(t, ManagedConfigAbsent, findings[0].Writes[0].ManagedConfig.Replaces)
+	require.Equal(t, ManagedConfigAbsent, findings[0].Writes[0].ManagedConfig().Replaces)
 }
 
 func TestStrictWriteBackRefusesAMalformedProjectSnippet(t *testing.T) {

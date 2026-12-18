@@ -53,21 +53,19 @@ func exposedKeyFinding(key readback.ExposedKey) Finding {
 		Destinations: key.Hosts,
 		Channel:      evidenceChannelReadback,
 	}
-	//exhaustruct:ignore // a secret write names no config key and no removal
 	secret := Write{
 		Scope: ScopePerSlugUser,
-		//exhaustruct:ignore // a proposal never removes; the read-back resolves the value
-		Secret: &SecretWrite{EnvVar: key.EnvVar, Provider: key.Provider, Hosts: key.Hosts},
 		Text: "Keep it on the host: " + key.EnvVar + " becomes an env secret for " +
 			strings.Join(key.Hosts, ", ") + ", in the per-slug user config (every clone of the remote).",
+		//exhaustruct:ignore // a learned addition takes the default placeholder, never removes, and acts on no existing token; the read-back resolves the value
+		Action: &SecretWrite{EnvVar: key.EnvVar, Provider: key.Provider, Hosts: key.Hosts},
 	}
 	writes := []Write{secret}
 	if key.ProvisionedStore != "" {
 		writes = append(writes, provisionedStoreWrite(key))
 	}
 	if key.FollowUp != "" {
-		//exhaustruct:ignore // a text-only write makes no machine change
-		writes = append(writes, Write{Scope: ScopePerSlugUser, Text: key.FollowUp})
+		writes = append(writes, Write{Scope: ScopePerSlugUser, Text: key.FollowUp, Action: nil})
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ObservationFindings
 	return Finding{Evidence: evidence, Writes: writes, Kind: KindObservation}
@@ -76,16 +74,15 @@ func exposedKeyFinding(key readback.ExposedKey) Finding {
 // provisionedStoreWrite provisions the store with the secret's placeholder in
 // place of the key.
 func provisionedStoreWrite(key readback.ExposedKey) Write {
-	//exhaustruct:ignore // a home-file write names no config key or secret
 	return Write{
 		Scope: ScopePerSlugUser,
-		HomeFile: &HomeFileWrite{
+		Text: "~/" + key.Source + " is provisioned from the host with the secret's placeholder, " +
+			"replacing the plain-text key at the next start; a login you make there later is kept.",
+		Action: &HomeFileWrite{
 			Target:  key.Source,
 			Name:    provisionedStoreName(key.Source),
 			Content: fmt.Appendf(nil, key.ProvisionedStore, envsecret.PlaceholderFor(key.EnvVar)),
 		},
-		Text: "~/" + key.Source + " is provisioned from the host with the secret's placeholder, " +
-			"replacing the plain-text key at the next start; a login you make there later is kept.",
 	}
 }
 

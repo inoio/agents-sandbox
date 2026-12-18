@@ -41,10 +41,10 @@ func refuseActivatedPlaceholder(finding Finding, opts ApplyOptions) *refusal {
 		return nil
 	}
 	for _, write := range finding.Writes {
-		if write.Secret == nil || write.Scope != ScopePerSlugUser || write.Target == "" {
+		if write.Secret() == nil || write.Scope != ScopePerSlugUser || write.Secret().Target == "" {
 			continue
 		}
-		envVar, token := write.Secret.EnvVar, write.Target
+		envVar, token := write.Secret().EnvVar, write.Secret().Target
 		if token == "" || token == envsecret.PlaceholderFor(envVar) {
 			continue
 		}
@@ -79,7 +79,7 @@ func refuseActivatedPlaceholder(finding Finding, opts ApplyOptions) *refusal {
 func movesAProjectEntry(finding Finding, opts ApplyOptions) bool {
 	projectDir := configpaths.WithProjectLayer(opts.Paths).ProjectConfigDir()
 	return slices.ContainsFunc(finding.Writes, func(write Write) bool {
-		return write.Scope == ScopeProject && write.Secret != nil && write.Secret.Remove && projectDir != ""
+		return write.Scope == ScopeProject && write.Secret() != nil && write.Secret().Remove && projectDir != ""
 	})
 }
 

@@ -75,7 +75,7 @@ func TestAnalyseUsesTheStrictWriteBack(t *testing.T) {
 	writes, ui := analyseWrites()
 
 	require.Len(t, writes, 1)
-	require.JSONEq(t, `{"share":"manual","compaction":{"buffer":"2%"}}`, string(writes[0].ManagedConfig.Content),
+	require.JSONEq(t, `{"share":"manual","compaction":{"buffer":"2%"}}`, string(writes[0].ManagedConfig().Content),
 		"without a snippet the write holds the whole checked effect")
 	require.Empty(t, ui.WarnCalls)
 
@@ -89,7 +89,7 @@ func managedConfigWrites(findings []analyser.Finding) []analyser.Write {
 	var writes []analyser.Write
 	for _, finding := range findings {
 		for _, write := range finding.Writes {
-			if write.ManagedConfig != nil {
+			if write.ManagedConfig() != nil {
 				writes = append(writes, write)
 			}
 		}

@@ -67,17 +67,17 @@ func TestObservationFindingsMoveAnExposedCodexKeyIntoASecretAndAProvisionedStore
 	require.Equal(t, ScopePerSlugUser, secret.Scope)
 	//exhaustruct:ignore // the value is resolved at apply time
 	require.Equal(t, &SecretWrite{EnvVar: "OPENAI_API_KEY", Provider: "openai", Hosts: []string{"api.openai.com"}},
-		secret.Secret)
+		secret.Secret())
 	store := finding.Writes[1]
 	require.Equal(t, &HomeFileWrite{
 		Target:  ".codex/auth.json",
 		Name:    "codex-auth.json",
 		Content: []byte(provisionedCodexStore),
-	}, store.HomeFile)
+	}, store.HomeFile())
 	for _, write := range finding.Writes {
 		require.NotContains(t, write.Text, "sk-proj-real", "the key never reaches the proposal text")
 	}
-	require.NotContains(t, string(store.HomeFile.Content), "sk-proj-real")
+	require.NotContains(t, string(store.HomeFile().Content), "sk-proj-real")
 }
 
 func TestObservationFindingsMoveAnExposedClaudeKeyIntoASecretWithItsFollowUp(t *testing.T) {
@@ -86,8 +86,8 @@ func TestObservationFindingsMoveAnExposedClaudeKeyIntoASecretWithItsFollowUp(t *
 	finding := exposedKeyFindingFor(t, exposedClaudeKey)
 
 	require.Len(t, finding.Writes, 2)
-	require.Equal(t, "ANTHROPIC_API_KEY", finding.Writes[0].Secret.EnvVar)
-	require.Nil(t, finding.Writes[0].HomeFile)
+	require.Equal(t, "ANTHROPIC_API_KEY", finding.Writes[0].Secret().EnvVar)
+	require.Nil(t, finding.Writes[0].HomeFile())
 	require.True(t, writeOnlyRendersText(finding.Writes[1]))
 	require.Equal(t, "Run /logout once.", finding.Writes[1].Text)
 }
@@ -103,8 +103,8 @@ func TestObservationFindingsMoveAKeyOutOfAKeptRenewingLoginAndSaySo(t *testing.T
 	finding := exposedKeyFindingFor(t, key)
 
 	require.Len(t, finding.Writes, 3)
-	require.Equal(t, "OPENAI_API_KEY", finding.Writes[0].Secret.EnvVar)
-	require.NotNil(t, finding.Writes[1].HomeFile)
+	require.Equal(t, "OPENAI_API_KEY", finding.Writes[0].Secret().EnvVar)
+	require.NotNil(t, finding.Writes[1].HomeFile())
 	require.True(t, writeOnlyRendersText(finding.Writes[2]))
 	require.Equal(t, key.FollowUp, finding.Writes[2].Text)
 }
@@ -172,7 +172,7 @@ func TestObservationFindingsRefuseAnExposedKeyThatDisagreesWithAStaticCredential
 			}
 			require.NotEmpty(t, findings)
 			require.NotEmpty(t, findings[len(findings)-1].Writes, "an agreeing login key is still moved")
-			require.NotNil(t, findings[len(findings)-1].Writes[0].Secret)
+			require.NotNil(t, findings[len(findings)-1].Writes[0].Secret())
 		})
 	}
 }
@@ -220,7 +220,7 @@ func TestObservationFindingsKeepAnExposedKeyForAnUnconflictedName(t *testing.T) 
 	require.Len(t, findings, 2, "the conflict report and the unconflicted exposed key")
 	require.Empty(t, findings[0].Writes, "the conflicted name proposes no write")
 	require.Len(t, findings[1].Writes, 2, "an unconflicted exposed key keeps its secret and store writes")
-	require.Equal(t, "OPENAI_API_KEY", findings[1].Writes[0].Secret.EnvVar)
+	require.Equal(t, "OPENAI_API_KEY", findings[1].Writes[0].Secret().EnvVar)
 }
 
 func TestProvisionedStoreName(t *testing.T) {
@@ -275,8 +275,8 @@ func TestApplyRefusesAProjectScopeHomeFile(t *testing.T) {
 	ui, _ := interactiveUI()
 	//exhaustruct:ignore // only the scope and the home file matter
 	finding := Finding{Writes: []Write{{
-		Scope:    ScopeProject,
-		HomeFile: &HomeFileWrite{Target: ".codex/auth.json", Name: "codex-auth.json", Content: []byte("{}")},
+		Scope:  ScopeProject,
+		Action: &HomeFileWrite{Target: ".codex/auth.json", Name: "codex-auth.json", Content: []byte("{}")},
 	}}}
 
 	results := Apply([]Finding{finding}, ApplyOptions{
@@ -484,8 +484,8 @@ func TestApplyRefusesAHomeFileNameThatLeavesItsDirectory(t *testing.T) {
 	ui, answered := interactiveUI()
 	//exhaustruct:ignore // only the home file matters
 	finding := Finding{Writes: []Write{{
-		Scope:    ScopePerSlugUser,
-		HomeFile: &HomeFileWrite{Target: ".codex/auth.json", Name: "../escape.json", Content: []byte("{}")},
+		Scope:  ScopePerSlugUser,
+		Action: &HomeFileWrite{Target: ".codex/auth.json", Name: "../escape.json", Content: []byte("{}")},
 	}}}
 
 	results := Apply([]Finding{finding}, ApplyOptions{
@@ -510,8 +510,8 @@ func TestApplyFailsAHomeFileItCannotWrite(t *testing.T) {
 	ui, _ := interactiveUI()
 	//exhaustruct:ignore // only the home file matters
 	finding := Finding{Writes: []Write{{
-		Scope:    ScopePerSlugUser,
-		HomeFile: &HomeFileWrite{Target: ".codex/auth.json", Name: "codex-auth.json", Content: []byte("{}")},
+		Scope:  ScopePerSlugUser,
+		Action: &HomeFileWrite{Target: ".codex/auth.json", Name: "codex-auth.json", Content: []byte("{}")},
 	}}}
 
 	results := Apply([]Finding{finding}, ApplyOptions{Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun})

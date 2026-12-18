@@ -588,7 +588,7 @@ func TestFinishScopesASecretByTheSessionsAttribution(t *testing.T) {
 		t.Fatalf("Finish: %v", err)
 	}
 
-	if len(applied) != 1 || !slices.Equal(applied[0].Writes[0].Secret.Hosts, []string{"observed.example"}) {
+	if len(applied) != 1 || !slices.Equal(applied[0].Writes[0].Secret().Hosts, []string{"observed.example"}) {
 		t.Fatalf("findings = %+v, want TOKEN scoped to observed.example", applied)
 	}
 }
@@ -640,7 +640,7 @@ func TestFinishScopesAHomeKeyByTheValueTheChannelResolved(t *testing.T) {
 
 	for _, finding := range applied {
 		for _, write := range finding.Writes {
-			if write.Secret != nil && slices.Equal(write.Secret.Hosts, []string{"openrouter.ai"}) {
+			if write.Secret() != nil && slices.Equal(write.Secret().Hosts, []string{"openrouter.ai"}) {
 				return
 			}
 		}

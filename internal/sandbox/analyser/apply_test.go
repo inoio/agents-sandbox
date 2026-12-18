@@ -59,7 +59,7 @@ func decliningUI() *termiotest.Mock {
 func perSlugWrite(key string, value any) Finding {
 	return Finding{
 		Evidence: Evidence{Summary: "the session used " + key},
-		Writes:   []Write{{Scope: ScopePerSlugUser, ConfigKey: key, ConfigValue: value}},
+		Writes:   []Write{{Scope: ScopePerSlugUser, Action: &ConfigKeyWrite{Key: key, Value: value}}},
 	}
 }
 
@@ -98,8 +98,8 @@ func managedConfigFinding(name, content string) Finding {
 	return Finding{
 		Evidence: Evidence{Summary: "the session authored " + name},
 		Writes: []Write{{
-			Scope:         ScopePerSlugUser,
-			ManagedConfig: &ManagedConfigWrite{Name: name, Content: []byte(content)},
+			Scope:  ScopePerSlugUser,
+			Action: &ManagedConfigWrite{Name: name, Content: []byte(content)},
 		}},
 	}
 }
@@ -242,7 +242,7 @@ func TestApplyManagedConfigRefusesADestinationChangedSinceTheAnalysis(t *testing
 			against := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
 			tc.existing(t, filepath.Join(against, "opencode.jsonc"))
 			finding := managedConfigFinding("opencode.jsonc", `{"model":"sonnet"}`)
-			finding.Writes[0].ManagedConfig.Replaces = tc.replaces
+			finding.Writes[0].ManagedConfig().Replaces = tc.replaces
 
 			results := Apply([]Finding{finding},
 				ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun})
@@ -301,7 +301,7 @@ func TestApplyManagedConfigFailsOnADestinationItCannotRead(t *testing.T) {
 	require.NoError(t, os.MkdirAll(against, 0o700))
 	require.NoError(t, os.Symlink("opencode.jsonc", filepath.Join(against, "opencode.jsonc")))
 	finding := managedConfigFinding("opencode.jsonc", `{"model":"sonnet"}`)
-	finding.Writes[0].ManagedConfig.Replaces = managedConfigDigest([]byte(`{}`))
+	finding.Writes[0].ManagedConfig().Replaces = managedConfigDigest([]byte(`{}`))
 
 	results := Apply([]Finding{finding},
 		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun})
@@ -372,7 +372,7 @@ func TestApplyHoldsNoComparisonForAFindingWithoutManagedConfig(t *testing.T) {
 	ui, _ := interactiveUI()
 	finding := Finding{
 		Evidence: Evidence{Summary: "the session narrowed the profile"},
-		Writes:   []Write{{Scope: ScopePerSlugUser, ConfigKey: "network.profile", ConfigValue: "none"}},
+		Writes:   []Write{{Scope: ScopePerSlugUser, Action: &ConfigKeyWrite{Key: "network.profile", Value: "none"}}},
 	}
 
 	results := Apply([]Finding{finding}, ApplyOptions{
@@ -484,12 +484,12 @@ func TestApplyManagedConfigWritesEveryWrite(t *testing.T) {
 		Evidence: Evidence{Summary: "the session authored two config files"},
 		Writes: []Write{
 			{
-				Scope:         ScopePerSlugUser,
-				ManagedConfig: &ManagedConfigWrite{Name: "opencode.jsonc", Content: []byte("model: sonnet\n")},
+				Scope:  ScopePerSlugUser,
+				Action: &ManagedConfigWrite{Name: "opencode.jsonc", Content: []byte("model: sonnet\n")},
 			},
 			{
-				Scope:         ScopePerSlugUser,
-				ManagedConfig: &ManagedConfigWrite{Name: "opencode.extra.jsonc", Content: []byte("theme: dark\n")},
+				Scope:  ScopePerSlugUser,
+				Action: &ManagedConfigWrite{Name: "opencode.extra.jsonc", Content: []byte("theme: dark\n")},
 			},
 		},
 	}
@@ -880,10 +880,10 @@ func TestApplyMoveIsAtomic(t *testing.T) {
 	finding := Finding{
 		Evidence: Evidence{Summary: "OPENAI_API_KEY committed in the project config"},
 		Writes: []Write{
-			{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}},
+			{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}},
 			{
 				Scope:  ScopePerSlugUser,
-				Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"}},
+				Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"}},
 			},
 		},
 	}
@@ -925,10 +925,10 @@ func TestApplyMoveDoesNotLoseProjectSecret(t *testing.T) {
 	finding := Finding{
 		Evidence: Evidence{Summary: "OPENAI_API_KEY committed in the project config"},
 		Writes: []Write{
-			{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}},
+			{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}},
 			{
 				Scope:  ScopePerSlugUser,
-				Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"}},
+				Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"}},
 			},
 		},
 	}
@@ -954,14 +954,14 @@ func TestApplySecretMigratesStaticOnly(t *testing.T) {
 		Evidence: Evidence{Summary: "the session sent OPENAI_API_KEY"},
 		Writes: []Write{{
 			Scope:  ScopePerSlugUser,
-			Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Provider: "openai", Hosts: []string{"api.openai.com"}},
+			Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Provider: "openai", Hosts: []string{"api.openai.com"}},
 		}},
 	}
 	login := Finding{
 		Evidence: Evidence{Summary: "the session used GH_TOKEN"},
 		Writes: []Write{{
 			Scope:  ScopePerSlugUser,
-			Secret: &SecretWrite{EnvVar: "GH_TOKEN", Provider: "github"},
+			Action: &SecretWrite{EnvVar: "GH_TOKEN", Provider: "github"},
 		}},
 	}
 	loginReads := 0
@@ -1015,7 +1015,7 @@ func TestApplySecretSetsThePlaceholder(t *testing.T) {
 		Evidence: Evidence{Summary: "the session sent OPENAI_API_KEY"},
 		Writes: []Write{{
 			Scope:  ScopePerSlugUser,
-			Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Provider: "openai", Hosts: []string{"api.openai.com"}},
+			Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Provider: "openai", Hosts: []string{"api.openai.com"}},
 		}},
 	}
 	results := Apply([]Finding{finding}, ApplyOptions{
@@ -1046,7 +1046,7 @@ func TestApplySecretKeepsACarriedPlaceholder(t *testing.T) {
 		Evidence: Evidence{Summary: "static secret CUSTOM_TOKEN allows any host"},
 		Writes: []Write{{
 			Scope: ScopePerSlugUser,
-			Secret: &SecretWrite{
+			Action: &SecretWrite{
 				EnvVar:      "CUSTOM_TOKEN",
 				Hosts:       []string{"api.example"},
 				Placeholder: "msb-custom",
@@ -1081,7 +1081,7 @@ func TestApplyProjectScopeIsGated(t *testing.T) {
 		ui, _ := interactiveUI()
 		finding := Finding{
 			Evidence: Evidence{Summary: "the session narrowed the profile"},
-			Writes:   []Write{{Scope: ScopeProject, ConfigKey: "network.profile", ConfigValue: "none"}},
+			Writes:   []Write{{Scope: ScopeProject, Action: &ConfigKeyWrite{Key: "network.profile", Value: "none"}}},
 		}
 		results := Apply([]Finding{finding}, ApplyOptions{
 			Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
@@ -1273,9 +1273,9 @@ func TestApplyPromptSurfacesWriteText(t *testing.T) {
 	finding := Finding{
 		Evidence: Evidence{Summary: "the session used api.example"},
 		Writes: []Write{{
-			Scope:     ScopePerSlugUser,
-			ConfigKey: "network.egress-allow",
-			Text:      "The network policy is creation-only.",
+			Scope:  ScopePerSlugUser,
+			Text:   "The network policy is creation-only.",
+			Action: &ConfigKeyWrite{Key: "network.egress-allow"},
 		}},
 	}
 
@@ -1299,11 +1299,15 @@ func TestApplyPromptSurfacesWriteText(t *testing.T) {
 func TestApplyPromptListsTheProposedDestinations(t *testing.T) {
 	finding := Finding{
 		Kind: KindObservation,
-		Writes: []Write{{
-			Scope:       ScopePerSlugUser,
-			ConfigKey:   "network.egress-allow",
-			ConfigValue: []string{"already.example", "api.anthropic.com", "raw.githubusercontent.com"},
-		}},
+		Writes: []Write{
+			{
+				Scope: ScopePerSlugUser,
+				Action: &ConfigKeyWrite{
+					Key:   "network.egress-allow",
+					Value: []string{"already.example", "api.anthropic.com", "raw.githubusercontent.com"},
+				},
+			},
+		},
 		Evidence: Evidence{
 			Summary:      "lock egress to the destinations this session used",
 			Destinations: []string{"api.anthropic.com", "raw.githubusercontent.com"},
@@ -1338,12 +1342,16 @@ func TestApplyPromptListsTheProposedDestinations(t *testing.T) {
 func TestApplyPromptMarksTheLoginHosts(t *testing.T) {
 	finding := Finding{
 		Kind: KindObservation,
-		Writes: []Write{{
-			Scope:       ScopePerSlugUser,
-			ConfigKey:   "network.egress-allow",
-			ConfigValue: []string{"already.example", "api.anthropic.com", "platform.claude.com"},
-			LoginHosts:  []string{"platform.claude.com"},
-		}},
+		Writes: []Write{
+			{
+				Scope: ScopePerSlugUser,
+				Action: &ConfigKeyWrite{
+					Key:        "network.egress-allow",
+					Value:      []string{"already.example", "api.anthropic.com", "platform.claude.com"},
+					LoginHosts: []string{"platform.claude.com"},
+				},
+			},
+		},
 		Evidence: Evidence{Destinations: []string{"api.anthropic.com"}, Count: 3, Channel: "proxy"},
 	}
 
@@ -1369,7 +1377,10 @@ func TestApplyPromptOmitsAZeroRequestCount(t *testing.T) {
 	finding := Finding{
 		Kind: KindObservation,
 		Writes: []Write{
-			{Scope: ScopePerSlugUser, ConfigKey: "network.egress-allow", ConfigValue: []string{"tunnel-only.example"}},
+			{
+				Scope:  ScopePerSlugUser,
+				Action: &ConfigKeyWrite{Key: "network.egress-allow", Value: []string{"tunnel-only.example"}},
+			},
 		},
 		Evidence: Evidence{Destinations: []string{"tunnel-only.example"}, Channel: "proxy"},
 	}
@@ -1387,7 +1398,7 @@ func TestApplyPromptOmitsAZeroRequestCount(t *testing.T) {
 func TestApplyPromptListsDestinationsOnlyForTheEgressLock(t *testing.T) {
 	finding := Finding{
 		Evidence: Evidence{Summary: "save the key", Destinations: []string{"api.example"}, Channel: "readback"},
-		Writes:   []Write{{Scope: ScopePerSlugUser, ConfigKey: "secrets"}},
+		Writes:   []Write{{Scope: ScopePerSlugUser, Action: &ConfigKeyWrite{Key: "secrets"}}},
 	}
 
 	prompt := applyPrompt(finding)
@@ -1408,7 +1419,9 @@ func TestApplyPromptOmitsTheDestinationBlockForAConfigFinding(t *testing.T) {
 			Destinations: []string{"api.example"},
 			Channel:      "config",
 		},
-		Writes: []Write{{Scope: ScopePerSlugUser, ConfigKey: egressAllowKey, ConfigValue: []string{"api.example"}}},
+		Writes: []Write{
+			{Scope: ScopePerSlugUser, Action: &ConfigKeyWrite{Key: egressAllowKey, Value: []string{"api.example"}}},
+		},
 	}
 
 	prompt := applyPrompt(finding)
@@ -1511,25 +1524,56 @@ func TestApplyReportsAFailedDeclineRecord(t *testing.T) {
 }
 
 // TestApplySkipsAProjectWriteWithoutACheckoutSlug pins that a project-scope
-// write the applier cannot gate is refused before any prompt or write.
+// write the applier cannot gate is refused before any prompt or write, whatever
+// its action.
 func TestApplySkipsAProjectWriteWithoutACheckoutSlug(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	cp := configpaths.Get()
-	ui, answered := interactiveUI()
+	for name, action := range map[string]Action{
+		"a config key":       &ConfigKeyWrite{Key: "network.profile", Value: "none"},
+		"a secret removal":   &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true},
+		"a secret file mode": &FileModeWrite{Mode: 0o600},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			ui, answered := interactiveUI()
 
-	finding := Finding{
-		Evidence: Evidence{Summary: "narrow the profile"},
-		Writes:   []Write{{Scope: ScopeProject, ConfigKey: "network.profile", ConfigValue: "none"}},
-	}
-	results := Apply([]Finding{finding}, ApplyOptions{
-		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-	})
+			finding := Finding{
+				Evidence: Evidence{Summary: "change the project config"},
+				Writes:   []Write{{Scope: ScopeProject, Action: action}},
+				Kind:     KindConfig,
+			}
+			results := Apply([]Finding{finding}, ApplyOptions{
+				Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+			})
 
-	if results[0].Outcome != OutcomeSkipped || results[0].Note == "" {
-		t.Fatalf("result = %+v; want a skipped outcome with a note", results[0])
+			require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+			require.Contains(t, results[0].Note, "no checkout slug")
+			require.Zero(t, *answered, "a project write with no checkout slug asks nothing")
+		})
 	}
-	if *answered != 0 {
-		t.Errorf("a project write with no checkout slug asked %d prompts; want none", *answered)
+}
+
+// TestExecuteWriteChangesNothingForAWriteThatOnlyRendersText pins that a
+// reference step, or a write with no action, writes nothing even when executed.
+func TestExecuteWriteChangesNothingForAWriteThatOnlyRendersText(t *testing.T) {
+	for name, action := range map[string]Action{
+		"a reference step": &Reference{EnvVar: "OPENAI_API_KEY"},
+		"no action":        nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+
+			wrote, err := executeWrite(
+				plannedWrite{write: Write{Scope: ScopePerSlugUser, Text: "a step", Action: action}, dir: dir},
+				ApplyOptions{},
+			)
+
+			require.NoError(t, err)
+			require.Equal(t, dir, wrote)
+			entries, readErr := os.ReadDir(dir)
+			require.NoError(t, readErr)
+			require.Empty(t, entries)
+		})
 	}
 }
 
@@ -1608,7 +1652,7 @@ func TestApplyRemovesAConfigKey(t *testing.T) {
 	ui, _ := interactiveUI()
 	finding := Finding{
 		Evidence: Evidence{Summary: "narrow the profile"},
-		Writes:   []Write{{Scope: ScopePerSlugUser, ConfigKey: "network.profile", Remove: true}},
+		Writes:   []Write{{Scope: ScopePerSlugUser, Action: &ConfigKeyWrite{Key: "network.profile", Remove: true}}},
 	}
 	results := Apply([]Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
@@ -1636,7 +1680,7 @@ func TestApplyRemovesASecret(t *testing.T) {
 	ui, _ := interactiveUI()
 	finding := Finding{
 		Evidence: Evidence{Summary: "remove the committed secret"},
-		Writes:   []Write{{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}}},
+		Writes:   []Write{{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}}},
 	}
 	results := Apply([]Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
@@ -1665,7 +1709,7 @@ func TestApplyRemovesAProjectSetting(t *testing.T) {
 	ui, _ := interactiveUI()
 	finding := Finding{
 		Evidence: Evidence{Summary: "narrow the profile"},
-		Writes:   []Write{{Scope: ScopeProject, ConfigKey: "network.profile", Remove: true}},
+		Writes:   []Write{{Scope: ScopeProject, Action: &ConfigKeyWrite{Key: "network.profile", Remove: true}}},
 	}
 	results := Apply([]Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
@@ -1705,10 +1749,10 @@ func TestApplyProjectSecretMoveKeepsTheApproval(t *testing.T) {
 	finding := Finding{
 		Evidence: Evidence{Summary: "WIDGET_TOKEN is committed in the project scope"},
 		Writes: []Write{
-			{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
+			{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
 			{
 				Scope:  ScopePerSlugUser,
-				Secret: &SecretWrite{EnvVar: "WIDGET_TOKEN", Hosts: []string{"api.widget.example"}},
+				Action: &SecretWrite{EnvVar: "WIDGET_TOKEN", Hosts: []string{"api.widget.example"}},
 			},
 		},
 		Kind: KindConfig,
@@ -1747,10 +1791,10 @@ func TestApplyKeepsAProjectSecretRotatedDuringThePrompt(t *testing.T) {
 	finding := Finding{
 		Evidence: Evidence{Summary: "WIDGET_TOKEN is committed in the project scope"},
 		Writes: []Write{
-			{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
+			{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
 			{
 				Scope:  ScopePerSlugUser,
-				Secret: &SecretWrite{EnvVar: "WIDGET_TOKEN", Hosts: []string{"api.widget.example"}},
+				Action: &SecretWrite{EnvVar: "WIDGET_TOKEN", Hosts: []string{"api.widget.example"}},
 			},
 		},
 		Kind: KindConfig,
@@ -1788,7 +1832,7 @@ func TestApplyFailsWhenTheProjectApprovalCannotBeRecorded(t *testing.T) {
 	ui, _ := interactiveUI()
 	finding := Finding{
 		Evidence: Evidence{Summary: "narrow the profile"},
-		Writes:   []Write{{Scope: ScopeProject, ConfigKey: "network.profile", ConfigValue: "none"}},
+		Writes:   []Write{{Scope: ScopeProject, Action: &ConfigKeyWrite{Key: "network.profile", Value: "none"}}},
 	}
 	results := Apply([]Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
@@ -1815,7 +1859,7 @@ func TestApplyRestoresTheApprovalWhenTheProjectWriteFails(t *testing.T) {
 	ui, _ := interactiveUI()
 	finding := Finding{
 		Evidence: Evidence{Summary: "narrow the profile"},
-		Writes:   []Write{{Scope: ScopeProject, ConfigKey: "network.profile", ConfigValue: "none"}},
+		Writes:   []Write{{Scope: ScopeProject, Action: &ConfigKeyWrite{Key: "network.profile", Value: "none"}}},
 	}
 	results := Apply([]Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
@@ -1859,7 +1903,7 @@ func TestApplyNonStringProjectWriteKeepsTheApproval(t *testing.T) {
 			ui, _ := interactiveUI()
 			finding := Finding{
 				Evidence: Evidence{Summary: "harden " + tc.key},
-				Writes:   []Write{{Scope: ScopeProject, ConfigKey: tc.key, ConfigValue: tc.value}},
+				Writes:   []Write{{Scope: ScopeProject, Action: &ConfigKeyWrite{Key: tc.key, Value: tc.value}}},
 			}
 			results := Apply([]Finding{finding}, ApplyOptions{
 				Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
@@ -1886,7 +1930,7 @@ func secretFindingFor(envVar string) Finding {
 		Evidence: Evidence{Summary: "the session used " + envVar},
 		Writes: []Write{{
 			Scope:  ScopePerSlugUser,
-			Secret: &SecretWrite{EnvVar: envVar, Provider: "openai", Hosts: []string{"api.openai.com"}},
+			Action: &SecretWrite{EnvVar: envVar, Provider: "openai", Hosts: []string{"api.openai.com"}},
 		}},
 	}
 }
@@ -1961,32 +2005,6 @@ func TestApplyDecliningAnUnhashedFindingRecordsNoDecline(t *testing.T) {
 	}
 }
 
-// TestApplySecretWriteIsNeverShadowedByAProjectOwnedKey pins that a secret write
-// targets the per-slug directory directly: it is not a config-key write, so the
-// ownership scan never redirects or refuses it, even when the project config
-// holds a key the ownership scan would resolve.
-func TestApplySecretWriteIsNeverShadowedByAProjectOwnedKey(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	cp := configpaths.Get()
-	// An empty key is the only key the ownership scan resolves for a bare
-	// secret write (whose ConfigKey is ""); the secret write must not consult it.
-	testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", "\"\": 1\n")
-
-	dir, refusal := planTarget(
-		Write{
-			Scope:  ScopePerSlugUser,
-			Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.example"}},
-		},
-		ApplyOptions{Paths: cp, Slug: testSlug},
-	)
-	if refusal != nil {
-		t.Fatalf("refusal = %+v; want none for a secret write", refusal)
-	}
-	if dir != cp.UserSlugConfigDir(testSlug) {
-		t.Errorf("dir = %q; want the per-slug dir %q", dir, cp.UserSlugConfigDir(testSlug))
-	}
-}
-
 // emptyConfigPaths resolves no directories, so a per-slug write's ownership scan
 // finds no owner and the project dir shares the empty owner string.
 type emptyConfigPaths struct{}
@@ -2002,15 +2020,12 @@ func (emptyConfigPaths) ProjectConfigDirAbs() string      { return "" }
 func (emptyConfigPaths) ProjectDockerfile() string        { return "" }
 func (emptyConfigPaths) IgnoredWorktreeConfigDir() string { return "" }
 
-// TestPlanTargetKeepsAPerSlugWriteWithNoResolvedOwner pins that a per-slug
+// TestRefuseProjectOwnedKeyKeepsAKeyWithNoResolvedOwner pins that a per-slug
 // config write is allowed when no file layer owns its key, even when the
 // project dir is unresolved and shares the empty owner string: an unresolved
 // path must not read as a project-owned key.
-func TestPlanTargetKeepsAPerSlugWriteWithNoResolvedOwner(t *testing.T) {
-	_, refusal := planTarget(
-		Write{Scope: ScopePerSlugUser, ConfigKey: "network.profile", ConfigValue: "none"},
-		ApplyOptions{Paths: emptyConfigPaths{}, Slug: testSlug},
-	)
+func TestRefuseProjectOwnedKeyKeepsAKeyWithNoResolvedOwner(t *testing.T) {
+	refusal := refuseProjectOwnedKey("network.profile", ApplyOptions{Paths: emptyConfigPaths{}, Slug: testSlug})
 	if refusal != nil {
 		t.Fatalf("refusal = %+v; want none when no layer owns the key", refusal)
 	}
@@ -2087,9 +2102,9 @@ func fileModeWriteFor(scope Scope) Finding {
 	return Finding{
 		Evidence: Evidence{Summary: "the secret file is group- or world-readable"},
 		Writes: []Write{{
-			Scope:    scope,
-			FileMode: &FileModeWrite{Mode: 0o600},
-			Text:     "Tighten env.secret.yaml to 0600.",
+			Scope:  scope,
+			Text:   "Tighten env.secret.yaml to 0600.",
+			Action: &FileModeWrite{Mode: 0o600},
 		}},
 	}
 }
@@ -2206,7 +2221,7 @@ func TestApplyProjectRemovalFailureRestoresTheApproval(t *testing.T) {
 	ui, _ := interactiveUI()
 	finding := Finding{
 		Evidence: Evidence{Summary: "narrow the profile"},
-		Writes:   []Write{{Scope: ScopeProject, ConfigKey: "network", Remove: true}},
+		Writes:   []Write{{Scope: ScopeProject, Action: &ConfigKeyWrite{Key: "network", Remove: true}}},
 	}
 	results := Apply([]Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
@@ -2232,8 +2247,8 @@ func TestApplySkipsATextOnlyWrite(t *testing.T) {
 		Writes: []Write{
 			{
 				Scope:  ScopePerSlugUser,
-				Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Provider: "openai", Hosts: []string{"api.openai.com"}},
 				Text:   "move the value to env.secret.yaml",
+				Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Provider: "openai", Hosts: []string{"api.openai.com"}},
 			},
 			{Scope: ScopePerSlugUser, Text: "replace the literal with ${OPENAI_API_KEY}"},
 		},
@@ -2312,7 +2327,7 @@ func TestApplyFailsWhenTheProjectSecretApprovalCannotBeRecorded(t *testing.T) {
 
 	plan := plannedWrite{
 		dir:   cp.ProjectConfigDir(),
-		write: Write{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
+		write: Write{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
 	}
 
 	err := executeProjectSecret(plan, ApplyOptions{CheckoutSlug: testCheckoutSlug})
@@ -2344,7 +2359,7 @@ func TestApplyRestoresTheSecretApprovalWhenTheRemovalFails(t *testing.T) {
 
 	plan := plannedWrite{
 		dir:   cp.ProjectConfigDir(),
-		write: Write{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
+		write: Write{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
 	}
 
 	err = executeProjectSecret(plan, ApplyOptions{CheckoutSlug: testCheckoutSlug})
@@ -2372,7 +2387,7 @@ func TestApplyFailsWhenAProjectSecretRemovalCannotBeRecorded(t *testing.T) {
 	ui, _ := interactiveUI()
 	finding := Finding{
 		Evidence: Evidence{Summary: "WIDGET_TOKEN is committed in the project scope"},
-		Writes:   []Write{{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}}},
+		Writes:   []Write{{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}}},
 	}
 	results := Apply([]Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
@@ -2409,7 +2424,7 @@ func TestApplyFailsWhenTheSecretFileRefreshCannotBeRecorded(t *testing.T) {
 
 	plan := plannedWrite{
 		dir:   cp.ProjectConfigDir(),
-		write: Write{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
+		write: Write{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
 	}
 
 	err := executeProjectSecret(plan, ApplyOptions{CheckoutSlug: testCheckoutSlug})
@@ -2429,8 +2444,8 @@ func TestPlanWritesKeepsWritesAfterASkippedOrFileModeWrite(t *testing.T) {
 		Evidence: Evidence{Summary: "several writes"},
 		Writes: []Write{
 			{Scope: ScopePerSlugUser, Text: "declarative only"},
-			{Scope: ScopePerSlugUser, FileMode: &FileModeWrite{Mode: 0o600}},
-			{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "SECOND", Hosts: []string{"api.example"}}},
+			{Scope: ScopePerSlugUser, Action: &FileModeWrite{Mode: 0o600}},
+			{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "SECOND", Hosts: []string{"api.example"}}},
 		},
 	}
 
@@ -2451,7 +2466,7 @@ func TestPlanWritesKeepsWritesAfterASkippedOrFileModeWrite(t *testing.T) {
 func TestNewApplyBatchIndexesNoRemovalAndKeepsProposingPastOne(t *testing.T) {
 	finding := Finding{
 		Writes: []Write{
-			{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}},
+			{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}},
 			staticSecretFinding([]string{"api.openai.example"}).Writes[0],
 		},
 	}
@@ -2469,7 +2484,7 @@ func TestNewApplyBatchIndexesNoRemovalAndKeepsProposingPastOne(t *testing.T) {
 // finding has to satisfy before the applier installs the file.
 func dependentManagedConfigFinding() Finding {
 	finding := managedConfigFinding("opencode.jsonc", `{"apiKey":"${OPENAI_API_KEY}"}`)
-	finding.Writes[0].ManagedConfig.RequiresEnvVars = []string{"OPENAI_API_KEY"}
+	finding.Writes[0].ManagedConfig().RequiresEnvVars = []string{"OPENAI_API_KEY"}
 	return finding
 }
 
@@ -2480,8 +2495,8 @@ func staticSecretFinding(hosts []string) Finding {
 		Evidence: Evidence{Summary: "static credential " + envVar + " used at " + strings.Join(hosts, ", ")},
 		Writes: []Write{{
 			Scope:  ScopePerSlugUser,
-			Secret: &SecretWrite{EnvVar: envVar, Provider: "openai", Hosts: hosts},
 			Text:   "The per-slug user config scopes this secret, keyed by the repo slug.",
+			Action: &SecretWrite{EnvVar: envVar, Provider: "openai", Hosts: hosts},
 		}},
 	}
 }
@@ -2615,7 +2630,7 @@ func TestApplySecretSucceedsConfigFailsKeepsTheSecret(t *testing.T) {
 	// permissions or the filesystem's name limit.
 	require.NoError(t, os.Mkdir(filepath.Join(configDir, "blocked.jsonc"), 0o700))
 	failing := managedConfigFinding("blocked.jsonc", `{"apiKey":"${OPENAI_API_KEY}"}`)
-	failing.Writes[0].ManagedConfig.RequiresEnvVars = []string{"OPENAI_API_KEY"}
+	failing.Writes[0].ManagedConfig().RequiresEnvVars = []string{"OPENAI_API_KEY"}
 	ui, _ := interactiveUI()
 
 	results := Apply(
@@ -2747,7 +2762,7 @@ func TestApplyChecksEveryRequiredSecretName(t *testing.T) {
 	))
 	ui, _ := interactiveUI()
 	finding := managedConfigFinding("opencode.jsonc", `{"a":"${DECLARED}","b":"${MISSING}"}`)
-	finding.Writes[0].ManagedConfig.RequiresEnvVars = []string{"DECLARED", "MISSING"}
+	finding.Writes[0].ManagedConfig().RequiresEnvVars = []string{"DECLARED", "MISSING"}
 
 	results := Apply(
 		[]Finding{finding},
@@ -2776,7 +2791,7 @@ func TestApplyChecksEveryRequiredNameAfterAProposedDependency(t *testing.T) {
 	))
 	ui, _ := interactiveUI()
 	finding := managedConfigFinding("opencode.jsonc", `{"a":"${OPENAI_API_KEY}","b":"${MISSING}"}`)
-	finding.Writes[0].ManagedConfig.RequiresEnvVars = []string{"OPENAI_API_KEY", "MISSING"}
+	finding.Writes[0].ManagedConfig().RequiresEnvVars = []string{"OPENAI_API_KEY", "MISSING"}
 
 	results := Apply(
 		[]Finding{staticSecretFinding([]string{"api.openai.example"}), finding},
@@ -2966,7 +2981,7 @@ func TestApplyHoldsTheLockAcrossThePrompt(t *testing.T) {
 	}
 	finding := staticSecretFinding([]string{"api.openai.com"})
 	finding.Kind = KindConfig
-	finding.Writes[0].Secret.Source = cp.UserSlugConfigDir(testSlug)
+	finding.Writes[0].Secret().Source = cp.UserSlugConfigDir(testSlug)
 	applyOptions := learnedSecretOptions(cp, ui)
 	plans := 0
 	applyOptions.SecretPlaceholder = func(SecretWrite) (string, bool) {
@@ -3243,7 +3258,7 @@ func TestApplyRemovesAPerSlugSecretTheProjectDefines(t *testing.T) {
 	ui, _ := interactiveUI()
 	finding := Finding{
 		Evidence: Evidence{Summary: "OPENAI_API_KEY is stale"},
-		Writes:   []Write{{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}}},
+		Writes:   []Write{{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}}},
 	}
 
 	results := Apply([]Finding{finding}, ApplyOptions{Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun})
@@ -3283,7 +3298,7 @@ func TestApplyNarrowsADangerousPerSlugSecretTheProjectDefines(t *testing.T) {
 		Evidence: Evidence{Summary: "OPENAI_API_KEY allows any host"},
 		Writes: []Write{{
 			Scope:  ScopePerSlugUser,
-			Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.example"}},
+			Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.example"}},
 		}},
 		Kind: KindConfig,
 	}
@@ -3433,7 +3448,7 @@ func TestApplyWritesAHeaderScopedLearnedSecret(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
 	finding := staticSecretFinding([]string{"api.openai.com"})
-	finding.Writes[0].Secret.HeaderFields = []string{"authorization"}
+	finding.Writes[0].Secret().HeaderFields = []string{"authorization"}
 	ui, _ := interactiveUI()
 
 	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
@@ -3607,8 +3622,8 @@ func TestApplyReResolvesThePlaceholderUnderTheLock(t *testing.T) {
 	// the lock has to write what the source declares by then.
 	finding := staticSecretFinding([]string{"api.openai.com"})
 	finding.Kind = KindConfig
-	finding.Writes[0].Secret.Source = scopeDir
-	finding.Writes[0].Secret.Placeholder = "msb-before"
+	finding.Writes[0].Secret().Source = scopeDir
+	finding.Writes[0].Secret().Placeholder = "msb-before"
 	ui, _ := interactiveUI()
 	applyOptions := learnedSecretOptions(cp, ui)
 	applyOptions.SecretPlaceholder = func(write SecretWrite) (string, bool) {
@@ -3623,7 +3638,7 @@ func TestApplyReResolvesThePlaceholderUnderTheLock(t *testing.T) {
 	written := readFile(t, filepath.Join(scopeDir, "env.secret.yaml"))
 	require.Contains(t, written, "placeholder: msb-after")
 	require.NotContains(t, written, "msb-before")
-	require.Equal(t, "msb-before", finding.Writes[0].Secret.Placeholder,
+	require.Equal(t, "msb-before", finding.Writes[0].Secret().Placeholder,
 		"the plan leaves the finding's own write untouched")
 }
 
@@ -3638,8 +3653,8 @@ func TestApplyKeepsTheCarriedPlaceholderWithoutAResolver(t *testing.T) {
 	}))
 	finding := staticSecretFinding([]string{"api.openai.com"})
 	finding.Kind = KindConfig
-	finding.Writes[0].Secret.Source = scopeDir
-	finding.Writes[0].Secret.Placeholder = "msb-carried"
+	finding.Writes[0].Secret().Source = scopeDir
+	finding.Writes[0].Secret().Placeholder = "msb-carried"
 	ui, _ := interactiveUI()
 
 	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
@@ -3660,7 +3675,7 @@ func TestApplyLetsConfigHardenNarrowAUserSecret(t *testing.T) {
 	}))
 	finding := staticSecretFinding([]string{"api.openai.com"})
 	finding.Kind = KindConfig
-	finding.Writes[0].Secret.Source = scopeDir
+	finding.Writes[0].Secret().Source = scopeDir
 	ui, _ := interactiveUI()
 
 	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
@@ -3680,7 +3695,7 @@ func TestApplyDecidesAConfigHardenInlineMove(t *testing.T) {
 	}))
 	finding := staticSecretFinding([]string{"api.openai.com"})
 	finding.Kind = KindConfig
-	finding.Writes[0].Secret.Source = filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc")
+	finding.Writes[0].Secret().Source = filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc")
 	ui, _ := interactiveUI()
 
 	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
@@ -3704,18 +3719,18 @@ func TestApplyLetsConfigHardenMoveAProjectSecret(t *testing.T) {
 	plan := plannedWrite{write: finding.Writes[0], dir: cp.UserSlugConfigDir(testSlug), secretValue: "sk-learned"}
 	finding.Writes = append([]Write{{
 		Scope:  ScopeProject,
-		Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true},
+		Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true},
 	}}, finding.Writes...)
 
 	require.True(t, rewritesAnExistingSecret(finding, plan))
-	finding.Writes[0].Secret.EnvVar = "OTHER"
+	finding.Writes[0].Secret().EnvVar = "OTHER"
 	require.False(t, rewritesAnExistingSecret(finding, plan), "a removal of another name is no move")
-	finding.Writes[0].Secret.EnvVar = "OPENAI_API_KEY"
+	finding.Writes[0].Secret().EnvVar = "OPENAI_API_KEY"
 	finding.Kind = KindObservation
 	require.False(t, rewritesAnExistingSecret(finding, plan), "only config harden rewrites a secret in place")
 
 	inlinePlan := plannedWrite{
-		write:       Write{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Source: "inline"}},
+		write:       Write{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Source: "inline"}},
 		dir:         cp.UserSlugConfigDir(testSlug),
 		secretValue: "sk-learned",
 	}
@@ -3820,16 +3835,22 @@ func projectMoveFinding() Finding {
 		Evidence: Evidence{Summary: "static secret OPENAI_API_KEY is committed in the project scope"},
 		Writes: []Write{
 			{
-				Scope:  ScopeProject,
-				Secret: &SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"}, Remove: true},
-				Target: "msb-custom",
+				Scope: ScopeProject,
+				Action: &SecretWrite{
+					EnvVar: "OPENAI_API_KEY",
+					Hosts:  []string{"api.openai.com"},
+					Remove: true,
+					Target: "msb-custom",
+				},
 			},
 			{
 				Scope: ScopePerSlugUser,
-				Secret: &SecretWrite{
-					EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"}, Placeholder: "msb-custom",
+				Action: &SecretWrite{
+					EnvVar:      "OPENAI_API_KEY",
+					Hosts:       []string{"api.openai.com"},
+					Placeholder: "msb-custom",
+					Target:      "msb-custom",
 				},
-				Target: "msb-custom",
 			},
 		},
 	}
@@ -3849,9 +3870,9 @@ func TestApplyAllowsAMoveWithADefaultPlaceholder(t *testing.T) {
 	testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"note":"${OPENAI_API_KEY}"}`)
 
 	finding := projectMoveFinding()
-	finding.Writes[0].Target = ""
-	finding.Writes[1].Secret.Placeholder = ""
-	finding.Writes[1].Target = ""
+	finding.Writes[0].Secret().Target = ""
+	finding.Writes[1].Secret().Placeholder = ""
+	finding.Writes[1].Secret().Target = ""
 	ui, _ := interactiveUI()
 	applyOptions := ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: "checkout", UI: ui, Mode: options.ModeRun,
@@ -4114,11 +4135,14 @@ func TestApplyReuseNamesTheConfirmedPlaceholder(t *testing.T) {
 		Kind:     KindConfig,
 		Evidence: Evidence{Summary: "static secret CUSTOM_KEY is inline in the managed agent config"},
 		Writes: []Write{
-			{Scope: ScopePerSlugUser, Secret: &SecretWrite{
-				EnvVar: "CUSTOM_KEY", Hosts: []string{"api.openai.com"},
-				Source: filepath.Join(scopeDir, "opencode2", "opencode.jsonc"),
-			}},
-			{Scope: ScopePerSlugUser, Text: reference.Text("${CUSTOM_KEY}"), Reference: &reference},
+			{
+				Scope: ScopePerSlugUser,
+				Action: &SecretWrite{
+					EnvVar: "CUSTOM_KEY", Hosts: []string{"api.openai.com"},
+					Source: filepath.Join(scopeDir, "opencode2", "opencode.jsonc"),
+				},
+			},
+			{Scope: ScopePerSlugUser, Text: reference.Text("${CUSTOM_KEY}"), Action: &reference},
 		},
 	}
 	ui, _ := interactiveUI()
@@ -4146,7 +4170,7 @@ func TestApplyReuseNamesTheConfirmedPlaceholder(t *testing.T) {
 func TestNothingToApplyNoteKeepsATextOnlyReferenceStep(t *testing.T) {
 	require.Equal(t, "nothing to apply; your secret declaration already matches. The secret's own text.",
 		nothingToApplyNote(Finding{Writes: []Write{
-			{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}},
+			{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "KEY"}},
 			{Scope: ScopePerSlugUser, Text: "The secret's own text."},
 		}}, ApplyOptions{}))
 }
@@ -4159,7 +4183,7 @@ func TestNothingToApplyNoteNamesOnlyTheUsersSteps(t *testing.T) {
 		nothingToApplyNote(Finding{Writes: []Write{{Scope: ScopePerSlugUser, Text: "Do it."}}}, ApplyOptions{}))
 
 	finding := Finding{Writes: []Write{
-		{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}, Text: "The secret's own text."},
+		{Scope: ScopePerSlugUser, Text: "The secret's own text.", Action: &SecretWrite{EnvVar: "KEY"}},
 		{Scope: ScopePerSlugUser, Text: ""},
 		{Scope: ScopePerSlugUser, Text: "Replace the inline value."},
 	}}
@@ -4171,12 +4195,12 @@ func TestNothingToApplyNoteNamesOnlyTheUsersSteps(t *testing.T) {
 // TestIsLearnedAdditionCoversOnlyPerSlugAdditions pins that a removal and a
 // write outside the per-slug scope are not decided as learned bindings.
 func TestIsLearnedAdditionCoversOnlyPerSlugAdditions(t *testing.T) {
-	added := Write{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}}
+	added := Write{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "KEY"}}
 	require.True(t, isLearnedAddition(Finding{Writes: []Write{added}}, plannedWrite{write: added}))
 
 	for _, write := range []Write{
-		{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "KEY"}},
-		{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY", Remove: true}},
+		{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "KEY"}},
+		{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "KEY", Remove: true}},
 	} {
 		require.False(t, isLearnedAddition(Finding{Writes: []Write{write}}, plannedWrite{write: write}))
 	}
@@ -4186,12 +4210,12 @@ func TestIsLearnedAdditionCoversOnlyPerSlugAdditions(t *testing.T) {
 // project-scope removal of the same name makes a move: a non-secret project
 // write, a project addition, and a per-slug removal do not.
 func TestRewritesAnExistingSecretNeedsAProjectRemovalOfTheName(t *testing.T) {
-	added := Write{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}}
+	added := Write{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "KEY"}}
 	plan := plannedWrite{write: added, dir: "/slug"}
 	for _, other := range []Write{
 		{Scope: ScopeProject, Text: "A project step."},
-		{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "KEY"}},
-		{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY", Remove: true}},
+		{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "KEY"}},
+		{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "KEY", Remove: true}},
 	} {
 		finding := Finding{Kind: KindConfig, Writes: []Write{other, added}}
 
@@ -4218,12 +4242,14 @@ func TestApplyPromptRendersTheAddedAllowListNotARemoval(t *testing.T) {
 			Channel:      evidenceChannelProxy,
 		},
 		Writes: []Write{
-			{Scope: ScopeProject, ConfigKey: egressAllowKey, Remove: true},
+			{Scope: ScopeProject, Action: &ConfigKeyWrite{Key: egressAllowKey, Remove: true}},
 			{
-				Scope:       ScopePerSlugUser,
-				ConfigKey:   egressAllowKey,
-				ConfigValue: []string{"api.example", "login.example"},
-				LoginHosts:  []string{"login.example"},
+				Scope: ScopePerSlugUser,
+				Action: &ConfigKeyWrite{
+					Key:        egressAllowKey,
+					Value:      []string{"api.example", "login.example"},
+					LoginHosts: []string{"login.example"},
+				},
 			},
 		},
 	}
@@ -4304,13 +4330,13 @@ func TestLockApplyDestinationLocksForAPerSlugWrite(t *testing.T) {
 		slug  string
 		want  bool
 	}{
-		{name: "per-slug secret", write: Write{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}}, slug: testSlug, want: true},
-		{name: "per-slug config key", write: Write{Scope: ScopePerSlugUser, ConfigKey: "network.profile"}, slug: testSlug, want: true},
-		{name: "per-slug managed config", write: Write{Scope: ScopePerSlugUser, ManagedConfig: &ManagedConfigWrite{Name: "opencode.jsonc"}}, slug: testSlug, want: true},
-		{name: "per-slug file mode", write: Write{Scope: ScopePerSlugUser, FileMode: &FileModeWrite{Mode: 0o600}}, slug: testSlug, want: true},
-		{name: "project secret", write: Write{Scope: ScopeProject, Secret: &SecretWrite{EnvVar: "KEY"}}, slug: testSlug, want: false},
+		{name: "per-slug secret", write: Write{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "KEY"}}, slug: testSlug, want: true},
+		{name: "per-slug config key", write: Write{Scope: ScopePerSlugUser, Action: &ConfigKeyWrite{Key: "network.profile"}}, slug: testSlug, want: true},
+		{name: "per-slug managed config", write: Write{Scope: ScopePerSlugUser, Action: &ManagedConfigWrite{Name: "opencode.jsonc"}}, slug: testSlug, want: true},
+		{name: "per-slug file mode", write: Write{Scope: ScopePerSlugUser, Action: &FileModeWrite{Mode: 0o600}}, slug: testSlug, want: true},
+		{name: "project secret", write: Write{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "KEY"}}, slug: testSlug, want: false},
 		{name: "per-slug text only", write: Write{Scope: ScopePerSlugUser, Text: "Do it."}, slug: testSlug, want: false},
-		{name: "no slug", write: Write{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}}, slug: "", want: false},
+		{name: "no slug", write: Write{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "KEY"}}, slug: "", want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called = false
@@ -4337,7 +4363,7 @@ func TestLockApplyDestinationSaysWhyItWaits(t *testing.T) {
 		return func() {}, nil
 	}
 	t.Cleanup(func() { acquireApplyLock = restore })
-	finding := Finding{Writes: []Write{{Scope: ScopePerSlugUser, Secret: &SecretWrite{EnvVar: "KEY"}}}}
+	finding := Finding{Writes: []Write{{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "KEY"}}}}
 	logger := &termiotest.Mock{}
 
 	release, err := lockApplyDestination(finding, ApplyOptions{Paths: cp, Slug: testSlug, Logger: logger})

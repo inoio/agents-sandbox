@@ -32,17 +32,18 @@ func analysedLockFinding() Finding {
 		},
 		Writes: []Write{
 			{
-				Scope:       ScopePerSlugUser,
-				ConfigKey:   "network.profile",
-				ConfigValue: "none",
-				Text:        "The profile becomes none.",
+				Scope:  ScopePerSlugUser,
+				Text:   "The profile becomes none.",
+				Action: &ConfigKeyWrite{Key: "network.profile", Value: "none"},
 			},
 			{
-				Scope:       ScopePerSlugUser,
-				ConfigKey:   egressAllowKey,
-				ConfigValue: []string{"login.example", "old.example", "used.example"},
-				LoginHosts:  []string{"login.example"},
-				AddEntries:  []string{"login.example", "used.example"},
+				Scope: ScopePerSlugUser,
+				Action: &ConfigKeyWrite{
+					Key:        egressAllowKey,
+					Value:      []string{"login.example", "old.example", "used.example"},
+					LoginHosts: []string{"login.example"},
+					AddEntries: []string{"login.example", "used.example"},
+				},
 			},
 		},
 	}
@@ -246,23 +247,28 @@ func TestApplyPromptKeepsAnAdmittedLoginHost(t *testing.T) {
 // TestFindingAsPlannedReplacesEachAdditiveWriteWithItsOwnPlan: every
 // additive write is shown as its own plan resolved it.
 func TestFindingAsPlannedReplacesEachAdditiveWriteWithItsOwnPlan(t *testing.T) {
-	first := Write{Scope: ScopePerSlugUser, ConfigKey: "first.list", AddEntries: []string{"a.example"}}
-	second := Write{Scope: ScopePerSlugUser, ConfigKey: "second.list", AddEntries: []string{"b.example"}}
+	first := Write{
+		Scope:  ScopePerSlugUser,
+		Action: &ConfigKeyWrite{Key: "first.list", AddEntries: []string{"a.example"}},
+	}
+	second := Write{
+		Scope:  ScopePerSlugUser,
+		Action: &ConfigKeyWrite{Key: "second.list", AddEntries: []string{"b.example"}},
+	}
 	finding := Finding{Writes: []Write{first, second}}
-	resolvedFirst, resolvedSecond := first, second
-	resolvedFirst.ConfigValue = []string{"a.example", "kept.example"}
-	resolvedSecond.ConfigValue = []string{"b.example"}
+	resolvedFirst := withSettingValue(first, []string{"a.example", "kept.example"})
+	resolvedSecond := withSettingValue(second, []string{"b.example"})
 
 	shown := findingAsPlanned(finding, []plannedWrite{
 		{write: resolvedFirst, dir: "", secretValue: "", note: ""},
 		{write: resolvedSecond, dir: "", secretValue: "", note: "second note"},
 	})
 
-	require.Equal(t, []string{"a.example", "kept.example"}, shown.Writes[0].ConfigValue)
+	require.Equal(t, []string{"a.example", "kept.example"}, shown.Writes[0].ConfigKey().Value)
 	require.Empty(t, shown.Writes[0].Text)
-	require.Equal(t, []string{"b.example"}, shown.Writes[1].ConfigValue)
+	require.Equal(t, []string{"b.example"}, shown.Writes[1].ConfigKey().Value)
 	require.Equal(t, "second note", shown.Writes[1].Text)
-	require.Nil(t, finding.Writes[0].ConfigValue, "the finding itself is left as analysed")
+	require.Nil(t, finding.Writes[0].ConfigKey().Value, "the finding itself is left as analysed")
 }
 
 // TestFindingAsPlannedShowsOnlyAdditiveWritesAsPlanned: a non-additive plan
@@ -270,19 +276,21 @@ func TestFindingAsPlannedReplacesEachAdditiveWriteWithItsOwnPlan(t *testing.T) {
 // additive plan replaces only the write of its own scope.
 func TestFindingAsPlannedShowsOnlyAdditiveWritesAsPlanned(t *testing.T) {
 	reference := Write{Scope: ScopePerSlugUser, Text: "reference step"}
-	perSlug := Write{Scope: ScopePerSlugUser, ConfigKey: egressAllowKey, AddEntries: []string{"a.example"}}
-	project := Write{Scope: ScopeProject, ConfigKey: egressAllowKey, Remove: true}
+	perSlug := Write{
+		Scope:  ScopePerSlugUser,
+		Action: &ConfigKeyWrite{Key: egressAllowKey, AddEntries: []string{"a.example"}},
+	}
+	project := Write{Scope: ScopeProject, Action: &ConfigKeyWrite{Key: egressAllowKey, Remove: true}}
 	finding := Finding{Writes: []Write{reference, perSlug, project}}
-	resolved := perSlug
-	resolved.ConfigValue = []string{"a.example"}
+	resolved := withSettingValue(perSlug, []string{"a.example"})
 
 	shown := findingAsPlanned(finding, []plannedWrite{
-		{write: Write{Scope: ScopePerSlugUser, Secret: &SecretWrite{}}, dir: "", secretValue: "", note: ""},
+		{write: Write{Scope: ScopePerSlugUser, Action: &SecretWrite{}}, dir: "", secretValue: "", note: ""},
 		{write: resolved, dir: "", secretValue: "", note: ""},
 	})
 
 	require.Equal(t, reference, shown.Writes[0])
-	require.Equal(t, []string{"a.example"}, shown.Writes[1].ConfigValue)
+	require.Equal(t, []string{"a.example"}, shown.Writes[1].ConfigKey().Value)
 	require.Equal(t, project, shown.Writes[2])
 }
 
@@ -298,9 +306,8 @@ func TestNotAdmittedNoteAgreesInNumber(t *testing.T) {
 // written to codex's own agents.codex.network settings.
 func codexLockFinding() Finding {
 	finding := analysedLockFinding()
-	finding.Writes = slices.Clone(finding.Writes)
-	finding.Writes[0].ConfigKey = "agents.codex.network.profile"
-	finding.Writes[1].ConfigKey = "agents.codex.network.egress-allow"
+	finding.Writes[0].ConfigKey().Key = "agents.codex.network.profile"
+	finding.Writes[1].ConfigKey().Key = "agents.codex.network.egress-allow"
 	return finding
 }
 
@@ -416,4 +423,13 @@ func TestApplyPromptShowsTheEntriesAnAgentInherits(t *testing.T) {
 	codexList, err := viperconfig.LayerAgentEgressAllow(cp.UserSlugConfigDir(testSlug), "codex")
 	require.NoError(t, err)
 	require.Equal(t, []string{"login.example", "used.example"}, codexList)
+}
+
+// withSettingValue returns write with a copy of its config-key action set to
+// value, as the planner resolves one, leaving write's own action untouched.
+func withSettingValue(write Write, value any) Write {
+	setting := *write.ConfigKey()
+	setting.Value = value
+	write.Action = &setting
+	return write
 }

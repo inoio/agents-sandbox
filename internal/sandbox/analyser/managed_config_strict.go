@@ -96,7 +96,7 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy readback.WriteBack
 	}
 	requires = sortedUnique(append(requires, referencedNames(written)...))
 	finding := newManagedConfigFinding(policy.ManagedFile(), content, requires)
-	finding.Writes[0].ManagedConfig.Replaces = replaces
+	finding.Writes[0].ManagedConfig().Replaces = replaces
 	// Every strict write-back of the agent shares the summary, so the decline
 	// memory is keyed by the content it writes, which holds only placeholders.
 	contentDigest := sha256.Sum256([]byte(content))
