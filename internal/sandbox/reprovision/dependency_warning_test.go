@@ -19,7 +19,7 @@ func TestWarnUnprovisionedDependenciesWarnsForTheOpencodeConfigDir(t *testing.T)
 	configpathstest.WithMockConfigPaths(t)
 	hostHome, _ := configpaths.Get().UserHomeDir()
 	manifest := writeHostManifest(t, hostHome, `{"dependencies": {"zod": "4.1.8"}}`)
-	opencode, _ := agent.Lookup("opencode")
+	opencode, _ := agent.Lookup("opencode2")
 	ui := termiotest.NewTestMock(t)
 
 	WarnUnprovisionedDependencies(agent.Resolve(opencode), &ConfigFiles{}, nil, true, &ui)
@@ -39,7 +39,7 @@ func TestWarnUnprovisionedDependenciesSilentWhenHostProvisioningIsDisabled(t *te
 	configpathstest.WithMockConfigPaths(t)
 	hostHome, _ := configpaths.Get().UserHomeDir()
 	writeHostManifest(t, hostHome, `{"dependencies": {"zod": "4.1.8"}}`)
-	opencode, _ := agent.Lookup("opencode")
+	opencode, _ := agent.Lookup("opencode2")
 	ui := termiotest.NewTestMock(t)
 
 	WarnUnprovisionedDependencies(agent.Resolve(opencode), &ConfigFiles{}, nil, false, &ui)
@@ -60,7 +60,7 @@ func TestWarnUnprovisionedDependenciesSilentWhenHomeOrMirrorSuppliesTheManifest(
 			configpathstest.WithMockConfigPaths(t)
 			hostHome, _ := configpaths.Get().UserHomeDir()
 			writeHostManifest(t, hostHome, `{"dependencies": {"zod": "4.1.8"}}`)
-			opencode, _ := agent.Lookup("opencode")
+			opencode, _ := agent.Lookup("opencode2")
 			ui := termiotest.NewTestMock(t)
 
 			WarnUnprovisionedDependencies(agent.Resolve(opencode), files, nil, true, &ui)
@@ -107,7 +107,7 @@ func TestWarnUnprovisionedDependenciesNeverResolvesAgainstTheWorkingDirectory(t 
 	workingDir := t.TempDir()
 	writeHostManifest(t, workingDir, `{"dependencies": {"zod": "4.1.8"}}`)
 	t.Chdir(workingDir)
-	opencode, _ := agent.Lookup("opencode")
+	opencode, _ := agent.Lookup("opencode2")
 	ui := termiotest.NewTestMock(t)
 
 	WarnUnprovisionedDependencies(agent.Resolve(opencode), &ConfigFiles{}, nil, true, &ui)

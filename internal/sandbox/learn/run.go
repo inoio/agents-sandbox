@@ -292,6 +292,14 @@ func (r *Run) captureOwnedBaseline(ctx context.Context, k state.Key, agentName s
 		return "", err
 	}
 	r.sessionRecorded = true
+	// A new session starts without a write-back baseline once its record
+	// replaced the earlier one: that session's baseline must not stand in for
+	// this session's provisioning. Best effort: a baseline left behind still
+	// has to match the next provisioning, and this session's strict recording
+	// replaces it.
+	if r.continuedFrom.IsZero() {
+		retireManagedBaseline(k)
+	}
 	if replacedCapture != "" {
 		r.replacedSaved = homeState.Learn.StartedAt
 		// Best effort: the record no longer names it, and the startup sweep

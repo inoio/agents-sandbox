@@ -98,7 +98,7 @@ func (opencode2Profile) ImageSpec() ImageSpec {
 			"OPENCODE_DISABLE_AUTOUPDATE": opencodeAutoupdateDisabled,
 			"OPENCODE_SERVER_PASSWORD":    opencode2ServerPassword,
 		},
-		InstallCommand: `curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "$OPENCODE2_VERSION" && cp /root/.opencode/bin/opencode /opt/agents-sandbox/bin/opencode2`,
+		InstallCommand: `curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "$OPENCODE2_VERSION" && cp /root/.opencode/bin/opencode /opt/agents-sandbox/bin/opencode2 && ln -s opencode2 /opt/agents-sandbox/bin/opencode`,
 		RequiresNode:   false,
 		OwnsToolTree:   false,
 		RuntimeLibs:    nil,
@@ -418,4 +418,26 @@ func parseOpencodeV2SessionList(payload []byte) []SessionRef {
 		return nil
 	}
 	return sessionRefs(body.Data)
+}
+
+// sessionErrorEvent is the session-level error event opencode2's stream
+// reports; v2 treats it as turn-scoped like its other error event.
+const sessionErrorEvent = "session.error"
+
+// sessionParent is the session record opencode2's session list carries; Title
+// names a session in a notification, ParentID links a subagent to its parent.
+type sessionParent struct {
+	ID       string `json:"id"`
+	ParentID string `json:"parentID"`
+	Title    string `json:"title"`
+}
+
+// sessionRefs projects the session record onto SessionRef, keeping every
+// session (child links come from ParentID).
+func sessionRefs(sessions []sessionParent) []SessionRef {
+	refs := make([]SessionRef, 0, len(sessions))
+	for _, session := range sessions {
+		refs = append(refs, SessionRef(session))
+	}
+	return refs
 }

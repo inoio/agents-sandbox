@@ -144,6 +144,260 @@ func TestApplyManagedConfigWritesTheFile(t *testing.T) {
 	}
 }
 
+func TestApplyManagedConfigKeepsTheModeOfAnExistingFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ui, _ := interactiveUI()
+	against := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
+	if err := os.MkdirAll(against, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(against, "opencode.jsonc"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	results := Apply(
+		[]Finding{managedConfigFinding("opencode.jsonc", `{"model":"sonnet"}`)},
+		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
+	)
+
+	if results[0].Outcome != OutcomeApplied {
+		t.Fatalf("outcome = %q (%s); want applied", results[0].Outcome, results[0].Err)
+	}
+	info, err := os.Stat(filepath.Join(against, "opencode.jsonc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("opencode.jsonc mode = %#o; want the owner-only 0o600 kept", got)
+	}
+}
+
+func TestApplyManagedConfigRefusesADestinationChangedSinceTheAnalysis(t *testing.T) {
+	for name, tc := range map[string]struct {
+		replaces string
+		existing func(t *testing.T, path string)
+		applied  bool
+	}{
+		"the file it patched":      {replaces: managedConfigDigest([]byte(`{}`)), existing: writeAt(`{}`), applied: true},
+		"no file, as analysed":     {replaces: ManagedConfigAbsent, existing: func(*testing.T, string) {}, applied: true},
+		"a file changed meanwhile": {replaces: managedConfigDigest([]byte(`{}`)), existing: writeAt(`{"a":1}`)},
+		"a file created meanwhile": {replaces: ManagedConfigAbsent, existing: writeAt(`{}`)},
+		"a file removed meanwhile": {replaces: managedConfigDigest([]byte(`{}`)), existing: func(*testing.T, string) {}},
+		"a FIFO created meanwhile": {
+			replaces: ManagedConfigAbsent,
+			existing: func(t *testing.T, path string) {
+				t.Helper()
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+				require.NoError(t, syscall.Mkfifo(path, 0o600))
+			},
+		},
+		"a FIFO in place of an empty file": {
+			replaces: managedConfigDigest(nil),
+			existing: func(t *testing.T, path string) {
+				t.Helper()
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+				require.NoError(t, syscall.Mkfifo(path, 0o600))
+			},
+		},
+		"a dangling symlink created meanwhile": {
+			replaces: ManagedConfigAbsent,
+			existing: func(t *testing.T, path string) {
+				t.Helper()
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+				require.NoError(t, os.Symlink("missing.jsonc", path))
+			},
+		},
+		"a dangling symlink in place of an empty file": {
+			replaces: managedConfigDigest(nil),
+			existing: func(t *testing.T, path string) {
+				t.Helper()
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+				require.NoError(t, os.Symlink("missing.jsonc", path))
+			},
+		},
+		"a file at the read cap": {
+			replaces: managedConfigDigest([]byte(atReadCap)),
+			existing: writeAt(atReadCap),
+			applied:  true,
+		},
+		"a file grown past the read cap": {
+			replaces: managedConfigDigest([]byte(atReadCap)),
+			existing: writeAt(atReadCap + " "),
+		},
+		"a destination it cannot read": {
+			replaces: ManagedConfigAbsent,
+			existing: func(t *testing.T, path string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Join(path, "blocked"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			ui, _ := interactiveUI()
+			against := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
+			tc.existing(t, filepath.Join(against, "opencode.jsonc"))
+			finding := managedConfigFinding("opencode.jsonc", `{"model":"sonnet"}`)
+			finding.Writes[0].ManagedConfig.Replaces = tc.replaces
+
+			results := Apply([]Finding{finding},
+				ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun})
+
+			if applied := results[0].Outcome == OutcomeApplied; applied != tc.applied {
+				t.Fatalf("outcome = %q (%s) note=%q; want applied = %v",
+					results[0].Outcome, results[0].Err, results[0].Note, tc.applied)
+			}
+			if !tc.applied && !strings.Contains(results[0].Note, "changed since the session ended") {
+				t.Errorf("note = %q, want the changed destination named", results[0].Note)
+			}
+			if info, err := os.Lstat(
+				filepath.Join(against, "opencode.jsonc"),
+			); name == "a dangling symlink created meanwhile" &&
+				(err != nil || info.Mode()&os.ModeSymlink == 0) {
+				t.Errorf("the dangling symlink was replaced: %v", err)
+			}
+		})
+	}
+}
+
+// atReadCap is a JSON object exactly as long as the write-back's read cap.
+var atReadCap = `{}` + strings.Repeat(" ", int(readback.MaxHashedBytes)-2)
+
+func TestCheckManagedDestinationReportsAReadThatFails(t *testing.T) {
+	dir := t.TempDir()
+	writeAt(`{}`)(t, filepath.Join(dir, "opencode.jsonc"))
+	failManagedContentReads(t)
+
+	err := checkManagedDestination(&ManagedConfigWrite{
+		Name: "opencode.jsonc", Replaces: managedConfigDigest([]byte(`{}`)),
+	}, dir)
+
+	require.ErrorIs(t, err, errManagedContentRead)
+	require.NotErrorIs(t, err, errManagedDestinationChanged)
+}
+
+func TestCheckManagedDestinationKeepsTheReadErrorsCause(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Symlink("opencode.jsonc", filepath.Join(dir, "opencode.jsonc")))
+
+	err := checkManagedDestination(&ManagedConfigWrite{Name: "opencode.jsonc", Replaces: ManagedConfigAbsent}, dir)
+
+	require.ErrorIs(t, err, syscall.ELOOP)
+	require.NotErrorIs(t, err, errManagedDestinationChanged)
+}
+
+// TestApplyManagedConfigFailsOnADestinationItCannotRead pins that a destination
+// the recheck cannot read fails the finding, which a replayed session retries,
+// rather than reading as a changed one.
+func TestApplyManagedConfigFailsOnADestinationItCannotRead(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ui, _ := interactiveUI()
+	against := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
+	require.NoError(t, os.MkdirAll(against, 0o700))
+	require.NoError(t, os.Symlink("opencode.jsonc", filepath.Join(against, "opencode.jsonc")))
+	finding := managedConfigFinding("opencode.jsonc", `{"model":"sonnet"}`)
+	finding.Writes[0].ManagedConfig.Replaces = managedConfigDigest([]byte(`{}`))
+
+	results := Apply([]Finding{finding},
+		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun})
+
+	if results[0].Outcome != OutcomeFailed || !strings.Contains(results[0].Err, "read the managed agent config") {
+		t.Fatalf("outcome = %q err=%q; want failed naming the read", results[0].Outcome, results[0].Err)
+	}
+	if !strings.Contains(results[0].Err, syscall.ELOOP.Error()) {
+		t.Errorf("err = %q; want the cause kept", results[0].Err)
+	}
+}
+
+// TestApplyManagedConfigHoldsTheComparison pins the commit-time check: a
+// managed-config write is planned and written only while the comparison it was
+// derived from holds, and that hold is released only after the write ran.
+func TestApplyManagedConfigHoldsTheComparison(t *testing.T) {
+	for name, tc := range map[string]struct {
+		holdErr error
+		outcome Outcome
+		note    string
+	}{
+		"a comparison that holds":          {outcome: OutcomeApplied},
+		"a comparison that changed":        {holdErr: ErrComparisonChanged, outcome: OutcomeSkipped, note: "Start a new learning session"},
+		"a comparison that cannot be held": {holdErr: errors.New("lock failed"), outcome: OutcomeFailed, note: "lock failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			ui, _ := interactiveUI()
+			destination := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc")
+			writtenWhenReleased := false
+			hold := func() (func(), error) {
+				if tc.holdErr != nil {
+					return nil, tc.holdErr
+				}
+				return func() { _, err := os.Stat(destination); writtenWhenReleased = err == nil }, nil
+			}
+
+			results := Apply([]Finding{managedConfigFinding("opencode.jsonc", `{"model":"sonnet"}`)}, ApplyOptions{
+				Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
+				HoldComparison: hold,
+			})
+
+			if results[0].Outcome != tc.outcome || !strings.Contains(results[0].Note, tc.note) {
+				t.Fatalf(
+					"outcome = %q note=%q; want %q naming %q",
+					results[0].Outcome,
+					results[0].Note,
+					tc.outcome,
+					tc.note,
+				)
+			}
+			if _, err := os.Stat(destination); (err == nil) != (tc.outcome == OutcomeApplied) {
+				t.Errorf("destination written = %v; want %v", err == nil, tc.outcome == OutcomeApplied)
+			}
+			if tc.outcome == OutcomeApplied && !writtenWhenReleased {
+				t.Error("the comparison was released before the write ran")
+			}
+		})
+	}
+}
+
+// TestApplyHoldsNoComparisonForAFindingWithoutManagedConfig pins that only a
+// managed-config write depends on the comparison.
+func TestApplyHoldsNoComparisonForAFindingWithoutManagedConfig(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ui, _ := interactiveUI()
+	finding := Finding{
+		Evidence: Evidence{Summary: "the session narrowed the profile"},
+		Writes:   []Write{{Scope: ScopePerSlugUser, ConfigKey: "network.profile", ConfigValue: "none"}},
+	}
+
+	results := Apply([]Finding{finding}, ApplyOptions{
+		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun, SetByFlag: func(string) bool { return false },
+		HoldComparison: func() (func(), error) { return nil, ErrComparisonChanged },
+	})
+
+	if results[0].Outcome != OutcomeApplied {
+		t.Fatalf("outcome = %q (%s) note=%q; want applied", results[0].Outcome, results[0].Err, results[0].Note)
+	}
+}
+
+// writeAt writes content at the path a test is given, creating its directory.
+func writeAt(content string) func(t *testing.T, path string) {
+	return func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestApplyManagedConfigDoesNotTreatAgentConfigAsLauncherConfig(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
@@ -1504,7 +1758,7 @@ func TestApplyNonStringProjectWriteKeepsTheApproval(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			unsetKeyEnvironment(t, tc.key)
 			cp := configpaths.Get()
-			testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", "agent: opencode\n")
+			testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", "agent: opencode2\n")
 			approveProjectLayer(t, cp)
 
 			ui, _ := interactiveUI()
@@ -3359,7 +3613,7 @@ func TestApplyRefusesAMoveThatActivatesACustomPlaceholder(t *testing.T) {
 			projectSecret := filepath.Join(cp.ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml")
 			testutil.WriteFile(t, cp.ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml",
 				"OPENAI_API_KEY:\n  value: sk-project\n  host: api.openai.com\n  placeholder: msb-custom\n")
-			agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+			agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
 			require.NoError(t, os.MkdirAll(agentDir, 0o750))
 			testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"note":"`+tc.reference+`"}`)
 
@@ -3455,7 +3709,7 @@ func TestApplyAllowsAMoveWithADefaultPlaceholder(t *testing.T) {
 	cp := configpaths.Get()
 	testutil.WriteFile(t, cp.ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml",
 		"OPENAI_API_KEY:\n  value: sk-project\n  host: api.openai.com\n")
-	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
 	require.NoError(t, os.MkdirAll(agentDir, 0o750))
 	testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"note":"${OPENAI_API_KEY}"}`)
 
@@ -3480,7 +3734,7 @@ func TestApplyAllowsAMoveWithADefaultPlaceholder(t *testing.T) {
 func TestPlaceholderReferencesWalksALinkCycleOnce(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
-	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
 	require.NoError(t, os.MkdirAll(filepath.Join(agentDir, "nested"), 0o750))
 	require.NoError(t, os.Symlink(agentDir, filepath.Join(agentDir, "nested", "loop")))
 	testutil.WriteFile(t, agentDir, "nested.jsonc", `{"note":"msb-custom"}`)
@@ -3496,7 +3750,7 @@ func TestPlaceholderReferencesWalksALinkCycleOnce(t *testing.T) {
 func TestPlaceholderReferencesDoesNotOpenAFifo(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
-	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
 	require.NoError(t, os.MkdirAll(agentDir, 0o750))
 	require.NoError(t, unix.Mkfifo(filepath.Join(agentDir, "a-pipe"), 0o600))
 
@@ -3526,7 +3780,7 @@ func TestPlaceholderReferencesDoesNotOpenAFifo(t *testing.T) {
 func TestPlaceholderReferencesFollowsAFileSymlink(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
-	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
 	require.NoError(t, os.MkdirAll(agentDir, 0o750))
 	target := filepath.Join(t.TempDir(), "config.jsonc")
 	testutil.WritePath(t, target, `{"note":"msb-custom"}`)
@@ -3543,7 +3797,7 @@ func TestPlaceholderReferencesFollowsAFileSymlink(t *testing.T) {
 func TestPlaceholderReferencesSkipsProseAndSecretFiles(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
-	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode")
+	agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
 	require.NoError(t, os.MkdirAll(agentDir, 0o750))
 	testutil.WriteFile(t, agentDir, "AGENTS.md", "Use msb-custom here.")
 	if found, err := placeholderReferences(

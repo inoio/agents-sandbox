@@ -35,7 +35,7 @@ func TestConfigCommandsWorkOutsideWorktree(t *testing.T) {
 	t.Chdir(outside)
 
 	t.Run("config agent reads the repo-slug user config", func(t *testing.T) {
-		cmd, ui := setupCommandFixtures(t, cmdConfig, cmdAgent, "opencode")
+		cmd, ui := setupCommandFixtures(t, cmdConfig, cmdAgent, "opencode2")
 		// A value present only in the repo-slug layer proves the resolver used
 		// the repo slug: the checkout-slug layer is empty, so a checkout-keyed
 		// resolver would report the default (true) instead.

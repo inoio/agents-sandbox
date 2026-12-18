@@ -45,6 +45,9 @@ type Evidence struct {
 	Succeeded    bool
 	Channel      string   // "readback" | "proxy"
 	HeaderFields []string // credential-bearing header names, never values
+	// Digest tells apart evidence the summary cannot: a digest of what the
+	// finding writes, so a decline holds only for the same write.
+	Digest string
 }
 
 // canonicalEvidence is the ordering-stable rendering Evidence is hashed over.
@@ -58,6 +61,9 @@ type canonicalEvidence struct {
 	Succeeded    bool     `json:"succeeded"`
 	Channel      string   `json:"channel"`
 	HeaderFields []string `json:"headerFields"`
+	// Digest is omitted when empty, so evidence without one keeps the hash
+	// it had before the field existed.
+	Digest string `json:"digest,omitempty"`
 }
 
 // hash returns a stable sha256 hex digest of the evidence alone. It is
@@ -72,6 +78,7 @@ func (e Evidence) hash() string {
 		Succeeded:    e.Succeeded,
 		Channel:      e.Channel,
 		HeaderFields: sortedCopy(e.HeaderFields),
+		Digest:       e.Digest,
 	}
 	// Evidence holds only strings, numbers, and bools, so its canonical
 	// rendering cannot fail to marshal.
@@ -157,6 +164,22 @@ type ManagedConfigWrite struct {
 	// resolves to — the dependency the write rests on, not the proposal that
 	// named it. Empty for a credential-free file.
 	RequiresEnvVars []string
+	// Replaces is the digest of the destination file Content was derived from,
+	// ManagedConfigAbsent when it was derived from no file, or empty when
+	// Content replaces whatever is there. The applier refuses a destination
+	// that no longer matches, so a write never discards a change made meanwhile.
+	Replaces string
+}
+
+// ManagedConfigAbsent is ManagedConfigWrite.Replaces for a destination that
+// did not exist.
+const ManagedConfigAbsent = "absent"
+
+// managedConfigDigest is the ManagedConfigWrite.Replaces of a destination
+// holding content.
+func managedConfigDigest(content []byte) string {
+	digest := sha256.Sum256(content)
+	return hex.EncodeToString(digest[:])
 }
 
 // HomeFileWrite provisions one file into the VM home from the scope: the

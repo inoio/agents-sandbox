@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -185,16 +184,16 @@ func TestStartNotifyWatcherUsesSpec(t *testing.T) {
 }
 
 func TestBuildAttachCommand(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	got := buildAttachCommand(agent.Resolve(a), "/workspace", []string{"foo"})
-	if !strings.Contains(got, "opencode attach") {
-		t.Errorf("expected 'opencode attach' in command, got %q", got)
+	if !strings.Contains(got, "opencode2 --server") {
+		t.Errorf("expected 'opencode2 --server' in command, got %q", got)
 	}
 	if !strings.Contains(got, "http://127.0.0.1:4096") {
 		t.Errorf("expected daemon URL in command, got %q", got)
 	}
-	if !strings.Contains(got, "--dir '/workspace'") {
-		t.Errorf("expected --dir '/workspace' in command, got %q", got)
+	if !strings.Contains(got, "'/workspace'") {
+		t.Errorf("expected positional '/workspace' in command, got %q", got)
 	}
 	if strings.Contains(got, "--auto") {
 		t.Errorf("did not expect --auto flag (removed by human), got %q", got)
@@ -205,25 +204,25 @@ func TestBuildAttachCommand(t *testing.T) {
 }
 
 func TestBuildAttachCommandWorktreeTarget(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	got := buildAttachCommand(agent.Resolve(a), "/home/dev/.local/share/opencode/worktree/abc/feat", nil)
-	if !strings.Contains(got, "--dir '/home/dev/.local/share/opencode/worktree/abc/feat'") {
+	if !strings.Contains(got, "'/home/dev/.local/share/opencode/worktree/abc/feat'") {
 		t.Errorf("expected worktree dir in command, got %q", got)
 	}
 }
 
 func TestBuildAttachCommandQuotesTargetWithSpaces(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	got := buildAttachCommand(agent.Resolve(a), "/workspace/my notes", nil)
-	if !strings.Contains(got, "--dir '/workspace/my notes'") {
+	if !strings.Contains(got, "'/workspace/my notes'") {
 		t.Errorf("expected the quoted target to keep the space, got %q", got)
 	}
 }
 
 func TestBuildAttachCommandOpencode(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	got := buildAttachCommand(agent.Resolve(a), "/workspace/x", nil)
-	want := "opencode attach http://127.0.0.1:4096 --dir '/workspace/x'"
+	want := "opencode2 --server http://127.0.0.1:4096 '/workspace/x'"
 	if got != want {
 		t.Errorf("attach = %q, want %q", got, want)
 	}
@@ -240,9 +239,9 @@ func TestBuildAttachCommandNoAttachRunner(t *testing.T) {
 // stop paths: Ctrl-D when an interactive stdin is watched for EOF, Ctrl-C when
 // it is not (the message must not promise a key that cannot work).
 func TestServeOnlyMessagePinsStopHint(t *testing.T) {
-	opencode, _ := agent.Lookup("opencode")
+	opencode, _ := agent.Lookup("opencode2")
 	resolved := agent.Resolve(opencode)
-	const auth = "Optional: set OPENCODE_SERVER_PASSWORD (and OPENCODE_SERVER_USERNAME) to protect the server with basic auth.\n"
+	const auth = "The server requires basic auth: connect as user \"opencode\" with password \"opencode\" (baked into the image).\n"
 	tests := []struct {
 		name         string
 		stdinWatched bool
@@ -272,7 +271,7 @@ func TestServeOnlyMessagePinsStopHint(t *testing.T) {
 // running VM has no reachable serve binding, the message must state the agent
 // server is unreachable and must not hand out a URL the VM cannot serve.
 func TestServeOnlyMessageDefersChangedPort(t *testing.T) {
-	opencode, _ := agent.Lookup("opencode")
+	opencode, _ := agent.Lookup("opencode2")
 	want := "The agent server is not reachable from the host: the running VM has no serve binding to keep.\n\n" +
 		"Stop the attached clients and re-run to recreate the VM, then connect a client again."
 	msg := serveOnlyMessage(agent.Resolve(opencode), "4096", true, true)
@@ -326,7 +325,7 @@ func TestRunServeOnlyBlocksUntilCancel(t *testing.T) {
 }
 
 func TestRunServeOnlyClientLeaseFailureWarns(t *testing.T) {
-	key := state.Key{Slug: "serveonlyleasefail", Agent: "opencode"}
+	key := state.Key{Slug: "serveonlyleasefail", Agent: "opencode2"}
 	blockClientLease(t, key.Slug)
 	ui := &termiotest.Mock{}
 	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{})
@@ -340,7 +339,7 @@ func TestRunServeOnlyClientLeaseFailureWarns(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true, ReapPolicy: options.NewReapPolicy(true, 5)}), options.ModeRun, ui)
+		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true}), options.ModeRun, ui)
 	}()
 	cancel()
 
@@ -405,7 +404,7 @@ func TestRunAttachEmitsTerminalResetAfterAbnormalEnd(t *testing.T) {
 	ui, written := newTerminalStdoutUI(t)
 	sb := &msbtest.MockSandbox{AttachCode: -1}
 
-	release, err := state.AcquireClientLease(state.Key{Slug: "resetattach", Agent: "opencode"})
+	release, err := state.AcquireClientLease(state.Key{Slug: "resetattach", Agent: "opencode2"})
 	if err != nil {
 		t.Fatalf("state.AcquireClientLease: %v", err)
 	}
@@ -413,13 +412,13 @@ func TestRunAttachEmitsTerminalResetAfterAbnormalEnd(t *testing.T) {
 
 	_ = runAttach(
 		context.Background(),
-		state.Key{Slug: "resetattach", Agent: "opencode"},
+		state.Key{Slug: "resetattach", Agent: "opencode2"},
 		sb,
 		"/workspace/sub",
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	if got := written(); !strings.Contains(got, termio.TerminalResetSequence) {
@@ -438,12 +437,12 @@ func TestRunAttachSkipsTerminalResetAfterCleanExit(t *testing.T) {
 
 	if err := runAttach(
 		context.Background(),
-		state.Key{Slug: "resetclean", Agent: "opencode"},
+		state.Key{Slug: "resetclean", Agent: "opencode2"},
 		sb,
 		"/workspace",
 		"",
 		ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	); err != nil {
 		t.Fatalf("runAttach failed: %v", err)
@@ -464,13 +463,13 @@ func TestRunAttachSkipsTerminalResetForNonTerminal(t *testing.T) {
 
 	_ = runAttach(
 		context.Background(),
-		state.Key{Slug: "resetpipe", Agent: "opencode"},
+		state.Key{Slug: "resetpipe", Agent: "opencode2"},
 		sb,
 		"/workspace/sub",
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	if got := ui.StdOutBuffer.String(); got != "" {
@@ -485,7 +484,7 @@ func TestRunAttachSkipsTerminalResetForNonTerminal(t *testing.T) {
 // directory remains, which is what the assertion observes.
 func TestRunUsesSessionKeyForLease(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	key := state.Key{Slug: "sessionkeyslug", Agent: "opencode"}
+	key := state.Key{Slug: "sessionkeyslug", Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{AttachCode: 0, Name_: "test-vm"}
 	sb.ShellOut = map[string]msb.ShellResult{
@@ -504,7 +503,7 @@ func TestRunUsesSessionKeyForLease(t *testing.T) {
 
 	if err := Run(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{Agent: "opencode", ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		options.ModeRun,
 		ui,
 	); err != nil {
@@ -519,7 +518,7 @@ func TestRunUsesSessionKeyForLease(t *testing.T) {
 	if ambientSlug == key.Slug {
 		t.Fatalf("fixture session slug %q must differ from the ambient slug", key.Slug)
 	}
-	ambientKeyDir := filepath.Join(state.KeyDir(state.Key{Slug: ambientSlug, Agent: "opencode"}), "clients")
+	ambientKeyDir := filepath.Join(state.KeyDir(state.Key{Slug: ambientSlug, Agent: "opencode2"}), "clients")
 	if _, statErr := os.Stat(ambientKeyDir); statErr == nil {
 		t.Errorf("client lease landed under the ambient checkout slug %q; Run re-resolved identity", ambientSlug)
 	}
@@ -531,7 +530,7 @@ func TestRunUsesSessionKeyForLease(t *testing.T) {
 // teardown.
 func TestRunLearnStartsChannelBeforePrepareAndBaselinesBeforeAttach(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	key := state.Key{Slug: "learnslug", Agent: "opencode"}
+	key := state.Key{Slug: "learnslug", Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{AttachCode: 0, Name_: "test-vm"}
 	sb.ShellOut = map[string]msb.ShellResult{
@@ -576,7 +575,7 @@ func TestRunLearnStartsChannelBeforePrepareAndBaselinesBeforeAttach(t *testing.T
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode", ReapPolicy: options.NewReapPolicy(true, 5)},
+			options.RunOptions{Learn: true, Agent: "opencode2"},
 		),
 		options.ModeRun,
 		ui,
@@ -591,6 +590,92 @@ func TestRunLearnStartsChannelBeforePrepareAndBaselinesBeforeAttach(t *testing.T
 	}
 	if want := []msb.SecretEntry{secret}; !reflect.DeepEqual(fakeLearn.secrets, want) {
 		t.Errorf("learn credentials = %+v, want %+v", fakeLearn.secrets, want)
+	}
+}
+
+// TestRunRecordsTheManagedBaselineBeforeAttach pins the strict write-back's
+// baseline wiring: with the strict transfer on, a run of an agent with a
+// reviewed policy records the files it provisioned right after the session
+// baseline, before the agent attaches.
+func TestRunRecordsTheManagedBaselineBeforeAttach(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "learnslug", Agent: "opencode2"}
+	launcherFiles := map[string][]byte{"/home/dev/.config/opencode/opencode.jsonc": []byte(`{"share":"manual"}`)}
+	var events []string
+	origPrepare := prepareSandbox
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
+		events = append(events, "prepare")
+		return &fakePrepared{
+			sb:              learnRunSandbox(),
+			target:          "/workspace",
+			key:             key,
+			launcherFiles:   launcherFiles,
+			homeProvisioned: true,
+		}, nil
+	}
+	t.Cleanup(func() { prepareSandbox = origPrepare })
+	fakeLearn := &fakeLearnRun{events: &events}
+	origBegin := learnBegin
+	learnBegin = func(network.Policy) (learnSession, error) { return fakeLearn, nil }
+	t.Cleanup(func() { learnBegin = origBegin })
+
+	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
+		Learn: true, Agent: "opencode2", StrictConfigTransferEnabled: true,
+	}), options.ModeRun, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	want := []string{"prepare", "baseline", "managed-baseline", "finish", "stop"}
+	if !slices.Equal(events, want) {
+		t.Errorf("learn event order = %v, want %v", events, want)
+	}
+	if !reflect.DeepEqual(fakeLearn.managedBaseline, launcherFiles) {
+		t.Errorf("managed baseline = %q, want the launcher's home files %q", fakeLearn.managedBaseline, launcherFiles)
+	}
+	if fakeLearn.baselineGeneration != 7 {
+		t.Errorf("baseline generation = %d, want the prepared session's 7", fakeLearn.baselineGeneration)
+	}
+	if !fakeLearn.finishInput.StrictTransfer {
+		t.Error("the after-run did not get the strict transfer switch")
+	}
+}
+
+func TestRecordManagedBaselineOnlyUnderTheStrictTransferWithAPolicy(t *testing.T) {
+	for name, tc := range map[string]struct {
+		agent  string
+		strict bool
+		want   bool
+	}{
+		"strict with a policy":   {agent: "opencode2", strict: true, want: true},
+		"strict off":             {agent: "opencode2", strict: false, want: false},
+		"agent without a policy": {agent: "claude", strict: true, want: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeLearn := &fakeLearnRun{}
+			ui := &termiotest.Mock{}
+
+			recordManagedBaseline(fakeLearn, state.Key{Slug: "s", Agent: tc.agent}, &fakePrepared{},
+				tc.strict, ui)
+
+			if recorded := fakeLearn.recordedBaseline; recorded != tc.want {
+				t.Errorf("recorded = %v, want %v", recorded, tc.want)
+			}
+			if len(ui.WarnCalls) != 0 {
+				t.Errorf("warnings = %v, want none", ui.WarnCalls)
+			}
+		})
+	}
+}
+
+func TestRecordManagedBaselineWarnsWhenRecordingFails(t *testing.T) {
+	fakeLearn := &fakeLearnRun{managedBaselineErr: errors.New("disk full")}
+	ui := &termiotest.Mock{}
+
+	recordManagedBaseline(fakeLearn, state.Key{Slug: "s", Agent: "opencode2"}, &fakePrepared{}, true, ui)
+
+	if !warnContains(ui, "recording the managed config baseline failed: disk full") {
+		t.Errorf("warnings = %v, want the recording failure", ui.WarnCalls)
 	}
 }
 
@@ -664,7 +749,7 @@ func TestRunLearnBeginFailureFallsBackToPassive(t *testing.T) {
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode", ReapPolicy: options.NewReapPolicy(true, 5)},
+			options.RunOptions{Learn: true, Agent: "opencode2"},
 		),
 		options.ModeSkipVM,
 		ui,
@@ -681,7 +766,7 @@ func TestRunLearnBeginFailureFallsBackToPassive(t *testing.T) {
 // warning; the run still attaches.
 func TestRunLearnBaselineFailureWarns(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	key := state.Key{Slug: "learnbaseline", Agent: "opencode"}
+	key := state.Key{Slug: "learnbaseline", Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 	fake := &fakeLearnRun{baselineErr: errors.New("baseline boom")}
 
@@ -699,7 +784,7 @@ func TestRunLearnBaselineFailureWarns(t *testing.T) {
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode", ReapPolicy: options.NewReapPolicy(true, 5)},
+			options.RunOptions{Learn: true, Agent: "opencode2"},
 		),
 		options.ModeRun,
 		ui,
@@ -718,7 +803,7 @@ func TestRunLearnBaselineFailureWarns(t *testing.T) {
 // attach's result is still returned.
 func TestRunLearnFinishFailureWarns(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	key := state.Key{Slug: "learnfinisherr", Agent: "opencode"}
+	key := state.Key{Slug: "learnfinisherr", Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 	fake := &fakeLearnRun{finishErr: errors.New("finish boom")}
 
@@ -736,7 +821,7 @@ func TestRunLearnFinishFailureWarns(t *testing.T) {
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode", ReapPolicy: options.NewReapPolicy(true, 5)},
+			options.RunOptions{Learn: true, Agent: "opencode2"},
 		),
 		options.ModeRun,
 		ui,
@@ -752,7 +837,7 @@ func TestRunLearnFinishFailureWarns(t *testing.T) {
 // captured home volume, the session key, and the pre-overlay base policy.
 func TestRunLearnFinishReceivesCapturedHomeAndBase(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	key := state.Key{Slug: "learnfinishin", Agent: "opencode"}
+	key := state.Key{Slug: "learnfinishin", Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 	fake := &fakeLearnRun{}
 	base := network.Policy{Profiles: []network.Profile{network.ProfileNone}}
@@ -772,10 +857,9 @@ func TestRunLearnFinishReceivesCapturedHomeAndBase(t *testing.T) {
 		resolvedRunOptions(
 			t,
 			options.RunOptions{
-				Learn:      true,
-				Agent:      "opencode",
-				Network:    base,
-				ReapPolicy: options.NewReapPolicy(true, 5),
+				Learn:   true,
+				Agent:   "opencode2",
+				Network: base,
 			},
 		),
 		options.ModeRun,
@@ -792,8 +876,8 @@ func TestRunLearnFinishReceivesCapturedHomeAndBase(t *testing.T) {
 	if fake.finishInput.Key != key {
 		t.Errorf("FinishInput.Key = %+v, want %+v", fake.finishInput.Key, key)
 	}
-	if fake.finishInput.Agent != "opencode" {
-		t.Errorf("FinishInput.Agent = %q, want opencode", fake.finishInput.Agent)
+	if fake.finishInput.Agent != "opencode2" {
+		t.Errorf("FinishInput.Agent = %q, want opencode2", fake.finishInput.Agent)
 	}
 	if fake.finishInput.Base.Fingerprint() != base.Fingerprint() {
 		t.Errorf("FinishInput.Base = %q, want the pre-overlay base", fake.finishInput.Base.Fingerprint())
@@ -804,7 +888,7 @@ func TestRunLearnFinishReceivesCapturedHomeAndBase(t *testing.T) {
 // the interactive after-run but leaves its observation available to config learn.
 func TestRunLearnPreservesTheCaptureOnCancelledContext(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	key := state.Key{Slug: "learncancel", Agent: "opencode"}
+	key := state.Key{Slug: "learncancel", Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 	fake := &fakeLearnRun{}
 
@@ -824,7 +908,7 @@ func TestRunLearnPreservesTheCaptureOnCancelledContext(t *testing.T) {
 		ctx,
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode", ReapPolicy: options.NewReapPolicy(true, 5)},
+			options.RunOptions{Learn: true, Agent: "opencode2"},
 		),
 		options.ModeRun,
 		ui,
@@ -842,28 +926,8 @@ func TestRunLearnPreservesTheCaptureOnCancelledContext(t *testing.T) {
 	}
 }
 
-// busySessionSandbox never quiesces: its session-status poll answers busy,
-// after running onPoll.
-type busySessionSandbox struct {
-	*msbtest.MockSandbox
-
-	onPoll func()
-}
-
-func (s *busySessionSandbox) Shell(
-	ctx context.Context,
-	command string,
-	req msb.ExecRequest,
-) (msb.ShellResult, error) {
-	if strings.HasSuffix(command, "/session/status") {
-		s.onPoll()
-		return msbtest.NewTestResult(true, 0, `{"s1":{"type":"busy"}}`, "", nil), nil
-	}
-	return s.MockSandbox.Shell(ctx, command, req)
-}
-
 // runLearnWith drives a learn run over sb and fake.
-func runLearnWith(t *testing.T, sb msb.Sandbox, fake *fakeLearnRun, ui termio.UI, policy options.ReapPolicy) error {
+func runLearnWith(t *testing.T, sb msb.Sandbox, fake *fakeLearnRun, ui termio.UI) error {
 	t.Helper()
 	origBegin := learnBegin
 	learnBegin = func(network.Policy) (learnSession, error) { return fake, nil }
@@ -872,52 +936,22 @@ func runLearnWith(t *testing.T, sb msb.Sandbox, fake *fakeLearnRun, ui termio.UI
 	// whole run, which takes many times longer on a loaded host.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	return runWith(ctx, t, sb, ui, options.RunOptions{Learn: true, ReapPolicy: policy})
+	return runWith(ctx, t, sb, ui, options.RunOptions{Learn: true})
 }
 
 // runWith drives Run over sb for a seeded opencode session.
 func runWith(ctx context.Context, t *testing.T, sb msb.Sandbox, ui termio.UI, opts options.RunOptions) error {
 	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
-	key := state.Key{Slug: "interrupted", Agent: "opencode"}
+	key := state.Key{Slug: "interrupted", Agent: "opencode2"}
 	seedSessionHomeState(t, key)
 	origPrepare := prepareSandbox
 	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
 		return &fakePrepared{sb: sb, target: "/workspace", key: key}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = origPrepare })
-	opts.Agent = "opencode"
+	opts.Agent = "opencode2"
 	return Run(ctx, resolvedRunOptions(t, opts), options.ModeRun, ui)
-}
-
-// TestRunLearnInterruptEndsTheReapWaitAndStillFinishes pins that Ctrl-C while a
-// learn run waits for busy sessions ends the wait, not the launcher, so the
-// after-run still saves the capture.
-func TestRunLearnInterruptEndsTheReapWaitAndStillFinishes(t *testing.T) {
-	interrupt := surviveInterrupts(t)
-	ui := &termiotest.Mock{}
-	fake := &fakeLearnRun{}
-	var once sync.Once
-	sb := &busySessionSandbox{MockSandbox: learnRunSandbox(), onPoll: func() { once.Do(interrupt) }}
-
-	if err := runLearnWith(t, sb, fake, ui, options.NewReapPolicy(false, 5)); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	if !fake.finished || fake.preserved {
-		t.Errorf("finished = %v, preserved = %v, want only the after-run", fake.finished, fake.preserved)
-	}
-	if !warnContains(ui, interruptNotice) {
-		t.Errorf("warnings = %q, want the interrupt notice", ui.WarnCalls)
-	}
-	if warnContains(ui, "reap failed") {
-		t.Errorf("warnings = %q, want no reap failure for a requested end", ui.WarnCalls)
-	}
-	if !slices.ContainsFunc(ui.VerboseCalls, func(message string) bool {
-		return strings.Contains(message, "reap cut short by an interrupt: context canceled")
-	}) {
-		t.Errorf("verbose = %q, want the cut-short reap", ui.VerboseCalls)
-	}
 }
 
 // TestRunLearnHoldsInterruptsUntilTheExitPrompt pins the end of the guarded
@@ -925,7 +959,6 @@ func TestRunLearnInterruptEndsTheReapWaitAndStillFinishes(t *testing.T) {
 // exit prompt is not.
 func TestRunLearnHoldsInterruptsUntilTheExitPrompt(t *testing.T) {
 	interrupt := surviveInterrupts(t)
-	policy := options.NewReapPolicy(true, 5)
 	t.Run("while the capture is saved", func(t *testing.T) {
 		ui := newNoticeUI()
 		noticed := false
@@ -933,7 +966,7 @@ func TestRunLearnHoldsInterruptsUntilTheExitPrompt(t *testing.T) {
 			interrupt()
 			noticed = ui.noticedWithin(absorbWait)
 		}}
-		if err := runLearnWith(t, learnRunSandbox(), fake, ui, policy); err != nil {
+		if err := runLearnWith(t, learnRunSandbox(), fake, ui); err != nil {
 			t.Fatalf("Run: %v", err)
 		}
 		if !fake.finished {
@@ -951,7 +984,7 @@ func TestRunLearnHoldsInterruptsUntilTheExitPrompt(t *testing.T) {
 			interrupt()
 			noticed = ui.noticedWithin(ignoreWait)
 		}}
-		if err := runLearnWith(t, learnRunSandbox(), fake, ui, policy); err != nil {
+		if err := runLearnWith(t, learnRunSandbox(), fake, ui); err != nil {
 			t.Fatalf("Run: %v", err)
 		}
 		if !fake.finished {
@@ -969,7 +1002,7 @@ func TestRunLearnReleasesTheInterruptsAtItsEnd(t *testing.T) {
 	interrupt := surviveInterrupts(t)
 	ui := newNoticeUI()
 	fake := &fakeLearnRun{finishErr: errors.New("save boom")}
-	if err := runLearnWith(t, learnRunSandbox(), fake, ui, options.NewReapPolicy(true, 5)); err != nil {
+	if err := runLearnWith(t, learnRunSandbox(), fake, ui); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	interrupt()
@@ -999,7 +1032,7 @@ func TestRunLearnRaiseOffersKeepTheDefaultInterrupt(t *testing.T) {
 	sb.MetricsResult = &msb.Metrics{MemoryBytes: 1024 << 20, MemoryLimitBytes: 4096 << 20}
 	sb.ExecOut[diskProbeKey()] = msbtest.NewTestResult(true, 0, dfFullTmp, "", nil)
 
-	_ = runLearnWith(t, sb, &fakeLearnRun{}, ui, options.NewReapPolicy(true, 5))
+	_ = runLearnWith(t, sb, &fakeLearnRun{}, ui)
 
 	if offers != 2 {
 		t.Errorf("%d offers, want the memory and the disk offer", offers)
@@ -1042,39 +1075,12 @@ func TestRunLearnInterruptLeavesThePostAttachProbesAlone(t *testing.T) {
 		}
 	}}
 
-	if err := runLearnWith(t, sb, &fakeLearnRun{}, ui, options.NewReapPolicy(true, 5)); err != nil {
+	if err := runLearnWith(t, sb, &fakeLearnRun{}, ui); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
 	if !probed {
 		t.Error("the disk probe did not run")
-	}
-}
-
-// TestRunWithoutLearnHoldsNoInterrupt pins that an ordinary run keeps the
-// default Ctrl-C behavior after the attach.
-func TestRunWithoutLearnHoldsNoInterrupt(t *testing.T) {
-	interrupt := surviveInterrupts(t)
-	ui := newNoticeUI()
-	polls := 0
-	sb := &busySessionSandbox{MockSandbox: learnRunSandbox()}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	sb.onPoll = func() {
-		if polls++; polls == 1 {
-			interrupt()
-			return
-		}
-		cancel()
-	}
-
-	_ = runWith(ctx, t, sb, ui, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)})
-
-	if polls < 2 || ui.noticedWithin(ignoreWait) {
-		t.Errorf("polls = %d, warnings = %q, want the wait to go on without a notice", polls, ui.WarnCalls)
-	}
-	if !warnContains(ui.Mock, "reap failed") {
-		t.Errorf("warnings = %q, want the reap failure of a cancelled run", ui.WarnCalls)
 	}
 }
 
@@ -1101,7 +1107,7 @@ func TestFinishLearnAfterRunWarnsWhenPreservingTheCaptureFails(t *testing.T) {
 // returned while a successful after-run still runs.
 func TestRunLearnReturnsAttachErrorAfterFinish(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	key := state.Key{Slug: "learnattacherr", Agent: "opencode"}
+	key := state.Key{Slug: "learnattacherr", Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 	fake := &fakeLearnRun{}
 
@@ -1123,7 +1129,7 @@ func TestRunLearnReturnsAttachErrorAfterFinish(t *testing.T) {
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode", ReapPolicy: options.NewReapPolicy(true, 5)},
+			options.RunOptions{Learn: true, Agent: "opencode2"},
 		),
 		options.ModeRun,
 		ui,
@@ -1151,7 +1157,7 @@ func TestRunServeOnlyReturnsDeadlineExceeded(t *testing.T) {
 
 	err := Run(
 		ctx,
-		resolvedRunOptions(t, options.RunOptions{ServeOnly: true, ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{ServeOnly: true}),
 		options.ModeRun,
 		ui,
 	)
@@ -1342,7 +1348,7 @@ func TestRunServeOnlyPath(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true, ReapPolicy: options.NewReapPolicy(true, 5)}), options.ModeRun, ui)
+		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true}), options.ModeRun, ui)
 	}()
 	cancel()
 	var err error
@@ -1376,7 +1382,7 @@ func TestRunServeOnlyUsesSessionServeHostPort(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true, ReapPolicy: options.NewReapPolicy(true, 5)}), options.ModeRun, ui)
+		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true}), options.ModeRun, ui)
 	}()
 	cancel()
 	select {
@@ -1426,10 +1432,9 @@ func TestRunServeOnlyMessageReflectsStdinWatch(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{
-					Agent:                 "opencode",
+					Agent:                 "opencode2",
 					ServeOnly:             true,
 					ServeOnlyStdinWatched: tc.stdinWatched,
-					ReapPolicy:            options.NewReapPolicy(true, 5),
 				}), options.ModeRun, ui)
 			}()
 			cancel()
@@ -1465,7 +1470,7 @@ func TestRunServeOnlyDefersChangedPort(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true, ReapPolicy: options.NewReapPolicy(true, 5)}), options.ModeRun, ui)
+		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true}), options.ModeRun, ui)
 	}()
 	cancel()
 	select {
@@ -1533,7 +1538,7 @@ func TestRunServeOnlyDeferredReturnsCleanly(t *testing.T) {
 	go func() {
 		done <- Run(
 			context.Background(),
-			resolvedRunOptions(t, options.RunOptions{Agent: "opencode", ServeOnly: true, ReapPolicy: options.NewReapPolicy(false, 5)}),
+			resolvedRunOptions(t, options.RunOptions{Agent: "opencode2", ServeOnly: true}),
 			options.ModeRun,
 			ui,
 		)
@@ -1608,7 +1613,7 @@ func TestShellAttachEmitsTerminalReset(t *testing.T) {
 
 	err := Shell(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		options.ModeRun,
 		ui,
 	)
@@ -1618,53 +1623,6 @@ func TestShellAttachEmitsTerminalReset(t *testing.T) {
 	}
 	if got := written(); !strings.Contains(got, termio.TerminalResetSequence) {
 		t.Fatalf("terminal received %q, want the terminal reset sequence", got)
-	}
-}
-
-func TestRunServeOnlyReapFailureWarns(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	ui := &termiotest.Mock{}
-	sb := &msbtest.MockSandbox{Name_: "test-vm"}
-	sb.ShellErr = errors.New("shell failed")
-	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: sb, key: state.Key{Slug: "serveonlyreapfail", Agent: "opencode"}}, nil
-	}
-	defer func() { prepareSandbox = orig }()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{
-			Agent:      "opencode",
-			ServeOnly:  true,
-			ReapPolicy: options.NewReapPolicy(false, 5),
-		}), options.ModeRun, ui)
-	}()
-	cancel()
-	var err error
-	select {
-	case err = <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Run serve-only did not return after cancel")
-	}
-	if err == nil {
-		t.Fatal("expected ExitError from serve-only path")
-	}
-	var exitErr *sandbox.ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != 0 {
-		t.Errorf("err = %v, want ExitError code 0", err)
-	}
-	found := false
-	for _, w := range ui.WarnCalls {
-		if strings.Contains(w, "reap failed") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("expected reap warning, got %v", ui.WarnCalls)
 	}
 }
 
@@ -1683,7 +1641,7 @@ func TestRunServeOnlyWarnsAboutContainersAfterCancel(t *testing.T) {
 	})}
 	orig := prepareSandbox
 	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: sb, key: state.Key{Slug: "warncontainers", Agent: "opencode"}}, nil
+		return &fakePrepared{sb: sb, key: state.Key{Slug: "warncontainers", Agent: "opencode2"}}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
@@ -1692,9 +1650,8 @@ func TestRunServeOnlyWarnsAboutContainersAfterCancel(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{
-			Agent:      "opencode",
-			ServeOnly:  true,
-			ReapPolicy: options.ReapPolicy{AutoStopOnActiveSessions: true},
+			Agent:     "opencode2",
+			ServeOnly: true,
 		}), options.ModeRun, ui)
 	}()
 	cancel()
@@ -1731,15 +1688,18 @@ func TestRunNormalCallsRunAttach(t *testing.T) {
 	var gotSkipVM bool
 	prepareSandbox = func(_ context.Context, _ options.RunOptions, skipVM bool, _ termio.UI) (preparedSandbox, error) {
 		gotSkipVM = skipVM
-		return &fakePrepared{sb: sb, target: "/workspace", key: state.Key{Slug: "normalattach", Agent: "opencode"}}, nil
+		return &fakePrepared{
+			sb:     sb,
+			target: "/workspace",
+			key:    state.Key{Slug: "normalattach", Agent: "opencode2"},
+		}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
 	trace := &lifecycle.Trace{}
 	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		Agent:      "opencode",
-		ReapPolicy: options.NewReapPolicy(true, 5),
-		Trace:      trace,
+		Agent: "opencode2",
+		Trace: trace,
 	}), options.ModeRun, ui)
 	if err != nil {
 		t.Fatalf("Run normal: %v", err)
@@ -1752,7 +1712,7 @@ func TestRunNormalCallsRunAttach(t *testing.T) {
 	}
 	found := false
 	for _, v := range ui.VerboseCalls {
-		if strings.Contains(v, "opencode attach") {
+		if strings.Contains(v, "opencode2 --server") {
 			found = true
 			break
 		}
@@ -1816,7 +1776,6 @@ func TestRunPrintsTheHostResumeCommand(t *testing.T) {
 			_ = Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
 				Agent:         tc.agent,
 				RelaunchFlags: tc.relaunch,
-				ReapPolicy:    options.NewReapPolicy(false, 5),
 			}), options.ModeRun, ui)
 
 			var hints []string
@@ -1856,7 +1815,6 @@ func TestRunStartsNotifyWatcher(t *testing.T) {
 	}
 
 	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		ReapPolicy: options.NewReapPolicy(true, 5),
 		Notify: notify.Config{
 			Desktop: true, Audio: notify.AudioOff,
 			OnInput: true, OnDone: true, OnError: true,
@@ -1889,9 +1847,7 @@ func TestRunDoesNotStartNotifyWatcherWhenInactive(t *testing.T) {
 		return nil
 	}
 
-	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		ReapPolicy: options.NewReapPolicy(true, 5),
-	}), options.ModeRun, ui)
+	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{}), options.ModeRun, ui)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -1916,7 +1872,6 @@ func TestRunLogsNotifyWatcherErrorAfterStop(t *testing.T) {
 	}
 
 	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		ReapPolicy: options.NewReapPolicy(true, 5),
 		Notify: notify.Config{
 			Desktop: true, Audio: notify.AudioOff,
 			OnInput: true, OnDone: true, OnError: true,
@@ -1954,8 +1909,7 @@ func TestRunDoesNotStartNotifyWatcherWithoutEventStreamProvider(t *testing.T) {
 	}
 
 	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		Agent:      "pi",
-		ReapPolicy: options.NewReapPolicy(true, 5),
+		Agent: "pi",
 		Notify: notify.Config{
 			Desktop: true, Audio: notify.AudioOff,
 			OnInput: true, OnDone: true, OnError: true,
@@ -1998,10 +1952,8 @@ func TestWithClientSessionHandsResolvedAgentToBody(t *testing.T) {
 	var got string
 	err := withClientSession(
 		context.Background(),
-		state.Key{Slug: "withsessionagent", Agent: "opencode"},
+		state.Key{Slug: "withsessionagent", Agent: "opencode2"},
 		&msbtest.MockSandbox{Name_: "test-vm"},
-		options.ReapPolicy{AutoStopOnActiveSessions: true},
-		options.DefaultVMIdleTimeout,
 		ui,
 		alwaysReap,
 		opencodeResolved(t),
@@ -2013,8 +1965,8 @@ func TestWithClientSessionHandsResolvedAgentToBody(t *testing.T) {
 	if err != nil {
 		t.Fatalf("withClientSession: %v", err)
 	}
-	if got != "opencode" {
-		t.Errorf("body agent = %q, want %q", got, "opencode")
+	if got != "opencode2" {
+		t.Errorf("body agent = %q, want %q", got, "opencode2")
 	}
 }
 
@@ -2025,7 +1977,7 @@ func TestWithClientSessionHandsResolvedAgentToBody(t *testing.T) {
 // proves this session's own lease was already gone.
 func TestWithClientSessionReleasesLeaseBeforeReaping(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "withsessionrelease", Agent: "opencode"}
+	k := state.Key{Slug: "withsessionrelease", Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{
 		Name_: "test-vm",
@@ -2038,8 +1990,6 @@ func TestWithClientSessionReleasesLeaseBeforeReaping(t *testing.T) {
 		context.Background(),
 		k,
 		sb,
-		options.ReapPolicy{},
-		options.DefaultVMIdleTimeout,
 		ui,
 		alwaysReap,
 		opencodeResolved(t),
@@ -2066,7 +2016,7 @@ func TestWithClientSessionReleasesLeaseBeforeReaping(t *testing.T) {
 // attach itself fails.
 func TestWithClientSessionReturnsBodyErrorAfterReaping(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "withsessionbodyerr", Agent: "opencode"}
+	k := state.Key{Slug: "withsessionbodyerr", Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{
 		Name_: "test-vm",
@@ -2080,8 +2030,6 @@ func TestWithClientSessionReturnsBodyErrorAfterReaping(t *testing.T) {
 		context.Background(),
 		k,
 		sb,
-		options.ReapPolicy{},
-		options.DefaultVMIdleTimeout,
 		ui,
 		alwaysReap,
 		opencodeResolved(t),
@@ -2117,10 +2065,8 @@ func TestWithClientSessionLeaseFailureStillRunsBody(t *testing.T) {
 
 	err := withClientSession(
 		context.Background(),
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		sb,
-		options.ReapPolicy{AutoStopOnActiveSessions: true},
-		options.DefaultVMIdleTimeout,
 		ui,
 		alwaysReap,
 		opencodeResolved(t),
@@ -2155,7 +2101,7 @@ func TestWithClientSessionLeaseFailureStillRunsBody(t *testing.T) {
 // best-effort release drops the lease.
 func TestWithClientSessionReleasesLeaseOnPanic(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "withsessionpanic", Agent: "opencode"}
+	k := state.Key{Slug: "withsessionpanic", Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 
 	func() {
@@ -2168,8 +2114,6 @@ func TestWithClientSessionReleasesLeaseOnPanic(t *testing.T) {
 			context.Background(),
 			k,
 			&msbtest.MockSandbox{Name_: "test-vm"},
-			options.ReapPolicy{AutoStopOnActiveSessions: true},
-			options.DefaultVMIdleTimeout,
 			ui,
 			alwaysReap,
 			opencodeResolved(t),
@@ -2214,7 +2158,7 @@ func TestServeOnlyShouldReap(t *testing.T) {
 // or canceled exit reaps.
 func TestRunServeOnlySessionSkipsReapOnNonCanceledError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "serveonlyskipreap", Agent: "opencode"}
+	k := state.Key{Slug: "serveonlyskipreap", Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{
 		Name_: "test-vm",
@@ -2231,7 +2175,6 @@ func TestRunServeOnlySessionSkipsReapOnNonCanceledError(t *testing.T) {
 		opencodeResolved(t),
 		k,
 		sb,
-		options.ReapPolicy{},
 		ui,
 		4096,
 		options.DefaultVMIdleTimeout,
@@ -2273,7 +2216,7 @@ func TestShellAndRunServeHostOpenerWhileAttached(t *testing.T) {
 			}
 			t.Cleanup(func() { prepareSandbox = original })
 
-			opts := options.RunOptions{OpenLinks: true, ReapPolicy: options.NewReapPolicy(true, 5)}
+			opts := options.RunOptions{OpenLinks: true}
 			if err := session.start(context.Background(), opts, options.ModeRun, &termiotest.Mock{}); err != nil {
 				t.Fatalf("%s: %v", session.name, err)
 			}
@@ -2402,7 +2345,7 @@ func TestShellNormalCallsRunAttach(t *testing.T) {
 	trace := &lifecycle.Trace{}
 	err := Shell(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5), Trace: trace}),
+		resolvedRunOptions(t, options.RunOptions{Trace: trace}),
 		options.ModeRun,
 		ui,
 	)
@@ -2437,7 +2380,7 @@ func TestShellUsesGuestCWD(t *testing.T) {
 
 	err := Shell(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		options.ModeRun,
 		ui,
 	)
@@ -2472,13 +2415,13 @@ func TestRunAttachClientLeaseFailureWarns(t *testing.T) {
 
 	err := runAttach(
 		context.Background(),
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		sb,
 		"/workspace",
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	if err != nil {
@@ -2503,7 +2446,7 @@ func TestRunAttachUsesAttachWithForRoot(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{AttachCode: 0}
 
-	release, err := state.AcquireClientLease(state.Key{Slug: "roottest", Agent: "opencode"})
+	release, err := state.AcquireClientLease(state.Key{Slug: "roottest", Agent: "opencode2"})
 	if err != nil {
 		t.Fatalf("state.AcquireClientLease: %v", err)
 	}
@@ -2511,13 +2454,13 @@ func TestRunAttachUsesAttachWithForRoot(t *testing.T) {
 
 	err = runAttach(
 		context.Background(),
-		state.Key{Slug: "roottest", Agent: "opencode"},
+		state.Key{Slug: "roottest", Agent: "opencode2"},
 		sb,
 		"/workspace/sub",
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{Root: true, ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{Root: true}),
 		"-l",
 	)
 	if err != nil {
@@ -2537,7 +2480,7 @@ func TestRunAttachDefaultDoesNotUseRoot(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{AttachCode: 0}
 
-	release, err := state.AcquireClientLease(state.Key{Slug: "defaulttest", Agent: "opencode"})
+	release, err := state.AcquireClientLease(state.Key{Slug: "defaulttest", Agent: "opencode2"})
 	if err != nil {
 		t.Fatalf("state.AcquireClientLease: %v", err)
 	}
@@ -2545,12 +2488,12 @@ func TestRunAttachDefaultDoesNotUseRoot(t *testing.T) {
 
 	err = runAttach(
 		context.Background(),
-		state.Key{Slug: "defaulttest", Agent: "opencode"},
+		state.Key{Slug: "defaulttest", Agent: "opencode2"},
 		sb,
 		"/workspace/sub",
 		"",
 		ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	if err != nil {
@@ -2571,13 +2514,13 @@ func TestRunAttachPropagatesAttachError(t *testing.T) {
 
 	err := runAttach(
 		context.Background(),
-		state.Key{Slug: "errproj", Agent: "opencode"},
+		state.Key{Slug: "errproj", Agent: "opencode2"},
 		sb,
 		"/workspace",
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	if err == nil {
@@ -2595,55 +2538,18 @@ func TestRunAttachReturnsExitErrorForNonZeroCode(t *testing.T) {
 
 	err := runAttach(
 		context.Background(),
-		state.Key{Slug: "exitproj", Agent: "opencode"},
+		state.Key{Slug: "exitproj", Agent: "opencode2"},
 		sb,
 		"/workspace",
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	var exitErr *sandbox.ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != 3 {
 		t.Errorf("err = %v, want ExitError code 3", err)
-	}
-}
-
-func TestRunAttachWarnsOnReapFailure(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	ui := &termiotest.Mock{}
-	sb := &msbtest.MockSandbox{AttachCode: 0, Name_: "test-vm"}
-	sb.ShellErr = errors.New("shell failed")
-
-	// A cancelled context makes waitQuiescent abort on its next poll, so
-	// reapOnLastClient returns an error that runAttach must warn about.
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	err := runAttach(
-		ctx,
-		state.Key{Slug: "reaperrproj", Agent: "opencode"},
-		sb,
-		"/workspace",
-		"",
-		ui,
-		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{Agent: "opencode", ReapPolicy: options.NewReapPolicy(false, 5)}),
-		"-l",
-	)
-	if err != nil {
-		t.Fatalf("runAttach should not fail on reap error: %v", err)
-	}
-	found := false
-	for _, w := range ui.WarnCalls {
-		if strings.Contains(w, "reap failed") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("expected reap warning, got %v", ui.WarnCalls)
 	}
 }
 
@@ -2772,7 +2678,7 @@ func sessionOOMLogLine(at time.Time) msb.LogEntry {
 // records the answered marker before the lease is released.
 func TestRunPostAttachOOMOffersAndDeclineRecords(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "postattachoom", Agent: "opencode"}
+	k := state.Key{Slug: "postattachoom", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	var selects int
 	ui := &termiotest.Mock{
@@ -2786,7 +2692,7 @@ func TestRunPostAttachOOMOffersAndDeclineRecords(t *testing.T) {
 	}
 
 	err := runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 
 	var exitErr *sandbox.ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != -1 {
@@ -2813,7 +2719,7 @@ func TestRunAttachSignalSkipsTheOfferAndStillReaps(t *testing.T) {
 	guard := make(chan os.Signal, 1)
 	signal.Notify(guard, os.Interrupt)
 	defer signal.Stop(guard)
-	k := state.Key{Slug: "signalattach", Agent: "opencode"}
+	k := state.Key{Slug: "signalattach", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	var selects int
 	ui := &termiotest.Mock{
@@ -2834,7 +2740,7 @@ func TestRunAttachSignalSkipsTheOfferAndStillReaps(t *testing.T) {
 	}
 
 	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 
 	if selects != 0 {
 		t.Errorf("Select called %d times, want no offer after an interrupted attach", selects)
@@ -2874,7 +2780,7 @@ func (s *samplingSandbox) Metrics(context.Context) (*msb.Metrics, error) {
 func TestRunAttachReportsWatcherReadErrorsAfterTheAttach(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	stubPressureWatchInterval(t)
-	k := state.Key{Slug: "watchererrors", Agent: "opencode"}
+	k := state.Key{Slug: "watchererrors", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	ui := &termiotest.Mock{}
 	watcherLines := func() int {
@@ -2899,7 +2805,7 @@ func TestRunAttachReportsWatcherReadErrorsAfterTheAttach(t *testing.T) {
 	}
 
 	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 
 	if linesDuringAttach != 0 {
 		t.Errorf("%d watcher lines written during the attach, want none", linesDuringAttach)
@@ -2915,7 +2821,7 @@ func TestRunAttachReportsWatcherReadErrorsAfterTheAttach(t *testing.T) {
 // when it is released, is already done when the prompt runs.
 func TestRunAttachPromptsOutsideTheSignalScope(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "promptscope", Agent: "opencode"}
+	k := state.Key{Slug: "promptscope", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	var attachDone <-chan struct{}
 	promptedInsideScope := false
@@ -2940,7 +2846,7 @@ func TestRunAttachPromptsOutsideTheSignalScope(t *testing.T) {
 	}
 
 	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 
 	if attachDone == nil {
 		t.Fatal("attach did not run")
@@ -2954,7 +2860,7 @@ func TestRunAttachPromptsOutsideTheSignalScope(t *testing.T) {
 // exit does not prompt even when the system log carries an OOM line.
 func TestRunPostAttachCleanExitNoOffer(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "postattachclean", Agent: "opencode"}
+	k := state.Key{Slug: "postattachclean", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	var selects int
 	ui := &termiotest.Mock{
@@ -2968,7 +2874,7 @@ func TestRunPostAttachCleanExitNoOffer(t *testing.T) {
 	}
 
 	err := runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 	if err != nil {
 		t.Fatalf("runAttach = %v, want nil", err)
 	}
@@ -2996,13 +2902,13 @@ func TestRunAttachResetsTheTerminalAfterASignal(t *testing.T) {
 
 	_ = runAttach(
 		context.Background(),
-		state.Key{Slug: "signalreset", Agent: "opencode"},
+		state.Key{Slug: "signalreset", Agent: "opencode2"},
 		sb,
 		"/workspace",
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 
@@ -3021,12 +2927,12 @@ func TestRunAttachProbesDiskAfterEveryEndButASignal(t *testing.T) {
 		sb := &msbtest.MockSandbox{AttachCode: 0, ExecCalls: &execs}
 		_ = runAttach(
 			context.Background(),
-			state.Key{Slug: "diskclean", Agent: "opencode"},
+			state.Key{Slug: "diskclean", Agent: "opencode2"},
 			sb,
 			"/workspace",
 			"",
 			&termiotest.Mock{}, resourceSupervision{},
-			resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+			resolvedRunOptions(t, options.RunOptions{}),
 			"-l",
 		)
 		if !slices.Contains(execs, diskProbeKey()) {
@@ -3049,12 +2955,12 @@ func TestRunAttachProbesDiskAfterEveryEndButASignal(t *testing.T) {
 		}}
 		_ = runAttach(
 			context.Background(),
-			state.Key{Slug: "disksignal", Agent: "opencode"},
+			state.Key{Slug: "disksignal", Agent: "opencode2"},
 			sb,
 			"/workspace",
 			"",
 			&termiotest.Mock{}, resourceSupervision{},
-			resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+			resolvedRunOptions(t, options.RunOptions{}),
 			"-l",
 		)
 		if slices.Contains(execs, diskProbeKey()) {
@@ -3068,7 +2974,7 @@ func TestRunAttachProbesDiskAfterEveryEndButASignal(t *testing.T) {
 // memory offer for the abnormal end still runs.
 func TestRunAttachCanceledParentIsNotASignal(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "parentcancel", Agent: "opencode"}
+	k := state.Key{Slug: "parentcancel", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	var selects int
 	ui := &termiotest.Mock{
@@ -3086,7 +2992,7 @@ func TestRunAttachCanceledParentIsNotASignal(t *testing.T) {
 	}
 
 	_ = runAttach(ctx, k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 
 	if selects != 1 {
 		t.Fatalf("Select called %d times, want the offer after a parent-canceled abnormal end", selects)
@@ -3097,7 +3003,7 @@ func TestRunAttachCanceledParentIsNotASignal(t *testing.T) {
 // log read failure does not prompt and does not change the session's result.
 func TestRunPostAttachLogReadErrorDoesNotFail(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "postattachlogerr", Agent: "opencode"}
+	k := state.Key{Slug: "postattachlogerr", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	var selects int
 	ui := &termiotest.Mock{
@@ -3107,7 +3013,7 @@ func TestRunPostAttachLogReadErrorDoesNotFail(t *testing.T) {
 	sb := &msbtest.MockSandbox{AttachCode: -1, LogsErr: errors.New("logs boom")}
 
 	err := runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 
 	var exitErr *sandbox.ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != -1 {
@@ -3126,7 +3032,7 @@ func TestRunPostAttachLogReadErrorDoesNotFail(t *testing.T) {
 // the session result unchanged.
 func TestRunPostAttachReadStateErrorLogsAndContinues(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "postattachstateerr", Agent: "opencode"}
+	k := state.Key{Slug: "postattachstateerr", Agent: "opencode2"}
 	var selects int
 	ui := &termiotest.Mock{
 		IsInteractiveResult: true,
@@ -3135,7 +3041,7 @@ func TestRunPostAttachReadStateErrorLogsAndContinues(t *testing.T) {
 	sb := &msbtest.MockSandbox{AttachCode: -1}
 
 	err := runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 
 	var exitErr *sandbox.ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != -1 {
@@ -3171,7 +3077,7 @@ func verboseContainsSession(ui *termiotest.Mock) bool {
 // path: an OOM-killed shell also prompts once.
 func TestShellPostAttachOffer(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "shellpostattach", Agent: "opencode"}
+	k := state.Key{Slug: "shellpostattach", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	var selects int
 	ui := &termiotest.Mock{
@@ -3191,7 +3097,7 @@ func TestShellPostAttachOffer(t *testing.T) {
 
 	err := Shell(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		options.ModeRun,
 		ui,
 	)
@@ -3431,13 +3337,13 @@ func TestRunAttachUsesTheResolvedLoginShell(t *testing.T) {
 
 	err := runAttach(
 		context.Background(),
-		state.Key{Slug: "shelltest", Agent: "opencode"},
+		state.Key{Slug: "shelltest", Agent: "opencode2"},
 		sb,
 		"/workspace",
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	if err != nil {
@@ -3464,13 +3370,13 @@ func TestRunAttachUsesTheResolvedShellForRoot(t *testing.T) {
 
 	err := runAttach(
 		context.Background(),
-		state.Key{Slug: "rootshell", Agent: "opencode"},
+		state.Key{Slug: "rootshell", Agent: "opencode2"},
 		sb,
 		"/workspace",
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{Root: true, ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{Root: true}),
 		"-l",
 	)
 	if err != nil {
@@ -3490,12 +3396,12 @@ func TestRunAttachFallsBackToShWhenTheShellCannotBeResolved(t *testing.T) {
 
 	err := runAttach(
 		context.Background(),
-		state.Key{Slug: "shellfallback", Agent: "opencode"},
+		state.Key{Slug: "shellfallback", Agent: "opencode2"},
 		sb,
 		"/workspace",
 		"",
 		ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	if err != nil {
@@ -3583,7 +3489,7 @@ func TestShellStartsMaintenanceAfterPrepare(t *testing.T) {
 // over an unfinished session once its baseline did.
 func TestRunReportsAContinuedLearnSession(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	key := state.Key{Slug: "learncontinued", Agent: "opencode"}
+	key := state.Key{Slug: "learncontinued", Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 	fake := &fakeLearnRun{continuedFrom: time.Date(2026, 12, 11, 16, 30, 0, 0, time.UTC)}
 
@@ -3600,7 +3506,7 @@ func TestRunReportsAContinuedLearnSession(t *testing.T) {
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode", ReapPolicy: options.NewReapPolicy(true, 5)},
+			options.RunOptions{Learn: true, Agent: "opencode2"},
 		),
 		options.ModeRun,
 		ui,
@@ -3608,7 +3514,7 @@ func TestRunReportsAContinuedLearnSession(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	if !slices.ContainsFunc(ui.InfoCalls, func(line string) bool {
-		return strings.Contains(line, "continuing the unfinished opencode learning session")
+		return strings.Contains(line, "continuing the unfinished opencode2 learning session")
 	}) {
 		t.Errorf("InfoCalls = %v, want the continuation line", ui.InfoCalls)
 	}

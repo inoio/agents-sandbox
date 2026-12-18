@@ -9,10 +9,14 @@
 #   pr-review-state.sh --search <QUERY> [--attention]
 #
 # Snapshot mode prints a compact table (PR, head, GitHub's review decision, the
-# review gate's verdict, merge state, checks, unresolved-thread count, queue
-# position/state, and stack) and writes the full JSON snapshot to a temporary
-# file, then prints that path. The JSON carries every unresolved review thread
-# (id, path, line, title, author) and every check with its derived bucket.
+# review gate's verdict, merge state, checks, latest CodeRabbit review-body
+# summary, unresolved-thread count, queue position/state, and stack) and writes
+# the full JSON snapshot to a temporary file, then prints that path. The JSON
+# carries every unresolved review thread (id, path, line, title, author), every
+# check with its derived bucket, and `review_body`: the latest non-empty
+# CodeRabbit review body (from pullRequest.reviews) with its full text, parsed
+# `findings` and `failed_pre_merge_checks`, and `at_head` (whether the review's
+# commit is the snapshot head).
 #
 # The two review columns answer different questions. DECISION is GitHub's own
 # `reviewDecision`, which this repository leaves NONE: CodeRabbit is advisory and
@@ -26,12 +30,15 @@
 # A discovered row shows `-`; `--no-gate` asks for the same for named PRs, and is
 # what the gate itself passes when it reads this script's snapshot.
 #
-# The snapshot's reads go through `gh api graphql`: the pull request metadata, the
-# statusCheckRollup contexts, and the reviewThreads pages, while the cheap head
-# re-read in `pr_head` uses `gh pr view`. Both connections page
-# to completion; a failed page read or aggregation aborts the run rather than
-# producing a shorter snapshot. A PR with no checks has an empty rollup and a PR
-# with no threads has an empty connection, so neither is a read failure.
+# The snapshot's reads go through `gh api graphql`: the pull request metadata
+# (with its latest 50 reviews), the statusCheckRollup contexts, older review
+# history pages when the latest 50 hold no non-empty CodeRabbit body, and the
+# reviewThreads pages, while the cheap head re-read in `pr_head` uses
+# `gh pr view`. The checks and thread connections page to completion, and the
+# review history pages backward until a non-empty CodeRabbit body is found or no
+# earlier page remains; a failed page read or aggregation aborts the run rather
+# than producing a shorter snapshot. A PR with no checks has an empty rollup and
+# a PR with no threads has an empty connection, so neither is a read failure.
 #
 # The `checks` array is GitHub's full statusCheckRollup set with one of the
 # buckets pass, skipping, pending, fail, or unknown. It does not classify
@@ -47,9 +54,10 @@
 # --attention prints only the rows that need action: a check whose bucket is
 # neither pass nor skipping, a review decision other than APPROVED or NONE (NONE
 # is this repository's resting state, not a signal), a merge state of DIRTY,
-# BLOCKED, or CONFLICTING, an unresolved thread, a merge-queue entry that is
-# UNMERGEABLE, or a GATE verdict of `fail` or `error` (a gate that printed no
-# verdict says nothing about the PR). It ends the table with
+# BLOCKED, or CONFLICTING, an unresolved thread, a review body with a finding or
+# failed pre-merge check, a merge-queue entry that is UNMERGEABLE, or a GATE
+# verdict of `fail` or `error` (a gate that printed no verdict says nothing
+# about the PR). It ends the table with
 # `attention: <n> of <m> pull requests` and filters the table only, so the JSON
 # snapshot always carries every requested PR.
 #
@@ -70,6 +78,8 @@ row_attempts=3
 # The review gate the GATE column reports. It is a sibling script, overridable so
 # a test can drive its verdicts without a GitHub read or a checkout.
 PR_REVIEW_STATE_GATE="${PR_REVIEW_STATE_GATE:-$script_dir/pr-review-gate.sh}"
+# The author login CodeRabbit posts its review summaries under.
+coderabbit_author='^coderabbitai(\[bot\])?$'
 
 usage() {
   sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
@@ -86,6 +96,7 @@ print_snapshot() {
   # shellcheck disable=SC2016 # jq variables, not shell expansions.
   jq -n \
     --arg gate "$gate" \
+    --arg coderabbit_author "$coderabbit_author" \
     --slurpfile meta "$meta_file" \
     --slurpfile checks "$checks_file" \
     --slurpfile threads "$threads_file" '
@@ -105,6 +116,70 @@ print_snapshot() {
         else "unknown" end
       else "unknown" end;
 
+    def trim: gsub("^\\s+|\\s+$"; "");
+    def section_heading:
+      test("^[[:space:]]*#+[[:space:]]") or test("^---")
+      or test("^[A-Za-z][^:]*:[[:space:]]*$");
+    def prompt_block($body):
+      ($body | split("\n")) as $lines
+      | ([range(0; $lines | length) | select($lines[.] | contains("Prompt to fix all issues"))] | .[0]) as $index
+      | if $index == null then "" else
+          (($lines[($index + 1):] | join("\n") | split("```")) | .[1] // "" | trim)
+        end;
+    def prompt_findings($prompt):
+      reduce ($prompt | split("\n")[]) as $line (
+        {in_findings: false, current: null, findings: []};
+        if ($line | test("^[A-Za-z][^:]* findings:\\s*$"; "i")) then
+          .in_findings = true
+        elif (.in_findings and ($line | section_heading)) then
+          .in_findings = false
+          | (if .current != null then .findings += [.current] | .current = null else . end)
+        elif (.in_findings and ($line | test("^- "))) then
+          .findings = (if .current != null then .findings + [.current] else .findings end)
+          | .current = ($line | sub("^- "; ""))
+        elif (.in_findings and (.current != null) and (($line | trim) != "")) then
+          .current = (.current + " " + ($line | trim))
+        else .
+        end
+      ) | if .current != null then .findings + [.current] else .findings end;
+    def failed_pre_merge_checks($body; $prompt):
+      (reduce ($prompt | split("\n")[]) as $line (
+        {inside: false, checks: []};
+        if ($line | test("^Failed pre-merge checks:\\s*$"; "i")) then
+          .inside = true
+        elif (.inside and ($line | section_heading)) then
+          .inside = false
+        elif (.inside and ($line | test("^-\\s*[^:\\n]+:"))) then
+          .checks += [($line | capture("^-\\s*(?<name>[^:\\n]+):").name | trim)]
+        else .
+        end
+      ) | .checks) as $from_prompt
+      | if ($from_prompt | length) > 0 then $from_prompt else
+          [ $body | split("\n")[]
+            | select(test("pre-merge-checks-(warning|failed)") and test("<strong>[^<]+</strong>"))
+            | capture("<strong>(?<name>[^<]+)</strong>").name ]
+        end;
+    def review_body($pr):
+      (($pr.reviews.nodes // [])
+        | map(select((.author.login // "") | test($coderabbit_author)))
+        | map(select((.body // "") | test("\\S")))
+        | sort_by(.submittedAt // "")
+        | last) as $review
+      | if $review == null then null else
+          ($review.body // "") as $body
+          | (prompt_block($body)) as $prompt
+          | {
+              author: ($review.author.login // ""),
+              state: ($review.state // ""),
+              commit_id: ($review.commit.oid // ""),
+              submitted_at: ($review.submittedAt // ""),
+              at_head: (($review.commit.oid // "") == ($pr.headRefOid // "")),
+              body: $body,
+              findings: prompt_findings($prompt),
+              failed_pre_merge_checks: failed_pre_merge_checks($body; $prompt)
+            }
+        end;
+
     ($meta[0].data.repository.pullRequest) as $pr
     | ($checks[0].nodes // []) as $checks
     | ($threads[0].nodes // []) as $threads
@@ -123,6 +198,7 @@ print_snapshot() {
         headRefName: $pr.headRefName,
         checks: [ $checks[] | . as $check
                   | {name: ($check.name // $check.context // "?"), bucket: ($check | bucket)} ],
+        review_body: review_body($pr),
         unresolved_thread_count: ([$threads[] | select(.isResolved == false)] | length),
         unresolved_threads: [ $threads[]
                              | select(.isResolved == false)
@@ -157,7 +233,7 @@ snapshot_pr() {
   checks_error_file="$(dirname "$checks_file")/checks-error-$pr.txt"
 
   # shellcheck disable=SC2016 # GraphQL variables `$owner`, not shell expansions.
-  local meta_query='query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){number title state headRefOid reviewDecision mergeable mergeStateStatus baseRefName headRefName isInMergeQueue mergeQueueEntry{position state} stack{number size} stackEntry{position}}}}'
+  local meta_query='query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){number title state headRefOid reviewDecision mergeable mergeStateStatus baseRefName headRefName isInMergeQueue mergeQueueEntry{position state} stack{number size} stackEntry{position} reviews(last:50){pageInfo{hasPreviousPage startCursor} nodes{author{login} state body commit{oid} submittedAt}}}}}'
   # shellcheck disable=SC2016 # GraphQL variables `$owner`, not shell expansions.
   local checks_query='query($owner:String!,$name:String!,$n:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$n){statusCheckRollup{contexts(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}'
   # shellcheck disable=SC2016 # GraphQL variables `$owner`, not shell expansions.
@@ -167,6 +243,65 @@ snapshot_pr() {
     -f query="$meta_query" >"$meta_file"; then
     printf 'pr-review-state: PR #%s: could not read its metadata\n' "$pr" >&2
     return 1
+  fi
+
+  local reviews_file reviews_query reviews_page reviews_source reviews_cursor reviews_has_prev
+  local reviews_page_index=0
+  reviews_file="$(dirname "$meta_file")/reviews-$pr.json"
+  if ! jq '.data.repository.pullRequest.reviews.nodes // []' "$meta_file" >"$reviews_file"; then
+    printf 'pr-review-state: PR #%s: could not read its reviews\n' "$pr" >&2
+    return 1
+  fi
+  # shellcheck disable=SC2016 # GraphQL variable `$cursor`, not a shell expansion.
+  reviews_query='query($owner:String!,$name:String!,$n:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$n){reviews(last:50,before:$cursor){pageInfo{hasPreviousPage startCursor} nodes{author{login} state body commit{oid} submittedAt}}}}}'
+  reviews_source="$meta_file"
+  if ! reviews_has_prev="$(jq -r '.data.repository.pullRequest.reviews.pageInfo.hasPreviousPage // false' "$meta_file")"; then
+    printf 'pr-review-state: PR #%s: could not read whether reviews have another page; refusing an incomplete snapshot\n' "$pr" >&2
+    return 1
+  fi
+  while [[ "$reviews_has_prev" == "true" ]]; do
+    if jq -e --arg coderabbit_author "$coderabbit_author" \
+      'any(.[]; ((.author.login // "") | test($coderabbit_author)) and ((.body // "") | test("\\S")))' \
+      "$reviews_file" >/dev/null 2>&1; then
+      break
+    fi
+    if ! reviews_cursor="$(jq -r '.data.repository.pullRequest.reviews.pageInfo.startCursor // ""' "$reviews_source")"; then
+      printf 'pr-review-state: PR #%s: could not read the reviews cursor; refusing an incomplete snapshot\n' "$pr" >&2
+      return 1
+    fi
+    if [[ -z "$reviews_cursor" ]]; then
+      printf 'pr-review-state: PR #%s: reviews report another page but no startCursor; refusing an incomplete snapshot\n' "$pr" >&2
+      return 1
+    fi
+    reviews_page="$(dirname "$meta_file")/reviews-$pr.page.$reviews_page_index.json"
+    if ! gh api graphql -F owner='{owner}' -F name='{repo}' -F n="$pr" \
+      -f query="$reviews_query" -f cursor="$reviews_cursor" >"$reviews_page"; then
+      printf 'pr-review-state: PR #%s: could not read its older reviews\n' "$pr" >&2
+      return 1
+    fi
+    if ! jq -s '(.[1].data.repository.pullRequest.reviews.nodes // []) + .[0]' "$reviews_file" "$reviews_page" >"$reviews_file.next"; then
+      printf 'pr-review-state: PR #%s: could not aggregate its review pages; refusing an incomplete snapshot\n' "$pr" >&2
+      return 1
+    fi
+    mv "$reviews_file.next" "$reviews_file"
+    if ! reviews_has_prev="$(jq -r '.data.repository.pullRequest.reviews.pageInfo.hasPreviousPage // false' "$reviews_page")"; then
+      printf 'pr-review-state: PR #%s: could not read whether reviews have another page; refusing an incomplete snapshot\n' "$pr" >&2
+      return 1
+    fi
+    reviews_source="$reviews_page"
+    reviews_page_index=$((reviews_page_index + 1))
+    if [[ "$reviews_page_index" -ge 1000 ]]; then
+      printf 'pr-review-state: PR #%s: reviews did not finish after 1000 pages; refusing an incomplete snapshot\n' "$pr" >&2
+      return 1
+    fi
+  done
+  if [[ "$reviews_page_index" -gt 0 ]]; then
+    if ! jq --slurpfile reviews "$reviews_file" \
+      '.data.repository.pullRequest.reviews.nodes = $reviews[0]' "$meta_file" >"$meta_file.next"; then
+      printf 'pr-review-state: PR #%s: could not attach its older reviews; refusing an incomplete snapshot\n' "$pr" >&2
+      return 1
+    fi
+    mv "$meta_file.next" "$meta_file"
   fi
 
   while :; do

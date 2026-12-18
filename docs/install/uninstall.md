@@ -42,7 +42,7 @@ and re-run the list, or reclaim one left behind by a killed run with `agents-san
 
 ```console
 cd /path/to/your/project
-agents-sandbox stop --agent opencode
+agents-sandbox stop --agent pi
 ```
 
 ## Remove the runner images

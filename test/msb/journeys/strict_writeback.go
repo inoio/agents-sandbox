@@ -1,0 +1,109 @@
+package journeys
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+
+	"github.com/inoio/agents-sandbox/test/msb/driver"
+)
+
+// The strict write-back journey's fixtures. The launcher snippet turns
+// opencode2's compaction on; the session turns it off in the managed config the
+// agent reads, which is the one change the write-back may save.
+const (
+	strictWriteBackSnippet     = "opencode-strict-writeback.json"
+	strictWriteBackSnippetBody = `{"compaction":{"auto":true}}`
+	strictWriteBackGuestConfig = guestHome + "/.config/opencode/opencode.jsonc"
+	strictWriteBackManagedFile = "opencode2/opencode.jsonc"
+)
+
+// strictWriteBackWant is the per-slug managed config the write-back must
+// write: the changed setting alone. The stub provider, which the launcher
+// writes beside the managed config through its home: manifest, and the
+// snippet's unchanged settings stay out.
+var strictWriteBackWant = map[string]any{"compaction": map[string]any{"auto": false}}
+
+// strictWriteBackJourney drives the strict config transfer's write-back
+// (#1151): with experimental.strict-config-transfer on, a `run --learn`
+// records the unit the launcher provisioned before the agent attaches, the
+// session changes one setting in the managed config, and Save all writes that
+// setting, and only it, into the per-slug managed config. It has its own
+// project because the VM must boot under this journey's snippet.
+var strictWriteBackJourney = Journey{
+	Name:      "strict-config-write-back",
+	Harnesses: []string{opencode2AgentName},
+	LearnMode: true,
+	Steps: []Step{
+		Given(StepOwnProject("strictwriteback")),
+		And(StepFreshHome()),
+		And(StepSeedStub()),
+		And(StepEnableLearnMode()),
+		And(StepEnableStrictConfigTransfer()),
+		And(StepSeedAgentSnippets(map[string]string{strictWriteBackSnippet: strictWriteBackSnippetBody})),
+		When(StepLaunch("run", "--learn")),
+		And(StepExitHarnessSetup()),
+		Then(StepWaitReady()),
+		When(StepTurnOffCompactionInGuest()),
+		And(StepQuit()),
+		And(StepChooseExit(exitSaveAllKey)),
+		Then(StepAssertStrictWriteBack()),
+	},
+}
+
+// StepEnableStrictConfigTransfer turns experimental.strict-config-transfer on
+// in the journey's isolated launcher config. Like StepEnableLearnMode, it must
+// follow StepSeedStub, which writes the launcher config it merges into.
+func StepEnableStrictConfigTransfer() Step {
+	return Step{Name: "the strict config transfer is on", Run: func(c *Context) error {
+		return driver.EnableStrictConfigTransfer(c.Home)
+	}}
+}
+
+// StepTurnOffCompactionInGuest changes the snippet's compaction setting in the
+// managed config inside the VM, from a shell beside the running agent. It
+// fails when the file does not hold the provisioned value, so a home volume
+// that kept an earlier run's edit cannot pass for this session's change.
+func StepTurnOffCompactionInGuest() Step {
+	return Step{Name: "the user turns compaction off in the agent's config", Run: func(c *Context) error {
+		const onPattern = `("auto"[[:space:]]*:[[:space:]]*)true`
+		command := "grep -Eq '" + onPattern + "' " + strictWriteBackGuestConfig +
+			" && sed -i -E 's/" + onPattern + "/\\1false/' " + strictWriteBackGuestConfig
+		code, ses, err := runInShellAside(c, command)
+		if err != nil {
+			return err
+		}
+		if code != 0 {
+			return fmt.Errorf("changing %s in the VM exited %d: %s", strictWriteBackGuestConfig, code, ses.OutputTail())
+		}
+		return nil
+	}}
+}
+
+// StepAssertStrictWriteBack asserts the per-slug managed config holds exactly
+// the session's change.
+func StepAssertStrictWriteBack() Step {
+	return AsCheck(
+		Step{Name: "the per-slug managed config holds only the changed setting", Run: func(c *Context) error {
+			dir, err := journeyScopeDir(c)
+			if err != nil {
+				return err
+			}
+			path := filepath.Join(dir, strictWriteBackManagedFile)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return fmt.Errorf("read the managed config: %w", err)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(data, &got); err != nil {
+				return fmt.Errorf("parse %s: %w", path, err)
+			}
+			if !reflect.DeepEqual(got, strictWriteBackWant) {
+				return fmt.Errorf("%s holds %v, want %v", path, got, strictWriteBackWant)
+			}
+			return nil
+		}},
+	)
+}

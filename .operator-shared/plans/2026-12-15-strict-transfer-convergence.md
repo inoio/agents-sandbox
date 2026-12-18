@@ -22,8 +22,8 @@ D, with #1173 as the base:
 
 - The switch is nested in the learn gate: the first-run seed and the after-run analysis only run with
   `experimental.learn-mode` on, so the switch has no effect without it. There are three states, not four.
-- Until the write-back PR lands, the switch covers the **seed only**. The docs and the changelog say so; the
-  write-back of an opted-in user still goes through the heuristic.
+- The switch covers the seed and the after-run write-back, `config learn` included; the docs and the changelog
+  say so.
 - A harness without a policy uses the heuristic in both switch states. Retiring the heuristic (Slice C Task 9, the
   `harness-unsupported` report) waits for the release that turns the switch on by default; that release deprecates
   the switch under `specs/conventions/deprecation-policy.md`.
@@ -121,22 +121,41 @@ Each #1174-only behaviour in the Task 1–7 packages was run against the merged 
 - [x] Spec, user docs, and `changelog.d/1173.added.md` landed with #1173; the reviewer round ran on #1173 and
   #1206.
 
-## PR 2 — write-back, stacked on #1173
+## PR 2 — write-back
 
-Built from this plan and the spec without reading #1174.
+Built from this plan and the spec; #1174's write-back was read only for its test names afterwards. The durable
+contract is in the spec's [write-back comparison](../specs/onboarding/learn-mode/config-transfer.md#write-back-comparison).
 
-- [ ] Baseline: capture the provisioned managed effect before the agent runs, stored as a versioned sidecar in the
-  learn state directory, cleared with the session record. A missing or unrecordable baseline refuses the write-back.
-- [ ] `WriteBackPolicy` for opencode2: compare against the baseline, G4 held groups, D8 individual consent for a new
-  provider or key that `Save all` cannot approve, per-slug delta only, dependent secrets before the config.
-- [ ] `ManagedConfigFindings` takes the strict path under the same predicate as the seed; the switch now covers both
-  directions, and the docs drop the seed-only note.
-- [ ] A real-VM journey where the user changes the config after the baseline and the change is proposed and
-  saved.
-- [ ] Then compare against #1174's write-back tests (`transfer_writeback_test.go`, `managed_config_test.go`,
-  `layers_test.go`, `managed_layers_test.go`, `learn/run_test.go`) for edge cases only; structure stays ours.
+### Decisions
 
-## Later — the default flip (not scheduled)
+- The baseline is a digest fingerprint of the unit the launcher provisions (its main-config content, merged
+  snippets else the drop-in, plus any `home:`/mirror member it overwrites at every start), recorded before attach in `managed-baseline.json` beside the learn session. Digests keep host literals out of the
+  state directory; fixed-path markers let a removal be caught without names. `baseline-unrecordable` is gone: a
+  digest baseline can always be recorded.
+- Members of the unit may not overlap, instead of modelling opencode2's cross-file merge order, which is not a
+  reviewed fact.
+- The write patches the changed leaves into the per-slug `opencode.jsonc` and leaves its other settings; it never
+  removes another snippet. Without any snippet it writes the whole checked effect, which replaces the drop-in.
+  A change another unit member holds is skipped with a warning: it would land in two members. The write refuses
+  while the config sits in the legacy `opencode/` dir or a later per-slug snippet would shadow the file.
+- A new session removes any earlier baseline; a continued one keeps it only while the provisioned effect is the
+  same.
+- Consents go on the single finding, marked `AlwaysAsk`, rather than as separate findings.
+- With a snippet, a removed uncompared setting is not written back; without one, the written file replaces the
+  drop-in and leaves it out. A removed compared setting refuses.
+
+### Tasks
+
+- [x] Baseline sidecar: fingerprint, write at `CaptureBaseline`, read, clear with the session.
+- [x] Write-back comparison in `readback`: integrity, D9, consents, changes, value-free refusals.
+- [x] Strict `ManagedConfigFindings`: per-slug patch, drop-in case, project-owned leaves, `AlwaysAsk` on a consent.
+- [x] Switch wiring through `learn.Analysis`, the live after-run and `config learn`; docs, spec, changelog.
+- [x] #1174's write-back tests compared by name: the edge cases they cover are covered here or decided
+  differently above (a removed user-tier path is not written back, so it is not held).
+- [x] A real-VM journey (`strict-config-write-back`): the user changes the config after the baseline, and Save all
+  writes exactly that change.
+
+## Later — the default flip (#1227, after #1224 and #1225)
 
 - Turn the switch on by default, retire the heuristic (Slice C Task 9 with the `harness-unsupported` report),
   deprecate the switch, and delete this plan, the Slice C plan, and the umbrella plan after folding their durable

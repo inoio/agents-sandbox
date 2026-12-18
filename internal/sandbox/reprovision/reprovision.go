@@ -38,25 +38,28 @@ const rootUser = "root"
 func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui termio.Logger) (retErr error) {
 	fs := sb.FS()
 	paths := make([]string, 0)
+	reconciled := false
 	// Chown runs as a finalizer (try/finally): it executes whether the writes
 	// succeed or fail, so partially-provisioned root-owned paths are still
 	// reclaimed. Both the primary error and a chown error are joined so neither
 	// is lost.
 	defer func() {
-		if len(paths) == 0 {
-			return
+		if len(paths) > 0 {
+			if err := chownPaths(ctx, sb, paths); err != nil {
+				retErr = errors.Join(retErr, err)
+			}
 		}
-		if err := chownPaths(ctx, sb, paths); err != nil {
-			retErr = errors.Join(retErr, err)
-		}
+		cf.homeProvisioned = retErr == nil && reconciled
 	}()
 	// Remove stale config first so it cannot shadow the files written below.
 	// Best-effort: a stale sibling of the main config only shadows it, so a
 	// failed removal is non-fatal.
 	removeStalePaths(ctx, fs, slices.Concat(cf.Remove, cf.Retired), ui)
 	store := &sandboxConfigStore{ctx: ctx, sb: sb, fs: fs, written: &paths}
-	if err := reconcileMainConfig(store, cf); err != nil {
-		return fmt.Errorf("write the agent's main config: %w", err)
+	var reconcileErr error
+	reconciled, reconcileErr = reconcileMainConfig(store, cf)
+	if reconcileErr != nil {
+		return fmt.Errorf("write the agent's main config: %w", reconcileErr)
 	}
 	groups := []struct {
 		files map[string][]byte
@@ -265,4 +268,13 @@ func (s *sandboxConfigStore) write(path string, data []byte, mode os.FileMode) e
 	return nil
 }
 
-func (s *sandboxConfigStore) remove(path string) { _ = s.fs.Remove(s.ctx, path) }
+func (s *sandboxConfigStore) remove(path string) error {
+	removeErr := s.fs.Remove(s.ctx, path)
+	if removeErr == nil {
+		return nil
+	}
+	if exists, err := s.fs.Exists(s.ctx, path); err == nil && !exists {
+		return nil
+	}
+	return fmt.Errorf("remove %s: %w", path, removeErr)
+}

@@ -12,10 +12,6 @@ The per-harness adapter facts and per-journey sections of the journeys design; t
 - **kimi-code:** an OpenAI provider and model in a `config*.toml` snippet, `Write` with `path`, `--auto`
   for unattended tool approval, and `--continue`; the snippet disables automatic session titles, so
   observed model requests are main-model turns with tools. It reuses the smoke's workspace-trust seed.
-- **opencode (v1):** the model stub comes from a `home:` provider file; remote MCP uses the merged `mcp` snippet
-  and `opencode mcp auth <name>` from the VM shell. Core-session uses `write` with `filePath` and
-  `--continue`; side requests use the small model. It has no provider-login or learn adapter and does
-  not inherit opencode2's daemon diagnostics.
 - **opencode2:** a provider file through `home:` (`opencode.json`), `write` with `path`, `--continue`; a
   `small_model` for side requests; the S1-verified learn profile (SQLite credential probe). A session
   created before the server has loaded the directory gets opencode2's built-in default model
@@ -159,7 +155,7 @@ adapters provide the shell command that stores a login, a status command, and a 
   `primaryApiKey`. Offline, a synthetic unexpired token there makes `claude auth status` report `oauth_token` and
   the start screen drop "Not logged in"; without the profile files the token alone does not count.
 
-**`mcp-oauth-login`** (opencode, codex, claude-code, opencode2, pi, oh-my-pi, hermes; `MCP` facts) runs under `host`, which admits only the host
+**`mcp-oauth-login`** (codex, claude-code, opencode2, pi, oh-my-pi, hermes; `MCP` facts) runs under `host`, which admits only the host
 gateway (disjoint from `public`), so no connection reaches a real provider (DNS queries still resolve upstream):
 
 - **A full OAuth login.** A stub authorization server on the host (`StubOAuthServer`) guards a stub MCP server
@@ -180,8 +176,7 @@ gateway (disjoint from `public`), so no connection reaches a real provider (DNS 
   stub.
 - **Harness-specific declarations and commands.** OpenCode uses a merged config snippet; Pi and oh-my-pi use their
   user-level `mcp.json` files through `MCP.HomeFiles`; Hermes uses a YAML config snippet. `MCP.LoginArgs` invokes
-  Codex's auth subcommand through `run`. `MCP.LoginCommand` invokes OpenCode v1, Claude Code, opencode2, Pi,
-  oh-my-pi, and Hermes from `agents-sandbox shell`, where their commands are available without changing the attach
+  Codex's auth subcommand through `run`. `MCP.LoginCommand` invokes Claude Code, opencode2, Pi, oh-my-pi, and Hermes from `agents-sandbox shell`, where their commands are available without changing the attach
   command's arguments. opencode2 explicitly targets the launcher's server on port 4096. `stubSeeds` includes
   `MCP.HomeFiles` only when the OAuth server is present, so core-session
   does not inherit these MCP declarations.
@@ -309,8 +304,7 @@ If no report was recorded, it queries `git -C /workspace worktree list --porcela
 
 The worktree name is generated per run, at the first launch, because the guest worktree lives in the reused
 home volume; the name stays out of the step names, which the catalogue records. `--worktree` needs a
-daemon-based agent, so the TUI-only profiles carry that exemption; opencode supports it too and is not
-driven yet.
+daemon-based agent, so the TUI-only profiles carry that exemption.
 
 ## Docker in the sandbox (#791)
 
@@ -349,7 +343,7 @@ that. The journey runs with no `notify.*` key configured, so `--notify` alone mu
 
 The probes behind these choices ran against opencode2 v2.4.5: its default permissions run a `shell` tool
 call without asking, so a permission prompt would need a config change, while the `question` tool needs
-none. opencode (v1) has an event stream too and is not driven yet; the other profiles have none.
+none. The other profiles have no event stream.
 
 ## Production-closure gate
 

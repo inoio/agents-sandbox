@@ -258,6 +258,9 @@ type ConfigFiles struct {
 	// "" otherwise.
 	SuggestedSnippetDir string
 	Keys                []string // merged config path first (when snippets exist), then the remaining VM paths sorted
+	// homeProvisioned is set by Provision: it wrote every file into the
+	// sandbox and reconciled the main config.
+	homeProvisioned bool
 }
 
 // configSubject materializes the agent facts the config pipeline needs, derived
@@ -385,8 +388,8 @@ func LoadConfigFilesForHost(
 	if src.Fallback != "" {
 		legacyUserDirs, legacyProject := SourceDirs(src)
 		ui.Warnf(
-			"agent %s is reading launcher config from the legacy shared %q dir (%s), which agent opencode also uses; "+
-				"a %q dir in any user or project scope switches all scopes, so copy (do not move) everything you need in one go into the %q namespace (%s): "+
+			"agent %s is reading launcher config from the legacy %q dir (%s); "+
+				"a %q dir in any user or project scope switches all scopes, so copy everything you need in one go into the %q namespace (%s): "+
 				"a partial copy will not fall back for the rest. The guest ~/.config/opencode path is unchanged.",
 			a.Profile.Name(),
 			src.Fallback,
@@ -415,6 +418,7 @@ func LoadConfigFilesForHost(
 		Keys:                keys,
 		StateDefaults:       stateDefaultsFor(a.Profile, vmHome),
 		SuggestedSnippetDir: suggestedSnippetDir(src, hostHome),
+		homeProvisioned:     false,
 	}, nil
 }
 

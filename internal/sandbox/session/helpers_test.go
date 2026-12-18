@@ -13,6 +13,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -38,29 +39,15 @@ func stubHostOpener(t *testing.T, volumePath string, report opener.Report, watch
 	return &watchedPaths
 }
 
-// opencodeResolved returns the registered opencode profile with its
-// capabilities resolved, which implements SessionStatusProvider (the v1
-// session-status endpoints the quiescence wait polls).
+// opencodeResolved returns the opencode2 profile with its capabilities resolved.
 func opencodeResolved(t *testing.T) agent.Resolved {
 	t.Helper()
-	a, ok := agent.Lookup("opencode")
+	a, ok := agent.Lookup("opencode2")
 	if !ok {
-		t.Fatal("opencode agent not registered")
+		t.Fatal("opencode2 agent not registered")
 	}
 	return agent.Resolve(a)
 }
-
-// noSessionStatusAgent implements agent.Agent without SessionStatusProvider,
-// modeling daemons whose servers expose no v1 session-status endpoints.
-type noSessionStatusAgent struct{}
-
-func (noSessionStatusAgent) Name() string { return "no-session-status" }
-
-func (noSessionStatusAgent) Experimental() bool { return false }
-
-func (noSessionStatusAgent) ConfigDirName() string { return "nosessionstatus" }
-
-func (noSessionStatusAgent) ImageSpec() agent.ImageSpec { return agent.ImageSpec{} }
 
 // errWithResultSandbox returns output alongside a Shell error, modeling a client
 // that produced a partial result before failing. A plain MockSandbox cannot: it
@@ -124,6 +111,8 @@ type fakePrepared struct {
 	resizer           msb.SandboxResizer
 	bootMaxMemoryMiB  uint32
 	offerBootMaxMiB   uint32
+	launcherFiles     map[string][]byte
+	homeProvisioned   bool
 }
 
 func (f *fakePrepared) Cleanup() {}
@@ -149,6 +138,12 @@ func (f *fakePrepared) AppliedLimits() prepare.AppliedLimits { return f.limits }
 func (f *fakePrepared) Resizer() msb.SandboxResizer { return f.resizer }
 
 func (f *fakePrepared) BootMaxMemoryMiB() uint32 { return f.bootMaxMemoryMiB }
+
+func (f *fakePrepared) LauncherHomeFiles() (map[string][]byte, bool) {
+	return f.launcherFiles, f.homeProvisioned
+}
+
+func (f *fakePrepared) ProvisioningGeneration() uint64 { return 7 }
 
 func (f *fakePrepared) OfferBootMaxMemoryMiB() uint32 {
 	if f.offerBootMaxMiB != 0 {
@@ -179,6 +174,14 @@ type fakeLearnRun struct {
 	onFinish      func(learn.FinishInput)
 	events        *[]string
 	secrets       []msb.SecretEntry
+	// baselineGeneration is the provisioning generation RecordManagedBaseline
+	// was handed.
+	baselineGeneration uint64
+	// managedBaseline is the config RecordManagedBaseline was handed, nil
+	// when it was not called; managedBaselineErr is what it returns.
+	managedBaseline    map[string][]byte
+	recordedBaseline   bool
+	managedBaselineErr error
 }
 
 func (f *fakeLearnRun) Overlay() network.Policy { return f.overlay }
@@ -215,6 +218,16 @@ func (f *fakeLearnRun) CaptureBaseline(context.Context, state.Key, string) (stri
 		return "", f.baselineErr
 	}
 	return "/home/vol", nil
+}
+
+func (f *fakeLearnRun) RecordManagedBaseline(
+	_ state.Key, launcherFiles map[string][]byte, _ bool, generation uint64, _ readback.WriteBackPolicy,
+) error {
+	f.record("managed-baseline")
+	f.recordedBaseline = true
+	f.managedBaseline = launcherFiles
+	f.baselineGeneration = generation
+	return f.managedBaselineErr
 }
 
 func (f *fakeLearnRun) Finish(_ context.Context, in learn.FinishInput) error {

@@ -180,6 +180,8 @@ func NewResolver(cmd *cobra.Command, paths configpaths.ConfigPaths, slug string)
 	cfg.Home = homeLayers
 	cfg.hasHome = hasHome
 	cfg.ConfigSlug = slug
+	cfg.autoStopOnActiveSessionsSet = v.IsSet(keyAutoStopOnActiveSessions)
+	cfg.autoStopMaxSessionRetriesSet = v.IsSet(keyAutoStopMaxSessionRetries)
 	cfg.dockerSources = resolveDockerSources(cmd, fileValues)
 	cfg.composeSources = resolveComposeSources(cmd, fileValues)
 	return &Resolver{cfg: cfg, slug: slug}, nil

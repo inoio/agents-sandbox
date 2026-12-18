@@ -74,7 +74,7 @@ discards it and the merge only appends. With pi, omit the package and the manage
 
 Any other agent's image has no managed Node, so Debian's `nodejs npm` is the smallest way to get an npm build running
 there. It caps the build at Node `20.x`; a build that needs a newer Node has to install one, or run under pi. See
-[Add node to the image]({% link recipes/opencode-plugin-dependencies.md %}#add-node-to-the-image) for the opencode case.
+[Add node to the image]({% link recipes/opencode-plugin-dependencies.md %}#add-node-to-the-image) for the opencode2 case.
 
 ### Trust the interception CA in the JDK
 

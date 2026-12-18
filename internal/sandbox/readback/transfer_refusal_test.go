@@ -21,7 +21,7 @@ func TestRefusalPrecedence(t *testing.T) {
 			ReasonExcludedPath, ReasonCredentialUnclassified, ReasonUnauthorizedReference,
 			ReasonCredentialConflict, ReasonDependencyMissing,
 		},
-		{ReasonWriteBackChanged, ReasonBaselineMissing, ReasonBaselineUnrecordable},
+		{ReasonWriteBackChanged, ReasonBaselineMissing},
 		{ReasonValueOutsideDomain},
 		{ReasonUnsupportedPath},
 		{ReasonUnsupportedFile},
@@ -151,11 +151,9 @@ func TestRenderBaselineOncePerAgent(t *testing.T) {
 	t.Parallel()
 
 	missing := RenderBaseline("opencode2", ReasonBaselineMissing)
-	unrecordable := RenderBaseline("opencode2", ReasonBaselineUnrecordable)
 
 	require.Contains(t, missing, "launch baseline was not recorded")
 	require.Contains(t, missing, "with learn mode")
-	require.Contains(t, unrecordable, "env.secret.yaml")
 	require.NotContains(t, missing, "(at ")
 	require.Empty(t, RenderBaseline("opencode2", ReasonUnsupportedPath))
 }

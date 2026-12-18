@@ -297,6 +297,18 @@ var (
 // fresh home, where the gate is otherwise off (the production default) and the
 // surfaces would be refused.
 func EnableLearnMode(homeBase string) error {
+	return enableExperimental(homeBase, "learn-mode")
+}
+
+// EnableStrictConfigTransfer turns on experimental.strict-config-transfer in
+// the isolated home's launcher config, beside the learn-mode switch it needs.
+func EnableStrictConfigTransfer(homeBase string) error {
+	return enableExperimental(homeBase, "strict-config-transfer")
+}
+
+// enableExperimental sets experimental.<name> in the launcher config the
+// isolated home already holds.
+func enableExperimental(homeBase, name string) error {
 	path := filepath.Join(homeBase, configDirName, launcherConfigDirName, launcherConfigFileName)
 	config, found, err := readLauncherConfig(path)
 	if err != nil {
@@ -309,7 +321,7 @@ func EnableLearnMode(homeBase string) error {
 	if experimental == nil {
 		experimental = map[string]any{}
 	}
-	experimental["learn-mode"] = true
+	experimental[name] = true
 	config["experimental"] = experimental
 	merged, err := json.Marshal(config)
 	if err != nil {
