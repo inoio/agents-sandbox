@@ -9,14 +9,17 @@
 # `gh pr checks <PR> --watch` blocks until every check reports, but it can also
 # exit mid-flight on a transient API failure while checks are still pending.
 # This wrapper re-runs the watch a bounded number of times and suppresses the
-# watch's repeated status table; it prints only its own bound-head verdict.
+# watch's repeated status table on stdout (its stderr diagnostics still pass
+# through); it prints its own bound-head verdict.
 # After each watch it reads the checks once to reach the verdict itself.
 #
 # The verdict is scoped to the PR's required checks, like the merge preflight:
 # a required `fail` or `cancel` bucket ends the wait as red, a pending check
 # retries, and an advisory `fail` or `cancel` does not fail the wait. The latest
 # check per name wins when GitHub reports a superseded run alongside its
-# replacement. With the default scope the watch still waits for advisory checks
+# replacement; a check without startedAt is treated as newer than a dated one
+# (a queued replacement can have no start time). With the default scope the
+# watch still waits for advisory checks
 # to settle and names any advisory failures on the success line; `--required`
 # watches and reads only the required checks, skipping advisory waits and output.
 # An empty required set, unrecognized bucket, or failed read is an error that
@@ -197,7 +200,7 @@ while [[ "$attempt" -le "$max_attempts" ]]; do
   if [[ "$required_only" -eq 1 ]]; then
     watch_args=(--required)
   fi
-  if gh pr checks "$pr" --watch --interval "$interval" ${watch_args[@]+"${watch_args[@]}"} >/dev/null 2>&1; then
+  if gh pr checks "$pr" --watch --interval "$interval" ${watch_args[@]+"${watch_args[@]}"} >/dev/null; then
     watch_ok=1
   fi
   verdict="$(checks_verdict)"

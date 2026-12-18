@@ -286,7 +286,9 @@ fixes.
 full `statusCheckRollup` set with a derived bucket, and `--attention` flags a check that is neither
 `pass` nor `skipping`. It does not classify checks as required or advisory; `scripts/enqueue-pr.sh`'s
 `gh pr checks --required` read is the authoritative merge preflight. Its `review_body` field carries the
-latest non-empty CodeRabbit review body with parsed `findings` and `failed_pre_merge_checks`; the table's
+latest non-empty CodeRabbit review body with parsed `findings`, `failed_pre_merge_checks`, and `at_head`
+(whether the review is for the snapshot head; a push leaves the older body in place until the next round);
+the table's
 `BODY` column summarizes them, and `--attention` flags a PR whose body has either even when `GATE` passes.
 Read them before reporting a round done. Required-check settlement does not cover the advisory
 `codecov/patch` result or the mutation sweep; inspect both for the head as `handle-pr-feedback` describes.

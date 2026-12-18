@@ -195,7 +195,11 @@ printed head and verdict name one revision. A row whose metadata reports no head
 its cell is `error`. The gate itself reads the snapshot for the unresolved-thread count: it
 therefore calls the state script with `--no-gate`, because without the flag the two scripts invoke each
 other without bound. The snapshot also carries `review_body`, the latest non-empty CodeRabbit review body
-with its parsed `findings` and `failed_pre_merge_checks`; the table's `BODY` column summarizes them. The
+(from `pullRequest.reviews`, where the summary lands while auto-approvals is disabled) with its parsed
+`findings` and `failed_pre_merge_checks`, and `at_head` telling whether that review's commit is the snapshot
+head; the table's `BODY` column summarizes the findings and checks. A push leaves the previous body in
+place until the next CodeRabbit review, so findings from an older head remain in `review_body` and flagged by
+`--attention` but are stale rather than current-head feedback. The
 state script's `--attention` filter treats `NONE` as no signal - it flags a decision that is neither
 `APPROVED` nor `NONE`, a check that is not pass or skipping, a DIRTY/BLOCKED/CONFLICTING merge state, an
 unresolved thread, a review body with a finding or failed pre-merge check, a merge-queue entry that is

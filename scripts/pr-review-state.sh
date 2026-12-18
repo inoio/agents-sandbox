@@ -14,8 +14,9 @@
 # the full JSON snapshot to a temporary file, then prints that path. The JSON
 # carries every unresolved review thread (id, path, line, title, author), every
 # check with its derived bucket, and `review_body`: the latest non-empty
-# CodeRabbit review body with its full text, parsed `findings`, and
-# `failed_pre_merge_checks`.
+# CodeRabbit review body (from pullRequest.reviews) with its full text, parsed
+# `findings` and `failed_pre_merge_checks`, and `at_head` (whether the review's
+# commit is the snapshot head).
 #
 # The two review columns answer different questions. DECISION is GitHub's own
 # `reviewDecision`, which this repository leaves NONE: CodeRabbit is advisory and
@@ -169,6 +170,7 @@ print_snapshot() {
               state: ($review.state // ""),
               commit_id: ($review.commit.oid // ""),
               submitted_at: ($review.submittedAt // ""),
+              at_head: (($review.commit.oid // "") == ($pr.headRefOid // "")),
               body: $body,
               findings: prompt_findings($prompt),
               failed_pre_merge_checks: failed_pre_merge_checks($body; $prompt)

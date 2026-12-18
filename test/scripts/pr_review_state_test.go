@@ -380,6 +380,9 @@ func TestPrReviewStateReviewBody(t *testing.T) {
 		if pull.ReviewBody.CommitID != "abc123def4567890" {
 			t.Errorf("review_body.commit_id = %q, want the head commit", pull.ReviewBody.CommitID)
 		}
+		if !pull.ReviewBody.AtHead {
+			t.Error("review_body.at_head = false, want true for a review at the head commit")
+		}
 		if want := []string{"trivial: Marker finding continues here."}; !slices.Equal(pull.ReviewBody.Findings, want) {
 			t.Errorf("review_body.findings = %v, want %v", pull.ReviewBody.Findings, want)
 		}
@@ -476,6 +479,34 @@ func TestPrReviewStateReviewBody(t *testing.T) {
 		assertStatus(t, attention, 0)
 		if prReviewStateTableHasRow(attention.Stdout, "43") {
 			t.Errorf("an empty CodeRabbit body needs no attention:\n%s", attention.Stdout)
+		}
+	})
+
+	t.Run("an older review body is marked stale while its findings stay visible", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMetaReview(47, prReviewStateCleanReview(), nil, 0)
+		h.writeChecks(47, prReviewStatePassingChecks()...)
+		h.writeThreads(47)
+		h.writeReviews(47, prReviewStateReviewEntry{
+			Author:      "coderabbitai",
+			State:       "COMMENTED",
+			Body:        promptBody,
+			CommitID:    "0000000000000000000000000000000000000000",
+			SubmittedAt: "2026-12-17T19:00:00Z",
+		})
+
+		result := h.run("47")
+		assertStatus(t, result, 0)
+		pull := h.readSnapshot(result.Stdout).Pulls[0]
+		if pull.ReviewBody == nil {
+			t.Fatal("review_body is null, want the older CodeRabbit body")
+		}
+		if pull.ReviewBody.AtHead {
+			t.Error("review_body.at_head = true, want false for a review from an older commit")
+		}
+		if got := prReviewStateTableCell(t, result.Stdout, "47", "BODY"); got != "findings=1;premerge=Title check" {
+			t.Errorf("BODY = %q, want %q", got, "findings=1;premerge=Title check")
 		}
 	})
 
@@ -1280,6 +1311,7 @@ type prReviewStateReviewBody struct {
 	State                string   `json:"state"`
 	CommitID             string   `json:"commit_id"`
 	SubmittedAt          string   `json:"submitted_at"`
+	AtHead               bool     `json:"at_head"`
 	Body                 string   `json:"body"`
 	Findings             []string `json:"findings"`
 	FailedPreMergeChecks []string `json:"failed_pre_merge_checks"`

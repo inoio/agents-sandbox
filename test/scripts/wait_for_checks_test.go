@@ -71,6 +71,19 @@ func TestWaitForChecks(t *testing.T) {
 		}
 	})
 
+	t.Run("watch stderr diagnostics still pass through", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeWatch(1, 0, "everything is green\n")
+		h.writeWatchError(1, "Post https://api.github.com/graphql: EOF\n")
+		h.writeRead(1, `[{"name":"test","bucket":"pass"}]`)
+
+		result := h.run("42", head)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stderr", result.Stderr, "Post https://api.github.com/graphql: EOF")
+	})
+
 	t.Run("a failed check ends the wait without another watch", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForChecksHarness(t)
@@ -601,6 +614,12 @@ func (h *waitForChecksHarness) writeWatch(attempt, status int, output string) {
 	writeDoc(h.t, filepath.Join(h.dataDir, "watch-"+itoa(attempt)+".out"), output)
 }
 
+// writeWatchError writes the stderr of the nth --watch call.
+func (h *waitForChecksHarness) writeWatchError(attempt int, output string) {
+	h.t.Helper()
+	writeDoc(h.t, filepath.Join(h.dataDir, "watch-"+itoa(attempt)+".err"), output)
+}
+
 // writeWatchDelay makes the nth --watch call take delayMillis before it returns,
 // so a test can cross the waiter's between-attempts timeout without a real
 // stalled gh.
@@ -684,7 +703,7 @@ func waitForChecksFakeGh(args []string) (handled bool, stdout, stderr string, st
 		}
 		return true,
 			waitForChecksReadOptional(filepath.Join(dir, "watch-"+itoa(attempt)+".out")),
-			"",
+			waitForChecksReadOptional(filepath.Join(dir, "watch-"+itoa(attempt)+".err")),
 			waitForChecksReadStatus(filepath.Join(dir, "watch-"+itoa(attempt)+".status"))
 	}
 	attempt := waitForChecksWatchCount(dir)
