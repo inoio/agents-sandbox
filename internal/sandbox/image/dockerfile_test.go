@@ -638,6 +638,20 @@ func TestRenderDockerfileManagedComposition(t *testing.T) {
 // tools block and the tool base pull the distro image by its fully qualified
 // reference, so the build never depends on the engine's short-name resolution
 // configuration.
+func TestRenderOpenCode2AliasesOpenCode(t *testing.T) {
+	a, ok := agent.Lookup("opencode2")
+	if !ok {
+		t.Fatal("opencode2 agent not registered")
+	}
+	rendered := string(mustRender(t, a, nil, dockerOff))
+	if !strings.Contains(rendered, "ln -s opencode2 /opt/agents-sandbox/bin/opencode") {
+		t.Errorf("opencode2 image must alias opencode to opencode2; got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, `command -v opencode2`) {
+		t.Errorf("agent adoption must still probe opencode2, not the opencode alias; got:\n%s", rendered)
+	}
+}
+
 func TestRenderDockerfileQualifiesDistroBase(t *testing.T) {
 	a, _ := agent.Lookup("opencode")
 	s := mustRender(t, a, nil, dockerOff)

@@ -98,7 +98,7 @@ func (opencode2Profile) ImageSpec() ImageSpec {
 			"OPENCODE_DISABLE_AUTOUPDATE": opencodeAutoupdateDisabled,
 			"OPENCODE_SERVER_PASSWORD":    opencode2ServerPassword,
 		},
-		InstallCommand: `curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "$OPENCODE2_VERSION" && cp /root/.opencode/bin/opencode /opt/agents-sandbox/bin/opencode2`,
+		InstallCommand: `curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "$OPENCODE2_VERSION" && cp /root/.opencode/bin/opencode /opt/agents-sandbox/bin/opencode2 && ln -s opencode2 /opt/agents-sandbox/bin/opencode`,
 		RequiresNode:   false,
 		OwnsToolTree:   false,
 		RuntimeLibs:    nil,

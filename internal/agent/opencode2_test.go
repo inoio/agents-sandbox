@@ -93,7 +93,7 @@ func TestOpencode2ImageSpec(t *testing.T) {
 	if got := spec.AgentEnv["OPENCODE_SERVER_PASSWORD"]; got != "opencode" {
 		t.Errorf("AgentEnv[OPENCODE_SERVER_PASSWORD] = %q, want opencode", got)
 	}
-	wantInstall := `curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "$OPENCODE2_VERSION" && cp /root/.opencode/bin/opencode /opt/agents-sandbox/bin/opencode2`
+	wantInstall := `curl -fsSL https://opencode.ai/v2/install | bash -s -- --version "$OPENCODE2_VERSION" && cp /root/.opencode/bin/opencode /opt/agents-sandbox/bin/opencode2 && ln -s opencode2 /opt/agents-sandbox/bin/opencode`
 	if spec.InstallCommand != wantInstall {
 		t.Errorf("InstallCommand = %q, want %q", spec.InstallCommand, wantInstall)
 	}
