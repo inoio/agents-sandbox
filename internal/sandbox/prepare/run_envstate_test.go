@@ -21,7 +21,7 @@ import (
 // kept.
 func TestPersistFingerprintsRecordsEveryFingerprintOnExistingState(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	if err := seedHomeState(k, state.HomeState{
 		HomeVolume:  "existing-vol",
 		ImageDigest: "sha256:existing",
@@ -68,7 +68,7 @@ func TestPersistFingerprintsRecordsEveryFingerprintOnExistingState(t *testing.T)
 // fingerprint clears the recorded one instead of keeping the old value.
 func TestPersistFingerprintsReplacesWithZeroFingerprints(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	if err := seedHomeState(k, state.HomeState{
 		HomeVolume:  "vol",
 		ImageDigest: "sha256:img",
@@ -99,7 +99,7 @@ func TestPersistFingerprintsReplacesWithZeroFingerprints(t *testing.T) {
 // run's home resolution with a GetVolume("") failure.
 func TestPersistFingerprintsSkipsMissingState(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "newproj", Agent: "opencode"}
+	k := state.Key{Slug: "newproj", Agent: "opencode2"}
 
 	if err := persistFingerprints(k, state.Fingerprints{
 		Env:    state.EnvState{Hash: "h1", Entries: []string{"X"}},
@@ -120,7 +120,7 @@ func TestPersistFingerprintsSkipsMissingState(t *testing.T) {
 // but cannot be parsed is reported, not treated as missing state.
 func TestPersistFingerprintsFailsOnCorruptState(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "corruptproj", Agent: "opencode"}
+	k := state.Key{Slug: "corruptproj", Agent: "opencode2"}
 	stateDir := filepath.Join(configpaths.Get().UserStateDir(), k.Slug, k.Agent)
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		t.Fatal(err)

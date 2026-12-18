@@ -38,12 +38,25 @@ func entryFor(m Manifest, key string) (ManifestEntry, bool) {
 	return ManifestEntry{}, false
 }
 
+// manifestEntriesWithoutProbe excludes the credential probe entry every
+// opencode2 manifest records, so a test can assert what file entries were
+// recorded.
+func manifestEntriesWithoutProbe(m Manifest) []ManifestEntry {
+	entries := make([]ManifestEntry, 0, len(m.Entries))
+	for _, entry := range m.Entries {
+		if entry.Key != opencode2ProbeKey {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
 func TestManifestChangedDetectsContentAndPresence(t *testing.T) {
 	home := t.TempDir()
 	writeFile(t, home, ".config/opencode/opencode.jsonc", "a")
-	base, _ := TakeManifest(home, "opencode")
+	base, _ := TakeManifest(home, "opencode2")
 	writeFile(t, home, ".config/opencode/opencode.jsonc", "b")
-	next, _ := TakeManifest(home, "opencode")
+	next, _ := TakeManifest(home, "opencode2")
 	if got := next.Changed(base); len(got) != 1 || got[0] != ".config/opencode/opencode.jsonc" {
 		t.Fatalf("got %v", got)
 	}
@@ -52,7 +65,7 @@ func TestManifestChangedDetectsContentAndPresence(t *testing.T) {
 func TestManifestOpaqueOverCap(t *testing.T) {
 	home := t.TempDir()
 	writeFileSized(t, home, ".config/opencode/opencode.jsonc", MaxHashedBytes+1)
-	m, _ := TakeManifest(home, "opencode")
+	m, _ := TakeManifest(home, "opencode2")
 	found := false
 	for _, e := range m.Entries {
 		if e.Key == ".config/opencode/opencode.jsonc" {
@@ -70,7 +83,7 @@ func TestManifestOpaqueOverCap(t *testing.T) {
 func TestTakeManifestRecordsDeclaredFiles(t *testing.T) {
 	home := t.TempDir()
 	writeFile(t, home, ".config/opencode/opencode.jsonc", "a")
-	m, err := TakeManifest(home, "opencode")
+	m, err := TakeManifest(home, "opencode2")
 
 	require.NoError(t, err)
 	entry, ok := entryFor(m, ".config/opencode/opencode.jsonc")
@@ -92,19 +105,19 @@ func TestTakeManifestDoesNotBlockOnAFIFOInsteadOfAConfigDirectory(t *testing.T) 
 	}
 	finished := make(chan readResult, 1)
 	go func() {
-		manifest, err := TakeManifest(home, "opencode")
+		manifest, err := TakeManifest(home, "opencode2")
 		if err != nil {
 			finished <- readResult{err: err}
 			return
 		}
-		readBack, err := Read(home, "opencode", Manifest{})
+		readBack, err := Read(home, "opencode2", Manifest{})
 		finished <- readResult{manifest: manifest, readBack: readBack, err: err}
 	}()
 
 	select {
 	case result := <-finished:
 		require.NoError(t, result.err)
-		require.Empty(t, result.manifest.Entries)
+		require.Empty(t, manifestEntriesWithoutProbe(result.manifest))
 		require.Empty(t, result.readBack.ConfigPaths)
 	case <-time.After(2 * time.Second):
 		// Release a blocking open so a regression does not leave a reader behind.
@@ -168,7 +181,7 @@ func TestTakeManifestGlobSelectsDirectChildrenOnly(t *testing.T) {
 
 	m := mustOpencodeManifest(t, home)
 
-	require.Equal(t, []string{".config/opencode/opencode.jsonc", ".config/opencode/other.jsonc"}, manifestKeys(m),
+	require.Equal(t, []string{".config/opencode/opencode.jsonc", ".config/opencode/other.jsonc"}, manifestKeys(Manifest{Entries: manifestEntriesWithoutProbe(m)}),
 		"a dir/* glob selects the files directly under it, not nested ones")
 }
 
@@ -183,10 +196,10 @@ func TestTakeManifestUnknownAgentIsEmpty(t *testing.T) {
 }
 
 func TestTakeManifestMissingDeclaredPathIsNotAnError(t *testing.T) {
-	m, err := TakeManifest(t.TempDir(), "opencode")
+	m, err := TakeManifest(t.TempDir(), "opencode2")
 
 	require.NoError(t, err)
-	require.Empty(t, m.Entries)
+	require.Empty(t, manifestEntriesWithoutProbe(m))
 }
 
 func TestManifestChangedIgnoresUnchangedManifest(t *testing.T) {
@@ -229,7 +242,7 @@ func TestManifestEntriesAreSortedByKey(t *testing.T) {
 
 	m := mustOpencodeManifest(t, home)
 
-	require.Equal(t, []string{".config/opencode/a.jsonc", ".config/opencode/z.jsonc"}, manifestKeys(m))
+	require.Equal(t, []string{".config/opencode/a.jsonc", ".config/opencode/z.jsonc", opencode2ProbeKey}, manifestKeys(m))
 }
 
 func manifestKeys(m Manifest) []string {
@@ -242,7 +255,7 @@ func manifestKeys(m Manifest) []string {
 
 func mustOpencodeManifest(t *testing.T, home string) Manifest {
 	t.Helper()
-	m, err := TakeManifest(home, "opencode")
+	m, err := TakeManifest(home, "opencode2")
 	require.NoError(t, err)
 	return m
 }

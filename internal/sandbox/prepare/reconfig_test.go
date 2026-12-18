@@ -165,9 +165,9 @@ func TestResolveReconfigDecisionNoVMSkipsRecreate(t *testing.T) {
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: "testproj", Agent: "opencode"},
+		state.Key{Slug: "testproj", Agent: "opencode2"},
 		options.RunOptions{
-			Agent:   "opencode",
+			Agent:   "opencode2",
 			Network: network.Policy{Profiles: []network.Profile{network.ProfileNone}},
 		},
 		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:new"},
@@ -212,8 +212,8 @@ func TestResolveReconfigDecisionFailsWhenVMLookupFails(t *testing.T) {
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: "testproj", Agent: "opencode"},
-		options.RunOptions{Agent: "opencode"},
+		state.Key{Slug: "testproj", Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2"},
 		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
 		"vol",
 		state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"},
@@ -249,7 +249,7 @@ func TestResolveReconfigDecisionNeedsNoVMAccess(t *testing.T) {
 		context.Background(),
 		volume.NewManager(docker.Get()),
 		testVMKey(),
-		options.RunOptions{Agent: "opencode"},
+		options.RunOptions{Agent: "opencode2"},
 		image.ImageInfo{Digest: "sha256:same"},
 		"vol",
 		state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"},
@@ -301,8 +301,8 @@ func TestResolveReconfigDecisionLogsDetachFailure(t *testing.T) {
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: "testproj", Agent: "opencode"},
-		options.RunOptions{Agent: "opencode"},
+		state.Key{Slug: "testproj", Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2"},
 		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
 		"vol",
 		persisted,
@@ -354,8 +354,8 @@ func TestResolveReconfigDecisionRecreatesWhenVMConfigIsUnreadable(t *testing.T) 
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: "testproj", Agent: "opencode"},
-		options.RunOptions{Agent: "opencode"},
+		state.Key{Slug: "testproj", Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2"},
 		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
 		"vol",
 		persisted,
@@ -371,7 +371,7 @@ func TestResolveReconfigDecisionRecreatesWhenVMConfigIsUnreadable(t *testing.T) 
 	if !contains(joinStrings(ui.WarnCalls), "config read failed") {
 		t.Errorf("expected a warning naming the config read failure, got %v", ui.WarnCalls)
 	}
-	if !contains(joinStrings(ui.WarnCalls), "testproj-opencode") {
+	if !contains(joinStrings(ui.WarnCalls), "testproj-opencode2") {
 		t.Errorf("expected the warning to name the VM, got %v", ui.WarnCalls)
 	}
 }
@@ -385,7 +385,7 @@ func TestResolveReconfigDecisionOffersUnreadableVMConfigToAttachedClients(t *tes
 	t.Chdir(tmpRepo)
 	slug := git.MustCheckoutSlug()
 
-	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode"})
+	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode2"})
 	if err != nil {
 		t.Fatalf("AcquireClientLease: %v", err)
 	}
@@ -428,8 +428,8 @@ func TestResolveReconfigDecisionOffersUnreadableVMConfigToAttachedClients(t *tes
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: slug, Agent: "opencode"},
-		options.RunOptions{Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2"},
 		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
 		"vol",
 		persisted,
@@ -461,7 +461,7 @@ func TestResolveReconfigDecisionRecreatesOnContentIDSwitch(t *testing.T) {
 	const desiredContentID = "9f2c1a7b4d6e0f31"
 	f := newReconfigFixtureForImage(
 		t,
-		naming.ContentImageRef(slug, "opencode", "0123456789abcdef"),
+		naming.ContentImageRef(slug, "opencode2", "0123456789abcdef"),
 		launcherLiveMounts(1024, 16384, "vol"),
 		nil,
 	)
@@ -470,8 +470,8 @@ func TestResolveReconfigDecisionRecreatesOnContentIDSwitch(t *testing.T) {
 	// false and only the content id can drive the recreate.
 	persisted := matchingHomeState(network.Policy{})
 	info := image.ImageInfo{
-		Ref:      naming.ContentImageRef(slug, "opencode", desiredContentID),
-		Identity: naming.ImageIdentity{Slug: slug, Agent: "opencode", ContentID: desiredContentID},
+		Ref:      naming.ContentImageRef(slug, "opencode2", desiredContentID),
+		Identity: naming.ImageIdentity{Slug: slug, Agent: "opencode2", ContentID: desiredContentID},
 		Digest:   persisted.ImageDigest,
 	}
 
@@ -479,8 +479,8 @@ func TestResolveReconfigDecisionRecreatesOnContentIDSwitch(t *testing.T) {
 		context.Background(),
 		f.client,
 		f.volumes,
-		state.Key{Slug: slug, Agent: "opencode"},
-		options.RunOptions{Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2"},
 		info,
 		f.homeVol,
 		persisted,
@@ -506,15 +506,15 @@ func TestResolveReconfigDecisionReusesVMOnSameContentIdentity(t *testing.T) {
 	const contentID = "9f2c1a7b4d6e0f31"
 	f := newReconfigFixtureForImage(
 		t,
-		naming.RunnerImageRef(slug, "opencode"),
+		naming.RunnerImageRef(slug, "opencode2"),
 		launcherLiveMounts(1024, 16384, "vol"),
 		nil,
 	)
 
 	persisted := matchingHomeState(network.Policy{})
 	info := image.ImageInfo{
-		Ref:      naming.ContentImageRef(slug, "opencode", contentID),
-		Identity: naming.ImageIdentity{Slug: slug, Agent: "opencode", ContentID: contentID},
+		Ref:      naming.ContentImageRef(slug, "opencode2", contentID),
+		Identity: naming.ImageIdentity{Slug: slug, Agent: "opencode2", ContentID: contentID},
 		Digest:   persisted.ImageDigest,
 	}
 
@@ -522,8 +522,8 @@ func TestResolveReconfigDecisionReusesVMOnSameContentIdentity(t *testing.T) {
 		context.Background(),
 		f.client,
 		f.volumes,
-		state.Key{Slug: slug, Agent: "opencode"},
-		options.RunOptions{Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2"},
 		info,
 		f.homeVol,
 		persisted,
@@ -547,7 +547,7 @@ func TestResolveReconfigDecisionQuitAtRecreatePrompt(t *testing.T) {
 	t.Chdir(tmpRepo)
 	slug := git.MustCheckoutSlug()
 
-	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode"})
+	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode2"})
 	if err != nil {
 		t.Fatalf("AcquireClientLease: %v", err)
 	}
@@ -581,8 +581,8 @@ func TestResolveReconfigDecisionQuitAtRecreatePrompt(t *testing.T) {
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: slug, Agent: "opencode"},
-		options.RunOptions{Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2"},
 		image.ImageInfo{DockerTag: "img:new", Ref: "img:new", Digest: "sha256:new"},
 		"vol",
 		persisted,
@@ -680,7 +680,7 @@ func TestResolveReconfigDecisionRecreatesWhenARecordedFingerprintDiffers(t *test
 			msbtest.WithMsbMock(t, mock)
 			ui := termiotest.NewTestMock(t)
 			configFiles := loadOpencodeConfigFiles(t, &ui)
-			k := state.Key{Slug: "testproj", Agent: "opencode"}
+			k := state.Key{Slug: "testproj", Agent: "opencode2"}
 			live, err := readLiveProjectVM(context.Background(), mock, k, configFiles.Keys, &ui)
 			if err != nil {
 				t.Fatalf("readLiveProjectVM: %v", err)
@@ -690,7 +690,7 @@ func TestResolveReconfigDecisionRecreatesWhenARecordedFingerprintDiffers(t *test
 				context.Background(),
 				volume.NewManager(docker.Get()),
 				k,
-				options.RunOptions{Agent: "opencode", Network: policy},
+				options.RunOptions{Agent: "opencode2", Network: policy},
 				image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:samedigest"},
 				"vol",
 				tc.recorded(),
@@ -887,7 +887,7 @@ func TestResolveReconfigDecisionAgentConfigDrivesRestart(t *testing.T) {
 				context.Background(),
 				volume.NewManager(docker.Get()),
 				testVMKey(),
-				options.RunOptions{Agent: "opencode"},
+				options.RunOptions{Agent: "opencode2"},
 				image.ImageInfo{Ref: "img:tag", Digest: persisted.ImageDigest},
 				"vol",
 				persisted,
@@ -999,8 +999,8 @@ func TestResolveReconfigDecisionAgentConfigChangeOnStoppedVM(t *testing.T) {
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: "testproj", Agent: "opencode"},
-		options.RunOptions{Agent: "opencode"},
+		state.Key{Slug: "testproj", Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2"},
 		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
 		"vol",
 		persisted,
@@ -1033,7 +1033,7 @@ func TestResolveReconfigDecisionNoHomeActionOnUnchangedDigest(t *testing.T) {
 		context.Background(),
 		f.client,
 		f.volumes,
-		state.Key{Slug: "testproj", Agent: "opencode"},
+		state.Key{Slug: "testproj", Agent: "opencode2"},
 		opts,
 		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: hs.ImageDigest},
 		f.homeVol,
@@ -1059,7 +1059,7 @@ func TestResolveReconfigDecisionHomePromptDeferredWhenRebuildDeferred(t *testing
 	msbtest.WithMsbMock(t, mock)
 	configpathstest.WithMockConfigPaths(t)
 
-	key := state.Key{Slug: "testproj", Agent: "opencode"}
+	key := state.Key{Slug: "testproj", Agent: "opencode2"}
 	release, err := state.AcquireClientLease(key)
 	if err != nil {
 		t.Fatalf("AcquireClientLease: %v", err)
@@ -1110,7 +1110,7 @@ func TestResolveReconfigDecisionHomePromptDeferredWhenRebuildDeferred(t *testing
 		mock,
 		volumes,
 		key,
-		options.RunOptions{Agent: "opencode", HomeVolumeOnImageChange: volume.AnswerAsk},
+		options.RunOptions{Agent: "opencode2", HomeVolumeOnImageChange: volume.AnswerAsk},
 		imageInfo,
 		"vol",
 		persisted,
@@ -1172,7 +1172,7 @@ func TestResolveReconfigDecisionHomePromptAskedWhenRebuildConfirmed(t *testing.T
 		ImageDigest: "sha256:old",
 	}
 	slug := git.MustCheckoutSlug()
-	seedHomeState(state.Key{Slug: slug, Agent: "opencode"}, persisted)
+	seedHomeState(state.Key{Slug: slug, Agent: "opencode2"}, persisted)
 
 	cfs, err := reprovision.LoadConfigFilesForHost(
 		opencodeResolved(t),
@@ -1195,8 +1195,8 @@ func TestResolveReconfigDecisionHomePromptAskedWhenRebuildConfirmed(t *testing.T
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: slug, Agent: "opencode"},
-		options.RunOptions{Agent: "opencode", HomeVolumeOnImageChange: volume.AnswerAsk},
+		state.Key{Slug: slug, Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2", HomeVolumeOnImageChange: volume.AnswerAsk},
 		imageInfo,
 		"vol",
 		persisted,
@@ -1207,7 +1207,7 @@ func TestResolveReconfigDecisionHomePromptAskedWhenRebuildConfirmed(t *testing.T
 		t.Fatalf("resolveReconfigDecision: %v", err)
 	}
 	homeVol, err := applyReconfigHomeAction(
-		context.Background(), mock, volumes, state.Key{Slug: slug, Agent: "opencode"}, "vol", imageInfo,
+		context.Background(), mock, volumes, state.Key{Slug: slug, Agent: "opencode2"}, "vol", imageInfo,
 		false, decision, ui,
 	)
 	if err != nil {
@@ -1226,7 +1226,7 @@ func TestResolveReconfigDecisionHomePromptAskedWhenRebuildConfirmed(t *testing.T
 		t.Errorf("homeVol = %q, want %q (keep chosen)", homeVol, "vol")
 	}
 
-	st, rerr := state.ReadState(state.Key{Slug: slug, Agent: "opencode"})
+	st, rerr := state.ReadState(state.Key{Slug: slug, Agent: "opencode2"})
 	if rerr != nil {
 		t.Fatalf("ReadState: %v", rerr)
 	}
@@ -1275,8 +1275,8 @@ func TestApplyReconfigHomeActionError(t *testing.T) {
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: "testproj", Agent: "opencode"},
-		options.RunOptions{Agent: "opencode", HomeVolumeOnImageChange: volume.AnswerAsk},
+		state.Key{Slug: "testproj", Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2", HomeVolumeOnImageChange: volume.AnswerAsk},
 		image.ImageInfo{DockerTag: "img:new", Ref: "img:new", Digest: "sha256:new"},
 		"vol",
 		persisted,
@@ -1290,7 +1290,7 @@ func TestApplyReconfigHomeActionError(t *testing.T) {
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: "testproj", Agent: "opencode"},
+		state.Key{Slug: "testproj", Agent: "opencode2"},
 		"vol",
 		image.ImageInfo{DockerTag: "img:new", Ref: "img:new", Digest: "sha256:new"},
 		false,
@@ -1316,7 +1316,7 @@ func TestApplyReconfigHomeActionReturnsNewVolume(t *testing.T) {
 	dockertest.WithNoopDockerMock(t)
 
 	const oldVolume = "home-applyproj-old"
-	key := state.Key{Slug: "applyproj", Agent: "opencode"}
+	key := state.Key{Slug: "applyproj", Agent: "opencode2"}
 	if err := seedHomeState(key, state.HomeState{HomeVolume: oldVolume, ImageDigest: "sha256:old"}); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
 	}
@@ -1391,8 +1391,8 @@ func TestApplyReconfigHomeActionQuit(t *testing.T) {
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: "testproj", Agent: "opencode"},
-		options.RunOptions{Agent: "opencode", HomeVolumeOnImageChange: volume.AnswerAsk},
+		state.Key{Slug: "testproj", Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2", HomeVolumeOnImageChange: volume.AnswerAsk},
 		image.ImageInfo{DockerTag: "img:new", Ref: "img:new", Digest: "sha256:new"},
 		"vol",
 		persisted,
@@ -1406,7 +1406,7 @@ func TestApplyReconfigHomeActionQuit(t *testing.T) {
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: "testproj", Agent: "opencode"},
+		state.Key{Slug: "testproj", Agent: "opencode2"},
 		"vol",
 		image.ImageInfo{DockerTag: "img:new", Ref: "img:new", Digest: "sha256:new"},
 		false,
@@ -1573,7 +1573,7 @@ func TestResolveReconfigDecisionDeferredPortsKeepsReachableServePort(t *testing.
 	t.Chdir(tmpRepo)
 	slug := git.MustCheckoutSlug()
 
-	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode"})
+	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode2"})
 	if err != nil {
 		t.Fatalf("AcquireClientLease: %v", err)
 	}
@@ -1625,9 +1625,9 @@ func TestResolveReconfigDecisionDeferredPortsKeepsReachableServePort(t *testing.
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		options.RunOptions{
-			Agent:     "opencode",
+			Agent:     "opencode2",
 			ServeOnly: true,
 			// The new mapping claims the agent's host port, so the plan must
 			// probe a different serve port for the recreated VM.
@@ -1667,7 +1667,7 @@ func TestResolveReconfigDecisionChangedUserPortKeepsServeBinding(t *testing.T) {
 	t.Chdir(tmpRepo)
 	slug := git.MustCheckoutSlug()
 
-	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode"})
+	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode2"})
 	if err != nil {
 		t.Fatalf("AcquireClientLease: %v", err)
 	}
@@ -1715,9 +1715,9 @@ func TestResolveReconfigDecisionChangedUserPortKeepsServeBinding(t *testing.T) {
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		options.RunOptions{
-			Agent:     "opencode",
+			Agent:     "opencode2",
 			ServeOnly: true,
 			Ports:     []ports.PortMapping{{HostPort: 3001, GuestPort: 3000}},
 		},
@@ -1756,7 +1756,7 @@ func TestResolveReconfigDecisionKeptVMWithoutServeBindingDefers(t *testing.T) {
 	t.Chdir(tmpRepo)
 	slug := git.MustCheckoutSlug()
 
-	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode"})
+	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode2"})
 	if err != nil {
 		t.Fatalf("AcquireClientLease: %v", err)
 	}
@@ -1800,9 +1800,9 @@ func TestResolveReconfigDecisionKeptVMWithoutServeBindingDefers(t *testing.T) {
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		options.RunOptions{
-			Agent:     "opencode",
+			Agent:     "opencode2",
 			ServeOnly: true,
 			Ports:     []ports.PortMapping{{HostPort: 3000, GuestPort: 3000}},
 		},
@@ -1837,7 +1837,7 @@ func TestResolveReconfigDecisionStaleUserBindingDefersServePort(t *testing.T) {
 	t.Chdir(tmpRepo)
 	slug := git.MustCheckoutSlug()
 
-	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode"})
+	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode2"})
 	if err != nil {
 		t.Fatalf("AcquireClientLease: %v", err)
 	}
@@ -1881,8 +1881,8 @@ func TestResolveReconfigDecisionStaleUserBindingDefersServePort(t *testing.T) {
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: slug, Agent: "opencode"},
-		options.RunOptions{Agent: "opencode", ServeOnly: true},
+		state.Key{Slug: slug, Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2", ServeOnly: true},
 		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
 		"vol",
 		persisted,
@@ -1913,7 +1913,7 @@ func TestResolveReconfigDecisionUnreadableConfigKeepDefersServePort(t *testing.T
 	t.Chdir(tmpRepo)
 	slug := git.MustCheckoutSlug()
 
-	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode"})
+	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode2"})
 	if err != nil {
 		t.Fatalf("AcquireClientLease: %v", err)
 	}
@@ -1952,8 +1952,8 @@ func TestResolveReconfigDecisionUnreadableConfigKeepDefersServePort(t *testing.T
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: slug, Agent: "opencode"},
-		options.RunOptions{Agent: "opencode", ServeOnly: true},
+		state.Key{Slug: slug, Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2", ServeOnly: true},
 		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
 		"vol",
 		persisted,
@@ -2040,7 +2040,7 @@ func TestResolveReconfigDecisionRecreateDoesNotDeferServePort(t *testing.T) {
 		context.Background(),
 		volume.NewManager(docker.Get()),
 		testVMKey(),
-		options.RunOptions{Agent: "opencode", ServeOnly: true},
+		options.RunOptions{Agent: "opencode2", ServeOnly: true},
 		image.ImageInfo{Digest: "sha256:same"},
 		"vol",
 		persisted,
@@ -2071,7 +2071,7 @@ func TestResolveReconfigDecisionUntaggedServeBindingReachable(t *testing.T) {
 	t.Chdir(tmpRepo)
 	slug := git.MustCheckoutSlug()
 
-	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode"})
+	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode2"})
 	if err != nil {
 		t.Fatalf("AcquireClientLease: %v", err)
 	}
@@ -2123,8 +2123,8 @@ func TestResolveReconfigDecisionUntaggedServeBindingReachable(t *testing.T) {
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: slug, Agent: "opencode"},
-		options.RunOptions{Agent: "opencode", ServeOnly: true},
+		state.Key{Slug: slug, Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2", ServeOnly: true},
 		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
 		"vol",
 		persisted,
@@ -2162,7 +2162,7 @@ func TestResolveReconfigDecisionFirstServeOnlyRunNotDeferred(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	cfs := loadOpencodeConfigFiles(t, &ui)
 	opts := options.RunOptions{
-		Agent:     "opencode",
+		Agent:     "opencode2",
 		ServeOnly: true,
 		Network:   network.Policy{Profiles: []network.Profile{network.ProfileNone}},
 	}
@@ -2244,9 +2244,9 @@ func TestResolveReconfigDecisionRecreateAdoptsProbedServePort(t *testing.T) {
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		options.RunOptions{
-			Agent:     "opencode",
+			Agent:     "opencode2",
 			ServeOnly: true,
 			Ports:     []ports.PortMapping{{HostPort: ports.ServeOnlyBasePort, GuestPort: 3000}},
 		},
@@ -2310,8 +2310,8 @@ func TestResolveReconfigDecisionDroppedPortsRecreate(t *testing.T) {
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: slug, Agent: "opencode"},
-		options.RunOptions{Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
+		options.RunOptions{Agent: "opencode2"},
 		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
 		"vol",
 		persisted,
@@ -2376,9 +2376,9 @@ func TestResolveReconfigDecisionUnchangedPortsNoRecreate(t *testing.T) {
 		context.Background(),
 		mock,
 		volumes,
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		options.RunOptions{
-			Agent:     "opencode",
+			Agent:     "opencode2",
 			ServeOnly: true,
 			Ports:     []ports.PortMapping{{HostPort: 3000, GuestPort: 3000}},
 		},

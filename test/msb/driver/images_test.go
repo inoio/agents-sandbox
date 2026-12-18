@@ -46,7 +46,7 @@ func expectedTags(t *testing.T, root string) map[string]string {
 	for _, name := range agent.Names() {
 		want[name] = tagFor(t, ProjectDir(root, name), name)
 	}
-	want[DockerStorageProject] = tagFor(t, ProjectDir(root, DockerStorageProject), "opencode")
+	want[DockerStorageProject] = tagFor(t, ProjectDir(root, DockerStorageProject), dockerStorageAgentName)
 	return want
 }
 
@@ -63,7 +63,7 @@ func TestSuiteProjectAgentsCoverEveryBuiltImage(t *testing.T) {
 			t.Errorf("missing pair for harness %s; got %v", name, pairs)
 		}
 	}
-	if !slices.Contains(pairs, ProjectAgent{Project: DockerStorageProject, Agent: "opencode", Docker: true}) {
+	if !slices.Contains(pairs, ProjectAgent{Project: DockerStorageProject, Agent: dockerStorageAgentName, Docker: true}) {
 		t.Errorf("missing the docker-enabled docker-storage pair; got %v", pairs)
 	}
 	docker := 0
@@ -515,7 +515,7 @@ func TestHarnessRunnerImageTagsSkipsUnresolvableProject(t *testing.T) {
 			t.Errorf("missing tag for the resolvable project %s", name)
 		}
 	}
-	dockerTag := tagFor(t, ProjectDir(root, DockerStorageProject), "opencode")
+	dockerTag := tagFor(t, ProjectDir(root, DockerStorageProject), dockerStorageAgentName)
 	if !slices.Contains(got, dockerTag) {
 		t.Errorf("missing the docker-storage tag %q after a skip; got %v", dockerTag, got)
 	}

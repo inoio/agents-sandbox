@@ -36,7 +36,7 @@ func (s *reattachSandbox) Shell(_ context.Context, command string, _ msb.ExecReq
 	}
 	s.statusPolls++
 	if s.statusPolls == 2 {
-		s.releaseLease, _ = state.AcquireClientLease(state.Key{Slug: "reattachproj", Agent: "opencode"})
+		s.releaseLease, _ = state.AcquireClientLease(state.Key{Slug: "reattachproj", Agent: "opencode2"})
 	}
 	return msbtest.NewTestResult(true, 0, `{"s1":{"type":"busy","attempt":0}}`, "", nil), nil
 }
@@ -50,7 +50,7 @@ func TestReapOnLastClient_ClientReattachesDuringWait(t *testing.T) {
 
 	slug := "reattachproj"
 	ui := &termiotest.Mock{}
-	leaseKey := state.Key{Slug: slug, Agent: "opencode"}
+	leaseKey := state.Key{Slug: slug, Agent: "opencode2"}
 
 	// The second session-status poll reattaches a client, so the next poll's
 	// client check aborts the reaper. Driving the reattach from the poll replaces
@@ -64,7 +64,7 @@ func TestReapOnLastClient_ClientReattachesDuringWait(t *testing.T) {
 
 	err := reapOnLastClient(
 		context.Background(),
-		opencodeResolved(t),
+		v1SessionStatusResolved(t),
 		leaseKey,
 		sb,
 		options.ReapPolicy{},
@@ -91,7 +91,7 @@ func TestReapOnLastClient_NoOpWhenOtherClientsActive(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	slug := "otherproj"
-	release, _ := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode"})
+	release, _ := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode2"})
 	defer release()
 
 	ui := &termiotest.Mock{}
@@ -100,8 +100,8 @@ func TestReapOnLastClient_NoOpWhenOtherClientsActive(t *testing.T) {
 
 	err := reapOnLastClient(
 		context.Background(),
-		opencodeResolved(t),
-		state.Key{Slug: slug, Agent: "opencode"},
+		v1SessionStatusResolved(t),
+		state.Key{Slug: slug, Agent: "opencode2"},
 		sb,
 		options.ReapPolicy{},
 		options.DefaultVMIdleTimeout,
@@ -129,7 +129,7 @@ func TestReapOnLastClient_ClientLeaseHeld_NoReap(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	slug := "leaseproj"
-	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode"})
+	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode2"})
 	if err != nil {
 		t.Fatalf("state.AcquireClientLease: %v", err)
 	}
@@ -141,8 +141,8 @@ func TestReapOnLastClient_ClientLeaseHeld_NoReap(t *testing.T) {
 
 	err = reapOnLastClient(
 		context.Background(),
-		opencodeResolved(t),
-		state.Key{Slug: slug, Agent: "opencode"},
+		v1SessionStatusResolved(t),
+		state.Key{Slug: slug, Agent: "opencode2"},
 		sb,
 		options.ReapPolicy{},
 		options.DefaultVMIdleTimeout,
@@ -163,8 +163,8 @@ func TestReapOnLastClient_AutoStopOnActiveSessions_ReturnsImmediately(t *testing
 
 	err := reapOnLastClient(
 		context.Background(),
-		opencodeResolved(t),
-		state.Key{Slug: slug, Agent: "opencode"},
+		v1SessionStatusResolved(t),
+		state.Key{Slug: slug, Agent: "opencode2"},
 		sb,
 		options.ReapPolicy{AutoStopOnActiveSessions: true},
 		options.DefaultVMIdleTimeout,
@@ -214,8 +214,8 @@ func TestReapOnLastClient_WaitMode_IdleFromStart(t *testing.T) {
 
 	err := reapOnLastClient(
 		context.Background(),
-		opencodeResolved(t),
-		state.Key{Slug: slug, Agent: "opencode"},
+		v1SessionStatusResolved(t),
+		state.Key{Slug: slug, Agent: "opencode2"},
 		sb,
 		options.ReapPolicy{},
 		options.DefaultVMIdleTimeout,
@@ -242,8 +242,8 @@ func TestReapOnLastClient_WaitMode_EmptyStatus(t *testing.T) {
 
 	err := reapOnLastClient(
 		context.Background(),
-		opencodeResolved(t),
-		state.Key{Slug: slug, Agent: "opencode"},
+		v1SessionStatusResolved(t),
+		state.Key{Slug: slug, Agent: "opencode2"},
 		sb,
 		options.ReapPolicy{},
 		options.DefaultVMIdleTimeout,
@@ -280,8 +280,8 @@ func TestReapOnLastClient_WaitMode_RetryBelowCapKeepsWaiting(t *testing.T) {
 
 	err := reapOnLastClient(
 		shortCtx,
-		opencodeResolved(t),
-		state.Key{Slug: "retrybelowproj", Agent: "opencode"},
+		v1SessionStatusResolved(t),
+		state.Key{Slug: "retrybelowproj", Agent: "opencode2"},
 		sb,
 		options.ReapPolicy{},
 		options.DefaultVMIdleTimeout,
@@ -330,8 +330,8 @@ func TestReapOnLastClient_WaitMode_RetryAtOrOverCapReaps(t *testing.T) {
 
 			err := reapOnLastClient(
 				ctx,
-				opencodeResolved(t),
-				state.Key{Slug: "retrycapproj", Agent: "opencode"},
+				v1SessionStatusResolved(t),
+				state.Key{Slug: "retrycapproj", Agent: "opencode2"},
 				sb,
 				options.ReapPolicy{},
 				options.DefaultVMIdleTimeout,
@@ -369,8 +369,8 @@ func TestReapOnLastClient_ContextCancelled(t *testing.T) {
 
 	err := reapOnLastClient(
 		shortCtx,
-		opencodeResolved(t),
-		state.Key{Slug: "ctxproj", Agent: "opencode"},
+		v1SessionStatusResolved(t),
+		state.Key{Slug: "ctxproj", Agent: "opencode2"},
 		sb,
 		options.ReapPolicy{},
 		options.DefaultVMIdleTimeout,
@@ -401,8 +401,8 @@ func TestReapOnLastClient_WaitMode_BusyWithQuestionReaps(t *testing.T) {
 	}
 	err := reapOnLastClient(
 		context.Background(),
-		opencodeResolved(t),
-		state.Key{Slug: slug, Agent: "opencode"},
+		v1SessionStatusResolved(t),
+		state.Key{Slug: slug, Agent: "opencode2"},
 		sb,
 		options.ReapPolicy{},
 		options.DefaultVMIdleTimeout,
@@ -434,8 +434,8 @@ func TestReapOnLastClient_WaitMode_BusyWithQuestionErrorKeepsPolling(t *testing.
 	}
 	err := reapOnLastClient(
 		shortCtx,
-		opencodeResolved(t),
-		state.Key{Slug: slug, Agent: "opencode"},
+		v1SessionStatusResolved(t),
+		state.Key{Slug: slug, Agent: "opencode2"},
 		sb,
 		options.ReapPolicy{},
 		options.DefaultVMIdleTimeout,
@@ -467,8 +467,8 @@ func TestReapOnLastClient_NilSandbox_AllModes(t *testing.T) {
 			ui := &termiotest.Mock{}
 			err := reapOnLastClient(
 				context.Background(),
-				opencodeResolved(t),
-				state.Key{Slug: "nilproj", Agent: "opencode"},
+				v1SessionStatusResolved(t),
+				state.Key{Slug: "nilproj", Agent: "opencode2"},
 				nil,
 				tt.policy,
 				options.DefaultVMIdleTimeout,
@@ -491,7 +491,7 @@ func TestReapOnLastClient_NoSessionStatusProvider_SkipsWait(t *testing.T) {
 	err := reapOnLastClient(
 		context.Background(),
 		agent.Resolve(noSessionStatusAgent{}),
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		sb,
 		options.ReapPolicy{},
 		options.DefaultVMIdleTimeout,
@@ -511,7 +511,7 @@ func TestReapDoesNotFailSuccessfulAttach(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	slug := "attachproj"
-	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode"})
+	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode2"})
 	if err != nil {
 		t.Fatalf("state.AcquireClientLease: %v", err)
 	}
@@ -537,7 +537,7 @@ func TestReapDoesNotFailSuccessfulAttach(t *testing.T) {
 	err = reapOnLastClient(
 		context.Background(),
 		opencodeResolved(t),
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		sb,
 		options.ReapPolicy{},
 		options.DefaultVMIdleTimeout,
@@ -562,7 +562,7 @@ func TestReapOnLastClientSkipsNonDaemonAgent(t *testing.T) {
 	if err := reapOnLastClient(
 		context.Background(),
 		agent.Resolve(a),
-		state.Key{Slug: "slug", Agent: "opencode"},
+		state.Key{Slug: "slug", Agent: "opencode2"},
 		sb,
 		options.ReapPolicy{},
 		options.DefaultVMIdleTimeout,
@@ -593,7 +593,7 @@ func TestReapOnLastClient_CanceledContextStillWarns(t *testing.T) {
 	err := reapOnLastClient(
 		ctx,
 		opencodeResolved(t),
-		state.Key{Slug: "canceledprobe", Agent: "opencode"},
+		state.Key{Slug: "canceledprobe", Agent: "opencode2"},
 		sb,
 		options.ReapPolicy{AutoStopOnActiveSessions: true},
 		options.DefaultVMIdleTimeout,
@@ -624,7 +624,7 @@ func TestReapOnLastClient_WarnsWhenContainersRunning(t *testing.T) {
 	err := reapOnLastClient(
 		context.Background(),
 		opencodeResolved(t),
-		state.Key{Slug: "dockerwarnproj", Agent: "opencode"},
+		state.Key{Slug: "dockerwarnproj", Agent: "opencode2"},
 		sb,
 		options.ReapPolicy{AutoStopOnActiveSessions: true},
 		options.DefaultVMIdleTimeout,
@@ -656,7 +656,7 @@ func TestReapOnLastClient_WarnsWhenContainersRunningWithoutAutoStop(t *testing.T
 	err := reapOnLastClient(
 		context.Background(),
 		agent.Resolve(noSessionStatusAgent{}),
-		state.Key{Slug: "dockerwarnholdproj", Agent: "opencode"},
+		state.Key{Slug: "dockerwarnholdproj", Agent: "opencode2"},
 		sb,
 		options.ReapPolicy{},
 		options.DefaultVMIdleTimeout,
@@ -685,7 +685,7 @@ func TestReapOnLastClient_ProbesRegardlessOfDockerSetting(t *testing.T) {
 	err := reapOnLastClient(
 		context.Background(),
 		opencodeResolved(t),
-		state.Key{Slug: "nodockerproj", Agent: "opencode"},
+		state.Key{Slug: "nodockerproj", Agent: "opencode2"},
 		sb,
 		options.ReapPolicy{AutoStopOnActiveSessions: true},
 		options.DefaultVMIdleTimeout,
@@ -712,7 +712,7 @@ func TestReapOnLastClient_NoContainerProbeWhenSandboxNil(t *testing.T) {
 	err := reapOnLastClient(
 		context.Background(),
 		opencodeResolved(t),
-		state.Key{Slug: "nilsandboxproj", Agent: "opencode"},
+		state.Key{Slug: "nilsandboxproj", Agent: "opencode2"},
 		nil,
 		options.ReapPolicy{AutoStopOnActiveSessions: true},
 		options.DefaultVMIdleTimeout,
@@ -747,8 +747,8 @@ func TestReapOnLastClient_SandboxReplacedOrGoneStopsWaiting(t *testing.T) {
 
 			err := reapOnLastClient(
 				context.Background(),
-				opencodeResolved(t),
-				state.Key{Slug: "replacedproj-" + tc.name, Agent: "opencode"},
+				v1SessionStatusResolved(t),
+				state.Key{Slug: "replacedproj-" + tc.name, Agent: "opencode2"},
 				sb,
 				options.ReapPolicy{},
 				options.DefaultVMIdleTimeout,
@@ -1357,7 +1357,7 @@ func TestReapOnLastClient_IdleSessionsSkipTheQuestionPoll(t *testing.T) {
 			),
 		},
 	}
-	err := reapOnLastClient(context.Background(), opencodeResolved(t), state.Key{Slug: "idleq", Agent: "opencode"}, sb,
+	err := reapOnLastClient(context.Background(), v1SessionStatusResolved(t), state.Key{Slug: "idleq", Agent: "opencode2"}, sb,
 		options.ReapPolicy{}, options.DefaultVMIdleTimeout, &termiotest.Mock{})
 	if err != nil {
 		t.Fatalf("reapOnLastClient: %v", err)
@@ -1384,10 +1384,10 @@ func TestReapOnLastClientPassesIdleTimeoutToKeeper(t *testing.T) {
 	}}
 	if err := reapOnLastClient(
 		context.Background(),
-		opencodeResolved(t),
+		v1SessionStatusResolved(t),
 		state.Key{
 			Slug:  "idlek",
-			Agent: "opencode",
+			Agent: "opencode2",
 		},
 		sb,
 		options.ReapPolicy{},
@@ -1416,8 +1416,8 @@ func TestWaitQuiescentLogsKeeperError(t *testing.T) {
 	sb := &msbtest.MockSandbox{Name_: "test-vm", ShellOut: map[string]msb.ShellResult{
 		"curl -sf http://127.0.0.1:4096/session/status": msbtest.NewTestResult(true, 0, `{}`, "", nil),
 	}}
-	err := reapOnLastClient(context.Background(), opencodeResolved(t),
-		state.Key{Slug: "logkeeper", Agent: "opencode"}, sb, options.ReapPolicy{}, options.DefaultVMIdleTimeout, ui)
+	err := reapOnLastClient(context.Background(), v1SessionStatusResolved(t),
+		state.Key{Slug: "logkeeper", Agent: "opencode2"}, sb, options.ReapPolicy{}, options.DefaultVMIdleTimeout, ui)
 	if err != nil {
 		t.Fatalf("reapOnLastClient: %v", err)
 	}

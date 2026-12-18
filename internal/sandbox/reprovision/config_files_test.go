@@ -359,7 +359,7 @@ func TestLoadConfigFilesRemovesStaleConfigWithSnippets(t *testing.T) {
 	hostHome := t.TempDir()
 	vmHome := t.TempDir()
 
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 
 	// Snippets exist so hasSnippets=true and the merged config is written.
 	testutil.WriteFile(
@@ -423,7 +423,7 @@ func TestLoadConfigFilesProvisioningDisabled(t *testing.T) {
 	hostHome := t.TempDir()
 	vmHome := t.TempDir()
 
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 
 	testutil.WriteFile(
 		t,
@@ -642,7 +642,7 @@ func TestHostFilesFromProvisioner(t *testing.T) {
 	hostHome := t.TempDir()
 	vmHome := t.TempDir()
 
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	ocConfig := filepath.Join(hostHome, ".config", "opencode")
 	if err := os.MkdirAll(ocConfig, 0o755); err != nil {
 		t.Fatal(err)
@@ -686,7 +686,7 @@ func TestHostFilesFromProvisionerNoSnippets(t *testing.T) {
 	hostHome := t.TempDir()
 	vmHome := t.TempDir()
 
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	ocConfig := filepath.Join(hostHome, ".config", "opencode")
 	if err := os.MkdirAll(ocConfig, 0o755); err != nil {
 		t.Fatal(err)
@@ -930,7 +930,7 @@ func TestLoadConfigFilesProvisioning(t *testing.T) {
 	}
 	testutil.WriteFile(t, filepath.Join(ocConfig, "node_modules"), "x/index.js", "//x")
 
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	ui := termiotest.NewTestMock(t)
 	cf, err := LoadConfigFilesForHost(agent.Resolve(a), "", hostHome, vmHome, &ui, true)
 	if err != nil {
@@ -961,7 +961,7 @@ func TestLoadConfigFilesProvisioningPrecedence(t *testing.T) {
 	hostHome := t.TempDir()
 	vmHome := t.TempDir()
 
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 
 	// Snippets exist so hasSnippets=true and the merged config is written.
 	testutil.WriteFile(
@@ -1028,7 +1028,7 @@ func TestLoadConfigFilesShadowingCopiedWithoutSnippets(t *testing.T) {
 	hostHome := t.TempDir()
 	vmHome := t.TempDir()
 
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 
 	ocConfig := filepath.Join(hostHome, ".config/opencode")
 	if err := os.MkdirAll(ocConfig, 0o755); err != nil {
@@ -1212,7 +1212,7 @@ func TestLoadConfigFilesRejectsReservedMergedPath(t *testing.T) {
 	cp := configpaths.Get()
 	vmHome := t.TempDir()
 
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml", "home:\n  .config/opencode/opencode.jsonc:\n")
 
 	ui := termiotest.NewTestMock(t)
@@ -1269,7 +1269,7 @@ func TestLoadConfigFilesMirror(t *testing.T) {
 	hostHome := t.TempDir()
 	vmHome := t.TempDir()
 
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	// Snippet (merged, not mirrored) plus mirror files at top level and nested.
 	testutil.WriteFile(
 		t,
@@ -1338,7 +1338,7 @@ func TestLoadConfigFilesMirrorPrecedence(t *testing.T) {
 	hostHome := t.TempDir()
 	vmHome := t.TempDir()
 
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	// Mirror file at tui.json, plus a host drop-in copy at the same VM path.
 	testutil.WriteFile(
 		t,
@@ -1388,7 +1388,7 @@ func TestLoadConfigFilesMirrorHomeYAMLWins(t *testing.T) {
 	hostHome := t.TempDir()
 	vmHome := t.TempDir()
 
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	testutil.WriteFile(
 		t,
 		configpathstest.CreateDir(filepath.Join(cp.ProjectConfigDirAbs(), a.ConfigDirName())),
@@ -1428,7 +1428,7 @@ func TestLoadConfigFilesMirrorWithProvisioningDisabled(t *testing.T) {
 	hostHome := t.TempDir()
 	vmHome := t.TempDir()
 
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	testutil.WriteFile(
 		t,
 		configpathstest.CreateDir(filepath.Join(cp.ProjectConfigDirAbs(), a.ConfigDirName())),
@@ -1456,9 +1456,9 @@ func TestLoadConfigFilesMirrorWithProvisioningDisabled(t *testing.T) {
 func TestLoadConfigFilesKeysMergedFirstAndSorted(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
-	a, ok := agent.Lookup("opencode")
+	a, ok := agent.Lookup("opencode2")
 	if !ok {
-		t.Fatal("opencode agent not registered")
+		t.Fatal("opencode2 agent not registered")
 	}
 	vmHome := t.TempDir()
 	testutil.WriteFile(
@@ -1824,7 +1824,7 @@ func TestDescribe(t *testing.T) {
 	hostHome := t.TempDir()
 	vmHome := t.TempDir()
 
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	testutil.WriteFile(
 		t,
 		configpathstest.CreateDir(filepath.Join(cp.ProjectConfigDirAbs(), a.ConfigDirName())),
@@ -2407,7 +2407,7 @@ func TestLoadConfigFilesForHostRecordsSkippedSnippet(t *testing.T) {
 	hostHome := t.TempDir()
 	vmHome := t.TempDir()
 
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	snippet := filepath.Join(
 		configpathstest.CreateDir(filepath.Join(cp.ProjectConfigDirAbs(), a.ConfigDirName())),
 		"opencode-bad.json5",
@@ -2436,7 +2436,7 @@ func TestLoadConfigFilesWarnsAboutSkippedSnippet(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
 
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	snippet := filepath.Join(
 		configpathstest.CreateDir(filepath.Join(cp.ProjectConfigDirAbs(), a.ConfigDirName())),
 		"opencode-bad.json5",

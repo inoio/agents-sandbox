@@ -44,11 +44,33 @@ func stubHostOpener(t *testing.T, volumePath string, report opener.Report, watch
 // session-status endpoints the quiescence wait polls).
 func opencodeResolved(t *testing.T) agent.Resolved {
 	t.Helper()
-	a, ok := agent.Lookup("opencode")
+	a, ok := agent.Lookup("opencode2")
 	if !ok {
-		t.Fatal("opencode agent not registered")
+		t.Fatal("opencode2 agent not registered")
 	}
 	return agent.Resolve(a)
+}
+
+// v1SessionStatusAgent models the retired v1 opencode profile's
+// SessionStatusProvider until Task 6 removes the quiescence wait and its tests.
+type v1SessionStatusAgent struct{}
+
+func (v1SessionStatusAgent) Name() string               { return "opencode" }
+func (v1SessionStatusAgent) Experimental() bool         { return false }
+func (v1SessionStatusAgent) ConfigDirName() string      { return "opencode" }
+func (v1SessionStatusAgent) ImageSpec() agent.ImageSpec { return agent.ImageSpec{} }
+
+func (v1SessionStatusAgent) SessionStatusCmd() string {
+	return "curl -sf http://127.0.0.1:4096/session/status"
+}
+
+func (v1SessionStatusAgent) QuestionListCmd() string {
+	return "curl -sf http://127.0.0.1:4096/question"
+}
+
+func v1SessionStatusResolved(t *testing.T) agent.Resolved {
+	t.Helper()
+	return agent.Resolve(v1SessionStatusAgent{})
 }
 
 // noSessionStatusAgent implements agent.Agent without SessionStatusProvider,

@@ -24,9 +24,13 @@ const PublicNetwork = "public"
 // its spec names no network.
 const NetworkNone = "none"
 
-// opencodeAgentName is the agent the docker-storage smoke and the runner-image
-// prebuild both build.
+// opencodeAgentName is the deprecated opencode v1 harness name still present in
+// Specs until the v1 profile is removed.
 const opencodeAgentName = "opencode"
+
+// dockerStorageAgentName is the agent the docker-storage smoke and the
+// runner-image prebuild both build.
+const dockerStorageAgentName = "opencode2"
 
 // Spec describes how to drive one harness to its TUI and out of it.
 type Spec struct {

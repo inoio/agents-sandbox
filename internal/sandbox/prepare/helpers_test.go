@@ -48,9 +48,9 @@ func (upgradeCheckerAgent) NewerThan(_, _ string) (bool, error) { return true, n
 // agent but don't otherwise care which one it is.
 func opencodeAgent(t *testing.T) agent.Agent {
 	t.Helper()
-	a, ok := agent.Lookup("opencode")
+	a, ok := agent.Lookup("opencode2")
 	if !ok {
-		t.Fatal("opencode agent not registered")
+		t.Fatal("opencode2 agent not registered")
 	}
 	return a
 }
@@ -91,7 +91,7 @@ func resolvedRunOptions(t *testing.T, opts options.RunOptions) options.RunOption
 // testVMKey returns a stable project/agent key for unit tests that exercise
 // the VM lifecycle without needing a real git project slug.
 func testVMKey() state.Key {
-	return state.Key{Slug: "testproj", Agent: "opencode"}
+	return state.Key{Slug: "testproj", Agent: "opencode2"}
 }
 
 // seedHomeState writes hs as the key's HomeState through the recovery
@@ -245,7 +245,7 @@ func (f reconfigFixture) decide(t *testing.T, opts options.RunOptions, hs state.
 		context.Background(),
 		f.client,
 		f.volumes,
-		state.Key{Slug: "testproj", Agent: "opencode"},
+		state.Key{Slug: "testproj", Agent: "opencode2"},
 		opts,
 		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: hs.ImageDigest},
 		f.homeVol,

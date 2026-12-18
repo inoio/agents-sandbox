@@ -496,7 +496,7 @@ func TestBuildImageBuildKitCarriesBuildArgs(t *testing.T) {
 	for name, want := range map[string]string{
 		"USER_UID":         strconv.Itoa(os.Getuid()),
 		"USER_GID":         strconv.Itoa(os.Getgid()),
-		"OPENCODE_VERSION": "1.2.3",
+		"OPENCODE2_VERSION": "1.2.3",
 		"BASE_IMAGE":       "debian:trixie-slim@sha256:abc",
 		"DOCKERFILE_ID":    "dockerfile-id",
 		"HTTPS_PROXY":      "http://proxy.example:3129",

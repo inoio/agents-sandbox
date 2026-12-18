@@ -69,7 +69,7 @@ func TestPrepareSandboxReusesStoredOpenCodeVersion(t *testing.T) {
 				ID: "sha256:abc123",
 				Config: &dockerspec.DockerOCIImageConfig{
 					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
 		},
@@ -81,7 +81,7 @@ func TestPrepareSandboxReusesStoredOpenCodeVersion(t *testing.T) {
 		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 	}}
 	sh := &msbtest.MockSandboxHandle{
-		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode"}),
+		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
 		Status_:   msb.SandboxStatusRunning,
 		ConnectSb: connectSb,
 	}
@@ -90,7 +90,7 @@ func TestPrepareSandboxReusesStoredOpenCodeVersion(t *testing.T) {
 		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
 			return &msb.ImageConfig{
 				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 			}, nil
 		},
 		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
@@ -99,7 +99,7 @@ func TestPrepareSandboxReusesStoredOpenCodeVersion(t *testing.T) {
 	msbtest.WithMsbMock(t, mock)
 
 	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		state.HomeState{
 			HomeVolume:   "home-vol",
 			ImageDigest:  "sha256:abc123",
@@ -111,7 +111,7 @@ func TestPrepareSandboxReusesStoredOpenCodeVersion(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
 		&ui,
 	)
@@ -155,7 +155,7 @@ func TestPrepareSandboxUpgradeRebuildsImage(t *testing.T) {
 				ID: "sha256:abc123",
 				Config: &dockerspec.DockerOCIImageConfig{
 					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
 		},
@@ -167,7 +167,7 @@ func TestPrepareSandboxUpgradeRebuildsImage(t *testing.T) {
 		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 	}}
 	sh := &msbtest.MockSandboxHandle{
-		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode"}),
+		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
 		Status_:   msb.SandboxStatusRunning,
 		ConnectSb: connectSb,
 	}
@@ -176,7 +176,7 @@ func TestPrepareSandboxUpgradeRebuildsImage(t *testing.T) {
 		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
 			return &msb.ImageConfig{
 				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 			}, nil
 		},
 		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
@@ -185,7 +185,7 @@ func TestPrepareSandboxUpgradeRebuildsImage(t *testing.T) {
 	msbtest.WithMsbMock(t, mock)
 
 	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		state.HomeState{
 			HomeVolume:   "home-vol",
 			ImageDigest:  "sha256:abc123",
@@ -196,7 +196,7 @@ func TestPrepareSandboxUpgradeRebuildsImage(t *testing.T) {
 
 	sess, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
 		ui,
 	)
@@ -208,8 +208,8 @@ func TestPrepareSandboxUpgradeRebuildsImage(t *testing.T) {
 	}
 	defer sess.Cleanup()
 
-	if !contains(joinStrings(ui.VerboseCalls), "runner image rebuilt with a newer opencode version") {
-		t.Errorf("expected a 'rebuilt with newer opencode' verbose, got %v", ui.VerboseCalls)
+	if !contains(joinStrings(ui.VerboseCalls), "runner image rebuilt with a newer opencode2 version") {
+		t.Errorf("expected a 'rebuilt with newer opencode2' verbose, got %v", ui.VerboseCalls)
 	}
 }
 
@@ -224,12 +224,12 @@ func TestPrepareSandboxRecordsTheOfferedUpgradeOnAFreshProject(t *testing.T) {
 	installPrepareSandboxMSBMock(t)
 	withExistingAgentVersionValue(t, "1.0.0")
 	withMockAgentLatestVersion(t, "1.9.6")
-	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode"}
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
 	ui := termiotest.NewTestMock(t)
 
 	sess, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
 		&ui,
 	)
@@ -281,7 +281,7 @@ func TestPrepareSandboxLoadsHomeYamlOnce(t *testing.T) {
 				ID: "sha256:abc123",
 				Config: &dockerspec.DockerOCIImageConfig{
 					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
 		},
@@ -297,7 +297,7 @@ func TestPrepareSandboxLoadsHomeYamlOnce(t *testing.T) {
 		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 	}}
 	sh := &msbtest.MockSandboxHandle{
-		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode"}),
+		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
 		Status_:   msb.SandboxStatusRunning,
 		ConnectSb: connectSb,
 	}
@@ -306,7 +306,7 @@ func TestPrepareSandboxLoadsHomeYamlOnce(t *testing.T) {
 		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
 			return &msb.ImageConfig{
 				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 			}, nil
 		},
 		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
@@ -317,7 +317,7 @@ func TestPrepareSandboxLoadsHomeYamlOnce(t *testing.T) {
 	// Seed home state so ResolveHomeVolume reuses the existing volume and
 	// digest matches (no image-change home-volume prompt).
 	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		state.HomeState{
 			HomeVolume:   "home-vol",
 			ImageDigest:  "sha256:abc123",
@@ -331,7 +331,7 @@ func TestPrepareSandboxLoadsHomeYamlOnce(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
 		&ui,
 	)
@@ -377,7 +377,7 @@ func TestPrepareSandboxLoadsEnvSecretsOnce(t *testing.T) {
 			return client.ImageInspectResult{
 				ID: "sha256:abc123",
 				Config: &dockerspec.DockerOCIImageConfig{
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
 		},
@@ -386,7 +386,7 @@ func TestPrepareSandboxLoadsEnvSecretsOnce(t *testing.T) {
 	slug := git.MustCheckoutSlug()
 	vmFS := msbtest.NewTestFS(nil)
 	createdSb := &msbtest.MockSandbox{
-		Name_:    vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode"}),
+		Name_:    vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
 		FSValue_: vmFS,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -402,7 +402,7 @@ func TestPrepareSandboxLoadsEnvSecretsOnce(t *testing.T) {
 	}
 	msbtest.WithMsbMock(t, mock)
 
-	if err := seedHomeState(state.Key{Slug: slug, Agent: "opencode"}, state.HomeState{
+	if err := seedHomeState(state.Key{Slug: slug, Agent: "opencode2"}, state.HomeState{
 		HomeVolume:   "home-vol",
 		ImageDigest:  "sha256:abc123",
 		AgentVersion: "1.5.0",
@@ -414,7 +414,7 @@ func TestPrepareSandboxLoadsEnvSecretsOnce(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
 		&ui,
 	)
@@ -465,13 +465,13 @@ func TestPrepareSandboxBakesAndFingerprintsTheLoadedEnv(t *testing.T) {
 			return client.ImageInspectResult{
 				ID: "sha256:abc123",
 				Config: &dockerspec.DockerOCIImageConfig{
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
 		},
 	})
 
-	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode"}
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
 	createdSb := &msbtest.MockSandbox{
 		Name_:    vm.ProjectVMName(key),
 		FSValue_: msbtest.NewTestFS(nil),
@@ -502,7 +502,7 @@ func TestPrepareSandboxBakesAndFingerprintsTheLoadedEnv(t *testing.T) {
 	sess, err := PrepareSandbox(
 		context.Background(),
 		sandboxRunOptions(t, options.RunOptions{
-			Agent: "opencode",
+			Agent: "opencode2",
 			SecretsLoaded: func(secrets []msb.SecretEntry) {
 				loaded = secrets
 				if len(mock.CreatedSandboxCalls) != 0 {
@@ -585,7 +585,7 @@ func TestEnsureHomeStageRefusesAnUnparseableSecretFile(t *testing.T) {
 
 	ui := termiotest.NewTestMock(t)
 	_, err := ensureHomeStage(
-		context.Background(), nil, nil, state.Key{Slug: "slug", Agent: "opencode"},
+		context.Background(), nil, nil, state.Key{Slug: "slug", Agent: "opencode2"},
 		image.ImageInfo{}, "", true, options.RunOptions{}, &ui,
 	)
 
@@ -647,13 +647,13 @@ func TestPrepareSandboxBakesHostEnvDefaults(t *testing.T) {
 			return client.ImageInspectResult{
 				ID: "sha256:abc123",
 				Config: &dockerspec.DockerOCIImageConfig{
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
 		},
 	})
 
-	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode"}
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
 	createdSb := &msbtest.MockSandbox{
 		Name_:    vm.ProjectVMName(key),
 		FSValue_: msbtest.NewTestFS(nil),
@@ -680,7 +680,7 @@ func TestPrepareSandboxBakesHostEnvDefaults(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
 		&ui,
 	)
@@ -741,7 +741,7 @@ func TestPrepareSandboxRunsStartupHook(t *testing.T) {
 				ID: "sha256:abc123",
 				Config: &dockerspec.DockerOCIImageConfig{
 					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
 		},
@@ -753,7 +753,7 @@ func TestPrepareSandboxRunsStartupHook(t *testing.T) {
 		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 	}}
 	sh := &msbtest.MockSandboxHandle{
-		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode"}),
+		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
 		Status_:   msb.SandboxStatusStopped,
 		ConnectSb: connectSb,
 		StartSb:   connectSb,
@@ -763,7 +763,7 @@ func TestPrepareSandboxRunsStartupHook(t *testing.T) {
 		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
 			return &msb.ImageConfig{
 				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 			}, nil
 		},
 		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
@@ -772,7 +772,7 @@ func TestPrepareSandboxRunsStartupHook(t *testing.T) {
 	msbtest.WithMsbMock(t, mock)
 
 	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		state.HomeState{
 			HomeVolume:   "home-vol",
 			ImageDigest:  "sha256:abc123",
@@ -784,7 +784,7 @@ func TestPrepareSandboxRunsStartupHook(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
 		&ui,
 	)
@@ -820,7 +820,7 @@ func TestPrepareSandboxInvokesRuntimeHomeMigrationOffer(t *testing.T) {
 				ID: "sha256:abc123",
 				Config: &dockerspec.DockerOCIImageConfig{
 					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
 		},
@@ -832,7 +832,7 @@ func TestPrepareSandboxInvokesRuntimeHomeMigrationOffer(t *testing.T) {
 		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 	}}
 	sh := &msbtest.MockSandboxHandle{
-		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode"}),
+		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
 		Status_:   msb.SandboxStatusRunning,
 		ConnectSb: connectSb,
 	}
@@ -841,7 +841,7 @@ func TestPrepareSandboxInvokesRuntimeHomeMigrationOffer(t *testing.T) {
 		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
 			return &msb.ImageConfig{
 				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 			}, nil
 		},
 		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
@@ -850,7 +850,7 @@ func TestPrepareSandboxInvokesRuntimeHomeMigrationOffer(t *testing.T) {
 	resolutions := msbtest.WithCountingMsbMock(t, mock)
 
 	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		state.HomeState{
 			HomeVolume:   "home-vol",
 			ImageDigest:  "sha256:abc123",
@@ -870,7 +870,7 @@ func TestPrepareSandboxInvokesRuntimeHomeMigrationOffer(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
 		&ui,
 	)
@@ -908,7 +908,7 @@ func TestPrepareSandboxBlocksOnPendingRuntimeHomeMigration(t *testing.T) {
 				ID: "sha256:abc123",
 				Config: &dockerspec.DockerOCIImageConfig{
 					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
 		},
@@ -924,7 +924,7 @@ func TestPrepareSandboxBlocksOnPendingRuntimeHomeMigration(t *testing.T) {
 	msbtest.WithMsbMock(t, mock)
 
 	seedHomeState(
-		state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode"},
+		state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"},
 		state.HomeState{AgentVersion: "1.5.0", AgentSource: state.AgentSourceTool},
 	)
 
@@ -937,7 +937,7 @@ func TestPrepareSandboxBlocksOnPendingRuntimeHomeMigration(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	if _, err := PrepareSandbox(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
 		&ui,
 	); err != runtimemigration.ErrMigrationPending { //nolint:errorlint // identity is the assertion: a wrapped error must fail here
@@ -971,7 +971,7 @@ func TestPrepareSandboxRuntimeHomeMigrationStateErrorIsNonFatal(t *testing.T) {
 				ID: "sha256:abc123",
 				Config: &dockerspec.DockerOCIImageConfig{
 					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
 		},
@@ -983,7 +983,7 @@ func TestPrepareSandboxRuntimeHomeMigrationStateErrorIsNonFatal(t *testing.T) {
 		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 	}}
 	sh := &msbtest.MockSandboxHandle{
-		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode"}),
+		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
 		Status_:   msb.SandboxStatusRunning,
 		ConnectSb: connectSb,
 	}
@@ -992,7 +992,7 @@ func TestPrepareSandboxRuntimeHomeMigrationStateErrorIsNonFatal(t *testing.T) {
 		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
 			return &msb.ImageConfig{
 				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 			}, nil
 		},
 		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
@@ -1001,7 +1001,7 @@ func TestPrepareSandboxRuntimeHomeMigrationStateErrorIsNonFatal(t *testing.T) {
 	msbtest.WithMsbMock(t, mock)
 
 	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		state.HomeState{
 			HomeVolume:   "home-vol",
 			ImageDigest:  "sha256:abc123",
@@ -1028,7 +1028,7 @@ func TestPrepareSandboxRuntimeHomeMigrationStateErrorIsNonFatal(t *testing.T) {
 
 	sess, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
 		&ui,
 	)
@@ -1070,7 +1070,7 @@ func TestPrepareSandboxPersistsMountFingerprintOnVMCreation(t *testing.T) {
 			return client.ImageInspectResult{
 				ID: "sha256:abc123",
 				Config: &dockerspec.DockerOCIImageConfig{
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
 		},
@@ -1079,7 +1079,7 @@ func TestPrepareSandboxPersistsMountFingerprintOnVMCreation(t *testing.T) {
 	slug := git.MustCheckoutSlug()
 	vmFS := msbtest.NewTestFS(nil)
 	createdSb := &msbtest.MockSandbox{
-		Name_:    vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode"}),
+		Name_:    vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
 		FSValue_: vmFS,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -1094,7 +1094,7 @@ func TestPrepareSandboxPersistsMountFingerprintOnVMCreation(t *testing.T) {
 	}
 	msbtest.WithMsbMock(t, mock)
 
-	if err := seedHomeState(state.Key{Slug: slug, Agent: "opencode"}, state.HomeState{
+	if err := seedHomeState(state.Key{Slug: slug, Agent: "opencode2"}, state.HomeState{
 		HomeVolume:   "home-vol",
 		ImageDigest:  "sha256:abc123",
 		AgentVersion: "1.5.0",
@@ -1109,7 +1109,7 @@ func TestPrepareSandboxPersistsMountFingerprintOnVMCreation(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode", Mounts: mnts}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", Mounts: mnts}),
 		false,
 		&ui,
 	)
@@ -1122,7 +1122,7 @@ func TestPrepareSandboxPersistsMountFingerprintOnVMCreation(t *testing.T) {
 		t.Fatalf("expected the project VM to be created, got %d creations", len(mock.CreatedSandboxes))
 	}
 
-	st, err := state.ReadState(state.Key{Slug: slug, Agent: "opencode"})
+	st, err := state.ReadState(state.Key{Slug: slug, Agent: "opencode2"})
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
@@ -1167,7 +1167,7 @@ func TestPrepareSandboxRecordsBakedAgentVersion(t *testing.T) {
 	slug := git.MustCheckoutSlug()
 	vmFS := msbtest.NewTestFS(nil)
 	createdSb := &msbtest.MockSandbox{
-		Name_:    vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode"}),
+		Name_:    vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
 		FSValue_: vmFS,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -1180,7 +1180,7 @@ func TestPrepareSandboxRecordsBakedAgentVersion(t *testing.T) {
 	}
 	msbtest.WithMsbMock(t, mock)
 
-	k := state.Key{Slug: slug, Agent: "opencode"}
+	k := state.Key{Slug: slug, Agent: "opencode2"}
 	// No agent_version recorded: recording must fill it from the baked image.
 	if err := seedHomeState(k, state.HomeState{HomeVolume: "home-vol", ImageDigest: "sha256:abc123"}); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
@@ -1189,7 +1189,7 @@ func TestPrepareSandboxRecordsBakedAgentVersion(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
 		&ui,
 	)
@@ -1226,14 +1226,14 @@ func TestPrepareSandboxRecreatesVMOnLiveMountChange(t *testing.T) {
 			return client.ImageInspectResult{
 				ID: "sha256:abc123",
 				Config: &dockerspec.DockerOCIImageConfig{
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
 		},
 	})
 
 	slug := git.MustCheckoutSlug()
-	k := state.Key{Slug: slug, Agent: "opencode"}
+	k := state.Key{Slug: slug, Agent: "opencode2"}
 
 	// The existing VM's persisted mounts carry the previous tmp size. Its image
 	// and the seeded env/secret/network/mount fingerprints match the run, so the
@@ -1269,7 +1269,7 @@ func TestPrepareSandboxRecreatesVMOnLiveMountChange(t *testing.T) {
 	}
 	msbtest.WithMsbMock(t, mock)
 
-	opts := options.RunOptions{Agent: "opencode", TmpSize: "2G"}
+	opts := options.RunOptions{Agent: "opencode2", TmpSize: "2G"}
 	seedUI := termiotest.NewTestMock(t)
 	_, fingerprints, err := loadEnvFingerprints(opts, &seedUI)
 	require.NoError(t, err)
@@ -1319,10 +1319,10 @@ func TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate(t *testing.T
 	stubPrepareSandboxImageDigest(t, "sha256:new")
 
 	slug := git.MustCheckoutSlug()
-	k := state.Key{Slug: slug, Agent: "opencode"}
+	k := state.Key{Slug: slug, Agent: "opencode2"}
 	shellOut := map[string]msb.ShellResult{dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil)}
 	existing := existingProjectVMHandle(k)
-	existing.Cfg = &msb.SandboxConfig{Image: "proj:opencode.old"}
+	existing.Cfg = &msb.SandboxConfig{Image: "proj:opencode2.old"}
 	existing.ConnectSb = &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut}
 	createdSb := &msbtest.MockSandbox{Name_: vm.ProjectVMName(k), FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut}
 	mock := &msbtest.MockMsbClient{
@@ -1355,7 +1355,7 @@ func TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate(t *testing.T
 	keepUI := termiotest.NewTestMock(t)
 	keepUI.IsInteractiveResult = true
 	keepUI.SelectFn = func(string, []termio.Choice, string) (string, error) { return "k", nil }
-	opts := sandboxRunOptions(t, options.RunOptions{Agent: "opencode", HomeVolumeOnImageChange: "keep"})
+	opts := sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", HomeVolumeOnImageChange: "keep"})
 	kept, err := PrepareSandbox(context.Background(), opts, false, &keepUI)
 	if err != nil {
 		t.Fatalf("PrepareSandbox keeping the VM: %v", err)
@@ -1468,12 +1468,12 @@ func TestPrepareSandboxUsesCheckoutSlugForStateAndRepoSlugForLabel(t *testing.T)
 	ui := termiotest.NewTestMock(t)
 
 	t.Chdir(firstClone)
-	firstKey := state.Key{Slug: firstIdentity.CheckoutSlug, Agent: "opencode"}
+	firstKey := state.Key{Slug: firstIdentity.CheckoutSlug, Agent: "opencode2"}
 	seedMatchingHomeState(t, firstKey)
 	firstMock := installPrepareSandboxMSBMock(t)
 	firstSession, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
 		&ui,
 	)
@@ -1486,12 +1486,12 @@ func TestPrepareSandboxUsesCheckoutSlugForStateAndRepoSlugForLabel(t *testing.T)
 	firstLabels := createdProjectVMConfig(t, firstMock, firstName).Labels
 
 	t.Chdir(secondClone)
-	secondKey := state.Key{Slug: secondIdentity.CheckoutSlug, Agent: "opencode"}
+	secondKey := state.Key{Slug: secondIdentity.CheckoutSlug, Agent: "opencode2"}
 	seedMatchingHomeState(t, secondKey)
 	secondMock := installPrepareSandboxMSBMock(t)
 	secondSession, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
 		&ui,
 	)
@@ -1512,10 +1512,10 @@ func TestPrepareSandboxUsesCheckoutSlugForStateAndRepoSlugForLabel(t *testing.T)
 	if got := createdProjectVMNames(secondMock); len(got) != 1 || got[0] != secondName {
 		t.Errorf("second clone created project VMs %v, want exactly [%s]", got, secondName)
 	}
-	if firstTag != naming.DockerImageRef(firstIdentity.CheckoutSlug, "opencode") {
+	if firstTag != naming.DockerImageRef(firstIdentity.CheckoutSlug, "opencode2") {
 		t.Errorf("first clone image tag = %q, want the checkout-slug tag", firstTag)
 	}
-	if secondTag != naming.DockerImageRef(secondIdentity.CheckoutSlug, "opencode") {
+	if secondTag != naming.DockerImageRef(secondIdentity.CheckoutSlug, "opencode2") {
 		t.Errorf("second clone image tag = %q, want the checkout-slug tag", secondTag)
 	}
 	for clone, labels := range map[string]map[string]string{"first": firstLabels, "second": secondLabels} {
@@ -1544,7 +1544,7 @@ func TestPrepareSandboxSkipVMKeepsLegacySlugWhileMigrationPending(t *testing.T) 
 		t.Fatalf("fixture must produce distinct repo/checkout slugs, both %q", identity.RepoSlug)
 	}
 
-	legacyKey := state.Key{Slug: identity.RepoSlug, Agent: "opencode"}
+	legacyKey := state.Key{Slug: identity.RepoSlug, Agent: "opencode2"}
 	seedMatchingHomeState(t, legacyKey)
 
 	inspectedTag := installPrepareSandboxDockerMock(t)
@@ -1554,7 +1554,7 @@ func TestPrepareSandboxSkipVMKeepsLegacySlugWhileMigrationPending(t *testing.T) 
 
 	session, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		true,
 		&ui,
 	)
@@ -1573,14 +1573,14 @@ func TestPrepareSandboxSkipVMKeepsLegacySlugWhileMigrationPending(t *testing.T) 
 			t.Errorf("dry-run notice missing %q:\n%s", want, notice)
 		}
 	}
-	if *inspectedTag != naming.DockerImageRef(identity.RepoSlug, "opencode") {
+	if *inspectedTag != naming.DockerImageRef(identity.RepoSlug, "opencode2") {
 		t.Errorf("image tag = %q, want the legacy repo-slug tag %q",
-			*inspectedTag, naming.DockerImageRef(identity.RepoSlug, "opencode"))
+			*inspectedTag, naming.DockerImageRef(identity.RepoSlug, "opencode2"))
 	}
 	if session.Key().Slug != identity.RepoSlug {
 		t.Errorf("session slug = %q, want the legacy repo slug %q", session.Key().Slug, identity.RepoSlug)
 	}
-	if statePresent(t, state.Key{Slug: identity.CheckoutSlug, Agent: "opencode"}) {
+	if statePresent(t, state.Key{Slug: identity.CheckoutSlug, Agent: "opencode2"}) {
 		t.Error("dry run moved state onto the checkout slug")
 	}
 }
@@ -1594,8 +1594,8 @@ func TestPrepareSandboxMigratesOnFirstRun(t *testing.T) {
 	clone := newOriginClone(t)
 	identity := mustIdentity(t, clone)
 
-	legacyKey := state.Key{Slug: identity.RepoSlug, Agent: "opencode"}
-	checkoutKey := state.Key{Slug: identity.CheckoutSlug, Agent: "opencode"}
+	legacyKey := state.Key{Slug: identity.RepoSlug, Agent: "opencode2"}
+	checkoutKey := state.Key{Slug: identity.CheckoutSlug, Agent: "opencode2"}
 	seedMatchingHomeState(t, legacyKey)
 
 	legacyHandle := &msbtest.MockSandboxHandle{
@@ -1617,7 +1617,7 @@ func TestPrepareSandboxMigratesOnFirstRun(t *testing.T) {
 	t.Chdir(clone)
 	session, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
 		&ui,
 	)
@@ -1636,7 +1636,7 @@ func TestPrepareSandboxMigratesOnFirstRun(t *testing.T) {
 		t.Errorf("created sandboxes = %v, want the checkout-slug name %q",
 			got, vm.ProjectVMName(checkoutKey))
 	}
-	if *inspectedTag != naming.DockerImageRef(identity.CheckoutSlug, "opencode") {
+	if *inspectedTag != naming.DockerImageRef(identity.CheckoutSlug, "opencode2") {
 		t.Errorf("image tag = %q, want the checkout-slug tag", *inspectedTag)
 	}
 	if session.Key() != checkoutKey {
@@ -1652,7 +1652,7 @@ func TestPrepareSandboxRefusesAnUnparseableSecretFileBeforeAdoption(t *testing.T
 	clone := newOriginClone(t)
 	identity := mustIdentity(t, clone)
 
-	legacyKey := state.Key{Slug: identity.RepoSlug, Agent: "opencode"}
+	legacyKey := state.Key{Slug: identity.RepoSlug, Agent: "opencode2"}
 	seedMatchingHomeState(t, legacyKey)
 	legacyHandle := &msbtest.MockSandboxHandle{
 		Name_:     vm.ProjectVMName(legacyKey),
@@ -1674,7 +1674,7 @@ func TestPrepareSandboxRefusesAnUnparseableSecretFileBeforeAdoption(t *testing.T
 	ui := termiotest.NewTestMock(t)
 	_, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
 		&ui,
 	)
@@ -1700,7 +1700,7 @@ func TestPrepareSandboxAdoptionFailureReturnsError(t *testing.T) {
 	t.Chdir(clone)
 	installPrepareSandboxMSBMock(t)
 
-	legacyDir := state.KeyDir(state.Key{Slug: identity.RepoSlug, Agent: "opencode"})
+	legacyDir := state.KeyDir(state.Key{Slug: identity.RepoSlug, Agent: "opencode2"})
 	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
 		t.Fatalf("create legacy state dir: %v", err)
 	}
@@ -1709,7 +1709,7 @@ func TestPrepareSandboxAdoptionFailureReturnsError(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	if _, err := PrepareSandbox(
 		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
 		&ui,
 	); err == nil ||
@@ -1742,7 +1742,7 @@ func TestPrepareSandboxDryRunVMSkipsTheVM(t *testing.T) {
 				ID: "sha256:abc123",
 				Config: &dockerspec.DockerOCIImageConfig{
 					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
 		},
@@ -1754,7 +1754,7 @@ func TestPrepareSandboxDryRunVMSkipsTheVM(t *testing.T) {
 		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
 			return &msb.ImageConfig{
 				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 			}, nil
 		},
 		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
@@ -1762,7 +1762,7 @@ func TestPrepareSandboxDryRunVMSkipsTheVM(t *testing.T) {
 	msbtest.WithMsbMock(t, mock)
 
 	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		state.HomeState{
 			HomeVolume:   "home-vol",
 			ImageDigest:  "sha256:abc123",
@@ -1820,7 +1820,7 @@ func TestPrepareSandboxDryRunVMFreshProjectCreatesNoHome(t *testing.T) {
 				ID: "sha256:abc123",
 				Config: &dockerspec.DockerOCIImageConfig{
 					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
 		},
@@ -1831,7 +1831,7 @@ func TestPrepareSandboxDryRunVMFreshProjectCreatesNoHome(t *testing.T) {
 		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
 			return &msb.ImageConfig{
 				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 			}, nil
 		},
 		CreateVolumeFn: func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
@@ -1852,7 +1852,7 @@ func TestPrepareSandboxDryRunVMFreshProjectCreatesNoHome(t *testing.T) {
 	if len(mock.CreatedSandboxes) != 0 {
 		t.Errorf("expected no prefill sandbox, got %d", len(mock.CreatedSandboxes))
 	}
-	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode"}
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
 	if _, err := state.ReadState(k); !errors.Is(err, state.ErrStateNotFound) {
 		t.Errorf("ReadState err = %v, want ErrStateNotFound", err)
 	}
@@ -1866,13 +1866,13 @@ func TestPrepareSandboxDryRunVMServeOnlyPublishesPort(t *testing.T) {
 	stubPrepareSandboxImage(t)
 
 	slug := git.MustCheckoutSlug()
-	k := state.Key{Slug: slug, Agent: "opencode"}
+	k := state.Key{Slug: slug, Agent: "opencode2"}
 	mock := &msbtest.MockMsbClient{
 		ImageGetFn: func(_ context.Context, _ string) error { return nil },
 		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
 			return &msb.ImageConfig{
 				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 			}, nil
 		},
 		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
@@ -1889,7 +1889,7 @@ func TestPrepareSandboxDryRunVMServeOnlyPublishesPort(t *testing.T) {
 	}
 
 	ui := termiotest.NewTestMock(t)
-	opts := options.RunOptions{Agent: "opencode", ServeOnly: true}
+	opts := options.RunOptions{Agent: "opencode2", ServeOnly: true}
 	sess, err := PrepareSandbox(context.Background(), resolvedRunOptions(t, opts), true, &ui)
 	if err != nil {
 		t.Fatalf("PrepareSandbox (dry-run-vm, serve-only): %v", err)
@@ -1928,7 +1928,7 @@ func TestPrepareSandboxDryRunVMLaunchSubdirectory(t *testing.T) {
 				ID: "sha256:abc123",
 				Config: &dockerspec.DockerOCIImageConfig{
 					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
 		},
@@ -1940,7 +1940,7 @@ func TestPrepareSandboxDryRunVMLaunchSubdirectory(t *testing.T) {
 		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
 			return &msb.ImageConfig{
 				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 			}, nil
 		},
 		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
@@ -1948,7 +1948,7 @@ func TestPrepareSandboxDryRunVMLaunchSubdirectory(t *testing.T) {
 	msbtest.WithMsbMock(t, mock)
 
 	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode"},
+		state.Key{Slug: slug, Agent: "opencode2"},
 		state.HomeState{
 			HomeVolume:   "home-vol",
 			ImageDigest:  "sha256:abc123",
@@ -1989,7 +1989,7 @@ func TestPrepareSandboxSkipVMRecordsStagesInOrder(t *testing.T) {
 	trace := &lifecycle.Trace{}
 	session, err := PrepareSandbox(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{Agent: "opencode", Trace: trace}),
+		resolvedRunOptions(t, options.RunOptions{Agent: "opencode2", Trace: trace}),
 		true,
 		&ui,
 	)
@@ -2037,7 +2037,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 			t.Fatalf("seedHomeState: %v", err)
 		}
 	}
-	projectKey := func() state.Key { return state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode"} }
+	projectKey := func() state.Key { return state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"} }
 
 	cases := []struct {
 		name string
@@ -2069,7 +2069,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 					t.Skipf("cannot remove cwd: %v", err)
 				}
 				return arrangement{
-					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 					ui:   nonInteractiveUI(t),
 				}
 			},
@@ -2089,7 +2089,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 				installPrepareSandboxDockerMock(t)
 				withMockAgentLatestVersion(t, "1.9.6")
 				return arrangement{
-					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 					ui:   interactiveUI(t, func(string) (string, error) { return "", cause }),
 				}
 			},
@@ -2106,7 +2106,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 					func(context.Context, agent.Agent, string) (string, error) { return "", cause },
 				)
 				return arrangement{
-					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 					ui:   nonInteractiveUI(t),
 				}
 			},
@@ -2132,7 +2132,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 				}
 				// A real run: under skip-VM a fresh home volume is never created.
 				return arrangement{
-					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 					ui:   nonInteractiveUI(t),
 				}
 			},
@@ -2152,7 +2152,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 				})
 				seedReusableHome(t, projectKey(), "sha256:abc123")
 				return arrangement{
-					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 					ui:   nonInteractiveUI(t),
 				}
 			},
@@ -2179,7 +2179,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 				}
 				t.Cleanup(release)
 				return arrangement{
-					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 					ui:   interactiveUI(t, func(string) (string, error) { return "q", nil }),
 				}
 			},
@@ -2207,7 +2207,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 				return arrangement{
 					opts: sandboxRunOptions(
 						t,
-						options.RunOptions{Agent: "opencode", HomeVolumeOnImageChange: "migrate"},
+						options.RunOptions{Agent: "opencode2", HomeVolumeOnImageChange: "migrate"},
 					),
 					ui: interactiveUI(t, func(string) (string, error) { return "", nil }),
 				}
@@ -2227,7 +2227,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 				})
 				seedReusableHome(t, projectKey(), "sha256:abc123")
 				return arrangement{
-					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 					ui:   nonInteractiveUI(t),
 				}
 			},
@@ -2242,7 +2242,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 				installPrepareSandboxMSBMock(t)
 				seams := options.Seams{ProjectVMLock: func(options.ProjectVMKey) (func(), error) { return nil, cause }}
 				return arrangement{
-					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode", Seams: seams}),
+					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", Seams: seams}),
 					ui:   nonInteractiveUI(t),
 				}
 			},
@@ -2267,7 +2267,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 				msbtest.WithMsbMock(t, mock)
 				seedReusableHome(t, k, "sha256:abc123")
 				return arrangement{
-					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 					ui:   nonInteractiveUI(t),
 				}
 			},
@@ -2342,7 +2342,7 @@ func installPrepareSandboxDockerMock(t *testing.T) *string {
 				ID: "sha256:abc123",
 				Config: &dockerspec.DockerOCIImageConfig{
 					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
 		},
@@ -2436,7 +2436,7 @@ func stubPrepareSandboxImageDigest(t *testing.T, digest string) {
 			return client.ImageInspectResult{
 				ID: digest,
 				Config: &dockerspec.DockerOCIImageConfig{
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
 		},
@@ -2473,7 +2473,7 @@ func opencodeProvider(t *testing.T) agent.DaemonProvider {
 	t.Helper()
 	p, ok := agent.AsDaemonProvider(opencodeAgent(t))
 	if !ok {
-		t.Fatal("opencode agent does not implement DaemonProvider")
+		t.Fatal("opencode2 agent does not implement DaemonProvider")
 	}
 	return p
 }
@@ -2554,13 +2554,13 @@ func TestPrepareSandboxServeOnlyPortExhausted(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	stubPrepareSandboxImage(t)
 
-	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode"}
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
 	mock := &msbtest.MockMsbClient{
 		ImageGetFn: func(_ context.Context, _ string) error { return nil },
 		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
 			return &msb.ImageConfig{
 				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode"},
+				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 			}, nil
 		},
 		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
@@ -2577,7 +2577,7 @@ func TestPrepareSandboxServeOnlyPortExhausted(t *testing.T) {
 	}
 
 	ui := termiotest.NewTestMock(t)
-	opts := options.RunOptions{Agent: "opencode", ServeOnly: true, Ports: exhaustedPortMappings()}
+	opts := options.RunOptions{Agent: "opencode2", ServeOnly: true, Ports: exhaustedPortMappings()}
 	if _, err := PrepareSandbox(context.Background(), resolvedRunOptions(t, opts), true, &ui); err == nil {
 		t.Fatal("expected PrepareSandbox to fail when no free serve host port remains")
 	} else if !strings.Contains(err.Error(), "no free host port") {
@@ -2665,14 +2665,14 @@ func TestPrepareSandboxStopsBeforeTheVMOnAnUnapprovedRead(t *testing.T) {
 			ui := termiotest.NewTestMock(t)
 			_, err := PrepareSandbox(
 				context.Background(),
-				sandboxRunOptions(t, options.RunOptions{Agent: "opencode"}),
+				sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 				false,
 				&ui,
 			)
 			if !errors.Is(err, projectguard.ErrNotApproved) {
 				t.Fatalf("PrepareSandbox = %v, want ErrNotApproved", err)
 			}
-			projectVM := vm.ProjectVMName(state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode"})
+			projectVM := vm.ProjectVMName(state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"})
 			if slices.Contains(mock.CreatedSandboxes, projectVM) {
 				t.Errorf("created the project VM %s after an unapproved read", projectVM)
 			}

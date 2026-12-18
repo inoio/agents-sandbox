@@ -581,9 +581,9 @@ func TestEmitProjectDockerfileDiagnostics(t *testing.T) {
 // real xdg-open a custom base might ship, under every name agents call, and
 // BROWSER points at it so claude-code skips its headless no_display guard.
 func TestRenderDockerfileInstallsHostOpenerShim(t *testing.T) {
-	a, ok := agent.Lookup("opencode")
+	a, ok := agent.Lookup("opencode2")
 	if !ok {
-		t.Fatal("opencode agent not registered")
+		t.Fatal("opencode2 agent not registered")
 	}
 	final := finalStage(t, mustRender(t, a, nil, dockerOn))
 	for _, want := range []string{
@@ -599,14 +599,14 @@ func TestRenderDockerfileInstallsHostOpenerShim(t *testing.T) {
 }
 
 func TestRenderDockerfileManagedComposition(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	s := mustRender(t, a, nil, dockerOff)
 	for _, want := range []string{
 		"FROM docker.io/library/debian:trixie-slim AS agents-sandbox-base",
 		"FROM docker.io/library/debian:trixie-slim AS agents-sandbox-toolbase",
 		"FROM agents-sandbox-toolbase AS agents-sandbox-agent",
 		"FROM agents-sandbox-base AS agents-sandbox-runner",
-		"ARG OPENCODE_VERSION",
+		"ARG OPENCODE2_VERSION",
 		"ARG DOCKERFILE_ID",
 		"LABEL org.agents-sandbox.dockerfile-id=$DOCKERFILE_ID",
 		"ARG IDENTITY_PROJECT_DOCKERFILE_HASH",
@@ -653,7 +653,7 @@ func TestRenderOpenCode2AliasesOpenCode(t *testing.T) {
 }
 
 func TestRenderDockerfileQualifiesDistroBase(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	s := mustRender(t, a, nil, dockerOff)
 	for _, want := range []string{
 		"FROM " + distroBaseRef + " AS " + baseStageAlias,
@@ -673,7 +673,7 @@ func TestRenderDockerfileQualifiesDistroBase(t *testing.T) {
 // stage must start from the base stage, and the agent stage must create
 // /opt/agents-sandbox/bin itself since it no longer inherits the node stage.
 func TestRenderDockerfileOmitsNodeStageForNodeFreeAgent(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	s := mustRender(t, a, nil, dockerOff)
 	if strings.Contains(s, "AS "+nodeStageAlias) || strings.Contains(s, "nodejs.org/dist") {
 		t.Errorf("a node-free agent must not emit the node stage; got:\n%s", s)
@@ -716,10 +716,10 @@ func TestRenderDockerfileEmitsNodeStageForPi(t *testing.T) {
 // stage's install layer from the ARG line, independent of whether the builder
 // tracks the version build arg.
 func TestRenderDockerfileToolVersionsInContent(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	s := mustRender(t, a, nil, dockerOn)
 	for _, want := range []string{
-		"ARG OPENCODE_VERSION=" + testAgentVersion,
+		"ARG OPENCODE2_VERSION=" + testAgentVersion,
 		"ARG DOCKER_VERSION=" + dockerVersion,
 	} {
 		if !strings.Contains(s, want) {
@@ -733,19 +733,19 @@ func TestRenderDockerfileToolVersionsInContent(t *testing.T) {
 // Dockerfile content, so the agent install layer is invalidated even when the
 // builder does not put the OPENCODE_VERSION build arg into the cache key.
 func TestRenderDockerfileAgentVersionChangesContent(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	first := string(renderBytesVersion(t, a, "1.0.0", nil, dockerOff))
 	second := string(renderBytesVersion(t, a, "2.0.0", nil, dockerOff))
 	if first == second {
 		t.Error("changing the agent version must change the rendered Dockerfile content")
 	}
-	if !strings.Contains(second, "ARG OPENCODE_VERSION=2.0.0") {
+	if !strings.Contains(second, "ARG OPENCODE2_VERSION=2.0.0") {
 		t.Errorf("rendered Dockerfile must carry the pinned agent version; got:\n%s", second)
 	}
 }
 
 func TestRenderDockerfileAgentConfigInFinalStage(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	s := mustRender(t, a, nil, dockerOff)
 	final := finalStage(t, s)
 	spec := a.ImageSpec()
@@ -774,7 +774,7 @@ func TestRenderDockerfileAgentConfigInFinalStage(t *testing.T) {
 // runner appends /opt/agents-sandbox/bin so a base-provided binary keeps
 // precedence. The node stage may still prepend internally.
 func TestRenderDockerfileFinalStageUsesAppendingPath(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	s := mustRender(t, a, nil, dockerOff)
 	final := finalStage(t, s)
 	if !strings.Contains(final, `ENV PATH="${PATH}:/opt/agents-sandbox/bin"`) {
@@ -789,7 +789,7 @@ func TestRenderDockerfileFinalStageUsesAppendingPath(t *testing.T) {
 // is recorded for the profile.d merge, after the final PATH directive so it
 // captures every ENV PATH contribution.
 func TestRenderDockerfileSetsAuthoritativeImagePath(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	final := finalStage(t, mustRender(t, a, nil, dockerOn))
 	pathIdx := strings.Index(final, `ENV PATH="/home/dev/.local/bin:${PATH}"`)
 	imgIdx := strings.Index(final, `ENV AGENTS_SANDBOX_IMAGE_PATH="${PATH}"`)
@@ -805,7 +805,7 @@ func TestRenderDockerfileSetsAuthoritativeImagePath(t *testing.T) {
 // installed into /etc/profile.d so login shells (which source it after the PATH
 // reset) pick up the image's entries.
 func TestRenderDockerfileInstallsProfilePathScript(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	final := finalStage(t, mustRender(t, a, nil, dockerOn))
 	if !strings.Contains(final, "COPY "+pathMergeAsset+" "+pathMergeDest) {
 		t.Errorf("final stage must COPY %s to %s; got:\n%s", pathMergeAsset, pathMergeDest, final)
@@ -813,7 +813,7 @@ func TestRenderDockerfileInstallsProfilePathScript(t *testing.T) {
 }
 
 func TestRenderDockerfileStageOrder(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	s := mustRender(t, a, nil, dockerOn)
 	order := []string{
 		"FROM docker.io/library/debian:trixie-slim AS agents-sandbox-toolbase",
@@ -837,7 +837,7 @@ func TestRenderDockerfileStageOrder(t *testing.T) {
 }
 
 func TestRenderDockerfileDockerStage(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	s := mustRender(t, a, nil, dockerOn)
 	for _, want := range []string{
 		"FROM agents-sandbox-toolbase AS agents-sandbox-docker",
@@ -860,7 +860,7 @@ func TestRenderDockerfileDockerStage(t *testing.T) {
 // engine (#487): membership in the docker group reaches a rootful socket and is
 // root-equivalent, so the adoption block must not grant it.
 func TestRenderDockerfileDockerAdoptionGrantsNoDockerGroup(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	final := finalStage(t, mustRender(t, a, nil, dockerOn))
 	for _, grant := range []string{"usermod -aG docker", "groupadd -f docker"} {
 		if strings.Contains(final, grant) {
@@ -874,7 +874,7 @@ func TestRenderDockerfileDockerAdoptionGrantsNoDockerGroup(t *testing.T) {
 // the user body for every engine source (a base-provided dockerd runs rootless
 // too), and gives dev subordinate id ranges.
 func TestRenderDockerfileDockerChecksRootlessPrereqs(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM fedora:latest\nRUN dnf install -y shadow-utils slirp4netns iproute\n")
 	final := finalStage(t, mustRender(t, a, project, dockerOn))
 
@@ -909,7 +909,7 @@ func TestRenderDockerfileDockerChecksRootlessPrereqs(t *testing.T) {
 // stage, after the user body; the download stage must not reject a base that
 // only gains the runtime prerequisites in the body.
 func TestRenderDockerfileDockerPrereqsCheckedInFinalStage(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM fedora:latest\nRUN dnf install -y iptables git procps-ng xz curl tar\n")
 	s := mustRender(t, a, project, dockerOn)
 
@@ -939,7 +939,7 @@ func TestRenderDockerfileDockerPrereqsCheckedInFinalStage(t *testing.T) {
 // runtime prerequisite check must not require curl or tar, which are needed only
 // by the download (now in the tool base), not at runtime.
 func TestRenderDockerfileDockerPrereqsExcludeDownloadTools(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	final := finalStage(t, mustRender(t, a, nil, dockerOn))
 	if !strings.Contains(final, "iptables git ps xz") {
 		t.Errorf("the docker prerequisite check must keep the runtime prerequisites; got:\n%s", final)
@@ -954,7 +954,7 @@ func TestRenderDockerfileDockerPrereqsExcludeDownloadTools(t *testing.T) {
 // the final stage after the user body, so a body that installs them is accepted
 // and a base missing one fails the build naming the tool.
 func TestRenderDockerfileChecksGuestRuntimeTools(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y curl procps\n")
 	final := finalStage(t, mustRender(t, a, project, dockerOff))
 
@@ -1030,7 +1030,7 @@ func TestRenderDockerfileRunsAgentRunnerCommand(t *testing.T) {
 		t.Errorf("the final stage must write %s; got:\n%s", want, rendered)
 	}
 
-	opencode, _ := agent.Lookup("opencode")
+	opencode, _ := agent.Lookup("opencode2")
 	if other := finalStage(t, mustRender(t, opencode, nil, dockerOff)); strings.Contains(other, "requirements.toml") {
 		t.Errorf("opencode declares no runner command, so no write is expected; got:\n%s", other)
 	}
@@ -1062,7 +1062,7 @@ func TestRenderDockerfileChecksAgentRuntimeLibs(t *testing.T) {
 		}
 	}
 
-	opencode, _ := agent.Lookup("opencode")
+	opencode, _ := agent.Lookup("opencode2")
 	other := finalStage(t, mustRender(t, opencode, nil, dockerOff))
 	if strings.Contains(other, "agent runtime library missing") {
 		t.Errorf("opencode declares no runtime library, so no check is expected; got:\n%s", other)
@@ -1174,7 +1174,7 @@ func TestRenderDockerfileChecksLauncherTools(t *testing.T) {
 // TestRenderDockerfilePostBodyBlocksResetUserRoot guards I2: a user body ending
 // in a non-root USER must not leak into the tool-owned adoption RUN blocks.
 func TestRenderDockerfilePostBodyBlocksResetUserRoot(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM ubuntu:24.04\nRUN echo custom\nUSER 1000\n")
 
 	// The agent adoption block is isolated by slicing from its preceding COPY
@@ -1292,7 +1292,7 @@ func TestRenderDockerfileCodexNodeFree(t *testing.T) {
 }
 
 func TestRenderDockerfileOpencodeInstallTargetsOpt(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	s := mustRender(t, a, nil, dockerOff)
 	if !strings.Contains(s, "tar -xz --no-same-owner -C /opt/agents-sandbox/bin opencode") {
 		t.Errorf("opencode install must land the binary under /opt/agents-sandbox/bin; got:\n%s", s)
@@ -1303,7 +1303,7 @@ func TestRenderDockerfileOpencodeInstallTargetsOpt(t *testing.T) {
 // node/agent/docker stages must build on the tool-owned agents-sandbox-toolbase,
 // never on the user's custom base, so a custom base needs neither curl nor tar.
 func TestRenderDockerfileToolStagesBuildOnToolbase(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM ubuntu:24.04\n")
 	s := mustRender(t, a, project, dockerOn)
 
@@ -1345,7 +1345,7 @@ func TestRenderDockerfileToolStagesInstallUnconditionally(t *testing.T) {
 }
 
 func TestRenderDockerfileCustomBase(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM ubuntu:24.04\nRUN apt-get update && apt-get install -y curl bash\n")
 	s := mustRender(t, a, project, dockerOff)
 	if !strings.Contains(s, "FROM ubuntu:24.04 AS agents-sandbox-base") {
@@ -1373,7 +1373,7 @@ func TestRenderDockerfileCustomBase(t *testing.T) {
 }
 
 func TestRenderDockerfileCustomBaseReusesAlias(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte(
 		"FROM golang:1.24 AS build\nRUN go build -o /app .\nFROM debian:trixie-slim AS final\nCOPY --from=build /app /app\n",
 	)
@@ -1395,7 +1395,7 @@ func TestRenderDockerfileCustomBaseReusesAlias(t *testing.T) {
 }
 
 func TestRenderDockerfileManagedBaseFrom(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM agents-sandbox/runner-base:latest\nRUN apt-get install -y tree\n")
 	s := mustRender(t, a, project, dockerOff)
 	if !strings.Contains(s, "FROM docker.io/library/debian:trixie-slim AS agents-sandbox-base") {
@@ -1410,7 +1410,7 @@ func TestRenderDockerfileManagedBaseFrom(t *testing.T) {
 }
 
 func TestRenderDockerfileDockerFromImpliesDocker(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM agents-sandbox/runner-base-docker:latest\nRUN echo hi\n")
 	s := mustRender(t, a, project, dockerOff)
 	if !strings.Contains(s, "agents-sandbox-docker") {
@@ -1427,7 +1427,7 @@ func TestRenderDockerfileDockerFromImpliesDocker(t *testing.T) {
 }
 
 func TestRenderDockerfileDockerMarkerInjection(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte(
 		"FROM ubuntu:24.04\n" +
 			"RUN apt-get install -y iptables\n" +
@@ -1484,7 +1484,7 @@ func TestRenderDockerfileComposeMarkerPositionsDockerBlock(t *testing.T) {
 }
 
 func TestRenderDockerfileDockerMarkerAbsent(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM ubuntu:24.04\nRUN echo custom\n")
 	s := mustRender(t, a, project, dockerOn)
 	bodyIdx := strings.Index(s, "RUN echo custom")
@@ -1902,7 +1902,7 @@ func TestRenderDockerfileComposeMarkerPositionsCombinedBlock(t *testing.T) {
 }
 
 func TestRenderDockerfileReservedAliasCollision(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	for _, alias := range []string{
 		baseStageAlias, toolbaseStageAlias, nodeStageAlias, agentStageAlias, dockerStageAlias,
 		buildxStageAlias, composeStageAlias, runnerStageAlias,
@@ -1917,7 +1917,7 @@ func TestRenderDockerfileReservedAliasCollision(t *testing.T) {
 // TestRenderDockerfileReservedAliasCaseInsensitive guards the minor finding:
 // Docker lower-cases stage names, so an upper-case reserved alias collides too.
 func TestRenderDockerfileReservedAliasCaseInsensitive(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM ubuntu:24.04 AS AGENTS-SANDBOX-BASE\nRUN echo hi\n")
 	_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
 	if err == nil {
@@ -1932,7 +1932,7 @@ func TestRenderDockerfileReservedAliasCaseInsensitive(t *testing.T) {
 // line still reaches checkReservedAliases, so a lowercase reserved alias is a
 // hard error rather than a silent collision.
 func TestRenderDockerfileReservedAliasLowercaseFrom(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("from ubuntu:24.04 as agents-sandbox-base\nRUN echo hi\n")
 	_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
 	if err == nil {
@@ -1948,7 +1948,7 @@ func TestRenderDockerfileReservedAliasLowercaseFrom(t *testing.T) {
 // custom base stage, so that base would inherit the tool-stage CA trust and the
 // CA-only env.
 func TestRenderDockerfileRejectsReservedStageAsFinalBase(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	for _, alias := range reservedStageAliases {
 		project := []byte("FROM " + alias + "\nRUN echo hi\n")
 		_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
@@ -1962,7 +1962,7 @@ func TestRenderDockerfileRejectsReservedStageAsFinalBase(t *testing.T) {
 // resolving the project's own aliases cannot hide a reserved stage as the final
 // base.
 func TestRenderDockerfileRejectsReservedStageThroughProjectAlias(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM " + toolbaseStageAlias + " AS mybase\nFROM mybase\nRUN echo hi\n")
 	_, err := RenderDockerfile(a, testAgentVersion, project, dockerOff)
 	if err == nil || !strings.Contains(err.Error(), "reserved stage") {
@@ -1973,7 +1973,7 @@ func TestRenderDockerfileRejectsReservedStageThroughProjectAlias(t *testing.T) {
 // TestRenderDockerfileCustomBaseAncestry pins that an ordinary custom base is
 // still accepted and remains the runner's ancestry, never a tool stage.
 func TestRenderDockerfileCustomBaseAncestry(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	rendered := mustRender(t, a, []byte("FROM alpine:3.20\nRUN echo hi\n"), dockerOff)
 	if got := baseImageRef([]byte(rendered)); got != "alpine:3.20" {
 		t.Errorf("runner base ancestry = %q, want the custom base alpine:3.20", got)
@@ -1990,7 +1990,7 @@ func TestRenderDockerfileCustomBaseAncestry(t *testing.T) {
 // FROM cannot hide a reserved stage behind a build-argument reference, whose
 // value the launcher cannot resolve before rendering.
 func TestRenderDockerfileRejectsReservedStageThroughBuildArg(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	for _, project := range []string{
 		"ARG BASE=" + toolbaseStageAlias + "\nFROM ${BASE}\nRUN echo hi\n",
 		"ARG BASE=" + toolbaseStageAlias + "\nFROM $BASE\nRUN echo hi\n",
@@ -2005,7 +2005,7 @@ func TestRenderDockerfileRejectsReservedStageThroughBuildArg(t *testing.T) {
 // TestRenderDockerfileRejectsQualifiedReservedStage pins that a registry- or
 // namespace-qualified spelling of a reserved stage is still refused.
 func TestRenderDockerfileRejectsQualifiedReservedStage(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	for _, base := range []string{
 		"docker.io/library/" + toolbaseStageAlias + ":latest",
 		strings.ToUpper(toolbaseStageAlias),
@@ -2021,7 +2021,7 @@ func TestRenderDockerfileRejectsQualifiedReservedStage(t *testing.T) {
 // TestRenderDockerfileRejectsCopyFromReservedStage pins that a final-stage copy
 // cannot pull the tool stage's installed CA trust store into the runner.
 func TestRenderDockerfileRejectsCopyFromReservedStage(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	for _, instruction := range []string{
 		"COPY --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
 		"ADD --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
@@ -2043,7 +2043,7 @@ func TestRenderDockerfileRejectsCopyFromReservedStage(t *testing.T) {
 // TestRenderDockerfileRejectsRunMountFromReservedStage pins that a BuildKit RUN
 // mount cannot reach a tool stage either.
 func TestRenderDockerfileRejectsRunMountFromReservedStage(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	for _, mount := range []string{
 		"type=bind,from=" + toolbaseStageAlias,
 		"type=bind,from=\"" + toolbaseStageAlias + "\"",
@@ -2060,7 +2060,7 @@ func TestRenderDockerfileRejectsRunMountFromReservedStage(t *testing.T) {
 // TestRenderDockerfileAllowsRunMountFromProjectStage pins that a RUN mount from
 // the project's own stage or an external image stays valid.
 func TestRenderDockerfileAllowsRunMountFromProjectStage(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	for _, mount := range []string{
 		"type=bind,from=build",
 		"type=bind,from=0",
@@ -2082,7 +2082,7 @@ func TestRenderDockerfileAllowsRunMountFromProjectStage(t *testing.T) {
 // TestRenderDockerfileRejectsReservedStageInEarlierStage pins that an earlier
 // project stage cannot launder the tool-stage trust store into the final stage.
 func TestRenderDockerfileRejectsReservedStageInEarlierStage(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	for _, earlier := range []string{
 		"COPY --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /ca.crt",
 		"RUN --mount=type=bind,from=" + toolbaseStageAlias + " /bin/true",
@@ -2100,7 +2100,7 @@ func TestRenderDockerfileRejectsReservedStageInEarlierStage(t *testing.T) {
 // TestRenderDockerfileAllowsEarlierStageProjectReference pins that an earlier
 // project stage may still copy from another project stage.
 func TestRenderDockerfileAllowsEarlierStageProjectReference(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte(
 		"FROM alpine:3.20 AS build\nRUN echo hi\nFROM alpine:3.20 AS package\nCOPY --from=build /hi /hi\nFROM alpine:3.20\nCOPY --from=package /hi /hi\n",
 	)
@@ -2113,7 +2113,7 @@ func TestRenderDockerfileAllowsEarlierStageProjectReference(t *testing.T) {
 // leading parser directive selects the escape token, so a body comment cannot
 // hide a continued COPY from the reserved-stage scan.
 func TestRenderDockerfileIgnoresAnEscapeDirectiveAfterFrom(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte(
 		"FROM alpine:3.20\n# escape=`\nCOPY \\\n  --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/\n",
 	)
@@ -2126,7 +2126,7 @@ func TestRenderDockerfileIgnoresAnEscapeDirectiveAfterFrom(t *testing.T) {
 // TestRenderDockerfileRejectsCSVQuotedRunMountFromReservedStage pins that CSV
 // quoting inside a RUN --mount value is decoded before the from= check.
 func TestRenderDockerfileRejectsCSVQuotedRunMountFromReservedStage(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	for _, mount := range []string{
 		"type=bind,\\\"from=" + toolbaseStageAlias + "\\\"",
 		"'type=bind,from=" + toolbaseStageAlias + "'",
@@ -2142,7 +2142,7 @@ func TestRenderDockerfileRejectsCSVQuotedRunMountFromReservedStage(t *testing.T)
 // TestRenderDockerfileAllowsCSVQuotedRunMountFromProjectStage pins that the CSV
 // decoding keeps a project-stage mount valid.
 func TestRenderDockerfileAllowsCSVQuotedRunMountFromProjectStage(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte(
 		"FROM alpine:3.20 AS build\nRUN echo hi\nFROM alpine:3.20\nRUN --mount=type=bind,\\\"from=build\\\" /bin/true\n",
 	)
@@ -2154,7 +2154,7 @@ func TestRenderDockerfileAllowsCSVQuotedRunMountFromProjectStage(t *testing.T) {
 // TestRenderDockerfileRejectsOnbuildReservedStage pins that ONBUILD-wrapped
 // COPY/ADD/RUN instructions are checked like their bare forms.
 func TestRenderDockerfileRejectsOnbuildReservedStage(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	for _, instruction := range []string{
 		"ONBUILD COPY --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /ca.crt",
 		"ONBUILD ADD --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /ca.crt",
@@ -2171,7 +2171,7 @@ func TestRenderDockerfileRejectsOnbuildReservedStage(t *testing.T) {
 // TestRenderDockerfileAllowsOnbuildProjectStageReference pins that an
 // ONBUILD-wrapped copy from a project stage stays valid.
 func TestRenderDockerfileAllowsOnbuildProjectStageReference(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM alpine:3.20 AS build\nRUN echo hi\nFROM alpine:3.20\nONBUILD COPY --from=build /hi /hi\n")
 	if _, err := RenderDockerfile(a, testAgentVersion, project, dockerOff); err != nil {
 		t.Fatalf("RenderDockerfile: %v", err)
@@ -2181,7 +2181,7 @@ func TestRenderDockerfileAllowsOnbuildProjectStageReference(t *testing.T) {
 // TestRenderDockerfileRejectsCopyFromReservedStageAfterOtherInstructions pins
 // that a non-COPY instruction before the copy does not end the scan early.
 func TestRenderDockerfileRejectsCopyFromReservedStageAfterOtherInstructions(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte(
 		"FROM alpine:3.20\nRUN echo --from=" + toolbaseStageAlias + "\nCOPY --from=" + toolbaseStageAlias + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/\n",
 	)
@@ -2194,7 +2194,7 @@ func TestRenderDockerfileRejectsCopyFromReservedStageAfterOtherInstructions(t *t
 // TestRenderDockerfileAllowsCopyFromProjectStage pins that a cross-stage copy
 // from the project's own earlier stage stays valid, by name and by index.
 func TestRenderDockerfileAllowsCopyFromProjectStage(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	for _, from := range []string{"build", "0"} {
 		project := []byte(
 			"FROM alpine:3.20 AS build\nRUN echo hi\nFROM alpine:3.20\nCOPY --from=" + from + " /hi /hi\n",
@@ -2208,7 +2208,7 @@ func TestRenderDockerfileAllowsCopyFromProjectStage(t *testing.T) {
 // TestRenderDockerfileAllowsCopyFromExternalImageAndNonFlagFields pins that an
 // image reference and a plain source name are not read as stage indexes.
 func TestRenderDockerfileAllowsCopyFromExternalImageAndNonFlagFields(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	for _, instruction := range []string{
 		"COPY --from=alpine:3.20 /hi /hi",
 		"COPY 0 /hi",
@@ -2224,7 +2224,7 @@ func TestRenderDockerfileAllowsCopyFromExternalImageAndNonFlagFields(t *testing.
 // TestRenderDockerfileRejectsCopyFromRendererStageIndex pins that a numeric
 // stage index cannot reach a renderer-owned stage either.
 func TestRenderDockerfileRejectsCopyFromRendererStageIndex(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	for _, from := range []string{"1", "\"1\""} {
 		project := []byte(
 			"FROM alpine:3.20 AS build\nRUN echo hi\nFROM alpine:3.20\nCOPY --from=" + from + " /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/\n",
@@ -2237,7 +2237,7 @@ func TestRenderDockerfileRejectsCopyFromRendererStageIndex(t *testing.T) {
 }
 
 func TestRenderDockerfileDeterministic(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM ubuntu:24.04\n# agents-sandbox:docker\nRUN echo hi\n")
 	first := mustRender(t, a, project, dockerOn)
 	second := mustRender(t, a, project, dockerOn)
@@ -2247,7 +2247,7 @@ func TestRenderDockerfileDeterministic(t *testing.T) {
 }
 
 func TestRenderDockerfileLowercaseFrom(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("from debian:trixie-slim\nRUN echo hi\n")
 	s := mustRender(t, a, project, dockerOff)
 	if !strings.Contains(s, "from debian:trixie-slim AS "+baseStageAlias) {
@@ -2260,7 +2260,7 @@ func TestRenderDockerfileLowercaseFrom(t *testing.T) {
 // stage-alias scan uses a line-buffered reader (which drops it), so a leaked CR
 // in the alias would make the runner reference a stage that was never declared.
 func TestRenderDockerfileCRLFProjectDockerfile(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM ubuntu:24.04 AS base\r\nRUN echo hi\r\n")
 	s := mustRender(t, a, project, dockerOff)
 	if strings.Contains(s, "\r AS "+runnerStageAlias) {
@@ -2275,7 +2275,7 @@ func TestRenderDockerfileCRLFProjectDockerfile(t *testing.T) {
 // scanned for stage headers: a lowercase "from pathlib import Path" inside the
 // body must not be split out and rewritten as the base stage.
 func TestRenderDockerfileHeredocBodyIsNotAStage(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM debian:trixie-slim\n" +
 		"RUN python3 - <<'PY'\n" +
 		"from pathlib import Path\n" +
@@ -2297,7 +2297,7 @@ func TestRenderDockerfileHeredocBodyIsNotAStage(t *testing.T) {
 // heredoc body neither enables docker nor is replaced: it is text copied into a
 // file, not a marker.
 func TestRenderDockerfileHeredocMarkerIsInert(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM debian:trixie-slim\n" +
 		"COPY <<EOF /tmp/example.Dockerfile\n" +
 		"# agents-sandbox:docker\n" +
@@ -2319,7 +2319,7 @@ func TestRenderDockerfileHeredocMarkerIsInert(t *testing.T) {
 // re-derived the escape from the body (defaulting to backslash), read the comment
 // as a top-level marker, and enabled docker.
 func TestRenderDockerfileEscapeContinuationSwallowsMarker(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("# escape=`\n" +
 		"FROM debian:trixie-slim\n" +
 		"RUN echo hi `\n" +
@@ -2345,7 +2345,7 @@ func TestRenderDockerfileEscapeContinuationSwallowsMarker(t *testing.T) {
 // line, so it never enables docker. The removed body-level re-lex started after
 // the FROM line and read the comment fresh as a marker.
 func TestRenderDockerfileFromContinuationSwallowsMarker(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM debian:trixie-slim \\\n" +
 		"# agents-sandbox:docker\n" +
 		"RUN echo hi\n")
@@ -2364,9 +2364,9 @@ func TestRenderDockerfileFromContinuationSwallowsMarker(t *testing.T) {
 // build-context asset changes nothing until the final stage copies it into the
 // image, and a path outside the composed PATH would not be runnable by name.
 func TestRenderDockerfileInstallsTrustHelper(t *testing.T) {
-	a, ok := agent.Lookup("opencode")
+	a, ok := agent.Lookup("opencode2")
 	if !ok {
-		t.Fatal("opencode agent not registered")
+		t.Fatal("opencode2 agent not registered")
 	}
 	final := finalStage(t, mustRender(t, a, nil, dockerOn))
 	if !strings.Contains(final, "COPY "+trustHelperAsset+" "+trustHelperDest) {
@@ -2379,9 +2379,9 @@ func TestRenderDockerfileInstallsTrustHelper(t *testing.T) {
 // final stage installs it; a helper present without the license copy is exactly
 // the packaging Apache-2.0 section 4(a) forbids.
 func TestRenderDockerfileInstallsTrustHelperLicense(t *testing.T) {
-	a, ok := agent.Lookup("opencode")
+	a, ok := agent.Lookup("opencode2")
 	if !ok {
-		t.Fatal("opencode agent not registered")
+		t.Fatal("opencode2 agent not registered")
 	}
 	final := finalStage(t, mustRender(t, a, nil, dockerOn))
 	if !strings.Contains(final, "COPY "+trustHelperLicenseAsset+" "+trustHelperLicenseDest) {
@@ -2520,18 +2520,18 @@ func TestGuestToolsBlockEmptyListEmitsNothing(t *testing.T) {
 }
 
 func TestAgentImageConfigBlock(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	block := agentImageConfigBlock(a)
 	for _, want := range []string{
 		"ENV OPENCODE_DISABLE_AUTOUPDATE=true",
-		"ENV OPENCODE_EXPERIMENTAL_WORKSPACES=true",
-		"LABEL org.agents-sandbox.agent=opencode",
+		"ENV OPENCODE_SERVER_PASSWORD=opencode",
+		"LABEL org.agents-sandbox.agent=opencode2",
 	} {
 		if !strings.Contains(block, want) {
 			t.Errorf("agentImageConfigBlock missing %q; got:\n%s", want, block)
 		}
 	}
-	if strings.Index(block, "OPENCODE_DISABLE_AUTOUPDATE") > strings.Index(block, "OPENCODE_EXPERIMENTAL_WORKSPACES") {
+	if strings.Index(block, "OPENCODE_DISABLE_AUTOUPDATE") > strings.Index(block, "OPENCODE_SERVER_PASSWORD") {
 		t.Errorf("ENV keys must be sorted; got:\n%s", block)
 	}
 }
@@ -2575,7 +2575,7 @@ func TestDevUserBlockCreatesDevGroupUnconditionally(t *testing.T) {
 // project Dockerfile bytes reach the rendered output: the reader is the
 // boundary, and RenderProjectDockerfile renders only what it is given.
 func TestRenderProjectDockerfileRendersProjectFile(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	dir := t.TempDir()
 	projectFile := filepath.Join(dir, configpaths.DockerFileName)
 	if err := os.WriteFile(projectFile, []byte("FROM ubuntu:24.04\nRUN echo custom\n"), 0o644); err != nil {
@@ -2601,7 +2601,7 @@ func TestRenderProjectDockerfileRendersProjectFile(t *testing.T) {
 }
 
 func TestRenderProjectDockerfileNoProjectFile(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	dir := t.TempDir()
 
 	orig := configpaths.Get
@@ -2782,7 +2782,7 @@ func TestReadProjectDockerfileReadsOnlyTheApprovedBytes(t *testing.T) {
 // Dockerfile, so the rendered recipe stays constant even though its bytes are
 // host-dependent.
 func TestRenderDockerfileToolbaseTrustsTheBuildCACertificates(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	toolbase := stageBlock(t, mustRender(t, a, nil, dockerOff), toolbaseStageAlias)
 	for _, want := range []string{
 		"COPY " + buildCACertificatesAsset + " " + buildCACertificatesTemp,
@@ -2804,7 +2804,7 @@ func TestRenderDockerfileToolbaseTrustsTheBuildCACertificates(t *testing.T) {
 // runtime env. The public bundle file is still in the build context, so a body
 // that copies the context can copy it without installing or trusting it.
 func TestRenderDockerfileKeepsBuildCATrustOutOfTheRunner(t *testing.T) {
-	a, _ := agent.Lookup("opencode")
+	a, _ := agent.Lookup("opencode2")
 	runner := finalStage(t, mustRender(t, a, nil, dockerOff))
 	for _, unwanted := range []string{
 		"agents-sandbox-build-ca",

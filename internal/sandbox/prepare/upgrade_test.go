@@ -128,7 +128,7 @@ func TestResolveBuildVersionNoRebuildSkipsUpgradeCheck(t *testing.T) {
 		return "", nil
 	}
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	withExistingAgentVersion(t)
 
@@ -138,7 +138,7 @@ func TestResolveBuildVersionNoRebuildSkipsUpgradeCheck(t *testing.T) {
 		k,
 		opencodeResolved(t),
 		&termiotest.Mock{},
-		options.RunOptions{Agent: "opencode", NoRebuild: true},
+		options.RunOptions{Agent: "opencode2", NoRebuild: true},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
@@ -172,7 +172,7 @@ func TestResolveBuildVersionAppliesTheUpgradePromptAnswer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			withMockAgentLatestVersion(t, "1.9.6")
-			k := state.Key{Slug: "proj", Agent: "opencode"}
+			k := state.Key{Slug: "proj", Agent: "opencode2"}
 			seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 			ui := &termiotest.Mock{
 				IsInteractiveResult: true,
@@ -182,7 +182,7 @@ func TestResolveBuildVersionAppliesTheUpgradePromptAnswer(t *testing.T) {
 			}
 
 			got, upgraded, _, err := resolveBuildVersion(
-				context.Background(), docker.Get(), k, opencodeResolved(t), ui, options.RunOptions{Agent: "opencode"},
+				context.Background(), docker.Get(), k, opencodeResolved(t), ui, options.RunOptions{Agent: "opencode2"},
 			)
 
 			if tc.wantErr != nil {
@@ -214,7 +214,7 @@ func TestResolveBuildVersionWithoutUpgradeChecker(t *testing.T) {
 		k,
 		agent.Resolve(&fakeAgent{}),
 		&termiotest.Mock{},
-		options.RunOptions{Agent: "opencode"},
+		options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
@@ -245,7 +245,7 @@ func TestResolveBuildVersionWithoutUpgradeCheckerIgnoresImageLabel(t *testing.T)
 		k,
 		agent.Resolve(&fakeAgent{}),
 		&termiotest.Mock{},
-		options.RunOptions{Agent: "opencode"},
+		options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
@@ -263,7 +263,7 @@ func TestResolveBuildVersionWithoutUpgradeCheckerIgnoresImageLabel(t *testing.T)
 
 func TestResolveBuildVersionSkipsCheckForUserAgentSource(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "9.9.9", state.AgentSourceUser)
 
 	var latestCalled bool
@@ -277,7 +277,7 @@ func TestResolveBuildVersionSkipsCheckForUserAgentSource(t *testing.T) {
 	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k,
 		opencodeResolved(t),
 		&termiotest.Mock{},
-		options.RunOptions{Agent: "opencode"},
+		options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
@@ -295,7 +295,7 @@ func TestResolveBuildVersionSkipsCheckForUserAgentSource(t *testing.T) {
 
 func TestResolveBuildVersionUserAgentEmptyVersionLeavesResolutionToImageBuild(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "", state.AgentSourceUser)
 
 	var latestCalled bool
@@ -309,7 +309,7 @@ func TestResolveBuildVersionUserAgentEmptyVersionLeavesResolutionToImageBuild(t 
 	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k,
 		opencodeResolved(t),
 		&termiotest.Mock{},
-		options.RunOptions{Agent: "opencode"},
+		options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
@@ -335,7 +335,7 @@ func TestResolveBuildVersionPinnedSkipsUpdateCheck(t *testing.T) {
 	}
 
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	opts := options.RunOptions{AgentVersion: "2.0.0"}
 	ui := &termiotest.Mock{}
 
@@ -364,7 +364,7 @@ func TestResolveBuildVersionRebuildStillChecksUpdate(t *testing.T) {
 	}
 
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	opts := options.RunOptions{Rebuild: true}
 	ui := &termiotest.Mock{}
@@ -394,7 +394,7 @@ func TestResolveBuildVersionUserProvidedWinsOverPin(t *testing.T) {
 	}
 
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceUser)
 	opts := options.RunOptions{AgentVersion: "9.9.9"}
 	ui := &termiotest.Mock{}
@@ -424,8 +424,8 @@ func TestResolveBuildVersionNoBaseline(t *testing.T) {
 	}
 
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
-	opts := options.RunOptions{Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 
 	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
@@ -449,7 +449,7 @@ func TestResolveBuildVersionRecoversBaselineFromExistingImage(t *testing.T) {
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.9.6", nil }
 
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	// An existing state without a recorded baseline (as after the updater.yaml
 	// migration), and an image that carries the baseline.
 	if err := seedHomeState(k, state.HomeState{HomeVolume: "vol-1"}); err != nil {
@@ -469,7 +469,7 @@ func TestResolveBuildVersionRecoversBaselineFromExistingImage(t *testing.T) {
 	got, upgraded, offered, err := resolveBuildVersion(context.Background(), docker.Get(), k,
 		opencodeResolved(t),
 		ui,
-		options.RunOptions{Agent: "opencode"},
+		options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
@@ -504,7 +504,7 @@ func TestResolveBuildVersionRecoveryDoesNotCreatePartialState(t *testing.T) {
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.9.6", nil }
 
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	// No state file at all, but the image carries a baseline. Recovery must use
 	// it without creating a fingerprint-less partial state that would poison
 	// home recovery (#183).
@@ -516,7 +516,7 @@ func TestResolveBuildVersionRecoveryDoesNotCreatePartialState(t *testing.T) {
 		k,
 		opencodeResolved(t),
 		&termiotest.Mock{},
-		options.RunOptions{Agent: "opencode"},
+		options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
@@ -540,7 +540,7 @@ func TestResolveBuildVersionRecoveredBaselineReusedOffline(t *testing.T) {
 	}
 
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	withExistingAgentVersion(t)
 
 	got, upgraded, _, err := resolveBuildVersion(
@@ -549,7 +549,7 @@ func TestResolveBuildVersionRecoveredBaselineReusedOffline(t *testing.T) {
 		k,
 		opencodeResolved(t),
 		&termiotest.Mock{},
-		options.RunOptions{Agent: "opencode"},
+		options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
@@ -572,7 +572,7 @@ func TestResolveBuildVersionReconcilesStaleBaselineWithImage(t *testing.T) {
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.0.0", nil }
 
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "0.9.0", state.AgentSourceTool) // stale: the image holds 1.0.0
 	withExistingAgentVersion(t)                          // seam returns "1.0.0", true
 
@@ -582,7 +582,7 @@ func TestResolveBuildVersionReconcilesStaleBaselineWithImage(t *testing.T) {
 		k,
 		opencodeResolved(t),
 		&termiotest.Mock{},
-		options.RunOptions{Agent: "opencode"},
+		options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
@@ -606,7 +606,7 @@ func TestResolveBuildVersionReconcilesStaleBaselineWithImage(t *testing.T) {
 // reaches an explicit pin: the pin returns before the recovery block.
 func TestResolveBuildVersionPinWinsOverImageLabel(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "0.9.0", state.AgentSourceTool)
 	withExistingAgentVersion(t) // image reports 1.0.0
 
@@ -616,7 +616,7 @@ func TestResolveBuildVersionPinWinsOverImageLabel(t *testing.T) {
 		k,
 		opencodeResolved(t),
 		&termiotest.Mock{},
-		options.RunOptions{Agent: "opencode", AgentVersion: "3.0.0"},
+		options.RunOptions{Agent: "opencode2", AgentVersion: "3.0.0"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
@@ -635,7 +635,7 @@ func TestResolveBuildVersionKeepsBaselineWhenImageAbsent(t *testing.T) {
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.9.6", nil }
 
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool) // no withExistingAgentVersion: seam defaults to absent
 
 	ui := &termiotest.Mock{SelectFn: func(string, []termio.Choice, string) (string, error) { return "k", nil }}
@@ -645,7 +645,7 @@ func TestResolveBuildVersionKeepsBaselineWhenImageAbsent(t *testing.T) {
 		k,
 		opencodeResolved(t),
 		ui,
-		options.RunOptions{Agent: "opencode"},
+		options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
@@ -664,7 +664,7 @@ func TestResolveBuildVersionRecoveryPersistFailureStillUsesVersion(t *testing.T)
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.9.6", nil }
 
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	withExistingAgentVersion(t)
 	// A directory at the state path makes every state read/write fail, so the
 	// recovery write cannot be recorded and the project state is unreadable.
@@ -676,7 +676,7 @@ func TestResolveBuildVersionRecoveryPersistFailureStillUsesVersion(t *testing.T)
 	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k,
 		opencodeResolved(t),
 		ui,
-		options.RunOptions{Agent: "opencode"},
+		options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
@@ -698,9 +698,9 @@ func TestResolveBuildVersionNoNewerVersion(t *testing.T) {
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.9.6", nil }
 
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "2.0.0", state.AgentSourceTool)
-	opts := options.RunOptions{Agent: "opencode"}
+	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 
 	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
@@ -721,9 +721,9 @@ func TestResolveBuildVersionNonInteractiveLogsUpgradeAvailable(t *testing.T) {
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.9.6", nil }
 
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
-	opts := options.RunOptions{Agent: "opencode"}
+	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: false}
 
 	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
@@ -736,7 +736,7 @@ func TestResolveBuildVersionNonInteractiveLogsUpgradeAvailable(t *testing.T) {
 	if upgraded {
 		t.Error("expected upgraded=false in a non-interactive session")
 	}
-	wantInfo := "opencode 1.9.6 available (image has 1.0.0); run 'agents-sandbox build' to upgrade"
+	wantInfo := "opencode2 1.9.6 available (image has 1.0.0); run 'agents-sandbox build' to upgrade"
 	if !slices.Contains(ui.InfoCalls, wantInfo) {
 		t.Errorf("expected info %q in output, got %v", wantInfo, ui.InfoCalls)
 	}
@@ -744,10 +744,10 @@ func TestResolveBuildVersionNonInteractiveLogsUpgradeAvailable(t *testing.T) {
 
 func TestResolveBuildVersionSkipsCheckWhenCheckedToday(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now(), LatestVersion: "1.2.0"},
+		"opencode2": {LastChecked: now(), LatestVersion: "1.2.0"},
 	}}}); err != nil {
 		t.Fatalf("seedRootState: %v", err)
 	}
@@ -760,7 +760,7 @@ func TestResolveBuildVersionSkipsCheckWhenCheckedToday(t *testing.T) {
 		return "1.2.0", nil
 	}
 
-	opts := options.RunOptions{Agent: "opencode"}
+	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: false}
 
 	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
@@ -784,6 +784,10 @@ func TestResolveBuildVersionSkipsCheckWhenCheckedToday(t *testing.T) {
 // must be discarded and re-resolved to a 1.x release rather than offered.
 func TestResolveBuildVersionRefreshesAnIncompatibleCachedVersion(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	v1, ok := agent.Lookup("opencode")
+	if !ok {
+		t.Fatal("opencode agent not registered")
+	}
 	k := state.Key{Slug: "proj", Agent: "opencode"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
@@ -801,7 +805,7 @@ func TestResolveBuildVersionRefreshesAnIncompatibleCachedVersion(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode"}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, agent.Resolve(v1), ui, opts)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -866,7 +870,7 @@ func TestResolveBuildVersionRefreshesACachedPreGABeta(t *testing.T) {
 // the cached and freshly fetched latest still name it.
 func TestResolveBuildVersionDoesNotReOfferVersion(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	hs, err := state.ReadState(k)
 	if err != nil {
@@ -877,7 +881,7 @@ func TestResolveBuildVersionDoesNotReOfferVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now().Add(-25 * time.Hour), LatestVersion: "1.9.6"},
+		"opencode2": {LastChecked: now().Add(-25 * time.Hour), LatestVersion: "1.9.6"},
 	}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -886,7 +890,7 @@ func TestResolveBuildVersionDoesNotReOfferVersion(t *testing.T) {
 	defer func() { agentLatestVersion = origLatest }()
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.9.6", nil }
 
-	opts := options.RunOptions{Agent: "opencode"}
+	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 
 	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
@@ -903,14 +907,14 @@ func TestResolveBuildVersionDoesNotReOfferVersion(t *testing.T) {
 
 func TestResolveBuildVersionRecordsOfferedBeforePrompt(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 
 	origLatest := agentLatestVersion
 	defer func() { agentLatestVersion = origLatest }()
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.9.6", nil }
 
-	opts := options.RunOptions{Agent: "opencode"}
+	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 
 	if _, _, _, err := resolveBuildVersion(
@@ -938,7 +942,7 @@ func TestResolveBuildVersionRecordsOfferedBeforePrompt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if root.AgentCheck("opencode").LastChecked.IsZero() {
+	if root.AgentCheck("opencode2").LastChecked.IsZero() {
 		t.Error("expected LastChecked to be refreshed after a successful check")
 	}
 }
@@ -973,7 +977,7 @@ func TestResolveBuildVersionUnparsableLatestKeepsCurrent(t *testing.T) {
 
 func TestResolveBuildVersionOfflineDoesNotUpdateLastChecked(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 
 	origLatest := agentLatestVersion
@@ -982,7 +986,7 @@ func TestResolveBuildVersionOfflineDoesNotUpdateLastChecked(t *testing.T) {
 		return "", errors.New("network unreachable")
 	}
 
-	opts := options.RunOptions{Agent: "opencode"}
+	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 
 	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
@@ -1005,10 +1009,10 @@ func TestResolveBuildVersionOfflineDoesNotUpdateLastChecked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if !root.AgentCheck("opencode").LastChecked.IsZero() {
+	if !root.AgentCheck("opencode2").LastChecked.IsZero() {
 		t.Errorf(
 			"expected LastChecked to remain zero after offline check, got %v",
-			root.AgentCheck("opencode").LastChecked,
+			root.AgentCheck("opencode2").LastChecked,
 		)
 	}
 }
@@ -1021,11 +1025,11 @@ func TestResolveBuildVersionPromptNamesThisProjectsVersion(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	// latest known version cached globally; this project's image baseline is 1.0.0
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now().Add(-time.Hour), LatestVersion: "2.0.0"},
+		"opencode2": {LastChecked: now().Add(-time.Hour), LatestVersion: "1.9.6"},
 	}}}); err != nil {
 		t.Fatal(err)
 	}
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	origLatest := agentLatestVersion
 	t.Cleanup(func() { agentLatestVersion = origLatest })
@@ -1041,7 +1045,7 @@ func TestResolveBuildVersionPromptNamesThisProjectsVersion(t *testing.T) {
 	if _, _, _, err := resolveBuildVersion(context.Background(), docker.Get(), k,
 		opencodeResolved(t),
 		ui,
-		options.RunOptions{Agent: "opencode"},
+		options.RunOptions{Agent: "opencode2"},
 	); err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -1100,7 +1104,7 @@ func TestResolveAgentVersionForBuild(t *testing.T) {
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
-			k := state.Key{Slug: "proj", Agent: "opencode"}
+			k := state.Key{Slug: "proj", Agent: "opencode2"}
 			seedAgentState(t, k, testCase.recordedVersion, testCase.source)
 
 			version, userProvided := ResolveAgentVersionForBuild(k, testCase.requestedVersion)
@@ -1152,7 +1156,7 @@ func TestPromptUpgradeNamesBothVersions(t *testing.T) {
 // to the next run, even though the request found a newer release.
 func TestPendingUpgradeDefersWhenRootLockIsTakenDuringTheCheck(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	if err := seedRootState(dueRootState()); err != nil {
 		t.Fatal(err)
@@ -1196,7 +1200,7 @@ func TestPendingUpgradeDefersWhenRootLockIsTakenDuringTheCheck(t *testing.T) {
 // next run instead of racing the other writer.
 func TestPendingUpgradeLockHeldDefers(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 
 	ok, err := state.WithRootState(true, func(*state.RootTxn) error {
@@ -1222,7 +1226,7 @@ func TestPendingUpgradeLockHeldDefers(t *testing.T) {
 // gate: a version already offered for this project is not offered again.
 func TestPendingUpgradeSuppressedWhenAlreadyOffered(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	hs, err := state.ReadState(k)
 	if err != nil {
@@ -1233,7 +1237,7 @@ func TestPendingUpgradeSuppressedWhenAlreadyOffered(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now().Add(-time.Hour), LatestVersion: "2.0.0"},
+		"opencode2": {LastChecked: now().Add(-time.Hour), LatestVersion: "1.2.0"},
 	}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1261,10 +1265,10 @@ func TestPendingUpgradeSuppressedWhenAlreadyOffered(t *testing.T) {
 // does not prompt again.
 func TestPendingUpgradeClaimSuppressesNextOffer(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now(), LatestVersion: "1.2.0"},
+		"opencode2": {LastChecked: now(), LatestVersion: "1.2.0"},
 	}}}); err != nil {
 		t.Fatalf("seedRootState: %v", err)
 	}
@@ -1300,7 +1304,7 @@ func TestPendingUpgradeClaimSuppressesNextOffer(t *testing.T) {
 // fingerprints survive.
 func TestPendingUpgradeOfferedWritePreservesFingerprints(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seed := state.HomeState{
 		HomeVolume:   "vol",
 		ImageDigest:  "d",
@@ -1313,7 +1317,7 @@ func TestPendingUpgradeOfferedWritePreservesFingerprints(t *testing.T) {
 		t.Fatalf("seedHomeState: %v", err)
 	}
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now(), LatestVersion: "1.2.0"},
+		"opencode2": {LastChecked: now(), LatestVersion: "1.2.0"},
 	}}}); err != nil {
 		t.Fatalf("seedRootState: %v", err)
 	}
@@ -1358,7 +1362,7 @@ func TestPendingUpgradeOfferedWritePreservesFingerprints(t *testing.T) {
 // byte-for-byte unchanged.
 func TestPendingUpgradeRootStateReadErrorDoesNotClobber(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	if err := seedRootState(state.RootState{
 		Migrations: map[string]state.Migration{
@@ -1402,10 +1406,10 @@ func TestPendingUpgradeWarnsOnRootStateWriteError(t *testing.T) {
 		t.Skip("running as root: a read-only directory does not block writes")
 	}
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now().Add(-25 * time.Hour), LatestVersion: "1.0.0"},
+		"opencode2": {LastChecked: now().Add(-25 * time.Hour), LatestVersion: "1.0.0"},
 	}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1439,7 +1443,7 @@ func TestPendingUpgradeWarnsOnRootStateWriteError(t *testing.T) {
 // yields no version never offers.
 func TestPendingUpgradeNoOfferWhenLatestEmpty(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 
 	origLatest := agentLatestVersion
@@ -1463,9 +1467,9 @@ func TestPendingUpgradeNoOfferWhenLatestEmpty(t *testing.T) {
 // project state (a directory at its path) is a warning and offers nothing.
 func TestPendingUpgradeWarnsOnProjectStateReadError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now(), LatestVersion: "1.2.0"},
+		"opencode2": {LastChecked: now(), LatestVersion: "1.2.0"},
 	}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1492,9 +1496,9 @@ func TestPendingUpgradeWarnsOnProjectStateReadError(t *testing.T) {
 // poisons home recovery.
 func TestPendingUpgradeOffersWhenProjectStateMissing(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now(), LatestVersion: "1.2.0"},
+		"opencode2": {LastChecked: now(), LatestVersion: "1.2.0"},
 	}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1523,10 +1527,10 @@ func TestPendingUpgradeWarnsOnProjectStateWriteError(t *testing.T) {
 		t.Skip("running as root: a read-only directory does not block writes")
 	}
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now(), LatestVersion: "1.2.0"},
+		"opencode2": {LastChecked: now(), LatestVersion: "1.2.0"},
 	}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1658,7 +1662,7 @@ func TestCheckAgentUpgradeDefersWhenVersionRequestFails(t *testing.T) {
 	if entry != (state.AgentCheckState{}) {
 		t.Errorf("entry = %+v, want the zero value on defer", entry)
 	}
-	if !strings.Contains(strings.Join(ui.WarnCalls, " "), "could not check for opencode updates") {
+	if !strings.Contains(strings.Join(ui.WarnCalls, " "), "could not check for opencode2 updates") {
 		t.Errorf("expected an offline warning, got %v", ui.WarnCalls)
 	}
 }
@@ -1694,8 +1698,8 @@ func TestCheckAgentUpgradeIgnoresFreshReleaseTheProfileRejects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if cached := root.AgentCheck("opencode2").LatestVersion; cached != "" {
-		t.Errorf("persisted LatestVersion = %q, want nothing recorded for a rejected release", cached)
+	if cached := root.AgentCheck("opencode2").LatestVersion; cached != "1.0.0" {
+		t.Errorf("persisted LatestVersion = %q, want the cached 1.0.0 unchanged by a rejected release", cached)
 	}
 }
 
@@ -1797,7 +1801,7 @@ func TestCheckAgentUpgradeDefersWhenRootLockHeldDuringWrite(t *testing.T) {
 func TestCheckAgentUpgradeNetworkRunsWithoutRootLock(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now().Add(-25 * time.Hour), LatestVersion: "1.0.0"},
+		"opencode2": {LastChecked: now().Add(-25 * time.Hour), LatestVersion: "1.0.0"},
 	}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1837,7 +1841,7 @@ func TestCheckAgentUpgradeNetworkRunsWithoutRootLock(t *testing.T) {
 func TestCheckAgentUpgradeSkipsWriteWhenWindowRefreshedConcurrently(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now().Add(-25 * time.Hour), LatestVersion: "1.0.0"},
+		"opencode2": {LastChecked: now().Add(-25 * time.Hour), LatestVersion: "1.0.0"},
 	}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1846,7 +1850,7 @@ func TestCheckAgentUpgradeSkipsWriteWhenWindowRefreshedConcurrently(t *testing.T
 	origLatest := agentLatestVersion
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) {
 		ok, err := state.WithRootState(false, func(txn *state.RootTxn) error {
-			txn.State().SetAgentCheck("opencode", state.AgentCheckState{
+			txn.State().SetAgentCheck("opencode2", state.AgentCheckState{
 				LastChecked:   concurrentCheckedAt,
 				LatestVersion: "1.9.9",
 			})
@@ -1878,7 +1882,7 @@ func TestCheckAgentUpgradeSkipsWriteWhenWindowRefreshedConcurrently(t *testing.T
 	if err != nil {
 		t.Fatalf("ReadRootState: %v", err)
 	}
-	if got := root.AgentCheck("opencode").LatestVersion; got != "1.9.9" {
+	if got := root.AgentCheck("opencode2").LatestVersion; got != "1.9.9" {
 		t.Errorf("persisted LatestVersion = %q, want 1.9.9 (this process's write must be skipped)", got)
 	}
 }
@@ -1889,7 +1893,7 @@ func TestCheckAgentUpgradeSkipsWriteWhenWindowRefreshedConcurrently(t *testing.T
 func TestCheckAgentUpgradeSecondReadErrorDefers(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now().Add(-25 * time.Hour), LatestVersion: "1.0.0"},
+		"opencode2": {LastChecked: now().Add(-25 * time.Hour), LatestVersion: "1.0.0"},
 	}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1922,7 +1926,7 @@ func TestCheckAgentUpgradeSecondReadErrorDefers(t *testing.T) {
 // source is returned, and nothing for a project without state.
 func TestCurrentAgentSourceReadsTheRecordedSource(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	if got := currentAgentSource(k); got != "" {
 		t.Errorf("currentAgentSource() = %q, want empty", got)
 	}
@@ -1937,7 +1941,7 @@ func TestCurrentAgentSourceReadsTheRecordedSource(t *testing.T) {
 // TestCurrentAgentVersionAndSourceAreEmptyWhenStateCannotBeRead pins that an
 // unreadable project state counts as "nothing recorded" rather than an error.
 func TestCurrentAgentVersionAndSourceAreEmptyWhenStateCannotBeRead(t *testing.T) {
-	k := state.Key{Slug: "proj", Agent: "opencode"}
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	unreadableStates := map[string]func(t *testing.T){
 		"corrupt state file": func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
@@ -1988,7 +1992,7 @@ func withFailingStateDir(t *testing.T) {
 // once-per-day window), so checkAgentUpgrade would run the version request.
 func dueRootState() state.RootState {
 	return state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode": {LastChecked: now().Add(-25 * time.Hour), LatestVersion: "1.0.0"},
+		"opencode2": {LastChecked: now().Add(-25 * time.Hour), LatestVersion: "1.0.0"},
 	}}}
 }
 

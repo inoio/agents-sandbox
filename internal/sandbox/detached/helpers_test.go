@@ -52,7 +52,7 @@ func (fakeAgent) ImageSpec() agent.ImageSpec {
 
 func unhealthy() mockShellResp { return mockShellResp{stdout: "", exitCode: 1} }
 
-func healthy() mockShellResp { return mockShellResp{stdout: `{"healthy":true}`, exitCode: 0} }
+func healthy() mockShellResp { return mockShellResp{stdout: `{"version":"2.0.0"}`, exitCode: 0} }
 
 // assertDetachedHelperLaunch fails the test unless the recorded detached calls
 // are exactly one direct launch of binary; the helper binary is what the kill
@@ -234,9 +234,9 @@ func (s *commandErrorSandbox) Shell(ctx context.Context, command string, req msb
 // agent but don't otherwise care which one it is.
 func opencodeAgent(t *testing.T) agent.Agent {
 	t.Helper()
-	a, ok := agent.Lookup("opencode")
+	a, ok := agent.Lookup("opencode2")
 	if !ok {
-		t.Fatal("opencode agent not registered")
+		t.Fatal("opencode2 agent not registered")
 	}
 	return a
 }
@@ -254,7 +254,7 @@ func opencodeProvider(t *testing.T) agent.DaemonProvider {
 	t.Helper()
 	p, ok := agent.AsDaemonProvider(opencodeAgent(t))
 	if !ok {
-		t.Fatal("opencode agent does not implement DaemonProvider")
+		t.Fatal("opencode2 agent does not implement DaemonProvider")
 	}
 	return p
 }
