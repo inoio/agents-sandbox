@@ -11,6 +11,24 @@ not here.
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-19
+
+### Changed
+
+- Secret placeholders are no longer blocked. Every secret forwards its placeholder unchanged to hosts it does not
+  substitute for, so a placeholder quoted into an agent transcript (an `env` dump, for example) no longer makes every
+  later model request fail; substitution for an allowed host is unchanged. The new passthrough changes the secret
+  fingerprint, so the next run recreates the project VM once (#1208).
+- **Breaking:** a plain-HTTP request to an allowed host now carries the secret placeholder forward unsubstituted
+  instead of failing with `Request blocked by secret policy`, so the upstream receives `$MSB_<NAME>` rather than the
+  credential (#1208).
+
+### Deprecated
+
+- `secrets.common.allow-placeholder-for` is deprecated and no longer has an effect: every secret forwards its
+  placeholder unchanged wherever the proxy does not substitute the real value. The key still resolves and warns once
+  per run, and it is eligible for removal in 0.10.0 (#1208).
+
 ## [0.8.1] - 2026-12-17
 
 ### Fixed
