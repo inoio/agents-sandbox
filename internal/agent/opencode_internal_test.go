@@ -129,10 +129,10 @@ func TestOpencodeResolveAssetPicksTheBuildForTheCPU(t *testing.T) {
 			if err := os.WriteFile(cpuinfo, []byte("flags\t\t: "+tc.cpuFlags+"\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			resolve := strings.Replace(opencodeResolveAsset, "/proc/cpuinfo", cpuinfo, 1)
+			resolve := strings.Replace(opencodeResolveAsset, "/proc/cpuinfo", `"$OPENCODE_CPUINFO"`, 1)
 			command := exec.Command("sh", "-c", resolve+` && printf %s "$opencode_asset"`)
 			// The fake uname comes first; the system dirs supply grep on Linux and macOS.
-			command.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
+			command.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "OPENCODE_CPUINFO=" + cpuinfo}
 			out, err := command.Output()
 
 			if tc.fails {
