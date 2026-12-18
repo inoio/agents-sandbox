@@ -136,4 +136,4 @@ read_if: 'Working on the VM''s dockerd/agent-serve startup, readiness, or restar
 - `TestJobsRoundTrip` (`internal/sandbox/msb/jobs_msb_test.go`, `msb` tag) exercises the real adapters
   against a live VM, including the direct launch shape the matcher depends on (`JobInfo.Command` recorded verbatim).
   Live dockerd/daemon and the idle behaviour above are manual: a KVM host with a runner image
-  containing dockerd and opencode.
+  containing dockerd and opencode2.

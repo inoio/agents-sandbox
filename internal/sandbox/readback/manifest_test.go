@@ -181,8 +181,12 @@ func TestTakeManifestGlobSelectsDirectChildrenOnly(t *testing.T) {
 
 	m := mustOpencodeManifest(t, home)
 
-	require.Equal(t, []string{".config/opencode/opencode.jsonc", ".config/opencode/other.jsonc"}, manifestKeys(Manifest{Entries: manifestEntriesWithoutProbe(m)}),
-		"a dir/* glob selects the files directly under it, not nested ones")
+	require.Equal(
+		t,
+		[]string{".config/opencode/opencode.jsonc", ".config/opencode/other.jsonc"},
+		manifestKeys(Manifest{Entries: manifestEntriesWithoutProbe(m)}),
+		"a dir/* glob selects the files directly under it, not nested ones",
+	)
 }
 
 func TestTakeManifestUnknownAgentIsEmpty(t *testing.T) {
@@ -242,7 +246,11 @@ func TestManifestEntriesAreSortedByKey(t *testing.T) {
 
 	m := mustOpencodeManifest(t, home)
 
-	require.Equal(t, []string{".config/opencode/a.jsonc", ".config/opencode/z.jsonc", opencode2ProbeKey}, manifestKeys(m))
+	require.Equal(
+		t,
+		[]string{".config/opencode/a.jsonc", ".config/opencode/z.jsonc", opencode2ProbeKey},
+		manifestKeys(m),
+	)
 }
 
 func manifestKeys(m Manifest) []string {

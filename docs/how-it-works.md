@@ -20,9 +20,9 @@ describes that flow and how a project's identity and state are laid out.
    checkout, preserving editor state, caches, and config across sessions.
 3. **VM creation or reuse** — Creates a new project VM on first boot; subsequent runs connect to the existing VM (or
    restart it if it stopped).
-4. **Provisioning** — Merges your agent's config snippets into a single config in the VM home (e.g. `opencode.jsonc`),
+4. **Provisioning** — Merges your agent's config snippets into a single config in the VM home (e.g. opencode2's `opencode.jsonc`),
    provisions `home:` mappings, and syncs them into the VM.
-5. **Agent** — Runs the agent's attach command (e.g. `opencode attach`) inside the VM, forwarding any arguments after
+5. **Agent** — Runs the agent's attach command (e.g. `opencode2 --server http://127.0.0.1:4096`) inside the VM, forwarding any arguments after
    `--` to the AI agent.
    While the agent runs, links it opens are handed to your host's browser
    (see [Opening links]({% link configuration/opening-links.md %})).

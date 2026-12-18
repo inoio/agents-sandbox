@@ -63,7 +63,10 @@ func TestSuiteProjectAgentsCoverEveryBuiltImage(t *testing.T) {
 			t.Errorf("missing pair for harness %s; got %v", name, pairs)
 		}
 	}
-	if !slices.Contains(pairs, ProjectAgent{Project: DockerStorageProject, Agent: dockerStorageAgentName, Docker: true}) {
+	if !slices.Contains(
+		pairs,
+		ProjectAgent{Project: DockerStorageProject, Agent: dockerStorageAgentName, Docker: true},
+	) {
 		t.Errorf("missing the docker-enabled docker-storage pair; got %v", pairs)
 	}
 	docker := 0

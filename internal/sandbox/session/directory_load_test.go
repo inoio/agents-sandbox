@@ -226,7 +226,8 @@ func TestOnlyTheAgentAttachLoadsItsDirectory(t *testing.T) {
 			t.Cleanup(func() { prepareSandbox = original })
 
 			opts := resolvedRunOptions(t, options.RunOptions{
-				Agent: "opencode2", })
+				Agent: "opencode2",
+			})
 			if err := start[name](t.Context(), opts, options.ModeRun, &termiotest.Mock{}); err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}

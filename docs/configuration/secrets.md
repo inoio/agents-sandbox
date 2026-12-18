@@ -16,10 +16,8 @@ placeholder forward unsubstituted.
 This is different from an ordinary entry in `env`: values from `env` are copied into the VM as normal environment
 variables. Put credentials in `env.secret` or `env.secret.yaml`, never in `env`.
 
-> **Note:** If you use OpenCode's `/connect` command, see [OpenCode authentication](#opencode-authentication). That is the
-> recommended workflow for credentials, which opencode stores in `auth.json`; it uses a literal microsandbox placeholder
-> and an explicit `home:` mapping. The `provision-host-config: false` setting shown there belongs in the top-level
-> launcher configuration in `~/.config/agents-sandbox/config.yaml`, and is the default.
+> **Note:** OpenCode 2 (`opencode2`) keeps its credentials in its SQLite database, not in `auth.json`; see
+> [OpenCode authentication](#opencode-authentication) for registering a placeholder credential with its daemon.
 
 ## Host-side storage
 
@@ -239,119 +237,11 @@ configured individually.
 
 ## OpenCode authentication
 
-OpenCode stores credentials created by `/connect` in:
-
-```text
-~/.local/share/opencode/auth.json
-```
-
-That is different from the agents-sandbox input directory:
-
-```text
-~/.config/agents-sandbox/opencode/
-```
-
-(`opencode2` uses `~/.config/agents-sandbox/opencode2/` instead; see the fallback note in
-[Agent configuration]({% link configuration/agent.md %}).) An `auth.json` placed in the latter directory is mirrored to
-`/home/dev/.config/opencode/auth.json`; it is not automatically OpenCode's credential store. To use secret placeholders in OpenCode's credential store, provision the
-placeholder file explicitly with the launcher's `home:` key.
-
-For example, for GitHub Copilot:
-
-```yaml
-# ~/.config/agents-sandbox/config.yaml
-provision-host-config: false
-home:
-  # The source is relative to ~/.config/agents-sandbox/config.yaml.
-  .local/share/opencode/auth.json: opencode/auth.json
-```
-
-```json
-// ~/.config/agents-sandbox/opencode/auth.json
-{
-  "github-copilot": {
-    "type": "oauth",
-    "access": "$MSB_GH_COPILOT_ACCESS_TOKEN",
-    "refresh": "$MSB_GH_COPILOT_REFRESH_TOKEN",
-    "expires": 0
-  }
-}
-```
-
-```yaml
-# ~/.config/agents-sandbox/env.secret.yaml
-GH_COPILOT_ACCESS_TOKEN:
-  value: "<access-token>"
-  hosts:
-    - api.githubcopilot.com
-GH_COPILOT_REFRESH_TOKEN:
-  value: "<refresh-token>"
-  hosts:
-    - api.githubcopilot.com
-```
-
-The network policy is separate from the secret allowlist. The VM must be allowed to reach the same endpoint, for example:
-
-```yaml
-# ~/.config/agents-sandbox/config.yaml
-network:
-  egress-allow:
-    - api.githubcopilot.com
-```
-
-### GitHub Copilot on GitHub Enterprise (GHE.com)
-
-With a GitHub Enterprise account, OpenCode stores the enterprise domain as `enterpriseUrl` in `auth.json` and sends the
-tokens to that domain's Copilot endpoints instead of `api.githubcopilot.com`. Allow the secrets for those hosts, and
-allow the domain in the network policy. For example, for the enterprise domain `example.ghe.com`:
-
-```json
-// ~/.config/agents-sandbox/opencode/auth.json
-{
-  "github-copilot": {
-    "type": "oauth",
-    "access": "$MSB_GH_COPILOT_ACCESS_TOKEN",
-    "refresh": "$MSB_GH_COPILOT_REFRESH_TOKEN",
-    "expires": 0,
-    "enterpriseUrl": "example.ghe.com"
-  }
-}
-```
-
-```yaml
-# ~/.config/agents-sandbox/env.secret.yaml
-GH_COPILOT_ACCESS_TOKEN:
-  value: "<access-token>"
-  hosts:
-    - copilot-api.example.ghe.com
-    - api.example.ghe.com
-GH_COPILOT_REFRESH_TOKEN:
-  value: "<refresh-token>"
-  hosts:
-    - copilot-api.example.ghe.com
-    - api.example.ghe.com
-```
-
-```yaml
-# ~/.config/agents-sandbox/config.yaml
-network:
-  egress-allow:
-    - .example.ghe.com
-```
-
-If a secret's hosts do not match the endpoint OpenCode calls, the proxy does not substitute, so the endpoint receives
-the placeholder instead of the credential and rejects the request. Add the host from the failing request to the
-secret's `hosts`. A plain-HTTP request to an allowed host is not substituted either, because substitution needs a
-TLS-terminated connection; make the request use HTTPS.
-
-Use `agents-sandbox config home` to verify the `home:` mapping. `agents-sandbox config agent` shows the agent mirror and
-drop-in candidates, but does not show `home:` mappings or files already present in the persistent home volume.
-
-> **Note:** After running `/connect` with opencode _inside_ the agents-sandbox, you can use `!` to switch to shell mode and then run
-> ```console
-> cat ~/.local/share/opencode/auth.json
-> ```
-> to see the credentials stored in the sandbox (to store them outside in `env.secret.yaml`).
+OpenCode 2 (`opencode2`) keeps its credentials in its SQLite database (`~/.local/share/opencode/opencode.db`), not in
+`~/.local/share/opencode/auth.json`. Its launcher config dir is `~/.config/agents-sandbox/opencode2/` (see the fallback
+note in [Agent configuration]({% link configuration/agent.md %})). API-key providers configured in `opencode.jsonc`
+continue to work with `{env:...}` placeholders from `env.secret`; for a login-store credential such as GitHub Copilot,
+register the placeholder with the daemon from a startup hook in the GitHub Copilot section.
 
 ### GitHub Copilot with opencode2
 
@@ -363,13 +253,12 @@ connection in every new project, while API-key providers configured in `opencode
 Register the placeholder with the `opencode2` daemon instead, from a startup hook. Once the daemon is up, the hook stores
 the value of `$GH_COPILOT_REFRESH_TOKEN` (the placeholder, not your token) as the Copilot credential. It does nothing
 when a Copilot credential already exists or the sandbox runs another agent. `opencode2` sends that token to
-`copilot-api.<domain>`, which `GH_COPILOT_REFRESH_TOKEN` must list in its `hosts`, as in
-[GitHub Copilot on GitHub Enterprise (GHE.com)](#github-copilot-on-github-enterprise-ghecom). The script is written for
-GitHub Enterprise (GHE.com); set `ENTERPRISE_DOMAIN` to your domain.
+`copilot-api.<domain>`, which `GH_COPILOT_REFRESH_TOKEN` must list in its `hosts`; with a GitHub Enterprise domain,
+also allow that domain in the network policy. The script is written for GitHub Enterprise (GHE.com); set
+`ENTERPRISE_DOMAIN` to your domain.
 
-The hook stores the same token as the credential's `refresh` and `access`, as `opencode2`'s own Copilot login does:
-`opencode2` sends the GitHub OAuth token (the one `opencode` keeps in `refresh`) directly to Copilot, and no longer
-exchanges it for the short-lived token `opencode` keeps in `access`. `GH_COPILOT_ACCESS_TOKEN` is therefore not used.
+The hook stores the same token as the credential's `refresh` and `access`, which `opencode2` sends directly to Copilot.
+`GH_COPILOT_ACCESS_TOKEN` is therefore not used.
 
 The hook calls the daemon's credential API (`GET`/`POST /api/credential`), which `opencode2` does not document as
 stable. It was tested with `opencode2` 2.2.6; a later version may change the route or the credential's fields.

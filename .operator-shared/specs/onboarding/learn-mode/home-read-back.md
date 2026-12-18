@@ -99,7 +99,7 @@ DB, with prompt history and small state files under `~/.local/state/opencode/` a
 `~/.local/share/opencode/log/`.
 
 Read-back was checked against a real session for seven harnesses (opencode2 on 2026-11-15, the other six on
-2026-12-09): `opencode2` and `opencode` keep session state in a SQLite database; `codex`, `claude-code`, `pi`,
+2026-12-09): `opencode2` keeps session state in a SQLite database; `codex`, `claude-code`, `pi`,
 `hermes`, and `oh-my-pi` keep it in their own config dir. None keeps its config or credential facts outside the home
 volume. Their credential and destination shapes differ:
 
@@ -120,9 +120,6 @@ volume. Their credential and destination shapes differ:
   the failure.
 - **oh-my-pi** writes `config.yml`, empty `auth_credentials`/`user_secrets` tables in `agent.db` on the env-secret
   route, session JSONL with no host, and logs that name `api.anthropic.com/v1/messages` with the HTTP status.
-- **opencode** (v1) writes `~/.local/share/opencode/opencode.db`, state under `~/.local/state/opencode/`, and a log
-  that names provider and model but no destination host.
-
 Login credentials found here are recorded (presence, source, provider) but **never copied out of the sandbox**
 (invariant 2).
 
@@ -197,7 +194,7 @@ enumeration also opens non-blocking and checks the opened descriptor through `Re
 declared directory cannot hang the scan. Only a glob declared path lists its directory, and at most 256 directory entries (files it
 does not match and subdirectories count too); an overfull one is recorded as one manifest entry keyed by the glob with
 the unreadable digest and named in `ReadBack.Unreadable`, never read as a partial list. An overfull config directory
-(opencode's) offers no write-back and an unreadable probe no credential; the after-run names both, and a glob that was
+(opencode2's) offers no write-back and an unreadable probe no credential; the after-run names both, and a glob that was
 overfull at the baseline too (see
 [findings and apply](findings-and-apply.md#applying)). A file under a glob that is overfull in either the baseline or the current manifest is not reported
 changed — its earlier or later state was never listed, so it is no evidence of a session change — while the glob
@@ -221,7 +218,7 @@ dir — opencode2's `opencode.db` is ~13 MB, almost all of it a churny model cat
 often and only a changed entry is evidence, not every refreshed line. A credential-probe entry carries neither size
 nor mtime and is compared on its row digest alone; that digest covers only the rows the probe selected, never the
 store file, so a catalog change does not fire it. The same rule covers a session's large non-config trees: exclude
-codex's `~/.codex/.tmp/` (a cloned plugin marketplace, ~62 MB), claude-code's `~/.claude/plugins/`, opencode's
+codex's `~/.codex/.tmp/` (a cloned plugin marketplace, ~62 MB), claude-code's `~/.claude/plugins/`, opencode2's
 `node_modules` and `.npm` cache, and oh-my-pi's `~/.omp/natives/` (~155 MB).
 
 ## Open validation

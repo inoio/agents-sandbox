@@ -339,7 +339,7 @@ func TestRunServeOnlyClientLeaseFailureWarns(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true, }), options.ModeRun, ui)
+		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true}), options.ModeRun, ui)
 	}()
 	cancel()
 
@@ -503,7 +503,7 @@ func TestRunUsesSessionKeyForLease(t *testing.T) {
 
 	if err := Run(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{Agent: "opencode2", }),
+		resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		options.ModeRun,
 		ui,
 	); err != nil {
@@ -575,7 +575,7 @@ func TestRunLearnStartsChannelBeforePrepareAndBaselinesBeforeAttach(t *testing.T
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode2", },
+			options.RunOptions{Learn: true, Agent: "opencode2"},
 		),
 		options.ModeRun,
 		ui,
@@ -750,7 +750,7 @@ func TestRunLearnBeginFailureFallsBackToPassive(t *testing.T) {
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode2", },
+			options.RunOptions{Learn: true, Agent: "opencode2"},
 		),
 		options.ModeSkipVM,
 		ui,
@@ -785,7 +785,7 @@ func TestRunLearnBaselineFailureWarns(t *testing.T) {
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode2", },
+			options.RunOptions{Learn: true, Agent: "opencode2"},
 		),
 		options.ModeRun,
 		ui,
@@ -822,7 +822,7 @@ func TestRunLearnFinishFailureWarns(t *testing.T) {
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode2", },
+			options.RunOptions{Learn: true, Agent: "opencode2"},
 		),
 		options.ModeRun,
 		ui,
@@ -858,10 +858,10 @@ func TestRunLearnFinishReceivesCapturedHomeAndBase(t *testing.T) {
 		resolvedRunOptions(
 			t,
 			options.RunOptions{
-				Learn:      true,
-				Agent:      "opencode2",
-				Network:    base,
-				},
+				Learn:   true,
+				Agent:   "opencode2",
+				Network: base,
+			},
 		),
 		options.ModeRun,
 		ui,
@@ -909,7 +909,7 @@ func TestRunLearnPreservesTheCaptureOnCancelledContext(t *testing.T) {
 		ctx,
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode2", },
+			options.RunOptions{Learn: true, Agent: "opencode2"},
 		),
 		options.ModeRun,
 		ui,
@@ -1130,7 +1130,7 @@ func TestRunLearnReturnsAttachErrorAfterFinish(t *testing.T) {
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode2", },
+			options.RunOptions{Learn: true, Agent: "opencode2"},
 		),
 		options.ModeRun,
 		ui,
@@ -1158,7 +1158,7 @@ func TestRunServeOnlyReturnsDeadlineExceeded(t *testing.T) {
 
 	err := Run(
 		ctx,
-		resolvedRunOptions(t, options.RunOptions{ServeOnly: true, }),
+		resolvedRunOptions(t, options.RunOptions{ServeOnly: true}),
 		options.ModeRun,
 		ui,
 	)
@@ -1349,7 +1349,7 @@ func TestRunServeOnlyPath(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true, }), options.ModeRun, ui)
+		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true}), options.ModeRun, ui)
 	}()
 	cancel()
 	var err error
@@ -1383,7 +1383,7 @@ func TestRunServeOnlyUsesSessionServeHostPort(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true, }), options.ModeRun, ui)
+		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true}), options.ModeRun, ui)
 	}()
 	cancel()
 	select {
@@ -1436,7 +1436,7 @@ func TestRunServeOnlyMessageReflectsStdinWatch(t *testing.T) {
 					Agent:                 "opencode2",
 					ServeOnly:             true,
 					ServeOnlyStdinWatched: tc.stdinWatched,
-					}), options.ModeRun, ui)
+				}), options.ModeRun, ui)
 			}()
 			cancel()
 			select {
@@ -1471,7 +1471,7 @@ func TestRunServeOnlyDefersChangedPort(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true, }), options.ModeRun, ui)
+		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true}), options.ModeRun, ui)
 	}()
 	cancel()
 	select {
@@ -1539,7 +1539,7 @@ func TestRunServeOnlyDeferredReturnsCleanly(t *testing.T) {
 	go func() {
 		done <- Run(
 			context.Background(),
-			resolvedRunOptions(t, options.RunOptions{Agent: "opencode2", ServeOnly: true, }),
+			resolvedRunOptions(t, options.RunOptions{Agent: "opencode2", ServeOnly: true}),
 			options.ModeRun,
 			ui,
 		)
@@ -1651,9 +1651,9 @@ func TestRunServeOnlyWarnsAboutContainersAfterCancel(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{
-			Agent:      "opencode2",
-			ServeOnly:  true,
-			}), options.ModeRun, ui)
+			Agent:     "opencode2",
+			ServeOnly: true,
+		}), options.ModeRun, ui)
 	}()
 	cancel()
 	select {
@@ -1689,14 +1689,18 @@ func TestRunNormalCallsRunAttach(t *testing.T) {
 	var gotSkipVM bool
 	prepareSandbox = func(_ context.Context, _ options.RunOptions, skipVM bool, _ termio.UI) (preparedSandbox, error) {
 		gotSkipVM = skipVM
-		return &fakePrepared{sb: sb, target: "/workspace", key: state.Key{Slug: "normalattach", Agent: "opencode2"}}, nil
+		return &fakePrepared{
+			sb:     sb,
+			target: "/workspace",
+			key:    state.Key{Slug: "normalattach", Agent: "opencode2"},
+		}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
 	trace := &lifecycle.Trace{}
 	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		Agent:      "opencode2",
-		Trace:      trace,
+		Agent: "opencode2",
+		Trace: trace,
 	}), options.ModeRun, ui)
 	if err != nil {
 		t.Fatalf("Run normal: %v", err)
@@ -1773,7 +1777,7 @@ func TestRunPrintsTheHostResumeCommand(t *testing.T) {
 			_ = Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
 				Agent:         tc.agent,
 				RelaunchFlags: tc.relaunch,
-				}), options.ModeRun, ui)
+			}), options.ModeRun, ui)
 
 			var hints []string
 			for _, info := range ui.InfoCalls {
@@ -1844,8 +1848,7 @@ func TestRunDoesNotStartNotifyWatcherWhenInactive(t *testing.T) {
 		return nil
 	}
 
-	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		}), options.ModeRun, ui)
+	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{}), options.ModeRun, ui)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -1907,7 +1910,7 @@ func TestRunDoesNotStartNotifyWatcherWithoutEventStreamProvider(t *testing.T) {
 	}
 
 	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		Agent:      "pi",
+		Agent: "pi",
 		Notify: notify.Config{
 			Desktop: true, Audio: notify.AudioOff,
 			OnInput: true, OnDone: true, OnError: true,
@@ -2214,7 +2217,7 @@ func TestShellAndRunServeHostOpenerWhileAttached(t *testing.T) {
 			}
 			t.Cleanup(func() { prepareSandbox = original })
 
-			opts := options.RunOptions{OpenLinks: true, }
+			opts := options.RunOptions{OpenLinks: true}
 			if err := session.start(context.Background(), opts, options.ModeRun, &termiotest.Mock{}); err != nil {
 				t.Fatalf("%s: %v", session.name, err)
 			}
@@ -2458,7 +2461,7 @@ func TestRunAttachUsesAttachWithForRoot(t *testing.T) {
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{Root: true, }),
+		resolvedRunOptions(t, options.RunOptions{Root: true}),
 		"-l",
 	)
 	if err != nil {
@@ -3374,7 +3377,7 @@ func TestRunAttachUsesTheResolvedShellForRoot(t *testing.T) {
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{Root: true, }),
+		resolvedRunOptions(t, options.RunOptions{Root: true}),
 		"-l",
 	)
 	if err != nil {
@@ -3504,7 +3507,7 @@ func TestRunReportsAContinuedLearnSession(t *testing.T) {
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode2", },
+			options.RunOptions{Learn: true, Agent: "opencode2"},
 		),
 		options.ModeRun,
 		ui,

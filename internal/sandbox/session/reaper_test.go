@@ -29,14 +29,12 @@ func TestReapOnLastClientDoesNotWaitForSessions(t *testing.T) {
 	}
 	ui := &termiotest.Mock{}
 
-	if err := reapOnLastClient(
+	reapOnLastClient(
 		context.Background(),
 		state.Key{Slug: "nowait", Agent: "opencode2"},
 		sb,
 		ui,
-	); err != nil {
-		t.Fatalf("reapOnLastClient: %v", err)
-	}
+	)
 	if len(ui.SpinnerCalls) != 0 {
 		t.Errorf("expected no quiescence spinner, got %v", ui.SpinnerCalls)
 	}
@@ -64,14 +62,11 @@ func TestReapOnLastClientNoOpWhenOtherClientsActive(t *testing.T) {
 	var shellCalls, execCalls []string
 	sb := &msbtest.MockSandbox{Name_: "test-vm", ShellCalls: &shellCalls, ExecCalls: &execCalls}
 
-	if err := reapOnLastClient(
-		context.Background(),
+	reapOnLastClient(context.Background(),
 		state.Key{Slug: slug, Agent: "opencode2"},
 		sb,
 		ui,
-	); err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
+	)
 	if len(shellCalls) != 0 || len(execCalls) != 0 {
 		t.Errorf(
 			"reaper touched the sandbox while another client is attached: shell %v, exec %v",
@@ -96,14 +91,11 @@ func TestReapOnLastClientCanceledContextStillWarns(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if err := reapOnLastClient(
-		ctx,
+	reapOnLastClient(ctx,
 		state.Key{Slug: "canceledprobe", Agent: "opencode2"},
 		sb,
 		ui,
-	); err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
+	)
 	if len(ui.WarnCalls) == 0 || !strings.Contains(ui.WarnCalls[0], "container") {
 		t.Errorf("expected a running-container warning despite the canceled context, got %v", ui.WarnCalls)
 	}
@@ -119,14 +111,11 @@ func TestReapOnLastClientWarnsWhenContainersRunning(t *testing.T) {
 	})
 	ui := &termiotest.Mock{}
 
-	if err := reapOnLastClient(
-		context.Background(),
+	reapOnLastClient(context.Background(),
 		state.Key{Slug: "dockerwarnproj", Agent: "opencode2"},
 		sb,
 		ui,
-	); err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
+	)
 	if len(ui.WarnCalls) == 0 || !strings.Contains(ui.WarnCalls[0], "container") {
 		t.Errorf("expected a running-container warning, got %v", ui.WarnCalls)
 	}
@@ -139,14 +128,11 @@ func TestReapOnLastClientProbesRegardlessOfDockerSetting(t *testing.T) {
 	sb := &msbtest.MockSandbox{Name_: "test-vm", ShellCalls: &shellCalls}
 	ui := &termiotest.Mock{}
 
-	if err := reapOnLastClient(
-		context.Background(),
+	reapOnLastClient(context.Background(),
 		state.Key{Slug: "nodockerproj", Agent: "opencode2"},
 		sb,
 		ui,
-	); err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
+	)
 	if !slices.Contains(shellCalls, runningContainersProbeCmd) {
 		t.Errorf("probe must run regardless of the docker setting, got shell calls %v", shellCalls)
 	}
@@ -160,14 +146,11 @@ func TestReapOnLastClientNoContainerProbeWhenSandboxNil(t *testing.T) {
 
 	ui := &termiotest.Mock{}
 
-	if err := reapOnLastClient(
-		context.Background(),
+	reapOnLastClient(context.Background(),
 		state.Key{Slug: "nilsandboxproj", Agent: "opencode2"},
 		nil,
 		ui,
-	); err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
+	)
 	if len(ui.WarnCalls) != 0 {
 		t.Errorf("expected no warnings without a sandbox, got %v", ui.WarnCalls)
 	}

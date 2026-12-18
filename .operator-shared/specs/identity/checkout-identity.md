@@ -144,7 +144,7 @@ for.
 an outside worktree and its main clone share the same git common dir, so hashing the common dir would give
 them **one** checkout slug and therefore one VM whose `/workspace` bind can only be one of the two — the
 #144 collision. Refusing would be deterministic, but it would take the tool away from every worktree that
-lives outside its checkout, which includes the ones opencode creates under
+lives outside its checkout, which includes the ones opencode2 creates under
 `~/.local/share/opencode/worktree/` and the sibling worktrees of a bare clone.
 
 So an outside worktree becomes its own checkout: `ResolveIdentity` hashes the **worktree root** instead of

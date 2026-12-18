@@ -13,6 +13,11 @@ read_if: 'Changing the idle timeout default, Config.AutoStopTimeout/Config.IdleT
   is the user's `auto-stop-timeout` value or zero when unset; there is no
   `Config.IdleTimeout()` accessor and no hardcoded fallback in `viperconfig`.
   `runoptions.Build` assigns `opts.IdleTimeout = cfg.AutoStopTimeout`.
+- `auto-stop-on-active-sessions` and `auto-stop-max-session-retries` are
+  deprecated no-op keys: `viperconfig` still parses and validates them and
+  `runoptions.Build` warns that they have no effect and are eligible for removal
+  in 0.10.0. Every agent stops via the idle timeout after the last client
+  detaches; there is no session-quiescence hold.
 - The VM lifecycle applies the default: `idleTimeout := opts.IdleTimeout; if
   idleTimeout <= 0 { idleTimeout = options.DefaultVMIdleTimeout }`, then sets
   `msb.SandboxSpec.IdleTimeout`; the `msb` seam translates a non-zero value to

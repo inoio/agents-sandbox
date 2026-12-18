@@ -483,7 +483,8 @@ func TestRunOffersFromTheAppliedMemoryLimit(t *testing.T) {
 	// The attach ends abnormally (signal death), so Run returns an ExitError;
 	// the offer's basis is what this test asserts.
 	_ = Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		Agent: "opencode2", Memory: "4G", }), options.ModeRun, ui)
+		Agent: "opencode2", Memory: "4G",
+	}), options.ModeRun, ui)
 
 	if inputDefault != "15G" {
 		t.Errorf("Input default = %q, want 15G from the session's applied memory", inputDefault)
@@ -521,7 +522,8 @@ func TestShellOffersFromTheAppliedMemoryLimit(t *testing.T) {
 	defer func() { prepareSandbox = orig }()
 
 	_ = Shell(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		Agent: "opencode2", Memory: "4G", }), options.ModeRun, ui)
+		Agent: "opencode2", Memory: "4G",
+	}), options.ModeRun, ui)
 
 	if inputDefault != "15G" {
 		t.Errorf("Input default = %q, want 15G from the session's applied memory", inputDefault)
@@ -979,7 +981,7 @@ func runAutogrowAttachWith(
 		Memory:                "4G",
 		MemoryAutogrowEnabled: enabled,
 		MemoryAutogrowMax:     setup.autogrowMax,
-		}), options.ModeRun, ui)
+	}), options.ModeRun, ui)
 	if !attachRan {
 		t.Fatal("Run returned before invoking the attach callback; a resize assertion would pass vacuously")
 	}

@@ -318,7 +318,7 @@ A forced purge waits at most 30 seconds for a project sandbox to shut down.
 ```console
 agents-sandbox prune --purge                                # purge the current checkout
 agents-sandbox prune --purge myproj-1mjusbm3wikhb0          # whole project
-agents-sandbox prune --purge myproj-1mjusbm3wikhb0-opencode # one agent key
+agents-sandbox prune --purge myproj-1mjusbm3wikhb0-opencode2 # one agent key
 agents-sandbox prune --purge --dry-run                      # preview the plan
 agents-sandbox prune --purge --yes                          # skip the confirmation
 agents-sandbox prune --purge --force                        # stop a running sandbox first
@@ -539,7 +539,7 @@ agents-sandbox cfg
 Show the merged snippet config, the verbatim config-dir mirror files, and the host files drop-in-provisioned into the VM for an agent (default: the configured agent, `opencode2`).
 
 ```console
-agents-sandbox config agent opencode
+agents-sandbox config agent opencode2
 agents-sandbox config agent --agent pi
 ```
 
@@ -574,7 +574,7 @@ a machine that runs the agent directly, or another host-side tool that needs the
 
 ```console
 agents-sandbox config provision --target /home/dev
-agents-sandbox config provision opencode --target ./staging
+agents-sandbox config provision opencode2 --target ./staging
 ```
 
 **Flags:**
@@ -756,7 +756,7 @@ entrypoint, working dir, user, labels, stop signal), and every layer (diff ID,
 blob digest, media type, compressed and erofs sizes).
 
 ```console
-agents-sandbox image inspect myproj-1mjusbm3wikhb0:opencode-latest
+agents-sandbox image inspect myproj-1mjusbm3wikhb0:opencode2-latest
 agents-sandbox image inspect <ref> --format json   # structured output
 agents-sandbox image inspect <ref> --quiet         # reference only
 ```
@@ -783,7 +783,7 @@ confirmation unless the global `--yes` is set; non-interactively, `--yes` is
 required.
 
 ```console
-agents-sandbox image remove myproj-1mjusbm3wikhb0:opencode-latest
+agents-sandbox image remove myproj-1mjusbm3wikhb0:opencode2-latest
 agents-sandbox image remove <ref>... --force   # remove even when still in use
 ```
 
@@ -814,7 +814,7 @@ agents-sandbox sandbox list
 agents-sandbox sandbox shell
 agents-sandbox sandbox stop
 agents-sandbox sandbox kill
-agents-sandbox sandbox inspect myproj-aBc1234D-opencode
+agents-sandbox sandbox inspect myproj-aBc1234D-opencode2
 ```
 
 **Aliases:** `sb`
@@ -826,7 +826,7 @@ backend kind, creation and update times, labels, mounts (guest path, kind, and
 source), and resources (memory and CPUs).
 
 ```console
-agents-sandbox sandbox inspect myproj-aBc1234D-opencode
+agents-sandbox sandbox inspect myproj-aBc1234D-opencode2
 agents-sandbox sandbox inspect <name> --format json   # structured output
 agents-sandbox sandbox inspect <name> --quiet         # name only
 ```
@@ -866,7 +866,7 @@ home volumes, runner images, and sandboxes are removed. A running sandbox fails
 fast unless `--force` stops it first.
 
 ```console
-agents-sandbox sandbox remove myproj-aBc1234D-opencode
+agents-sandbox sandbox remove myproj-aBc1234D-opencode2
 agents-sandbox sandbox remove <name> --force                 # stop a running VM first
 agents-sandbox sandbox remove <task-name> --force            # reclaim a leftover task sandbox
 agents-sandbox sandbox remove --purge                        # purge the current checkout
@@ -1022,7 +1022,7 @@ Show the full detail of a home volume: its name, kind, host path, quota, used
 bytes, capacity, disk format, disk fstype, labels, and creation time.
 
 ```console
-agents-sandbox volume inspect myproj-aBc1234D-opencode-20260812T123456
+agents-sandbox volume inspect myproj-aBc1234D-opencode2-20260812T123456
 agents-sandbox volume inspect <name> --format json   # structured output
 agents-sandbox volume inspect <name> --quiet         # name only
 ```
@@ -1117,7 +1117,7 @@ non-interactively, `--yes` is required. The next run of an affected project then
 starts a fresh home.
 
 ```console
-agents-sandbox volume remove myproj-aBc1234D-opencode-20260812T123456
+agents-sandbox volume remove myproj-aBc1234D-opencode2-20260812T123456
 ```
 
 - **Args:** one or more `volume-name`

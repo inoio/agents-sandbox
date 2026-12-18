@@ -23,11 +23,11 @@ func TestFirstRunRoundTrips(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	want := state.FirstRunRecord{Choice: state.FirstRunLearned, SourceHash: "hostconfig-abc123"}
-	if err := recordFirstRun("widget-abc", "opencode", want); err != nil {
+	if err := recordFirstRun("widget-abc", "opencode2", want); err != nil {
 		t.Fatalf("recordFirstRun: %v", err)
 	}
 
-	got, ok, err := ReadFirstRun("widget-abc", "opencode")
+	got, ok, err := ReadFirstRun("widget-abc", "opencode2")
 	if err != nil {
 		t.Fatalf("ReadFirstRun: %v", err)
 	}
@@ -49,16 +49,16 @@ func TestFirstRunSecondRecordReplaces(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	first := state.FirstRunRecord{Choice: state.FirstRunDismissed, SourceHash: "hostconfig-abc123"}
-	if err := recordFirstRun("widget-abc", "opencode", first); err != nil {
+	if err := recordFirstRun("widget-abc", "opencode2", first); err != nil {
 		t.Fatalf("recordFirstRun: %v", err)
 	}
 
 	second := state.FirstRunRecord{Choice: state.FirstRunManual, SourceHash: "hostconfig-def456"}
-	if err := recordFirstRun("widget-abc", "opencode", second); err != nil {
+	if err := recordFirstRun("widget-abc", "opencode2", second); err != nil {
 		t.Fatalf("recordFirstRun: %v", err)
 	}
 
-	got, ok, err := ReadFirstRun("widget-abc", "opencode")
+	got, ok, err := ReadFirstRun("widget-abc", "opencode2")
 	if err != nil {
 		t.Fatalf("ReadFirstRun: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestFirstRunSecondRecordReplaces(t *testing.T) {
 func TestFirstRunAbsentIsFalse(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	got, ok, err := ReadFirstRun("widget-abc", "opencode")
+	got, ok, err := ReadFirstRun("widget-abc", "opencode2")
 	if err != nil {
 		t.Fatalf("ReadFirstRun: %v", err)
 	}
@@ -105,9 +105,9 @@ func TestFirstRunKeyedBySlugAndAgent(t *testing.T) {
 		slug, agent string
 		choice      state.FirstRunChoice
 	}{
-		{"widget-abc", "opencode", state.FirstRunLearned},
+		{"widget-abc", "opencode2", state.FirstRunLearned},
 		{"widget-abc", "claudecode", state.FirstRunManual},
-		{"widget-xyz", "opencode", state.FirstRunDismissed},
+		{"widget-xyz", "opencode2", state.FirstRunDismissed},
 	}
 	for _, record := range records {
 		if err := recordFirstRun(
@@ -145,12 +145,12 @@ func TestFirstRunKeepsExplicitAtAndStampsZero(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	explicit := time.Date(2026, 11, 19, 10, 30, 0, 0, time.UTC)
-	if err := recordFirstRun("widget-abc", "opencode", state.FirstRunRecord{
+	if err := recordFirstRun("widget-abc", "opencode2", state.FirstRunRecord{
 		Choice: state.FirstRunLearned, SourceHash: "h1", At: explicit,
 	}); err != nil {
 		t.Fatalf("recordFirstRun: %v", err)
 	}
-	got, _, err := ReadFirstRun("widget-abc", "opencode")
+	got, _, err := ReadFirstRun("widget-abc", "opencode2")
 	if err != nil {
 		t.Fatalf("ReadFirstRun: %v", err)
 	}
@@ -184,7 +184,7 @@ func TestReadFirstRunSurfacesACorruptDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, ok, err := ReadFirstRun("widget-abc", "opencode")
+	got, ok, err := ReadFirstRun("widget-abc", "opencode2")
 	if err == nil {
 		t.Fatal("ReadFirstRun over a corrupt document = nil error, want a read failure")
 	}
@@ -208,7 +208,7 @@ func TestRecordFirstRunSurfacesACorruptDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := recordFirstRun("widget-abc", "opencode", state.FirstRunRecord{Choice: state.FirstRunLearned})
+	err := recordFirstRun("widget-abc", "opencode2", state.FirstRunRecord{Choice: state.FirstRunLearned})
 	if err == nil {
 		t.Fatal("recordFirstRun over a corrupt document = nil error, want a write failure")
 	}

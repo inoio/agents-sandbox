@@ -1,14 +1,14 @@
 ---
 title: agents-sandbox
-title_category: Run Claude Code, Codex, opencode, opencode2, pi, or hermes in an isolated microVM
-description: "Run Claude Code, Codex, opencode, opencode2, pi, or hermes in an isolated microVM, with your project mounted and secret files kept on the host."
+title_category: Run Claude Code, Codex, opencode2, pi, or hermes in an isolated microVM
+description: "Run Claude Code, Codex, opencode2, pi, or hermes in an isolated microVM, with your project mounted and secret files kept on the host."
 layout: home
 nav_order: 0
 ---
 
 # agents-sandbox
 
-agents-sandbox runs coding agents — such as [opencode](https://opencode.ai), [Claude Code](https://claude.com/product/claude-code), [Codex](https://github.com/openai/codex), and [pi](https://pi.dev); see [all supported agents]({% link configuration/agent.md %}#built-in-agents) — inside a dedicated [microsandbox](https://microsandbox.dev/) [Virtual Machine](https://en.wikipedia.org/wiki/Virtual_machine) for each project, instead of directly on your machine, with your project mounted at `/workspace`.
+agents-sandbox runs coding agents — such as [OpenCode 2](https://opencode.ai), [Claude Code](https://claude.com/product/claude-code), [Codex](https://github.com/openai/codex), and [pi](https://pi.dev); see [all supported agents]({% link configuration/agent.md %}#built-in-agents) — inside a dedicated [microsandbox](https://microsandbox.dev/) [Virtual Machine](https://en.wikipedia.org/wiki/Virtual_machine) for each project, instead of directly on your machine, with your project mounted at `/workspace`.
 
 ## Isolation features
 

@@ -494,12 +494,12 @@ func TestBuildImageBuildKitCarriesBuildArgs(t *testing.T) {
 	}
 
 	for name, want := range map[string]string{
-		"USER_UID":         strconv.Itoa(os.Getuid()),
-		"USER_GID":         strconv.Itoa(os.Getgid()),
+		"USER_UID":          strconv.Itoa(os.Getuid()),
+		"USER_GID":          strconv.Itoa(os.Getgid()),
 		"OPENCODE2_VERSION": "1.2.3",
-		"BASE_IMAGE":       "debian:trixie-slim@sha256:abc",
-		"DOCKERFILE_ID":    "dockerfile-id",
-		"HTTPS_PROXY":      "http://proxy.example:3129",
+		"BASE_IMAGE":        "debian:trixie-slim@sha256:abc",
+		"DOCKERFILE_ID":     "dockerfile-id",
+		"HTTPS_PROXY":       "http://proxy.example:3129",
 	} {
 		if got := captured["build-arg:"+name]; got != want {
 			t.Errorf("FrontendAttrs[build-arg:%s] = %q, want %q", name, got, want)

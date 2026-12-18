@@ -538,7 +538,7 @@ func TestEnsureImageBuildArgsIncludeBaseAndAgentVersion(t *testing.T) {
 		t.Fatalf("EnsureImage: %v", err)
 	}
 	for key, want := range map[string]string{
-		"BASE_IMAGE":       "debian:trixie-slim@sha256:base",
+		"BASE_IMAGE":        "debian:trixie-slim@sha256:base",
 		"OPENCODE2_VERSION": "1.2.3",
 	} {
 		if gotArgs == nil || gotArgs[key] == nil || *gotArgs[key] != want {

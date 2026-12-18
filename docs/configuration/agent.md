@@ -1,6 +1,6 @@
 ---
 title: Agent configuration
-description: "Select and configure the coding agent run by agents-sandbox: opencode, Claude Code, Codex, pi, and the other built-in agents."
+description: "Select and configure the coding agent run by agents-sandbox: OpenCode 2, Claude Code, Codex, pi, and the other built-in agents."
 layout: default
 parent: Configuration
 nav_order: 60
@@ -16,12 +16,11 @@ config key or the `AGENTS_SANDBOX_AGENT` environment variable.
 
 These agents ship as built-in profiles:
 
-- **`opencode2`** (default) — opencode 2 (beta), installed from its upstream installer (`https://opencode.ai/v2/install`); the
-  opencode update API's `latest` channel is used for upgrade checks and unpinned builds. Daemon-based with serve/attach, worktree sessions. It owns its own launcher
-  config namespace
-  (`~/.config/agents-sandbox/opencode2/` and `.agents-sandbox/opencode2/`), separate from `opencode`, because v2's config
-  schema (e.g. structured `providers.*.models.*.capabilities`) differs from v1's — so the two can now diverge. Its VM
-  config path and host drop-in stay `~/.config/opencode/` (v2 reads the same files as v1).
+- **`opencode2`** (default) — OpenCode 2 (beta), installed from its upstream installer (`https://opencode.ai/v2/install`); the
+  opencode update API's `latest` channel is used for upgrade checks and unpinned builds. Daemon-based with serve/attach,
+  worktree sessions. It owns its own launcher config namespace (`~/.config/agents-sandbox/opencode2/` and
+  `.agents-sandbox/opencode2/`). Its VM config path and host drop-in stay `~/.config/opencode/`, and the runner image
+  also provides the `opencode` command as an alias for `opencode2` inside the sandbox.
 - **`pi`** — the pi coding agent, run interactively; upgrade checks via `pi.dev`.
 - **`claude-code`** — Anthropic's Claude Code, run interactively; upgrade checks via the npm registry. `/workspace` is
   [pre-trusted](#workspace-is-pre-trusted).
@@ -78,16 +77,13 @@ These agents ship as built-in profiles:
   upgrades itself, and it uses the system trust store (`VIBE_ENABLE_SYSTEM_TRUST_STORE=true`), which carries the
   sandbox's TLS-interception CA, so secret substitution works. The install is about 585 MB.
 
-> **Deprecated profiles:** `opencode` (v1) is deprecated — use `opencode2`. It stays selectable and prints a warning
-> until its removal, which may occur in 0.9.0 or later (see [Deprecations]({% link deprecations.md %})). It is not
-> experimental.
-
 > **Experimental agents:** `opencode2`, `pi`, `claude-code`, and `codex` are the tested agents. Every other built-in
-> profile except the deprecated `opencode` is **experimental** — not well tested with agents-sandbox.
+> profile is **experimental** — not well tested with agents-sandbox.
 > The launcher prints a notice when an experimental agent is selected.
 
-`--worktree` and `--serve-only` are rejected for every agent other than opencode and opencode2 (they run no daemon); they run through the
-interactive TUI instead. Passing an unsupported `--agent` name reports the advertised (non-deprecated) names in its error message.
+`--worktree` and `--serve-only` are rejected for every agent other than `opencode2` (they run no daemon); they run through the
+interactive TUI instead. Passing an unsupported `--agent` name reports the advertised names in its error message; the
+removed `opencode` name reports its removal in 0.9.0 and names `opencode2` as the replacement.
 
 > **Note:** opencode2 server auth — v2's `serve` requires HTTP basic auth on every `/api/*` route and would otherwise generate a
 > random password the launcher cannot know. The runner image therefore bakes a fixed `OPENCODE_SERVER_PASSWORD`, and the
@@ -99,23 +95,22 @@ interactive TUI instead. Passing an unsupported `--agent` name reports the adver
 
 Each agent owns its config directories, one subdir per agent under the tool's config base, in precedence order:
 
-- **Generic user:** `~/.config/agents-sandbox/<agent>/` (e.g. `~/.config/agents-sandbox/opencode/`, `~/.config/agents-sandbox/opencode2/`)
+- **Generic user:** `~/.config/agents-sandbox/<agent>/` (e.g. `~/.config/agents-sandbox/opencode2/`)
 - **Per-slug user:** `~/.config/agents-sandbox/<slug>/<agent>/` (repo slug, shared by every clone; e.g. `~/.config/agents-sandbox/myproject-<hash>/opencode2/`)
-- **Project:** `.agents-sandbox/<agent>/` (e.g. `.agents-sandbox/opencode/`, `.agents-sandbox/opencode2/`)
+- **Project:** `.agents-sandbox/<agent>/` (e.g. `.agents-sandbox/opencode2/`)
 
 While no dir exists in any scope (and no legacy fallback applies), every `run` and `shell` prints an info line naming the
 paths, so a fresh install shows where launcher config goes. Creating one silences it.
 
 > **Note:** Legacy fallback, migrating from an older version — the `opencode2` launcher config dir is new. While **no**
-> `opencode2` dir exists in **any** scope, `opencode2` reads the old shared `opencode` dir — which the `opencode`
-> agent also uses — and warns on every run while it falls back. To migrate, **copy** the files you want `opencode2` to
-> read from `~/.config/agents-sandbox/opencode/` into `~/.config/agents-sandbox/opencode2/` (and the per-slug user and
-> project equivalents); copy, not move, if you also use `opencode`. The three scopes switch together: as soon as an
-> `opencode2` dir exists in **any** of the generic user, per-slug user, or project scope, **all three** scopes read
-> their `opencode2/` dir and the warning stops — so copy **all** the files in one go, because a partial `opencode2/`
-> dir disables the fallback for the other scopes too and silently ignores the leftovers. One consequence: a per-slug
-> `opencode2/` dir suppresses a generic `opencode/` fallback, because the single namespace choice spans every scope.
-> The guest `~/.config/opencode/` path is never affected.
+> `opencode2` dir exists in **any** scope, `opencode2` reads the legacy `opencode` dir and warns on every run while it
+> falls back. To migrate, **copy** everything you want `opencode2` to read from `~/.config/agents-sandbox/opencode/`
+> into `~/.config/agents-sandbox/opencode2/` (and the per-slug user and project equivalents). The three scopes switch
+> together: as soon as an `opencode2` dir exists in **any** of the generic user, per-slug user, or project scope,
+> **all three** scopes read their `opencode2/` dir and the warning stops — so copy everything in one go, because a
+> partial `opencode2/` dir disables the fallback for the other scopes too and silently ignores the leftovers. One
+> consequence: a per-slug `opencode2/` dir suppresses a generic `opencode/` fallback, because the single namespace
+> choice spans every scope. The guest `~/.config/opencode/` path is never affected.
 
 VMs, home volumes, and state are also scoped per agent: the sandbox name, home volume, and state file all carry the agent, so
 switching agents no longer tears down the project sandbox and multiple agents can serve the same project concurrently
@@ -144,10 +139,9 @@ agents-sandbox provisions a single agent config into the VM. No embedded provide
 Instead, the agent config is assembled from **snippet files** that match the agent's snippet pattern, collected from the
 agent config directories (generic user, per-slug user, project), and written to the agent's VM config path:
 
-- **opencode** — snippets match `opencode*.json*` (e.g. `opencode-model.json`, `opencode-permissions.jsonc`); merged to
+- **opencode2** — snippets match `opencode*.json*` (e.g. `opencode-model.json`, `opencode-permissions.jsonc`) in the
+  `opencode2/` launcher config dirs (or the legacy `opencode/` fallback) and merge to
   `/home/dev/.config/opencode/opencode.jsonc`. A file named exactly `opencode.json` no longer merges by default.
-- **opencode2** — same snippet pattern and merged config path as `opencode` (v2 reads the same files as v1), but read
-  from its own `opencode2/` config dirs instead of the shared `opencode/` dirs.
 - **pi** — snippets match `settings*.json*` in the `pi/` subdir; merged to `/home/dev/.pi/agent/settings.json`.
 - **claude-code** — snippets match `settings*.json*` in the `claude/` subdir; merged to `/home/dev/.claude/settings.json`.
 - **codex** — snippets match `config*.toml` in the `codex/` subdir (e.g. `config-model.toml`); merged to
@@ -187,9 +181,9 @@ that no snippet could be merged.
 
 Run `agents-sandbox config agent` to print the merged config that would be provisioned into the VM.
 
-> **Note:** the merged config is written to the agent's VM config path (for opencode, `opencode.jsonc`, the last file
-> opencode loads: `config.json` < `opencode.json` < `opencode.jsonc`), so it always wins the deep merge. The other
-> files of the config-file family (for opencode: `config.json`, `opencode.json`, …) are removed from the VM so a stale
+> **Note:** the merged config is written to the agent's VM config path (for opencode2, `opencode.jsonc`, the last file
+> opencode2 loads: `config.json` < `opencode.json` < `opencode.jsonc`), so it always wins the deep merge. The other
+> files of the config-file family (for opencode2: `config.json`, `opencode.json`, …) are removed from the VM so a stale
 > copy of any of them cannot shadow it.
 
 ### Settings the agent writes itself
@@ -211,16 +205,15 @@ See the [permissions example](#example-permissions) for a concrete snippet.
 Beyond the snippet merge, the `<agent>` config directories (`~/.config/agents-sandbox/<agent>/`,
 `~/.config/agents-sandbox/<slug>/<agent>/`, and `.agents-sandbox/<agent>/`) act as a **1:1 verbatim mirror** of the
 agent's VM config directory. Every file and
-subdirectory in them is copied verbatim into the VM, preserving its relative path (for opencode: `tui.json`, `AGENTS.md`,
+subdirectory in them is copied verbatim into the VM, preserving its relative path (for opencode2: `tui.json`, `AGENTS.md`,
 `agents/`, `commands/`, `themes/`, `plugins/`, `skills/`, `tools/`, …). This makes your whole agent setup available in
-the VM without extra configuration. For `opencode2`, read from its own `opencode2/` dirs rather than the shared
-`opencode/` dirs.
+the VM without extra configuration.
 
 Two families of files are *not* mirrored:
 
 - Files matching the agent's snippet pattern (`opencode*.json*`, `settings*.json*`, `config*.toml`, …) are **deep-merged** (see [Config
   snippet merge](#config-snippet-merge)), never mirrored.
-- The agent's config-file family (for opencode: `config.json`, `opencode.json`, `opencode.jsonc`, …) is **reserved for
+- The agent's config-file family (for opencode2: `config.json`, `opencode.json`, `opencode.jsonc`, …) is **reserved for
   the merged output** and never mirrored, so a mirror copy cannot shadow the merged snippet config.
 
 Precedence when the same VM path is reachable from multiple sources:
@@ -244,16 +237,16 @@ experimental learn gate on, a first run offers a guided path (`agents-sandbox ru
 managed config from a real session without copying the host files in unasked (learn mode is off by default; enable it
 with `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: true`).
 
-The drop-in copy is scoped to the agent's settings and, for opencode, its credential file. Runtime state is not copied:
+The drop-in copy is scoped to the agent's settings and, for opencode2, its credential file. Runtime state is not copied:
 
-- **opencode** — `~/.config/opencode/**` (excluding `node_modules/`, `package*.json`, `.gitignore`, and
+- **opencode2** — `~/.config/opencode/**` (excluding `node_modules/`, `package*.json`, `.gitignore`, and
   `service.json`, which holds the password of an `opencode serve --service` on the host; every run removes it from
-  the VM unless a `home:` entry or the config-dir mirror provides it) plus `~/.local/share/opencode/auth.json`. `node_modules/` is not copied because packages built on your machine do not
-  run reliably in the Linux VM. When `~/.config/opencode/package.json` lists `dependencies`, `agents-sandbox run`
-  warns that plugins importing them will not load; install them inside the VM as described in
-  [Install Opencode Plugin Dependencies]({% link recipes/opencode-plugin-dependencies.md %}).
-- **opencode2** — same drop-in copy as `opencode` (`~/.config/opencode/**` and `~/.local/share/opencode/auth.json`).
-  `opencode2` reads credentials from its own database and ignores the copied `auth.json` in a new sandbox; see
+  the VM unless a `home:` entry or the config-dir mirror provides it) plus `~/.local/share/opencode/auth.json`.
+  `node_modules/` is not copied because packages built on your machine do not run reliably in the Linux VM. When
+  `~/.config/opencode/package.json` lists `dependencies`, `agents-sandbox run` warns that plugins importing them will
+  not load; install them inside the VM as described in
+  [Install Opencode Plugin Dependencies]({% link recipes/opencode-plugin-dependencies.md %}). `opencode2` reads
+  credentials from its own database and ignores the copied `auth.json` in a new sandbox; see
   [GitHub Copilot with opencode2]({% link configuration/secrets.md %}#github-copilot-with-opencode2).
 - **pi** — from `~/.pi/agent`: `settings.json`, `keybindings.json`, the instruction files (`AGENTS.md`,
   `AGENTS.override.md`, `CLAUDE.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`), and the `extensions/`, `skills/`, `prompts/`,
@@ -311,7 +304,7 @@ To turn the drop-in copy on (config **and** credentials), set `provision-host-co
 provision-host-config: true
 ```
 
-With it on, the whole host-config copy runs (for opencode: `~/.config/opencode/**` and `auth.json`), while the snippet
+With it on, the whole host-config copy runs (for opencode2: `~/.config/opencode/**` and `auth.json`), while the snippet
 merge and `home:` mappings keep working. Leaving it off — the default — skips that copy entirely, so only the snippet
 merge and `home:` mappings apply. On the next run after turning provisioning off, previously drop-in-copied config and
 credential files are removed from existing home volumes so they cannot linger.
@@ -368,7 +361,7 @@ codex logs in inside the VM, and kimi-code, qwen-code, grok-build, and mistral-v
   process environment first. Or run `/login` once inside the VM and enter a key, which Vibe saves to `~/.vibe/.env` on
   the home volume as plain text. The Mistral-account sign-in keeps its tokens only in an OS keyring, which the VM does
   not have, so it is not available in the sandbox.
-- **opencode** — `OPENCODE_API_KEY`.
+- **opencode2** — `OPENCODE_API_KEY`.
 
 ### Codex login
 
@@ -483,31 +476,14 @@ instead, so the key reaches the VM only as an msb secret.
 
 ## Example: permissions
 
-Opencode permissions are configured through opencode config snippets, which agents-sandbox merges (user-first, then
+Opencode2 permissions are configured through opencode config snippets, which agents-sandbox merges (user-first, then
 project). The snippet file name must match the agent's snippet pattern `opencode*.json*`; a file such as
-`permission.json5` is not merged. Both examples in this section deny reading `.env` and `.envrc` files.
+`permission.json5` is not merged. This example denies reading `.env` and `.envrc` files.
 
-**opencode** (v1) uses the `permission` object, keyed by tool, in `.agents-sandbox/opencode/`. This example allows
-everything else:
-
-```json5
-{
-  // .agents-sandbox/opencode/opencode-permissions.json5
-  permission: {
-    "*": "allow",
-    read: {
-      "*": "allow",
-      "*.env": "deny",
-      "*.envrc": "deny",
-    },
-  },
-}
-```
-
-**opencode2** (v2) uses the `permissions` rule list, in `.agents-sandbox/opencode2/`. Its default policy already allows
+**opencode2** uses the `permissions` rule list, in `.agents-sandbox/opencode2/`. Its default policy already allows
 every action and only asks before reading `.env` files; your rules are appended after the defaults, and the last
 matching rule wins. This example also allows directories outside the project and web search without asking, and lets
-opencode pick a web search provider instead of prompting for one:
+opencode2 pick a web search provider instead of prompting for one:
 
 ```json5
 {
@@ -522,7 +498,7 @@ opencode pick a web search provider instead of prompting for one:
 }
 ```
 
-opencode2 still reads the v1 `permission` object, but marks it deprecated. See the
+opencode2 still reads the deprecated v1 `permission` object, but marks it deprecated. See the
 [opencode v1 migration guide](https://opencode.ai/docs/migrate-v1/#permissions-and-tools).
 
 > **Warning:** these rules are advisory for opencode's own Q&A tools. The `bash` tool executes arbitrary commands inside
@@ -538,16 +514,15 @@ version/upgrade checks. Beyond that base, coverage differs by agent:
 - ◐ **Supportable** — the agent exposes a surface agents-sandbox could use, but does not implement yet.
 - ✖ **Unsupported** — the agent has no such surface.
 
-| Capability | `opencode` | `opencode2` | `pi` | `claude-code` | `codex` | `hermes` | `oh-my-pi` | `kimi-code` | `qwen-code` | `goose` | `grok-build` | `mistral-vibe` |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Interactive attach | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Config snippet merge | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Host-config drop-in | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Version + upgrade check | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Serve/attach daemon | ✅ | ✅ | ✖ | ✖ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ |
-| Worktree sessions | ✅ | ✅ | ✖ | ✖ | ✖ | ✖ | ◐ | ✖ | ◐ | ✖ | ◐ | ◐ |
-| Notify event stream | ✅ | ✅ | ✖ | ✖ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ |
-| Session quiescence | ✅ | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ |
+| Capability | `opencode2` | `pi` | `claude-code` | `codex` | `hermes` | `oh-my-pi` | `kimi-code` | `qwen-code` | `goose` | `grok-build` | `mistral-vibe` |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Interactive attach | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Config snippet merge | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Host-config drop-in | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Version + upgrade check | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Serve/attach daemon | ✅ | ✖ | ✖ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ |
+| Worktree sessions | ✅ | ✖ | ✖ | ✖ | ✖ | ◐ | ✖ | ◐ | ✖ | ◐ | ◐ |
+| Notify event stream | ✅ | ✖ | ✖ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ |
 
 The ◐ entries name an upstream surface agents-sandbox has not wired up: `codex app-server` (a JSON-RPC daemon with a
 turn/item event stream) for Codex, `hermes serve` / `hermes chat --format stream-json` for Hermes, and `omp --mode rpc` /

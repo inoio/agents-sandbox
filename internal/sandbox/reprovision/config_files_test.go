@@ -550,7 +550,7 @@ func TestLoadConfigFilesProvisioningDisabledKeepsInVMInstructionAndContentPaths(
 			},
 		},
 		{
-			agentName: "opencode",
+			agentName: "opencode2",
 			removed: []string{
 				filepath.Join(vmHome, ".config", "opencode", "opencode.json"),
 				filepath.Join(vmHome, ".local", "share", "opencode", "auth.json"),
@@ -791,7 +791,7 @@ func TestLoadConfigFilesFallsBackToLegacyDir(t *testing.T) {
 	if _, ok := cf.Mirror[mirrorPath]; !ok {
 		t.Errorf("mirror missing legacy file %q; have %v", mirrorPath, cf.Mirror)
 	}
-	if n := countWarns(ui.WarnCalls, "legacy shared"); n != 1 {
+	if n := countWarns(ui.WarnCalls, "legacy"); n != 1 {
 		t.Errorf("legacy fallback warning count = %d, want 1; warnings: %v", n, ui.WarnCalls)
 	}
 	warn := ui.WarnCalls[0]
@@ -800,8 +800,11 @@ func TestLoadConfigFilesFallsBackToLegacyDir(t *testing.T) {
 	if !strings.Contains(warn, legacy) || !strings.Contains(warn, legacyProject) {
 		t.Errorf("warning should name the legacy dirs actually read; got %q", warn)
 	}
-	if !strings.Contains(warn, primaryProject) || !strings.Contains(warn, "do not move") {
-		t.Errorf("warning should name the primary targets and say not to move; got %q", warn)
+	if !strings.Contains(warn, primaryProject) || !strings.Contains(warn, "copy") {
+		t.Errorf("warning should name the primary targets and say to copy; got %q", warn)
+	}
+	if strings.Contains(warn, "agent opencode also uses") || strings.Contains(warn, "do not move") {
+		t.Errorf("warning must not claim the removed opencode agent shares the dir or say not to move; got %q", warn)
 	}
 }
 
@@ -834,7 +837,7 @@ func TestLoadConfigFilesPrimarySuppressesLegacy(t *testing.T) {
 	if !strings.Contains(string(cf.Merged), "v2-primary") || strings.Contains(string(cf.Merged), "v1-legacy") {
 		t.Errorf("merged config should read only the primary dir: %s", cf.Merged)
 	}
-	if n := countWarns(ui.WarnCalls, "legacy shared"); n != 0 {
+	if n := countWarns(ui.WarnCalls, "legacy"); n != 0 {
 		t.Errorf("unexpected legacy warning: %v", ui.WarnCalls)
 	}
 }

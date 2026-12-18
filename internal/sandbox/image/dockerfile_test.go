@@ -643,7 +643,7 @@ func TestRenderOpenCode2AliasesOpenCode(t *testing.T) {
 	if !ok {
 		t.Fatal("opencode2 agent not registered")
 	}
-	rendered := string(mustRender(t, a, nil, dockerOff))
+	rendered := mustRender(t, a, nil, dockerOff)
 	if !strings.Contains(rendered, "ln -s opencode2 /opt/agents-sandbox/bin/opencode") {
 		t.Errorf("opencode2 image must alias opencode to opencode2; got:\n%s", rendered)
 	}
@@ -1133,7 +1133,7 @@ func TestRenderDockerfileOwnsAgentToolTreeAtCopy(t *testing.T) {
 // TestRenderDockerfileNoChownForStatelessAgents guards that an agent which never
 // writes into its installation gets no ownership handover.
 func TestRenderDockerfileNoChownForStatelessAgents(t *testing.T) {
-	for _, name := range []string{"opencode", "pi", "claude-code", "codex"} {
+	for _, name := range []string{"opencode2", "pi", "claude-code", "codex"} {
 		a, _ := agent.Lookup(name)
 		final := finalStage(t, mustRender(t, a, nil, dockerOff))
 		if strings.Contains(final, "chown -R") {
@@ -1151,7 +1151,7 @@ func TestRenderDockerfileNoChownForStatelessAgents(t *testing.T) {
 // verify both in the final stage, including the daemonless agents (pi,
 // claude-code) that declare no agent tools.
 func TestRenderDockerfileChecksLauncherTools(t *testing.T) {
-	for _, name := range []string{"opencode", "pi", "claude-code"} {
+	for _, name := range []string{"opencode2", "pi", "claude-code"} {
 		a, ok := agent.Lookup(name)
 		if !ok {
 			t.Fatalf("agent %q not registered", name)

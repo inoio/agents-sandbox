@@ -127,12 +127,7 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 		opts.CacheTo = SingleCacheEntry(cfg.ImageCacheTo)
 		opts.BuildCACertificates = cfg.BuildCACertificates
 		opts.ConfigSlug = cfg.ConfigSlug
-		if cfg.AutoStopOnActiveSessions {
-			ui.Warnf("auto-stop-on-active-sessions is deprecated and has no effect; it is eligible for removal in 0.10.0")
-		}
-		if cfg.AutoStopMaxSessionRetries != 0 {
-			ui.Warnf("auto-stop-max-session-retries is deprecated and has no effect; it is eligible for removal in 0.10.0")
-		}
+		warnDeprecatedAutoStopKeys(cfg, ui)
 	} else {
 		opts.OpenLinks, _ = cmd.Flags().GetBool(FlagOpenLinks)
 		opts.NestedVirt, _ = cmd.Flags().GetBool(FlagNestedVirt)
@@ -169,6 +164,17 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 	}
 
 	return opts, nil
+}
+
+// warnDeprecatedAutoStopKeys warns once for each auto-stop key that no longer
+// affects session teardown; both remain accepted no-op keys until 0.10.0.
+func warnDeprecatedAutoStopKeys(cfg *viperconfig.Config, ui termio.Logger) {
+	if cfg.AutoStopOnActiveSessions {
+		ui.Warnf("auto-stop-on-active-sessions is deprecated and has no effect; it is eligible for removal in 0.10.0")
+	}
+	if cfg.AutoStopMaxSessionRetries != 0 {
+		ui.Warnf("auto-stop-max-session-retries is deprecated and has no effect; it is eligible for removal in 0.10.0")
+	}
 }
 
 // SingleCacheEntry wraps a configured BuildKit cache spec into the one-element

@@ -15,14 +15,13 @@ import (
 // client it is a no-op; otherwise it warns (best-effort) when the VM still has
 // running containers, which the idle stop will stop. The idle timeout then stops
 // the VM.
-func reapOnLastClient(ctx context.Context, k state.Key, sb msb.Sandbox, ui termio.UI) error {
+func reapOnLastClient(ctx context.Context, k state.Key, sb msb.Sandbox, ui termio.UI) {
 	if state.CountActiveClients(k) > 0 {
-		return nil
+		return
 	}
 	if sb != nil {
 		warnRunningContainers(ctx, sb, ui)
 	}
-	return nil
 }
 
 // runningContainersProbeCmd lists the IDs of running containers, one per line.

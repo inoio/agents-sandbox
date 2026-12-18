@@ -550,14 +550,7 @@ func withClientSession(
 	}
 
 	if shouldReap(sessionErr) {
-		err := reapOnLastClient(ctx, k, sb, ui)
-		switch {
-		case err == nil:
-		case errors.Is(context.Cause(ctx), errTeardownInterrupted):
-			ui.Verbosef("reap cut short by an interrupt: %v", err)
-		default:
-			ui.Warnf("reap failed: %v", err)
-		}
+		reapOnLastClient(ctx, k, sb, ui)
 	}
 
 	return sessionErr
