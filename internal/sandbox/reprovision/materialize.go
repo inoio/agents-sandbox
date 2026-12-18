@@ -33,7 +33,7 @@ func Materialize(cf *ConfigFiles, vmHome, targetDir string) error {
 		}
 		_ = os.Remove(dest)
 	}
-	if err := reconcileMainConfig(store, cf); err != nil {
+	if _, err := reconcileMainConfig(store, cf); err != nil {
 		return fmt.Errorf("materialize the agent's main config: %w", err)
 	}
 	groups := []struct {
@@ -122,8 +122,11 @@ func (s hostConfigStore) write(vmPath string, data []byte, mode os.FileMode) err
 	return writeMaterializedFile(vmPath, data, modes, s.vmHome, s.targetDir)
 }
 
-func (s hostConfigStore) remove(vmPath string) {
+// remove removes the materialized file best-effort: Materialize renders a
+// target directory, which records no provisioning.
+func (s hostConfigStore) remove(vmPath string) error {
 	if dest, err := targetPath(vmPath, s.vmHome, s.targetDir); err == nil {
 		_ = os.Remove(dest)
 	}
+	return nil
 }

@@ -106,7 +106,7 @@ boundary. An accepted raise therefore stays valid and never blocks the next laun
 These are already enforced by `viperconfig.validate` and stay:
 
 - `cpus` 0–255, where `0` means "all CPUs" (`vm_resources.go`);
-- `auto-stop-max-session-retries >= 0`, where `0` means "no retries";
+- `auto-stop-max-session-retries >= 0`, where `0` means "no retries" (deprecated no-op key; validation remains until removal in 0.10.0);
 - `auto-stop-timeout`, `auto-prune-age`, `manual-prune-age > 0`;
 - `upgrade.interval >= 1h` (`upgrade.MinInterval`).
 

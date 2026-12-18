@@ -130,19 +130,19 @@ func StopProjectVM(
 	ui termio.UI,
 	agentName string,
 ) error {
-	a, ok := agent.Lookup(agentName)
-	if !ok {
-		return fmt.Errorf("unknown agent %q", agentName)
+	resolved, err := agent.ResolveLifecycleName(agentName)
+	if err != nil {
+		return err
 	}
 	identity, err := git.ResolveIdentity(".")
 	if err != nil {
 		return err
 	}
-	adoption, err := AdoptLegacyIdentity(ctx, paths, mclient, identity, a.Name(), !dryRun, ui)
+	adoption, err := AdoptLegacyIdentity(ctx, paths, mclient, identity, resolved, !dryRun, ui)
 	if err != nil {
 		return err
 	}
-	k := state.Key{Slug: adoption.Slug, Agent: a.Name()}
+	k := state.Key{Slug: adoption.Slug, Agent: resolved}
 	return stopOrKillProjectVM(ctx, remove, dryRun, ui, k, "stop", "Stopping", mclient,
 		func(h msb.SandboxHandle, c context.Context) error {
 			// Bounded: the stop runs under the project-VM lock, which kill needs.
@@ -162,19 +162,19 @@ func KillProjectVM(
 	ui termio.UI,
 	agentName string,
 ) error {
-	a, ok := agent.Lookup(agentName)
-	if !ok {
-		return fmt.Errorf("unknown agent %q", agentName)
+	resolved, err := agent.ResolveLifecycleName(agentName)
+	if err != nil {
+		return err
 	}
 	identity, err := git.ResolveIdentity(".")
 	if err != nil {
 		return err
 	}
-	adoption, err := AdoptLegacyIdentity(ctx, paths, mclient, identity, a.Name(), !dryRun, ui)
+	adoption, err := AdoptLegacyIdentity(ctx, paths, mclient, identity, resolved, !dryRun, ui)
 	if err != nil {
 		return err
 	}
-	k := state.Key{Slug: adoption.Slug, Agent: a.Name()}
+	k := state.Key{Slug: adoption.Slug, Agent: resolved}
 	return stopOrKillProjectVM(ctx, remove, dryRun, ui, k, "kill", "Force-killing", mclient,
 		func(h msb.SandboxHandle, c context.Context) error { return h.Kill(c, msb.LifecycleOptions{}) })
 }

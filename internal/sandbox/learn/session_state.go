@@ -32,14 +32,23 @@ func ReadSession(k state.Key) (state.LearnSession, bool, error) {
 	return *homeState.Learn, true, nil
 }
 
-// ClearSession removes the key's recorded learning session. It is a no-op
-// when none is recorded, and it creates no state file when none exists.
+// ClearSession removes the key's recorded learning session and then its
+// managed config baseline. It is a no-op when neither is recorded, and it
+// creates no state file when none exists. Its error is the record's: the
+// baseline is retired only once the record is, and best effort, since a
+// baseline left behind belongs to no session and the next provisioning or
+// learning session drops or replaces it.
 func ClearSession(k state.Key) error {
-	return state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+	err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
 		if !exists || cur.Learn == nil {
 			return false, nil
 		}
 		cur.Learn = nil
 		return true, nil
 	})
+	if err != nil {
+		return err
+	}
+	retireManagedBaseline(k)
+	return nil
 }

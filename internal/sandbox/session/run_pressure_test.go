@@ -76,7 +76,7 @@ func TestOfferMemoryRaiseAfterAttachOffersEnable(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY")
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
-	k := state.Key{Slug: "attachofferenable", Agent: "opencode"}
+	k := state.Key{Slug: "attachofferenable", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	ui := &termiotest.Mock{
 		IsInteractiveResult: true,
@@ -111,7 +111,7 @@ func TestOfferMemoryRaiseAfterAttachOffersEnable(t *testing.T) {
 // unanswered OOM with no log line is offered from the marker.
 func TestOfferMemoryRaiseAfterAttachUsesMarker(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "runpressure", Agent: "opencode"}
+	k := state.Key{Slug: "runpressure", Agent: "opencode2"}
 	seedPressureMarker(t, k, state.ResourcePressureState{
 		Kind: "memory", Evidence: string(pressure.EvidenceOOMLog), Victim: "opencode",
 		OOMSeenAt: time.Now().Add(-time.Hour),
@@ -147,7 +147,7 @@ func TestOfferMemoryRaiseAfterAttachUsesMarker(t *testing.T) {
 // for the suggestion.
 func TestOfferMemoryRaiseAfterAttachUsesMetricsLimit(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "runpressurelimit", Agent: "opencode"}
+	k := state.Key{Slug: "runpressurelimit", Agent: "opencode2"}
 	seedPressureMarker(t, k, state.ResourcePressureState{})
 	sb := &msbtest.MockSandbox{
 		MetricsResult: &msb.Metrics{MemoryBytes: 7800 << 20, MemoryLimitBytes: 8192 << 20},
@@ -183,7 +183,7 @@ func TestOfferMemoryRaiseAfterAttachUsesMetricsLimit(t *testing.T) {
 // a declined offer persists nothing, so no "next run" notice follows.
 func TestOfferMemoryRaiseAfterAttachDeclinedSaysNothingAboutTheNextRun(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "declinedoffer", Agent: "opencode"}
+	k := state.Key{Slug: "declinedoffer", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	ui := &termiotest.Mock{
 		IsInteractiveResult: true,
@@ -217,7 +217,7 @@ func TestOfferMemoryRaiseAfterAttachDeclinedSaysNothingAboutTheNextRun(t *testin
 func TestOfferMemoryRaiseAfterAttachSaysTheRaiseAppliesNextRun(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
-	k := state.Key{Slug: "nextrunoffer", Agent: "opencode"}
+	k := state.Key{Slug: "nextrunoffer", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	ui := &termiotest.Mock{
 		IsInteractiveResult: true,
@@ -252,7 +252,7 @@ func TestOfferMemoryRaiseAfterAttachSaysTheRaiseAppliesNextRun(t *testing.T) {
 func TestOfferMemoryRaiseAfterAttachClampsToTheBootMaximum(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	bootMaxMiB := bootMaxMemoryMiB()
-	k := state.Key{Slug: "clampedoffer", Agent: "opencode"}
+	k := state.Key{Slug: "clampedoffer", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	var suggested string
 	ui := &termiotest.Mock{
@@ -292,7 +292,7 @@ func TestOfferMemoryRaiseAfterAttachSeparatesTheOfferCapFromTheLiveMaximum(t *te
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
 	testutil.UnsetEnv(t, "AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED")
-	k := state.Key{Slug: "twomaxima", Agent: "opencode"}
+	k := state.Key{Slug: "twomaxima", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	var inputDefault string
 	ui := &termiotest.Mock{
@@ -344,7 +344,7 @@ func TestOfferMemoryRaiseAfterAttachWitnessedTrip(t *testing.T) {
 	recovered := &msb.Metrics{MemoryBytes: 5000 << 20, MemoryLimitBytes: 8192 << 20}
 
 	t.Run("tripped summary offers", func(t *testing.T) {
-		k := state.Key{Slug: "witnessedtrip", Agent: "opencode"}
+		k := state.Key{Slug: "witnessedtrip", Agent: "opencode2"}
 		seedSessionHomeState(t, k)
 		var selects int
 		ui := &termiotest.Mock{
@@ -371,7 +371,7 @@ func TestOfferMemoryRaiseAfterAttachWitnessedTrip(t *testing.T) {
 	})
 
 	t.Run("untripped summary is silent", func(t *testing.T) {
-		k := state.Key{Slug: "untrippedsummary", Agent: "opencode"}
+		k := state.Key{Slug: "untrippedsummary", Agent: "opencode2"}
 		seedSessionHomeState(t, k)
 		var selects int
 		ui := &termiotest.Mock{
@@ -417,7 +417,7 @@ func diskProbeKey() string {
 func TestOfferMemoryRaiseAfterAttachUsesConfiguredMemoryWhenMetricsFail(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
-	k := state.Key{Slug: "fallbacklimit", Agent: "opencode"}
+	k := state.Key{Slug: "fallbacklimit", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	var inputDefault string
 	ui := &termiotest.Mock{
@@ -457,7 +457,7 @@ func TestOfferMemoryRaiseAfterAttachUsesConfiguredMemoryWhenMetricsFail(t *testi
 func TestRunOffersFromTheAppliedMemoryLimit(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
-	k := state.Key{Slug: "appliedmemory", Agent: "opencode"}
+	k := state.Key{Slug: "appliedmemory", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	var inputDefault string
 	ui := &termiotest.Mock{
@@ -483,7 +483,7 @@ func TestRunOffersFromTheAppliedMemoryLimit(t *testing.T) {
 	// The attach ends abnormally (signal death), so Run returns an ExitError;
 	// the offer's basis is what this test asserts.
 	_ = Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		Agent: "opencode", Memory: "4G", ReapPolicy: options.NewReapPolicy(true, 5),
+		Agent: "opencode2", Memory: "4G",
 	}), options.ModeRun, ui)
 
 	if inputDefault != "15G" {
@@ -498,7 +498,7 @@ func TestRunOffersFromTheAppliedMemoryLimit(t *testing.T) {
 func TestShellOffersFromTheAppliedMemoryLimit(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
-	k := state.Key{Slug: "shellappliedmemory", Agent: "opencode"}
+	k := state.Key{Slug: "shellappliedmemory", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	var inputDefault string
 	ui := &termiotest.Mock{
@@ -522,7 +522,7 @@ func TestShellOffersFromTheAppliedMemoryLimit(t *testing.T) {
 	defer func() { prepareSandbox = orig }()
 
 	_ = Shell(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		Agent: "opencode", Memory: "4G", ReapPolicy: options.NewReapPolicy(true, 5),
+		Agent: "opencode2", Memory: "4G",
 	}), options.ModeRun, ui)
 
 	if inputDefault != "15G" {
@@ -540,7 +540,7 @@ func TestApplyAppliedLimitsReplacesEveryLimit(t *testing.T) {
 		AutogrowEnabled: true, AutogrowMax: "18G",
 	}}
 	got := applyAppliedLimits(ses, options.RunOptions{
-		Agent: "opencode", Memory: "4G", DiskSize: "2G", WorkspaceQuota: "8G", TmpSize: "1G",
+		Agent: "opencode2", Memory: "4G", DiskSize: "2G", WorkspaceQuota: "8G", TmpSize: "1G",
 	})
 
 	if got.Memory != "12G" || got.DiskSize != "4G" || got.WorkspaceQuota != "16G" || got.TmpSize != "2G" {
@@ -552,7 +552,7 @@ func TestApplyAppliedLimitsReplacesEveryLimit(t *testing.T) {
 	if got.MemoryAutogrowMax != "18G" {
 		t.Errorf("applyAppliedLimits auto-grow max = %q, want the applied 18G ceiling", got.MemoryAutogrowMax)
 	}
-	if got.Agent != "opencode" {
+	if got.Agent != "opencode2" {
 		t.Errorf("applyAppliedLimits dropped the other options: %+v", got)
 	}
 }
@@ -562,13 +562,13 @@ func TestApplyAppliedLimitsReplacesEveryLimit(t *testing.T) {
 // an operator can tell a skipped offer from detection that never ran.
 func TestRunAttachTracesWhyNoMemoryOffer(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "traceoffer", Agent: "opencode"}
+	k := state.Key{Slug: "traceoffer", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	ui := &termiotest.Mock{}
 	sb := &msbtest.MockSandbox{AttachCode: 0}
 
 	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 
 	traced := false
 	for _, call := range ui.VerboseCalls {
@@ -587,7 +587,7 @@ func TestRunAttachTracesWhyNoMemoryOffer(t *testing.T) {
 func TestOfferDiskRaiseAfterAttachOffersAFullTmp(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_TMP_SIZE", "")
-	k := state.Key{Slug: "diskoffer", Agent: "opencode"}
+	k := state.Key{Slug: "diskoffer", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	var suggested string
 	ui := &termiotest.Mock{
@@ -616,7 +616,7 @@ func TestOfferDiskRaiseAfterAttachOffersAFullTmp(t *testing.T) {
 // offers nothing and is logged only at verbose.
 func TestOfferDiskRaiseAfterAttachProbeFailureIsSilent(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "diskprobefail", Agent: "opencode"}
+	k := state.Key{Slug: "diskprobefail", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	sb := &msbtest.MockSandbox{ExecErr: errors.New("exec refused")}
@@ -657,7 +657,7 @@ func (s *deadlineRecordingSandbox) Exec(
 // under its own timeout, so a wedged guest cannot hang the end of a session.
 func TestOfferDiskRaiseAfterAttachBoundsTheProbe(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "diskprobetimeout", Agent: "opencode"}
+	k := state.Key{Slug: "diskprobetimeout", Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	sb := &deadlineRecordingSandbox{MockSandbox: &msbtest.MockSandbox{ExecErr: errors.New("exec refused")}}
 	started := time.Now()
@@ -683,7 +683,7 @@ func TestOfferDiskRaiseAfterAttachHonoursTheRecordedState(t *testing.T) {
 	}
 	t.Run("answered hit", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
-		k := state.Key{Slug: "diskanswered", Agent: "opencode"}
+		k := state.Key{Slug: "diskanswered", Agent: "opencode2"}
 		seen := time.Now().Add(-time.Hour)
 		if err := state.RecoverHomeState(k, func(hs *state.HomeState, _ bool) (bool, error) {
 			hs.HomeVolume = "vol"
@@ -707,7 +707,7 @@ func TestOfferDiskRaiseAfterAttachHonoursTheRecordedState(t *testing.T) {
 	})
 	t.Run("declined", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
-		k := state.Key{Slug: "diskdeclined", Agent: "opencode"}
+		k := state.Key{Slug: "diskdeclined", Agent: "opencode2"}
 		seedSessionHomeState(t, k)
 		ui := &termiotest.Mock{
 			IsInteractiveResult: true,
@@ -723,7 +723,7 @@ func TestOfferDiskRaiseAfterAttachHonoursTheRecordedState(t *testing.T) {
 		ui := &termiotest.Mock{}
 		offerDiskRaiseAfterAttach(
 			context.Background(),
-			state.Key{Slug: "disknostate", Agent: "opencode"},
+			state.Key{Slug: "disknostate", Agent: "opencode2"},
 			probe(),
 			options.RunOptions{},
 			ui,
@@ -744,7 +744,7 @@ func TestOfferDiskRaiseAfterAttachHonoursTheRecordedState(t *testing.T) {
 func TestOfferDiskRaiseAfterAttachOffersARecordedHitInTheBand(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Setenv("AGENTS_SANDBOX_TMP_SIZE", "")
-	k := state.Key{Slug: "diskband", Agent: "opencode"}
+	k := state.Key{Slug: "diskband", Agent: "opencode2"}
 	seen := time.Now().Add(-time.Hour)
 	if err := state.RecoverHomeState(k, func(hs *state.HomeState, _ bool) (bool, error) {
 		hs.HomeVolume = "vol"
@@ -900,7 +900,7 @@ func runAutogrowAttachWith(
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
 	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
 	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")
-	k := state.Key{Slug: slug, Agent: "opencode"}
+	k := state.Key{Slug: slug, Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	if setup.bootMaxMiB == 0 {
 		setup.bootMaxMiB = 8192
@@ -977,11 +977,10 @@ func runAutogrowAttachWith(
 	t.Cleanup(func() { prepareSandbox = orig })
 
 	runErr := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		Agent:                 "opencode",
+		Agent:                 "opencode2",
 		Memory:                "4G",
 		MemoryAutogrowEnabled: enabled,
 		MemoryAutogrowMax:     setup.autogrowMax,
-		ReapPolicy:            options.NewReapPolicy(false, 5),
 	}), options.ModeRun, ui)
 	if !attachRan {
 		t.Fatal("Run returned before invoking the attach callback; a resize assertion would pass vacuously")
@@ -1247,7 +1246,7 @@ func runServeOnlySupervisedWithHandoff(
 	t.Setenv("AGENTS_SANDBOX_MEMORY", "")
 	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_ENABLED", "")
 	t.Setenv("AGENTS_SANDBOX_MEMORY_AUTOGROW_MAX", "")
-	k := state.Key{Slug: slug, Agent: "opencode"}
+	k := state.Key{Slug: slug, Agent: "opencode2"}
 	seedSessionHomeState(t, k)
 	resizer := &stepGatedResizer{recordingResizer: &recordingResizer{firstCall: make(chan struct{})}}
 	sampled := make(chan struct{})
@@ -1269,7 +1268,6 @@ func runServeOnlySupervisedWithHandoff(
 			opencodeResolved(t),
 			k,
 			sb,
-			options.NewReapPolicy(true, 5),
 			ui,
 			4096,
 			options.DefaultVMIdleTimeout,
@@ -1315,7 +1313,7 @@ func TestServeOnlyRunsSupervisorAndLogScan(t *testing.T) {
 		IsInteractiveResult: true,
 		SelectFn: func(string, []termio.Choice, string) (string, error) {
 			selects++
-			clientsDuringOffer = state.CountActiveClients(state.Key{Slug: slug, Agent: "opencode"})
+			clientsDuringOffer = state.CountActiveClients(state.Key{Slug: slug, Agent: "opencode2"})
 			return "keep", nil
 		},
 	}
@@ -1324,7 +1322,7 @@ func TestServeOnlyRunsSupervisorAndLogScan(t *testing.T) {
 		t,
 		slug,
 		ui,
-		options.RunOptions{Agent: "opencode", Memory: "4G", MemoryAutogrowEnabled: true},
+		options.RunOptions{Agent: "opencode2", Memory: "4G", MemoryAutogrowEnabled: true},
 		&msb.Metrics{MemoryBytes: 3300 << 20, MemoryLimitBytes: 4096 << 20},
 		[]msb.LogEntry{sessionOOMLogLine(time.Now())},
 		1,
@@ -1365,7 +1363,7 @@ func TestServeOnlyDoesNotOfferFromTheWitnessedHeadroom(t *testing.T) {
 		t,
 		slug,
 		ui,
-		options.RunOptions{Agent: "opencode", Memory: "4G"},
+		options.RunOptions{Agent: "opencode2", Memory: "4G"},
 		&msb.Metrics{MemoryBytes: 4000 << 20, MemoryLimitBytes: 4096 << 20},
 		nil,
 		0,
@@ -1397,7 +1395,7 @@ func TestServeOnlySkipsPromptsWhenNonInteractive(t *testing.T) {
 		t,
 		"serveonlyquiet",
 		ui,
-		options.RunOptions{Agent: "opencode", Memory: "4G", MemoryAutogrowEnabled: true},
+		options.RunOptions{Agent: "opencode2", Memory: "4G", MemoryAutogrowEnabled: true},
 		&msb.Metrics{MemoryBytes: 4000 << 20, MemoryLimitBytes: 4096 << 20},
 		[]msb.LogEntry{sessionOOMLogLine(time.Now())},
 		1,
@@ -1440,7 +1438,7 @@ func TestServeOnlyOffersPermanenceAfterGrowth(t *testing.T) {
 		t,
 		"serveonlypermanent",
 		ui,
-		options.RunOptions{Agent: "opencode", Memory: "4G", MemoryAutogrowEnabled: true},
+		options.RunOptions{Agent: "opencode2", Memory: "4G", MemoryAutogrowEnabled: true},
 		&msb.Metrics{MemoryBytes: 4000 << 20, MemoryLimitBytes: 4096 << 20},
 		[]msb.LogEntry{sessionOOMLogLine(time.Now())},
 		1,
@@ -1477,7 +1475,7 @@ func TestServeOnlyReleasesTheTerminalBeforePrompts(t *testing.T) {
 		t,
 		"serveonlyhandoff",
 		ui,
-		options.RunOptions{Agent: "opencode", Memory: "4G", MemoryAutogrowEnabled: true},
+		options.RunOptions{Agent: "opencode2", Memory: "4G", MemoryAutogrowEnabled: true},
 		&msb.Metrics{MemoryBytes: 4000 << 20, MemoryLimitBytes: 4096 << 20},
 		[]msb.LogEntry{sessionOOMLogLine(time.Now())},
 		1,

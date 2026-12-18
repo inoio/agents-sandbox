@@ -28,6 +28,13 @@ func AcquireShared(dir, name string) (func(), error) {
 	return acquire(dir, name, Shared)
 }
 
+// AcquireWith is AcquireExclusive with the flock taken by lock, for a caller
+// that must not wait without bound (a non-blocking attempt, or a wait it can
+// cancel). An error lock returns is wrapped and the file closed.
+func AcquireWith(dir, name string, lock func(*os.File) error) (func(), error) {
+	return acquire(dir, name, lock)
+}
+
 func acquire(dir, name string, lock func(*os.File) error) (func(), error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create lock dir: %w", err)

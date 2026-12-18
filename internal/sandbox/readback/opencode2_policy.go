@@ -177,6 +177,23 @@ func (p opencode2Policy) UnitMember(filePath string) bool {
 	return p.FileSupported(filePath) || path.Base(filePath) == "config.json"
 }
 
+// UnitFiles lists the three files opencode2 reads, in its config directory.
+func (opencode2Policy) UnitFiles() []string {
+	return []string{
+		".config/opencode/config.json", ".config/opencode/opencode.json", ".config/opencode/opencode.jsonc",
+	}
+}
+
+// ManagedFile is opencode.jsonc, the file the launcher merges its config into.
+func (opencode2Policy) ManagedFile() string {
+	return ".config/opencode/opencode.jsonc"
+}
+
+// ProviderEntry is provider.<id>.
+func (opencode2Policy) ProviderEntry(provider string) []string {
+	return []string{keyProvider, provider}
+}
+
 // SpellingPairs names each v1/v2 spelling pair, v1 first.
 func (opencode2Policy) SpellingPairs() [][2]string { return slices.Clone(opencode2SpellingPairs) }
 
@@ -617,6 +634,25 @@ func (p opencode2Policy) Consent(
 func providerHasAPIKey(document *configdecode.TransferDocument, provider string) bool {
 	apiKey := lookupMember(document, keyProvider, provider, keyOptions, keyAPIKey)
 	return apiKey != nil && (apiKey.Kind != configdecode.TransferString || apiKey.Scalar != "")
+}
+
+// SplitProviderMember returns the index of the first document that declares a
+// provider an earlier one declares. The harness merges a unit's documents, so
+// one member's baseURL would redirect the other's key away from the host its
+// secret is scoped to.
+func SplitProviderMember(documents []*configdecode.TransferDocument) (int, bool) {
+	declared := map[string]bool{}
+	for index, document := range documents {
+		for _, id := range documentProviderIDs(document) {
+			// A document cannot name one provider twice, so a declared one
+			// comes from an earlier document.
+			if declared[id] {
+				return index, true
+			}
+			declared[id] = true
+		}
+	}
+	return 0, false // gomutants:disable INTEGER_DECREMENT,INTEGER_INCREMENT reason="callers read the index only of a split"
 }
 
 // documentProviderIDs lists the provider ids the document declares.

@@ -476,7 +476,7 @@ func TestReferenceNamesCollectsEveryClosedEnvReference(t *testing.T) {
 		[]byte(`{"b":["${B}",{"c":"{env:C}"}],"a":"${A} ${A} ${} {env:open","n":1}`), MaxHashedBytes)
 	require.NoError(t, err)
 
-	require.Equal(t, []string{"A", "B", "C"}, referenceNames(parsed.Root))
+	require.Equal(t, []string{"A", "B", "C"}, ReferenceNames(parsed.Root))
 	require.Equal(t, []string{"A", "B"}, namesIn("${A}x${B}${unclosed"))
 	require.Empty(t, namesIn("plain"))
 }

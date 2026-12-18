@@ -43,45 +43,6 @@ func TestDeclareOfferPatternSpellsTheExactKeys(t *testing.T) {
 	}
 }
 
-func TestDeclaredEnvVarHostsReadsTheUserScopes(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	require.NoError(t, envsecret.WriteSecretSpec(paths.UserConfigDir(), "GENERIC",
-		envsecret.SecretSpec{Value: "v", Host: "a.example", Hosts: []string{"b.example"}}))
-	require.NoError(t, envsecret.WriteSecretSpec(paths.UserSlugConfigDir("widget-abc"), "SLUG",
-		envsecret.SecretSpec{Value: "v", Hosts: []string{"c.example"}}))
-	require.NoError(t, envsecret.WriteSecretSpec(paths.UserSlugConfigDir("widget-abc"), "ANY",
-		envsecret.SecretSpec{Value: "v", AllowAnyHostDangerous: true}))
-
-	declared := declaredEnvVarHosts(paths, "widget-abc")
-
-	require.Equal(t, map[string][]string{
-		"GENERIC": {"a.example", "b.example"},
-		"SLUG":    {"c.example"},
-	}, declared.hosts)
-}
-
-func TestDeclaredEnvVarHostsOffersNoHeaderRestrictedDeclaration(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	require.NoError(t, envsecret.WriteSecretSpec(paths.UserConfigDir(), "RESTRICTED",
-		envsecret.SecretSpec{Value: "v", Hosts: []string{"api.openai.com"}, HeaderFields: []string{"x-api-key"}}))
-
-	require.Empty(t, declaredEnvVarHosts(paths, "widget-abc").hosts,
-		"the header a provider sends its key in is unknown, so a header-restricted declaration may never substitute")
-}
-
-func TestDeclaredEnvVarHostsIgnoresTheProjectScope(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	projectDir := paths.ProjectConfigDir()
-	require.NotEmpty(t, projectDir)
-	require.NoError(t, envsecret.WriteSecretSpec(projectDir, "PROJECT",
-		envsecret.SecretSpec{Value: "v", Hosts: []string{"p.example"}}))
-
-	require.Empty(t, declaredEnvVarHosts(paths, "widget-abc").hosts)
-}
-
 func TestAdmitTransferredRefusesAnUndeclaredDependency(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	run := seedRun{agentName: "opencode2", paths: configpaths.Get(), slug: "widget-abc"}
@@ -89,7 +50,7 @@ func TestAdmitTransferredRefusesAnUndeclaredDependency(t *testing.T) {
 	file.hostPath, file.path, file.copied = "/h/opencode.json", "opencode.json", true
 	file.result.Dependencies = []string{"MISSING"}
 
-	admitted, refused := run.admitTransferred([]transferredFile{file}, declaredSecrets{})
+	admitted, refused := run.admitTransferred([]transferredFile{file}, envsecret.TransferDeclarations{})
 
 	require.Nil(t, admitted)
 	require.Equal(t, "/h/opencode.json (MISSING is referenced but not declared)", refused)
@@ -117,38 +78,6 @@ func TestDeclareOfferPatternRefusesADoubleWildcardSegment(t *testing.T) {
 
 	_, ok := offer.Pattern(0)
 	require.False(t, ok)
-}
-
-func TestDeclaredEnvVarHostsUsesTheRuntimePrecedence(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	slugDir := paths.UserSlugConfigDir("widget-abc")
-	require.NoError(t, envsecret.WriteSecretSpec(slugDir, "SAME_SCOPE",
-		envsecret.SecretSpec{Value: "v", Hosts: []string{"yaml.example"}}))
-	require.NoError(t, envsecret.WriteSecretSpec(paths.UserConfigDir(), "CROSS_SCOPE",
-		envsecret.SecretSpec{Value: "v", Hosts: []string{"generic-yaml.example"}}))
-	require.NoError(t, envsecret.WriteSecretSpec(slugDir, "UNBOUNDED",
-		envsecret.SecretSpec{Value: "v", AllowAnyHostDangerous: true}))
-	require.NoError(t, envsecret.WriteSecretSpec(paths.ProjectConfigDir(), "PROJECT_WINS",
-		envsecret.SecretSpec{Value: "v", Hosts: []string{"project.example"}}))
-	require.NoError(t, envsecret.WriteSecretSpec(slugDir, "PROJECT_WINS",
-		envsecret.SecretSpec{Value: "v", Hosts: []string{"slug.example"}}))
-	writeLegacySecrets(t, slugDir, "SAME_SCOPE=v@legacy.example\nCROSS_SCOPE=v@slug-legacy.example\n"+
-		"UNBOUNDED=v@bounded.example\nLEGACY_ONLY=v@legacy-only.example\n")
-
-	declared := declaredEnvVarHosts(paths, "widget-abc")
-
-	require.Equal(t, map[string][]string{
-		"SAME_SCOPE":  {"yaml.example"},
-		"CROSS_SCOPE": {"generic-yaml.example"},
-		"LEGACY_ONLY": {"legacy-only.example"},
-	}, declared.hosts, "every YAML file loads after every legacy file, and the project scope authorizes nothing")
-}
-
-func writeLegacySecrets(t *testing.T, dir, content string) {
-	t.Helper()
-	require.NoError(t, os.MkdirAll(dir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, configpaths.EnvSecretFileName), []byte(content), 0o600))
 }
 
 func TestSnapshotFileRefusesAFileOverTheConfigReadBound(t *testing.T) {
@@ -233,7 +162,10 @@ func TestAdmitTransferredRefusesAKeyTheProjectScopeShadows(t *testing.T) {
 	file.hostPath, file.path, file.copied = "/h/opencode.json", "opencode.json", true
 	file.result.Credentials = []readback.Credential{{EnvVar: "X_API_KEY", Hosts: []string{"api.x.example"}}}
 
-	admitted, refused := run.admitTransferred([]transferredFile{file}, declaredEnvVarHosts(paths, "widget-abc"))
+	admitted, refused := run.admitTransferred(
+		[]transferredFile{file},
+		envsecret.DeclaredForTransfer(paths, "widget-abc"),
+	)
 
 	require.Nil(t, admitted)
 	require.Contains(t, refused, "X_API_KEY")
@@ -271,18 +203,4 @@ func TestRollBackTreatsAFileAlreadyGoneAsRemoved(t *testing.T) {
 	require.Empty(t, leftoverCopies)
 	require.Empty(t, unrestoredSecretFile)
 	require.NoFileExists(t, written)
-}
-
-func TestDeclaredEnvVarHostsLeavesAProjectLegacyDeclarationToTheSeed(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	paths := configpaths.Get()
-	require.NoError(t, os.MkdirAll(paths.ProjectConfigDir(), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(paths.ProjectConfigDir(), "env.secret"),
-		[]byte("X_API_KEY=v@other.example\n"), 0o600))
-
-	declared := declaredEnvVarHosts(paths, "widget-abc")
-
-	require.False(t, declared.projectOwned["X_API_KEY"],
-		"every env.secret.yaml loads after every env.secret, so the seed's per-slug YAML wins over it")
-	require.NotContains(t, declared.hosts, "X_API_KEY", "a project declaration authorizes no reference")
 }

@@ -22,11 +22,11 @@ func TestReadDoesNotBlockOnAFIFOAtADeclaredPath(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(home, filepath.Dir(opencodeConfigPath)), 0o750))
 	require.NoError(t, syscall.Mkfifo(filepath.Join(home, opencodeConfigPath), 0o600))
 
-	readBack, err := Read(home, "opencode", Manifest{})
+	readBack, err := Read(home, "opencode2", Manifest{})
 
 	require.NoError(t, err)
 	require.Empty(t, readBack.ConfigPaths, "a FIFO is not a config file")
-	requireNoManifestEntries(t, home, "opencode")
+	requireNoManifestEntries(t, home, "opencode2")
 }
 
 // requireNoManifestEntries asserts the agent's manifest records nothing: an
@@ -36,7 +36,7 @@ func requireNoManifestEntries(t *testing.T, home, agentName string) {
 	t.Helper()
 	manifest, err := TakeManifest(home, agentName)
 	require.NoError(t, err)
-	require.Empty(t, manifest.Entries)
+	require.Empty(t, manifestEntriesWithoutProbe(manifest))
 }
 
 func TestReadDoesNotFollowADeclaredFileSymlinkOutOfTheHome(t *testing.T) {
@@ -47,12 +47,12 @@ func TestReadDoesNotFollowADeclaredFileSymlinkOutOfTheHome(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(home, filepath.Dir(opencodeConfigPath)), 0o750))
 	require.NoError(t, os.Symlink(hostFile, filepath.Join(home, opencodeConfigPath)))
 
-	readBack, err := Read(home, "opencode", Manifest{})
+	readBack, err := Read(home, "opencode2", Manifest{})
 
 	require.NoError(t, err)
 	require.Empty(t, readBack.ConfigPaths)
 	require.Empty(t, readBack.Static, "a host file's key never reaches the read-back")
-	requireNoManifestEntries(t, home, "opencode")
+	requireNoManifestEntries(t, home, "opencode2")
 }
 
 func TestReadDoesNotFollowASymlinkedParentDirectoryOutOfTheHome(t *testing.T) {
@@ -66,12 +66,12 @@ func TestReadDoesNotFollowASymlinkedParentDirectoryOutOfTheHome(t *testing.T) {
 	)
 	require.NoError(t, os.Symlink(hostConfig, filepath.Join(home, ".config")))
 
-	readBack, err := Read(home, "opencode", Manifest{})
+	readBack, err := Read(home, "opencode2", Manifest{})
 
 	require.NoError(t, err)
 	require.Empty(t, readBack.ConfigPaths)
 	require.Empty(t, readBack.Static)
-	requireNoManifestEntries(t, home, "opencode")
+	requireNoManifestEntries(t, home, "opencode2")
 }
 
 func TestReadSkipsARefusedFileAndKeepsItsSiblings(t *testing.T) {
@@ -82,7 +82,7 @@ func TestReadSkipsARefusedFileAndKeepsItsSiblings(t *testing.T) {
 	require.NoError(t, syscall.Mkfifo(filepath.Join(home, ".config", "opencode", "a-pipe"), 0o600))
 	writeFile(t, home, opencodeConfigPath, "{}")
 
-	readBack, err := Read(home, "opencode", Manifest{})
+	readBack, err := Read(home, "opencode2", Manifest{})
 
 	require.NoError(t, err)
 	require.Equal(t, []string{opencodeConfigPath}, readBack.ConfigPaths)
@@ -123,7 +123,7 @@ func TestReadFollowsASymlinkThatStaysInTheHome(t *testing.T) {
 		os.Symlink(filepath.Join("..", "..", "dotfiles", "opencode.jsonc"), filepath.Join(home, opencodeConfigPath)),
 	)
 
-	readBack, err := Read(home, "opencode", Manifest{})
+	readBack, err := Read(home, "opencode2", Manifest{})
 
 	require.NoError(t, err)
 	require.Equal(t, []string{opencodeConfigPath}, readBack.ConfigPaths)

@@ -89,7 +89,7 @@ func TestLifecycleSpinnerIsFinishedOnPreLockResolution(t *testing.T) {
 
 			_, _, err := lookUpAndEnsureProjectVM(context.Background(), ProjectVMCreation{
 				Client:     client,
-				Options:    options.RunOptions{Agent: "opencode"},
+				Options:    options.RunOptions{Agent: "opencode2"},
 				Image:      image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag"},
 				HomeVolume: "vol",
 				RepoPath:   "/workspace",
@@ -130,7 +130,7 @@ func TestProjectVMLockSeamResolution(t *testing.T) {
 	if _, err := projectVMLock(options.Seams{ProjectVMLock: seam})(testVMKey()); !errors.Is(err, seamErr) {
 		t.Errorf("set seam lock error = %v, want %v", err, seamErr)
 	}
-	if wantKey := (options.ProjectVMKey{Slug: "testproj", Agent: "opencode"}); gotKey != wantKey {
+	if wantKey := (options.ProjectVMKey{Slug: "testproj", Agent: "opencode2"}); gotKey != wantKey {
 		t.Errorf("seam key = %+v, want %+v", gotKey, wantKey)
 	}
 }
@@ -199,7 +199,7 @@ func missingVMCreation(t *testing.T, client *msbtest.MockMsbClient, ui *termiote
 	return ProjectVMCreation{
 		Client:       client,
 		DockerClient: docker.Get(),
-		Options:      options.RunOptions{Agent: "opencode"},
+		Options:      options.RunOptions{Agent: "opencode2"},
 		Image:        image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag"},
 		HomeVolume:   "vol",
 		RepoPath:     "/workspace",
@@ -718,7 +718,7 @@ func TestEnsureProjectVMResolvesAnExistingVM(t *testing.T) {
 					DockerClient: docker.Get(),
 					// CPUs differs from the VM's recorded config, so a resolution
 					// reconciles the resources.
-					Options:    options.RunOptions{Agent: "opencode", CPUs: 4},
+					Options:    options.RunOptions{Agent: "opencode2", CPUs: 4},
 					Image:      image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag"},
 					HomeVolume: "vol",
 					RepoPath:   "/workspace",
@@ -1440,7 +1440,7 @@ func TestProjectVMStartLockSeamResolution(t *testing.T) {
 	if _, err := projectVMStartLock(options.Seams{ProjectVMStartLock: seam})(testVMKey()); !errors.Is(err, seamErr) {
 		t.Errorf("set seam start lock error = %v, want %v", err, seamErr)
 	}
-	if wantKey := (options.ProjectVMKey{Slug: "testproj", Agent: "opencode"}); gotKey != wantKey {
+	if wantKey := (options.ProjectVMKey{Slug: "testproj", Agent: "opencode2"}); gotKey != wantKey {
 		t.Errorf("seam key = %+v, want %+v", gotKey, wantKey)
 	}
 }

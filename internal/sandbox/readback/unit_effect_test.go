@@ -1,0 +1,192 @@
+package readback
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+)
+
+const (
+	unitJSONC  = ".config/opencode/opencode.jsonc"
+	unitJSON   = ".config/opencode/opencode.json"
+	unitConfig = ".config/opencode/config.json"
+)
+
+func encodedEffect(t *testing.T, document *configdecode.TransferDocument) string {
+	t.Helper()
+	encoded, err := configdecode.Encode(document)
+	require.NoError(t, err)
+	return string(encoded)
+}
+
+func TestUnitEffectMergesDisjointMembers(t *testing.T) {
+	t.Parallel()
+	effect, refusal := UnitEffect(opencode2TransferPolicy(), []UnitFile{
+		{Path: unitJSON, Content: []byte(`{"provider":{"a":{"name":"A"}},"share":"manual"}`)},
+		{Path: unitJSONC, Content: []byte(`{"provider":{"b":{"name":"B"}},"model":"a/m"}`)},
+	})
+
+	require.Nil(t, refusal)
+	require.JSONEq(t,
+		`{"provider":{"a":{"name":"A"},"b":{"name":"B"}},"share":"manual","model":"a/m"}`,
+		encodedEffect(t, effect))
+}
+
+func TestUnitEffectOfNoMemberIsEmpty(t *testing.T) {
+	t.Parallel()
+	effect, refusal := UnitEffect(opencode2TransferPolicy(), nil)
+
+	require.Nil(t, refusal)
+	require.JSONEq(t, `{}`, encodedEffect(t, effect))
+}
+
+func TestUnitEffectRefusesASettingTwoMembersHold(t *testing.T) {
+	t.Parallel()
+	for name, second := range map[string]string{
+		"one leaf":                   `{"share":"auto"}`,
+		"a leaf over an object":      `{"provider":"x"}`,
+		"one ordered group split":    `{"permission":{"edit":"deny"}}`,
+		"both spellings of one pair": `{"permissions":{"edit":"deny"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, refusal := UnitEffect(opencode2TransferPolicy(), []UnitFile{
+				{Path: unitJSON, Content: []byte(`{"share":"manual","provider":{},"permission":{"bash":"ask"}}`)},
+				{Path: unitJSONC, Content: []byte(second)},
+			})
+
+			require.NotNil(t, refusal)
+			require.Equal(t, ReasonAmbiguousDocument, refusal.Refusal.Reason)
+			require.Equal(t, []string{unitJSONC}, []string{refusal.File})
+		})
+	}
+}
+
+func TestUnitEffectRefusesAnUncopiedMemberHoldingAFixedSetting(t *testing.T) {
+	t.Parallel()
+	_, refusal := UnitEffect(opencode2TransferPolicy(), []UnitFile{
+		{Path: unitConfig, Content: []byte(`{"permission":{"bash":"allow"}}`)},
+	})
+
+	require.NotNil(t, refusal)
+	require.Equal(t, ReasonUnsupportedFile, refusal.Refusal.Reason)
+	require.Equal(t, unitConfig, refusal.File)
+}
+
+func TestUnitEffectLeavesOutAnUncopiedMemberWithoutAFixedSetting(t *testing.T) {
+	t.Parallel()
+	effect, refusal := UnitEffect(opencode2TransferPolicy(), []UnitFile{
+		{Path: unitConfig, Content: []byte(`{"theme":"dark"}`)},
+		{Path: unitJSONC, Content: []byte(`{"model":"a/m"}`)},
+	})
+
+	require.Nil(t, refusal)
+	require.JSONEq(t, `{"model":"a/m"}`, encodedEffect(t, effect))
+}
+
+func TestUnitEffectRefusesAMemberThatDoesNotParse(t *testing.T) {
+	t.Parallel()
+	_, refusal := UnitEffect(opencode2TransferPolicy(), []UnitFile{
+		{Path: unitJSONC, Content: []byte(`{"share":`)},
+	})
+
+	require.NotNil(t, refusal)
+	require.Equal(t, ReasonInvalidSyntax, refusal.Refusal.Reason)
+}
+
+func TestReadUnitReadsTheMembersThatExist(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeHome(t, home, unitJSONC, `{"share":"manual"}`)
+
+	files, refusal := ReadUnit(home, opencode2Policy{})
+
+	require.Nil(t, refusal)
+	require.Equal(t, []UnitFile{{Path: unitJSONC, Content: []byte(`{"share":"manual"}`)}}, files)
+}
+
+func TestReadUnitRefusesAMemberItCannotRead(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		setup func(t *testing.T, home string)
+		want  TransferReason
+	}{
+		"a symlink": {setup: func(t *testing.T, home string) {
+			t.Helper()
+			writeHome(t, home, "elsewhere.json", `{}`)
+			require.NoError(t, os.Symlink(filepath.Join(home, "elsewhere.json"), filepath.Join(home, unitJSON)))
+		}, want: ReasonUnsupportedFile},
+		"a directory": {setup: func(t *testing.T, home string) {
+			t.Helper()
+			require.NoError(t, os.MkdirAll(filepath.Join(home, unitJSON), 0o700))
+		}, want: ReasonUnsupportedFile},
+		"over the cap": {setup: func(t *testing.T, home string) {
+			t.Helper()
+			writeHome(t, home, unitJSON, `{"a":"`+strings.Repeat("x", MaxHashedBytes)+`"}`)
+		}, want: ReasonLimitExceeded},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(home, ".config/opencode"), 0o700))
+			tc.setup(t, home)
+
+			_, refusal := ReadUnit(home, opencode2Policy{})
+
+			require.Equal(t, &UnitRefusal{File: unitJSON, Refusal: FileRefusal(tc.want)}, refusal)
+		})
+	}
+}
+
+func TestReadUnitRefusesAMemberItCannotLookUp(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeHome(t, home, ".config/opencode", "a file where the config dir belongs")
+
+	_, refusal := ReadUnit(home, opencode2Policy{})
+
+	require.NotNil(t, refusal)
+	require.Equal(t, FileRefusal(ReasonUnsupportedFile), refusal.Refusal)
+}
+
+func TestUnitEffectRefusesAnObjectOverAnotherMembersValue(t *testing.T) {
+	t.Parallel()
+	_, refusal := UnitEffect(opencode2Policy{}, []UnitFile{
+		{Path: unitJSON, Content: []byte(`{"compaction":"auto"}`)},
+		{Path: unitJSONC, Content: []byte(`{"compaction":{"auto":true}}`)},
+	})
+
+	require.Equal(t, &UnitRefusal{File: unitJSONC, Refusal: FileRefusal(ReasonAmbiguousDocument)}, refusal)
+}
+
+func writeHome(t *testing.T, home, rel, content string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(home, rel)), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(home, rel), []byte(content), 0o600))
+}
+
+func TestUnitEffectRefusesAFileItCannotRead(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	for name, tc := range map[string]struct {
+		file UnitFile
+		want TransferReason
+	}{
+		"an unknown format": {UnitFile{Path: ".config/opencode/notes.txt", Content: []byte(`{}`)}, ReasonUnsupportedFile},
+		"a non-object root": {UnitFile{Path: unitJSONC, Content: []byte(`[]`)}, ReasonValueOutsideDomain},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, refusal := UnitEffect(policy, []UnitFile{tc.file})
+
+			require.NotNil(t, refusal)
+			require.Equal(t, tc.want, refusal.Refusal.Reason)
+		})
+	}
+}

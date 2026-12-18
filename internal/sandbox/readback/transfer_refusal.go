@@ -26,7 +26,6 @@ var refusalRank = map[TransferReason]int{
 	ReasonDependencyMissing:      2,
 	ReasonWriteBackChanged:       3,
 	ReasonBaselineMissing:        3,
-	ReasonBaselineUnrecordable:   3,
 	ReasonValueOutsideDomain:     4,
 	ReasonUnsupportedPath:        5,
 	// gomutants:disable-next-line INTEGER_INCREMENT reason="the highest rank orders last at any larger value"
@@ -53,7 +52,6 @@ var reasonMeanings = map[TransferReason]string{
 	ReasonHarnessUnsupported:     "automatic config transfer is not available for this agent",
 	ReasonCredentialUnclassified: "it holds a credential the transfer cannot turn into a secret reference",
 	ReasonBaselineMissing:        "the launch baseline was not recorded",
-	ReasonBaselineUnrecordable:   "the launch baseline could not be recorded",
 }
 
 // Highest returns the refusal whose reason ranks highest, the first of its
@@ -96,7 +94,7 @@ func Render(file, agentName string, direction Direction, refusals []TransferRefu
 			"secrets (`env.secret.yaml`), and no path pattern can admit it." + unchanged
 	case ReasonUnsupportedFormat, ReasonInvalidSyntax, ReasonAmbiguousDocument, ReasonUnsupportedFile,
 		ReasonValueOutsideDomain, ReasonCredentialConflict, ReasonDependencyMissing, ReasonWriteBackChanged,
-		ReasonBaselineMissing, ReasonBaselineUnrecordable, ReasonLimitExceeded:
+		ReasonBaselineMissing, ReasonLimitExceeded:
 	case ReasonUnauthorizedReference:
 		return "Did not copy `" + file + "`: it uses a reference (`{env:…}`, `{file:…}`, or `${…}`)" + at +
 			" that the transfer policy does not authorize. Remove it, or move the value into a secret " +
@@ -116,17 +114,11 @@ func renderWriteBack(file string, refusal TransferRefusal) string {
 
 // RenderBaseline states a baseline condition once per harness. It carries no
 // file and no location: the baseline is session-level.
-//
-//deadcode:ignore reason="the write-back (Slice C Task 8) reports a baseline condition; until then only tests call it"
 func RenderBaseline(agentName string, reason TransferReason) string {
 	switch reason {
 	case ReasonBaselineMissing:
 		return "Did not update " + agentName + "'s managed config: the launch baseline was not recorded, so no " +
 			"new managed version is installed. Start " + agentName + " again with learn mode to record one."
-	case ReasonBaselineUnrecordable:
-		return "Did not update " + agentName + "'s managed config: nothing was recorded, because the launch " +
-			"content held a credential that could not be replaced by a secret placeholder, so no new managed " +
-			"version is installed. Move the value into `env.secret.yaml` and start " + agentName + " again."
 	case ReasonHarnessUnsupported, ReasonUnsupportedFormat, ReasonInvalidSyntax, ReasonAmbiguousDocument,
 		ReasonUnsupportedFile, ReasonUnsupportedPath, ReasonExcludedPath, ReasonValueOutsideDomain,
 		ReasonCredentialUnclassified, ReasonCredentialConflict, ReasonDependencyMissing,

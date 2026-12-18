@@ -452,14 +452,14 @@ const claudeCodeAgent = "claude-code"
 // loginCredentialStores gives each declared login store's pattern its rule. An
 // exact path is a pattern without metacharacters; a directory store is a glob
 // whose files each classify individually. The shared opencode auth.json is
-// scoped to opencode (v1): opencode2 keeps credentials in its database and a
-// fresh database never imports the file, so reporting it as an opencode2 login
-// would be a false positive.
+// classified as a login for no agent: opencode2 keeps credentials in its SQLite
+// database and never imports the file, so the path is only a credential store
+// for inline-scan skipping.
 var loginCredentialStores = []loginCredentialStore{
 	{pattern: ".claude/.credentials.json", provider: claudeCodeAgent},
 	{pattern: ".config/anthropic/credentials/*.json", provider: claudeCodeAgent},
 	{pattern: codexAuthPath, provider: "codex"},
-	{pattern: ".local/share/opencode/auth.json", provider: "opencode", agents: []string{"opencode"}},
+	{pattern: ".local/share/opencode/auth.json", provider: "opencode", agents: []string{}},
 	{pattern: ".pi/agent/auth.json", provider: "pi", perProviderEntries: true},
 	{pattern: ".kimi-code/credentials/*.json", provider: "kimi-code"},
 	{pattern: ".qwen/oauth_creds.json", provider: "qwen-code"},

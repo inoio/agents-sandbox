@@ -77,7 +77,7 @@ func runExitPrompt(
 	if err := ctx.Err(); err != nil {
 		return Summary{}, err
 	}
-	return analyse(a, ui, mode, setByFlag, choice == exitSaveAll)
+	return analyse(ctx, a, ui, mode, setByFlag, choice == exitSaveAll)
 }
 
 // FinishInput is what the live after-run needs beyond the Run itself.
@@ -94,6 +94,8 @@ type FinishInput struct {
 	// BeforePrompt runs once the capture is saved, right before the exit prompt;
 	// nil runs nothing.
 	BeforePrompt func()
+	// StrictTransfer selects the strict write-back of the agent's config.
+	StrictTransfer bool
 }
 
 // PreserveForReplay stops an active channel and saves its observation for
@@ -160,6 +162,7 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 
 		ConfiguredSecrets: r.secrets,
 		HomeKeys:          r.resolvedHomeKeys(),
+		StrictTransfer:    in.StrictTransfer,
 	}
 
 	if in.BeforePrompt != nil {
@@ -168,6 +171,12 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 	summary, err := runExitPrompt(ctx, analysis, in.UI, in.Mode, in.SetByFlag)
 	if err != nil {
 		return err
+	}
+	if r.sessionRecorded && artefactPath != "" && ApplyFailed(summary.Results) {
+		printSummary(in.UI, summary)
+		in.UI.Warnf("A finding could not be applied; keeping the learning session and its capture so " +
+			"`agents-sandbox config learn` can retry the review.")
+		return nil
 	}
 
 	if err := r.clearOwnSession(in.Key); err != nil {
@@ -180,6 +189,17 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 	}
 	printSummary(in.UI, summary)
 	return nil
+}
+
+// ApplyFailed reports whether any finding failed to write, the unexpected
+// execution-time failure a retry of the retained session can complete.
+func ApplyFailed(results []analyser.ApplyResult) bool {
+	for _, result := range results {
+		if result.Outcome == analyser.OutcomeFailed {
+			return true
+		}
+	}
+	return false
 }
 
 // printSummary reports what the after-run learned, with the denied destinations

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -29,21 +30,10 @@ import (
 	launcherconfig "github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
-// mustOpencode returns the built-in opencode agent profile, failing the test if
-// it is not registered.
-func mustOpencode(t *testing.T) agent.Agent {
-	t.Helper()
-	a, ok := agent.Lookup("opencode")
-	if !ok {
-		t.Fatal("opencode agent not registered")
-	}
-	return a
-}
-
 func TestConfigAgentPrintsMergedAndHostFiles(t *testing.T) {
-	cmd, ui := setupCommandFixtures(t, "config", "agent", "opencode")
+	cmd, ui := setupCommandFixtures(t, "config", "agent", "opencode2")
 	snippetPath := filepath.Join(
-		configpathstest.CreateDir(filepath.Join(configpaths.Get().UserConfigDir(), mustOpencode(t).ConfigDirName())),
+		configpathstest.CreateDir(filepath.Join(configpaths.Get().UserConfigDir(), mustOpencode2(t).ConfigDirName())),
 		"opencode-x.json5",
 	)
 	testutil.WritePath(t, snippetPath, `{"model":"x"}`)
@@ -77,7 +67,7 @@ func TestConfigAgentPrintsMergedAndHostFiles(t *testing.T) {
 	if !strings.Contains(joined, "opencode.jsonc") {
 		t.Errorf("expected host drop-in file in output, got:\n%s", joined)
 	}
-	if !strings.Contains(joined, "agent: opencode") {
+	if !strings.Contains(joined, "agent: opencode2") {
 		t.Errorf("expected the agent header line, got:\n%s", joined)
 	}
 	sawMerged := false
@@ -97,7 +87,7 @@ func TestConfigAgentPrintsMergedAndHostFiles(t *testing.T) {
 // and the doc says so. The no-snippets notice must not claim no merged config is
 // provisioned while that listing calls it merged.
 func TestConfigAgentNoSnippetsMarksReconciledMainConfigMerged(t *testing.T) {
-	cmd, ui := setupCommandFixtures(t, "config", "agent", "opencode")
+	cmd, ui := setupCommandFixtures(t, "config", "agent", "opencode2")
 	testutil.WriteFile(t, configpaths.Get().UserConfigDir(), "config.yaml", "provision-host-config: true\n")
 
 	hostHome, err := configpaths.Get().UserHomeDir()
@@ -201,8 +191,8 @@ func TestConfigHomeEmptyManifest(t *testing.T) {
 }
 
 func TestConfigAgentNoSnippetFiles(t *testing.T) {
-	cmd, ui := setupCommandFixtures(t, "config", "agent", "opencode")
-	a, _ := agent.Lookup("opencode")
+	cmd, ui := setupCommandFixtures(t, "config", "agent", "opencode2")
+	a, _ := agent.Lookup("opencode2")
 	if err := os.MkdirAll(
 		configpathstest.CreateDir(filepath.Join(configpaths.Get().UserConfigDir(), a.ConfigDirName())),
 		0o755,
@@ -229,8 +219,8 @@ func TestConfigAgentNoSnippetFiles(t *testing.T) {
 // be parsed is named in an error (not a warning) and the report does not claim
 // no snippet exists.
 func TestConfigAgentErrorsAboutUnparsableSnippet(t *testing.T) {
-	cmd, ui := setupCommandFixtures(t, "config", "agent", "opencode")
-	a, _ := agent.Lookup("opencode")
+	cmd, ui := setupCommandFixtures(t, "config", "agent", "opencode2")
+	a, _ := agent.Lookup("opencode2")
 	snippetPath := filepath.Join(
 		configpathstest.CreateDir(filepath.Join(configpaths.Get().UserConfigDir(), a.ConfigDirName())),
 		"opencode-bad.json5",
@@ -265,9 +255,9 @@ func TestConfigAgentErrorsAboutUnparsableSnippet(t *testing.T) {
 // unparsable one is reported as an error and skipped, and the merged config is
 // still printed rather than reported as no snippet merged.
 func TestConfigAgentPrintsMergedDespiteSkippedSnippet(t *testing.T) {
-	cmd, ui := setupCommandFixtures(t, "config", "agent", "opencode")
+	cmd, ui := setupCommandFixtures(t, "config", "agent", "opencode2")
 	snippetDir := configpathstest.CreateDir(
-		filepath.Join(configpaths.Get().UserConfigDir(), mustOpencode(t).ConfigDirName()),
+		filepath.Join(configpaths.Get().UserConfigDir(), mustOpencode2(t).ConfigDirName()),
 	)
 	testutil.WriteFile(t, snippetDir, "opencode-model.json5", `{"model":"x"}`)
 	badSnippet := filepath.Join(snippetDir, "opencode-bad.json5")
@@ -442,6 +432,14 @@ func TestConfigAgentUnknownAgent(t *testing.T) {
 	}
 }
 
+func TestConfigAgentRejectsRemovedOpencode(t *testing.T) {
+	cmd, _ := setupCommandFixtures(t, "config", "agent", "opencode")
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), `agent "opencode" was removed in 0.9.0; use "opencode2" instead`) {
+		t.Fatalf("config agent opencode error = %v, want removed-profile error", err)
+	}
+}
+
 // TestConfigProvisionMaterializesAgentConfigIntoTarget pins the host-target
 // materializer at the command boundary: the agent's provisioned merged config
 // lands as a real file under --target, mapped from the VM home.
@@ -449,7 +447,7 @@ func TestConfigProvisionMaterializesAgentConfigIntoTarget(t *testing.T) {
 	target := t.TempDir()
 	cmd, ui := setupCommandFixtures(t, cmdConfig, cmdProvision, "--"+flagTarget, target)
 	snippetDir := configpathstest.CreateDir(
-		filepath.Join(configpaths.Get().UserConfigDir(), mustOpencode(t).ConfigDirName()),
+		filepath.Join(configpaths.Get().UserConfigDir(), mustOpencode2(t).ConfigDirName()),
 	)
 	testutil.WriteFile(t, snippetDir, "opencode-model.json5", `{"model":"x"}`)
 
@@ -465,7 +463,7 @@ func TestConfigProvisionMaterializesAgentConfigIntoTarget(t *testing.T) {
 		t.Errorf("materialized config = %q, want the merged snippet", got)
 	}
 	joined := strings.Join(ui.InfoCalls, "\n")
-	if !strings.Contains(joined, "opencode") || !strings.Contains(joined, target) {
+	if !strings.Contains(joined, "opencode2") || !strings.Contains(joined, target) {
 		t.Errorf("InfoCalls = %v, want the agent and target named", ui.InfoCalls)
 	}
 }
@@ -549,7 +547,7 @@ func TestConfigProvisionPropagatesAMaterializeFailure(t *testing.T) {
 	}
 	cmd, _ := setupCommandFixtures(t, cmdConfig, cmdProvision, "--"+flagTarget, filepath.Join(blocker, "sub"))
 	snippetDir := configpathstest.CreateDir(
-		filepath.Join(configpaths.Get().UserConfigDir(), mustOpencode(t).ConfigDirName()),
+		filepath.Join(configpaths.Get().UserConfigDir(), mustOpencode2(t).ConfigDirName()),
 	)
 	testutil.WriteFile(t, snippetDir, "opencode-model.json5", `{"model":"x"}`)
 
@@ -599,9 +597,9 @@ func TestConfigHomeManifestError(t *testing.T) {
 }
 
 func TestConfigAgentPrintsMirrorFiles(t *testing.T) {
-	cmd, ui := setupCommandFixtures(t, "config", "agent", "opencode")
+	cmd, ui := setupCommandFixtures(t, "config", "agent", "opencode2")
 	agentDir := configpathstest.CreateDir(
-		filepath.Join(configpaths.Get().UserConfigDir(), mustOpencode(t).ConfigDirName()),
+		filepath.Join(configpaths.Get().UserConfigDir(), mustOpencode2(t).ConfigDirName()),
 	)
 	testutil.WriteFile(t, agentDir, "tui.json", `{"theme":"dark"}`)
 
@@ -770,9 +768,9 @@ func TestResolveConfigAgentName(t *testing.T) {
 // config occupies, which home provisioning must not overwrite: none for an
 // agent without merged config, none when the path does not relate to the home.
 func TestReservedHomeConfigTargets(t *testing.T) {
-	opencode, ok := agent.Lookup("opencode")
+	opencode, ok := agent.Lookup("opencode2")
 	if !ok {
-		t.Fatal("opencode agent not registered")
+		t.Fatal("opencode2 agent not registered")
 	}
 	for _, tc := range []struct {
 		name  string
@@ -806,7 +804,7 @@ func (relErrConfigMerger) ConfigFileNames() []string { return nil }
 // TestConfigAgentRejectsAHomeTargetOutsideTheHome pins that `config agent`
 // refuses a home manifest entry that would escape the home directory.
 func TestConfigAgentRejectsAHomeTargetOutsideTheHome(t *testing.T) {
-	cmd, _ := setupCommandFixtures(t, "config", "agent", "opencode")
+	cmd, _ := setupCommandFixtures(t, "config", "agent", "opencode2")
 	testutil.WriteFile(t, configpaths.Get().UserConfigDir(), "config.yaml", "home:\n  ../escape:\n")
 
 	err := cmd.Execute()
@@ -1114,6 +1112,34 @@ func TestConfigLearnReplaysTheRecordedSession(t *testing.T) {
 	if len(captured.analysis.Observation.Destinations) != 1 ||
 		captured.analysis.Observation.Destinations[0].Host != "api.example.com" {
 		t.Errorf("analysis.Observation = %+v, want the loaded artefact", captured.analysis.Observation)
+	}
+}
+
+// TestConfigLearnCarriesTheStrictTransferSwitch pins that the replay compares
+// the agent's config through the strict write-back exactly when the switch is on.
+func TestConfigLearnCarriesTheStrictTransferSwitch(t *testing.T) {
+	for _, strict := range []bool{false, true} {
+		t.Run(strconv.FormatBool(strict), func(t *testing.T) {
+			initTestProjectDir(t)
+			t.Setenv("AGENTS_SANDBOX_EXPERIMENTAL_STRICT_CONFIG_TRANSFER", strconv.FormatBool(strict))
+			cmd, _ := setupConfigLearnFixtures(t)
+			stubPrepareMSBRuntime(t)
+			key := learnTestKey(t)
+			artefactPath, err := channel.Save(key.Slug, 1763458200, channel.Observation{})
+			if err != nil {
+				t.Fatalf("save artefact: %v", err)
+			}
+			seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1", ArtefactPath: artefactPath})
+			stubLearnHomeVolume(t, "/home/vol")
+			captured := stubLearnAnalyse(t)
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("config learn: %v", err)
+			}
+			if captured.analysis.StrictTransfer != strict {
+				t.Errorf("analysis.StrictTransfer = %v, want %v", captured.analysis.StrictTransfer, strict)
+			}
+		})
 	}
 }
 
@@ -1838,7 +1864,7 @@ func TestConfigHardenRefusesAMoveThatActivatesACustomPlaceholder(t *testing.T) {
 				"WIDGET_TOKEN:\n  value: sk-project\n  host: api.widget.example\n  placeholder: msb-custom\n",
 			)
 			agentDir := configpathstest.CreateDir(
-				filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode(t).ConfigDirName()),
+				filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode2(t).ConfigDirName()),
 			)
 			testutil.WritePath(t, filepath.Join(agentDir, "opencode.jsonc"), "{"+tc.snippet+"}")
 			approveProjectConfig(t)
@@ -1877,7 +1903,7 @@ func TestConfigHardenMovesAnInlineConfigSecret(t *testing.T) {
 	acceptEveryFinding(ui)
 	slug := hardenSlug(t, cmd)
 	agentDir := configpathstest.CreateDir(
-		filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode(t).ConfigDirName()),
+		filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode2(t).ConfigDirName()),
 	)
 	testutil.WritePath(t, filepath.Join(agentDir, "opencode.jsonc"),
 		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)
@@ -1915,7 +1941,7 @@ func TestConfigHardenMovesAProjectSecretWithACustomPlaceholderAndAnInlineCopy(t 
 	testutil.WritePath(t, projectSecret,
 		"CUSTOM_KEY:\n  value: sk-inline\n  host: api.openai.com\n  placeholder: msb-custom\n")
 	agentDir := configpathstest.CreateDir(
-		filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode(t).ConfigDirName()),
+		filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode2(t).ConfigDirName()),
 	)
 	testutil.WritePath(t, filepath.Join(agentDir, "opencode.jsonc"),
 		`{"provider":{"openai":{"env":{"CUSTOM_KEY":"sk-inline"},"options":{"baseURL":"https://api.openai.com/v1"}}}}`)
@@ -1958,7 +1984,7 @@ func TestConfigHardenInlineMoveWaitsForTheProjectMove(t *testing.T) {
 	testutil.WritePath(t, projectSecret,
 		"CUSTOM_KEY:\n  value: sk-inline\n  host: api.openai.com\n  placeholder: msb-custom\n")
 	agentDir := configpathstest.CreateDir(
-		filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode(t).ConfigDirName()),
+		filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode2(t).ConfigDirName()),
 	)
 	testutil.WritePath(t, filepath.Join(agentDir, "opencode.jsonc"),
 		`{"provider":{"openai":{"env":{"CUSTOM_KEY":"sk-inline"},"options":{"baseURL":"https://api.openai.com/v1"}}}}`)
@@ -2013,7 +2039,7 @@ func TestConfigHardenRefusesABorrowedTokenReferencedElsewhere(t *testing.T) {
 				"WIDGET_TOKEN:\n  value: sk-inline\n  host: api.openai.com\n  placeholder: msb-custom\n",
 			)
 			agentDir := configpathstest.CreateDir(
-				filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode(t).ConfigDirName()),
+				filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode2(t).ConfigDirName()),
 			)
 			testutil.WritePath(
 				t,
@@ -2318,8 +2344,8 @@ func TestAgentNameForHardenUsesResolverAgent(t *testing.T) {
 // TestAgentConfigDirNamesReturnsTheProfilesDirs pins that a resolved profile
 // yields its config dir names for the value scan.
 func TestAgentConfigDirNamesReturnsTheProfilesDirs(t *testing.T) {
-	if names := agentConfigDirNames("opencode"); len(names) == 0 {
-		t.Error("agentConfigDirNames(opencode) = nil, want the profile's dir names")
+	if names := agentConfigDirNames("opencode2"); len(names) == 0 {
+		t.Error("agentConfigDirNames(opencode2) = nil, want the profile's dir names")
 	}
 }
 
@@ -2548,7 +2574,7 @@ func TestConfigHardenToleratesAMalformedScopeSecret(t *testing.T) {
 	testutil.WriteFile(t, configpaths.Get().UserSlugConfigDir(slug), configpaths.EnvSecretFileName+".yaml",
 		"BROKEN_KEY: [unterminated\n")
 	agentDir := configpathstest.CreateDir(
-		filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode(t).ConfigDirName()),
+		filepath.Join(configpaths.Get().UserSlugConfigDir(slug), mustOpencode2(t).ConfigDirName()),
 	)
 	testutil.WritePath(t, filepath.Join(agentDir, "opencode.jsonc"),
 		`{"provider":{"openai":{"options":{"apiKey":"sk-inline","baseURL":"https://api.openai.com/v1"}}}}`)

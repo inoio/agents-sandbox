@@ -793,7 +793,7 @@ func TestHarnessRunArgsCapTheSmokeMemory(t *testing.T) {
 // makes no release-resolution request.
 func TestDockerStorageShellArgsReuseThePrebuiltImage(t *testing.T) {
 	got := DockerStorageShellArgs("none")
-	want := []string{"shell", "--agent", "opencode", "--docker", "--network", "none", "--no-rebuild"}
+	want := []string{"shell", "--agent", dockerStorageAgentName, "--docker", "--network", "none", "--no-rebuild"}
 	if !slices.Equal(got, want) {
 		t.Errorf("DockerStorageShellArgs = %v, want %v", got, want)
 	}

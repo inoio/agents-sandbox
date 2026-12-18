@@ -27,6 +27,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pressure"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
@@ -49,6 +50,8 @@ type preparedSandbox interface {
 	Resizer() msb.SandboxResizer
 	BootMaxMemoryMiB() uint32
 	OfferBootMaxMemoryMiB() uint32
+	LauncherHomeFiles() (map[string][]byte, bool)
+	ProvisioningGeneration() uint64
 }
 
 // resourceSupervision carries the live-resize driver and the VM's creation-time
@@ -112,6 +115,10 @@ type learnSession interface {
 	ContinuedFrom() (time.Time, bool)
 	ReplacedSavedSession() (time.Time, bool)
 	CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error)
+	RecordManagedBaseline(
+		k state.Key, launcherFiles map[string][]byte, provisioned bool, generation uint64,
+		policy readback.WriteBackPolicy,
+	) error
 	Finish(ctx context.Context, in learn.FinishInput) error
 	PreserveForReplay(ui termio.Logger) error
 }
@@ -374,6 +381,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 		} else {
 			learnHome = home
 			reportTakenOverSession(learnRun, k.Agent, ui)
+			recordManagedBaseline(learnRun, k, ses, opts.StrictConfigTransferEnabled, ui)
 		}
 	}
 
@@ -390,7 +398,6 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 			a,
 			k,
 			sb,
-			opts.ReapPolicy,
 			ui,
 			ses.ServeHostPort(),
 			effectiveIdleTimeout(opts.IdleTimeout),
@@ -429,7 +436,8 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 			Mode:      mode,
 			SetByFlag: opts.SetByFlag,
 
-			BeforePrompt: guard.release,
+			BeforePrompt:   guard.release,
+			StrictTransfer: opts.StrictConfigTransferEnabled,
 		})
 	}
 	printHostResumeCommand(a, opts.RelaunchFlags, ui)
@@ -515,8 +523,6 @@ func withClientSession(
 	ctx context.Context,
 	k state.Key,
 	sb msb.Sandbox,
-	policy options.ReapPolicy,
-	idleTimeout time.Duration,
 	ui termio.UI,
 	shouldReap func(sessionErr error) bool,
 	a agent.Resolved,
@@ -544,14 +550,7 @@ func withClientSession(
 	}
 
 	if shouldReap(sessionErr) {
-		err := reapOnLastClient(ctx, a, k, sb, policy, idleTimeout, ui)
-		switch {
-		case err == nil:
-		case errors.Is(context.Cause(ctx), errTeardownInterrupted):
-			ui.Verbosef("reap cut short by an interrupt: %v", err)
-		default:
-			ui.Warnf("reap failed: %v", err)
-		}
+		reapOnLastClient(ctx, k, sb, ui)
 	}
 
 	return sessionErr
@@ -576,16 +575,12 @@ func serveOnlyShouldReap(sessionErr error) bool {
 //
 // A deferred keep has no reachable serve binding, so nothing is served: it
 // reports the unreachability and returns without taking a client lease or
-// running the reaper. The last-client quiescence wait starts its own Touch
-// keepalive (waitQuiescent), which would hold the VM and defeat the warning's
-// own remedy ("stop the attached clients and re-run to recreate the VM"); the
-// VM idles out on its own instead.
+// running the reaper.
 func runServeOnlySession(
 	ctx context.Context,
 	a agent.Resolved,
 	k state.Key,
 	sb msb.Sandbox,
-	policy options.ReapPolicy,
 	ui termio.UI,
 	hostPort int,
 	idleTimeout time.Duration,
@@ -602,8 +597,6 @@ func runServeOnlySession(
 		ctx,
 		k,
 		sb,
-		policy,
-		idleTimeout,
 		ui,
 		serveOnlyShouldReap,
 		a,
@@ -685,7 +678,7 @@ func runAttach(
 }
 
 // runGuardedAttach is runAttach with an interrupt guard that holds from the end
-// of the attach on and can cut the reaper's wait short.
+// of the attach on.
 func runGuardedAttach(
 	ctx context.Context,
 	guard *interruptGuard,
@@ -701,8 +694,6 @@ func runGuardedAttach(
 		guard.teardown(ctx),
 		k,
 		sb,
-		opts.ReapPolicy,
-		effectiveIdleTimeout(opts.IdleTimeout),
 		ui,
 		alwaysReap,
 		opts.ResolvedAgent,
@@ -884,4 +875,37 @@ func reportTakenOverSession(learnRun learnSession, agentName string, ui termio.U
 	ui.Infof("learn mode: continuing the unfinished %s learning session from %s; its network observation was lost, "+
 		"so this run observes the network afresh and its after-run also covers the earlier home changes.",
 		agentName, learn.StartedLabel(startedAt))
+}
+
+// launcherHomeFiles is the part of the prepared session the write-back
+// baseline reads.
+type launcherHomeFiles interface {
+	LauncherHomeFiles() (map[string][]byte, bool)
+	ProvisioningGeneration() uint64
+}
+
+// recordManagedBaseline records the config the run provisioned as the strict
+// write-back's baseline, when the strict transfer is on and the agent has a
+// reviewed write-back policy. A failure leaves no baseline, so the after-run
+// refuses the write-back instead of comparing against an earlier session's.
+func recordManagedBaseline(
+	learnRun learnSession, k state.Key, provisioned launcherHomeFiles, strictTransfer bool, ui termio.Logger,
+) {
+	if !strictTransfer {
+		return
+	}
+	policy, hasPolicy := readback.WriteBackPolicyFor(k.Agent)
+	if !hasPolicy {
+		return
+	}
+	files, complete := provisioned.LauncherHomeFiles()
+	if err := learnRun.RecordManagedBaseline(
+		k,
+		files,
+		complete,
+		provisioned.ProvisioningGeneration(),
+		policy,
+	); err != nil {
+		ui.Warnf("learn mode: recording the managed config baseline failed: %v", err)
+	}
 }

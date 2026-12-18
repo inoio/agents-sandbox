@@ -401,7 +401,6 @@ func TestSideRequestRuleCoversEachHarnesssRequestKinds(t *testing.T) {
 		toolLess     = `{"model":"stub","stream":true,"messages":[]}`
 	)
 	observed := map[string]struct{ side, turns []string }{
-		opencodeAgentName:    {side: []string{smallModel}, turns: []string{turn}},
 		kimiAgentName:        {side: nil, turns: []string{turn}},
 		qwenAgentName:        {side: nil, turns: []string{turn}},
 		gooseAgentName:       {side: nil, turns: []string{turn}},

@@ -140,15 +140,6 @@ type UpgradeChecker interface {
 	NewerThan(a, b string) (bool, error)
 }
 
-// SessionStatusProvider exposes the daemon's session-status and pending-question
-// endpoints so the launcher can wait for active sessions to finish before
-// stopping a VM. Only the opencode (v1) daemon exposes these endpoints today;
-// agents without them skip the quiescence wait.
-type SessionStatusProvider interface {
-	SessionStatusCmd() string
-	QuestionListCmd() string
-}
-
 // SessionResumer names the agent arguments that continue its most recent
 // session in the current directory, so the launcher can print the host command
 // that resumes it in the sandbox after the agent exits. An agent's own resume
@@ -243,13 +234,6 @@ func LatestVersion(ctx context.Context, a Agent) (string, error) {
 		return "", nil
 	}
 	return checker.LatestVersion(ctx)
-}
-
-// AsSessionStatusProvider returns the agent's SessionStatusProvider, if it
-// implements one.
-func AsSessionStatusProvider(a Agent) (SessionStatusProvider, bool) {
-	p, ok := a.(SessionStatusProvider)
-	return p, ok
 }
 
 // AsSessionResumer returns the agent's SessionResumer, if it implements one.
