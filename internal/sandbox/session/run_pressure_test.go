@@ -483,8 +483,7 @@ func TestRunOffersFromTheAppliedMemoryLimit(t *testing.T) {
 	// The attach ends abnormally (signal death), so Run returns an ExitError;
 	// the offer's basis is what this test asserts.
 	_ = Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		Agent: "opencode2", Memory: "4G", ReapPolicy: options.NewReapPolicy(true, 5),
-	}), options.ModeRun, ui)
+		Agent: "opencode2", Memory: "4G", }), options.ModeRun, ui)
 
 	if inputDefault != "15G" {
 		t.Errorf("Input default = %q, want 15G from the session's applied memory", inputDefault)
@@ -522,8 +521,7 @@ func TestShellOffersFromTheAppliedMemoryLimit(t *testing.T) {
 	defer func() { prepareSandbox = orig }()
 
 	_ = Shell(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		Agent: "opencode2", Memory: "4G", ReapPolicy: options.NewReapPolicy(true, 5),
-	}), options.ModeRun, ui)
+		Agent: "opencode2", Memory: "4G", }), options.ModeRun, ui)
 
 	if inputDefault != "15G" {
 		t.Errorf("Input default = %q, want 15G from the session's applied memory", inputDefault)
@@ -568,7 +566,7 @@ func TestRunAttachTracesWhyNoMemoryOffer(t *testing.T) {
 	sb := &msbtest.MockSandbox{AttachCode: 0}
 
 	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 
 	traced := false
 	for _, call := range ui.VerboseCalls {
@@ -981,8 +979,7 @@ func runAutogrowAttachWith(
 		Memory:                "4G",
 		MemoryAutogrowEnabled: enabled,
 		MemoryAutogrowMax:     setup.autogrowMax,
-		ReapPolicy:            options.NewReapPolicy(false, 5),
-	}), options.ModeRun, ui)
+		}), options.ModeRun, ui)
 	if !attachRan {
 		t.Fatal("Run returned before invoking the attach callback; a resize assertion would pass vacuously")
 	}
@@ -1269,7 +1266,6 @@ func runServeOnlySupervisedWithHandoff(
 			opencodeResolved(t),
 			k,
 			sb,
-			options.NewReapPolicy(true, 5),
 			ui,
 			4096,
 			options.DefaultVMIdleTimeout,

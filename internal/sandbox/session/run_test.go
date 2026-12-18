@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -340,7 +339,7 @@ func TestRunServeOnlyClientLeaseFailureWarns(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true, ReapPolicy: options.NewReapPolicy(true, 5)}), options.ModeRun, ui)
+		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true, }), options.ModeRun, ui)
 	}()
 	cancel()
 
@@ -419,7 +418,7 @@ func TestRunAttachEmitsTerminalResetAfterAbnormalEnd(t *testing.T) {
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	if got := written(); !strings.Contains(got, termio.TerminalResetSequence) {
@@ -443,7 +442,7 @@ func TestRunAttachSkipsTerminalResetAfterCleanExit(t *testing.T) {
 		"/workspace",
 		"",
 		ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	); err != nil {
 		t.Fatalf("runAttach failed: %v", err)
@@ -470,7 +469,7 @@ func TestRunAttachSkipsTerminalResetForNonTerminal(t *testing.T) {
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	if got := ui.StdOutBuffer.String(); got != "" {
@@ -504,7 +503,7 @@ func TestRunUsesSessionKeyForLease(t *testing.T) {
 
 	if err := Run(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{Agent: "opencode2", ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{Agent: "opencode2", }),
 		options.ModeRun,
 		ui,
 	); err != nil {
@@ -576,7 +575,7 @@ func TestRunLearnStartsChannelBeforePrepareAndBaselinesBeforeAttach(t *testing.T
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode2", ReapPolicy: options.NewReapPolicy(true, 5)},
+			options.RunOptions{Learn: true, Agent: "opencode2", },
 		),
 		options.ModeRun,
 		ui,
@@ -751,7 +750,7 @@ func TestRunLearnBeginFailureFallsBackToPassive(t *testing.T) {
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode2", ReapPolicy: options.NewReapPolicy(true, 5)},
+			options.RunOptions{Learn: true, Agent: "opencode2", },
 		),
 		options.ModeSkipVM,
 		ui,
@@ -786,7 +785,7 @@ func TestRunLearnBaselineFailureWarns(t *testing.T) {
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode2", ReapPolicy: options.NewReapPolicy(true, 5)},
+			options.RunOptions{Learn: true, Agent: "opencode2", },
 		),
 		options.ModeRun,
 		ui,
@@ -823,7 +822,7 @@ func TestRunLearnFinishFailureWarns(t *testing.T) {
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode2", ReapPolicy: options.NewReapPolicy(true, 5)},
+			options.RunOptions{Learn: true, Agent: "opencode2", },
 		),
 		options.ModeRun,
 		ui,
@@ -862,8 +861,7 @@ func TestRunLearnFinishReceivesCapturedHomeAndBase(t *testing.T) {
 				Learn:      true,
 				Agent:      "opencode2",
 				Network:    base,
-				ReapPolicy: options.NewReapPolicy(true, 5),
-			},
+				},
 		),
 		options.ModeRun,
 		ui,
@@ -911,7 +909,7 @@ func TestRunLearnPreservesTheCaptureOnCancelledContext(t *testing.T) {
 		ctx,
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode2", ReapPolicy: options.NewReapPolicy(true, 5)},
+			options.RunOptions{Learn: true, Agent: "opencode2", },
 		),
 		options.ModeRun,
 		ui,
@@ -929,28 +927,8 @@ func TestRunLearnPreservesTheCaptureOnCancelledContext(t *testing.T) {
 	}
 }
 
-// busySessionSandbox never quiesces: its session-status poll answers busy,
-// after running onPoll.
-type busySessionSandbox struct {
-	*msbtest.MockSandbox
-
-	onPoll func()
-}
-
-func (s *busySessionSandbox) Shell(
-	ctx context.Context,
-	command string,
-	req msb.ExecRequest,
-) (msb.ShellResult, error) {
-	if strings.HasSuffix(command, "/session/status") {
-		s.onPoll()
-		return msbtest.NewTestResult(true, 0, `{"s1":{"type":"busy"}}`, "", nil), nil
-	}
-	return s.MockSandbox.Shell(ctx, command, req)
-}
-
 // runLearnWith drives a learn run over sb and fake.
-func runLearnWith(t *testing.T, sb msb.Sandbox, fake *fakeLearnRun, ui termio.UI, policy options.ReapPolicy) error {
+func runLearnWith(t *testing.T, sb msb.Sandbox, fake *fakeLearnRun, ui termio.UI) error {
 	t.Helper()
 	origBegin := learnBegin
 	learnBegin = func(network.Policy) (learnSession, error) { return fake, nil }
@@ -959,7 +937,7 @@ func runLearnWith(t *testing.T, sb msb.Sandbox, fake *fakeLearnRun, ui termio.UI
 	// whole run, which takes many times longer on a loaded host.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	return runWith(ctx, t, sb, ui, options.RunOptions{Learn: true, ReapPolicy: policy})
+	return runWith(ctx, t, sb, ui, options.RunOptions{Learn: true})
 }
 
 // runWith drives Run over sb for a seeded opencode session.
@@ -973,38 +951,8 @@ func runWith(ctx context.Context, t *testing.T, sb msb.Sandbox, ui termio.UI, op
 		return &fakePrepared{sb: sb, target: "/workspace", key: key}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = origPrepare })
-	opts.Agent = "opencode"
+	opts.Agent = "opencode2"
 	return Run(ctx, resolvedRunOptions(t, opts), options.ModeRun, ui)
-}
-
-// TestRunLearnInterruptEndsTheReapWaitAndStillFinishes pins that Ctrl-C while a
-// learn run waits for busy sessions ends the wait, not the launcher, so the
-// after-run still saves the capture.
-func TestRunLearnInterruptEndsTheReapWaitAndStillFinishes(t *testing.T) {
-	interrupt := surviveInterrupts(t)
-	ui := &termiotest.Mock{}
-	fake := &fakeLearnRun{}
-	var once sync.Once
-	sb := &busySessionSandbox{MockSandbox: learnRunSandbox(), onPoll: func() { once.Do(interrupt) }}
-
-	if err := runLearnWith(t, sb, fake, ui, options.NewReapPolicy(false, 5)); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	if !fake.finished || fake.preserved {
-		t.Errorf("finished = %v, preserved = %v, want only the after-run", fake.finished, fake.preserved)
-	}
-	if !warnContains(ui, interruptNotice) {
-		t.Errorf("warnings = %q, want the interrupt notice", ui.WarnCalls)
-	}
-	if warnContains(ui, "reap failed") {
-		t.Errorf("warnings = %q, want no reap failure for a requested end", ui.WarnCalls)
-	}
-	if !slices.ContainsFunc(ui.VerboseCalls, func(message string) bool {
-		return strings.Contains(message, "reap cut short by an interrupt: context canceled")
-	}) {
-		t.Errorf("verbose = %q, want the cut-short reap", ui.VerboseCalls)
-	}
 }
 
 // TestRunLearnHoldsInterruptsUntilTheExitPrompt pins the end of the guarded
@@ -1012,7 +960,6 @@ func TestRunLearnInterruptEndsTheReapWaitAndStillFinishes(t *testing.T) {
 // exit prompt is not.
 func TestRunLearnHoldsInterruptsUntilTheExitPrompt(t *testing.T) {
 	interrupt := surviveInterrupts(t)
-	policy := options.NewReapPolicy(true, 5)
 	t.Run("while the capture is saved", func(t *testing.T) {
 		ui := newNoticeUI()
 		noticed := false
@@ -1020,7 +967,7 @@ func TestRunLearnHoldsInterruptsUntilTheExitPrompt(t *testing.T) {
 			interrupt()
 			noticed = ui.noticedWithin(absorbWait)
 		}}
-		if err := runLearnWith(t, learnRunSandbox(), fake, ui, policy); err != nil {
+		if err := runLearnWith(t, learnRunSandbox(), fake, ui); err != nil {
 			t.Fatalf("Run: %v", err)
 		}
 		if !fake.finished {
@@ -1038,7 +985,7 @@ func TestRunLearnHoldsInterruptsUntilTheExitPrompt(t *testing.T) {
 			interrupt()
 			noticed = ui.noticedWithin(ignoreWait)
 		}}
-		if err := runLearnWith(t, learnRunSandbox(), fake, ui, policy); err != nil {
+		if err := runLearnWith(t, learnRunSandbox(), fake, ui); err != nil {
 			t.Fatalf("Run: %v", err)
 		}
 		if !fake.finished {
@@ -1056,7 +1003,7 @@ func TestRunLearnReleasesTheInterruptsAtItsEnd(t *testing.T) {
 	interrupt := surviveInterrupts(t)
 	ui := newNoticeUI()
 	fake := &fakeLearnRun{finishErr: errors.New("save boom")}
-	if err := runLearnWith(t, learnRunSandbox(), fake, ui, options.NewReapPolicy(true, 5)); err != nil {
+	if err := runLearnWith(t, learnRunSandbox(), fake, ui); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	interrupt()
@@ -1086,7 +1033,7 @@ func TestRunLearnRaiseOffersKeepTheDefaultInterrupt(t *testing.T) {
 	sb.MetricsResult = &msb.Metrics{MemoryBytes: 1024 << 20, MemoryLimitBytes: 4096 << 20}
 	sb.ExecOut[diskProbeKey()] = msbtest.NewTestResult(true, 0, dfFullTmp, "", nil)
 
-	_ = runLearnWith(t, sb, &fakeLearnRun{}, ui, options.NewReapPolicy(true, 5))
+	_ = runLearnWith(t, sb, &fakeLearnRun{}, ui)
 
 	if offers != 2 {
 		t.Errorf("%d offers, want the memory and the disk offer", offers)
@@ -1129,39 +1076,12 @@ func TestRunLearnInterruptLeavesThePostAttachProbesAlone(t *testing.T) {
 		}
 	}}
 
-	if err := runLearnWith(t, sb, &fakeLearnRun{}, ui, options.NewReapPolicy(true, 5)); err != nil {
+	if err := runLearnWith(t, sb, &fakeLearnRun{}, ui); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
 	if !probed {
 		t.Error("the disk probe did not run")
-	}
-}
-
-// TestRunWithoutLearnHoldsNoInterrupt pins that an ordinary run keeps the
-// default Ctrl-C behavior after the attach.
-func TestRunWithoutLearnHoldsNoInterrupt(t *testing.T) {
-	interrupt := surviveInterrupts(t)
-	ui := newNoticeUI()
-	polls := 0
-	sb := &busySessionSandbox{MockSandbox: learnRunSandbox()}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	sb.onPoll = func() {
-		if polls++; polls == 1 {
-			interrupt()
-			return
-		}
-		cancel()
-	}
-
-	_ = runWith(ctx, t, sb, ui, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)})
-
-	if polls < 2 || ui.noticedWithin(ignoreWait) {
-		t.Errorf("polls = %d, warnings = %q, want the wait to go on without a notice", polls, ui.WarnCalls)
-	}
-	if !warnContains(ui.Mock, "reap failed") {
-		t.Errorf("warnings = %q, want the reap failure of a cancelled run", ui.WarnCalls)
 	}
 }
 
@@ -1210,7 +1130,7 @@ func TestRunLearnReturnsAttachErrorAfterFinish(t *testing.T) {
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode2", ReapPolicy: options.NewReapPolicy(true, 5)},
+			options.RunOptions{Learn: true, Agent: "opencode2", },
 		),
 		options.ModeRun,
 		ui,
@@ -1238,7 +1158,7 @@ func TestRunServeOnlyReturnsDeadlineExceeded(t *testing.T) {
 
 	err := Run(
 		ctx,
-		resolvedRunOptions(t, options.RunOptions{ServeOnly: true, ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{ServeOnly: true, }),
 		options.ModeRun,
 		ui,
 	)
@@ -1429,7 +1349,7 @@ func TestRunServeOnlyPath(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true, ReapPolicy: options.NewReapPolicy(true, 5)}), options.ModeRun, ui)
+		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true, }), options.ModeRun, ui)
 	}()
 	cancel()
 	var err error
@@ -1463,7 +1383,7 @@ func TestRunServeOnlyUsesSessionServeHostPort(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true, ReapPolicy: options.NewReapPolicy(true, 5)}), options.ModeRun, ui)
+		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true, }), options.ModeRun, ui)
 	}()
 	cancel()
 	select {
@@ -1516,8 +1436,7 @@ func TestRunServeOnlyMessageReflectsStdinWatch(t *testing.T) {
 					Agent:                 "opencode2",
 					ServeOnly:             true,
 					ServeOnlyStdinWatched: tc.stdinWatched,
-					ReapPolicy:            options.NewReapPolicy(true, 5),
-				}), options.ModeRun, ui)
+					}), options.ModeRun, ui)
 			}()
 			cancel()
 			select {
@@ -1552,7 +1471,7 @@ func TestRunServeOnlyDefersChangedPort(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true, ReapPolicy: options.NewReapPolicy(true, 5)}), options.ModeRun, ui)
+		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{ServeOnly: true, }), options.ModeRun, ui)
 	}()
 	cancel()
 	select {
@@ -1620,7 +1539,7 @@ func TestRunServeOnlyDeferredReturnsCleanly(t *testing.T) {
 	go func() {
 		done <- Run(
 			context.Background(),
-			resolvedRunOptions(t, options.RunOptions{Agent: "opencode2", ServeOnly: true, ReapPolicy: options.NewReapPolicy(false, 5)}),
+			resolvedRunOptions(t, options.RunOptions{Agent: "opencode2", ServeOnly: true, }),
 			options.ModeRun,
 			ui,
 		)
@@ -1695,7 +1614,7 @@ func TestShellAttachEmitsTerminalReset(t *testing.T) {
 
 	err := Shell(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		options.ModeRun,
 		ui,
 	)
@@ -1705,55 +1624,6 @@ func TestShellAttachEmitsTerminalReset(t *testing.T) {
 	}
 	if got := written(); !strings.Contains(got, termio.TerminalResetSequence) {
 		t.Fatalf("terminal received %q, want the terminal reset sequence", got)
-	}
-}
-
-func TestRunServeOnlyReapFailureWarns(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	ui := &termiotest.Mock{}
-	sb := &msbtest.MockSandbox{Name_: "test-vm"}
-	sb.ShellErr = errors.New("shell failed")
-	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: sb, key: state.Key{Slug: "serveonlyreapfail", Agent: "opencode2"}}, nil
-	}
-	defer func() { prepareSandbox = orig }()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	opts := resolvedRunOptions(t, options.RunOptions{
-		Agent:      "opencode2",
-		ServeOnly:  true,
-		ReapPolicy: options.NewReapPolicy(false, 5),
-	})
-	opts.ResolvedAgent = v1SessionStatusResolved(t)
-	go func() {
-		done <- Run(ctx, opts, options.ModeRun, ui)
-	}()
-	cancel()
-	var err error
-	select {
-	case err = <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Run serve-only did not return after cancel")
-	}
-	if err == nil {
-		t.Fatal("expected ExitError from serve-only path")
-	}
-	var exitErr *sandbox.ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != 0 {
-		t.Errorf("err = %v, want ExitError code 0", err)
-	}
-	found := false
-	for _, w := range ui.WarnCalls {
-		if strings.Contains(w, "reap failed") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("expected reap warning, got %v", ui.WarnCalls)
 	}
 }
 
@@ -1783,8 +1653,7 @@ func TestRunServeOnlyWarnsAboutContainersAfterCancel(t *testing.T) {
 		done <- Run(ctx, resolvedRunOptions(t, options.RunOptions{
 			Agent:      "opencode2",
 			ServeOnly:  true,
-			ReapPolicy: options.ReapPolicy{AutoStopOnActiveSessions: true},
-		}), options.ModeRun, ui)
+			}), options.ModeRun, ui)
 	}()
 	cancel()
 	select {
@@ -1827,7 +1696,6 @@ func TestRunNormalCallsRunAttach(t *testing.T) {
 	trace := &lifecycle.Trace{}
 	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
 		Agent:      "opencode2",
-		ReapPolicy: options.NewReapPolicy(true, 5),
 		Trace:      trace,
 	}), options.ModeRun, ui)
 	if err != nil {
@@ -1905,8 +1773,7 @@ func TestRunPrintsTheHostResumeCommand(t *testing.T) {
 			_ = Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
 				Agent:         tc.agent,
 				RelaunchFlags: tc.relaunch,
-				ReapPolicy:    options.NewReapPolicy(false, 5),
-			}), options.ModeRun, ui)
+				}), options.ModeRun, ui)
 
 			var hints []string
 			for _, info := range ui.InfoCalls {
@@ -1945,7 +1812,6 @@ func TestRunStartsNotifyWatcher(t *testing.T) {
 	}
 
 	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		ReapPolicy: options.NewReapPolicy(true, 5),
 		Notify: notify.Config{
 			Desktop: true, Audio: notify.AudioOff,
 			OnInput: true, OnDone: true, OnError: true,
@@ -1979,8 +1845,7 @@ func TestRunDoesNotStartNotifyWatcherWhenInactive(t *testing.T) {
 	}
 
 	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		ReapPolicy: options.NewReapPolicy(true, 5),
-	}), options.ModeRun, ui)
+		}), options.ModeRun, ui)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -2005,7 +1870,6 @@ func TestRunLogsNotifyWatcherErrorAfterStop(t *testing.T) {
 	}
 
 	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
-		ReapPolicy: options.NewReapPolicy(true, 5),
 		Notify: notify.Config{
 			Desktop: true, Audio: notify.AudioOff,
 			OnInput: true, OnDone: true, OnError: true,
@@ -2044,7 +1908,6 @@ func TestRunDoesNotStartNotifyWatcherWithoutEventStreamProvider(t *testing.T) {
 
 	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{
 		Agent:      "pi",
-		ReapPolicy: options.NewReapPolicy(true, 5),
 		Notify: notify.Config{
 			Desktop: true, Audio: notify.AudioOff,
 			OnInput: true, OnDone: true, OnError: true,
@@ -2089,8 +1952,6 @@ func TestWithClientSessionHandsResolvedAgentToBody(t *testing.T) {
 		context.Background(),
 		state.Key{Slug: "withsessionagent", Agent: "opencode2"},
 		&msbtest.MockSandbox{Name_: "test-vm"},
-		options.ReapPolicy{AutoStopOnActiveSessions: true},
-		options.DefaultVMIdleTimeout,
 		ui,
 		alwaysReap,
 		opencodeResolved(t),
@@ -2127,8 +1988,6 @@ func TestWithClientSessionReleasesLeaseBeforeReaping(t *testing.T) {
 		context.Background(),
 		k,
 		sb,
-		options.ReapPolicy{},
-		options.DefaultVMIdleTimeout,
 		ui,
 		alwaysReap,
 		opencodeResolved(t),
@@ -2169,8 +2028,6 @@ func TestWithClientSessionReturnsBodyErrorAfterReaping(t *testing.T) {
 		context.Background(),
 		k,
 		sb,
-		options.ReapPolicy{},
-		options.DefaultVMIdleTimeout,
 		ui,
 		alwaysReap,
 		opencodeResolved(t),
@@ -2208,8 +2065,6 @@ func TestWithClientSessionLeaseFailureStillRunsBody(t *testing.T) {
 		context.Background(),
 		state.Key{Slug: slug, Agent: "opencode2"},
 		sb,
-		options.ReapPolicy{AutoStopOnActiveSessions: true},
-		options.DefaultVMIdleTimeout,
 		ui,
 		alwaysReap,
 		opencodeResolved(t),
@@ -2257,8 +2112,6 @@ func TestWithClientSessionReleasesLeaseOnPanic(t *testing.T) {
 			context.Background(),
 			k,
 			&msbtest.MockSandbox{Name_: "test-vm"},
-			options.ReapPolicy{AutoStopOnActiveSessions: true},
-			options.DefaultVMIdleTimeout,
 			ui,
 			alwaysReap,
 			opencodeResolved(t),
@@ -2320,7 +2173,6 @@ func TestRunServeOnlySessionSkipsReapOnNonCanceledError(t *testing.T) {
 		opencodeResolved(t),
 		k,
 		sb,
-		options.ReapPolicy{},
 		ui,
 		4096,
 		options.DefaultVMIdleTimeout,
@@ -2362,7 +2214,7 @@ func TestShellAndRunServeHostOpenerWhileAttached(t *testing.T) {
 			}
 			t.Cleanup(func() { prepareSandbox = original })
 
-			opts := options.RunOptions{OpenLinks: true, ReapPolicy: options.NewReapPolicy(true, 5)}
+			opts := options.RunOptions{OpenLinks: true, }
 			if err := session.start(context.Background(), opts, options.ModeRun, &termiotest.Mock{}); err != nil {
 				t.Fatalf("%s: %v", session.name, err)
 			}
@@ -2491,7 +2343,7 @@ func TestShellNormalCallsRunAttach(t *testing.T) {
 	trace := &lifecycle.Trace{}
 	err := Shell(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5), Trace: trace}),
+		resolvedRunOptions(t, options.RunOptions{Trace: trace}),
 		options.ModeRun,
 		ui,
 	)
@@ -2526,7 +2378,7 @@ func TestShellUsesGuestCWD(t *testing.T) {
 
 	err := Shell(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		options.ModeRun,
 		ui,
 	)
@@ -2567,7 +2419,7 @@ func TestRunAttachClientLeaseFailureWarns(t *testing.T) {
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	if err != nil {
@@ -2606,7 +2458,7 @@ func TestRunAttachUsesAttachWithForRoot(t *testing.T) {
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{Root: true, ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{Root: true, }),
 		"-l",
 	)
 	if err != nil {
@@ -2639,7 +2491,7 @@ func TestRunAttachDefaultDoesNotUseRoot(t *testing.T) {
 		"/workspace/sub",
 		"",
 		ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	if err != nil {
@@ -2666,7 +2518,7 @@ func TestRunAttachPropagatesAttachError(t *testing.T) {
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	if err == nil {
@@ -2690,54 +2542,12 @@ func TestRunAttachReturnsExitErrorForNonZeroCode(t *testing.T) {
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	var exitErr *sandbox.ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != 3 {
 		t.Errorf("err = %v, want ExitError code 3", err)
-	}
-}
-
-func TestRunAttachWarnsOnReapFailure(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	ui := &termiotest.Mock{}
-	sb := &msbtest.MockSandbox{AttachCode: 0, Name_: "test-vm"}
-	sb.ShellErr = errors.New("shell failed")
-
-	// A cancelled context makes waitQuiescent abort on its next poll, so
-	// reapOnLastClient returns an error that runAttach must warn about.
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	opts := resolvedRunOptions(t, options.RunOptions{
-		Agent:      "opencode2",
-		ReapPolicy: options.NewReapPolicy(false, 5),
-	})
-	opts.ResolvedAgent = v1SessionStatusResolved(t)
-	err := runAttach(
-		ctx,
-		state.Key{Slug: "reaperrproj", Agent: "opencode2"},
-		sb,
-		"/workspace",
-		"",
-		ui,
-		resourceSupervision{},
-		opts,
-		"-l",
-	)
-	if err != nil {
-		t.Fatalf("runAttach should not fail on reap error: %v", err)
-	}
-	found := false
-	for _, w := range ui.WarnCalls {
-		if strings.Contains(w, "reap failed") {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("expected reap warning, got %v", ui.WarnCalls)
 	}
 }
 
@@ -2880,7 +2690,7 @@ func TestRunPostAttachOOMOffersAndDeclineRecords(t *testing.T) {
 	}
 
 	err := runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 
 	var exitErr *sandbox.ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != -1 {
@@ -2928,7 +2738,7 @@ func TestRunAttachSignalSkipsTheOfferAndStillReaps(t *testing.T) {
 	}
 
 	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 
 	if selects != 0 {
 		t.Errorf("Select called %d times, want no offer after an interrupted attach", selects)
@@ -2993,7 +2803,7 @@ func TestRunAttachReportsWatcherReadErrorsAfterTheAttach(t *testing.T) {
 	}
 
 	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 
 	if linesDuringAttach != 0 {
 		t.Errorf("%d watcher lines written during the attach, want none", linesDuringAttach)
@@ -3034,7 +2844,7 @@ func TestRunAttachPromptsOutsideTheSignalScope(t *testing.T) {
 	}
 
 	_ = runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 
 	if attachDone == nil {
 		t.Fatal("attach did not run")
@@ -3062,7 +2872,7 @@ func TestRunPostAttachCleanExitNoOffer(t *testing.T) {
 	}
 
 	err := runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 	if err != nil {
 		t.Fatalf("runAttach = %v, want nil", err)
 	}
@@ -3096,7 +2906,7 @@ func TestRunAttachResetsTheTerminalAfterASignal(t *testing.T) {
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 
@@ -3120,7 +2930,7 @@ func TestRunAttachProbesDiskAfterEveryEndButASignal(t *testing.T) {
 			"/workspace",
 			"",
 			&termiotest.Mock{}, resourceSupervision{},
-			resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+			resolvedRunOptions(t, options.RunOptions{}),
 			"-l",
 		)
 		if !slices.Contains(execs, diskProbeKey()) {
@@ -3148,7 +2958,7 @@ func TestRunAttachProbesDiskAfterEveryEndButASignal(t *testing.T) {
 			"/workspace",
 			"",
 			&termiotest.Mock{}, resourceSupervision{},
-			resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+			resolvedRunOptions(t, options.RunOptions{}),
 			"-l",
 		)
 		if slices.Contains(execs, diskProbeKey()) {
@@ -3180,7 +2990,7 @@ func TestRunAttachCanceledParentIsNotASignal(t *testing.T) {
 	}
 
 	_ = runAttach(ctx, k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 
 	if selects != 1 {
 		t.Fatalf("Select called %d times, want the offer after a parent-canceled abnormal end", selects)
@@ -3201,7 +3011,7 @@ func TestRunPostAttachLogReadErrorDoesNotFail(t *testing.T) {
 	sb := &msbtest.MockSandbox{AttachCode: -1, LogsErr: errors.New("logs boom")}
 
 	err := runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 
 	var exitErr *sandbox.ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != -1 {
@@ -3229,7 +3039,7 @@ func TestRunPostAttachReadStateErrorLogsAndContinues(t *testing.T) {
 	sb := &msbtest.MockSandbox{AttachCode: -1}
 
 	err := runAttach(context.Background(), k, sb, "/workspace", "", ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}), "-l")
+		resolvedRunOptions(t, options.RunOptions{}), "-l")
 
 	var exitErr *sandbox.ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != -1 {
@@ -3285,7 +3095,7 @@ func TestShellPostAttachOffer(t *testing.T) {
 
 	err := Shell(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		options.ModeRun,
 		ui,
 	)
@@ -3531,7 +3341,7 @@ func TestRunAttachUsesTheResolvedLoginShell(t *testing.T) {
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	if err != nil {
@@ -3564,7 +3374,7 @@ func TestRunAttachUsesTheResolvedShellForRoot(t *testing.T) {
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{Root: true, ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{Root: true, }),
 		"-l",
 	)
 	if err != nil {
@@ -3589,7 +3399,7 @@ func TestRunAttachFallsBackToShWhenTheShellCannotBeResolved(t *testing.T) {
 		"/workspace",
 		"",
 		ui, resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(false, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	if err != nil {
@@ -3694,7 +3504,7 @@ func TestRunReportsAContinuedLearnSession(t *testing.T) {
 		context.Background(),
 		resolvedRunOptions(
 			t,
-			options.RunOptions{Learn: true, Agent: "opencode2", ReapPolicy: options.NewReapPolicy(true, 5)},
+			options.RunOptions{Learn: true, Agent: "opencode2", },
 		),
 		options.ModeRun,
 		ui,

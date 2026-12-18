@@ -44,7 +44,7 @@ func attachEndingWith(t *testing.T, attachErr error) (*termiotest.Mock, error) {
 		"",
 		ui,
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 	return ui, err
@@ -163,7 +163,7 @@ func TestRunAttachLeavesASignalEndedAttachAlone(t *testing.T) {
 		"",
 		&termiotest.Mock{},
 		resourceSupervision{},
-		resolvedRunOptions(t, options.RunOptions{ReapPolicy: options.NewReapPolicy(true, 5)}),
+		resolvedRunOptions(t, options.RunOptions{}),
 		"-l",
 	)
 

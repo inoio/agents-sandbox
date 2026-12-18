@@ -108,7 +108,6 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 		opts.WorkspaceQuota = cfg.WorkspaceQuota
 		opts.MemoryAutogrowEnabled = cfg.MemoryAutogrow.Enabled
 		opts.MemoryAutogrowMax = cfg.MemoryAutogrow.Max
-		opts.ReapPolicy = options.NewReapPolicy(cfg.AutoStopOnActiveSessions, cfg.AutoStopMaxSessionRetries)
 		opts.IdleTimeout = cfg.AutoStopTimeout
 		opts.MaxLifetime = cfg.MaxLifetime
 		opts.NestedVirt = cfg.NestedVirt
@@ -128,6 +127,12 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 		opts.CacheTo = SingleCacheEntry(cfg.ImageCacheTo)
 		opts.BuildCACertificates = cfg.BuildCACertificates
 		opts.ConfigSlug = cfg.ConfigSlug
+		if cfg.AutoStopOnActiveSessions {
+			ui.Warnf("auto-stop-on-active-sessions is deprecated and has no effect; it is eligible for removal in 0.10.0")
+		}
+		if cfg.AutoStopMaxSessionRetries != 0 {
+			ui.Warnf("auto-stop-max-session-retries is deprecated and has no effect; it is eligible for removal in 0.10.0")
+		}
 	} else {
 		opts.OpenLinks, _ = cmd.Flags().GetBool(FlagOpenLinks)
 		opts.NestedVirt, _ = cmd.Flags().GetBool(FlagNestedVirt)

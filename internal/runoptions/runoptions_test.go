@@ -114,59 +114,36 @@ func TestBuildCarriesConfigSlug(t *testing.T) {
 	}
 }
 
-// A zero-value Config produces the expected defaults.
-func TestBuildDefaults(t *testing.T) {
+func TestBuildNoLongerCarriesReapPolicy(t *testing.T) {
 	ui := &termiotest.Mock{}
-	r := viperconfig.NewResolverWithConfig(viperconfig.Config{}) // zero value
-	cmd := newRunCommand()
-
-	opts, err := Build(r.Config(), cmd, ui)
+	r := viperconfig.NewResolverWithConfig(viperconfig.Config{})
+	opts, err := Build(r.Config(), newRunCommand(), ui)
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-
-	expectedPolicy := options.ReapPolicy{
-		AutoStopOnActiveSessions: false,
-		MaxSessionRetries:        10,
-	}
-	if opts.ReapPolicy != expectedPolicy {
-		t.Errorf("ReapPolicy = %+v; want %+v", opts.ReapPolicy, expectedPolicy)
-	}
 	if opts.IdleTimeout != 0 {
-		t.Errorf("IdleTimeout = %v; want 0 (the VM layer applies options.DefaultVMIdleTimeout)", opts.IdleTimeout)
+		t.Errorf("IdleTimeout = %v; want 0", opts.IdleTimeout)
+	}
+	if len(ui.WarnCalls) != 0 {
+		t.Errorf("default config warned: %v", ui.WarnCalls)
 	}
 	wantNetworkProfiles(t, opts.Network, network.ProfilePublic)
 }
 
-// AutoStopOnActiveSessions: true propagates to ReapPolicy.
-func TestBuildAutoStopOnActiveSessions(t *testing.T) {
+func TestBuildWarnsForDeprecatedAutoStopKeys(t *testing.T) {
 	ui := &termiotest.Mock{}
-	r := viperconfig.NewResolverWithConfig(viperconfig.Config{AutoStopOnActiveSessions: true})
-	cmd := newRunCommand()
-
-	opts, err := Build(r.Config(), cmd, ui)
-	if err != nil {
+	r := viperconfig.NewResolverWithConfig(viperconfig.Config{
+		AutoStopOnActiveSessions:  true,
+		AutoStopMaxSessionRetries: 5,
+	})
+	if _, err := Build(r.Config(), newRunCommand(), ui); err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-
-	if !opts.ReapPolicy.AutoStopOnActiveSessions {
-		t.Errorf("ReapPolicy.AutoStopOnActiveSessions = false; want true")
-	}
-}
-
-// Custom AutoStopMaxSessionRetries propagates to ReapPolicy.
-func TestBuildCustomMaxSessionRetries(t *testing.T) {
-	ui := &termiotest.Mock{}
-	r := viperconfig.NewResolverWithConfig(viperconfig.Config{AutoStopMaxSessionRetries: 5})
-	cmd := newRunCommand()
-
-	opts, err := Build(r.Config(), cmd, ui)
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-
-	if opts.ReapPolicy.MaxSessionRetries != 5 {
-		t.Errorf("ReapPolicy.MaxSessionRetries = %d; want 5", opts.ReapPolicy.MaxSessionRetries)
+	joined := strings.Join(ui.WarnCalls, "\n")
+	for _, want := range []string{"auto-stop-on-active-sessions", "auto-stop-max-session-retries", "0.10.0"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("warnings %q missing %q", joined, want)
+		}
 	}
 }
 
@@ -489,12 +466,6 @@ func TestBuildNilResolver(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 
-	if opts.ReapPolicy.AutoStopOnActiveSessions {
-		t.Error("unexpected ReapPolicy.AutoStopOnActiveSessions without config")
-	}
-	if opts.ReapPolicy.MaxSessionRetries != 0 {
-		t.Errorf("ReapPolicy.MaxSessionRetries = %d; want 0 (zero value)", opts.ReapPolicy.MaxSessionRetries)
-	}
 	if opts.IdleTimeout != 0 {
 		t.Errorf("IdleTimeout = %v; want 0 (zero value)", opts.IdleTimeout)
 	}
@@ -514,13 +485,6 @@ func TestBuildShellCommand(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 
-	expectedPolicy := options.ReapPolicy{
-		AutoStopOnActiveSessions: true,
-		MaxSessionRetries:        7,
-	}
-	if opts.ReapPolicy != expectedPolicy {
-		t.Errorf("ReapPolicy = %+v; want %+v", opts.ReapPolicy, expectedPolicy)
-	}
 	if opts.IdleTimeout != 25*time.Second {
 		t.Errorf("IdleTimeout = %v; want 25s", opts.IdleTimeout)
 	}
