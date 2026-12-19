@@ -1,4 +1,4 @@
-package analyser
+package learnapply
 
 import (
 	"os"
@@ -11,6 +11,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -20,26 +21,26 @@ import (
 // analysedLockFinding is the egress lock a session analysed under a public
 // policy that allowed old.example proposes: it used used.example and keeps
 // its agent's login host login.example.
-func analysedLockFinding() Finding {
-	return Finding{
-		Kind: KindObservation,
-		Evidence: Evidence{
+func analysedLockFinding() analyser.Finding {
+	return analyser.Finding{
+		Kind: analyser.KindObservation,
+		Evidence: analyser.Evidence{
 			Summary:      "lock egress to the destinations this session used",
 			Destinations: []string{"used.example"},
 			Count:        1,
 			Succeeded:    true,
-			Channel:      evidenceChannelProxy,
+			Channel:      analyser.EvidenceChannelProxy,
 		},
-		Writes: []Write{
+		Writes: []analyser.Write{
 			{
-				Scope:  ScopePerSlugUser,
+				Scope:  analyser.ScopePerSlugUser,
 				Text:   "The profile becomes none.",
-				Action: &ConfigKeyWrite{Key: "network.profile", Value: "none"},
+				Action: &analyser.ConfigKeyWrite{Key: "network.profile", Value: "none"},
 			},
 			{
-				Scope: ScopePerSlugUser,
-				Action: &ConfigKeyWrite{
-					Key:        egressAllowKey,
+				Scope: analyser.ScopePerSlugUser,
+				Action: &analyser.ConfigKeyWrite{
+					Key:        analyser.EgressAllowKey,
 					Value:      []string{"login.example", "old.example", "used.example"},
 					LoginHosts: []string{"login.example"},
 					AddEntries: []string{"login.example", "used.example"},
@@ -54,7 +55,7 @@ func analysedLockFinding() Finding {
 func withNetworkEnvUnset(t *testing.T) {
 	t.Helper()
 	for _, key := range []string{
-		"network.profile", egressAllowKey, "network.egress-deny", "network.intercept-tls", "network.disable-strict",
+		"network.profile", analyser.EgressAllowKey, "network.egress-deny", "network.intercept-tls", "network.disable-strict",
 	} {
 		unsetKeyEnvironment(t, key)
 	}
@@ -74,7 +75,7 @@ func writeSlugConfig(t *testing.T, cp configpaths.ConfigPaths, content string) s
 func applyAnalysedLock(t *testing.T, cp configpaths.ConfigPaths) ApplyResult {
 	t.Helper()
 	ui, _ := interactiveUI()
-	results := Apply([]Finding{analysedLockFinding()}, ApplyOptions{
+	results := Apply([]analyser.Finding{analysedLockFinding()}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 	})
 	require.Len(t, results, 1)
@@ -211,7 +212,10 @@ func TestApplyPromptShowsTheListThatIsWritten(t *testing.T) {
 		return applyFindingKey, nil
 	}
 
-	Apply([]Finding{analysedLockFinding()}, ApplyOptions{Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun})
+	Apply(
+		[]analyser.Finding{analysedLockFinding()},
+		ApplyOptions{Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun},
+	)
 
 	require.Contains(t, prompt, "= b.example (already allowed)")
 	require.NotContains(t, prompt, "old.example")
@@ -235,7 +239,7 @@ func TestApplyPromptKeepsAnAdmittedLoginHost(t *testing.T) {
 	}
 
 	results := Apply(
-		[]Finding{analysedLockFinding()},
+		[]analyser.Finding{analysedLockFinding()},
 		ApplyOptions{Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun},
 	)
 
@@ -247,15 +251,15 @@ func TestApplyPromptKeepsAnAdmittedLoginHost(t *testing.T) {
 // TestFindingAsPlannedReplacesEachAdditiveWriteWithItsOwnPlan: every
 // additive write is shown as its own plan resolved it.
 func TestFindingAsPlannedReplacesEachAdditiveWriteWithItsOwnPlan(t *testing.T) {
-	first := Write{
-		Scope:  ScopePerSlugUser,
-		Action: &ConfigKeyWrite{Key: "first.list", AddEntries: []string{"a.example"}},
+	first := analyser.Write{
+		Scope:  analyser.ScopePerSlugUser,
+		Action: &analyser.ConfigKeyWrite{Key: "first.list", AddEntries: []string{"a.example"}},
 	}
-	second := Write{
-		Scope:  ScopePerSlugUser,
-		Action: &ConfigKeyWrite{Key: "second.list", AddEntries: []string{"b.example"}},
+	second := analyser.Write{
+		Scope:  analyser.ScopePerSlugUser,
+		Action: &analyser.ConfigKeyWrite{Key: "second.list", AddEntries: []string{"b.example"}},
 	}
-	finding := Finding{Writes: []Write{first, second}}
+	finding := analyser.Finding{Writes: []analyser.Write{first, second}}
 	resolvedFirst := withSettingValue(first, []string{"a.example", "kept.example"})
 	resolvedSecond := withSettingValue(second, []string{"b.example"})
 
@@ -275,17 +279,25 @@ func TestFindingAsPlannedReplacesEachAdditiveWriteWithItsOwnPlan(t *testing.T) {
 // (a secret's, keyed by no config key) never replaces a text-only step, and an
 // additive plan replaces only the write of its own scope.
 func TestFindingAsPlannedShowsOnlyAdditiveWritesAsPlanned(t *testing.T) {
-	reference := Write{Scope: ScopePerSlugUser, Text: "reference step"}
-	perSlug := Write{
-		Scope:  ScopePerSlugUser,
-		Action: &ConfigKeyWrite{Key: egressAllowKey, AddEntries: []string{"a.example"}},
+	reference := analyser.Write{Scope: analyser.ScopePerSlugUser, Text: "reference step"}
+	perSlug := analyser.Write{
+		Scope:  analyser.ScopePerSlugUser,
+		Action: &analyser.ConfigKeyWrite{Key: analyser.EgressAllowKey, AddEntries: []string{"a.example"}},
 	}
-	project := Write{Scope: ScopeProject, Action: &ConfigKeyWrite{Key: egressAllowKey, Remove: true}}
-	finding := Finding{Writes: []Write{reference, perSlug, project}}
+	project := analyser.Write{
+		Scope:  analyser.ScopeProject,
+		Action: &analyser.ConfigKeyWrite{Key: analyser.EgressAllowKey, Remove: true},
+	}
+	finding := analyser.Finding{Writes: []analyser.Write{reference, perSlug, project}}
 	resolved := withSettingValue(perSlug, []string{"a.example"})
 
 	shown := findingAsPlanned(finding, []plannedWrite{
-		{write: Write{Scope: ScopePerSlugUser, Action: &SecretWrite{}}, dir: "", secretValue: "", note: ""},
+		{
+			write:       analyser.Write{Scope: analyser.ScopePerSlugUser, Action: &analyser.SecretWrite{}},
+			dir:         "",
+			secretValue: "",
+			note:        "",
+		},
 		{write: resolved, dir: "", secretValue: "", note: ""},
 	})
 
@@ -304,7 +316,7 @@ func TestNotAdmittedNoteAgreesInNumber(t *testing.T) {
 
 // codexLockFinding is analysedLockFinding as the lock codex's session proposes:
 // written to codex's own agents.codex.network settings.
-func codexLockFinding() Finding {
+func codexLockFinding() analyser.Finding {
 	finding := analysedLockFinding()
 	finding.Writes[0].ConfigKey().Key = "agents.codex.network.profile"
 	finding.Writes[1].ConfigKey().Key = "agents.codex.network.egress-allow"
@@ -314,7 +326,7 @@ func codexLockFinding() Finding {
 func applyCodexLock(t *testing.T, cp configpaths.ConfigPaths) ApplyResult {
 	t.Helper()
 	ui, _ := interactiveUI()
-	results := Apply([]Finding{codexLockFinding()}, ApplyOptions{
+	results := Apply([]analyser.Finding{codexLockFinding()}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 	})
 	require.Len(t, results, 1)
@@ -414,7 +426,7 @@ func TestApplyPromptShowsTheEntriesAnAgentInherits(t *testing.T) {
 	}
 
 	results := Apply(
-		[]Finding{codexLockFinding()},
+		[]analyser.Finding{codexLockFinding()},
 		ApplyOptions{Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun},
 	)
 
@@ -427,7 +439,7 @@ func TestApplyPromptShowsTheEntriesAnAgentInherits(t *testing.T) {
 
 // withSettingValue returns write with a copy of its config-key action set to
 // value, as the planner resolves one, leaving write's own action untouched.
-func withSettingValue(write Write, value any) Write {
+func withSettingValue(write analyser.Write, value any) analyser.Write {
 	setting := *write.ConfigKey()
 	setting.Value = value
 	write.Action = &setting

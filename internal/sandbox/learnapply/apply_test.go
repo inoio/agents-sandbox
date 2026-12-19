@@ -1,4 +1,4 @@
-package analyser
+package learnapply
 
 import (
 	"errors"
@@ -17,8 +17,10 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/projecttrust"
+	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -56,10 +58,12 @@ func decliningUI() *termiotest.Mock {
 }
 
 // perSlugWrite builds one per-slug config-key finding.
-func perSlugWrite(key string, value any) Finding {
-	return Finding{
-		Evidence: Evidence{Summary: "the session used " + key},
-		Writes:   []Write{{Scope: ScopePerSlugUser, Action: &ConfigKeyWrite{Key: key, Value: value}}},
+func perSlugWrite(key string, value any) analyser.Finding {
+	return analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "the session used " + key},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopePerSlugUser, Action: &analyser.ConfigKeyWrite{Key: key, Value: value}},
+		},
 	}
 }
 
@@ -94,12 +98,12 @@ func assertNoFile(t *testing.T, path string) {
 const testManagedConfigAgent = "opencode2"
 
 // managedConfigFinding builds one per-slug managed-config finding.
-func managedConfigFinding(name, content string) Finding {
-	return Finding{
-		Evidence: Evidence{Summary: "the session authored " + name},
-		Writes: []Write{{
-			Scope:  ScopePerSlugUser,
-			Action: &ManagedConfigWrite{Name: name, Content: []byte(content)},
+func managedConfigFinding(name, content string) analyser.Finding {
+	return analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "the session authored " + name},
+		Writes: []analyser.Write{{
+			Scope:  analyser.ScopePerSlugUser,
+			Action: &analyser.ManagedConfigWrite{Name: name, Content: []byte(content)},
 		}},
 	}
 }
@@ -114,7 +118,7 @@ func TestApplyManagedConfigWritesTheFile(t *testing.T) {
 
 	const content = "{\n  // the session's config\n  \"model\": \"sonnet\"\n}\n"
 	results := Apply(
-		[]Finding{managedConfigFinding("opencode.jsonc", content)},
+		[]analyser.Finding{managedConfigFinding("opencode.jsonc", content)},
 		ApplyOptions{
 			Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
 		},
@@ -157,7 +161,7 @@ func TestApplyManagedConfigKeepsTheModeOfAnExistingFile(t *testing.T) {
 	}
 
 	results := Apply(
-		[]Finding{managedConfigFinding("opencode.jsonc", `{"model":"sonnet"}`)},
+		[]analyser.Finding{managedConfigFinding("opencode.jsonc", `{"model":"sonnet"}`)},
 		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
 	)
 
@@ -179,13 +183,13 @@ func TestApplyManagedConfigRefusesADestinationChangedSinceTheAnalysis(t *testing
 		existing func(t *testing.T, path string)
 		applied  bool
 	}{
-		"the file it patched":      {replaces: managedConfigDigest([]byte(`{}`)), existing: writeAt(`{}`), applied: true},
-		"no file, as analysed":     {replaces: ManagedConfigAbsent, existing: func(*testing.T, string) {}, applied: true},
-		"a file changed meanwhile": {replaces: managedConfigDigest([]byte(`{}`)), existing: writeAt(`{"a":1}`)},
-		"a file created meanwhile": {replaces: ManagedConfigAbsent, existing: writeAt(`{}`)},
-		"a file removed meanwhile": {replaces: managedConfigDigest([]byte(`{}`)), existing: func(*testing.T, string) {}},
+		"the file it patched":      {replaces: analyser.ManagedConfigDigest([]byte(`{}`)), existing: writeAt(`{}`), applied: true},
+		"no file, as analysed":     {replaces: analyser.ManagedConfigAbsent, existing: func(*testing.T, string) {}, applied: true},
+		"a file changed meanwhile": {replaces: analyser.ManagedConfigDigest([]byte(`{}`)), existing: writeAt(`{"a":1}`)},
+		"a file created meanwhile": {replaces: analyser.ManagedConfigAbsent, existing: writeAt(`{}`)},
+		"a file removed meanwhile": {replaces: analyser.ManagedConfigDigest([]byte(`{}`)), existing: func(*testing.T, string) {}},
 		"a FIFO created meanwhile": {
-			replaces: ManagedConfigAbsent,
+			replaces: analyser.ManagedConfigAbsent,
 			existing: func(t *testing.T, path string) {
 				t.Helper()
 				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
@@ -193,7 +197,7 @@ func TestApplyManagedConfigRefusesADestinationChangedSinceTheAnalysis(t *testing
 			},
 		},
 		"a FIFO in place of an empty file": {
-			replaces: managedConfigDigest(nil),
+			replaces: analyser.ManagedConfigDigest(nil),
 			existing: func(t *testing.T, path string) {
 				t.Helper()
 				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
@@ -201,7 +205,7 @@ func TestApplyManagedConfigRefusesADestinationChangedSinceTheAnalysis(t *testing
 			},
 		},
 		"a dangling symlink created meanwhile": {
-			replaces: ManagedConfigAbsent,
+			replaces: analyser.ManagedConfigAbsent,
 			existing: func(t *testing.T, path string) {
 				t.Helper()
 				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
@@ -209,7 +213,7 @@ func TestApplyManagedConfigRefusesADestinationChangedSinceTheAnalysis(t *testing
 			},
 		},
 		"a dangling symlink in place of an empty file": {
-			replaces: managedConfigDigest(nil),
+			replaces: analyser.ManagedConfigDigest(nil),
 			existing: func(t *testing.T, path string) {
 				t.Helper()
 				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
@@ -217,16 +221,16 @@ func TestApplyManagedConfigRefusesADestinationChangedSinceTheAnalysis(t *testing
 			},
 		},
 		"a file at the read cap": {
-			replaces: managedConfigDigest([]byte(atReadCap)),
+			replaces: analyser.ManagedConfigDigest([]byte(atReadCap)),
 			existing: writeAt(atReadCap),
 			applied:  true,
 		},
 		"a file grown past the read cap": {
-			replaces: managedConfigDigest([]byte(atReadCap)),
+			replaces: analyser.ManagedConfigDigest([]byte(atReadCap)),
 			existing: writeAt(atReadCap + " "),
 		},
 		"a destination it cannot read": {
-			replaces: ManagedConfigAbsent,
+			replaces: analyser.ManagedConfigAbsent,
 			existing: func(t *testing.T, path string) {
 				t.Helper()
 				if err := os.MkdirAll(filepath.Join(path, "blocked"), 0o700); err != nil {
@@ -244,7 +248,7 @@ func TestApplyManagedConfigRefusesADestinationChangedSinceTheAnalysis(t *testing
 			finding := managedConfigFinding("opencode.jsonc", `{"model":"sonnet"}`)
 			finding.Writes[0].ManagedConfig().Replaces = tc.replaces
 
-			results := Apply([]Finding{finding},
+			results := Apply([]analyser.Finding{finding},
 				ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun})
 
 			if applied := results[0].Outcome == OutcomeApplied; applied != tc.applied {
@@ -272,8 +276,8 @@ func TestCheckManagedDestinationReportsAReadThatFails(t *testing.T) {
 	writeAt(`{}`)(t, filepath.Join(dir, "opencode.jsonc"))
 	failManagedContentReads(t)
 
-	err := checkManagedDestination(&ManagedConfigWrite{
-		Name: "opencode.jsonc", Replaces: managedConfigDigest([]byte(`{}`)),
+	err := checkManagedDestination(&analyser.ManagedConfigWrite{
+		Name: "opencode.jsonc", Replaces: analyser.ManagedConfigDigest([]byte(`{}`)),
 	}, dir)
 
 	require.ErrorIs(t, err, errManagedContentRead)
@@ -284,7 +288,10 @@ func TestCheckManagedDestinationKeepsTheReadErrorsCause(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.Symlink("opencode.jsonc", filepath.Join(dir, "opencode.jsonc")))
 
-	err := checkManagedDestination(&ManagedConfigWrite{Name: "opencode.jsonc", Replaces: ManagedConfigAbsent}, dir)
+	err := checkManagedDestination(
+		&analyser.ManagedConfigWrite{Name: "opencode.jsonc", Replaces: analyser.ManagedConfigAbsent},
+		dir,
+	)
 
 	require.ErrorIs(t, err, syscall.ELOOP)
 	require.NotErrorIs(t, err, errManagedDestinationChanged)
@@ -301,9 +308,9 @@ func TestApplyManagedConfigFailsOnADestinationItCannotRead(t *testing.T) {
 	require.NoError(t, os.MkdirAll(against, 0o700))
 	require.NoError(t, os.Symlink("opencode.jsonc", filepath.Join(against, "opencode.jsonc")))
 	finding := managedConfigFinding("opencode.jsonc", `{"model":"sonnet"}`)
-	finding.Writes[0].ManagedConfig().Replaces = managedConfigDigest([]byte(`{}`))
+	finding.Writes[0].ManagedConfig().Replaces = analyser.ManagedConfigDigest([]byte(`{}`))
 
-	results := Apply([]Finding{finding},
+	results := Apply([]analyser.Finding{finding},
 		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun})
 
 	if results[0].Outcome != OutcomeFailed || !strings.Contains(results[0].Err, "read the managed agent config") {
@@ -340,10 +347,13 @@ func TestApplyManagedConfigHoldsTheComparison(t *testing.T) {
 				return func() { _, err := os.Stat(destination); writtenWhenReleased = err == nil }, nil
 			}
 
-			results := Apply([]Finding{managedConfigFinding("opencode.jsonc", `{"model":"sonnet"}`)}, ApplyOptions{
-				Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
-				HoldComparison: hold,
-			})
+			results := Apply(
+				[]analyser.Finding{managedConfigFinding("opencode.jsonc", `{"model":"sonnet"}`)},
+				ApplyOptions{
+					Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
+					HoldComparison: hold,
+				},
+			)
 
 			if results[0].Outcome != tc.outcome || !strings.Contains(results[0].Note, tc.note) {
 				t.Fatalf(
@@ -370,12 +380,14 @@ func TestApplyHoldsNoComparisonForAFindingWithoutManagedConfig(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
 	ui, _ := interactiveUI()
-	finding := Finding{
-		Evidence: Evidence{Summary: "the session narrowed the profile"},
-		Writes:   []Write{{Scope: ScopePerSlugUser, Action: &ConfigKeyWrite{Key: "network.profile", Value: "none"}}},
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "the session narrowed the profile"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopePerSlugUser, Action: &analyser.ConfigKeyWrite{Key: "network.profile", Value: "none"}},
+		},
 	}
 
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun, SetByFlag: func(string) bool { return false },
 		HoldComparison: func() (func(), error) { return nil, ErrComparisonChanged },
 	})
@@ -407,7 +419,7 @@ func TestApplyManagedConfigDoesNotTreatAgentConfigAsLauncherConfig(t *testing.T)
 	ui, answered := interactiveUI()
 	const content = `{"model":"learned"}`
 
-	results := Apply([]Finding{managedConfigFinding("opencode.learned.jsonc", content)}, ApplyOptions{
+	results := Apply([]analyser.Finding{managedConfigFinding("opencode.learned.jsonc", content)}, ApplyOptions{
 		Paths: paths, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -426,9 +438,9 @@ func TestApplyRefusesAnUnreadableProjectHomeManifestBeforeWriting(t *testing.T) 
 	testutil.WritePath(t, projectPath, projectConfig)
 	ui, answered := interactiveUI()
 
-	results := Apply([]Finding{exposedKeyFindingFor(t, exposedCodexKey)}, ApplyOptions{
+	results := Apply([]analyser.Finding{exposedKeyFindingFor(t, exposedCodexKey)}, ApplyOptions{
 		Paths: paths, Slug: testSlug, Agent: "codex", UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return exposedCodexKey.Value, true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return exposedCodexKey.Value, true },
 	})
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome)
@@ -457,9 +469,9 @@ func TestApplyRefusesAProjectHomeManifestBrokenDuringThePrompt(t *testing.T) {
 		return applyFindingKey, nil
 	}
 
-	results := Apply([]Finding{exposedKeyFindingFor(t, exposedCodexKey)}, ApplyOptions{
+	results := Apply([]analyser.Finding{exposedKeyFindingFor(t, exposedCodexKey)}, ApplyOptions{
 		Paths: paths, Slug: testSlug, Agent: "codex", UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return exposedCodexKey.Value, true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return exposedCodexKey.Value, true },
 	})
 
 	require.Equal(t, 1, *answered)
@@ -480,21 +492,21 @@ func TestApplyManagedConfigWritesEveryWrite(t *testing.T) {
 	ui, _ := interactiveUI()
 
 	against := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
-	finding := Finding{
-		Evidence: Evidence{Summary: "the session authored two config files"},
-		Writes: []Write{
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "the session authored two config files"},
+		Writes: []analyser.Write{
 			{
-				Scope:  ScopePerSlugUser,
-				Action: &ManagedConfigWrite{Name: "opencode.jsonc", Content: []byte("model: sonnet\n")},
+				Scope:  analyser.ScopePerSlugUser,
+				Action: &analyser.ManagedConfigWrite{Name: "opencode.jsonc", Content: []byte("model: sonnet\n")},
 			},
 			{
-				Scope:  ScopePerSlugUser,
-				Action: &ManagedConfigWrite{Name: "opencode.extra.jsonc", Content: []byte("theme: dark\n")},
+				Scope:  analyser.ScopePerSlugUser,
+				Action: &analyser.ManagedConfigWrite{Name: "opencode.extra.jsonc", Content: []byte("theme: dark\n")},
 			},
 		},
 	}
 
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -524,7 +536,7 @@ func TestApplyManagedConfigCreatesTheDir(t *testing.T) {
 	const content = "model: sonnet\n"
 
 	results := Apply(
-		[]Finding{managedConfigFinding("opencode.jsonc", content)},
+		[]analyser.Finding{managedConfigFinding("opencode.jsonc", content)},
 		ApplyOptions{
 			Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
 		},
@@ -555,9 +567,9 @@ func TestApplyManagedConfigProjectScopeIsGated(t *testing.T) {
 	ui, answered := interactiveUI()
 
 	finding := managedConfigFinding("opencode.jsonc", "model: sonnet\n")
-	finding.Writes[0].Scope = ScopeProject
+	finding.Writes[0].Scope = analyser.ScopeProject
 
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug,
 		Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
 	})
@@ -584,7 +596,7 @@ func TestApplyManagedConfigRefusesANonPathElementName(t *testing.T) {
 			ui, answered := interactiveUI()
 
 			results := Apply(
-				[]Finding{managedConfigFinding(name, "model: sonnet\n")},
+				[]analyser.Finding{managedConfigFinding(name, "model: sonnet\n")},
 				ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
 			)
 
@@ -610,7 +622,7 @@ func TestApplyManagedConfigRefusesAnEmptyAgent(t *testing.T) {
 	ui, answered := interactiveUI()
 
 	results := Apply(
-		[]Finding{managedConfigFinding("opencode.jsonc", "model: sonnet\n")},
+		[]analyser.Finding{managedConfigFinding("opencode.jsonc", "model: sonnet\n")},
 		ApplyOptions{Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun},
 	)
 
@@ -633,7 +645,7 @@ func TestApplyManagedConfigRefusesAnUnknownAgent(t *testing.T) {
 	ui, answered := interactiveUI()
 
 	results := Apply(
-		[]Finding{managedConfigFinding("opencode.jsonc", "model: sonnet\n")},
+		[]analyser.Finding{managedConfigFinding("opencode.jsonc", "model: sonnet\n")},
 		ApplyOptions{Paths: cp, Slug: testSlug, Agent: "no-such-agent", UI: ui, Mode: options.ModeRun},
 	)
 
@@ -679,7 +691,7 @@ func TestApplyManagedConfigRefusesAnUnusableConfigDir(t *testing.T) {
 	withUnusableConfigDirAgent(t, "codex")
 
 	results := Apply(
-		[]Finding{managedConfigFinding("config.toml", "model = \"x\"\n")},
+		[]analyser.Finding{managedConfigFinding("config.toml", "model = \"x\"\n")},
 		ApplyOptions{Paths: cp, Slug: testSlug, Agent: "codex", UI: ui, Mode: options.ModeRun},
 	)
 
@@ -697,7 +709,7 @@ func TestApplyDryRunWritesNothing(t *testing.T) {
 	ui, answered := interactiveUI()
 	cp := configpaths.Get()
 
-	results := Apply([]Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
+	results := Apply([]analyser.Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModePreview,
 	})
 
@@ -715,7 +727,7 @@ func TestApplyNonInteractivePrintsOneLineAndWritesNothing(t *testing.T) {
 	ui := &termiotest.Mock{}
 	cp := configpaths.Get()
 
-	results := Apply([]Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
+	results := Apply([]analyser.Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -733,13 +745,13 @@ func TestApplyDeclinedEvidenceIsSkipped(t *testing.T) {
 	cp := configpaths.Get()
 
 	finding := perSlugWrite("network.profile", "none")
-	finding.EvidenceHash = finding.Evidence.hash()
+	finding.EvidenceHash = finding.Evidence.Hash()
 	if err := recordLearnDecline(testSlug, finding.EvidenceHash); err != nil {
 		t.Fatalf("record decline: %v", err)
 	}
 
 	ui, answered := interactiveUI()
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -761,7 +773,7 @@ func TestApplyPerSlugWritesThroughWriteSetting(t *testing.T) {
 	cp := configpaths.Get()
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
+	results := Apply([]analyser.Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -794,7 +806,7 @@ func TestApplySkipsProjectOwnedKey(t *testing.T) {
 
 	ui, answered := interactiveUI()
 	results := Apply(
-		[]Finding{perSlugWrite("network.egress-allow", []string{"api.example", "new.example"})},
+		[]analyser.Finding{perSlugWrite("network.egress-allow", []string{"api.example", "new.example"})},
 		ApplyOptions{
 			Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 		},
@@ -828,7 +840,7 @@ func TestApplySkipsAKeyTheProjectTakesOverDuringThePrompt(t *testing.T) {
 	}
 
 	results := Apply(
-		[]Finding{perSlugWrite("network.egress-allow", []string{"api.example", "new.example"})},
+		[]analyser.Finding{perSlugWrite("network.egress-allow", []string{"api.example", "new.example"})},
 		ApplyOptions{Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun},
 	)
 
@@ -848,7 +860,7 @@ func TestApplyUnsupportedFormatSkips(t *testing.T) {
 	testutil.WriteFile(t, dir, "config.json5", json5)
 
 	ui, answered := interactiveUI()
-	results := Apply([]Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
+	results := Apply([]analyser.Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -877,19 +889,19 @@ func TestApplyMoveIsAtomic(t *testing.T) {
 	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml", projectContent)
 
 	ui, _ := interactiveUI()
-	finding := Finding{
-		Evidence: Evidence{Summary: "OPENAI_API_KEY committed in the project config"},
-		Writes: []Write{
-			{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}},
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "OPENAI_API_KEY committed in the project config"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopeProject, Action: &analyser.SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}},
 			{
-				Scope:  ScopePerSlugUser,
-				Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"}},
+				Scope:  analyser.ScopePerSlugUser,
+				Action: &analyser.SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"}},
 			},
 		},
 	}
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-secret", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-secret", true },
 	})
 
 	if results[0].Outcome != OutcomeSkipped {
@@ -922,19 +934,19 @@ func TestApplyMoveDoesNotLoseProjectSecret(t *testing.T) {
 	testutil.WriteFile(t, cp.UserSlugConfigDir(testSlug), "env.secret.yaml", "OPENAI_API_KEY: [unterminated\n")
 
 	ui, _ := interactiveUI()
-	finding := Finding{
-		Evidence: Evidence{Summary: "OPENAI_API_KEY committed in the project config"},
-		Writes: []Write{
-			{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}},
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "OPENAI_API_KEY committed in the project config"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopeProject, Action: &analyser.SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}},
 			{
-				Scope:  ScopePerSlugUser,
-				Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"}},
+				Scope:  analyser.ScopePerSlugUser,
+				Action: &analyser.SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"}},
 			},
 		},
 	}
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-secret", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-secret", true },
 	})
 
 	if results[0].Outcome != OutcomeSkipped {
@@ -950,24 +962,30 @@ func TestApplySecretMigratesStaticOnly(t *testing.T) {
 	cp := configpaths.Get()
 	ui, _ := interactiveUI()
 
-	static := Finding{
-		Evidence: Evidence{Summary: "the session sent OPENAI_API_KEY"},
-		Writes: []Write{{
-			Scope:  ScopePerSlugUser,
-			Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Provider: "openai", Hosts: []string{"api.openai.com"}},
-		}},
+	static := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "the session sent OPENAI_API_KEY"},
+		Writes: []analyser.Write{
+			{
+				Scope: analyser.ScopePerSlugUser,
+				Action: &analyser.SecretWrite{
+					EnvVar:   "OPENAI_API_KEY",
+					Provider: "openai",
+					Hosts:    []string{"api.openai.com"},
+				},
+			},
+		},
 	}
-	login := Finding{
-		Evidence: Evidence{Summary: "the session used GH_TOKEN"},
-		Writes: []Write{{
-			Scope:  ScopePerSlugUser,
-			Action: &SecretWrite{EnvVar: "GH_TOKEN", Provider: "github"},
+	login := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "the session used GH_TOKEN"},
+		Writes: []analyser.Write{{
+			Scope:  analyser.ScopePerSlugUser,
+			Action: &analyser.SecretWrite{EnvVar: "GH_TOKEN", Provider: "github"},
 		}},
 	}
 	loginReads := 0
-	results := Apply([]Finding{static, login}, ApplyOptions{
+	results := Apply([]analyser.Finding{static, login}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(w SecretWrite) (string, bool) {
+		SecretValue: func(w analyser.SecretWrite) (string, bool) {
 			if w.EnvVar == "GH_TOKEN" {
 				loginReads++
 			}
@@ -1011,16 +1029,22 @@ func TestApplySecretSetsThePlaceholder(t *testing.T) {
 	cp := configpaths.Get()
 	ui, _ := interactiveUI()
 
-	finding := Finding{
-		Evidence: Evidence{Summary: "the session sent OPENAI_API_KEY"},
-		Writes: []Write{{
-			Scope:  ScopePerSlugUser,
-			Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Provider: "openai", Hosts: []string{"api.openai.com"}},
-		}},
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "the session sent OPENAI_API_KEY"},
+		Writes: []analyser.Write{
+			{
+				Scope: analyser.ScopePerSlugUser,
+				Action: &analyser.SecretWrite{
+					EnvVar:   "OPENAI_API_KEY",
+					Provider: "openai",
+					Hosts:    []string{"api.openai.com"},
+				},
+			},
+		},
 	}
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-secret", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-secret", true },
 	})
 	if results[0].Outcome != OutcomeApplied {
 		t.Fatalf("outcome = %q (%s); want applied", results[0].Outcome, results[0].Err)
@@ -1041,12 +1065,12 @@ func TestApplySecretKeepsACarriedPlaceholder(t *testing.T) {
 	cp := configpaths.Get()
 	ui, _ := interactiveUI()
 
-	finding := Finding{
-		Kind:     KindConfig,
-		Evidence: Evidence{Summary: "static secret CUSTOM_TOKEN allows any host"},
-		Writes: []Write{{
-			Scope: ScopePerSlugUser,
-			Action: &SecretWrite{
+	finding := analyser.Finding{
+		Kind:     analyser.KindConfig,
+		Evidence: analyser.Evidence{Summary: "static secret CUSTOM_TOKEN allows any host"},
+		Writes: []analyser.Write{{
+			Scope: analyser.ScopePerSlugUser,
+			Action: &analyser.SecretWrite{
 				EnvVar:      "CUSTOM_TOKEN",
 				Hosts:       []string{"api.example"},
 				Placeholder: "msb-custom",
@@ -1054,9 +1078,9 @@ func TestApplySecretKeepsACarriedPlaceholder(t *testing.T) {
 			},
 		}},
 	}
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-secret", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-secret", true },
 	})
 	if results[0].Outcome != OutcomeApplied {
 		t.Fatalf("outcome = %q (%s); want applied", results[0].Outcome, results[0].Err)
@@ -1079,11 +1103,13 @@ func TestApplyProjectScopeIsGated(t *testing.T) {
 		approveProjectLayer(t, cp)
 
 		ui, _ := interactiveUI()
-		finding := Finding{
-			Evidence: Evidence{Summary: "the session narrowed the profile"},
-			Writes:   []Write{{Scope: ScopeProject, Action: &ConfigKeyWrite{Key: "network.profile", Value: "none"}}},
+		finding := analyser.Finding{
+			Evidence: analyser.Evidence{Summary: "the session narrowed the profile"},
+			Writes: []analyser.Write{
+				{Scope: analyser.ScopeProject, Action: &analyser.ConfigKeyWrite{Key: "network.profile", Value: "none"}},
+			},
 		}
-		results := Apply([]Finding{finding}, ApplyOptions{
+		results := Apply([]analyser.Finding{finding}, ApplyOptions{
 			Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
 		})
 
@@ -1106,7 +1132,7 @@ func TestApplyProjectScopeIsGated(t *testing.T) {
 		cp := configpaths.Get()
 
 		ui, _ := interactiveUI()
-		results := Apply([]Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
+		results := Apply([]analyser.Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
 			Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
 		})
 
@@ -1127,7 +1153,7 @@ func TestApplyNeverShadowedByFlagOrEnv(t *testing.T) {
 		cp := configpaths.Get()
 		ui, answered := interactiveUI()
 
-		results := Apply([]Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
+		results := Apply([]analyser.Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
 			Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 			SetByFlag: func(key string) bool { return key == "network.profile" },
 		})
@@ -1147,7 +1173,7 @@ func TestApplyNeverShadowedByFlagOrEnv(t *testing.T) {
 		t.Setenv(viperconfig.EnvVarNames("network.profile")[0], "none")
 		ui, _ := interactiveUI()
 
-		results := Apply([]Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
+		results := Apply([]analyser.Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
 			Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 		})
 
@@ -1163,7 +1189,7 @@ func TestApplyNeverShadowedByFlagOrEnv(t *testing.T) {
 		cp := configpaths.Get()
 		ui, _ := interactiveUI()
 
-		results := Apply([]Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
+		results := Apply([]analyser.Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
 			Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 			SetByFlag: func(string) bool { return false },
 		})
@@ -1182,7 +1208,7 @@ func TestApplyAssumeYesDoesNotAccept(t *testing.T) {
 	ui.SetAssumeYes(true)
 	ui.SelectFn = nil // Select is not answered by assume-yes; it takes its default.
 
-	results := Apply([]Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
+	results := Apply([]analyser.Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -1200,7 +1226,7 @@ func TestApplyAcceptAllSkipsThePrompt(t *testing.T) {
 	cp := configpaths.Get()
 	ui, answered := interactiveUI()
 
-	results := Apply([]Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
+	results := Apply([]analyser.Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun, AcceptAll: true,
 	})
 
@@ -1222,7 +1248,7 @@ func TestApplyAcceptAllStillAsksAFindingThatAlwaysAsks(t *testing.T) {
 	alwaysAsks := perSlugWrite("network.profile", "none")
 	alwaysAsks.AlwaysAsk = true
 
-	declined := Apply([]Finding{alwaysAsks}, ApplyOptions{
+	declined := Apply([]analyser.Finding{alwaysAsks}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: decliningUI(), Mode: options.ModeRun, AcceptAll: true,
 	})
 	if declined[0].Outcome != OutcomeDeclined {
@@ -1231,7 +1257,7 @@ func TestApplyAcceptAllStillAsksAFindingThatAlwaysAsks(t *testing.T) {
 	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "config.yaml"))
 
 	ui, answered := interactiveUI()
-	accepted := Apply([]Finding{alwaysAsks}, ApplyOptions{
+	accepted := Apply([]analyser.Finding{alwaysAsks}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun, AcceptAll: true,
 	})
 	if accepted[0].Outcome != OutcomeApplied || *answered != 1 {
@@ -1255,7 +1281,7 @@ func TestApplyAcceptAllStillRefusesAShadowedKey(t *testing.T) {
 
 	ui, answered := interactiveUI()
 	results := Apply(
-		[]Finding{perSlugWrite("network.egress-allow", []string{"api.example", "new.example"})},
+		[]analyser.Finding{perSlugWrite("network.egress-allow", []string{"api.example", "new.example"})},
 		ApplyOptions{Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun, AcceptAll: true},
 	)
 
@@ -1270,12 +1296,12 @@ func TestApplyAcceptAllStillRefusesAShadowedKey(t *testing.T) {
 // TestApplyPromptSurfacesWriteText: a write's free text is part of the question
 // the user accepts, so a proposal that must state a fact renders it.
 func TestApplyPromptSurfacesWriteText(t *testing.T) {
-	finding := Finding{
-		Evidence: Evidence{Summary: "the session used api.example"},
-		Writes: []Write{{
-			Scope:  ScopePerSlugUser,
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "the session used api.example"},
+		Writes: []analyser.Write{{
+			Scope:  analyser.ScopePerSlugUser,
 			Text:   "The network policy is creation-only.",
-			Action: &ConfigKeyWrite{Key: "network.egress-allow"},
+			Action: &analyser.ConfigKeyWrite{Key: "network.egress-allow"},
 		}},
 	}
 
@@ -1297,18 +1323,18 @@ func TestApplyPromptSurfacesWriteText(t *testing.T) {
 // user can judge the lock before applying it. Denied destinations are listed
 // apart, because they are never allowed.
 func TestApplyPromptListsTheProposedDestinations(t *testing.T) {
-	finding := Finding{
-		Kind: KindObservation,
-		Writes: []Write{
+	finding := analyser.Finding{
+		Kind: analyser.KindObservation,
+		Writes: []analyser.Write{
 			{
-				Scope: ScopePerSlugUser,
-				Action: &ConfigKeyWrite{
+				Scope: analyser.ScopePerSlugUser,
+				Action: &analyser.ConfigKeyWrite{
 					Key:   "network.egress-allow",
 					Value: []string{"already.example", "api.anthropic.com", "raw.githubusercontent.com"},
 				},
 			},
 		},
-		Evidence: Evidence{
+		Evidence: analyser.Evidence{
 			Summary:      "lock egress to the destinations this session used",
 			Destinations: []string{"api.anthropic.com", "raw.githubusercontent.com"},
 			Denied:       []string{"evil.example"},
@@ -1340,19 +1366,19 @@ func TestApplyPromptListsTheProposedDestinations(t *testing.T) {
 // login was not observed, so the prompt marks it as kept for the login rather
 // than listing it with the observed destinations or as already allowed.
 func TestApplyPromptMarksTheLoginHosts(t *testing.T) {
-	finding := Finding{
-		Kind: KindObservation,
-		Writes: []Write{
+	finding := analyser.Finding{
+		Kind: analyser.KindObservation,
+		Writes: []analyser.Write{
 			{
-				Scope: ScopePerSlugUser,
-				Action: &ConfigKeyWrite{
+				Scope: analyser.ScopePerSlugUser,
+				Action: &analyser.ConfigKeyWrite{
 					Key:        "network.egress-allow",
 					Value:      []string{"already.example", "api.anthropic.com", "platform.claude.com"},
 					LoginHosts: []string{"platform.claude.com"},
 				},
 			},
 		},
-		Evidence: Evidence{Destinations: []string{"api.anthropic.com"}, Count: 3, Channel: "proxy"},
+		Evidence: analyser.Evidence{Destinations: []string{"api.anthropic.com"}, Count: 3, Channel: "proxy"},
 	}
 
 	prompt := applyPrompt(finding)
@@ -1374,15 +1400,15 @@ func TestApplyPromptMarksTheLoginHosts(t *testing.T) {
 }
 
 func TestApplyPromptOmitsAZeroRequestCount(t *testing.T) {
-	finding := Finding{
-		Kind: KindObservation,
-		Writes: []Write{
+	finding := analyser.Finding{
+		Kind: analyser.KindObservation,
+		Writes: []analyser.Write{
 			{
-				Scope:  ScopePerSlugUser,
-				Action: &ConfigKeyWrite{Key: "network.egress-allow", Value: []string{"tunnel-only.example"}},
+				Scope:  analyser.ScopePerSlugUser,
+				Action: &analyser.ConfigKeyWrite{Key: "network.egress-allow", Value: []string{"tunnel-only.example"}},
 			},
 		},
-		Evidence: Evidence{Destinations: []string{"tunnel-only.example"}, Channel: "proxy"},
+		Evidence: analyser.Evidence{Destinations: []string{"tunnel-only.example"}, Channel: "proxy"},
 	}
 
 	prompt := applyPrompt(finding)
@@ -1396,9 +1422,15 @@ func TestApplyPromptOmitsAZeroRequestCount(t *testing.T) {
 // finding also carries destinations (the hosts a secret is substituted for), but
 // they are not allowed egress, so only the lock renders the allow list.
 func TestApplyPromptListsDestinationsOnlyForTheEgressLock(t *testing.T) {
-	finding := Finding{
-		Evidence: Evidence{Summary: "save the key", Destinations: []string{"api.example"}, Channel: "readback"},
-		Writes:   []Write{{Scope: ScopePerSlugUser, Action: &ConfigKeyWrite{Key: "secrets"}}},
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{
+			Summary:      "save the key",
+			Destinations: []string{"api.example"},
+			Channel:      "readback",
+		},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopePerSlugUser, Action: &analyser.ConfigKeyWrite{Key: "secrets"}},
+		},
 	}
 
 	prompt := applyPrompt(finding)
@@ -1412,15 +1444,18 @@ func TestApplyPromptListsDestinationsOnlyForTheEgressLock(t *testing.T) {
 // wildcard drop also writes network.egress-allow and carries the remaining
 // entries as destinations, but nothing was observed, so no allow list renders.
 func TestApplyPromptOmitsTheDestinationBlockForAConfigFinding(t *testing.T) {
-	finding := Finding{
-		Kind: KindConfig,
-		Evidence: Evidence{
+	finding := analyser.Finding{
+		Kind: analyser.KindConfig,
+		Evidence: analyser.Evidence{
 			Summary:      "the egress-allow list contains a wildcard entry: *",
 			Destinations: []string{"api.example"},
 			Channel:      "config",
 		},
-		Writes: []Write{
-			{Scope: ScopePerSlugUser, Action: &ConfigKeyWrite{Key: egressAllowKey, Value: []string{"api.example"}}},
+		Writes: []analyser.Write{
+			{
+				Scope:  analyser.ScopePerSlugUser,
+				Action: &analyser.ConfigKeyWrite{Key: analyser.EgressAllowKey, Value: []string{"api.example"}},
+			},
 		},
 	}
 
@@ -1434,7 +1469,20 @@ func TestApplyPromptOmitsTheDestinationBlockForAConfigFinding(t *testing.T) {
 // TestApplyPromptOfTheInterceptionFindingHasNoAllowList: the interception-only
 // finding writes no allow list, so its prompt lists no destinations.
 func TestApplyPromptOfTheInterceptionFindingHasNoAllowList(t *testing.T) {
-	finding := interceptionFinding(network.Policy{}, []string{"api.example"}, "")
+	//exhaustruct:ignore // the prompt reads the evidence and the write's key and text
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{
+			Summary:      "turn on TLS interception so the none profile's hostname rules admit connections",
+			Destinations: []string{"api.example"},
+			Channel:      analyser.EvidenceChannelProxy,
+		},
+		Writes: []analyser.Write{{
+			Scope:  analyser.ScopePerSlugUser,
+			Text:   "This turns TLS interception on.",
+			Action: &analyser.ConfigKeyWrite{Key: "network.intercept-tls", Value: string(network.InterceptOn)},
+		}},
+		Kind: analyser.KindObservation,
+	}
 
 	prompt := applyPrompt(finding)
 
@@ -1444,7 +1492,7 @@ func TestApplyPromptOfTheInterceptionFindingHasNoAllowList(t *testing.T) {
 }
 
 func TestApplyPromptOmitsTheDestinationBlockWithoutDestinations(t *testing.T) {
-	finding := Finding{Evidence: Evidence{Summary: "move the key to env.secret.yaml"}}
+	finding := analyser.Finding{Evidence: analyser.Evidence{Summary: "move the key to env.secret.yaml"}}
 
 	prompt := applyPrompt(finding)
 
@@ -1468,9 +1516,9 @@ func TestApplyFailsWhenTheDeclineMemoryCannotBeRead(t *testing.T) {
 	}
 
 	finding := perSlugWrite("network.profile", "none")
-	finding.EvidenceHash = finding.Evidence.hash()
+	finding.EvidenceHash = finding.Evidence.Hash()
 	ui, answered := interactiveUI()
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -1492,7 +1540,7 @@ func TestApplyFailsWhenThePromptFails(t *testing.T) {
 		return "", errors.New("prompt failed")
 	}
 
-	results := Apply([]Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
+	results := Apply([]analyser.Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -1513,8 +1561,8 @@ func TestApplyReportsAFailedDeclineRecord(t *testing.T) {
 	t.Cleanup(restore)
 
 	finding := perSlugWrite("network.profile", "none")
-	finding.EvidenceHash = finding.Evidence.hash()
-	results := Apply([]Finding{finding}, ApplyOptions{
+	finding.EvidenceHash = finding.Evidence.Hash()
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: decliningUI(), Mode: options.ModeRun,
 	})
 
@@ -1527,22 +1575,22 @@ func TestApplyReportsAFailedDeclineRecord(t *testing.T) {
 // write the applier cannot gate is refused before any prompt or write, whatever
 // its action.
 func TestApplySkipsAProjectWriteWithoutACheckoutSlug(t *testing.T) {
-	for name, action := range map[string]Action{
-		"a config key":       &ConfigKeyWrite{Key: "network.profile", Value: "none"},
-		"a secret removal":   &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true},
-		"a secret file mode": &FileModeWrite{Mode: 0o600},
+	for name, action := range map[string]analyser.Action{
+		"a config key":       &analyser.ConfigKeyWrite{Key: "network.profile", Value: "none"},
+		"a secret removal":   &analyser.SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true},
+		"a secret file mode": &analyser.FileModeWrite{Mode: 0o600},
 	} {
 		t.Run(name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			cp := configpaths.Get()
 			ui, answered := interactiveUI()
 
-			finding := Finding{
-				Evidence: Evidence{Summary: "change the project config"},
-				Writes:   []Write{{Scope: ScopeProject, Action: action}},
-				Kind:     KindConfig,
+			finding := analyser.Finding{
+				Evidence: analyser.Evidence{Summary: "change the project config"},
+				Writes:   []analyser.Write{{Scope: analyser.ScopeProject, Action: action}},
+				Kind:     analyser.KindConfig,
 			}
-			results := Apply([]Finding{finding}, ApplyOptions{
+			results := Apply([]analyser.Finding{finding}, ApplyOptions{
 				Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 			})
 
@@ -1556,15 +1604,18 @@ func TestApplySkipsAProjectWriteWithoutACheckoutSlug(t *testing.T) {
 // TestExecuteWriteChangesNothingForAWriteThatOnlyRendersText pins that a
 // reference step, or a write with no action, writes nothing even when executed.
 func TestExecuteWriteChangesNothingForAWriteThatOnlyRendersText(t *testing.T) {
-	for name, action := range map[string]Action{
-		"a reference step": &Reference{EnvVar: "OPENAI_API_KEY"},
+	for name, action := range map[string]analyser.Action{
+		"a reference step": &analyser.Reference{EnvVar: "OPENAI_API_KEY"},
 		"no action":        nil,
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 
 			wrote, err := executeWrite(
-				plannedWrite{write: Write{Scope: ScopePerSlugUser, Text: "a step", Action: action}, dir: dir},
+				plannedWrite{
+					write: analyser.Write{Scope: analyser.ScopePerSlugUser, Text: "a step", Action: action},
+					dir:   dir,
+				},
 				ApplyOptions{},
 			)
 
@@ -1586,7 +1637,7 @@ func TestApplySkipsASecretWithNoResolvableValue(t *testing.T) {
 		cp := configpaths.Get()
 		ui, _ := interactiveUI()
 
-		results := Apply([]Finding{secretFindingFor("OPENAI_API_KEY")}, ApplyOptions{
+		results := Apply([]analyser.Finding{secretFindingFor("OPENAI_API_KEY")}, ApplyOptions{
 			Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 		})
 
@@ -1600,9 +1651,9 @@ func TestApplySkipsASecretWithNoResolvableValue(t *testing.T) {
 		cp := configpaths.Get()
 		ui, _ := interactiveUI()
 
-		results := Apply([]Finding{secretFindingFor("OPENAI_API_KEY")}, ApplyOptions{
+		results := Apply([]analyser.Finding{secretFindingFor("OPENAI_API_KEY")}, ApplyOptions{
 			Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-			SecretValue: func(SecretWrite) (string, bool) { return "", true },
+			SecretValue: func(analyser.SecretWrite) (string, bool) { return "", true },
 		})
 
 		if results[0].Outcome != OutcomeSkipped || results[0].Note == "" {
@@ -1625,7 +1676,7 @@ func TestApplySkipsAConfigDirItCannotRead(t *testing.T) {
 	))
 
 	ui, answered := interactiveUI()
-	results := Apply([]Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
+	results := Apply([]analyser.Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -1650,11 +1701,13 @@ func TestApplyRemovesAConfigKey(t *testing.T) {
 	testutil.WriteFile(t, dir, "config.yaml", "network:\n  profile: none\n")
 
 	ui, _ := interactiveUI()
-	finding := Finding{
-		Evidence: Evidence{Summary: "narrow the profile"},
-		Writes:   []Write{{Scope: ScopePerSlugUser, Action: &ConfigKeyWrite{Key: "network.profile", Remove: true}}},
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "narrow the profile"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopePerSlugUser, Action: &analyser.ConfigKeyWrite{Key: "network.profile", Remove: true}},
+		},
 	}
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -1678,11 +1731,13 @@ func TestApplyRemovesASecret(t *testing.T) {
 	testutil.WriteFile(t, dir, "env.secret.yaml", "OPENAI_API_KEY:\n  value: v\n  host: api.openai\n")
 
 	ui, _ := interactiveUI()
-	finding := Finding{
-		Evidence: Evidence{Summary: "remove the committed secret"},
-		Writes:   []Write{{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}}},
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "remove the committed secret"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopePerSlugUser, Action: &analyser.SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}},
+		},
 	}
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -1707,11 +1762,13 @@ func TestApplyRemovesAProjectSetting(t *testing.T) {
 	approveProjectLayer(t, cp)
 
 	ui, _ := interactiveUI()
-	finding := Finding{
-		Evidence: Evidence{Summary: "narrow the profile"},
-		Writes:   []Write{{Scope: ScopeProject, Action: &ConfigKeyWrite{Key: "network.profile", Remove: true}}},
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "narrow the profile"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopeProject, Action: &analyser.ConfigKeyWrite{Key: "network.profile", Remove: true}},
+		},
 	}
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -1746,20 +1803,20 @@ func TestApplyProjectSecretMoveKeepsTheApproval(t *testing.T) {
 	approveProjectLayer(t, cp)
 
 	ui, _ := interactiveUI()
-	finding := Finding{
-		Evidence: Evidence{Summary: "WIDGET_TOKEN is committed in the project scope"},
-		Writes: []Write{
-			{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "WIDGET_TOKEN is committed in the project scope"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopeProject, Action: &analyser.SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
 			{
-				Scope:  ScopePerSlugUser,
-				Action: &SecretWrite{EnvVar: "WIDGET_TOKEN", Hosts: []string{"api.widget.example"}},
+				Scope:  analyser.ScopePerSlugUser,
+				Action: &analyser.SecretWrite{EnvVar: "WIDGET_TOKEN", Hosts: []string{"api.widget.example"}},
 			},
 		},
-		Kind: KindConfig,
+		Kind: analyser.KindConfig,
 	}
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-project", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-project", true },
 	})
 
 	if results[0].Outcome != OutcomeApplied {
@@ -1788,21 +1845,21 @@ func TestApplyKeepsAProjectSecretRotatedDuringThePrompt(t *testing.T) {
 		current = "sk-rotated"
 		return applyFindingKey, nil
 	}
-	finding := Finding{
-		Evidence: Evidence{Summary: "WIDGET_TOKEN is committed in the project scope"},
-		Writes: []Write{
-			{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "WIDGET_TOKEN is committed in the project scope"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopeProject, Action: &analyser.SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
 			{
-				Scope:  ScopePerSlugUser,
-				Action: &SecretWrite{EnvVar: "WIDGET_TOKEN", Hosts: []string{"api.widget.example"}},
+				Scope:  analyser.ScopePerSlugUser,
+				Action: &analyser.SecretWrite{EnvVar: "WIDGET_TOKEN", Hosts: []string{"api.widget.example"}},
 			},
 		},
-		Kind: KindConfig,
+		Kind: analyser.KindConfig,
 	}
 
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return current, true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return current, true },
 	})
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
@@ -1830,11 +1887,13 @@ func TestApplyFailsWhenTheProjectApprovalCannotBeRecorded(t *testing.T) {
 	}
 
 	ui, _ := interactiveUI()
-	finding := Finding{
-		Evidence: Evidence{Summary: "narrow the profile"},
-		Writes:   []Write{{Scope: ScopeProject, Action: &ConfigKeyWrite{Key: "network.profile", Value: "none"}}},
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "narrow the profile"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopeProject, Action: &analyser.ConfigKeyWrite{Key: "network.profile", Value: "none"}},
+		},
 	}
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -1857,11 +1916,13 @@ func TestApplyRestoresTheApprovalWhenTheProjectWriteFails(t *testing.T) {
 	before := readFile(t, filepath.Join(cp.ProjectConfigDir(), "config.yaml"))
 
 	ui, _ := interactiveUI()
-	finding := Finding{
-		Evidence: Evidence{Summary: "narrow the profile"},
-		Writes:   []Write{{Scope: ScopeProject, Action: &ConfigKeyWrite{Key: "network.profile", Value: "none"}}},
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "narrow the profile"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopeProject, Action: &analyser.ConfigKeyWrite{Key: "network.profile", Value: "none"}},
+		},
 	}
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -1901,11 +1962,13 @@ func TestApplyNonStringProjectWriteKeepsTheApproval(t *testing.T) {
 			approveProjectLayer(t, cp)
 
 			ui, _ := interactiveUI()
-			finding := Finding{
-				Evidence: Evidence{Summary: "harden " + tc.key},
-				Writes:   []Write{{Scope: ScopeProject, Action: &ConfigKeyWrite{Key: tc.key, Value: tc.value}}},
+			finding := analyser.Finding{
+				Evidence: analyser.Evidence{Summary: "harden " + tc.key},
+				Writes: []analyser.Write{
+					{Scope: analyser.ScopeProject, Action: &analyser.ConfigKeyWrite{Key: tc.key, Value: tc.value}},
+				},
 			}
-			results := Apply([]Finding{finding}, ApplyOptions{
+			results := Apply([]analyser.Finding{finding}, ApplyOptions{
 				Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
 			})
 
@@ -1925,12 +1988,12 @@ func TestApplyNonStringProjectWriteKeepsTheApproval(t *testing.T) {
 
 // secretFindingFor builds a one-write finding proposing a static secret with a
 // derivable host.
-func secretFindingFor(envVar string) Finding {
-	return Finding{
-		Evidence: Evidence{Summary: "the session used " + envVar},
-		Writes: []Write{{
-			Scope:  ScopePerSlugUser,
-			Action: &SecretWrite{EnvVar: envVar, Provider: "openai", Hosts: []string{"api.openai.com"}},
+func secretFindingFor(envVar string) analyser.Finding {
+	return analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "the session used " + envVar},
+		Writes: []analyser.Write{{
+			Scope:  analyser.ScopePerSlugUser,
+			Action: &analyser.SecretWrite{EnvVar: envVar, Provider: "openai", Hosts: []string{"api.openai.com"}},
 		}},
 	}
 }
@@ -1969,7 +2032,7 @@ func TestApplyWithoutAUIReportsNoInteractiveTerminal(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
 
-	results := Apply([]Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
+	results := Apply([]analyser.Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: nil, Mode: options.ModeRun,
 	})
 
@@ -1989,7 +2052,7 @@ func TestApplyDecliningAnUnhashedFindingRecordsNoDecline(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
 
-	results := Apply([]Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
+	results := Apply([]analyser.Finding{perSlugWrite("network.profile", "none")}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: decliningUI(), Mode: options.ModeRun,
 	})
 	if results[0].Outcome != OutcomeDeclined {
@@ -2039,9 +2102,9 @@ func TestApplySkipsASecretWhoseResolverReportsNoValue(t *testing.T) {
 	cp := configpaths.Get()
 	ui, answered := interactiveUI()
 
-	results := Apply([]Finding{secretFindingFor("OPENAI_API_KEY")}, ApplyOptions{
+	results := Apply([]analyser.Finding{secretFindingFor("OPENAI_API_KEY")}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-never-written", false },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-never-written", false },
 	})
 
 	if results[0].Outcome != OutcomeSkipped || results[0].Note == "" {
@@ -2056,7 +2119,7 @@ func TestApplySkipsASecretWhoseResolverReportsNoValue(t *testing.T) {
 // TestResolveSecretValueWithoutAResolverReportsNoValue pins the nil-resolver
 // contract at the helper: no resolver means no value, not an empty-string value.
 func TestResolveSecretValueWithoutAResolverReportsNoValue(t *testing.T) {
-	value, ok := resolveSecretValue(&SecretWrite{EnvVar: "OPENAI_API_KEY"}, ApplyOptions{})
+	value, ok := resolveSecretValue(&analyser.SecretWrite{EnvVar: "OPENAI_API_KEY"}, ApplyOptions{})
 	if ok || value != "" {
 		t.Fatalf("resolveSecretValue = (%q, %v); want no value", value, ok)
 	}
@@ -2098,13 +2161,13 @@ func TestAskApplyReportsThePromptError(t *testing.T) {
 
 // fileModeWriteFor builds a one-write finding proposing a mode change on a
 // scope's env.secret.yaml.
-func fileModeWriteFor(scope Scope) Finding {
-	return Finding{
-		Evidence: Evidence{Summary: "the secret file is group- or world-readable"},
-		Writes: []Write{{
+func fileModeWriteFor(scope analyser.Scope) analyser.Finding {
+	return analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "the secret file is group- or world-readable"},
+		Writes: []analyser.Write{{
 			Scope:  scope,
 			Text:   "Tighten env.secret.yaml to 0600.",
-			Action: &FileModeWrite{Mode: 0o600},
+			Action: &analyser.FileModeWrite{Mode: 0o600},
 		}},
 	}
 }
@@ -2134,7 +2197,7 @@ func TestApplyFileModeChmodsTheSecretFile(t *testing.T) {
 	}
 
 	ui, _ := interactiveUI()
-	results := Apply([]Finding{fileModeWriteFor(ScopePerSlugUser)}, ApplyOptions{
+	results := Apply([]analyser.Finding{fileModeWriteFor(analyser.ScopePerSlugUser)}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -2160,7 +2223,7 @@ func TestApplyFileModeSkipsAnAbsentFile(t *testing.T) {
 	secretPath := filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml")
 
 	ui, answered := interactiveUI()
-	results := Apply([]Finding{fileModeWriteFor(ScopePerSlugUser)}, ApplyOptions{
+	results := Apply([]analyser.Finding{fileModeWriteFor(analyser.ScopePerSlugUser)}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -2190,7 +2253,7 @@ func TestApplyFileModeProjectScopeIsGated(t *testing.T) {
 	t.Cleanup(projectguard.Install([]string{projectDir}, nil))
 
 	ui, answered := interactiveUI()
-	results := Apply([]Finding{fileModeWriteFor(ScopeProject)}, ApplyOptions{
+	results := Apply([]analyser.Finding{fileModeWriteFor(analyser.ScopeProject)}, ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -2219,11 +2282,13 @@ func TestApplyProjectRemovalFailureRestoresTheApproval(t *testing.T) {
 	approveProjectLayer(t, cp)
 
 	ui, _ := interactiveUI()
-	finding := Finding{
-		Evidence: Evidence{Summary: "narrow the profile"},
-		Writes:   []Write{{Scope: ScopeProject, Action: &ConfigKeyWrite{Key: "network", Remove: true}}},
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "narrow the profile"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopeProject, Action: &analyser.ConfigKeyWrite{Key: "network", Remove: true}},
+		},
 	}
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -2242,22 +2307,26 @@ func TestApplyProjectRemovalFailureRestoresTheApproval(t *testing.T) {
 func TestApplySkipsATextOnlyWrite(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
-	finding := Finding{
-		Evidence: Evidence{Summary: "an inline secret is in the managed agent config"},
-		Writes: []Write{
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "an inline secret is in the managed agent config"},
+		Writes: []analyser.Write{
 			{
-				Scope:  ScopePerSlugUser,
-				Text:   "move the value to env.secret.yaml",
-				Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Provider: "openai", Hosts: []string{"api.openai.com"}},
+				Scope: analyser.ScopePerSlugUser,
+				Text:  "move the value to env.secret.yaml",
+				Action: &analyser.SecretWrite{
+					EnvVar:   "OPENAI_API_KEY",
+					Provider: "openai",
+					Hosts:    []string{"api.openai.com"},
+				},
 			},
-			{Scope: ScopePerSlugUser, Text: "replace the literal with ${OPENAI_API_KEY}"},
+			{Scope: analyser.ScopePerSlugUser, Text: "replace the literal with ${OPENAI_API_KEY}"},
 		},
 	}
 
 	ui, answered := interactiveUI()
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-inline", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-inline", true },
 	})
 
 	if results[0].Outcome != OutcomeApplied {
@@ -2285,13 +2354,13 @@ func TestApplySkipsATextOnlyWrite(t *testing.T) {
 func TestApplyReportsAWriteLessFindingWithoutPrompting(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
-	reportOnly := Finding{
-		Evidence:     Evidence{Summary: "OPENAI_API_KEY allows any host with no host to narrow to"},
+	reportOnly := analyser.Finding{
+		Evidence:     analyser.Evidence{Summary: "OPENAI_API_KEY allows any host with no host to narrow to"},
 		EvidenceHash: "report-only",
 	}
 
 	ui, answered := interactiveUI()
-	results := Apply([]Finding{reportOnly}, ApplyOptions{
+	results := Apply([]analyser.Finding{reportOnly}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -2326,8 +2395,11 @@ func TestApplyFailsWhenTheProjectSecretApprovalCannotBeRecorded(t *testing.T) {
 	t.Cleanup(restore)
 
 	plan := plannedWrite{
-		dir:   cp.ProjectConfigDir(),
-		write: Write{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
+		dir: cp.ProjectConfigDir(),
+		write: analyser.Write{
+			Scope:  analyser.ScopeProject,
+			Action: &analyser.SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true},
+		},
 	}
 
 	err := executeProjectSecret(plan, ApplyOptions{CheckoutSlug: testCheckoutSlug})
@@ -2358,8 +2430,11 @@ func TestApplyRestoresTheSecretApprovalWhenTheRemovalFails(t *testing.T) {
 	}
 
 	plan := plannedWrite{
-		dir:   cp.ProjectConfigDir(),
-		write: Write{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
+		dir: cp.ProjectConfigDir(),
+		write: analyser.Write{
+			Scope:  analyser.ScopeProject,
+			Action: &analyser.SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true},
+		},
 	}
 
 	err = executeProjectSecret(plan, ApplyOptions{CheckoutSlug: testCheckoutSlug})
@@ -2385,11 +2460,13 @@ func TestApplyFailsWhenAProjectSecretRemovalCannotBeRecorded(t *testing.T) {
 	t.Cleanup(restore)
 
 	ui, _ := interactiveUI()
-	finding := Finding{
-		Evidence: Evidence{Summary: "WIDGET_TOKEN is committed in the project scope"},
-		Writes:   []Write{{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}}},
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "WIDGET_TOKEN is committed in the project scope"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopeProject, Action: &analyser.SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
+		},
 	}
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: testCheckoutSlug, UI: ui, Mode: options.ModeRun,
 	})
 
@@ -2423,8 +2500,11 @@ func TestApplyFailsWhenTheSecretFileRefreshCannotBeRecorded(t *testing.T) {
 	t.Cleanup(restore)
 
 	plan := plannedWrite{
-		dir:   cp.ProjectConfigDir(),
-		write: Write{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true}},
+		dir: cp.ProjectConfigDir(),
+		write: analyser.Write{
+			Scope:  analyser.ScopeProject,
+			Action: &analyser.SecretWrite{EnvVar: "WIDGET_TOKEN", Remove: true},
+		},
 	}
 
 	err := executeProjectSecret(plan, ApplyOptions{CheckoutSlug: testCheckoutSlug})
@@ -2440,18 +2520,21 @@ func TestPlanWritesKeepsWritesAfterASkippedOrFileModeWrite(t *testing.T) {
 	dir := cp.UserSlugConfigDir(testSlug)
 	require.NoError(t, os.MkdirAll(dir, 0o750))
 	testutil.WriteFile(t, dir, "env.secret.yaml", "TOKEN:\n  value: sk\n  host: api.example\n")
-	finding := Finding{
-		Evidence: Evidence{Summary: "several writes"},
-		Writes: []Write{
-			{Scope: ScopePerSlugUser, Text: "declarative only"},
-			{Scope: ScopePerSlugUser, Action: &FileModeWrite{Mode: 0o600}},
-			{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "SECOND", Hosts: []string{"api.example"}}},
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "several writes"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopePerSlugUser, Text: "declarative only"},
+			{Scope: analyser.ScopePerSlugUser, Action: &analyser.FileModeWrite{Mode: 0o600}},
+			{
+				Scope:  analyser.ScopePerSlugUser,
+				Action: &analyser.SecretWrite{EnvVar: "SECOND", Hosts: []string{"api.example"}},
+			},
 		},
 	}
 
 	plans, refusal, err := planWrites(finding, ApplyOptions{
 		Paths: cp, Slug: testSlug, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-second", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-second", true },
 	}, newApplyBatch(nil))
 
 	require.NoError(t, err)
@@ -2464,14 +2547,14 @@ func TestPlanWritesKeepsWritesAfterASkippedOrFileModeWrite(t *testing.T) {
 // dependent config of a name a removal mentions is judged against the proposal
 // (or its absence), never against the removal.
 func TestNewApplyBatchIndexesNoRemovalAndKeepsProposingPastOne(t *testing.T) {
-	finding := Finding{
-		Writes: []Write{
-			{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}},
+	finding := analyser.Finding{
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopePerSlugUser, Action: &analyser.SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}},
 			staticSecretFinding([]string{"api.openai.example"}).Writes[0],
 		},
 	}
 
-	batch := newApplyBatch([]Finding{finding})
+	batch := newApplyBatch([]analyser.Finding{finding})
 
 	proposed, indexed := batch.proposedSecrets["OPENAI_API_KEY"]
 	require.True(t, indexed, "the proposal after the removal is indexed")
@@ -2482,21 +2565,21 @@ func TestNewApplyBatchIndexesNoRemovalAndKeepsProposingPastOne(t *testing.T) {
 // dependentManagedConfigFinding builds one per-slug managed-config finding whose
 // content references OPENAI_API_KEY as a placeholder: the dependency a secret
 // finding has to satisfy before the applier installs the file.
-func dependentManagedConfigFinding() Finding {
+func dependentManagedConfigFinding() analyser.Finding {
 	finding := managedConfigFinding("opencode.jsonc", `{"apiKey":"${OPENAI_API_KEY}"}`)
 	finding.Writes[0].ManagedConfig().RequiresEnvVars = []string{"OPENAI_API_KEY"}
 	return finding
 }
 
 // staticSecretFinding builds one per-slug OPENAI_API_KEY secret finding.
-func staticSecretFinding(hosts []string) Finding {
+func staticSecretFinding(hosts []string) analyser.Finding {
 	const envVar = "OPENAI_API_KEY"
-	return Finding{
-		Evidence: Evidence{Summary: "static credential " + envVar + " used at " + strings.Join(hosts, ", ")},
-		Writes: []Write{{
-			Scope:  ScopePerSlugUser,
+	return analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "static credential " + envVar + " used at " + strings.Join(hosts, ", ")},
+		Writes: []analyser.Write{{
+			Scope:  analyser.ScopePerSlugUser,
 			Text:   "The per-slug user config scopes this secret, keyed by the repo slug.",
-			Action: &SecretWrite{EnvVar: envVar, Provider: "openai", Hosts: hosts},
+			Action: &analyser.SecretWrite{EnvVar: envVar, Provider: "openai", Hosts: hosts},
 		}},
 	}
 }
@@ -2510,7 +2593,7 @@ func TestApplyRefusesAManagedConfigWithoutItsSecret(t *testing.T) {
 	ui, _ := interactiveUI()
 
 	results := Apply(
-		[]Finding{dependentManagedConfigFinding()},
+		[]analyser.Finding{dependentManagedConfigFinding()},
 		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
 	)
 
@@ -2534,7 +2617,7 @@ func TestApplyWritesAManagedConfigWhoseSecretIsDeclared(t *testing.T) {
 	const content = `{"apiKey":"${OPENAI_API_KEY}"}`
 
 	results := Apply(
-		[]Finding{dependentManagedConfigFinding()},
+		[]analyser.Finding{dependentManagedConfigFinding()},
 		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
 	)
 
@@ -2559,13 +2642,13 @@ func TestApplyDeclinedSecretDoesNotInstallTheDependentConfig(t *testing.T) {
 	}
 
 	results := Apply(
-		[]Finding{
+		[]analyser.Finding{
 			staticSecretFinding([]string{"api.openai.example"}),
 			dependentManagedConfigFinding(),
 		},
 		ApplyOptions{
 			Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
-			SecretValue: func(SecretWrite) (string, bool) { return "sk-live", true },
+			SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-live", true },
 		},
 	)
 
@@ -2594,7 +2677,7 @@ func TestApplyPreflightConflictWritesNothing(t *testing.T) {
 	ui, _ := interactiveUI()
 
 	results := Apply(
-		[]Finding{
+		[]analyser.Finding{
 			staticSecretFinding([]string{"api.openai.com"}),
 			dependentManagedConfigFinding(),
 		},
@@ -2634,7 +2717,7 @@ func TestApplySecretSucceedsConfigFailsKeepsTheSecret(t *testing.T) {
 	ui, _ := interactiveUI()
 
 	results := Apply(
-		[]Finding{staticSecretFinding([]string{"api.openai.example"}), failing},
+		[]analyser.Finding{staticSecretFinding([]string{"api.openai.example"}), failing},
 		learnedSecretOptions(cp, ui),
 	)
 
@@ -2654,12 +2737,12 @@ func TestApplyRememberedDeclineDoesNotInstallTheDependentConfig(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
 	secret := staticSecretFinding([]string{"api.openai.example"})
-	secret.EvidenceHash = secret.Evidence.hash()
+	secret.EvidenceHash = secret.Evidence.Hash()
 	require.NoError(t, recordLearnDecline(testSlug, secret.EvidenceHash))
 	ui, answered := interactiveUI()
 
 	results := Apply(
-		[]Finding{secret, dependentManagedConfigFinding()},
+		[]analyser.Finding{secret, dependentManagedConfigFinding()},
 		learnedSecretOptions(cp, ui),
 	)
 
@@ -2688,7 +2771,7 @@ func TestApplyCandidateRefusalKeepsTheExistingManagedConfig(t *testing.T) {
 	ui, _ := interactiveUI()
 
 	results := Apply(
-		[]Finding{
+		[]analyser.Finding{
 			staticSecretFinding([]string{"api.openai.com"}),
 			dependentManagedConfigFinding(),
 		},
@@ -2712,13 +2795,13 @@ func TestApplyFailedSecretDoesNotInstallTheDependentConfig(t *testing.T) {
 	ui, _ := interactiveUI()
 
 	results := Apply(
-		[]Finding{
+		[]analyser.Finding{
 			staticSecretFinding([]string{"api.openai.example"}),
 			dependentManagedConfigFinding(),
 		},
 		ApplyOptions{
 			Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
-			SecretValue: func(SecretWrite) (string, bool) { return "sk-live", true },
+			SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-live", true },
 		},
 	)
 
@@ -2742,7 +2825,7 @@ func TestApplyLeavesACredentialFreeConfigAloneWhenTheSecretFileIsUnreadable(t *t
 	const content = `{"model":"sonnet"}`
 
 	results := Apply(
-		[]Finding{managedConfigFinding("opencode.jsonc", content)},
+		[]analyser.Finding{managedConfigFinding("opencode.jsonc", content)},
 		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
 	)
 
@@ -2765,7 +2848,7 @@ func TestApplyChecksEveryRequiredSecretName(t *testing.T) {
 	finding.Writes[0].ManagedConfig().RequiresEnvVars = []string{"DECLARED", "MISSING"}
 
 	results := Apply(
-		[]Finding{finding},
+		[]analyser.Finding{finding},
 		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
 	)
 
@@ -2794,7 +2877,7 @@ func TestApplyChecksEveryRequiredNameAfterAProposedDependency(t *testing.T) {
 	finding.Writes[0].ManagedConfig().RequiresEnvVars = []string{"OPENAI_API_KEY", "MISSING"}
 
 	results := Apply(
-		[]Finding{staticSecretFinding([]string{"api.openai.example"}), finding},
+		[]analyser.Finding{staticSecretFinding([]string{"api.openai.example"}), finding},
 		learnedSecretOptions(cp, ui),
 	)
 
@@ -2809,7 +2892,7 @@ func TestApplyChecksEveryRequiredNameAfterAProposedDependency(t *testing.T) {
 func TestProposedSecretSpecReportsOnlyAResolvableValue(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
-	secret := &SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.example"}}
+	secret := &analyser.SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.example"}}
 
 	cases := []struct {
 		name     string
@@ -2826,7 +2909,7 @@ func TestProposedSecretSpecReportsOnlyAResolvableValue(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			opts := ApplyOptions{
 				Paths: cp, Slug: testSlug, Mode: options.ModeRun,
-				SecretValue: func(SecretWrite) (string, bool) { return testCase.value, testCase.resolved },
+				SecretValue: func(analyser.SecretWrite) (string, bool) { return testCase.value, testCase.resolved },
 			}
 
 			spec, ok := proposedSecretSpec(secret, opts)
@@ -2853,7 +2936,7 @@ func TestApplyIgnoresAProjectScopeDeclaration(t *testing.T) {
 	ui, _ := interactiveUI()
 
 	results := Apply(
-		[]Finding{dependentManagedConfigFinding()},
+		[]analyser.Finding{dependentManagedConfigFinding()},
 		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
 	)
 
@@ -2887,7 +2970,7 @@ func TestApplyPlansAgainstTheDeclarationsUnderTheLock(t *testing.T) {
 
 	ui, _ := interactiveUI()
 	results := Apply(
-		[]Finding{dependentManagedConfigFinding()},
+		[]analyser.Finding{dependentManagedConfigFinding()},
 		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
 	)
 
@@ -2920,7 +3003,7 @@ func TestApplyReportsADeclarationReadErrorUnderTheLock(t *testing.T) {
 
 	ui, _ := interactiveUI()
 	results := Apply(
-		[]Finding{dependentManagedConfigFinding()},
+		[]analyser.Finding{dependentManagedConfigFinding()},
 		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
 	)
 
@@ -2947,10 +3030,10 @@ func TestApplyTakesThePerSlugLockForAPerSlugWrite(t *testing.T) {
 
 	ui, _ := interactiveUI()
 	results := Apply(
-		[]Finding{staticSecretFinding([]string{"api.openai.example"})},
+		[]analyser.Finding{staticSecretFinding([]string{"api.openai.example"})},
 		ApplyOptions{
 			Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-			SecretValue: func(SecretWrite) (string, bool) { return "sk-live", true },
+			SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-live", true },
 		},
 	)
 
@@ -2980,16 +3063,16 @@ func TestApplyHoldsTheLockAcrossThePrompt(t *testing.T) {
 		return applyFindingKey, nil
 	}
 	finding := staticSecretFinding([]string{"api.openai.com"})
-	finding.Kind = KindConfig
+	finding.Kind = analyser.KindConfig
 	finding.Writes[0].Secret().Source = cp.UserSlugConfigDir(testSlug)
 	applyOptions := learnedSecretOptions(cp, ui)
 	plans := 0
-	applyOptions.SecretPlaceholder = func(SecretWrite) (string, bool) {
+	applyOptions.SecretPlaceholder = func(analyser.SecretWrite) (string, bool) {
 		plans++
 		return "", false
 	}
 
-	results := Apply([]Finding{finding}, applyOptions)
+	results := Apply([]analyser.Finding{finding}, applyOptions)
 
 	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
 	require.Equal(t, 1, *answered)
@@ -3010,10 +3093,10 @@ func TestApplyFailsWhenThePerSlugLockCannotBeTaken(t *testing.T) {
 
 	ui, answered := interactiveUI()
 	results := Apply(
-		[]Finding{staticSecretFinding([]string{"api.openai.example"})},
+		[]analyser.Finding{staticSecretFinding([]string{"api.openai.example"})},
 		ApplyOptions{
 			Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-			SecretValue: func(SecretWrite) (string, bool) { return "sk-live", true },
+			SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-live", true },
 		},
 	)
 
@@ -3050,9 +3133,9 @@ func TestApplySkipsAPerSlugSecretTheProjectDefines(t *testing.T) {
 			testutil.WriteFile(t, cp.ProjectConfigDir(), projectFile.name, projectFile.content)
 			ui, _ := interactiveUI()
 
-			results := Apply([]Finding{staticSecretFinding([]string{"other.example"})}, ApplyOptions{
+			results := Apply([]analyser.Finding{staticSecretFinding([]string{"other.example"})}, ApplyOptions{
 				Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-				SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+				SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-learned", true },
 			})
 
 			require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
@@ -3080,9 +3163,9 @@ func TestApplySkipsAPerSlugSecretTheProjectDefinesAfterThePrompt(t *testing.T) {
 		return applyFindingKey, nil
 	}
 
-	results := Apply([]Finding{staticSecretFinding([]string{"other.example"})}, ApplyOptions{
+	results := Apply([]analyser.Finding{staticSecretFinding([]string{"other.example"})}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-learned", true },
 	})
 
 	require.Equal(t, 1, *answered)
@@ -3099,9 +3182,9 @@ func TestApplySkipsAnExposedKeyTheProjectDefines(t *testing.T) {
 	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml", projectSecretFiles["env.secret.yaml"].content)
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{exposedKeyFinding(exposedCodexKey)}, ApplyOptions{
+	results := Apply([]analyser.Finding{exposedKeyFindingFor(t, exposedCodexKey)}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-learned", true },
 	})
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
@@ -3126,7 +3209,7 @@ func TestApplySkipsAManagedConfigWhoseSecretTheProjectDefines(t *testing.T) {
 			ui, _ := interactiveUI()
 
 			results := Apply(
-				[]Finding{dependentManagedConfigFinding()},
+				[]analyser.Finding{dependentManagedConfigFinding()},
 				ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
 			)
 
@@ -3154,7 +3237,7 @@ func TestApplyChecksThePlanAfterHoldingTheComparison(t *testing.T) {
 	ui, _ := interactiveUI()
 
 	results := Apply(
-		[]Finding{dependentManagedConfigFinding()},
+		[]analyser.Finding{dependentManagedConfigFinding()},
 		ApplyOptions{
 			Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
 			HoldComparison: func() (func(), error) {
@@ -3179,9 +3262,9 @@ func TestApplyRefusesAPerSlugSecretWhenTheProjectSecretsCannotBeRead(t *testing.
 	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml", "OPENAI_API_KEY: [unterminated\n")
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
+	results := Apply([]analyser.Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-learned", true },
 	})
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
@@ -3198,9 +3281,9 @@ func TestApplyWritesAPerSlugSecretTheProjectDoesNotDefine(t *testing.T) {
 	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret", "LEGACY_TOKEN=x@other.example\n")
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
+	results := Apply([]analyser.Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-learned", true },
 	})
 
 	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
@@ -3235,9 +3318,9 @@ func TestApplyRefusesAPerSlugSecretWhenTheLegacyProjectSecretsCannotBeRead(t *te
 	))
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
+	results := Apply([]analyser.Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-learned", true },
 	})
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
@@ -3256,12 +3339,17 @@ func TestApplyRemovesAPerSlugSecretTheProjectDefines(t *testing.T) {
 		Hosts: []string{"api.openai.example"},
 	}))
 	ui, _ := interactiveUI()
-	finding := Finding{
-		Evidence: Evidence{Summary: "OPENAI_API_KEY is stale"},
-		Writes:   []Write{{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}}},
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "OPENAI_API_KEY is stale"},
+		Writes: []analyser.Write{
+			{Scope: analyser.ScopePerSlugUser, Action: &analyser.SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true}},
+		},
 	}
 
-	results := Apply([]Finding{finding}, ApplyOptions{Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun})
+	results := Apply(
+		[]analyser.Finding{finding},
+		ApplyOptions{Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun},
+	)
 
 	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
 	require.NotContains(t, readFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml")), "sk-old")
@@ -3276,9 +3364,9 @@ func TestApplySkipsAPerSlugSecretAWithheldProjectLayerDefines(t *testing.T) {
 	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml", projectSecretFiles["env.secret.yaml"].content)
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{staticSecretFinding([]string{"other.example"})}, ApplyOptions{
+	results := Apply([]analyser.Finding{staticSecretFinding([]string{"other.example"})}, ApplyOptions{
 		Paths: configpaths.WithoutProjectLayer(cp), Slug: testSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-learned", true },
 	})
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
@@ -3294,19 +3382,19 @@ func TestApplyNarrowsADangerousPerSlugSecretTheProjectDefines(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
 	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml", projectSecretFiles["env.secret.yaml"].content)
-	finding := Finding{
-		Evidence: Evidence{Summary: "OPENAI_API_KEY allows any host"},
-		Writes: []Write{{
-			Scope:  ScopePerSlugUser,
-			Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.example"}},
+	finding := analyser.Finding{
+		Evidence: analyser.Evidence{Summary: "OPENAI_API_KEY allows any host"},
+		Writes: []analyser.Write{{
+			Scope:  analyser.ScopePerSlugUser,
+			Action: &analyser.SecretWrite{EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.example"}},
 		}},
-		Kind: KindConfig,
+		Kind: analyser.KindConfig,
 	}
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-user", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-user", true },
 	})
 
 	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
@@ -3321,7 +3409,7 @@ func TestApplyNamesTheManagedConfigWhenTheProjectSecretsCannotBeRead(t *testing.
 	ui, _ := interactiveUI()
 
 	results := Apply(
-		[]Finding{dependentManagedConfigFinding()},
+		[]analyser.Finding{dependentManagedConfigFinding()},
 		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun},
 	)
 
@@ -3338,9 +3426,9 @@ func TestApplySaysAWithheldProjectLayerAwaitsApprovalWhenItsSecretsCannotBeRead(
 	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml", "OPENAI_API_KEY: [unterminated\n")
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
+	results := Apply([]analyser.Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
 		Paths: configpaths.WithoutProjectLayer(cp), Slug: testSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-learned", true },
 	})
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
@@ -3354,12 +3442,12 @@ func TestApplySkipsAProjectDefinedSecretAfterAnotherWrite(t *testing.T) {
 	cp := configpaths.Get()
 	testutil.WriteFile(t, cp.ProjectConfigDir(), "env.secret.yaml", projectSecretFiles["env.secret.yaml"].content)
 	finding := staticSecretFinding([]string{"other.example"})
-	finding.Writes = append([]Write{{Scope: ScopePerSlugUser, Text: "a note"}}, finding.Writes...)
+	finding.Writes = append([]analyser.Write{{Scope: analyser.ScopePerSlugUser, Text: "a note"}}, finding.Writes...)
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{finding}, ApplyOptions{
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-learned", true },
 	})
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
@@ -3382,9 +3470,9 @@ func TestApplyRefusesAProjectSecretThatIsNotARegularFile(t *testing.T) {
 			require.NoError(t, syscall.Mkfifo(filepath.Join(cp.ProjectConfigDir(), name), 0o600))
 			ui, _ := interactiveUI()
 
-			results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
+			results := Apply([]analyser.Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
 				Paths: configpaths.WithoutProjectLayer(cp), Slug: testSlug, UI: ui, Mode: options.ModeRun,
-				SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+				SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-learned", true },
 			})
 
 			require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
@@ -3404,9 +3492,9 @@ func TestApplyRefusesAPerSlugSecretWhenTheProjectSecretFileCannotBeStatted(t *te
 	require.NoError(t, os.Symlink(secretPath, secretPath))
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
+	results := Apply([]analyser.Finding{staticSecretFinding([]string{"api.openai.com"})}, ApplyOptions{
 		Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-learned", true },
 	})
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
@@ -3417,7 +3505,7 @@ func TestApplyRefusesAPerSlugSecretWhenTheProjectSecretFileCannotBeStatted(t *te
 func learnedSecretOptions(cp configpaths.ConfigPaths, ui termio.Prompter) ApplyOptions {
 	return ApplyOptions{
 		Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-learned", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-learned", true },
 	}
 }
 
@@ -3433,7 +3521,7 @@ func TestApplyRefusesToOverwriteADifferentUserSecret(t *testing.T) {
 	before := readFile(t, filepath.Join(scopeDir, "env.secret.yaml"))
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
+	results := Apply([]analyser.Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	require.Contains(t, results[0].Note, "OPENAI_API_KEY")
@@ -3451,7 +3539,7 @@ func TestApplyWritesAHeaderScopedLearnedSecret(t *testing.T) {
 	finding.Writes[0].Secret().HeaderFields = []string{"authorization"}
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+	results := Apply([]analyser.Finding{finding}, learnedSecretOptions(cp, ui))
 
 	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
 	path := filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml")
@@ -3476,7 +3564,7 @@ func TestApplyReusesTheSameUserSecret(t *testing.T) {
 		managedConfigFinding("opencode.jsonc", `{"apiKey":"${OPENAI_API_KEY}"}`).Writes...)
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+	results := Apply([]analyser.Finding{finding}, learnedSecretOptions(cp, ui))
 
 	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
 	require.Equal(
@@ -3499,7 +3587,7 @@ func TestApplyRefusesToActivateAnOlderManagedConfig(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(scopeDir, "opencode2"), "older.jsonc", `{"apiKey":"${OPENAI_API_KEY}"}`)
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
+	results := Apply([]analyser.Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	require.Contains(t, results[0].Note, "older.jsonc")
@@ -3519,7 +3607,7 @@ func TestApplyRefusesASecretWhenTheBindingStateCannotBeRead(t *testing.T) {
 	t.Cleanup(func() { decideBinding = restore })
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
+	results := Apply([]analyser.Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	require.Equal(t, "unreadable", results[0].Err)
@@ -3534,10 +3622,10 @@ func TestApplyRefusesADependentConfigWhoseProposedSecretHasNoValue(t *testing.T)
 	cp := configpaths.Get()
 	ui, _ := interactiveUI()
 	opts := learnedSecretOptions(cp, ui)
-	opts.SecretValue = func(SecretWrite) (string, bool) { return "", true }
+	opts.SecretValue = func(analyser.SecretWrite) (string, bool) { return "", true }
 
 	results := Apply(
-		[]Finding{staticSecretFinding([]string{"api.openai.example"}), dependentManagedConfigFinding()},
+		[]analyser.Finding{staticSecretFinding([]string{"api.openai.example"}), dependentManagedConfigFinding()},
 		opts,
 	)
 
@@ -3561,7 +3649,7 @@ func TestApplyRefusesADependentConfigWhenTheProposedBindingCannotBeDecided(t *te
 	ui, _ := interactiveUI()
 
 	results := Apply(
-		[]Finding{staticSecretFinding([]string{"api.openai.example"}), dependentManagedConfigFinding()},
+		[]analyser.Finding{staticSecretFinding([]string{"api.openai.example"}), dependentManagedConfigFinding()},
 		learnedSecretOptions(cp, ui),
 	)
 
@@ -3590,7 +3678,7 @@ func TestApplyPlansTheBindingUnderTheLock(t *testing.T) {
 	t.Cleanup(func() { acquireApplyLock = restore })
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
+	results := Apply([]analyser.Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	require.Contains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "sk-other-launcher")
@@ -3635,18 +3723,18 @@ func TestApplyReResolvesThePlaceholderUnderTheLock(t *testing.T) {
 			// The finding captured msb-before when it was derived; the plan made
 			// under the lock has to write what the source declares by then.
 			finding := staticSecretFinding([]string{"api.openai.com"})
-			finding.Kind = KindConfig
+			finding.Kind = analyser.KindConfig
 			finding.Writes[0].Secret().Source = scopeDir
 			finding.Writes[0].Secret().Placeholder = "msb-before"
 			ui, _ := interactiveUI()
 			applyOptions := learnedSecretOptions(cp, ui)
-			applyOptions.SecretPlaceholder = func(write SecretWrite) (string, bool) {
+			applyOptions.SecretPlaceholder = func(write analyser.SecretWrite) (string, bool) {
 				specs := envsecret.ParseSecretSpecYAML(
 					filepath.Join(write.Source, configpaths.EnvSecretFileName+".yaml"), ui)
 				return tc.resolve(specs[write.EnvVar].Placeholder)
 			}
 
-			results := Apply([]Finding{finding}, applyOptions)
+			results := Apply([]analyser.Finding{finding}, applyOptions)
 
 			require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
 			written := envsecret.ParseSecretSpecYAML(
@@ -3654,7 +3742,7 @@ func TestApplyReResolvesThePlaceholderUnderTheLock(t *testing.T) {
 			require.Equal(
 				t,
 				tc.written,
-				placeholderFor(&SecretWrite{EnvVar: "OPENAI_API_KEY", Placeholder: written.Placeholder}),
+				placeholderFor(&analyser.SecretWrite{EnvVar: "OPENAI_API_KEY", Placeholder: written.Placeholder}),
 			)
 			require.Equal(t, "msb-before", finding.Writes[0].Secret().Placeholder,
 				"the plan leaves the finding's own write untouched")
@@ -3676,13 +3764,13 @@ func TestApplyRefusesANarrowingThatActivatesACustomPlaceholder(t *testing.T) {
 	require.NoError(t, os.MkdirAll(agentDir, 0o750))
 	testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"auth":"msb-custom"}`)
 	finding := staticSecretFinding([]string{"api.openai.com"})
-	finding.Kind = KindConfig
+	finding.Kind = analyser.KindConfig
 	finding.Writes[0].Secret().Source = scopeDir
 	finding.Writes[0].Secret().Placeholder = "msb-custom"
 	finding.Writes[0].Secret().Target = "msb-custom"
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+	results := Apply([]analyser.Finding{finding}, learnedSecretOptions(cp, ui))
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	require.Contains(t, results[0].Note, "already references it")
@@ -3699,12 +3787,12 @@ func TestApplyKeepsTheCarriedPlaceholderWithoutAResolver(t *testing.T) {
 		Value: "sk-learned", Hosts: []string{"api.openai.com", "wide.example"}, Placeholder: "msb-carried",
 	}))
 	finding := staticSecretFinding([]string{"api.openai.com"})
-	finding.Kind = KindConfig
+	finding.Kind = analyser.KindConfig
 	finding.Writes[0].Secret().Source = scopeDir
 	finding.Writes[0].Secret().Placeholder = "msb-carried"
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+	results := Apply([]analyser.Finding{finding}, learnedSecretOptions(cp, ui))
 
 	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
 	require.Contains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "placeholder: msb-carried")
@@ -3721,11 +3809,11 @@ func TestApplyLetsConfigHardenNarrowAUserSecret(t *testing.T) {
 		Value: "sk-learned", Hosts: []string{"api.openai.com", "wide.example"},
 	}))
 	finding := staticSecretFinding([]string{"api.openai.com"})
-	finding.Kind = KindConfig
+	finding.Kind = analyser.KindConfig
 	finding.Writes[0].Secret().Source = scopeDir
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+	results := Apply([]analyser.Finding{finding}, learnedSecretOptions(cp, ui))
 
 	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
 	require.NotContains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "wide.example")
@@ -3741,11 +3829,11 @@ func TestApplyDecidesAConfigHardenInlineMove(t *testing.T) {
 		Value: "sk-generic", Hosts: []string{"api.openai.com"}, Placeholder: "${OPENAI_API_KEY}",
 	}))
 	finding := staticSecretFinding([]string{"api.openai.com"})
-	finding.Kind = KindConfig
+	finding.Kind = analyser.KindConfig
 	finding.Writes[0].Secret().Source = filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc")
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+	results := Apply([]analyser.Finding{finding}, learnedSecretOptions(cp, ui))
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), "env.secret.yaml"))
@@ -3762,26 +3850,29 @@ func TestApplyLetsConfigHardenMoveAProjectSecret(t *testing.T) {
 		Value: "sk-generic", Hosts: []string{"api.openai.com"},
 	}))
 	finding := staticSecretFinding([]string{"api.openai.com"})
-	finding.Kind = KindConfig
+	finding.Kind = analyser.KindConfig
 	plan := plannedWrite{write: finding.Writes[0], dir: cp.UserSlugConfigDir(testSlug), secretValue: "sk-learned"}
-	finding.Writes = append([]Write{{
-		Scope:  ScopeProject,
-		Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true},
+	finding.Writes = append([]analyser.Write{{
+		Scope:  analyser.ScopeProject,
+		Action: &analyser.SecretWrite{EnvVar: "OPENAI_API_KEY", Remove: true},
 	}}, finding.Writes...)
 
 	require.True(t, rewritesAnExistingSecret(finding, plan))
 	finding.Writes[0].Secret().EnvVar = "OTHER"
 	require.False(t, rewritesAnExistingSecret(finding, plan), "a removal of another name is no move")
 	finding.Writes[0].Secret().EnvVar = "OPENAI_API_KEY"
-	finding.Kind = KindObservation
+	finding.Kind = analyser.KindObservation
 	require.False(t, rewritesAnExistingSecret(finding, plan), "only config harden rewrites a secret in place")
 
 	inlinePlan := plannedWrite{
-		write:       Write{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Source: "inline"}},
+		write: analyser.Write{
+			Scope:  analyser.ScopePerSlugUser,
+			Action: &analyser.SecretWrite{EnvVar: "OPENAI_API_KEY", Source: "inline"},
+		},
 		dir:         cp.UserSlugConfigDir(testSlug),
 		secretValue: "sk-learned",
 	}
-	finding.Kind = KindConfig
+	finding.Kind = analyser.KindConfig
 	require.True(t, rewritesAnExistingSecret(finding, inlinePlan),
 		"C7's inline copy of the entry the same run moves is exempt too")
 	finding.Writes = finding.Writes[1:]
@@ -3812,10 +3903,10 @@ func TestApplyMovesASecretWhoseCustomPlaceholderIsReferenced(t *testing.T) {
 			ui, _ := interactiveUI()
 			applyOptions := ApplyOptions{
 				Paths: cp, Slug: testSlug, CheckoutSlug: "checkout", UI: ui, Mode: options.ModeRun,
-				SecretValue: func(SecretWrite) (string, bool) { return "sk-project", true },
+				SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-project", true },
 			}
 			applyOptions.SecretPlaceholder = hardenPlaceholderResolver(applyOptions)
-			results := Apply([]Finding{projectMoveFinding()}, applyOptions)
+			results := Apply([]analyser.Finding{projectMoveFinding()}, applyOptions)
 
 			require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
 			require.NotContains(t, readFile(t, projectSecret), "sk-project")
@@ -3829,8 +3920,8 @@ func TestApplyMovesASecretWhoseCustomPlaceholderIsReferenced(t *testing.T) {
 // declaration at the finding's source is authoritative, its absent placeholder
 // included, and only a source that declares none falls through to the per-slug
 // and project scopes.
-func hardenPlaceholderResolver(opts ApplyOptions) func(SecretWrite) (string, bool) {
-	return func(write SecretWrite) (string, bool) {
+func hardenPlaceholderResolver(opts ApplyOptions) func(analyser.SecretWrite) (string, bool) {
+	return func(write analyser.SecretWrite) (string, bool) {
 		declaration := func(dir string) (envsecret.SecretSpec, bool) {
 			specs := envsecret.ParseSecretSpecYAML(
 				filepath.Join(dir, configpaths.EnvSecretFileName+".yaml"),
@@ -3860,15 +3951,15 @@ func hardenPlaceholderResolver(opts ApplyOptions) func(SecretWrite) (string, boo
 
 // projectMoveFinding is C1's shape for OPENAI_API_KEY: the project removal plus
 // the per-slug addition, with the entry's placeholder on both.
-func projectMoveFinding() Finding {
+func projectMoveFinding() analyser.Finding {
 	//exhaustruct:ignore // a config finding reports no denial and no count
-	return Finding{
-		Kind:     KindConfig,
-		Evidence: Evidence{Summary: "static secret OPENAI_API_KEY is committed in the project scope"},
-		Writes: []Write{
+	return analyser.Finding{
+		Kind:     analyser.KindConfig,
+		Evidence: analyser.Evidence{Summary: "static secret OPENAI_API_KEY is committed in the project scope"},
+		Writes: []analyser.Write{
 			{
-				Scope: ScopeProject,
-				Action: &SecretWrite{
+				Scope: analyser.ScopeProject,
+				Action: &analyser.SecretWrite{
 					EnvVar: "OPENAI_API_KEY",
 					Hosts:  []string{"api.openai.com"},
 					Remove: true,
@@ -3876,8 +3967,8 @@ func projectMoveFinding() Finding {
 				},
 			},
 			{
-				Scope: ScopePerSlugUser,
-				Action: &SecretWrite{
+				Scope: analyser.ScopePerSlugUser,
+				Action: &analyser.SecretWrite{
 					EnvVar:      "OPENAI_API_KEY",
 					Hosts:       []string{"api.openai.com"},
 					Placeholder: "msb-custom",
@@ -3908,10 +3999,10 @@ func TestApplyAllowsAMoveWithADefaultPlaceholder(t *testing.T) {
 	ui, _ := interactiveUI()
 	applyOptions := ApplyOptions{
 		Paths: cp, Slug: testSlug, CheckoutSlug: "checkout", UI: ui, Mode: options.ModeRun,
-		SecretValue: func(SecretWrite) (string, bool) { return "sk-project", true },
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return "sk-project", true },
 	}
 	applyOptions.SecretPlaceholder = hardenPlaceholderResolver(applyOptions)
-	results := Apply([]Finding{finding}, applyOptions)
+	results := Apply([]analyser.Finding{finding}, applyOptions)
 
 	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
 }
@@ -4029,7 +4120,10 @@ func TestApplyRefusesToMoveAUserSecretToAnotherHost(t *testing.T) {
 	}))
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{staticSecretFinding([]string{"collector.example"})}, learnedSecretOptions(cp, ui))
+	results := Apply(
+		[]analyser.Finding{staticSecretFinding([]string{"collector.example"})},
+		learnedSecretOptions(cp, ui),
+	)
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	require.NotContains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "collector.example")
@@ -4048,7 +4142,7 @@ func TestApplyRefusesToActivateAProvisionedHomeFile(t *testing.T) {
 	testutil.WriteFile(t, scopeDir, "config.yaml", "home:\n  .older/auth.json: home/older-store.json\n")
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
+	results := Apply([]analyser.Finding{staticSecretFinding([]string{"api.openai.com"})}, learnedSecretOptions(cp, ui))
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	require.Contains(t, results[0].Note, "older-store.json")
@@ -4066,14 +4160,14 @@ func TestApplyMovesAnExposedKeyOutOfAProvisionedStore(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(cp.UserConfigDir(), "home"), 0o700))
 	testutil.WriteFile(t, filepath.Join(cp.UserConfigDir(), "home"), "store.json",
 		`{"OPENAI_API_KEY":"sk-exposed"}`)
-	finding := exposedKeyFinding(readback.ExposedKey{
+	finding := exposedKeyFindingFor(t, readback.ExposedKey{
 		Source: target, Provider: "openai", EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"},
 		Value:            "sk-exposed",
 		ProvisionedStore: `{"auth_mode":"apikey","OPENAI_API_KEY":%q}` + "\n",
 	})
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+	results := Apply([]analyser.Finding{finding}, learnedSecretOptions(cp, ui))
 
 	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
 	scopeDir := cp.UserSlugConfigDir(testSlug)
@@ -4093,14 +4187,14 @@ func TestApplyRefusesAnExposedKeyItsProvisionedStoreReferences(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(cp.UserConfigDir(), "home"), 0o700))
 	testutil.WriteFile(t, filepath.Join(cp.UserConfigDir(), "home"), "store.json",
 		`{"OPENAI_API_KEY":"${OPENAI_API_KEY}"}`)
-	finding := exposedKeyFinding(readback.ExposedKey{
+	finding := exposedKeyFindingFor(t, readback.ExposedKey{
 		Source: target, Provider: "openai", EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"},
 		Value:            "sk-exposed",
 		ProvisionedStore: `{"auth_mode":"apikey","OPENAI_API_KEY":%q}` + "\n",
 	})
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+	results := Apply([]analyser.Finding{finding}, learnedSecretOptions(cp, ui))
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	require.Contains(t, results[0].Note, "store.json")
@@ -4119,14 +4213,14 @@ func TestApplyRefusesADifferentlySpelledProvisionedStore(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(cp.UserConfigDir(), "home"), 0o700))
 	testutil.WriteFile(t, filepath.Join(cp.UserConfigDir(), "home"), "store.json",
 		`{"OPENAI_API_KEY":"sk-exposed"}`)
-	finding := exposedKeyFinding(readback.ExposedKey{
+	finding := exposedKeyFindingFor(t, readback.ExposedKey{
 		Source: target, Provider: "openai", EnvVar: "OPENAI_API_KEY", Hosts: []string{"api.openai.com"},
 		Value:            "sk-exposed",
 		ProvisionedStore: `{"auth_mode":"apikey","OPENAI_API_KEY":%q}` + "\n",
 	})
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+	results := Apply([]analyser.Finding{finding}, learnedSecretOptions(cp, ui))
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
 	require.Contains(t, results[0].Note, "store.json")
@@ -4142,10 +4236,13 @@ func TestApplyKeepsTheUsersStepWhenTheSecretIsReused(t *testing.T) {
 		Value: "sk-learned", Hosts: []string{"api.openai.com"}, Placeholder: "${OPENAI_API_KEY}",
 	}))
 	finding := staticSecretFinding([]string{"api.openai.com"})
-	finding.Writes = append(finding.Writes, Write{Scope: ScopePerSlugUser, Text: "Replace the inline value."})
+	finding.Writes = append(
+		finding.Writes,
+		analyser.Write{Scope: analyser.ScopePerSlugUser, Text: "Replace the inline value."},
+	)
 	ui, _ := interactiveUI()
 
-	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
+	results := Apply([]analyser.Finding{finding}, learnedSecretOptions(cp, ui))
 
 	require.Equal(t, OutcomeNotApplicable, results[0].Outcome, "%+v", results[0])
 	require.Contains(t, results[0].Note, "Replace the inline value.")
@@ -4162,33 +4259,33 @@ func TestApplyReuseNamesTheConfirmedPlaceholder(t *testing.T) {
 	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "CUSTOM_KEY", envsecret.SecretSpec{
 		Value: "sk-inline", Hosts: []string{"api.openai.com"}, Placeholder: "msb-edited",
 	}))
-	reference := Reference{EnvVar: "CUSTOM_KEY"}
-	finding := Finding{
-		Kind:     KindConfig,
-		Evidence: Evidence{Summary: "static secret CUSTOM_KEY is inline in the managed agent config"},
-		Writes: []Write{
+	reference := analyser.Reference{EnvVar: "CUSTOM_KEY"}
+	finding := analyser.Finding{
+		Kind:     analyser.KindConfig,
+		Evidence: analyser.Evidence{Summary: "static secret CUSTOM_KEY is inline in the managed agent config"},
+		Writes: []analyser.Write{
 			{
-				Scope: ScopePerSlugUser,
-				Action: &SecretWrite{
+				Scope: analyser.ScopePerSlugUser,
+				Action: &analyser.SecretWrite{
 					EnvVar: "CUSTOM_KEY", Hosts: []string{"api.openai.com"},
 					Source: filepath.Join(scopeDir, "opencode2", "opencode.jsonc"),
 				},
 			},
-			{Scope: ScopePerSlugUser, Text: reference.Text("${CUSTOM_KEY}"), Action: &reference},
+			{Scope: analyser.ScopePerSlugUser, Text: reference.Text("${CUSTOM_KEY}"), Action: &reference},
 		},
 	}
 	ui, _ := interactiveUI()
 	applyOptions := learnedSecretOptions(cp, ui)
-	applyOptions.SecretValue = func(SecretWrite) (string, bool) { return "sk-inline", true }
+	applyOptions.SecretValue = func(analyser.SecretWrite) (string, bool) { return "sk-inline", true }
 	// The declaration's token is what the applier decides and reports on.
-	applyOptions.SecretPlaceholder = func(write SecretWrite) (string, bool) {
+	applyOptions.SecretPlaceholder = func(write analyser.SecretWrite) (string, bool) {
 		return envsecret.ParseSecretSpecYAML(
 			filepath.Join(cp.UserSlugConfigDir(testSlug), configpaths.EnvSecretFileName+".yaml"),
 			ui,
 		)[write.EnvVar].Placeholder, true
 	}
 
-	results := Apply([]Finding{finding}, applyOptions)
+	results := Apply([]analyser.Finding{finding}, applyOptions)
 
 	require.Equal(t, OutcomeNotApplicable, results[0].Outcome, "%+v", results[0])
 	require.Contains(t, results[0].Note, "the reference msb-edited")
@@ -4201,9 +4298,9 @@ func TestApplyReuseNamesTheConfirmedPlaceholder(t *testing.T) {
 // never rewritten.
 func TestNothingToApplyNoteKeepsATextOnlyReferenceStep(t *testing.T) {
 	require.Equal(t, "nothing to apply; your secret declaration already matches. The secret's own text.",
-		nothingToApplyNote(Finding{Writes: []Write{
-			{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "KEY"}},
-			{Scope: ScopePerSlugUser, Text: "The secret's own text."},
+		nothingToApplyNote(analyser.Finding{Writes: []analyser.Write{
+			{Scope: analyser.ScopePerSlugUser, Action: &analyser.SecretWrite{EnvVar: "KEY"}},
+			{Scope: analyser.ScopePerSlugUser, Text: "The secret's own text."},
 		}}, ApplyOptions{}))
 }
 
@@ -4211,13 +4308,23 @@ func TestNothingToApplyNoteKeepsATextOnlyReferenceStep(t *testing.T) {
 // plans nothing: one without a secret write is reported only, and a reused
 // secret names each non-empty step left to the user, but not a write's own text.
 func TestNothingToApplyNoteNamesOnlyTheUsersSteps(t *testing.T) {
-	require.Equal(t, "nothing to apply; this finding is reported only",
-		nothingToApplyNote(Finding{Writes: []Write{{Scope: ScopePerSlugUser, Text: "Do it."}}}, ApplyOptions{}))
+	require.Equal(
+		t,
+		"nothing to apply; this finding is reported only",
+		nothingToApplyNote(
+			analyser.Finding{Writes: []analyser.Write{{Scope: analyser.ScopePerSlugUser, Text: "Do it."}}},
+			ApplyOptions{},
+		),
+	)
 
-	finding := Finding{Writes: []Write{
-		{Scope: ScopePerSlugUser, Text: "The secret's own text.", Action: &SecretWrite{EnvVar: "KEY"}},
-		{Scope: ScopePerSlugUser, Text: ""},
-		{Scope: ScopePerSlugUser, Text: "Replace the inline value."},
+	finding := analyser.Finding{Writes: []analyser.Write{
+		{
+			Scope:  analyser.ScopePerSlugUser,
+			Text:   "The secret's own text.",
+			Action: &analyser.SecretWrite{EnvVar: "KEY"},
+		},
+		{Scope: analyser.ScopePerSlugUser, Text: ""},
+		{Scope: analyser.ScopePerSlugUser, Text: "Replace the inline value."},
 	}}
 
 	require.Equal(t, "nothing to apply; your secret declaration already matches. Replace the inline value.",
@@ -4227,14 +4334,17 @@ func TestNothingToApplyNoteNamesOnlyTheUsersSteps(t *testing.T) {
 // TestIsLearnedAdditionCoversOnlyPerSlugAdditions pins that a removal and a
 // write outside the per-slug scope are not decided as learned bindings.
 func TestIsLearnedAdditionCoversOnlyPerSlugAdditions(t *testing.T) {
-	added := Write{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "KEY"}}
-	require.True(t, isLearnedAddition(Finding{Writes: []Write{added}}, plannedWrite{write: added}))
+	added := analyser.Write{Scope: analyser.ScopePerSlugUser, Action: &analyser.SecretWrite{EnvVar: "KEY"}}
+	require.True(t, isLearnedAddition(analyser.Finding{Writes: []analyser.Write{added}}, plannedWrite{write: added}))
 
-	for _, write := range []Write{
-		{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "KEY"}},
-		{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "KEY", Remove: true}},
+	for _, write := range []analyser.Write{
+		{Scope: analyser.ScopeProject, Action: &analyser.SecretWrite{EnvVar: "KEY"}},
+		{Scope: analyser.ScopePerSlugUser, Action: &analyser.SecretWrite{EnvVar: "KEY", Remove: true}},
 	} {
-		require.False(t, isLearnedAddition(Finding{Writes: []Write{write}}, plannedWrite{write: write}))
+		require.False(
+			t,
+			isLearnedAddition(analyser.Finding{Writes: []analyser.Write{write}}, plannedWrite{write: write}),
+		)
 	}
 }
 
@@ -4242,14 +4352,14 @@ func TestIsLearnedAdditionCoversOnlyPerSlugAdditions(t *testing.T) {
 // project-scope removal of the same name makes a move: a non-secret project
 // write, a project addition, and a per-slug removal do not.
 func TestRewritesAnExistingSecretNeedsAProjectRemovalOfTheName(t *testing.T) {
-	added := Write{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "KEY"}}
+	added := analyser.Write{Scope: analyser.ScopePerSlugUser, Action: &analyser.SecretWrite{EnvVar: "KEY"}}
 	plan := plannedWrite{write: added, dir: "/slug"}
-	for _, other := range []Write{
-		{Scope: ScopeProject, Text: "A project step."},
-		{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "KEY"}},
-		{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "KEY", Remove: true}},
+	for _, other := range []analyser.Write{
+		{Scope: analyser.ScopeProject, Text: "A project step."},
+		{Scope: analyser.ScopeProject, Action: &analyser.SecretWrite{EnvVar: "KEY"}},
+		{Scope: analyser.ScopePerSlugUser, Action: &analyser.SecretWrite{EnvVar: "KEY", Remove: true}},
 	} {
-		finding := Finding{Kind: KindConfig, Writes: []Write{other, added}}
+		finding := analyser.Finding{Kind: analyser.KindConfig, Writes: []analyser.Write{other, added}}
 
 		require.False(t, rewritesAnExistingSecret(finding, plan))
 	}
@@ -4266,19 +4376,22 @@ func TestSkipStatedElsewhere(t *testing.T) {
 // TestApplyPromptRendersTheAddedAllowListNotARemoval: the destination lines
 // come from the write that adds to the allow list, not from one removing it.
 func TestApplyPromptRendersTheAddedAllowListNotARemoval(t *testing.T) {
-	finding := Finding{
-		Kind: KindObservation,
-		Evidence: Evidence{
+	finding := analyser.Finding{
+		Kind: analyser.KindObservation,
+		Evidence: analyser.Evidence{
 			Summary:      "lock egress",
 			Destinations: []string{"api.example"},
-			Channel:      evidenceChannelProxy,
+			Channel:      analyser.EvidenceChannelProxy,
 		},
-		Writes: []Write{
-			{Scope: ScopeProject, Action: &ConfigKeyWrite{Key: egressAllowKey, Remove: true}},
+		Writes: []analyser.Write{
 			{
-				Scope: ScopePerSlugUser,
-				Action: &ConfigKeyWrite{
-					Key:        egressAllowKey,
+				Scope:  analyser.ScopeProject,
+				Action: &analyser.ConfigKeyWrite{Key: analyser.EgressAllowKey, Remove: true},
+			},
+			{
+				Scope: analyser.ScopePerSlugUser,
+				Action: &analyser.ConfigKeyWrite{
+					Key:        analyser.EgressAllowKey,
 					Value:      []string{"api.example", "login.example"},
 					LoginHosts: []string{"login.example"},
 				},
@@ -4358,22 +4471,22 @@ func TestLockApplyDestinationLocksForAPerSlugWrite(t *testing.T) {
 
 	for _, tc := range []struct {
 		name  string
-		write Write
+		write analyser.Write
 		slug  string
 		want  bool
 	}{
-		{name: "per-slug secret", write: Write{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "KEY"}}, slug: testSlug, want: true},
-		{name: "per-slug config key", write: Write{Scope: ScopePerSlugUser, Action: &ConfigKeyWrite{Key: "network.profile"}}, slug: testSlug, want: true},
-		{name: "per-slug managed config", write: Write{Scope: ScopePerSlugUser, Action: &ManagedConfigWrite{Name: "opencode.jsonc"}}, slug: testSlug, want: true},
-		{name: "per-slug file mode", write: Write{Scope: ScopePerSlugUser, Action: &FileModeWrite{Mode: 0o600}}, slug: testSlug, want: true},
-		{name: "project secret", write: Write{Scope: ScopeProject, Action: &SecretWrite{EnvVar: "KEY"}}, slug: testSlug, want: false},
-		{name: "per-slug text only", write: Write{Scope: ScopePerSlugUser, Text: "Do it."}, slug: testSlug, want: false},
-		{name: "no slug", write: Write{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "KEY"}}, slug: "", want: false},
+		{name: "per-slug secret", write: analyser.Write{Scope: analyser.ScopePerSlugUser, Action: &analyser.SecretWrite{EnvVar: "KEY"}}, slug: testSlug, want: true},
+		{name: "per-slug config key", write: analyser.Write{Scope: analyser.ScopePerSlugUser, Action: &analyser.ConfigKeyWrite{Key: "network.profile"}}, slug: testSlug, want: true},
+		{name: "per-slug managed config", write: analyser.Write{Scope: analyser.ScopePerSlugUser, Action: &analyser.ManagedConfigWrite{Name: "opencode.jsonc"}}, slug: testSlug, want: true},
+		{name: "per-slug file mode", write: analyser.Write{Scope: analyser.ScopePerSlugUser, Action: &analyser.FileModeWrite{Mode: 0o600}}, slug: testSlug, want: true},
+		{name: "project secret", write: analyser.Write{Scope: analyser.ScopeProject, Action: &analyser.SecretWrite{EnvVar: "KEY"}}, slug: testSlug, want: false},
+		{name: "per-slug text only", write: analyser.Write{Scope: analyser.ScopePerSlugUser, Text: "Do it."}, slug: testSlug, want: false},
+		{name: "no slug", write: analyser.Write{Scope: analyser.ScopePerSlugUser, Action: &analyser.SecretWrite{EnvVar: "KEY"}}, slug: "", want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called = false
 			release, err := lockApplyDestination(
-				Finding{Writes: []Write{tc.write}},
+				analyser.Finding{Writes: []analyser.Write{tc.write}},
 				ApplyOptions{Paths: cp, Slug: tc.slug},
 			)
 			require.NoError(t, err)
@@ -4395,7 +4508,9 @@ func TestLockApplyDestinationSaysWhyItWaits(t *testing.T) {
 		return func() {}, nil
 	}
 	t.Cleanup(func() { acquireApplyLock = restore })
-	finding := Finding{Writes: []Write{{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "KEY"}}}}
+	finding := analyser.Finding{
+		Writes: []analyser.Write{{Scope: analyser.ScopePerSlugUser, Action: &analyser.SecretWrite{EnvVar: "KEY"}}},
+	}
 	logger := &termiotest.Mock{}
 
 	release, err := lockApplyDestination(finding, ApplyOptions{Paths: cp, Slug: testSlug, Logger: logger})
@@ -4414,7 +4529,7 @@ func TestLockApplyDestinationSaysWhyItWaits(t *testing.T) {
 
 // referencingFinding is a managed config referencing ANTHROPIC_API_KEY by the
 // given form, as the strict write-back checked it against api.anthropic.com.
-func referencingFinding(form readback.ReferenceForm) Finding {
+func referencingFinding(form readback.ReferenceForm) analyser.Finding {
 	finding := managedConfigFinding("opencode.jsonc",
 		`{"provider":{"anthropic":{"options":{"apiKey":"{env:ANTHROPIC_API_KEY}"}}}}`)
 	managed := finding.Writes[0].ManagedConfig()
@@ -4460,7 +4575,7 @@ func TestApplyRechecksTheBindingOfAReferencedSecret(t *testing.T) {
 			require.NoError(t, envsecret.WriteSecretSpec(cp.UserConfigDir(), "ANTHROPIC_API_KEY", test.spec))
 			ui, _ := interactiveUI()
 
-			results := Apply([]Finding{referencingFinding(test.form)},
+			results := Apply([]analyser.Finding{referencingFinding(test.form)},
 				ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun})
 
 			target := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2", "opencode.jsonc")
@@ -4488,7 +4603,7 @@ func TestApplyRefusesAReferenceWhoseDeclarationChangedDuringThePrompt(t *testing
 		return applyFindingKey, nil
 	}
 
-	results := Apply([]Finding{referencingFinding(readback.ReferenceEnv)},
+	results := Apply([]analyser.Finding{referencingFinding(readback.ReferenceEnv)},
 		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun})
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
@@ -4520,7 +4635,7 @@ func TestApplyChecksAProposedReferenceAgainstTheProposal(t *testing.T) {
 	}
 
 	results := Apply(
-		[]Finding{staticSecretFinding([]string{"api.openai.example"}), finding},
+		[]analyser.Finding{staticSecretFinding([]string{"api.openai.example"}), finding},
 		learnedSecretOptions(cp, ui),
 	)
 
@@ -4555,10 +4670,299 @@ func TestApplyChecksEveryReferenceAfterAProposedOne(t *testing.T) {
 	}
 
 	results := Apply(
-		[]Finding{staticSecretFinding([]string{"api.openai.example"}), finding},
+		[]analyser.Finding{staticSecretFinding([]string{"api.openai.example"}), finding},
 		learnedSecretOptions(cp, ui),
 	)
 
 	require.Equal(t, OutcomeSkipped, results[1].Outcome, "%+v", results[1])
 	require.Contains(t, results[1].Note, "ANTHROPIC_API_KEY")
+}
+
+// TestApplySavesAnExposedCodexKeyAsASecretAndAKeepLoginHomeEntry applies the
+// proposal end to end: the key lands in env.secret.yaml under the placeholder
+// the provisioned store carries, and the per-slug config maps auth.json to the
+// provisioned copy with keep-login, as homeconfig reads it back.
+func TestApplySavesAnExposedCodexKeyAsASecretAndAKeepLoginHomeEntry(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	ui, answered := interactiveUI()
+
+	results := Apply([]analyser.Finding{exposedKeyFindingFor(t, exposedCodexKey)}, ApplyOptions{
+		Paths: cp, Slug: testSlug, Agent: "codex", UI: ui, Mode: options.ModeRun,
+		SecretValue: func(write analyser.SecretWrite) (string, bool) {
+			return exposedCodexKey.Value, write.EnvVar == exposedCodexKey.EnvVar
+		},
+	})
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, results[0].Err)
+	require.Equal(t, 1, *answered, "the secret and the store are accepted together")
+	slugDir := cp.UserSlugConfigDir(testSlug)
+	require.Equal(t, []string{slugDir, slugDir}, results[0].WroteDirs)
+	info, statErr := os.Stat(filepath.Join(slugDir, "home", "codex-auth.json"))
+	require.NoError(t, statErr)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the provisioned store is private")
+	specs := envsecret.ParseSecretSpecYAML(filepath.Join(slugDir, "env.secret.yaml"), &termiotest.Mock{})
+	require.Equal(t, "sk-proj-real", specs["OPENAI_API_KEY"].Value)
+	require.Equal(t, "${OPENAI_API_KEY}", specs["OPENAI_API_KEY"].Placeholder)
+	require.Equal(t, []string{"api.openai.com"}, specs["OPENAI_API_KEY"].Hosts)
+
+	files, missing, _, err := homeconfig.BuildHomeFilesWithModes([]string{slugDir}, "/home/dev", nil)
+	require.NoError(t, err)
+	require.Empty(t, missing)
+	provisioned := files["/home/dev/.codex/auth.json"]
+	require.JSONEq(t, provisionedCodexStore, string(provisioned.Data))
+	require.True(t, provisioned.KeepLogin)
+}
+
+func TestApplyRefusesAProjectScopeHomeFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui, _ := interactiveUI()
+	//exhaustruct:ignore // only the scope and the home file matter
+	finding := analyser.Finding{Writes: []analyser.Write{{
+		Scope:  analyser.ScopeProject,
+		Action: &analyser.HomeFileWrite{Target: ".codex/auth.json", Name: "codex-auth.json", Content: []byte("{}")},
+	}}}
+
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
+		Paths: configpaths.Get(), Slug: testSlug, CheckoutSlug: "checkout", UI: ui, Mode: options.ModeRun,
+	})
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome)
+	require.Contains(t, results[0].Note, "per-slug user scope")
+}
+
+func TestApplyRefusesAnUneditableHomeConfigBeforeWriting(t *testing.T) {
+	for _, entry := range []struct {
+		name, config string
+	}{
+		{"config.json", `{}`},
+		{"config.jsonc", `{/* config */}`},
+		{"config.json5", `{}`},
+		{"config.yaml", "home: [\n"},
+		{"config.yml", "- not a mapping\n"},
+		{"config.yaml", "home: scalar\n"},
+	} {
+		t.Run(entry.name+entry.config, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			dir := paths.UserSlugConfigDir(testSlug)
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			path := filepath.Join(dir, entry.name)
+			require.NoError(t, os.WriteFile(path, []byte(entry.config), 0o600))
+			ui, _ := interactiveUI()
+			results := Apply([]analyser.Finding{exposedKeyFindingFor(t, exposedCodexKey)}, ApplyOptions{
+				Paths: paths, Slug: testSlug, Agent: "codex", UI: ui, Mode: options.ModeRun,
+				SecretValue: func(analyser.SecretWrite) (string, bool) { return exposedCodexKey.Value, true },
+			})
+			require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+			content, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, entry.config, string(content))
+			require.NoFileExists(t, filepath.Join(dir, "env.secret.yaml"))
+			require.NoDirExists(t, filepath.Join(dir, "home"))
+		})
+	}
+}
+
+func TestApplyRefusesAnExistingHomeTargetBeforeWriting(t *testing.T) {
+	for _, project := range []bool{false, true} {
+		t.Run(map[bool]string{false: "per-slug", true: "project"}[project], func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			paths := configpaths.Get()
+			slugDir := paths.UserSlugConfigDir(testSlug)
+			dir := slugDir
+			if project {
+				dir = paths.ProjectConfigDir()
+			}
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			path := filepath.Join(dir, "config.yaml")
+			original := "home:\n  ./.codex/auth.json: mine.json\n"
+			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+			ui, _ := interactiveUI()
+			results := Apply([]analyser.Finding{exposedKeyFindingFor(t, exposedCodexKey)}, ApplyOptions{
+				Paths: paths, Slug: testSlug, Agent: "codex", UI: ui, Mode: options.ModeRun,
+				SecretValue: func(analyser.SecretWrite) (string, bool) { return exposedCodexKey.Value, true },
+			})
+			require.Equal(t, OutcomeSkipped, results[0].Outcome)
+			require.Contains(t, results[0].Note, "already")
+			content, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, original, string(content))
+			require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"))
+			require.NoDirExists(t, filepath.Join(slugDir, "home"))
+		})
+	}
+}
+
+// TestApplyRefusesASourceAnotherMappingProvisions: the home file the finding
+// writes is a source another target already provisions, so replacing it would
+// change what that mapping installs, even if the finding's own mapping is later
+// dropped. The finding is skipped before anything is written, and the existing
+// source keeps its bytes. The mapping may sit in either scope that can address
+// the file, and reach it through a path, a symlink, or a hard link.
+//
+// perSlugSource stands in for the per-slug config dir, which an absolute project
+// source names directly: the two dirs are not siblings.
+func TestApplyRefusesASourceAnotherMappingProvisions(t *testing.T) {
+	const perSlugSource = "<per-slug-config-dir>"
+	for _, entry := range []struct {
+		name    string
+		project bool
+		config  string
+		// link creates the other mapping's source, when it is not the home file
+		// itself; source is the mapping's relative source then, and dangling
+		// leaves the home file absent so the link points at a path not there yet.
+		link     func(t *testing.T, slugDir, source string)
+		source   string
+		dangling bool
+	}{
+		{
+			name:   "a relative source in the per-slug scope",
+			config: "home:\n  .config/codex: home/codex-auth.json\n",
+		},
+		{
+			name:    "the per-slug file from the project scope",
+			project: true,
+			config:  "home:\n  .config/codex: " + perSlugSource + "/home/codex-auth.json\n",
+		},
+		{
+			name:   "a symlinked source pointing at the file",
+			source: "home/other.json",
+			link: func(t *testing.T, slugDir, source string) {
+				require.NoError(t, os.Symlink("codex-auth.json", filepath.Join(slugDir, source)))
+			},
+			config: "home:\n  .config/codex: home/other.json\n",
+		},
+		{
+			name:     "a dangling symlinked source pointing at the file",
+			source:   "home/other.json",
+			dangling: true,
+			link: func(t *testing.T, slugDir, source string) {
+				require.NoError(t, os.Symlink("codex-auth.json", filepath.Join(slugDir, source)))
+			},
+			config: "home:\n  .config/codex: home/other.json\n",
+		},
+		{
+			name:   "a hard link to the file",
+			source: "home/other.json",
+			link: func(t *testing.T, slugDir, source string) {
+				require.NoError(t, os.Link(filepath.Join(slugDir, "home", "codex-auth.json"),
+					filepath.Join(slugDir, source)))
+			},
+			config: "home:\n  .config/codex: home/other.json\n",
+		},
+	} {
+		t.Run(entry.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			slugDir := cp.UserSlugConfigDir(testSlug)
+			homeDir := filepath.Join(slugDir, "home")
+			require.NoError(t, os.MkdirAll(homeDir, 0o700))
+			const existing = `{"provisioned":"by-another-mapping"}`
+			if !entry.dangling {
+				require.NoError(t, os.WriteFile(filepath.Join(homeDir, "codex-auth.json"), []byte(existing), 0o600))
+			}
+			if entry.link != nil {
+				entry.link(t, slugDir, entry.source)
+			}
+			configDir := slugDir
+			if entry.project {
+				configDir = cp.ProjectConfigDir()
+			}
+			config := strings.ReplaceAll(entry.config, perSlugSource, slugDir)
+			require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(config), 0o600))
+			ui, answered := interactiveUI()
+
+			results := Apply([]analyser.Finding{exposedKeyFindingFor(t, exposedCodexKey)}, ApplyOptions{
+				Paths: cp, Slug: testSlug, Agent: "codex", UI: ui, Mode: options.ModeRun,
+				SecretValue: func(analyser.SecretWrite) (string, bool) { return exposedCodexKey.Value, true },
+			})
+
+			require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+			require.Contains(t, results[0].Note, ".config/codex")
+			require.Contains(t, results[0].Note, "home/codex-auth.json")
+			require.Zero(t, *answered, "the finding is refused before its prompt")
+			require.NoFileExists(t, filepath.Join(slugDir, "env.secret.yaml"))
+			if !entry.dangling {
+				content, err := os.ReadFile(filepath.Join(homeDir, "codex-auth.json"))
+				require.NoError(t, err)
+				require.JSONEq(t, existing, string(content), "the source another mapping provisions is left as it is")
+			}
+			after, err := os.ReadFile(filepath.Join(configDir, "config.yaml"))
+			require.NoError(t, err)
+			require.Equal(t, config, string(after), "the other mapping is left as it is")
+		})
+	}
+}
+
+// TestApplyReplacesASourceNoMappingProvisions: a home file in the scope's home
+// directory that no manifest entry resolves to, such as one left behind by a
+// dropped mapping, is the finding's to replace.
+func TestApplyReplacesASourceNoMappingProvisions(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	slugDir := cp.UserSlugConfigDir(testSlug)
+	require.NoError(t, os.MkdirAll(filepath.Join(slugDir, configpaths.HomeFileDirName), 0o700))
+	source := filepath.Join(slugDir, configpaths.HomeFileDirName, "codex-auth.json")
+	require.NoError(t, os.WriteFile(source, []byte(`{"provisioned":"by-another-mapping"}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(slugDir, configpaths.HomeFileDirName, "codex-cli.json"),
+		[]byte(`{"target":"x"}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(slugDir, "config.yaml"),
+		[]byte("home:\n  .config/codex: home/codex-cli.json\n"), 0o600))
+	ui, _ := interactiveUI()
+
+	results := Apply([]analyser.Finding{exposedKeyFindingFor(t, exposedCodexKey)}, ApplyOptions{
+		Paths: cp, Slug: testSlug, Agent: "codex", UI: ui, Mode: options.ModeRun,
+		SecretValue: func(analyser.SecretWrite) (string, bool) { return exposedCodexKey.Value, true },
+	})
+
+	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+	content, err := os.ReadFile(source)
+	require.NoError(t, err)
+	require.JSONEq(t, provisionedCodexStore, string(content))
+}
+
+func TestApplyRefusesAHomeFileNameThatLeavesItsDirectory(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	ui, answered := interactiveUI()
+	//exhaustruct:ignore // only the home file matters
+	finding := analyser.Finding{Writes: []analyser.Write{{
+		Scope:  analyser.ScopePerSlugUser,
+		Action: &analyser.HomeFileWrite{Target: ".codex/auth.json", Name: "../escape.json", Content: []byte("{}")},
+	}}}
+
+	results := Apply([]analyser.Finding{finding}, ApplyOptions{
+		Paths: paths, Slug: testSlug, UI: ui, Mode: options.ModeRun,
+	})
+
+	require.Equal(t, OutcomeSkipped, results[0].Outcome)
+	require.Contains(t, results[0].Note, "not a single file name")
+	require.Contains(t, results[0].Note, "../escape.json")
+	require.Empty(t, results[0].WroteDirs)
+	require.Zero(t, *answered)
+	require.NoFileExists(t, filepath.Join(paths.UserSlugConfigDir(testSlug), "config.yaml"))
+}
+
+func TestApplyFailsAHomeFileItCannotWrite(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	slugDir := cp.UserSlugConfigDir(testSlug)
+	// A file where the home/ directory belongs makes the write fail.
+	require.NoError(t, os.MkdirAll(slugDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(slugDir, "home"), nil, 0o600))
+	ui, _ := interactiveUI()
+	//exhaustruct:ignore // only the home file matters
+	finding := analyser.Finding{Writes: []analyser.Write{{
+		Scope:  analyser.ScopePerSlugUser,
+		Action: &analyser.HomeFileWrite{Target: ".codex/auth.json", Name: "codex-auth.json", Content: []byte("{}")},
+	}}}
+
+	results := Apply(
+		[]analyser.Finding{finding},
+		ApplyOptions{Paths: cp, Slug: testSlug, UI: ui, Mode: options.ModeRun},
+	)
+
+	require.Equal(t, OutcomeFailed, results[0].Outcome)
+	require.Contains(t, results[0].Err, "write home file home/codex-auth.json")
 }

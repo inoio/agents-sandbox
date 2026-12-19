@@ -1,6 +1,6 @@
 ---
-description: 'Contract for the launcher''s package boundaries - `internal/cliout` stays domain-free (generic rendering only) with the sandbox-shaped renderers and report DTOs in `internal/view`, the run orchestration lives in `internal/sandbox/prepare` with the layering `cmd` → `session` → `prepare` → `vm` and no shared mutable stage `State`, the detached-service recipe is a leaf in `internal/sandbox/detached`, and the shared VM Touch keeper is a leaf in `internal/sandbox/keepalive`.'
-read_if: 'Moving a Printer, report-JSON DTO, or renderer between `internal/cliout` and `internal/view`, or run-preparation code between `internal/sandbox/prepare` and `internal/sandbox/vm`; moving the detached-job recipe or its adapters, the guest account constants, or the shared `keepalive` Touch keeper; deciding where new list/inspect/report rendering or run/shell stages belong; or proposing a shared context/`State` object for the stages.'
+description: 'Contract for the launcher''s package boundaries - `internal/cliout` stays domain-free (generic rendering only) with the sandbox-shaped renderers and report DTOs in `internal/view`, the run orchestration lives in `internal/sandbox/prepare` with the layering `cmd` → `session` → `prepare` → `vm` and no shared mutable stage `State`, the detached-service recipe is a leaf in `internal/sandbox/detached`, the shared VM Touch keeper is a leaf in `internal/sandbox/keepalive`, and learn mode splits analysis (`internal/sandbox/analyser`) from apply (`internal/sandbox/learnapply`).'
+read_if: 'Moving a Printer, report-JSON DTO, or renderer between `internal/cliout` and `internal/view`, or run-preparation code between `internal/sandbox/prepare` and `internal/sandbox/vm`; moving the detached-job recipe or its adapters, the guest account constants, or the shared `keepalive` Touch keeper; deciding where new list/inspect/report rendering or run/shell stages belong; proposing a shared context/`State` object for the stages; or deciding whether learn-mode code belongs to `analyser` or `learnapply`.'
 ---
 
 # Package boundaries
@@ -35,3 +35,11 @@ The layering is `cmd` → `session` → `prepare` → `vm`.
 ## Keepalive leaf
 
 `internal/sandbox/keepalive` owns the SDK `Touch` keeper loop (imports only `msb`) that `vm`, `prepare`, and `session` share to hold a project VM against the idle timer; its contract is `specs/vm/startup-keepalive.md`.
+
+## Learn analysis and apply
+
+`internal/sandbox/analyser` derives findings from a session's or the config's facts and writes nothing: the
+finding model, the finders, and the reads they need (`ReadManagedFile`). `internal/sandbox/learnapply` takes
+those findings and owns everything that changes the machine: planning under the slug lock, the prompts and
+consent, the guards, the writes, and the decline memory. `learnapply` imports `analyser`, never the reverse; a
+test that drives a finding through `Apply` lives in `learnapply`.

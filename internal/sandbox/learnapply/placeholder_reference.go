@@ -1,4 +1,4 @@
-package analyser
+package learnapply
 
 import (
 	"errors"
@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configread"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
+	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -32,8 +33,8 @@ var referencesPlaceholder = placeholderReferences
 // check sees only the env-var name, so it does not cover this. A write that
 // leaves the placeholder at the env-var default introduces no token and is
 // exempt; so is a project move, which movesProjectEntry recognises.
-func refuseActivatedPlaceholder(write Write, opts ApplyOptions) *refusal {
-	if write.Secret() == nil || write.Scope != ScopePerSlugUser {
+func refuseActivatedPlaceholder(write analyser.Write, opts ApplyOptions) *refusal {
+	if write.Secret() == nil || write.Scope != analyser.ScopePerSlugUser {
 		return nil
 	}
 	envVar, token := write.Secret().EnvVar, write.Secret().Target
@@ -69,10 +70,10 @@ func refuseActivatedPlaceholder(write Write, opts ApplyOptions) *refusal {
 // this checkout: a reference to the project entry's placeholder already
 // substitutes the same value on the same hosts, and after the move it resolves
 // against the per-slug copy instead.
-func movesProjectEntry(finding Finding, envVar string) bool {
-	return slices.ContainsFunc(finding.Writes, func(write Write) bool {
+func movesProjectEntry(finding analyser.Finding, envVar string) bool {
+	return slices.ContainsFunc(finding.Writes, func(write analyser.Write) bool {
 		secret := write.Secret()
-		return write.Scope == ScopeProject && secret != nil && secret.Remove && secret.EnvVar == envVar
+		return write.Scope == analyser.ScopeProject && secret != nil && secret.Remove && secret.EnvVar == envVar
 	})
 }
 

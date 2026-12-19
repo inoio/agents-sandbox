@@ -1,4 +1,4 @@
-package analyser
+package learnapply
 
 import (
 	"errors"
@@ -10,27 +10,28 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
 func TestRefuseActivatedPlaceholder(t *testing.T) {
-	secretWrite := func(scope Scope, target string) Write {
+	secretWrite := func(scope analyser.Scope, target string) analyser.Write {
 		//exhaustruct:ignore // the guard reads the scope, env var, and target
-		return Write{Scope: scope, Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Target: target}}
+		return analyser.Write{Scope: scope, Action: &analyser.SecretWrite{EnvVar: "OPENAI_API_KEY", Target: target}}
 	}
 	for name, tc := range map[string]struct {
-		write   Write
+		write   analyser.Write
 		refused bool
 		snippet string
 	}{
-		"a referenced custom token": {write: secretWrite(ScopePerSlugUser, "msb-custom"), refused: true},
+		"a referenced custom token": {write: secretWrite(analyser.ScopePerSlugUser, "msb-custom"), refused: true},
 		"the referenced default token": {
-			write: secretWrite(ScopePerSlugUser, "${OPENAI_API_KEY}"), snippet: `{"key":"${OPENAI_API_KEY}"}`,
+			write: secretWrite(analyser.ScopePerSlugUser, "${OPENAI_API_KEY}"), snippet: `{"key":"${OPENAI_API_KEY}"}`,
 		},
-		"no token":                     {write: secretWrite(ScopePerSlugUser, "")},
-		"a project-scope write":        {write: secretWrite(ScopeProject, "msb-custom")},
-		"a write that is not secret":   {write: Write{Scope: ScopePerSlugUser}}, //exhaustruct:ignore // no action
-		"an unreferenced custom token": {write: secretWrite(ScopePerSlugUser, "msb-other")},
+		"no token":                     {write: secretWrite(analyser.ScopePerSlugUser, "")},
+		"a project-scope write":        {write: secretWrite(analyser.ScopeProject, "msb-custom")},
+		"a write that is not secret":   {write: analyser.Write{Scope: analyser.ScopePerSlugUser}}, //exhaustruct:ignore // no action
+		"an unreferenced custom token": {write: secretWrite(analyser.ScopePerSlugUser, "msb-other")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
@@ -65,7 +66,10 @@ func TestRefuseActivatedPlaceholderRefusesWhenTheConfigsCannotBeRead(t *testing.
 	t.Cleanup(func() { referencesPlaceholder = restore })
 	ui, _ := interactiveUI()
 	//exhaustruct:ignore // the guard reads the scope, env var, and target
-	write := Write{Scope: ScopePerSlugUser, Action: &SecretWrite{EnvVar: "OPENAI_API_KEY", Target: "msb-custom"}}
+	write := analyser.Write{
+		Scope:  analyser.ScopePerSlugUser,
+		Action: &analyser.SecretWrite{EnvVar: "OPENAI_API_KEY", Target: "msb-custom"},
+	}
 
 	refused := refuseActivatedPlaceholder(write, ApplyOptions{Paths: configpaths.Get(), Slug: testSlug, UI: ui})
 
@@ -80,11 +84,11 @@ func TestMovesProjectEntry(t *testing.T) {
 	notARemoval := projectMoveFinding()
 	notARemoval.Writes[0].Secret().Remove = false
 	perSlugRemoval := projectMoveFinding()
-	perSlugRemoval.Writes[0].Scope = ScopePerSlugUser
+	perSlugRemoval.Writes[0].Scope = analyser.ScopePerSlugUser
 	notASecret := projectMoveFinding()
 	notASecret.Writes[0].Action = nil
 	for name, tc := range map[string]struct {
-		finding Finding
+		finding analyser.Finding
 		envVar  string
 		moves   bool
 	}{

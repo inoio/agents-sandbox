@@ -18,9 +18,13 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ## `internal/sandbox` Index
 
-### `analyser/` — The learn-mode findings engine
+### `analyser/` — The learn-mode findings engine (analysis)
 
-- `finding.go` (the finding model: `Scope`/`Kind`/`Evidence`/`Write`/`SecretWrite`/`Finding`/`Outcome`/`ApplyResult`, the evidence hash), `observation.go` (`SessionFacts` and `ObservationFindings`: the observation finder, the network diff that never widens, and the env-var-keyed secret attribution), `managed_config.go` (`ManagedConfigFacts`/`ManagedConfigFindings`: the agent-config write-back finder — one finding per changed, non-credential agent config file, sanitized of static secret values), `apply.go` (`Apply`, the interactive per-finding applier: the decline memory, the shadowing skip, YAML-only config writes, the project trust-gate approval, the `AcceptAll` top-level accept-all) — the findings engine of `specs/onboarding/learn-mode/findings-and-apply.md`, wired by `learn`'s `run --learn` and `config learn`.
+- `finding.go` (the finding model: `Scope`/`Kind`/`Evidence`/`Write`/`SecretWrite`/`Finding`, the evidence hash), `observation.go` (`SessionFacts` and `ObservationFindings`: the observation finder, the network diff that never widens, and the env-var-keyed secret attribution), `config.go` (`ConfigFindings`, the `config harden` audit), `managed_config.go`/`managed_config_strict.go` (`ManagedConfigFacts`/`ManagedConfigFindings`: the agent-config write-back finder — one finding per changed, non-credential agent config file, sanitized of static secret values), `exposed_key.go`, `learned_key_scope.go` — derives findings only and writes nothing; `learnapply` applies them (`specs/onboarding/learn-mode/findings-and-apply.md`).
+
+### `learnapply/` — The learn-mode applier
+
+- `apply.go` (`Apply`/`ApplyOptions`, the interactive per-finding applier: planning under the slug lock, the decline memory, the shadowing skip, YAML-only config writes, the project trust-gate approval, the `AcceptAll` top-level accept-all), `result.go` (`Outcome`/`ApplyResult`), `placeholder_reference.go` (the activation guard), `added_entries.go` (allow-list additions resolved at plan time), `declines.go` (the decline memory in `state.RootState`) — the apply half of `specs/onboarding/learn-mode/findings-and-apply.md`, wired by `learn`'s `run --learn` and `config learn` and by `config harden`.
 
 ### `autogrow/` — Mid-session memory auto-grow policy and supervisor
 
@@ -77,7 +81,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `learn/` — Learn-mode invocation (`run --learn`, `config learn`, the after-run)
 
-- `run.go` (`Begin`/`Passive`/`Overlay`/`Stop`/`CaptureBaseline`: start the channel before prepare, apply its overlay, take the baseline manifest and record the session in `state.HomeState`), `analyse.go` (`Analysis`/`Findings`/`SecretValue`/`Analyse`/`Summary`: read the home back, derive the findings, apply), `prompt.go` (`Finish`/`FinishInput`, the Review and save / Save all / Not now exit prompt, the summary renderer), `prune.go` (`PruneArtefacts`, the 30-day artefact sweep at startup), `owner.go` (the `learn-owner.lock` flock every actor on a session holds: `ClaimSession`, `ErrSessionOwned`), `unfinished.go` (`OfferUnfinished`: the next-run offer to continue a session a crashed launcher left, `DiscardSession`, the `ReviewCommand`/`RelearnCommand` hints) — the invocation wiring `analyser`/`channel`/`readback` into the run lifecycle (`specs/onboarding/learn-mode/findings-and-apply.md` §After-run ownership).
+- `run.go` (`Begin`/`Passive`/`Overlay`/`Stop`/`CaptureBaseline`: start the channel before prepare, apply its overlay, take the baseline manifest and record the session in `state.HomeState`), `analyse.go` (`Analysis`/`Findings`/`SecretValue`/`Analyse`/`Summary`: read the home back, derive the findings, apply), `prompt.go` (`Finish`/`FinishInput`, the Review and save / Save all / Not now exit prompt, the summary renderer), `prune.go` (`PruneArtefacts`, the 30-day artefact sweep at startup), `owner.go` (the `learn-owner.lock` flock every actor on a session holds: `ClaimSession`, `ErrSessionOwned`), `unfinished.go` (`OfferUnfinished`: the next-run offer to continue a session a crashed launcher left, `DiscardSession`, the `ReviewCommand`/`RelearnCommand` hints) — the invocation wiring `analyser`/`learnapply`/`channel`/`readback` into the run lifecycle (`specs/onboarding/learn-mode/findings-and-apply.md` §After-run ownership).
 - `run_test.go`, `analyse_test.go`, `prompt_test.go`, `prune_test.go`, `owner_test.go`, `unfinished_test.go`, `main_test.go` — unit tests.
 
 ### `lifecycle/` — Run lifecycle vocabulary and trace

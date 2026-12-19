@@ -9,3 +9,5 @@ import (
 func TestMain(m *testing.M) {
 	mocks.InitFailFastMocks(m)
 }
+
+const testSlug = "widget-abc"

@@ -176,38 +176,6 @@ func TestStrictWriteBackRefusesAPerSlugConfigItCannotUpdate(t *testing.T) {
 	require.Contains(t, ui.WarnCalls[0], "is not a JSON object")
 }
 
-// TestStrictWriteBackFailsOnAPerSlugConfigItCannotRead pins that a per-slug
-// managed config the analysis cannot read is an error, which keeps a replayed
-// session for a retry, rather than a refusal.
-func TestStrictWriteBackFailsOnAPerSlugConfigItCannotRead(t *testing.T) {
-	for name, tc := range map[string]struct {
-		block func(t *testing.T, path string)
-		cause error
-	}{
-		"a symlink loop": {cause: syscall.ELOOP, block: func(t *testing.T, path string) {
-			t.Helper()
-			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-			require.NoError(t, os.Symlink("opencode.jsonc", path))
-		}},
-		"a read that fails": {cause: errManagedContentRead, block: func(t *testing.T, path string) {
-			t.Helper()
-			writeAt(`{}`)(t, path)
-			failManagedContentReads(t)
-		}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			facts, _ := strictFacts(t, `{}`, `{"compaction":{"buffer":"2%"}}`)
-			tc.block(t, filepath.Join(perSlugAgentDir(facts.Paths), "opencode.jsonc"))
-
-			findings, err := ManagedConfigFindings(facts)
-
-			require.ErrorContains(t, err, "read the managed agent config")
-			require.ErrorIs(t, err, tc.cause)
-			require.Empty(t, findings)
-		})
-	}
-}
-
 // errManagedContentRead is the read failure failManagedContentReads injects.
 var errManagedContentRead = errors.New("read fault")
 
@@ -623,7 +591,7 @@ func TestStrictWriteBackRecordsTheFileItPatched(t *testing.T) {
 	require.Len(t, newFile, 1)
 	require.Equal(t, ManagedConfigAbsent, newFile[0].Writes[0].ManagedConfig().Replaces)
 	require.Len(t, patched, 1)
-	require.Equal(t, managedConfigDigest([]byte(existing)), patched[0].Writes[0].ManagedConfig().Replaces)
+	require.Equal(t, ManagedConfigDigest([]byte(existing)), patched[0].Writes[0].ManagedConfig().Replaces)
 }
 
 func TestStrictWriteBackReplacesAPerSlugValueTheSessionChanged(t *testing.T) {
@@ -974,4 +942,49 @@ func TestStrictWriteBackSeesTheSpellingASnippetOverTheReadCapSets(t *testing.T) 
 	require.Empty(t, managedConfigFindings(t, facts))
 	require.Len(t, ui.WarnCalls, 1)
 	require.Contains(t, ui.WarnCalls[0], "which another config snippet of the agent still sets")
+}
+
+// TestStrictWriteBackFailsOnAPerSlugConfigItCannotRead pins that a per-slug
+// managed config the analysis cannot read is an error, which keeps a replayed
+// session for a retry, rather than a refusal.
+func TestStrictWriteBackFailsOnAPerSlugConfigItCannotRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		block func(t *testing.T, path string)
+		cause error
+	}{
+		"a symlink loop": {cause: syscall.ELOOP, block: func(t *testing.T, path string) {
+			t.Helper()
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			require.NoError(t, os.Symlink("opencode.jsonc", path))
+		}},
+		"a read that fails": {cause: errManagedContentRead, block: func(t *testing.T, path string) {
+			t.Helper()
+			writeAt(`{}`)(t, path)
+			failManagedContentReads(t)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, _ := strictFacts(t, `{}`, `{"compaction":{"buffer":"2%"}}`)
+			tc.block(t, filepath.Join(perSlugAgentDir(facts.Paths), "opencode.jsonc"))
+
+			findings, err := ManagedConfigFindings(facts)
+
+			require.ErrorContains(t, err, "read the managed agent config")
+			require.ErrorIs(t, err, tc.cause)
+			require.Empty(t, findings)
+		})
+	}
+}
+
+// writeAt writes content at the path a test is given, creating its directory.
+func writeAt(content string) func(t *testing.T, path string) {
+	return func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

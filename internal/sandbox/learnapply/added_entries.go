@@ -1,4 +1,4 @@
-package analyser
+package learnapply
 
 import (
 	"errors"
@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
@@ -32,7 +33,7 @@ func configuredConfig(paths configpaths.ConfigPaths, slug string) (*viperconfig.
 // the public profile is selected), since another session may have saved a
 // narrower policy after the analysis; the returned note names a host left out
 // for that reason.
-func resolveAddedEntries(write Write, opts ApplyOptions) (Write, string, error) {
+func resolveAddedEntries(write analyser.Write, opts ApplyOptions) (analyser.Write, string, error) {
 	setting := *write.ConfigKey()
 	agentName, _, ownList := viperconfig.ParseAgentNetworkKey(setting.Key)
 	config, configErr := configuredConfig(opts.Paths, opts.Slug)
@@ -42,7 +43,7 @@ func resolveAddedEntries(write Write, opts ApplyOptions) (Write, string, error) 
 		ownEntries, ownErr = viperconfig.LayerAgentEgressAllow(opts.Paths.UserSlugConfigDir(opts.Slug), agentName)
 	}
 	if err := errors.Join(configErr, ownErr); err != nil {
-		return Write{}, "", err
+		return analyser.Write{}, "", err
 	}
 	current := config.NetworkFor(agentName).Effective()
 	listed := current.EgressAllow
@@ -76,7 +77,7 @@ func resolveAddedEntries(write Write, opts ApplyOptions) (Write, string, error) 
 // findingAsPlanned returns finding with its additive allow-list write as the
 // plan resolved it, so the prompt shows the list that is written and why a
 // login host is left out.
-func findingAsPlanned(finding Finding, plans []plannedWrite) Finding {
+func findingAsPlanned(finding analyser.Finding, plans []plannedWrite) analyser.Finding {
 	finding.Writes = slices.Clone(finding.Writes)
 	for index, write := range finding.Writes {
 		for _, plan := range plans {
@@ -111,7 +112,7 @@ func planAddedEntries(plan plannedWrite, opts ApplyOptions) (plannedWrite, error
 }
 
 // addsEntries reports whether write is an additive allow-list write.
-func addsEntries(write Write) bool {
+func addsEntries(write analyser.Write) bool {
 	setting := write.ConfigKey()
 	return setting != nil && setting.AddEntries != nil
 }
@@ -140,8 +141,9 @@ func withoutEntries(all, listed []string) []string {
 
 // admitsLoginHost reports whether policy lets a login host through.
 func admitsLoginHost(policy network.Policy, host string) bool {
-	if egressEntriesCover(policy.EgressDeny, host) {
+	if analyser.EgressEntriesCover(policy.EgressDeny, host) {
 		return false
 	}
-	return egressEntriesCover(policy.EgressAllow, host) || slices.Contains(policy.Profiles, network.ProfilePublic)
+	return analyser.EgressEntriesCover(policy.EgressAllow, host) ||
+		slices.Contains(policy.Profiles, network.ProfilePublic)
 }

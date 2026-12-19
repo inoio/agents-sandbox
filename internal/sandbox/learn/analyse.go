@@ -9,6 +9,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learnapply"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -21,7 +22,7 @@ import (
 var readBack = readback.Read
 
 // applyFindings applies the derived findings. A seam for the same reason.
-var applyFindings = analyser.Apply
+var applyFindings = learnapply.Apply
 
 // Analysis is everything the after-run needs; the live path and config learn
 // both build it.
@@ -140,7 +141,7 @@ func (a Analysis) holdComparison(ctx context.Context) (func(), error) {
 		return nil, err
 	case err != nil || !maps.Equal(current, a.ManagedBaseline):
 		release()
-		return nil, analyser.ErrComparisonChanged
+		return nil, learnapply.ErrComparisonChanged
 	}
 	return release, nil
 }
@@ -188,7 +189,7 @@ type Summary struct {
 	ServicesReached int
 	KeysUsed        int
 	Denied          []string
-	Results         []analyser.ApplyResult
+	Results         []learnapply.ApplyResult
 	// Undetermined names the read-back sources (ReadBack.Unreadable) whose
 	// credentials and files the session could not determine, so nothing was
 	// learned from them.
@@ -223,7 +224,7 @@ func analyse(
 	}
 
 	//exhaustruct:ignore // a session proposal keeps the placeholder its read-back resolved; it has no source to re-read it from; HoldComparison is set below
-	opts := analyser.ApplyOptions{
+	opts := learnapply.ApplyOptions{
 		Paths:        a.Paths,
 		Slug:         a.Slug,
 		CheckoutSlug: a.CheckoutSlug,
@@ -244,7 +245,7 @@ func analyse(
 
 // summarize counts the services the session reached and the static keys the
 // proposal saved, and carries the denied destinations and every outcome.
-func summarize(a Analysis, results []analyser.ApplyResult) Summary {
+func summarize(a Analysis, results []learnapply.ApplyResult) Summary {
 	services := map[string]bool{}
 	denied := map[string]bool{}
 	for _, destination := range a.Observation.Destinations {
@@ -273,10 +274,10 @@ func summarize(a Analysis, results []analyser.ApplyResult) Summary {
 
 // appliedSecretCount counts the static secret writes the applier actually made,
 // so the summary reports what was saved rather than what was proposed.
-func appliedSecretCount(results []analyser.ApplyResult) int {
+func appliedSecretCount(results []learnapply.ApplyResult) int {
 	count := 0
 	for _, result := range results {
-		if result.Outcome != analyser.OutcomeApplied {
+		if result.Outcome != learnapply.OutcomeApplied {
 			continue
 		}
 		for _, write := range result.Finding.Writes {

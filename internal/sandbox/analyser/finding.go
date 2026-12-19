@@ -68,10 +68,10 @@ type canonicalEvidence struct {
 	Digest string `json:"digest,omitempty"`
 }
 
-// hash returns a stable sha256 hex digest of the evidence alone. It is
+// Hash returns a stable sha256 hex digest of the evidence alone. It is
 // insensitive to the order of the list fields, so two renderings of the same
 // observation key the same decline.
-func (e Evidence) hash() string {
+func (e Evidence) Hash() string {
 	canonical := canonicalEvidence{
 		Summary:      e.Summary,
 		Destinations: sortedCopy(e.Destinations),
@@ -219,9 +219,9 @@ type ManagedConfigWrite struct {
 // did not exist.
 const ManagedConfigAbsent = "absent"
 
-// managedConfigDigest is the ManagedConfigWrite.Replaces of a destination
+// ManagedConfigDigest is the ManagedConfigWrite.Replaces of a destination
 // holding content.
-func managedConfigDigest(content []byte) string {
+func ManagedConfigDigest(content []byte) string {
 	digest := sha256.Sum256(content)
 	return hex.EncodeToString(digest[:])
 }
@@ -295,26 +295,13 @@ type Finding struct {
 // decline recorded against it can be recognized while the evidence holds and
 // re-armed once the evidence changes.
 func (f Finding) withEvidenceHash() Finding {
-	f.EvidenceHash = f.Evidence.hash()
+	f.EvidenceHash = f.Evidence.Hash()
 	return f
 }
 
-// Outcome is what the applier did with a finding.
-type Outcome string
-
-const (
-	OutcomeApplied       Outcome = "applied"
-	OutcomeDeclined      Outcome = "declined"
-	OutcomeSkipped       Outcome = "skipped"
-	OutcomeFailed        Outcome = "failed"
-	OutcomeNotApplicable Outcome = "not-applicable"
-)
-
-// ApplyResult reports one finding's outcome, the config directories it wrote
-// to, and any note explaining a skip or the error that failed it.
-type ApplyResult struct {
-	Finding   Finding
-	Outcome   Outcome
-	WroteDirs []string
-	Note, Err string
+// RendersTextOnly reports whether a write is declarative: it has no action, or
+// only a reference step, so it makes no machine change and only its Text is
+// meaningful.
+func (write Write) RendersTextOnly() bool {
+	return write.Action == nil || !write.Action.changesMachine()
 }

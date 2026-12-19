@@ -67,7 +67,7 @@ func TestAHomeKeyUsedAtOneHostBecomesASecretScopedThere(t *testing.T) {
 		anotherSecret, noHost, realUse("OpenRouter.ai", "authorization"), realUse("openrouter.ai", "authorization"))
 
 	require.True(t, finding.AlwaysAsk, "Save all does not accept a learned scope")
-	require.Equal(t, evidenceChannelProxy, finding.Evidence.Channel)
+	require.Equal(t, EvidenceChannelProxy, finding.Evidence.Channel)
 	require.Equal(t, []string{"openrouter.ai"}, finding.Evidence.Destinations)
 	require.Contains(t, finding.Evidence.Summary, "openrouter.ai")
 	require.Contains(t, finding.Evidence.Summary, "authorization")
@@ -245,7 +245,7 @@ func requireReportOnly(t *testing.T, finding Finding) {
 	t.Helper()
 	require.False(t, finding.AlwaysAsk)
 	for _, write := range finding.Writes {
-		require.True(t, writeOnlyRendersText(write), "a report-only finding writes nothing: %+v", write)
+		require.True(t, write.RendersTextOnly(), "a report-only finding writes nothing: %+v", write)
 	}
 }
 

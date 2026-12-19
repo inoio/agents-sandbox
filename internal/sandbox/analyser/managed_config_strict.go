@@ -534,7 +534,7 @@ func (f ManagedConfigFacts) perSlugConfig(file string) (*configdecode.TransferDo
 		return &configdecode.TransferDocument{Format: configdecode.FormatJSON, Root: newTransferObject()},
 			ManagedConfigAbsent, true, nil
 	}
-	content, _, err := readManagedFile(file)
+	content, _, err := ReadManagedFile(file)
 	if err != nil {
 		return nil, "", false, fmt.Errorf("read the managed agent config %s: %w", file, err)
 	}
@@ -545,7 +545,7 @@ func (f ManagedConfigFacts) perSlugConfig(file string) (*configdecode.TransferDo
 			"write-back can update.", file, readback.MaxHashedBytes)
 		return nil, "", false, nil
 	}
-	return document, managedConfigDigest(content), true, nil
+	return document, ManagedConfigDigest(content), true, nil
 }
 
 // jsonObjectWithinCap parses content as a JSON object within the cap the
