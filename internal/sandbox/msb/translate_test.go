@@ -234,12 +234,13 @@ func TestExecOptionsProjectRequest(t *testing.T) {
 	}
 
 	request := ExecRequest{
-		User:      "dev",
-		Cwd:       "/workspace",
-		Env:       map[string]string{"FOO": "bar"},
-		TTY:       true,
-		Timeout:   3 * time.Second,
-		StdinPipe: true,
+		User:       "dev",
+		Cwd:        "/workspace",
+		Env:        map[string]string{"FOO": "bar"},
+		TTY:        true,
+		Timeout:    3 * time.Second,
+		StdinPipe:  true,
+		StdinBytes: []byte("payload"),
 	}
 	var cfg msbSdk.ExecConfig
 	for _, opt := range execOptions(request) {
@@ -261,13 +262,27 @@ func TestExecOptionsProjectRequest(t *testing.T) {
 	if cfg.Timeout != 3*time.Second {
 		t.Errorf("Timeout = %v, want 3s", cfg.Timeout)
 	}
-	if !cfg.StdinPipe {
-		t.Error("StdinPipe = false, want true")
+	if cfg.StdinPipe {
+		t.Error("StdinPipe = true, want false when StdinBytes is provided")
+	}
+	if string(cfg.StdinBytes) != "payload" {
+		t.Errorf("StdinBytes = %q, want payload", cfg.StdinBytes)
+	}
+
+	var pipeCfg msbSdk.ExecConfig
+	for _, opt := range execOptions(ExecRequest{StdinPipe: true}) {
+		opt(&pipeCfg)
+	}
+	if !pipeCfg.StdinPipe || pipeCfg.StdinBytes != nil {
+		t.Errorf("StdinPipe-only request = pipe %v bytes %q, want pipe true and no bytes",
+			pipeCfg.StdinPipe, pipeCfg.StdinBytes)
 	}
 }
 
 func TestExecOptionsOmitSDKDefaults(t *testing.T) {
-	opts := execOptions(ExecRequest{User: "", Cwd: "", Env: nil, TTY: false, Timeout: 0, StdinPipe: false})
+	opts := execOptions(ExecRequest{
+		User: "", Cwd: "", Env: nil, TTY: false, Timeout: 0, StdinPipe: false, StdinBytes: nil,
+	})
 	if len(opts) != 0 {
 		t.Fatalf("default-valued request produced %d options, want 0", len(opts))
 	}

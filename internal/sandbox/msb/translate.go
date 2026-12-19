@@ -19,12 +19,13 @@ import (
 //nolint:goconst // The repeated strings are SDK field names the registers pin verbatim, not extractable constants.
 var (
 	execProjected = map[string]struct{}{
-		"Cwd":       {},
-		"Timeout":   {},
-		"StdinPipe": {},
-		"TTY":       {},
-		"User":      {},
-		"Env":       {},
+		"Cwd":        {},
+		"Timeout":    {},
+		"StdinPipe":  {},
+		"StdinBytes": {},
+		"TTY":        {},
+		"User":       {},
+		"Env":        {},
 	}
 
 	attachProjected = map[string]struct{}{
@@ -51,8 +52,7 @@ var (
 	// execNotModeled names msbSdk.ExecConfig fields the launcher deliberately
 	// drops.
 	execNotModeled = map[string]string{
-		"StdinBytes": "the launcher streams stdin through a pipe rather than supplying fixed bytes",
-		"Rlimits":    "the launcher sets no per-command resource limits",
+		"Rlimits": "the launcher sets no per-command resource limits",
 	}
 
 	// attachNotModeled names msbSdk.AttachConfig fields the launcher
@@ -375,6 +375,9 @@ func execOptions(r ExecRequest) []msbSdk.ExecOption {
 	}
 	if r.StdinPipe {
 		opts = append(opts, msbSdk.WithExecStdinPipe())
+	}
+	if r.StdinBytes != nil {
+		opts = append(opts, msbSdk.WithExecStdinBytes(r.StdinBytes))
 	}
 	return opts
 }

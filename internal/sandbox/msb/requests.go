@@ -4,19 +4,22 @@ import (
 	"time"
 )
 
-// ExecRequest projects msbSdk.ExecConfig (Cwd, Timeout, StdinPipe, TTY, User,
-// Env), the configuration of a single exec or shell call. The launcher sets
-// only User on most call sites today, but the projection carries the full set
-// so the seam never leaks the SDK exec type.
+// ExecRequest projects msbSdk.ExecConfig (Cwd, Timeout, StdinPipe, StdinBytes,
+// TTY, User, Env), the configuration of a single exec or shell call. The
+// launcher sets only User on most call sites today, but the projection carries
+// the full set so the seam never leaks the SDK exec type. StdinPipe and
+// StdinBytes are mutually exclusive; when StdinBytes is non-nil it is projected
+// last so fixed bytes win and StdinPipe stays false.
 //
 //exhaustruct:ignore
 type ExecRequest struct {
-	Env       map[string]string
-	User      string
-	Cwd       string
-	Timeout   time.Duration
-	TTY       bool
-	StdinPipe bool
+	Env        map[string]string
+	User       string
+	Cwd        string
+	Timeout    time.Duration
+	TTY        bool
+	StdinPipe  bool
+	StdinBytes []byte
 }
 
 // AttachRequest projects msbSdk.AttachConfig (Cwd, User, Env, DetachKeys), the
