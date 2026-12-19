@@ -13,6 +13,12 @@ API change: literal secrets are now staged into a host secret store that default
 keyring fails sandbox creation. That will bite the headless `msb` journeys suite and any keyring-less Linux host unless
 the upgrade also selects `MSB_SECRET_STORE=file`.
 
+**Post-review update (2026-12-19):** the pin has moved to 0.8.7. Upstream 0.8.6/0.8.7 close the #2314, #2319, and
+#2320 issues listed below (#2340, #2323, #2344), add Go-host SIGPIPE/SIGWINCH/SIGCHLD fixes, and bring dangling-only
+image pruning, sandbox-wide secret passthrough, richer filesystem metadata, metrics sampling controls, and host
+secret-store administration. The launcher classifies the new fields it does not model in
+`internal/sandbox/msb/translate.go`; open feature follow-ups are #1253-#1257.
+
 ## What v0.8.5 is
 
 [v0.8.5](https://github.com/superradcompany/microsandbox/releases/tag/v0.8.5) was released 2026-12-11 from commit
