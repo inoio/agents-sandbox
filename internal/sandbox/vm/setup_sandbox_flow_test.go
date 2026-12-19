@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/agent/agenttest"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
@@ -62,7 +63,7 @@ func TestSetUpSandboxUsesTheThreadedResolvedAgent(t *testing.T) {
 func TestSetUpSandboxContinuesWhenProvisioningFails(t *testing.T) {
 	seams := options.Seams{
 		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
-			if isOpencodeHealthRequest(t, req) {
+			if agenttest.IsOpencode2DaemonHealthRequest(req) {
 				return `{"healthy":true,"version":"test"}`, 0, nil
 			}
 			return "", 0, nil
@@ -353,7 +354,7 @@ func TestSetUpSandboxStartsDaemonInsteadOfRestartingOnStartedVM(t *testing.T) {
 	probes := 0
 	seams := options.Seams{
 		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
-			if !isOpencodeHealthRequest(t, req) {
+			if !agenttest.IsOpencode2DaemonHealthRequest(req) {
 				return "", 0, nil
 			}
 			probes++
@@ -503,7 +504,7 @@ func TestSetUpSandboxSkipsRestartOnProvisionError(t *testing.T) {
 	seams := options.Seams{
 		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
 			commands = append(commands, req.URL)
-			if isOpencodeHealthRequest(t, req) {
+			if agenttest.IsOpencode2DaemonHealthRequest(req) {
 				return `{"healthy":true,"version":"x"}`, 0, nil
 			}
 			return "", 0, nil
@@ -559,7 +560,7 @@ func TestSetUpSandboxBootsWhenProvisionFailsDespiteRestartPlan(t *testing.T) {
 	healthProbes := 0
 	seams := options.Seams{
 		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
-			if !isOpencodeHealthRequest(t, req) {
+			if !agenttest.IsOpencode2DaemonHealthRequest(req) {
 				return "", 0, nil
 			}
 			healthProbes++
@@ -895,7 +896,7 @@ func healthyOpencodeDaemon(t *testing.T) options.Seams {
 	t.Helper()
 	return options.Seams{
 		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
-			if isOpencodeHealthRequest(t, req) {
+			if agenttest.IsOpencode2DaemonHealthRequest(req) {
 				return `{"healthy":true,"version":"test"}`, 0, nil
 			}
 			return "", 0, nil

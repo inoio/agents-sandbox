@@ -16,6 +16,7 @@ import (
 	"github.com/creack/pty"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/agent/agenttest"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -484,7 +485,7 @@ func TestRestartDaemonsWithoutADaemonDoesNothing(t *testing.T) {
 func TestRestartDaemonsWarnsWhenTheDaemonCannotStart(t *testing.T) {
 	seams := options.Seams{
 		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
-			if isOpencodeHealthRequest(t, req) {
+			if agenttest.IsOpencode2DaemonHealthRequest(req) {
 				return "", 0, errors.New("health check failed")
 			}
 			return "", 0, errors.New("command failed")

@@ -2,7 +2,6 @@ package vm
 
 import (
 	"context"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -170,11 +169,4 @@ func (r *recordingWorktreeAgent) WorktreeParseDir(string) (string, bool) {
 		return "", false
 	}
 	return "/workspace/wt/feat-x", true
-}
-
-// isOpencodeHealthRequest reports whether req is opencode2's daemon health
-// request, so tests compare typed requests rather than shell command strings.
-func isOpencodeHealthRequest(t *testing.T, req guest.HTTPRequest) bool {
-	t.Helper()
-	return reflect.DeepEqual(req, opencodeProvider(t).DaemonHealthRequest())
 }

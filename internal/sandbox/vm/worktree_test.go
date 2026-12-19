@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper/guesthelpertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -21,37 +21,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
-
-func helperExecKey(req guest.HTTPRequest) string {
-	args := []string{"http"}
-	if req.Method != "" {
-		args = append(args, "--method", req.Method)
-	}
-	names := make([]string, 0, len(req.Header))
-	for name := range req.Header {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		for _, value := range req.Header[name] {
-			args = append(args, "--header", name+": "+value)
-		}
-	}
-	if req.Timeout > 0 {
-		args = append(args, "--timeout", req.Timeout.String())
-	}
-	if req.FailOnStatus {
-		args = append(args, "--fail-on-status")
-	}
-	if req.Include {
-		args = append(args, "--include")
-	}
-	if req.Body != nil {
-		args = append(args, "--body-stdin")
-	}
-	args = append(args, req.URL)
-	return guest.HelperPath + " " + strings.Join(args, " ")
-}
 
 // execRequestRecordingSandbox delegates to a MockSandbox while capturing the
 // ExecRequest bodies so tests can assert request stdin bytes.
@@ -268,10 +237,10 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 				"list":    ok(`[]`),
 				"create":  ok(`{}`),
 			} {
-				outputs[helperExecKey(recordingRequestFor(step))] = result
+				outputs[guesthelpertest.ExecKey(recordingRequestFor(step))] = result
 			}
 			for step, result := range tc.outputs {
-				outputs[helperExecKey(recordingRequestFor(step))] = result
+				outputs[guesthelpertest.ExecKey(recordingRequestFor(step))] = result
 			}
 			calls := &[]string{}
 			mock := &msbtest.MockSandbox{ExecOut: outputs, ExecCalls: calls}
@@ -282,7 +251,7 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 			if tc.failing != "" {
 				sb = failingCommandSandbox{
 					MockSandbox: mock,
-					command:     helperExecKey(recordingRequestFor(tc.failing)),
+					command:     guesthelpertest.ExecKey(recordingRequestFor(tc.failing)),
 					err:         cause,
 				}
 			}
@@ -306,7 +275,7 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 				}
 			}
 			for _, step := range tc.wantNot {
-				if key := helperExecKey(recordingRequestFor(step)); slices.Contains(*calls, key) {
+				if key := guesthelpertest.ExecKey(recordingRequestFor(step)); slices.Contains(*calls, key) {
 					t.Errorf("ran %q after the failing step; calls: %v", step, *calls)
 				}
 			}
@@ -318,9 +287,9 @@ func TestResolveTargetResolvesThenPassesProjectToProvider(t *testing.T) {
 	ui := &termiotest.Mock{}
 	a := &recordingWorktreeAgent{}
 	sb := &msbtest.MockSandbox{ExecOut: map[string]msb.ShellResult{
-		helperExecKey(recordingResolveRequest): msbtest.NewTestResult(true, 0, `{}`, "", nil),
-		helperExecKey(recordingListRequest):    msbtest.NewTestResult(true, 0, `[]`, "", nil),
-		helperExecKey(recordingCreateRequest): msbtest.NewTestResult(
+		guesthelpertest.ExecKey(recordingResolveRequest): msbtest.NewTestResult(true, 0, `{}`, "", nil),
+		guesthelpertest.ExecKey(recordingListRequest):    msbtest.NewTestResult(true, 0, `[]`, "", nil),
+		guesthelpertest.ExecKey(recordingCreateRequest): msbtest.NewTestResult(
 			true, 0, `{"directory":"/workspace/wt/feat-x"}`, "", nil,
 		),
 	}}
@@ -402,8 +371,8 @@ func TestResolveTargetReusesExistingWorktree(t *testing.T) {
 	provider := mustWorktreeProvider(t)
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
-			helperExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			helperExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(true, 0,
+			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(true, 0,
 				`[{"directory":"/home/dev/.local/share/opencode/worktree/abc/bugfix-exit-zero"}]`, "", nil),
 		},
 		ExecCalls: &[]string{},
@@ -434,8 +403,8 @@ func TestResolveTargetReuseWarnsIgnoredBase(t *testing.T) {
 	provider := mustWorktreeProvider(t)
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
-			helperExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			helperExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(true, 0,
+			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(true, 0,
 				`[{"directory":"/home/dev/.local/share/opencode/worktree/abc/foo"}]`, "", nil),
 		},
 		ExecCalls: &[]string{},
@@ -485,8 +454,8 @@ func TestResolveTargetReuseIgnoresUnresolvableBase(t *testing.T) {
 	existing := "/home/dev/.local/share/opencode/worktree/abc/foo"
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
-			helperExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			helperExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(true, 0,
+			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(true, 0,
 				`[{"directory":"`+existing+`"}]`, "", nil),
 		},
 		ExecCalls: &[]string{},
@@ -527,15 +496,15 @@ func TestResolveTargetCreatesWithoutBase(t *testing.T) {
 	provider := mustWorktreeProvider(t)
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
-			helperExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			helperExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
+			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
 				true,
 				0,
 				`[]`,
 				"",
 				nil,
 			),
-			helperExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject)): msbtest.NewTestResult(
+			guesthelpertest.ExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject)): msbtest.NewTestResult(
 				true,
 				0,
 				`{"directory":"/workspace/worktrees/feat-x"}`,
@@ -572,13 +541,13 @@ func TestResolveTargetCreatesWithBaseValidatesAndSendsStartCommand(t *testing.T)
 
 	ui := &termiotest.Mock{}
 	provider := mustWorktreeProvider(t)
-	createKey := helperExecKey(
+	createKey := guesthelpertest.ExecKey(
 		provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x", Base: "main"}, testWorktreeProject),
 	)
 	sb := &execRequestRecordingSandbox{MockSandbox: &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
-			helperExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			helperExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
+			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
 				true,
 				0,
 				`[]`,
@@ -626,13 +595,13 @@ func TestResolveTargetCreateFailsOnUnresolvableBase(t *testing.T) {
 
 	ui := &termiotest.Mock{}
 	provider := mustWorktreeProvider(t)
-	createKey := helperExecKey(
+	createKey := guesthelpertest.ExecKey(
 		provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x", Base: "nope"}, testWorktreeProject),
 	)
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
-			helperExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			helperExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
+			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
 				true,
 				0,
 				`[]`,
@@ -673,15 +642,15 @@ func TestResolveTargetCreateReportsWorktree(t *testing.T) {
 	provider := mustWorktreeProvider(t)
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
-			helperExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			helperExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
+			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
 				true,
 				0,
 				`[]`,
 				"",
 				nil,
 			),
-			helperExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject)): msbtest.NewTestResult(
+			guesthelpertest.ExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject)): msbtest.NewTestResult(
 				true,
 				0,
 				`{"directory":"/workspace/worktrees/feat-x"}`,
@@ -715,8 +684,8 @@ func TestResolveTargetReuseReportsWorktree(t *testing.T) {
 	dir := "/home/dev/.local/share/opencode/worktree/abc/feat-x"
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
-			helperExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			helperExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(true, 0,
+			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(true, 0,
 				`[{"directory":"`+dir+`"}]`, "", nil),
 		},
 	}
@@ -744,10 +713,16 @@ func TestResolveTargetOpencode2ReportsDetachedHead(t *testing.T) {
 	project := agent.WorktreeProject{ID: "abc", Canonical: "/repo"}
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
-			helperExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): msbtest.NewTestResult(
+			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): msbtest.NewTestResult(
 				true, 0, `{"project":{"id":"abc","canonical":"/repo"}}`, "", nil),
-			helperExecKey(provider.WorktreeListRequest(project)): msbtest.NewTestResult(true, 0, `[]`, "", nil),
-			helperExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, project)): msbtest.NewTestResult(
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(project)): msbtest.NewTestResult(
+				true,
+				0,
+				`[]`,
+				"",
+				nil,
+			),
+			guesthelpertest.ExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, project)): msbtest.NewTestResult(
 				true,
 				0,
 				`{"directory":"/home/dev/.local/share/opencode/worktree/abc/feat-x"}`,
@@ -783,9 +758,9 @@ func TestResolveTargetOpencode2ReuseDoesNotClaimDetachedHead(t *testing.T) {
 	project := agent.WorktreeProject{ID: "abc", Canonical: "/repo"}
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
-			helperExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): msbtest.NewTestResult(
+			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): msbtest.NewTestResult(
 				true, 0, `{"project":{"id":"abc","canonical":"/repo"}}`, "", nil),
-			helperExecKey(provider.WorktreeListRequest(project)): msbtest.NewTestResult(true, 0,
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(project)): msbtest.NewTestResult(true, 0,
 				`[{"directory":"`+dir+`"}]`, "", nil),
 		},
 		ExecCalls: &[]string{},
@@ -823,14 +798,16 @@ func TestResolveTargetOpencode2ReuseDoesNotClaimDetachedHead(t *testing.T) {
 // exists; reuse stays silent: a reused worktree registers nothing new.
 func TestResolveTargetWarnsHostGitSideEffectOnCreate(t *testing.T) {
 	provider := mustWorktreeProvider(t)
-	create := helperExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject))
+	create := guesthelpertest.ExecKey(
+		provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject),
+	)
 	existing := "/home/dev/.local/share/opencode/worktree/abc/feat-x"
 
 	t.Run("create warns", func(t *testing.T) {
 		ui := &termiotest.Mock{}
 		sb := &msbtest.MockSandbox{ExecOut: map[string]msb.ShellResult{
-			helperExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			helperExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
+			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
 				true,
 				0,
 				`[]`,
@@ -868,8 +845,8 @@ func TestResolveTargetWarnsHostGitSideEffectOnCreate(t *testing.T) {
 	t.Run("reuse stays silent", func(t *testing.T) {
 		ui := &termiotest.Mock{}
 		sb := &msbtest.MockSandbox{ExecOut: map[string]msb.ShellResult{
-			helperExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			helperExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
+			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
 				true,
 				0,
 				`[{"directory":"`+existing+`"}]`,
@@ -903,15 +880,15 @@ func TestResolveTargetWarnsOnRenamedWorktree(t *testing.T) {
 	provider := mustWorktreeProvider(t)
 	sb := &msbtest.MockSandbox{
 		ExecOut: map[string]msb.ShellResult{
-			helperExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
-			helperExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
+			guesthelpertest.ExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath)): worktreeResolveResult(),
+			guesthelpertest.ExecKey(provider.WorktreeListRequest(testWorktreeProject)): msbtest.NewTestResult(
 				true,
 				0,
 				`[]`,
 				"",
 				nil,
 			),
-			helperExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject)): msbtest.NewTestResult(
+			guesthelpertest.ExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: "feat-x"}, testWorktreeProject)): msbtest.NewTestResult(
 				true,
 				0,
 				`{"directory":"/workspace/worktrees/feat-x-2"}`,

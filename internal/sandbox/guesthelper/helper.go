@@ -28,7 +28,7 @@ var (
 // body. Error text carries only the helper's sanitized stderr, never the URL,
 // request headers, or request body.
 func Do(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) ([]byte, error) {
-	result, err := sb.Exec(ctx, guest.HelperPath, buildHTTPArgs(req), msb.ExecRequest{StdinBytes: req.Body})
+	result, err := sb.Exec(ctx, guest.HelperPath, HTTPArgs(req), msb.ExecRequest{StdinBytes: req.Body})
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +44,9 @@ func OpenStream(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) (msb
 	return sb.ExecStream(ctx, guest.HelperPath, buildSSEArgs(req), msb.ExecRequest{})
 }
 
-func buildHTTPArgs(req guest.HTTPRequest) []string {
+// HTTPArgs returns the direct helper argv for req, starting with the http verb
+// and ending with the request URL. It never quotes or shells the arguments.
+func HTTPArgs(req guest.HTTPRequest) []string {
 	args := []string{"http"}
 	if req.Method != "" {
 		args = append(args, "--method", req.Method)

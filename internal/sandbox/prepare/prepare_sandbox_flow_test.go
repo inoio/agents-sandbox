@@ -19,6 +19,7 @@ import (
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/agent/agenttest"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/git"
@@ -2277,27 +2278,6 @@ func prepareOwnedStages(t *testing.T) []lifecycle.StageID {
 	return order[first : last+1]
 }
 
-// opencodeProvider returns the opencode profile's DaemonProvider so tests can
-// build the exact typed requests the production path sends through the helper.
-func opencodeProvider(t *testing.T) agent.DaemonProvider {
-	t.Helper()
-	p, ok := agent.AsDaemonProvider(opencodeAgent(t))
-	if !ok {
-		t.Fatal("opencode2 agent does not implement DaemonProvider")
-	}
-	return p
-}
-
-// isOpencodeHealthRequest reports whether req is opencode2's daemon health
-// request, so tests compare typed requests rather than shell command strings.
-func isOpencodeHealthRequest(t *testing.T, req guest.HTTPRequest) bool {
-	t.Helper()
-	want := opencodeProvider(t).DaemonHealthRequest()
-	return req.Method == want.Method &&
-		req.URL == want.URL &&
-		reflect.DeepEqual(req.Header, want.Header)
-}
-
 // mustIdentity resolves a fixture cwd to its project identity, failing the test
 // on the now-fallible ResolveIdentity: fixtures always point at real paths.
 func mustIdentity(t testing.TB, cwd string) git.Identity {
@@ -2337,7 +2317,7 @@ func daemonHealthSeams(t *testing.T) options.Seams {
 	t.Helper()
 	return options.Seams{
 		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
-			if isOpencodeHealthRequest(t, req) {
+			if agenttest.IsOpencode2DaemonHealthRequest(req) {
 				return `{"healthy":true,"version":"test"}`, 0, nil
 			}
 			return "", 0, nil

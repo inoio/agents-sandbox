@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper/guesthelpertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -21,37 +21,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
-
-func helperExecKey(req guest.HTTPRequest) string {
-	args := []string{"http"}
-	if req.Method != "" {
-		args = append(args, "--method", req.Method)
-	}
-	names := make([]string, 0, len(req.Header))
-	for name := range req.Header {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		for _, value := range req.Header[name] {
-			args = append(args, "--header", name+": "+value)
-		}
-	}
-	if req.Timeout > 0 {
-		args = append(args, "--timeout", req.Timeout.String())
-	}
-	if req.FailOnStatus {
-		args = append(args, "--fail-on-status")
-	}
-	if req.Include {
-		args = append(args, "--include")
-	}
-	if req.Body != nil {
-		args = append(args, "--body-stdin")
-	}
-	args = append(args, req.URL)
-	return guest.HelperPath + " " + strings.Join(args, " ")
-}
 
 const (
 	directoryUnloaded = `{"data":[]}`
@@ -202,7 +171,7 @@ func TestAwaitDirectoryLoaded(t *testing.T) {
 			awaitDirectoryLoaded(context.Background(), a, sb, "/workspace/sub", time.Minute, ui)
 
 			want := []string{}
-			key := helperExecKey(a.DirectoryLoader.DirectoryLoadRequest("/workspace/sub"))
+			key := guesthelpertest.ExecKey(a.DirectoryLoader.DirectoryLoadRequest("/workspace/sub"))
 			for range tc.wantAsked {
 				want = append(want, key)
 			}
@@ -259,7 +228,7 @@ func TestAwaitDirectoryLoadedStopsOnCancel(t *testing.T) {
 // client, loads nothing.
 func TestOnlyTheAgentAttachLoadsItsDirectory(t *testing.T) {
 	const target = "/home/dev/.local/share/opencode/worktree/abc/feat"
-	loadCall := helperExecKey(opencode2Resolved(t).DirectoryLoader.DirectoryLoadRequest(target))
+	loadCall := guesthelpertest.ExecKey(opencode2Resolved(t).DirectoryLoader.DirectoryLoadRequest(target))
 	start := map[string]func(context.Context, options.RunOptions, options.Mode, termio.UI) error{
 		"run": Run, "shell": Shell,
 	}
@@ -315,7 +284,7 @@ func TestAwaitDirectoryLoadedKeepsTheVMAlive(t *testing.T) {
 
 	want := []string{
 		"keep",
-		helperExecKey(a.DirectoryLoader.DirectoryLoadRequest("/workspace")),
+		guesthelpertest.ExecKey(a.DirectoryLoader.DirectoryLoadRequest("/workspace")),
 		"release",
 	}
 	if got := sb.recorded(); !slices.Equal(got, want) {
@@ -345,7 +314,7 @@ func TestDirectoryLoadDefaults(t *testing.T) {
 func TestDirectoryLoaded(t *testing.T) {
 	loader := opencode2Resolved(t).DirectoryLoader
 	request := loader.DirectoryLoadRequest("/workspace")
-	key := helperExecKey(request)
+	key := guesthelpertest.ExecKey(request)
 	cases := []struct {
 		name       string
 		result     msb.ShellResult
