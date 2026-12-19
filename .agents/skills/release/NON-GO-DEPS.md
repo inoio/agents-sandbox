@@ -24,8 +24,6 @@ during [step 9](SKILL.md#9-post-release).
 | operator-helper | `1.14.1` | `.agents-sandbox/Dockerfile` (`ARG OPERATOR_HELPER_VERSION`) |
 | Node | `v24.24.0` | `internal/sandbox/image/dockerfile.go` (`nodeVersion`), `docs/runner-image.md`, `.operator-shared/specs/runner-image/image-composition.md` — see below |
 | Docker Engine (in-VM) | `29.10.2` | `internal/sandbox/image/dockerfile.go` (`dockerVersion`), asserted in `internal/sandbox/image/build_test.go` and `dockerfile_test.go` |
-| Docker Buildx | `v0.39.1` | `internal/sandbox/image/dockerfile.go` (`buildxVersion`), asserted in `internal/sandbox/image/dockerfile_test.go` |
-| Docker Compose | `v5.8.1` | `internal/sandbox/image/dockerfile.go` (`composeVersion`), asserted in `internal/sandbox/image/dockerfile_test.go` |
 | just-the-docs | `v0.10.0` | `docs/_config.yml` (`remote_theme`) |
 | Ruby (docs) | `3.3` | `.github/workflows/pages.yml` (`ruby-version`) |
 | Jekyll (docs) | `~> 4.3` | `docs/Gemfile` (other gems unpinned; no lockfile) |
