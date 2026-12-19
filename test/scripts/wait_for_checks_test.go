@@ -278,6 +278,25 @@ func TestWaitForChecks(t *testing.T) {
 		}
 	})
 
+	t.Run("a required check turning pending during the read retries", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeWatch(1, 8, "still running\n")
+		h.writeRead(1, `[{"name":"lint","bucket":"pass"}]`)
+		h.writeRequiredRead(1, `[{"name":"lint","bucket":"pending"}]`)
+		h.writeWatch(2, 0, "done\n")
+		h.writeRead(2, `[{"name":"lint","bucket":"pass"}]`)
+		h.writeRequiredRead(2, `[{"name":"lint","bucket":"pass"}]`)
+
+		result := h.run("42", head, "--interval", "1")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stderr", result.Stderr, "attempt 1/5 did not settle (checks pending)")
+		if got := h.watches(); got != 2 {
+			t.Errorf("watch ran %d times, want 2", got)
+		}
+	})
+
 	t.Run("required mode watches and reads only required checks", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForChecksHarness(t)
@@ -291,6 +310,7 @@ func TestWaitForChecks(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "checks: required checks pass at "+head)
 		assertContains(t, "argv", h.argv(), "pr checks 42 --watch --interval 30 --required")
 		assertContains(t, "argv", h.argv(), "pr checks 42 --required --json name,bucket,startedAt")
+		assertNotContains(t, "argv", h.argv(), "pr checks 42 --json name,bucket,startedAt")
 		assertNotContains(t, "stdout", result.Stdout, "advisory:")
 	})
 
