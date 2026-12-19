@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -310,19 +311,26 @@ func TestParseHomeSectionStructuredHookOptions(t *testing.T) {
 	})
 
 	t.Run("json exact integer order", func(t *testing.T) {
-		for _, order := range []int{math.MaxInt64, 9007199254740993} {
+		for _, tc := range []struct {
+			literal string
+			want    int
+		}{
+			{literal: strconv.Itoa(math.MaxInt64), want: math.MaxInt64},
+			{literal: "9007199254740993", want: 9007199254740993},
+			{literal: "9007199254740993e0", want: 9007199254740993},
+		} {
 			data := []byte(fmt.Sprintf(
-				`{"home":{".x":{"source":"x","hook":"startup","order":%d}}}`, order,
+				`{"home":{".x":{"source":"x","hook":"startup","order":%s}}}`, tc.literal,
 			))
 			m, has, err := ParseHomeConfig("config.json", data)
 			if err != nil {
-				t.Fatalf("ParseHomeConfig(order=%d): %v", order, err)
+				t.Fatalf("ParseHomeConfig(order=%s): %v", tc.literal, err)
 			}
 			if !has {
-				t.Fatalf("order=%d: expected has=true", order)
+				t.Fatalf("order=%s: expected has=true", tc.literal)
 			}
-			if got := m[".x"].Order; got != order {
-				t.Errorf("order=%d: got %d", order, got)
+			if got := m[".x"].Order; got != tc.want {
+				t.Errorf("order=%s: got %d, want %d", tc.literal, got, tc.want)
 			}
 		}
 	})
@@ -330,38 +338,51 @@ func TestParseHomeSectionStructuredHookOptions(t *testing.T) {
 
 func TestParseHomeConfigRejectsOutOfRangeOrder(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		data string
+		name      string
+		data      string
+		wantError string
 	}{
 		{
-			name: "at 2^63",
-			data: `{"home":{".x":{"source":"x","hook":"startup","order":9223372036854775808}}}`,
+			name:      "at 2^63",
+			data:      `{"home":{".x":{"source":"x","hook":"startup","order":9223372036854775808}}}`,
+			wantError: `entry ".x": order must be an integer`,
 		},
 		{
 			name: "below int64 range",
 			data: `{"home":{".x":{"source":"x","hook":"startup","order":-1e19}}}`,
 		},
 		{
-			name: "fractional",
-			data: `{"home":{".x":{"source":"x","hook":"startup","order":1.5}}}`,
+			name: "below int64 literal",
+			data: `{"home":{".x":{"source":"x","hook":"startup","order":-9223372036854775809}}}`,
 		},
 		{
-			name: "NaN",
-			data: `{"home":{".x":{"source":"x","hook":"startup","order":NaN}}}`,
+			name:      "fractional",
+			data:      `{"home":{".x":{"source":"x","hook":"startup","order":1.5}}}`,
+			wantError: `entry ".x": order must be an integer`,
 		},
 		{
-			name: "positive infinity",
-			data: `{"home":{".x":{"source":"x","hook":"startup","order":Infinity}}}`,
+			name:      "NaN",
+			data:      `{"home":{".x":{"source":"x","hook":"startup","order":NaN}}}`,
+			wantError: `entry ".x": order must be an integer`,
 		},
 		{
-			name: "negative infinity",
-			data: `{"home":{".x":{"source":"x","hook":"startup","order":-Infinity}}}`,
+			name:      "positive infinity",
+			data:      `{"home":{".x":{"source":"x","hook":"startup","order":Infinity}}}`,
+			wantError: `entry ".x": order must be an integer`,
+		},
+		{
+			name:      "negative infinity",
+			data:      `{"home":{".x":{"source":"x","hook":"startup","order":-Infinity}}}`,
+			wantError: `entry ".x": order must be an integer`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, err := ParseHomeConfig("config.json", []byte(tc.data))
-			if err == nil || !strings.Contains(err.Error(), `entry ".x": order must be an integer`) {
-				t.Fatalf("ParseHomeConfig error = %v, want an order integer error", err)
+			if err == nil {
+				t.Fatal("ParseHomeConfig = nil error, want an out-of-range order refusal")
+			}
+			if tc.wantError != "" && !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("ParseHomeConfig error = %v, want %q", err, tc.wantError)
 			}
 		})
 	}

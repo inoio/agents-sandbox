@@ -8,7 +8,6 @@ package configdecode
 import (
 	"bytes"
 	"fmt"
-	"math"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -50,11 +49,12 @@ func FormatFor(name string) (Format, bool) {
 
 // Decode parses data into a string-keyed map using format. The JSON family
 // (JSON, JSONC, JSON5) is parsed with titanous/json5, YAML with
-// go.yaml.in/yaml/v4, TOML with pelletier/go-toml/v2. JSON number literals keep
-// exact integers (int, or int64/uint64 outside int range) so values beyond
-// float64's 53-bit precision survive, while fractional and non-finite numbers
-// stay float64. On a parse failure the partially filled map is returned
-// alongside the error; callers must check the error before using the map.
+// go.yaml.in/yaml/v4, TOML with pelletier/go-toml/v2. Whole JSON number
+// literals decode to exact integers (int, or uint64 above int range) so values
+// beyond float64's 53-bit precision survive; whole literals outside that range
+// are refused, and fractional and non-finite numbers stay float64. On a parse
+// failure the partially filled map is returned alongside the error; callers
+// must check the error before using the map.
 func Decode(format Format, data []byte) (map[string]any, error) {
 	values := map[string]any{}
 	if format == FormatJSON {
@@ -114,44 +114,148 @@ func normalizeJSONNumbers(value any) (any, error) {
 	}
 }
 
+type jsonIntegerResult int
+
+const (
+	jsonNotInteger jsonIntegerResult = iota
+	jsonInteger
+	jsonIntegerOutOfRange
+)
+
 func parseJSONNumber(number json5.Number) (any, error) {
-	if integer, err := number.Int64(); err == nil {
-		if int64(int(integer)) == integer {
-			return int(integer), nil
-		}
-		return integer, nil
+	value, result := parseExactJSONInteger(number.String())
+	if result == jsonInteger {
+		return value, nil
 	}
-	if unsigned, ok := parseUnsignedJSONNumber(number); ok {
-		return unsigned, nil
+	if result == jsonIntegerOutOfRange {
+		return nil, invalidJSONNumber(number)
 	}
-	value, err := number.Float64()
+	floatValue, err := number.Float64()
 	if err != nil {
-		return nil, &json5.UnmarshalTypeError{
-			Value:  "number " + number.String(),
-			Type:   reflect.TypeFor[float64](),
-			Offset: 0,
-		}
+		return nil, invalidJSONNumber(number)
 	}
-	return value, nil
+	return floatValue, nil
 }
 
-// parseUnsignedJSONNumber accepts decimal and hex integer literals above
-// MaxInt64 that fit uint64.
-func parseUnsignedJSONNumber(number json5.Number) (uint64, bool) {
-	literal := strings.TrimPrefix(number.String(), "+")
-	base := 10
-	if strings.HasPrefix(literal, "0x") || strings.HasPrefix(literal, "0X") {
-		base = 16
-		literal = literal[2:]
+func invalidJSONNumber(number json5.Number) error {
+	return &json5.UnmarshalTypeError{
+		Value:  "number " + number.String(),
+		Type:   reflect.TypeFor[float64](),
+		Offset: 0,
 	}
-	if strings.HasPrefix(literal, "-") {
-		return 0, false
+}
+
+// parseExactJSONInteger returns the exact Go integer for a whole JSON5 number
+// literal that fits int or uint64. A whole literal outside that range reports
+// jsonIntegerOutOfRange; a fractional or non-finite literal reports
+// jsonNotInteger so the caller decodes it as float64.
+func parseExactJSONInteger(literal string) (any, jsonIntegerResult) {
+	unsigned := strings.TrimPrefix(literal, "+")
+	negative := strings.HasPrefix(unsigned, "-")
+	if negative {
+		unsigned = unsigned[1:]
 	}
-	parsed, err := strconv.ParseUint(literal, base, 64)
-	if err != nil || parsed <= math.MaxInt64 {
-		return 0, false
+	if unsigned == "NaN" || unsigned == "Infinity" {
+		return nil, jsonNotInteger
 	}
-	return parsed, true
+	if strings.HasPrefix(unsigned, "0x") || strings.HasPrefix(unsigned, "0X") {
+		return parseJSONIntegerDigits(unsigned[2:], 16, negative)
+	}
+	mantissa, exponentPart, hasExponent := splitJSONExponent(unsigned)
+	digits, fractionDigits := splitJSONMantissa(mantissa)
+	digits = strings.TrimLeft(digits, "0")
+	if digits == "" {
+		return int(0), jsonInteger
+	}
+	exponent, result := parseJSONExponent(exponentPart, hasExponent, len(unsigned))
+	if result != jsonInteger {
+		return nil, result
+	}
+	return parseScaledJSONInteger(digits, fractionDigits, exponent, negative)
+}
+
+func splitJSONExponent(literal string) (string, string, bool) {
+	index := strings.IndexAny(literal, "eE")
+	if index < 0 {
+		return literal, "", false
+	}
+	return literal[:index], literal[index+1:], true
+}
+
+func splitJSONMantissa(mantissa string) (string, int) {
+	dot := strings.IndexByte(mantissa, '.')
+	if dot < 0 {
+		return mantissa, 0
+	}
+	return mantissa[:dot] + mantissa[dot+1:], len(mantissa) - dot - 1
+}
+
+func parseJSONExponent(exponentPart string, hasExponent bool, literalLength int) (int64, jsonIntegerResult) {
+	if !hasExponent {
+		return 0, jsonInteger
+	}
+	parsed, err := strconv.ParseInt(exponentPart, 10, 64)
+	if err != nil {
+		return 0, jsonNotInteger
+	}
+	if parsed > int64(literalLength)+20 {
+		return 0, jsonIntegerOutOfRange
+	}
+	if parsed < -int64(literalLength)-20 {
+		return 0, jsonNotInteger
+	}
+	return parsed, jsonInteger
+}
+
+func parseScaledJSONInteger(
+	digits string,
+	fractionDigits int,
+	exponent int64,
+	negative bool,
+) (any, jsonIntegerResult) {
+	shift := exponent - int64(fractionDigits)
+	if shift < 0 {
+		return parseTrimmedJSONInteger(digits, -shift, negative)
+	}
+	if int64(len(digits))+shift > 20 {
+		return nil, jsonIntegerOutOfRange
+	}
+	if shift > 0 {
+		digits += strings.Repeat("0", int(shift))
+	}
+	return parseJSONIntegerDigits(digits, 10, negative)
+}
+
+func parseTrimmedJSONInteger(digits string, trim int64, negative bool) (any, jsonIntegerResult) {
+	withoutTrailingZeros := strings.TrimRight(digits, "0")
+	if trim > int64(len(digits)-len(withoutTrailingZeros)) {
+		return nil, jsonNotInteger
+	}
+	return parseJSONIntegerDigits(digits[:len(digits)-int(trim)], 10, negative)
+}
+
+// parseJSONIntegerDigits turns an unsigned base-10 or base-16 digit string into
+// an int when it fits signed int64 range, otherwise a uint64, applying negative.
+func parseJSONIntegerDigits(digits string, base int, negative bool) (any, jsonIntegerResult) {
+	digits = strings.TrimLeft(digits, "0")
+	if digits == "" {
+		return int(0), jsonInteger
+	}
+	if negative {
+		signed, err := strconv.ParseInt("-"+digits, base, 64)
+		if err != nil {
+			return nil, jsonIntegerOutOfRange
+		}
+		return int(signed), jsonInteger
+	}
+	if signed, err := strconv.ParseInt(digits, base, 64); err == nil {
+		return int(signed), jsonInteger
+	}
+	unsigned, err := strconv.ParseUint(digits, base, 64)
+	if err != nil {
+		return nil, jsonIntegerOutOfRange
+	}
+	return unsigned, jsonInteger
 }
 
 // FindFile returns the config file in dir as configpaths.FindConfigFile does.

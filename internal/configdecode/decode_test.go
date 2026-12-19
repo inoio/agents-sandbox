@@ -58,33 +58,86 @@ func TestDecodeJSON5AcceptsCommentsAndTrailingCommas(t *testing.T) {
 	}
 }
 
-// TestDecodeJSONPreservesExactIntegers pins that JSON integer literals decode
-// to exact Go integers beyond float64's 53-bit precision and int64 range, while
-// fractional and non-finite numbers stay float64.
+// TestDecodeJSONPreservesExactIntegers pins that whole JSON number literals,
+// including exponent and hex forms, decode to exact Go integers beyond
+// float64's 53-bit precision and int64 range, while fractional and non-finite
+// numbers stay float64.
 func TestDecodeJSONPreservesExactIntegers(t *testing.T) {
 	m, err := configdecode.Decode(configdecode.FormatJSON, []byte(`{
+		"zero": 0,
+		"zeroExponent": 0e999999999999999999999,
+		"small": 10,
+		"plus": +42,
+		"negative": -42,
+		"hexZero": 0x0,
+		"hexLower": 0x2a,
+		"hexUpper": 0XFF,
+		"hexLeadingZeros": 0x0000000000000000002A,
+		"negativeHex": -0x2a,
 		"maxInt64": 9223372036854775807,
 		"minInt64": -9223372036854775808,
+		"at2Pow63": 9223372036854775808,
 		"precise": 9007199254740993,
 		"maxUint64": 18446744073709551615,
-		"small": 10,
+		"hexAt2Pow63": 0x8000000000000000,
+		"hexMaxUint64": 0xffffffffffffffff,
+		"negHexMinInt64": -0x8000000000000000,
+		"exactExponent": 9007199254740993e0,
+		"positiveExponent": 1e3,
+		"upperExponent": 1E3,
+		"positiveExponentSign": 1e+3,
+		"scaledFraction": 1.5e1,
+		"integralFraction": 1.0,
+		"leadingDot": .5,
+		"trailingDot": 1.,
+		"trailingZeroExponent": 1000e-3,
 		"fractional": 1.5,
-		"exponent": 1e3,
+		"negativeFractional": -0.5,
+		"tinyExponent": 1e-100,
+		"negativeExponentFraction": 1e-1,
+		"hugeNegativeExponent": 1e-999999999999999999999,
 		"nan": NaN,
 		"infinity": Infinity,
-		"nested": [9007199254740993]
+		"negativeInfinity": -Infinity,
+		"nested": [9007199254740993],
+		"nestedMap": {"inner": 9007199254740993}
 	}`))
 	if err != nil {
 		t.Fatalf("Decode: %v", err)
 	}
 	want := map[string]any{
-		"maxInt64":   int(math.MaxInt64),
-		"minInt64":   int(math.MinInt64),
-		"precise":    9007199254740993,
-		"maxUint64":  uint64(math.MaxUint64),
-		"small":      int(10),
-		"fractional": 1.5,
-		"exponent":   float64(1000),
+		"zero":                     int(0),
+		"zeroExponent":             int(0),
+		"small":                    int(10),
+		"plus":                     int(42),
+		"negative":                 int(-42),
+		"hexZero":                  int(0),
+		"hexLower":                 int(42),
+		"hexUpper":                 int(255),
+		"hexLeadingZeros":          int(42),
+		"negativeHex":              int(-42),
+		"maxInt64":                 int(math.MaxInt64),
+		"minInt64":                 int(math.MinInt64),
+		"at2Pow63":                 uint64(1) << 63,
+		"precise":                  9007199254740993,
+		"maxUint64":                uint64(math.MaxUint64),
+		"hexAt2Pow63":              uint64(1) << 63,
+		"hexMaxUint64":             uint64(math.MaxUint64),
+		"negHexMinInt64":           int(math.MinInt64),
+		"exactExponent":            9007199254740993,
+		"positiveExponent":         int(1000),
+		"upperExponent":            int(1000),
+		"positiveExponentSign":     int(1000),
+		"scaledFraction":           int(15),
+		"integralFraction":         int(1),
+		"leadingDot":               0.5,
+		"trailingDot":              int(1),
+		"trailingZeroExponent":     int(1),
+		"fractional":               1.5,
+		"negativeFractional":       -0.5,
+		"tinyExponent":             1e-100,
+		"negativeExponentFraction": 1e-1,
+		"hugeNegativeExponent":     0.0,
 	}
 	for key, expected := range want {
 		if m[key] != expected {
@@ -97,20 +150,66 @@ func TestDecodeJSONPreservesExactIntegers(t *testing.T) {
 	if !math.IsInf(m["infinity"].(float64), 1) {
 		t.Errorf("infinity = %v, want +Inf", m["infinity"])
 	}
+	if !math.IsInf(m["negativeInfinity"].(float64), -1) {
+		t.Errorf("negativeInfinity = %v, want -Inf", m["negativeInfinity"])
+	}
 	if nested, ok := m["nested"].([]any); !ok || len(nested) != 1 || nested[0] != 9007199254740993 {
 		t.Errorf("nested = %v, want [9007199254740993]", m["nested"])
 	}
+	if nestedMap, ok := m["nestedMap"].(map[string]any); !ok || nestedMap["inner"] != 9007199254740993 {
+		t.Errorf("nestedMap = %v, want map[inner:9007199254740993]", m["nestedMap"])
+	}
 }
 
-// TestDecodeJSONRejectsAnOutOfRangeNumber pins that a literal float64 cannot
-// hold is refused rather than silently decoded to infinity.
-func TestDecodeJSONRejectsAnOutOfRangeNumber(t *testing.T) {
-	_, err := configdecode.Decode(configdecode.FormatJSON, []byte(`{"order": 1e400}`))
-	if err == nil {
-		t.Fatal("Decode = nil error, want an out-of-range number refusal")
+// TestDecodeJSONRejectsOutOfRangeNumbers pins that whole number literals
+// outside int64/uint64 range are refused instead of rounded to a boundary, and
+// that the partial map is still returned with the error.
+func TestDecodeJSONRejectsOutOfRangeNumbers(t *testing.T) {
+	tooBigFraction := strings.Repeat("9", 309) + ".5"
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{name: "above max uint64", data: `{"order": 18446744073709551616}`},
+		{name: "twenty digits above max uint64", data: `{"order": 99999999999999999999}`},
+		{name: "below min int64", data: `{"order": -9223372036854775809}`},
+		{name: "hex above max uint64", data: `{"order": 0x10000000000000000}`},
+		{name: "negative hex below min int64", data: `{"order": -0x8000000000000001}`},
+		{name: "exponent above max uint64", data: `{"order": 1e20}`},
+		{name: "float64 overflow", data: `{"order": 1e400}`},
+		{name: "huge positive exponent", data: `{"order": 1e999999999999999999999}`},
+		{name: "fractional float64 overflow", data: `{"order": ` + tooBigFraction + `}`},
+		{name: "nested map", data: `{"outer": {"inner": 1e400}}`},
+		{name: "nested slice", data: `{"outer": [1e400]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := configdecode.Decode(configdecode.FormatJSON, []byte(tc.data))
+			if err == nil {
+				t.Fatal("Decode = nil error, want a number refusal")
+			}
+			if m == nil {
+				t.Error("Decode returned a nil partial map, want the map alongside the error")
+			}
+			typeErr, ok := errors.AsType[*json5.UnmarshalTypeError](err)
+			if !ok {
+				t.Fatalf("err = %v, want a *json5.UnmarshalTypeError", err)
+			}
+			if typeErr.Offset != 0 {
+				t.Errorf("Offset = %d, want 0", typeErr.Offset)
+			}
+		})
 	}
-	if _, ok := errors.AsType[*json5.UnmarshalTypeError](err); !ok {
-		t.Errorf("err = %v, want a *json5.UnmarshalTypeError", err)
+}
+
+// TestDecodeJSONRejectsANonObjectDocument pins that the second decode's type
+// failure is returned, not swallowed after the raw validation succeeds.
+func TestDecodeJSONRejectsANonObjectDocument(t *testing.T) {
+	m, err := configdecode.Decode(configdecode.FormatJSON, []byte(`[1]`))
+	if err == nil {
+		t.Fatal("Decode = nil error, want a non-object refusal")
+	}
+	if m == nil {
+		t.Error("Decode returned a nil partial map, want the map alongside the error")
 	}
 }
 
@@ -139,9 +238,12 @@ func TestDecodeTOML(t *testing.T) {
 // TestDecodeReportsAParseFailure pins that a JSON parse failure surfaces the
 // json5 syntax error.
 func TestDecodeReportsAParseFailure(t *testing.T) {
-	_, err := configdecode.Decode(configdecode.FormatJSON, []byte("{"))
+	m, err := configdecode.Decode(configdecode.FormatJSON, []byte("{"))
 	if err == nil {
 		t.Fatal("Decode = nil error, want a parse failure")
+	}
+	if m == nil {
+		t.Error("Decode returned a nil partial map, want the map alongside the error")
 	}
 	if _, ok := errors.AsType[*json5.SyntaxError](err); !ok {
 		t.Errorf("err = %v, want a wrapped *json5.SyntaxError", err)
