@@ -33,6 +33,8 @@ func TestBasicAuthPairLeaks(t *testing.T) {
 		"placeholder":                           {argumentWord("alice:${PASS}"), false},
 		"env reference":                         {argumentWord("alice:{env:PASS}"), false},
 		"placeholder with a suffix":             {argumentWord("alice:${PASS}-hunter2"), true},
+		"placeholder followed by punctuation":   {argumentWord("alice:${PASS},"), true},
+		"placeholder with surrounding space":    {argumentWord("alice: ${PASS}"), true},
 		"env reference with a suffix":           {argumentWord("alice:{env:PASS}x"), true},
 		"file reference":                        {argumentWord("alice:{file:/run/pw}"), false},
 		"shell variable":                        {wordsOf("alice:$PASS")[0], false},

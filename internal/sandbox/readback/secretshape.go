@@ -70,6 +70,7 @@ func looksLikeSecretValue(value string) bool {
 			return true
 		}
 	}
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="the command reading checks each word for the same pairs; the text rule is stated here on its own"
 	if commandStringLeaksValue(value) || schemelessUserinfoLeaks(value) {
 		return true
 	}
@@ -141,13 +142,19 @@ func isEnvironmentFlag(name string) bool {
 // label is letters only, an IPv4 address, or localhost, each with an optional
 // port, or a single label with a port (a compose service, "db:5432"). A digest
 // ("nginx:1.25@sha256:…") and a package version ("npm:preact@10.19.3",
-// "x@1.2.3-rc1") name no host, and a placeholder password is no literal.
+// "x@1.2.3-rc1") name no host, and a slash in the password would read
+// "github:org/repo@feature.branch" as one. The password is captured, a {file:/…}
+// reference in it included, since one that is a whole reference is no literal.
 var schemelessUserinfo = regexp.MustCompile(
-	userinfoBoundary + `[A-Za-z0-9._~%+-]+:[^\s/@'"$\{` + "`" + `][^\s/@'"` + "`" + `]*@` +
+	userinfoBoundary + `[A-Za-z0-9._~%+-]+:((?:` + fileReference + `|[^\s/@'"` + "`" + `])+)@` +
 		`(?:(?:(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|localhost)(?::\d{1,5})?|` +
 		`[A-Za-z0-9-]+:\d{1,5})` +
 		`(?:[^A-Za-z0-9.:-]|\.(?:\s|$)|$)`,
 )
+
+// fileReference is opencode's {env:…} or {file:…} reference, which may hold a
+// slash.
+const fileReference = `\{(?:env|file):[^{}\s]+\}`
 
 // userinfoBoundary is what may precede a user name: the start, a space, a
 // quote, an assignment, or an opening bracket, inline-code mark, or comma.
@@ -163,9 +170,29 @@ var schemesWithoutAuthority = regexp.MustCompile(`(` + userinfoBoundary + `)(?i:
 // outside a URL scheme.
 func schemelessUserinfoLeaks(value string) bool {
 	// gomutants:disable-next-line EXPRESSION_REMOVE reason="only skips work the pattern would do for nothing; it requires the '@'"
-	return strings.Contains(value, "@") &&
-		schemelessUserinfo.MatchString(schemesWithoutAuthority.ReplaceAllString(value, "$1 "))
+	// gomutants:disable-next-line BRANCH_IF reason="only skips work the pattern would do for nothing; it requires the '@'"
+	if !strings.Contains(value, "@") {
+		return false
+	}
+	text := schemesWithoutAuthority.ReplaceAllString(value, "$1 ")
+	// Each search resumes at the '@' after the last password, which no user
+	// name contains, so a pair whose boundary the last match consumed is found.
+	for rest := text; ; {
+		match := schemelessUserinfo.FindStringSubmatchIndex(rest)
+		if match == nil {
+			return false
+		}
+		password := rest[match[2]:match[3]]
+		if !exactPlaceholder.MatchString(password) && !bareVariable.MatchString(password) {
+			return true
+		}
+		// gomutants:disable-next-line INTEGER_DECREMENT reason="resuming at the password re-reads only a whole reference, where no user name can start"
+		rest = rest[match[3]:]
+	}
 }
+
+// bareVariable is a whole $NAME reference.
+var bareVariable = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
 
 // nameValuePairLeaksValue reports whether a mapping is a {name, value} env
 // entry (the Kubernetes-style list form) whose value the env-table rule does
@@ -183,15 +210,27 @@ func nameValuePairLeaksValue(entry map[string]any) bool {
 	return holdsRawSecretString(entry["value"], !namesAStoredSecret(name))
 }
 
-// isPlaceholderReference reports whether value is an explicit reference to a
-// secret held elsewhere: a ${VAR} placeholder, or opencode's {env:VAR} and
-// {file:path} forms. A table that sets variables holds literals, so a bare
-// upper-case word there is a value, not a variable name.
+// isPlaceholderReference reports whether value is, as a whole, an explicit
+// reference to a secret held elsewhere: a ${NAME} placeholder, or opencode's
+// {env:NAME} and {file:path} forms, which the launcher or the agent substitutes
+// before use. Text after a reference is a literal, so "${KEY}hunter2" is no
+// reference; only the quotes and closing punctuation of the text it was read
+// from may follow (a raw config line ends "${KEY}\"}"). A table that sets
+// variables holds literals, so a bare upper-case word there is a value, not a
+// variable name.
 func isPlaceholderReference(value string) bool {
-	trimmed := strings.TrimSpace(value)
-	return strings.HasPrefix(trimmed, "${") || strings.HasPrefix(trimmed, "{env:") ||
-		strings.HasPrefix(trimmed, "{file:")
+	return wholePlaceholder.MatchString(strings.TrimSpace(value))
 }
+
+// placeholderForm is a ${NAME} placeholder, also as ${env:NAME} or with an
+// empty default (${NAME:-}), or opencode's {env:NAME} and {file:path} form.
+const placeholderForm = `(?:\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*(?::-)?\}|\{(?:env|file):[^{}]+\})`
+
+var wholePlaceholder = regexp.MustCompile(`^` + placeholderForm + `["'\\,;)\]}]*$`)
+
+// exactPlaceholder matches a value that is one placeholder and nothing else,
+// for a value already parsed out of its text, such as a shell word.
+var exactPlaceholder = regexp.MustCompile(`^` + placeholderForm + `$`)
 
 // envTableKey is the config key whose table sets environment variables for the
 // agent or a server it starts (Claude Code's and Qwen Code's top-level table, an
