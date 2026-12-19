@@ -11,7 +11,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
-	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -193,18 +192,10 @@ func offerRememberImageRebuild(
 func rememberImageRebuildAnswer(
 	paths configpaths.ConfigPaths, opts options.RunOptions, k state.Key, answer string,
 ) (string, error) {
-	key := viperconfig.KeyImageRebuild
 	if answer != imageRebuildNow && answer != imageRebuildBackground {
-		return "", fmt.Errorf("invalid %s %q", key, answer)
+		return "", fmt.Errorf("invalid %s %q", viperconfig.KeyImageRebuild, answer)
 	}
-	slug := opts.ConfigSlug
-	if slug == "" {
-		slug = k.Slug
-	}
-	if owner, owned := viperconfig.LayerSettingOwner(paths, slug, key); owned && owner == paths.ProjectConfigDir() {
-		return "", fmt.Errorf("%s is set in the project config (%s); change it there", key, owner)
-	}
-	return resourceproposal.PersistSetting(paths, slug, k.Slug, key, answer, false)
+	return rememberConfigAnswer(paths, opts, k, viperconfig.KeyImageRebuild, answer)
 }
 
 // registerBackgroundBuild registers the deferred image rebuild as an outliving
