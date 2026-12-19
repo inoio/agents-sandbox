@@ -159,7 +159,7 @@ func splitShellCommands(line string, inWordAmpersandEndsCommand bool) ([]shellWo
 			endWord(true)
 		default:
 			inWord = true
-			builder.add(line[index:index+1], !dollarExpands(line[index+1:]))
+			builder.add(line[index:index+1], dollarStaysLiteral(character, line[index+1:]))
 		}
 	}
 	endWord(false)
@@ -194,7 +194,7 @@ func (b *wordBuilder) addQuotedContent(content string, singleQuoted bool) {
 			index++
 			continue
 		}
-		b.add(content[index:index+1], !dollarExpands(content[index+1:]))
+		b.add(content[index:index+1], dollarStaysLiteral(content[index], content[index+1:]))
 	}
 }
 
@@ -209,7 +209,14 @@ func dollarExpands(rest string) bool {
 	return rest != "" && strings.IndexByte(expansionStarts, rest[0]) >= 0
 }
 
-// expansionEnd returns the index of the last byte of the ${…} or $(…)
+// dollarStaysLiteral is the literal mark of an ordinary byte followed by rest:
+// true only for a '$' no expansion follows. Any other byte is not literal, so
+// a literal mark on one means a quote or an escape made it so.
+func dollarStaysLiteral(character byte, rest string) bool {
+	return character == '$' && !dollarExpands(rest)
+}
+
+// expansionEnd returns the index of the last byte of the ${…}, $(…) or `…`
 // expansion at word.value[start], start when none begins there, or -1 when it
 // never closes.
 func expansionEnd(word shellWord, start int) int {
@@ -222,6 +229,8 @@ func expansionEnd(word shellWord, start int) int {
 		return offsetOrUnclosed(start, strings.IndexByte(text, '}'))
 	case strings.HasPrefix(text, "$("):
 		return offsetOrUnclosed(start, newShellScanner(text).end(1))
+	case text[0] == '`' && closingBacktick(text, 0) != -1:
+		return start + closingBacktick(text, 0)
 	}
 	return start
 }
@@ -252,10 +261,21 @@ func isWholeExpansion(word shellWord) bool {
 		return false
 	case strings.HasPrefix(word.value, "${"):
 		return isBracedReference(word)
-	case strings.HasPrefix(word.value, "$("):
+	case strings.HasPrefix(word.value, "$("), word.value[0] == '`':
 		return expansionEnd(word, 0) == len(word.value)-1
 	}
-	return shellParameter.MatchString(word.value)
+	return shellParameter.MatchString(word.value) && !hasQuotedSuffix(word)
+}
+
+// hasQuotedSuffix reports whether a quote or an escape made a byte after the
+// first literal ("$KEY\x" is $KEY followed by an "x" the user wrote).
+func hasQuotedSuffix(word shellWord) bool {
+	for index := 1; index < len(word.value); index++ {
+		if word.literal[index] && word.value[index] != '$' {
+			return true
+		}
+	}
+	return false
 }
 
 // isBracedReference reports whether a ${…} word yields no literal text: a
@@ -326,22 +346,18 @@ func (s *shellScanner) scan(start int) int {
 			index++
 		case opener == '"' && character == '"':
 			return index
-		case strings.HasPrefix(s.line[index:], "$("):
-			inner := s.end(index + 1)
-			if inner == -1 {
+		case s.substitutionOpensAt(index):
+			if index = s.substitutionEnd(index); index == -1 {
 				return -1
 			}
-			index = inner
 		case opener == '(' && (character == '\'' || character == '"'):
 			index = max(index, s.end(index))
 		case opener == '(' && character == '#' && opensWord(s.line, index):
 			// A comment opening a word runs to the end of its line; a ')' in it
 			// does not close the substitution.
-			newline := strings.IndexByte(s.line[index:], '\n')
-			if newline == -1 {
+			if index = s.commentEnd(index); index == -1 {
 				return -1
 			}
-			index += newline
 		case character == '(':
 			nesting++
 		case opener == '(' && character == ')':
@@ -352,6 +368,32 @@ func (s *shellScanner) scan(start int) int {
 		}
 	}
 	return -1
+}
+
+// substitutionOpensAt reports whether a $(…) or a closed `…` substitution
+// opens at line[index].
+func (s *shellScanner) substitutionOpensAt(index int) bool {
+	return strings.HasPrefix(s.line[index:], "$(") ||
+		s.line[index] == '`' && closingBacktick(s.line, index) != -1
+}
+
+// substitutionEnd returns the index of the last byte of the substitution that
+// opens at line[index], or -1 when a $(…) never closes.
+func (s *shellScanner) substitutionEnd(index int) int {
+	if s.line[index] == '`' {
+		return closingBacktick(s.line, index)
+	}
+	return s.end(index + 1)
+}
+
+// commentEnd returns the index of the newline ending the comment that opens at
+// line[start], or -1 when the text ends first.
+func (s *shellScanner) commentEnd(start int) int {
+	newline := strings.IndexByte(s.line[start:], '\n')
+	if newline == -1 {
+		return -1
+	}
+	return start + newline
 }
 
 // opensWord reports whether line[index] starts a word: the byte before it is
