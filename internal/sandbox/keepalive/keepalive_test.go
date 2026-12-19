@@ -72,6 +72,22 @@ func TestKeepAliveTouchesUntilStopped(t *testing.T) {
 	}
 }
 
+// TestKeepAliveWithCanceledContextDoesNotTouch pins that a keeper started with
+// an already-canceled context exits without touching the VM and stops cleanly.
+func TestKeepAliveWithCanceledContextDoesNotTouch(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	sb := &touchRecorder{}
+	stop := KeepAlive(ctx, sb, options.DefaultVMIdleTimeout)
+	if err := stop(); err != nil {
+		t.Fatalf("stop() = %v, want nil", err)
+	}
+	if got := sb.touches.Load(); got != 0 {
+		t.Errorf("touches = %d, want no touch with a canceled context", got)
+	}
+}
+
 // TestKeepAliveReturnsBeforeFirstTouchCompletes pins that KeepAlive is
 // non-blocking: its immediate touch runs in the keeper goroutine, so KeepAlive
 // returns its stop func while the first Touch is still in flight.
