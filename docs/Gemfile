@@ -1,6 +1,8 @@
 source "https://rubygems.org"
 
-gem "jekyll", "~> 4.3"
+gem "jekyll", "~> 4.4"
+# Liquid needs bigdecimal, which is no longer a default gem on Ruby 3.4+.
+gem "bigdecimal"
 gem "jekyll-remote-theme"
 gem "jekyll-sitemap"
 gem "just-the-docs"
