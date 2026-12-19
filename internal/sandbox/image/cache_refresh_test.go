@@ -598,6 +598,7 @@ func TestRefreshReloadsManifestWithoutLocalArchiveProvenance(t *testing.T) {
 		{"authenticated provenance", `{"pull_auth":"authenticated"}`, true},
 		{"anonymous provenance", `{"pull_auth":"anonymous"}`, true},
 		{"corrupt json", `{not-json`, true},
+		{"malformed after provenance", `{"pull_auth":"local_archive","pull_auth":123}`, true},
 		{"missing file", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -642,8 +643,9 @@ func TestRefreshReloadsManifestWithoutLocalArchiveProvenance(t *testing.T) {
 }
 
 // TestRefreshSkipsCurrentLegacyPrefixedManifest pins the manifest cache key for
-// the legacy prefixed Docker-tag reference, which keeps its repository path
-// under docker.io in microsandbox's normalized reference.
+// the legacy prefixed Docker-tag reference. microsandbox hashes the OCI
+// reference's canonical Display form, which keeps the repository path and adds
+// no library/ segment under docker.io.
 func TestRefreshSkipsCurrentLegacyPrefixedManifest(t *testing.T) {
 	const slug = "myproj-1mjusbm3wikhb0"
 	ref := naming.DockerImageRef(slug, "opencode")
