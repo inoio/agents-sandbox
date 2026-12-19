@@ -148,7 +148,7 @@ make docs-diagrams && docker run --rm \
   -v /tmp/agents-sandbox-docs:/out \
   -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
   -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
-  -w /build ruby:3.3 bash -c '
+  -w /build ruby:4.0 bash -c '
     apt-get update -qq && apt-get install -y -qq libssl-dev zlib1g-dev libyaml-dev >/dev/null
     cp -a /src/. /build/
     cd /build
