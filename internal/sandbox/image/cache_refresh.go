@@ -35,6 +35,7 @@ const (
 // refresh re-imports it.
 func cachedRunnerImageManifestCurrent(ref string) bool {
 	data, err := os.ReadFile(microsandboxManifestPath(ref))
+	// gomutants:disable-next-line BRANCH_IF reason="os.ReadFile returns no data on error, so skipping the branch still fails json.Unmarshal and leaves PullAuth empty"
 	if err != nil {
 		return false
 	}
