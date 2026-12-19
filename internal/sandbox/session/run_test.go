@@ -3545,3 +3545,160 @@ func TestReportTakenOverSessionWarnsOnAReplacedSavedSession(t *testing.T) {
 		t.Errorf("WarnCalls = %v, want the replacement warning", ui.WarnCalls)
 	}
 }
+
+// TestRunReleasesStartupKeepAliveBeforeAttach pins the startup-handoff order:
+// the keeper started by prepare is released after setup/directory load and
+// before the attach opens.
+func TestRunReleasesStartupKeepAliveBeforeAttach(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := &termiotest.Mock{}
+	var events []string
+	sb := learnRunSandbox()
+	sb.AttachFn = func(context.Context) (int, error) {
+		events = append(events, "attach")
+		return 0, nil
+	}
+	orig := prepareSandbox
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
+		events = append(events, "prepare")
+		return &fakePrepared{
+			sb:     sb,
+			target: "/workspace",
+			releaseStartupKeepAlive: func() error {
+				events = append(events, "release-keepalive")
+				return nil
+			},
+		}, nil
+	}
+	t.Cleanup(func() { prepareSandbox = orig })
+
+	if err := Run(
+		context.Background(),
+		resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		options.ModeRun,
+		ui,
+	); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	want := []string{"prepare", "release-keepalive", "attach"}
+	if !slices.Equal(events, want) {
+		t.Errorf("events = %v, want %v", events, want)
+	}
+}
+
+// TestShellReleasesStartupKeepAliveBeforeAttach pins the Shell handoff order:
+// release the startup keeper before opening the login shell attach.
+func TestShellReleasesStartupKeepAliveBeforeAttach(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := &termiotest.Mock{}
+	var events []string
+	sb := learnRunSandbox()
+	sb.AttachFn = func(context.Context) (int, error) {
+		events = append(events, "attach")
+		return 0, nil
+	}
+	orig := prepareSandbox
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
+		events = append(events, "prepare")
+		return &fakePrepared{
+			sb:     sb,
+			target: "/workspace",
+			releaseStartupKeepAlive: func() error {
+				events = append(events, "release-keepalive")
+				return nil
+			},
+		}, nil
+	}
+	t.Cleanup(func() { prepareSandbox = orig })
+
+	if err := Shell(
+		context.Background(),
+		resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		options.ModeRun,
+		ui,
+	); err != nil {
+		t.Fatalf("Shell: %v", err)
+	}
+	want := []string{"prepare", "release-keepalive", "attach"}
+	if !slices.Equal(events, want) {
+		t.Errorf("events = %v, want %v", events, want)
+	}
+}
+
+// TestRunServeOnlyReleasesStartupKeepAliveBeforeServeKeeper pins the serve-only
+// handoff: release the startup keeper, then start the serve-only keeper.
+func TestRunServeOnlyReleasesStartupKeepAliveBeforeServeKeeper(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := &termiotest.Mock{}
+	var events []string
+	origKeep := keepVMAlive
+	keepVMAlive = func(context.Context, msb.SandboxActivity, time.Duration) func() error {
+		events = append(events, "serve-keeper")
+		return func() error { return nil }
+	}
+	t.Cleanup(func() { keepVMAlive = origKeep })
+	orig := prepareSandbox
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
+		events = append(events, "prepare")
+		return &fakePrepared{
+			sb:     msbtest.NewMockSandbox(msbtest.SandboxOpts{}),
+			target: "/workspace",
+			releaseStartupKeepAlive: func() error {
+				events = append(events, "release-keepalive")
+				return nil
+			},
+		}, nil
+	}
+	t.Cleanup(func() { prepareSandbox = orig })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := Run(ctx, resolvedRunOptions(t, options.RunOptions{Agent: "opencode2", ServeOnly: true}), options.ModeRun, ui)
+	var exitErr *sandbox.ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != 0 {
+		t.Fatalf("Run serve-only = %v, want ExitError code 0", err)
+	}
+	want := []string{"prepare", "release-keepalive", "serve-keeper"}
+	if !slices.Equal(events, want) {
+		t.Errorf("events = %v, want %v", events, want)
+	}
+}
+
+// TestShellLogsStartupKeepAliveReleaseError pins that a failed keeper release is
+// visible at Verbose instead of silently dropped.
+func TestShellLogsStartupKeepAliveReleaseError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := &termiotest.Mock{}
+	sb := learnRunSandbox()
+	boom := errors.New("release boom")
+	orig := prepareSandbox
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
+		return &fakePrepared{
+			sb:     sb,
+			target: "/workspace",
+			releaseStartupKeepAlive: func() error {
+				return boom
+			},
+		}, nil
+	}
+	t.Cleanup(func() { prepareSandbox = orig })
+
+	if err := Shell(
+		context.Background(),
+		resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		options.ModeRun,
+		ui,
+	); err != nil {
+		t.Fatalf("Shell: %v", err)
+	}
+	found := false
+	for _, call := range ui.VerboseCalls {
+		if strings.Contains(call, "vm keepalive touch failed: "+boom.Error()) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("verbose calls = %v, want the keepalive release failure", ui.VerboseCalls)
+	}
+}
