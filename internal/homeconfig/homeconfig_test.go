@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,9 +73,9 @@ func TestParseHomeSectionNilHomeNonNilManifest(t *testing.T) {
 }
 
 // TestParseHomeSectionRejectsInvalidEntries pins the manifest's shape rules:
-// home must be a map, an entry is a source string or a map whose source and
-// hook are strings, the only hook is "startup" and root is a boolean. Each
-// refusal names the file and the entry.
+// home must be a map, an entry is a source string or a map whose source, hook,
+// detached, and order fields are typed, the hook phase is startup/docker/ready,
+// and root/keep-login are booleans. Each refusal names the file and the entry.
 func TestParseHomeSectionRejectsInvalidEntries(t *testing.T) {
 	cases := []struct {
 		name string
@@ -91,12 +92,37 @@ func TestParseHomeSectionRejectsInvalidEntries(t *testing.T) {
 		{
 			"unknown hook",
 			"home:\n  .x:\n    source: x\n    hook: boot\n",
-			`entry ".x": hook must be "startup", got "boot"`,
+			`entry ".x": hook must be "startup", "docker", or "ready", got "boot"`,
 		},
 		{
 			"non-boolean root",
 			"home:\n  .x:\n    source: x\n    hook: startup\n    root: yes\n",
 			`entry ".x": root must be a boolean`,
+		},
+		{
+			"non-boolean detached",
+			"home:\n  .x:\n    source: x\n    hook: startup\n    detached: yes\n",
+			`entry ".x": detached must be a boolean`,
+		},
+		{
+			"fractional order",
+			"home:\n  .x:\n    source: x\n    hook: startup\n    order: 1.5\n",
+			`entry ".x": order must be an integer`,
+		},
+		{
+			"string order",
+			"home:\n  .x:\n    source: x\n    hook: startup\n    order: ten\n",
+			`entry ".x": order must be an integer`,
+		},
+		{
+			"detached without hook",
+			"home:\n  .x:\n    source: x\n    detached: true\n",
+			`entry ".x": detached requires hook`,
+		},
+		{
+			"order without hook",
+			"home:\n  .x:\n    source: x\n    order: 1\n",
+			`entry ".x": order requires hook`,
 		},
 		{"scalar value", "home:\n  .x: 42\n", `entry ".x": unsupported value type int`},
 		{"list value", "home:\n  .x:\n    - a\n    - b\n", `entry ".x": unsupported value type []interface {}`},
@@ -220,6 +246,61 @@ func TestParseHomeSectionStructuredEntry(t *testing.T) {
 	if !reflect.DeepEqual(m, want) {
 		t.Errorf("got %v, want %v", m, want)
 	}
+}
+
+func TestParseHomeSectionStructuredHookOptions(t *testing.T) {
+	t.Run("yaml", func(t *testing.T) {
+		data := []byte("home:\n" +
+			"  .vpn/connect.sh:\n" +
+			"    source: vpn/connect.sh\n" +
+			"    hook: docker\n" +
+			"    detached: true\n" +
+			"    order: 10\n" +
+			"    root: true\n")
+		m, has, err := ParseHomeSection(data, "config.yaml")
+		if err != nil {
+			t.Fatalf("ParseHomeSection: %v", err)
+		}
+		if !has {
+			t.Fatal("expected has=true")
+		}
+		want := Manifest{
+			".vpn/connect.sh": Entry{
+				Source:   "vpn/connect.sh",
+				Hook:     HookPhaseDocker,
+				Root:     true,
+				Detached: true,
+				Order:    10,
+			},
+		}
+		if !reflect.DeepEqual(m, want) {
+			t.Errorf("got %v, want %v", m, want)
+		}
+	})
+
+	t.Run("json whole number order", func(t *testing.T) {
+		data := []byte(
+			`{"home":{".vpn/connect.sh":{"source":"vpn/connect.sh","hook":"ready","detached":true,"order":10}}}`,
+		)
+		m, has, err := ParseHomeConfig("config.json", data)
+		if err != nil {
+			t.Fatalf("ParseHomeConfig: %v", err)
+		}
+		if !has {
+			t.Fatal("expected has=true")
+		}
+		want := Manifest{
+			".vpn/connect.sh": Entry{
+				Source:   "vpn/connect.sh",
+				Hook:     HookPhaseReady,
+				Detached: true,
+				Order:    10,
+			},
+		}
+		if !reflect.DeepEqual(m, want) {
+			t.Errorf("got %v, want %v", m, want)
+		}
+	})
 }
 
 func TestParseHomeSectionSyntaxErrorIsFriendly(t *testing.T) {
@@ -1269,6 +1350,7 @@ func TestBuildHooksFiltersAndSorts(t *testing.T) {
 			Source:     filepath.Join(proj, "vpn/connect.sh"),
 			HasShebang: true,
 			Root:       true,
+			Phase:      HookPhaseStartup,
 		},
 	}
 	if !reflect.DeepEqual(hooks, want) {
@@ -1382,17 +1464,94 @@ func TestBuildHooksSortsByTarget(t *testing.T) {
 	}
 }
 
+func TestBuildHooksSortsByPhaseOrderThenTarget(t *testing.T) {
+	user := t.TempDir()
+	proj := t.TempDir()
+	testutil.WritePath(t, filepath.Join(proj, "hook.sh"), "#!/bin/sh\n")
+	writeHomeConfig(t, proj, ""+
+		".ready-first:\n  source: hook.sh\n  hook: ready\n"+
+		".docker-b:\n  source: hook.sh\n  hook: docker\n  order: 5\n"+
+		".startup-z:\n  source: hook.sh\n  hook: startup\n  order: 10\n"+
+		".startup-a:\n  source: hook.sh\n  hook: startup\n  order: 10\n"+
+		".startup-b:\n  source: hook.sh\n  hook: startup\n  order: -1\n  detached: true\n"+
+		".docker-a:\n  source: hook.sh\n  hook: docker\n  order: -100\n")
+
+	hooks, err := BuildHooks([]string{user, proj}, vmHome, nil)
+	if err != nil {
+		t.Fatalf("BuildHooks: %v", err)
+	}
+	got := make([]string, len(hooks))
+	for i, hook := range hooks {
+		got[i] = hook.Target
+	}
+	want := []string{
+		"/home/dev/.startup-b",
+		"/home/dev/.startup-a",
+		"/home/dev/.startup-z",
+		"/home/dev/.docker-a",
+		"/home/dev/.docker-b",
+		"/home/dev/.ready-first",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("hook order = %v, want %v", got, want)
+	}
+	if !hooks[0].Detached || hooks[0].Order != -1 || hooks[0].Phase != HookPhaseStartup {
+		t.Errorf("startup-b = %+v, want detached startup hook with order -1", hooks[0])
+	}
+}
+
 func TestHookSpecLess(t *testing.T) {
-	a := HookSpec{Target: "/a"}
-	b := HookSpec{Target: "/b"}
-	if !hookSpecLess(a, b) {
-		t.Error("/a must sort before /b")
+	cases := []struct {
+		name string
+		a, b HookSpec
+		want bool
+	}{
+		{"same phase order zero target", HookSpec{Target: "/a"}, HookSpec{Target: "/b"}, true},
+		{"same phase target reverse", HookSpec{Target: "/b"}, HookSpec{Target: "/a"}, false},
+		{"equal", HookSpec{Target: "/a"}, HookSpec{Target: "/a"}, false},
+		{
+			"startup before docker",
+			HookSpec{Phase: HookPhaseStartup, Target: "/z"},
+			HookSpec{Phase: HookPhaseDocker, Target: "/a"},
+			true,
+		},
+		{
+			"docker before ready",
+			HookSpec{Phase: HookPhaseDocker, Target: "/z"},
+			HookSpec{Phase: HookPhaseReady, Target: "/a"},
+			true,
+		},
+		{
+			"empty phase is startup",
+			HookSpec{Phase: "", Order: 1, Target: "/z"},
+			HookSpec{Phase: HookPhaseStartup, Order: 2, Target: "/a"},
+			true,
+		},
+		{
+			"lower order first",
+			HookSpec{Phase: HookPhaseDocker, Order: -1, Target: "/z"},
+			HookSpec{Phase: HookPhaseDocker, Order: 0, Target: "/a"},
+			true,
+		},
+		{
+			"higher order later",
+			HookSpec{Phase: HookPhaseDocker, Order: 5, Target: "/a"},
+			HookSpec{Phase: HookPhaseDocker, Order: 1, Target: "/z"},
+			false,
+		},
+		{
+			"same order uses target",
+			HookSpec{Phase: HookPhaseDocker, Order: 5, Target: "/a"},
+			HookSpec{Phase: HookPhaseDocker, Order: 5, Target: "/z"},
+			true,
+		},
 	}
-	if hookSpecLess(b, a) {
-		t.Error("/b must not sort before /a")
-	}
-	if hookSpecLess(a, a) {
-		t.Error("equal targets must not sort before each other")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hookSpecLess(tc.a, tc.b); got != tc.want {
+				t.Errorf("hookSpecLess(%+v, %+v) = %v, want %v", tc.a, tc.b, got, tc.want)
+			}
+		})
 	}
 }
 

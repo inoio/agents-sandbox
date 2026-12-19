@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -103,19 +104,27 @@ func ParseHomeConfig(path string, data []byte) (Manifest, bool, error) {
 	return homeSection(root, path)
 }
 
-// startupHook is the only supported startup-hook value.
-const startupHook = "startup"
+// HookPhase selects the boot phase in which a home hook runs.
+type HookPhase string
+
+const (
+	HookPhaseStartup HookPhase = "startup"
+	HookPhaseDocker  HookPhase = "docker"
+	HookPhaseReady   HookPhase = "ready"
+)
 
 // Entry describes a single home mapping: the host source path and the
-// optional startup-hook metadata. A plain-string value is equivalent to an
-// Entry with only Source set.
+// optional hook metadata. A plain-string value is equivalent to an Entry with
+// only Source set.
 type Entry struct {
-	Source string // host source path, resolved like the plain string form
-	Hook   string // optional; only "startup" is supported
-	Root   bool   // optional; run the hook as root (default: the sandbox user, dev)
+	Source string    // host source path, resolved like the plain string form
+	Hook   HookPhase // optional boot phase; empty means no hook
+	Root   bool      // optional; run the hook as root (default: the sandbox user, dev)
 	// KeepLogin leaves the target in place when it holds a login the agent
 	// renews (a refresh token), instead of overwriting it on every start.
 	KeepLogin bool
+	Detached  bool // optional; launch the hook as a runtime-owned detached job
+	Order     int  // optional; ascending order within the hook's phase
 }
 
 // Manifest maps a VM-home-relative target path to its Entry.
@@ -126,7 +135,7 @@ func parseEntry(v any) (Entry, error) {
 	case nil:
 		return Entry{}, nil
 	case string:
-		return Entry{Source: val, Hook: "", Root: false, KeepLogin: false}, nil
+		return Entry{Source: val, Hook: "", Root: false, KeepLogin: false, Detached: false, Order: 0}, nil
 	case map[string]any:
 		return parseEntryMapping(val)
 	default:
@@ -135,26 +144,87 @@ func parseEntry(v any) (Entry, error) {
 }
 
 // parseEntryMapping decodes the mapping form of a home value: its source and
-// the optional hook, root, and keep-login settings.
+// the optional hook, root, keep-login, detached, and order settings.
 func parseEntryMapping(val map[string]any) (Entry, error) {
 	var e Entry
 	var err error
 	if e.Source, err = optionalField[string](val, "source", "a string"); err != nil {
 		return Entry{}, err
 	}
-	if e.Hook, err = optionalField[string](val, "hook", "a string"); err != nil {
+	hook, err := optionalField[string](val, "hook", "a string")
+	if err != nil {
 		return Entry{}, err
 	}
-	if e.Hook != "" && e.Hook != startupHook {
-		return Entry{}, fmt.Errorf("hook must be %q, got %q", startupHook, e.Hook)
+	if hook != "" && !isHookPhase(HookPhase(hook)) {
+		return Entry{}, fmt.Errorf(
+			"hook must be %q, %q, or %q, got %q",
+			HookPhaseStartup,
+			HookPhaseDocker,
+			HookPhaseReady,
+			hook,
+		)
 	}
+	e.Hook = HookPhase(hook)
 	if e.Root, err = optionalField[bool](val, "root", "a boolean"); err != nil {
 		return Entry{}, err
 	}
 	if e.KeepLogin, err = optionalField[bool](val, "keep-login", "a boolean"); err != nil {
 		return Entry{}, err
 	}
+	if _, ok := val["detached"]; ok {
+		if e.Detached, err = optionalField[bool](val, "detached", "a boolean"); err != nil {
+			return Entry{}, err
+		}
+		if e.Hook == "" {
+			return Entry{}, errors.New("detached requires hook")
+		}
+	}
+	if _, ok := val["order"]; ok {
+		if e.Order, err = parseOrderField(val); err != nil {
+			return Entry{}, err
+		}
+		if e.Hook == "" {
+			return Entry{}, errors.New("order requires hook")
+		}
+	}
 	return e, nil
+}
+
+func isHookPhase(phase HookPhase) bool {
+	return phase == HookPhaseStartup || phase == HookPhaseDocker || phase == HookPhaseReady
+}
+
+// parseOrderField reads the optional integer order setting, accepting whole
+// JSON numbers as well as YAML integers.
+func parseOrderField(val map[string]any) (int, error) {
+	integerError := errors.New("order must be an integer")
+	maxInt := int64(^uint(0) >> 1)
+	minInt := -maxInt - 1
+	switch order := val["order"].(type) {
+	case int:
+		return order, nil
+	case int64:
+		if order < minInt || order > maxInt {
+			return 0, integerError
+		}
+		return int(order), nil
+	case uint64:
+		if order > uint64(maxInt) {
+			return 0, integerError
+		}
+		//nolint:gosec // G115: the range check above bounds order to maxInt.
+		return int(order), nil
+	case float64:
+		if math.IsNaN(order) || math.IsInf(order, 0) || math.Trunc(order) != order {
+			return 0, integerError
+		}
+		if order < float64(minInt) || order >= float64(maxInt)+1 {
+			return 0, integerError
+		}
+		return int(order), nil
+	default:
+		return 0, integerError
+	}
 }
 
 // optionalField reads key from a mapping as a T, or T's zero value when it is
@@ -369,15 +439,19 @@ func DescribeLayers(layers []Layer, homeBase string, reserved []string) ([][2]st
 // describePairLess orders (VM target, host source) pairs by VM target.
 func describePairLess(a, b [2]string) bool { return a[0] < b[0] }
 
-// HookSpec describes a single startup-hook entry: the provisioned VM target,
-// its resolved host source, whether the source declares a shebang, and whether
-// to run it as root. The hook is executed directly in the VM, where the kernel
-// applies the shebang; without one it falls back to /bin/sh.
+// HookSpec describes a single hook entry: the provisioned VM target, its
+// resolved host source, whether the source declares a shebang, the user it
+// runs as, its boot phase, and how it launches. The hook is executed directly
+// in the VM, where the kernel applies the shebang; without one it falls back
+// to /bin/sh.
 type HookSpec struct {
-	Target     string // absolute VM path to the provisioned script
-	Source     string // resolved host source path
-	HasShebang bool   // source begins with a #! line; without one the hook runs via /bin/sh
-	Root       bool   // run as root; false runs as the sandbox user (dev)
+	Target     string    // absolute VM path to the provisioned script
+	Source     string    // resolved host source path
+	HasShebang bool      // source begins with a #! line; without one the hook runs via /bin/sh
+	Root       bool      // run as root; false runs as the sandbox user (dev)
+	Phase      HookPhase // boot phase; empty is treated as startup
+	Detached   bool      // launch as a runtime-owned detached job
+	Order      int       // ascending order within the phase
 }
 
 // hasShebang reports whether the file at path begins with a `#!` marker, so the
@@ -402,12 +476,12 @@ func hasShebang(path string) bool {
 	return string(line) == "#!"
 }
 
-// BuildHooks returns the merged manifest's startup-hook entries (Hook ==
-// "startup") whose host source exists, sorted by VM target. Manifests are read
-// from dirs in order, with later dirs winning per target. A hook whose host
-// source is missing is skipped (its script will not have been provisioned). The
-// reserved list holds home-relative VM paths the manifest must not target (e.g.,
-// the agent's merged config path); when empty, no target is reserved.
+// BuildHooks returns the merged manifest's hook entries whose host source
+// exists, sorted by phase, order, and VM target. Manifests are read from dirs
+// in order, with later dirs winning per target. A hook whose host source is
+// missing is skipped (its script will not have been provisioned). The reserved
+// list holds home-relative VM paths the manifest must not target (e.g., the
+// agent's merged config path); when empty, no target is reserved.
 func BuildHooks(dirs []string, homeBase string, reserved []string) ([]HookSpec, error) {
 	layers, _, err := LoadLayers(dirs)
 	if err != nil {
@@ -421,7 +495,7 @@ func BuildHooks(dirs []string, homeBase string, reserved []string) ([]HookSpec, 
 	var hooks []HookSpec
 	for _, target := range slices.Sorted(maps.Keys(merged)) {
 		e := merged[target]
-		if e.Hook != startupHook {
+		if e.Hook == "" {
 			continue
 		}
 		if _, err := os.Stat(e.Source); err != nil {
@@ -431,14 +505,42 @@ func BuildHooks(dirs []string, homeBase string, reserved []string) ([]HookSpec, 
 		if vErr != nil {
 			return nil, vErr
 		}
-		hooks = append(
-			hooks,
-			HookSpec{Target: vmPath, Source: e.Source, HasShebang: hasShebang(e.Source), Root: e.Root},
-		)
+		hooks = append(hooks, HookSpec{
+			Target:     vmPath,
+			Source:     e.Source,
+			HasShebang: hasShebang(e.Source),
+			Root:       e.Root,
+			Phase:      e.Hook,
+			Detached:   e.Detached,
+			Order:      e.Order,
+		})
 	}
 	sort.Slice(hooks, func(i, j int) bool { return hookSpecLess(hooks[i], hooks[j]) })
 	return hooks, nil
 }
 
-// hookSpecLess orders startup hooks by VM target.
-func hookSpecLess(a, b HookSpec) bool { return a.Target < b.Target }
+// hookSpecLess orders hooks by boot phase, then explicit order, then VM target.
+func hookSpecLess(a, b HookSpec) bool {
+	aRank, bRank := hookPhaseRank(a.Phase), hookPhaseRank(b.Phase)
+	if aRank != bRank {
+		return aRank < bRank
+	}
+	if a.Order != b.Order {
+		return a.Order < b.Order
+	}
+	return a.Target < b.Target
+}
+
+// hookPhaseRank orders the boot phases; an empty phase is startup.
+func hookPhaseRank(phase HookPhase) int {
+	switch phase {
+	case HookPhaseStartup, "":
+		return 0
+	case HookPhaseDocker:
+		return 1
+	case HookPhaseReady:
+		return 2
+	default:
+		return 3
+	}
+}
