@@ -223,6 +223,9 @@
 - `plans/2026-12-18-learn-applier-refactor.md`
   - Description: Plan for #1226: plan each finding once under the slug lock, typed writes, authorization out of `readback`, an `analyser` split, and learn-mode docs cut to the contract.
   - Read If: Executing or resuming #1226; changing how the applier plans, locks, or prompts for a finding, the shape of `analyser.Write`, or the `readback`/`analyser` package seams.
+- `plans/2026-12-19-live-env-and-mount-modify.md`
+  - Description: Design spec for #1109: live env and stop/start mount modification of the existing VM instead of recreating, with fallback.
+  - Read If: #1109; `reconfig.PlanReconfig` env/mount tiers, `ModifyOptions`, `ConfigEnv`, daemon restart, mount stop/start, fingerprints, prompts.
 
 ### `research/` - Findings on external tools and services
 
