@@ -172,14 +172,14 @@ unless it is cached with matching content (`createProjectVM` → `image.EnsureLo
 A VM that `ensure-vm` creates is created fresh: a warm start spawned from a captured baseline is not
 adopted (`adr/0003-warm-start-snapshots.md`).
 
-**`setup-sandbox`.** Provisions the agent config files, records boot provenance on a fresh boot
-(`recordImageProvenance`), and opens the guest KVM device to the sandbox user when nested virtualization is enabled
-before any restart or hooks (a missing device or a failed `chmod` warns; the command runs in the Linux guest, so it
-applies on Linux and Apple Silicon hosts alike). On a booted VM it runs the boot pipeline: startup hooks, starts
+**`setup-sandbox`.** Provisions the agent config files and records boot provenance on a fresh boot
+(`recordImageProvenance`). On a booted VM it runs the boot pipeline: startup hooks, starts
 dockerd (reporting whether the image has `dockerd`; a startup failure aborts), docker hooks (warning when Docker is
 off), the agent daemon, and ready hooks, then resolves the attach target, including `--worktree` (`ResolveTarget`). Hooks
 run only on boot, never on connect or the config-restart path; a restart on an already-running VM restarts only the
-daemon. A worktree resolve gives a transient daemon answer up to 15 s of its own before reporting it. The dockerd and agent
+daemon. A nested-virt sandbox gets guest `/dev/kvm` permissions from the microsandbox runtime at creation
+(`NestedVirt`); `SetUpSandbox` has no guest KVM device step. A worktree resolve gives a transient daemon
+answer up to 15 s of its own before reporting it. The dockerd and agent
 daemon readiness waits (`resolvedReadyTimeout`) take `RunOptions.DockerReadyTimeout`/`DaemonReadyTimeout` (the
 `docker-ready-timeout`/`daemon-ready-timeout` config keys) when positive, else the package default
 (`dockerdReadyTimeout` 30s / `daemonReadyTimeout` 60s). Skipped under

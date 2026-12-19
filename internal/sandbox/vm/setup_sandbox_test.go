@@ -25,6 +25,17 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
+// runStartupHooks runs the startup-phase hooks for hook-runner tests.
+func runStartupHooks(
+	ctx context.Context,
+	sb msb.Sandbox,
+	hooks []homeconfig.HookSpec,
+	ui termio.UI,
+	interactive bool,
+) bool {
+	return runHooksInPhase(ctx, sb, hooks, homeconfig.HookPhaseStartup, ui, interactive)
+}
+
 // TestRunStartupHooksExecutesEachHook pins how a hook is run: as the default
 // sandbox user with its home, or as root with /root when it asks for root; a
 // script with a shebang is executed directly so the kernel applies it, one

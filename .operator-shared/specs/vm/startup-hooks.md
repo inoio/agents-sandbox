@@ -64,9 +64,12 @@ planned.
 - Ctrl-C/SIGINT or SIGTERM during an interactive blocking hook cancels the attach, restores the
   terminal, resets guest-TUI emulator modes on abnormal end, warns, and returns true from the phase
   runner; `SetUpSandbox` returns `ExitError{Code: 130}` (128+SIGINT), skipping the rest of that
-  phase, later phases, daemon start, and attach. A non-interactive run installs no handler and dies
-  on the signal (a wrapping shell reports 130 too). A plain cancelled run context is not reported as
-  a user interrupt.
+  phase, later phases, and attach. Daemon start is skipped only when the interrupt happens in
+  `startup` or `docker`; interrupting a `ready` hook leaves the already-started daemon running and
+  skips the remaining `ready` hooks and attach. Re-running connects to the running VM without
+  rerunning hooks; the operator stops and starts the VM to rerun them, including an interrupted
+  `ready` hook. A non-interactive run installs no handler and dies on the signal (a wrapping shell
+  reports 130 too). A plain cancelled run context is not reported as a user interrupt.
 
 ## Detached hooks
 

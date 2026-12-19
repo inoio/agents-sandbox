@@ -97,6 +97,11 @@ Rules:
 - A hook runs only when the sandbox is **started** — freshly created, recreated, or booted from a stopped/crashed state.
   It is **not** re-run when you attach to an already-running sandbox, nor when a config change restarts the agent daemon
   on an already-running sandbox. This applies to every phase and to detached hooks.
+- **Downgrading the launcher:** before you downgrade to a launcher version that predates hook phases, stop the sandbox
+  with the newer launcher and restore a manifest the older launcher accepts. Remove `docker` and `ready` hooks, and
+  expect `startup` hooks that use `detached` or `order` to lose those semantics. An older launcher rejects unknown
+  phases while resolving config and trust, before lifecycle commands such as `stop` can run, so restore the manifest
+  first.
 - `keep-login: true` provisions the file on every start like any home file, except while the file in the VM holds a
   login the agent renews itself (a non-empty refresh token, such as a ChatGPT or OAuth sign-in made in the VM). That
   file is left in place, so the sign-in is not overwritten. Learn mode writes such an entry when it moves a
@@ -133,16 +138,16 @@ first to obtain and persist them; a detached hook cannot prompt.
 
 ## Hooks that need Docker
 
-During boot the launcher runs the hook phases around the sandbox's Docker engine (when the image has one) and the
-agent's daemon: `startup` hooks run before both, `docker` hooks run after the engine is ready and before the daemon
-starts, and `ready` hooks run after the daemon is healthy. Docker is off unless the image declares it or `docker`
-config, `--docker`, or `AGENTS_SANDBOX_DOCKER` turns it on (a Compose request implies Docker; see
-[Runner Image]({% link runner-image.md %}#docker-in-docker)). With Docker off there is no engine to wait for, and
-`docker` hooks still run after a warning that the image has no Docker engine. If the engine fails to start, setup aborts
-and `docker` and `ready` hooks do not run. If the agent daemon fails to start, setup aborts and `ready` hooks do not
-run.
+Use `hook: docker` for a hook that needs a running Docker engine. During boot the launcher runs the hook phases around
+the sandbox's Docker engine (when the image has one) and the agent's daemon: `startup` hooks run before both, `docker`
+hooks run after the engine is ready and before the daemon starts, and `ready` hooks run after the daemon is healthy.
+Docker is off unless the image declares it or `docker` config, `--docker`, or `AGENTS_SANDBOX_DOCKER` turns it on (a
+Compose request implies Docker; see [Runner Image]({% link runner-image.md %}#docker-in-docker)). With Docker off there
+is no engine to wait for, and `docker` hooks still run after a warning that the image has no Docker engine. If the
+engine fails to start, setup aborts and `docker` and `ready` hooks do not run. If the agent daemon fails to start, setup
+aborts and `ready` hooks do not run.
 
-Use `hook: docker` for a hook that needs a running Docker engine. It is an ordinary foreground script:
+It is an ordinary foreground script:
 
 ```sh
 #!/bin/sh
@@ -175,8 +180,10 @@ Use a provisioned file or secret, or an earlier blocking hook, for anything inte
 blocking hooks without input — its stdin is the key that stops the server — so a hook cannot prompt in that mode.
 
 Pressing Ctrl-C while an interactive blocking hook runs cancels that hook, restores the terminal, skips the remaining
-hooks and later phases, and stops the run with exit code 130; the daemon and agent session do not start. The sandbox
-keeps running, so re-running attaches to it and skips the hooks — run `agents-sandbox stop` first to have them run
-again.
+hooks and later phases, and stops the run with exit code 130. For a `startup` or `docker` hook, the daemon and agent
+session do not start. For a `ready` hook, the daemon is already healthy: the run exits 130, skips the remaining `ready`
+hooks and attach, and leaves the daemon running. In every case the sandbox keeps running,
+so re-running attaches to it and skips the hooks — run `agents-sandbox stop` and start it again to rerun them,
+including an interrupted `ready` hook.
 
 Run `agents-sandbox config home` to list the resolved VM target → host source mappings.

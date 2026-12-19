@@ -139,18 +139,6 @@ func runHooksInPhase(
 	return false
 }
 
-// runStartupHooks runs the startup-phase hooks; it is the startup-phase
-// wrapper around runHooksInPhase for existing callers and tests.
-func runStartupHooks(
-	ctx context.Context,
-	sb msb.Sandbox,
-	hooks []homeconfig.HookSpec,
-	ui termio.UI,
-	interactive bool,
-) bool {
-	return runHooksInPhase(ctx, sb, hooks, homeconfig.HookPhaseStartup, ui, interactive)
-}
-
 // runDetachedHook launches one detached hook as a runtime-owned job and returns
 // once the launch has been acknowledged. The returned job handle is closed
 // after a successful launch; the process keeps running, and the launcher never
