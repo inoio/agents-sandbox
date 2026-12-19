@@ -110,14 +110,29 @@ func writeHTTPResponse(destination io.Writer, method string, include bool, respo
 }
 
 func writeIncludedResponse(destination io.Writer, method string, response *http.Response) error {
+	hasBody := responseHasBody(method, response.StatusCode)
+	noBodyLength, emitNoBodyLength := int64(0), false
+	if !hasBody {
+		noBodyLength, emitNoBodyLength = noBodyContentLength(response)
+	}
+	omitHeaderContentLength := hasBody || emitNoBodyLength || response.StatusCode == http.StatusNoContent
+
 	statusLine := "HTTP/1.1 " + strconv.Itoa(response.StatusCode) + " " + responseStatusText(response) + "\r\n"
 	if err := writeResponseString(destination, statusLine); err != nil {
 		return err
 	}
-	if err := writeResponseHeaders(destination, response.Header); err != nil {
+	if err := writeResponseHeaders(destination, response.Header, omitHeaderContentLength); err != nil {
 		return err
 	}
-	if !responseHasBody(method, response.StatusCode) {
+	if !hasBody {
+		if emitNoBodyLength {
+			if err := writeResponseString(
+				destination,
+				"Content-Length: "+strconv.FormatInt(noBodyLength, 10)+"\r\n",
+			); err != nil {
+				return err
+			}
+		}
 		return writeResponseString(destination, "\r\n")
 	}
 	if response.ContentLength >= 0 {
@@ -155,10 +170,29 @@ func responseHasBody(method string, statusCode int) bool {
 	return statusCode != http.StatusNoContent && statusCode != http.StatusNotModified
 }
 
-func writeResponseHeaders(destination io.Writer, headers http.Header) error {
+func noBodyContentLength(response *http.Response) (int64, bool) {
+	if response.StatusCode == http.StatusNoContent {
+		return 0, false
+	}
+	// net/http normalizes ContentLength to 0 for 304 while retaining the header.
+	if raw := response.Header.Get("Content-Length"); raw != "" {
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil && parsed >= 0 {
+			return parsed, true
+		}
+	}
+	if response.ContentLength >= 0 {
+		return response.ContentLength, true
+	}
+	return 0, false
+}
+
+func writeResponseHeaders(destination io.Writer, headers http.Header, omitContentLength bool) error {
 	names := make([]string, 0, len(headers))
 	for name := range headers {
-		if isFramingResponseHeader(name) {
+		if isHopByHopResponseHeader(name) {
+			continue
+		}
+		if omitContentLength && http.CanonicalHeaderKey(name) == "Content-Length" {
 			continue
 		}
 		names = append(names, name)
@@ -174,9 +208,9 @@ func writeResponseHeaders(destination io.Writer, headers http.Header) error {
 	return nil
 }
 
-func isFramingResponseHeader(name string) bool {
+func isHopByHopResponseHeader(name string) bool {
 	switch http.CanonicalHeaderKey(name) {
-	case "Transfer-Encoding", "Connection", "Keep-Alive", "Proxy-Connection", "Trailer", "Upgrade", "Content-Length":
+	case "Transfer-Encoding", "Connection", "Keep-Alive", "Proxy-Connection", "Trailer", "Upgrade":
 		return true
 	default:
 		return false

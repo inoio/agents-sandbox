@@ -424,7 +424,7 @@ func TestHTTPIncludeRoundTripsThroughReadResponse(t *testing.T) {
 	if got := strings.Count(stdout, "\r\nContent-Length:"); got != 1 {
 		t.Fatalf("Content-Length count = %d in %q, want 1", got, stdout)
 	}
-	response, body := readIncludedResponse(t, stdout)
+	response, body := readIncludedResponse(t, stdout, nil)
 	if response.Proto != "HTTP/1.1" || response.StatusCode != http.StatusOK {
 		t.Fatalf("status = %q %d, want HTTP/1.1 200", response.Proto, response.StatusCode)
 	}
@@ -472,7 +472,7 @@ func TestHTTPIncludeFramesUnknownLengthChunked(t *testing.T) {
 	if !strings.HasSuffix(stdout, "\r\n0\r\n\r\n") {
 		t.Fatalf("stdout = %q, want chunked terminator", stdout)
 	}
-	response, body := readIncludedResponse(t, stdout)
+	response, body := readIncludedResponse(t, stdout, nil)
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusOK)
 	}
@@ -520,7 +520,7 @@ func TestHTTPIncludeKeepsDuplicateHeadersAndBlocksHopByHop(t *testing.T) {
 	if got := strings.Count(stdout, "\r\nTransfer-Encoding:"); got != 1 {
 		t.Fatalf("Transfer-Encoding count = %d in %q, want 1", got, stdout)
 	}
-	response, body := readIncludedResponse(t, stdout)
+	response, body := readIncludedResponse(t, stdout, nil)
 	values := response.Header.Values("X-Duplicate")
 	if len(values) != 2 || values[0] != "first" || values[1] != "second" {
 		t.Fatalf("X-Duplicate headers = %q, want [first second]", values)
@@ -555,7 +555,7 @@ func TestHTTPIncludePreservesRedirectStatusAndLocation(t *testing.T) {
 	if hits := targetHits.Load(); hits != 0 {
 		t.Fatalf("redirect target hits = %d, want 0", hits)
 	}
-	response, body := readIncludedResponse(t, stdout)
+	response, body := readIncludedResponse(t, stdout, nil)
 	if response.StatusCode != http.StatusFound {
 		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusFound)
 	}
@@ -572,10 +572,13 @@ func TestHTTPIncludePreservesRedirectStatusAndLocation(t *testing.T) {
 
 func TestHTTPIncludeHandlesNoBodyStatus(t *testing.T) {
 	tests := []struct {
-		name     string
-		status   int
-		args     func(serverURL string) []string
-		response string
+		name                  string
+		status                int
+		args                  func(serverURL string) []string
+		response              string
+		requestMethod         string
+		preservedHeader       string
+		expectedContentLength string
 	}{
 		{
 			name:   "204",
@@ -583,6 +586,14 @@ func TestHTTPIncludeHandlesNoBodyStatus(t *testing.T) {
 			args: func(serverURL string) []string {
 				return []string{"--include", serverURL}
 			},
+			response: strings.Join([]string{
+				"HTTP/1.1 204 No Content",
+				"Content-Length: 12",
+				"X-Empty: yes",
+				"",
+				"",
+			}, "\r\n"),
+			preservedHeader: "X-Empty",
 		},
 		{
 			name:   "304",
@@ -590,6 +601,15 @@ func TestHTTPIncludeHandlesNoBodyStatus(t *testing.T) {
 			args: func(serverURL string) []string {
 				return []string{"--include", serverURL}
 			},
+			response: strings.Join([]string{
+				"HTTP/1.1 304 Not Modified",
+				"Content-Length: 12",
+				"X-Empty: yes",
+				"",
+				"",
+			}, "\r\n"),
+			preservedHeader:       "X-Empty",
+			expectedContentLength: "12",
 		},
 		{
 			name:   "HEAD",
@@ -604,21 +624,14 @@ func TestHTTPIncludeHandlesNoBodyStatus(t *testing.T) {
 				"",
 				"",
 			}, "\r\n"),
+			requestMethod:         http.MethodHead,
+			preservedHeader:       "X-Head",
+			expectedContentLength: "12",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var serverURL string
-			if tt.response != "" {
-				serverURL = startRawResponseServer(t, tt.response)
-			} else {
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("X-Empty", "yes")
-					w.WriteHeader(tt.status)
-				}))
-				defer server.Close()
-				serverURL = server.URL
-			}
+			serverURL := startRawResponseServer(t, tt.response)
 
 			code, stdout, stderr := runHTTPForTest(t, nil, tt.args(serverURL)...)
 			if code != exitOK {
@@ -627,19 +640,29 @@ func TestHTTPIncludeHandlesNoBodyStatus(t *testing.T) {
 			if stderr != "" {
 				t.Fatalf("stderr = %q, want empty", stderr)
 			}
-			response, body := readIncludedResponse(t, stdout)
+			var request *http.Request
+			if tt.requestMethod != "" {
+				request = &http.Request{Method: tt.requestMethod}
+			}
+			response, body := readIncludedResponse(t, stdout, request)
 			if response.StatusCode != tt.status {
 				t.Fatalf("status = %d, want %d", response.StatusCode, tt.status)
 			}
 			if body != "" {
 				t.Fatalf("body = %q, want empty", body)
 			}
-			if tt.name == "HEAD" {
-				if response.Header.Get("X-Head") != "yes" {
-					t.Fatalf("X-Head = %q, want yes", response.Header.Get("X-Head"))
+			if got := response.Header.Get(tt.preservedHeader); got != "yes" {
+				t.Fatalf("%s = %q, want yes", tt.preservedHeader, got)
+			}
+			if got := response.Header.Get("Content-Length"); got != tt.expectedContentLength {
+				t.Fatalf("Content-Length = %q, want %q", got, tt.expectedContentLength)
+			}
+			if tt.expectedContentLength == "" {
+				if strings.Contains(stdout, "Content-Length:") {
+					t.Fatalf("stdout = %q, want no Content-Length", stdout)
 				}
-			} else if response.Header.Get("X-Empty") != "yes" {
-				t.Fatalf("X-Empty = %q, want yes", response.Header.Get("X-Empty"))
+			} else if got := strings.Count(stdout, "Content-Length: "+tt.expectedContentLength+"\r\n"); got != 1 {
+				t.Fatalf("Content-Length count = %d in %q, want 1", got, stdout)
 			}
 		})
 	}
@@ -672,9 +695,9 @@ func TestHTTPIncludeReportsTruncatedBody(t *testing.T) {
 	}
 }
 
-func readIncludedResponse(t *testing.T, raw string) (*http.Response, string) {
+func readIncludedResponse(t *testing.T, raw string, request *http.Request) (*http.Response, string) {
 	t.Helper()
-	response, err := http.ReadResponse(bufio.NewReader(strings.NewReader(raw)), nil)
+	response, err := http.ReadResponse(bufio.NewReader(strings.NewReader(raw)), request)
 	if err != nil {
 		t.Fatalf("http.ReadResponse(%q): %v", raw, err)
 	}
