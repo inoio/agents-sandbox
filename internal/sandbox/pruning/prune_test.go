@@ -639,6 +639,7 @@ func TestRenderPruneSummaryOmitsEmptyStateLine(t *testing.T) {
 
 func TestInvokePruneFunc(t *testing.T) {
 	t.Run("builds state and invokes the pruner", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
 		client := &msbtest.MockMsbClient{
 			Sandboxes: []msb.SandboxHandle{
 				&msbtest.MockSandboxHandle{
@@ -692,6 +693,7 @@ func TestInvokePruneFunc(t *testing.T) {
 	})
 
 	t.Run("propagates pruner error", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
 		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
 		ui := &termiotest.Mock{}
 		_, err := InvokePruneFunc(context.Background(),
