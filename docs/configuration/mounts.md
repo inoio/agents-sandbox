@@ -33,3 +33,9 @@ microsandbox's default `private` host-permissions policy; guest permission chang
 policy applies to the project VM when it is created, so an existing VM picks it up on its next recreate. Because
 mirroring calls `chmod` on the real host inode, an in-VM permission change on a host file the launcher process does not
 own fails instead of being virtualized.
+
+Symlinks are not regular files and keep no mirrored mode. On a Linux host, microsandbox stores a symlink created
+inside the sandbox under `/workspace` as a regular file containing the link target, so host tools cannot follow a
+target the sandbox chose; host tools also cannot execute it. Keep tool-generated environments that rely on symlinks or
+absolute paths out of the shared tree; see [Keep Tool Environments Out of
+/workspace]({% link recipes/tool-environments.md %}).
