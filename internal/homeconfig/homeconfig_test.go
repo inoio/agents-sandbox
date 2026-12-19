@@ -363,6 +363,10 @@ func TestParseHomeConfigRejectsOutOfRangeOrder(t *testing.T) {
 			wantError: `entry ".x": order must be an integer`,
 		},
 		{
+			name: "dot only",
+			data: `{"home":{".x":{"source":"x","hook":"startup","order":.}}}`,
+		},
+		{
 			name:      "fractional",
 			data:      `{"home":{".x":{"source":"x","hook":"startup","order":1.5}}}`,
 			wantError: `entry ".x": order must be an integer`,

@@ -175,11 +175,12 @@ fatal stack exhaustion rather than return an error. A leading UTF-8 BOM is strip
   commas, and non-finite numbers. Loosening only for syntax; the non-finite case is called out next.
 - **Whole JSON numbers decode to exact integers.** `configdecode.Decode` turns a whole JSON5 number
   literal (decimal, exponent, or hex) that fits `int64` or `uint64` into that exact integer from the
-  literal rather than through `float64`; finite whole literals outside that range stay `float64` as
-  before, and fractional and non-finite literals stay `float64`. Existing launcher configs and agent
-  snippets therefore still decode finite numbers such as `1e20`, while the home manifest's `order`
-  validation accepts exact integers beyond float64's 53-bit precision and rejects any float, including
-  a fractional literal such as `1.0000000000000001` that rounds to a whole `float64`.
+  literal rather than through `float64`; finite decimal/exponent whole literals outside that range stay
+  `float64` as before, out-of-range hex literals remain refused like `json5`'s float conversion, and
+  fractional and non-finite literals stay `float64`. Existing launcher configs and agent snippets
+  therefore still decode finite numbers such as `1e20`, while the home manifest's `order` validation
+  accepts exact integers beyond float64's 53-bit precision and rejects any float, including a
+  fractional literal such as `1.0000000000000001` that rounds to a whole `float64`.
 - **Non-finite numbers now decode.** `titanous/json5` accepts `NaN`/`Infinity`, so `Decode` returns
   them successfully. The previous rejection was a side effect of the removed normalize step
   (`json.Marshal` on a `NaN`), not a designed guard. The decode core no longer rejects them; how one is

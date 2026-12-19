@@ -158,6 +158,9 @@ func parseExactJSONInteger(literal string) (any, jsonIntegerResult) {
 	}
 	mantissa, exponentPart, hasExponent := splitJSONExponent(unsigned)
 	digits, fractionDigits := splitJSONMantissa(mantissa)
+	if digits == "" {
+		return nil, jsonNotInteger
+	}
 	digits = strings.TrimLeft(digits, "0")
 	if digits == "" {
 		return int64(0), jsonInteger
