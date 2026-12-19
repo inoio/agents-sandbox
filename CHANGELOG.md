@@ -11,6 +11,19 @@ not here.
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-19
+
+### Changed
+
+- Upgraded microsandbox to 0.8.7, which fixes the host crash on a terminal resize during attach (#1120) and other
+  lifecycle issues, refreshed the Go dependency graph, and updated the pinned non-Go tools and docs recipe examples
+  (#1260).
+
+### Fixed
+
+- Runner image cache refresh now re-imports only cached entries whose manifests lack local-archive provenance, so a
+  microsandbox runtime update with already-current runner images no longer reloads them (#1266).
+
 ## [0.8.2] - 2026-12-19
 
 ### Changed
