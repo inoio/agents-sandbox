@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func runHTTPForTest(t *testing.T, stdin io.Reader, args ...string) (int, string, string) {
@@ -399,4 +402,315 @@ func TestHTTPTimeoutAllowsFastResponse(t *testing.T) {
 	if code != exitOK || stdout != "fast" || stderr != "" {
 		t.Fatalf("exit = %d, stdout = %q, stderr = %q, want success", code, stdout, stderr)
 	}
+}
+
+func TestHTTPIncludeRoundTripsThroughReadResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "included body")
+	}))
+	defer server.Close()
+
+	code, stdout, stderr := runHTTPForTest(t, nil, "--include", server.URL)
+	if code != exitOK {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitOK, stderr)
+	}
+	if stderr != "" {
+		t.Fatalf("stderr = %q, want empty", stderr)
+	}
+	if !strings.HasPrefix(stdout, "HTTP/1.1 200 OK\r\n") {
+		t.Fatalf("stdout = %q, want HTTP/1.1 status line", stdout)
+	}
+	if got := strings.Count(stdout, "\r\nContent-Length:"); got != 1 {
+		t.Fatalf("Content-Length count = %d in %q, want 1", got, stdout)
+	}
+	response, body := readIncludedResponse(t, stdout)
+	if response.Proto != "HTTP/1.1" || response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %q %d, want HTTP/1.1 200", response.Proto, response.StatusCode)
+	}
+	if response.Header.Get("Content-Type") != "text/plain; charset=utf-8" {
+		t.Fatalf("Content-Type = %q, want text/plain; charset=utf-8", response.Header.Get("Content-Type"))
+	}
+	if body != "included body" {
+		t.Fatalf("body = %q, want %q", body, "included body")
+	}
+	if response.ContentLength != int64(len("included body")) {
+		t.Fatalf("ContentLength = %d, want %d", response.ContentLength, len("included body"))
+	}
+}
+
+func TestHTTPIncludeFramesUnknownLengthChunked(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			t.Error("response writer does not implement http.Flusher")
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher.Flush()
+		_, _ = io.WriteString(w, "first chunk ")
+		flusher.Flush()
+		_, _ = io.WriteString(w, "second chunk")
+		flusher.Flush()
+	}))
+	defer server.Close()
+
+	code, stdout, stderr := runHTTPForTest(t, nil, "--include", server.URL)
+	if code != exitOK {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitOK, stderr)
+	}
+	if stderr != "" {
+		t.Fatalf("stderr = %q, want empty", stderr)
+	}
+	if strings.Contains(stdout, "Content-Length:") {
+		t.Fatalf("stdout = %q, want no Content-Length for unknown length", stdout)
+	}
+	if got := strings.Count(stdout, "Transfer-Encoding: chunked\r\n"); got != 1 {
+		t.Fatalf("chunked Transfer-Encoding count = %d in %q, want 1", got, stdout)
+	}
+	if !strings.HasSuffix(stdout, "\r\n0\r\n\r\n") {
+		t.Fatalf("stdout = %q, want chunked terminator", stdout)
+	}
+	response, body := readIncludedResponse(t, stdout)
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusOK)
+	}
+	if body != "first chunk second chunk" {
+		t.Fatalf("body = %q, want %q", body, "first chunk second chunk")
+	}
+}
+
+func TestHTTPIncludeKeepsDuplicateHeadersAndBlocksHopByHop(t *testing.T) {
+	upstreamURL := startRawResponseServer(t, strings.Join([]string{
+		"HTTP/1.1 200 OK",
+		"Content-Type: text/plain",
+		"X-Duplicate: first",
+		"X-Duplicate: second",
+		"Connection: keep-alive",
+		"Keep-Alive: timeout=5",
+		"Proxy-Connection: keep-alive",
+		"Trailer: X-Trailer",
+		"Upgrade: h2c",
+		"Transfer-Encoding: chunked",
+		"",
+		"5",
+		"hello",
+		"0",
+		"",
+		"",
+	}, "\r\n"))
+
+	code, stdout, stderr := runHTTPForTest(t, nil, "--include", upstreamURL)
+	if code != exitOK {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitOK, stderr)
+	}
+	if stderr != "" {
+		t.Fatalf("stderr = %q, want empty", stderr)
+	}
+	if strings.Count(stdout, "X-Duplicate: first\r\n") != 1 ||
+		strings.Count(stdout, "X-Duplicate: second\r\n") != 1 {
+		t.Fatalf("stdout = %q, want both duplicate headers once", stdout)
+	}
+	for _, blocked := range []string{"Connection:", "Keep-Alive:", "Proxy-Connection:", "Trailer:", "Upgrade:"} {
+		if strings.Contains(stdout, "\r\n"+blocked) {
+			t.Fatalf("stdout = %q, want %s removed", stdout, blocked)
+		}
+	}
+	if got := strings.Count(stdout, "\r\nTransfer-Encoding:"); got != 1 {
+		t.Fatalf("Transfer-Encoding count = %d in %q, want 1", got, stdout)
+	}
+	response, body := readIncludedResponse(t, stdout)
+	values := response.Header.Values("X-Duplicate")
+	if len(values) != 2 || values[0] != "first" || values[1] != "second" {
+		t.Fatalf("X-Duplicate headers = %q, want [first second]", values)
+	}
+	if body != "hello" {
+		t.Fatalf("body = %q, want hello", body)
+	}
+}
+
+func TestHTTPIncludePreservesRedirectStatusAndLocation(t *testing.T) {
+	var targetHits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/target" {
+			targetHits.Add(1)
+			_, _ = io.WriteString(w, "target")
+			return
+		}
+		w.Header().Set("Location", "https://example.com/next")
+		w.Header().Set("X-Redirect", "kept")
+		w.WriteHeader(http.StatusFound)
+		_, _ = io.WriteString(w, "redirect body")
+	}))
+	defer server.Close()
+
+	code, stdout, stderr := runHTTPForTest(t, nil, "--include", server.URL+"/start")
+	if code != exitOK {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitOK, stderr)
+	}
+	if stderr != "" {
+		t.Fatalf("stderr = %q, want empty", stderr)
+	}
+	if hits := targetHits.Load(); hits != 0 {
+		t.Fatalf("redirect target hits = %d, want 0", hits)
+	}
+	response, body := readIncludedResponse(t, stdout)
+	if response.StatusCode != http.StatusFound {
+		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusFound)
+	}
+	if response.Header.Get("Location") != "https://example.com/next" {
+		t.Fatalf("Location = %q, want https://example.com/next", response.Header.Get("Location"))
+	}
+	if response.Header.Get("X-Redirect") != "kept" {
+		t.Fatalf("X-Redirect = %q, want kept", response.Header.Get("X-Redirect"))
+	}
+	if body != "redirect body" {
+		t.Fatalf("body = %q, want redirect body", body)
+	}
+}
+
+func TestHTTPIncludeHandlesNoBodyStatus(t *testing.T) {
+	tests := []struct {
+		name     string
+		status   int
+		args     func(serverURL string) []string
+		response string
+	}{
+		{
+			name:   "204",
+			status: http.StatusNoContent,
+			args: func(serverURL string) []string {
+				return []string{"--include", serverURL}
+			},
+		},
+		{
+			name:   "304",
+			status: http.StatusNotModified,
+			args: func(serverURL string) []string {
+				return []string{"--include", serverURL}
+			},
+		},
+		{
+			name:   "HEAD",
+			status: http.StatusOK,
+			args: func(serverURL string) []string {
+				return []string{"--include", "--method", "HEAD", serverURL}
+			},
+			response: strings.Join([]string{
+				"HTTP/1.1 200 OK",
+				"Content-Length: 12",
+				"X-Head: yes",
+				"",
+				"",
+			}, "\r\n"),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var serverURL string
+			if tt.response != "" {
+				serverURL = startRawResponseServer(t, tt.response)
+			} else {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("X-Empty", "yes")
+					w.WriteHeader(tt.status)
+				}))
+				defer server.Close()
+				serverURL = server.URL
+			}
+
+			code, stdout, stderr := runHTTPForTest(t, nil, tt.args(serverURL)...)
+			if code != exitOK {
+				t.Fatalf("exit = %d, want %d; stderr = %q", code, exitOK, stderr)
+			}
+			if stderr != "" {
+				t.Fatalf("stderr = %q, want empty", stderr)
+			}
+			response, body := readIncludedResponse(t, stdout)
+			if response.StatusCode != tt.status {
+				t.Fatalf("status = %d, want %d", response.StatusCode, tt.status)
+			}
+			if body != "" {
+				t.Fatalf("body = %q, want empty", body)
+			}
+			if tt.name == "HEAD" {
+				if response.Header.Get("X-Head") != "yes" {
+					t.Fatalf("X-Head = %q, want yes", response.Header.Get("X-Head"))
+				}
+			} else if response.Header.Get("X-Empty") != "yes" {
+				t.Fatalf("X-Empty = %q, want yes", response.Header.Get("X-Empty"))
+			}
+		})
+	}
+}
+
+func TestHTTPIncludeReportsTruncatedBody(t *testing.T) {
+	upstreamURL := startRawResponseServer(t, strings.Join([]string{
+		"HTTP/1.1 200 OK",
+		"Content-Length: 12",
+		"",
+		"short",
+	}, "\r\n"))
+
+	code, stdout, stderr := runHTTPForTest(t, nil, "--include", upstreamURL)
+	if code != exitFailure {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitFailure, stderr)
+	}
+	if !strings.Contains(stderr, "request failed") {
+		t.Fatalf("stderr = %q, want request failed", stderr)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(strings.NewReader(stdout)), nil)
+	if err != nil {
+		t.Fatalf("http.ReadResponse(%q): %v", stdout, err)
+	}
+	if _, err := io.ReadAll(response.Body); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("read truncated included body error = %v, want io.ErrUnexpectedEOF", err)
+	}
+	if err := response.Body.Close(); err != nil {
+		t.Fatalf("close included response body: %v", err)
+	}
+}
+
+func readIncludedResponse(t *testing.T, raw string) (*http.Response, string) {
+	t.Helper()
+	response, err := http.ReadResponse(bufio.NewReader(strings.NewReader(raw)), nil)
+	if err != nil {
+		t.Fatalf("http.ReadResponse(%q): %v", raw, err)
+	}
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read included response body: %v", err)
+	}
+	if err := response.Body.Close(); err != nil {
+		t.Fatalf("close included response body: %v", err)
+	}
+	return response, string(body)
+}
+
+func startRawResponseServer(t *testing.T, rawResponse string) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		connection, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = connection.Close() }()
+		_ = connection.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, readErr := http.ReadRequest(bufio.NewReader(connection)); readErr != nil {
+			return
+		}
+		_, _ = io.WriteString(connection, rawResponse)
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-done
+	})
+	return "http://" + listener.Addr().String()
 }

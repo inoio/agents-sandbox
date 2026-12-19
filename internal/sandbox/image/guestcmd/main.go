@@ -28,6 +28,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "http":
 		return runHTTP(args[1:], stdin, stdout, stderr)
+	case "sse":
+		return runSSE(args[1:], stdin, stdout, stderr)
 	default:
 		printUsage(stderr)
 		return exitUsage
