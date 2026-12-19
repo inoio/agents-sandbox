@@ -832,6 +832,53 @@ func TestResolveExistingVMReportsRepeatedInitialTouchFailure(t *testing.T) {
 	}
 }
 
+// TestResolveExistingVMDoesNotRetryKeepAliveWhenContextCanceled pins that a
+// canceled run does not retry connect-or-start after its initial touch fails:
+// the VM is not held, so a canceled context returns the hold error immediately.
+func TestResolveExistingVMDoesNotRetryKeepAliveWhenContextCanceled(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	boom := errors.New("first touch boom")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	connectCalls := 0
+	handle := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		Status_: msb.SandboxStatusRunning,
+		ConnectOrStartFn: func(context.Context) (msb.Sandbox, bool, error) {
+			connectCalls++
+			cancel()
+			return &msbtest.MockSandbox{Name_: existingVMName}, false, nil
+		},
+	}
+	keepAliveCalls := 0
+	orig := startKeepAlive
+	startKeepAlive = func(context.Context, msb.SandboxActivity, time.Duration) (func() error, error) {
+		keepAliveCalls++
+		return nil, boom
+	}
+	t.Cleanup(func() { startKeepAlive = orig })
+
+	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
+	creation.Existing = handle
+
+	sb, _, err := EnsureProjectVM(ctx, creation)
+	if sb != nil || !errors.Is(err, boom) || !strings.Contains(err.Error(), "hold project VM") {
+		t.Fatalf("EnsureProjectVM = %v, %v; want no sandbox and the wrapped hold error", sb, err)
+	}
+	if connectCalls != 1 || keepAliveCalls != 1 {
+		t.Errorf(
+			"ConnectOrStart calls = %d, keepalive starts = %d; want 1 each after context cancellation",
+			connectCalls,
+			keepAliveCalls,
+		)
+	}
+	if len(ui.SpinnerStopErrors) != 1 || !errors.Is(ui.SpinnerStopErrors[0], boom) {
+		t.Errorf("spinner stop errors = %v, want the wrapped hold failure", ui.SpinnerStopErrors)
+	}
+}
+
 func runningVM(sb msb.Sandbox) *msbtest.MockSandboxHandle {
 	return &msbtest.MockSandboxHandle{Name_: existingVMName, Status_: msb.SandboxStatusRunning, ConnectSb: sb}
 }

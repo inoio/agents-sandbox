@@ -277,6 +277,97 @@ func TestStartTouchesBeforeReturningAndStopsCleanly(t *testing.T) {
 	}
 }
 
+// touchContextRecorder is a SandboxActivity double that records the context of
+// its Touch call and returns a configured error.
+type touchContextRecorder struct {
+	ctx context.Context
+	err error
+}
+
+func (r *touchContextRecorder) Touch(ctx context.Context) error {
+	r.ctx = ctx
+	return r.err
+}
+
+// TestStartCancelsDerivedContextWhenFirstTouchFails pins that a failed Start
+// releases the derived keeper context instead of leaving it live until the
+// parent context is canceled.
+func TestStartCancelsDerivedContextWhenFirstTouchFails(t *testing.T) {
+	boom := errors.New("first touch boom")
+	sb := &touchContextRecorder{err: boom}
+	stop, err := Start(context.Background(), sb, options.DefaultVMIdleTimeout)
+	if !errors.Is(err, boom) {
+		t.Fatalf("Start() error = %v, want %v", err, boom)
+	}
+	if stop != nil {
+		t.Fatal("Start() returned a stop func after an initial touch failure")
+	}
+	if sb.ctx == nil {
+		t.Fatal("Touch did not receive a context")
+	}
+	if got := sb.ctx.Err(); got != context.Canceled {
+		t.Errorf("touch context Err() = %v, want %v after failed Start", got, context.Canceled)
+	}
+}
+
+// TestStopWaitsForBlockedTouchToExit pins that Stop waits for the loop
+// goroutine to exit: a ticker touch blocked in flight keeps Stop from returning
+// until the touch completes and the loop sees the canceled context.
+func TestStopWaitsForBlockedTouchToExit(t *testing.T) {
+	restore := swapKeeperInterval(t, time.Millisecond)
+	defer restore()
+
+	touchStarted := make(chan struct{})
+	releaseTouch := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseTouch) }) }
+
+	var calls atomic.Int64
+	var startedOnce sync.Once
+	sb := touchFunc(func() error {
+		if calls.Add(1) == 1 {
+			return nil
+		}
+		startedOnce.Do(func() { close(touchStarted) })
+		<-releaseTouch
+		return nil
+	})
+
+	stop, err := Start(context.Background(), sb, options.DefaultVMIdleTimeout)
+	if err != nil {
+		t.Fatalf("Start() = %v", err)
+	}
+	t.Cleanup(func() {
+		release()
+		_ = stop()
+	})
+
+	select {
+	case <-touchStarted:
+	case <-time.After(2 * time.Second): //testenv:allow liveness bound for the keeper's ticker touch
+		t.Fatal("keeper did not reach a ticker touch")
+	}
+
+	stopReturned := make(chan error, 1)
+	go func() { stopReturned <- stop() }()
+
+	select {
+	case err := <-stopReturned:
+		t.Fatalf("stop() returned %v while a touch was still blocked; it must wait for the loop to exit", err)
+	case <-time.After(20 * time.Millisecond): //testenv:allow negative assertion: the correct stop cannot return while the loop's touch is blocked
+	}
+
+	release()
+	select {
+	case err := <-stopReturned:
+		if err != nil {
+			t.Fatalf("stop() = %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second): //testenv:allow liveness bound after releasing the blocked touch
+		t.Fatal("stop() did not return after the blocked touch was released")
+	}
+}
+
 // TestStartReturnsFirstTouchErrorWithoutStartingLoop pins that an initial touch
 // failure is reported to the caller (so startup can reconnect) and starts no
 // background loop.
