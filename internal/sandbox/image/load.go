@@ -8,6 +8,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -47,8 +48,21 @@ func EnsureLoaded(
 	dclient docker.Client,
 	mclient msb.ImageStore,
 	info ImageInfo,
-	ui termio.UI,
+	ui termio.Progress,
 ) (ImageInfo, error) {
+	// A complete structured identity names the (slug, agent) key to serialize
+	// on; an ImageInfo without one has no key to lock.
+	if info.Identity.Slug != "" && info.Identity.Agent != "" {
+		release, err := state.AcquireImageBuildLock(state.Key{
+			Slug:  info.Identity.Slug,
+			Agent: info.Identity.Agent,
+		})
+		if err != nil {
+			return ImageInfo{}, fmt.Errorf("acquire image build lock: %w", err)
+		}
+		defer release()
+	}
+
 	anyCandidateCached := false
 	for _, candidate := range imageRefCandidates(info) {
 		if mclient.ImageGet(ctx, candidate) != nil {

@@ -82,10 +82,11 @@ type ImageInfo struct {
 	AgentVersion string
 }
 
-// EnsureImageWithClient builds/inspects the runner Docker image. The resulting
-// env map is read back from the Docker image config. It does not load the image
-// into microsandbox; callers load it lazily via EnsureLoaded when a VM needs it.
-// The Docker client is threaded in explicitly, matching EnsureLoaded.
+// EnsureImageWithClient plans and, when needed, materializes the runner Docker
+// image, returning its ImageInfo. The resulting env map is read back from the
+// Docker image config. It does not load the image into microsandbox; callers
+// load it lazily via EnsureLoaded when a VM needs it. The Docker client is
+// threaded in explicitly, matching EnsureLoaded.
 func EnsureImageWithClient(
 	ctx context.Context,
 	dclient docker.Client,
@@ -93,75 +94,17 @@ func EnsureImageWithClient(
 	projectDockerfile []byte,
 	projectSlug string,
 	buildOpts BuildOptions,
-	ui termio.UI,
+	ui termio.Progress,
 ) (ImageInfo, error) {
-	project := parseProjectDockerfile(projectDockerfile)
-	EmitDockerfileDiagnostics(ui, project.diagnostics(buildOpts.Docker))
-
-	agentVersion, identityVersion, deferResolve := initialBuildVersions(buildOpts)
-	if !deferResolve {
-		resolved, err := buildOpts.resolveAgentVersion(ctx, a, agentVersion)
-		if err != nil {
-			return ImageInfo{}, fmt.Errorf("resolve agent version: %w", err)
-		}
-		agentVersion, identityVersion = resolved, resolved
-	}
-
-	plan, rTag, needsBuild, reasons, err := planRunnerImage(
-		ctx, dclient, a, project, projectSlug, agentVersion, identityVersion, buildOpts,
-	)
+	plan, err := PlanImage(ctx, dclient, a, projectDockerfile, projectSlug, buildOpts, ui)
 	if err != nil {
-		return ImageInfo{}, fmt.Errorf("render Dockerfile: %w", err)
+		return ImageInfo{}, err
 	}
-
-	if needsBuild && deferResolve {
-		resolved, resolveErr := buildOpts.resolveAgentVersion(ctx, a, "")
-		if resolveErr != nil {
-			return ImageInfo{}, fmt.Errorf("resolve agent version: %w", resolveErr)
-		}
-		agentVersion, identityVersion = resolved, resolved
-		// Re-render so the resolved version becomes the agent stage's ARG
-		// default (the deferred render above had no version).
-		plan = validBuildPlan(a, project, buildOpts.Docker, agentVersion, identityVersion)
+	if !plan.NeedsBuild {
+		ui.Verbosef("image %s (digest %s)", plan.Tag, plan.Current.Digest)
+		return plan.Current, nil
 	}
-	logBuildDecision(ui, rTag, needsBuild, reasons, a.Name(), agentVersion, buildOpts.AgentVersion)
-
-	if needsBuild {
-		if buildErr := buildFromPlan(ctx, dclient, a, plan, rTag, buildOpts, ui); buildErr != nil {
-			return ImageInfo{}, buildErr
-		}
-	}
-
-	inspect, err := dclient.ImageInspect(ctx, rTag)
-	if err != nil {
-		return ImageInfo{}, fmt.Errorf("cannot inspect built image: %w", err)
-	}
-	imageDigest := inspect.ID
-	ui.Verbosef("image %s (digest %s)", rTag, imageDigest)
-
-	var bakedVersion string
-	if inspect.Config != nil {
-		bakedVersion = agentReleaseFromLabels(inspect.Config.Labels)
-	}
-
-	env, err := readImageInfoFromDocker(ctx, dclient, rTag)
-	if err != nil {
-		return ImageInfo{}, fmt.Errorf("inspect built image: %w", err)
-	}
-	identity := naming.ImageIdentity{
-		Slug:      projectSlug,
-		Agent:     a.Name(),
-		ContentID: imageContentID(imageDigest),
-	}
-	return ImageInfo{
-		DockerTag:    rTag,
-		Ref:          identity.Ref(),
-		Identity:     identity,
-		Digest:       imageDigest,
-		DockerfileID: plan.dockerfileID,
-		Env:          env,
-		AgentVersion: bakedVersion,
-	}, nil
+	return BuildImage(ctx, dclient, plan, ui)
 }
 
 // MatchesContentID reports whether a runner image reference names the content
@@ -285,7 +228,7 @@ func buildFromPlan(
 	plan buildPlan,
 	rTag string,
 	buildOpts BuildOptions,
-	ui termio.UI,
+	ui termio.Progress,
 ) error {
 	if len(buildOpts.BuildCACertificates) > 0 && buildOpts.ProjectRoot == "" {
 		return fmt.Errorf("build CA certificates require the project bind root")
@@ -376,7 +319,7 @@ func Build(
 	projectSlug string,
 	projectDockerfile []byte,
 	buildOpts BuildOptions,
-	ui termio.UI,
+	ui termio.Progress,
 ) (ImageInfo, error) {
 	WarnIgnoredProjectConfig(paths, ui)
 	info, err := EnsureImageWithClient(ctx, dclient, a, projectDockerfile, projectSlug, buildOpts, ui)
