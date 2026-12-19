@@ -968,10 +968,6 @@ func TestSetUpSandboxReturnsGuestCWD(t *testing.T) {
 	}
 }
 
-// TestSetUpSandboxOpensKVMOnlyWhenNestedVirtIsEnabled pins the call-site gate:
-// the device step runs on any boot with nested-virt on — including a restart
-// boot, whose VM may have been idle-stopped and started again — and not without
-// it or on a mere attach to a running VM.
 // healthyOpencodeDaemon returns options.Seams whose daemon health probe answers
 // healthy, so SetUpSandbox finds the opencode daemon running and starts nothing.
 func healthyOpencodeDaemon(t *testing.T) options.Seams {

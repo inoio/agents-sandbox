@@ -28,9 +28,9 @@ execution contract.
 1. `startup` hooks run before `detached.StartDockerdIfPresent`.
 2. `detached.StartDockerdIfPresent` returns whether the image contains `dockerd` plus any startup
    error. A startup error aborts setup as `docker startup: …`; no `docker` or `ready` hook runs.
-   If the image has no `dockerd` (false, nil), the `docker` phase still runs, with each
-   `docker`-phase hook warned first: `docker hook <target>: the runner image has no Docker engine;
-   running it anyway`.
+   If the image has no `dockerd` (false, nil), the `docker` phase still runs: every
+   `docker`-phase hook is warned first, then the phase runs, with each warning
+   `docker hook <target>: the runner image has no Docker engine; running it anyway`.
 3. `docker` hooks run after the engine is healthy and before `detached.EnsureDaemon`.
 4. `detached.EnsureDaemon` starts or checks the agent daemon (no-op for daemonless agents); its
    failure aborts setup before any `ready` hook.
