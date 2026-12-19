@@ -189,7 +189,7 @@ var notifyWatch = notify.Watch
 // watcher's error (the drop summary) for the caller to log.
 func startNotifyWatcher(
 	ctx context.Context,
-	sb msb.SandboxStreamer,
+	sb msb.Sandbox,
 	cfg notify.Config,
 	ui termio.Logger,
 	spec *agent.EventStreamSpec,

@@ -3,10 +3,14 @@ package agent_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 )
 
 // stubUpgradeAgent is an Agent with an UpgradeChecker whose release lookup is
@@ -145,17 +149,25 @@ func TestAgentEventStreamProviders(t *testing.T) {
 	}
 }
 
-// A session-list command without a parser cannot seed anything, and a nil
+// A session-list request without a parser cannot seed anything, and a nil
 // parser used to make the notify watcher silently skip seeding. The pair is
 // therefore built through NewSessionList, which rejects an incomplete one.
 func TestNewSessionListRejectsIncompletePairs(t *testing.T) {
 	tests := []struct {
 		name    string
-		command string
+		request guest.HTTPRequest
 		parse   func([]byte) []agent.SessionRef
 	}{
-		{name: "empty command", command: "", parse: func([]byte) []agent.SessionRef { return nil }},
-		{name: "nil parser", command: "cmd", parse: nil},
+		{
+			name:    "empty URL",
+			request: guest.HTTPRequest{Method: http.MethodGet},
+			parse:   func([]byte) []agent.SessionRef { return nil },
+		},
+		{
+			name:    "nil parser",
+			request: guest.HTTPRequest{Method: http.MethodGet, URL: "http://127.0.0.1:4096/api/session"},
+			parse:   nil,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -164,17 +176,24 @@ func TestNewSessionListRejectsIncompletePairs(t *testing.T) {
 					t.Fatal("NewSessionList did not panic on an incomplete pair")
 				}
 			}()
-			agent.NewSessionList(tt.command, tt.parse)
+			agent.NewSessionList(tt.request, tt.parse)
 		})
 	}
 }
 
-func TestNewSessionListKeepsCommandAndParser(t *testing.T) {
-	got := agent.NewSessionList("cmd", func(payload []byte) []agent.SessionRef {
+func TestNewSessionListKeepsRequestAndParser(t *testing.T) {
+	request := guest.HTTPRequest{
+		Method:       http.MethodGet,
+		URL:          "http://127.0.0.1:4096/api/session",
+		Header:       http.Header{"Authorization": {"Basic b3BlbmNvZGU6b3BlbmNvZGU="}},
+		Timeout:      30 * time.Second,
+		FailOnStatus: true,
+	}
+	got := agent.NewSessionList(request, func(payload []byte) []agent.SessionRef {
 		return []agent.SessionRef{{ID: "child:" + string(payload)}}
 	})
-	if got.Command() != "cmd" {
-		t.Errorf("Command() = %q, want %q", got.Command(), "cmd")
+	if !reflect.DeepEqual(got.Request(), request) {
+		t.Errorf("Request() = %+v, want %+v", got.Request(), request)
 	}
 	if children := got.Parse([]byte("raw")); len(children) != 1 || children[0].ID != "child:raw" {
 		t.Errorf("Parse() = %v, want [child:raw]", children)

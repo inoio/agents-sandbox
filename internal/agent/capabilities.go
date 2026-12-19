@@ -340,11 +340,11 @@ type StreamEvent struct {
 }
 
 // EventStreamSpec describes the SSE event stream notify watches for an agent:
-// the shell command that streams events in the VM, the event-type names that
-// drive tracker transitions, and the agent's identity (Name), used in tests and
-// logging rather than in the message text.
+// the typed HTTP request that streams events in the VM, the event-type names
+// that drive tracker transitions, and the agent's identity (Name), used in
+// tests and logging rather than in the message text.
 type EventStreamSpec struct {
-	StreamCommand string
+	StreamRequest guest.HTTPRequest
 	BusyEvents    []string
 	AwaitingInput []string
 	IdleEvents    []string
@@ -375,9 +375,9 @@ type EventStreamSpec struct {
 	// interrupted child drains its parent's pending set.
 	InterruptedEvents []string
 	// SessionList seeds the tracker with sessions created before the watcher
-	// (re)connected, by running one shell command and parsing its output. Nil
-	// disables seeding; a non-nil value always carries both the command and its
-	// parser, so seeding can never be disabled by an omitted parser.
+	// (re)connected, by running one typed HTTP request and parsing its response.
+	// Nil disables seeding; a non-nil value always carries both the request and
+	// its parser, so seeding can never be disabled by an omitted parser.
 	SessionList *SessionListSpec
 	Name        string
 	// Parse decodes one SSE data payload into a StreamEvent. ok is false when
@@ -394,36 +394,37 @@ type SessionRef struct {
 	Title    string
 }
 
-// SessionListSpec is an agent's one-shot session-list command together with the
-// parser for its stdout. The two belong together: a command without a parser
-// cannot seed anything, and a nil parser once made the notify watcher silently
-// skip seeding. Build one with NewSessionList.
+// SessionListSpec is an agent's one-shot session-list HTTP request together with
+// the parser for its response body. The two belong together: a request without
+// a parser cannot seed anything, and a nil parser once made the notify watcher
+// silently skip seeding. Build one with NewSessionList.
 type SessionListSpec struct {
-	command string
+	request guest.HTTPRequest
 	parse   func(payload []byte) []SessionRef
 }
 
-// NewSessionList returns the seeding spec for command, using parse to extract
-// the sessions from its stdout. Both are required: an agent that declares a
-// session list must also declare how to read it, so an incomplete pair is a
-// programming error and fails fast. A profile that omits its parser would
-// otherwise silently lose subagent filtering. The parser owns the list's JSON
-// shape, so the command needs no jq (or other tooling) in the runner image,
+// NewSessionList returns the seeding spec for request, using parse to extract
+// the sessions from its response body. Both are required: an agent that
+// declares a session list must also declare how to read it, so an incomplete
+// pair is a programming error and fails fast. A profile that omits its parser
+// would otherwise silently lose subagent filtering. The parser owns the list's
+// JSON shape, so the request needs no jq (or other tooling) in the runner image,
 // which a custom base need not have.
-func NewSessionList(command string, parse func(payload []byte) []SessionRef) *SessionListSpec {
-	if command == "" {
-		panic("agent.NewSessionList: empty command")
+func NewSessionList(request guest.HTTPRequest, parse func(payload []byte) []SessionRef) *SessionListSpec {
+	if request.URL == "" {
+		panic("agent.NewSessionList: empty URL")
 	}
 	if parse == nil {
 		panic("agent.NewSessionList: nil parser")
 	}
-	return &SessionListSpec{command: command, parse: parse}
+	return &SessionListSpec{request: request, parse: parse}
 }
 
-// Command is the shell command that prints the daemon's raw session list.
-func (s *SessionListSpec) Command() string { return s.command }
+// Request returns the typed HTTP request that fetches the daemon's raw session
+// list.
+func (s *SessionListSpec) Request() guest.HTTPRequest { return s.request }
 
-// Parse extracts the sessions from Command's stdout.
+// Parse extracts the sessions from Request's response body.
 func (s *SessionListSpec) Parse(payload []byte) []SessionRef { return s.parse(payload) }
 
 // EventStreamProvider exposes the SSE event stream an agent daemon serves.

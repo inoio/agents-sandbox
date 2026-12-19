@@ -34,18 +34,6 @@ const (
 	opencode2ServerPassword = "opencode"
 )
 
-// opencode2CurlFlags apply to the remaining curl-based v2 requests (the SSE
-// stream and its session-list seed): -m bounds the request so a hung daemon
-// cannot block the launcher indefinitely, and -sS keeps curl's error message on
-// stderr (plain -s would silence it, leaving an empty error message) while -f
-// makes an HTTP error status a failure.
-const opencode2CurlFlags = "-fsS -m 30"
-
-// opencode2CurlAuth is the curl basic-auth flag for the fixed opencode2 server
-// credential, used by the remaining curl-based event stream and session-list
-// requests.
-const opencode2CurlAuth = "-u " + opencode2ServerUsername + ":" + opencode2ServerPassword
-
 // opencode2Profile is the opencode 2 (beta) coding agent. It embeds
 // opencodeConfig for the guest config path, auth, and host drop-in it shares
 // with v1 (v2 reads the same ~/.config/opencode files and auth.json), overrides
@@ -368,7 +356,15 @@ func (opencode2Profile) AttachCommand(target string, args []string) string {
 // permission.asked or form.created event.
 func (opencode2Profile) EventStream() EventStreamSpec {
 	return EventStreamSpec{
-		StreamCommand:      "curl -N -s " + opencode2CurlAuth + " " + opencode2ServerURL + "/api/event",
+		StreamRequest: guest.HTTPRequest{
+			Method:       http.MethodGet,
+			URL:          opencode2ServerURL + "/api/event",
+			Header:       opencode2BasicAuthHeader(),
+			Body:         nil,
+			Timeout:      0,
+			FailOnStatus: false,
+			Include:      false,
+		},
 		BusyEvents:         []string{"session.execution.started", "session.step.started"},
 		AwaitingInput:      []string{"permission.asked", "form.created"},
 		IdleEvents:         []string{"session.execution.succeeded"},
@@ -380,7 +376,15 @@ func (opencode2Profile) EventStream() EventStreamSpec {
 		ShellEndedEvents:   []string{"session.shell.ended", "shell.exited"},
 		InterruptedEvents:  []string{"session.execution.interrupted"},
 		SessionList: NewSessionList(
-			"curl "+opencode2CurlFlags+" "+opencode2CurlAuth+" "+opencode2ServerURL+"/api/session",
+			guest.HTTPRequest{
+				Method:       http.MethodGet,
+				URL:          opencode2ServerURL + "/api/session",
+				Header:       opencode2BasicAuthHeader(),
+				Body:         nil,
+				Timeout:      30 * time.Second,
+				FailOnStatus: true,
+				Include:      false,
+			},
 			parseOpencodeV2SessionList,
 		),
 		Name:  opencode2Name,

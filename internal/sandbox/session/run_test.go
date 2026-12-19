@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/notify"
 	"github.com/inoio/agents-sandbox/internal/opener"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -44,7 +46,10 @@ func TestStartNotifyWatcherReturnsWatchError(t *testing.T) {
 		return errors.New("watch boom")
 	}
 	spec := agent.EventStreamSpec{
-		StreamCommand: "curl -N -s http://127.0.0.1:9999/events",
+		StreamRequest: guest.HTTPRequest{
+			Method: http.MethodGet,
+			URL:    "http://127.0.0.1:9999/events",
+		},
 		BusyEvents:    []string{"busy.evt"},
 		AwaitingInput: []string{"ask.evt"},
 		IdleEvents:    []string{"idle.evt"},
@@ -151,7 +156,10 @@ func TestStartNotifyWatcherUsesSpec(t *testing.T) {
 		return nil
 	}
 	spec := agent.EventStreamSpec{
-		StreamCommand: "curl -N -s http://127.0.0.1:9999/events",
+		StreamRequest: guest.HTTPRequest{
+			Method: http.MethodGet,
+			URL:    "http://127.0.0.1:9999/events",
+		},
 		BusyEvents:    []string{"busy.evt"},
 		AwaitingInput: []string{"ask.evt"},
 		IdleEvents:    []string{"idle.evt"},
@@ -175,7 +183,7 @@ func TestStartNotifyWatcherUsesSpec(t *testing.T) {
 	defer stop()
 	select {
 	case received := <-got:
-		if received.StreamCommand != spec.StreamCommand || received.Name != spec.Name {
+		if !reflect.DeepEqual(received.StreamRequest, spec.StreamRequest) || received.Name != spec.Name {
 			t.Errorf("notifyWatch spec = %+v, want %+v", received, spec)
 		}
 	case <-time.After(2 * time.Second):

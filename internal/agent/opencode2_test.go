@@ -542,8 +542,18 @@ func TestOpencode2EventStream(t *testing.T) {
 	if got.SessionList == nil {
 		t.Fatal("EventStream().SessionList is nil")
 	}
-	if want := "curl -fsS -m 30 -u opencode:opencode http://127.0.0.1:4096/api/session"; got.SessionList.Command() != want {
-		t.Errorf("SessionList.Command() = %q, want %q", got.SessionList.Command(), want)
+	basicAuth := http.Header{
+		"Authorization": {"Basic b3BlbmNvZGU6b3BlbmNvZGU="},
+	}
+	wantSessionList := guest.HTTPRequest{
+		Method:       http.MethodGet,
+		URL:          "http://127.0.0.1:4096/api/session",
+		Header:       basicAuth,
+		Timeout:      30 * time.Second,
+		FailOnStatus: true,
+	}
+	if !reflect.DeepEqual(got.SessionList.Request(), wantSessionList) {
+		t.Errorf("SessionList.Request() = %+v, want %+v", got.SessionList.Request(), wantSessionList)
 	}
 	if children := got.SessionList.Parse([]byte(
 		`{"data":[{"id":"ses_child","parentID":"ses_top"}]}`,
@@ -552,7 +562,13 @@ func TestOpencode2EventStream(t *testing.T) {
 	}
 	got.SessionList = nil
 	want := agent.EventStreamSpec{
-		StreamCommand:      "curl -N -s -u opencode:opencode http://127.0.0.1:4096/api/event",
+		StreamRequest: guest.HTTPRequest{
+			Method:       http.MethodGet,
+			URL:          "http://127.0.0.1:4096/api/event",
+			Header:       basicAuth,
+			Timeout:      0,
+			FailOnStatus: false,
+		},
 		BusyEvents:         []string{"session.execution.started", "session.step.started"},
 		AwaitingInput:      []string{"permission.asked", "form.created"},
 		IdleEvents:         []string{"session.execution.succeeded"},
@@ -566,6 +582,28 @@ func TestOpencode2EventStream(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("EventStream() = %+v, want %+v", got, want)
+	}
+}
+
+func TestOpencode2EventStreamRequestsHaveNoCurl(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
+	provider, _ := agent.AsEventStreamProvider(a)
+	spec := provider.EventStream()
+	requests := map[string]guest.HTTPRequest{
+		"stream":      spec.StreamRequest,
+		"sessionList": spec.SessionList.Request(),
+	}
+	for name, req := range requests {
+		fields := []string{req.Method, req.URL, string(req.Body)}
+		for headerName, values := range req.Header {
+			fields = append(fields, headerName)
+			fields = append(fields, values...)
+		}
+		for _, field := range fields {
+			if strings.Contains(field, "curl") {
+				t.Errorf("%s request still contains curl in %q", name, field)
+			}
+		}
 	}
 }
 

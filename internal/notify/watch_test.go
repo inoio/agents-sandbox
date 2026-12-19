@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -14,17 +16,21 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper/guesthelpertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 )
 
-// The per-connect seeding runs through the seam too: a fake whose Shell answers
-// the session-list command suppresses a child session, with no msb.Sandbox
+// The per-connect seeding runs through the seam too: a fake whose Do answers
+// the session-list request suppresses a child session, with no msb.Sandbox
 // anywhere in the watcher.
 func TestStubStreamsDrivesChildSeeding(t *testing.T) {
 	const sessionListBody = `{"children":["ses_child"]}`
+	seedRequest := guest.HTTPRequest{Method: http.MethodGet, URL: "http://127.0.0.1:4096/api/session"}
 	spec := opencodeSpec()
-	spec.SessionList = agent.NewSessionList("seed-cmd", func(payload []byte) []agent.SessionRef {
+	spec.SessionList = agent.NewSessionList(seedRequest, func(payload []byte) []agent.SessionRef {
 		if string(payload) != sessionListBody {
 			t.Errorf("seed payload = %q, want %q", payload, sessionListBody)
 		}
@@ -35,11 +41,9 @@ func TestStubStreamsDrivesChildSeeding(t *testing.T) {
 		{Kind: msb.StreamEventStdout, Data: sseBlockFor("session.idle", "ses_child")},
 		{Kind: msb.StreamEventExited, ExitCode: 0},
 	}}
-	streams := stubStreams{
+	streams := &stubStreams{
 		handle: stream,
-		shellOut: map[string]msb.ShellResult{
-			"seed-cmd": msbtest.NewTestResult(true, 0, sessionListBody, "", nil),
-		},
+		doOut:  map[string][]byte{seedRequest.URL: []byte(sessionListBody)},
 	}
 	backend := &recordBackend{}
 
@@ -50,6 +54,87 @@ func TestStubStreamsDrivesChildSeeding(t *testing.T) {
 	if backend.count() != 0 {
 		t.Fatalf("seeded child notified: %+v", backend.got)
 	}
+}
+
+func TestWatchOnceOpensStreamRequestAndSeedRequest(t *testing.T) {
+	streamRequest := guest.HTTPRequest{
+		Method: http.MethodGet,
+		URL:    "http://127.0.0.1:4096/api/event",
+		Header: http.Header{
+			"Authorization": {"Basic b3BlbmNvZGU6b3BlbmNvZGU="},
+		},
+	}
+	seedRequest := guest.HTTPRequest{
+		Method: http.MethodGet,
+		URL:    "http://127.0.0.1:4096/api/session",
+		Header: http.Header{
+			"Authorization": {"Basic b3BlbmNvZGU6b3BlbmNvZGU="},
+		},
+		Timeout:      30 * time.Second,
+		FailOnStatus: true,
+	}
+	const seedBody = `{"data":[{"id":"ses_child","parentID":"ses_top"}]}`
+
+	t.Run("seeds from the helper response", func(t *testing.T) {
+		spec := opencode2Spec()
+		spec.StreamRequest = streamRequest
+		spec.SessionList = agent.NewSessionList(seedRequest, func(payload []byte) []agent.SessionRef {
+			if string(payload) != seedBody {
+				t.Errorf("seed payload = %q, want %q", payload, seedBody)
+			}
+			return []agent.SessionRef{{ID: "ses_child", ParentID: "ses_top"}}
+		})
+		stream := &streamStub{events: []msb.StreamEvent{
+			{Kind: msb.StreamEventStdout, Data: sseBlockFor(execStarted, "ses_child")},
+			{Kind: msb.StreamEventStdout, Data: sseBlockFor(execSucceeded, "ses_child")},
+			{Kind: msb.StreamEventExited, ExitCode: 0},
+		}}
+		streams := &stubStreams{
+			handle: stream,
+			doOut:  map[string][]byte{seedRequest.URL: []byte(seedBody)},
+		}
+		backend := &recordBackend{}
+
+		_ = watchOnce(context.Background(), streams, NewTracker(spec), backend, spec)
+
+		if len(streams.opened) != 1 || !reflect.DeepEqual(streams.opened[0], streamRequest) {
+			t.Errorf("OpenStream requests = %+v, want [%+v]", streams.opened, streamRequest)
+		}
+		if len(streams.seeded) != 1 || !reflect.DeepEqual(streams.seeded[0], seedRequest) {
+			t.Errorf("Do requests = %+v, want [%+v]", streams.seeded, seedRequest)
+		}
+		if backend.count() != 0 {
+			t.Fatalf("seeded child notified: %+v", backend.got)
+		}
+	})
+
+	t.Run("ignores a failed seed request", func(t *testing.T) {
+		spec := opencode2Spec()
+		spec.StreamRequest = streamRequest
+		spec.SessionList = agent.NewSessionList(seedRequest, func([]byte) []agent.SessionRef {
+			t.Fatal("SessionList.Parse ran despite the Do error")
+			return nil
+		})
+		stream := &streamStub{events: []msb.StreamEvent{
+			{Kind: msb.StreamEventStdout, Data: sseBlockFor(execStarted, "ses_top")},
+			{Kind: msb.StreamEventStdout, Data: sseBlockFor(execSucceeded, "ses_top")},
+			{Kind: msb.StreamEventExited, ExitCode: 0},
+		}}
+		streams := &stubStreams{handle: stream, doErr: guesthelper.ErrHTTPStatus}
+		backend := &recordBackend{}
+
+		_ = watchOnce(context.Background(), streams, NewTracker(spec), backend, spec)
+
+		if len(streams.opened) != 1 || !reflect.DeepEqual(streams.opened[0], streamRequest) {
+			t.Errorf("OpenStream requests = %+v, want [%+v]", streams.opened, streamRequest)
+		}
+		if len(streams.seeded) != 1 || !reflect.DeepEqual(streams.seeded[0], seedRequest) {
+			t.Errorf("Do requests = %+v, want [%+v]", streams.seeded, seedRequest)
+		}
+		if backend.count() != 1 || backend.notification().Trigger != TriggerDone {
+			t.Fatalf("expected one done notification despite seed failure, got %+v", backend.got)
+		}
+	})
 }
 
 func TestNextBackoffPhases(t *testing.T) {
@@ -101,13 +186,15 @@ func TestWatchRetriesUntilCancelled(t *testing.T) {
 	var attempts atomic.Int32
 	attempted := make(chan struct{}, 8)
 	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{})
-	sb.(*msbtest.MockSandbox).ShellStreamFn = func(string) (msb.StreamHandle, error) {
+	sb.(*msbtest.MockSandbox).ExecStreamFn = func(
+		context.Context, string, []string, msb.ExecRequest,
+	) (msb.StreamHandle, error) {
 		attempts.Add(1)
 		select {
 		case attempted <- struct{}{}:
 		default:
 		}
-		return nil, errors.New("shell failed")
+		return nil, errors.New("helper failed")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -214,7 +301,9 @@ func longLivedBackoffGaps(t *testing.T, held time.Duration) (gapBackoff, gapAfte
 	invoked := make(chan time.Time, 8)
 	var call int
 	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{})
-	sb.(*msbtest.MockSandbox).ShellStreamFn = func(string) (msb.StreamHandle, error) {
+	sb.(*msbtest.MockSandbox).ExecStreamFn = func(
+		context.Context, string, []string, msb.ExecRequest,
+	) (msb.StreamHandle, error) {
 		invoked <- clock.now()
 		call++
 		switch {
@@ -233,7 +322,7 @@ func longLivedBackoffGaps(t *testing.T, held time.Duration) (gapBackoff, gapAfte
 	done := make(chan error, 1)
 	go func() { done <- Watch(ctx, SandboxStreamOpener{Sandbox: sb}, opencodeSpec(), &recordBackend{}) }()
 
-	// Record each ShellStream invocation time as it happens.
+	// Record each OpenStream invocation time as it happens.
 	var times []time.Time
 	record := func(when string) time.Time {
 		select {
@@ -287,14 +376,20 @@ func TestWatchStopsDuringReconnectBackoff(t *testing.T) {
 	}
 	defer func() { watchReconnectPolicy = orig }()
 
-	var opened []string
-	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{StreamHandle_: failHandle{}, ShellStreamCmds: &opened})
+	var opened atomic.Int32
+	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{})
+	sb.(*msbtest.MockSandbox).ExecStreamFn = func(
+		context.Context, string, []string, msb.ExecRequest,
+	) (msb.StreamHandle, error) {
+		opened.Add(1)
+		return failHandle{}, nil
+	}
 	err := Watch(ctx, SandboxStreamOpener{Sandbox: sb}, opencodeSpec(), &recordBackend{})
 	if err == nil || !strings.Contains(err.Error(), "dropped") {
 		t.Fatalf("Watch() error = %v, want a drop summary", err)
 	}
-	if len(opened) != 1 {
-		t.Fatalf("ShellStream opened %d times after cancel during backoff, want exactly 1", len(opened))
+	if got := opened.Load(); got != 1 {
+		t.Fatalf("OpenStream opened %d times after cancel during backoff, want exactly 1", got)
 	}
 }
 
@@ -310,7 +405,7 @@ func TestWatchDrivesBackend(t *testing.T) {
 	defer cancel()
 
 	done := make(chan error, 1)
-	go func() { done <- Watch(ctx, stubStreams{handle: stream}, opencodeSpec(), backend) }()
+	go func() { done <- Watch(ctx, &stubStreams{handle: stream}, opencodeSpec(), backend) }()
 
 	// Wait for the done notification, then stop the watcher.
 	select {
@@ -342,7 +437,7 @@ func TestWatchDedupClearsOnBusy(t *testing.T) {
 			{Kind: msb.StreamEventStdout, Data: sseBlockFor("session.idle", "ses_A")},         // done -> notify again
 		},
 	}
-	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{StreamHandle_: stream})
+	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{ExecStreamHandle_: stream})
 	inner := &recordBackend{notify: make(chan struct{}, 4)}
 	dedup := NewDedup("watchslug-a", StateClaimer{}, allTriggersOn(), inner)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -387,10 +482,15 @@ func TestWatchReconnectsOnStreamExit(t *testing.T) {
 	secondAttempt := make(chan struct{})
 	spec := opencodeSpec()
 	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{})
-	sb.(*msbtest.MockSandbox).ShellStreamFn = func(command string) (msb.StreamHandle, error) {
+	sb.(*msbtest.MockSandbox).ExecStreamFn = func(
+		_ context.Context, command string, args []string, _ msb.ExecRequest,
+	) (msb.StreamHandle, error) {
 		n := attempts.Add(1)
-		if command != spec.StreamCommand {
-			t.Errorf("ShellStream command = %q, want %q", command, spec.StreamCommand)
+		if command != guest.HelperPath {
+			t.Errorf("ExecStream command = %q, want %q", command, guest.HelperPath)
+		}
+		if wantArgs := []string{"sse", spec.StreamRequest.URL}; !slices.Equal(args, wantArgs) {
+			t.Errorf("ExecStream args = %v, want %v", args, wantArgs)
 		}
 		var events []msb.StreamEvent
 		if n == 1 {
@@ -418,16 +518,22 @@ func TestWatchReconnectsOnStreamExit(t *testing.T) {
 		t.Fatalf("Watch() error = %v", err)
 	}
 	if attempts.Load() < 2 {
-		t.Errorf("expected reconnect (>=2 ShellStream calls), got %d", attempts.Load())
+		t.Errorf("expected reconnect (>=2 OpenStream calls), got %d", attempts.Load())
 	}
 	if backend.count() != 1 || backend.notification().Trigger != TriggerDone {
 		t.Fatalf("expected one done notification, got %+v", backend.got)
 	}
 }
 
-func TestWatchOnceSeedsChildrenFromListCommand(t *testing.T) {
+func TestWatchOnceSeedsChildrenFromListRequest(t *testing.T) {
+	seedRequest := guest.HTTPRequest{
+		Method:       http.MethodGet,
+		URL:          "http://127.0.0.1:4096/api/session",
+		Timeout:      30 * time.Second,
+		FailOnStatus: true,
+	}
 	spec := opencodeSpec()
-	spec.SessionList = agent.NewSessionList("seed-cmd", func(payload []byte) []agent.SessionRef {
+	spec.SessionList = agent.NewSessionList(seedRequest, func(payload []byte) []agent.SessionRef {
 		if string(payload) != `{"data":[{"id":"ses_child","parentID":"ses_top"}]}` {
 			t.Errorf("SessionListParse got %q", payload)
 		}
@@ -438,12 +544,18 @@ func TestWatchOnceSeedsChildrenFromListCommand(t *testing.T) {
 		{Kind: msb.StreamEventStdout, Data: sseBlockFor("session.idle", "ses_child")},
 		{Kind: msb.StreamEventExited, ExitCode: 0},
 	}}
-	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{
-		ShellOut: map[string]msb.ShellResult{
-			"seed-cmd": msbtest.NewTestResult(true, 0, `{"data":[{"id":"ses_child","parentID":"ses_top"}]}`, "", nil),
+	execCalls := &[]string{}
+	shellCalls := &[]string{}
+	sb := &msbtest.MockSandbox{
+		ExecOut: map[string]msb.ShellResult{
+			guesthelpertest.ExecKey(seedRequest): msbtest.NewTestResult(
+				true, 0, `{"data":[{"id":"ses_child","parentID":"ses_top"}]}`, "", nil,
+			),
 		},
-		StreamHandle_: stream,
-	})
+		ExecCalls:         execCalls,
+		ShellCalls:        shellCalls,
+		ExecStreamHandle_: stream,
+	}
 	backend := &recordBackend{}
 	// The scripted StreamEventExited ends the stream with an error; the
 	// assertion is on notifications, not the error.
@@ -451,54 +563,93 @@ func TestWatchOnceSeedsChildrenFromListCommand(t *testing.T) {
 	if backend.count() != 0 {
 		t.Fatalf("seeded child notified: %+v", backend.got)
 	}
-}
-
-func TestWatchOnceSeedShellErrorDoesNotBlockNotifications(t *testing.T) {
-	spec := opencodeSpec()
-	spec.SessionList = agent.NewSessionList("seed-cmd", func([]byte) []agent.SessionRef {
-		t.Fatal("SessionListParse ran despite the shell error")
-		return nil
-	})
-	sb := &msbtest.MockSandbox{
-		ShellErr:      errors.New("boom"),
-		ShellCalls:    &[]string{},
-		StreamHandle_: seedFailureStream(),
+	if len(*execCalls) != 1 || (*execCalls)[0] != guesthelpertest.ExecKey(seedRequest) {
+		t.Errorf("Exec calls = %v, want [%s]", *execCalls, guesthelpertest.ExecKey(seedRequest))
 	}
-	assertOneDoneNotification(t, sb, spec)
+	if len(*shellCalls) != 0 {
+		t.Errorf("Shell calls = %v, want none", *shellCalls)
+	}
 }
 
-// A seed command that runs but exits non-zero (e.g. a missing tool in a custom
-// base, where jq's absence makes the list command fail) must not block the
-// stream either.
-func TestWatchOnceSeedNonSuccessDoesNotBlockNotifications(t *testing.T) {
+func TestWatchOnceSeedHelperErrorDoesNotBlockNotifications(t *testing.T) {
+	seedRequest := guest.HTTPRequest{Method: http.MethodGet, URL: "http://127.0.0.1:4096/api/session"}
 	spec := opencodeSpec()
-	spec.SessionList = agent.NewSessionList("seed-cmd", func([]byte) []agent.SessionRef {
-		t.Fatal("SessionListParse ran despite the failing command")
+	spec.SessionList = agent.NewSessionList(seedRequest, func([]byte) []agent.SessionRef {
+		t.Fatal("SessionListParse ran despite the helper error")
 		return nil
 	})
-	sb := &msbtest.MockSandbox{
-		ShellOut: map[string]msb.ShellResult{
-			"seed-cmd": msbtest.NewTestResult(false, 1, "", "jq: command not found", nil),
+	execCalls := &[]string{}
+	shellCalls := &[]string{}
+	sb := &recordingExecErrorSandbox{
+		MockSandbox: &msbtest.MockSandbox{
+			ShellCalls:        shellCalls,
+			ExecStreamHandle_: seedFailureStream(),
 		},
-		ShellCalls:    &[]string{},
-		StreamHandle_: seedFailureStream(),
+		execCalls: execCalls,
 	}
-	assertOneDoneNotification(t, sb, spec)
+	assertOneDoneNotification(t, SandboxStreamOpener{Sandbox: sb}, execCalls, shellCalls, spec)
+}
+
+// A seed request whose helper exits non-zero (a non-2xx status fails the
+// request) is a Do error and must not block the stream either.
+func TestWatchOnceSeedNonSuccessDoesNotBlockNotifications(t *testing.T) {
+	seedRequest := guest.HTTPRequest{
+		Method:       http.MethodGet,
+		URL:          "http://127.0.0.1:4096/api/session",
+		FailOnStatus: true,
+	}
+	spec := opencodeSpec()
+	spec.SessionList = agent.NewSessionList(seedRequest, func([]byte) []agent.SessionRef {
+		t.Fatal("SessionListParse ran despite the rejected response")
+		return nil
+	})
+	execCalls := &[]string{}
+	shellCalls := &[]string{}
+	sb := &msbtest.MockSandbox{
+		ExecOut: map[string]msb.ShellResult{
+			guesthelpertest.ExecKey(seedRequest): msbtest.NewTestResult(
+				false, guest.ExitHTTPStatus, "", "status rejected", nil,
+			),
+		},
+		ExecCalls:         execCalls,
+		ShellCalls:        shellCalls,
+		ExecStreamHandle_: seedFailureStream(),
+	}
+	assertOneDoneNotification(t, SandboxStreamOpener{Sandbox: sb}, execCalls, shellCalls, spec)
 }
 
 // A body the parser cannot read yields no child IDs; that must not block the
 // stream, and the empty seed must not suppress the top-level session.
 func TestWatchOnceSeedUnparsableDoesNotBlockNotifications(t *testing.T) {
+	seedRequest := guest.HTTPRequest{Method: http.MethodGet, URL: "http://127.0.0.1:4096/api/session"}
 	spec := opencodeSpec()
-	spec.SessionList = agent.NewSessionList("seed-cmd", func([]byte) []agent.SessionRef { return nil })
+	spec.SessionList = agent.NewSessionList(seedRequest, func([]byte) []agent.SessionRef { return nil })
+	execCalls := &[]string{}
+	shellCalls := &[]string{}
 	sb := &msbtest.MockSandbox{
-		ShellOut: map[string]msb.ShellResult{
-			"seed-cmd": msbtest.NewTestResult(true, 0, "not json", "", nil),
+		ExecOut: map[string]msb.ShellResult{
+			guesthelpertest.ExecKey(seedRequest): msbtest.NewTestResult(true, 0, "not json", "", nil),
 		},
-		ShellCalls:    &[]string{},
-		StreamHandle_: seedFailureStream(),
+		ExecCalls:         execCalls,
+		ShellCalls:        shellCalls,
+		ExecStreamHandle_: seedFailureStream(),
 	}
-	assertOneDoneNotification(t, sb, spec)
+	assertOneDoneNotification(t, SandboxStreamOpener{Sandbox: sb}, execCalls, shellCalls, spec)
+}
+
+// recordingExecErrorSandbox records the Exec key and fails it, so a test can
+// prove the seed helper request ran while the helper invocation itself failed.
+type recordingExecErrorSandbox struct {
+	*msbtest.MockSandbox
+
+	execCalls *[]string
+}
+
+func (s *recordingExecErrorSandbox) Exec(
+	_ context.Context, command string, args []string, _ msb.ExecRequest,
+) (msb.ShellResult, error) {
+	*s.execCalls = append(*s.execCalls, command+" "+strings.Join(args, " "))
+	return nil, errors.New("boom")
 }
 
 // TestReconnectResetsChildLiveness pins the reconnect invariant: a child left
@@ -518,7 +669,7 @@ func TestReconnectResetsChildLiveness(t *testing.T) {
 		{Kind: msb.StreamEventExited, ExitCode: 0},
 	}}
 	backend := &recordBackend{}
-	_ = watchOnce(context.Background(), stubStreams{handle: stream}, tr, backend, spec)
+	_ = watchOnce(context.Background(), &stubStreams{handle: stream}, tr, backend, spec)
 
 	if backend.count() != 1 {
 		t.Fatalf("notifications after reconnect = %+v, want exactly one", backend.got)
@@ -547,7 +698,7 @@ func TestReconnectClearsRunningShells(t *testing.T) {
 		{Kind: msb.StreamEventExited, ExitCode: 0},
 	}}
 	backend := &recordBackend{}
-	_ = watchOnce(context.Background(), stubStreams{handle: stream}, tr, backend, spec)
+	_ = watchOnce(context.Background(), &stubStreams{handle: stream}, tr, backend, spec)
 
 	if backend.count() != 1 {
 		t.Fatalf("notifications after reconnect = %+v, want exactly one", backend.got)
@@ -562,7 +713,7 @@ func TestReconnectClearsRunningShells(t *testing.T) {
 // reported as a drop reason so Watch reconnects; unlike an exit code or a read
 // error, a clean end is not an error in itself.
 func TestWatchOnceReportsCleanStreamEnd(t *testing.T) {
-	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{StreamHandle_: eofStreamHandle{}})
+	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{ExecStreamHandle_: eofStreamHandle{}})
 	spec := opencodeSpec()
 
 	err := watchOnce(context.Background(), SandboxStreamOpener{Sandbox: sb}, NewTracker(spec), &recordBackend{}, spec)
@@ -661,48 +812,91 @@ func TestParseSSEBlockDelegatesToSpecParse(t *testing.T) {
 	}
 }
 
-func TestSandboxStreamOpenerDelegatesToSandbox(t *testing.T) {
+func TestSandboxStreamOpenerDelegatesTypedRequests(t *testing.T) {
 	handle := &streamStub{}
-	seed := msbtest.NewTestResult(true, 0, `{"data":[]}`, "", nil)
-	commands := &[]string{}
+	streamRequest := guest.HTTPRequest{
+		Method:  http.MethodGet,
+		URL:     "http://127.0.0.1:4096/api/event",
+		Header:  http.Header{"Authorization": {"Basic x"}},
+		Timeout: 5 * time.Second,
+	}
+	seedRequest := guest.HTTPRequest{
+		Method:       http.MethodGet,
+		URL:          "http://127.0.0.1:4096/api/session",
+		Header:       http.Header{"Authorization": {"Basic x"}},
+		Timeout:      30 * time.Second,
+		FailOnStatus: true,
+	}
+	const seedBody = `{"data":[]}`
+	shellCalls := &[]string{}
+	execCalls := &[]string{}
+	var streamCmd string
+	var streamArgs []string
 	sb := &msbtest.MockSandbox{
-		StreamHandle_:   handle,
-		ShellStreamCmds: commands,
-		ShellOut:        map[string]msb.ShellResult{"seed-cmd": seed},
-		ShellCalls:      &[]string{},
+		ShellCalls:      shellCalls,
+		ShellStreamCmds: shellCalls,
+		ExecCalls:       execCalls,
+		ExecOut: map[string]msb.ShellResult{
+			guesthelpertest.ExecKey(seedRequest): msbtest.NewTestResult(true, 0, seedBody, "", nil),
+		},
+		ExecStreamFn: func(
+			_ context.Context, command string, args []string, _ msb.ExecRequest,
+		) (msb.StreamHandle, error) {
+			streamCmd = command
+			streamArgs = args
+			return handle, nil
+		},
 	}
 	streams := SandboxStreamOpener{Sandbox: sb}
 
-	got, err := streams.ShellStream(context.Background(), "stream-cmd")
+	got, err := streams.OpenStream(context.Background(), streamRequest)
 	if err != nil || got != handle {
-		t.Fatalf("ShellStream() = %v, %v, want the sandbox handle", got, err)
+		t.Fatalf("OpenStream() = %v, %v, want the sandbox handle", got, err)
 	}
-	result, err := streams.Shell(context.Background(), "seed-cmd")
-	if err != nil || result != seed {
-		t.Fatalf("Shell() = %v, %v, want the sandbox result", result, err)
+	wantArgs := []string{
+		"sse", "--header", "Authorization: Basic x", "--timeout", "5s", streamRequest.URL,
 	}
-	if len(*commands) != 1 || (*commands)[0] != "stream-cmd" {
-		t.Errorf("ShellStream command = %v, want stream-cmd", *commands)
+	if streamCmd != guest.HelperPath || !slices.Equal(streamArgs, wantArgs) {
+		t.Errorf("ExecStream got %q %v, want %q %v", streamCmd, streamArgs, guest.HelperPath, wantArgs)
 	}
-	if len(*sb.ShellCalls) != 1 || (*sb.ShellCalls)[0] != "seed-cmd" {
-		t.Errorf("Shell command = %v, want seed-cmd", *sb.ShellCalls)
+
+	payload, err := streams.Do(context.Background(), seedRequest)
+	if err != nil || string(payload) != seedBody {
+		t.Fatalf("Do() = %q, %v, want %q", payload, err, seedBody)
+	}
+	if want := guesthelpertest.ExecKey(seedRequest); len(*execCalls) != 1 || (*execCalls)[0] != want {
+		t.Errorf("Exec calls = %v, want [%s]", *execCalls, want)
+	}
+	if len(*shellCalls) != 0 {
+		t.Errorf("Shell/ShellStream calls = %v, want none", *shellCalls)
 	}
 }
 
 func TestSandboxStreamOpenerPropagatesErrors(t *testing.T) {
 	boom := errors.New("boom")
+	shellCalls := &[]string{}
 	sb := &msbtest.MockSandbox{
-		ShellErr:      boom,
-		ShellCalls:    &[]string{},
-		ShellStreamFn: func(string) (msb.StreamHandle, error) { return nil, boom },
+		ShellCalls: shellCalls,
+		ExecErr:    boom,
+		ExecCalls:  &[]string{},
+		ExecStreamFn: func(context.Context, string, []string, msb.ExecRequest) (msb.StreamHandle, error) {
+			return nil, boom
+		},
 	}
 	streams := SandboxStreamOpener{Sandbox: sb}
 
-	if _, err := streams.ShellStream(context.Background(), "stream-cmd"); !errors.Is(err, boom) {
-		t.Errorf("ShellStream() error = %v, want %v", err, boom)
+	if _, err := streams.OpenStream(
+		context.Background(), guest.HTTPRequest{URL: "http://127.0.0.1:4096/api/event"},
+	); !errors.Is(err, boom) {
+		t.Errorf("OpenStream() error = %v, want %v", err, boom)
 	}
-	if _, err := streams.Shell(context.Background(), "seed-cmd"); !errors.Is(err, boom) {
-		t.Errorf("Shell() error = %v, want %v", err, boom)
+	if _, err := streams.Do(
+		context.Background(), guest.HTTPRequest{URL: "http://127.0.0.1:4096/api/session"},
+	); !errors.Is(err, boom) {
+		t.Errorf("Do() error = %v, want %v", err, boom)
+	}
+	if len(*shellCalls) != 0 {
+		t.Errorf("Shell calls = %v, want none", *shellCalls)
 	}
 }
 
@@ -827,12 +1021,21 @@ func seedFailureStream() *streamStub {
 	}}
 }
 
-func assertOneDoneNotification(t *testing.T, sb *msbtest.MockSandbox, spec agent.EventStreamSpec) {
+func assertOneDoneNotification(
+	t *testing.T,
+	streams StreamOpener,
+	execCalls *[]string,
+	shellCalls *[]string,
+	spec agent.EventStreamSpec,
+) {
 	t.Helper()
 	backend := &recordBackend{}
-	_ = watchOnce(context.Background(), SandboxStreamOpener{Sandbox: sb}, NewTracker(spec), backend, spec)
-	if len(*sb.ShellCalls) != 1 || (*sb.ShellCalls)[0] != "seed-cmd" {
-		t.Fatalf("expected the seed command to run, got %v", *sb.ShellCalls)
+	_ = watchOnce(context.Background(), streams, NewTracker(spec), backend, spec)
+	if want := guesthelpertest.ExecKey(spec.SessionList.Request()); len(*execCalls) != 1 || (*execCalls)[0] != want {
+		t.Fatalf("expected the seed helper request to run, got %v want [%s]", *execCalls, want)
+	}
+	if len(*shellCalls) != 0 {
+		t.Fatalf("Shell calls = %v, want none", *shellCalls)
 	}
 	if backend.count() != 1 || backend.notification().Trigger != TriggerDone {
 		t.Fatalf("expected one done notification despite seed failure, got %+v", backend.got)
@@ -846,7 +1049,7 @@ func TestWatchOnceReportsWhyTheStreamEnded(t *testing.T) {
 	spec := opencodeSpec()
 	readFailed := errors.New("read failed")
 	t.Run("read failure", func(t *testing.T) {
-		streams := stubStreams{handle: &queuedHandle{err: readFailed}}
+		streams := &stubStreams{handle: &queuedHandle{err: readFailed}}
 		err := watchOnce(context.Background(), streams, NewTracker(spec), &recordBackend{}, spec)
 		if !errors.Is(err, readFailed) || !strings.Contains(err.Error(), "reading stream") {
 			t.Fatalf("watchOnce() error = %v, want the read failure wrapping %v", err, readFailed)
@@ -854,9 +1057,11 @@ func TestWatchOnceReportsWhyTheStreamEnded(t *testing.T) {
 	})
 	t.Run("open failure", func(t *testing.T) {
 		openFailed := errors.New("open failed")
-		sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{ShellStreamFn: func(string) (msb.StreamHandle, error) {
-			return nil, openFailed
-		}})
+		sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{
+			ExecStreamFn: func(context.Context, string, []string, msb.ExecRequest) (msb.StreamHandle, error) {
+				return nil, openFailed
+			},
+		})
 		err := watchOnce(
 			context.Background(),
 			SandboxStreamOpener{Sandbox: sb},
@@ -871,7 +1076,7 @@ func TestWatchOnceReportsWhyTheStreamEnded(t *testing.T) {
 	t.Run("cancelled", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		streams := stubStreams{handle: &queuedHandle{err: readFailed}}
+		streams := &stubStreams{handle: &queuedHandle{err: readFailed}}
 		if err := watchOnce(ctx, streams, NewTracker(spec), &recordBackend{}, spec); err != nil {
 			t.Fatalf("watchOnce() on a cancelled watch = %v, want nil", err)
 		}
@@ -936,7 +1141,7 @@ func TestWatchOnceReadsLongEventLines(t *testing.T) {
 		err: io.EOF,
 	}
 	sink := &recordBackend{}
-	err := watchOnce(context.Background(), stubStreams{handle: stream}, NewTracker(spec), sink, spec)
+	err := watchOnce(context.Background(), &stubStreams{handle: stream}, NewTracker(spec), sink, spec)
 	if err == nil || err.Error() != "stream ended cleanly" {
 		t.Fatalf("watchOnce() = %v, want the stream read to its end", err)
 	}

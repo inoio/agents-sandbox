@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os/exec"
 	"sync"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 )
 
@@ -68,7 +70,10 @@ func (errorClaimer) Acquire(string, string) (func(), bool, error) {
 // for the transitions the tests exercise, not a copy of production's spec.
 func opencodeSpec() agent.EventStreamSpec {
 	return agent.EventStreamSpec{
-		StreamCommand:     "curl -N -s http://127.0.0.1:4096/global/event",
+		StreamRequest: guest.HTTPRequest{
+			Method: http.MethodGet,
+			URL:    "http://127.0.0.1:4096/global/event",
+		},
 		BusyEvents:        []string{"message.part.updated", "session.updated"},
 		AwaitingInput:     []string{"permission.asked", "question.asked"},
 		IdleEvents:        []string{"session.idle"},
@@ -103,6 +108,10 @@ func parseTestEvent(payload []byte) (agent.StreamEvent, bool) {
 // and carries the shell/interrupt/session-event lists that model needs.
 func opencode2Spec() agent.EventStreamSpec {
 	return agent.EventStreamSpec{
+		StreamRequest: guest.HTTPRequest{
+			Method: http.MethodGet,
+			URL:    "http://127.0.0.1:4096/api/event",
+		},
 		BusyEvents:         []string{"session.execution.started", "session.step.started"},
 		AwaitingInput:      []string{"permission.asked", "form.created"},
 		IdleEvents:         []string{"session.execution.succeeded"},
@@ -121,19 +130,31 @@ func opencode2Spec() agent.EventStreamSpec {
 // behind it, which is the point of the seam. The two operations the watcher
 // uses are enough to drive it, on both the stream and the seed path.
 type stubStreams struct {
-	handle   msb.StreamHandle
-	shellOut map[string]msb.ShellResult
+	handle  msb.StreamHandle
+	openErr error
+	doOut   map[string][]byte
+	doErr   error
+	opened  []guest.HTTPRequest
+	seeded  []guest.HTTPRequest
 }
 
-func (s stubStreams) ShellStream(context.Context, string) (msb.StreamHandle, error) {
+func (s *stubStreams) OpenStream(_ context.Context, request guest.HTTPRequest) (msb.StreamHandle, error) {
+	s.opened = append(s.opened, request)
+	if s.openErr != nil {
+		return nil, s.openErr
+	}
 	return s.handle, nil
 }
 
-func (s stubStreams) Shell(_ context.Context, command string) (msb.ShellResult, error) {
-	if result, ok := s.shellOut[command]; ok {
-		return result, nil
+func (s *stubStreams) Do(_ context.Context, request guest.HTTPRequest) ([]byte, error) {
+	s.seeded = append(s.seeded, request)
+	if s.doErr != nil {
+		return nil, s.doErr
 	}
-	return nil, errors.New("stubStreams.Shell not scripted")
+	if payload, ok := s.doOut[request.URL]; ok {
+		return payload, nil
+	}
+	return nil, errors.New("stubStreams.Do not scripted")
 }
 
 // queuedHandle returns a fixed sequence of events then a terminal error.
