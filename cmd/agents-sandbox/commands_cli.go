@@ -293,15 +293,15 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 		continueUnfinishedLearning(ctx, ui, &opts, mode)
 		offerFirstRunMenu(ui, &opts, mode)
 		group := maintenance.New(ui)
-		registerStartupMaintenance(group, cmd, mode, opts)
+		registerRunMaintenance(group, cmd, mode, opts)
 		opts.StartMaintenance = group.Start
 		if mode.Previews() {
 			group.Start(ctx)
-			group.Drain()
+			group.Drain(ctx)
 		}
 		runErr := sessionRun(ctx, opts, mode, ui)
 		if !mode.Previews() {
-			group.Drain()
+			drainMaintenance(group)
 			if group.Started() {
 				showRuntimeNotice(ui)
 			}
@@ -390,6 +390,24 @@ func runStartupStages(
 		}
 	}
 	return false, nil
+}
+
+// registerRunMaintenance is the startup-maintenance registration seam: a
+// variable so a cmd test can register an outliving task stub behind run and
+// shell without being limited to the built-in sweeps.
+var registerRunMaintenance = registerStartupMaintenance
+
+// notifyMaintenanceContext is the post-session drain signal-context seam: a
+// variable so a cmd test can exercise Ctrl-C cancellation without signalling
+// the test process.
+var notifyMaintenanceContext = signal.NotifyContext
+
+// drainMaintenance waits for post-session maintenance, cancelling outliving
+// tasks on SIGINT/SIGTERM without changing the session's exit status.
+func drainMaintenance(group *maintenance.Group) {
+	ctx, stop := notifyMaintenanceContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	group.Drain(ctx)
 }
 
 // registerStartupMaintenance registers the startup sweeps that run behind the
@@ -645,15 +663,15 @@ func buildShellCmd(ui termio.UI) *cobra.Command {
 			}
 			ctx := cmd.Context()
 			group := maintenance.New(ui)
-			registerStartupMaintenance(group, cmd, mode, opts)
+			registerRunMaintenance(group, cmd, mode, opts)
 			opts.StartMaintenance = group.Start
 			if mode.Previews() {
 				group.Start(ctx)
-				group.Drain()
+				group.Drain(ctx)
 			}
 			runErr := session.Shell(ctx, opts, mode, ui)
 			if !mode.Previews() {
-				group.Drain()
+				drainMaintenance(group)
 				if group.Started() {
 					showRuntimeNotice(ui)
 				}

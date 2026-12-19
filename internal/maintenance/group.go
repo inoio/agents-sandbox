@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,23 +17,23 @@ var (
 )
 
 type task struct {
-	name     string
-	run      func(context.Context, termio.Reporter) error
-	recorder *recorder
-	done     chan struct{}
-	err      error
+	name      string
+	run       func(context.Context, termio.Reporter) error
+	recorder  *recorder
+	done      chan struct{}
+	cancel    context.CancelFunc
+	outliving bool
+	err       error
 }
 
 // Group runs named background tasks concurrently and replays their captured
 // output after the session that owns the terminal has finished. Tasks never
 // write to the terminal themselves.
 type Group struct {
-	ui        termio.Reporter
-	tasks     []*task
-	cancel    context.CancelFunc
-	started   bool
-	drained   bool
-	cancelled bool
+	ui      termio.Reporter
+	tasks   []*task
+	started bool
+	drained bool
 }
 
 func New(
@@ -42,66 +43,71 @@ func New(
 	return &Group{ui: ui}
 }
 
-// Register adds a task. Register must run before Start.
+// Register adds a bounded task, which Drain cancels when it outlives its
+// timeout. Register must run before Start.
 func (g *Group) Register(name string, run func(context.Context, termio.Reporter) error) {
+	g.register(name, run, false)
+}
+
+// RegisterOutliving adds a task that survives the session and the bounded drain
+// timeout. Drain cancels it only when its own context is cancelled. It must run
+// before Start.
+func (g *Group) RegisterOutliving(name string, run func(context.Context, termio.Reporter) error) {
+	g.register(name, run, true)
+}
+
+func (g *Group) register(name string, run func(context.Context, termio.Reporter) error, outliving bool) {
 	if g.started {
 		panic("maintenance: Register after Start")
 	}
-	//exhaustruct:ignore // err is set by the task's own goroutine
-	g.tasks = append(g.tasks, &task{name: name, run: run, recorder: &recorder{}, done: make(chan struct{})})
+	//exhaustruct:ignore // cancel is set by Start; err is set by the task's own goroutine
+	g.tasks = append(g.tasks, &task{
+		name:      name,
+		run:       run,
+		recorder:  &recorder{},
+		done:      make(chan struct{}),
+		outliving: outliving,
+	})
 }
 
-// Start launches every registered task once. The tasks outlive the caller's
-// context: a serve-only teardown must not abort work whose output is still
-// pending replay.
+// Start launches every registered task once. Each task gets its own context
+// derived from the caller's without cancellation: a serve-only teardown must not
+// abort work whose output is still pending replay.
 func (g *Group) Start(ctx context.Context) {
 	if g.started {
 		return
 	}
 	g.started = true
-	groupCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	g.cancel = cancel
 	for _, t := range g.tasks {
-		go func(t *task) {
+		taskCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		t.cancel = cancel
+		go func(t *task, taskCtx context.Context) {
 			defer close(t.done)
 			defer func() {
 				if r := recover(); r != nil {
 					t.err = fmt.Errorf("panic: %v", r)
 				}
 			}()
-			t.err = t.run(groupCtx, t.recorder)
-		}(t)
+			t.err = t.run(taskCtx, t.recorder)
+		}(t, taskCtx)
 	}
 }
 
 func (g *Group) Started() bool { return g.started }
 
-// Drain waits a bounded time for the tasks, cancels what outlived the bound,
-// then replays every task's captured output in registration order.
-func (g *Group) Drain() {
+// Drain waits up to drainTimeout for bounded tasks and cancels those that
+// outlive it. Outliving tasks may continue: Drain announces them, then waits
+// for them to finish or for ctx to cancel them. Finally it replays every task's
+// captured output in registration order and reports failures non-fatally.
+func (g *Group) Drain(ctx context.Context) {
 	if !g.started || g.drained {
 		return
 	}
 	g.drained = true
 
-	allDone := make(chan struct{})
-	go func() {
-		for _, t := range g.tasks {
-			<-t.done
-		}
-		close(allDone)
-	}()
-
-	select {
-	case <-allDone:
-	case <-time.After(drainTimeout):
-		g.cancelled = true
-		g.cancel()
-		select {
-		case <-allDone:
-		case <-time.After(cancelGrace):
-		}
-	}
+	boundedTasks, outlivingTasks := g.partitionTasks()
+	boundedTimedOut := drainBounded(boundedTasks)
+	outlivingCancelled := drainOutliving(ctx, g.ui, outlivingTasks)
 
 	for _, t := range g.tasks {
 		t.recorder.replay(g.ui)
@@ -109,15 +115,98 @@ func (g *Group) Drain() {
 		case <-t.done:
 			switch {
 			case t.err == nil:
-			case g.cancelled && (errors.Is(t.err, context.Canceled) || errors.Is(t.err, context.DeadlineExceeded)):
+			case boundedTimedOut && !t.outliving && isContextError(t.err):
 				g.ui.Warnf("maintenance: %s did not finish within %s", t.name, drainTimeout)
+			case outlivingCancelled && t.outliving && isContextError(t.err):
+				g.ui.Warnf("maintenance: %s cancelled; kept current image", t.name)
 			default:
 				g.ui.Warnf("maintenance: %s: %v", t.name, t.err)
 			}
 		default:
+			if outlivingCancelled && t.outliving {
+				g.ui.Warnf("maintenance: %s cancelled; kept current image", t.name)
+				continue
+			}
 			g.ui.Warnf("maintenance: %s did not finish within %s", t.name, drainTimeout)
 		}
 	}
+}
+
+func (g *Group) partitionTasks() ([]*task, []*task) {
+	boundedTasks := make([]*task, 0, len(g.tasks))
+	outlivingTasks := make([]*task, 0, len(g.tasks))
+	for _, t := range g.tasks {
+		if t.outliving {
+			outlivingTasks = append(outlivingTasks, t)
+			continue
+		}
+		boundedTasks = append(boundedTasks, t)
+	}
+	return boundedTasks, outlivingTasks
+}
+
+func drainBounded(boundedTasks []*task) bool {
+	if len(boundedTasks) == 0 {
+		return false
+	}
+	boundedDone := allTasksDone(boundedTasks)
+	select {
+	case <-boundedDone:
+		return false
+	case <-time.After(drainTimeout):
+		for _, t := range boundedTasks {
+			t.cancel()
+		}
+		select {
+		case <-boundedDone:
+		case <-time.After(cancelGrace):
+		}
+		return true
+	}
+}
+
+func drainOutliving(ctx context.Context, ui termio.Reporter, outlivingTasks []*task) bool {
+	var remaining []string
+	for _, t := range outlivingTasks {
+		select {
+		case <-t.done:
+		default:
+			remaining = append(remaining, t.name)
+		}
+	}
+	if len(remaining) == 0 {
+		return false
+	}
+	ui.Outf("background maintenance still running: %s (press Ctrl-C to cancel)", strings.Join(remaining, ", "))
+	outlivingDone := allTasksDone(outlivingTasks)
+	select {
+	case <-outlivingDone:
+		return false
+	case <-ctx.Done():
+		for _, t := range outlivingTasks {
+			t.cancel()
+		}
+		select {
+		case <-outlivingDone:
+		case <-time.After(cancelGrace):
+		}
+		return true
+	}
+}
+
+func allTasksDone(tasks []*task) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		for _, t := range tasks {
+			<-t.done
+		}
+		close(done)
+	}()
+	return done
+}
+
+func isContextError(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 type level uint8
