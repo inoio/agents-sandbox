@@ -97,10 +97,20 @@ func TestImageCacheCrossingRepro(t *testing.T) {
 	}
 
 	loadDockerImageIntoCache(t, ctx, dclient, mclient, dockerTag, ref)
+	if !cachedRunnerImageManifestCurrent(ref) {
+		t.Fatalf(
+			"the current runtime's cached manifest for %s was not recognized at %s",
+			ref,
+			microsandboxManifestPath(ref),
+		)
+	}
 
 	stripped := stripPullAuthForReproManifest(t, runtime.IsolatedRuntimeHome())
 	if stripped == 0 {
 		t.Fatal("no cached manifest carried the repro label after ImageLoad")
+	}
+	if cachedRunnerImageManifestCurrent(ref) {
+		t.Fatalf("a manifest stripped of pull_auth must not read as current")
 	}
 	// A reused home (AGENTS_SANDBOX_MSB_TEST_HOME) may already carry a marker
 	// naming the pinned runtime, which would make RefreshRunnerImages a no-op.
@@ -129,6 +139,9 @@ func TestImageCacheCrossingRepro(t *testing.T) {
 	}
 	if !slices.Contains(report.Reloaded, ref) {
 		t.Fatalf("RefreshRunnerImages reloaded %v, want it to include %q", report.Reloaded, ref)
+	}
+	if !cachedRunnerImageManifestCurrent(ref) {
+		t.Fatalf("RefreshRunnerImages must leave a current local-archive manifest for %s", ref)
 	}
 
 	// The second create proves the repair only by getting past image resolution:

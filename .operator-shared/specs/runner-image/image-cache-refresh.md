@@ -1,6 +1,6 @@
 ---
-description: Contract for refreshing the launcher-owned runner images in the microsandbox image cache after an msb line crossing - a v0.7-written cached manifest has no `pull_auth`, so the v0.8 create path pulls the local reference from Docker Hub and fails `registry error: Not authorized`; the launcher re-loads each runner ref once per pinned runtime version, gated by a marker and lock in the private runtime home.
-read_if: Changing the post-crossing image-cache refresh, the `image-cache.version` marker or `image-cache.lock` (`runtime.ImageCacheStateDir`/`ImageCacheMarkerPath`/`ImageCacheVersion`), `image.RefreshRunnerImages`/`EnsureCacheFresh`/`refreshRunnerImages`, the `commandRefreshesImageCache` preflight predicate, the doctor's image-cache line, or `docker.IsNotFound`; or diagnosing a `registry error: Not authorized` on a locally built runner image after an msb update.
+description: 'Contract for refreshing the launcher-owned runner images in the microsandbox image cache after an msb line crossing - a pre-0.8.2 cached manifest has no `pull_auth`, so the create path pulls the local reference from Docker Hub and fails `registry error: Not authorized`; scanning once per pinned runtime version, the launcher re-loads only runner refs whose cached manifest lacks local-archive provenance, gated by a marker and lock in the private runtime home.'
+read_if: 'Changing the post-crossing image-cache refresh, the `image-cache.version` marker or `image-cache.lock` (`runtime.ImageCacheStateDir`/`ImageCacheMarkerPath`/`ImageCacheVersion`), `image.RefreshRunnerImages`/`EnsureCacheFresh`/`refreshRunnerImages`/`cachedRunnerImageManifestCurrent`/`microsandboxManifestPath`, the `commandRefreshesImageCache` preflight predicate, the doctor''s image-cache line, or `docker.IsNotFound`; or diagnosing a `registry error: Not authorized` on a locally built runner image after an msb update.'
 ---
 
 # Runner image cache refresh after an msb line crossing
@@ -32,11 +32,15 @@ image manifests, so an install that already crossed stays broken until the cache
 is refreshed. `image-build.md` owns what is loaded and why; this spec owns the
 refresh.
 
-The refresh re-`Image.Load`s each launcher-owned runner reference from its Docker
+The refresh re-`Image.Load`s a launcher-owned runner reference from its Docker
 tag, which rewrites the manifest under the current runtime and makes create
-resolve locally. It is **one-time per crossing**: `PinnedRuntimeVersion()`
+resolve locally. The refresh decision is **per entry**: an entry whose cached
+manifest already carries `pull_auth: "local_archive"` — as every image loaded by
+0.8.2 or later does — is skipped without a save/load. `PinnedRuntimeVersion()`
 (`msbSdk.SDKVersion()`, the exact runtime whose FFI writes the manifest format)
-is the key, so a patch bump costs one extra reload.
+keys the marker, so a version change triggers a scan, not an unconditional
+reload: a patch bump whose cached entries are already current costs a marker
+read, a cache listing, and manifest reads.
 
 ## Marker and lock
 
@@ -45,7 +49,7 @@ The marker and lock live in the launcher's private runtime home, alongside
 that path so the lock and marker cannot drift apart:
 
 - `runtime.ImageCacheStateDir()` — `runtimeLockDir()`, `<MSBHome>/.agents-sandbox`.
-- `runtime.ImageCacheMarkerPath()` — `<MSBHome>/.agents-sandbox/image-cache.version`. Text: the runtime version that last refreshed the cache.
+- `runtime.ImageCacheMarkerPath()` — `<MSBHome>/.agents-sandbox/image-cache.version`. Text: the runtime version whose refresh pass last completed.
 - `runtime.ImageCacheVersion() (string, bool)` — the trimmed marker content and whether the marker is present; a missing or unreadable marker is `("", false)`, never an error.
 - `runtime.ImageCacheStateDir()` + `image-cache.lock` — `hostlock.AcquireExclusive`.
 
@@ -95,11 +99,20 @@ a crossing.
    test — and skips a reference it cannot map to a Docker tag (`runnerImageDockerTag`
    via `naming.ParseImageTag`/`naming.DockerImageRef`; a legacy prefixed or
    foreign ref yields no `(slug, agent)` pair). A failed listing returns its error
-   before anything is announced. An empty list — a fresh install, or a cache
-   holding only foreign images — has nothing to refresh: the marker is stamped
-   silently and the walk ends.
-4. Notify (`ui.Infof`) and open a spinner.
-5. `refreshRunnerImages` walks the listed references. Per reference:
+   before anything is announced.
+4. `runnerImagesNeedingRefresh` filters the list by cached-manifest provenance.
+   `cachedRunnerImageManifestCurrent` reads the manifest cache file at
+   `<MSBHome>/cache/manifests/<sha256>.json`, where the hash is over
+   microsandbox's normalized reference (`docker.io/library/<ref>` for a
+   prefix-free runner ref, `docker.io/<ref>` for the legacy prefixed form), and
+   accepts the entry only when `pull_auth` is `local_archive`. A missing,
+   unreadable, or unparsable manifest counts as needing work, so a cache-layout
+   change degrades to the previous full reload rather than a broken entry. An
+   empty filtered list — a fresh install, a cache holding only foreign images, or
+   only entries already carrying local-archive provenance — has nothing to
+   reload: the marker is stamped silently and the walk ends.
+5. Notify (`ui.Infof`) and open a spinner.
+6. `refreshRunnerImages` walks the pending references. Per reference:
    - `dclient.ImageInspect(ctx, tag)` succeeds — for a **content-addressed** ref
      (its parsed `ContentID` is non-empty), the tag must still hold the content id
      the ref encodes: `imageContentID(inspect.ID)` equals the parsed `ContentID`.
@@ -131,7 +144,7 @@ a crossing.
      (the reference and its cause) to `report.Failed`, so the caller's warning can
      name why the multi-GB operation failed, not only which reference did. A
      transient Docker error never removes a valid cached entry.
-6. The marker is stamped **only on full success**. If any image failed, or the
+7. The marker is stamped **only on full success**. If any image failed, or the
    listing failed, or the context was cancelled, the marker is left stale so the
    next run retries. A retained mismatch or an unowned not-found entry is not a
    failure: it does not block the stamp. `RefreshRunnerImages` returns the failed
@@ -139,12 +152,13 @@ a crossing.
    per-image outcome is reported, never returned as an error, so one bad image
    cannot abort the walk.
 
-The pass iterates cached **references**, not Docker tags: each cached runner ref
-is re-loaded under its own spelling (content ref, name ref), so every entry
-`EnsureLoaded` might return is rewritten. Deduping to one load per Docker tag
-would assume the manifest is shared across ref spellings; redundant loads for a
-multi-ref image are accepted. The pass is idempotent, so a retry re-loads
-already-fixed images too.
+The pass iterates pending cached **references**, not Docker tags: each cached
+runner ref is re-loaded under its own spelling (content ref, name ref), so every
+entry `EnsureLoaded` might return is rewritten. Deduping to one load per Docker
+tag would assume the manifest is shared across ref spellings; redundant loads for
+a multi-ref image are accepted. The pass is idempotent: a retry after a partial
+failure skips entries already carrying local-archive provenance and retries only
+those still pending.
 
 `RefreshRunnerImages` composes through `docker.Get()` and `msb.Get()`; the
 `image` unit tests drive it directly with doubles, and the refresh reports
@@ -152,8 +166,9 @@ through `CacheRefreshUI` (a `termio.Logger` and `termio.SpinnerFactory`).
 
 ## Informing the user
 
-The refresh **informs, it does not prompt**, and only when it has a runner image
-to refresh: with none cached, as on a fresh install, it prints nothing. There is no valid decline: the
+The refresh **informs, it does not prompt**, and only when at least one cached
+runner image needs reloading or removal: with none cached or all entries already
+current, as on a fresh install or a patch bump, it prints nothing. There is no valid decline: the
 crossing already happened before the refresh could ask, and declining only leaves
 the cache that produces the `Not authorized` at create; the refresh is
 launcher-owned, local, and touches no user data, matching the silent
@@ -199,7 +214,7 @@ tolerated).
 
 ## Invariants
 
-- The refresh is keyed on the exact `PinnedRuntimeVersion()`, never a major.minor line — a within-line manifest change must still refresh.
+- The refresh scans on the exact `PinnedRuntimeVersion()`, never a major.minor line, and decides per cached entry: an entry is re-imported only when its cached manifest does not carry `pull_auth: "local_archive"`; an unreadable entry or a changed manifest-cache layout falls back to reloading, never to trusting it.
 - The marker is launcher bookkeeping in the private runtime home (`<MSBHome>/.agents-sandbox`), not launcher state; no `RootState` field, no schema bump.
 - A content ref is reloaded only when the Docker tag's image id still matches the id the ref encodes; a mismatch retains the entry and is not reported as reloaded.
 - The refresh force-removes a confirmed-missing Docker image only when the cached entry carries the launcher ownership label; an unowned or unreadable entry is retained for `prune`, not failed.
