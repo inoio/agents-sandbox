@@ -55,7 +55,7 @@ before `apk add`: Alpine's repositories are HTTPS, so the package install would 
 
 ```dockerfile
 # ca-base/Dockerfile
-FROM alpine:3.20
+FROM alpine:3.25
 COPY microsandbox-ca.crt /usr/local/share/ca-certificates/microsandbox-ca.crt
 RUN cat /usr/local/share/ca-certificates/microsandbox-ca.crt >> /etc/ssl/certs/ca-certificates.crt
 RUN apk add --no-cache curl shadow
@@ -101,7 +101,7 @@ A container started with `docker run` has the same problem. Mount the CA read-on
 ```console
 $ docker run --rm \
     -v /usr/local/share/ca-certificates/microsandbox-ca.crt:/microsandbox-ca.crt:ro \
-    alpine:3.20 \
+    alpine:3.25 \
     sh -c 'cat /microsandbox-ca.crt >> /etc/ssl/certs/ca-certificates.crt && your-command'
 ```
 
