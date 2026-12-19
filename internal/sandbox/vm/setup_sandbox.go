@@ -334,7 +334,7 @@ func exitReason(exitCode int, tail string) string {
 }
 
 // interruptedExitCode is how the launcher exits after the user interrupts an
-// interactive startup hook. 128+2 is the shell's convention for a process ended
+// interactive hook. 128+2 is the shell's convention for a process ended
 // by SIGINT, so an interactive abort and a plain non-interactive run that dies
 // on the signal both report 130 to a wrapping script.
 const interruptedExitCode = 130

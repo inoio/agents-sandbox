@@ -118,7 +118,7 @@ home:
 
 ```sh
 #!/bin/sh
-# ~/.config/agents-sandbox/vpn/connect.sh
+# <config dir>/vpn/connect.sh
 exec openfortivpn --config /home/dev/.vpn/config
 ```
 
