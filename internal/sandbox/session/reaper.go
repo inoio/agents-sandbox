@@ -2,10 +2,10 @@ package session
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/keepalive"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -71,59 +71,7 @@ func warnRunningContainers(ctx context.Context, sb msb.SandboxExecutor, ui termi
 	}
 }
 
-// keeperMinInterval and keeperMaxInterval bound the Touch cadence. The cap is
-// load-bearing: an existing VM keeps its creation-time idle timeout, which may
-// differ from this run's, so deriving a large interval from the run's value
-// could outrun the VM's live ~10s timer. Capped at 2s the keeper holds any live
-// timeout comfortably above ~2s.
-const (
-	keeperMinInterval = 1 * time.Second
-	keeperMaxInterval = 2 * time.Second
-)
-
-// keeperInterval is the Touch cadence: half the idle timeout, floored at 1s and
-// capped at 2s. It is a seam so loop tests can lower the cadence and the
-// timeout-threading tests can record the value it received.
-var keeperInterval = func(idleTimeout time.Duration) time.Duration {
-	return min(max(idleTimeout/2, keeperMinInterval), keeperMaxInterval)
-}
-
-// keepVMAlive touches the VM at the keeper interval so the runtime's idle
-// monitor does not stop it while the caller holds it, and returns a stop func
-// that returns the last touch error, so a keepalive that stopped working is
-// observable. A touch canceled by the stop is a normal release, not a failure,
-// so the stop func reports no error for it. It is a seam so the
-// release-logging tests can inject a failure.
-var keepVMAlive = func(ctx context.Context, sb msb.SandboxActivity, idleTimeout time.Duration) func() error {
-	done := make(chan struct{})
-	keeperCtx, keeperCancel := context.WithCancel(ctx)
-	interval := keeperInterval(idleTimeout)
-	var lastErr error
-	go func() {
-		defer close(done)
-		select {
-		case <-keeperCtx.Done():
-			return
-		default:
-			lastErr = sb.Touch(keeperCtx)
-		}
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-keeperCtx.Done():
-				return
-			case <-ticker.C:
-				lastErr = sb.Touch(keeperCtx)
-			}
-		}
-	}()
-	return func() error {
-		keeperCancel()
-		<-done
-		if errors.Is(lastErr, context.Canceled) {
-			return nil
-		}
-		return lastErr
-	}
-}
+// keepVMAlive is the session keeper: it touches the VM at the shared keeper
+// cadence and returns a stop func that reports the last touch error. It is a
+// seam so release-logging tests can inject a failure.
+var keepVMAlive = keepalive.KeepAlive
