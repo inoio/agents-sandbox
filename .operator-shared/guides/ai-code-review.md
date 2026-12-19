@@ -58,8 +58,11 @@ role; use `reviewer-senior`.
   hour, counted from the request, so a second request inside the hour only earns a rate-limit notice.
   Before requesting, run `scripts/coderabbit-allowance.sh`: it reads this account's CodeRabbit triggers of
   the last hour on any PR (a request comment or a `review-ready` label add) and prints `free` (exit 0) or
-  `spent until <time>` with the trigger (exit 3). When the hour is free, add the `review-ready` label or
-  comment `@coderabbitai review`. When it is spent, request Greptile with `@greptileai` if this PR has not
+  `spent until <time>` with the trigger (exit 3). When the hour is free, request the round: on a
+  non-trivial PR that has been pushed and whose non-hosted review rounds leave no major feedback, add the
+  `review-ready` label so CodeRabbit picks up the hosted review automatically; a trivial PR needs no
+  review and gets no label. Comment `@coderabbitai review` when the label path is excluded or an explicit
+  re-request is needed. When it is spent, request Greptile with `@greptileai` if this PR has not
   used its once-per-batch Greptile round yet and no Greptile summary at the current head exists; otherwise
   run a delegated round. Alternate CodeRabbit and Greptile across PRs and rounds when both are available.
   If CodeRabbit's reply is a rate-limit notice - "rate limited by coderabbit.ai", "Next included review

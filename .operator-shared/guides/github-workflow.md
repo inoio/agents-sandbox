@@ -81,7 +81,10 @@ Two labels gate review behaviour, both repo-scoped and created once by a maintai
 
 - `review-ready` starts one CodeRabbit review on the labelled PR (`.coderabbit.yaml` sets
   `auto_review.enabled: false` with this label), and `review-ready` on a `release/*` backport from
-  `github-actions[bot]` does nothing (the bot is in `ignore_usernames`).
+  `github-actions[bot]` does nothing (the bot is in `ignore_usernames`). Once a non-trivial PR is pushed
+  and its non-hosted review rounds leave no major feedback, the loop adds this label when the hourly
+  allowance is free so CodeRabbit picks up the hosted review automatically; a trivial PR needs no review
+  and gets no label.
 - `review-churn` marks a PR parked by the feedback loop: its review rounds kept re-finding one
   mechanism and a human must choose the approach. PR selection skips it unless the user names the PR.
   Create it once:
