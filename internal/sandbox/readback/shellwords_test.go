@@ -64,6 +64,10 @@ func TestSplitCommandLineWords(t *testing.T) {
 		"Don't curl x":                  {"Don't", "curl", "x"},
 		`say "hi`:                       {"say", `"hi`},
 		"say \"a # b\" c":               {"say", "a # b", "c"},
+		"curl -u `id`:pw x":             {"curl", "-u", "`id`:pw", "x"},
+		"a `b c":                        {"a|", "b", "c"},
+		"a `b` c":                       {"a", "`b`", "c"},
+		"a `` b":                        {"a", "``", "b"},
 		"":                              {},
 	} {
 		require.Equal(t, want, wordValues(wordsOf(line)), line)
@@ -134,6 +138,10 @@ func TestSplitCommandLineReturnsTheEmbeddedText(t *testing.T) {
 		"a $(b # c )\n) d":     {"b # c )\n"},
 		"a $(b#c) d":           {"b#c"},
 		"a $(b# )\n) d":        {"b# "},
+		"a $(b\\|#c) d":        {"b\\|#c"},
+		"a $(b\\\\|#c)\n) d":   {"b\\\\|#c)\n"},
+		"a `b c`:d e":          {"b c"},
+		"a `b\\`c` d":          {"b\\`c"},
 		"a $(b '#)' c) d":      {"b '#)' c"},
 		"a $(b # c)":           {" c)"},
 	} {
