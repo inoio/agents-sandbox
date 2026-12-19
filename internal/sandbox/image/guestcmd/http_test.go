@@ -32,17 +32,19 @@ func runHTTPForTest(t *testing.T, stdin io.Reader, args ...string) (int, string,
 
 func TestHTTPDefaultPrintsBodyAndSendsMethodHeadersBody(t *testing.T) {
 	type recordedRequest struct {
-		method  string
-		headers http.Header
-		body    string
+		method        string
+		headers       http.Header
+		body          string
+		contentLength int64
 	}
 	recorded := make(chan recordedRequest, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		recorded <- recordedRequest{
-			method:  r.Method,
-			headers: r.Header.Clone(),
-			body:    string(body),
+			method:        r.Method,
+			headers:       r.Header.Clone(),
+			body:          string(body),
+			contentLength: r.ContentLength,
 		}
 		_, _ = w.Write([]byte("response body"))
 	}))
@@ -78,6 +80,42 @@ func TestHTTPDefaultPrintsBodyAndSendsMethodHeadersBody(t *testing.T) {
 	}
 	if got.body != "request body" {
 		t.Fatalf("request body = %q, want %q", got.body, "request body")
+	}
+	if got.contentLength != int64(len("request body")) {
+		t.Fatalf("ContentLength = %d, want %d", got.contentLength, len("request body"))
+	}
+}
+
+func TestHTTPBodyStdinEmptySendsNoBody(t *testing.T) {
+	type recordedRequest struct {
+		body          string
+		contentLength int64
+	}
+	recorded := make(chan recordedRequest, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		recorded <- recordedRequest{body: string(body), contentLength: r.ContentLength}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer server.Close()
+
+	code, stdout, stderr := runHTTPForTest(t, strings.NewReader(""),
+		"--method", http.MethodPost,
+		"--body-stdin",
+		server.URL,
+	)
+	if code != exitOK {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitOK, stderr)
+	}
+	if stdout != "ok" || stderr != "" {
+		t.Fatalf("stdout = %q, stderr = %q, want ok and empty", stdout, stderr)
+	}
+	got := <-recorded
+	if got.body != "" {
+		t.Fatalf("request body = %q, want empty", got.body)
+	}
+	if got.contentLength != 0 {
+		t.Fatalf("ContentLength = %d, want 0", got.contentLength)
 	}
 }
 
@@ -930,6 +968,93 @@ func TestHTTPFlagHelpAndParseErrorsWriteToStderr(t *testing.T) {
 type erroringReader struct{ err error }
 
 func (r erroringReader) Read([]byte) (int, error) { return 0, r.err }
+
+type countingReader struct {
+	reads int
+	err   error
+}
+
+func (r *countingReader) Read([]byte) (int, error) {
+	r.reads++
+	return 0, r.err
+}
+
+func TestHTTPInvalidRequestDoesNotReadStdin(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{name: "invalid method", args: []string{"--method", "GET POST", "--body-stdin", "http://example.test/"}},
+		{name: "empty method", args: []string{"--method", "", "--body-stdin", "http://example.test/"}},
+		{name: "invalid url", args: []string{"--body-stdin", "ftp://example.test/"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := &countingReader{err: errors.New("stdin read failed")}
+			code, stdout, stderr := runHTTPForTest(t, reader, tc.args...)
+			if code != exitUsage {
+				t.Fatalf("exit = %d, want %d; stderr = %q", code, exitUsage, stderr)
+			}
+			if reader.reads != 0 {
+				t.Errorf("stdin reads = %d, want 0", reader.reads)
+			}
+			if stdout != "" {
+				t.Errorf("stdout = %q, want empty", stdout)
+			}
+			if !strings.Contains(stderr, "invalid request") {
+				t.Errorf("stderr = %q, want invalid request", stderr)
+			}
+		})
+	}
+}
+
+func TestSetGuestRequestBody(t *testing.T) {
+	cases := []struct {
+		name     string
+		body     string
+		wantBody string
+		wantNil  bool
+	}{
+		{name: "non-empty", body: "payload", wantBody: "payload"},
+		{name: "empty", body: "", wantBody: "", wantNil: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			request := &http.Request{}
+			setGuestRequestBody(request, []byte(tc.body))
+			if request.ContentLength != int64(len(tc.body)) {
+				t.Errorf("ContentLength = %d, want %d", request.ContentLength, len(tc.body))
+			}
+			if tc.wantNil && request.Body != http.NoBody {
+				t.Errorf("Body = %v, want http.NoBody", request.Body)
+			}
+			if !tc.wantNil && request.Body == http.NoBody {
+				t.Errorf("Body = http.NoBody, want replayable body")
+			}
+			body, err := io.ReadAll(request.Body)
+			if err != nil {
+				t.Fatalf("read Body: %v", err)
+			}
+			if string(body) != tc.wantBody {
+				t.Errorf("Body = %q, want %q", body, tc.wantBody)
+			}
+			replay, err := request.GetBody()
+			if err != nil {
+				t.Fatalf("GetBody: %v", err)
+			}
+			if tc.wantNil && replay != http.NoBody {
+				t.Errorf("GetBody = %v, want http.NoBody", replay)
+			}
+			replayed, err := io.ReadAll(replay)
+			if err != nil {
+				t.Fatalf("read GetBody: %v", err)
+			}
+			if string(replayed) != tc.wantBody {
+				t.Errorf("GetBody body = %q, want %q", replayed, tc.wantBody)
+			}
+		})
+	}
+}
 
 func TestHTTPBodyStdinReadFailureExits1(t *testing.T) {
 	var hits atomic.Int32

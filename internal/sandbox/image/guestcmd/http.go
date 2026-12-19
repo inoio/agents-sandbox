@@ -61,25 +61,24 @@ func runHTTP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return invalidHTTPRequest(stderr)
 	}
 
-	var bodyReader io.Reader
+	request, err := newGuestRequest(context.Background(), *method, target, headers, nil)
+	if err != nil {
+		return invalidHTTPRequest(stderr)
+	}
+
 	if *bodyStdin {
 		body, readErr := io.ReadAll(stdin)
 		if readErr != nil {
 			_, _ = fmt.Fprintln(stderr, "request failed")
 			return exitFailure
 		}
-		bodyReader = bytes.NewReader(body)
+		setGuestRequestBody(request, body)
 	}
 
 	ctx, cancel := requestContext(*timeout)
 	defer cancel()
 
-	request, err := newGuestRequest(ctx, *method, target, headers, bodyReader)
-	if err != nil {
-		return invalidHTTPRequest(stderr)
-	}
-
-	response, err := newHTTPClient().Do(request)
+	response, err := newHTTPClient().Do(request.WithContext(ctx))
 	if err != nil {
 		return reportRequestError(stderr, err)
 	}
@@ -332,6 +331,19 @@ func requestContext(timeout time.Duration) (context.Context, context.CancelFunc)
 		return context.Background(), func() {}
 	}
 	return context.WithTimeout(context.Background(), timeout)
+}
+
+func setGuestRequestBody(request *http.Request, body []byte) {
+	request.ContentLength = int64(len(body))
+	if len(body) == 0 {
+		request.Body = http.NoBody
+		request.GetBody = func() (io.ReadCloser, error) { return http.NoBody, nil }
+		return
+	}
+	request.Body = io.NopCloser(bytes.NewReader(body))
+	request.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(body)), nil
+	}
 }
 
 func newGuestRequest(

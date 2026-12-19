@@ -480,11 +480,11 @@ stage where the block should be injected:
 ```dockerfile
 FROM ubuntu:24.04
 
-# The Docker runtime prerequisites are checked after this body runs, and every
-# runner image must also provide the launcher runtime tool tar. Install them
-# here. The engine and plugin downloads run on the tool base, so they need no
-# curl or tar from the base, and the bundled guest helper replaces any in-VM
-# curl use.
+# The Docker runtime prerequisites are checked after this body runs, and the
+# launcher requires tar from the base in the final runner image. Install them
+# here. The engine and plugin downloads run on the tool stages, so those
+# downloads need neither curl nor tar from the base, and the bundled guest
+# helper replaces any in-VM curl use.
 RUN apt-get update && apt-get install -y iptables git procps xz-utils uidmap slirp4netns iproute2 tar && \
     rm -rf /var/lib/apt/lists/*
 

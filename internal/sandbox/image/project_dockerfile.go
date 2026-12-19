@@ -475,10 +475,11 @@ func (p parsedProjectDockerfile) reservedError() error {
 // render composes the per-project runner Dockerfile from per-tool multistage
 // stages. The node/agent/docker stages build on a tool-owned
 // agents-sandbox-toolbase (pinned debian:trixie-slim plus curl, ca-certificates,
-// and tar), not on the user's base, so a custom base needs neither curl nor tar
-// and the tool layers cache across bases. Tool-owned layers cache independently
-// of the user body, the base, and each other; the runner stage builds on the
-// base stage and merges the tool trees with COPY after the user body.
+// and tar), not on the user's base, so the tool-build layers need neither curl
+// nor tar from the base. The final runner image still requires tar from the
+// base for the launcher. Tool-owned layers cache independently of the user
+// body, the base, and each other; the runner stage builds on the base stage and
+// merges the tool trees with COPY after the user body.
 //
 // agentVersion is the resolved agent release baked into the agent stage's
 // install ARG default. Every tool stage (node, agent, docker, buildx, compose)

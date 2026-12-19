@@ -158,7 +158,7 @@ is true and `COMPOSE_VERSION` when `docker.Compose` is true, while the rendered 
 authoritative for cache invalidation (the args and the effective identity labels differ when a marker enables a
 capability without an explicit setting).
 
-## Final-stage verification: guest tools and runtime libraries
+## Final-stage verification: launcher tools and runtime libraries
 
 The docker **runtime** prerequisite check (`iptables git ps xz`) runs when the docker block is adopted, not in the
 install stage: at the `# agents-sandbox:docker` marker when the body has one, so there it sees only what the body

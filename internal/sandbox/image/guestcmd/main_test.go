@@ -240,6 +240,7 @@ func TestRunDispatchesHTTPVerb(t *testing.T) {
 }
 
 func TestMainEntrypointExitsWithUsage(t *testing.T) {
+	//testenv:allow the re-exec helper selects its child branch through the process environment
 	if os.Getenv("GUESTCMD_TEST_MAIN") == "1" {
 		os.Args = []string{"agents-sandbox-guest"}
 		main()
@@ -247,6 +248,7 @@ func TestMainEntrypointExitsWithUsage(t *testing.T) {
 	}
 
 	command := exec.Command(os.Args[0], "-test.run=^TestMainEntrypointExitsWithUsage$")
+	//testenv:allow the child helper process inherits the parent environment plus its branch selector
 	command.Env = append(os.Environ(), "GUESTCMD_TEST_MAIN=1")
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
