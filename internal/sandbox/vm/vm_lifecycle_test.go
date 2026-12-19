@@ -653,6 +653,44 @@ func TestResolveExistingVMHoldsVMAliveThroughReconcileAndStops(t *testing.T) {
 	}
 }
 
+// TestResolveExistingVMLogsKeepAliveStopError pins that a keeper stop failure
+// after reconcile is reported at Verbose without failing ensure-vm.
+func TestResolveExistingVMLogsKeepAliveStopError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	stopBoom := errors.New("later touch boom")
+	want := &msbtest.MockSandbox{Name_: existingVMName}
+	handle := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		Status_: msb.SandboxStatusRunning,
+		ConnectOrStartFn: func(context.Context) (msb.Sandbox, bool, error) {
+			return want, false, nil
+		},
+	}
+	orig := startKeepAlive
+	startKeepAlive = func(context.Context, msb.SandboxActivity, time.Duration) (func() error, error) {
+		return func() error {
+			return stopBoom
+		}, nil
+	}
+	t.Cleanup(func() { startKeepAlive = orig })
+
+	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
+	creation.Existing = handle
+
+	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	if err != nil {
+		t.Fatalf("EnsureProjectVM: %v", err)
+	}
+	if sb != want || boot != VMBootConnected {
+		t.Errorf("EnsureProjectVM = %v, %v; want the connected VM", sb, boot)
+	}
+	wantLog := "vm keepalive touch failed: " + stopBoom.Error()
+	if !verboseContains(ui.VerboseCalls, wantLog) {
+		t.Errorf("verbose output = %v, want a line containing %q", ui.VerboseCalls, wantLog)
+	}
+}
+
 // TestResolveExistingVMRetriesConnectOrStartWhenInitialTouchFails pins the
 // connect-to-hold race recovery: if the VM stops after connect-or-start
 // succeeds but before the keeper's first touch runs, a second connect-or-start
