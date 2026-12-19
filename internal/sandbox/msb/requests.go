@@ -8,8 +8,8 @@ import (
 // TTY, User, Env), the configuration of a single exec or shell call. The
 // launcher sets only User on most call sites today, but the projection carries
 // the full set so the seam never leaks the SDK exec type. StdinPipe and
-// StdinBytes are mutually exclusive; when StdinBytes is non-nil it is projected
-// last so fixed bytes win and StdinPipe stays false.
+// StdinBytes are mutually exclusive; when StdinBytes is non-nil, execOptions
+// emits only WithExecStdinBytes and never WithExecStdinPipe.
 //
 //exhaustruct:ignore
 type ExecRequest struct {

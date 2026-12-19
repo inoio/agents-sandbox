@@ -216,6 +216,8 @@ func TestRenderDockerfileBuildsOpencode2WithoutCurl(t *testing.T) {
 		renderBytesVersion(t, a, version, []byte("FROM debian:trixie-slim\n"), dockerOff),
 		version, false, tag,
 	)
+	requireNoCurlCommand(t, tag, "built runner image")
+	requireNoCurlCommand(t, "debian:trixie-slim", "custom base image")
 
 	if out, err := exec.Command("docker", "run", "--rm", tag, "test", "-x", guest.HelperPath).
 		CombinedOutput(); err != nil {
@@ -1345,6 +1347,20 @@ func dockerRunOutput(t *testing.T, tag string, args ...string) (string, error) {
 	command := exec.Command("docker", append([]string{"run", "--rm", tag}, args...)...)
 	out, err := command.CombinedOutput()
 	return string(out), err
+}
+
+// requireNoCurlCommand fails when image (tag, described by description) can
+// resolve curl, proving the curl-less acceptance uses a genuinely curl-free
+// image.
+func requireNoCurlCommand(t *testing.T, tag, description string) {
+	t.Helper()
+	out, err := dockerRunOutput(t, tag, "sh", "-c", "command -v curl || true")
+	if err != nil {
+		t.Fatalf("check %s (%s) lacks curl: %v\n%s", description, tag, err, out)
+	}
+	if path := strings.TrimSpace(out); path != "" {
+		t.Fatalf("%s (%s) provides curl at %s, want curl absent", description, tag, path)
+	}
 }
 
 func requirePluginSymlink(t *testing.T, tag, binary, pluginPath string) {

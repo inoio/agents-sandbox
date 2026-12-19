@@ -356,6 +356,8 @@ var (
 
 // execOptions translates an ExecRequest into the SDK exec options. Options
 // equal to the SDK defaults are omitted so a zero request yields no options.
+// StdinBytes and StdinPipe are mutually exclusive: StdinBytes wins structurally
+// and no stdin-option order or last-option-wins behaviour is relied on.
 func execOptions(r ExecRequest) []msbSdk.ExecOption {
 	var opts []msbSdk.ExecOption
 	if r.User != "" {
@@ -373,11 +375,10 @@ func execOptions(r ExecRequest) []msbSdk.ExecOption {
 	if r.Timeout != 0 {
 		opts = append(opts, msbSdk.WithExecTimeout(r.Timeout))
 	}
-	if r.StdinPipe {
-		opts = append(opts, msbSdk.WithExecStdinPipe())
-	}
 	if r.StdinBytes != nil {
 		opts = append(opts, msbSdk.WithExecStdinBytes(r.StdinBytes))
+	} else if r.StdinPipe {
+		opts = append(opts, msbSdk.WithExecStdinPipe())
 	}
 	return opts
 }

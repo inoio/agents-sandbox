@@ -206,7 +206,7 @@ implicit headers); `--timeout DURATION` (Go duration, `0` = none, bounds the who
 request body until EOF and send it with a known length); `--fail-on-status` (non-2xx writes no body, prints
 `HTTP status <code>`, exits `5`); `--include` (write a canonical HTTP/1.1 response instead of body-only). Without
 `--include`, stdout is the response body verbatim (`Content-Encoding` preserved and not decoded; transfer encoding
-decoded) streamed with `io.Copy`. With `--include`, stdout is `HTTP/1.1 <code> <text>\r\n`, headers with hop-by-hop and
+decoded) streamed incrementally in a 32 KiB read/write loop. With `--include`, stdout is `HTTP/1.1 <code> <text>\r\n`, headers with hop-by-hop and
 framing headers (`Transfer-Encoding`, `Connection`, `Keep-Alive`, `Proxy-Connection`, `Trailer`, `Upgrade`) removed and
 duplicate values preserved, then `Content-Length` for a known length or chunked framing for an unknown length, then the
 decoded body bytes; status text falls back to `http.StatusText`, and redirects stay in the response for the host to
@@ -238,7 +238,8 @@ flags deterministically (`--method`, headers sorted by name with each value, `--
 and returns stdout bytes. A non-zero exit maps to sentinel errors `ErrConnect` (3), `ErrTimeout` (4), `ErrHTTPStatus` (5),
 or `ErrFailed` (1, 2, and unknown codes), wrapping only the trimmed helper stderr. `OpenStream(ctx, sb, req)` builds the
 `sse` argv and calls `sb.ExecStream` with no stdin. `msb.ExecRequest.StdinBytes` is projected to
-`msbSdk.WithExecStdinBytes`; the launcher never sets both `StdinPipe` and `StdinBytes`.
+`msbSdk.WithExecStdinBytes`; `StdinPipe` and `StdinBytes` are mutually exclusive, and `execOptions` emits only
+`WithExecStdinBytes` when `StdinBytes` is non-nil (otherwise the `StdinPipe` option).
 
 **Curl-less custom base.** Because every launcher guest HTTP/SSE path uses this helper, a custom base needs no `curl`
 for opencode2, notifications, or host-opener callback replay; `tar` (and the POSIX shell/shadow-utils base contract) is

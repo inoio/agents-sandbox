@@ -67,8 +67,9 @@ provider-owned split avoids an adapter per consumer.
   `CompactionRequest`, …), never `...msbSdk.*Option`. The adapter owns one translation function per
   family, calling the SDK `With*` constructors it maps. `ExecRequest` also carries `StdinBytes []byte`
   (the guest helper's request-body path), projected to `msbSdk.WithExecStdinBytes` and listed under
-  `execProjected`; `StdinPipe` and `StdinBytes` are mutually exclusive, and the adapter never relies
-  on the SDK's last-option-wins behaviour. A launcher struct that merely embeds or
+  `execProjected`; `StdinPipe` and `StdinBytes` are mutually exclusive, and `execOptions` emits only
+  `WithExecStdinBytes` when `StdinBytes` is non-nil (otherwise the `StdinPipe` option), so the adapter
+  never relies on the SDK's last-option-wins behaviour. A launcher struct that merely embeds or
   returns an SDK option is an anti-goal.
 - **Values out.** The interfaces return a launcher-owned type wherever the port adds behavior: request
   inputs, any returned type the launcher branches on, any type whose field types the launcher renames

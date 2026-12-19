@@ -2,7 +2,15 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"go/parser"
+	"go/token"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
@@ -63,5 +71,155 @@ func TestHelperExitConstantsMatchGuestContract(t *testing.T) {
 			guest.ExitTimeout,
 			guest.ExitHTTPStatus,
 		)
+	}
+}
+
+// TestProductionFilesImportOnlyStandardLibrary pins the helper's standalone
+// source boundary: the image stage compiles these files with GOPROXY=off and no
+// repo module graph, so every production file must import only the standard
+// library. Test files are excluded because they may import
+// internal/sandbox/guest to pin the shared constants.
+func TestProductionFilesImportOnlyStandardLibrary(t *testing.T) {
+	violations, files, err := nonStandardLibraryImports(".")
+	if err != nil {
+		t.Fatalf("scan guestcmd production imports: %v", err)
+	}
+	if files == 0 {
+		t.Fatal("guestcmd has no production Go files to scan")
+	}
+	for _, violation := range violations {
+		t.Errorf(
+			"guestcmd production file %s imports non-standard-library package %q; "+
+				"the helper must stay stdlib-only for the GOPROXY=off image build",
+			violation.file, violation.importPath,
+		)
+	}
+}
+
+// TestNonStandardLibraryImportsClassifiesFiles pins the boundary scan itself:
+// stdlib imports pass, test files are ignored, and a non-stdlib production
+// import is reported.
+func TestNonStandardLibraryImportsClassifiesFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeGuestCmdSource(t, dir, "ok.go", `package main
+
+import (
+	"fmt"
+	"net/http"
+)
+
+var _ = fmt.Sprint
+var _ http.Handler
+`)
+	writeGuestCmdSource(t, dir, "ok_test.go", `package main
+
+import (
+	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+)
+
+func TestIgnored(t *testing.T) { _ = testing.Short; _ = guest.HelperPath }
+`)
+	if violations, files, err := nonStandardLibraryImports(dir); err != nil {
+		t.Fatalf("scan clean fixture: %v", err)
+	} else if files != 1 || len(violations) != 0 {
+		t.Fatalf("clean fixture: files = %d, violations = %v; want 1 file and none", files, violations)
+	}
+
+	writeGuestCmdSource(t, dir, "bad.go", `package main
+
+import _ "github.com/example/third-party"
+
+func main() {}
+`)
+	violations, files, err := nonStandardLibraryImports(dir)
+	if err != nil {
+		t.Fatalf("scan fixture with third-party import: %v", err)
+	}
+	if files != 2 || len(violations) != 1 ||
+		violations[0].file != "bad.go" || violations[0].importPath != "github.com/example/third-party" {
+		t.Fatalf("violations = %v (files %d), want bad.go importing github.com/example/third-party",
+			violations, files)
+	}
+}
+
+type nonStandardLibraryImport struct {
+	file       string
+	importPath string
+}
+
+// nonStandardLibraryImports scans every production Go file in dir, including
+// files behind build constraints, and classifies its imports against the Go
+// standard library. It returns the violations and the number of files scanned.
+func nonStandardLibraryImports(dir string) ([]nonStandardLibraryImport, int, error) {
+	standardLibrary, err := standardLibraryImportPaths()
+	if err != nil {
+		return nil, 0, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read %s: %w", dir, err)
+	}
+	var violations []nonStandardLibraryImport
+	files := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		files++
+		file, parseErr := parser.ParseFile(
+			token.NewFileSet(), filepath.Join(dir, name), nil, parser.ImportsOnly,
+		)
+		if parseErr != nil {
+			return nil, files, fmt.Errorf("parse %s: %w", name, parseErr)
+		}
+		for _, spec := range file.Imports {
+			importPath, unquoteErr := strconv.Unquote(spec.Path.Value)
+			if unquoteErr != nil {
+				return nil, files, fmt.Errorf("unquote import in %s: %w", name, unquoteErr)
+			}
+			if standardLibrary[importPath] {
+				continue
+			}
+			violations = append(violations, nonStandardLibraryImport{file: name, importPath: importPath})
+		}
+	}
+	return violations, files, nil
+}
+
+var (
+	standardLibraryOnce  sync.Once
+	standardLibraryCache map[string]bool
+	errStandardLibrary   error
+)
+
+// standardLibraryImportPaths asks the active Go toolchain for the standard
+// library package set, so classification stays correct under -trimpath builds
+// where runtime.GOROOT and build.Default.GOROOT are empty.
+func standardLibraryImportPaths() (map[string]bool, error) {
+	standardLibraryOnce.Do(func() {
+		//testenv:allow the boundary test asks the active Go toolchain for the stdlib package list
+		output, err := exec.Command("go", "list", "std").CombinedOutput()
+		if err != nil {
+			errStandardLibrary = fmt.Errorf("list standard library packages: %w\n%s", err, output)
+			return
+		}
+		standardLibraryCache = map[string]bool{}
+		for importPath := range strings.FieldsSeq(string(output)) {
+			standardLibraryCache[importPath] = true
+		}
+		if len(standardLibraryCache) == 0 {
+			errStandardLibrary = fmt.Errorf("go list std returned no packages")
+		}
+	})
+	return standardLibraryCache, errStandardLibrary
+}
+
+func writeGuestCmdSource(t *testing.T, dir, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", name, err)
 	}
 }

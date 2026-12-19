@@ -37,6 +37,7 @@ func TestCurlLessCustomBaseJourneysReuseTheFlowsOnTheCurlLessFixture(t *testing.
 	if !slices.Equal(notify.Harnesses, notifyJourney.Harnesses) {
 		t.Errorf("notify harnesses = %v, want %v", notify.Harnesses, notifyJourney.Harnesses)
 	}
+	requireCurlLessJourneySteps(t, notify, notifyJourney)
 	if notify.Steps[1].Name != StepPrebuildOwnProjectImage().Name {
 		t.Errorf("curl-less notify step 1 = %q, want the own-project image prebuild", notify.Steps[1].Name)
 	}
