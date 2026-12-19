@@ -69,6 +69,25 @@ func TestSplitCommandLineWords(t *testing.T) {
 	}
 }
 
+// TestSplitBackgroundedCommandLineEndsACommandAtAnInWordAmpersand pins the
+// second reading: an unquoted, unescaped '&' ends its command even inside a
+// word, while a quoted, escaped, or redirection '&' does not.
+func TestSplitBackgroundedCommandLineEndsACommandAtAnInWordAmpersand(t *testing.T) {
+	t.Parallel()
+	for line, want := range map[string][]string{
+		"done&curl x":    {"done|", "curl", "x"},
+		"curl x?a=1&b=2": {"curl", "x?a=1|", "b=2"},
+		"a 2>&1 b":       {"a", "2", "1", "b"},
+		"a &>out b":      {"a", "out", "b"},
+		"a <&0 b":        {"a", "0", "b"},
+		`a\>&b c`:        {"a>|", "b", "c"},
+		`a\&b c`:         {"a&b", "c"},
+		"'a&b' c":        {"a&b", "c"},
+	} {
+		require.Equal(t, want, wordValues(splitBackgroundedCommandLine(line)), line)
+	}
+}
+
 // dollarsLiteral reports, for each '$' in the word, whether it stays literal.
 func dollarsLiteral(word shellWord) []bool {
 	var marks []bool

@@ -29,7 +29,7 @@ var literalTokenValue = regexp.MustCompile(`^` + tokenChars + `{8,}$`)
 func TextLeaksSecret(content []byte) bool {
 	text := string(content)
 	joined := joinContinuedLines(text)
-	return linesLeakSecret(text) || linesLeakSecret(joined) || curlTextLeaks(joined, quotedCommandDepth)
+	return linesLeakSecret(text) || linesLeakSecret(joined) || commandTextLeaks(joined, quotedCommandDepth)
 }
 
 // linesLeakSecret applies TextLeaksSecret's rules to each line of text.

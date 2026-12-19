@@ -15,36 +15,6 @@ var curlUserFlag = regexp.MustCompile(
 	`(?s)^(?:--(?:user|proxy-user)(?:=(.*))?|-[0-46aBfgGIijJklLMNnOpqRsSvVZ#:]*[uU](.*))$`,
 )
 
-// quotedCommandDepth bounds how deep curlTextLeaks reads commands quoted inside
-// a command: sh -c "curl …" is one level, a config value holding it two.
-//
-// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="the bound only limits how much nesting is read; any small depth reads the realistic cases"
-const quotedCommandDepth = 2
-
-// curlTextLeaks reports whether command text, one line or several, passes a
-// literal curl password,
-// in its own words or in a command inside it: one a word quotes (sh -c
-// "curl …"), a $(…) substitution, or a comment. Commands inside are read to
-// depth levels.
-func curlTextLeaks(line string, depth int) bool {
-	words, embedded := splitCommandLine(line)
-	if curlCommandLeaks(words) {
-		return true
-	}
-	if depth == 0 {
-		return false
-	}
-	for _, word := range words {
-		embedded = append(embedded, word.value)
-	}
-	for _, text := range embedded {
-		if curlTextLeaks(text, depth-1) {
-			return true
-		}
-	}
-	return false
-}
-
 // curlCommandLeaks reports whether the words of one command pass a literal
 // user:password pair to a curl basic-auth flag. The flags mean a user name only
 // to curl (docker's -u 1000:1000 is a uid and gid), so a flag counts only after
