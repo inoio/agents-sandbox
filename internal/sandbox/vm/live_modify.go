@@ -172,7 +172,7 @@ func applyLiveEnvModify(
 	}
 	sb, boot, err := resolveExistingVM(ctx, verified, creation.Options, name, creation.UI, nil)
 	if err != nil {
-		return liveModifyApplied, nil, VMBootConnected, err
+		return 0, nil, VMBootConnected, err
 	}
 	return liveModifyApplied, sb, boot, nil
 }
@@ -313,7 +313,7 @@ func applyLiveMounts(
 	}
 	sb, boot, err := resolveExistingVM(ctx, verified, creation.Options, name, creation.UI, nil)
 	if err != nil {
-		return liveModifyApplied, nil, VMBootConnected, err
+		return 0, nil, VMBootConnected, err
 	}
 	if changed && originalStatus == msb.SandboxStatusRunning && boot == VMBootConnected {
 		boot = VMBootStarted
@@ -383,7 +383,7 @@ func liveFailure(
 	}
 	sb, boot, err := resolveExistingVM(ctx, creation.Existing, creation.Options, name, creation.UI, nil)
 	if err != nil {
-		return liveModifyDeferred, nil, VMBootConnected, err
+		return 0, nil, VMBootConnected, err
 	}
 	return liveModifyDeferred, sb, boot, nil
 }
