@@ -24,62 +24,55 @@ import (
 var referencesPlaceholder = placeholderReferences
 
 // refuseActivatedPlaceholder refuses a per-slug secret write whose outcome is a
-// custom placeholder another agent config already references. The write (a
-// project move, an in-place narrowing, or an inline credential's copy) makes the
-// shared per-slug scope carry that token, so a reference in it, in this checkout's
-// project config, or in the generic scope — perhaps authored against a different
+// custom placeholder another agent config already references. The write (an
+// in-place narrowing or an inline credential's copy) makes the shared per-slug
+// scope carry that token, so a reference in it, in this checkout's project
+// config, or in the generic scope — perhaps authored against a different
 // declaration — would start substituting this secret on its hosts. The binding
-// check sees only the env-var name, so it does not cover this. Two writes
-// introduce no token and are exempt: one that leaves the placeholder at the
-// env-var default (the rename case), and one belonging to a finding that removes
-// the project entry, whose acceptance relinquishes the declaration the
-// references resolve against.
-func refuseActivatedPlaceholder(finding Finding, opts ApplyOptions) *refusal {
-	if movesAProjectEntry(finding, opts) {
-		// The project removal is what the move then relies on: a user-scope
-		// reference it finds here names a declaration the removal deletes.
+// check sees only the env-var name, so it does not cover this. A write that
+// leaves the placeholder at the env-var default introduces no token and is
+// exempt; so is a project move, which movesProjectEntry recognises.
+func refuseActivatedPlaceholder(write Write, opts ApplyOptions) *refusal {
+	if write.Secret() == nil || write.Scope != ScopePerSlugUser {
 		return nil
 	}
-	for _, write := range finding.Writes {
-		if write.Secret() == nil || write.Scope != ScopePerSlugUser || write.Secret().Target == "" {
-			continue
+	envVar, token := write.Secret().EnvVar, write.Secret().Target
+	if token == "" || token == envsecret.PlaceholderFor(envVar) {
+		return nil
+	}
+	owner := declaringSecretScope(opts, envVar, token)
+	subject := fmt.Sprintf("secret %s with the custom placeholder %s", envVar, token)
+	referencing, err := referencesPlaceholder(opts.Paths, opts.Slug, token, envVar, owner)
+	if err != nil {
+		return &refusal{
+			note: fmt.Sprintf("%s is not written: the agent configs cannot be read: %v", subject, err),
+			err:  err.Error(),
 		}
-		envVar, token := write.Secret().EnvVar, write.Secret().Target
-		if token == "" || token == envsecret.PlaceholderFor(envVar) {
-			continue
-		}
-		owner := declaringSecretScope(opts, envVar, token)
-		subject := fmt.Sprintf("secret %s with the custom placeholder %s", envVar, token)
-		referencing, err := referencesPlaceholder(opts.Paths, opts.Slug, token, envVar, owner)
-		if err != nil {
-			return &refusal{
-				note: fmt.Sprintf("%s is not written: the agent configs cannot be read: %v", subject, err),
-				err:  err.Error(),
-			}
-		}
-		if referencing != "" {
-			return &refusal{
-				note: fmt.Sprintf(
-					"%s is not written at the per-slug user scope: %s already references it there, and the "+
-						"shared per-slug config would substitute the secret for that reference. Remove the "+
-						"reference, or write the secret without the custom placeholder",
-					subject,
-					referencing,
-				),
-				err: "",
-			}
+	}
+	if referencing != "" {
+		return &refusal{
+			note: fmt.Sprintf(
+				"%s is not written at the per-slug user scope: %s already references it there, and the "+
+					"shared per-slug config would substitute the secret for that reference. Remove the "+
+					"reference, or write the secret without the custom placeholder",
+				subject,
+				referencing,
+			),
+			err: "",
 		}
 	}
 	return nil
 }
 
-// movesAProjectEntry reports whether finding removes an env var from the project
-// scope, which only a config harden move does: the acceptance relinquishes that
-// declaration, so its references stop resolving once the finding's writes run.
-func movesAProjectEntry(finding Finding, opts ApplyOptions) bool {
-	projectDir := configpaths.WithProjectLayer(opts.Paths).ProjectConfigDir()
+// movesProjectEntry reports whether finding removes envVar from the project
+// scope, which only a config harden move does. The move activates no token in
+// this checkout: a reference to the project entry's placeholder already
+// substitutes the same value on the same hosts, and after the move it resolves
+// against the per-slug copy instead.
+func movesProjectEntry(finding Finding, envVar string) bool {
 	return slices.ContainsFunc(finding.Writes, func(write Write) bool {
-		return write.Scope == ScopeProject && write.Secret() != nil && write.Secret().Remove && projectDir != ""
+		secret := write.Secret()
+		return write.Scope == ScopeProject && secret != nil && secret.Remove && secret.EnvVar == envVar
 	})
 }
 
