@@ -194,8 +194,10 @@ func isHookPhase(phase HookPhase) bool {
 	return phase == HookPhaseStartup || phase == HookPhaseDocker || phase == HookPhaseReady
 }
 
-// parseOrderField reads the optional integer order setting, accepting whole
-// JSON numbers as well as YAML integers.
+// parseOrderField reads the optional integer order setting from the exact
+// integer types the config decoders produce. A float is rejected even when it
+// holds a whole value, because a fractional literal that rounds to a whole
+// float64 would otherwise pass.
 func parseOrderField(val map[string]any) (int, error) {
 	integerError := errors.New("order must be an integer")
 	switch order := val["order"].(type) {
@@ -206,15 +208,6 @@ func parseOrderField(val map[string]any) (int, error) {
 		return int(order), nil
 	case uint64:
 		if order > math.MaxInt64 {
-			return 0, integerError
-		}
-		return int(order), nil
-	case float64:
-		// Trunc(NaN) != NaN rejects NaN, and the range check below rejects ±Inf.
-		if math.Trunc(order) != order {
-			return 0, integerError
-		}
-		if order < math.MinInt64 || order >= math.MaxInt64 {
 			return 0, integerError
 		}
 		return int(order), nil

@@ -50,11 +50,11 @@ func FormatFor(name string) (Format, bool) {
 // Decode parses data into a string-keyed map using format. The JSON family
 // (JSON, JSONC, JSON5) is parsed with titanous/json5, YAML with
 // go.yaml.in/yaml/v4, TOML with pelletier/go-toml/v2. Whole JSON number
-// literals decode to exact integers (int, or uint64 above int range) so values
-// beyond float64's 53-bit precision survive; whole literals outside that range
-// are refused, and fractional and non-finite numbers stay float64. On a parse
-// failure the partially filled map is returned alongside the error; callers
-// must check the error before using the map.
+// literals decode to exact integers (int64, or uint64 above int64 range) so
+// values beyond float64's 53-bit precision survive; whole literals outside that
+// range are refused, and fractional and non-finite numbers stay float64. On a
+// parse failure the partially filled map is returned alongside the error;
+// callers must check the error before using the map.
 func Decode(format Format, data []byte) (map[string]any, error) {
 	values := map[string]any{}
 	if format == FormatJSON {
@@ -146,7 +146,7 @@ func invalidJSONNumber(number json5.Number) error {
 }
 
 // parseExactJSONInteger returns the exact Go integer for a whole JSON5 number
-// literal that fits int or uint64. A whole literal outside that range reports
+// literal that fits int64 or uint64. A whole literal outside that range reports
 // jsonIntegerOutOfRange; a fractional or non-finite literal reports
 // jsonNotInteger so the caller decodes it as float64.
 func parseExactJSONInteger(literal string) (any, jsonIntegerResult) {
@@ -165,7 +165,7 @@ func parseExactJSONInteger(literal string) (any, jsonIntegerResult) {
 	digits, fractionDigits := splitJSONMantissa(mantissa)
 	digits = strings.TrimLeft(digits, "0")
 	if digits == "" {
-		return int(0), jsonInteger
+		return int64(0), jsonInteger
 	}
 	exponent, result := parseJSONExponent(exponentPart, hasExponent, len(unsigned))
 	if result != jsonInteger {
@@ -235,21 +235,22 @@ func parseTrimmedJSONInteger(digits string, trim int64, negative bool) (any, jso
 }
 
 // parseJSONIntegerDigits turns an unsigned base-10 or base-16 digit string into
-// an int when it fits signed int64 range, otherwise a uint64, applying negative.
+// an int64 when it fits signed int64 range, otherwise a uint64, applying
+// negative.
 func parseJSONIntegerDigits(digits string, base int, negative bool) (any, jsonIntegerResult) {
 	digits = strings.TrimLeft(digits, "0")
 	if digits == "" {
-		return int(0), jsonInteger
+		return int64(0), jsonInteger
 	}
 	if negative {
 		signed, err := strconv.ParseInt("-"+digits, base, 64)
 		if err != nil {
 			return nil, jsonIntegerOutOfRange
 		}
-		return int(signed), jsonInteger
+		return signed, jsonInteger
 	}
 	if signed, err := strconv.ParseInt(digits, base, 64); err == nil {
-		return int(signed), jsonInteger
+		return signed, jsonInteger
 	}
 	unsigned, err := strconv.ParseUint(digits, base, 64)
 	if err != nil {

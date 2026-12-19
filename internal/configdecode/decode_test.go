@@ -106,33 +106,33 @@ func TestDecodeJSONPreservesExactIntegers(t *testing.T) {
 		t.Fatalf("Decode: %v", err)
 	}
 	want := map[string]any{
-		"zero":                     int(0),
-		"zeroExponent":             int(0),
-		"small":                    int(10),
-		"plus":                     int(42),
-		"negative":                 int(-42),
-		"hexZero":                  int(0),
-		"hexLower":                 int(42),
-		"hexUpper":                 int(255),
-		"hexLeadingZeros":          int(42),
-		"negativeHex":              int(-42),
-		"maxInt64":                 int(math.MaxInt64),
-		"minInt64":                 int(math.MinInt64),
+		"zero":                     int64(0),
+		"zeroExponent":             int64(0),
+		"small":                    int64(10),
+		"plus":                     int64(42),
+		"negative":                 int64(-42),
+		"hexZero":                  int64(0),
+		"hexLower":                 int64(42),
+		"hexUpper":                 int64(255),
+		"hexLeadingZeros":          int64(42),
+		"negativeHex":              int64(-42),
+		"maxInt64":                 int64(math.MaxInt64),
+		"minInt64":                 int64(math.MinInt64),
 		"at2Pow63":                 uint64(1) << 63,
-		"precise":                  9007199254740993,
+		"precise":                  int64(9007199254740993),
 		"maxUint64":                uint64(math.MaxUint64),
 		"hexAt2Pow63":              uint64(1) << 63,
 		"hexMaxUint64":             uint64(math.MaxUint64),
-		"negHexMinInt64":           int(math.MinInt64),
-		"exactExponent":            9007199254740993,
-		"positiveExponent":         int(1000),
-		"upperExponent":            int(1000),
-		"positiveExponentSign":     int(1000),
-		"scaledFraction":           int(15),
-		"integralFraction":         int(1),
+		"negHexMinInt64":           int64(math.MinInt64),
+		"exactExponent":            int64(9007199254740993),
+		"positiveExponent":         int64(1000),
+		"upperExponent":            int64(1000),
+		"positiveExponentSign":     int64(1000),
+		"scaledFraction":           int64(15),
+		"integralFraction":         int64(1),
 		"leadingDot":               0.5,
-		"trailingDot":              int(1),
-		"trailingZeroExponent":     int(1),
+		"trailingDot":              int64(1),
+		"trailingZeroExponent":     int64(1),
 		"fractional":               1.5,
 		"negativeFractional":       -0.5,
 		"tinyExponent":             1e-100,
@@ -153,10 +153,10 @@ func TestDecodeJSONPreservesExactIntegers(t *testing.T) {
 	if !math.IsInf(m["negativeInfinity"].(float64), -1) {
 		t.Errorf("negativeInfinity = %v, want -Inf", m["negativeInfinity"])
 	}
-	if nested, ok := m["nested"].([]any); !ok || len(nested) != 1 || nested[0] != 9007199254740993 {
+	if nested, ok := m["nested"].([]any); !ok || len(nested) != 1 || nested[0] != int64(9007199254740993) {
 		t.Errorf("nested = %v, want [9007199254740993]", m["nested"])
 	}
-	if nestedMap, ok := m["nestedMap"].(map[string]any); !ok || nestedMap["inner"] != 9007199254740993 {
+	if nestedMap, ok := m["nestedMap"].(map[string]any); !ok || nestedMap["inner"] != int64(9007199254740993) {
 		t.Errorf("nestedMap = %v, want map[inner:9007199254740993]", m["nestedMap"])
 	}
 }
