@@ -144,6 +144,7 @@ func TestSplitCommandLineReturnsTheEmbeddedText(t *testing.T) {
 		"a `b\\`c` d":          {"b\\`c"},
 		"a $(b '#)' c) d":      {"b '#)' c"},
 		"a $(b # c)":           {" c)"},
+		"a $(b `c #)` d) e":    {"b `c #)` d"},
 	} {
 		_, embedded := splitCommandLine(line)
 		require.Equal(t, want, embedded, line)
@@ -175,6 +176,10 @@ func TestIsWholeExpansion(t *testing.T) {
 		"$PASS-x":                   false,
 		"${PASS}x":                  false,
 		"$(pass)x":                  false,
+		"`pass show api`":           true,
+		"`pass`x":                   false,
+		"x`pass`":                   false,
+		"`pass":                     false,
 		"${PASS":                    false,
 		"$(pass":                    false,
 		"$":                         false,
@@ -184,6 +189,10 @@ func TestIsWholeExpansion(t *testing.T) {
 		require.Equal(t, want, isWholeExpansion(wordsOf(`"` + text + `"`)[0]), text)
 	}
 	require.False(t, isWholeExpansion(wordsOf("'$PASS'")[0]))
+	require.False(t, isWholeExpansion(wordsOf(`$KEY\hunter2`)[0]))
+	require.False(t, isWholeExpansion(wordsOf(`$KEY'x'`)[0]))
+	require.True(t, isWholeExpansion(wordsOf("`pass show api`")[0]))
+	require.True(t, isWholeExpansion(wordsOf("$$")[0]))
 }
 
 func TestJoinContinuedLines(t *testing.T) {
@@ -226,6 +235,8 @@ func TestShellScannerEnd(t *testing.T) {
 		"nested substitution":               {"$(a $(b) c)d", 1, 10},
 		"unclosed nested substitution":      {"$(a $(b c)", 1, -1},
 		"unclosed substitution":             {"$(a", 1, -1},
+		"comment mark in a backtick body":   {"$(a `b #)` c)d", 1, 12},
+		"comment mark in a quoted backtick": {"\"`a #`\"", 0, 6},
 	} {
 		require.Equal(t, test.want, newShellScanner(test.line).end(test.start), name)
 	}
