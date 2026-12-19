@@ -149,34 +149,19 @@ func readAgentConfigFiles(
 	return reprovision.ReadVMConfig(ctx, sb, paths, ui)
 }
 
-// resolveReconfigDecision computes the reconfiguration decision from the live
-// VM facts readLiveProjectVM read: it compares the persisted fingerprints,
-// resolves the recreate/restart choice against any attached clients, and —
-// when the VM will be recreated for a changed image — resolves the home-volume
-// action. It neither touches the VM nor has home-volume side effects;
-// applyReconfigHomeAction applies the resolved action. The desired env and
-// secrets are the caller's single load (envsecret.LoadEnvAndSecrets), so the
-// change comparison and the VM creation it leads to agree on one reading of
-// the host files.
-func resolveReconfigDecision(
-	ctx context.Context,
-	volumes *volume.Manager,
-	k state.Key,
+// buildReconfigPlan computes the pure reconfiguration plan from the live VM
+// facts and desired configuration: it compares the persisted fingerprints and
+// image digest against this run's values and forces a recreate when the live
+// config could not be read. It has no prompts or side effects, so both the
+// eligibility check and the final decision share one computation.
+func buildReconfigPlan(
 	opts options.RunOptions,
 	imageInfo image.ImageInfo, homeVol string, hs state.HomeState,
 	cfs *reprovision.ConfigFiles,
 	env envsecret.EnvSecrets,
 	live liveProjectVM,
-	homePolicy volume.ImageChangePolicy,
-	ui termio.UI,
-) (reconfigDecision, error) {
-	// Detect whether the project's image digest changed since the last run. The
-	// home-volume prompt is deferred until the rebuild decision below confirms
-	// we are actually switching to the new image.
+) (*reconfig.Plan, bool) {
 	imageChanged := hs.ImageDigest != imageInfo.Digest
-	if imageChanged {
-		ui.Verbosef("image digest changed: %s -> %s", hs.ImageDigest, imageInfo.Digest)
-	}
 
 	var changedAgentConfig []string
 	if len(live.agentConfigFiles) > 0 {
@@ -221,6 +206,37 @@ func resolveReconfigDecision(
 	if live.configUnreadable {
 		plan.Recreate = true
 		plan.Changes = append([]reconfig.Change{{Label: unreadableVMConfigChangeLabel}}, plan.Changes...)
+	}
+	return plan, imageChanged
+}
+
+// resolveReconfigDecision computes the reconfiguration decision from the live
+// VM facts readLiveProjectVM read: it compares the persisted fingerprints,
+// resolves the recreate/restart choice against any attached clients, and —
+// when the VM will be recreated for a changed image — resolves the home-volume
+// action. It neither touches the VM nor has home-volume side effects;
+// applyReconfigHomeAction applies the resolved action. The desired env and
+// secrets are the caller's single load (envsecret.LoadEnvAndSecrets), so the
+// change comparison and the VM creation it leads to agree on one reading of
+// the host files.
+func resolveReconfigDecision(
+	ctx context.Context,
+	volumes *volume.Manager,
+	k state.Key,
+	opts options.RunOptions,
+	imageInfo image.ImageInfo, homeVol string, hs state.HomeState,
+	cfs *reprovision.ConfigFiles,
+	env envsecret.EnvSecrets,
+	live liveProjectVM,
+	homePolicy volume.ImageChangePolicy,
+	ui termio.UI,
+) (reconfigDecision, error) {
+	// Detect whether the project's image digest changed since the last run. The
+	// home-volume prompt is deferred until the rebuild decision below confirms
+	// we are actually switching to the new image.
+	plan, imageChanged := buildReconfigPlan(opts, imageInfo, homeVol, hs, cfs, env, live)
+	if imageChanged {
+		ui.Verbosef("image digest changed: %s -> %s", hs.ImageDigest, imageInfo.Digest)
 	}
 
 	otherClients := state.CountActiveClients(k)

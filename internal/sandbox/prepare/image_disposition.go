@@ -1,0 +1,297 @@
+package prepare
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
+	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
+	"github.com/inoio/agents-sandbox/internal/termio"
+	"github.com/inoio/agents-sandbox/internal/viperconfig"
+)
+
+// imageDisposition is what this run does with a stale runner image when the
+// current image exists.
+type imageDisposition int
+
+const (
+	imageDispositionNow imageDisposition = iota
+	imageDispositionBackground
+	imageDispositionKeep
+)
+
+func (d imageDisposition) String() string {
+	switch d {
+	case imageDispositionNow:
+		return imageRebuildNow
+	case imageDispositionBackground:
+		return imageRebuildBackground
+	case imageDispositionKeep:
+		return imageRebuildKept
+	default:
+		return imageRebuildNow
+	}
+}
+
+// The accepted image.rebuild values and the per-run skip label.
+const (
+	imageRebuildNow        = "now"
+	imageRebuildBackground = "background"
+	imageRebuildKept       = "keep"
+)
+
+// imageDecision is what the plan-image and ensure-image stages hand to the
+// later stages: the planned target, the image this run uses, and the resolved
+// disposition.
+type imageDecision struct {
+	Plan        image.ImagePlan
+	RunInfo     image.ImageInfo
+	Disposition imageDisposition
+}
+
+// imageDispositionRequest is the input to resolveImageDisposition: the stale
+// plan, the run's policy and explicit flags, and whether keeping the current
+// image is eligible.
+type imageDispositionRequest struct {
+	Plan     image.ImagePlan
+	Opts     options.RunOptions
+	Key      state.Key
+	Paths    configpaths.ConfigPaths
+	UI       termio.UI
+	Eligible bool
+	ForceNow bool
+}
+
+// resolveImageDisposition decides what this run does with a stale runner image.
+// Ineligible paths, explicit flags, and non-interactive ask all resolve now;
+// eligible configured background defers without prompting; eligible ask shows
+// one dialog naming the build reasons and may remember a now/background answer.
+func resolveImageDisposition(req imageDispositionRequest) (imageDisposition, error) {
+	if !req.Plan.HasCurrent || !req.Plan.NeedsBuild {
+		return imageDispositionNow, nil
+	}
+	if req.ForceNow || req.Opts.Rebuild || explicitAgentVersionChanged(req) || !req.Eligible {
+		return imageDispositionNow, nil
+	}
+	switch req.Opts.ImageRebuild {
+	case imageRebuildNow:
+		return imageDispositionNow, nil
+	case imageRebuildBackground:
+		return imageDispositionBackground, nil
+	default:
+		if !req.UI.IsInteractive() {
+			return imageDispositionNow, nil
+		}
+		disposition, answered, err := promptImageDisposition(req.UI, req.Plan.Reasons)
+		if err != nil {
+			return imageDispositionNow, err
+		}
+		if answered && (disposition == imageDispositionNow || disposition == imageDispositionBackground) {
+			offerRememberImageRebuild(req.UI, req.Paths, req.Opts, req.Key, disposition)
+		}
+		return disposition, nil
+	}
+}
+
+// explicitAgentVersionChanged reports whether the user pinned an agent version
+// that differs from the current image. A user-provided agent's pin is ignored,
+// so it is not an explicit change.
+func explicitAgentVersionChanged(req imageDispositionRequest) bool {
+	if req.Opts.AgentVersion == "" {
+		return false
+	}
+	if _, userProvided := ResolveAgentVersionForBuild(req.Key, req.Opts.AgentVersion); userProvided {
+		return false
+	}
+	return req.Opts.AgentVersion != req.Plan.Current.AgentVersion
+}
+
+// promptImageDisposition asks the user what to do with a stale runner image.
+// It returns the selected disposition and whether the dialog was answered.
+func promptImageDisposition(ui termio.UI, reasons []string) (imageDisposition, bool, error) {
+	reasonText := strings.Join(reasons, "; ")
+	if reasonText == "" {
+		reasonText = "runner image inputs changed"
+	}
+	prompt := fmt.Sprintf(
+		"The project's runner image is out of date (%s). What should this run do?",
+		reasonText,
+	)
+	choices := []termio.Choice{
+		{
+			Key:         "1",
+			Label:       "Rebuild now",
+			Description: "Rebuild the runner image and switch the VM to it",
+		},
+		{
+			Key:         "2",
+			Label:       "Rebuild in background",
+			Description: "Reconnect on the current image and rebuild after this session for the next start",
+		},
+		{
+			Key:         "3",
+			Label:       "Skip this rebuild",
+			Description: "Reconnect on the current image and ask again next run",
+		},
+	}
+	selected, err := ui.Select(prompt, choices, "1")
+	if err != nil {
+		return imageDispositionNow, false, err
+	}
+	switch selected {
+	case "2":
+		return imageDispositionBackground, true, nil
+	case "3":
+		return imageDispositionKeep, true, nil
+	default:
+		return imageDispositionNow, true, nil
+	}
+}
+
+// offerRememberImageRebuild offers to save a now/background answer as
+// image.rebuild. A skip answer is never remembered.
+func offerRememberImageRebuild(
+	ui termio.UI,
+	paths configpaths.ConfigPaths,
+	opts options.RunOptions,
+	k state.Key,
+	disposition imageDisposition,
+) {
+	answer := disposition.String()
+	if answer != imageRebuildNow && answer != imageRebuildBackground {
+		return
+	}
+	agreed, err := ui.Confirm(fmt.Sprintf(
+		"Use %s: %s on every stale runner image from now on, without asking? This sets %s: %s.",
+		viperconfig.KeyImageRebuild,
+		answer,
+		viperconfig.KeyImageRebuild,
+		answer,
+	), false)
+	if err != nil || !agreed {
+		return
+	}
+	dir, err := rememberImageRebuildAnswer(paths, opts, k, answer)
+	if err != nil {
+		ui.Warnf("could not save %s: %v", viperconfig.KeyImageRebuild, err)
+		return
+	}
+	ui.Infof("saved %s: %s in %s", viperconfig.KeyImageRebuild, answer, dir)
+}
+
+// rememberImageRebuildAnswer writes answer as image.rebuild into the user config
+// layer that sets it, refusing to rewrite a project config (shared with the
+// team) and refusing an environment variable that would override the write.
+func rememberImageRebuildAnswer(
+	paths configpaths.ConfigPaths, opts options.RunOptions, k state.Key, answer string,
+) (string, error) {
+	key := viperconfig.KeyImageRebuild
+	if answer != imageRebuildNow && answer != imageRebuildBackground {
+		return "", fmt.Errorf("invalid %s %q", key, answer)
+	}
+	slug := opts.ConfigSlug
+	if slug == "" {
+		slug = k.Slug
+	}
+	if owner, owned := viperconfig.LayerSettingOwner(paths, slug, key); owned && owner == paths.ProjectConfigDir() {
+		return "", fmt.Errorf("%s is set in the project config (%s); change it there", key, owner)
+	}
+	return resourceproposal.PersistSetting(paths, slug, k.Slug, key, answer, false)
+}
+
+// registerBackgroundBuild registers the deferred image rebuild as an outliving
+// maintenance task named "image rebuild". It returns false when no registrar or
+// background image store is available, so callers materialize now instead. The
+// wrapper invokes onBuildFailure when the job produced no built image.
+func registerBackgroundBuild(
+	opts options.RunOptions,
+	dclient docker.Client,
+	mclient msb.ImageStore,
+	job image.BackgroundJob,
+	onBuildFailure func(context.Context),
+) bool {
+	if opts.RegisterMaintenance == nil || dclient == nil || mclient == nil {
+		return false
+	}
+	opts.RegisterMaintenance("image rebuild", func(ctx context.Context, reporter termio.Reporter) error {
+		outcome, err := image.MaterializeBackground(ctx, dclient, mclient, job, reporter)
+		if !outcome.Built && onBuildFailure != nil {
+			onBuildFailure(ctx)
+		}
+		return err
+	})
+	return true
+}
+
+// reconcileSupersededPendingImage clears a pending-image marker whose source
+// signature differs from this run's desired source, because it can no longer
+// describe the image the next start will adopt. A marker left building by a
+// background upgrade is preserved for the upgrade-claim reconciliation.
+func reconcileSupersededPendingImage(
+	k state.Key, desiredSource string, skipVM bool, ui termio.Logger,
+) {
+	if skipVM || desiredSource == "" {
+		return
+	}
+	pending, err := state.ReadPendingImage(k)
+	if err != nil {
+		if errors.Is(err, state.ErrPendingImageNotFound) {
+			return
+		}
+		ui.Warnf("could not read pending image marker: %v (continuing)", err)
+		return
+	}
+	if pending.SourceSignature == "" || pending.SourceSignature == desiredSource {
+		return
+	}
+	if pending.Status == state.PendingImageStatusBuilding && pending.Trigger == "upgrade" {
+		return
+	}
+	if err := state.ClearPendingImage(k); err != nil {
+		ui.Warnf("could not clear stale pending image marker: %v (continuing)", err)
+	}
+}
+
+// clearAdoptedPendingImage clears the pending-image marker once a VM is
+// actually created or recreated on the pending target image.
+func clearAdoptedPendingImage(
+	k state.Key, info image.ImageInfo, boot vm.VMBoot, skipVM bool, ui termio.Logger,
+) {
+	if skipVM || boot != vm.VMBootCreated {
+		return
+	}
+	pending, err := state.ReadPendingImage(k)
+	if err != nil {
+		if errors.Is(err, state.ErrPendingImageNotFound) {
+			return
+		}
+		ui.Warnf("could not read pending image marker: %v (continuing)", err)
+		return
+	}
+	if !pendingImageMatchesRun(pending, info) {
+		return
+	}
+	if err := state.ClearPendingImage(k); err != nil {
+		ui.Warnf("could not clear pending image marker: %v (continuing)", err)
+	}
+}
+
+// pendingImageMatchesRun reports whether the marker describes the image the
+// created VM runs.
+func pendingImageMatchesRun(pending state.PendingImage, info image.ImageInfo) bool {
+	if pending.Digest != "" && info.Digest != "" && pending.Digest == info.Digest {
+		return true
+	}
+	if pending.Ref == "" || info.Ref == "" {
+		return false
+	}
+	return pending.Ref == info.Ref || image.MatchesContentID(pending.Ref, info.Digest)
+}

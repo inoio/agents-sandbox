@@ -77,6 +77,14 @@ func applyExperimentalGates(cfg *viperconfig.Config, opts *options.RunOptions) {
 	opts.StrictConfigTransferEnabled = cfg.Experimental.StrictConfigTransfer
 }
 
+// applyImageSettings copies the runner-image build settings into opts.
+func applyImageSettings(cfg *viperconfig.Config, opts *options.RunOptions) {
+	opts.CacheFrom = SingleCacheEntry(cfg.ImageCacheFrom)
+	opts.CacheTo = SingleCacheEntry(cfg.ImageCacheTo)
+	opts.ImageRebuild = cfg.Image.Rebuild
+	opts.BuildCACertificates = cfg.BuildCACertificates
+}
+
 // Build resolves the shared run/shell options from the command's flags and the
 // resolved launcher config, with precedence flag > env > config > default. A
 // nil config resolves the options from the command's flags alone, still applying
@@ -122,9 +130,7 @@ func Build(cfg *viperconfig.Config, cmd *cobra.Command, ui termio.Logger) (optio
 		applyExperimentalGates(cfg, &opts)
 		opts.HomeVolumeOnImageChange = cfg.HomeVolume.OnImageChange
 		opts.AllowPlaceholderFor = cfg.Secrets.Common.AllowPlaceholderFor
-		opts.CacheFrom = SingleCacheEntry(cfg.ImageCacheFrom)
-		opts.CacheTo = SingleCacheEntry(cfg.ImageCacheTo)
-		opts.BuildCACertificates = cfg.BuildCACertificates
+		applyImageSettings(cfg, &opts)
 		opts.ConfigSlug = cfg.ConfigSlug
 		warnDeprecatedAutoStopKeys(cfg, ui)
 	} else {
