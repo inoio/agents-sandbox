@@ -149,8 +149,9 @@ next action, and exits 0 or 1 (2 on usage). The optional `<sha>` names the revis
 it, a head the gate reads that differs refuses as `review-read-failed` (exit 1), so a pass certifies that
 exact revision rather than whatever the head is when the gate starts. An explicitly empty or malformed
 second argument is a usage error, never the one-argument form. `scripts/enqueue-pr.sh` calls the
-one-argument form after the review-decision preflight and again after its check watch, for a single PR and
-for every member of a native stack, and refuses on a non-zero exit with the gate's lines.
+one-argument form after the review-decision preflight and, unless `--force` skips the check watch,
+again after it, for a single PR and for every member of a native stack, and refuses on a non-zero exit with
+the gate's lines.
 
 `scripts/wait-for-review.sh <n> <sha> [timeout]` wraps the gate for the loop, passing `<sha>` so the
 verdict cannot come from a head the waiter never read: 0 as soon as the gate reports a review at that head -

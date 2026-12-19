@@ -64,9 +64,10 @@ type ApplyOptions struct {
 	SecretValue func(w SecretWrite) (string, bool)
 	// SecretPlaceholder re-resolves the placeholder a rewritten declaration
 	// keeps, from the same source the value came from, when the finding is
-	// planned. A non-empty result replaces the placeholder the finding carried,
-	// so a placeholder changed since the finding was derived is not written
-	// stale. nil keeps the carried placeholder (a session proposal).
+	// planned. Its result replaces the placeholder the finding carried, so a
+	// placeholder changed since the finding was derived is not written stale;
+	// false means the source declares none, so the env-var default applies.
+	// nil keeps the carried placeholder (a session proposal).
 	SecretPlaceholder func(w SecretWrite) (string, bool)
 	// AcceptAll applies every finding without asking. It is set only by an
 	// explicit top-level "Save all", never by --yes.
@@ -1077,9 +1078,10 @@ func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptio
 	if planRefusal != nil {
 		return nil, planRefusal
 	}
-	//exhaustruct:ignore // the guard reads only the writes' scopes and tokens
-	if refusal := refuseActivatedPlaceholder(Finding{Writes: []Write{plan.write}}, opts); refusal != nil {
-		return nil, refusal
+	if !movesProjectEntry(finding, write.Secret().EnvVar) {
+		if refusal := refuseActivatedPlaceholder(plan.write, opts); refusal != nil {
+			return nil, refusal
+		}
 	}
 	if !isLearnedAddition(finding, plan) {
 		return []plannedWrite{plan}, nil
@@ -1206,12 +1208,13 @@ func withCurrentPlaceholder(write Write, opts ApplyOptions) Write {
 	}
 	carriedSecret := write.Secret()
 	carried := carriedSecret.Placeholder != ""
-	placeholder, ok := opts.SecretPlaceholder(*carriedSecret)
-	if !ok && !carried {
+	placeholder, declared := opts.SecretPlaceholder(*carriedSecret)
+	// gomutants:disable-next-line BRANCH_IF reason="without a carried token the target is empty too, so the copy below writes the same placeholder and target"
+	if !declared && !carried {
 		return write
 	}
-	if !ok {
-		placeholder = secretWriteToken(carriedSecret)
+	if !declared {
+		placeholder = ""
 	}
 	secret := *carriedSecret
 	secret.Placeholder = placeholder

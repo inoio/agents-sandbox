@@ -34,7 +34,7 @@ This list is the current register. It is also recorded in the `Deprecated` secti
 
 | Deprecated form | Replacement | Eligible removal |
 |---|---|---|
-| `allow_any_host_dangerous` secret field | list `host`/`hosts` explicitly, then remove the field (`config harden` rewrites a per-slug or project secret that declares hosts; a generic-user-scope, hostless, or empty-valued secret is reported, as is a project secret whose custom `placeholder` an agent config already references — update that reference and remove the field by hand) | 0.10.0 |
+| `allow_any_host_dangerous` secret field | list `host`/`hosts` explicitly, then remove the field (`config harden` rewrites a per-slug or project secret that declares hosts; a generic-user-scope, hostless, or empty-valued secret is reported, as is a per-slug secret whose custom `placeholder` an agent config already references — update that reference and remove the field by hand) | 0.10.0 |
 | `secrets.common.allow-placeholder-for` config key | none — every secret forwards its placeholder unchanged wherever the proxy does not substitute, so the key is a no-op | 0.10.0 |
 | `auto-stop-on-active-sessions` config key | none — every agent stops via `auto-stop-timeout` after the last client detaches; the key is a no-op | 0.10.0 |
 | `auto-stop-max-session-retries` config key | none — session quiescence was removed with the `opencode` profile, so the key is a no-op | 0.10.0 |

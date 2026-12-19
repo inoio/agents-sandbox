@@ -143,7 +143,8 @@ checks_verdict() {
           "error"
         elif any($required_latest[]; .bucket == "fail" or .bucket == "cancel") then
           "fail:" + ([$required_latest[] | select(.bucket == "fail" or .bucket == "cancel") | .name] | join(","))
-        elif any($all_latest[]; .bucket == "pending") then
+        elif (any($all_latest[]; .bucket == "pending")
+              or any($required_latest[]; .bucket == "pending")) then
           "pending"
         else
           ([$all_latest[]

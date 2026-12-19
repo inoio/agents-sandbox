@@ -8,7 +8,7 @@ description: >-
 url: https://inoio.github.io
 baseurl: /agents-sandbox
 
-remote_theme: just-the-docs/just-the-docs@v0.10.0
+remote_theme: just-the-docs/just-the-docs@v0.12.0
 
 # https://github.com/just-the-docs/just-the-docs
 plugins:

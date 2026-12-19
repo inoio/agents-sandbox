@@ -376,7 +376,8 @@ plain text in the home volume is the weaker outcome.
   resolves both the value and the `placeholder` it keeps from its source when it is planned, following the value's rule:
   a declaration at the source is authoritative, its absent placeholder included, and only a source that declares nothing
   falls through to the scopes. The binding decision uses that resolved placeholder too, so the binding judged and the
-  note shown are the ones written, and a placeholder changed since the finding was derived is never written stale. A
+  note shown are the ones written, and a placeholder changed since the finding was derived is never written stale; one
+  no declaration supplies any more leaves the env-var default. A
   source outside the per-slug scope (the project scope, another slug's file behind a link, or an agent config file
   `config harden` reads) is not held by the lock, so after the prompt, with the managed-config comparison held, and
   before the first write the finding is planned again: when that plan refuses or differs from the accepted one, the finding is skipped and nothing is written. Only

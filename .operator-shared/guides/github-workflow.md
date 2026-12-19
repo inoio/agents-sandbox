@@ -81,7 +81,10 @@ Two labels gate review behaviour, both repo-scoped and created once by a maintai
 
 - `review-ready` starts one CodeRabbit review on the labelled PR (`.coderabbit.yaml` sets
   `auto_review.enabled: false` with this label), and `review-ready` on a `release/*` backport from
-  `github-actions[bot]` does nothing (the bot is in `ignore_usernames`).
+  `github-actions[bot]` does nothing (the bot is in `ignore_usernames`). Once a non-trivial PR is pushed
+  and its non-hosted review rounds leave no major feedback, the loop adds this label when the hourly
+  allowance is free so CodeRabbit picks up the hosted review automatically; a trivial PR needs no review
+  and gets no label.
 - `review-churn` marks a PR parked by the feedback loop: its review rounds kept re-finding one
   mechanism and a human must choose the approach. PR selection skips it unless the user names the PR.
   Create it once:
@@ -110,7 +113,9 @@ Two labels gate review behaviour, both repo-scoped and created once by a maintai
 
    The GraphQL `enqueuePullRequest` mutation also works for a plain PR but is **refused for a PR that
    was stacked on another one**, which is why the script uses the REST call for every PR.
-   `scripts/enqueue-pr.sh <n>` does the wait-and-enqueue in one call, and refuses (non-zero) a PR that
+   `scripts/enqueue-pr.sh <n>` does the wait-and-enqueue in one call; `--force` skips the check wait
+   and submits the current head immediately (the conflict and review preflights still run, and the queue
+   still runs the required checks on its merge ref). It refuses (non-zero) a PR that
    has merge conflicts, since a conflicted PR runs no checks and the queue will eject it. It also refuses
    a PR whose aggregate review decision requests changes (`reviewDecision: CHANGES_REQUESTED`), naming
    the blocking authors (their latest effective review) when it can identify them so the next step is
@@ -121,7 +126,8 @@ Two labels gate review behaviour, both repo-scoped and created once by a maintai
    its current content: `scripts/pr-review-gate.sh <n>` makes that decision, and its clauses, accepted
    sources, records, and freshness rule are in [the review guide](ai-code-review.md). It watches exactly the required checks
    (`gh pr checks --required`), so a red advisory check (`codecov/patch`, `mutation`) does
-   not hold an enqueue back — only a required check failure does.
+   not hold an enqueue back — only a required check failure does. `--force` also works with
+   `--stack` and `--native-stack`.
 3. The queue rebuilds the PR on the current `main` and re-runs the required checks there, so a PR
    that only passed against a stale base is rejected. `integration` and `hermetic` are skipped on the queue ref (a skipped required
    check reports Success), so the queue does not pay the image build or the envelope; the `msb` suite is skipped there

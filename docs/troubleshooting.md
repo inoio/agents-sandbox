@@ -219,7 +219,7 @@ Starting project VM failed (0.8s): image error: registry error: Not authorized:
 url https://index.docker.io/v2/library/<project>/manifests/<agent>.<contentid>
 ```
 
-The image is local, so there is nothing to pull. A cache entry written by the previous runtime is missing a marker the new runtime needs to recognize it as local, so create treats the reference as a remote image and tries Docker Hub. agents-sandbox repairs this automatically: the next sandbox-creating command (`agents-sandbox`, `run`, `shell`, `sandbox run`/`shell`, or a `volume` migrate/reset/edit) re-loads the runner images once (this can take a while — every image is reloaded) and records which runtime refreshed the cache, after which later runs resolve locally with no delay. No action is needed.
+The image is local, so there is nothing to pull. A cache entry written by the previous runtime is missing a marker the new runtime needs to recognize it as local, so create treats the reference as a remote image and tries Docker Hub. agents-sandbox repairs this automatically: the next sandbox-creating command (`agents-sandbox`, `run`, `shell`, `sandbox run`/`shell`, or a `volume` migrate/reset/edit) scans the cached runner images and re-loads only those whose entries the new runtime does not recognize as local (this can take a while — each stale image is reloaded), then records which runtime refreshed the cache, after which later runs resolve locally with no delay. No action is needed.
 
 To force the refresh again — for example after the automatic pass warned that one image failed — delete the marker file and run a sandbox-creating command:
 
@@ -230,7 +230,7 @@ rm "$data/agents-sandbox/msb/.agents-sandbox/image-cache.version"
 agents-sandbox run
 ```
 
-The marker lives in the launcher's runtime home, `$XDG_DATA_HOME/agents-sandbox/msb` when `XDG_DATA_HOME` is an absolute path and `~/.local/share/agents-sandbox/msb` otherwise. Deleting it only costs the reload; the next run recreates it. `agents-sandbox doctor` reports the current state as `image cache current for msb <version>` or `image cache written by msb <version>; it will refresh on the next sandbox-creating run`.
+The marker lives in the launcher's runtime home, `$XDG_DATA_HOME/agents-sandbox/msb` when `XDG_DATA_HOME` is an absolute path and `~/.local/share/agents-sandbox/msb` otherwise. Deleting it only costs the refresh scan: the next run recreates it and re-loads only entries that still lack local-archive provenance. `agents-sandbox doctor` reports the current state as `image cache current for msb <version>` or `image cache written by msb <version>; it will refresh on the next sandbox-creating run`.
 
 ## State file errors
 
