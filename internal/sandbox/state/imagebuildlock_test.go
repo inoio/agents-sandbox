@@ -21,21 +21,21 @@ func TestImageBuildLockSerializesSameKeyAndAllowsOtherKeys(t *testing.T) {
 	}
 	defer release()
 
-	if otherRelease, ok, err := TryImageBuildLock(k); err != nil || ok || otherRelease != nil {
-		t.Fatalf("TryImageBuildLock while held = (ok %v, %v), want contention", ok, err)
+	if otherRelease, ok, err := lockImageBuild(k, false); err != nil || ok || otherRelease != nil {
+		t.Fatalf("lockImageBuild while held = (ok %v, %v), want contention", ok, err)
 	}
 
 	otherAgent := Key{Slug: "proj", Agent: "pi"}
-	releaseOtherAgent, ok, err := TryImageBuildLock(otherAgent)
+	releaseOtherAgent, ok, err := lockImageBuild(otherAgent, false)
 	if err != nil || !ok {
-		t.Fatalf("TryImageBuildLock(other agent) = (ok %v, %v), want the free lock", ok, err)
+		t.Fatalf("lockImageBuild(other agent) = (ok %v, %v), want the free lock", ok, err)
 	}
 	releaseOtherAgent()
 
 	otherSlug := Key{Slug: "other", Agent: "opencode"}
-	releaseOtherSlug, ok, err := TryImageBuildLock(otherSlug)
+	releaseOtherSlug, ok, err := lockImageBuild(otherSlug, false)
 	if err != nil || !ok {
-		t.Fatalf("TryImageBuildLock(other slug) = (ok %v, %v), want the free lock", ok, err)
+		t.Fatalf("lockImageBuild(other slug) = (ok %v, %v), want the free lock", ok, err)
 	}
 	releaseOtherSlug()
 
@@ -71,8 +71,8 @@ func TestImageBuildLockRejectsARelativeStateRoot(t *testing.T) {
 		release()
 		t.Error("AcquireImageBuildLock with a relative state root = nil error, want a rejection")
 	}
-	if release, ok, err := TryImageBuildLock(testKey()); err == nil || ok || release != nil {
-		t.Errorf("TryImageBuildLock with a relative state root = (ok %v, %v), want a rejection", ok, err)
+	if release, ok, err := lockImageBuild(testKey(), false); err == nil || ok || release != nil {
+		t.Errorf("lockImageBuild with a relative state root = (ok %v, %v), want a rejection", ok, err)
 	}
 }
 

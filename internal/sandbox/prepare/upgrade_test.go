@@ -2076,6 +2076,9 @@ func withExistingAgentVersionValue(t *testing.T, version string) {
 	orig := existingAgentVersion
 	existingAgentVersion = func(_ context.Context, _ docker.Client, _, _ string) (string, bool) { return version, true }
 	t.Cleanup(func() { existingAgentVersion = orig })
+	origPresent := runnerImagePresent
+	runnerImagePresent = func(_ context.Context, _ docker.Client, _, _ string) bool { return true }
+	t.Cleanup(func() { runnerImagePresent = origPresent })
 }
 
 func TestPromptUpgradeOffersBackgroundOnlyWhenAllowed(t *testing.T) {
@@ -2253,6 +2256,46 @@ func TestResolveBuildVersionBackgroundReturnsCurrentForRun(t *testing.T) {
 	}
 	if !hs.Offered("2.0.0") {
 		t.Errorf("offered versions = %v, want 2.0.0 recorded", hs.OfferedVersions)
+	}
+}
+
+func TestResolveBuildVersionOffersBackgroundWhenImageLacksReleaseLabel(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
+	withMockAgentLatestVersion(t, "2.0.0")
+
+	origVersion := existingAgentVersion
+	existingAgentVersion = func(context.Context, docker.Client, string, string) (string, bool) {
+		return "", false
+	}
+	t.Cleanup(func() { existingAgentVersion = origVersion })
+	origPresent := runnerImagePresent
+	runnerImagePresent = func(context.Context, docker.Client, string, string) bool { return true }
+	t.Cleanup(func() { runnerImagePresent = origPresent })
+
+	client := &msbtest.MockMsbClient{
+		GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+			return &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusRunning}, nil
+		},
+	}
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(_ string, choices []termio.Choice, _ string) (string, error) {
+		if !slices.ContainsFunc(choices, func(c termio.Choice) bool { return c.Key == "b" }) {
+			t.Errorf("background choice missing from %+v", choices)
+		}
+		return "b", nil
+	}
+
+	got, err := resolveBuildVersion(
+		context.Background(), client, docker.Get(), k, opencodeResolved(t), false, ui,
+		options.RunOptions{Agent: "opencode2"},
+	)
+	if err != nil {
+		t.Fatalf("resolveBuildVersion: %v", err)
+	}
+	if !got.backgroundUpgrade || got.backgroundVersion != "2.0.0" {
+		t.Errorf("resolveBuildVersion = %+v, want background upgrade to 2.0.0", got)
 	}
 }
 

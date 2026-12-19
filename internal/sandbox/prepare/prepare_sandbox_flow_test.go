@@ -251,6 +251,81 @@ func TestPrepareSandboxRecordsTheOfferedUpgradeOnAFreshProject(t *testing.T) {
 	}
 }
 
+func TestPrepareSandboxFailedUpgradeBuildOnFreshStateReleasesClaim(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(newOriginClone(t))
+	withMockAgentLatestVersion(t, "2.0.0")
+	withExistingAgentVersionValue(t, "1.0.0")
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			return client.ImageBuildResult{}, errors.New("build boom")
+		},
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == "docker.io/library/debian:trixie-slim" {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			return client.ImageInspectResult{
+				ID: "sha256:" + strings.Repeat("1", 64),
+				Config: &dockerspec.DockerOCIImageConfig{
+					Env: []string{"PATH=/usr/bin"},
+					Labels: map[string]string{
+						"org.agents-sandbox.dockerfile-id":          "stale-dockerfile-id",
+						"org.agents-sandbox.identity.agent-version": "1.0.0",
+					},
+				},
+			}, nil
+		},
+	})
+	msbMock := installPrepareSandboxMSBMock(t)
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "Rebuild the runner image with") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "r", nil
+	}
+
+	_, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		false,
+		&ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), "build boom") {
+		t.Fatalf("PrepareSandbox error = %v, want the build failure", err)
+	}
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want 2.0.0 released after the failed build", hs.OfferedVersions)
+	}
+
+	secondUI := termiotest.NewTestMock(t)
+	secondUI.IsInteractiveResult = true
+	prompted := false
+	secondUI.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if strings.Contains(prompt, "Rebuild the runner image with") {
+			prompted = true
+		}
+		return "k", nil
+	}
+	again, err := resolveBuildVersion(
+		context.Background(), msbMock, docker.Get(), k, opencodeResolved(t), false,
+		&secondUI, options.RunOptions{Agent: "opencode2"},
+	)
+	if err != nil {
+		t.Fatalf("second resolveBuildVersion: %v", err)
+	}
+	if !prompted || again.offeredVersion != "2.0.0" {
+		t.Errorf("second resolveBuildVersion = %+v (prompted=%v), want 2.0.0 offered again",
+			again, prompted)
+	}
+}
+
 // TestPrepareSandboxLoadsHomeYamlOnce verifies that a full startup loads the
 // home manifests exactly once: a missing host source is warned about a
 // single time. This guards against the regression where config files were
@@ -1898,6 +1973,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 					t.Fatalf("seedHomeState: %v", err)
 				}
 				installPrepareSandboxDockerMock(t)
+				msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
 				withMockAgentLatestVersion(t, "1.9.6")
 				return arrangement{
 					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
@@ -3343,6 +3419,9 @@ func installUpgradeBackgroundFixture(t *testing.T) *upgradeBackgroundFixture {
 		return "1.0.0", true
 	}
 	t.Cleanup(func() { existingAgentVersion = origExisting })
+	origPresent := runnerImagePresent
+	runnerImagePresent = func(context.Context, docker.Client, string, string) bool { return true }
+	t.Cleanup(func() { runnerImagePresent = origPresent })
 
 	shellOut := map[string]msb.ShellResult{
 		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
@@ -3521,6 +3600,122 @@ func TestPrepareSandboxUpgradeBackgroundChoice(t *testing.T) {
 	}
 	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
 		t.Errorf("pending marker after adoption = %v, want cleared", err)
+	}
+}
+
+func TestPrepareSandboxUpgradeBackgroundPrepareFailureReleasesClaim(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	fixture.existing.ConnectOrStartFn = func(context.Context) (msb.Sandbox, bool, error) {
+		return nil, false, errors.New("connect boom")
+	}
+	var tasks *[]registeredBackgroundTask
+	opts := options.RunOptions{
+		Agent:               "opencode2",
+		RegisterMaintenance: captureBackgroundTasks(&tasks),
+	}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "Rebuild the runner image with") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "b", nil
+	}
+
+	_, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err == nil || !strings.Contains(err.Error(), "connect boom") {
+		t.Fatalf("PrepareSandbox error = %v, want the ensure-vm failure", err)
+	}
+	if len(*tasks) != 1 {
+		t.Fatalf("registered tasks = %d, want the background upgrade registered before the failure", len(*tasks))
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want 2.0.0 released after prepare failed", hs.OfferedVersions)
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("pending marker after prepare failure = %v, want not found", err)
+	}
+
+	secondUI := termiotest.NewTestMock(t)
+	secondUI.IsInteractiveResult = true
+	prompted := false
+	secondUI.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if strings.Contains(prompt, "Rebuild the runner image with") {
+			prompted = true
+		}
+		return "k", nil
+	}
+	again, err := resolveBuildVersion(
+		context.Background(), fixture.msbMock, docker.Get(), fixture.key,
+		opencodeResolved(t), false, &secondUI, options.RunOptions{Agent: "opencode2"},
+	)
+	if err != nil {
+		t.Fatalf("second resolveBuildVersion: %v", err)
+	}
+	if !prompted || again.offeredVersion != "2.0.0" {
+		t.Errorf("second resolveBuildVersion = %+v (prompted=%v), want 2.0.0 offered again",
+			again, prompted)
+	}
+}
+
+func TestPrepareSandboxUpgradeBackgroundFallbackBuildsWhenTagDisappears(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	origInspect := fixture.dockerMock.ImageInspectFn
+	origBuild := fixture.dockerMock.ImageBuildFn
+	var runnerInspects atomic.Int32
+	var built atomic.Bool
+	fixture.dockerMock.ImageInspectFn = func(
+		ctx context.Context, ref string, opts ...client.ImageInspectOption,
+	) (client.ImageInspectResult, error) {
+		if ref == "docker.io/library/debian:trixie-slim" {
+			return origInspect(ctx, ref, opts...)
+		}
+		if !built.Load() && runnerInspects.Add(1) > 1 {
+			return client.ImageInspectResult{}, errors.New("No such image")
+		}
+		return origInspect(ctx, ref, opts...)
+	}
+	fixture.dockerMock.ImageBuildFn = func(
+		ctx context.Context, r io.Reader, opts client.ImageBuildOptions,
+	) (client.ImageBuildResult, error) {
+		result, err := origBuild(ctx, r, opts)
+		if err == nil {
+			built.Store(true)
+		}
+		return result, err
+	}
+
+	opts := options.RunOptions{Agent: "opencode2"}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "Rebuild the runner image with") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "b", nil
+	}
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1 for the upgrade fallback", *fixture.buildCalls)
+	}
+	if got := sess.ImageDigest(); got != fixture.newDigest {
+		t.Errorf("session ImageDigest = %q, want the synchronously built %q", got, fixture.newDigest)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.AgentVersion != "2.0.0" {
+		t.Errorf("AgentVersion = %q, want the synchronously built 2.0.0", hs.AgentVersion)
 	}
 }
 

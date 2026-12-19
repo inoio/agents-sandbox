@@ -60,7 +60,7 @@ These five conditions are the most likely to break the user-facing contract; eac
   - `image.ImagePlan` with exported `Tag`, `AgentName`, `AgentVersion`, `DockerfileID`, `NeedsBuild`, `Reasons`, `Current ImageInfo`, `HasCurrent bool`, and unexported snapshot fields.
   - `image.PlanImage(ctx context.Context, dclient docker.Client, a agent.Agent, projectDockerfile []byte, projectSlug string, buildOpts BuildOptions, ui termio.Logger) (ImagePlan, error)`
   - `image.BuildImage(ctx context.Context, dclient docker.Client, plan ImagePlan, ui termio.Progress) (ImageInfo, error)` — acquires the key's image-build lock, re-runs `buildDecision` against the snapshot's tag/dockerfile-id/identity, skips the build if already current, otherwise calls `buildFromPlan`, and returns the inspected `ImageInfo`.
-  - `state.ImageBuildLockName = "image-build.lock"`, `state.AcquireImageBuildLock(k Key) (func(), error)`, `state.TryImageBuildLock(k Key) (release func(), ok bool, err error)` in `state.ProjectVMLockDir(k)`.
+  - `state.ImageBuildLockName = "image-build.lock"`, `state.AcquireImageBuildLock(k Key) (func(), error)` in `state.ProjectVMLockDir(k)`; the non-blocking lock helper stays unexported and test-only callers use it inside package `state`.
   - `image.EnsureImageWithClient` composes `PlanImage` + `BuildImage` (no build when `plan.NeedsBuild` is false; return `plan.Current`).
   - `image.EnsureLoaded` and `image.Build` use `termio.Progress`; `EnsureLoaded` acquires `state.AcquireImageBuildLock` keyed by `info.Identity.Slug`/`Agent` around cache check + load.
 
@@ -74,7 +74,7 @@ In `image/plan_test.go`, add tests with the existing docker mocks:
 - `TestBackgroundProgressNeverSpins`: a build through `BackgroundProgress` records no spinner calls and records build info at verbose/recorded level; a warning goes to reporter warnings.
 
 In `state/imagebuildlock_test.go`:
-- `TestImageBuildLockSerializesSameKeyAndAllowsOtherKeys`: same key's second `TryImageBuildLock` is false while held; another agent/slug key succeeds; release admits the waiter.
+- `TestImageBuildLockSerializesSameKeyAndAllowsOtherKeys`: same key's second non-blocking `lockImageBuild` is false while held; another agent/slug key succeeds; release admits the waiter.
 - `TestImageBuildLockUsesNeverDeletedLocksTree`: the lock file is `ProjectVMLockDir(k)/image-build.lock` and survives `state.KeyDir(k)` removal.
 
 - [ ] **Step 2: Run the tests to verify they fail**

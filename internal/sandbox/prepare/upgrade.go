@@ -40,6 +40,11 @@ func agentLatestVersionFor(seams options.Seams) func(context.Context, agent.Agen
 // touch a real docker daemon.
 var existingAgentVersion = image.ExistingAgentVersion
 
+// runnerImagePresent reports whether a project's runner image exists locally,
+// independently of whether it carries a release version label. A package seam
+// so tests do not touch a real docker daemon.
+var runnerImagePresent = image.RunnerImagePresent
+
 // buildVersionResolver is the release resolver PrepareSandbox injects into the
 // image build (image.BuildOptions.ResolveVersion). It defaults to the shared
 // agentLatestVersion seam so a change to how a release is resolved lands in one
@@ -158,7 +163,7 @@ func resolveBuildVersion(
 		return buildVersionResultFor(currentAgentVersion(k), ""), nil
 	}
 
-	current, imagePresent := recoverAgentVersion(ctx, dclient, k, currentAgentVersion(k), ui)
+	current, _ := recoverAgentVersion(ctx, dclient, k, currentAgentVersion(k), ui)
 	if current == "" {
 		// No recorded baseline and no existing image to recover one from (e.g.,
 		// first run): resolve latest at build time rather than prompting against
@@ -176,7 +181,7 @@ func resolveBuildVersion(
 	}
 
 	allowBackground := ui.IsInteractive() &&
-		upgradeBackgroundAvailable(ctx, client, k, imagePresent, skipVM, opts, ui)
+		upgradeBackgroundAvailable(ctx, client, dclient, k, skipVM, opts, ui)
 	choice, promptErr := promptUpgrade(ui, a.Profile, current, latest, allowBackground)
 	if promptErr != nil {
 		return buildVersionResultFor("", ""), promptErr
@@ -213,13 +218,16 @@ func resolveBuildVersion(
 func upgradeBackgroundAvailable(
 	ctx context.Context,
 	client msb.Client,
+	dclient docker.Client,
 	k state.Key,
-	imagePresent bool,
 	skipVM bool,
 	opts options.RunOptions,
 	ui termio.Logger,
 ) bool {
-	if skipVM || !imagePresent || opts.Rebuild || opts.NoRebuild || client == nil {
+	if skipVM || opts.Rebuild || opts.NoRebuild || client == nil {
+		return false
+	}
+	if !runnerImagePresent(ctx, dclient, k.Slug, k.Agent) {
 		return false
 	}
 	handle, found, err := vm.FindProjectVM(ctx, client, k)

@@ -39,14 +39,9 @@ func AcquireImageBuildLock(k Key) (func(), error) {
 	return release, err
 }
 
-// TryImageBuildLock takes the runner-image build lock exclusively without
-// waiting. ok=false with a nil release means another holder has the lock.
+// lockImageBuild takes the runner-image build lock, non-blocking when blocking
+// is false; ok=false with a nil release means another holder has the lock.
 //
-//nolint:nonamedreturns // the documented (release, ok, err) signature is the contract
-func TryImageBuildLock(k Key) (release func(), ok bool, err error) {
-	return lockImageBuild(k, false)
-}
-
 //nolint:nonamedreturns // the documented (release, ok, err) signature is the contract
 func lockImageBuild(k Key, blocking bool) (release func(), ok bool, err error) {
 	dir := ProjectVMLockDir(k)

@@ -11,6 +11,7 @@ import (
 
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
+	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -97,6 +98,10 @@ func readPendingImage(t *testing.T, key state.Key) state.PendingImage {
 	return marker
 }
 
+func imageNotFound(ref string) error {
+	return &msbSdk.Error{Kind: msbSdk.ErrImageNotFound, Message: "not cached: " + ref}
+}
+
 func reporterContains(ui *termiotest.Mock, substr string) bool {
 	return slices.ContainsFunc(ui.WarnCalls, func(call string) bool {
 		return strings.Contains(call, substr)
@@ -139,7 +144,7 @@ func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
 	var builtMarker state.PendingImage
 	msbClient := &msbtest.MockMsbClient{
 		ImageGetFn: func(_ context.Context, ref string) error {
-			return errors.New("not cached: " + ref)
+			return imageNotFound(ref)
 		},
 		ImageLoadFn: func(_ context.Context, ref string, _ io.Reader) error {
 			loadCalls++
@@ -340,7 +345,7 @@ func TestMaterializeBackgroundLoadFailureKeepsBuiltMarker(t *testing.T) {
 	loadCalls := 0
 	msbClient := &msbtest.MockMsbClient{
 		ImageGetFn: func(_ context.Context, _ string) error {
-			return errors.New("not cached")
+			return imageNotFound("")
 		},
 		ImageLoadFn: func(_ context.Context, _ string, _ io.Reader) error {
 			loadCalls++
@@ -405,8 +410,8 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 		defer cancel()
 		var removeCtxErr error
 		msbClient := &msbtest.MockMsbClient{
-			ImageGetFn: func(_ context.Context, _ string) error {
-				return errors.New("not cached")
+			ImageGetFn: func(_ context.Context, ref string) error {
+				return imageNotFound(ref)
 			},
 			ImageLoadFn: func(_ context.Context, _ string, _ io.Reader) error {
 				cancel()
@@ -465,7 +470,7 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 				if ref == nameRef {
 					return nil
 				}
-				return errors.New("not cached")
+				return imageNotFound(ref)
 			},
 			ImageInspectFn: func(_ context.Context, ref string) (*msb.ImageConfig, error) {
 				if ref == nameRef {
@@ -521,7 +526,7 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 				if ref == nameRef {
 					return nil
 				}
-				return errors.New("not cached")
+				return imageNotFound(ref)
 			},
 			ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
 				return &msb.ImageConfig{Digest: "sha256:older"}, nil
@@ -564,8 +569,8 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 		loadErr := errors.New("load boom")
 		removeErr := errors.New("remove failed")
 		msbClient := &msbtest.MockMsbClient{
-			ImageGetFn: func(_ context.Context, _ string) error {
-				return errors.New("not cached")
+			ImageGetFn: func(_ context.Context, ref string) error {
+				return imageNotFound(ref)
 			},
 			ImageLoadFn: func(_ context.Context, _ string, _ io.Reader) error {
 				return loadErr
@@ -597,6 +602,100 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 		}
 		if marker := readPendingImage(t, key); marker.Status != state.PendingImageStatusBuilt {
 			t.Errorf("marker status = %q, want %q", marker.Status, state.PendingImageStatusBuilt)
+		}
+	})
+}
+
+func TestMaterializeBackgroundPreLoadCheckNeverRemovesExistingRef(t *testing.T) {
+	t.Run("uses a non-cancelled context for the pre-load check", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		a := agentOpencode(t)
+		slug := backgroundTestSlug
+		key := state.Key{Slug: slug, Agent: a.Name()}
+
+		built := false
+		buildCalls := 0
+		dockerMock := builtRunnerDockerMock(
+			t, runnerTag(slug, a.Name()), "", &built, &buildCalls,
+		)
+		dockerMock.ImageSaveFn = func(
+			_ context.Context, _ []string, _ ...client.ImageSaveOption,
+		) (client.ImageSaveResult, error) {
+			return io.NopCloser(strings.NewReader("tar")), nil
+		}
+		dockertest.WithDockerMock(t, dockerMock)
+		plan := backgroundPlan(t, a)
+		nameRef := naming.RunnerImageRef(slug, a.Name())
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		var checkCtxErr error
+		preCheckSeen := false
+		msbClient := &msbtest.MockMsbClient{
+			ImageGetFn: func(getCtx context.Context, ref string) error {
+				if ref == nameRef {
+					if !preCheckSeen {
+						preCheckSeen = true
+						checkCtxErr = getCtx.Err()
+					}
+					return nil
+				}
+				return imageNotFound(ref)
+			},
+			ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
+				return &msb.ImageConfig{Digest: "sha256:older"}, nil
+			},
+			ImageLoadFn: func(_ context.Context, _ string, _ io.Reader) error {
+				return ctx.Err()
+			},
+		}
+		job := BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion}
+
+		_, err := MaterializeBackground(ctx, docker.Get(), msbClient, job, &termiotest.Mock{})
+		if err == nil || !errors.Is(err, context.Canceled) {
+			t.Fatalf("MaterializeBackground error = %v, want it to wrap context.Canceled", err)
+		}
+		if checkCtxErr != nil {
+			t.Errorf("pre-load ImageGet context error = %v, want a non-cancelled context", checkCtxErr)
+		}
+		if len(msbClient.RemovedImages) != 0 {
+			t.Errorf("RemovedImages = %+v, want none for a pre-existing target ref",
+				msbClient.RemovedImages)
+		}
+	})
+
+	t.Run("does not remove on an unknown lookup error", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		a := agentOpencode(t)
+		slug := backgroundTestSlug
+		key := state.Key{Slug: slug, Agent: a.Name()}
+
+		built := false
+		buildCalls := 0
+		dockertest.WithDockerMock(t, builtRunnerDockerMock(
+			t, runnerTag(slug, a.Name()), backgroundTestDigest, &built, &buildCalls,
+		))
+		plan := backgroundPlan(t, a)
+		loadErr := errors.New("load boom")
+		msbClient := &msbtest.MockMsbClient{
+			ImageGetFn: func(_ context.Context, _ string) error {
+				return errors.New("daemon temporarily unavailable")
+			},
+			ImageLoadFn: func(_ context.Context, _ string, _ io.Reader) error {
+				return loadErr
+			},
+		}
+		job := BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion}
+
+		_, err := MaterializeBackground(
+			context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
+		)
+		if err == nil || !errors.Is(err, loadErr) {
+			t.Fatalf("MaterializeBackground error = %v, want it to wrap %v", err, loadErr)
+		}
+		if len(msbClient.RemovedImages) != 0 {
+			t.Errorf("RemovedImages = %+v, want none when the pre-load lookup failed",
+				msbClient.RemovedImages)
 		}
 	})
 }
@@ -647,7 +746,7 @@ func TestMaterializeBackgroundAlreadyCurrentSkipsBuild(t *testing.T) {
 	loadCalls := 0
 	msbClient := &msbtest.MockMsbClient{
 		ImageGetFn: func(_ context.Context, _ string) error {
-			return errors.New("not cached")
+			return imageNotFound("")
 		},
 		ImageLoadFn: func(_ context.Context, ref string, _ io.Reader) error {
 			loadCalls++

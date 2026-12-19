@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -162,6 +163,12 @@ func TestResolveImageDispositionPolicyNowBackgroundAsk(t *testing.T) {
 		if err != nil || got != imageDispositionNow {
 			t.Errorf("resolveImageDisposition = (%v, %v), want (now, nil)", got, err)
 		}
+		if !slices.ContainsFunc(ui.InfoCalls, func(line string) bool {
+			return strings.Contains(line, viperconfig.KeyImageRebuild) && strings.Contains(line, "now")
+		}) {
+			t.Errorf("InfoCalls = %v, want an info line naming %s: now",
+				ui.InfoCalls, viperconfig.KeyImageRebuild)
+		}
 	})
 
 	t.Run("background never prompts", func(t *testing.T) {
@@ -179,6 +186,12 @@ func TestResolveImageDispositionPolicyNowBackgroundAsk(t *testing.T) {
 		))
 		if err != nil || got != imageDispositionBackground {
 			t.Errorf("resolveImageDisposition = (%v, %v), want (background, nil)", got, err)
+		}
+		if !slices.ContainsFunc(ui.InfoCalls, func(line string) bool {
+			return strings.Contains(line, viperconfig.KeyImageRebuild) && strings.Contains(line, "background")
+		}) {
+			t.Errorf("InfoCalls = %v, want an info line naming %s: background",
+				ui.InfoCalls, viperconfig.KeyImageRebuild)
 		}
 	})
 

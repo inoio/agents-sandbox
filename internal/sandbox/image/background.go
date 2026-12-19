@@ -70,10 +70,9 @@ func MaterializeBackground(
 	}
 
 	targetRef := info.Ref
-	targetCreatedByLoad := targetRef != "" && mclient.ImageGet(ctx, targetRef) != nil
-	loaded, loadErr := EnsureLoaded(ctx, dclient, mclient, info, progress)
+	loaded, targetCreatedByLoad, loadErr := loadBackgroundImage(ctx, dclient, mclient, info, progress)
 	if loadErr != nil {
-		if targetCreatedByLoad {
+		if targetCreatedByLoad && targetRef != "" {
 			removeCtx := context.WithoutCancel(ctx)
 			if removeErr := mclient.ImageRemove(removeCtx, targetRef, true); removeErr != nil {
 				progress.Warnf("could not remove incomplete image %s: %v", targetRef, removeErr)
@@ -94,6 +93,34 @@ func MaterializeBackground(
 			fmt.Errorf("mark loaded pending image %s: %w", loaded.Ref, err)
 	}
 	return BackgroundOutcome{Built: true, Loaded: true, Info: loaded}, nil
+}
+
+// loadBackgroundImage checks whether info's target ref existed before loading
+// it and then loads it, both inside the key's image build lock so no other
+// launcher can create that ref between the check and the load. The pre-check
+// runs with a non-cancelled context and reports created-by-load only on a
+// definite not-found; an existing ref or an unknown lookup error never allows
+// the caller to remove it after a failed load.
+func loadBackgroundImage(
+	ctx context.Context,
+	dclient docker.Client,
+	mclient msb.ImageStore,
+	info ImageInfo,
+	ui termio.Progress,
+) (ImageInfo, bool, error) {
+	release, lockErr := acquireImageLoadLock(info)
+	if lockErr != nil {
+		return ImageInfo{}, false, fmt.Errorf("acquire image build lock: %w", lockErr)
+	}
+	defer release()
+	targetCreatedByLoad := false
+	if info.Ref != "" {
+		targetCreatedByLoad = msb.IsImageNotFound(
+			mclient.ImageGet(context.WithoutCancel(ctx), info.Ref),
+		)
+	}
+	loaded, err := ensureLoadedLocked(ctx, dclient, mclient, info, ui)
+	return loaded, targetCreatedByLoad, err
 }
 
 // clearPendingImageAfterBuildFailure clears the pending marker once a build

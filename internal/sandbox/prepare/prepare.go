@@ -317,6 +317,9 @@ func PrepareSandbox(
 		}},
 	}
 	if err := lifecycle.Run(opts.Trace, stages); err != nil {
+		if decision.backgroundUpgradeRegistered {
+			releaseAbortedBackgroundUpgrade(session.key, version.backgroundVersion, ui)
+		}
 		return nil, err
 	}
 
@@ -577,7 +580,13 @@ func planImageStage(
 	if err != nil {
 		return imageDecision{}, fmt.Errorf("ensuring image failed: %w", err)
 	}
-	decision := imageDecision{Plan: plan, RunInfo: plan.Current, Disposition: imageDispositionNow}
+	decision := imageDecision{
+		Plan:                        plan,
+		RunInfo:                     plan.Current,
+		Materialized:                false,
+		Disposition:                 imageDispositionNow,
+		backgroundUpgradeRegistered: false,
+	}
 	if plan.HasCurrent {
 		return decision, nil
 	}
@@ -597,6 +606,7 @@ func planImageStage(
 		return imageDecision{}, fmt.Errorf("ensuring image failed: %w", err)
 	}
 	decision.RunInfo = info
+	decision.Materialized = true
 	if version.shallUpgrade || version.backgroundUpgrade {
 		ui.Verbosef("runner image rebuilt with a newer %s version", session.agent.Profile.Name())
 	}
@@ -619,21 +629,26 @@ func materializeImageDecision(
 	skipVM bool,
 	ui termio.UI,
 ) error {
-	if decision.Disposition == imageDispositionNow &&
-		decision.Plan.HasCurrent && decision.Plan.NeedsBuild {
-		info, err := image.BuildImage(ctx, dclient, decision.Plan, ui)
-		if err != nil {
-			return fmt.Errorf("ensuring image failed: %w", err)
-		}
+	if decision.Disposition != imageDispositionNow ||
+		decision.Materialized || !decision.Plan.NeedsBuild {
+		ui.Verbosef("Using image '%s' (digest=%s)", decision.RunInfo.Ref, decision.RunInfo.Digest)
+		return nil
+	}
+	info, err := image.BuildImage(ctx, dclient, decision.Plan, ui)
+	if err != nil {
 		if version.shallUpgrade || version.backgroundUpgrade {
-			ui.Verbosef("runner image rebuilt with a newer %s version", session.agent.Profile.Name())
+			releaseOfferedVersion(session.key, version.offeredVersion, ui)
 		}
-		decision.RunInfo = info
-		persistOfferedVersion(session.key, version.offeredVersion, ui)
-		persistAgentVersion(session.key, info.AgentVersion, ui)
-		if !skipVM && home.freshState && assessment.live.handle == nil {
-			alignFreshHomeImage(session.key, info.Digest, home, ui)
-		}
+		return fmt.Errorf("ensuring image failed: %w", err)
+	}
+	if version.shallUpgrade || version.backgroundUpgrade {
+		ui.Verbosef("runner image rebuilt with a newer %s version", session.agent.Profile.Name())
+	}
+	decision.RunInfo = info
+	persistOfferedVersion(session.key, version.offeredVersion, ui)
+	persistAgentVersion(session.key, info.AgentVersion, ui)
+	if !skipVM && home.freshState && assessment.live.handle == nil {
+		alignFreshHomeImage(session.key, info.Digest, home, ui)
 	}
 	ui.Verbosef("Using image '%s' (digest=%s)", decision.RunInfo.Ref, decision.RunInfo.Digest)
 	return nil
@@ -997,6 +1012,7 @@ func resolveBackgroundUpgradeDisposition(
 			},
 		) {
 			decision.Disposition = imageDispositionBackground
+			decision.backgroundUpgradeRegistered = true
 			ui.Verbosef("runner image '%s' upgrade deferred to background", upgradePlan.Tag)
 			return nil
 		}

@@ -57,9 +57,16 @@ const (
 // later stages: the planned target, the image this run uses, and the resolved
 // disposition.
 type imageDecision struct {
-	Plan        image.ImagePlan
-	RunInfo     image.ImageInfo
-	Disposition imageDisposition
+	Plan    image.ImagePlan
+	RunInfo image.ImageInfo
+	// Materialized reports that plan-image already built and inspected the
+	// chosen target, so ensure-image must not build it again.
+	Materialized bool
+	Disposition  imageDisposition
+	// backgroundUpgradeRegistered reports that this prepare registered an
+	// outliving background-upgrade task and claimed its release; a later
+	// prepare failure must release the claim again before returning.
+	backgroundUpgradeRegistered bool
 }
 
 // imageDispositionRequest is the input to resolveImageDisposition: the stale
@@ -88,8 +95,18 @@ func resolveImageDisposition(req imageDispositionRequest) (imageDisposition, err
 	}
 	switch req.Opts.ImageRebuild {
 	case imageRebuildNow:
+		req.UI.Infof(
+			"runner image is out of date; rebuilding now (%s: %s)",
+			viperconfig.KeyImageRebuild,
+			imageRebuildNow,
+		)
 		return imageDispositionNow, nil
 	case imageRebuildBackground:
+		req.UI.Infof(
+			"reconnecting on the current image and rebuilding in background later (%s: %s)",
+			viperconfig.KeyImageRebuild,
+			imageRebuildBackground,
+		)
 		return imageDispositionBackground, nil
 	default:
 		if !req.UI.IsInteractive() {
@@ -227,6 +244,29 @@ func registerBackgroundBuild(
 		return err
 	})
 	return true
+}
+
+// releaseAbortedBackgroundUpgrade releases the offered claim and clears any
+// pending marker left by a background-upgrade job that was registered but
+// never started because a later prepare stage failed.
+func releaseAbortedBackgroundUpgrade(
+	k state.Key, backgroundVersion string, ui termio.Logger,
+) {
+	releaseOfferedVersion(k, backgroundVersion, ui)
+	pending, err := state.ReadPendingImage(k)
+	if err != nil {
+		if errors.Is(err, state.ErrPendingImageNotFound) {
+			return
+		}
+		ui.Warnf("could not read pending image marker: %v (continuing)", err)
+		return
+	}
+	if pending.Trigger != backgroundTriggerUpgrade || pending.AgentVersion != backgroundVersion {
+		return
+	}
+	if err := state.ClearPendingImage(k); err != nil {
+		ui.Warnf("could not clear pending image marker: %v (continuing)", err)
+	}
 }
 
 // reconcileSupersededPendingImage clears a pending-image marker whose source

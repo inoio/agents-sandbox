@@ -56,6 +56,33 @@ func TestExistingAgentVersionMissingLabel(t *testing.T) {
 	}
 }
 
+func TestRunnerImagePresentIgnoresAgentVersionLabel(t *testing.T) {
+	cases := []struct {
+		name    string
+		labels  map[string]string
+		present bool
+		want    bool
+	}{
+		{name: "legacy image without labels", labels: map[string]string{"unrelated": "x"}, present: true, want: true},
+		{
+			name:    "sentinel release label",
+			labels:  map[string]string{agentVersionLabelKey: identityNone},
+			present: true,
+			want:    true,
+		},
+		{name: "absent image", labels: nil, present: false, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			withInspectLabels(t, tc.labels, tc.present)
+			if got := RunnerImagePresent(context.Background(), docker.Get(), "proj", "opencode"); got != tc.want {
+				t.Errorf("RunnerImagePresent() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestBuildReasonsRebuildsWhenLocalBaseImageChanged(t *testing.T) {
 	built := computeImageIdentity(nil, "1.2.3", false, false)
 	built.BaseImage = "debian:trixie-slim@sha256:old"
