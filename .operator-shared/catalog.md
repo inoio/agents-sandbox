@@ -105,7 +105,7 @@
 
 - `specs/architecture/`
   - Description: Package seams: `client-injection.md`, `dry-run-preview.md`, `msb-seam.md`, `package-boundaries.md`, `termio-ui.md`.
-  - Read If: Changing `docker.Get()`/`configpaths.Get()` sites; `--dry-run`; msb roles/drift register; moving Printer/report DTOs; termio UI/prompts; an SDK upgrade.
+  - Read If: Changing `docker.Get()`/`configpaths.Get()` sites; `--dry-run`; msb roles/drift register or `ExecRequest.StdinBytes`; moving Printer/report DTOs; termio UI/prompts; an SDK upgrade.
 
 #### `specs/ci/` - CI pipeline and quality gates
 
@@ -165,7 +165,7 @@
 
 - `specs/runner-image/`
   - Description: Runner image: `buildkit-build.md`, `image-build.md`, `image-cache-refresh.md`, `image-composition.md`, `docker-engine.md`, `ca-trust-helper.md`, `login-shell-path.md`.
-  - Read If: Builder choice/fallback, image caching/`--rebuild`, the post-msb cache refresh, Dockerfile stage composition, the in-VM engine, final-stage guest-tool/library checks, CA trust/interception, or PATH/login-shell.
+  - Read If: Builder choice/fallback, image caching/`--rebuild`, the post-msb cache refresh, Dockerfile stage composition, `agents-sandbox-guest` stage/verbs/exits/`guesthelper`, the in-VM engine, final-stage library checks, CA trust/interception, or PATH/login-shell.
 
 #### `specs/state/` - Persisted state model and upgrade/provenance state
 
@@ -223,9 +223,6 @@
 - `plans/2026-12-18-learn-applier-refactor.md`
   - Description: Plan for #1226: plan each finding once under the slug lock, typed writes, authorization out of `readback`, an `analyser` split, and learn-mode docs cut to the contract.
   - Read If: Executing or resuming #1226; changing how the applier plans, locks, or prompts for a finding, the shape of `analyser.Write`, or the `readback`/`analyser` package seams.
-- `plans/2026-12-19-go-guest-helper.md`, `plans/2026-12-19-go-guest-helper-plan.md`
-  - Description: Design spec/TDD plan for #263's Go guest helper: stage, verbs/exits, typed HTTP/SSE migration, Phase 3.
-  - Read If: #263 or `agents-sandbox-guest`: stage, `http`/`sse`, `guesthelper`, `StdinBytes`, typed requests, `open`/`chmod`/`chown`/`docker-ps`.
 
 ### `research/` - Findings on external tools and services
 

@@ -1,6 +1,6 @@
 ---
-description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, guest helper, node, agent, docker, buildx, compose) cache independently of the user body, the base, and each other; includes when the node/buildx/compose stages are emitted, the native vs npm agent install methods, and the `docker` capability token.'
-read_if: 'Changing RenderDockerfile/stage composition, image layer caching, the `agents-sandbox-guest` helper stage and embedded-source build-context entries, build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage launcher tool, runtime library, and `RunnerCommand` checks.'
+description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, guest helper, node, agent, docker, buildx, compose) cache independently of the user body, the base, and each other; includes the `agents-sandbox-guest` helper stage, `http`/`sse` verbs, exit codes, and `guesthelper` seam, when the node/buildx/compose stages are emitted, the native vs npm agent install methods, and the `docker` capability token.'
+read_if: 'Changing RenderDockerfile/stage composition, image layer caching, the `agents-sandbox-guest` helper stage, embedded-source build-context entries, `http`/`sse` verbs, exit codes, `guest.HTTPRequest`/`guesthelper` (`Do`/`OpenStream`), build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage launcher tool, runtime library, and `RunnerCommand` checks.'
 ---
 
 # Runner image composition and tool-layer caching
@@ -63,9 +63,10 @@ stage supplies the helper. The tool base is never part of the runner's lineage; 
 **Guest helper.** The always-emitted `agents-sandbox-guest` stage builds the `guestcmd` sources on the tool base with
 `ARG GUEST_HELPER_GO_VERSION` (pinned to the repo's Go version) and
 `CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOPROXY=off`, writing the static binary to `/out/agents-sandbox-guest`; it
-generates a `go.mod` in place because the helper is a standalone stdlib-only module. The runner copies only that binary
-to `/opt/agents-sandbox/bin/agents-sandbox-guest`, which the host launches by absolute path (never through a shell or
-PATH), so the helper runs on any custom base without `curl`. The helper's production `.go` sources are embedded as
+generates a `go.mod` in place because the helper is a standalone stdlib-only module. The toolchain install is a separate
+`RUN` layer from the source `COPY`/compile, so a source edit re-runs only the compile step. The runner copies only that
+binary to `/opt/agents-sandbox/bin/agents-sandbox-guest`, which the host launches by absolute path (never through a shell
+or PATH), so the helper runs on any custom base without `curl`. The helper's production `.go` sources are embedded as
 build-context entries under `guestcmd/` (test files excluded); editing a source changes the `dockerfile-id`.
 
 **Build-time CA trust.** A runner-image build inside a TLS-intercepting environment runs its tool stages' HTTPS
@@ -177,6 +178,73 @@ Resulting cache behaviour:
   there is nothing to probe at install time. Whether the base already provides a tool is decided after the user body by the
   adoption step's provenance files, and the runner's `PATH` (base entries first) keeps a base-provided tool winning. npm
   agents install into `/opt` using the node the node stage provides.
+
+## Guest helper contract
+
+The helper is the single guest-side HTTP surface for the launcher. It is one multi-verb binary at
+`/opt/agents-sandbox/bin/agents-sandbox-guest` (mode `0755`, root-owned, no setuid/capabilities), invoked as
+`agents-sandbox-guest <verb> [flags] [arguments...]` by absolute path through `msb.Exec`/`msb.ExecStream`, never through a
+shell or `PATH`. It never invokes `sh`, expands globs or variables, or resolves another executable by `PATH`; request
+bodies arrive on stdin. It runs as the invoking user (`dev` normally; root only for verbs that require it). Missing/unknown
+verbs and bad flags exit `2` with usage on stderr. Stdout carries only the verb's response bytes/output; stderr carries
+only a short diagnostic (no verbose logging or request/response dumps).
+
+**Source boundary.** The helper is a standalone stdlib-only `package main` under
+`internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch, `http.go`, `sse.go`); a boundary test fails
+if it gains a repo or third-party import. No prebuilt helper binary is generated or checked in. Phase 1 ships only the
+`http` and `sse` verbs.
+
+**HTTP client policy and error hygiene.** Both verbs use no environment proxy (`Proxy: nil`), never follow redirects
+(`CheckRedirect` returns `http.ErrUseLastResponse`), never add automatic `Accept-Encoding`/gzip decompression
+(`DisableCompression: true`), and accept only `http`/`https` URLs. Diagnostics (helper stderr and host-wrapped errors)
+never contain the URL (path/query included), header values, or request/response bodies. A status rejection prints only
+`HTTP status <code>`; transport failures print a fixed reason class.
+
+**`http [flags] URL`** executes one request. Flags: `--method METHOD` (default `GET`); repeatable
+`--header "Name: Value"` (split on the first colon, malformed names/values and CR/LF rejected, order preserved, no
+implicit headers); `--timeout DURATION` (Go duration, `0` = none, bounds the whole request); `--body-stdin` (read the
+request body until EOF and send it with a known length); `--fail-on-status` (non-2xx writes no body, prints
+`HTTP status <code>`, exits `5`); `--include` (write a canonical HTTP/1.1 response instead of body-only). Without
+`--include`, stdout is the response body verbatim (`Content-Encoding` preserved and not decoded; transfer encoding
+decoded) streamed with `io.Copy`. With `--include`, stdout is `HTTP/1.1 <code> <text>\r\n`, headers with hop-by-hop and
+framing headers (`Transfer-Encoding`, `Connection`, `Keep-Alive`, `Proxy-Connection`, `Trailer`, `Upgrade`) removed and
+duplicate values preserved, then `Content-Length` for a known length or chunked framing for an unknown length, then the
+decoded body bytes; status text falls back to `http.StatusText`, and redirects stay in the response for the host to
+inspect.
+
+**`sse [--header "Name: Value"] [--timeout DURATION] URL`** is GET-only with no request body and the same client
+settings. A non-2xx response prints only `HTTP status <code>` and exits `5` without streaming. A 2xx body is copied to
+stdout and flushed as each read arrives; the helper does no SSE parsing or reconnection. There is no default timeout (the
+host cancels the stream by killing the process); a supplied `--timeout` bounds the request/response deadline. Clean
+EOF exits `0`.
+
+**Exit codes** are a stable contract shared by the helper and host wrapper; the helper's constants and
+`guest.ExitOK`/`ExitFailure`/`ExitUsage`/`ExitConnect`/`ExitTimeout`/`ExitHTTPStatus` are pinned equal by a test.
+
+| Code | Meaning |
+|---|---|
+| `0` | Success: response completed and passed the fail policy, or the stream ended cleanly. |
+| `1` | Operational failure not classified below (request/response read or stdout write failure). |
+| `2` | Usage or invalid request configuration (unknown verb, bad flag, malformed URL/header/mode). |
+| `3` | Connection setup failed (dial, DNS, connection refused, TLS handshake). |
+| `4` | The request deadline expired (connect, headers, or body read). |
+| `5` | `--fail-on-status` rejected a non-2xx status; no body is written. |
+
+**Host seam.** `internal/sandbox/guest` owns `guest.HelperPath`, the exit-code constants, and the stdlib-only
+`guest.HTTPRequest{Method, URL, Header http.Header, Body []byte, Timeout time.Duration, FailOnStatus, Include bool}`.
+`internal/sandbox/guesthelper` owns direct-argv command construction and execution: `Do(ctx, sb, req)` builds `http`
+flags deterministically (`--method`, headers sorted by name with each value, `--timeout`, `--fail-on-status`,
+`--include`, `--body-stdin`, URL last), calls `sb.Exec(ctx, guest.HelperPath, argv, msb.ExecRequest{StdinBytes: req.Body})`,
+and returns stdout bytes. A non-zero exit maps to sentinel errors `ErrConnect` (3), `ErrTimeout` (4), `ErrHTTPStatus` (5),
+or `ErrFailed` (1, 2, and unknown codes), wrapping only the trimmed helper stderr. `OpenStream(ctx, sb, req)` builds the
+`sse` argv and calls `sb.ExecStream` with no stdin. `msb.ExecRequest.StdinBytes` is projected to
+`msbSdk.WithExecStdinBytes`; the launcher never sets both `StdinPipe` and `StdinBytes`.
+
+**Curl-less custom base.** Because every launcher guest HTTP/SSE path uses this helper, a custom base needs no `curl`
+for opencode2, notifications, or host-opener callback replay; `tar` (and the POSIX shell/shadow-utils base contract) is
+still required. Integration coverage builds opencode2 on `FROM debian:trixie-slim` and runs the helper in the final image
+(`TestRenderDockerfileBuildsOpencode2WithoutCurl`); the `msb` journeys rerun the opencode2 `worktree-session` and
+`notify` flows on a curl-less `debian:trixie-slim` fixture and assert no `curl: command not found` output.
 
 ## Node dependency
 

@@ -620,3 +620,117 @@ Scenario: notify
   And the quiet client notifier shows nothing
   When the user quits the harness and the launcher exits 0
 ```
+
+## curl-less-worktree-session
+
+Runs on: opencode2
+
+Network profile: `host`
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the curl-less custom-base acceptance rerun drives opencode2's guest HTTP/SSE paths (#263)
+
+```gherkin
+Scenario: curl-less-worktree-session
+  Given the journey selects its own project (curl-less-worktree)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the launcher is configured with the harness's stub settings
+  And the project is a git checkout with a commit
+  And the selected project's runner image is prebuilt
+  And the stub answers the next turn by writing "journeys-worktree.txt" relative to the agent's directory
+  When the user runs `agents-sandbox run --worktree <name>`
+  Then the launcher reports it created the worktree
+  # check
+  And the host checkout's git dir registers the guest worktree
+  Then the harness TUI comes up
+  When the user sends the prompt "journeys worktree turn"
+  Then the stub provider served the turn
+  # check
+  And the harness shows the stub's reply
+  # check
+  And "journeys-worktree.txt" is in the agent's worktree and not in the host project
+  When the user quits the harness and the launcher exits 0
+  And the stub answers the next turn by writing "journeys-worktree-relaunch.txt" relative to the agent's directory
+  And the user runs `agents-sandbox run --worktree <name>`
+  Then the launcher reports it reuses the worktree
+  Then the harness TUI comes up
+  When the user sends the prompt "journeys worktree relaunch turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And "journeys-worktree-relaunch.txt" is in the agent's worktree and not in the host project
+  When the user quits the harness and the launcher exits 0
+  And the user removes the worktree from a shell in the VM
+  # check
+  Then the host checkout's git dir no longer registers the worktree
+  Given the user adds a worktree of the project on the host under .worktrees
+  And the stub answers the next turn by writing "journeys-host-worktree.txt" relative to the agent's directory
+  When the user runs `agents-sandbox run` from a subdirectory of the host worktree
+  Then the harness TUI comes up
+  When the user sends the prompt "journeys host worktree turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And "journeys-host-worktree.txt" is in the host worktree's subdirectory the user launched from
+  # check
+  And the guest starts in the host worktree's subdirectory below /workspace, where git resolves the worktree
+  When the user quits the harness and the launcher exits 0
+  # check
+  Then the launcher output never reports a missing curl command
+```
+
+## curl-less-notify
+
+Runs on: opencode2
+
+Network profile: `host`
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the curl-less custom-base acceptance rerun drives opencode2's guest HTTP/SSE paths (#263)
+
+```gherkin
+Scenario: curl-less-notify
+  Given the journey selects its own project (curl-less-notify)
+  And the selected project's runner image is prebuilt
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the launcher is configured with the harness's stub settings
+  And the host's desktop notifier is a recorder (notifying client)
+  When the user runs `agents-sandbox run --notify desktop`
+  Then the harness TUI comes up
+  When the user sends the prompt "journeys notify done turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the notifying client notifier shows "agents-sandbox: agent done"
+  When the stub answers the next turn by asking "Journeys notify question?"
+  And the user sends the prompt "journeys notify input turn"
+  # check
+  Then the notifying client notifier shows "agents-sandbox: input requested"
+  When the user answers "Journeys notify question?"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the notifying client notifier shows "agents-sandbox: agent done"
+  When the stub fails the next turn
+  And the user sends the prompt "journeys notify error turn"
+  # check
+  Then the notifying client notifier shows "agents-sandbox: session error"
+  Given the host's desktop notifier is a recorder (quiet client)
+  When another client runs `agents-sandbox run` on the same project
+  Then the harness TUI comes up
+  When the user switches to client 1
+  And the user quits the harness and the launcher exits 0
+  And the user switches to client 2
+  And the user sends the prompt "journeys notify quiet client turn"
+  # check
+  Then the harness shows the stub's reply
+  # check
+  And the quiet client notifier shows nothing
+  When the user quits the harness and the launcher exits 0
+  # check
+  Then the launcher output never reports a missing curl command
+```

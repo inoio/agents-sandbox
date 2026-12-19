@@ -34,7 +34,7 @@ func stepOwnProject(label string, docker bool) Step {
 	}
 	return Step{Name: name, Run: func(c *Context) error {
 		project := driver.ProjectDir(c.Root, c.Agent+"-"+label)
-		tag, err := driver.BuildProjectImage(c.Root, c.Binary, project, c.Agent, docker)
+		tag, err := c.buildProjectImage(project, docker)
 		if docker && !c.RootReused && tag != "" {
 			c.TB.Cleanup(func() { driver.CleanupRunnerImageTags(c.TB, c.Root, []string{tag}) })
 		}
@@ -44,6 +44,17 @@ func stepOwnProject(label string, docker bool) Step {
 		c.Project = project
 		return nil
 	}}
+}
+
+// buildProjectImage builds the runner image for project, applying the journey's
+// custom project Dockerfile fixture when one is set.
+func (c *Context) buildProjectImage(project string, docker bool) (string, error) {
+	if len(c.ProjectDockerfile) > 0 {
+		return driver.BuildProjectImageWithDockerfile(
+			c.Root, c.Binary, project, c.Agent, docker, c.ProjectDockerfile,
+		)
+	}
+	return driver.BuildProjectImage(c.Root, c.Binary, project, c.Agent, docker)
 }
 
 // StepSelectOwnProject selects an isolated project without building its image.
@@ -70,7 +81,7 @@ func StepPrebuildOwnProjectImage() Step {
 			}
 			c.TB.Cleanup(func() { driver.CleanupRunnerImageTags(c.TB, c.Root, []string{runnerImageTag}) })
 		}
-		_, err := driver.BuildProjectImage(c.Root, c.Binary, projectDir, c.Agent, false)
+		_, err := c.buildProjectImage(projectDir, false)
 		return err
 	}}
 }

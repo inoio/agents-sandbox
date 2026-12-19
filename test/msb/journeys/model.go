@@ -21,6 +21,9 @@ type Context struct {
 	// Project is the journey's selected project directory; empty means the
 	// agent's shared project (see ProjectDir).
 	Project string
+	// ProjectDockerfile, when set, replaces the suite's managed-base fixture
+	// when a step builds the journey's own project image.
+	ProjectDockerfile []byte
 	// Harness is the agent's journey adapter (Harnesses[Agent]).
 	Harness Harness
 	// Session is the active client: set by a launch step and driven by the
@@ -191,6 +194,9 @@ type Journey struct {
 	Name      string
 	Harnesses []string
 	Network   string
+	// ProjectDockerfile, when set, replaces the suite's managed-base fixture
+	// for the journey's own project image (e.g. the curl-less custom base).
+	ProjectDockerfile []byte
 	// SerialHarnesses prevents host callback-port collisions between harnesses
 	// whose provider logins use the same fixed loopback port.
 	SerialHarnesses bool

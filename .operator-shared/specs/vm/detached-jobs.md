@@ -92,8 +92,9 @@ read_if: 'Working on the VM''s dockerd/agent-serve startup, readiness, or restar
   other than those two.
 - **Agent command shape.** `agent.DaemonProvider` exposes a structured `DaemonCommand{Binary, Args}` for the detached
   launch and a typed `DaemonHealthRequest()`/`DaemonHealthParse` probe; it no longer exposes shell start/kill strings or
-  a log path. Serve-only binds `0.0.0.0` (loopback `127.0.0.1` otherwise) so the host's published-port forwarder
-  reaches the guest.
+  a log path. The health request has no fail-on-status flag, so `DaemonHealthParse` still receives the response body on
+  an HTTP error status; the readiness loop, timeout, and verbose diagnostics are unchanged. Serve-only binds
+  `0.0.0.0` (loopback `127.0.0.1` otherwise) so the host's published-port forwarder reaches the guest.
 - **Guest tools.** The daemon agents declare no in-VM runtime tools: health, directory-load, worktree, and notify
   requests run through the bundled `agents-sandbox-guest` helper, and `nohup`/`pkill` are no longer daemon runtime
   prerequisites, since the job owns start/stop.
