@@ -665,12 +665,9 @@ It writes nothing non-interactively or under `--dry-run`, and the global `--yes`
 It audits:
 
 - a static secret committed in the project config → move it to the per-slug user config (a project removal plus a
-  per-slug addition), keeping the entry's `placeholder`. An entry with a custom `placeholder` is reported, not moved,
-  when an agent config reaching the VM already references that placeholder: writing it at the per-slug scope, shared by
-  every clone of the remote, would substitute the secret there before the project entry is removed. That check reads
-  this clone's project agent config and the generic and per-slug user configs; another clone's project agent config is
-  not checked, so check those before moving a custom-`placeholder` secret shared across clones. Removing it from the
-  file does not remove it from git history — rotate the credential.
+  per-slug addition), keeping the entry's `placeholder`. The per-slug config is shared by every clone of the remote,
+  so after the move an agent config in any clone that references the secret receives it. Removing it from the file does
+  not remove it from git history — rotate the credential.
 - a secret that allows any host (`allow_any_host_dangerous`) → drop the field, keeping its declared hosts and its
   `placeholder` (a generic-user-scope secret, a secret with no hosts, or a secret with an empty `value` is reported
   instead).

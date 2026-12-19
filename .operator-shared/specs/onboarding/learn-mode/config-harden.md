@@ -75,14 +75,16 @@ keep. Choosing the reference form — including a harness's native `api_key_env 
 `${VAR}` (kimi) — is a property of the write-back, not the finding. The actual agent-config edit lands with the S10
 managed-config write-back; the finding shape is shared, but the edit and the native form are S10's.
 
-**Every per-slug secret write passes the activation guard.** A write that declares a custom `placeholder` — a project
-move, an in-place narrowing, or an inline credential borrowing an existing declaration's token — is refused whole when an
+**Every per-slug secret write passes the activation guard.** A write that declares a custom `placeholder` — an in-place
+narrowing, or an inline credential borrowing its env var's existing custom token — is refused whole when an
 agent config reaching the VM (every scope's agent config dirs, Markdown skipped, regular files only) already references
 that token or its `${ENVVAR}` macro, because the shared per-slug scope would substitute the secret for that reference.
 The binding check exempts a name a user scope already declares, so it does not cover this; the guard runs on each
 resolved per-slug write instead, before anything is written, and names the referencing file and the way out. Two writes
-introduce no token and are exempt: one whose placeholder is the env-var default, and one whose finding removes the
-project entry the run relinquishes — references it finds belong to the declaration that acceptance deletes.
+introduce no token and are exempt: one whose placeholder is the env-var default, and a project move's addition, whose
+finding removes the same env var from the project scope — in this checkout a reference to the entry's token already
+substitutes the same value on the same hosts, and resolves against the per-slug copy afterwards. Other clones of the
+remote share the per-slug scope, so a reference there starts receiving the secret, on its declared hosts only.
 
 **The generic user scope is not a file-mode target (R8).** C5 skips `ScopeGenericUser`: the applier's file-mode target
 is only the per-slug user or project scope, and a file mode cannot be shadowed, so a generic-scope finding would

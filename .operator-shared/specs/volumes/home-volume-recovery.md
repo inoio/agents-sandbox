@@ -45,7 +45,7 @@ prefill failure: `createHomeVolume` generates a second-resolution name and, when
 taken, waits for the next second and tries again, bounded by `homeVolumeNameAttempts` (`specs/state/state-model.md`).
 
 The parallel-start `database is locked` (SQLite 517) a prefill once failed with (#979) was the runtime's deferred
-write transaction, fixed at `BEGIN IMMEDIATE` by superradcompany/microsandbox#2213 and present in the v0.8.5 runtime
+write transaction, fixed at `BEGIN IMMEDIATE` by superradcompany/microsandbox#2213 and present in the v0.8.5+ runtime
 this launcher pins (`research/msb-0.8.5-release-review.md`); the `preflight` stage guarantees that runtime before a
 command body runs (`specs/vm/lifecycle.md`), so a prefill cannot see the defect.
 
