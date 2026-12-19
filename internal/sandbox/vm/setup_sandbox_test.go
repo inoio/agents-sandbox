@@ -954,6 +954,57 @@ func TestRunHooksInPhaseRunsOnlyMatchingPhase(t *testing.T) {
 	}
 }
 
+// TestRunHooksInPhaseNormalizesEmptyPhase pins that an empty phase argument is
+// treated as startup, matching how an empty hook phase is normalized.
+func TestRunHooksInPhaseNormalizesEmptyPhase(t *testing.T) {
+	var ran []string
+	sb := &msbtest.MockSandbox{
+		Name_: "vm",
+		ExecStreamFn: func(_ context.Context, command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+			ran = append(ran, command)
+			return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	hooks := []homeconfig.HookSpec{
+		{Target: "/home/dev/.startup.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseStartup},
+		{Target: "/home/dev/.empty.sh", Source: "x", HasShebang: true},
+	}
+
+	if interrupted := runHooksInPhase(context.Background(), sb, hooks, "", &ui, false); interrupted {
+		t.Fatal("runHooksInPhase() = true, want no interrupt")
+	}
+	want := []string{"/home/dev/.startup.sh", "/home/dev/.empty.sh"}
+	if !slices.Equal(ran, want) {
+		t.Errorf("ran hooks = %v, want %v", ran, want)
+	}
+	wantLog := "running startup hook /home/dev/.startup.sh (as dev, via /home/dev/.startup.sh)"
+	if !slices.Contains(ui.InfoCalls, wantLog) {
+		t.Errorf("info calls = %v, want %q", ui.InfoCalls, wantLog)
+	}
+}
+
+// TestWarnDockerHooksWithoutEngineWarnsOnlyDockerHooks pins that the warning
+// loop skips non-docker hooks and keeps scanning after them, warning each
+// docker-phase hook.
+func TestWarnDockerHooksWithoutEngineWarnsOnlyDockerHooks(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	warnDockerHooksWithoutEngine([]homeconfig.HookSpec{
+		{Target: "/home/dev/.startup.sh", Phase: homeconfig.HookPhaseStartup},
+		{Target: "/home/dev/.docker-a.sh", Phase: homeconfig.HookPhaseDocker},
+		{Target: "/home/dev/.ready.sh", Phase: homeconfig.HookPhaseReady},
+		{Target: "/home/dev/.docker-b.sh", Phase: homeconfig.HookPhaseDocker},
+	}, &ui)
+
+	want := []string{
+		"docker hook /home/dev/.docker-a.sh: the runner image has no Docker engine; running it anyway",
+		"docker hook /home/dev/.docker-b.sh: the runner image has no Docker engine; running it anyway",
+	}
+	if !slices.Equal(ui.WarnCalls, want) {
+		t.Errorf("warnings = %v, want %v", ui.WarnCalls, want)
+	}
+}
+
 // TestRunHooksInPhaseLaunchesDetachedHook pins the detached launch shape: the
 // same command, user, and HOME as a blocking hook, stdin closed, no attach or
 // stream, and the returned job handle closed without killing the job.

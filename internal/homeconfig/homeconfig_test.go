@@ -3,6 +3,7 @@ package homeconfig
 import (
 	"errors"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -112,6 +113,11 @@ func TestParseHomeSectionRejectsInvalidEntries(t *testing.T) {
 		{
 			"string order",
 			"home:\n  .x:\n    source: x\n    hook: startup\n    order: ten\n",
+			`entry ".x": order must be an integer`,
+		},
+		{
+			"uint64 order above int range",
+			"home:\n  .x:\n    source: x\n    hook: startup\n    order: 18446744073709551615\n",
 			`entry ".x": order must be an integer`,
 		},
 		{
@@ -301,6 +307,81 @@ func TestParseHomeSectionStructuredHookOptions(t *testing.T) {
 			t.Errorf("got %v, want %v", m, want)
 		}
 	})
+}
+
+func TestParseHomeConfigRejectsOutOfRangeOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{
+			name: "at 2^63",
+			data: `{"home":{".x":{"source":"x","hook":"startup","order":9223372036854775808}}}`,
+		},
+		{
+			name: "below int64 range",
+			data: `{"home":{".x":{"source":"x","hook":"startup","order":-1e19}}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := ParseHomeConfig("config.json", []byte(tc.data))
+			if err == nil || !strings.Contains(err.Error(), `entry ".x": order must be an integer`) {
+				t.Fatalf("ParseHomeConfig error = %v, want an order integer error", err)
+			}
+		})
+	}
+}
+
+func TestParseOrderField(t *testing.T) {
+	cases := []struct {
+		name    string
+		value   any
+		want    int
+		wantErr bool
+	}{
+		{name: "int", value: 7, want: 7},
+		{name: "int zero", value: 0, want: 0},
+		{name: "int64 min", value: int64(math.MinInt64), want: math.MinInt64},
+		{name: "int64 max", value: int64(math.MaxInt64), want: math.MaxInt64},
+		{name: "uint64 max int", value: uint64(math.MaxInt64), want: math.MaxInt64},
+		{name: "uint64 above max int", value: uint64(math.MaxInt64) + 1, wantErr: true},
+		{name: "uint64 max", value: uint64(math.MaxUint64), wantErr: true},
+		{name: "whole float", value: 10.0, want: 10},
+		{name: "negative whole float", value: -3.0, want: -3},
+		{name: "float min int64", value: float64(math.MinInt64), want: math.MinInt64},
+		{name: "float max below 2^63", value: math.Nextafter(math.Ldexp(1, 63), 0), want: 9223372036854774784},
+		{name: "fractional float", value: 1.5, wantErr: true},
+		{name: "negative fractional float", value: -0.5, wantErr: true},
+		{name: "NaN", value: math.NaN(), wantErr: true},
+		{name: "positive infinity", value: math.Inf(1), wantErr: true},
+		{name: "negative infinity", value: math.Inf(-1), wantErr: true},
+		{name: "float below int64 min", value: -math.Ldexp(1, 64), wantErr: true},
+		{name: "float at 2^63", value: math.Ldexp(1, 63), wantErr: true},
+		{name: "float above 2^63", value: math.Ldexp(1, 64), wantErr: true},
+		{name: "unsupported string", value: "10", wantErr: true},
+		{name: "unsupported bool", value: true, wantErr: true},
+		{name: "unsupported nil", value: nil, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseOrderField(map[string]any{"order": tc.value})
+			if tc.wantErr {
+				if err == nil || err.Error() != "order must be an integer" {
+					t.Fatalf("parseOrderField(%v) error = %v, want order must be an integer", tc.value, err)
+				}
+				if got != 0 {
+					t.Errorf("parseOrderField(%v) = %d, want 0 on error", tc.value, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseOrderField(%v): %v", tc.value, err)
+			}
+			if got != tc.want {
+				t.Errorf("parseOrderField(%v) = %d, want %d", tc.value, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestParseHomeSectionSyntaxErrorIsFriendly(t *testing.T) {
@@ -1497,6 +1578,24 @@ func TestBuildHooksSortsByPhaseOrderThenTarget(t *testing.T) {
 	}
 	if !hooks[0].Detached || hooks[0].Order != -1 || hooks[0].Phase != HookPhaseStartup {
 		t.Errorf("startup-b = %+v, want detached startup hook with order -1", hooks[0])
+	}
+}
+
+func TestHookPhaseRank(t *testing.T) {
+	cases := []struct {
+		phase HookPhase
+		want  int
+	}{
+		{HookPhaseStartup, 0},
+		{"", 0},
+		{HookPhaseDocker, 1},
+		{HookPhaseReady, 2},
+		{"future", 3},
+	}
+	for _, tc := range cases {
+		if got := hookPhaseRank(tc.phase); got != tc.want {
+			t.Errorf("hookPhaseRank(%q) = %d, want %d", tc.phase, got, tc.want)
+		}
 	}
 }
 

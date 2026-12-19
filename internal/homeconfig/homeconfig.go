@@ -198,27 +198,23 @@ func isHookPhase(phase HookPhase) bool {
 // JSON numbers as well as YAML integers.
 func parseOrderField(val map[string]any) (int, error) {
 	integerError := errors.New("order must be an integer")
-	maxInt := int64(^uint(0) >> 1)
-	minInt := -maxInt - 1
 	switch order := val["order"].(type) {
 	case int:
 		return order, nil
 	case int64:
-		if order < minInt || order > maxInt {
-			return 0, integerError
-		}
+		// int is 64-bit on every supported target platform, so every int64 fits.
 		return int(order), nil
 	case uint64:
-		if order > uint64(maxInt) {
+		if order > math.MaxInt64 {
 			return 0, integerError
 		}
-		//nolint:gosec // G115: the range check above bounds order to maxInt.
 		return int(order), nil
 	case float64:
-		if math.IsNaN(order) || math.IsInf(order, 0) || math.Trunc(order) != order {
+		// Trunc(NaN) != NaN rejects NaN, and the range check below rejects ±Inf.
+		if math.Trunc(order) != order {
 			return 0, integerError
 		}
-		if order < float64(minInt) || order >= float64(maxInt)+1 {
+		if order < math.MinInt64 || order >= math.MaxInt64 {
 			return 0, integerError
 		}
 		return int(order), nil
@@ -523,9 +519,11 @@ func BuildHooks(dirs []string, homeBase string, reserved []string) ([]HookSpec, 
 func hookSpecLess(a, b HookSpec) bool {
 	aRank, bRank := hookPhaseRank(a.Phase), hookPhaseRank(b.Phase)
 	if aRank != bRank {
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="the preceding != guard excludes equal ranks, so < and <= agree here"
 		return aRank < bRank
 	}
 	if a.Order != b.Order {
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="the preceding != guard excludes equal orders, so < and <= agree here"
 		return a.Order < b.Order
 	}
 	return a.Target < b.Target

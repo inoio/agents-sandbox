@@ -404,10 +404,7 @@ func attachOptions(r AttachRequest) []msbSdk.AttachOption {
 // the SDK's retained stdin pipe even when StdinPipe was also requested.
 func jobExecOptions(s JobSpec) []msbSdk.JobExecOption {
 	execOpts := execOptions(s.ExecRequest)
-	if len(execOpts) == 0 && !s.StdinNull {
-		return nil
-	}
-	jobOpts := make([]msbSdk.JobExecOption, 0, len(execOpts)+1)
+	var jobOpts []msbSdk.JobExecOption
 	for _, opt := range execOpts {
 		jobOpts = append(jobOpts, opt)
 	}

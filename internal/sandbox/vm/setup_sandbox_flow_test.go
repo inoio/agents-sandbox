@@ -825,6 +825,102 @@ func TestSetUpSandboxAbortsTheRunOnInterruptedHook(t *testing.T) {
 	}
 }
 
+// attachInterruptedBySIGINT returns an Attach callback that counts its call and
+// cancels the attach with SIGINT, so a flow test can exercise the interactive
+// hook interrupt path.
+func attachInterruptedBySIGINT(t *testing.T, onAttach func()) func(context.Context) (int, error) {
+	t.Helper()
+	guard := make(chan os.Signal, 1)
+	signal.Notify(guard, os.Interrupt)
+	t.Cleanup(func() { signal.Stop(guard) })
+	return func(ctx context.Context) (int, error) {
+		if onAttach != nil {
+			onAttach()
+		}
+		//testenv:allow sends SIGINT to this process to exercise the signal scope
+		if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+			return 0, err
+		}
+		select {
+		case <-ctx.Done():
+			return 0, nil
+		case <-time.After(5 * time.Second):
+			return 0, errors.New("SIGINT did not cancel the attach")
+		}
+	}
+}
+
+// TestSetUpSandboxAbortsTheRunOnInterruptedDockerHook pins that an interrupt
+// during an interactive docker-phase hook stops the run with the SIGINT exit
+// code before daemon startup and any ready hook.
+func TestSetUpSandboxAbortsTheRunOnInterruptedDockerHook(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	seams := healthyOpencodeDaemon(t)
+	seams.HookInteractive = func() bool { return true }
+	attaches := 0
+	sb := &msbtest.MockSandbox{
+		Name_:    "test-vm",
+		FSValue_: msbtest.NewTestFS(nil),
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+		AttachFn: attachInterruptedBySIGINT(t, func() { attaches++ }),
+	}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{Hooks: []homeconfig.HookSpec{
+		{Target: "/home/dev/.docker-first.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseDocker},
+		{Target: "/home/dev/.docker-second.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseDocker},
+		{Target: "/home/dev/.ready.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseReady},
+	}}
+
+	err := setUpOpencodeSandbox(t, sb, cfs, &ui, VMBootStarted, seams)
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("SetUpSandbox error = %v, want an *ExitError", err)
+	}
+	if exitErr.Code != 130 {
+		t.Errorf("exit code = %d, want 130", exitErr.Code)
+	}
+	if attaches != 1 {
+		t.Errorf("attaches = %d, want only the interrupted docker hook to attach", attaches)
+	}
+}
+
+// TestSetUpSandboxAbortsTheRunOnInterruptedReadyHook pins that an interrupt
+// during an interactive ready-phase hook stops the run with the SIGINT exit
+// code instead of resolving the target.
+func TestSetUpSandboxAbortsTheRunOnInterruptedReadyHook(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	seams := healthyOpencodeDaemon(t)
+	seams.HookInteractive = func() bool { return true }
+	attaches := 0
+	sb := &msbtest.MockSandbox{
+		Name_:    "test-vm",
+		FSValue_: msbtest.NewTestFS(nil),
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+		AttachFn: attachInterruptedBySIGINT(t, func() { attaches++ }),
+	}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{Hooks: []homeconfig.HookSpec{
+		{Target: "/home/dev/.ready-first.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseReady},
+		{Target: "/home/dev/.ready-second.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseReady},
+	}}
+
+	err := setUpOpencodeSandbox(t, sb, cfs, &ui, VMBootStarted, seams)
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("SetUpSandbox error = %v, want an *ExitError", err)
+	}
+	if exitErr.Code != 130 {
+		t.Errorf("exit code = %d, want 130", exitErr.Code)
+	}
+	if attaches != 1 {
+		t.Errorf("attaches = %d, want only the interrupted ready hook to attach", attaches)
+	}
+}
+
 func TestSetUpSandboxReturnsGuestCWD(t *testing.T) {
 	seams := healthyOpencodeDaemon(t)
 

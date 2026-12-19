@@ -310,8 +310,8 @@ func TestAttachOptionsOmitSDKDefaults(t *testing.T) {
 }
 
 func TestJobExecOptionsReuseExecOptions(t *testing.T) {
-	if opts := jobExecOptions(JobSpec{}); len(opts) != 0 {
-		t.Fatalf("zero job spec produced %d options, want 0", len(opts))
+	if opts := jobExecOptions(JobSpec{}); opts != nil {
+		t.Fatalf("zero job spec produced %v, want nil", opts)
 	}
 
 	spec := JobSpec{User: "dev", Cwd: "/workspace"}
