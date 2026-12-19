@@ -293,6 +293,104 @@ func TestSSEWriteFailureExits1(t *testing.T) {
 	}
 }
 
+func TestSSEFlagHelpAndParseErrorsWriteToStderr(t *testing.T) {
+	t.Run("help prints usage without invalid request", func(t *testing.T) {
+		code, stdout, stderr := runSSEForTest(t, "--help")
+		if code != exitUsage {
+			t.Fatalf("exit = %d, want %d", code, exitUsage)
+		}
+		if stdout != "" {
+			t.Errorf("stdout = %q, want empty", stdout)
+		}
+		if !strings.Contains(stderr, "Usage of sse:") {
+			t.Errorf("stderr = %q, want flag usage", stderr)
+		}
+		if strings.Contains(stderr, "invalid request") {
+			t.Errorf("stderr = %q, help must not report an invalid request", stderr)
+		}
+	})
+
+	t.Run("unknown flag reports the flag error and invalid request", func(t *testing.T) {
+		code, stdout, stderr := runSSEForTest(t, "--bogus", "http://127.0.0.1:1/stream")
+		if code != exitUsage {
+			t.Fatalf("exit = %d, want %d", code, exitUsage)
+		}
+		if stdout != "" {
+			t.Errorf("stdout = %q, want empty", stdout)
+		}
+		if !strings.Contains(stderr, "flag provided but not defined") {
+			t.Errorf("stderr = %q, want the flag parse error", stderr)
+		}
+		if !strings.Contains(stderr, "invalid request") {
+			t.Errorf("stderr = %q, want invalid request", stderr)
+		}
+	})
+}
+
+func TestSSERejectsInvalidArguments(t *testing.T) {
+	const secretToken = "secret-oauth-code"
+	validURL := "http://127.0.0.1:1/stream?code=" + secretToken
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "header without colon and valid token name",
+			args: []string{"--header", "X-NoColon", validURL},
+		},
+		{
+			name: "crlf in header value",
+			args: []string{"--header", "X-Callback: " + secretToken + "\r\nInjected: yes", validURL},
+		},
+		{
+			name: "crlf in header name",
+			args: []string{"--header", "X-Bad\r\nInjected: yes", validURL},
+		},
+		{
+			name: "non-http scheme",
+			args: []string{"ftp://example.com/stream?code=" + secretToken},
+		},
+		{
+			name: "missing host",
+			args: []string{"http:///stream?code=" + secretToken},
+		},
+		{
+			name: "malformed url",
+			args: []string{"http://[::1/stream?code=" + secretToken},
+		},
+		{
+			name: "missing url",
+			args: []string{"--timeout", "1s"},
+		},
+		{
+			name: "multiple urls",
+			args: []string{validURL, validURL},
+		},
+		{
+			name: "negative timeout",
+			args: []string{"--timeout", "-1s", validURL},
+		},
+		{
+			name: "one-nanosecond negative timeout",
+			args: []string{"--timeout", "-1ns", validURL},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr := runSSEForTest(t, tt.args...)
+			if code != exitUsage {
+				t.Fatalf("exit = %d, want %d; stderr = %q", code, exitUsage, stderr)
+			}
+			if stdout != "" {
+				t.Fatalf("stdout = %q, want empty", stdout)
+			}
+			if strings.Contains(stderr, secretToken) {
+				t.Fatalf("stderr = %q leaked secret", stderr)
+			}
+		})
+	}
+}
+
 type signalingWriter struct {
 	mu     sync.Mutex
 	buffer bytes.Buffer

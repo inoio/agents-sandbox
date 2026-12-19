@@ -39,3 +39,23 @@ func TestIsOpencode2DaemonHealthRequestComparesEveryField(t *testing.T) {
 		})
 	}
 }
+
+type opencode2StubAgent struct{}
+
+func (opencode2StubAgent) Name() string               { return "opencode2" }
+func (opencode2StubAgent) ConfigDirName() string      { return "opencode" }
+func (opencode2StubAgent) ImageSpec() agent.ImageSpec { return agent.ImageSpec{} }
+func (opencode2StubAgent) Experimental() bool         { return false }
+
+func TestIsOpencode2DaemonHealthRequestReturnsFalseWithoutDaemonProvider(t *testing.T) {
+	original, ok := agent.Lookup("opencode2")
+	if !ok {
+		t.Fatal("opencode2 agent not registered")
+	}
+	t.Cleanup(func() { agent.Register(original) })
+	agent.Register(opencode2StubAgent{})
+
+	if IsOpencode2DaemonHealthRequest(guest.HTTPRequest{}) {
+		t.Fatal("IsOpencode2DaemonHealthRequest = true for a profile without DaemonProvider, want false")
+	}
+}

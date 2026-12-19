@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"go/parser"
 	"go/token"
@@ -221,5 +222,50 @@ func writeGuestCmdSource(t *testing.T, dir, name, content string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
 		t.Fatalf("write %s: %v", name, err)
+	}
+}
+
+func TestRunDispatchesHTTPVerb(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"http", "--help"}, strings.NewReader(""), &stdout, &stderr)
+	if code != exitUsage {
+		t.Fatalf("exit = %d, want %d", code, exitUsage)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "Usage of http:") {
+		t.Errorf("stderr = %q, want http flag usage", stderr.String())
+	}
+}
+
+func TestMainEntrypointExitsWithUsage(t *testing.T) {
+	if os.Getenv("GUESTCMD_TEST_MAIN") == "1" {
+		os.Args = []string{"agents-sandbox-guest"}
+		main()
+		return
+	}
+
+	command := exec.Command(os.Args[0], "-test.run=^TestMainEntrypointExitsWithUsage$")
+	command.Env = append(os.Environ(), "GUESTCMD_TEST_MAIN=1")
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	err := command.Run()
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		t.Fatalf("run helper main: %v (stdout %q, stderr %q)", err, stdout.String(), stderr.String())
+	}
+	if exitErr.ExitCode() != exitUsage {
+		t.Errorf(
+			"helper exit code = %d, want %d (stdout %q, stderr %q)",
+			exitErr.ExitCode(), exitUsage, stdout.String(), stderr.String(),
+		)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("helper stdout = %q, want empty", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "usage: agents-sandbox-guest") {
+		t.Errorf("helper stderr = %q, want usage", stderr.String())
 	}
 }

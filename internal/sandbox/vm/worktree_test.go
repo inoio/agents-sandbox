@@ -3,6 +3,7 @@ package vm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -154,6 +155,7 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 		outputs  map[string]msb.ShellResult
 		failing  string // the step whose helper Exec fails with cause
 		baseErr  error
+		wantErr  error
 		wantText []string
 		wantNot  []string // steps that must not run
 	}{
@@ -168,6 +170,7 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 			outputs: map[string]msb.ShellResult{
 				"resolve": msbtest.NewTestResult(false, guest.ExitFailure, "", "boom", nil),
 			},
+			wantErr: guesthelper.ErrFailed,
 			wantText: []string{
 				`resolve project for "/workspace" failed: guest helper failed (exit code 1): boom`,
 			},
@@ -190,6 +193,7 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 			outputs: map[string]msb.ShellResult{
 				"list": msbtest.NewTestResult(false, guest.ExitHTTPStatus, "", "HTTP status 503", nil),
 			},
+			wantErr: guesthelper.ErrHTTPStatus,
 			wantText: []string{
 				`list worktrees for "feat-x" failed: guest helper rejected HTTP status (exit code 5): HTTP status 503`,
 			},
@@ -218,6 +222,7 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 			outputs: map[string]msb.ShellResult{
 				"create": msbtest.NewTestResult(false, guest.ExitTimeout, "", "deadline exceeded", nil),
 			},
+			wantErr: guesthelper.ErrTimeout,
 			wantText: []string{
 				`create worktree "feat-x" failed: guest helper timed out (exit code 4): deadline exceeded`,
 				"may still have created it",
@@ -269,6 +274,9 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 			if (tc.failing != "" || tc.baseErr != nil) && !errors.Is(err, cause) {
 				t.Errorf("error = %v, want it to wrap %v", err, cause)
 			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Errorf("error = %v, want errors.Is %v", err, tc.wantErr)
+			}
 			for _, want := range tc.wantText {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error = %v, want it to contain %q", err, want)
@@ -278,6 +286,28 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 				if key := guesthelpertest.ExecKey(recordingRequestFor(step)); slices.Contains(*calls, key) {
 					t.Errorf("ran %q after the failing step; calls: %v", step, *calls)
 				}
+			}
+		})
+	}
+}
+
+func TestIsHelperFailureDistinguishesHelperExitFromExecFailure(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "plain exec failure", err: errors.New("exec failed"), want: false},
+		{name: "helper failed", err: guesthelper.ErrFailed, want: true},
+		{name: "wrapped helper failed", err: fmt.Errorf("wrapped: %w", guesthelper.ErrFailed), want: true},
+		{name: "helper connect", err: guesthelper.ErrConnect, want: true},
+		{name: "helper http status", err: guesthelper.ErrHTTPStatus, want: true},
+		{name: "helper timeout", err: guesthelper.ErrTimeout, want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isHelperFailure(tc.err); got != tc.want {
+				t.Errorf("isHelperFailure(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
 	}

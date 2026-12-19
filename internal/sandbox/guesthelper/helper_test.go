@@ -320,6 +320,69 @@ func TestDoReturnsExecError(t *testing.T) {
 	}
 }
 
+func TestHTTPArgsTimeoutBoundary(t *testing.T) {
+	cases := []struct {
+		name        string
+		timeout     time.Duration
+		wantTimeout string
+	}{
+		{name: "zero", timeout: 0},
+		{name: "negative", timeout: -time.Nanosecond},
+		{name: "one nanosecond", timeout: time.Nanosecond, wantTimeout: "1ns"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := guesthelper.HTTPArgs(guest.HTTPRequest{
+				URL:     "http://127.0.0.1:4096/info",
+				Timeout: tc.timeout,
+			})
+			want := []string{"http"}
+			if tc.wantTimeout != "" {
+				want = append(want, "--timeout", tc.wantTimeout)
+			}
+			want = append(want, "http://127.0.0.1:4096/info")
+			if !equalStrings(args, want) {
+				t.Errorf("HTTPArgs(args) = %#v, want %#v", args, want)
+			}
+		})
+	}
+}
+
+func TestOpenStreamTimeoutBoundary(t *testing.T) {
+	cases := []struct {
+		name        string
+		timeout     time.Duration
+		wantTimeout string
+	}{
+		{name: "zero", timeout: 0},
+		{name: "negative", timeout: -time.Nanosecond},
+		{name: "one nanosecond", timeout: time.Nanosecond, wantTimeout: "1ns"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sandbox := newRecordingSandbox()
+			sandbox.streamHandle = &stubStreamHandle{}
+			if _, err := guesthelper.OpenStream(context.Background(), sandbox, guest.HTTPRequest{
+				URL:     "http://127.0.0.1:4096/event",
+				Timeout: tc.timeout,
+			}); err != nil {
+				t.Fatalf("OpenStream() error = %v", err)
+			}
+			if len(sandbox.streamCalls) != 1 {
+				t.Fatalf("ExecStream calls = %d, want 1", len(sandbox.streamCalls))
+			}
+			want := []string{"sse"}
+			if tc.wantTimeout != "" {
+				want = append(want, "--timeout", tc.wantTimeout)
+			}
+			want = append(want, "http://127.0.0.1:4096/event")
+			if got := sandbox.streamCalls[0].args; !equalStrings(got, want) {
+				t.Errorf("ExecStream args = %#v, want %#v", got, want)
+			}
+		})
+	}
+}
+
 func equalStrings(got, want []string) bool {
 	if len(got) != len(want) {
 		return false

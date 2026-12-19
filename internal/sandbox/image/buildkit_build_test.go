@@ -342,6 +342,44 @@ func TestBuildKitContextCarriesGuestHelperSources(t *testing.T) {
 	}
 }
 
+// TestBuildKitWriteContextReportsContextDirectoryFailure pins that failing to
+// create a nested context directory names the directory's entry and keeps the
+// filesystem cause.
+func TestBuildKitWriteContextReportsContextDirectoryFailure(t *testing.T) {
+	guestSource := guestHelperSourceFiles()[0].name
+	if filepath.Dir(guestSource) == "." {
+		t.Fatalf("guest helper source %q is not in a nested directory", guestSource)
+	}
+	dir := t.TempDir()
+	obstruction := filepath.Join(dir, filepath.Dir(guestSource))
+	if err := os.WriteFile(obstruction, []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("create directory obstruction: %v", err)
+	}
+
+	err := writeBuildKitContext(dir, []byte("FROM scratch\n"), "")
+	if err == nil || !strings.Contains(err.Error(), "create build context directory for "+guestSource) {
+		t.Fatalf("writeBuildKitContext error = %v, want the context directory failure for %s", err, guestSource)
+	}
+	if _, ok := errors.AsType[*fs.PathError](err); !ok {
+		t.Errorf("writeBuildKitContext error = %v, want it to wrap the filesystem error", err)
+	}
+}
+
+// TestBuildKitWriteContextCreatesGuestHelperDirectoryWithMode pins the mode on
+// the nested context directory; the umask is cleared so the requested mode is
+// observable, and the test is not parallel because umask is process-global.
+func TestBuildKitWriteContextCreatesGuestHelperDirectoryWithMode(t *testing.T) {
+	previousUmask := syscall.Umask(0)
+	defer syscall.Umask(previousUmask)
+
+	dir := t.TempDir()
+	if err := writeBuildKitContext(dir, []byte("FROM scratch\n"), ""); err != nil {
+		t.Fatalf("writeBuildKitContext: %v", err)
+	}
+	guestSource := guestHelperSourceFiles()[0].name
+	assertMode(t, filepath.Join(dir, filepath.Dir(guestSource)), 0o750)
+}
+
 // assertMode fails the test unless path's permission bits equal want.
 func assertMode(t *testing.T, path string, want os.FileMode) {
 	t.Helper()

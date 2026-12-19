@@ -31,9 +31,6 @@ func runSSE(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 		return invalidHTTPRequest(stderr)
 	}
 	target := flags.Arg(0)
-	if err = validateRequestURL(target); err != nil {
-		return invalidHTTPRequest(stderr)
-	}
 	if *timeout < 0 {
 		return invalidHTTPRequest(stderr)
 	}
@@ -52,7 +49,7 @@ func runSSE(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	}
 	defer func() { _ = response.Body.Close() }()
 
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+	if isFailedStatus(response.StatusCode) {
 		_, _ = fmt.Fprintf(stderr, "HTTP status %d\n", response.StatusCode)
 		return exitHTTPStatus
 	}

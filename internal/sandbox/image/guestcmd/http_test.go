@@ -4,13 +4,18 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -362,6 +367,10 @@ func TestHTTPRejectsInvalidURLAndHeader(t *testing.T) {
 			args: []string{"http:///callback?code=" + secretToken},
 		},
 		{
+			name: "malformed url",
+			args: []string{"http://[::1/callback?code=" + secretToken},
+		},
+		{
 			name: "crlf in header value",
 			args: []string{"--header", "X-Callback: " + secretToken + "\r\nInjected: yes", validURL},
 		},
@@ -372,6 +381,10 @@ func TestHTTPRejectsInvalidURLAndHeader(t *testing.T) {
 		{
 			name: "malformed header without colon",
 			args: []string{"--header", "Malformed " + secretToken, validURL},
+		},
+		{
+			name: "header without colon and valid token name",
+			args: []string{"--header", "X-NoColon", validURL},
 		},
 		{
 			name: "unknown flag",
@@ -390,8 +403,16 @@ func TestHTTPRejectsInvalidURLAndHeader(t *testing.T) {
 			args: []string{"--method", "GET POST", validURL},
 		},
 		{
+			name: "empty method token",
+			args: []string{"--method", "", validURL},
+		},
+		{
 			name: "negative timeout",
 			args: []string{"--timeout", "-1s", validURL},
+		},
+		{
+			name: "one-nanosecond negative timeout",
+			args: []string{"--timeout", "-1ns", validURL},
 		},
 	}
 	for _, tt := range tests {
@@ -870,4 +891,825 @@ func startRawResponseServer(t *testing.T, rawResponse string) string {
 		<-done
 	})
 	return "http://" + listener.Addr().String()
+}
+
+func TestHTTPFlagHelpAndParseErrorsWriteToStderr(t *testing.T) {
+	t.Run("help prints usage without invalid request", func(t *testing.T) {
+		code, stdout, stderr := runHTTPForTest(t, nil, "--help")
+		if code != exitUsage {
+			t.Fatalf("exit = %d, want %d", code, exitUsage)
+		}
+		if stdout != "" {
+			t.Errorf("stdout = %q, want empty", stdout)
+		}
+		if !strings.Contains(stderr, "Usage of http:") {
+			t.Errorf("stderr = %q, want flag usage", stderr)
+		}
+		if strings.Contains(stderr, "invalid request") {
+			t.Errorf("stderr = %q, help must not report an invalid request", stderr)
+		}
+	})
+
+	t.Run("unknown flag reports the flag error and invalid request", func(t *testing.T) {
+		code, stdout, stderr := runHTTPForTest(t, nil, "--bogus", "http://127.0.0.1:1/")
+		if code != exitUsage {
+			t.Fatalf("exit = %d, want %d", code, exitUsage)
+		}
+		if stdout != "" {
+			t.Errorf("stdout = %q, want empty", stdout)
+		}
+		if !strings.Contains(stderr, "flag provided but not defined") {
+			t.Errorf("stderr = %q, want the flag parse error", stderr)
+		}
+		if !strings.Contains(stderr, "invalid request") {
+			t.Errorf("stderr = %q, want invalid request", stderr)
+		}
+	})
+}
+
+type erroringReader struct{ err error }
+
+func (r erroringReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestHTTPBodyStdinReadFailureExits1(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer server.Close()
+
+	var stdout, stderr bytes.Buffer
+	code := runHTTP(
+		[]string{"--body-stdin", server.URL},
+		erroringReader{err: errors.New("stdin read failed")},
+		&stdout,
+		&stderr,
+	)
+	if code != exitFailure {
+		t.Fatalf("exit = %d, want %d; stderr = %q", code, exitFailure, stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "request failed") {
+		t.Errorf("stderr = %q, want request failed", stderr.String())
+	}
+	if got := hits.Load(); got != 0 {
+		t.Errorf("server hits = %d, want 0 (a stdin read failure must not send a request)", got)
+	}
+}
+
+func TestIsFailedStatusBoundaries(t *testing.T) {
+	cases := []struct {
+		status int
+		want   bool
+	}{
+		{99, true},
+		{199, true},
+		{200, false},
+		{299, false},
+		{300, true},
+		{599, true},
+	}
+	for _, tc := range cases {
+		if got := isFailedStatus(tc.status); got != tc.want {
+			t.Errorf("isFailedStatus(%d) = %v, want %v", tc.status, got, tc.want)
+		}
+	}
+}
+
+func TestResponseStatusText(t *testing.T) {
+	cases := []struct {
+		name     string
+		response *http.Response
+		want     string
+	}{
+		{
+			name:     "keeps the served reason phrase",
+			response: &http.Response{StatusCode: http.StatusOK, Status: "200 Custom Reason"},
+			want:     "Custom Reason",
+		},
+		{
+			name:     "falls back when the status is only the code",
+			response: &http.Response{StatusCode: http.StatusNotFound, Status: "404"},
+			want:     "Not Found",
+		},
+		{
+			name:     "falls back when the status is empty",
+			response: &http.Response{StatusCode: http.StatusServiceUnavailable, Status: ""},
+			want:     "Service Unavailable",
+		},
+		{
+			name:     "keeps a status string without a numeric prefix",
+			response: &http.Response{StatusCode: http.StatusOK, Status: "custom"},
+			want:     "custom",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := responseStatusText(tc.response); got != tc.want {
+				t.Errorf("responseStatusText(%+v) = %q, want %q", tc.response, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResponseHasBody(t *testing.T) {
+	cases := []struct {
+		name       string
+		method     string
+		statusCode int
+		want       bool
+	}{
+		{name: "get ok", method: http.MethodGet, statusCode: http.StatusOK, want: true},
+		{name: "get informational", method: http.MethodGet, statusCode: 199, want: false},
+		{name: "get no content", method: http.MethodGet, statusCode: http.StatusNoContent, want: false},
+		{name: "get not modified", method: http.MethodGet, statusCode: http.StatusNotModified, want: false},
+		{name: "get redirect", method: http.MethodGet, statusCode: http.StatusFound, want: true},
+		{name: "head ok", method: http.MethodHead, statusCode: http.StatusOK, want: false},
+		{name: "head informational", method: http.MethodHead, statusCode: 199, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := responseHasBody(tc.method, tc.statusCode); got != tc.want {
+				t.Errorf("responseHasBody(%q, %d) = %v, want %v", tc.method, tc.statusCode, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNoBodyContentLength(t *testing.T) {
+	cases := []struct {
+		name       string
+		statusCode int
+		header     http.Header
+		length     int64
+		wantLength int64
+		wantOK     bool
+	}{
+		{
+			name:       "no content reports no body length",
+			statusCode: http.StatusNoContent,
+			header:     http.Header{"Content-Length": {"12"}},
+			length:     12,
+			wantLength: 0,
+		},
+		{
+			name:       "parses the header value",
+			statusCode: http.StatusNotModified,
+			header:     http.Header{"Content-Length": {"12"}},
+			length:     -1,
+			wantLength: 12,
+			wantOK:     true,
+		},
+		{
+			name:       "parses the maximum int64 header value",
+			statusCode: http.StatusNotModified,
+			header:     http.Header{"Content-Length": {"9223372036854775807"}},
+			length:     -1,
+			wantLength: 9223372036854775807,
+			wantOK:     true,
+		},
+		{
+			name:       "rejects a malformed header value",
+			statusCode: http.StatusNotModified,
+			header:     http.Header{"Content-Length": {"abc"}},
+			length:     -1,
+			wantLength: 0,
+		},
+		{
+			name:       "rejects an overflowing header value",
+			statusCode: http.StatusNotModified,
+			header:     http.Header{"Content-Length": {"9223372036854775808"}},
+			length:     -1,
+			wantLength: 0,
+		},
+		{
+			name:       "rejects a negative header value",
+			statusCode: http.StatusNotModified,
+			header:     http.Header{"Content-Length": {"-1"}},
+			length:     -1,
+			wantLength: 0,
+		},
+		{
+			name:       "accepts a zero header value",
+			statusCode: http.StatusNotModified,
+			header:     http.Header{"Content-Length": {"0"}},
+			length:     -1,
+			wantLength: 0,
+			wantOK:     true,
+		},
+		{
+			name:       "trims whitespace in the header value",
+			statusCode: http.StatusNotModified,
+			header:     http.Header{"Content-Length": {" 12 "}},
+			length:     -1,
+			wantLength: 12,
+			wantOK:     true,
+		},
+		{
+			name:       "falls back to the response content length",
+			statusCode: http.StatusNotModified,
+			header:     http.Header{},
+			length:     12,
+			wantLength: 12,
+			wantOK:     true,
+		},
+		{
+			name:       "accepts zero response content length",
+			statusCode: http.StatusNotModified,
+			header:     http.Header{},
+			length:     0,
+			wantLength: 0,
+			wantOK:     true,
+		},
+		{
+			name:       "unknown response content length without a header",
+			statusCode: http.StatusNotModified,
+			header:     http.Header{},
+			length:     -1,
+			wantLength: 0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			response := &http.Response{StatusCode: tc.statusCode, Header: tc.header, ContentLength: tc.length}
+			gotLength, gotOK := noBodyContentLength(response)
+			if gotLength != tc.wantLength || gotOK != tc.wantOK {
+				t.Errorf("noBodyContentLength = (%d, %v), want (%d, %v)",
+					gotLength, gotOK, tc.wantLength, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestWriteResponseHeadersOrdersOmitsHopByHopAndPropagatesWriteFailures(t *testing.T) {
+	headers := http.Header{
+		"Z-Beta":            {"first", "second"},
+		"A-Alpha":           {"1"},
+		"M-Middle":          {"2"},
+		"Connection":        {"close"},
+		"Keep-Alive":        {"timeout=5"},
+		"Proxy-Connection":  {"keep-alive"},
+		"Trailer":           {"X-Trailer"},
+		"Transfer-Encoding": {"chunked"},
+		"Upgrade":           {"h2c"},
+	}
+	const want = "A-Alpha: 1\r\nM-Middle: 2\r\nZ-Beta: first\r\nZ-Beta: second\r\n"
+	for range 20 {
+		var out bytes.Buffer
+		if err := writeResponseHeaders(&out, headers, false); err != nil {
+			t.Fatalf("writeResponseHeaders: %v", err)
+		}
+		if out.String() != want {
+			t.Fatalf("writeResponseHeaders = %q, want %q", out.String(), want)
+		}
+	}
+
+	contentLengthHeaders := http.Header{"Content-Length": {"12"}, "X-Test": {"yes"}}
+	for _, tc := range []struct {
+		name              string
+		omitContentLength bool
+		want              string
+	}{
+		{name: "keeps content length", omitContentLength: false, want: "Content-Length: 12\r\nX-Test: yes\r\n"},
+		{name: "omits content length", omitContentLength: true, want: "X-Test: yes\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			if err := writeResponseHeaders(&out, contentLengthHeaders, tc.omitContentLength); err != nil {
+				t.Fatalf("writeResponseHeaders: %v", err)
+			}
+			if out.String() != tc.want {
+				t.Errorf("writeResponseHeaders = %q, want %q", out.String(), tc.want)
+			}
+		})
+	}
+
+	writeFailure := errors.New("header write failed")
+	writer := &failOnceWriter{failAt: 1, err: writeFailure}
+	err := writeResponseHeaders(writer, http.Header{"A": {"1"}, "B": {"2"}}, false)
+	if !errors.Is(err, writeFailure) {
+		t.Errorf("writeResponseHeaders error = %v, want %v", err, writeFailure)
+	}
+}
+
+func TestWriteResponseStringAndBytesErrorSemantics(t *testing.T) {
+	writeFailure := errors.New("writer failure")
+	operations := []struct {
+		name  string
+		write func(io.Writer) error
+	}{
+		{name: "string", write: func(w io.Writer) error { return writeResponseString(w, "payload") }},
+		{name: "bytes", write: func(w io.Writer) error { return writeResponseBytes(w, []byte("payload")) }},
+	}
+	for _, operation := range operations {
+		t.Run(operation.name, func(t *testing.T) {
+			if err := operation.write(&failOnceWriter{failAt: 1, err: writeFailure}); !errors.Is(err, writeFailure) {
+				t.Errorf("write with erroring writer = %v, want %v", err, writeFailure)
+			}
+			if err := operation.write(fullErrorWriter{err: writeFailure}); !errors.Is(err, writeFailure) {
+				t.Errorf("write with full-count erroring writer = %v, want %v", err, writeFailure)
+			}
+			if err := operation.write(shortWriter{}); !errors.Is(err, io.ErrShortWrite) {
+				t.Errorf("write with short writer = %v, want %v", err, io.ErrShortWrite)
+			}
+			var out bytes.Buffer
+			if err := operation.write(&out); err != nil {
+				t.Fatalf("write to buffer: %v", err)
+			}
+			if out.String() != "payload" {
+				t.Errorf("written = %q, want payload", out.String())
+			}
+		})
+	}
+}
+
+type failOnceWriter struct {
+	failAt int
+	err    error
+	calls  int
+	buf    bytes.Buffer
+}
+
+func (w *failOnceWriter) Write(p []byte) (int, error) {
+	w.calls++
+	if w.calls == w.failAt {
+		return 0, w.err
+	}
+	return w.buf.Write(p)
+}
+
+type fullErrorWriter struct{ err error }
+
+func (w fullErrorWriter) Write(p []byte) (int, error) { return len(p), w.err }
+
+type shortWriter struct{}
+
+func (shortWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	return len(p) - 1, nil
+}
+
+type recordingWriter struct {
+	writes []int
+	buf    bytes.Buffer
+}
+
+func (w *recordingWriter) Write(p []byte) (int, error) {
+	w.writes = append(w.writes, len(p))
+	return w.buf.Write(p)
+}
+
+type zeroReadThenReader struct {
+	rest  io.Reader
+	first bool
+}
+
+func (r *zeroReadThenReader) Read(p []byte) (int, error) {
+	if !r.first {
+		r.first = true
+		return 0, nil
+	}
+	return r.rest.Read(p)
+}
+
+type dataThenErrorReader struct {
+	data string
+	err  error
+}
+
+func (r *dataThenErrorReader) Read(p []byte) (int, error) {
+	if r.data == "" {
+		return 0, r.err
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+func TestWriteIncludedResponsePropagatesWriteFailures(t *testing.T) {
+	writeFailure := errors.New("response write failed")
+	cases := []struct {
+		name     string
+		response *http.Response
+		failAt   int
+	}{
+		{
+			name: "status line",
+			response: &http.Response{
+				StatusCode:    http.StatusOK,
+				Status:        "200 OK",
+				Header:        http.Header{},
+				ContentLength: 4,
+				Body:          io.NopCloser(strings.NewReader("body")),
+			},
+			failAt: 1,
+		},
+		{
+			name: "headers",
+			response: &http.Response{
+				StatusCode:    http.StatusOK,
+				Status:        "200 OK",
+				Header:        http.Header{"X-Test": {"yes"}},
+				ContentLength: 4,
+				Body:          io.NopCloser(strings.NewReader("body")),
+			},
+			failAt: 2,
+		},
+		{
+			name: "no-body content length",
+			response: &http.Response{
+				StatusCode: http.StatusNotModified,
+				Status:     "304 Not Modified",
+				Header:     http.Header{"Content-Length": {"12"}},
+				Body:       io.NopCloser(strings.NewReader("")),
+			},
+			failAt: 2,
+		},
+		{
+			name: "content length",
+			response: &http.Response{
+				StatusCode:    http.StatusOK,
+				Status:        "200 OK",
+				Header:        http.Header{},
+				ContentLength: 4,
+				Body:          io.NopCloser(strings.NewReader("body")),
+			},
+			failAt: 2,
+		},
+		{
+			name: "chunked transfer encoding",
+			response: &http.Response{
+				StatusCode:    http.StatusOK,
+				Status:        "200 OK",
+				Header:        http.Header{},
+				ContentLength: -1,
+				Body:          io.NopCloser(strings.NewReader("body")),
+			},
+			failAt: 2,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			writer := &failOnceWriter{failAt: tc.failAt, err: writeFailure}
+			err := writeIncludedResponse(writer, http.MethodGet, tc.response)
+			if !errors.Is(err, writeFailure) {
+				t.Errorf("writeIncludedResponse error = %v, want %v", err, writeFailure)
+			}
+		})
+	}
+}
+
+func TestWriteIncludedResponseZeroContentLengthAndNoBodyNormalization(t *testing.T) {
+	var zero bytes.Buffer
+	response := &http.Response{
+		StatusCode:    http.StatusOK,
+		Status:        "200 OK",
+		Header:        http.Header{},
+		ContentLength: 0,
+		Body:          io.NopCloser(strings.NewReader("")),
+	}
+	if err := writeIncludedResponse(&zero, http.MethodGet, response); err != nil {
+		t.Fatalf("writeIncludedResponse zero length: %v", err)
+	}
+	if want := "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"; zero.String() != want {
+		t.Errorf("zero-length included response = %q, want %q", zero.String(), want)
+	}
+
+	var normalized bytes.Buffer
+	response = &http.Response{
+		StatusCode: http.StatusNotModified,
+		Status:     "304 Not Modified",
+		Header:     http.Header{"Content-Length": {"0012"}},
+		Body:       io.NopCloser(strings.NewReader("")),
+	}
+	if err := writeIncludedResponse(&normalized, http.MethodGet, response); err != nil {
+		t.Fatalf("writeIncludedResponse no-body normalization: %v", err)
+	}
+	if want := "HTTP/1.1 304 Not Modified\r\nContent-Length: 12\r\n\r\n"; normalized.String() != want {
+		t.Errorf("normalized no-body response = %q, want %q", normalized.String(), want)
+	}
+}
+
+func TestCopyChunkedResponseBodyFramesAndBufferSize(t *testing.T) {
+	body := strings.Repeat("a", 40000)
+	var framed bytes.Buffer
+	if err := copyChunkedResponseBody(&framed, strings.NewReader(body)); err != nil {
+		t.Fatalf("copyChunkedResponseBody: %v", err)
+	}
+	want := "8000\r\n" + body[:32768] + "\r\n1c40\r\n" + body[32768:] + "\r\n0\r\n\r\n"
+	if framed.String() != want {
+		t.Errorf("chunked framing = %d bytes, want %d bytes with a 32KiB first chunk",
+			framed.Len(), len(want))
+	}
+
+	var oneByte bytes.Buffer
+	if err := copyChunkedResponseBody(&oneByte, strings.NewReader("x")); err != nil {
+		t.Fatalf("copyChunkedResponseBody one byte: %v", err)
+	}
+	if got, want := oneByte.String(), "1\r\nx\r\n0\r\n\r\n"; got != want {
+		t.Errorf("one-byte chunked output = %q, want %q", got, want)
+	}
+
+	var zeroRead bytes.Buffer
+	if err := copyChunkedResponseBody(&zeroRead, &zeroReadThenReader{rest: strings.NewReader("ab")}); err != nil {
+		t.Fatalf("copyChunkedResponseBody zero read: %v", err)
+	}
+	if got, want := zeroRead.String(), "2\r\nab\r\n0\r\n\r\n"; got != want {
+		t.Errorf("zero-read chunked output = %q, want %q", got, want)
+	}
+
+	writeFailure := errors.New("chunk write failed")
+	for _, failAt := range []int{1, 2, 3} {
+		writer := &failOnceWriter{failAt: failAt, err: writeFailure}
+		err := copyChunkedResponseBody(writer, strings.NewReader("hello"))
+		if !errors.Is(err, writeFailure) {
+			t.Errorf("copyChunkedResponseBody failing write %d = %v, want %v", failAt, err, writeFailure)
+		}
+	}
+
+	readFailure := errors.New("chunk source failed")
+	var partial bytes.Buffer
+	err := copyChunkedResponseBody(&partial, &dataThenErrorReader{data: "hi", err: readFailure})
+	if !errors.Is(err, readFailure) {
+		t.Errorf("copyChunkedResponseBody read failure = %v, want %v", err, readFailure)
+	}
+}
+
+func TestCopyResponseBodyBufferSizeReadsAndErrorPaths(t *testing.T) {
+	body := strings.Repeat("a", 40000)
+	largeWriter := &recordingWriter{}
+	if err := copyResponseBody(largeWriter, strings.NewReader(body)); err != nil {
+		t.Fatalf("copyResponseBody large: %v", err)
+	}
+	if !slices.Equal(largeWriter.writes, []int{32768, 7232}) {
+		t.Errorf("copyResponseBody writes = %v, want [32768 7232]", largeWriter.writes)
+	}
+	if largeWriter.buf.String() != body {
+		t.Errorf("copyResponseBody copied %d bytes, want %d", largeWriter.buf.Len(), len(body))
+	}
+
+	var oneByte bytes.Buffer
+	if err := copyResponseBody(&oneByte, strings.NewReader("x")); err != nil {
+		t.Fatalf("copyResponseBody one byte: %v", err)
+	}
+	if oneByte.String() != "x" {
+		t.Errorf("one-byte copy = %q, want x", oneByte.String())
+	}
+
+	zeroReadWriter := &recordingWriter{}
+	if err := copyResponseBody(zeroReadWriter, &zeroReadThenReader{rest: strings.NewReader("ab")}); err != nil {
+		t.Fatalf("copyResponseBody zero read: %v", err)
+	}
+	if zeroReadWriter.buf.String() != "ab" || !slices.Equal(zeroReadWriter.writes, []int{2}) {
+		t.Errorf("zero-read copy writes = %v content = %q, want [2] ab",
+			zeroReadWriter.writes, zeroReadWriter.buf.String())
+	}
+
+	writeFailure := errors.New("copy write failed")
+	if err := copyResponseBody(
+		fullErrorWriter{err: writeFailure},
+		strings.NewReader("data"),
+	); !errors.Is(
+		err,
+		writeFailure,
+	) {
+		t.Errorf("copyResponseBody write error = %v, want %v", err, writeFailure)
+	}
+	if err := copyResponseBody(shortWriter{}, strings.NewReader("data")); !errors.Is(err, io.ErrShortWrite) {
+		t.Errorf("copyResponseBody short write = %v, want %v", err, io.ErrShortWrite)
+	}
+
+	readFailure := errors.New("copy source failed")
+	var partial bytes.Buffer
+	err := copyResponseBody(&partial, &dataThenErrorReader{data: "hi", err: readFailure})
+	if !errors.Is(err, readFailure) {
+		t.Errorf("copyResponseBody read failure = %v, want %v", err, readFailure)
+	}
+}
+
+func TestValidTokenCharAndHeaderValueBoundaries(t *testing.T) {
+	for _, value := range []string{
+		"GET", "a", "z", "A", "Z", "0", "9", "!#$%&'*+-.^_`|~",
+	} {
+		if !validToken(value) {
+			t.Errorf("validToken(%q) = false, want true", value)
+		}
+	}
+	for _, value := range []string{"", "GET POST", "{", "[", ":", "/", "\x7f"} {
+		if validToken(value) {
+			t.Errorf("validToken(%q) = true, want false", value)
+		}
+	}
+
+	charCases := []struct {
+		char byte
+		want bool
+	}{
+		{'a', true},
+		{'z', true},
+		{'{', false},
+		{'A', true},
+		{'Z', true},
+		{'[', false},
+		{'0', true},
+		{'9', true},
+		{':', false},
+		{'/', false},
+		{'!', true},
+		{'~', true},
+		{' ', false},
+		{0x7f, false},
+	}
+	for _, tc := range charCases {
+		if got := isTokenChar(tc.char); got != tc.want {
+			t.Errorf("isTokenChar(%q) = %v, want %v", tc.char, got, tc.want)
+		}
+	}
+
+	headerValueCases := []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{name: "empty", value: "", want: true},
+		{name: "tab", value: "a\tb", want: true},
+		{name: "only tab", value: "\t", want: true},
+		{name: "space", value: " ", want: true},
+		{name: "nul", value: "a\x00b", want: false},
+		{name: "unit separator", value: "\x1f", want: false},
+		{name: "space boundary", value: "\x20", want: true},
+		{name: "delete", value: "\x7f", want: false},
+		{name: "tilde", value: "~", want: true},
+		{name: "high byte", value: "\x80", want: true},
+		{name: "tab then control", value: "\t\x1f", want: false},
+	}
+	for _, tc := range headerValueCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := validHeaderValue(tc.value); got != tc.want {
+				t.Errorf("validHeaderValue(%q) = %v, want %v", tc.value, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildRequestHeadersTrimsValuesAndRejectsMalformed(t *testing.T) {
+	headers, err := buildRequestHeaders(headerValueList{
+		"X-Trim: \t padded \t ",
+		"X-Dup: one",
+		"X-Dup: two",
+	})
+	if err != nil {
+		t.Fatalf("buildRequestHeaders: %v", err)
+	}
+	if got := headers.Get("X-Trim"); got != "padded" {
+		t.Errorf("X-Trim = %q, want %q", got, "padded")
+	}
+	if got, want := headers.Values("X-Dup"), []string{"one", "two"}; !slices.Equal(got, want) {
+		t.Errorf("X-Dup = %q, want %q", got, want)
+	}
+
+	for _, raw := range []string{"NoColon", "Bad Name: value", "X-Test: bad\r\nvalue", ": value"} {
+		if _, err := buildRequestHeaders(headerValueList{raw}); !errors.Is(err, errInvalidRequest) {
+			t.Errorf("buildRequestHeaders(%q) error = %v, want %v", raw, err, errInvalidRequest)
+		}
+	}
+}
+
+func TestNewGuestRequestRejectsInvalidRequests(t *testing.T) {
+	ctx := context.Background()
+	headers := http.Header{"X-Test": {"hello"}}
+	cases := []struct {
+		name   string
+		method string
+		target string
+	}{
+		{name: "empty method", method: "", target: "http://example.test/"},
+		{name: "invalid method token", method: "GET POST", target: "http://example.test/"},
+		{name: "malformed url", method: http.MethodGet, target: "http://[::1"},
+		{name: "unsupported scheme", method: http.MethodGet, target: "ftp://example.test/"},
+		{name: "missing host", method: http.MethodGet, target: "http:///path"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			request, err := newGuestRequest(ctx, tc.method, tc.target, headers, nil)
+			if err == nil || !errors.Is(err, errInvalidRequest) {
+				t.Errorf("newGuestRequest error = %v, want %v", err, errInvalidRequest)
+			}
+			if request != nil {
+				t.Errorf("newGuestRequest request = %v, want nil", request)
+			}
+		})
+	}
+
+	request, err := newGuestRequest(
+		ctx,
+		http.MethodPost,
+		"HTTP://example.test/path",
+		headers,
+		strings.NewReader("body"),
+	)
+	if err != nil {
+		t.Fatalf("newGuestRequest valid: %v", err)
+	}
+	if request.Method != http.MethodPost {
+		t.Errorf("method = %q, want %q", request.Method, http.MethodPost)
+	}
+	if request.URL.Host != "example.test" {
+		t.Errorf("host = %q, want example.test", request.URL.Host)
+	}
+	if got := request.Header.Get("X-Test"); got != "hello" {
+		t.Errorf("X-Test = %q, want hello", got)
+	}
+}
+
+type testNetError struct{ timeout bool }
+
+func (e testNetError) Error() string   { return "net error" }
+func (e testNetError) Timeout() bool   { return e.timeout }
+func (e testNetError) Temporary() bool { return false }
+
+type nonTimeoutError struct{ err error }
+
+func (e nonTimeoutError) Error() string   { return "wrapper: " + e.err.Error() }
+func (e nonTimeoutError) Timeout() bool   { return false }
+func (e nonTimeoutError) Temporary() bool { return false }
+func (e nonTimeoutError) Unwrap() error   { return e.err }
+
+func TestRequestContextTimeoutBoundary(t *testing.T) {
+	ctx, cancel := requestContext(0)
+	cancel()
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		t.Error("requestContext(0) has a deadline, want none")
+	}
+
+	ctx, cancel = requestContext(time.Nanosecond)
+	defer cancel()
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		t.Error("requestContext(1ns) has no deadline, want one")
+	}
+}
+
+func TestIsTimeoutErrorAndIsConnectError(t *testing.T) {
+	timeoutCases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{name: "bare deadline exceeded", err: context.DeadlineExceeded, want: true},
+		{name: "wrapped deadline exceeded", err: fmt.Errorf("wrap: %w", context.DeadlineExceeded), want: true},
+		{
+			name: "deadline exceeded behind a non-timeout wrapper",
+			err:  nonTimeoutError{err: context.DeadlineExceeded},
+			want: true,
+		},
+		{name: "timeout net error", err: testNetError{timeout: true}, want: true},
+		{name: "non-timeout net error", err: testNetError{timeout: false}, want: false},
+		{name: "plain error", err: errors.New("plain"), want: false},
+	}
+	for _, tc := range timeoutCases {
+		t.Run("timeout/"+tc.name, func(t *testing.T) {
+			if got := isTimeoutError(tc.err); got != tc.want {
+				t.Errorf("isTimeoutError(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+
+	connectCases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{name: "bare connection refused", err: syscall.ECONNREFUSED, want: true},
+		{name: "wrapped connection refused", err: fmt.Errorf("wrap: %w", syscall.ECONNREFUSED), want: true},
+		{name: "dns error", err: &net.DNSError{Err: "no such host"}, want: true},
+		{name: "wrapped dns error", err: fmt.Errorf("wrap: %w", &net.DNSError{Err: "no such host"}), want: true},
+		{name: "dial op error", err: &net.OpError{Op: "dial", Err: errors.New("dial failure")}, want: true},
+		{
+			name: "remote op error",
+			err:  &net.OpError{Op: "remote error", Err: errors.New("remote failure")},
+			want: true,
+		},
+		{name: "read op error", err: &net.OpError{Op: "read", Err: errors.New("read failure")}, want: false},
+		{name: "tls record header error", err: tls.RecordHeaderError{Msg: "bad record"}, want: true},
+		{
+			name: "tls certificate verification error",
+			err:  &tls.CertificateVerificationError{Err: errors.New("bad certificate")},
+			want: true,
+		},
+		{name: "plain error", err: errors.New("plain"), want: false},
+	}
+	for _, tc := range connectCases {
+		t.Run("connect/"+tc.name, func(t *testing.T) {
+			if got := isConnectError(tc.err); got != tc.want {
+				t.Errorf("isConnectError(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
 }

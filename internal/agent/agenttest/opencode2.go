@@ -11,10 +11,7 @@ import (
 // IsOpencode2DaemonHealthRequest reports whether req is exactly opencode2's
 // daemon health request.
 func IsOpencode2DaemonHealthRequest(req guest.HTTPRequest) bool {
-	a, ok := agent.Lookup("opencode2")
-	if !ok {
-		return false
-	}
+	a, _ := agent.Lookup("opencode2")
 	provider, ok := agent.AsDaemonProvider(a)
 	if !ok {
 		return false

@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,13 +57,7 @@ func runHTTP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return invalidHTTPRequest(stderr)
 	}
 	target := flags.Arg(0)
-	if err = validateRequestURL(target); err != nil {
-		return invalidHTTPRequest(stderr)
-	}
 	if *timeout < 0 {
-		return invalidHTTPRequest(stderr)
-	}
-	if !validToken(*method) {
 		return invalidHTTPRequest(stderr)
 	}
 
@@ -92,7 +85,7 @@ func runHTTP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	defer func() { _ = response.Body.Close() }()
 
-	if *failOnStatus && (response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices) {
+	if *failOnStatus && isFailedStatus(response.StatusCode) {
 		_, _ = fmt.Fprintf(stderr, "HTTP status %d\n", response.StatusCode)
 		return exitHTTPStatus
 	}
@@ -111,7 +104,8 @@ func writeHTTPResponse(destination io.Writer, method string, include bool, respo
 
 func writeIncludedResponse(destination io.Writer, method string, response *http.Response) error {
 	hasBody := responseHasBody(method, response.StatusCode)
-	noBodyLength, emitNoBodyLength := int64(0), false
+	var noBodyLength int64
+	var emitNoBodyLength bool
 	if !hasBody {
 		noBodyLength, emitNoBodyLength = noBodyContentLength(response)
 	}
@@ -148,6 +142,10 @@ func writeIncludedResponse(destination io.Writer, method string, response *http.
 		return err
 	}
 	return copyChunkedResponseBody(destination, response.Body)
+}
+
+func isFailedStatus(statusCode int) bool {
+	return statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices
 }
 
 func responseStatusText(response *http.Response) string {
@@ -187,7 +185,7 @@ func noBodyContentLength(response *http.Response) (int64, bool) {
 }
 
 func writeResponseHeaders(destination io.Writer, headers http.Header, omitContentLength bool) error {
-	names := make([]string, 0, len(headers))
+	var names []string
 	for name := range headers {
 		if isHopByHopResponseHeader(name) {
 			continue
@@ -329,22 +327,6 @@ func validHeaderValue(value string) bool {
 	return true
 }
 
-func validateRequestURL(rawURL string) error {
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return errInvalidRequest
-	}
-	switch strings.ToLower(parsed.Scheme) {
-	case "http", "https":
-	default:
-		return errInvalidRequest
-	}
-	if parsed.Host == "" {
-		return errInvalidRequest
-	}
-	return nil
-}
-
 func requestContext(timeout time.Duration) (context.Context, context.CancelFunc) {
 	if timeout <= 0 {
 		return context.Background(), func() {}
@@ -358,9 +340,20 @@ func newGuestRequest(
 	headers http.Header,
 	body io.Reader,
 ) (*http.Request, error) {
+	if method == "" {
+		return nil, errInvalidRequest
+	}
 	request, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
-		return nil, err
+		return nil, errInvalidRequest
+	}
+	switch strings.ToLower(request.URL.Scheme) {
+	case "http", "https":
+	default:
+		return nil, errInvalidRequest
+	}
+	if request.URL.Host == "" {
+		return nil, errInvalidRequest
 	}
 	for name, values := range headers {
 		for _, value := range values {
