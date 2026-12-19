@@ -49,12 +49,17 @@ var (
 	}
 
 	// execNotModeled names msbSdk.ExecConfig fields the launcher deliberately
-	// drops. Empty today: every exported field is projected.
-	execNotModeled = map[string]string{}
+	// drops.
+	execNotModeled = map[string]string{
+		"StdinBytes": "the launcher streams stdin through a pipe rather than supplying fixed bytes",
+		"Rlimits":    "the launcher sets no per-command resource limits",
+	}
 
 	// attachNotModeled names msbSdk.AttachConfig fields the launcher
-	// deliberately drops. Empty today.
-	attachNotModeled = map[string]string{}
+	// deliberately drops.
+	attachNotModeled = map[string]string{
+		"Rlimits": "the launcher sets no per-attach resource limits",
+	}
 
 	// logNotModeled names msbSdk.LogOptions fields the launcher deliberately
 	// drops. Empty today.
@@ -149,15 +154,20 @@ var (
 	logEntryNotModeled = map[string]string{}
 
 	// fsEntryProjected names every field of msbSdk.FsEntry the launcher
-	// projects onto FsEntry; fsEntryNotModeled is empty because every field is
-	// projected.
+	// projects onto FsEntry; fsEntryNotModeled names the metadata fields the
+	// launcher's entry model does not carry.
 	fsEntryProjected = map[string]struct{}{
 		"Path": {},
 		"Kind": {},
 		"Size": {},
 		"Mode": {},
 	}
-	fsEntryNotModeled = map[string]string{}
+	fsEntryNotModeled = map[string]string{
+		"AccessTime": "the launcher lists entries without access timestamps",
+		"GID":        "the launcher lists entries without owner group IDs",
+		"ModTime":    "the launcher lists entries without modification timestamps",
+		"UID":        "the launcher lists entries without owner user IDs",
+	}
 
 	// sandboxConfigProjected names every field of msbSdk.SandboxConfig the
 	// adapter sets through a creation option.
@@ -185,32 +195,36 @@ var (
 	// sandboxConfigNotModeled names msbSdk.SandboxConfig fields the launcher
 	// deliberately drops at creation. The reason is the contract: a field that
 	// later becomes a launcher input is removed from here and added above.
+	//nolint:gosec // G101: SDK field names, not credentials
 	sandboxConfigNotModeled = map[string]string{
-		"Name":               "the launcher names the sandbox itself",
-		"ImageFstype":        "the launcher uses OCI images, not raw disk images",
-		"ImageBind":          "the launcher uses OCI images, not bind rootfs",
-		"OCIUpperSizeMiB":    "deprecated SDK field; the launcher sets RootDisk",
-		"CPUPlacement":       "host placement policy is left to the runtime default",
-		"PlacementProfile":   "host placement profile is left to the runtime default",
-		"THP":                "transparent huge-page policy is left to the runtime default",
-		"Shell":              "the guest shell comes from the image",
-		"SecurityProfile":    "the in-guest security profile is left to the runtime default",
-		"DeploymentProfile":  "the deployment profile is left to the runtime default",
-		"Hostname":           "hostname is left to the runtime",
-		"User":               "the guest user is set by the image and attach/exec requests",
-		"Replace":            "a taken name fails closed; the launcher never replaces on create",
-		"ReplaceWithTimeout": "only meaningful with Replace, which the launcher does not set",
-		"Ephemeral":          "the launcher manages the sandbox lifecycle explicitly",
-		"Entrypoint":         "the image entrypoint is used",
-		"Cmd":                "the image cmd is used",
-		"Init":               "PID 1 init is left to the runtime default",
-		"LogLevel":           "log level is left to the runtime default",
-		"QuietLogs":          "quiet-logs is left to the runtime default",
-		"Scripts":            "startup hooks come from the image",
-		"PullPolicy":         "image pulling is driven by the launcher's image stage",
-		"RegistryAuth":       "registry credentials are not passed by the launcher",
-		"RegistryInsecure":   "plain-HTTP pulls are not used by the launcher",
-		"RegistryCACerts":    "registry CA certificates are not passed by the launcher",
+		"Name":                  "the launcher names the sandbox itself",
+		"ImageFstype":           "the launcher uses OCI images, not raw disk images",
+		"ImageBind":             "the launcher uses OCI images, not bind rootfs",
+		"OCIUpperSizeMiB":       "deprecated SDK field; the launcher sets RootDisk",
+		"CPUPlacement":          "host placement policy is left to the runtime default",
+		"PlacementProfile":      "host placement profile is left to the runtime default",
+		"THP":                   "transparent huge-page policy is left to the runtime default",
+		"Shell":                 "the guest shell comes from the image",
+		"SecurityProfile":       "the in-guest security profile is left to the runtime default",
+		"DeploymentProfile":     "the deployment profile is left to the runtime default",
+		"Hostname":              "hostname is left to the runtime",
+		"User":                  "the guest user is set by the image and attach/exec requests",
+		"Replace":               "a taken name fails closed; the launcher never replaces on create",
+		"ReplaceWithTimeout":    "only meaningful with Replace, which the launcher does not set",
+		"Ephemeral":             "the launcher manages the sandbox lifecycle explicitly",
+		"Entrypoint":            "the image entrypoint is used",
+		"Cmd":                   "the image cmd is used",
+		"Init":                  "PID 1 init is left to the runtime default",
+		"LogLevel":              "log level is left to the runtime default",
+		"QuietLogs":             "quiet-logs is left to the runtime default",
+		"Scripts":               "startup hooks come from the image",
+		"MetricsSampleInterval": "metrics sampling is left to the runtime default",
+		"DisableMetricsSample":  "metrics sampling is left to the runtime default",
+		"Rlimits":               "the launcher sets no sandbox-wide resource limits",
+		"PullPolicy":            "image pulling is driven by the launcher's image stage",
+		"RegistryAuth":          "registry credentials are not passed by the launcher",
+		"RegistryInsecure":      "plain-HTTP pulls are not used by the launcher",
+		"RegistryCACerts":       "registry CA certificates are not passed by the launcher",
 		"RegistryCACertPaths": "registry CA certificate paths are not passed by the " +
 			"launcher",
 		"Ports":             "the launcher publishes ports through explicit PortBindings",
@@ -219,6 +233,7 @@ var (
 		"Patches":           "rootfs patches are not used by the launcher",
 		"ociUpperSizeSet":   "unexported: set internally when a root disk size is provided",
 		"registryAnonymous": "unexported: set internally by registry-auth options",
+		"secretDefaults":    "unexported: built from each secret's per-secret passthrough settings",
 	}
 
 	// volumeConfigProjected names every field of msbSdk.VolumeConfig the
