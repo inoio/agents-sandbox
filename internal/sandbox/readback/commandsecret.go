@@ -30,9 +30,10 @@ func takesSecretValue(element any) bool {
 // credential, by the same rule as an args list (commandLeaks). The string is
 // read as a shell reads it, continued lines joined.
 func commandStringLeaksValue(value string) bool {
-	// Every rule needs a flag, and a flag carries its '-' in the text as written.
+	// Every rule needs a flag or a user:password@host pair, which carry their
+	// '-' or '@' in the text as written.
 	// gomutants:disable-next-line EXPRESSION_REMOVE,BRANCH_IF reason="only skips work the command scan would do for nothing"
-	if !strings.Contains(value, "-") {
+	if !strings.ContainsAny(value, "-@") {
 		return false
 	}
 	return commandTextLeaks(joinContinuedLines(value), quotedCommandDepth)
@@ -88,11 +89,30 @@ func backgroundedCommandsLeak(text string) bool {
 // naming where a secret lives (--token-file, --password-stdin) passes none.
 func commandLeaks(words []shellWord) bool {
 	for index, word := range words {
-		if flagWordLeaks(word, words[index+1:]) {
+		if flagWordLeaks(word, words[index+1:]) || userinfoWordLeaks(word) {
 			return true
 		}
 	}
 	return curlCommandLeaks(words)
+}
+
+// userinfoWordLeaks reports whether a word holds a user:password@host pair
+// whose password is literal. A bare $NAME the shell does not expand
+// (single-quoted, escaped, or in an args list) is masked first, so "$s3cr3t"
+// there is no variable reference; a ${NAME} placeholder stays, since the
+// launcher substitutes it.
+func userinfoWordLeaks(word shellWord) bool {
+	// gomutants:disable-next-line BRANCH_IF reason="only skips work the pattern would do for nothing; it requires the '@'"
+	if !strings.Contains(word.value, "@") {
+		return false
+	}
+	masked := []byte(word.value)
+	for index, character := range masked {
+		if character == '$' && word.literal[index] && !strings.HasPrefix(word.value[index:], "${") {
+			masked[index] = '_'
+		}
+	}
+	return schemelessUserinfoLeaks(string(masked))
 }
 
 // flagWordLeaks reports whether one word is a secret-named or environment flag

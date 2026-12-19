@@ -54,8 +54,9 @@ func namesCurl(word string) bool {
 
 // basicAuthPairLeaks reports whether a user:password word carries a literal
 // password: any that is not empty and not a placeholder, nor one expansion the
-// shell replaces as a whole ($PASS, "${PASS}", $(pass show api)). A word without a colon names a user only. A password may look
-// like a flag or a path: after -u it is still the password.
+// shell replaces as a whole ($PASS, "${PASS}", $(pass show api)). A word
+// without a colon names a user only. A password may look like a flag or a
+// path: after -u it is still the password.
 func basicAuthPairLeaks(pair shellWord) bool {
 	colon := pairColon(pair)
 	if colon == -1 {
@@ -63,18 +64,13 @@ func basicAuthPairLeaks(pair shellWord) bool {
 	}
 	password := pair.value[colon+1:]
 	switch {
-	case password == "" || wholePlaceholder.MatchString(password) || documentationPlaceholder.MatchString(password):
+	case password == "" || exactPlaceholder.MatchString(password) || documentationPlaceholder.MatchString(password):
 		return false
 	case isWholeExpansion(pair.suffix(colon + 1)):
 		return false
 	}
 	return true
 }
-
-// wholePlaceholder matches a password that is one config placeholder, which the
-// launcher or the agent substitutes before the command runs: ${NAME},
-// {env:NAME}, or {file:path}.
-var wholePlaceholder = regexp.MustCompile(`^(?:\$\{[A-Za-z_][A-Za-z0-9_]*\}|\{(?:env|file):[^{}]+\})$`)
 
 // documentationPlaceholder matches a password that only stands for one in
 // documentation: <password>, ***, ..., xxx, or a Windows %VARIABLE%.
