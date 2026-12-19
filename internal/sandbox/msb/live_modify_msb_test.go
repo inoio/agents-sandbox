@@ -276,6 +276,7 @@ func TestRestartMountModifyPreservesSandboxAndRootDisk(t *testing.T) {
 	if got := liveMounts["/added"].Bind; got != addedDir {
 		t.Errorf("ConfigMounts /added bind = %q, want %q", got, addedDir)
 	}
+	assertMountRuntimeDefaults(t, liveMounts, "/data")
 
 	sb, err := freshHandle.Connect(ctx)
 	if err != nil {
@@ -319,6 +320,31 @@ func TestRestartMountModifyPreservesSandboxAndRootDisk(t *testing.T) {
 			homeSurvived.Success(),
 			homeSurvived.ExitCode(),
 			homeSurvived.Stderr(),
+		)
+	}
+}
+
+func assertMountRuntimeDefaults(t *testing.T, liveMounts map[string]MountConfig, target string) {
+	t.Helper()
+	mount, ok := liveMounts[target]
+	if !ok {
+		t.Errorf("ConfigMounts missing %s", target)
+		return
+	}
+	if mount.StatVirtualization != StatVirtualizationStrict {
+		t.Errorf(
+			"ConfigMounts %s stat virtualization = %q, want %q",
+			target,
+			mount.StatVirtualization,
+			StatVirtualizationStrict,
+		)
+	}
+	if mount.HostPermissions != HostPermissionsPrivate {
+		t.Errorf(
+			"ConfigMounts %s host permissions = %q, want %q",
+			target,
+			mount.HostPermissions,
+			HostPermissionsPrivate,
 		)
 	}
 }

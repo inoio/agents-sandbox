@@ -131,8 +131,10 @@ fixed `/workspace` because the launcher has no setting that changes it.
 **Mount apply.** `vm.applyLiveMounts` reads live mounts through `ConfigMounts()` and ignores the managed targets
 `/home/dev`, `/workspace`, and `/tmp`. Every other live mount must be a bind; a readback failure or non-bind extra
 mount follows the fallback rule. `ModifyOptions.Mounts` replaces desired bind targets that are missing or differ in
-source, readonly, or the launcher-expressible bind flags, and sorted `MountsRemove` removes extra live binds no longer
-desired. `Modify` uses `ModificationPolicyRestart` when the delta is non-empty: on a running VM it stops and starts the
+source, readonly, or the launcher-expressible bind flags; unset launcher defaults compare equal to the runtime's
+persisted concrete defaults (`stat_virtualization` `strict`, `host_permissions` `private`), while real differences such
+as `relaxed` or `mirror` still replace the mount. Sorted `MountsRemove` removes extra live binds no longer desired.
+`Modify` uses `ModificationPolicyRestart` when the delta is non-empty: on a running VM it stops and starts the
 same VM, and on a stopped VM it persists the mounts for the next start. An empty delta with a stale fingerprint skips
 `Modify` and still self-heals the fingerprint. After `Modify`, the launcher re-resolves the same VM identity and
 requires a fresh `ConfigMounts()` readback to leave no desired delta before writing `MountState`. The same VM keeps its

@@ -188,6 +188,24 @@ func isManagedMountTarget(target string) bool {
 	}
 }
 
+// normalizedStatVirtualization maps the unset default onto the concrete value
+// the runtime persists.
+func normalizedStatVirtualization(value msb.StatVirtualization) msb.StatVirtualization {
+	if value == msb.StatVirtualizationDefault {
+		return msb.StatVirtualizationStrict
+	}
+	return value
+}
+
+// normalizedHostPermissions maps the unset default onto the concrete value the
+// runtime persists.
+func normalizedHostPermissions(value msb.HostPermissions) msb.HostPermissions {
+	if value == msb.HostPermissionsDefault {
+		return msb.HostPermissionsPrivate
+	}
+	return value
+}
+
 // bindMountMatches reports whether a live bind mount already matches the desired
 // bind descriptor.
 func bindMountMatches(live, desired msb.MountConfig) bool {
@@ -197,8 +215,10 @@ func bindMountMatches(live, desired msb.MountConfig) bool {
 		live.Noexec == desired.Noexec &&
 		live.Nosuid == desired.Nosuid &&
 		live.Nodev == desired.Nodev &&
-		live.StatVirtualization == desired.StatVirtualization &&
-		live.HostPermissions == desired.HostPermissions &&
+		normalizedStatVirtualization(live.StatVirtualization) ==
+			normalizedStatVirtualization(desired.StatVirtualization) &&
+		normalizedHostPermissions(live.HostPermissions) ==
+			normalizedHostPermissions(desired.HostPermissions) &&
 		live.QuotaMiB == desired.QuotaMiB &&
 		mountOwnersEqual(live.Owner, desired.Owner)
 }

@@ -706,6 +706,15 @@ func TestPlanReconfigLiveModificationTiers(t *testing.T) {
 			wantModifyMounts: true,
 			wantLabels:       []string{changeLabelBindMounts},
 		},
+		{
+			name: "env with daemonless agent config",
+			flags: ChangeFlags{
+				Env: envDiff, AgentConfig: []string{agentConfigPath}, DaemonlessAgent: true,
+			},
+			wantModifyEnv:  true,
+			wantLabels:     []string{changeLabelEnv},
+			wantNewSession: []string{agentConfigPath},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := PlanReconfig(cfg, planImage(), options.RunOptions{}, tc.flags, "")
@@ -1831,6 +1840,58 @@ func TestResolveReconfigReportsADaemonlessAgentConfigChangeWithoutAsking(t *test
 				otherClients, ui.InfoCalls, ui.WarnCalls)
 		}
 	}
+}
+
+// TestResolveReconfigReportsDaemonlessEnvAndAgentConfigChanges pins that a
+// daemonless agent with both an env change and an agent-config change receives
+// the agent-config next-start notice alongside the env announcement.
+func TestResolveReconfigReportsDaemonlessEnvAndAgentConfigChanges(t *testing.T) {
+	plan := &Plan{
+		ModifyEnv:             true,
+		NewSessionAgentConfig: []string{agentConfigPath},
+		Changes:               []Change{{Label: changeLabelEnv, Details: []string{"values changed"}}},
+	}
+
+	t.Run("attached", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		ui.IsInteractiveResult = true
+
+		actions, err := ResolveReconfig(context.Background(), &ui, plan, 1, plan.Changes)
+		if err != nil {
+			t.Fatalf("ResolveReconfig: %v", err)
+		}
+		if actions != (ApplyActions{ModifyEnv: true}) {
+			t.Errorf("actions = %+v, want %+v", actions, ApplyActions{ModifyEnv: true})
+		}
+		if len(ui.InfoCalls) != 2 {
+			t.Fatalf("info = %q, want two lines (env and agent config)", ui.InfoCalls)
+		}
+		if !strings.Contains(ui.InfoCalls[0], "environment variables changed") {
+			t.Errorf("info[0] = %q, want the env change notice", ui.InfoCalls[0])
+		}
+		if !strings.Contains(ui.InfoCalls[1], agentConfigPath) ||
+			!strings.Contains(ui.InfoCalls[1], "next start") {
+			t.Errorf("info[1] = %q, want the agent-config next-start notice", ui.InfoCalls[1])
+		}
+	})
+
+	t.Run("alone", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+
+		actions, err := ResolveReconfig(context.Background(), &ui, plan, 0, plan.Changes)
+		if err != nil {
+			t.Fatalf("ResolveReconfig: %v", err)
+		}
+		if actions != (ApplyActions{ModifyEnv: true, FallbackRecreate: true}) {
+			t.Errorf("actions = %+v, want %+v", actions, ApplyActions{ModifyEnv: true, FallbackRecreate: true})
+		}
+		if len(ui.InfoCalls) != 1 || !strings.Contains(ui.InfoCalls[0], agentConfigPath) {
+			t.Errorf("info = %q, want one agent-config next-start line", ui.InfoCalls)
+		}
+		if warnings := strings.Join(ui.WarnCalls, "\n"); !strings.Contains(warnings, changeLabelEnv) {
+			t.Errorf("warnings = %q, want the env change warning", ui.WarnCalls)
+		}
+	})
 }
 
 func TestResolveReconfigReportsNothingWithoutChanges(t *testing.T) {

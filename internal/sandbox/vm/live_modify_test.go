@@ -166,7 +166,11 @@ func TestBuildMountModifyOptionsEmptyDelta(t *testing.T) {
 		"/home/dev":  msb.Mount.Named("home", msb.MountOptions{}),
 		"/workspace": msb.Mount.Bind("/repo", msb.MountOptions{}),
 		"/tmp":       msb.Mount.Tmpfs(msb.TmpfsOptions{}),
-		"/data":      msb.Mount.Bind("/host/data", msb.MountOptions{Readonly: true}),
+		"/data": msb.Mount.Bind("/host/data", msb.MountOptions{
+			Readonly:           true,
+			StatVirtualization: msb.StatVirtualizationStrict,
+			HostPermissions:    msb.HostPermissionsPrivate,
+		}),
 	}
 	desired := mounts.Mounts{"/data": {Source: "/host/data", Readonly: true}}
 
@@ -179,6 +183,120 @@ func TestBuildMountModifyOptionsEmptyDelta(t *testing.T) {
 	}
 	if len(got.Mounts) != 0 || len(got.MountsRemove) != 0 {
 		t.Errorf("options = %+v, want empty Mounts and MountsRemove", got)
+	}
+}
+
+func TestBindMountMatchesNormalizesRuntimeDefaults(t *testing.T) {
+	unset := msb.MountOptions{}
+	concrete := msb.MountOptions{
+		StatVirtualization: msb.StatVirtualizationStrict,
+		HostPermissions:    msb.HostPermissionsPrivate,
+	}
+	cases := []struct {
+		name    string
+		live    msb.MountConfig
+		desired msb.MountConfig
+		want    bool
+	}{
+		{
+			name:    "concrete runtime defaults match unset launcher defaults",
+			live:    msb.Mount.Bind("/host", concrete),
+			desired: msb.Mount.Bind("/host", unset),
+			want:    true,
+		},
+		{
+			name:    "unset live defaults match concrete desired defaults",
+			live:    msb.Mount.Bind("/host", unset),
+			desired: msb.Mount.Bind("/host", concrete),
+			want:    true,
+		},
+		{
+			name: "relaxed stat virtualization differs from default strict",
+			live: msb.Mount.Bind("/host", msb.MountOptions{
+				StatVirtualization: msb.StatVirtualizationRelaxed,
+				HostPermissions:    msb.HostPermissionsPrivate,
+			}),
+			desired: msb.Mount.Bind("/host", unset),
+			want:    false,
+		},
+		{
+			name: "mirror host permissions differ from default private",
+			live: msb.Mount.Bind("/host", msb.MountOptions{
+				StatVirtualization: msb.StatVirtualizationStrict,
+				HostPermissions:    msb.HostPermissionsMirror,
+			}),
+			desired: msb.Mount.Bind("/host", unset),
+			want:    false,
+		},
+		{
+			name:    "concrete defaults differ from relaxed desired stat virtualization",
+			live:    msb.Mount.Bind("/host", concrete),
+			desired: msb.Mount.Bind("/host", msb.MountOptions{StatVirtualization: msb.StatVirtualizationRelaxed}),
+			want:    false,
+		},
+		{
+			name:    "concrete defaults differ from mirror desired host permissions",
+			live:    msb.Mount.Bind("/host", concrete),
+			desired: msb.Mount.Bind("/host", msb.MountOptions{HostPermissions: msb.HostPermissionsMirror}),
+			want:    false,
+		},
+		{
+			name:    "readonly differs",
+			live:    msb.Mount.Bind("/host", concrete),
+			desired: msb.Mount.Bind("/host", msb.MountOptions{Readonly: true}),
+			want:    false,
+		},
+		{
+			name:    "noexec differs",
+			live:    msb.Mount.Bind("/host", concrete),
+			desired: msb.Mount.Bind("/host", msb.MountOptions{Noexec: true}),
+			want:    false,
+		},
+		{
+			name:    "nosuid differs",
+			live:    msb.Mount.Bind("/host", concrete),
+			desired: msb.Mount.Bind("/host", msb.MountOptions{Nosuid: true}),
+			want:    false,
+		},
+		{
+			name:    "nodev differs",
+			live:    msb.Mount.Bind("/host", concrete),
+			desired: msb.Mount.Bind("/host", msb.MountOptions{Nodev: true}),
+			want:    false,
+		},
+		{
+			name:    "source differs",
+			live:    msb.Mount.Bind("/other", concrete),
+			desired: msb.Mount.Bind("/host", unset),
+			want:    false,
+		},
+		{
+			name: "owner differs",
+			live: msb.Mount.Bind("/host", msb.MountOptions{
+				StatVirtualization: msb.StatVirtualizationStrict,
+				HostPermissions:    msb.HostPermissionsPrivate,
+				Owner:              &msb.MountOwner{UID: 1},
+			}),
+			desired: msb.Mount.Bind("/host", unset),
+			want:    false,
+		},
+		{
+			name: "quota differs",
+			live: msb.Mount.Bind("/host", msb.MountOptions{
+				StatVirtualization: msb.StatVirtualizationStrict,
+				HostPermissions:    msb.HostPermissionsPrivate,
+				QuotaMiB:           10,
+			}),
+			desired: msb.Mount.Bind("/host", unset),
+			want:    false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := bindMountMatches(tc.live, tc.desired); got != tc.want {
+				t.Errorf("bindMountMatches() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

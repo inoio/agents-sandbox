@@ -647,13 +647,21 @@ func TestEnsureProjectVMLiveEnvFreshHandleFailureFallsBack(t *testing.T) {
 	}
 }
 
+func liveMountRuntimeDefaults(readonly bool) msb.MountOptions {
+	return msb.MountOptions{
+		Readonly:           readonly,
+		StatVirtualization: msb.StatVirtualizationStrict,
+		HostPermissions:    msb.HostPermissionsPrivate,
+	}
+}
+
 func liveMountOldMounts() map[string]msb.MountConfig {
 	return map[string]msb.MountConfig{
-		mounts.VMHomeDir:          msb.Mount.Named("home", msb.MountOptions{}),
-		mounts.WorkspaceMountPath: msb.Mount.Bind("/repo", msb.MountOptions{}),
+		mounts.VMHomeDir:          msb.Mount.Named("home", liveMountRuntimeDefaults(false)),
+		mounts.WorkspaceMountPath: msb.Mount.Bind("/repo", liveMountRuntimeDefaults(false)),
 		mounts.TmpMountPath:       msb.Mount.Tmpfs(msb.TmpfsOptions{}),
-		"/data":                   msb.Mount.Bind("/host/old", msb.MountOptions{}),
-		"/removed":                msb.Mount.Bind("/host/removed", msb.MountOptions{Readonly: true}),
+		"/data":                   msb.Mount.Bind("/host/old", liveMountRuntimeDefaults(false)),
+		"/removed":                msb.Mount.Bind("/host/removed", liveMountRuntimeDefaults(true)),
 	}
 }
 
@@ -666,11 +674,11 @@ func liveMountDesiredMounts() mounts.Mounts {
 
 func liveMountDesiredConfigs() map[string]msb.MountConfig {
 	return map[string]msb.MountConfig{
-		mounts.VMHomeDir:          msb.Mount.Named("home", msb.MountOptions{}),
-		mounts.WorkspaceMountPath: msb.Mount.Bind("/repo", msb.MountOptions{}),
+		mounts.VMHomeDir:          msb.Mount.Named("home", liveMountRuntimeDefaults(false)),
+		mounts.WorkspaceMountPath: msb.Mount.Bind("/repo", liveMountRuntimeDefaults(false)),
 		mounts.TmpMountPath:       msb.Mount.Tmpfs(msb.TmpfsOptions{}),
-		"/data":                   msb.Mount.Bind("/host/new", msb.MountOptions{Readonly: true}),
-		"/added":                  msb.Mount.Bind("/host/added", msb.MountOptions{}),
+		"/data":                   msb.Mount.Bind("/host/new", liveMountRuntimeDefaults(true)),
+		"/added":                  msb.Mount.Bind("/host/added", liveMountRuntimeDefaults(false)),
 	}
 }
 

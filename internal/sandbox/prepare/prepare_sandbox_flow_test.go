@@ -2604,16 +2604,29 @@ func getSandboxSequence(handles ...msb.SandboxHandle) func(context.Context, stri
 	}
 }
 
+// liveFlowMountRuntimeDefaults mirrors the concrete defaults the runtime persists
+// for mounts whose stat virtualization and host permissions were left unset.
+func liveFlowMountRuntimeDefaults(readonly bool) msb.MountOptions {
+	return msb.MountOptions{
+		Readonly:           readonly,
+		StatVirtualization: msb.StatVirtualizationStrict,
+		HostPermissions:    msb.HostPermissionsPrivate,
+	}
+}
+
 // liveFlowMounts builds the live mount map the launcher creates: the managed
 // home, workspace and tmp mounts plus the extra configured bind mounts.
 func liveFlowMounts(extra mounts.Mounts, homeVolume string) map[string]msb.MountConfig {
 	configs := map[string]msb.MountConfig{
-		mounts.VMHomeDir:          msb.Mount.Named(homeVolume, msb.MountOptions{}),
-		mounts.WorkspaceMountPath: msb.Mount.Bind("/host/repo", msb.MountOptions{}),
+		mounts.VMHomeDir:          msb.Mount.Named(homeVolume, liveFlowMountRuntimeDefaults(false)),
+		mounts.WorkspaceMountPath: msb.Mount.Bind("/host/repo", liveFlowMountRuntimeDefaults(false)),
 		mounts.TmpMountPath:       msb.Mount.Tmpfs(msb.TmpfsOptions{}),
 	}
 	for target, extraMount := range extra {
-		configs[target] = msb.Mount.Bind(extraMount.Source, msb.MountOptions{Readonly: extraMount.Readonly})
+		configs[target] = msb.Mount.Bind(
+			extraMount.Source,
+			liveFlowMountRuntimeDefaults(extraMount.Readonly),
+		)
 	}
 	return configs
 }

@@ -518,11 +518,18 @@ func ResolveReconfig(
 	if plan.RestartDaemons || plan.ModifyEnv {
 		return resolveDaemonRestartOrEnvModify(ui, plan, otherClientCount, changes)
 	}
-	if len(plan.NewSessionAgentConfig) > 0 {
-		ui.Infof("agent config changed (%s); it is written for the agent's next start",
-			strings.Join(plan.NewSessionAgentConfig, ", "))
-	}
+	announceNewSessionAgentConfig(ui, plan)
 	return ApplyActions{}, nil
+}
+
+// announceNewSessionAgentConfig tells the user which daemonless agent config
+// files applied to the agent's next start.
+func announceNewSessionAgentConfig(ui termio.UI, plan *Plan) {
+	if len(plan.NewSessionAgentConfig) == 0 {
+		return
+	}
+	ui.Infof("agent config changed (%s); it is written for the agent's next start",
+		strings.Join(plan.NewSessionAgentConfig, ", "))
 }
 
 func resolveRecreate(ui termio.UI, otherClientCount int, changes []Change) (ApplyActions, error) {
@@ -579,6 +586,7 @@ func resolveDaemonRestartOrEnvModify(
 			action = "updating environment variables for new commands"
 		}
 		warnAloneChange(ui, action, changes)
+		announceNewSessionAgentConfig(ui, plan)
 		return ApplyActions{
 			Recreate:         false,
 			ModifyEnv:        plan.ModifyEnv,
@@ -589,6 +597,7 @@ func resolveDaemonRestartOrEnvModify(
 	}
 	if !plan.RestartDaemons {
 		ui.Infof("environment variables changed; they apply to new commands in the running VM")
+		announceNewSessionAgentConfig(ui, plan)
 		return ApplyActions{
 			Recreate:         false,
 			ModifyEnv:        plan.ModifyEnv,
