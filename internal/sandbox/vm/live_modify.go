@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 )
 
@@ -66,7 +67,7 @@ func applyLiveModify(
 	case LiveModifyEnv:
 		return applyLiveEnvModify(ctx, creation, name, fresh)
 	case LiveModifyMounts:
-		return liveFailure(ctx, creation, name, fmt.Errorf("live mount modification is not implemented"))
+		return applyLiveMounts(ctx, creation, name, fresh)
 	case LiveModifyNone:
 		return liveFailure(ctx, creation, name, fmt.Errorf("no live modification requested"))
 	}
@@ -174,6 +175,164 @@ func applyLiveEnvModify(
 		return liveModifyApplied, nil, VMBootConnected, err
 	}
 	return liveModifyApplied, sb, boot, nil
+}
+
+// isManagedMountTarget reports whether the target is one of the launcher's
+// fixed project VM mounts, which live mount modification never touches.
+func isManagedMountTarget(target string) bool {
+	switch target {
+	case mounts.VMHomeDir, mounts.WorkspaceMountPath, mounts.TmpMountPath:
+		return true
+	default:
+		return false
+	}
+}
+
+// bindMountMatches reports whether a live bind mount already matches the desired
+// bind descriptor.
+func bindMountMatches(live, desired msb.MountConfig) bool {
+	return live.Kind == desired.Kind &&
+		live.Bind == desired.Bind &&
+		live.Readonly == desired.Readonly &&
+		live.Noexec == desired.Noexec &&
+		live.Nosuid == desired.Nosuid &&
+		live.Nodev == desired.Nodev &&
+		live.StatVirtualization == desired.StatVirtualization &&
+		live.HostPermissions == desired.HostPermissions &&
+		live.QuotaMiB == desired.QuotaMiB &&
+		mountOwnersEqual(live.Owner, desired.Owner)
+}
+
+func mountOwnersEqual(live, desired *msb.MountOwner) bool {
+	if live == nil || desired == nil {
+		return live == desired
+	}
+	return *live == *desired
+}
+
+// buildMountModifyOptions computes the extra-bind-mount patch from the live
+// persisted mounts to the desired configured mounts. Managed targets are ignored,
+// every other live mount must be a bind, differing desired binds are added or
+// replaced, and no-longer-desired live binds are removed in sorted order.
+func buildMountModifyOptions(
+	live map[string]msb.MountConfig,
+	desired mounts.Mounts,
+) (msb.ModifyOptions, bool, error) {
+	liveTargets := slices.Sorted(maps.Keys(live))
+	for _, target := range liveTargets {
+		if isManagedMountTarget(target) {
+			continue
+		}
+		if live[target].Kind != msb.MountKindBind {
+			return msb.ModifyOptions{}, false, fmt.Errorf(
+				"live mount %q is not a bind mount (kind %d)",
+				target,
+				live[target].Kind,
+			)
+		}
+	}
+
+	var opts msb.ModifyOptions
+	for _, target := range slices.Sorted(maps.Keys(desired)) {
+		wanted := desired[target]
+		desiredConfig := msb.Mount.Bind(wanted.Source, msb.MountOptions{Readonly: wanted.Readonly})
+		if liveConfig, ok := live[target]; ok && bindMountMatches(liveConfig, desiredConfig) {
+			continue
+		}
+		if opts.Mounts == nil {
+			opts.Mounts = make(map[string]msb.MountConfig)
+		}
+		opts.Mounts[target] = desiredConfig
+	}
+	for _, target := range liveTargets {
+		if isManagedMountTarget(target) {
+			continue
+		}
+		if _, ok := desired[target]; ok {
+			continue
+		}
+		opts.MountsRemove = append(opts.MountsRemove, target)
+	}
+	if len(opts.Mounts) == 0 && len(opts.MountsRemove) == 0 {
+		return msb.ModifyOptions{}, false, nil
+	}
+	opts.Policy = msb.ModificationPolicyRestart
+	return opts, true, nil
+}
+
+func applyLiveMounts(
+	ctx context.Context,
+	creation ProjectVMCreation,
+	name string,
+	fresh msb.SandboxHandle,
+) (liveModifyOutcome, msb.Sandbox, VMBoot, error) {
+	liveMounts, err := fresh.ConfigMounts()
+	if err != nil {
+		return liveFailure(ctx, creation, name, fmt.Errorf("read live mounts: %w", err))
+	}
+	originalStatus := fresh.Status()
+	opts, changed, err := buildMountModifyOptions(liveMounts, creation.Options.Mounts)
+	if err != nil {
+		return liveFailure(ctx, creation, name, fmt.Errorf("plan live mounts: %w", err))
+	}
+	verified := fresh
+	if changed {
+		verified, err = modifyAndVerifyMounts(ctx, creation, name, fresh, opts)
+		if err != nil {
+			return liveFailure(ctx, creation, name, err)
+		}
+	}
+	if creation.WriteLiveFingerprint != nil {
+		if writeErr := creation.WriteLiveFingerprint(LiveModifyMounts); writeErr != nil {
+			creation.UI.Warnf(
+				"persisting live %s fingerprint: %v (continuing)",
+				LiveModifyMounts.label(),
+				writeErr,
+			)
+		}
+	}
+	sb, boot, err := resolveExistingVM(ctx, verified, creation.Options, name, creation.UI, nil)
+	if err != nil {
+		return liveModifyApplied, nil, VMBootConnected, err
+	}
+	if changed && originalStatus == msb.SandboxStatusRunning && boot == VMBootConnected {
+		boot = VMBootStarted
+	}
+	return liveModifyApplied, sb, boot, nil
+}
+
+// modifyAndVerifyMounts applies the mount patch, re-resolves the handle, and
+// confirms the persisted mounts match the desired configured mounts.
+func modifyAndVerifyMounts(
+	ctx context.Context,
+	creation ProjectVMCreation,
+	name string,
+	fresh msb.SandboxHandle,
+	opts msb.ModifyOptions,
+) (msb.SandboxHandle, error) {
+	plan, err := fresh.Modify(ctx, opts)
+	if err != nil {
+		return nil, fmt.Errorf("modify mounts: %w", err)
+	}
+	if plan != nil && len(plan.Conflicts) > 0 {
+		return nil, fmt.Errorf("modify mounts conflicts: %+v", plan.Conflicts)
+	}
+	verified, err := freshProjectVMHandle(ctx, creation, name)
+	if err != nil {
+		return nil, err
+	}
+	postMounts, err := verified.ConfigMounts()
+	if err != nil {
+		return nil, fmt.Errorf("verify live mounts: %w", err)
+	}
+	_, postChanged, err := buildMountModifyOptions(postMounts, creation.Options.Mounts)
+	if err != nil {
+		return nil, fmt.Errorf("verify live mounts: %w", err)
+	}
+	if postChanged {
+		return nil, fmt.Errorf("live mounts did not match desired state after modify")
+	}
+	return verified, nil
 }
 
 // liveFailure handles a failed live modification: recreate when allowed, or
