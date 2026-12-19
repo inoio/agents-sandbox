@@ -1354,11 +1354,15 @@ func dockerRunOutput(t *testing.T, tag string, args ...string) (string, error) {
 // image.
 func requireNoCurlCommand(t *testing.T, tag, description string) {
 	t.Helper()
-	out, err := dockerRunOutput(t, tag, "sh", "-c", "command -v curl || true")
-	if err != nil {
-		t.Fatalf("check %s (%s) lacks curl: %v\n%s", description, tag, err, out)
+	command := exec.Command("docker", "run", "--rm", tag, "sh", "-c", "command -v curl || true")
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("check %s (%s) lacks curl: %v\nstdout:\n%s\nstderr:\n%s",
+			description, tag, err, stdout.String(), stderr.String())
 	}
-	if path := strings.TrimSpace(out); path != "" {
+	if path := strings.TrimSpace(stdout.String()); path != "" {
 		t.Fatalf("%s (%s) provides curl at %s, want curl absent", description, tag, path)
 	}
 }
