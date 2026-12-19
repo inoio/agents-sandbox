@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -113,6 +114,155 @@ func TestPersistFingerprintsSkipsMissingState(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(state.KeyDir(k), "state.yaml")); !os.IsNotExist(err) {
 		t.Errorf("state.yaml exists after a first boot with no prior state: err = %v", err)
+	}
+}
+
+// TestPersistEnvStateChangesOnlyEnvFingerprint pins that a live env modify
+// writes only the env fingerprint while keeping the other fingerprints and
+// persisted home/image fields intact.
+func TestPersistEnvStateChangesOnlyEnvFingerprint(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "envproj", Agent: "opencode2"}
+	seeded := state.HomeState{
+		HomeVolume:   "existing-vol",
+		ImageDigest:  "sha256:existing",
+		AgentVersion: "1.2.3",
+		EnvState:     state.EnvState{Hash: "old-env", Entries: []string{"OLD"}},
+		SecretState:  state.SecretState{Hash: "secret", Entries: []string{"PASS"}},
+		NetworkState: state.NetworkState{Hash: "network", Entries: []string{"none"}},
+		MountState:   state.MountState{Hash: "mount", Entries: []string{"/host ← /"}},
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	newEnv := state.EnvState{Hash: "new-env", Entries: []string{"FOO"}}
+
+	if err := persistEnvState(k, newEnv); err != nil {
+		t.Fatalf("persistEnvState: %v", err)
+	}
+
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	want := seeded
+	want.EnvState = newEnv
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("state = %+v, want only EnvState changed to %+v", *got, want)
+	}
+}
+
+// TestPersistMountStateChangesOnlyMountFingerprint pins that a live mount
+// modify writes only the mount fingerprint while keeping every other field.
+func TestPersistMountStateChangesOnlyMountFingerprint(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "mountproj", Agent: "opencode2"}
+	seeded := state.HomeState{
+		HomeVolume:   "existing-vol",
+		ImageDigest:  "sha256:existing",
+		AgentVersion: "1.2.3",
+		EnvState:     state.EnvState{Hash: "env", Entries: []string{"FOO"}},
+		SecretState:  state.SecretState{Hash: "secret", Entries: []string{"PASS"}},
+		NetworkState: state.NetworkState{Hash: "network", Entries: []string{"none"}},
+		MountState:   state.MountState{Hash: "old-mount", Entries: []string{"/old ← /host/old"}},
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	newMount := state.MountState{Hash: "new-mount", Entries: []string{"/host ← /"}}
+
+	if err := persistMountState(k, newMount); err != nil {
+		t.Fatalf("persistMountState: %v", err)
+	}
+
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	want := seeded
+	want.MountState = newMount
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("state = %+v, want only MountState changed to %+v", *got, want)
+	}
+}
+
+// TestLiveFingerprintWritersSkipMissingState pins that both selected live
+// fingerprint writers are no-ops when no state file exists, so a first boot
+// cannot create a fingerprint-only document with an empty home_volume.
+func TestLiveFingerprintWritersSkipMissingState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	writers := []struct {
+		name  string
+		write func(state.Key) error
+	}{
+		{
+			name: "persistEnvState",
+			write: func(k state.Key) error {
+				return persistEnvState(k, state.EnvState{Hash: "h", Entries: []string{"FOO"}})
+			},
+		},
+		{
+			name: "persistMountState",
+			write: func(k state.Key) error {
+				return persistMountState(k, state.MountState{Hash: "h", Entries: []string{"/host ← /"}})
+			},
+		},
+	}
+	for _, tc := range writers {
+		t.Run(tc.name, func(t *testing.T) {
+			k := state.Key{Slug: "missingproj", Agent: "opencode2"}
+			if err := tc.write(k); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if _, err := state.ReadState(k); !errors.Is(err, state.ErrStateNotFound) {
+				t.Fatalf("ReadState error = %v, want ErrStateNotFound (no state created)", err)
+			}
+			if _, err := os.Stat(filepath.Join(state.KeyDir(k), "state.yaml")); !os.IsNotExist(err) {
+				t.Errorf("state.yaml exists after a missing-state write: err = %v", err)
+			}
+		})
+	}
+}
+
+// TestLiveFingerprintWritersFailOnCorruptState pins that both selected live
+// fingerprint writers report an unparsable state file instead of treating it
+// as missing state.
+func TestLiveFingerprintWritersFailOnCorruptState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	writers := []struct {
+		name  string
+		write func(state.Key) error
+	}{
+		{
+			name: "persistEnvState",
+			write: func(k state.Key) error {
+				return persistEnvState(k, state.EnvState{Hash: "h"})
+			},
+		},
+		{
+			name: "persistMountState",
+			write: func(k state.Key) error {
+				return persistMountState(k, state.MountState{Hash: "h"})
+			},
+		},
+	}
+	for _, tc := range writers {
+		t.Run(tc.name, func(t *testing.T) {
+			k := state.Key{Slug: "corruptliveproj", Agent: "opencode2"}
+			stateDir := filepath.Join(configpaths.Get().UserStateDir(), k.Slug, k.Agent)
+			if err := os.MkdirAll(stateDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteFile(t, stateDir, "state.yaml", "{ corrupted: yaml: [")
+
+			err := tc.write(k)
+			if err == nil {
+				t.Fatalf("%s succeeded, want an error for a corrupt state file", tc.name)
+			}
+			if !strings.Contains(err.Error(), "read state for transaction") {
+				t.Errorf("error = %v, want it to report the state read failure", err)
+			}
+		})
 	}
 }
 

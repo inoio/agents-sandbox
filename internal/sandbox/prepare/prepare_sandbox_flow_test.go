@@ -2230,6 +2230,14 @@ func stubPrepareSandboxImage(t *testing.T) {
 // planned image digest is digest.
 func stubPrepareSandboxImageDigest(t *testing.T, digest string) {
 	t.Helper()
+	stubPrepareSandboxImageWithEnv(t, digest, nil)
+}
+
+// stubPrepareSandboxImageWithEnv is stubPrepareSandboxImageDigest with an
+// explicit Docker image environment, so a test can exercise the effective env
+// merge of image ENV over host env.
+func stubPrepareSandboxImageWithEnv(t *testing.T, digest string, imageEnv []string) {
+	t.Helper()
 
 	origUpgradeInfo := agentLatestVersion
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.5.0", nil }
@@ -2243,6 +2251,7 @@ func stubPrepareSandboxImageDigest(t *testing.T, digest string) {
 			return client.ImageInspectResult{
 				ID: digest,
 				Config: &dockerspec.DockerOCIImageConfig{
+					Env:    imageEnv,
 					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
 				},
 			}, nil
@@ -2566,4 +2575,851 @@ func TestPrepareSandboxDropsAWriteBackBaselineItsProvisioningDoesNotMatch(t *tes
 			}
 		})
 	}
+}
+
+// liveFlowFingerprints computes the desired config fingerprints for a prepare
+// flow test from the current host config paths and options, as ensureHomeStage
+// does.
+func liveFlowFingerprints(t *testing.T, opts options.RunOptions) state.Fingerprints {
+	t.Helper()
+	ui := termiotest.NewTestMock(t)
+	_, fingerprints, err := loadEnvFingerprints(opts, &ui)
+	if err != nil {
+		t.Fatalf("loadEnvFingerprints: %v", err)
+	}
+	return fingerprints
+}
+
+// getSandboxSequence returns the supplied handles in order, then reports the
+// sandbox absent so a fallback's post-destroy re-check sees a free name.
+func getSandboxSequence(handles ...msb.SandboxHandle) func(context.Context, string) (msb.SandboxHandle, error) {
+	next := 0
+	return func(context.Context, string) (msb.SandboxHandle, error) {
+		if next < len(handles) {
+			handle := handles[next]
+			next++
+			return handle, nil
+		}
+		return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: "not found"}
+	}
+}
+
+// liveFlowMountRuntimeDefaults mirrors the concrete defaults the runtime persists
+// for mounts whose stat virtualization and host permissions were left unset.
+func liveFlowMountRuntimeDefaults(readonly bool) msb.MountOptions {
+	return msb.MountOptions{
+		Readonly:           readonly,
+		StatVirtualization: msb.StatVirtualizationStrict,
+		HostPermissions:    msb.HostPermissionsPrivate,
+	}
+}
+
+// liveFlowMounts builds the live mount map the launcher creates: the managed
+// home, workspace and tmp mounts plus the extra configured bind mounts.
+func liveFlowMounts(extra mounts.Mounts, homeVolume string) map[string]msb.MountConfig {
+	configs := map[string]msb.MountConfig{
+		mounts.VMHomeDir:          msb.Mount.Named(homeVolume, liveFlowMountRuntimeDefaults(false)),
+		mounts.WorkspaceMountPath: msb.Mount.Bind("/host/repo", liveFlowMountRuntimeDefaults(false)),
+		mounts.TmpMountPath:       msb.Mount.Tmpfs(msb.TmpfsOptions{}),
+	}
+	for target, extraMount := range extra {
+		configs[target] = msb.Mount.Bind(
+			extraMount.Source,
+			liveFlowMountRuntimeDefaults(extraMount.Readonly),
+		)
+	}
+	return configs
+}
+
+// TestPrepareSandboxLiveEnvModifyUpdatesRunningVM pins the end-to-end env-only
+// live path: a running VM receives a NoRestart Modify with only the env diff
+// (image ENV winning over host env), no destroy/create occurs, the daemon is
+// force-restarted, and only EnvState changes in state.yaml.
+func TestPrepareSandboxLiveEnvModifyUpdatesRunningVM(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(testutil.InitRepo(t))
+	testutil.WriteFile(
+		t,
+		configpaths.Get().UserConfigDir(),
+		configpaths.EnvFileName,
+		"HOST_ENV=new\nIMAGE_DEFINED=host-loses\n",
+	)
+	stubPrepareSandboxImageWithEnv(t, "sha256:abc123", []string{"PATH=/usr/bin", "IMAGE_DEFINED=from-image"})
+
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	opts := sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"})
+	fingerprints := liveFlowFingerprints(t, opts)
+	seeded := state.HomeState{
+		HomeVolume:      "home-vol",
+		ImageDigest:     "sha256:abc123",
+		AgentVersion:    "1.5.0",
+		AgentSource:     state.AgentSourceTool,
+		DockerSource:    "docker.io/library/alpine:3.20",
+		OfferedVersions: []string{"1.0.0"},
+		EnvState: state.EnvState{
+			Hash:    "old-env",
+			Entries: []string{"GONE", "HOST_ENV", "IMAGE_DEFINED", "PATH"},
+		},
+		SecretState:  fingerprints.Secret,
+		NetworkState: fingerprints.Network,
+		MountState:   fingerprints.Mount,
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+
+	name := vm.ProjectVMName(k)
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     name,
+		ID_:       "vm-live-env",
+		Status_:   msb.SandboxStatusRunning,
+		Cfg:       &msb.SandboxConfig{},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:   name,
+		ID_:     "vm-live-env",
+		Status_: msb.SandboxStatusRunning,
+		Env: map[string]string{
+			"GONE": "x", "HOST_ENV": "old", "IMAGE_DEFINED": "from-image", "PATH": "/usr/bin",
+		},
+	}
+	daemonCalls := &[]msbtest.MockDetachedCall{}
+	wantSB := &msbtest.MockSandbox{
+		Name_:             "vm",
+		FSValue_:          msbtest.NewTestFS(nil),
+		ExecDetachedCalls: daemonCalls,
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	post := &msbtest.MockSandboxHandle{
+		Name_:   name,
+		ID_:     "vm-live-env",
+		Status_: msb.SandboxStatusRunning,
+		Env: map[string]string{
+			"HOST_ENV": "new", "IMAGE_DEFINED": "from-image", "PATH": "/usr/bin",
+		},
+		ConnectSb: wantSB,
+	}
+	mock := &msbtest.MockMsbClient{
+		ImageGetFn: func(context.Context, string) error { return nil },
+		// liveHomeVolume and readLiveProjectVM both look up the held VM; the
+		// live modify then re-resolves the fresh pre/post handles.
+		GetSandboxFn: getSandboxSequence(existing, existing, pre, post),
+		Volumes:      []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	}
+	msbtest.WithMsbMock(t, mock)
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(context.Background(), opts, false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	if sess == nil {
+		t.Fatal("expected a non-nil session")
+	}
+	defer sess.Cleanup()
+
+	if len(mock.CreatedSandboxes) != 0 {
+		t.Errorf("created sandboxes = %v, want none", mock.CreatedSandboxes)
+	}
+	if existing.DidDestroy() || pre.DidDestroy() {
+		t.Error("the live env modify destroyed the existing VM")
+	}
+	if len(pre.ModifiedOptions) != 1 {
+		t.Fatalf("Modify calls = %+v, want one", pre.ModifiedOptions)
+	}
+	modify := pre.ModifiedOptions[0]
+	if modify.Policy != msb.ModificationPolicyNoRestart {
+		t.Errorf("Modify policy = %q, want %q", modify.Policy, msb.ModificationPolicyNoRestart)
+	}
+	if want := map[string]string{"HOST_ENV": "new"}; !reflect.DeepEqual(modify.Env, want) {
+		t.Errorf("Modify Env = %v, want %v (image-defined keys preserved and unchanged keys omitted)", modify.Env, want)
+	}
+	if want := []string{"GONE"}; !slices.Equal(modify.EnvRemove, want) {
+		t.Errorf("Modify EnvRemove = %v, want %v", modify.EnvRemove, want)
+	}
+	if len(*daemonCalls) != 1 {
+		t.Fatalf("daemon launches = %d, want one force-restart launch", len(*daemonCalls))
+	}
+	assertDetachedHelperLaunch(t, *daemonCalls, opencodeProvider(t).DaemonCommand(false).Binary)
+	if !contains(joinStrings(ui.InfoCalls), "serve restarting") {
+		t.Errorf("infos = %v, want the daemon restart notice", ui.InfoCalls)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	want := seeded
+	want.EnvState = fingerprints.Env
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("state = %+v, want only EnvState updated to %+v", *got, want)
+	}
+}
+
+// TestPrepareSandboxLiveMountModifyRestartsRunningVM pins the end-to-end
+// mount-only live path: a running VM receives a Restart Modify with only the
+// extra-mount patch, no destroy/create occurs, the booted VM runs startup
+// hooks and daemon setup, and only MountState changes in state.yaml.
+func TestPrepareSandboxLiveMountModifyRestartsRunningVM(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(testutil.InitRepo(t))
+	cp := configpaths.Get()
+	testutil.WritePath(t, filepath.Join(cp.ProjectConfigDir(), "connect.sh"), "#!/bin/sh\necho hook\n")
+	testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml",
+		"home:\n"+
+			"  .vpn/connect.sh:\n"+
+			"    source: connect.sh\n"+
+			"    hook: startup\n"+
+			"    root: true\n")
+	stubPrepareSandboxImage(t)
+
+	oldSource := t.TempDir()
+	newSource := t.TempDir()
+	addedSource := t.TempDir()
+	removedSource := t.TempDir()
+	desired := mounts.Mounts{
+		"/data":  {Source: newSource},
+		"/added": {Source: addedSource},
+	}
+	previous := mounts.Mounts{
+		"/data":    {Source: oldSource},
+		"/removed": {Source: removedSource},
+	}
+
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	var healthProbes []string
+	opts := options.RunOptions{Agent: "opencode2", Mounts: desired}
+	opts.Seams.DaemonHealth = func(_ context.Context, _ msb.Sandbox, command string) (string, int, error) {
+		healthProbes = append(healthProbes, command)
+		if command == opencodeProvider(t).DaemonHealthCmd() {
+			return `{"healthy":true,"version":"test"}`, 0, nil
+		}
+		return "", 0, nil
+	}
+	opts = sandboxRunOptions(t, opts)
+	fingerprints := liveFlowFingerprints(t, opts)
+	seeded := state.HomeState{
+		HomeVolume:   "home-vol",
+		ImageDigest:  "sha256:abc123",
+		AgentVersion: "1.5.0",
+		AgentSource:  state.AgentSourceTool,
+		DockerSource: "docker.io/library/alpine:3.20",
+		EnvState:     fingerprints.Env,
+		SecretState:  fingerprints.Secret,
+		NetworkState: fingerprints.Network,
+		MountState:   state.BuildMountState(previous),
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+
+	name := vm.ProjectVMName(k)
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     name,
+		ID_:       "vm-live-mount",
+		Status_:   msb.SandboxStatusRunning,
+		Cfg:       &msb.SandboxConfig{},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:   name,
+		ID_:     "vm-live-mount",
+		Status_: msb.SandboxStatusRunning,
+		Mounts:  liveFlowMounts(previous, "home-vol"),
+	}
+	wantSB := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: msbtest.NewTestFS(nil),
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	post := &msbtest.MockSandboxHandle{
+		Name_:     name,
+		ID_:       "vm-live-mount",
+		Status_:   msb.SandboxStatusRunning,
+		Mounts:    liveFlowMounts(desired, "home-vol"),
+		ConnectSb: wantSB,
+	}
+	mock := &msbtest.MockMsbClient{
+		ImageGetFn:   func(context.Context, string) error { return nil },
+		GetSandboxFn: getSandboxSequence(existing, existing, pre, post),
+		Volumes:      []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	}
+	msbtest.WithMsbMock(t, mock)
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(context.Background(), opts, false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	if sess == nil {
+		t.Fatal("expected a non-nil session")
+	}
+	defer sess.Cleanup()
+
+	if len(mock.CreatedSandboxes) != 0 {
+		t.Errorf("created sandboxes = %v, want none", mock.CreatedSandboxes)
+	}
+	if existing.DidDestroy() || pre.DidDestroy() {
+		t.Error("the live mount modify destroyed the existing VM")
+	}
+	if len(pre.ModifiedOptions) != 1 {
+		t.Fatalf("Modify calls = %+v, want one", pre.ModifiedOptions)
+	}
+	modify := pre.ModifiedOptions[0]
+	if modify.Policy != msb.ModificationPolicyRestart {
+		t.Errorf("Modify policy = %q, want %q", modify.Policy, msb.ModificationPolicyRestart)
+	}
+	wantMounts := map[string]msb.MountConfig{
+		"/data":  msb.Mount.Bind(newSource, msb.MountOptions{}),
+		"/added": msb.Mount.Bind(addedSource, msb.MountOptions{}),
+	}
+	if !reflect.DeepEqual(modify.Mounts, wantMounts) {
+		t.Errorf("Modify Mounts = %+v, want %+v", modify.Mounts, wantMounts)
+	}
+	if want := []string{"/removed"}; !slices.Equal(modify.MountsRemove, want) {
+		t.Errorf("Modify MountsRemove = %v, want %v", modify.MountsRemove, want)
+	}
+	if wantSB.ExecStreamUser != "root" || wantSB.ExecStreamCmd != "/home/dev/.vpn/connect.sh" {
+		t.Errorf(
+			"startup hook ran as %q via %q, want root via /home/dev/.vpn/connect.sh",
+			wantSB.ExecStreamUser,
+			wantSB.ExecStreamCmd,
+		)
+	}
+	if !slices.Contains(healthProbes, opencodeProvider(t).DaemonHealthCmd()) {
+		t.Errorf("daemon health probes = %v, want daemon setup to run on the booted VM", healthProbes)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	want := seeded
+	want.MountState = fingerprints.Mount
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("state = %+v, want only MountState updated to %+v", *got, want)
+	}
+}
+
+// TestPrepareSandboxMixedEnvAndMountChangesRecreateVM pins that a mixed env and
+// mount change keeps the recreate path and persists all desired fingerprints on
+// VM creation.
+func TestPrepareSandboxMixedEnvAndMountChangesRecreateVM(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(testutil.InitRepo(t))
+	testutil.WriteFile(t, configpaths.Get().UserConfigDir(), configpaths.EnvFileName, "HOST_ENV=new\n")
+	stubPrepareSandboxImage(t)
+
+	oldSource := t.TempDir()
+	newSource := t.TempDir()
+	desired := mounts.Mounts{"/data": {Source: newSource}}
+	previous := mounts.Mounts{"/data": {Source: oldSource}}
+
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	opts := sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", Mounts: desired})
+	fingerprints := liveFlowFingerprints(t, opts)
+	seeded := state.HomeState{
+		HomeVolume:   "home-vol",
+		ImageDigest:  "sha256:abc123",
+		AgentVersion: "1.5.0",
+		AgentSource:  state.AgentSourceTool,
+		DockerSource: "docker.io/library/alpine:3.20",
+		EnvState:     state.EnvState{Hash: "old-env", Entries: []string{"HOST_ENV"}},
+		SecretState:  fingerprints.Secret,
+		NetworkState: fingerprints.Network,
+		MountState:   state.BuildMountState(previous),
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+
+	name := vm.ProjectVMName(k)
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     name,
+		ID_:       "vm-mixed",
+		Status_:   msb.SandboxStatusRunning,
+		Cfg:       &msb.SandboxConfig{},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+	}
+	createdSb := &msbtest.MockSandbox{
+		Name_:    name,
+		FSValue_: msbtest.NewTestFS(nil),
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	mock := &msbtest.MockMsbClient{
+		ImageGetFn:     func(context.Context, string) error { return nil },
+		CreatedSandbox: createdSb,
+		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+		GetSandboxFn: func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+			if existing.DidDestroy() {
+				return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: name}
+			}
+			return existing, nil
+		},
+	}
+	msbtest.WithMsbMock(t, mock)
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(context.Background(), opts, false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	if sess == nil {
+		t.Fatal("expected a non-nil session")
+	}
+	defer sess.Cleanup()
+
+	if !existing.DidDestroy() {
+		t.Error("expected the mixed env+mount change to destroy the existing VM")
+	}
+	if len(mock.CreatedSandboxes) != 1 {
+		t.Fatalf("expected the VM to be recreated once, got %d creations", len(mock.CreatedSandboxes))
+	}
+	if len(existing.ModifiedOptions) != 0 {
+		t.Errorf("Modify calls = %+v, want none on the recreate path", existing.ModifiedOptions)
+	}
+	if !contains(joinStrings(ui.WarnCalls), "rebuilding the project VM") {
+		t.Errorf("warnings = %v, want the recreate warning", ui.WarnCalls)
+	}
+	createdSpec := createdProjectVMConfig(t, mock, name)
+	if got := createdSpec.Env["HOST_ENV"]; got != "new" {
+		t.Errorf("created VM env HOST_ENV = %q, want new", got)
+	}
+	if got := createdSpec.Mounts["/data"].Bind; got != newSource {
+		t.Errorf("created VM /data bind = %q, want %q", got, newSource)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	want := seeded
+	want.EnvState = fingerprints.Env
+	want.SecretState = fingerprints.Secret
+	want.NetworkState = fingerprints.Network
+	want.MountState = fingerprints.Mount
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("state = %+v, want all desired fingerprints persisted: %+v", *got, want)
+	}
+}
+
+// TestPrepareSandboxFailedLiveEnvModifyFallsBackToRecreate pins that an
+// unattended live env modify failure falls back to recreating the VM and
+// persists all desired fingerprints on the created VM.
+func TestPrepareSandboxFailedLiveEnvModifyFallsBackToRecreate(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(testutil.InitRepo(t))
+	testutil.WriteFile(t, configpaths.Get().UserConfigDir(), configpaths.EnvFileName, "HOST_ENV=new\n")
+	stubPrepareSandboxImage(t)
+
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	opts := sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"})
+	fingerprints := liveFlowFingerprints(t, opts)
+	seeded := state.HomeState{
+		HomeVolume:   "home-vol",
+		ImageDigest:  "sha256:abc123",
+		AgentVersion: "1.5.0",
+		AgentSource:  state.AgentSourceTool,
+		DockerSource: "docker.io/library/alpine:3.20",
+		EnvState:     state.EnvState{Hash: "old-env", Entries: []string{"HOST_ENV"}},
+		SecretState:  fingerprints.Secret,
+		NetworkState: fingerprints.Network,
+		MountState:   fingerprints.Mount,
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+
+	name := vm.ProjectVMName(k)
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     name,
+		ID_:       "vm-env-fallback",
+		Status_:   msb.SandboxStatusRunning,
+		Cfg:       &msb.SandboxConfig{},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:     name,
+		ID_:       "vm-env-fallback",
+		Status_:   msb.SandboxStatusRunning,
+		Env:       map[string]string{"HOST_ENV": "old"},
+		ModifyErr: errors.New("modify failed"),
+	}
+	createdSb := &msbtest.MockSandbox{
+		Name_:    name,
+		FSValue_: msbtest.NewTestFS(nil),
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	mock := &msbtest.MockMsbClient{
+		ImageGetFn:     func(context.Context, string) error { return nil },
+		CreatedSandbox: createdSb,
+		GetSandboxFn:   getSandboxSequence(existing, existing, pre),
+		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	}
+	msbtest.WithMsbMock(t, mock)
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(context.Background(), opts, false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	if sess == nil {
+		t.Fatal("expected a non-nil session")
+	}
+	defer sess.Cleanup()
+
+	if !existing.DidDestroy() {
+		t.Error("expected the failed live modify to destroy the existing VM for the fallback recreate")
+	}
+	if pre.DidDestroy() {
+		t.Error("the freshly looked-up handle was destroyed; the held existing handle must be the one replaced")
+	}
+	if len(mock.CreatedSandboxes) != 1 {
+		t.Fatalf("created sandboxes = %v, want one replacement", mock.CreatedSandboxes)
+	}
+	if len(pre.ModifiedOptions) != 1 {
+		t.Errorf("Modify calls = %+v, want one failed attempt", pre.ModifiedOptions)
+	}
+	warnings := joinStrings(ui.WarnCalls)
+	if !contains(warnings, "live env update failed") || !contains(warnings, "recreating the project VM") {
+		t.Errorf("warnings = %v, want the live env failure and recreate fallback", ui.WarnCalls)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	want := seeded
+	want.EnvState = fingerprints.Env
+	want.SecretState = fingerprints.Secret
+	want.NetworkState = fingerprints.Network
+	want.MountState = fingerprints.Mount
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("state = %+v, want all desired fingerprints persisted after recreate: %+v", *got, want)
+	}
+}
+
+// TestPrepareSandboxAttachedLiveEnvFailureDefersWithoutRestart pins the
+// attached-client env failure path end to end: after the user chose "Restart
+// server", a failed live env modify warns, clears the restart action so setup
+// does not restart the daemon, writes no fingerprint, and leaves the VM alone.
+func TestPrepareSandboxAttachedLiveEnvFailureDefersWithoutRestart(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(testutil.InitRepo(t))
+	testutil.WriteFile(t, configpaths.Get().UserConfigDir(), configpaths.EnvFileName, "HOST_ENV=new\n")
+	stubPrepareSandboxImage(t)
+
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	opts := sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"})
+	fingerprints := liveFlowFingerprints(t, opts)
+	seeded := state.HomeState{
+		HomeVolume:   "home-vol",
+		ImageDigest:  "sha256:abc123",
+		AgentVersion: "1.5.0",
+		AgentSource:  state.AgentSourceTool,
+		EnvState:     state.EnvState{Hash: "old-env", Entries: []string{"HOST_ENV"}},
+		SecretState:  fingerprints.Secret,
+		NetworkState: fingerprints.Network,
+		MountState:   fingerprints.Mount,
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	release, err := state.AcquireClientLease(k)
+	if err != nil {
+		t.Fatalf("AcquireClientLease: %v", err)
+	}
+	defer release()
+
+	name := vm.ProjectVMName(k)
+	daemonCalls := &[]msbtest.MockDetachedCall{}
+	wantSB := &msbtest.MockSandbox{
+		Name_:             "vm",
+		FSValue_:          msbtest.NewTestFS(nil),
+		ExecDetachedCalls: daemonCalls,
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     name,
+		ID_:       "vm-attached-env",
+		Status_:   msb.SandboxStatusRunning,
+		Cfg:       &msb.SandboxConfig{},
+		ConnectSb: wantSB,
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:     name,
+		ID_:       "vm-attached-env",
+		Status_:   msb.SandboxStatusRunning,
+		Env:       map[string]string{"HOST_ENV": "old"},
+		ModifyErr: errors.New("modify failed"),
+	}
+	mock := &msbtest.MockMsbClient{
+		ImageGetFn:   func(context.Context, string) error { return nil },
+		GetSandboxFn: getSandboxSequence(existing, existing, pre),
+		Volumes:      []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	}
+	msbtest.WithMsbMock(t, mock)
+
+	prompted := false
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if strings.Contains(prompt, "restarting the server") {
+			prompted = true
+			return "r", nil
+		}
+		return "k", nil
+	}
+
+	sess, err := PrepareSandbox(context.Background(), opts, false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	if sess == nil {
+		t.Fatal("expected a non-nil session")
+	}
+	defer sess.Cleanup()
+
+	if !prompted {
+		t.Error("expected the attached-client server restart prompt")
+	}
+	if existing.DidDestroy() || pre.DidDestroy() {
+		t.Error("an attached env modify failure must not destroy the existing VM")
+	}
+	if len(mock.CreatedSandboxes) != 0 {
+		t.Errorf("created sandboxes = %v, want none", mock.CreatedSandboxes)
+	}
+	if len(pre.ModifiedOptions) != 1 {
+		t.Errorf("Modify calls = %+v, want one failed attempt", pre.ModifiedOptions)
+	}
+	warnings := joinStrings(ui.WarnCalls)
+	if !contains(warnings, "live env update failed") || !contains(warnings, "deferring the change") {
+		t.Errorf("warnings = %v, want the live env failure and deferral", ui.WarnCalls)
+	}
+	if contains(warnings, "recreating the project VM") {
+		t.Errorf("warnings = %v, must not recreate with fallback disabled", ui.WarnCalls)
+	}
+	if len(*daemonCalls) != 0 {
+		t.Errorf("daemon launches = %+v, want none after deferral cleared the restart", *daemonCalls)
+	}
+	if contains(joinStrings(ui.InfoCalls), "serve restarting") {
+		t.Errorf("infos = %v, must not report a daemon restart", ui.InfoCalls)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !reflect.DeepEqual(*got, seeded) {
+		t.Errorf("state = %+v, want unchanged %+v", *got, seeded)
+	}
+}
+
+// TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify pins that a
+// stale stored fingerprint whose live VM config already matches skips the
+// recreate and the live Modify, repairs only that fingerprint, and does not
+// stop/start the VM.
+func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
+	t.Run("env", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		t.Chdir(testutil.InitRepo(t))
+		testutil.WriteFile(t, configpaths.Get().UserConfigDir(), configpaths.EnvFileName, "HOST_ENV=new\n")
+		cp := configpaths.Get()
+		testutil.WritePath(t, filepath.Join(cp.ProjectConfigDir(), "connect.sh"), "#!/bin/sh\necho hook\n")
+		testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml",
+			"home:\n"+
+				"  .vpn/connect.sh:\n"+
+				"    source: connect.sh\n"+
+				"    hook: startup\n"+
+				"    root: true\n")
+		stubPrepareSandboxImage(t)
+
+		k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+		opts := sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"})
+		fingerprints := liveFlowFingerprints(t, opts)
+		seeded := state.HomeState{
+			HomeVolume:   "home-vol",
+			ImageDigest:  "sha256:abc123",
+			AgentVersion: "1.5.0",
+			AgentSource:  state.AgentSourceTool,
+			EnvState:     state.EnvState{Hash: "old-env", Entries: []string{"HOST_ENV"}},
+			SecretState:  fingerprints.Secret,
+			NetworkState: fingerprints.Network,
+			MountState:   fingerprints.Mount,
+		}
+		if err := seedHomeState(k, seeded); err != nil {
+			t.Fatalf("seedHomeState: %v", err)
+		}
+
+		name := vm.ProjectVMName(k)
+		existing := &msbtest.MockSandboxHandle{
+			Name_:     name,
+			ID_:       "vm-stale-env",
+			Status_:   msb.SandboxStatusRunning,
+			Cfg:       &msb.SandboxConfig{},
+			ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+		}
+		pre := &msbtest.MockSandboxHandle{
+			Name_:   name,
+			ID_:     "vm-stale-env",
+			Status_: msb.SandboxStatusRunning,
+			Env:     map[string]string{"HOST_ENV": "new"},
+		}
+		wantSB := &msbtest.MockSandbox{
+			Name_:    "vm",
+			FSValue_: msbtest.NewTestFS(nil),
+			ShellOut: map[string]msb.ShellResult{
+				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+			},
+		}
+		post := &msbtest.MockSandboxHandle{
+			Name_:     name,
+			ID_:       "vm-stale-env",
+			Status_:   msb.SandboxStatusRunning,
+			Env:       map[string]string{"HOST_ENV": "new"},
+			ConnectSb: wantSB,
+		}
+		mock := &msbtest.MockMsbClient{
+			ImageGetFn:   func(context.Context, string) error { return nil },
+			GetSandboxFn: getSandboxSequence(existing, existing, pre, post),
+			Volumes:      []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+		}
+		msbtest.WithMsbMock(t, mock)
+
+		ui := termiotest.NewTestMock(t)
+		sess, err := PrepareSandbox(context.Background(), opts, false, &ui)
+		if err != nil {
+			t.Fatalf("PrepareSandbox: %v", err)
+		}
+		if sess == nil {
+			t.Fatal("expected a non-nil session")
+		}
+		defer sess.Cleanup()
+
+		if len(pre.ModifiedOptions) != 0 {
+			t.Errorf("Modify calls = %+v, want none when live env already matches", pre.ModifiedOptions)
+		}
+		if len(mock.CreatedSandboxes) != 0 || existing.DidDestroy() {
+			t.Errorf("created %v, destroyed %v; want no recreate", mock.CreatedSandboxes, existing.DidDestroy())
+		}
+		if wantSB.ExecStreamCmd != "" {
+			t.Errorf("startup hook ran (%q); want the running VM connected without a boot", wantSB.ExecStreamCmd)
+		}
+		got, err := state.ReadState(k)
+		if err != nil {
+			t.Fatalf("ReadState: %v", err)
+		}
+		want := seeded
+		want.EnvState = fingerprints.Env
+		if !reflect.DeepEqual(*got, want) {
+			t.Errorf("state = %+v, want the stale EnvState repaired to %+v and the rest preserved", *got, want)
+		}
+	})
+
+	t.Run("mounts", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		t.Chdir(testutil.InitRepo(t))
+		cp := configpaths.Get()
+		testutil.WritePath(t, filepath.Join(cp.ProjectConfigDir(), "connect.sh"), "#!/bin/sh\necho hook\n")
+		testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml",
+			"home:\n"+
+				"  .vpn/connect.sh:\n"+
+				"    source: connect.sh\n"+
+				"    hook: startup\n"+
+				"    root: true\n")
+		stubPrepareSandboxImage(t)
+
+		source := t.TempDir()
+		desired := mounts.Mounts{"/data": {Source: source}}
+		previous := mounts.Mounts{"/data": {Source: "/host/old"}}
+		k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+		opts := sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", Mounts: desired})
+		fingerprints := liveFlowFingerprints(t, opts)
+		seeded := state.HomeState{
+			HomeVolume:   "home-vol",
+			ImageDigest:  "sha256:abc123",
+			AgentVersion: "1.5.0",
+			AgentSource:  state.AgentSourceTool,
+			EnvState:     fingerprints.Env,
+			SecretState:  fingerprints.Secret,
+			NetworkState: fingerprints.Network,
+			MountState:   state.BuildMountState(previous),
+		}
+		if err := seedHomeState(k, seeded); err != nil {
+			t.Fatalf("seedHomeState: %v", err)
+		}
+
+		name := vm.ProjectVMName(k)
+		existing := &msbtest.MockSandboxHandle{
+			Name_:     name,
+			ID_:       "vm-stale-mount",
+			Status_:   msb.SandboxStatusRunning,
+			Cfg:       &msb.SandboxConfig{},
+			ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+		}
+		daemonCalls := &[]msbtest.MockDetachedCall{}
+		wantSB := &msbtest.MockSandbox{
+			Name_:             "vm",
+			FSValue_:          msbtest.NewTestFS(nil),
+			ExecDetachedCalls: daemonCalls,
+			ShellOut: map[string]msb.ShellResult{
+				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+			},
+		}
+		pre := &msbtest.MockSandboxHandle{
+			Name_:     name,
+			ID_:       "vm-stale-mount",
+			Status_:   msb.SandboxStatusRunning,
+			Mounts:    liveFlowMounts(desired, "home-vol"),
+			ConnectSb: wantSB,
+		}
+		mock := &msbtest.MockMsbClient{
+			ImageGetFn:   func(context.Context, string) error { return nil },
+			GetSandboxFn: getSandboxSequence(existing, existing, pre),
+			Volumes:      []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+		}
+		msbtest.WithMsbMock(t, mock)
+
+		ui := termiotest.NewTestMock(t)
+		sess, err := PrepareSandbox(context.Background(), opts, false, &ui)
+		if err != nil {
+			t.Fatalf("PrepareSandbox: %v", err)
+		}
+		if sess == nil {
+			t.Fatal("expected a non-nil session")
+		}
+		defer sess.Cleanup()
+
+		if len(pre.ModifiedOptions) != 0 {
+			t.Errorf("Modify calls = %+v, want none when live mounts already match", pre.ModifiedOptions)
+		}
+		if len(mock.CreatedSandboxes) != 0 || existing.DidDestroy() {
+			t.Errorf("created %v, destroyed %v; want no recreate", mock.CreatedSandboxes, existing.DidDestroy())
+		}
+		if wantSB.ExecStreamCmd != "" {
+			t.Errorf("startup hook ran (%q); want the running VM connected without a boot", wantSB.ExecStreamCmd)
+		}
+		if len(*daemonCalls) != 0 || contains(joinStrings(ui.InfoCalls), "serve restarting") {
+			t.Errorf(
+				"daemon launches = %+v, infos = %v; want no daemon restart",
+				*daemonCalls,
+				ui.InfoCalls,
+			)
+		}
+		got, err := state.ReadState(k)
+		if err != nil {
+			t.Fatalf("ReadState: %v", err)
+		}
+		want := seeded
+		want.MountState = fingerprints.Mount
+		if !reflect.DeepEqual(*got, want) {
+			t.Errorf("state = %+v, want the stale MountState repaired to %+v and the rest preserved", *got, want)
+		}
+	})
 }

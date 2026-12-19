@@ -394,6 +394,7 @@ type MockSandboxHandle struct {
 	RemoveErr  error
 	DestroyErr error
 	ConfigErr  error
+	EnvErr     error
 	MountsErr  error
 	PortsErr   error
 	ModifyErr  error
@@ -418,6 +419,7 @@ type MockSandboxHandle struct {
 	ConnectOrStartFn func(context.Context) (msb.Sandbox, bool, error)
 	DestroyFn        func(context.Context) error
 	Cfg              *msb.SandboxConfig
+	Env              map[string]string
 	Mounts           map[string]msb.MountConfig
 	Plan             *msb.SandboxModificationPlan
 	CompactResult    *msb.DiskCompactionResult
@@ -563,6 +565,16 @@ func (m *MockSandboxHandle) ConfigPorts() ([]msb.PortBinding, error) {
 		return nil, m.PortsErr
 	}
 	return m.PortBindings, nil
+}
+
+// ConfigEnv is seeded like ConfigMounts: the real handle's ParseConfigEnv over
+// ConfigJSON() needs the FFI runtime, so the mock carries the decoded env
+// directly and the parser carries the decode tests.
+func (m *MockSandboxHandle) ConfigEnv() (map[string]string, error) {
+	if m.EnvErr != nil {
+		return nil, m.EnvErr
+	}
+	return m.Env, nil
 }
 
 func (m *MockSandboxHandle) Modify(

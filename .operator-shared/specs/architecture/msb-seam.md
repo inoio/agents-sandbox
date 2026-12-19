@@ -8,7 +8,7 @@ read_if: 'Changing `internal/sandbox/msb` interfaces, its roles/composites, the 
 `internal/sandbox/msb` is the launcher's abstract port over the microsandbox SDK
 (`github.com/superradcompany/microsandbox/sdk/go`). It exists because there are two adapters behind it
 (the real SDK client and the hand-rolled mock) and because the SDK has identity/no-op edge cases the
-port normalizes (`ConfigMounts`/`ConfigPorts` hide an upstream `UnmarshalJSON` defect;
+port normalizes (`ConfigMounts`/`ConfigPorts`/`ConfigEnv` hide upstream read-back gaps;
 `IsUnsupportedOperation`/`IsReplaced`/`IsNotFound`/`IsJobNotRunning` fold error classes). It is **not**
 meant to mirror the SDK: the interface method set is exactly what callers use, and SDK types are not
 the seam's currency — except the sanctioned full-mirror observation aliases under "Launcher-owned
@@ -70,17 +70,17 @@ provider-owned split avoids an adapter per consumer.
 - **Values out.** The interfaces return a launcher-owned type wherever the port adds behavior: request
   inputs, any returned type the launcher branches on, any type whose field types the launcher renames
   (an SDK enum to a launcher string), any type the launcher deliberately narrows, and any type carrying
-  methods. `ImageDetail`/`ParseConfigMounts`/`ParseConfigPorts` are the existing model; Phase 4b added
-  the read-back `SandboxConfig`/`RootDiskConfig`, `ModifyOptions`/`SandboxModificationPlan`,
-  `DiskCompactionResult`, and the `ModificationPolicy` string enum. The live-resize surface is
-  launcher-owned the same way: `SandboxModificationResult`,
+  methods. `ImageDetail`/`ParseConfigMounts`/`ParseConfigPorts`/`ParseConfigEnv` are the existing
+  model; Phase 4b added the read-back `SandboxConfig`/`RootDiskConfig`, `ModifyOptions`/
+  `SandboxModificationPlan`, `DiskCompactionResult`, and the `ModificationPolicy` string enum. The
+  live-resize surface is launcher-owned the same way: `SandboxModificationResult`,
   `ResizeOperation`/`ResizeStatus`/`ResizeTarget`, and the `ResizeResource`/`ResizeConvergence` string
   enums, returned by `SandboxResourceControl.ModifyWithResizeTracking`/`WaitForResizeOperations`
   (and the standalone `SandboxResizer`), and read back by
   `SandboxResourceControl.ResizeOperations` (the launcher branches on
   `ResizeStatus.Resource`/`.State`, hands the operations back for the bounded wait, and reads the
   recorded operation to confirm a matching-config memory request). `ConfigMounts`/`ConfigPorts` return
-  the launcher `MountConfig`/`PortBinding`. Aliases that must stay distinct from an SDK enum keep their
+  the launcher `MountConfig`/`PortBinding`, and `ConfigEnv` returns a `map[string]string`. Aliases that must stay distinct from an SDK enum keep their
   values verbatim (e.g. `msb.SandboxStatus` string-mirrors `msbSdk.SandboxStatus` so `string(x)` and
   `==` keep working), and the sync guards below cover them. The lifecycle enums stay string-backed
   launcher types (`SandboxStatus` mirrors the SDK's string values so `string(x)` and `==` keep
@@ -131,7 +131,7 @@ destination is always local. The launcher is local-only, and the SDK's image and
 which expose no context collection, stay ambient.
 
 **Captured observations.** A `SandboxHandle`'s `Status`, `Image`, and
-`Config`/`ConfigMounts`/`ConfigPorts` are a point-in-time observation taken when the handle is
+`Config`/`ConfigMounts`/`ConfigPorts`/`ConfigEnv` are a point-in-time observation taken when the handle is
 resolved and never refresh. A consumer that needs the live VM state re-resolves the handle (as
 `vm.FindProjectVM` does) or uses the status-gated `Connect`, which reads live. A failed config
 observation is retained on the handle, so a run degrades to "config unreadable" rather than failing
@@ -291,3 +291,9 @@ files.
   does. The remaining create-time knobs (flat
   root disk, CPU placement, THP, named `scripts`, port connection limits, `guest_clock`) and typed
   creation progress are recorded as declines in `guides/msb-sdk-integration.md` §1.7.
+- **Landed (#1109):** `ModifyOptions` projects `Env`/`EnvRemove` and `Mounts`/`MountsRemove`
+  (`modifyProjected`); `Workdir` stays `notModeled` because the launcher's workdir is fixed at
+  `/workspace`. `SandboxConfigReader` gained `ConfigEnv`, backed by `ParseConfigEnv` over the
+  persisted inspection envelope; `MockSandboxHandle` carries seeded `Env`/`EnvErr` and records
+  `ModifiedOptions`. Live apply re-resolves the handle and reads `ConfigEnv`/`ConfigMounts` again to
+  verify the modification rather than trusting the captured observation.

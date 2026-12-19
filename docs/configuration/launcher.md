@@ -277,16 +277,16 @@ session. The change type determines the mechanism used to apply the new settings
 |-------------------|----------------|----------------------------------------------------------------------------------------------------------|
 | `cpus`            | Live Modify    | Applied live via SDK Modify (hotplug)                                                                    |
 | `memory`          | Live Modify / VM recreate | Applied live via SDK Modify (hotplug) up to the sandbox's boot maximum (the host RAM at creation); a higher value is capped there, and recreates the VM only when the host has gained RAM since. The launcher then waits on the accepted resize operation: the change is reported applied only once the guest confirms it, and a change the guest refuses or that does not converge is reported rather than assumed applied |
-| `env`             | VM recreate    | microsandbox cannot apply env live or on a daemon restart, so the VM is rebuilt; env is baked in at creation |
+| `env`             | Live Modify + daemon restart | Applied live via SDK Modify to future commands in a running VM without recreating it; the agent daemon restarts so it and its children see the new environment (value-only changes show variable names, never values). Startup hooks, Docker, and long-running processes keep their old environment until the next VM start. Image-defined `ENV` keys are preserved. A failed live update recreates the VM when alone, or defers when another client is attached. |
 | `secrets`         | VM recreate    | microsandbox cannot apply secrets live or on a daemon restart, so the VM is rebuilt; secrets are baked in at creation |
-| `agent config` | Daemon restart | Files are always copied into the VM (provisioning); the agent daemon is restarted in-place to pick them up. An agent without a daemon reads them at its next start, so nothing is restarted and no prompt is shown |
+| `agent config` | Daemon restart | Files are always copied into the VM (provisioning); the agent daemon is restarted in-place to pick them up, or rerun with the boot setup when an extra-mount change stops and starts the VM. An agent without a daemon reads them at its next start, so nothing is restarted and no prompt is shown |
 | `tmp-size`        | VM recreate    | VM is stopped, removed, and rebuilt with new tmpfs size; unset, it defaults to `min(2 GiB, memory/2)`. A value larger than the boot memory is clamped to it. Home volume is preserved. |
 | `disk-size`       | Live grow / VM recreate | A larger size grows the root disk live; a smaller one stops, removes, and rebuilds the VM. Home volume is preserved. |
 | `workspace-quota` | VM recreate    | VM is stopped, removed, and rebuilt with new workspace write quota. Home volume is preserved.            |
 | `image`           | VM recreate    | VM is recreated with the new root image. Home volume is preserved.                                       |
 | `home volume`     | VM recreate    | After `volume migrate`/`reset`, the new home volume is mounted by recreating the VM; the mount is baked in at creation. |
 | `network`         | VM recreate    | Network policy is baked in at VM creation, so a change recreates the VM (`network.observe` is launcher-side and does not). Home volume is preserved. |
-| `mounts`          | VM recreate    | Host bind mounts are baked in at VM creation.                                                           |
+| `mounts`          | Modify stop/start | A change to only the extra host bind mounts stops and starts the same VM without recreating it, preserving the root disk and home volume and rerunning startup hooks, Docker, and the agent daemon against the new mounts. Managed `/home/dev`, `/workspace`, and `/tmp` mounts are never modified. A stopped VM saves the mounts for its next start. A change mixed with env or any recreate-tier setting still recreates the VM; a failed live update also falls back to recreate. |
 
 When **no other client** is attached, config changes apply immediately. The launcher prints a warning that lists each
 change with what changed, so a change you did not make is visible before the agent starts:
@@ -301,10 +301,14 @@ Project VM config changed; rebuilding the project VM (no other client attached):
       + profile: public
 ```
 
+The action names what the launcher is doing: `rebuilding the project VM` for a recreate, `restarting the project VM`
+for an extra-mount change, and `restarting the agent daemon` for an environment-only change to an agent that runs one
+(for an agent without a daemon: `updating environment variables for new commands`).
 Lines starting with `-` were in effect before; lines starting with `+` take effect now. The list shows mount sources,
 network entries, published ports, the hosts a secret is sent to, environment variable names, and the agent config
-files that changed. When a change that already forces a rebuild is listed (a mount, network, port, image, tmp-size,
-workspace-quota, home volume, or root-disk shrink, or memory exceeding the boot maximum), the environment, secret, and
+files that changed. A mount change is listed with its diff whenever the VM is recreated, including when mixed with an
+environment change. When a rebuild is already forced (network, port, image, tmp-size, workspace-quota, home volume,
+root-disk shrink, memory exceeding the boot maximum, or a mount change combined with env), environment, secret, and
 agent config lines are folded into the rebuild and not shown; the change is still applied.
 It never shows an environment or secret value: a change to a value alone reads `values changed` (for secrets, `values
 or other secret settings changed`).
@@ -312,16 +316,18 @@ A sandbox created by an earlier agents-sandbox version has no record of its prev
 reads `(previous value not recorded)` and lists only the new entries.
 
 Agent/home config files are provisioned into the VM on every startup, so a change is picked up by the next daemon start
-even when the current daemon is kept running. Only the `agent config` change prompts for a daemon restart, and only for
-an agent that runs one; for an agent without a daemon the change is named in one info line and is written for the
-agent's next start;
+even when the current daemon is kept running. Agent-config changes, and environment-only changes for an agent that runs
+a daemon, prompt for a server restart when another client is attached; for a daemonless agent the env change applies
+without a prompt and an agent-config change is named in one info line and written for the agent's next start;
 `home:` file changes are applied on the next startup without any prompt, since they do not require the daemon to restart.
 
 #### Parallel Sessions
 
-When multiple `agents-sandbox` sessions are actively connected to a VM, applying a resource change by recreating the VM
-may disrupt active sessions. In this case, the launcher will prompt you whether to keep the current VM (defer) or
-quit to abort the change. The default is to keep/defer.
+When multiple `agents-sandbox` sessions are actively connected to a VM, applying a change that recreates the VM or
+stops and starts it for extra mounts may disrupt active sessions. In this case, the launcher prompts whether to keep the
+current VM (defer) or quit to abort the change; choosing keep skips the live modification as well as the restart. An
+environment-only change for an agent with a daemon restarts the server rather than the VM, so its prompt offers keep
+current server, quit, or restart server. The default is always to keep/defer.
 
 #### Resource-limit detection and the raise proposal
 
@@ -420,4 +426,4 @@ Each value you set in these files wins over the host-derived defaults agents-san
 - `LANG` — `C.UTF-8` when the host locale is UTF-8, so text is handled as UTF-8. Left unset when the host is not UTF-8.
 - `GIT_AUTHOR_*` / `GIT_COMMITTER_*` — the host's global git `user.name` and `user.email`, so commits the agent makes inside the sandbox are attributed to you. This default is skipped entirely when a config file's `home:` key provisions a git global config (`.gitconfig` or `.config/git/config`): provisioning one means you own the sandbox's git identity.
 
-A host fact that cannot be resolved is left unset silently. The defaults are part of the sandbox environment, so a changed host fact rebuilds the VM on the next run, like any other environment change.
+A host fact that cannot be resolved is left unset silently. The defaults are part of the sandbox environment, so a changed host fact is handled like any other environment change: normally applied live to future commands (with a daemon restart when one runs), or by recreating the VM when combined with a recreate-tier change or if the live update falls back.

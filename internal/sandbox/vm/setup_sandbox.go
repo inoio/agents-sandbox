@@ -356,9 +356,9 @@ func SetUpSandbox(
 	return ResolveTarget(ctx, a, sb, opts.Worktree, guestCWD, ui)
 }
 
-// restartDaemons restarts the agent's daemon so an already-provisioned
-// agent-config change is picked up. Env/secret changes are never routed
-// here: they require a VM rebuild and are handled by the recreate path instead.
+// restartDaemons restarts the agent's daemon so an already-provisioned VM picks
+// up an agent-config change or a live env update. Secret changes still take the
+// recreate path.
 func restartDaemons(
 	ctx context.Context, a agent.Resolved, sb msb.Sandbox, serveOnly bool, ui termio.Logger, seams options.Seams,
 	readyTimeout time.Duration,

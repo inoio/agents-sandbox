@@ -23,8 +23,11 @@ mounts:
 Configured source directories must already exist on the host and must be directories. The managed mount targets
 `/home/dev`, `/workspace`, and `/tmp` cannot be replaced, and a target may not shadow a parent of them. Nesting a mount
 inside `/workspace` or `/tmp` is rejected because it would hide managed content; nesting inside `/home/dev` is allowed
-and is the common case. A mount configuration change recreates the project VM. Writable mounts let sandbox processes
-modify host files directly, so only mount directories whose contents may be changed by sandboxed tools.
+and is the common case. A change to only the extra mounts stops and starts the existing project VM with the new mounts
+instead of recreating it: the root disk and home volume are preserved, and startup hooks, Docker, and the agent daemon
+rerun against the new mounts. On a stopped VM the mounts are saved for its next start. A mount change mixed with an
+environment change or a creation-time setting, or one whose live update fails, still recreates the VM. Writable mounts
+let sandbox processes modify host files directly, so only mount directories whose contents may be changed by sandboxed tools.
 
 The `/workspace` bind mount mirrors ordinary `rwx` permission bits set inside the VM onto the real host files (ownership
 and setuid/setgid are never propagated). This keeps host git working trees consistent with the VM, which otherwise

@@ -124,8 +124,15 @@ type Plan struct {
 	Changes []Change
 	// ServeHostPort is the resolved published host port for serve-only mode (0
 	// when not serving).
-	ServeHostPort  int
-	Recreate       bool
+	ServeHostPort int
+	Recreate      bool
+	// ModifyEnv reports that environment variables changed, so the VM can be
+	// modified live. Daemon agents also set RestartDaemons; daemonless agents
+	// have no daemon to restart.
+	ModifyEnv bool
+	// ModifyMounts reports that only extra host bind mounts changed, so the VM
+	// can be modified with a stop/start instead of recreated.
+	ModifyMounts   bool
 	RestartDaemons bool
 	// PortsChanged reports whether the desired published port bindings differ
 	// from the ones the existing VM carries.
@@ -224,9 +231,6 @@ func PlanReconfig(
 	if homeVolumeChange(cfg, homeVol) {
 		d.addRecreate(Change{Label: changeLabelHomeVolume, Old: cfg.Volumes[mounts.VMHomeDir].Named, New: homeVol})
 	}
-	if flags.Mounts.Changed {
-		d.addRecreate(settingChange(changeLabelBindMounts, valuesChangedNote, flags.Mounts))
-	}
 	if change, ok := rootDiskChange(cfg, opts); ok {
 		d.addRecreate(change)
 	}
@@ -254,12 +258,36 @@ func PlanReconfig(
 		d.addRecreate(settingChange(changeLabelNetworkPolicy, networkRuleChangedNote, flags.Network))
 	}
 
-	// Env/secret changes are folded into the rebuild tier (baked into the VM at
-	// creation); agent config changes only need a daemon restart.
+	d.applyChangeTiers(flags)
+
+	return d
+}
+
+// applyChangeTiers assigns fingerprinted changes to the rebuild tier or their
+// live modify tier.
+func (d *Plan) applyChangeTiers(flags ChangeFlags) {
+	// Secret changes are folded into the rebuild tier (baked into the VM at
+	// creation).
 	if !d.Recreate {
-		d.applyEnvSecretRecreate(flags)
+		d.applySecretRecreate(flags)
 	}
-	if !d.Recreate && len(flags.AgentConfig) > 0 {
+	if flags.Mounts.Changed {
+		mountChange := settingChange(changeLabelBindMounts, valuesChangedNote, flags.Mounts)
+		if d.Recreate || flags.Env.Changed {
+			d.addRecreate(mountChange)
+		} else {
+			d.ModifyMounts = true
+			d.Changes = append(d.Changes, mountChange)
+		}
+	}
+	if !d.Recreate && flags.Env.Changed {
+		d.ModifyEnv = true
+		d.Changes = append(d.Changes, settingChange(changeLabelEnv, valuesChangedNote, flags.Env))
+		if !flags.DaemonlessAgent {
+			d.RestartDaemons = true
+		}
+	}
+	if !d.Recreate && !d.ModifyMounts && len(flags.AgentConfig) > 0 {
 		if flags.DaemonlessAgent {
 			d.NewSessionAgentConfig = flags.AgentConfig
 		} else {
@@ -267,8 +295,6 @@ func PlanReconfig(
 			d.Changes = append(d.Changes, Change{Label: changeLabelAgentConfig, Details: flags.AgentConfig})
 		}
 	}
-
-	return d
 }
 
 // addRecreate records a change that can only be applied by recreating the VM.
@@ -277,11 +303,8 @@ func (d *Plan) addRecreate(change Change) {
 	d.Changes = append(d.Changes, change)
 }
 
-// applyEnvSecretRecreate adds env/secret changes as recreation triggers.
-func (d *Plan) applyEnvSecretRecreate(flags ChangeFlags) {
-	if flags.Env.Changed {
-		d.addRecreate(settingChange(changeLabelEnv, valuesChangedNote, flags.Env))
-	}
+// applySecretRecreate adds secret changes as recreation triggers.
+func (d *Plan) applySecretRecreate(flags ChangeFlags) {
 	if flags.Secrets.Changed {
 		d.addRecreate(settingChange(changeLabelSecrets, secretValuesChangedNote, flags.Secrets))
 	}
@@ -465,10 +488,15 @@ func memoryAboveBootMax(cfg *msb.SandboxConfig, opts options.RunOptions) bool {
 }
 
 // ApplyActions names what a resolved reconfiguration should apply: a VM
-// recreate, a daemon restart, or neither.
+// recreate, a live env or mount modify, a daemon restart, or neither.
+// FallbackRecreate allows a failed live modify to fall back to recreate
+// instead of deferring the change.
 type ApplyActions struct {
-	Recreate bool
-	Restart  bool
+	Recreate         bool
+	ModifyEnv        bool
+	ModifyMounts     bool
+	Restart          bool
+	FallbackRecreate bool
 }
 
 // ResolveReconfig resolves a Plan into concrete apply actions based on the
@@ -482,38 +510,119 @@ func ResolveReconfig(
 ) (ApplyActions, error) {
 	_ = ctx
 	if plan.Recreate {
-		if otherClientCount == 0 {
-			warnAloneChange(ui, "rebuilding the project VM", changes)
-			return ApplyActions{Recreate: true, Restart: false}, nil
+		return resolveRecreate(ui, otherClientCount, changes)
+	}
+	if plan.ModifyMounts {
+		return resolveMountModify(ui, otherClientCount, changes)
+	}
+	if plan.RestartDaemons || plan.ModifyEnv {
+		return resolveDaemonRestartOrEnvModify(ui, plan, otherClientCount, changes)
+	}
+	announceNewSessionAgentConfig(ui, plan)
+	return ApplyActions{}, nil
+}
+
+// announceNewSessionAgentConfig tells the user which daemonless agent config
+// files applied to the agent's next start.
+func announceNewSessionAgentConfig(ui termio.UI, plan *Plan) {
+	if len(plan.NewSessionAgentConfig) == 0 {
+		return
+	}
+	ui.Infof("agent config changed (%s); it is written for the agent's next start",
+		strings.Join(plan.NewSessionAgentConfig, ", "))
+}
+
+func resolveRecreate(ui termio.UI, otherClientCount int, changes []Change) (ApplyActions, error) {
+	if otherClientCount == 0 {
+		warnAloneChange(ui, "rebuilding the project VM", changes)
+		return ApplyActions{
+			Recreate:         true,
+			ModifyEnv:        false,
+			ModifyMounts:     false,
+			Restart:          false,
+			FallbackRecreate: false,
+		}, nil
+	}
+	key, err := PromptA(ui, changes, otherClientCount)
+	if err != nil {
+		return ApplyActions{}, nil //nolint:nilerr // brief: swallow select errors
+	}
+	if key == quitKey {
+		return ApplyActions{}, errors.New("config apply aborted by user")
+	}
+	return ApplyActions{}, nil // keep
+}
+
+func resolveMountModify(ui termio.UI, otherClientCount int, changes []Change) (ApplyActions, error) {
+	if otherClientCount == 0 {
+		warnAloneChange(ui, "restarting the project VM", changes)
+		return ApplyActions{
+			Recreate:         false,
+			ModifyEnv:        false,
+			ModifyMounts:     true,
+			Restart:          false,
+			FallbackRecreate: true,
+		}, nil
+	}
+	key, err := PromptRestartVM(ui, changes, otherClientCount)
+	if err != nil {
+		return ApplyActions{}, nil //nolint:nilerr // brief: swallow select errors
+	}
+	if key == quitKey {
+		return ApplyActions{}, errors.New("config apply aborted by user")
+	}
+	return ApplyActions{}, nil // keep
+}
+
+func resolveDaemonRestartOrEnvModify(
+	ui termio.UI,
+	plan *Plan,
+	otherClientCount int,
+	changes []Change,
+) (ApplyActions, error) {
+	if otherClientCount == 0 {
+		action := "restarting the agent daemon"
+		if !plan.RestartDaemons {
+			action = "updating environment variables for new commands"
 		}
-		key, err := PromptA(ui, changes, otherClientCount)
-		if err != nil {
-			return ApplyActions{}, nil //nolint:nilerr // brief: swallow select errors
-		}
-		if key == quitKey {
-			return ApplyActions{}, errors.New("config apply aborted by user")
-		}
+		warnAloneChange(ui, action, changes)
+		announceNewSessionAgentConfig(ui, plan)
+		return ApplyActions{
+			Recreate:         false,
+			ModifyEnv:        plan.ModifyEnv,
+			ModifyMounts:     false,
+			Restart:          plan.RestartDaemons,
+			FallbackRecreate: plan.ModifyEnv,
+		}, nil
+	}
+	if !plan.RestartDaemons {
+		ui.Infof("environment variables changed; they apply to new commands in the running VM")
+		announceNewSessionAgentConfig(ui, plan)
+		return ApplyActions{
+			Recreate:         false,
+			ModifyEnv:        plan.ModifyEnv,
+			ModifyMounts:     false,
+			Restart:          false,
+			FallbackRecreate: false,
+		}, nil
+	}
+	key, err := PromptB(ui, changes, otherClientCount)
+	if err != nil {
+		return ApplyActions{}, nil //nolint:nilerr // brief: swallow select errors
+	}
+	if key == quitKey {
+		return ApplyActions{}, errors.New("config apply aborted by user")
+	}
+	if key != restartKey {
 		return ApplyActions{}, nil // keep
 	}
-	if plan.RestartDaemons {
-		if otherClientCount == 0 {
-			warnAloneChange(ui, "restarting the agent daemon", changes)
-			return ApplyActions{Recreate: false, Restart: true}, nil
-		}
-		key, err := PromptB(ui, changes, otherClientCount)
-		if err != nil {
-			return ApplyActions{}, nil //nolint:nilerr // brief: swallow select errors
-		}
-		if key == quitKey {
-			return ApplyActions{}, errors.New("config apply aborted by user")
-		}
-		return ApplyActions{Recreate: false, Restart: key == restartKey}, nil
-	}
-	if len(plan.NewSessionAgentConfig) > 0 {
-		ui.Infof("agent config changed (%s); it is written for the agent's next start",
-			strings.Join(plan.NewSessionAgentConfig, ", "))
-	}
-	return ApplyActions{}, nil
+	return ApplyActions{
+		Recreate:         false,
+		ModifyEnv:        plan.ModifyEnv,
+		ModifyMounts:     false,
+		Restart:          true,
+		FallbackRecreate: false,
+	}, nil
 }
 
 func diskMiBOr0(cfg *msb.SandboxConfig) uint32 {

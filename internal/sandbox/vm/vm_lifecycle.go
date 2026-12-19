@@ -106,6 +106,18 @@ type ProjectVMCreation struct {
 	Env          envsecret.EnvSecrets
 	UI           termio.UI
 	Seams        options.Seams
+	// LiveModify selects a live modification to apply to the existing VM
+	// instead of going straight to the connect/start path.
+	LiveModify LiveModifyKind
+	// FallbackRecreate allows a failed live modification to use the existing
+	// recreate path instead of deferring the change.
+	FallbackRecreate bool
+	// WriteLiveFingerprint persists the fingerprint for the applied live
+	// modification kind.
+	WriteLiveFingerprint func(LiveModifyKind) error
+	// OnLiveModifyDeferred clears pending restart actions when a failed live
+	// modification defers the change.
+	OnLiveModifyDeferred func()
 }
 
 // EnsureProjectVM returns a live *msb.Sandbox for the project VM and how it
@@ -134,6 +146,22 @@ func EnsureProjectVM(ctx context.Context, creation ProjectVMCreation) (msb.Sandb
 	found := creation.Existing != nil
 	if found {
 		name = creation.Existing.Name()
+	}
+
+	// A live modification mutates the VM configuration, so it runs under the
+	// exclusive project lock before the shared-lock fast path. A fallback
+	// continues through the recreate slow path once the live lock is released.
+	if found && !creation.Options.Recreate && creation.LiveModify != LiveModifyNone {
+		outcome, sb, boot, err := applyLiveModify(ctx, creation, name)
+		if err != nil {
+			return nil, VMBootConnected, err
+		}
+		switch outcome {
+		case liveModifyApplied, liveModifyDeferred:
+			return sb, boot, nil
+		case liveModifyFallback:
+			creation.Options.Recreate = true
+		}
 	}
 
 	// Non-mutating fast path: attach to, wait for, or start an existing VM

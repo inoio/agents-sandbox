@@ -256,26 +256,27 @@ var (
 		"CPUs":            {},
 		"MemoryMiB":       {},
 		"RootDiskSizeMiB": {},
+		"Env":             {},
+		"EnvRemove":       {},
+		"Mounts":          {},
+		"MountsRemove":    {},
 		"Policy":          {},
 	}
 
 	// modifyNotModeled names msbSdk.ModifyOptions fields the launcher
-	// deliberately drops: the launcher only grows CPUs, memory and the root
-	// disk live; everything else is applied by a recreate.
+	// deliberately drops: the launcher grows CPUs, memory and the root disk
+	// live, patches env and extra mounts, and applies everything else by a
+	// recreate.
 	modifyNotModeled = map[string]string{
 		"MaxCPUs":       "the boot maximum is set at creation and never raised live",
 		"MaxMemoryMiB":  "the boot maximum is set at creation and never raised live",
-		"Env":           "env changes are baked in at creation, not patched live",
-		"EnvRemove":     "env changes are baked in at creation, not patched live",
 		"Labels":        "labels are set at creation and never patched live",
 		"LabelsRemove":  "labels are set at creation and never patched live",
-		"Workdir":       "the workdir is set at creation and never patched live",
+		"Workdir":       "the launcher sets the fixed /workspace workdir at creation; no setting changes it",
 		"Secrets":       "secrets are baked in at creation, not patched live",
 		"SecretsRemove": "secrets are baked in at creation, not patched live",
 		"Ports":         "published ports are recreated, not patched live",
 		"PortsRemove":   "published ports are recreated, not patched live",
-		"Mounts":        "mount changes are applied by a recreate, not live",
-		"MountsRemove":  "mount changes are applied by a recreate, not live",
 		"DryRun":        "the launcher always applies the modification it planned",
 	}
 
@@ -765,6 +766,10 @@ func modifyOptions(opts ModifyOptions) msbSdk.ModifyOptions {
 		CPUs:            opts.CPUs,
 		MemoryMiB:       opts.MemoryMiB,
 		RootDiskSizeMiB: opts.RootDiskSizeMiB,
+		Env:             opts.Env,
+		EnvRemove:       opts.EnvRemove,
+		Mounts:          mountConfigs(opts.Mounts),
+		MountsRemove:    opts.MountsRemove,
 		Policy:          msbSdk.ModificationPolicy(opts.Policy),
 	}
 }

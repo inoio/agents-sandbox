@@ -513,18 +513,19 @@ func TestPlanReconfigUserPortsWithServeOnly(t *testing.T) {
 }
 
 // TestPlanReconfigChangeFlagsDecideRecreateOrRestart pins what each change the
-// launcher detects from a fingerprint does: env, secrets, network and host bind
-// mounts cannot be applied live and recreate the VM, while an agent config
-// change only restarts the daemon. With no flag set nothing happens.
+// launcher detects from a fingerprint does: secrets and network recreate the
+// VM, env modifies it live with a daemon restart, and an agent config change
+// only restarts the daemon. With no flag set nothing happens.
 func TestPlanReconfigChangeFlagsDecideRecreateOrRestart(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		flags        ChangeFlags
-		wantRecreate bool
-		wantRestart  bool
+		name          string
+		flags         ChangeFlags
+		wantRecreate  bool
+		wantModifyEnv bool
+		wantRestart   bool
 	}{
 		{name: "nothing changed"},
-		{name: "env", flags: ChangeFlags{Env: changedSetting()}, wantRecreate: true},
+		{name: "env", flags: ChangeFlags{Env: changedSetting()}, wantModifyEnv: true, wantRestart: true},
 		{name: "secrets", flags: ChangeFlags{Secrets: changedSetting()}, wantRecreate: true},
 		{name: "network", flags: ChangeFlags{Network: changedSetting()}, wantRecreate: true},
 		{name: "agent config", flags: ChangeFlags{AgentConfig: []string{agentConfigPath}}, wantRestart: true},
@@ -532,9 +533,13 @@ func TestPlanReconfigChangeFlagsDecideRecreateOrRestart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &msb.SandboxConfig{Image: naming.RunnerImageRef(planSlug, "opencode"), CPUs: 4, MemoryMiB: 4096}
 			plan := PlanReconfig(cfg, planImage(), options.RunOptions{}, tc.flags, "")
-			if plan.Recreate != tc.wantRecreate || plan.RestartDaemons != tc.wantRestart {
-				t.Errorf("PlanReconfig: recreate=%v restart=%v, want recreate=%v restart=%v",
-					plan.Recreate, plan.RestartDaemons, tc.wantRecreate, tc.wantRestart)
+			if plan.Recreate != tc.wantRecreate || plan.ModifyEnv != tc.wantModifyEnv ||
+				plan.RestartDaemons != tc.wantRestart {
+				t.Errorf(
+					"PlanReconfig: recreate=%v modifyEnv=%v restart=%v, want recreate=%v modifyEnv=%v restart=%v",
+					plan.Recreate, plan.ModifyEnv, plan.RestartDaemons,
+					tc.wantRecreate, tc.wantModifyEnv, tc.wantRestart,
+				)
 			}
 		})
 	}
@@ -586,11 +591,14 @@ func TestPlanReconfigNilCfgHomeVolumeSafe(t *testing.T) {
 	}
 }
 
-func TestPlanReconfigMountsChangeTriggersRecreate(t *testing.T) {
+func TestPlanReconfigMountsChangeTriggersModifyMounts(t *testing.T) {
 	cfg := &msb.SandboxConfig{}
 	plan := PlanReconfig(cfg, planImage(), options.RunOptions{}, ChangeFlags{Mounts: changedSetting()}, "")
-	if !plan.Recreate {
-		t.Fatal("expected Recreate when host bind mounts change")
+	if plan.Recreate {
+		t.Fatal("expected no Recreate when only host bind mounts change")
+	}
+	if !plan.ModifyMounts {
+		t.Fatal("expected ModifyMounts when host bind mounts change")
 	}
 	found := false
 	for _, c := range plan.Changes {
@@ -615,6 +623,130 @@ func TestPlanReconfigMountsUnchangedNoRecreate(t *testing.T) {
 	plan := PlanReconfig(cfg, planImage(), opts, ChangeFlags{}, "")
 	if plan.Recreate {
 		t.Fatalf("expected no Recreate for unchanged mounts, got %+v", plan.Changes)
+	}
+}
+
+// TestPlanReconfigLiveModificationTiers pins the live env/mount tiers and
+// their folding into a recreate.
+func TestPlanReconfigLiveModificationTiers(t *testing.T) {
+	envDiff := SettingDiff{
+		Changed: true, AppliedRecorded: true, Applied: []string{"A"}, Desired: []string{"A"},
+	}
+	mountDiff := SettingDiff{
+		Changed: true, AppliedRecorded: true,
+		Applied: []string{}, Desired: []string{"/host ← / (read-write)"},
+	}
+	cfg := &msb.SandboxConfig{Image: planImage().Ref(), CPUs: 4, MemoryMiB: 4096}
+	for _, tc := range []struct {
+		name             string
+		flags            ChangeFlags
+		wantRecreate     bool
+		wantModifyEnv    bool
+		wantModifyMounts bool
+		wantRestart      bool
+		wantLabels       []string
+		wantNewSession   []string
+	}{
+		{
+			name:          "env only daemon agent",
+			flags:         ChangeFlags{Env: envDiff},
+			wantModifyEnv: true,
+			wantRestart:   true,
+			wantLabels:    []string{changeLabelEnv},
+		},
+		{
+			name:          "env only daemonless agent",
+			flags:         ChangeFlags{Env: envDiff, DaemonlessAgent: true},
+			wantModifyEnv: true,
+			wantLabels:    []string{changeLabelEnv},
+		},
+		{
+			name:             "mounts only",
+			flags:            ChangeFlags{Mounts: mountDiff},
+			wantModifyMounts: true,
+			wantLabels:       []string{changeLabelBindMounts},
+		},
+		{
+			name:             "mounts with daemon agent config",
+			flags:            ChangeFlags{Mounts: mountDiff, AgentConfig: []string{agentConfigPath}},
+			wantModifyMounts: true,
+			wantLabels:       []string{changeLabelBindMounts},
+		},
+		{
+			name: "env and mounts with daemon agent config",
+			flags: ChangeFlags{
+				Env: envDiff, Mounts: mountDiff, AgentConfig: []string{agentConfigPath},
+			},
+			wantRecreate: true,
+			wantLabels:   []string{changeLabelBindMounts},
+		},
+		{
+			name:         "secret changed",
+			flags:        ChangeFlags{Secrets: changedSetting()},
+			wantRecreate: true,
+			wantLabels:   []string{changeLabelSecrets},
+		},
+		{
+			name:         "env folded into secret recreate",
+			flags:        ChangeFlags{Env: envDiff, Secrets: changedSetting()},
+			wantRecreate: true,
+			wantLabels:   []string{changeLabelSecrets},
+		},
+		{
+			name:         "image recreate with mounts",
+			flags:        ChangeFlags{Image: true, Mounts: mountDiff},
+			wantRecreate: true,
+			wantLabels:   []string{changeLabelImage, changeLabelBindMounts},
+		},
+		{
+			name: "mounts with daemonless agent config",
+			flags: ChangeFlags{
+				Mounts: mountDiff, AgentConfig: []string{agentConfigPath}, DaemonlessAgent: true,
+			},
+			wantModifyMounts: true,
+			wantLabels:       []string{changeLabelBindMounts},
+		},
+		{
+			name: "env with daemonless agent config",
+			flags: ChangeFlags{
+				Env: envDiff, AgentConfig: []string{agentConfigPath}, DaemonlessAgent: true,
+			},
+			wantModifyEnv:  true,
+			wantLabels:     []string{changeLabelEnv},
+			wantNewSession: []string{agentConfigPath},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := PlanReconfig(cfg, planImage(), options.RunOptions{}, tc.flags, "")
+			if plan.Recreate != tc.wantRecreate ||
+				plan.ModifyEnv != tc.wantModifyEnv ||
+				plan.ModifyMounts != tc.wantModifyMounts ||
+				plan.RestartDaemons != tc.wantRestart {
+				t.Errorf(
+					"PlanReconfig: recreate=%v modifyEnv=%v modifyMounts=%v restart=%v, "+
+						"want recreate=%v modifyEnv=%v modifyMounts=%v restart=%v",
+					plan.Recreate, plan.ModifyEnv, plan.ModifyMounts, plan.RestartDaemons,
+					tc.wantRecreate, tc.wantModifyEnv, tc.wantModifyMounts, tc.wantRestart,
+				)
+			}
+			var labels []string
+			for _, change := range plan.Changes {
+				labels = append(labels, change.Label)
+			}
+			if !slices.Equal(labels, tc.wantLabels) {
+				t.Errorf("change labels = %v, want %v", labels, tc.wantLabels)
+			}
+			for _, change := range plan.Changes {
+				if change.Label == changeLabelEnv || change.Label == changeLabelBindMounts {
+					if len(change.Details) == 0 {
+						t.Errorf("change %q has no details: %+v", change.Label, change)
+					}
+				}
+			}
+			if !slices.Equal(plan.NewSessionAgentConfig, tc.wantNewSession) {
+				t.Errorf("NewSessionAgentConfig = %v, want %v", plan.NewSessionAgentConfig, tc.wantNewSession)
+			}
+		})
 	}
 }
 
@@ -1201,6 +1333,185 @@ func TestResolveReconfigAppliesAloneAndAsksWithAttachedClients(t *testing.T) {
 	}
 }
 
+// TestResolveReconfigLiveActions pins the action-specific warnings, prompts,
+// and fallback eligibility for live env and mount modifications.
+func TestResolveReconfigLiveActions(t *testing.T) {
+	mountChanges := []Change{{Label: changeLabelBindMounts, Details: []string{"+ /host ← / (read-write)"}}}
+	envChanges := []Change{{Label: changeLabelEnv, Details: []string{"values changed"}}}
+	agentConfigChanges := []Change{{Label: changeLabelAgentConfig, Details: []string{agentConfigPath}}}
+
+	mountPlan := &Plan{ModifyMounts: true, Changes: mountChanges}
+	envDaemonPlan := &Plan{ModifyEnv: true, RestartDaemons: true, Changes: envChanges}
+	envDaemonlessPlan := &Plan{ModifyEnv: true, Changes: envChanges}
+	restartPlan := &Plan{RestartDaemons: true, Changes: agentConfigChanges}
+
+	for _, tc := range []struct {
+		name               string
+		plan               *Plan
+		otherClients       int
+		selectKey          string
+		selectErr          error
+		want               ApplyActions
+		wantErr            bool
+		wantWarnContains   string
+		wantPromptContains []string
+		wantNoPrompt       bool
+		wantInfoContains   string
+		wantInfoCalls      int
+	}{
+		{
+			name:             "mounts alone",
+			plan:             mountPlan,
+			want:             ApplyActions{ModifyMounts: true, FallbackRecreate: true},
+			wantWarnContains: "restarting the project VM",
+			wantNoPrompt:     true,
+		},
+		{
+			name:               "mounts attached keep",
+			plan:               mountPlan,
+			otherClients:       1,
+			selectKey:          keepKey,
+			wantPromptContains: []string{"restarting the VM", changeLabelBindMounts},
+		},
+		{
+			name:               "mounts attached quit",
+			plan:               mountPlan,
+			otherClients:       1,
+			selectKey:          quitKey,
+			wantErr:            true,
+			wantPromptContains: []string{"restarting the VM", changeLabelBindMounts},
+		},
+		{
+			name:             "env daemon alone",
+			plan:             envDaemonPlan,
+			want:             ApplyActions{ModifyEnv: true, Restart: true, FallbackRecreate: true},
+			wantWarnContains: "restarting the agent daemon",
+			wantNoPrompt:     true,
+		},
+		{
+			name:               "env daemon attached restart",
+			plan:               envDaemonPlan,
+			otherClients:       1,
+			selectKey:          restartKey,
+			want:               ApplyActions{ModifyEnv: true, Restart: true},
+			wantPromptContains: []string{"restarting the server", changeLabelEnv},
+		},
+		{
+			name:               "env daemon attached keep",
+			plan:               envDaemonPlan,
+			otherClients:       1,
+			selectKey:          keepKey,
+			wantPromptContains: []string{"restarting the server"},
+		},
+		{
+			name:               "env daemon attached quit",
+			plan:               envDaemonPlan,
+			otherClients:       1,
+			selectKey:          quitKey,
+			wantErr:            true,
+			wantPromptContains: []string{"restarting the server"},
+		},
+		{
+			name:               "env daemon attached prompt fails",
+			plan:               envDaemonPlan,
+			otherClients:       1,
+			selectKey:          quitKey,
+			selectErr:          errors.New("select failed"),
+			wantPromptContains: []string{"restarting the server"},
+		},
+		{
+			name:             "env daemonless alone",
+			plan:             envDaemonlessPlan,
+			want:             ApplyActions{ModifyEnv: true, FallbackRecreate: true},
+			wantWarnContains: "updating environment variables for new commands",
+			wantNoPrompt:     true,
+		},
+		{
+			name:             "env daemonless attached",
+			plan:             envDaemonlessPlan,
+			otherClients:     1,
+			want:             ApplyActions{ModifyEnv: true},
+			wantNoPrompt:     true,
+			wantInfoContains: "environment variables",
+			wantInfoCalls:    1,
+		},
+		{
+			name:             "agent config alone",
+			plan:             restartPlan,
+			want:             ApplyActions{Restart: true},
+			wantWarnContains: "restarting the agent daemon",
+			wantNoPrompt:     true,
+		},
+		{
+			name:               "agent config attached restart",
+			plan:               restartPlan,
+			otherClients:       1,
+			selectKey:          restartKey,
+			want:               ApplyActions{Restart: true},
+			wantPromptContains: []string{"restarting the server", changeLabelAgentConfig},
+		},
+		{
+			name:               "agent config attached keep",
+			plan:               restartPlan,
+			otherClients:       1,
+			selectKey:          keepKey,
+			wantPromptContains: []string{"restarting the server"},
+		},
+		{
+			name:               "agent config attached quit",
+			plan:               restartPlan,
+			otherClients:       1,
+			selectKey:          quitKey,
+			wantErr:            true,
+			wantPromptContains: []string{"restarting the server"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var prompt string
+			ui := &termiotest.Mock{
+				IsInteractiveResult: true,
+				SelectFn: func(message string, _ []termio.Choice, _ string) (string, error) {
+					prompt = message
+					return tc.selectKey, tc.selectErr
+				},
+			}
+			actions, err := ResolveReconfig(context.Background(), ui, tc.plan, tc.otherClients, tc.plan.Changes)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ResolveReconfig error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if actions != tc.want {
+				t.Errorf("ResolveReconfig = %+v, want %+v", actions, tc.want)
+			}
+			if tc.wantNoPrompt {
+				if prompt != "" {
+					t.Errorf("prompt = %q, want no prompt", prompt)
+				}
+			} else {
+				for _, want := range tc.wantPromptContains {
+					if !strings.Contains(prompt, want) {
+						t.Errorf("prompt = %q, want it to contain %q", prompt, want)
+					}
+				}
+			}
+			if tc.wantWarnContains != "" {
+				warnings := strings.Join(ui.WarnCalls, "\n")
+				if !strings.Contains(warnings, tc.wantWarnContains) {
+					t.Errorf("warnings = %q, want them to contain %q", warnings, tc.wantWarnContains)
+				}
+			}
+			if len(ui.InfoCalls) != tc.wantInfoCalls {
+				t.Errorf("info calls = %q, want %d", ui.InfoCalls, tc.wantInfoCalls)
+			}
+			if tc.wantInfoContains != "" {
+				infos := strings.Join(ui.InfoCalls, "\n")
+				if !strings.Contains(infos, tc.wantInfoContains) {
+					t.Errorf("info = %q, want it to contain %q", infos, tc.wantInfoContains)
+				}
+			}
+		})
+	}
+}
+
 // TestResolveReconfigWarnsWithTheResolvedChangesWhenAlone pins #230's
 // visibility rule: applying without other clients is announced as a warning
 // that carries every change with its resolved values, not as an info line with
@@ -1340,14 +1651,21 @@ func TestPlanReconfigShowsResolvedValues(t *testing.T) {
 	})
 	t.Run("env and secrets", func(t *testing.T) {
 		rotated := SettingDiff{Changed: true, AppliedRecorded: true, Applied: []string{"A"}, Desired: []string{"A"}}
-		plan := PlanReconfig(&msb.SandboxConfig{}, planImage(), options.RunOptions{},
+		envPlan := PlanReconfig(&msb.SandboxConfig{}, planImage(), options.RunOptions{},
+			ChangeFlags{Env: rotated}, "")
+		assertChange(t, envPlan, Change{Label: changeLabelEnv, Details: []string{"values changed"}})
+		secretPlan := PlanReconfig(&msb.SandboxConfig{}, planImage(), options.RunOptions{},
 			ChangeFlags{Env: rotated, Secrets: rotated}, "")
-		assertChange(t, plan, Change{Label: changeLabelEnv, Details: []string{"values changed"}})
 		assertChange(
 			t,
-			plan,
+			secretPlan,
 			Change{Label: changeLabelSecrets, Details: []string{"values or other secret settings changed"}},
 		)
+		for _, c := range secretPlan.Changes {
+			if c.Label == changeLabelEnv {
+				t.Errorf("env change should fold into the secret recreate, got %+v", secretPlan.Changes)
+			}
+		}
 	})
 	t.Run("agent config", func(t *testing.T) {
 		plan := PlanReconfig(&msb.SandboxConfig{}, planImage(), options.RunOptions{},
@@ -1522,6 +1840,58 @@ func TestResolveReconfigReportsADaemonlessAgentConfigChangeWithoutAsking(t *test
 				otherClients, ui.InfoCalls, ui.WarnCalls)
 		}
 	}
+}
+
+// TestResolveReconfigReportsDaemonlessEnvAndAgentConfigChanges pins that a
+// daemonless agent with both an env change and an agent-config change receives
+// the agent-config next-start notice alongside the env announcement.
+func TestResolveReconfigReportsDaemonlessEnvAndAgentConfigChanges(t *testing.T) {
+	plan := &Plan{
+		ModifyEnv:             true,
+		NewSessionAgentConfig: []string{agentConfigPath},
+		Changes:               []Change{{Label: changeLabelEnv, Details: []string{"values changed"}}},
+	}
+
+	t.Run("attached", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		ui.IsInteractiveResult = true
+
+		actions, err := ResolveReconfig(context.Background(), &ui, plan, 1, plan.Changes)
+		if err != nil {
+			t.Fatalf("ResolveReconfig: %v", err)
+		}
+		if actions != (ApplyActions{ModifyEnv: true}) {
+			t.Errorf("actions = %+v, want %+v", actions, ApplyActions{ModifyEnv: true})
+		}
+		if len(ui.InfoCalls) != 2 {
+			t.Fatalf("info = %q, want two lines (env and agent config)", ui.InfoCalls)
+		}
+		if !strings.Contains(ui.InfoCalls[0], "environment variables changed") {
+			t.Errorf("info[0] = %q, want the env change notice", ui.InfoCalls[0])
+		}
+		if !strings.Contains(ui.InfoCalls[1], agentConfigPath) ||
+			!strings.Contains(ui.InfoCalls[1], "next start") {
+			t.Errorf("info[1] = %q, want the agent-config next-start notice", ui.InfoCalls[1])
+		}
+	})
+
+	t.Run("alone", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+
+		actions, err := ResolveReconfig(context.Background(), &ui, plan, 0, plan.Changes)
+		if err != nil {
+			t.Fatalf("ResolveReconfig: %v", err)
+		}
+		if actions != (ApplyActions{ModifyEnv: true, FallbackRecreate: true}) {
+			t.Errorf("actions = %+v, want %+v", actions, ApplyActions{ModifyEnv: true, FallbackRecreate: true})
+		}
+		if len(ui.InfoCalls) != 1 || !strings.Contains(ui.InfoCalls[0], agentConfigPath) {
+			t.Errorf("info = %q, want one agent-config next-start line", ui.InfoCalls)
+		}
+		if warnings := strings.Join(ui.WarnCalls, "\n"); !strings.Contains(warnings, changeLabelEnv) {
+			t.Errorf("warnings = %q, want the env change warning", ui.WarnCalls)
+		}
+	})
 }
 
 func TestResolveReconfigReportsNothingWithoutChanges(t *testing.T) {
