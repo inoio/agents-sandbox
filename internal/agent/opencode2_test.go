@@ -279,30 +279,6 @@ func TestOpencode2WorktreeRequests(t *testing.T) {
 	}
 }
 
-func TestOpencode2WorktreeRequestsHaveNoCurlOrJq(t *testing.T) {
-	a, _ := agent.Lookup("opencode2")
-	worktree := mustWorktree(t, a)
-	requests := map[string]guest.HTTPRequest{
-		"resolve": worktree.WorktreeResolveRequest("/workspace"),
-		"list":    worktree.WorktreeListRequest(agent.WorktreeProject{ID: "abc"}),
-		"create": worktree.WorktreeCreateRequest(
-			agent.WorktreeSpec{Name: "feature-x"}, agent.WorktreeProject{ID: "abc"},
-		),
-	}
-	for name, req := range requests {
-		fields := []string{req.Method, req.URL, string(req.Body)}
-		for headerName, values := range req.Header {
-			fields = append(fields, headerName)
-			fields = append(fields, values...)
-		}
-		for _, field := range fields {
-			if strings.Contains(field, "curl") || strings.Contains(field, "jq") {
-				t.Errorf("%s request still contains curl or jq in %q", name, field)
-			}
-		}
-	}
-}
-
 // TestParseOpencode2WorktreeProject pins the fail-closed resolution: an empty or
 // missing id would send an invalid projectID, and an empty canonical would
 // filter the list against "" and keep the main checkout.
@@ -585,10 +561,11 @@ func TestOpencode2EventStream(t *testing.T) {
 	}
 }
 
-// TestOpencode2RequestBuildersHaveNoCurl guards the boundary between the agent
-// profile and the guest: every request builder produces a typed guest.HTTPRequest
-// executed by the bundled helper, never a curl command string.
-func TestOpencode2RequestBuildersHaveNoCurl(t *testing.T) {
+// TestOpencode2RequestBuildersHaveNoCurlOrJq guards the boundary between the
+// agent profile and the guest: every request builder produces a typed
+// guest.HTTPRequest executed by the bundled helper, never a curl command string
+// or a jq dependency.
+func TestOpencode2RequestBuildersHaveNoCurlOrJq(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	daemon := mustDaemon(t, a)
 	loader, ok := agent.AsDirectoryLoader(a)
@@ -619,8 +596,8 @@ func TestOpencode2RequestBuildersHaveNoCurl(t *testing.T) {
 			fields = append(fields, values...)
 		}
 		for _, field := range fields {
-			if strings.Contains(field, "curl") {
-				t.Errorf("%s request still contains curl in %q", name, field)
+			if strings.Contains(field, "curl") || strings.Contains(field, "jq") {
+				t.Errorf("%s request still contains curl or jq in %q", name, field)
 			}
 		}
 	}
