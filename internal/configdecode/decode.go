@@ -50,11 +50,12 @@ func FormatFor(name string) (Format, bool) {
 // Decode parses data into a string-keyed map using format. The JSON family
 // (JSON, JSONC, JSON5) is parsed with titanous/json5, YAML with
 // go.yaml.in/yaml/v4, TOML with pelletier/go-toml/v2. Whole JSON number
-// literals decode to exact integers (int64, or uint64 above int64 range) so
-// values beyond float64's 53-bit precision survive; whole literals outside that
-// range are refused, and fractional and non-finite numbers stay float64. On a
-// parse failure the partially filled map is returned alongside the error;
-// callers must check the error before using the map.
+// literals that fit int64 or uint64 decode to exact integers so values beyond
+// float64's 53-bit precision survive; other finite numbers, including whole
+// literals outside that integer range, stay float64 as before, and non-finite
+// or float64-unrepresentable numbers behave as json5 does. On a parse failure
+// the partially filled map is returned alongside the error; callers must check
+// the error before using the map.
 func Decode(format Format, data []byte) (map[string]any, error) {
 	values := map[string]any{}
 	if format == FormatJSON {
@@ -119,16 +120,11 @@ type jsonIntegerResult int
 const (
 	jsonNotInteger jsonIntegerResult = iota
 	jsonInteger
-	jsonIntegerOutOfRange
 )
 
 func parseJSONNumber(number json5.Number) (any, error) {
-	value, result := parseExactJSONInteger(number.String())
-	if result == jsonInteger {
+	if value, result := parseExactJSONInteger(number.String()); result == jsonInteger {
 		return value, nil
-	}
-	if result == jsonIntegerOutOfRange {
-		return nil, invalidJSONNumber(number)
 	}
 	floatValue, err := number.Float64()
 	if err != nil {
@@ -146,9 +142,8 @@ func invalidJSONNumber(number json5.Number) error {
 }
 
 // parseExactJSONInteger returns the exact Go integer for a whole JSON5 number
-// literal that fits int64 or uint64. A whole literal outside that range reports
-// jsonIntegerOutOfRange; a fractional or non-finite literal reports
-// jsonNotInteger so the caller decodes it as float64.
+// literal that fits int64 or uint64. A fractional, non-finite, or out-of-range
+// literal reports jsonNotInteger so the caller decodes it as float64.
 func parseExactJSONInteger(literal string) (any, jsonIntegerResult) {
 	unsigned := strings.TrimPrefix(literal, "+")
 	negative := strings.HasPrefix(unsigned, "-")
@@ -199,7 +194,7 @@ func parseJSONExponent(exponentPart string, hasExponent bool, literalLength int)
 		return 0, jsonNotInteger
 	}
 	if parsed > int64(literalLength)+20 {
-		return 0, jsonIntegerOutOfRange
+		return 0, jsonNotInteger
 	}
 	if parsed < -int64(literalLength)-20 {
 		return 0, jsonNotInteger
@@ -218,7 +213,7 @@ func parseScaledJSONInteger(
 		return parseTrimmedJSONInteger(digits, -shift, negative)
 	}
 	if int64(len(digits))+shift > 20 {
-		return nil, jsonIntegerOutOfRange
+		return nil, jsonNotInteger
 	}
 	if shift > 0 {
 		digits += strings.Repeat("0", int(shift))
@@ -245,7 +240,7 @@ func parseJSONIntegerDigits(digits string, base int, negative bool) (any, jsonIn
 	if negative {
 		signed, err := strconv.ParseInt("-"+digits, base, 64)
 		if err != nil {
-			return nil, jsonIntegerOutOfRange
+			return nil, jsonNotInteger
 		}
 		return signed, jsonInteger
 	}
@@ -254,7 +249,7 @@ func parseJSONIntegerDigits(digits string, base int, negative bool) (any, jsonIn
 	}
 	unsigned, err := strconv.ParseUint(digits, base, 64)
 	if err != nil {
-		return nil, jsonIntegerOutOfRange
+		return nil, jsonNotInteger
 	}
 	return unsigned, jsonInteger
 }

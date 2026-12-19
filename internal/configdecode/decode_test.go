@@ -161,22 +161,44 @@ func TestDecodeJSONPreservesExactIntegers(t *testing.T) {
 	}
 }
 
-// TestDecodeJSONRejectsOutOfRangeNumbers pins that whole number literals
-// outside int64/uint64 range are refused instead of rounded to a boundary, and
-// that the partial map is still returned with the error.
-func TestDecodeJSONRejectsOutOfRangeNumbers(t *testing.T) {
+// TestDecodeJSONFallsBackToFloat64ForOutOfRangeWholeNumbers pins that finite
+// whole literals outside int64/uint64 range stay float64 as the legacy JSON
+// decoder produced, so existing agent configs remain readable.
+func TestDecodeJSONFallsBackToFloat64ForOutOfRangeWholeNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+		want float64
+	}{
+		{name: "above max uint64", data: `{"order": 18446744073709551616}`, want: float64(1 << 64)},
+		{name: "twenty digits above max uint64", data: `{"order": 99999999999999999999}`, want: 1e20},
+		{name: "below min int64", data: `{"order": -9223372036854775809}`, want: float64(-9223372036854775809)},
+		{name: "exponent above max uint64", data: `{"order": 1e20}`, want: float64(1e20)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := configdecode.Decode(configdecode.FormatJSON, []byte(tc.data))
+			if err != nil {
+				t.Fatalf("Decode: %v", err)
+			}
+			if got, ok := m["order"].(float64); !ok || got != tc.want {
+				t.Errorf("order = %v (%T), want %v (float64)", m["order"], m["order"], tc.want)
+			}
+		})
+	}
+}
+
+// TestDecodeJSONRejectsUnrepresentableNumbers pins that numbers whose float64
+// conversion overflows are refused, and that the partial map is still returned
+// with the error.
+func TestDecodeJSONRejectsUnrepresentableNumbers(t *testing.T) {
 	tooBigFraction := strings.Repeat("9", 309) + ".5"
 	for _, tc := range []struct {
 		name string
 		data string
 	}{
-		{name: "above max uint64", data: `{"order": 18446744073709551616}`},
-		{name: "twenty digits above max uint64", data: `{"order": 99999999999999999999}`},
-		{name: "below min int64", data: `{"order": -9223372036854775809}`},
+		{name: "float64 overflow", data: `{"order": 1e400}`},
 		{name: "hex above max uint64", data: `{"order": 0x10000000000000000}`},
 		{name: "negative hex below min int64", data: `{"order": -0x8000000000000001}`},
-		{name: "exponent above max uint64", data: `{"order": 1e20}`},
-		{name: "float64 overflow", data: `{"order": 1e400}`},
 		{name: "huge positive exponent", data: `{"order": 1e999999999999999999999}`},
 		{name: "fractional float64 overflow", data: `{"order": ` + tooBigFraction + `}`},
 		{name: "nested map", data: `{"outer": {"inner": 1e400}}`},

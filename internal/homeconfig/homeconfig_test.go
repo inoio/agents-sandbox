@@ -348,12 +348,19 @@ func TestParseHomeConfigRejectsOutOfRangeOrder(t *testing.T) {
 			wantError: `entry ".x": order must be an integer`,
 		},
 		{
-			name: "below int64 range",
-			data: `{"home":{".x":{"source":"x","hook":"startup","order":-1e19}}}`,
+			name:      "below int64 range",
+			data:      `{"home":{".x":{"source":"x","hook":"startup","order":-1e19}}}`,
+			wantError: `entry ".x": order must be an integer`,
 		},
 		{
-			name: "below int64 literal",
-			data: `{"home":{".x":{"source":"x","hook":"startup","order":-9223372036854775809}}}`,
+			name:      "below int64 literal",
+			data:      `{"home":{".x":{"source":"x","hook":"startup","order":-9223372036854775809}}}`,
+			wantError: `entry ".x": order must be an integer`,
+		},
+		{
+			name:      "above uint64 range",
+			data:      `{"home":{".x":{"source":"x","hook":"startup","order":1e20}}}`,
+			wantError: `entry ".x": order must be an integer`,
 		},
 		{
 			name:      "fractional",
