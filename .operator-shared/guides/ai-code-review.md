@@ -211,8 +211,9 @@ definition the CI `changes` gate uses. There is no second definition of "not cod
 form of `.coderabbit.yaml`'s `merge_risk_instructions`, which is the prose source; update both when the
 list changes.
 
-`scripts/enqueue-pr.sh` calls the gate after its review-decision preflight and again after the check
-watch, and refuses on a non-zero exit with the gate's lines. Both are preflights, not queue guarantees:
+`scripts/enqueue-pr.sh` calls the gate after its review-decision preflight and, unless `--force` skips
+the check watch, again after it, and refuses on a non-zero exit with the gate's lines. Both are
+preflights, not queue guarantees:
 a state change after the read is not covered. A required status check is the documented next step if the
 rule must also hold for merges made through the web UI.
 

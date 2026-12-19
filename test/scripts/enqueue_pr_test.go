@@ -96,6 +96,19 @@ func TestEnqueuePr(t *testing.T) {
 		assertNotContains(t, "argv", h.argv(), "merge-async")
 	})
 
+	t.Run("force skips the check watch and enqueues the current head", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.run(`{"state":"OPEN","id":"PR_20","headRefOid":"forced-head"}`, nil, nil, "--force", "42")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "skipping check wait (--force)")
+		assertContains(t, "argv", h.argv(), "pulls/42/merge-async")
+		assertContains(t, "argv", h.argv(), "sha=forced-head")
+		assertNotContains(t, "argv", h.argv(), "pr checks")
+	})
+
 	t.Run("usage errors", func(t *testing.T) {
 		t.Parallel()
 		h := newEnqueuePrHarness(t)
@@ -105,6 +118,7 @@ func TestEnqueuePr(t *testing.T) {
 			"stack without PRs":         {"--stack"},
 			"native stack without PRs":  {"--native-stack"},
 			"native stack with two PRs": {"--native-stack", "41", "42"},
+			"force without PR":          {"--force"},
 			"not a number":              {"--stack", "41", "x"},
 		} {
 			if result := h.run(`{}`, nil, nil, args...); result.Status != 2 {
@@ -231,6 +245,21 @@ func TestEnqueuePr(t *testing.T) {
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "stack landed: 41")
 		assertContains(t, "argv", h.argv(), "sha=a41")
+	})
+
+	t.Run("native stack force skips the check watches", func(t *testing.T) {
+		t.Parallel()
+		h := newEnqueuePrHarness(t)
+
+		result := h.runNativeForced(map[string]string{
+			"41": nativeView(41, "feat-a", "a41"),
+		}, nativeStack(nativeMember(41, "open", "")), nil, "41")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "stack landed: 41")
+		assertContains(t, "stdout", result.Stdout, "skipping check wait (--force)")
+		assertContains(t, "argv", h.argv(), "sha=a41")
+		assertNotContains(t, "argv", h.argv(), "pr checks")
 	})
 
 	t.Run("native stack waits while only the top holds the queue entry", func(t *testing.T) {
@@ -1033,6 +1062,27 @@ func (h *enqueuePrHarness) runNative(
 	handle string,
 ) ScriptResult {
 	h.t.Helper()
+	return h.runNativeArgs(docs, stack, extra, "--native-stack", handle)
+}
+
+// runNativeForced is runNative with --force before --native-stack.
+func (h *enqueuePrHarness) runNativeForced(
+	docs map[string]string,
+	stack string,
+	extra map[string]string,
+	handle string,
+) ScriptResult {
+	h.t.Helper()
+	return h.runNativeArgs(docs, stack, extra, "--force", "--native-stack", handle)
+}
+
+func (h *enqueuePrHarness) runNativeArgs(
+	docs map[string]string,
+	stack string,
+	extra map[string]string,
+	args ...string,
+) ScriptResult {
+	h.t.Helper()
 	viewDir, enqueuedDir, pollDir := h.seedDirs(docs)
 	stackPath := filepath.Join(h.workDir, "stack.json")
 	if stack != "" {
@@ -1049,7 +1099,7 @@ func (h *enqueuePrHarness) runNative(
 		"ENQUEUE_PR_POLL_SECONDS":       "0",
 	}
 	maps.Copy(env, extra)
-	return h.run(`{}`, nil, env, "--native-stack", handle)
+	return h.run(`{}`, nil, env, args...)
 }
 
 // seedDirs writes the per-PR view payloads and creates the directories a stack
