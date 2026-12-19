@@ -99,23 +99,31 @@ func (nonAttachAgent) ConfigDirName() string { return "nonattach" }
 func (nonAttachAgent) ImageSpec() agent.ImageSpec { return agent.ImageSpec{} }
 
 type fakePrepared struct {
-	sb                msb.Sandbox
-	target            string
-	serveHostPort     int
-	servePortDeferred bool
-	guestCWD          string
-	key               state.Key
-	homeVolume        string
-	imageDigest       string
-	limits            prepare.AppliedLimits
-	resizer           msb.SandboxResizer
-	bootMaxMemoryMiB  uint32
-	offerBootMaxMiB   uint32
-	launcherFiles     map[string][]byte
-	homeProvisioned   bool
+	sb                      msb.Sandbox
+	target                  string
+	serveHostPort           int
+	servePortDeferred       bool
+	guestCWD                string
+	key                     state.Key
+	homeVolume              string
+	imageDigest             string
+	limits                  prepare.AppliedLimits
+	resizer                 msb.SandboxResizer
+	bootMaxMemoryMiB        uint32
+	offerBootMaxMiB         uint32
+	launcherFiles           map[string][]byte
+	homeProvisioned         bool
+	releaseStartupKeepAlive func() error
 }
 
 func (f *fakePrepared) Cleanup() {}
+
+func (f *fakePrepared) ReleaseStartupKeepAlive() error {
+	if f.releaseStartupKeepAlive != nil {
+		return f.releaseStartupKeepAlive()
+	}
+	return nil
+}
 
 func (f *fakePrepared) Sandbox() msb.Sandbox { return f.sb }
 

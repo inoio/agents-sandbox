@@ -1,6 +1,6 @@
 ---
-description: 'Contract for the launcher''s package boundaries - `internal/cliout` stays domain-free (generic rendering only) with the sandbox-shaped renderers and report DTOs in `internal/view`, the run orchestration lives in `internal/sandbox/prepare` with the layering `cmd` → `session` → `prepare` → `vm` and no shared mutable stage `State`, and the detached-service recipe is a leaf in `internal/sandbox/detached`.'
-read_if: 'Moving a Printer, report-JSON DTO, or renderer between `internal/cliout` and `internal/view`, or run-preparation code between `internal/sandbox/prepare` and `internal/sandbox/vm`; moving the detached-job recipe or its adapters, or the guest account constants; deciding where new list/inspect/report rendering or run/shell stages belong; or proposing a shared context/`State` object for the stages.'
+description: 'Contract for the launcher''s package boundaries - `internal/cliout` stays domain-free (generic rendering only) with the sandbox-shaped renderers and report DTOs in `internal/view`, the run orchestration lives in `internal/sandbox/prepare` with the layering `cmd` → `session` → `prepare` → `vm` and no shared mutable stage `State`, the detached-service recipe is a leaf in `internal/sandbox/detached`, and the shared VM Touch keeper is a leaf in `internal/sandbox/keepalive`.'
+read_if: 'Moving a Printer, report-JSON DTO, or renderer between `internal/cliout` and `internal/view`, or run-preparation code between `internal/sandbox/prepare` and `internal/sandbox/vm`; moving the detached-job recipe or its adapters, the guest account constants, or the shared `keepalive` Touch keeper; deciding where new list/inspect/report rendering or run/shell stages belong; or proposing a shared context/`State` object for the stages.'
 ---
 
 # Package boundaries
@@ -31,3 +31,7 @@ The layering is `cmd` → `session` → `prepare` → `vm`.
 ## Detached-service leaf
 
 `internal/sandbox/detached` owns the runtime-owned detached-job recipe (marker identity, stale-instance kill, health-probe readiness) and its two adapters, dockerd and the agent serve daemon. It is a leaf capability, not a VM action: the import direction is `vm` → `detached` → `msb`/`agent`/`options`, and `detached` must not import `vm`. Guest account identity (`guest.DefaultUser`, `guest.RootUser`) lives in the `internal/sandbox/guest` leaf so both packages share it.
+
+## Keepalive leaf
+
+`internal/sandbox/keepalive` owns the SDK `Touch` keeper loop (imports only `msb`) that `vm`, `prepare`, and `session` share to hold a project VM against the idle timer; its contract is `specs/vm/startup-keepalive.md`.
