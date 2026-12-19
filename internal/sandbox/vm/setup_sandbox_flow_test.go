@@ -890,7 +890,7 @@ func healthyOpencodeDaemon(t *testing.T) options.Seams {
 
 func setUpOpencodeSandbox(
 	t *testing.T,
-	sb *msbtest.MockSandbox,
+	sb msb.Sandbox,
 	cfs *reprovision.ConfigFiles,
 	ui termio.UI,
 	boot VMBoot,
@@ -1025,5 +1025,302 @@ func TestSetUpSandboxShowsNoSnippetTipOnceAConfigDirExists(t *testing.T) {
 
 	if strings.Contains(strings.Join(ui.InfoCalls, "\n"), "Tip:") {
 		t.Errorf("info = %v, want no tip when the agent already has a config dir", ui.InfoCalls)
+	}
+}
+
+// bootEventSandbox records the Docker Shell probes in the shared event stream
+// so a flow test can assert the boot-stage ordering.
+type bootEventSandbox struct {
+	*msbtest.MockSandbox
+
+	events *[]string
+}
+
+func (s bootEventSandbox) Shell(
+	ctx context.Context, command string, req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	switch command {
+	case dockerdBinaryCheckCmd:
+		*s.events = append(*s.events, "dockerd-check")
+	case "docker info":
+		*s.events = append(*s.events, "docker-ready-probe")
+	}
+	return s.MockSandbox.Shell(ctx, command, req)
+}
+
+// TestSetUpSandboxRunsHookPhasesInBootOrder pins the boot pipeline insertion
+// points: startup hooks before dockerd, docker hooks after the engine probe and
+// before the daemon, and ready hooks after the daemon probe.
+func TestSetUpSandboxRunsHookPhasesInBootOrder(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	var events []string
+	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, command string) (string, int, error) {
+		if command == opencodeProvider(t).DaemonHealthCmd() {
+			events = append(events, "daemon-health")
+			return `{"healthy":true,"version":"test"}`, 0, nil
+		}
+		return "", 0, nil
+	}}
+	seams.HookInteractive = func() bool { return false }
+	sb := &bootEventSandbox{
+		MockSandbox: &msbtest.MockSandbox{
+			Name_:    "vm",
+			FSValue_: msbtest.NewTestFS(nil),
+			ShellOut: map[string]msb.ShellResult{
+				dockerdBinaryCheckCmd: msbtest.NewTestResult(true, 0, "", "", nil),
+				"docker info":         msbtest.NewTestResult(true, 0, "", "", nil),
+			},
+			ExecStreamFn: func(_ context.Context, command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+				switch command {
+				case "/home/dev/.startup.sh":
+					events = append(events, "startup-hook")
+				case "/home/dev/.docker.sh":
+					events = append(events, "docker-hook")
+				case "/home/dev/.ready.sh":
+					events = append(events, "ready-hook")
+				}
+				return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+			},
+		},
+		events: &events,
+	}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{Hooks: []homeconfig.HookSpec{
+		{Target: "/home/dev/.startup.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseStartup},
+		{Target: "/home/dev/.docker.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseDocker},
+		{Target: "/home/dev/.ready.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseReady},
+	}}
+
+	if err := setUpOpencodeSandbox(t, sb, cfs, &ui, VMBootStarted, seams); err != nil {
+		t.Fatalf("SetUpSandbox: %v", err)
+	}
+	want := []string{
+		"startup-hook",
+		"dockerd-check",
+		"docker-ready-probe",
+		"docker-hook",
+		"daemon-health",
+		"ready-hook",
+	}
+	if !slices.Equal(events, want) {
+		t.Errorf("events = %v, want %v", events, want)
+	}
+}
+
+// TestSetUpSandboxWarnsAndRunsDockerHookWhenDockerIsOff pins that an image
+// without dockerd still runs docker-phase hooks, each preceded by a warning
+// naming the missing engine.
+func TestSetUpSandboxWarnsAndRunsDockerHookWhenDockerIsOff(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	seams := healthyOpencodeDaemon(t)
+	seams.HookInteractive = func() bool { return false }
+	sb := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: msbtest.NewTestFS(nil),
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{Hooks: []homeconfig.HookSpec{
+		{Target: "/home/dev/.docker.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseDocker},
+	}}
+
+	if err := setUpOpencodeSandbox(t, sb, cfs, &ui, VMBootStarted, seams); err != nil {
+		t.Fatalf("SetUpSandbox: %v", err)
+	}
+	if sb.ExecStreamCmd != "/home/dev/.docker.sh" {
+		t.Errorf("docker hook ExecStreamCmd = %q, want the docker hook to run without Docker", sb.ExecStreamCmd)
+	}
+	wantWarn := "docker hook /home/dev/.docker.sh: the runner image has no Docker engine; running it anyway"
+	if !slices.Contains(ui.WarnCalls, wantWarn) {
+		t.Errorf("warnings = %v, want %q", ui.WarnCalls, wantWarn)
+	}
+}
+
+// TestSetUpSandboxSkipsDockerPhaseHooksWhenDockerdFails pins that a dockerd
+// startup failure aborts setup before any docker- or ready-phase hook runs.
+func TestSetUpSandboxSkipsDockerPhaseHooksWhenDockerdFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	shellErr := errors.New("dockerd binary check failed")
+	calls := &[]msbtest.MockDetachedCall{}
+	sb := &msbtest.MockSandbox{
+		Name_:             "vm",
+		FSValue_:          msbtest.NewTestFS(nil),
+		ShellErr:          shellErr,
+		ExecDetachedCalls: calls,
+	}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{Hooks: []homeconfig.HookSpec{
+		{Target: "/home/dev/.docker.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseDocker},
+		{Target: "/home/dev/.ready.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseReady},
+	}}
+
+	err := setUpOpencodeSandbox(t, sb, cfs, &ui, VMBootStarted, options.Seams{})
+	if !errors.Is(err, shellErr) || !strings.Contains(err.Error(), "docker startup") {
+		t.Fatalf("SetUpSandbox error = %v, want the docker startup failure wrapping %v", err, shellErr)
+	}
+	if sb.ExecStreamCmd != "" {
+		t.Errorf("hook ran after dockerd failed: %q", sb.ExecStreamCmd)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("detached calls = %+v, want none after dockerd failed", *calls)
+	}
+}
+
+// TestSetUpSandboxSkipsReadyPhaseHooksWhenDaemonFails pins that a daemon start
+// failure aborts setup before any ready-phase hook runs.
+func TestSetUpSandboxSkipsReadyPhaseHooksWhenDaemonFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	startFailed := errors.New("daemon start failed")
+	seams := options.Seams{DaemonHealth: func(context.Context, msb.Sandbox, string) (string, int, error) {
+		return "", 0, errors.New("daemon shell failed")
+	}}
+	sb := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: msbtest.NewTestFS(nil),
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+		ExecDetachedFn: func(context.Context, string, []string, msb.JobSpec) (msb.Job, error) {
+			return nil, startFailed
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{Hooks: []homeconfig.HookSpec{
+		{Target: "/home/dev/.ready.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseReady},
+	}}
+
+	err := setUpOpencodeSandbox(t, sb, cfs, &ui, VMBootStarted, seams)
+	if !errors.Is(err, startFailed) {
+		t.Fatalf("SetUpSandbox error = %v, want it to wrap %v", err, startFailed)
+	}
+	if sb.ExecStreamCmd != "" {
+		t.Errorf("ready hook ran after the daemon failed: %q", sb.ExecStreamCmd)
+	}
+}
+
+// TestSetUpSandboxSkipsAllHookPhasesOnConnectedVM pins that connecting to an
+// already-running VM runs no hook of any phase, detached included.
+func TestSetUpSandboxSkipsAllHookPhasesOnConnectedVM(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	seams := healthyOpencodeDaemon(t)
+	seams.HookInteractive = func() bool { return false }
+	streamCalls := 0
+	calls := &[]msbtest.MockDetachedCall{}
+	sb := &msbtest.MockSandbox{
+		Name_:             "vm",
+		FSValue_:          msbtest.NewTestFS(nil),
+		ExecDetachedCalls: calls,
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+		ExecStreamFn: func(context.Context, string, []string, msb.ExecRequest) (msb.StreamHandle, error) {
+			streamCalls++
+			return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{Hooks: []homeconfig.HookSpec{
+		{Target: "/home/dev/.startup.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseStartup},
+		{Target: "/home/dev/.docker.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseDocker},
+		{
+			Target:     "/home/dev/.ready.sh",
+			Source:     "x",
+			HasShebang: true,
+			Phase:      homeconfig.HookPhaseReady,
+			Detached:   true,
+		},
+	}}
+
+	if err := setUpOpencodeSandbox(t, sb, cfs, &ui, VMBootConnected, seams); err != nil {
+		t.Fatalf("SetUpSandbox: %v", err)
+	}
+	if streamCalls != 0 {
+		t.Errorf("ExecStream calls = %d, want no hook stream on a connected VM", streamCalls)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("detached calls = %+v, want no hook launch on a connected VM", *calls)
+	}
+}
+
+// TestSetUpSandboxLaunchesDetachedHookAndContinues pins that a booted VM
+// launches a detached hook as a closed-handle runtime job and then reaches the
+// daemon and target-resolution stages.
+func TestSetUpSandboxLaunchesDetachedHookAndContinues(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	daemonProbes := 0
+	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, command string) (string, int, error) {
+		if command == opencodeProvider(t).DaemonHealthCmd() {
+			daemonProbes++
+			return `{"healthy":true,"version":"test"}`, 0, nil
+		}
+		return "", 0, nil
+	}}
+	seams.HookInteractive = func() bool { return false }
+	calls := &[]msbtest.MockDetachedCall{}
+	job := &msbtest.MockJob{}
+	streamCalls := 0
+	sb := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: msbtest.NewTestFS(nil),
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+		ExecDetachedCalls: calls,
+		ExecDetachedFn: func(context.Context, string, []string, msb.JobSpec) (msb.Job, error) {
+			return job, nil
+		},
+		ExecStreamFn: func(context.Context, string, []string, msb.ExecRequest) (msb.StreamHandle, error) {
+			streamCalls++
+			return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{Hooks: []homeconfig.HookSpec{
+		{
+			Target:     "/home/dev/.vpn.sh",
+			Source:     "x",
+			HasShebang: true,
+			Phase:      homeconfig.HookPhaseStartup,
+			Detached:   true,
+		},
+	}}
+
+	target, err := SetUpSandbox(
+		context.Background(),
+		testVMKey(),
+		sb,
+		opencodeResolved(t),
+		withTestReadiness(options.RunOptions{Agent: "opencode2"}),
+		seams,
+		cfs,
+		&ui,
+		false,
+		VMBootStarted,
+		"",
+		mounts.WorkspaceMountPath, nil,
+	)
+	if err != nil {
+		t.Fatalf("SetUpSandbox: %v", err)
+	}
+	if target != mounts.WorkspaceMountPath {
+		t.Errorf("target = %q, want %q", target, mounts.WorkspaceMountPath)
+	}
+	if streamCalls != 0 {
+		t.Errorf("ExecStream calls = %d, want the detached hook to skip streaming", streamCalls)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("detached calls = %+v, want one hook launch", *calls)
+	}
+	got := (*calls)[0]
+	if got.Cmd != "/home/dev/.vpn.sh" || !got.Spec.StdinNull {
+		t.Errorf("hook launch = %+v, want %q with StdinNull", got, "/home/dev/.vpn.sh")
+	}
+	if !job.DidClose || job.DidKill {
+		t.Errorf("job DidClose=%v DidKill=%v, want closed and not killed", job.DidClose, job.DidKill)
+	}
+	if daemonProbes == 0 {
+		t.Error("daemon health was never probed after the detached hook")
 	}
 }
