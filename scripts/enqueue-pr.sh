@@ -32,9 +32,14 @@
 # for a single PR.
 #
 # Usage:
-#   enqueue-pr.sh <PR_NUMBER>
-#   enqueue-pr.sh --stack <PR_NUMBER> <PR_NUMBER>...   (bottom first)
-#   enqueue-pr.sh --native-stack <PR_NUMBER>           (any member of the stack)
+#   enqueue-pr.sh [--force] <PR_NUMBER>
+#   enqueue-pr.sh [--force] --stack <PR_NUMBER> <PR_NUMBER>...   (bottom first)
+#   enqueue-pr.sh [--force] --native-stack <PR_NUMBER>           (any member of the stack)
+#
+# --force skips waiting for the required checks and submits the current head
+# immediately (for a native stack, every pending member's current head). The
+# conflict, CHANGES_REQUESTED, and review-gate preflights still run; the merge
+# queue still runs the required checks on its merge ref and ejects a failure.
 #
 # A --stack list starts at its bottom PR, the one based on the default branch;
 # the script cannot tell which PR a merged base branch belonged to.
@@ -77,13 +82,15 @@ usage() {
 }
 
 mode="pr"
-case "${1:-}" in
-  --stack) mode="stack" ;;
-  --native-stack) mode="native" ;;
-esac
-if [[ "$mode" != "pr" ]]; then
-  shift
-fi
+force=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --stack) mode="stack"; shift ;;
+    --native-stack) mode="native"; shift ;;
+    --force) force=1; shift ;;
+    *) break ;;
+  esac
+done
 if [[ $# -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
   usage
   exit 0
@@ -323,8 +330,15 @@ enqueue_pr() {
   # its content is refused before the watch pays for the checks.
   refuse_if_unreviewed || return 1
 
-  printf 'enqueue-pr: PR #%s: waiting for checks\n' "$pr"
-  watch_checks || return 1
+  local head status
+  if ((force)); then
+    printf 'enqueue-pr: PR #%s: skipping check wait (--force)\n' "$pr"
+    head="$(head_commit)"
+  else
+    printf 'enqueue-pr: PR #%s: waiting for checks\n' "$pr"
+    watch_checks || return 1
+    head="$watched_head"
+  fi
 
   # A conflict can appear while the checks run (another PR merged first); refuse
   # it before the request rather than enqueueing an entry the queue will eject.
@@ -336,9 +350,8 @@ enqueue_pr() {
   refuse_if_unreviewed || return 1
 
   printf 'enqueue-pr: PR #%s: enqueueing\n' "$pr"
-  local head="$watched_head" status
   # Called under `||`, so set -e does not apply here: every step checks itself.
-  # The enqueue pins the head whose checks the watch saw pass.
+  # The enqueue pins the watched head, or the current head under --force.
   if [[ -z "$head" ]]; then
     printf 'enqueue-pr: PR #%s: could not read its head commit\n' "$pr" >&2
     return 1
@@ -492,8 +505,13 @@ watch_native_members() {
     load_pr || return 1
     refuse_if_changes_requested || return 1
     refuse_if_unreviewed || return 1
-    printf 'enqueue-pr: PR #%s: waiting for checks\n' "$pr"
-    watch_checks || return 1
+    if ((force)); then
+      printf 'enqueue-pr: PR #%s: skipping check wait (--force)\n' "$pr"
+      watched_head="$(head_commit)"
+    else
+      printf 'enqueue-pr: PR #%s: waiting for checks\n' "$pr"
+      watch_checks || return 1
+    fi
     refuse_if_conflicted || return 1
     refuse_if_changes_requested || return 1
     if [[ -z "$watched_head" ]]; then
