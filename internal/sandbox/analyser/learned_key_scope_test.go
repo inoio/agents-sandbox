@@ -79,7 +79,7 @@ func TestAHomeKeyUsedAtOneHostBecomesASecretScopedThere(t *testing.T) {
 	}, *secret)
 	require.Contains(t, writeTexts(finding), piHomeKey.FollowUp)
 	for _, write := range finding.Writes {
-		require.Nil(t, write.HomeFile, "nothing is provisioned in the store's place")
+		require.Nil(t, write.HomeFile(), "nothing is provisioned in the store's place")
 	}
 }
 
@@ -236,7 +236,7 @@ func TestAHomeKeyClaimsItsNameLikeAnyOtherKey(t *testing.T) {
 
 	for _, finding := range findings {
 		for _, write := range finding.Writes {
-			require.Nil(t, write.Secret, "a name two sources scope differently is refused: %+v", finding)
+			require.Nil(t, write.Secret(), "a name two sources scope differently is refused: %+v", finding)
 		}
 	}
 }
@@ -252,8 +252,8 @@ func requireReportOnly(t *testing.T, finding Finding) {
 func secretWriteOf(t *testing.T, finding Finding) *SecretWrite {
 	t.Helper()
 	for _, write := range finding.Writes {
-		if write.Secret != nil {
-			return write.Secret
+		if write.Secret() != nil {
+			return write.Secret()
 		}
 	}
 	t.Fatalf("finding proposes no secret: %+v", finding)

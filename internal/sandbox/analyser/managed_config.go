@@ -193,16 +193,15 @@ func newManagedConfigFinding(configPath, content string, requiresEnvVars []strin
 		Summary: "the session authored " + configPath,
 		Channel: evidenceChannelReadback,
 	}
-	//exhaustruct:ignore // a managed-config write names no config key and never removes
 	write := Write{
 		Scope: ScopePerSlugUser,
+		Text:  "The per-slug user config scopes this agent config file, keyed by the repo slug, so it applies to every clone of the remote.",
 		//exhaustruct:ignore // the sanitized content already holds placeholders, never a value
-		ManagedConfig: &ManagedConfigWrite{
+		Action: &ManagedConfigWrite{
 			Name:            filepath.Base(configPath),
 			Content:         []byte(content),
 			RequiresEnvVars: requiresEnvVars,
 		},
-		Text: "The per-slug user config scopes this agent config file, keyed by the repo slug, so it applies to every clone of the remote.",
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped here
 	return Finding{Evidence: evidence, Writes: []Write{write}, Kind: KindObservation}.withEvidenceHash()

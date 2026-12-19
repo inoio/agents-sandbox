@@ -33,7 +33,8 @@ func configuredConfig(paths configpaths.ConfigPaths, slug string) (*viperconfig.
 // narrower policy after the analysis; the returned note names a host left out
 // for that reason.
 func resolveAddedEntries(write Write, opts ApplyOptions) (Write, string, error) {
-	agentName, _, ownList := viperconfig.ParseAgentNetworkKey(write.ConfigKey)
+	setting := *write.ConfigKey()
+	agentName, _, ownList := viperconfig.ParseAgentNetworkKey(setting.Key)
 	config, configErr := configuredConfig(opts.Paths, opts.Slug)
 	var ownEntries []string
 	var ownErr error
@@ -49,8 +50,8 @@ func resolveAddedEntries(write Write, opts ApplyOptions) (Write, string, error) 
 		listed = ownEntries
 	}
 	var added, keptLogins, notAdmitted []string
-	for _, host := range write.AddEntries {
-		isLogin := containsHost(write.LoginHosts, host)
+	for _, host := range setting.AddEntries {
+		isLogin := containsHost(setting.LoginHosts, host)
 		if isLogin && !admitsLoginHost(current, host) {
 			notAdmitted = append(notAdmitted, host)
 			continue
@@ -62,9 +63,10 @@ func resolveAddedEntries(write Write, opts ApplyOptions) (Write, string, error) 
 			added = append(added, host)
 		}
 	}
-	write.ConfigValue = sortedUnique(slices.Concat(listed, added))
-	write.InheritedEntries = sortedUnique(withoutEntries(current.EgressAllow, listed))
-	write.LoginHosts = keptLogins
+	setting.Value = sortedUnique(slices.Concat(listed, added))
+	setting.InheritedEntries = sortedUnique(withoutEntries(current.EgressAllow, listed))
+	setting.LoginHosts = keptLogins
+	write.Action = &setting
 	if len(notAdmitted) == 0 {
 		return write, "", nil
 	}
@@ -78,8 +80,8 @@ func findingAsPlanned(finding Finding, plans []plannedWrite) Finding {
 	finding.Writes = slices.Clone(finding.Writes)
 	for index, write := range finding.Writes {
 		for _, plan := range plans {
-			if plan.write.AddEntries == nil || plan.write.ConfigKey != write.ConfigKey ||
-				plan.write.Scope != write.Scope {
+			if !addsEntries(plan.write) || write.ConfigKey() == nil ||
+				plan.write.ConfigKey().Key != write.ConfigKey().Key || plan.write.Scope != write.Scope {
 				continue
 			}
 			shown := plan.write
@@ -96,7 +98,7 @@ func findingAsPlanned(finding Finding, plans []plannedWrite) Finding {
 // policy configured when it is planned under the slug lock, which is the list
 // written. Any other write is returned as it is.
 func planAddedEntries(plan plannedWrite, opts ApplyOptions) (plannedWrite, error) {
-	if plan.write.AddEntries == nil {
+	if !addsEntries(plan.write) {
 		return plan, nil
 	}
 	resolved, note, err := resolveAddedEntries(plan.write, opts)
@@ -106,6 +108,12 @@ func planAddedEntries(plan plannedWrite, opts ApplyOptions) (plannedWrite, error
 	}
 	plan.write, plan.note = resolved, note
 	return plan, nil
+}
+
+// addsEntries reports whether write is an additive allow-list write.
+func addsEntries(write Write) bool {
+	setting := write.ConfigKey()
+	return setting != nil && setting.AddEntries != nil
 }
 
 // notAdmittedNote names the login hosts the configured policy does not admit.

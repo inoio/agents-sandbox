@@ -98,10 +98,10 @@ func learnedKeyFinding(key readback.ExposedKey, scope learnedKeyScope) Finding {
 			Destinations: scope.observed,
 			Channel:      evidenceChannelProxy,
 		}
-		//exhaustruct:ignore // a text-only write makes no machine change
 		advice := Write{
-			Scope: ScopePerSlugUser,
-			Text:  unscopedAdvice(key, scope),
+			Scope:  ScopePerSlugUser,
+			Text:   unscopedAdvice(key, scope),
+			Action: nil,
 		}
 		//exhaustruct:ignore // EvidenceHash is stamped by ObservationFindings
 		return Finding{Evidence: evidence, Writes: []Write{advice}, Kind: KindObservation}
@@ -113,20 +113,18 @@ func learnedKeyFinding(key readback.ExposedKey, scope learnedKeyScope) Finding {
 		HeaderFields: []string{scope.header},
 		Channel:      evidenceChannelProxy,
 	}
-	//exhaustruct:ignore // a secret write names no config key and no removal
 	secret := Write{
 		Scope: ScopePerSlugUser,
-		//exhaustruct:ignore // a proposal never removes; the read-back resolves the value
-		Secret: &SecretWrite{
-			EnvVar: key.EnvVar, Provider: key.Provider,
-			Hosts: []string{scope.host}, HeaderFields: []string{scope.header},
-		},
 		Text: "Keep it on the host: " + key.EnvVar + " becomes an env secret for " + scope.host +
 			" in the " + scope.header + " header, learned from this session, in the per-slug user config " +
 			"(every clone of the remote).",
+		//exhaustruct:ignore // a learned addition takes the default placeholder, never removes, and acts on no existing token; the read-back resolves the value
+		Action: &SecretWrite{
+			EnvVar: key.EnvVar, Provider: key.Provider,
+			Hosts: []string{scope.host}, HeaderFields: []string{scope.header},
+		},
 	}
-	//exhaustruct:ignore // a text-only write makes no machine change
-	followUp := Write{Scope: ScopePerSlugUser, Text: key.FollowUp}
+	followUp := Write{Scope: ScopePerSlugUser, Text: key.FollowUp, Action: nil}
 	//exhaustruct:ignore // EvidenceHash is stamped by ObservationFindings
 	return Finding{Evidence: evidence, Writes: []Write{secret, followUp}, Kind: KindObservation, AlwaysAsk: true}
 }

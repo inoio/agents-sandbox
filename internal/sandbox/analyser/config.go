@@ -91,31 +91,29 @@ func (f ConfigFacts) secretFindingsForScope(scope configpaths.ConfigScope) []Fin
 func projectSecretMoveFinding(scope configpaths.ConfigScope, envVar string, spec envsecret.SecretSpec) Finding {
 	hosts := specHosts(spec)
 	headerFields := sortedUnique(spec.HeaderFields)
-	//exhaustruct:ignore // a removal write names no value and keeps the entry's hosts
 	remove := Write{
 		Scope: ScopeProject,
-		//exhaustruct:ignore // the removal carries no value, only the key to drop
-		Secret: &SecretWrite{
+		Text:  "Removing the secret from the file does not remove it from git history; rotate the credential.",
+		//exhaustruct:ignore // a removal names no provider, no value source, and no new placeholder
+		Action: &SecretWrite{
 			EnvVar:       envVar,
 			Hosts:        hosts,
 			HeaderFields: headerFields,
 			Remove:       true,
+			Target:       spec.Placeholder,
 		},
-		Target: spec.Placeholder,
-		Text:   "Removing the secret from the file does not remove it from git history; rotate the credential.",
 	}
-	//exhaustruct:ignore // an addition names no value and never removes
 	add := Write{
 		Scope: ScopePerSlugUser,
-		//exhaustruct:ignore // a proposal never removes
-		Secret: &SecretWrite{
+		Text:  "The per-slug user config scopes this secret, keyed by the repo slug, so it applies to every clone of the remote.",
+		//exhaustruct:ignore // the addition keeps the entry's binding: it names no provider, never removes, and acts on no existing token
+		Action: &SecretWrite{
 			EnvVar:       envVar,
 			Hosts:        hosts,
 			HeaderFields: headerFields,
 			Placeholder:  spec.Placeholder,
 			Source:       scope.Dir,
 		},
-		Text: "The per-slug user config scopes this secret, keyed by the repo slug, so it applies to every clone of the remote.",
 	}
 	//exhaustruct:ignore // a config finding reports no denial and no count
 	evidence := Evidence{
@@ -155,7 +153,7 @@ func dangerousSecretFinding(scope configpaths.ConfigScope, envVar string, spec e
 		//exhaustruct:ignore // a reported-only finding proposes no write
 		return Finding{Evidence: evidence, Kind: KindConfig}
 	}
-	//exhaustruct:ignore // a proposal names no provider and never removes
+	//exhaustruct:ignore // a proposal names no provider and never removes; its target is set below
 	target := &SecretWrite{
 		EnvVar:       envVar,
 		Hosts:        hosts,
@@ -163,12 +161,11 @@ func dangerousSecretFinding(scope configpaths.ConfigScope, envVar string, spec e
 		Placeholder:  spec.Placeholder,
 		Source:       scope.Dir,
 	}
-	//exhaustruct:ignore // a secret write names no config key and no mode
+	target.Target = secretWriteToken(target)
 	write := Write{
 		Scope:  scopeWriteScope(scope.Kind),
-		Secret: target,
-		Target: secretWriteToken(target),
 		Text:   "This drops allow_any_host_dangerous and keeps the declared host list.",
+		Action: target,
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ConfigFindings
 	return Finding{Evidence: evidence, Writes: []Write{write}, Kind: KindConfig}
@@ -194,11 +191,10 @@ func secretFileModeFinding(scope configpaths.ConfigScope) (Finding, bool) {
 		Summary: "the secret file in the " + scopeLabel(scope.Kind) + " is readable beyond its owner",
 		Channel: evidenceChannelConfig,
 	}
-	//exhaustruct:ignore // a file-mode write carries no key, value, or secret
 	write := Write{
-		Scope:    scopeWriteScope(scope.Kind),
-		FileMode: &FileModeWrite{Mode: secretFileMode},
-		Text:     "This tightens env.secret.yaml to 0600.",
+		Scope:  scopeWriteScope(scope.Kind),
+		Text:   "This tightens env.secret.yaml to 0600.",
+		Action: &FileModeWrite{Mode: secretFileMode},
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ConfigFindings
 	return Finding{Evidence: evidence, Writes: []Write{write}, Kind: KindConfig}, true
@@ -269,12 +265,11 @@ func (f ConfigFacts) broadProfileFinding(policy network.Policy) (Finding, bool) 
 		Destinations: sortedUnique(policy.EgressAllow),
 		Channel:      evidenceChannelConfig,
 	}
-	//exhaustruct:ignore // a config write names no secret, mode, or removal
 	write := Write{
-		Scope:       f.ownerScope("network.profile"),
-		ConfigKey:   "network.profile",
-		ConfigValue: network.ProfileNone.String(),
-		Text:        "This sets the terminal none profile and keeps the current egress-allow list, so only the listed hosts remain reachable.",
+		Scope: f.ownerScope("network.profile"),
+		Text:  "This sets the terminal none profile and keeps the current egress-allow list, so only the listed hosts remain reachable.",
+		//exhaustruct:ignore // a setting never removes and adds no allow-list entries
+		Action: &ConfigKeyWrite{Key: "network.profile", Value: network.ProfileNone.String()},
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ConfigFindings
 	return Finding{Evidence: evidence, Writes: []Write{write}, Kind: KindConfig}, true
@@ -343,12 +338,11 @@ func (f ConfigFacts) wildcardEgressFinding(policy network.Policy) (Finding, bool
 		Destinations: remaining,
 		Channel:      evidenceChannelConfig,
 	}
-	//exhaustruct:ignore // a config write names no secret, mode, or removal
 	write := Write{
-		Scope:       f.ownerScope(egressAllowKey),
-		ConfigKey:   egressAllowKey,
-		ConfigValue: remaining,
-		Text:        "This drops the wildcard entry and keeps the remaining allow entries.",
+		Scope: f.ownerScope(egressAllowKey),
+		Text:  "This drops the wildcard entry and keeps the remaining allow entries.",
+		//exhaustruct:ignore // a setting never removes and adds no allow-list entries
+		Action: &ConfigKeyWrite{Key: egressAllowKey, Value: remaining},
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ConfigFindings
 	return Finding{Evidence: evidence, Writes: []Write{write}, Kind: KindConfig}, true
@@ -385,12 +379,11 @@ func (f ConfigFacts) provisionHostConfigFinding() (Finding, bool) {
 		Summary: "host-config provisioning copies the agent's host config into the VM",
 		Channel: evidenceChannelConfig,
 	}
-	//exhaustruct:ignore // a config write names no secret, mode, or removal
 	write := Write{
-		Scope:       f.ownerScope("provision-host-config"),
-		ConfigKey:   "provision-host-config",
-		ConfigValue: false,
-		Text:        "This turns host-config provisioning off. Run `agents-sandbox run --learn` first to derive a managed config from a real session.",
+		Scope: f.ownerScope("provision-host-config"),
+		Text:  "This turns host-config provisioning off. Run `agents-sandbox run --learn` first to derive a managed config from a real session.",
+		//exhaustruct:ignore // a setting never removes and adds no allow-list entries
+		Action: &ConfigKeyWrite{Key: "provision-host-config", Value: false},
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ConfigFindings
 	return Finding{Evidence: evidence, Writes: []Write{write}, Kind: KindConfig}, true
@@ -608,7 +601,7 @@ func inlineConfigFinding(
 		//exhaustruct:ignore // a reported-only finding proposes no write
 		return Finding{Evidence: evidence, Kind: KindConfig}, true
 	}
-	//exhaustruct:ignore // a proposal never removes
+	//exhaustruct:ignore // an inline credential names no header fields and never removes; its target is set below
 	inlineSecret := &SecretWrite{
 		EnvVar:      credential.EnvVar,
 		Provider:    credential.Provider,
@@ -616,19 +609,17 @@ func inlineConfigFinding(
 		Placeholder: prominentPlaceholder(scopes, credential.EnvVar, logger),
 		Source:      credential.Source,
 	}
-	//exhaustruct:ignore // a secret write names no config key and no mode
+	inlineSecret.Target = secretWriteToken(inlineSecret)
 	secretWrite := Write{
 		Scope:  ScopePerSlugUser,
-		Secret: inlineSecret,
-		Target: secretWriteToken(inlineSecret),
 		Text:   "This moves the value to env.secret.yaml at the per-slug user scope.",
+		Action: inlineSecret,
 	}
 	reference := Reference{EnvVar: credential.EnvVar}
-	//exhaustruct:ignore // the reference write carries only its scope and text
 	referenceWrite := Write{
-		Scope:     scopeWriteScope(scope.Kind),
-		Text:      reference.Text(secretWrite.Secret.Placeholder),
-		Reference: &reference,
+		Scope:  scopeWriteScope(scope.Kind),
+		Text:   reference.Text(inlineSecret.Placeholder),
+		Action: &reference,
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ConfigFindings
 	return Finding{Evidence: evidence, Writes: []Write{secretWrite, referenceWrite}, Kind: KindConfig}, true
@@ -728,12 +719,15 @@ func findingSortKey(f Finding) string {
 		key.WriteString(string(write.Scope))
 		// gomutants:disable-next-line STATEMENT_REMOVE,INTEGER_INCREMENT reason="the separator byte only has to be present; its exact value and the collision-freedom of two concatenated components do not change the deterministic order the stable sort produces"
 		key.WriteByte(0)
-		key.WriteString(write.ConfigKey)
-		if write.Secret != nil {
-			key.WriteString(write.Secret.EnvVar)
-		}
-		if write.FileMode != nil {
+		switch action := write.Action.(type) {
+		case *ConfigKeyWrite:
+			key.WriteString(action.Key)
+		case *SecretWrite:
+			key.WriteString(action.EnvVar)
+		case *FileModeWrite:
 			key.WriteString("file-mode")
+		case *ManagedConfigWrite, *HomeFileWrite, *Reference:
+			// config harden proposes none of these; they key by scope alone.
 		}
 	}
 	return key.String()

@@ -152,8 +152,8 @@ func proposedSecretEnvVars(findings []analyser.Finding) []string {
 	var names []string
 	for _, finding := range findings {
 		for _, write := range finding.Writes {
-			if write.Secret != nil && !write.Secret.Remove {
-				names = append(names, write.Secret.EnvVar)
+			if write.Secret() != nil && !write.Secret().Remove {
+				names = append(names, write.Secret().EnvVar)
 			}
 		}
 	}
@@ -280,7 +280,7 @@ func appliedSecretCount(results []analyser.ApplyResult) int {
 			continue
 		}
 		for _, write := range result.Finding.Writes {
-			if write.Secret != nil && !write.Secret.Remove {
+			if write.Secret() != nil && !write.Secret().Remove {
 				count++
 			}
 		}

@@ -124,11 +124,11 @@ func newApplyBatch(findings []Finding) applyBatch {
 	proposed := make(map[string]SecretWrite)
 	for _, finding := range findings {
 		for _, write := range finding.Writes {
-			if write.Secret == nil || write.Secret.Remove {
+			if write.Secret() == nil || write.Secret().Remove {
 				continue
 			}
-			if _, exists := proposed[write.Secret.EnvVar]; !exists {
-				proposed[write.Secret.EnvVar] = *write.Secret
+			if _, exists := proposed[write.Secret().EnvVar]; !exists {
+				proposed[write.Secret().EnvVar] = *write.Secret()
 			}
 		}
 	}
@@ -236,7 +236,7 @@ func applyFinding(finding Finding, opts ApplyOptions, batch applyBatch) ApplyRes
 // to the user still has to reach them, rendered with the binding a reuse actually
 // confirms rather than the one the scan proposed.
 func nothingToApplyNote(finding Finding, opts ApplyOptions) string {
-	if !slices.ContainsFunc(finding.Writes, func(write Write) bool { return write.Secret != nil }) {
+	if !slices.ContainsFunc(finding.Writes, func(write Write) bool { return write.Secret() != nil }) {
 		return "nothing to apply; this finding is reported only"
 	}
 	parts := []string{"nothing to apply; your secret declaration already matches"}
@@ -253,14 +253,14 @@ func nothingToApplyNote(finding Finding, opts ApplyOptions) string {
 // file declares for its name now; a step that names no reference keeps its text,
 // and so does one whose name the file no longer declares.
 func confirmedReferenceText(finding Finding, write Write, opts ApplyOptions) string {
-	if write.Reference == nil {
+	if write.Reference() == nil {
 		return write.Text
 	}
-	placeholder, declared := confirmedSecretPlaceholders(finding, opts)[write.Scope][write.Reference.EnvVar]
+	placeholder, declared := confirmedSecretPlaceholders(finding, opts)[write.Scope][write.Reference().EnvVar]
 	if !declared {
 		return write.Text
 	}
-	return write.Reference.Text(*placeholder)
+	return write.Reference().Text(*placeholder)
 }
 
 // confirmedSecretPlaceholders returns, per scope, the placeholder the scope's
@@ -271,21 +271,21 @@ func confirmedReferenceText(finding Finding, write Write, opts ApplyOptions) str
 func confirmedSecretPlaceholders(finding Finding, opts ApplyOptions) map[Scope]map[string]*string {
 	confirmed := make(map[Scope]map[string]*string)
 	for _, write := range finding.Writes {
-		if write.Secret == nil || write.Scope == ScopeProject {
+		if write.Secret() == nil || write.Scope == ScopeProject {
 			continue
 		}
 		specs := envsecret.ParseSecretSpecYAML(
 			filepath.Join(opts.Paths.UserSlugConfigDir(opts.Slug), configpaths.EnvSecretFileName+".yaml"),
 			termio.DiscardLogger(),
 		)
-		spec, declared := specs[write.Secret.EnvVar]
+		spec, declared := specs[write.Secret().EnvVar]
 		if !declared {
 			continue
 		}
 		if confirmed[write.Scope] == nil {
 			confirmed[write.Scope] = make(map[string]*string)
 		}
-		confirmed[write.Scope][write.Secret.EnvVar] = &spec.Placeholder
+		confirmed[write.Scope][write.Secret().EnvVar] = &spec.Placeholder
 	}
 	return confirmed
 }
@@ -362,7 +362,7 @@ func holdComparison(finding Finding, opts ApplyOptions) (func(), *refusal, error
 
 func writesManagedConfig(finding Finding) bool {
 	for _, write := range finding.Writes {
-		if write.ManagedConfig != nil {
+		if write.ManagedConfig() != nil {
 			return true
 		}
 	}
@@ -449,17 +449,7 @@ func planWrites(finding Finding, opts ApplyOptions, batch applyBatch) ([]planned
 		}
 	}
 	for _, write := range finding.Writes {
-		if writeOnlyRendersText(write) {
-			// A write that names no key, secret, or mode makes no machine
-			// change: it exists so the prompt renders its Text (the inline
-			// config's reference form, until a managed-config write lands).
-			continue
-		}
-		dir, refusal := planTarget(write, opts)
-		if refusal != nil {
-			return nil, refusal, nil
-		}
-		planned, writeRefusal, err := planWrite(finding, write, dir, opts, batch)
+		planned, writeRefusal, err := planWrite(finding, write, opts, batch)
 		if writeRefusal != nil || err != nil {
 			return nil, writeRefusal, err
 		}
@@ -468,53 +458,92 @@ func planWrites(finding Finding, opts ApplyOptions, batch applyBatch) ([]planned
 	return plans, nil, nil
 }
 
-// planWrite plans one write into its target dir: a secret (which may plan
-// several writes), a file mode, or a setting.
-func planWrite(
-	finding Finding,
-	write Write,
-	dir string,
-	opts ApplyOptions,
-	batch applyBatch,
-) ([]plannedWrite, *refusal, error) {
-	if write.Secret != nil {
-		secretPlans, refusal := planLearnedSecret(finding, write, dir, opts)
-		return secretPlans, refusal, nil
-	}
-	if write.FileMode != nil {
-		if refusal := planFileMode(dir); refusal != nil {
+// planWrite resolves one write's target directory and plans it there,
+// dispatching once on its action: a secret (which may plan several writes), a
+// file mode, a managed config, a home file, or a launcher-config key. A
+// reference step, or a write with no action, makes no machine change and plans
+// nothing: it exists so the prompt renders its Text.
+func planWrite(finding Finding, write Write, opts ApplyOptions, batch applyBatch) ([]plannedWrite, *refusal, error) {
+	switch action := write.Action.(type) {
+	case *SecretWrite:
+		dir, refusal := scopeTarget(write.Scope, opts)
+		if refusal != nil {
 			return nil, refusal, nil
 		}
-		return []plannedWrite{{write: write, dir: dir, secretValue: "", note: ""}}, nil, nil
-	}
-	plan, refusal, err := planSettingWrite(write, dir, opts, batch)
-	return []plannedWrite{plan}, refusal, err
-}
-
-// planSettingWrite plans a config-key, home-file, or managed-config write,
-// resolving an additive allow list against the policy configured now.
-func planSettingWrite(write Write, dir string, opts ApplyOptions, batch applyBatch) (plannedWrite, *refusal, error) {
-	plan := plannedWrite{write: write, dir: dir, secretValue: "", note: ""}
-	if write.ManagedConfig != nil {
-		if refusal, err := planManagedDestination(write.ManagedConfig, dir); refusal != nil || err != nil {
-			return plannedWrite{}, refusal, err
+		secretPlans, refusal := planLearnedSecret(finding, write, dir, opts)
+		return secretPlans, refusal, nil
+	case *FileModeWrite:
+		dir, refusal := scopeTarget(write.Scope, opts)
+		if refusal == nil {
+			refusal = planFileMode(dir)
 		}
+		return singlePlan(write, dir, refusal, nil)
+	case *ManagedConfigWrite:
+		dir, refusal, err := planManagedConfigWrite(write.Scope, action, opts, batch)
+		return singlePlan(write, dir, refusal, err)
+	case *HomeFileWrite:
+		dir, refusal := homeFileTarget(write.Scope, action, opts)
+		if refusal == nil {
+			refusal = planHomeFile(action, dir, opts)
+		}
+		return singlePlan(write, dir, refusal, nil)
+	case *ConfigKeyWrite:
+		return planConfigKeyWrite(write, action, opts)
+	case *Reference:
+		return nil, nil, nil
+	default:
+		// A write with no action renders only its Text, like a reference step.
+		return nil, nil, nil
 	}
-	if refusal := planConfigWrite(write, dir, opts, batch); refusal != nil {
-		return plannedWrite{}, refusal, nil
-	}
-	plan, err := planAddedEntries(plan, opts)
-	return plan, nil, err
 }
 
-func planConfigWrite(write Write, dir string, opts ApplyOptions, batch applyBatch) *refusal {
-	if write.HomeFile != nil {
-		return planHomeFile(write.HomeFile, dir, opts)
+// singlePlan returns the one plan of write into dir, or the refusal or error
+// that stops it.
+func singlePlan(write Write, dir string, refused *refusal, err error) ([]plannedWrite, *refusal, error) {
+	if refused != nil || err != nil {
+		return nil, refused, err
 	}
-	if write.ManagedConfig != nil {
-		return planManagedConfig(write.ManagedConfig, dir, opts, batch)
+	return []plannedWrite{{write: write, dir: dir, secretValue: "", note: ""}}, nil, nil
+}
+
+// planManagedConfigWrite resolves a managed-config write's directory and
+// refuses a destination that changed since the session or a missing secret it
+// depends on.
+func planManagedConfigWrite(
+	scope Scope, managed *ManagedConfigWrite, opts ApplyOptions, batch applyBatch,
+) (string, *refusal, error) {
+	dir, refusal := managedConfigTarget(scope, managed, opts)
+	if refusal != nil {
+		return "", refusal, nil
 	}
-	return planConfigKey(write, dir, opts)
+	if refusal, err := planManagedDestination(managed, dir); refusal != nil || err != nil {
+		return "", refusal, err
+	}
+	return dir, planManagedConfig(managed, dir, opts, batch), nil
+}
+
+// planConfigKeyWrite resolves a launcher-config write's directory, refusing a
+// per-slug key the project layer owns or a flag or environment variable
+// shadows, and resolves an additive allow list against the policy configured
+// now.
+func planConfigKeyWrite(write Write, setting *ConfigKeyWrite, opts ApplyOptions) ([]plannedWrite, *refusal, error) {
+	// Only the project scope's target can refuse, and only a per-slug key can
+	// be owned by the project layer.
+	dir, refusal := scopeTarget(write.Scope, opts)
+	if write.Scope != ScopeProject {
+		refusal = refuseProjectOwnedKey(setting.Key, opts)
+	}
+	if refusal == nil {
+		refusal = planConfigKey(setting, dir, opts)
+	}
+	if refusal != nil {
+		return nil, refusal, nil
+	}
+	plan, err := planAddedEntries(plannedWrite{write: write, dir: dir, secretValue: "", note: ""}, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	return []plannedWrite{plan}, nil, nil
 }
 
 // planManagedConfig refuses a managed-config write whose content references a
@@ -707,8 +736,8 @@ func planSecretDependency(managed *ManagedConfigWrite, proposed SecretWrite, opt
 // dependency is compared against the binding the applier would actually use.
 func proposedSecretSpec(secret *SecretWrite, opts ApplyOptions) (envsecret.SecretSpec, bool) {
 	//exhaustruct:ignore // the placeholder resolver reads only the secret
-	resolved := withCurrentPlaceholder(Write{Scope: ScopePerSlugUser, Secret: secret}, opts)
-	value, ok := resolveSecretValue(resolved.Secret, opts)
+	resolved := withCurrentPlaceholder(Write{Scope: ScopePerSlugUser, Action: secret}, opts)
+	value, ok := resolveSecretValue(resolved.Secret(), opts)
 	if !ok || value == "" {
 		return envsecret.SecretSpec{}, false
 	}
@@ -749,8 +778,8 @@ func declaredEnvVars(opts ApplyOptions) (map[string]bool, error) {
 // the user already has, and never add a learned one.
 func refuseProjectDefinedSecrets(finding Finding, opts ApplyOptions) *refusal {
 	for _, write := range finding.Writes {
-		if write.Secret != nil && !write.Secret.Remove {
-			envVar := write.Secret.EnvVar
+		if write.Secret() != nil && !write.Secret().Remove {
+			envVar := write.Secret().EnvVar
 			subject := "secret " + envVar
 			if refusal := refuseProjectDefinedName(envVar, subject, opts, func(projectFile, moveStep string) string {
 				return fmt.Sprintf(
@@ -764,11 +793,11 @@ func refuseProjectDefinedSecrets(finding Finding, opts ApplyOptions) *refusal {
 				return refusal
 			}
 		}
-		if write.ManagedConfig == nil {
+		if write.ManagedConfig() == nil {
 			continue
 		}
-		subject := "managed agent config " + write.ManagedConfig.Name
-		for _, envVar := range write.ManagedConfig.RequiresEnvVars {
+		subject := "managed agent config " + write.ManagedConfig().Name
+		for _, envVar := range write.ManagedConfig().RequiresEnvVars {
 			if refusal := refuseProjectDefinedName(envVar, subject, opts, func(projectFile, moveStep string) string {
 				return fmt.Sprintf(
 					"%s is not written: it references %s, which the project's %s defines, and it would reach "+
@@ -873,12 +902,11 @@ func projectSecretFile(envVar string, opts ApplyOptions) (string, error) {
 	return "", nil
 }
 
-// writeOnlyRendersText reports whether a write is declarative: it names no
-// config key, secret, file mode, or managed config, so it makes no machine
-// change and only its Text is meaningful.
+// writeOnlyRendersText reports whether a write is declarative: it has no action,
+// or only a reference step, so it makes no machine change and only its Text is
+// meaningful.
 func writeOnlyRendersText(write Write) bool {
-	return write.ConfigKey == "" && write.Secret == nil && write.FileMode == nil && write.ManagedConfig == nil &&
-		write.HomeFile == nil
+	return write.Action == nil || !write.Action.changesMachine()
 }
 
 // refuseProjectOwnedKey refuses a per-slug write of key the project config
@@ -911,51 +939,45 @@ func projectSets(key, shadowing string, opts ApplyOptions) bool {
 	return owned && owner == opts.Paths.ProjectConfigDir()
 }
 
-// planTarget resolves a write's directory and refuses a per-slug config write
-// whose key the project layer owns, since the higher-precedence project value
-// would shadow it. A project-scope managed-config write is refused: the applier
-// has no per-file project approval, and the learn proposal never targets it.
-func planTarget(write Write, opts ApplyOptions) (string, *refusal) {
-	if write.ManagedConfig != nil {
-		if write.Scope == ScopeProject {
-			return "", &refusal{
-				note: "a managed agent config file is not written to the project scope; " +
-					"only the per-slug user scope owns it",
-				err: "",
-			}
-		}
-		if refusal := validateManagedConfigName(write.ManagedConfig.Name); refusal != nil {
-			return "", refusal
-		}
-		dir, refusal := managedConfigDir(opts)
-		if refusal != nil {
-			return "", refusal
-		}
-		return dir, nil
-	}
-	if write.HomeFile != nil {
-		if write.Scope == ScopeProject {
-			return "", &refusal{
-				note: "a provisioned home file is not written to the project scope; only the per-slug user scope owns it",
-				err:  "",
-			}
-		}
-		if refusal := validateManagedConfigName(write.HomeFile.Name); refusal != nil {
-			return "", refusal
-		}
+// scopeTarget resolves the launcher-config directory of a write's scope: the
+// project config dir, which needs a checkout slug for its approval, or the
+// per-slug user config dir.
+func scopeTarget(scope Scope, opts ApplyOptions) (string, *refusal) {
+	if scope != ScopeProject {
 		return opts.Paths.UserSlugConfigDir(opts.Slug), nil
 	}
-	if write.Scope == ScopeProject {
-		if opts.CheckoutSlug == "" {
-			return "", &refusal{note: "a project-scope write has no checkout slug for its approval", err: ""}
+	if opts.CheckoutSlug == "" {
+		return "", &refusal{note: "a project-scope write has no checkout slug for its approval", err: ""}
+	}
+	return opts.Paths.ProjectConfigDir(), nil
+}
+
+// managedConfigTarget resolves a managed-config write's agent config directory,
+// refusing the project scope and a name that is not one clean path element.
+func managedConfigTarget(scope Scope, managed *ManagedConfigWrite, opts ApplyOptions) (string, *refusal) {
+	if scope == ScopeProject {
+		return "", &refusal{
+			note: "a managed agent config file is not written to the project scope; " +
+				"only the per-slug user scope owns it",
+			err: "",
 		}
-		return opts.Paths.ProjectConfigDir(), nil
 	}
-	// gomutants:disable-next-line EXPRESSION_REMOVE reason="a file-mode write carries no config key, and an empty key resolves no owner, so it reaches the same per-slug target through the fall-through"
-	if write.Secret != nil || write.FileMode != nil {
-		return opts.Paths.UserSlugConfigDir(opts.Slug), nil
+	if refusal := validateManagedConfigName(managed.Name); refusal != nil {
+		return "", refusal
 	}
-	if refusal := refuseProjectOwnedKey(write.ConfigKey, opts); refusal != nil {
+	return managedConfigDir(opts)
+}
+
+// homeFileTarget resolves a provisioned home file's per-slug directory,
+// refusing the project scope and a name that is not one clean path element.
+func homeFileTarget(scope Scope, home *HomeFileWrite, opts ApplyOptions) (string, *refusal) {
+	if scope == ScopeProject {
+		return "", &refusal{
+			note: "a provisioned home file is not written to the project scope; only the per-slug user scope owns it",
+			err:  "",
+		}
+	}
+	if refusal := validateManagedConfigName(home.Name); refusal != nil {
 		return "", refusal
 	}
 	return opts.Paths.UserSlugConfigDir(opts.Slug), nil
@@ -1036,7 +1058,7 @@ func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptio
 	decision, err := decideBinding(secretbinding.Request{
 		Paths:            opts.Paths,
 		Slug:             opts.Slug,
-		EnvVar:           write.Secret.EnvVar,
+		EnvVar:           write.Secret().EnvVar,
 		Spec:             secretSpec(plan),
 		MovedHomeTargets: movedHomeTargets(finding),
 	})
@@ -1044,7 +1066,7 @@ func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptio
 		return nil, &refusal{
 			note: fmt.Sprintf(
 				"secret %s: the existing secrets and agent configs cannot be read: %v",
-				write.Secret.EnvVar,
+				write.Secret().EnvVar,
 				err,
 			),
 			err: err.Error(),
@@ -1067,8 +1089,8 @@ func planLearnedSecret(finding Finding, write Write, dir string, opts ApplyOptio
 func movedHomeTargets(finding Finding) []string {
 	var targets []string
 	for _, write := range finding.Writes {
-		if write.HomeFile != nil {
-			targets = append(targets, write.HomeFile.Target)
+		if write.HomeFile() != nil {
+			targets = append(targets, write.HomeFile().Target)
 		}
 	}
 	return targets
@@ -1078,7 +1100,8 @@ func movedHomeTargets(finding Finding) []string {
 // as a new binding. A config harden move or narrowing is exempt: it rewrites a
 // secret the user already has.
 func isLearnedAddition(finding Finding, plan plannedWrite) bool {
-	return !plan.write.Secret.Remove && plan.write.Scope == ScopePerSlugUser && !rewritesAnExistingSecret(finding, plan)
+	return !plan.write.Secret().Remove && plan.write.Scope == ScopePerSlugUser &&
+		!rewritesAnExistingSecret(finding, plan)
 }
 
 // rewritesAnExistingSecret reports whether a config harden finding moves the
@@ -1091,7 +1114,7 @@ func rewritesAnExistingSecret(finding Finding, plan plannedWrite) bool {
 	if finding.Kind != KindConfig {
 		return false
 	}
-	if plan.write.Secret.Source == plan.dir {
+	if plan.write.Secret().Source == plan.dir {
 		return true
 	}
 	return movesAProjectSecret(finding, plan)
@@ -1101,8 +1124,8 @@ func rewritesAnExistingSecret(finding Finding, plan plannedWrite) bool {
 // plan's env var.
 func movesAProjectSecret(finding Finding, plan plannedWrite) bool {
 	return slices.ContainsFunc(finding.Writes, func(write Write) bool {
-		return write.Scope == ScopeProject && write.Secret != nil && write.Secret.Remove &&
-			write.Secret.EnvVar == plan.write.Secret.EnvVar
+		return write.Scope == ScopeProject && write.Secret() != nil && write.Secret().Remove &&
+			write.Secret().EnvVar == plan.write.Secret().EnvVar
 	})
 }
 
@@ -1117,24 +1140,24 @@ func movesAProjectSecret(finding Finding, plan plannedWrite) bool {
 func planSecret(write Write, dir string, opts ApplyOptions) (plannedWrite, *refusal) {
 	if err := envsecret.ValidateSecretFile(dir); err != nil {
 		return plannedWrite{}, &refusal{
-			note: fmt.Sprintf("secret %s cannot be edited in %s: %v", write.Secret.EnvVar, dir, err),
+			note: fmt.Sprintf("secret %s cannot be edited in %s: %v", write.Secret().EnvVar, dir, err),
 			err:  err.Error(),
 		}
 	}
 	resolved := withCurrentPlaceholder(write, opts)
-	if resolved.Secret.Remove {
+	if resolved.Secret().Remove {
 		return plannedWrite{write: resolved, dir: dir, secretValue: "", note: ""}, nil
 	}
-	if len(resolved.Secret.Hosts) == 0 {
+	if len(resolved.Secret().Hosts) == 0 {
 		return plannedWrite{}, &refusal{
-			note: fmt.Sprintf("secret %s has no derivable host; it stays in the sandbox home", write.Secret.EnvVar),
+			note: fmt.Sprintf("secret %s has no derivable host; it stays in the sandbox home", write.Secret().EnvVar),
 			err:  "",
 		}
 	}
-	value, ok := resolveSecretValue(resolved.Secret, opts)
+	value, ok := resolveSecretValue(resolved.Secret(), opts)
 	if !ok || value == "" {
 		return plannedWrite{}, &refusal{
-			note: fmt.Sprintf("secret %s has no resolvable value; it is not migrated", write.Secret.EnvVar),
+			note: fmt.Sprintf("secret %s has no resolvable value; it is not migrated", write.Secret().EnvVar),
 			err:  "",
 		}
 	}
@@ -1152,22 +1175,23 @@ func withCurrentPlaceholder(write Write, opts ApplyOptions) Write {
 	if opts.SecretPlaceholder == nil {
 		return write
 	}
-	carried := write.Secret.Placeholder != ""
-	placeholder, ok := opts.SecretPlaceholder(*write.Secret)
+	carriedSecret := write.Secret()
+	carried := carriedSecret.Placeholder != ""
+	placeholder, ok := opts.SecretPlaceholder(*carriedSecret)
 	if !ok && !carried {
 		return write
 	}
 	if !ok {
-		placeholder = secretWriteToken(write.Secret)
+		placeholder = secretWriteToken(carriedSecret)
 	}
-	secret := *write.Secret
+	secret := *carriedSecret
 	secret.Placeholder = placeholder
 	// A write that names a token to act on keeps its target current; one that
 	// carries only its declaration's placeholder marks the target now.
-	if write.Target != "" || write.Secret.Placeholder != "" {
-		write.Target = placeholderFor(&secret)
+	if carriedSecret.Target != "" || carried {
+		secret.Target = placeholderFor(&secret)
 	}
-	write.Secret = &secret
+	write.Action = &secret
 	return write
 }
 
@@ -1204,8 +1228,8 @@ func planFileMode(dir string) *refusal {
 
 // planConfigKey refuses a config-key write that a flag or environment variable
 // would shadow, and one whose target file is not an editable YAML document.
-func planConfigKey(write Write, dir string, opts ApplyOptions) *refusal {
-	for _, key := range shadowingKeys(write.ConfigKey) {
+func planConfigKey(setting *ConfigKeyWrite, dir string, opts ApplyOptions) *refusal {
+	for _, key := range shadowingKeys(setting.Key) {
 		if source, shadowed := resourceproposal.ShadowSource(key, setByFlag(opts, key)); shadowed {
 			return &refusal{
 				note: fmt.Sprintf("%s is set by %s; a written config value would not take effect", key, source),
@@ -1409,16 +1433,17 @@ func applyPrompt(finding Finding) string {
 // it makes one at all: only the observed egress lock renders its destinations,
 // because a secret's or a config finding's (config harden's wildcard drop)
 // destinations are not observed egress.
-func egressAllowWriteOf(finding Finding) (Write, bool) {
+func egressAllowWriteOf(finding Finding) (*ConfigKeyWrite, bool) {
 	if finding.Kind != KindObservation {
-		return Write{}, false
+		return nil, false
 	}
 	for _, write := range finding.Writes {
-		if sharedNetworkKey(write.ConfigKey) == egressAllowKey && !write.Remove {
-			return write, true
+		setting := write.ConfigKey()
+		if setting != nil && sharedNetworkKey(setting.Key) == egressAllowKey && !setting.Remove {
+			return setting, true
 		}
 	}
-	return Write{}, false
+	return nil, false
 }
 
 // destinationLines renders the destinations a finding rests on, so a proposed
@@ -1426,7 +1451,7 @@ func egressAllowWriteOf(finding Finding) (Write, bool) {
 // destination, the request count and the channel that saw them, the hosts kept
 // for the agent's login, the entries already allowed that the write keeps, and
 // the denied destinations apart, because they are never allowed.
-func destinationLines(evidence Evidence, allowWrite Write) []string {
+func destinationLines(evidence Evidence, allowWrite *ConfigKeyWrite) []string {
 	var lines []string
 	if len(evidence.Destinations) > 0 {
 		observed := "observed by the " + evidence.Channel
@@ -1441,7 +1466,7 @@ func destinationLines(evidence Evidence, allowWrite Write) []string {
 	for _, host := range allowWrite.LoginHosts {
 		lines = append(lines, "  + "+host+" (kept for the agent's login)")
 	}
-	allow, _ := allowWrite.ConfigValue.([]string)
+	allow, _ := allowWrite.Value.([]string)
 	for _, entry := range slices.Concat(allow, allowWrite.InheritedEntries) {
 		if !slices.Contains(evidence.Destinations, entry) && !slices.Contains(allowWrite.LoginHosts, entry) {
 			lines = append(lines, "  = "+entry+" (already allowed)")
@@ -1458,34 +1483,41 @@ func destinationLines(evidence Evidence, allowWrite Write) []string {
 
 // executeWrite performs one planned write and returns the directory it wrote to.
 func executeWrite(plan plannedWrite, opts ApplyOptions) (string, error) {
-	write := plan.write
-	if write.Secret != nil {
+	switch action := plan.write.Action.(type) {
+	case *SecretWrite:
 		return plan.dir, executeSecret(plan, opts)
-	}
-	if write.FileMode != nil {
-		return plan.dir, executeFileMode(plan)
-	}
-	if write.ManagedConfig != nil {
+	case *FileModeWrite:
+		return plan.dir, os.Chmod(secretFilePath(plan.dir), action.Mode)
+	case *ManagedConfigWrite:
 		return plan.dir, executeManagedConfig(plan)
-	}
-	if write.HomeFile != nil {
+	case *HomeFileWrite:
 		return plan.dir, executeHomeFile(plan)
+	case *ConfigKeyWrite:
+		return plan.dir, executeConfigKey(plan, action, opts)
+	case *Reference:
+		return plan.dir, nil
+	default:
+		// A write with no action changes nothing, like a reference step.
+		return plan.dir, nil
 	}
-	if write.Scope == ScopeProject {
-		return plan.dir, executeProjectSetting(plan, opts)
-	}
-	if write.Remove {
-		return plan.dir, viperconfig.RemoveSetting(plan.dir, write.ConfigKey)
-	}
-	return plan.dir, viperconfig.WriteSetting(plan.dir, write.ConfigKey, write.ConfigValue)
 }
 
-// executeFileMode chmods the scope's env.secret.yaml to the write's mode. The
-// file's existence and editability were verified at plan time, so a chmod
-// failure here is an unexpected one and is surfaced as-is.
-func executeFileMode(plan plannedWrite) error {
-	path := secretFilePath(plan.dir)
-	return os.Chmod(path, plan.write.FileMode.Mode)
+// executeConfigKey writes or removes a launcher-config key, through the project
+// trust gate for the project scope.
+func executeConfigKey(plan plannedWrite, setting *ConfigKeyWrite, opts ApplyOptions) error {
+	if plan.write.Scope == ScopeProject {
+		return executeProjectSetting(plan.dir, setting, opts)
+	}
+	return writeSetting(plan.dir, setting)
+}
+
+// writeSetting writes setting's key to its value in dir's launcher config, or
+// removes the key.
+func writeSetting(dir string, setting *ConfigKeyWrite) error {
+	if setting.Remove {
+		return viperconfig.RemoveSetting(dir, setting.Key)
+	}
+	return viperconfig.WriteSetting(dir, setting.Key, setting.Value)
 }
 
 // secretFilePath returns the env.secret.yaml path a file-mode write targets in
@@ -1497,7 +1529,7 @@ func secretFilePath(dir string) string {
 // executeHomeFile writes the home file under the scope's home/ directory and
 // maps its target to it with keep-login in the scope's config.
 func executeHomeFile(plan plannedWrite) error {
-	home := plan.write.HomeFile
+	home := plan.write.HomeFile()
 	source := filepath.Join(configpaths.HomeFileDirName, home.Name)
 	if err := atomicwrite.WriteFileMode(filepath.Join(plan.dir, source), home.Content, 0o600); err != nil {
 		// gomutants:disable-next-line ERRORF_WRAP reason="the applier reports the error only as ApplyResult.Err text, where %w and %v render the same"
@@ -1519,7 +1551,7 @@ func homeFileSetting(home *HomeFileWrite) map[string]any {
 // it are placeholders. A file that exists keeps its mode, so a narrower one
 // the user set over a value of their own is never widened.
 func executeManagedConfig(plan plannedWrite) error {
-	managed := plan.write.ManagedConfig
+	managed := plan.write.ManagedConfig()
 	path := filepath.Join(plan.dir, managed.Name)
 	mode := os.FileMode(0o644)
 	if info, err := os.Stat(path); err == nil {
@@ -1530,7 +1562,7 @@ func executeManagedConfig(plan plannedWrite) error {
 
 // executeSecret writes or removes one static secret of a planned write.
 func executeSecret(plan plannedWrite, opts ApplyOptions) error {
-	secret := plan.write.Secret
+	secret := plan.write.Secret()
 	if plan.write.Scope == ScopeProject {
 		return executeProjectSecret(plan, opts)
 	}
@@ -1554,7 +1586,7 @@ func placeholderFor(secret *SecretWrite) string {
 // that sends it keeps matching the secret; a new declaration takes the env-var
 // placeholder.
 func secretSpec(plan plannedWrite) envsecret.SecretSpec {
-	secret := plan.write.Secret
+	secret := plan.write.Secret()
 	placeholder := placeholderFor(secret)
 	//exhaustruct:ignore // the writer never sets the dangerous field, and the single host stays unset
 	return envsecret.SecretSpec{
@@ -1574,7 +1606,7 @@ func secretSpec(plan plannedWrite) envsecret.SecretSpec {
 // made. C1's project half is a removal; the removal target is the structured
 // env.secret.yaml the secret writer edits.
 func executeProjectSecret(plan plannedWrite, opts ApplyOptions) error {
-	envVar := plan.write.Secret.EnvVar
+	envVar := plan.write.Secret().EnvVar
 	restore, err := projecttrust.ApproveSecretWrite(opts.CheckoutSlug, envVar)
 	if err != nil {
 		return err
@@ -1591,23 +1623,12 @@ func executeProjectSecret(plan plannedWrite, opts ApplyOptions) error {
 // executeProjectSetting writes or removes a project-scope config key through the
 // project trust gate: the approval is extended before the write, and restored
 // when the write fails, so the launcher's own change never needs re-approval.
-func executeProjectSetting(plan plannedWrite, opts ApplyOptions) error {
-	write := plan.write
-	restore, err := projecttrust.ApproveSettingWrite(
-		opts.CheckoutSlug,
-		write.ConfigKey,
-		write.ConfigValue,
-	)
+func executeProjectSetting(dir string, setting *ConfigKeyWrite, opts ApplyOptions) error {
+	restore, err := projecttrust.ApproveSettingWrite(opts.CheckoutSlug, setting.Key, setting.Value)
 	if err != nil {
 		return err
 	}
-	var writeErr error
-	if write.Remove {
-		writeErr = viperconfig.RemoveSetting(plan.dir, write.ConfigKey)
-	} else {
-		writeErr = viperconfig.WriteSetting(plan.dir, write.ConfigKey, write.ConfigValue)
-	}
-	if writeErr != nil {
+	if writeErr := writeSetting(dir, setting); writeErr != nil {
 		restore()
 		return writeErr
 	}

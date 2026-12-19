@@ -27,7 +27,7 @@ func narrowNone() network.Policy {
 func egressAllowWrite(t *testing.T, finding Finding) Write {
 	t.Helper()
 	for _, write := range finding.Writes {
-		if sharedNetworkKey(write.ConfigKey) == "network.egress-allow" {
+		if sharedNetworkKey(keyOf(write)) == "network.egress-allow" {
 			return write
 		}
 	}
@@ -58,15 +58,20 @@ func TestObservationNetworkDiffNeverWidens(t *testing.T) {
 
 	allow := egressAllowWrite(t, findings[0])
 	require.Equal(t, ScopePerSlugUser, allow.Scope)
-	require.False(t, allow.Remove, "the proposal never removes a user-set entry")
-	require.Equal(t, []string{"already.example", "api.example"}, allow.ConfigValue)
-	require.Equal(t, []string{"api.example"}, allow.AddEntries, "an entry the policy already had is not added")
+	require.False(t, allow.ConfigKey().Remove, "the proposal never removes a user-set entry")
+	require.Equal(t, []string{"already.example", "api.example"}, allow.ConfigKey().Value)
+	require.Equal(
+		t,
+		[]string{"api.example"},
+		allow.ConfigKey().AddEntries,
+		"an entry the policy already had is not added",
+	)
 	require.Contains(t, allow.Text, "creation-only",
 		"the proposal states the network policy takes effect at the next VM creation")
 
 	profile := configWrite(t, findings[0], "network.profile")
 	require.Equal(t, ScopePerSlugUser, profile.Scope)
-	require.Equal(t, network.ProfileNone.String(), profile.ConfigValue)
+	require.Equal(t, network.ProfileNone.String(), profile.ConfigKey().Value)
 	require.Contains(t, profile.Text, "clone",
 		"the proposal states the per-slug scope is shared by every clone of the remote")
 }
@@ -88,7 +93,7 @@ func TestObservationNetworkLockTurnsInterceptionOn(t *testing.T) {
 	require.Len(t, findings, 1)
 	intercept := configWrite(t, findings[0], "network.intercept-tls")
 	require.Equal(t, ScopePerSlugUser, intercept.Scope)
-	require.Equal(t, string(network.InterceptOn), intercept.ConfigValue)
+	require.Equal(t, string(network.InterceptOn), intercept.ConfigKey().Value)
 	require.Contains(t, intercept.Text, "interception")
 }
 
@@ -111,7 +116,7 @@ func TestObservationNetworkLockLeavesOutAddressOnlyTunnels(t *testing.T) {
 
 	require.Len(t, findings, 1)
 	require.Equal(t, []string{"api.example"}, findings[0].Evidence.Destinations)
-	require.Equal(t, []string{"api.example"}, egressAllowWrite(t, findings[0]).ConfigValue)
+	require.Equal(t, []string{"api.example"}, egressAllowWrite(t, findings[0]).ConfigKey().Value)
 }
 
 // TestObservationNetworkLockKeepsFailedTunnels: a tunnel whose every
@@ -160,7 +165,7 @@ func TestObservationNetworkLockKeepsInterceptionWhenItAlreadyWorks(t *testing.T)
 
 			require.Len(t, findings, 1)
 			for _, write := range findings[0].Writes {
-				require.NotEqual(t, "network.intercept-tls", write.ConfigKey)
+				require.NotEqual(t, "network.intercept-tls", keyOf(write))
 			}
 		})
 	}
@@ -190,7 +195,7 @@ func TestObservationNarrowPolicyWithoutInterceptionGetsAnInterceptionFinding(t *
 
 	require.Len(t, findings, 1)
 	require.Len(t, findings[0].Writes, 1)
-	require.Equal(t, "network.intercept-tls", findings[0].Writes[0].ConfigKey)
+	require.Equal(t, "network.intercept-tls", keyOf(findings[0].Writes[0]))
 	require.Equal(t, findings[0].EvidenceHash, ObservationFindings(facts(7))[0].EvidenceHash,
 		"the interception finding's evidence must not change with the session's request count")
 }
@@ -284,7 +289,7 @@ func loginNotice(t *testing.T, findings []Finding) Write {
 	t.Helper()
 	for _, finding := range findings {
 		if finding.Evidence.Channel == evidenceChannelReadback && len(finding.Writes) == 1 &&
-			finding.Writes[0].ConfigKey == "" {
+			finding.Writes[0].Action == nil {
 			return finding.Writes[0]
 		}
 	}
@@ -303,9 +308,9 @@ func TestObservationNetworkLockKeepsTheLoginHosts(t *testing.T) {
 	require.Equal(t, []string{"api.anthropic.com"}, findings[0].Evidence.Destinations,
 		"a login host is not observed evidence")
 	allow := egressAllowWrite(t, findings[0])
-	require.Equal(t, []string{"api.anthropic.com", "platform.claude.com"}, allow.ConfigValue)
-	require.Equal(t, []string{"platform.claude.com"}, allow.LoginHosts)
-	require.Equal(t, []string{"api.anthropic.com", "platform.claude.com"}, allow.AddEntries,
+	require.Equal(t, []string{"api.anthropic.com", "platform.claude.com"}, allow.ConfigKey().Value)
+	require.Equal(t, []string{"platform.claude.com"}, allow.ConfigKey().LoginHosts)
+	require.Equal(t, []string{"api.anthropic.com", "platform.claude.com"}, allow.ConfigKey().AddEntries,
 		"the lock adds the used and login hosts to the list current when it is written")
 }
 
@@ -317,8 +322,8 @@ func TestObservationNetworkLockKeepsNoLoginHostWithoutALogin(t *testing.T) {
 
 	allow := egressAllowWrite(t, ObservationFindings(s)[0])
 
-	require.Equal(t, []string{"api.anthropic.com"}, allow.ConfigValue)
-	require.Empty(t, allow.LoginHosts)
+	require.Equal(t, []string{"api.anthropic.com"}, allow.ConfigKey().Value)
+	require.Empty(t, allow.ConfigKey().LoginHosts)
 }
 
 // TestObservationNetworkLockListsAnObservedLoginHostOnce: a login host the
@@ -330,8 +335,8 @@ func TestObservationNetworkLockListsAnObservedLoginHostOnce(t *testing.T) {
 
 	allow := egressAllowWrite(t, ObservationFindings(s)[0])
 
-	require.Equal(t, []string{"api.anthropic.com", "platform.claude.com"}, allow.ConfigValue)
-	require.Empty(t, allow.LoginHosts)
+	require.Equal(t, []string{"api.anthropic.com", "platform.claude.com"}, allow.ConfigKey().Value)
+	require.Empty(t, allow.ConfigKey().LoginHosts)
 }
 
 // TestObservationNetworkLockNeverWidensForALoginHost: the lock never admits a
@@ -351,8 +356,8 @@ func TestObservationNetworkLockNeverWidensForALoginHost(t *testing.T) {
 			findings := ObservationFindings(loginSession(current))
 			allow := egressAllowWrite(t, findings[0])
 
-			require.NotContains(t, allow.ConfigValue, "platform.claude.com")
-			require.Empty(t, allow.LoginHosts)
+			require.NotContains(t, allow.ConfigKey().Value, "platform.claude.com")
+			require.Empty(t, allow.ConfigKey().LoginHosts)
 			notice := loginNotice(t, findings)
 			require.Contains(t, notice.Text, "platform.claude.com")
 			require.Contains(t, notice.Text, "log in again")
@@ -403,13 +408,13 @@ func TestObservationNetworkLockHonoursAnEgressSuffix(t *testing.T) {
 		Profiles:    []network.Profile{network.ProfileNone},
 		EgressAllow: []string{".claude.com"},
 	}))
-	require.Empty(t, egressAllowWrite(t, allowed[0]).LoginHosts)
+	require.Empty(t, egressAllowWrite(t, allowed[0]).ConfigKey().LoginHosts)
 	require.Len(t, allowed, 1, "an admitted login host needs no notice")
 
 	denied := ObservationFindings(loginSession(network.Policy{
 		EgressDeny: []string{".claude.com"},
 	}))
-	require.Empty(t, egressAllowWrite(t, denied[0]).LoginHosts)
+	require.Empty(t, egressAllowWrite(t, denied[0]).ConfigKey().LoginHosts)
 	deniedText := loginNotice(t, denied).Text
 	require.Contains(t, deniedText, "network.egress-deny blocks the hosts the agent's login renews its token at: "+
 		"platform.claude.com. Narrow that entry")
@@ -427,8 +432,8 @@ func TestObservationNetworkLockKeepsALoginHostTheAllowListNames(t *testing.T) {
 
 	require.Len(t, findings, 1, "an admitted login host needs no notice")
 	allow := egressAllowWrite(t, findings[0])
-	require.Equal(t, []string{"api.anthropic.com", "platform.claude.com"}, allow.ConfigValue)
-	require.Empty(t, allow.LoginHosts)
+	require.Equal(t, []string{"api.anthropic.com", "platform.claude.com"}, allow.ConfigKey().Value)
+	require.Empty(t, allow.ConfigKey().LoginHosts)
 }
 
 // TestObservationNetworkLockWarnsAboutALoginWithUnknownHosts: a login whose
@@ -449,7 +454,7 @@ func TestObservationNetworkLockWarnsAboutALoginWithUnknownHosts(t *testing.T) {
 	}
 
 	locked := ObservationFindings(unknownLogins(network.Policy{}))
-	require.Empty(t, egressAllowWrite(t, locked[0]).LoginHosts)
+	require.Empty(t, egressAllowWrite(t, locked[0]).ConfigKey().LoginHosts)
 	require.Contains(t, loginNotice(t, locked).Text, "lists them: other-login, qwen-code-mcp.")
 
 	require.Empty(t, ObservationFindings(unknownLogins(network.Policy{
@@ -487,7 +492,7 @@ func TestObservationNetworkLockKeepsEachLoginHostOnce(t *testing.T) {
 		{Kind: readback.CredentialLogin, Source: ".pi/agent/auth.json", Provider: "openai"},
 	}
 
-	require.Equal(t, []string{"auth.openai.com"}, egressAllowWrite(t, ObservationFindings(s)[0]).LoginHosts)
+	require.Equal(t, []string{"auth.openai.com"}, egressAllowWrite(t, ObservationFindings(s)[0]).ConfigKey().LoginHosts)
 
 	for name, current := range map[string]network.Policy{
 		"denied":       {EgressDeny: []string{"auth.openai.com"}},
@@ -520,7 +525,7 @@ func TestObservationNetworkLockIsQuietAboutALoginThatAddsNoHost(t *testing.T) {
 	findings := ObservationFindings(s)
 
 	require.Len(t, findings, 1)
-	require.Equal(t, []string{"api.anthropic.com"}, egressAllowWrite(t, findings[0]).ConfigValue)
+	require.Equal(t, []string{"api.anthropic.com"}, egressAllowWrite(t, findings[0]).ConfigKey().Value)
 }
 
 // TestObservationNetworkLockReportsAMissingLoginHostOnANarrowPolicy: a none
@@ -605,7 +610,7 @@ func TestObservationNetworkLockReportsALoginHostInTLSBypass(t *testing.T) {
 	locked := ObservationFindings(loginSession(network.Policy{TLSBypass: []string{"platform.claude.com"}}))
 	require.Len(t, locked, 1)
 	allow := egressAllowWrite(t, locked[0])
-	require.Equal(t, []string{"platform.claude.com"}, allow.LoginHosts)
+	require.Equal(t, []string{"platform.claude.com"}, allow.ConfigKey().LoginHosts)
 	require.Contains(t, allow.Text, "keeps them denied: platform.claude.com.")
 
 	disableStrict := narrowed(network.InterceptOn)
@@ -640,7 +645,7 @@ func TestObservationNetworkLockNeverKeepsADeniedLoginHost(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			findings := ObservationFindings(s)
 
-			require.Empty(t, egressAllowWrite(t, findings[0]).LoginHosts)
+			require.Empty(t, egressAllowWrite(t, findings[0]).ConfigKey().LoginHosts)
 			require.Contains(t, loginNotice(t, findings).Text, "platform.claude.com")
 		})
 	}
@@ -654,13 +659,13 @@ func TestObservationNetworkLockMatchesObservedHostsWithoutCase(t *testing.T) {
 	denied.Observation.Destinations = append(denied.Observation.Destinations,
 		channel.Destination{Host: "Platform.Claude.Com", Denied: true})
 	deniedFindings := ObservationFindings(denied)
-	require.Empty(t, egressAllowWrite(t, deniedFindings[0]).LoginHosts)
+	require.Empty(t, egressAllowWrite(t, deniedFindings[0]).ConfigKey().LoginHosts)
 	require.Contains(t, loginNotice(t, deniedFindings).Text, "platform.claude.com")
 
 	used := loginSession(network.Policy{})
 	used.Observation.Destinations = append(used.Observation.Destinations,
 		channel.Destination{Host: "Platform.Claude.Com", Success: true, Count: 1})
-	require.Empty(t, egressAllowWrite(t, ObservationFindings(used)[0]).LoginHosts)
+	require.Empty(t, egressAllowWrite(t, ObservationFindings(used)[0]).ConfigKey().LoginHosts)
 }
 
 // TestObservationNetworkLockKeepsNoLoginHostWithoutAnAgent: facts that name no
@@ -674,7 +679,7 @@ func TestObservationNetworkLockKeepsNoLoginHostWithoutAnAgent(t *testing.T) {
 
 	allow := egressAllowWrite(t, ObservationFindings(s)[0])
 
-	require.Empty(t, allow.LoginHosts)
+	require.Empty(t, allow.ConfigKey().LoginHosts)
 }
 
 // TestObservationNetworkDiffIsSilentWhenAlreadyNarrow: a session whose used
@@ -732,10 +737,10 @@ func TestObservationDeniedIsReportedNotAllowed(t *testing.T) {
 	require.Contains(t, findings[0].Evidence.Denied, "blocked.example")
 	for _, finding := range findings {
 		for _, write := range finding.Writes {
-			if write.ConfigKey != "network.egress-allow" {
+			if keyOf(write) != "network.egress-allow" {
 				continue
 			}
-			allowed, ok := write.ConfigValue.([]string)
+			allowed, ok := write.ConfigKey().Value.([]string)
 			require.True(t, ok, "an egress-allow value is a host list")
 			require.NotContains(t, allowed, "blocked.example",
 				"a denied destination must never be auto-allowed")
@@ -763,7 +768,7 @@ func TestObservationDeniedHostConnectTunnelIsNotUse(t *testing.T) {
 	require.Len(t, findings, 1)
 	require.Contains(t, findings[0].Evidence.Denied, "dead.example")
 	allow := egressAllowWrite(t, findings[0])
-	allowed, ok := allow.ConfigValue.([]string)
+	allowed, ok := allow.ConfigKey().Value.([]string)
 	require.True(t, ok, "an egress-allow value is a host list")
 	require.NotContains(t, allowed, "dead.example",
 		"a host whose only request was denied must never be auto-allowed via its connect tunnel")
@@ -779,7 +784,7 @@ func TestObservationDeniedHostConnectTunnelIsNotUse(t *testing.T) {
 		findings := ObservationFindings(connectOnly)
 
 		require.Len(t, findings, 1)
-		allowed, ok := egressAllowWrite(t, findings[0]).ConfigValue.([]string)
+		allowed, ok := egressAllowWrite(t, findings[0]).ConfigKey().Value.([]string)
 		require.True(t, ok, "an egress-allow value is a host list")
 		require.Contains(t, allowed, "live.example",
 			"a successful non-intercepted tunnel is real use")
@@ -797,7 +802,7 @@ func TestObservationDeniedHostConnectTunnelIsNotUse(t *testing.T) {
 		findings := ObservationFindings(mixed)
 
 		require.Len(t, findings, 1)
-		allowed, ok := egressAllowWrite(t, findings[0]).ConfigValue.([]string)
+		allowed, ok := egressAllowWrite(t, findings[0]).ConfigKey().Value.([]string)
 		require.True(t, ok, "an egress-allow value is a host list")
 		require.Contains(t, allowed, "mixed.example",
 			"a successful request is real use even when another request to the host was denied")
@@ -834,7 +839,7 @@ func TestObservationSecretUsesChannelAttributionThenConfigEntryHosts(t *testing.
 	}
 	findings := ObservationFindings(attributed)
 	require.Len(t, findings, 1)
-	secret := findings[0].Writes[0].Secret
+	secret := findings[0].Writes[0].Secret()
 	require.NotNil(t, secret)
 	require.Equal(t, []string{"attributed.example"}, secret.Hosts,
 		"the channel attribution supersedes the config entry")
@@ -850,9 +855,9 @@ func TestObservationSecretUsesChannelAttributionThenConfigEntryHosts(t *testing.
 	configEntry.Observation = channel.Observation{}
 	findings = ObservationFindings(configEntry)
 	require.Len(t, findings, 1)
-	require.Equal(t, []string{"config.example"}, findings[0].Writes[0].Secret.Hosts,
+	require.Equal(t, []string{"config.example"}, findings[0].Writes[0].Secret().Hosts,
 		"with no channel attribution the config-entry host is used")
-	require.Equal(t, []string{"authorization"}, findings[0].Writes[0].Secret.HeaderFields,
+	require.Equal(t, []string{"authorization"}, findings[0].Writes[0].Secret().HeaderFields,
 		"with no channel attribution the credential's header-field hint is used")
 	require.False(t, findings[0].Evidence.Succeeded,
 		"the config-entry fallback is not an observed use")
@@ -875,9 +880,9 @@ func TestObservationSecretRejectsCrossHostHeaderPairFlattening(t *testing.T) {
 
 	findings := ObservationFindings(s)
 	require.Len(t, findings, 1)
-	require.Equal(t, []string{"configured.example"}, findings[0].Writes[0].Secret.Hosts,
+	require.Equal(t, []string{"configured.example"}, findings[0].Writes[0].Secret().Hosts,
 		"differing observed host/header pairs must not flatten into a cross-host write")
-	require.Equal(t, []string{"authorization"}, findings[0].Writes[0].Secret.HeaderFields,
+	require.Equal(t, []string{"authorization"}, findings[0].Writes[0].Secret().HeaderFields,
 		"fallback uses the credential field hint")
 	require.False(t, findings[0].Evidence.Succeeded)
 	require.Equal(t, evidenceChannelReadback, findings[0].Evidence.Channel)
@@ -900,7 +905,7 @@ func TestObservationSecretIgnoresPlaceholderOnlyAttribution(t *testing.T) {
 	findings := ObservationFindings(s)
 
 	require.Len(t, findings, 1)
-	secret := findings[0].Writes[0].Secret
+	secret := findings[0].Writes[0].Secret()
 	require.NotNil(t, secret)
 	require.Equal(t, []string{"configured.example"}, secret.Hosts,
 		"an unsubstituted placeholder does not prove that the real secret reached the observed host")
@@ -969,7 +974,7 @@ func TestObservationSecretAttributionNeedsTheConfiguredValue(t *testing.T) {
 				}},
 			})
 			require.Len(t, findings, 1)
-			require.Equal(t, []string{tc.want}, findings[0].Writes[0].Secret.Hosts)
+			require.Equal(t, []string{tc.want}, findings[0].Writes[0].Secret().Hosts)
 		})
 	}
 }
@@ -1042,7 +1047,7 @@ func TestObservationSecretAttributionStaysWithinTheConfiguredHosts(t *testing.T)
 				Observation: channel.Observation{Attribution: attribution},
 			})
 			require.Len(t, findings, 1)
-			require.Equal(t, tc.want, findings[0].Writes[0].Secret.Hosts)
+			require.Equal(t, tc.want, findings[0].Writes[0].Secret().Hosts)
 		})
 	}
 }
@@ -1064,8 +1069,8 @@ func TestObservationSecretUnionsHostsWithEqualHeaders(t *testing.T) {
 		}},
 	})
 	require.Len(t, findings, 1)
-	require.Equal(t, []string{"a.example", "b.example"}, findings[0].Writes[0].Secret.Hosts)
-	require.Equal(t, []string{"authorization", "x-api-key"}, findings[0].Writes[0].Secret.HeaderFields)
+	require.Equal(t, []string{"a.example", "b.example"}, findings[0].Writes[0].Secret().Hosts)
+	require.Equal(t, []string{"authorization", "x-api-key"}, findings[0].Writes[0].Secret().HeaderFields)
 }
 
 // TestObservationAttributionSkipsUnmatchedEntries: an attribution entry for
@@ -1092,7 +1097,7 @@ func TestObservationAttributionSkipsUnmatchedEntries(t *testing.T) {
 	findings := ObservationFindings(s)
 
 	require.Len(t, findings, 1)
-	require.Equal(t, []string{"attributed.example"}, findings[0].Writes[0].Secret.Hosts)
+	require.Equal(t, []string{"attributed.example"}, findings[0].Writes[0].Secret().Hosts)
 }
 
 // TestObservationSecretWithoutAHeaderHintHasNoHeaderFields pins that a
@@ -1113,7 +1118,7 @@ func TestObservationSecretWithoutAHeaderHintHasNoHeaderFields(t *testing.T) {
 	findings := ObservationFindings(s)
 
 	require.Len(t, findings, 1)
-	require.Empty(t, findings[0].Writes[0].Secret.HeaderFields)
+	require.Empty(t, findings[0].Writes[0].Secret().HeaderFields)
 }
 
 // TestObservationSecretWriteShape: the secret write names the env var, the
@@ -1140,11 +1145,11 @@ func TestObservationSecretWriteShape(t *testing.T) {
 		"the evidence carries header NAMES only")
 	write := finding.Writes[0]
 	require.Equal(t, ScopePerSlugUser, write.Scope)
-	require.False(t, write.Remove)
-	require.Equal(t, "ANTHROPIC_API_KEY", write.Secret.EnvVar)
-	require.Equal(t, "anthropic", write.Secret.Provider)
-	require.Equal(t, []string{"api.anthropic.example"}, write.Secret.Hosts)
-	require.Equal(t, []string{"x-api-key"}, write.Secret.HeaderFields)
+	require.False(t, write.Secret().Remove)
+	require.Equal(t, "ANTHROPIC_API_KEY", write.Secret().EnvVar)
+	require.Equal(t, "anthropic", write.Secret().Provider)
+	require.Equal(t, []string{"api.anthropic.example"}, write.Secret().Hosts)
+	require.Equal(t, []string{"x-api-key"}, write.Secret().HeaderFields)
 	require.Contains(t, write.Text, "clone",
 		"the proposal states the per-slug scope is shared by every clone of the remote")
 }
@@ -1233,7 +1238,7 @@ func TestObservationSecretFindingsMergeIdenticalSources(t *testing.T) {
 
 	require.Len(t, findings, 1, "one finding per env-var name")
 	require.Len(t, findings[0].Writes, 1, "an agreeing pair is one write")
-	require.Equal(t, []string{"api.openai.example"}, findings[0].Writes[0].Secret.Hosts)
+	require.Equal(t, []string{"api.openai.example"}, findings[0].Writes[0].Secret().Hosts)
 }
 
 // conflictFindings runs the observation finder over a same-name pair and returns
@@ -1314,7 +1319,7 @@ func TestObservationSecretMergesSourcesAgreeingOnTheHeader(t *testing.T) {
 
 	require.Len(t, findings, 1)
 	require.Len(t, findings[0].Writes, 1, "an agreeing pair is one write")
-	require.Equal(t, []string{"authorization"}, findings[0].Writes[0].Secret.HeaderFields,
+	require.Equal(t, []string{"authorization"}, findings[0].Writes[0].Secret().HeaderFields,
 		"the merged write keeps the agreed header")
 }
 
@@ -1378,7 +1383,7 @@ func TestObservationSecretConflictDoesNotStopLaterNames(t *testing.T) {
 	require.Len(t, findings, 2, "the conflicted name and the later clean name each yield a finding")
 	require.Empty(t, findings[0].Writes, "the conflicted name proposes no write")
 	require.Len(t, findings[1].Writes, 1, "the later name still gets its secret finding")
-	require.Equal(t, "OPENAI_API_KEY", findings[1].Writes[0].Secret.EnvVar)
+	require.Equal(t, "OPENAI_API_KEY", findings[1].Writes[0].Secret().EnvVar)
 }
 
 // TestConflictedEnvVarsIgnoresNamelessAndValuelessSources pins the identity
@@ -1442,9 +1447,9 @@ func TestObservationSecretEmptyValueYieldsNoFinding(t *testing.T) {
 	}
 	findings := ObservationFindings(merged)
 	require.Len(t, findings, 1, "one finding for the non-empty credential")
-	require.Equal(t, []string{"real.example"}, findings[0].Writes[0].Secret.Hosts,
+	require.Equal(t, []string{"real.example"}, findings[0].Writes[0].Secret().Hosts,
 		"the empty source contributes no hosts")
-	require.Equal(t, []string{"x-api-key"}, findings[0].Writes[0].Secret.HeaderFields,
+	require.Equal(t, []string{"x-api-key"}, findings[0].Writes[0].Secret().HeaderFields,
 		"the empty source contributes no header names")
 }
 
@@ -1518,7 +1523,7 @@ func TestObservationProjectOwnedKeyIsStillEmitted(t *testing.T) {
 	allow := egressAllowWrite(t, findings[0])
 	require.Equal(t, ScopePerSlugUser, allow.Scope,
 		"the engine emits the per-slug write; the applier skips a project-shadowed key")
-	require.Equal(t, []string{"api.example"}, allow.ConfigValue)
+	require.Equal(t, []string{"api.example"}, allow.ConfigKey().Value)
 	for _, write := range findings[0].Writes {
 		require.NotEqual(t, ScopeProject, write.Scope)
 	}
@@ -1528,7 +1533,7 @@ func TestObservationProjectOwnedKeyIsStillEmitted(t *testing.T) {
 func configWrite(t *testing.T, finding Finding, key string) Write {
 	t.Helper()
 	for _, write := range finding.Writes {
-		if sharedNetworkKey(write.ConfigKey) == key {
+		if sharedNetworkKey(keyOf(write)) == key {
 			return write
 		}
 	}
@@ -1652,7 +1657,7 @@ func TestSecretFindingsSkipUnscopableCredentialsWithoutStopping(t *testing.T) {
 	findings := ObservationFindings(s)
 
 	require.Len(t, findings, 1)
-	require.Equal(t, "OPENAI_API_KEY", findings[0].Writes[0].Secret.EnvVar)
+	require.Equal(t, "OPENAI_API_KEY", findings[0].Writes[0].Secret().EnvVar)
 }
 
 // TestSortedUniqueSortsDedupesAndReportsEmptyAsNil pins that sortedUnique returns
@@ -1676,8 +1681,8 @@ func TestObservationNetworkLockWritesTheAllowListFirst(t *testing.T) {
 	finding, ok := networkFinding(network.Policy{}, destinations, nil, "")
 
 	require.True(t, ok)
-	require.Equal(t, egressAllowKey, finding.Writes[0].ConfigKey)
-	require.Equal(t, "network.profile", finding.Writes[1].ConfigKey)
+	require.Equal(t, egressAllowKey, keyOf(finding.Writes[0]))
+	require.Equal(t, "network.profile", keyOf(finding.Writes[1]))
 }
 
 // TestObservationNetworkLockIsDeclinedPerAgent: the lock is one agent's, so
@@ -1707,7 +1712,7 @@ func TestObservationNetworkLockWithoutAnAgentUsesTheSharedKeys(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "lock egress to the destinations this session used", finding.Evidence.Summary)
 	profile := configWrite(t, finding, "network.profile")
-	require.Equal(t, "network.profile", profile.ConfigKey)
+	require.Equal(t, "network.profile", keyOf(profile))
 	require.Equal(t, "The lock is scoped to the per-slug user config, keyed by the repo slug, "+
 		"so it applies to every clone of the remote.", profile.Text)
 	require.Equal(t, "turn on TLS interception so the none profile's hostname rules admit connections",

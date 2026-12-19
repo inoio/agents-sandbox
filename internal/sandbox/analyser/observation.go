@@ -136,21 +136,22 @@ func networkFinding(
 	// that fails between the two leaves a wider allow list under the old
 	// profile, which a retry still reads as admitting the login hosts.
 	writes := []Write{
-		//exhaustruct:ignore // a config write names no secret and never removes
 		{
-			Scope:       ScopePerSlugUser,
-			ConfigKey:   lockKey(agentName, "egress-allow"),
-			ConfigValue: allow,
-			LoginHosts:  loginKept,
-			AddEntries:  sortedUnique(slices.Concat(used, loginKept)),
-			Text:        egressAllowText(current, slices.Concat(used, loginKept)),
+			Scope: ScopePerSlugUser,
+			Text:  egressAllowText(current, slices.Concat(used, loginKept)),
+			//exhaustruct:ignore // the additive lock never removes; the planner resolves its inherited entries
+			Action: &ConfigKeyWrite{
+				Key:        lockKey(agentName, "egress-allow"),
+				Value:      allow,
+				LoginHosts: loginKept,
+				AddEntries: sortedUnique(slices.Concat(used, loginKept)),
+			},
 		},
-		//exhaustruct:ignore // a config write names no secret and never removes
 		{
-			Scope:       ScopePerSlugUser,
-			ConfigKey:   lockKey(agentName, "profile"),
-			ConfigValue: network.ProfileNone.String(),
-			Text:        lockScopeText(agentName),
+			Scope: ScopePerSlugUser,
+			Text:  lockScopeText(agentName),
+			//exhaustruct:ignore // a setting never removes and adds no allow-list entries
+			Action: &ConfigKeyWrite{Key: lockKey(agentName, "profile"), Value: network.ProfileNone.String()},
 		},
 	}
 	if hostnameRulesNeedInterception(current) {
@@ -254,8 +255,7 @@ func (l sessionLoginHosts) noticeFinding(proposesLock bool) (Finding, bool) {
 	if len(guidance) == 0 {
 		return Finding{}, false
 	}
-	//exhaustruct:ignore // a report-only write names no key, secret, or file
-	write := Write{Scope: ScopePerSlugUser, Text: strings.Join(guidance, " ")}
+	write := Write{Scope: ScopePerSlugUser, Text: strings.Join(guidance, " "), Action: nil}
 	//exhaustruct:ignore // a report-only finding carries no count, denials, or header names
 	evidence := Evidence{
 		Summary:      "the agent's login may not renew its token under the network policy.",
@@ -309,13 +309,12 @@ func egressEntriesCover(entries []string, host string) bool {
 
 // interceptionWrite turns TLS interception on in the per-slug scope.
 func interceptionWrite(agentName string) Write {
-	//exhaustruct:ignore // a config write names no secret and never removes
 	return Write{
-		Scope:       ScopePerSlugUser,
-		ConfigKey:   lockKey(agentName, "intercept-tls"),
-		ConfigValue: string(network.InterceptOn),
+		Scope: ScopePerSlugUser,
 		Text: "Under the strict-hostname mode a hostname rule admits only an intercepted connection, " +
 			"so this turns TLS interception on.",
+		//exhaustruct:ignore // a setting never removes and adds no allow-list entries
+		Action: &ConfigKeyWrite{Key: lockKey(agentName, "intercept-tls"), Value: string(network.InterceptOn)},
 	}
 }
 
@@ -767,17 +766,16 @@ func secretFinding(envVar, provider string, hosts, headerNames []string, attribu
 		Channel:      channel,
 		HeaderFields: headerNames,
 	}
-	//exhaustruct:ignore // a secret write names no config key and no removal
 	write := Write{
 		Scope: ScopePerSlugUser,
-		//exhaustruct:ignore // a proposal never removes
-		Secret: &SecretWrite{
+		Text:  "The per-slug user config scopes this secret, keyed by the repo slug, so it applies to every clone of the remote.",
+		//exhaustruct:ignore // a learned addition takes the default placeholder, never removes, and acts on no existing token; the read-back resolves the value
+		Action: &SecretWrite{
 			EnvVar:       envVar,
 			Provider:     provider,
 			Hosts:        hosts,
 			HeaderFields: headerNames,
 		},
-		Text: "The per-slug user config scopes this secret, keyed by the repo slug, so it applies to every clone of the remote.",
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ObservationFindings
 	return Finding{Evidence: evidence, Writes: []Write{write}, Kind: KindObservation}

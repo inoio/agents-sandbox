@@ -229,7 +229,7 @@ finding.
   agent key itself, and for `egress-allow` only the shared list, since agent lists add up across layers. The project
   check reads the project file on its own, normalised as the resolution reads each layer, not viper's merge, where a
   lower layer's literal dotted key could shadow the project's nested one. The prompt also names the entries the agent
-  inherits from the shared list and other layers' agent lists (`Write.InheritedEntries`), which its own list does not carry. With no agent named the
+  inherits from the shared list and other layers' agent lists (`ConfigKeyWrite.InheritedEntries`), which its own list does not carry. With no agent named the
   lock falls back to the shared keys. The finding's summary names the agent, so its evidence hash, and with it a decline, is per agent.
 - **Network changes are proposed as a diff**: profile `none` plus the egress-allow set to the
   current allow set **∪** the observed destinations. A successful response is used; an accepted CONNECT tunnel is
@@ -240,11 +240,11 @@ finding.
   and never auto-allowed. The diff's *current* allow set is the user's policy **before** the
   channel overlay is applied: the overlay injects the observation proxy's address and its upstream CA only so the
   session can be observed, so neither is ever fed back as a proposed egress entry nor written to the user's config.
-- **The lock is written additively.** The allow-list write carries the hosts it adds (`Write.AddEntries`: the used
+- **The lock is written additively.** The allow-list write carries the hosts it adds (`ConfigKeyWrite.AddEntries`: the used
   hosts and the kept login hosts); the applier resolves the list when it plans the write, as the
   list the key holds then (config files and environment, read by a fresh resolver; for an agent's list, which adds up
   across layers, only the per-slug file's own entries, and no host the agent's sandbox already allows) ∪ those hosts;
-  that resolved list replaces the analysed `ConfigValue` in the prompt, and is the one written. The allow-list write runs before the
+  that resolved list replaces the analysed `ConfigKeyWrite.Value` in the prompt, and is the one written. The allow-list write runs before the
   profile write, so a lock that fails between them leaves a wider list under the old profile and a retry still admits
   the login hosts. A proposal applied after another checkout saved a policy for the same agent
   (the session ran for hours, or `config learn` replays it later) therefore keeps that policy's entries and never
@@ -273,7 +273,7 @@ finding.
 - **The lock keeps the agent's login hosts.** A session that did not renew its login never reaches the token host,
   so a lock of the observed hosts alone would lock the agent out at its next renewal. For each login the read-back
   found, the lock adds the hosts the agent's profile declares for that login's provider (`LoginHosts`, verified
-  against the built harness), carried on the egress-allow write (`Write.LoginHosts`), not in the evidence, so a
+  against the built harness), carried on the egress-allow write (`ConfigKeyWrite.LoginHosts`), not in the evidence, so a
   decline's hash is unchanged. It still never widens: a login host is added only when the current policy admits it
   (no `egress-deny` entry covers it and the session did not see it denied, since the runtime applies deny rules
   first; and an allow entry covers it, in the egress lists' `.suffix` syntax, or the `public` profile is selected).

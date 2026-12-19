@@ -5,23 +5,9 @@ read_if: 'Executing or resuming #1226; changing how the applier plans, locks, or
 
 # Learn applier, seams and docs (#1226)
 
-Source: `research/learn-mode-design-review.md` §3, §4, §6. Each step lands as its own PR; apart from 1a, no
-behaviour changes, and the existing unit, flow and journey tests pass apart from moves.
-
-## 1a. Plan once, under the lock held across the prompt
-
-Decided 2026-12-18: the applier takes the per-slug `learn-apply.lock` before it plans a finding, plans it once, asks
-with the lock held, and writes. The replan after acceptance only checks: a plan that refuses or differs (a checkout
-or file outside the slug changed) skips the finding, so the accepted plan is what is written. Trade-off accepted: a
-cooperating launcher of the same remote (another checkout's learn review or UC4 seed) waits while a prompt is open,
-and says so. The managed-config comparison is still held only after the prompt, since a provisioning may change it
-while the user answers.
-
-## 1b. Typed writes
-
-`Write` keeps `Scope` and `Text` and carries exactly one action: a config key (with its allow-list fields), a secret,
-a file mode, a managed config, a home file, or a reference step. Each action has its own plan and execute; the
-applier dispatches once instead of switching on optional fields. Test fixtures move to the new literals.
+Source: `research/learn-mode-design-review.md` §3, §4, §6. Steps 1a (plan once under the lock, #1241) and 1b
+(typed writes) have landed. Each remaining step lands as its own PR with no behaviour changes, and the existing unit,
+flow and journey tests pass apart from moves.
 
 ## 2. Package seams
 

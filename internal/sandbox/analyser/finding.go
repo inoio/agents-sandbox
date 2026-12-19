@@ -95,27 +95,70 @@ func sortedCopy(values []string) []string {
 	return copied
 }
 
-// Write is one proposed edit, in its own scope. Remove true deletes ConfigKey
-// from that scope's launcher config; Secret targets env.secret.yaml instead;
-// FileMode changes that scope's secret file's mode.
+// Write is one proposed edit, in its own scope: Text is the user-facing
+// sentence the applier renders in the accept prompt, beside the finding's
+// evidence, and never carries a secret value. Action is the one change it
+// makes; a nil Action makes no machine change and exists only so the prompt
+// renders Text.
 type Write struct {
-	Scope       Scope
-	ConfigKey   string
-	ConfigValue any // ignored when Remove
-	Remove      bool
-	Secret      *SecretWrite   // nil unless a static secret is proposed
-	FileMode    *FileModeWrite // nil unless a secret-file mode change is proposed
-	// ManagedConfig is the managed agent config file to write, nil unless the
-	// proposal copies one back. A managed write has no ConfigKey: the file
-	// lands in the scope's agent config directory, where provisioning merges
-	// it into the VM config.
-	ManagedConfig *ManagedConfigWrite
-	// HomeFile provisions a host file into the VM home through the scope's
-	// home: key, nil unless the proposal replaces a credential store.
-	HomeFile *HomeFileWrite
-	// Text is the user-facing sentence the applier renders in the accept
-	// prompt, beside the finding's evidence. It never carries a secret value.
-	Text string
+	Scope  Scope
+	Text   string
+	Action Action
+}
+
+// Action is the one change a Write makes: a *ConfigKeyWrite, *SecretWrite,
+// *FileModeWrite, *ManagedConfigWrite, *HomeFileWrite, or *Reference.
+//
+//sumtype:decl
+type Action interface {
+	// changesMachine reports whether applying the action changes a file; a
+	// reference step only renders its text for the user to act on.
+	changesMachine() bool
+}
+
+func (*ConfigKeyWrite) changesMachine() bool     { return true }
+func (*SecretWrite) changesMachine() bool        { return true }
+func (*FileModeWrite) changesMachine() bool      { return true }
+func (*ManagedConfigWrite) changesMachine() bool { return true }
+func (*HomeFileWrite) changesMachine() bool      { return true }
+func (*Reference) changesMachine() bool          { return false }
+
+// ConfigKey returns the write's launcher-config edit, or nil.
+func (w Write) ConfigKey() *ConfigKeyWrite {
+	action, _ := w.Action.(*ConfigKeyWrite)
+	return action
+}
+
+// Secret returns the write's static secret edit, or nil.
+func (w Write) Secret() *SecretWrite {
+	action, _ := w.Action.(*SecretWrite)
+	return action
+}
+
+// ManagedConfig returns the write's managed agent config file, or nil.
+func (w Write) ManagedConfig() *ManagedConfigWrite {
+	action, _ := w.Action.(*ManagedConfigWrite)
+	return action
+}
+
+// HomeFile returns the write's provisioned home file, or nil.
+func (w Write) HomeFile() *HomeFileWrite {
+	action, _ := w.Action.(*HomeFileWrite)
+	return action
+}
+
+// Reference returns the write's declarative reference step, or nil.
+func (w Write) Reference() *Reference {
+	action, _ := w.Action.(*Reference)
+	return action
+}
+
+// ConfigKeyWrite sets Key to Value in the scope's launcher config, or deletes
+// it when Remove is true (Value is then ignored).
+type ConfigKeyWrite struct {
+	Key    string
+	Value  any
+	Remove bool
 	// LoginHosts are the egress-allow entries the lock keeps for the agent's
 	// login rather than from the observation: the hosts its token renewal
 	// reaches, which a session that did not renew never used.
@@ -123,22 +166,15 @@ type Write struct {
 	// AddEntries makes an allow-list write additive: the applier resolves the
 	// list configured then plus these entries (a login host among them only
 	// while that policy still admits it) once for the prompt, where it
-	// replaces ConfigValue, the list as proposed against the analysed policy,
-	// and again under the slug lock, which is the list written. So a proposal applied
-	// after another session saved a policy keeps that policy's entries and
-	// re-adds none that only the analysed policy had.
+	// replaces Value, the list as proposed against the analysed policy, and
+	// again under the slug lock, which is the list written. So a proposal
+	// applied after another session saved a policy keeps that policy's entries
+	// and re-adds none that only the analysed policy had.
 	AddEntries []string
 	// InheritedEntries are the entries the sandbox already allows through
 	// other layers, which an agent's own allow-list write does not carry; the
 	// prompt shows them so it states everything that stays allowed.
 	InheritedEntries []string
-	// Reference marks a declarative step rendered for the binding's placeholder
-	// (Text is its default), nil otherwise.
-	Reference *Reference
-	// Target is the guest-visible placeholder the write acts on: a removal
-	// carries the placeholder of the entry it removes, so the applier can tell
-	// whether the same token is referenced elsewhere. Empty for other writes.
-	Target string
 }
 
 // FileModeWrite changes the mode of one of the scope's known files. It targets
@@ -213,6 +249,10 @@ type SecretWrite struct {
 	// from its inline credential). It identifies a location, never a value. It
 	// is empty for a session proposal, whose value the home read-back resolves.
 	Source string
+	// Target is the guest-visible placeholder the write acts on: a removal
+	// carries the placeholder of the entry it removes, so the applier can tell
+	// whether the same token is referenced elsewhere.
+	Target string
 }
 
 // Reference is a declarative step that tells the user which placeholder to keep
