@@ -18,16 +18,22 @@ during [step 9](SKILL.md#9-post-release).
 | gomutants | `v0.7.5` | `Makefile` (`GOMUTANTS_VERSION`), `.agents-sandbox/Dockerfile` (`ARG GOMUTANTS_VERSION`) |
 | actionlint | `v1.7.12` | `Makefile` (`ACTIONLINT_VERSION`) |
 | zig | `0.17.1` | `Makefile` (`ZIG_VERSION`), `.agents-sandbox/Dockerfile`, `.github/workflows/ci.yml` |
-| gh | `2.107.0` | `.agents-sandbox/Dockerfile` (`ARG GH_VERSION`) |
+| gh | `2.108.0` | `.agents-sandbox/Dockerfile` (`ARG GH_VERSION`) |
 | plantuml | `1.2026.10` | `.agents-sandbox/Dockerfile`, `.github/workflows/pages.yml` |
-| ast-grep-cli | `0.51.3` | `.agents-sandbox/Dockerfile` (`ARG AST_GREP_VERSION`) |
+| ast-grep-cli | `0.51.4` | `.agents-sandbox/Dockerfile` (`ARG AST_GREP_VERSION`) |
 | operator-helper | `1.14.1` | `.agents-sandbox/Dockerfile` (`ARG OPERATOR_HELPER_VERSION`) |
 | Node | `v24.24.0` | `internal/sandbox/image/dockerfile.go` (`nodeVersion`), `docs/runner-image.md`, `.operator-shared/specs/runner-image/image-composition.md` — see below |
 | Docker Engine (in-VM) | `29.10.2` | `internal/sandbox/image/dockerfile.go` (`dockerVersion`), asserted in `internal/sandbox/image/build_test.go` and `dockerfile_test.go` |
+| Docker Buildx | `v0.39.1` | `internal/sandbox/image/dockerfile.go` (`buildxVersion`), asserted in `internal/sandbox/image/dockerfile_test.go` |
+| Docker Compose | `v5.8.1` | `internal/sandbox/image/dockerfile.go` (`composeVersion`), asserted in `internal/sandbox/image/dockerfile_test.go` |
+| just-the-docs | `v0.10.0` | `docs/_config.yml` (`remote_theme`) |
+| Ruby (docs) | `3.3` | `.github/workflows/pages.yml` (`ruby-version`) |
+| Jekyll (docs) | `~> 4.3` | `docs/Gemfile` (other gems unpinned; no lockfile) |
 
 A tool's version lives in more than one place; update every location in its row. Go is the exception: `ci.yml` reads
 `.go-version` directly via setup-go's `go-version-file`, so `.go-version` is the single source there and cannot drift.
 golangci-lint is pinned exactly in the `Makefile` and Dockerfile (`2.16.0`) but only to major.minor in `ci.yml` (`v2.16`) — keep them on the same minor.
+Example pins in `docs/recipes/` are illustrative, not installed toolchain dependencies.
 
 ## zig pin
 

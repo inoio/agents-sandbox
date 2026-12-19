@@ -53,7 +53,7 @@ the snippet):
 
 ```Dockerfile
 # .agents-sandbox/Dockerfile
-ARG GH_VERSION=2.103.3
+ARG GH_VERSION=2.108.0
 RUN curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_$(dpkg --print-architecture).deb" -o /tmp/gh.deb \
  && dpkg -i /tmp/gh.deb \
  && rm -f /tmp/gh.deb
@@ -185,7 +185,7 @@ custom base images, adapt the snippet to install `glab` from its release tarball
 
 ```Dockerfile
 # .agents-sandbox/Dockerfile
-ARG GLAB_VERSION=1.130.0
+ARG GLAB_VERSION=1.140.0
 RUN curl -fsSL "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_$(dpkg --print-architecture).deb" -o /tmp/glab.deb \
  && dpkg -i /tmp/glab.deb \
  && rm -f /tmp/glab.deb

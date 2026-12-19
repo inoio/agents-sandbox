@@ -36,7 +36,7 @@ in `.agents-sandbox/Dockerfile`; `USER dev` installs it into the sandbox user's 
 FROM agents-sandbox/runner-base:latest
 
 USER dev
-ARG CLAUDE_CODE_VERSION=2.1.332
+ARG CLAUDE_CODE_VERSION=2.1.353
 ENV DISABLE_AUTOUPDATER=1
 RUN curl -fsSL https://claude.ai/install.sh -o /tmp/claude-install.sh \
  && bash /tmp/claude-install.sh "$CLAUDE_CODE_VERSION" \
@@ -76,7 +76,7 @@ curl -fsSL https://claude.ai/install.sh | bash
 exit
 ```
 
-Append a version to pin the first install, for example `bash -s -- 2.1.332`. The installer puts `claude` in
+Append a version to pin the first install, for example `bash -s -- 2.1.353`. The installer puts `claude` in
 `~/.local/bin`, which is first on the sandbox's `PATH`, and the install stays on the home volume.
 
 Claude Code owns its version here: background updates are on unless the image still sets `DISABLE_AUTOUPDATER=1`,
