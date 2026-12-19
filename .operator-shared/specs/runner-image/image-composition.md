@@ -117,10 +117,11 @@ the group only makes the build and the runtime agree and moves any failure to bu
 
 ### Pinned versions are rendered into the content
 
-Every tool stage states its pinned version as an `ARG` default in the rendered Dockerfile (node, agent, docker,
-buildx, compose), and each install `RUN` consumes it. The version is therefore part of the Dockerfile content, so a
-bump invalidates that stage's install layer from the `ARG` line — independent of whether the builder folds the version
-build arg into its cache key. (The agent version is also still passed as a build arg, and the agent ARG default is the
+Every tool stage states its pinned version as an `ARG` default in the rendered Dockerfile (node `NODE_VERSION`, agent
+`<AGENT>_VERSION`, docker `DOCKER_VERSION`, buildx `BUILDX_VERSION`, compose `COMPOSE_VERSION`, and the always-emitted
+guest helper stage's `GUEST_HELPER_GO_VERSION`), and each install `RUN` consumes it. The version is therefore part of the
+Dockerfile content, so a bump invalidates that stage's install layer from the `ARG` line — independent of whether the
+builder folds the version build arg into its cache key. (The agent version is also still passed as a build arg, and the agent ARG default is the
 resolved release.)
 An empty agent version (e.g. a `build dockerfile` preview without `--agent-version`) renders the ARG without a default.
 
@@ -132,6 +133,7 @@ Resulting cache behaviour:
 - Toggle docker-compose → only the compose stage appears/disappears; docker, buildx, node, agent and the user body stay
   cached.
 - Bump docker, buildx, or compose independently → only that tool's stage re-runs.
+- Bump the guest helper's Go version → only the guest stage re-runs; node, agent, docker and the user body stay cached.
 - Second project with the same base and versions → the tool stages are a full cache hit.
 - Managed base → the tool base and the managed base block share one `debian:trixie-slim` layer, so it is pulled once.
 

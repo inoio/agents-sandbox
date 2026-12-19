@@ -60,9 +60,9 @@ open forever and hang the watcher, which session shutdown waits on) and each req
 `O_NONBLOCK|O_NOFOLLOW` plus a regular-file check before it is read.
 
 Direction note: the existing `internal/notify` watcher is the opposite direction — the host
-reads the in-VM daemon's SSE stream through the msb exec channel (`sb.ShellStream`,
-host→guest), which needs no guest egress. An opener is the launcher's first VM→host *action*
-channel.
+reads the in-VM daemon's SSE stream through the msb exec channel (`guesthelper.OpenStream` →
+`sb.ExecStream`, running the guest helper's `sse` verb, host→guest), which needs no guest
+egress. An opener is the launcher's first VM→host *action* channel.
 
 ## OAuth login flows: the return leg
 

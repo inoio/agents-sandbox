@@ -442,11 +442,12 @@ func customBaseStage(fromLine string) (string, string) {
 	return line + "\n", alias
 }
 
-// toolbaseStage renders the tool-owned stage the node/agent/docker stages build
-// on. It carries only what the tool downloads need (curl, ca-certificates, tar)
-// and is never part of the runner's lineage, so a custom base needs neither
-// binary and the tool layers cache across bases. It shares the distroBaseRef
-// layer with the managed base block.
+// toolbaseStage renders the tool-owned stage the tool stages (node, agent,
+// docker, buildx, compose, guest) build on. It carries only what the tool
+// downloads need (curl, ca-certificates, tar) and is never part of the runner's
+// lineage, so the tool layers need neither curl nor tar from a custom base and
+// cache across bases. It shares the distroBaseRef layer with the managed base
+// block.
 func toolbaseStage() string {
 	return fmt.Sprintf(`FROM %s AS %s
 USER root

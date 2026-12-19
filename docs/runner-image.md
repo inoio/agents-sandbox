@@ -200,9 +200,11 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   (`FROM` image) for a custom base. For a managed base (`FROM .../runner-base...`), the final stage's `FROM` is replaced
   **in place** with the embedded tools block; for a custom base, any earlier build stages in your project Dockerfile are
   preserved before it — so multi-stage project Dockerfiles are supported.
-- **`agents-sandbox-toolbase`** — the internal stage the node, agent, and docker stages build on: a pinned
-  `debian:trixie-slim` plus `curl`, `ca-certificates`, and `tar`. It is **not** part of the runner's lineage, so your base
-  needs none of those binaries and the tool layers cache across bases.
+- **`agents-sandbox-toolbase`** — the internal stage the tool stages (node, agent, docker, buildx, compose, guest) build
+  on: a pinned `debian:trixie-slim` plus `curl`, `ca-certificates`, and `tar`. It is **not** part of the runner's lineage,
+  so the tool-layer downloads need neither `curl` nor `tar` from your base and the tool layers cache across bases. The
+  final image still requires `tar` from the base for creating and migrating the home volume (see
+  [The base image contract](#the-base-image-contract)).
 - **`agents-sandbox-node`** *(only for agents that need node)* — installs Node.js into `/opt/agents-sandbox`. It is emitted
   only when the selected agent requires node (today only `pi`, an npm-installed node bundle); every other agent installs
   native binaries or provisions its own runtime, and its image carries no tool-installed node.
@@ -260,9 +262,9 @@ By default the base tools block starts from `debian:trixie-slim` and installs th
 open a repository with relative worktrees (see [Bare checkout with worktrees]({% link recipes/bare-worktrees.md %})).
 
 A project Dockerfile whose `FROM` is any other image is treated as a **custom base**: your final `FROM` becomes the base
-stage the runner builds on, while the node, agent, and optional docker stages build on the tool base, independent of your
-image. For a custom base, the earlier build stages in your project Dockerfile are kept before the base stage. The custom
-base must meet these requirements:
+stage the runner builds on, while the node, agent, docker, buildx, compose, and guest stages build on the tool base,
+independent of your image. For a custom base, the earlier build stages in your project Dockerfile are kept before the
+base stage. The custom base must meet these requirements:
 
 - **shadow-utils** providing `groupadd` and `useradd` (used to create the `dev` user).
 - **A POSIX shell** — the `dev` user's login shell is set to the first of `bash`, `zsh`, `sh` found, falling back to
