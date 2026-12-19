@@ -33,16 +33,17 @@ type AttachRequest struct {
 
 // JobSpec projects a detached job's exec configuration. The SDK's jobExecConfig
 // embeds ExecConfig (plus unexported input and rlimit fields the launcher never
-// sets), so a job spec is an exec request; the launcher only sets the user for
-// detached jobs today.
+// sets), so a job spec is an exec request; the launcher sets the user, env, and
+// optionally closes stdin.
 //
-// StdinPipe is asymmetric with ExecRequest: ExecDetached defaults it to true
-// (retained pipes), so a zero JobSpec keeps stdin piped and only true is
-// expressible. See jobExecOptions.
+// ExecDetached defaults StdinPipe to true (retained pipes); StdinNull closes
+// stdin after startup and overrides both that default and StdinPipe: true.
 //
 //exhaustruct:ignore
 type JobSpec struct {
 	ExecRequest
+
+	StdinNull bool
 }
 
 // JobQuery projects the SDK's unexported jobListConfig (all, limit, cursor),
