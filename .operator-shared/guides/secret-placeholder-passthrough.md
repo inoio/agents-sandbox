@@ -28,8 +28,9 @@ provisions it into the guest environment, so a bare `env` puts it in tool output
 
 Blocking has no confidentiality value: the marker is already in the guest environment, and only the proxy can turn it
 into the value, for an allowed host. The launcher therefore opts out of the engine's block for every secret
-(microsandbox#2014, microsandbox#2218). No Go SDK change was needed: the per-secret `AllowPlaceholderFor` accepts the
-`*` wildcard (the network-wide `SecretsConfig.passthrough_hosts` field is not exposed in the Go SDK).
+(microsandbox#2014, microsandbox#2218). It does so through the per-secret `AllowPlaceholderFor` `*` wildcard; since
+microsandbox 0.8.6 the Go SDK also exposes sandbox-wide `WithSecretDefaults`/`WithAllowSecretPlaceholdersFor`, but the
+launcher does not use it yet (follow-up #1253).
 
 A forwarded placeholder is not a credential, but it is not inert either: a host that echoes it back hands the guest a
 value the proxy will still substitute if the guest sends it on to an allowed host, subject to `Allow` and

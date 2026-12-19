@@ -170,7 +170,7 @@ FROM fetch AS extras
 #   gh auth setup-git
 # fi
 # ```
-ARG GH_VERSION=2.107.0
+ARG GH_VERSION=2.108.0
 RUN curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_$(dpkg --print-architecture).deb" -o /tmp/gh.deb \
  && dpkg-deb -x /tmp/gh.deb /opt/gh \
  && rm -f /tmp/gh.deb
@@ -179,7 +179,7 @@ RUN curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_$
 # only the GUI app, so pull the manylinux wheel from PyPI and extract the CLI binary
 # directly - no pip, Cargo, or Node. The upstream `sg` alias is omitted: on Linux `sg`
 # is setgroups' command.
-ARG AST_GREP_VERSION=0.51.3
+ARG AST_GREP_VERSION=0.51.4
 RUN ARCH="$(dpkg --print-architecture)" \
  && case "$ARCH" in \
       amd64) SG_WHEEL=x86_64 ;; \
