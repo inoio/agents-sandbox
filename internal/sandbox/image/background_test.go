@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
@@ -14,6 +17,7 @@ import (
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
@@ -51,6 +55,15 @@ func assertPendingMarker(t *testing.T, got, want state.PendingImage) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("pending marker = %+v, want %+v", got, want)
 	}
+}
+
+// backgroundTestTarget installs mock config paths and returns the common agent,
+// slug, and key every materializer test uses.
+func backgroundTestTarget(t *testing.T) (agent.Agent, string, state.Key) {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	a := agentOpencode(t)
+	return a, backgroundTestSlug, state.Key{Slug: backgroundTestSlug, Agent: a.Name()}
 }
 
 func builtRunnerDockerMock(
@@ -111,10 +124,7 @@ func reporterContains(ui *termiotest.Mock, substr string) bool {
 }
 
 func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	a := agentOpencode(t)
-	slug := backgroundTestSlug
-	key := state.Key{Slug: slug, Agent: a.Name()}
+	a, slug, key := backgroundTestTarget(t)
 
 	built := false
 	buildCalls := 0
@@ -188,6 +198,9 @@ func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
 	if loadCalls != 1 {
 		t.Errorf("msb load calls = %d, want 1", loadCalls)
 	}
+	if len(msbClient.RemovedImages) != 0 {
+		t.Errorf("RemovedImages = %+v, want none after a successful load", msbClient.RemovedImages)
+	}
 	if len(reporter.SpinnerCalls) != 0 || reporter.SpinnerStops != 0 || len(reporter.SpinnerStopErrors) != 0 {
 		t.Errorf(
 			"spinner activity = (calls %v, stops %d, errors %v), want none for background progress",
@@ -228,10 +241,7 @@ func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
 }
 
 func TestMaterializeBackgroundBuildFailureClearsMarker(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	a := agentOpencode(t)
-	slug := backgroundTestSlug
-	key := state.Key{Slug: slug, Agent: a.Name()}
+	a, _, key := backgroundTestTarget(t)
 
 	buildErr := errors.New("build boom")
 	sawBuilding := false
@@ -283,10 +293,7 @@ func TestMaterializeBackgroundBuildFailureClearsMarker(t *testing.T) {
 }
 
 func TestMaterializeBackgroundBuildCancelClearsMarker(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	a := agentOpencode(t)
-	slug := backgroundTestSlug
-	key := state.Key{Slug: slug, Agent: a.Name()}
+	a, _, key := backgroundTestTarget(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -328,10 +335,7 @@ func TestMaterializeBackgroundBuildCancelClearsMarker(t *testing.T) {
 }
 
 func TestMaterializeBackgroundLoadFailureKeepsBuiltMarker(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	a := agentOpencode(t)
-	slug := backgroundTestSlug
-	key := state.Key{Slug: slug, Agent: a.Name()}
+	a, slug, key := backgroundTestTarget(t)
 
 	built := false
 	buildCalls := 0
@@ -393,10 +397,7 @@ func TestMaterializeBackgroundLoadFailureKeepsBuiltMarker(t *testing.T) {
 
 func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 	t.Run("removes the newly created content ref on cancel", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		a := agentOpencode(t)
-		slug := backgroundTestSlug
-		key := state.Key{Slug: slug, Agent: a.Name()}
+		a, slug, key := backgroundTestTarget(t)
 
 		built := false
 		buildCalls := 0
@@ -444,10 +445,7 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 	})
 
 	t.Run("never removes an existing candidate ref", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		a := agentOpencode(t)
-		slug := backgroundTestSlug
-		key := state.Key{Slug: slug, Agent: a.Name()}
+		a, slug, key := backgroundTestTarget(t)
 
 		built := false
 		buildCalls := 0
@@ -501,10 +499,7 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 	})
 
 	t.Run("does not remove a target ref that existed before the load", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		a := agentOpencode(t)
-		slug := backgroundTestSlug
-		key := state.Key{Slug: slug, Agent: a.Name()}
+		a, slug, key := backgroundTestTarget(t)
 
 		built := false
 		buildCalls := 0
@@ -553,10 +548,7 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 	})
 
 	t.Run("ignores a failed cleanup removal", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		a := agentOpencode(t)
-		slug := backgroundTestSlug
-		key := state.Key{Slug: slug, Agent: a.Name()}
+		a, slug, key := backgroundTestTarget(t)
 
 		built := false
 		buildCalls := 0
@@ -608,10 +600,7 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 
 func TestMaterializeBackgroundPreLoadCheckNeverRemovesExistingRef(t *testing.T) {
 	t.Run("uses a non-cancelled context for the pre-load check", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		a := agentOpencode(t)
-		slug := backgroundTestSlug
-		key := state.Key{Slug: slug, Agent: a.Name()}
+		a, slug, key := backgroundTestTarget(t)
 
 		built := false
 		buildCalls := 0
@@ -665,10 +654,7 @@ func TestMaterializeBackgroundPreLoadCheckNeverRemovesExistingRef(t *testing.T) 
 	})
 
 	t.Run("does not remove on an unknown lookup error", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		a := agentOpencode(t)
-		slug := backgroundTestSlug
-		key := state.Key{Slug: slug, Agent: a.Name()}
+		a, slug, key := backgroundTestTarget(t)
 
 		built := false
 		buildCalls := 0
@@ -701,10 +687,7 @@ func TestMaterializeBackgroundPreLoadCheckNeverRemovesExistingRef(t *testing.T) 
 }
 
 func TestMaterializeBackgroundAlreadyCurrentSkipsBuild(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	a := agentOpencode(t)
-	slug := backgroundTestSlug
-	key := state.Key{Slug: slug, Agent: a.Name()}
+	a, slug, key := backgroundTestTarget(t)
 
 	matchingLabels := seededRunnerLabels(t, "debian:trixie-slim@sha256:base")
 	current := false
@@ -797,5 +780,294 @@ func TestMaterializeBackgroundAlreadyCurrentSkipsBuild(t *testing.T) {
 	}
 	if marker.Ref != wantRef {
 		t.Errorf("final marker Ref = %q, want %q", marker.Ref, wantRef)
+	}
+}
+
+func TestMaterializeBackgroundMarkerWriteFailureStopsBeforeBuild(t *testing.T) {
+	a, _, key := backgroundTestTarget(t)
+	buildCalls := 0
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == distroBaseRef {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			return client.ImageInspectResult{}, errors.New("No such image")
+		},
+		ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			buildCalls++
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+	})
+	plan := backgroundPlan(t, a)
+	writeErr := errors.New("marker write boom")
+	restore := state.OverrideStateWriteForTest(func(string, []byte) error { return writeErr })
+	defer restore()
+
+	msbClient := &msbtest.MockMsbClient{
+		ImageGetFn: func(context.Context, string) error {
+			t.Error("ImageGet ran after marker write failure")
+			return errors.New("unexpected")
+		},
+	}
+	outcome, err := MaterializeBackground(
+		context.Background(), docker.Get(), msbClient,
+		BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion},
+		&termiotest.Mock{},
+	)
+	if !errors.Is(err, writeErr) || !strings.Contains(err.Error(), "write pending image marker") {
+		t.Fatalf("MaterializeBackground error = %v, want wrapped marker write error %v", err, writeErr)
+	}
+	if !reflect.DeepEqual(outcome, BackgroundOutcome{}) {
+		t.Errorf("outcome = %+v, want zero outcome", outcome)
+	}
+	if buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0", buildCalls)
+	}
+	if _, readErr := state.ReadPendingImage(key); !errors.Is(readErr, state.ErrPendingImageNotFound) {
+		t.Errorf("ReadPendingImage = %v, want ErrPendingImageNotFound", readErr)
+	}
+}
+
+func TestMaterializeBackgroundMarkerAdvanceFailures(t *testing.T) {
+	t.Run("built marker update failure", func(t *testing.T) {
+		a, _, key := backgroundTestTarget(t)
+		built := false
+		buildCalls := 0
+		mock := builtRunnerDockerMock(
+			t,
+			runnerTag(backgroundTestSlug, a.Name()),
+			backgroundTestDigest,
+			&built,
+			&buildCalls,
+		)
+		writeErr := errors.New("built marker boom")
+		var restore func()
+		mock.ImageBuildFn = func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			buildCalls++
+			built = true
+			restore = state.OverrideStateWriteForTest(func(string, []byte) error { return writeErr })
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+		dockertest.WithDockerMock(t, mock)
+		plan := backgroundPlan(t, a)
+		loadCalls := 0
+		msbClient := &msbtest.MockMsbClient{
+			ImageLoadFn: func(context.Context, string, io.Reader) error {
+				loadCalls++
+				return nil
+			},
+		}
+		outcome, err := MaterializeBackground(
+			context.Background(), docker.Get(), msbClient,
+			BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion},
+			&termiotest.Mock{},
+		)
+		if restore != nil {
+			defer restore()
+		}
+		if !errors.Is(err, writeErr) || !strings.Contains(err.Error(), "mark built pending image") {
+			t.Fatalf("MaterializeBackground error = %v, want wrapped built-marker error %v", err, writeErr)
+		}
+		if !outcome.Built || outcome.Loaded || outcome.Info.Digest != backgroundTestDigest {
+			t.Errorf("outcome = %+v, want Built=true Loaded=false built digest", outcome)
+		}
+		if loadCalls != 0 {
+			t.Errorf("ImageLoad calls = %d, want 0 after built-marker failure", loadCalls)
+		}
+		marker := readPendingImage(t, key)
+		if marker.Status != state.PendingImageStatusBuilding {
+			t.Errorf(
+				"marker status = %q, want %q after failed built update",
+				marker.Status,
+				state.PendingImageStatusBuilding,
+			)
+		}
+	})
+
+	t.Run("loaded marker update failure", func(t *testing.T) {
+		a, _, key := backgroundTestTarget(t)
+		built := false
+		buildCalls := 0
+		dockertest.WithDockerMock(t, builtRunnerDockerMock(
+			t, runnerTag(backgroundTestSlug, a.Name()), backgroundTestDigest, &built, &buildCalls,
+		))
+		plan := backgroundPlan(t, a)
+		wantRef := naming.ContentImageRef(backgroundTestSlug, a.Name(), imageContentID(backgroundTestDigest))
+		writeErr := errors.New("loaded marker boom")
+		var restore func()
+		msbClient := &msbtest.MockMsbClient{
+			ImageGetFn: func(_ context.Context, ref string) error { return imageNotFound(ref) },
+			ImageLoadFn: func(context.Context, string, io.Reader) error {
+				restore = state.OverrideStateWriteForTest(func(string, []byte) error { return writeErr })
+				return nil
+			},
+		}
+		outcome, err := MaterializeBackground(
+			context.Background(), docker.Get(), msbClient,
+			BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion},
+			&termiotest.Mock{},
+		)
+		if restore != nil {
+			defer restore()
+		}
+		if !errors.Is(err, writeErr) || !strings.Contains(err.Error(), "mark loaded pending image") {
+			t.Fatalf("MaterializeBackground error = %v, want wrapped loaded-marker error %v", err, writeErr)
+		}
+		if !outcome.Built || !outcome.Loaded || outcome.Info.Ref != wantRef {
+			t.Errorf("outcome = %+v, want Built=true Loaded=true Ref=%q", outcome, wantRef)
+		}
+		marker := readPendingImage(t, key)
+		if marker.Status != state.PendingImageStatusBuilt {
+			t.Errorf(
+				"marker status = %q, want %q after failed loaded update",
+				marker.Status,
+				state.PendingImageStatusBuilt,
+			)
+		}
+	})
+}
+
+func TestMaterializeBackgroundBuildFailureJoinsMarkerClearError(t *testing.T) {
+	a, _, key := backgroundTestTarget(t)
+	buildErr := errors.New("build boom")
+	clearErr := errors.New("clear boom")
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == distroBaseRef {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			return client.ImageInspectResult{}, errors.New("No such image")
+		},
+		ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			return client.ImageBuildResult{}, buildErr
+		},
+	})
+	plan := backgroundPlan(t, a)
+	restore := state.OverridePendingImageRemoveForTest(func(string) error { return clearErr })
+	defer restore()
+
+	outcome, err := MaterializeBackground(
+		context.Background(), docker.Get(), &msbtest.MockMsbClient{},
+		BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion},
+		&termiotest.Mock{},
+	)
+	if !errors.Is(err, buildErr) || !errors.Is(err, clearErr) {
+		t.Fatalf(
+			"MaterializeBackground error = %v, want both build error %v and clear error %v",
+			err,
+			buildErr,
+			clearErr,
+		)
+	}
+	if !reflect.DeepEqual(outcome, BackgroundOutcome{}) {
+		t.Errorf("outcome = %+v, want zero outcome", outcome)
+	}
+	marker := readPendingImage(t, key)
+	if marker.Status != state.PendingImageStatusBuilding {
+		t.Errorf("marker status = %q, want building when clear failed", marker.Status)
+	}
+}
+
+func TestMaterializeBackgroundLoadFailureIgnoresMissingCleanupRemoval(t *testing.T) {
+	a, _, key := backgroundTestTarget(t)
+	built := false
+	buildCalls := 0
+	dockertest.WithDockerMock(t, builtRunnerDockerMock(
+		t, runnerTag(backgroundTestSlug, a.Name()), backgroundTestDigest, &built, &buildCalls,
+	))
+	plan := backgroundPlan(t, a)
+	loadErr := errors.New("load boom")
+	msbClient := &msbtest.MockMsbClient{
+		ImageGetFn:    func(_ context.Context, ref string) error { return imageNotFound(ref) },
+		ImageLoadFn:   func(context.Context, string, io.Reader) error { return loadErr },
+		ImageRemoveFn: func(_ context.Context, ref string, _ bool) error { return imageNotFound(ref) },
+	}
+	reporter := &termiotest.Mock{}
+	outcome, err := MaterializeBackground(
+		context.Background(), docker.Get(), msbClient,
+		BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion},
+		reporter,
+	)
+	if !errors.Is(err, loadErr) {
+		t.Fatalf("MaterializeBackground error = %v, want %v", err, loadErr)
+	}
+	if !outcome.Built || outcome.Loaded {
+		t.Errorf("outcome Built=%v Loaded=%v, want Built=true Loaded=false", outcome.Built, outcome.Loaded)
+	}
+	if len(msbClient.RemovedImages) != 1 {
+		t.Errorf("RemovedImages = %+v, want one cleanup attempt", msbClient.RemovedImages)
+	}
+	if reporterContains(reporter, "could not remove incomplete image") {
+		t.Errorf("reporter output = (warn %v, verbose %v), want not-found removal silent",
+			reporter.WarnCalls, reporter.VerboseCalls)
+	}
+}
+
+func TestBackgroundLoadRefFallback(t *testing.T) {
+	if got := backgroundLoadRef(ImageInfo{Ref: "content-ref", DockerTag: "tag"}); got != "content-ref" {
+		t.Errorf("backgroundLoadRef(ref set) = %q, want content-ref", got)
+	}
+	if got := backgroundLoadRef(ImageInfo{DockerTag: "tag"}); got != "tag" {
+		t.Errorf("backgroundLoadRef(ref empty) = %q, want tag", got)
+	}
+}
+
+func TestLoadBackgroundImageLockErrorWrapsCause(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	root := configpaths.Get().UserStateDir()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatalf("mkdir state root: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "locks"), []byte("blocker"), 0o600); err != nil {
+		t.Fatalf("write locks blocker: %v", err)
+	}
+	dockertest.WithNoopDockerMock(t)
+	info := ImageInfo{
+		Identity:  naming.ImageIdentity{Slug: backgroundTestSlug, Agent: "opencode2"},
+		DockerTag: "runner:tag",
+		Ref:       naming.ContentImageRef(backgroundTestSlug, "opencode2", "0123456789abcdef"),
+	}
+	_, err := loadBackgroundImage(
+		context.Background(), docker.Get(), &msbtest.MockMsbClient{}, info, &termiotest.Mock{},
+	)
+	if err == nil || !strings.Contains(err.Error(), "acquire image build lock") {
+		t.Fatalf("loadBackgroundImage error = %v, want lock error", err)
+	}
+	if !errors.Is(err, syscall.ENOTDIR) {
+		t.Errorf("loadBackgroundImage error = %v, want ENOTDIR cause preserved", err)
+	}
+}
+
+func TestLoadBackgroundImageEmptyRefSkipsPrecheckAndUsesTag(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dockerMock := &dockertest.MockDockerClient{
+		ImageSaveFn: func(context.Context, []string, ...client.ImageSaveOption) (client.ImageSaveResult, error) {
+			return io.NopCloser(strings.NewReader("tar")), nil
+		},
+	}
+	dockertest.WithDockerMock(t, dockerMock)
+	loadErr := errors.New("load boom")
+	var gets []string
+	msbClient := &msbtest.MockMsbClient{
+		ImageGetFn: func(_ context.Context, ref string) error {
+			gets = append(gets, ref)
+			return imageNotFound(ref)
+		},
+		ImageLoadFn: func(context.Context, string, io.Reader) error { return loadErr },
+	}
+	info := ImageInfo{
+		Identity:  naming.ImageIdentity{Slug: backgroundTestSlug, Agent: "opencode2"},
+		DockerTag: naming.DockerImageRef(backgroundTestSlug, "opencode2"),
+		Digest:    backgroundTestDigest,
+	}
+	_, err := loadBackgroundImage(context.Background(), docker.Get(), msbClient, info, &termiotest.Mock{})
+	if !errors.Is(err, loadErr) {
+		t.Fatalf("loadBackgroundImage error = %v, want %v", err, loadErr)
+	}
+	if slices.Contains(gets, "") {
+		t.Errorf("ImageGet refs = %v, want no empty-ref precheck", gets)
+	}
+	if len(msbClient.RemovedImages) != 0 {
+		t.Errorf("RemovedImages = %+v, want none when info.Ref was empty", msbClient.RemovedImages)
 	}
 }

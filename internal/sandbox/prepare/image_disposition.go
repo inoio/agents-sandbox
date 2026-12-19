@@ -85,13 +85,18 @@ type imageDispositionRequest struct {
 // resolveImageDisposition decides what this run does with a stale runner image.
 // Ineligible paths, explicit flags, and non-interactive ask all resolve now;
 // eligible configured background defers without prompting; eligible ask shows
-// one dialog naming the build reasons and may remember a now/background answer.
-func resolveImageDisposition(req imageDispositionRequest) (imageDisposition, error) {
+// one dialog naming the build reasons. The bool reports that the dialog was
+// answered with a rememberable now/background choice, so the caller can offer
+// to save it only after the final disposition (including any background-alias
+// fallback) is settled.
+func resolveImageDisposition(req imageDispositionRequest) (imageDisposition, bool, error) {
 	if !req.Plan.HasCurrent || !req.Plan.NeedsBuild {
-		return imageDispositionNow, nil
+		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value, so a fresh zero value is identical"
+		return imageDispositionNow, false, nil
 	}
 	if req.ForceNow || req.Opts.Rebuild || explicitAgentVersionChanged(req) || !req.Eligible {
-		return imageDispositionNow, nil
+		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value, so a fresh zero value is identical"
+		return imageDispositionNow, false, nil
 	}
 	switch req.Opts.ImageRebuild {
 	case imageRebuildNow:
@@ -100,26 +105,27 @@ func resolveImageDisposition(req imageDispositionRequest) (imageDisposition, err
 			viperconfig.KeyImageRebuild,
 			imageRebuildNow,
 		)
-		return imageDispositionNow, nil
+		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value, so a fresh zero value is identical"
+		return imageDispositionNow, false, nil
 	case imageRebuildBackground:
 		req.UI.Infof(
 			"reconnecting on the current image and rebuilding in background later (%s: %s)",
 			viperconfig.KeyImageRebuild,
 			imageRebuildBackground,
 		)
-		return imageDispositionBackground, nil
+		return imageDispositionBackground, false, nil
 	default:
 		if !req.UI.IsInteractive() {
-			return imageDispositionNow, nil
+			// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value, so a fresh zero value is identical"
+			return imageDispositionNow, false, nil
 		}
-		disposition, answered, err := promptImageDisposition(req.UI, req.Plan.Reasons)
+		disposition, _, err := promptImageDisposition(req.UI, req.Plan.Reasons)
 		if err != nil {
-			return imageDispositionNow, err
+			// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value"
+			return imageDispositionNow, false, err
 		}
-		if answered && (disposition == imageDispositionNow || disposition == imageDispositionBackground) {
-			offerRememberImageRebuild(req.UI, req.Paths, req.Opts, req.Key, disposition)
-		}
-		return disposition, nil
+		remember := disposition == imageDispositionNow || disposition == imageDispositionBackground
+		return disposition, remember, nil
 	}
 }
 
@@ -166,6 +172,7 @@ func promptImageDisposition(ui termio.UI, reasons []string) (imageDisposition, b
 	}
 	selected, err := ui.Select(prompt, choices, "1")
 	if err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value"
 		return imageDispositionNow, false, err
 	}
 	switch selected {
@@ -174,12 +181,15 @@ func promptImageDisposition(ui termio.UI, reasons []string) (imageDisposition, b
 	case "3":
 		return imageDispositionKeep, true, nil
 	default:
+		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value"
 		return imageDispositionNow, true, nil
 	}
 }
 
 // offerRememberImageRebuild offers to save a now/background answer as
-// image.rebuild. A skip answer is never remembered.
+// image.rebuild. A skip answer is never remembered. Callers invoke it only once
+// the final disposition is settled, so a background fallback to now does not
+// save background.
 func offerRememberImageRebuild(
 	ui termio.UI,
 	paths configpaths.ConfigPaths,
@@ -325,10 +335,10 @@ func clearAdoptedPendingImage(
 // pendingImageMatchesRun reports whether the marker describes the image the
 // created VM runs.
 func pendingImageMatchesRun(pending state.PendingImage, info image.ImageInfo) bool {
-	if pending.Digest != "" && info.Digest != "" && pending.Digest == info.Digest {
+	if pending.Digest != "" && pending.Digest == info.Digest {
 		return true
 	}
-	if pending.Ref == "" || info.Ref == "" {
+	if info.Ref == "" {
 		return false
 	}
 	return pending.Ref == info.Ref || image.MatchesContentID(pending.Ref, info.Digest)

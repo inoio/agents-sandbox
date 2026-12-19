@@ -1,8 +1,10 @@
 package pruning
 
 import (
+	"cmp"
 	"context"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -64,6 +66,7 @@ func buildPruneState(ctx context.Context, age time.Duration, retain ...state.Key
 	}
 	pendingImages, err := state.PendingImages()
 	if err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="every caller returns immediately on this error, discarding the PruneState, so its zero versus initialized maps are unobservable"
 		return result, err
 	}
 	result.PendingImages = pendingImages
@@ -154,10 +157,11 @@ func (pruneState PruneState) keepsVolume(key state.Key) bool {
 }
 
 // pendingImageLive reports whether a pending-image marker was created within
-// the prune age. A zero age or missing creation timestamp is never live, so a
-// marker left by a killed process expires and can be reclaimed.
+// the prune age. A zero age is never live, and a marker left by a killed process
+// expires and can be reclaimed; a zero creation timestamp is centuries old, so
+// time.Since exceeds any prune age.
 func pendingImageLive(pending state.PendingImage, age time.Duration) bool {
-	if age <= 0 || pending.CreatedAt.IsZero() {
+	if age <= 0 {
 		return false
 	}
 	// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="the boundary is an exact nanosecond equality between time.Since and the age, with no injectable clock to hit it; < and <= agree on every reachable input"
@@ -167,8 +171,8 @@ func pendingImageLive(pending state.PendingImage, age time.Duration) bool {
 // livePendingImage returns the key's pending-image marker when it exists and
 // has not expired.
 func (pruneState PruneState) livePendingImage(key state.Key) (state.PendingImage, bool) {
-	pending, ok := pruneState.PendingImages[key]
-	if !ok || !pendingImageLive(pending, pruneState.Age) {
+	pending := pruneState.PendingImages[key]
+	if !pendingImageLive(pending, pruneState.Age) {
 		return state.PendingImage{}, false
 	}
 	return pending, true
@@ -198,15 +202,32 @@ func (pruneState PruneState) hasLiveBuildingPendingImage() bool {
 	return false
 }
 
+// sortedPendingImageKeys returns the pending-image map's keys in stable order so
+// retention and cleanup traverse markers deterministically.
+func sortedPendingImageKeys(pending map[state.Key]state.PendingImage) []state.Key {
+	keys := slices.Collect(maps.Keys(pending))
+	slices.SortFunc(keys, comparePendingImageKeys)
+	return keys
+}
+
+// comparePendingImageKeys orders keys by slug and then agent.
+func comparePendingImageKeys(a, b state.Key) int {
+	if bySlug := cmp.Compare(a.Slug, b.Slug); bySlug != 0 {
+		return bySlug
+	}
+	return cmp.Compare(a.Agent, b.Agent)
+}
+
 // keepsPendingImage reports whether a runner image reference is retained by a
 // live pending-image marker: a building marker retains every runner ref of its
 // key, while a built or loaded marker retains its pending ref.
 func (pruneState PruneState) keepsPendingImage(ref string, key state.Key) bool {
-	if pending, ok := pruneState.livePendingImage(key); ok &&
+	if pending := pruneState.PendingImages[key]; pendingImageLive(pending, pruneState.Age) &&
 		pending.Status == state.PendingImageStatusBuilding {
 		return true
 	}
-	for _, pending := range pruneState.PendingImages {
+	for _, key := range sortedPendingImageKeys(pruneState.PendingImages) {
+		pending := pruneState.PendingImages[key]
 		if !pendingImageLive(pending, pruneState.Age) {
 			continue
 		}
@@ -226,7 +247,8 @@ func (pruneState PruneState) keepsPendingImage(ref string, key state.Key) bool {
 // retention even on a dry run.
 func (pruneState PruneState) clearExpiredPendingImages() []error {
 	var errs []error
-	for key, pending := range pruneState.PendingImages {
+	for _, key := range sortedPendingImageKeys(pruneState.PendingImages) {
+		pending := pruneState.PendingImages[key]
 		if pendingImageLive(pending, pruneState.Age) {
 			continue
 		}

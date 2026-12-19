@@ -110,16 +110,24 @@ var pruneAgeFlags = []FlagSet{
 
 func setupCommandFixtures(t *testing.T, args ...string) (*cobra.Command, *termiotest.Mock) {
 	t.Helper()
+	ui := &termiotest.Mock{}
+	cmd := setupCommandFixturesWithUI(t, ui, args...)
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	return cmd, ui
+}
+
+// setupCommandFixturesWithUI builds the CLI root with the supplied UI and the
+// common config/docker/doctor doubles, leaving the msb client to the caller.
+func setupCommandFixturesWithUI(t *testing.T, ui termio.UI, args ...string) *cobra.Command {
+	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
 	withMockAgentVersion(t, "0.0.0-test")
-	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
 	dockertest.WithNoopDockerMock(t)
 	doctortest.MockedCheckAll(t, true)
 	doctortest.MockedCheckDocker(t, true)
-	ui := &termiotest.Mock{}
 	cmd := buildRootCmd(ui)
 	cmd.SetArgs(args)
-	return cmd, ui
+	return cmd
 }
 
 // originCloneURL is the shared origin URL for the identity fixtures, so two

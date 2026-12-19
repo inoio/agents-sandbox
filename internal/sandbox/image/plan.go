@@ -76,8 +76,6 @@ func PlanImage(
 		// default (the deferred render above had no version).
 		plan = validBuildPlan(a, project, buildOpts.Docker, agentVersion, identityVersion)
 	}
-	plan.rendered = slices.Clone(plan.rendered)
-	logBuildDecision(ui, rTag, needsBuild, reasons, a.Name(), agentVersion, buildOpts.AgentVersion)
 
 	// A forced decision short-circuits before inspecting; read the current tag
 	// only to describe an existing image. Every other path uses the decision's
@@ -126,7 +124,7 @@ func BuildImage(ctx context.Context, dclient docker.Client, plan ImagePlan, ui t
 	}
 	defer release()
 
-	needsBuild, _, _ := buildDecision(
+	needsBuild, reasons, _ := buildDecision(
 		ctx,
 		dclient,
 		plan.Tag,
@@ -134,6 +132,7 @@ func BuildImage(ctx context.Context, dclient docker.Client, plan ImagePlan, ui t
 		plan.buildPlan.dockerfileID,
 		plan.buildPlan.identity,
 	)
+	logBuildDecision(ui, plan.Tag, needsBuild, reasons, plan.AgentName, plan.AgentVersion, plan.buildOpts.AgentVersion)
 	if needsBuild {
 		if buildErr := buildFromPlan(
 			ctx, dclient, plan.agent, plan.buildPlan, plan.Tag, plan.buildOpts, ui,

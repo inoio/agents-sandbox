@@ -101,6 +101,15 @@ func EnsureImageWithClient(
 		return ImageInfo{}, err
 	}
 	if !plan.NeedsBuild {
+		logBuildDecision(
+			ui,
+			plan.Tag,
+			false,
+			plan.Reasons,
+			plan.AgentName,
+			plan.AgentVersion,
+			plan.buildOpts.AgentVersion,
+		)
 		ui.Verbosef("image %s (digest %s)", plan.Tag, plan.Current.Digest)
 		return plan.Current, nil
 	}
@@ -212,6 +221,7 @@ func planRunnerImage(
 ) (buildPlan, string, bool, []string, runnerImageState, error) {
 	plan, err := renderBuildPlan(a, project, buildOpts.Docker, agentVersion, identityVersion)
 	if err != nil {
+		// gomutants:disable-next-line RETURN_TRUE reason="callers discard every value when the error is non-nil, so needsBuild is unobservable here"
 		return buildPlan{}, "", false, nil, runnerImageState{}, err
 	}
 	plan.identity.BaseImage = localBaseImage(ctx, dclient, baseImageRef(plan.rendered))

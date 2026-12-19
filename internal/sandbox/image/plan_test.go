@@ -6,18 +6,26 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
@@ -292,10 +300,49 @@ func TestBuildImageRechecksUnderLockAndSkipsConcurrentBuild(t *testing.T) {
 		t.Fatalf("NeedsBuild = false (reasons %v), want true for the stale image", plan.Reasons)
 	}
 
-	// Another builder materializes the desired image between PlanImage and
-	// BuildImage, before BuildImage takes the key's build lock.
+	// Hold the key's build lock through another open file description, start
+	// BuildImage so it genuinely blocks on the flock, then let another builder
+	// make the desired image current before releasing the lock.
+	key := state.Key{Slug: "proj", Agent: a.Name()}
+	lockDir := state.ProjectVMLockDir(key)
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
+		t.Fatalf("mkdir lock dir: %v", err)
+	}
+	holder, err := os.OpenFile(filepath.Join(lockDir, state.ImageBuildLockName), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("open lock holder: %v", err)
+	}
+	if err := hostlock.Exclusive(holder); err != nil {
+		_ = holder.Close()
+		t.Fatalf("hold raw flock: %v", err)
+	}
+	type buildResult struct {
+		info ImageInfo
+		err  error
+	}
+	ui := &termiotest.Mock{}
+	result := make(chan buildResult, 1)
+	go func() {
+		got, buildErr := BuildImage(context.Background(), docker.Get(), plan, ui)
+		result <- buildResult{info: got, err: buildErr}
+	}()
+	select {
+	case got := <-result:
+		_ = holder.Close()
+		t.Fatalf("BuildImage returned before the lock was released: info=%+v err=%v", got.info, got.err)
+	case <-time.After(100 * time.Millisecond):
+	}
 	concurrentBuilt = true
-	info, err := BuildImage(context.Background(), docker.Get(), plan, &termiotest.Mock{})
+	if err := holder.Close(); err != nil {
+		t.Fatalf("close lock holder: %v", err)
+	}
+	var buildOutcome buildResult
+	select {
+	case buildOutcome = <-result:
+	case <-time.After(5 * time.Second):
+		t.Fatal("BuildImage did not return after the lock was released")
+	}
+	info, err := buildOutcome.info, buildOutcome.err
 	if err != nil {
 		t.Fatalf("BuildImage: %v", err)
 	}
@@ -324,6 +371,15 @@ func TestBuildImageRechecksUnderLockAndSkipsConcurrentBuild(t *testing.T) {
 	}
 	if info.Env["PATH"] != "/usr/bin" {
 		t.Errorf("Env = %v, want PATH=/usr/bin", info.Env)
+	}
+	if strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "rebuilding runner image") {
+		t.Errorf(
+			"VerboseCalls = %v, want no stale rebuilding log after the recheck found the image current",
+			ui.VerboseCalls,
+		)
+	}
+	if !verboseContains(ui, "reusing runner image") {
+		t.Errorf("VerboseCalls = %v, want the recheck's reuse log", ui.VerboseCalls)
 	}
 }
 
@@ -493,5 +549,203 @@ func TestBackgroundProgressNeverSpins(t *testing.T) {
 	}
 	if info.Digest != newDigest {
 		t.Errorf("Digest = %q, want %q", info.Digest, newDigest)
+	}
+}
+
+func TestPlanImageWrapsResolveVersionErrors(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	a := agentOpencode(t)
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(ctx context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == distroBaseRef {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			return client.ImageInspectResult{}, errors.New("No such image")
+		},
+	})
+	resolveErr := errors.New("registry boom")
+	resolver := func(context.Context, agent.Agent, string) (string, error) {
+		return "", resolveErr
+	}
+
+	t.Run("immediate resolution", func(t *testing.T) {
+		_, err := PlanImage(
+			context.Background(), docker.Get(), a, nil, "proj",
+			BuildOptions{AgentVersion: "1.2.3", Docker: dockerOff, ResolveVersion: resolver},
+			&termiotest.Mock{},
+		)
+		if !errors.Is(err, resolveErr) || !strings.Contains(err.Error(), "resolve agent version") {
+			t.Fatalf("PlanImage error = %v, want wrapped resolve error %v", err, resolveErr)
+		}
+	})
+	t.Run("deferred resolution after missing image", func(t *testing.T) {
+		_, err := PlanImage(
+			context.Background(), docker.Get(), a, nil, "proj",
+			BuildOptions{NoRebuild: true, Docker: dockerOff, ResolveVersion: resolver},
+			&termiotest.Mock{},
+		)
+		if !errors.Is(err, resolveErr) || !strings.Contains(err.Error(), "resolve agent version") {
+			t.Fatalf("PlanImage error = %v, want wrapped deferred resolve error %v", err, resolveErr)
+		}
+	})
+}
+
+func TestPlanImageWrapsRenderError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	a := agentOpencode(t)
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{})
+	project := []byte("FROM debian:trixie-slim AS agents-sandbox-runner\n")
+	_, err := PlanImage(
+		context.Background(), docker.Get(), a, project, "proj",
+		BuildOptions{AgentVersion: testAgentVersion, Docker: dockerOff},
+		&termiotest.Mock{},
+	)
+	if err == nil {
+		t.Fatal("PlanImage error = nil, want reserved-alias render error")
+	}
+	if !strings.Contains(err.Error(), "render Dockerfile") || errors.Unwrap(err) == nil {
+		t.Fatalf("PlanImage error = %v, want a wrapped render error", err)
+	}
+}
+
+func TestPlanImageForceReadsCurrentForDescription(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	a := agentOpencode(t)
+	runnerInspects := 0
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref != runnerTag("proj", a.Name()) {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			runnerInspects++
+			return client.ImageInspectResult{
+				ID: testDockerImageID,
+				Config: &dockerspec.DockerOCIImageConfig{
+					Labels: map[string]string{
+						dockerfileIDLabelKey: "old-id",
+						agentVersionLabelKey: "1.2.3",
+					},
+					Env: []string{"PATH=/usr/bin"},
+				},
+			}, nil
+		},
+	})
+	plan, err := PlanImage(
+		context.Background(), docker.Get(), a, nil, "proj",
+		BuildOptions{AgentVersion: testAgentVersion, Docker: dockerOff, Force: true},
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("PlanImage: %v", err)
+	}
+	if !plan.NeedsBuild {
+		t.Error("NeedsBuild = false, want true for forced rebuild")
+	}
+	if runnerInspects != 1 {
+		t.Errorf("runner inspects = %d, want one describe-read under Force", runnerInspects)
+	}
+	if !plan.HasCurrent || plan.Current.Digest != testDockerImageID {
+		t.Errorf("Current = (%+v, %v), want the inspected current image", plan.Current, plan.HasCurrent)
+	}
+	if plan.Current.DockerfileID != "old-id" || plan.Current.AgentVersion != "1.2.3" {
+		t.Errorf("Current metadata = %+v, want old-id and 1.2.3", plan.Current)
+	}
+}
+
+func TestBuildImageLockErrorWrapsCause(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	a := agentOpencode(t)
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(ctx context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == distroBaseRef {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			return client.ImageInspectResult{}, errors.New("No such image")
+		},
+	})
+	plan, err := PlanImage(
+		context.Background(), docker.Get(), a, nil, "proj",
+		BuildOptions{AgentVersion: testAgentVersion, Docker: dockerOff},
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("PlanImage: %v", err)
+	}
+	root := configpaths.Get().UserStateDir()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatalf("mkdir state root: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "locks"), []byte("blocker"), 0o600); err != nil {
+		t.Fatalf("write locks blocker: %v", err)
+	}
+	_, err = BuildImage(context.Background(), docker.Get(), plan, &termiotest.Mock{})
+	if err == nil || !strings.Contains(err.Error(), "acquire image build lock") {
+		t.Fatalf("BuildImage error = %v, want lock acquisition error", err)
+	}
+	if !errors.Is(err, syscall.ENOTDIR) {
+		t.Errorf("BuildImage error = %v, want ENOTDIR cause preserved", err)
+	}
+}
+
+func TestInspectBuiltImageWrapsInspectErrorAndLogsDigest(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	inspectErr := errors.New("inspect boom")
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			return client.ImageInspectResult{}, inspectErr
+		},
+	})
+	_, err := inspectBuiltImage(
+		context.Background(),
+		docker.Get(),
+		"runner:tag",
+		"proj",
+		"opencode2",
+		"id",
+		&termiotest.Mock{},
+	)
+	if !errors.Is(err, inspectErr) || !strings.Contains(err.Error(), "cannot inspect built image") {
+		t.Fatalf("inspectBuiltImage error = %v, want wrapped inspect error %v", err, inspectErr)
+	}
+
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			return client.ImageInspectResult{
+				ID:     testDockerImageID,
+				Config: dockerConfigWith(testAgentVersion, []string{"PATH=/usr/bin"}),
+			}, nil
+		},
+	})
+	ui := &termiotest.Mock{}
+	if _, err := inspectBuiltImage(
+		context.Background(),
+		docker.Get(),
+		"runner:tag",
+		"proj",
+		"opencode2",
+		"id",
+		ui,
+	); err != nil {
+		t.Fatalf("inspectBuiltImage: %v", err)
+	}
+	want := "image runner:tag (digest " + testDockerImageID + ")"
+	if !verboseContains(ui, want) {
+		t.Errorf("VerboseCalls = %v, want %q", ui.VerboseCalls, want)
+	}
+}
+
+func TestCloneBuildOptionsCopiesSlices(t *testing.T) {
+	original := BuildOptions{
+		CacheFrom:           []string{"from-a"},
+		CacheTo:             []string{"to-a"},
+		BuildCACertificates: []string{"/ca-a"},
+	}
+	cloned := cloneBuildOptions(original)
+	original.CacheFrom[0] = "mutated-from"
+	original.CacheTo[0] = "mutated-to"
+	original.BuildCACertificates[0] = "/mutated-ca"
+	if cloned.CacheFrom[0] != "from-a" || cloned.CacheTo[0] != "to-a" ||
+		cloned.BuildCACertificates[0] != "/ca-a" {
+		t.Errorf("cloneBuildOptions = %+v, want original slice values preserved", cloned)
 	}
 }

@@ -13,7 +13,6 @@ import (
 
 	"github.com/moby/moby/client"
 	"github.com/spf13/cobra"
-	msb "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -41,25 +40,8 @@ func setupRunMocks(t *testing.T, mock *msbtest.MockMsbClient, sandboxToReturn sa
 	args ...string,
 ) (*cobra.Command, *termiotest.Mock) {
 	t.Helper()
-	mock.CreatedSandbox = sandboxToReturn
-
-	cmd, ui := setupCommandFixtures(t, args...)
-
-	// The default GetSandbox error must be an msb.Error with ErrSandboxNotFound
-	// so EnsureProjectVM treats it as "not found → create" rather than a real error.
-	msbtest.WithMsbMock(t, mock.SetGetSandboxErr(&msb.Error{Kind: msb.ErrSandboxNotFound, Message: "not found"}))
-
-	origSeams := runSeams
-	runSeams.DaemonHealth = func(ctx context.Context, sb sandboxmsb.Sandbox, command string) (string, int, error) {
-		_ = ctx
-		_ = sb
-		_ = command
-		// A body both daemon parsers accept: v1 reads `healthy`, v2 reads a
-		// version from its ServerInfo.
-		return `{"healthy":true,"version":"0.0.0-test"}`, 0, nil
-	}
-	t.Cleanup(func() { runSeams = origSeams })
-
+	ui := &termiotest.Mock{}
+	cmd := setupRunMocksWithUI(t, ui, mock, sandboxToReturn, args...)
 	return cmd, ui
 }
 
@@ -1100,7 +1082,6 @@ func TestRunAndShellCarryRegisterMaintenance(t *testing.T) {
 			registerRunMaintenance = func(*maintenance.Group, *cobra.Command, options.Mode, options.RunOptions) {}
 			t.Cleanup(func() { registerRunMaintenance = originalRegister })
 
-			taskStarted := make(chan struct{})
 			taskCancelled := make(chan struct{})
 			stubSession := func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ termio.UI) error {
 				if opts.StartMaintenance == nil {
@@ -1110,7 +1091,6 @@ func TestRunAndShellCarryRegisterMaintenance(t *testing.T) {
 					t.Fatal("opts.RegisterMaintenance is nil, want group.RegisterOutliving")
 				}
 				opts.RegisterMaintenance("image rebuild", func(taskCtx context.Context, _ termio.Reporter) error {
-					close(taskStarted)
 					<-taskCtx.Done()
 					close(taskCancelled)
 					return taskCtx.Err()
@@ -1166,10 +1146,6 @@ func TestRunAndShellCarryRegisterMaintenance(t *testing.T) {
 			case <-taskCancelled:
 			case <-time.After(time.Second):
 				t.Fatal("cancelling the drain context did not cancel the registered task")
-			}
-			select {
-			case <-taskStarted:
-			default:
 			}
 		})
 	}

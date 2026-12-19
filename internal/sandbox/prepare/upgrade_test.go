@@ -14,11 +14,13 @@ import (
 	"time"
 
 	"github.com/moby/moby/client"
+	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -2602,6 +2604,9 @@ func TestStaleBackgroundUpgradeMarkerReleasesClaimOnNextStart(t *testing.T) {
 				t.Errorf("offeredVersion = %q, want 2.0.0", got.offeredVersion)
 			}
 
+			if len(ui.WarnCalls) != 0 {
+				t.Errorf("WarnCalls = %v, want none for a clean reconciliation", ui.WarnCalls)
+			}
 			after, err := state.ReadState(k)
 			if err != nil {
 				t.Fatalf("ReadState after: %v", err)
@@ -2709,5 +2714,367 @@ func TestBackgroundUpgradeSuccessKeepsClaimAndAdopts(t *testing.T) {
 	}
 	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
 		t.Errorf("pending marker after adoption = %v, want cleared", err)
+	}
+}
+
+func TestPromptUpgradeSelectErrorReturnsKeep(t *testing.T) {
+	selectErr := errors.New("prompt boom")
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			return "", selectErr
+		},
+	}
+	got, err := promptUpgrade(ui, opencodeAgent(t), "1.0.0", "2.0.0", true)
+	if !errors.Is(err, selectErr) || got != upgradeKeep {
+		t.Errorf("promptUpgrade error = (%v, %v), want (upgradeKeep, %v)", got, err, selectErr)
+	}
+}
+
+func TestUpgradeBackgroundAvailableDecisionTable(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	origPresent := runnerImagePresent
+	t.Cleanup(func() { runnerImagePresent = origPresent })
+	dockertest.WithNoopDockerMock(t)
+
+	cases := []struct {
+		name         string
+		skipVM       bool
+		opts         options.RunOptions
+		client       msb.Client
+		presentCalls int
+		present      bool
+		getSandboxFn func(context.Context, string) (msb.SandboxHandle, error)
+		want         bool
+		wantVerbose  string
+	}{
+		{
+			name:   "skipVM short-circuits before image probe",
+			skipVM: true, client: &msbtest.MockMsbClient{}, want: false,
+		},
+		{
+			name: "rebuild short-circuits",
+			opts: options.RunOptions{Rebuild: true}, client: &msbtest.MockMsbClient{}, want: false,
+		},
+		{
+			name: "no-rebuild short-circuits",
+			opts: options.RunOptions{NoRebuild: true}, client: &msbtest.MockMsbClient{}, want: false,
+		},
+		{
+			name:   "nil client short-circuits",
+			client: nil, want: false,
+		},
+		{
+			name:   "missing runner image stops",
+			client: &msbtest.MockMsbClient{}, presentCalls: 1, present: false, want: false,
+		},
+		{
+			name: "lookup error logs verbose and stops",
+			client: &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+				return nil, errors.New("daemon boom")
+			}},
+			presentCalls: 1, present: true, want: false,
+			wantVerbose: "project VM lookup for background upgrade eligibility failed",
+		},
+		{
+			name: "not found stops",
+			client: &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+				return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: "missing"}
+			}},
+			presentCalls: 1, present: true, want: false,
+		},
+		{
+			name: "nil handle stops",
+			client: &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+				return nil, nil //nolint:nilnil // the seam may report found with a nil handle
+			}},
+			presentCalls: 1, present: true, want: false,
+		},
+		{
+			name: "stopped VM stops",
+			client: &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+				return &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusStopped}, nil
+			}},
+			presentCalls: 1, present: true, want: false,
+		},
+		{
+			name: "running VM allows background",
+			client: &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+				return &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusRunning}, nil
+			}},
+			presentCalls: 1, present: true, want: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			presentCalls := 0
+			runnerImagePresent = func(context.Context, docker.Client, string, string) bool {
+				presentCalls++
+				return tc.present
+			}
+			ui := termiotest.NewTestMock(t)
+			got := upgradeBackgroundAvailable(
+				context.Background(), tc.client, docker.Get(), key,
+				tc.skipVM, tc.opts, &ui,
+			)
+			if got != tc.want {
+				t.Errorf("upgradeBackgroundAvailable = %v, want %v", got, tc.want)
+			}
+			if presentCalls != tc.presentCalls {
+				t.Errorf("runnerImagePresent calls = %d, want %d", presentCalls, tc.presentCalls)
+			}
+			if tc.wantVerbose != "" && !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), tc.wantVerbose) {
+				t.Errorf("VerboseCalls = %v, want %q", ui.VerboseCalls, tc.wantVerbose)
+			}
+		})
+	}
+}
+
+func TestResolveBuildVersionNonInteractiveSkipsBackgroundProbe(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
+	withMockAgentLatestVersion(t, "2.0.0")
+	withExistingAgentVersionValue(t, "1.0.0")
+	presentCalls := 0
+	runnerImagePresent = func(context.Context, docker.Client, string, string) bool {
+		presentCalls++
+		return true
+	}
+	client := &msbtest.MockMsbClient{
+		GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+			return &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusRunning}, nil
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = false
+	got, err := resolveBuildVersion(
+		context.Background(), client, docker.Get(), k, opencodeResolved(t), false, &ui,
+		options.RunOptions{Agent: "opencode2"},
+	)
+	if err != nil {
+		t.Fatalf("resolveBuildVersion: %v", err)
+	}
+	if got.version != "1.0.0" || got.shallUpgrade || got.backgroundUpgrade || got.offeredVersion != "2.0.0" {
+		t.Errorf("resolveBuildVersion = %+v, want non-interactive keep with offered claim", got)
+	}
+	if presentCalls != 0 {
+		t.Errorf("runnerImagePresent calls = %d, want 0 for non-interactive UI", presentCalls)
+	}
+}
+
+func TestStaleBackgroundUpgradeMarkerReleasesClaimWithoutReoffer(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
+	if err := state.WithHomeState(k, func(hs *state.HomeState, _ bool) (bool, error) {
+		hs.OfferedVersions = []string{"1.5.0", "2.0.0"}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.WritePendingImage(k, state.PendingImage{
+		Status: state.PendingImageStatusBuilding, Trigger: backgroundTriggerUpgrade,
+		AgentVersion: "2.0.0", CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	withExistingAgentVersionValue(t, "1.0.0")
+	withMockAgentLatestVersion(t, "1.0.0")
+	prompted := false
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			prompted = true
+			return "k", nil
+		},
+	}
+	if _, err := resolveBuildVersion(
+		context.Background(), &msbtest.MockMsbClient{}, docker.Get(), k,
+		opencodeResolved(t), false, ui, options.RunOptions{Agent: "opencode2"},
+	); err != nil {
+		t.Fatalf("resolveBuildVersion: %v", err)
+	}
+	if prompted {
+		t.Error("resolveBuildVersion prompted despite no newer version")
+	}
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v, want 2.0.0 released with no re-offer", hs.OfferedVersions)
+	}
+	if !hs.Offered("1.5.0") {
+		t.Errorf("OfferedVersions = %v, want unrelated 1.5.0 preserved", hs.OfferedVersions)
+	}
+	if _, err := state.ReadPendingImage(k); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("ReadPendingImage = %v, want cleared", err)
+	}
+}
+
+func TestReconcileStaleBackgroundUpgradeMarkerBranches(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+
+	t.Run("missing marker is silent", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		ui := termiotest.NewTestMock(t)
+		reconcileStaleBackgroundUpgradeMarker(key, false, &ui)
+		if len(ui.WarnCalls) != 0 {
+			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+		}
+	})
+
+	t.Run("corrupt marker warns", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		if err := os.MkdirAll(state.PendingImagePath(key), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ui := termiotest.NewTestMock(t)
+		reconcileStaleBackgroundUpgradeMarker(key, false, &ui)
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not read pending image marker") {
+			t.Errorf("WarnCalls = %v, want read warning", ui.WarnCalls)
+		}
+	})
+
+	t.Run("non-upgrade building marker is left untouched", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		seedAgentState(t, key, "1.0.0", state.AgentSourceTool)
+		if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
+			hs.OfferedVersions = []string{"2.0.0"}
+			return true, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		pending := state.PendingImage{
+			Status: state.PendingImageStatusBuilding, Trigger: backgroundTriggerStale,
+			AgentVersion: "2.0.0", CreatedAt: time.Now(),
+		}
+		if err := state.WritePendingImage(key, pending); err != nil {
+			t.Fatal(err)
+		}
+		reconcileStaleBackgroundUpgradeMarker(key, false, &termiotest.Mock{})
+		hs, err := state.ReadState(key)
+		if err != nil || !hs.Offered("2.0.0") {
+			t.Errorf("OfferedVersions = %v (err %v), want claim kept", hs, err)
+		}
+		got, err := state.ReadPendingImage(key)
+		if err != nil || !pendingImagesEqualForPrepare(got, pending) {
+			t.Errorf("ReadPendingImage = (%+v, %v), want preserved", got, err)
+		}
+	})
+
+	t.Run("clear failure warns after releasing claim", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		seedAgentState(t, key, "1.0.0", state.AgentSourceTool)
+		if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
+			hs.OfferedVersions = []string{"2.0.0"}
+			return true, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.WritePendingImage(key, state.PendingImage{
+			Status: state.PendingImageStatusBuilding, Trigger: backgroundTriggerUpgrade,
+			AgentVersion: "2.0.0", CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		removeErr := errors.New("clear boom")
+		restore := state.OverridePendingImageRemoveForTest(func(string) error { return removeErr })
+		defer restore()
+		ui := termiotest.NewTestMock(t)
+		reconcileStaleBackgroundUpgradeMarker(key, false, &ui)
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not clear stale pending image marker") {
+			t.Errorf("WarnCalls = %v, want clear warning", ui.WarnCalls)
+		}
+		hs, err := state.ReadState(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hs.Offered("2.0.0") {
+			t.Errorf("OfferedVersions = %v, want claim released despite clear failure", hs.OfferedVersions)
+		}
+	})
+}
+
+func TestRecoverAgentVersionReturnsFoundFlag(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedAgentState(t, key, "1.0.0", state.AgentSourceTool)
+	orig := existingAgentVersion
+	t.Cleanup(func() { existingAgentVersion = orig })
+
+	cases := []struct {
+		name      string
+		imageVer  string
+		imageOK   bool
+		wantVer   string
+		wantFound bool
+	}{
+		{
+			name:      "missing image keeps fallback without found",
+			imageVer:  "",
+			imageOK:   false,
+			wantVer:   "1.0.0",
+			wantFound: false,
+		},
+		{name: "matching image reports found", imageVer: "1.0.0", imageOK: true, wantVer: "1.0.0", wantFound: true},
+		{
+			name:      "different image wins and reports found",
+			imageVer:  "2.0.0",
+			imageOK:   true,
+			wantVer:   "2.0.0",
+			wantFound: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			existingAgentVersion = func(context.Context, docker.Client, string, string) (string, bool) {
+				return tc.imageVer, tc.imageOK
+			}
+			ui := termiotest.NewTestMock(t)
+			got, found := recoverAgentVersion(context.Background(), docker.Get(), key, "1.0.0", &ui)
+			if got != tc.wantVer || found != tc.wantFound {
+				t.Errorf("recoverAgentVersion = (%q, %v), want (%q, %v)", got, found, tc.wantVer, tc.wantFound)
+			}
+		})
+	}
+}
+
+func TestResolveBuildVersionPromptErrorReturnsZeroResult(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
+	withMockAgentLatestVersion(t, "2.0.0")
+	withExistingAgentVersionValue(t, "1.0.0")
+	selectErr := errors.New("prompt boom")
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			return "", selectErr
+		},
+	}
+	got, err := resolveBuildVersion(
+		context.Background(), &msbtest.MockMsbClient{}, docker.Get(), k,
+		opencodeResolved(t), false, ui, options.RunOptions{Agent: "opencode2"},
+	)
+	if !errors.Is(err, selectErr) {
+		t.Fatalf("resolveBuildVersion error = %v, want %v", err, selectErr)
+	}
+	if got != (buildVersionResult{}) {
+		t.Errorf("resolveBuildVersion result = %+v, want zero result", got)
+	}
+}
+
+func TestPromptUpgradeRejectsBackgroundChoiceWhenNotAllowed(t *testing.T) {
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			return "b", nil
+		},
+	}
+	got, err := promptUpgrade(ui, opencodeAgent(t), "1.0.0", "2.0.0", false)
+	if err != nil || got != upgradeKeep {
+		t.Errorf("promptUpgrade(b without background) = (%v, %v), want (upgradeKeep, nil)", got, err)
 	}
 }

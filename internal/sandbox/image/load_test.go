@@ -5,12 +5,16 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/moby/moby/client"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
@@ -999,4 +1003,62 @@ func TestCachedImageMatchesOnlyAnEqualDigest(t *testing.T) {
 // describe: project "test-project", agent opencode, content id 9f2c1a7b4d6e0f31.
 func testContentIdentity() naming.ImageIdentity {
 	return naming.ImageIdentity{Slug: "test-project", Agent: "opencode", ContentID: "9f2c1a7b4d6e0f31"}
+}
+
+func TestAcquireImageLoadLockRequiresCompleteIdentity(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	root := configpaths.Get().UserStateDir()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatalf("mkdir state root: %v", err)
+	}
+	// Block any real lock acquisition: an incomplete identity must never try.
+	if err := os.WriteFile(filepath.Join(root, "locks"), []byte("blocker"), 0o600); err != nil {
+		t.Fatalf("write locks blocker: %v", err)
+	}
+
+	for _, identity := range []naming.ImageIdentity{
+		{Slug: "", Agent: "opencode"},
+		{Slug: "proj", Agent: ""},
+		{Slug: "", Agent: ""},
+	} {
+		release, err := acquireImageLoadLock(ImageInfo{Identity: identity})
+		if err != nil {
+			t.Errorf("acquireImageLoadLock(%+v) error = %v, want no-op", identity, err)
+		}
+		if release == nil {
+			t.Errorf("acquireImageLoadLock(%+v) release = nil, want no-op release", identity)
+			continue
+		}
+		release()
+	}
+
+	if _, err := acquireImageLoadLock(ImageInfo{Identity: naming.ImageIdentity{
+		Slug: "proj", Agent: "opencode",
+	}}); err == nil {
+		t.Error("acquireImageLoadLock(complete identity) error = nil, want lock failure")
+	}
+}
+
+func TestEnsureLoadedLockErrorWrapsCause(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	root := configpaths.Get().UserStateDir()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatalf("mkdir state root: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "locks"), []byte("blocker"), 0o600); err != nil {
+		t.Fatalf("write locks blocker: %v", err)
+	}
+	dockertest.WithNoopDockerMock(t)
+	info := ImageInfo{
+		Identity:  naming.ImageIdentity{Slug: "proj", Agent: "opencode"},
+		DockerTag: "runner:tag",
+		Ref:       "proj:opencode.latest",
+	}
+	_, err := EnsureLoaded(context.Background(), docker.Get(), &msbtest.MockMsbClient{}, info, &termiotest.Mock{})
+	if err == nil || !strings.Contains(err.Error(), "acquire image build lock") {
+		t.Fatalf("EnsureLoaded error = %v, want lock acquisition error", err)
+	}
+	if !errors.Is(err, syscall.ENOTDIR) {
+		t.Errorf("EnsureLoaded error = %v, want ENOTDIR cause preserved", err)
+	}
 }

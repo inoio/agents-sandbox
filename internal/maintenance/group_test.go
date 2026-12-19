@@ -476,3 +476,296 @@ func TestGroupRejectsRegisterAfterStart(t *testing.T) {
 	}()
 	group.Register("late", func(context.Context, termio.Reporter) error { return nil })
 }
+
+func TestIsContextErrorDistinguishesCancellation(t *testing.T) {
+	if !isContextError(context.Canceled) {
+		t.Error("isContextError(context.Canceled) = false, want true")
+	}
+	if !isContextError(context.DeadlineExceeded) {
+		t.Error("isContextError(context.DeadlineExceeded) = false, want true")
+	}
+	if !isContextError(fmt.Errorf("wrapped: %w", context.DeadlineExceeded)) {
+		t.Error("isContextError(wrapped DeadlineExceeded) = false, want true")
+	}
+	if isContextError(errors.New("other")) || isContextError(nil) {
+		t.Error("isContextError(non-context error or nil) = true, want false")
+	}
+}
+
+func TestPartitionTasksKeepsBoundedTasksAfterOutliving(t *testing.T) {
+	group := New(&recordingReporter{})
+	group.RegisterOutliving("first", func(context.Context, termio.Reporter) error { return nil })
+	group.Register("second", func(context.Context, termio.Reporter) error { return nil })
+
+	bounded, outliving := group.partitionTasks()
+	if len(outliving) != 1 || outliving[0].name != "first" {
+		t.Fatalf("outliving tasks = %+v, want [first]", outliving)
+	}
+	if len(bounded) != 1 || bounded[0].name != "second" {
+		t.Fatalf("bounded tasks = %+v, want [second]", bounded)
+	}
+}
+
+func TestDrainBoundedReturnValues(t *testing.T) {
+	t.Run("empty is not timed out", func(t *testing.T) {
+		if drainBounded(nil) {
+			t.Error("drainBounded(nil) = true, want false")
+		}
+	})
+	t.Run("finished task is not timed out", func(t *testing.T) {
+		done := make(chan struct{})
+		fastTask := &task{name: "fast", done: done, cancel: func() {}}
+		close(done)
+		if drainBounded([]*task{fastTask}) {
+			t.Error("drainBounded(finished) = true, want false")
+		}
+	})
+	t.Run("outliving task blocks bounded timeout", func(t *testing.T) {
+		originalTimeout, originalGrace := drainTimeout, cancelGrace
+		drainTimeout, cancelGrace = 10*time.Millisecond, 10*time.Millisecond
+		t.Cleanup(func() { drainTimeout, cancelGrace = originalTimeout, originalGrace })
+
+		ui := &recordingReporter{}
+		group := New(ui)
+		group.RegisterOutliving("background", func(context.Context, termio.Reporter) error { return nil })
+		group.Register("bounded", func(ctx context.Context, _ termio.Reporter) error {
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		group.Start(context.Background())
+		group.Drain(context.Background())
+		if !strings.Contains(strings.Join(ui.snapshot(), "\n"), "bounded did not finish within") {
+			t.Errorf("output = %v, want bounded timeout warning despite outliving task registered first", ui.snapshot())
+		}
+	})
+}
+
+func TestDrainOutlivingReturnValues(t *testing.T) {
+	t.Run("no outliving tasks is not cancelled", func(t *testing.T) {
+		if drainOutliving(context.Background(), &recordingReporter{}, nil) {
+			t.Error("drainOutliving(no tasks) = true, want false")
+		}
+	})
+	t.Run("finished task is not cancelled", func(t *testing.T) {
+		done := make(chan struct{})
+		close(done)
+		doneTask := &task{name: "done", done: done, cancel: func() {}, outliving: true}
+		if drainOutliving(context.Background(), &recordingReporter{}, []*task{doneTask}) {
+			t.Error("drainOutliving(finished task) = true, want false")
+		}
+	})
+	t.Run("natural finish before cancellation is not cancelled", func(t *testing.T) {
+		ui := &recordingReporter{}
+		eventualTask := &task{name: "eventually", done: make(chan struct{}), cancel: func() {}, outliving: true}
+		go func() {
+			//testenv:allow the channel close cannot be synchronized through Drain's select
+			time.Sleep(20 * time.Millisecond)
+			close(eventualTask.done)
+		}()
+		if drainOutliving(context.Background(), ui, []*task{eventualTask}) {
+			t.Error("drainOutliving(natural finish) = true, want false")
+		}
+		if len(ui.snapshot()) != 1 {
+			t.Errorf("output = %v, want only the still-running notice", ui.snapshot())
+		}
+	})
+	t.Run("context cancellation returns true and waits out nonzero grace", func(t *testing.T) {
+		originalGrace := cancelGrace
+		cancelGrace = 20 * time.Millisecond
+		t.Cleanup(func() { cancelGrace = originalGrace })
+
+		ui := &recordingReporter{}
+		stuckTask := &task{name: "stuck", done: make(chan struct{}), cancel: func() {}, outliving: true}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if !drainOutliving(ctx, ui, []*task{stuckTask}) {
+			t.Error("drainOutliving(cancelled) = false, want true")
+		}
+		close(stuckTask.done)
+	})
+}
+
+func TestGroupReportsBoundedTimeoutOnlyForContextErrors(t *testing.T) {
+	originalTimeout, originalGrace := drainTimeout, cancelGrace
+	drainTimeout, cancelGrace = 10*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { drainTimeout, cancelGrace = originalTimeout, originalGrace })
+
+	t.Run("non-context error after timeout reports the error", func(t *testing.T) {
+		ui := &recordingReporter{}
+		group := New(ui)
+		group.Register("fails", func(ctx context.Context, _ termio.Reporter) error {
+			<-ctx.Done()
+			return errors.New("real failure")
+		})
+		group.Start(context.Background())
+		group.Drain(context.Background())
+		output := strings.Join(ui.snapshot(), "\n")
+		if !strings.Contains(output, "maintenance: fails: real failure") {
+			t.Errorf("output = %v, want the task error warning", ui.snapshot())
+		}
+		if strings.Contains(output, "did not finish within") {
+			t.Errorf("output = %v, want no timeout warning for a non-context error", ui.snapshot())
+		}
+	})
+
+	t.Run("prompt context error is reported as a failure without timeout", func(t *testing.T) {
+		ui := &recordingReporter{}
+		group := New(ui)
+		group.Register("cancels", func(context.Context, termio.Reporter) error {
+			return fmt.Errorf("wrapper: %w", context.Canceled)
+		})
+		group.Start(context.Background())
+		group.Drain(context.Background())
+		output := strings.Join(ui.snapshot(), "\n")
+		if !strings.Contains(output, "maintenance: cancels: wrapper: context canceled") {
+			t.Errorf("output = %v, want the regular error warning", ui.snapshot())
+		}
+		if strings.Contains(output, "did not finish within") {
+			t.Errorf("output = %v, want no timeout warning for an on-time task", ui.snapshot())
+		}
+	})
+
+	t.Run("outliving context error without cancellation is reported as a failure", func(t *testing.T) {
+		ui := &recordingReporter{}
+		group := New(ui)
+		group.Register("bounded", func(ctx context.Context, _ termio.Reporter) error {
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		group.RegisterOutliving("outliving", func(context.Context, termio.Reporter) error {
+			return context.DeadlineExceeded
+		})
+		group.Start(context.Background())
+		group.Drain(context.Background())
+		output := strings.Join(ui.snapshot(), "\n")
+		if !strings.Contains(output, "maintenance: outliving: context deadline exceeded") {
+			t.Errorf("output = %v, want the deadline error reported as a failure", ui.snapshot())
+		}
+		if strings.Count(output, "did not finish within") != 1 {
+			t.Errorf("output = %v, want only the bounded task timeout warning", ui.snapshot())
+		}
+	})
+}
+
+func TestGroupDrainOutlivingStillRunningAfterCancelGrace(t *testing.T) {
+	originalGrace := cancelGrace
+	cancelGrace = 10 * time.Millisecond
+	t.Cleanup(func() { cancelGrace = originalGrace })
+
+	ui := &recordingReporter{}
+	group := New(ui)
+	release := make(chan struct{})
+	defer close(release)
+	group.RegisterOutliving("stuck", func(ctx context.Context, _ termio.Reporter) error {
+		<-ctx.Done()
+		<-release
+		return ctx.Err()
+	})
+	group.Start(context.Background())
+
+	drainCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := make(chan struct{})
+	go func() {
+		group.Drain(drainCtx)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Drain did not return after cancel grace")
+	}
+	output := strings.Join(ui.snapshot(), "\n")
+	if !strings.Contains(output, "maintenance: stuck cancelled; kept current image") {
+		t.Errorf("output = %v, want the cancelled warning for a still-running task", ui.snapshot())
+	}
+}
+
+func TestGroupDrainOutlivingCancelledBoundsContextErrorBranch(t *testing.T) {
+	ui := &recordingReporter{}
+	group := New(ui)
+	group.Register("bounded", func(context.Context, termio.Reporter) error {
+		return context.Canceled
+	})
+	started := make(chan struct{})
+	group.RegisterOutliving("outliving", func(ctx context.Context, _ termio.Reporter) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	group.Start(context.Background())
+	<-started
+
+	drainCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		group.Drain(drainCtx)
+		close(done)
+	}()
+	ui.waitFor(t, "background maintenance still running: outliving")
+	cancel()
+	<-done
+	output := strings.Join(ui.snapshot(), "\n")
+	if strings.Contains(output, "maintenance: bounded cancelled; kept current image") {
+		t.Errorf("output = %v, want bounded task reported as a normal error, not cancelled", ui.snapshot())
+	}
+	if !strings.Contains(output, "maintenance: bounded: context canceled") {
+		t.Errorf("output = %v, want bounded task context error as a failure", ui.snapshot())
+	}
+}
+
+func TestGroupDrainOutlivingCancelledNonContextErrorIsFailure(t *testing.T) {
+	ui := &recordingReporter{}
+	group := New(ui)
+	group.Register("bounded", func(context.Context, termio.Reporter) error { return nil })
+	started := make(chan struct{})
+	group.RegisterOutliving("outliving", func(ctx context.Context, _ termio.Reporter) error {
+		close(started)
+		<-ctx.Done()
+		return errors.New("finalize failed")
+	})
+	group.Start(context.Background())
+	<-started
+
+	drainCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		group.Drain(drainCtx)
+		close(done)
+	}()
+	ui.waitFor(t, "background maintenance still running: outliving")
+	cancel()
+	<-done
+	output := strings.Join(ui.snapshot(), "\n")
+	if strings.Contains(output, "outliving cancelled; kept current image") {
+		t.Errorf("output = %v, want a non-context error reported as a failure", ui.snapshot())
+	}
+	if !strings.Contains(output, "maintenance: outliving: finalize failed") {
+		t.Errorf("output = %v, want the task error warning", ui.snapshot())
+	}
+}
+
+func TestGroupDrainBoundedStillRunningAfterGraceReportsTimeout(t *testing.T) {
+	originalTimeout, originalGrace := drainTimeout, cancelGrace
+	drainTimeout, cancelGrace = 10*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { drainTimeout, cancelGrace = originalTimeout, originalGrace })
+
+	ui := &recordingReporter{}
+	group := New(ui)
+	release := make(chan struct{})
+	defer close(release)
+	group.Register("stuck", func(ctx context.Context, _ termio.Reporter) error {
+		<-ctx.Done()
+		<-release
+		return ctx.Err()
+	})
+	group.Start(context.Background())
+	group.Drain(context.Background())
+	output := strings.Join(ui.snapshot(), "\n")
+	if !strings.Contains(output, "maintenance: stuck did not finish within") {
+		t.Errorf("output = %v, want bounded timeout warning", ui.snapshot())
+	}
+	if strings.Contains(output, "stuck cancelled; kept current image") {
+		t.Errorf("output = %v, want no cancelled-image warning for a bounded task", ui.snapshot())
+	}
+}

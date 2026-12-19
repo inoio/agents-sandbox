@@ -123,7 +123,7 @@ func (g *Group) Drain(ctx context.Context) {
 				g.ui.Warnf("maintenance: %s: %v", t.name, t.err)
 			}
 		default:
-			if outlivingCancelled && t.outliving {
+			if t.outliving {
 				g.ui.Warnf("maintenance: %s cancelled; kept current image", t.name)
 				continue
 			}
@@ -146,9 +146,6 @@ func (g *Group) partitionTasks() ([]*task, []*task) {
 }
 
 func drainBounded(boundedTasks []*task) bool {
-	if len(boundedTasks) == 0 {
-		return false
-	}
 	boundedDone := allTasksDone(boundedTasks)
 	select {
 	case <-boundedDone:

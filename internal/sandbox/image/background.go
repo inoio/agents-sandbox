@@ -54,7 +54,7 @@ func MaterializeBackground(
 		CreatedAt:       time.Now(),
 	}
 	if err := state.WritePendingImage(job.Key, marker); err != nil {
-		return failedBackgroundBuildOutcome(), fmt.Errorf("write pending image marker: %w", err)
+		return BackgroundOutcome{}, fmt.Errorf("write pending image marker: %w", err)
 	}
 
 	info, buildErr := BuildImage(ctx, dclient, job.Plan, progress)
@@ -69,21 +69,10 @@ func MaterializeBackground(
 			fmt.Errorf("mark built pending image %s: %w", job.Plan.Tag, err)
 	}
 
-	targetRef := info.Ref
-	loaded, targetCreatedByLoad, loadErr := loadBackgroundImage(ctx, dclient, mclient, info, progress)
+	loaded, loadErr := loadBackgroundImage(ctx, dclient, mclient, info, progress)
 	if loadErr != nil {
-		if targetCreatedByLoad && targetRef != "" {
-			removeCtx := context.WithoutCancel(ctx)
-			if removeErr := mclient.ImageRemove(removeCtx, targetRef, true); removeErr != nil {
-				progress.Warnf("could not remove incomplete image %s: %v", targetRef, removeErr)
-			}
-		}
-		loadRef := targetRef
-		if loadRef == "" {
-			loadRef = info.DockerTag
-		}
 		return BackgroundOutcome{Built: true, Loaded: false, Info: info},
-			fmt.Errorf("load background image %s: %w", loadRef, loadErr)
+			fmt.Errorf("load background image %s: %w", backgroundLoadRef(info), loadErr)
 	}
 
 	if err := updatePendingImageProgress(
@@ -96,21 +85,23 @@ func MaterializeBackground(
 }
 
 // loadBackgroundImage checks whether info's target ref existed before loading
-// it and then loads it, both inside the key's image build lock so no other
-// launcher can create that ref between the check and the load. The pre-check
-// runs with a non-cancelled context and reports created-by-load only on a
-// definite not-found; an existing ref or an unknown lookup error never allows
-// the caller to remove it after a failed load.
+// it, then loads it, and removes a failed load's new ref, all inside the key's
+// image build lock so no other launcher can observe the ref between the check,
+// load, and cleanup. The pre-check runs with a non-cancelled context and reports
+// created-by-load only on a definite not-found; an existing ref or an unknown
+// lookup error never allows removal after a failed load. A cleanup removal that
+// reports not-found is silent because an earlier load error may have written no
+// bytes at all.
 func loadBackgroundImage(
 	ctx context.Context,
 	dclient docker.Client,
 	mclient msb.ImageStore,
 	info ImageInfo,
 	ui termio.Progress,
-) (ImageInfo, bool, error) {
+) (ImageInfo, error) {
 	release, lockErr := acquireImageLoadLock(info)
 	if lockErr != nil {
-		return ImageInfo{}, false, fmt.Errorf("acquire image build lock: %w", lockErr)
+		return ImageInfo{}, fmt.Errorf("acquire image build lock: %w", lockErr)
 	}
 	defer release()
 	targetCreatedByLoad := false
@@ -120,7 +111,23 @@ func loadBackgroundImage(
 		)
 	}
 	loaded, err := ensureLoadedLocked(ctx, dclient, mclient, info, ui)
-	return loaded, targetCreatedByLoad, err
+	if err != nil && targetCreatedByLoad {
+		removeCtx := context.WithoutCancel(ctx)
+		if removeErr := mclient.ImageRemove(removeCtx, info.Ref, true); removeErr != nil &&
+			!msb.IsImageNotFound(removeErr) {
+			ui.Warnf("could not remove incomplete image %s: %v", info.Ref, removeErr)
+		}
+	}
+	return loaded, err
+}
+
+// backgroundLoadRef names the image in a load error: the target content ref when
+// known, otherwise the stable Docker tag.
+func backgroundLoadRef(info ImageInfo) string {
+	if info.Ref != "" {
+		return info.Ref
+	}
+	return info.DockerTag
 }
 
 // clearPendingImageAfterBuildFailure clears the pending marker once a build
@@ -134,14 +141,7 @@ func clearPendingImageAfterBuildFailure(
 	if clearErr := state.ClearPendingImage(key); clearErr != nil {
 		err = errors.Join(err, fmt.Errorf("clear pending image marker: %w", clearErr))
 	}
-	return failedBackgroundBuildOutcome(), err
-}
-
-// failedBackgroundBuildOutcome is the zero outcome returned when no image was
-// materialized.
-func failedBackgroundBuildOutcome() BackgroundOutcome {
-	var info ImageInfo
-	return BackgroundOutcome{Built: false, Loaded: false, Info: info}
+	return BackgroundOutcome{}, err
 }
 
 // updatePendingImageProgress advances the key's pending marker to status with

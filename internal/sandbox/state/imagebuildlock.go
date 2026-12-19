@@ -1,9 +1,7 @@
 package state
 
 import (
-	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/inoio/agents-sandbox/internal/hostlock"
 )
@@ -41,30 +39,13 @@ func AcquireImageBuildLock(k Key) (func(), error) {
 
 // lockImageBuild takes the runner-image build lock, non-blocking when blocking
 // is false; ok=false with a nil release means another holder has the lock.
-//
-//nolint:nonamedreturns // the documented (release, ok, err) signature is the contract
-func lockImageBuild(k Key, blocking bool) (release func(), ok bool, err error) {
-	dir := ProjectVMLockDir(k)
-	if dirErr := requireAbsoluteStatePath(dir); dirErr != nil {
-		return nil, false, dirErr
-	}
-	if mkdirErr := mkdirImageBuildLock(dir, 0o700); mkdirErr != nil {
-		return nil, false, fmt.Errorf("create lock dir: %w", mkdirErr)
-	}
-	path := filepath.Join(dir, ImageBuildLockName)
-	f, err := openImageBuildLock(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, false, fmt.Errorf("open image build lock: %w", err)
-	}
-	if err := flockImageBuildLock(f, blocking); err != nil {
-		_ = f.Close()
-		if !blocking && hostlock.IsContention(err) {
-			return nil, false, nil
-		}
-		return nil, false, fmt.Errorf("flock image build lock: %w", err)
-	}
-	release = func() {
-		_ = f.Close()
-	}
-	return release, true, nil
+func lockImageBuild(k Key, blocking bool) (func(), bool, error) {
+	return lockProjectVMDir(k, blocking, sandboxDirLockSpec{
+		name:       ImageBuildLockName,
+		openLabel:  "image build lock",
+		flockLabel: "image build lock",
+		mkdir:      mkdirImageBuildLock,
+		open:       openImageBuildLock,
+		flock:      flockImageBuildLock,
+	})
 }

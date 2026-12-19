@@ -798,6 +798,9 @@ func TestEnsureImageVerboseReportsReuse(t *testing.T) {
 	if !verboseContains(ui, "reusing runner image") {
 		t.Errorf("verbose calls = %v, want a reuse line", ui.VerboseCalls)
 	}
+	if want := "image " + runnerTag("proj", a.Name()) + " (digest sha256:existing)"; !verboseContains(ui, want) {
+		t.Errorf("verbose calls = %v, want %q", ui.VerboseCalls, want)
+	}
 }
 
 func TestEnsureImageVerboseReportsForcedRebuild(t *testing.T) {
@@ -1877,3 +1880,44 @@ func TestBuildFromPlanFailsClosedWithoutABindRoot(t *testing.T) {
 // testDockerImageID is a full sha256 image ID whose 16-char prefix keys the
 // content-addressed reference in tests.
 const testDockerImageID = "sha256:9f2c1a7b4d6e0f3199999999999999999999999999999999999999999999999999"
+
+func TestEnsureImageWithClientReuseDoesNotAcquireBuildLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withMockAgentVersion(t, "1.2.3")
+	a := agentOpencode(t)
+	rendered, err := RenderDockerfile(a, "1.2.3", nil, dockerOff)
+	if err != nil {
+		t.Fatalf("render Dockerfile: %v", err)
+	}
+	labels := map[string]string{
+		dockerfileIDLabelKey: computeDockerfileID(rendered, "1.2.3"),
+	}
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == "debian:trixie-slim" {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			return client.ImageInspectResult{
+				ID:     "sha256:existing",
+				Config: &dockerspec.DockerOCIImageConfig{Labels: labels},
+			}, nil
+		},
+	})
+	root := configpaths.Get().UserStateDir()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatalf("mkdir state root: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "locks"), []byte("blocker"), 0o600); err != nil {
+		t.Fatalf("write locks blocker: %v", err)
+	}
+	ui := &termiotest.Mock{}
+	info, err := EnsureImageWithClient(
+		context.Background(), docker.Get(), a, nil, "proj", BuildOptions{}, ui,
+	)
+	if err != nil {
+		t.Fatalf("EnsureImageWithClient reuse error = %v, want no build lock taken", err)
+	}
+	if info.Digest != "sha256:existing" {
+		t.Errorf("Digest = %q, want existing sha256:existing", info.Digest)
+	}
+}

@@ -2051,3 +2051,16 @@ func TestBuildPruneStatePropagatesPendingImageError(t *testing.T) {
 		t.Fatal("buildPruneState error = nil, want pending-image load error")
 	}
 }
+
+func TestWarnPendingImageClearErrorsReportsEveryError(t *testing.T) {
+	ui := &termiotest.Mock{}
+	warnPendingImageClearErrors(
+		context.Background(),
+		ui,
+		[]error{errors.New("first boom"), errors.New("second boom")},
+	)
+	joined := strings.Join(ui.WarnCalls, "\n")
+	if !strings.Contains(joined, "first boom") || !strings.Contains(joined, "second boom") {
+		t.Errorf("WarnCalls = %v, want both clear failures reported", ui.WarnCalls)
+	}
+}

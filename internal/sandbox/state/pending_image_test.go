@@ -3,11 +3,15 @@ package state
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v4"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
@@ -236,8 +240,13 @@ func TestUpdatePendingImagePreservesFieldsAndRejectsMissing(t *testing.T) {
 	}
 	lockErr := UpdatePendingImage(k, func(*PendingImage) error { return nil })
 	release()
-	if lockErr == nil || !strings.Contains(lockErr.Error(), "already held") {
-		t.Errorf("UpdatePendingImage while home lock held error = %v, want already-held", lockErr)
+	if lockErr == nil {
+		t.Error("UpdatePendingImage while home lock held error = nil, want a lock error")
+	}
+	if afterLockErr, readErr := ReadPendingImage(k); readErr != nil ||
+		!pendingImagesEqual(afterLockErr, updated) {
+		t.Errorf("UpdatePendingImage while home lock held changed marker: got %+v, err %v; want %+v",
+			afterLockErr, readErr, updated)
 	}
 
 	missing := Key{Slug: "missing-aBc1234D", Agent: "opencode"}
@@ -306,4 +315,217 @@ func pendingImagesEqual(a, b PendingImage) bool {
 		a.Digest == b.Digest &&
 		a.Ref == b.Ref &&
 		a.CreatedAt.Equal(b.CreatedAt)
+}
+
+func TestPendingImageWriteUsesVersionedEnvelope(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+	if err := WritePendingImage(k, PendingImage{Status: PendingImageStatusBuilding}); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+	data, err := os.ReadFile(PendingImagePath(k))
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var document struct {
+		Schema int `yaml:"schema"`
+	}
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		t.Fatalf("yaml.Unmarshal: %v", err)
+	}
+	if document.Schema != 1 {
+		t.Errorf("pending marker schema = %d, want 1", document.Schema)
+	}
+	if pendingImageSchema != 1 {
+		t.Errorf("pendingImageSchema = %d, want 1", pendingImageSchema)
+	}
+}
+
+func TestPendingImageWriteAndClearFailurePaths(t *testing.T) {
+	t.Run("write rejects relative state root", func(t *testing.T) {
+		withRelativeStateRoot(t)
+		if err := WritePendingImage(testKey(), PendingImage{}); err == nil {
+			t.Error("WritePendingImage with relative root = nil, want rejection")
+		}
+	})
+	t.Run("write wraps marshal failure", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		marshalErr := errors.New("marshal boom")
+		orig := marshalPendingImage
+		marshalPendingImage = func(any) ([]byte, error) { return nil, marshalErr }
+		t.Cleanup(func() { marshalPendingImage = orig })
+
+		err := WritePendingImage(testKey(), PendingImage{})
+		if !errors.Is(err, marshalErr) {
+			t.Fatalf("WritePendingImage error = %v, want %v", err, marshalErr)
+		}
+	})
+	t.Run("write wraps atomic write failure", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		writeErr := errors.New("write boom")
+		restore := OverrideStateWriteForTest(func(string, []byte) error { return writeErr })
+		defer restore()
+
+		err := WritePendingImage(testKey(), PendingImage{})
+		if !errors.Is(err, writeErr) {
+			t.Fatalf("WritePendingImage error = %v, want %v", err, writeErr)
+		}
+	})
+	t.Run("clear rejects relative state root", func(t *testing.T) {
+		withRelativeStateRoot(t)
+		if err := ClearPendingImage(testKey()); err == nil {
+			t.Error("ClearPendingImage with relative root = nil, want rejection")
+		}
+	})
+	t.Run("clear wraps non-not-found removal failure", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		removeErr := errors.New("remove boom")
+		restore := OverridePendingImageRemoveForTest(func(string) error { return removeErr })
+		defer restore()
+
+		err := ClearPendingImage(testKey())
+		if !errors.Is(err, removeErr) {
+			t.Fatalf("ClearPendingImage error = %v, want %v", err, removeErr)
+		}
+	})
+}
+
+func TestReadPendingImageFailurePaths(t *testing.T) {
+	t.Run("unreadable path wraps cause", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "dir-aBc1234D", Agent: "opencode"}
+		if err := os.MkdirAll(PendingImagePath(k), 0o700); err != nil {
+			t.Fatalf("mkdir marker path: %v", err)
+		}
+		_, err := ReadPendingImage(k)
+		if err == nil || !errors.Is(err, syscall.EISDIR) {
+			t.Fatalf("ReadPendingImage error = %v, want EISDIR cause", err)
+		}
+	})
+	t.Run("unsupported schema fails parse", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "schema-aBc1234D", Agent: "opencode"}
+		seedFile(t, PendingImagePath(k), []byte("schema: 99\nstatus: building\n"))
+		_, err := ReadPendingImage(k)
+		if err == nil || !errors.Is(err, ErrStateSchemaUnsupported) {
+			t.Fatalf("ReadPendingImage error = %v, want ErrStateSchemaUnsupported", err)
+		}
+	})
+	t.Run("corrupt yaml wraps ErrStateUnparsable", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "corrupt-aBc1234D", Agent: "opencode"}
+		seedFile(t, PendingImagePath(k), []byte("schema: 1\nstatus: [\n"))
+		_, err := ReadPendingImage(k)
+		if err == nil || !errors.Is(err, ErrStateUnparsable) {
+			t.Fatalf("ReadPendingImage error = %v, want ErrStateUnparsable", err)
+		}
+	})
+	t.Run("valid envelope with invalid field type wraps ErrStateUnparsable", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "badfield-aBc1234D", Agent: "opencode"}
+		seedFile(t, PendingImagePath(k), []byte("schema: 1\ncreated_at: [1, 2]\n"))
+		_, err := ReadPendingImage(k)
+		if err == nil || !errors.Is(err, ErrStateUnparsable) {
+			t.Fatalf("ReadPendingImage error = %v, want ErrStateUnparsable from field decode", err)
+		}
+	})
+}
+
+func TestPendingImagesRootErrorsAndLegacyKey(t *testing.T) {
+	t.Run("relative root rejected", func(t *testing.T) {
+		withRelativeStateRoot(t)
+		if _, err := PendingImages(); err == nil {
+			t.Fatal("PendingImages with relative root error = nil, want rejection")
+		}
+	})
+	t.Run("missing root via stat returns empty map", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := Key{Slug: "hidden-aBc1234D", Agent: "opencode"}
+		seedFile(t, PendingImagePath(key), []byte("schema: 1\nstatus: built\n"))
+		orig := statPendingImageRoot
+		statPendingImageRoot = func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
+		t.Cleanup(func() { statPendingImageRoot = orig })
+
+		got, err := PendingImages()
+		if err != nil {
+			t.Fatalf("PendingImages: %v", err)
+		}
+		if got == nil || len(got) != 0 {
+			t.Errorf("PendingImages = %#v, want empty non-nil map for a missing root", got)
+		}
+	})
+	t.Run("stat error other than not-exist is returned", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		statErr := errors.New("stat boom")
+		orig := statPendingImageRoot
+		statPendingImageRoot = func(string) (os.FileInfo, error) { return nil, statErr }
+		t.Cleanup(func() { statPendingImageRoot = orig })
+
+		if _, err := PendingImages(); !errors.Is(err, statErr) {
+			t.Fatalf("PendingImages error = %v, want %v", err, statErr)
+		}
+	})
+	t.Run("walk error is wrapped", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		walkErr := errors.New("walk boom")
+		orig := walkPendingImageRoot
+		walkPendingImageRoot = func(string, fs.WalkDirFunc) error { return walkErr }
+		t.Cleanup(func() { walkPendingImageRoot = orig })
+
+		if _, err := PendingImages(); !errors.Is(err, walkErr) {
+			t.Fatalf("PendingImages error = %v, want %v", err, walkErr)
+		}
+	})
+	t.Run("walk callback propagates walk error", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		root := t.TempDir()
+		walkErr := errors.New("walk callback boom")
+		origStat, origWalk := statPendingImageRoot, walkPendingImageRoot
+		statPendingImageRoot = func(string) (os.FileInfo, error) { return os.Stat(root) }
+		walkPendingImageRoot = func(root string, fn fs.WalkDirFunc) error {
+			return fn(root, nil, walkErr)
+		}
+		t.Cleanup(func() { statPendingImageRoot, walkPendingImageRoot = origStat, origWalk })
+
+		if _, err := PendingImages(); !errors.Is(err, walkErr) {
+			t.Fatalf("PendingImages error = %v, want %v", err, walkErr)
+		}
+	})
+	t.Run("marker without key or too deep fails closed", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		root := configpaths.Get().UserStateDir()
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			t.Fatalf("mkdir root: %v", err)
+		}
+		seedFile(t, filepath.Join(root, "pending-image.yaml"), []byte("schema: 1\nstatus: building\n"))
+		if _, err := PendingImages(); err == nil || !strings.Contains(err.Error(), "no project key") {
+			t.Fatalf("PendingImages root marker error = %v, want no-project-key", err)
+		}
+		if err := os.Remove(filepath.Join(root, "pending-image.yaml")); err != nil {
+			t.Fatal(err)
+		}
+		deep := filepath.Join(root, "a", "b", "c", "pending-image.yaml")
+		seedFile(t, deep, []byte("schema: 1\nstatus: building\n"))
+		if _, err := PendingImages(); err == nil || !strings.Contains(err.Error(), "not under a key directory") {
+			t.Fatalf("PendingImages deep marker error = %v, want not-under-key", err)
+		}
+	})
+	t.Run("legacy agentless marker maps to empty agent key", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		legacy := Key{Slug: "legacy-aBc1234D", Agent: ""}
+		seedFile(t, PendingImagePath(legacy), []byte("schema: 1\nstatus: built\ncreated_at: 2026-12-19T09:00:00Z\n"))
+		got, err := PendingImages()
+		if err != nil {
+			t.Fatalf("PendingImages: %v", err)
+		}
+		if _, ok := got[legacy]; !ok || len(got) != 1 {
+			t.Fatalf("PendingImages = %+v, want legacy key %+v", got, legacy)
+		}
+	})
+	t.Run("pendingImageKeyForPath direct errors", func(t *testing.T) {
+		_, err := pendingImageKeyForPath("/abs/root", "relative/path/pending-image.yaml")
+		if err == nil || !strings.Contains(err.Error(), "locate pending image marker") {
+			t.Errorf("relative marker path error = %v, want locate error", err)
+		}
+	})
 }

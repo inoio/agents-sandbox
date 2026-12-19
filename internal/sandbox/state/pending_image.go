@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v4"
-
-	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 )
 
 // PendingImage is the keyed sidecar recording a deferred background runner-image
@@ -47,6 +45,13 @@ const pendingImageFileName = "pending-image.yaml"
 // ErrPendingImageNotFound is returned when a key has no pending-image marker.
 var ErrPendingImageNotFound = errors.New("pending image marker not found")
 
+var (
+	marshalPendingImage    = yaml.Marshal
+	removePendingImageFile = os.Remove
+	statPendingImageRoot   = os.Stat
+	walkPendingImageRoot   = filepath.WalkDir
+)
+
 // PendingImagePath returns the path of the key's pending-image sidecar.
 func PendingImagePath(k Key) string {
 	return slugPath(k, pendingImageFileName)
@@ -58,14 +63,14 @@ func WritePendingImage(k Key, pending PendingImage) error {
 	if err := requireAbsoluteStatePath(path); err != nil {
 		return err
 	}
-	data, err := yaml.Marshal(versionedDocument[PendingImage]{
+	data, err := marshalPendingImage(versionedDocument[PendingImage]{
 		Schema:   pendingImageSchema,
 		Document: pending,
 	})
 	if err != nil {
 		return fmt.Errorf("marshal pending image marker: %w", err)
 	}
-	if err := atomicwrite.WriteFile(path, data); err != nil {
+	if err := writeStateFile(path, data); err != nil {
 		return fmt.Errorf("write pending image marker: %w", err)
 	}
 	return nil
@@ -121,7 +126,7 @@ func ClearPendingImage(k Key) error {
 	if err := requireAbsoluteStatePath(path); err != nil {
 		return err
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if err := removePendingImageFile(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove pending image marker %s: %w", path, err)
 	}
 	return nil
@@ -136,13 +141,13 @@ func PendingImages() (map[Key]PendingImage, error) {
 	if err := requireAbsoluteStatePath(root); err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(root); err != nil {
+	if _, err := statPendingImageRoot(root); err != nil {
 		if os.IsNotExist(err) {
 			return markers, nil
 		}
 		return nil, fmt.Errorf("stat state root %s: %w", root, err)
 	}
-	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+	if err := walkPendingImageRoot(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}

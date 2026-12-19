@@ -171,7 +171,8 @@ lookup, persisted config, agent config files), and offers the recorded memory/di
 against that final desired configuration: deferral is eligible only when a current image exists, the project VM is
 running, and the pure reconfig plan on the current image does not require a recreate. Eligible stale images follow
 `image.rebuild` (`now`, `background`, `ask`; `ask` prompts once with the build reasons and may remember a `now` or
-`background` answer in the user layer); an explicit `--rebuild`, a changed `--agent-version` pin, `--dry-run-vm`, and
+`background` answer in the user layer once the final disposition is settled, so a background fallback to `now` does not
+offer to remember `background`); an explicit `--rebuild`, a changed `--agent-version` pin, `--dry-run-vm`, and
 non-interactive `ask` resolve `now` without prompting; `--no-rebuild` keeps its reuse path. An accepted background agent
 upgrade plans the newer version and registers a `Trigger: "upgrade"` job only when that same final eligibility holds,
 falling back to building now otherwise; its failed or cancelled build releases the offered claim. `background`

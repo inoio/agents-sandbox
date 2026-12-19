@@ -578,3 +578,317 @@ func TestPruneStateWithoutVMRetirement(t *testing.T) {
 		t.Errorf("Age = %v, want the snapshot's %v", retaining.Age, snapshot.Age)
 	}
 }
+
+func TestPendingImageLiveBoundaries(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name    string
+		pending state.PendingImage
+		age     time.Duration
+		want    bool
+	}{
+		{name: "zero age is expired", pending: state.PendingImage{CreatedAt: now}, age: 0, want: false},
+		{name: "negative age is expired", pending: state.PendingImage{CreatedAt: now}, age: -time.Second, want: false},
+		{
+			name:    "zero age with future timestamp is expired",
+			pending: state.PendingImage{CreatedAt: now.Add(time.Hour)},
+			age:     0,
+			want:    false,
+		},
+		{
+			name:    "one unit age with future timestamp is live",
+			pending: state.PendingImage{CreatedAt: now.Add(time.Hour)},
+			age:     time.Nanosecond,
+			want:    true,
+		},
+		{name: "zero timestamp is expired", pending: state.PendingImage{}, age: time.Hour, want: false},
+		{name: "fresh timestamp is live", pending: state.PendingImage{CreatedAt: now}, age: time.Hour, want: true},
+		{
+			name:    "old timestamp is expired",
+			pending: state.PendingImage{CreatedAt: now.Add(-2 * time.Hour)},
+			age:     time.Hour,
+			want:    false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pendingImageLive(tc.pending, tc.age); got != tc.want {
+				t.Errorf("pendingImageLive(%+v, %v) = %v, want %v", tc.pending, tc.age, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPruneStatePendingImageQueries(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	fresh := time.Now()
+	old := fresh.Add(-2 * time.Hour)
+	pending := state.PendingImage{Status: state.PendingImageStatusBuilding, CreatedAt: fresh}
+
+	t.Run("livePendingImage returns exact marker or zero", func(t *testing.T) {
+		pruneState := PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
+			key:                              pending,
+			{Slug: "old", Agent: "opencode"}: {Status: state.PendingImageStatusBuilding, CreatedAt: old},
+		}}
+		got, ok := pruneState.livePendingImage(key)
+		if !ok || got.Status != pending.Status || !got.CreatedAt.Equal(pending.CreatedAt) {
+			t.Errorf("livePendingImage(live) = (%+v, %v), want the marker and true", got, ok)
+		}
+		if got, ok := pruneState.livePendingImage(
+			state.Key{Slug: "old", Agent: "opencode"},
+		); ok ||
+			got != (state.PendingImage{}) {
+			t.Errorf("livePendingImage(expired) = (%+v, %v), want zero, false", got, ok)
+		}
+		if got, ok := pruneState.livePendingImage(state.Key{Slug: "missing"}); ok || got != (state.PendingImage{}) {
+			t.Errorf("livePendingImage(missing) = (%+v, %v), want zero, false", got, ok)
+		}
+	})
+
+	t.Run("hasLivePendingImage checks every marker", func(t *testing.T) {
+		if (PruneState{Age: time.Hour}).hasLivePendingImage() {
+			t.Error("hasLivePendingImage(empty) = true, want false")
+		}
+		if (PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{key: {CreatedAt: old}}}).hasLivePendingImage() {
+			t.Error("hasLivePendingImage(expired) = true, want false")
+		}
+		if !(PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{key: pending}}).hasLivePendingImage() {
+			t.Error("hasLivePendingImage(live) = false, want true")
+		}
+	})
+
+	t.Run("hasLiveBuildingPendingImage needs live building status", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			pending  state.PendingImage
+			wantLive bool
+		}{
+			{name: "live building", pending: pending, wantLive: true},
+			{
+				name:     "expired building",
+				pending:  state.PendingImage{Status: state.PendingImageStatusBuilding, CreatedAt: old},
+				wantLive: false,
+			},
+			{
+				name:     "live built",
+				pending:  state.PendingImage{Status: state.PendingImageStatusBuilt, CreatedAt: fresh},
+				wantLive: false,
+			},
+		}
+		for _, tc := range cases {
+			got := (PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{key: tc.pending}}).hasLiveBuildingPendingImage()
+			if got != tc.wantLive {
+				t.Errorf("%s: hasLiveBuildingPendingImage = %v, want %v", tc.name, got, tc.wantLive)
+			}
+		}
+	})
+}
+
+func TestKeepsPendingImageTable(t *testing.T) {
+	live := time.Now()
+	old := live.Add(-2 * time.Hour)
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	otherKey := state.Key{Slug: "other", Agent: "opencode"}
+	cases := []struct {
+		name       string
+		pruneState PruneState
+		ref        string
+		key        state.Key
+		want       bool
+	}{
+		{
+			name: "live building marker retains any ref of its key",
+			pruneState: PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
+				key: {Status: state.PendingImageStatusBuilding, CreatedAt: live},
+			}},
+			ref: "anything", key: key, want: true,
+		},
+		{
+			name: "expired building marker retains nothing",
+			pruneState: PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
+				key: {Status: state.PendingImageStatusBuilding, CreatedAt: old},
+			}},
+			ref: "anything", key: key, want: false,
+		},
+		{
+			name: "live built marker retains its own ref across keys",
+			pruneState: PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
+				key: {Status: state.PendingImageStatusBuilt, Ref: "pending-ref", CreatedAt: live},
+			}},
+			ref: "pending-ref", key: otherKey, want: true,
+		},
+		{
+			name: "live loaded marker retains its own ref",
+			pruneState: PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
+				key: {Status: state.PendingImageStatusLoaded, Ref: "loaded-ref", CreatedAt: live},
+			}},
+			ref: "loaded-ref", key: otherKey, want: true,
+		},
+		{
+			name: "expired built marker with matching ref does not retain",
+			pruneState: PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
+				key: {Status: state.PendingImageStatusBuilt, Ref: "pending-ref", CreatedAt: old},
+			}},
+			ref: "pending-ref", key: key, want: false,
+		},
+		{
+			name: "unknown-status marker sorted before later match does not stop search",
+			pruneState: PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
+				{Slug: "a", Agent: "opencode"}: {Status: "other", Ref: "target", CreatedAt: live},
+				{Slug: "z", Agent: "opencode"}: {Status: state.PendingImageStatusBuilt, Ref: "target", CreatedAt: live},
+			}},
+			ref: "target", key: key, want: true,
+		},
+		{
+			name: "unknown-status live marker with matching ref does not retain",
+			pruneState: PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
+				key: {Status: "other", Ref: "target", CreatedAt: live},
+			}},
+			ref: "target", key: key, want: false,
+		},
+		{
+			name: "live built marker with different ref does not retain",
+			pruneState: PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
+				key: {Status: state.PendingImageStatusBuilt, Ref: "pending-ref", CreatedAt: live},
+			}},
+			ref: "other-ref", key: key, want: false,
+		},
+		{
+			name: "live built marker with empty ref does not match empty ref",
+			pruneState: PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
+				key: {Status: state.PendingImageStatusBuilt, Ref: "", CreatedAt: live},
+			}},
+			ref: "", key: key, want: false,
+		},
+		{
+			name: "live marker with unknown status is skipped while another retains",
+			pruneState: PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
+				key:                     {Status: "other", Ref: "target", CreatedAt: live},
+				otherKey:                {Status: state.PendingImageStatusBuilt, Ref: "target", CreatedAt: live},
+				{Slug: "z", Agent: "a"}: {Status: state.PendingImageStatusLoaded, Ref: "target", CreatedAt: live},
+			}},
+			ref: "target", key: key, want: true,
+		},
+		{
+			name: "expired first marker skipped while later live marker retains",
+			pruneState: PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
+				{Slug: "a", Agent: "opencode"}: {Status: state.PendingImageStatusBuilt, Ref: "target", CreatedAt: old},
+				{Slug: "z", Agent: "opencode"}: {Status: state.PendingImageStatusBuilt, Ref: "target", CreatedAt: live},
+			}},
+			ref: "target", key: key, want: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.pruneState.keepsPendingImage(tc.ref, tc.key); got != tc.want {
+				t.Errorf("keepsPendingImage(%q, %+v) = %v, want %v", tc.ref, tc.key, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestClearExpiredPendingImagesCollectsAllErrorsAndSkipsLive(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	live := time.Now()
+	old := live.Add(-2 * time.Hour)
+	liveKey := state.Key{Slug: "0live", Agent: "opencode"}
+	oldKeys := []state.Key{
+		{Slug: "a", Agent: "opencode"},
+		{Slug: "b", Agent: "opencode"},
+	}
+	setup := func(t *testing.T) PruneState {
+		t.Helper()
+		configpathstest.WithMockConfigPaths(t)
+		for _, key := range oldKeys {
+			if err := state.WritePendingImage(key, state.PendingImage{
+				Status: state.PendingImageStatusBuilt, CreatedAt: old,
+			}); err != nil {
+				t.Fatalf("WritePendingImage(%+v): %v", key, err)
+			}
+		}
+		if err := state.WritePendingImage(liveKey, state.PendingImage{
+			Status: state.PendingImageStatusBuilt, CreatedAt: live,
+		}); err != nil {
+			t.Fatalf("WritePendingImage(live): %v", err)
+		}
+		return PruneState{
+			Age: time.Hour,
+			PendingImages: map[state.Key]state.PendingImage{
+				liveKey:    {Status: state.PendingImageStatusBuilt, CreatedAt: live},
+				oldKeys[0]: {Status: state.PendingImageStatusBuilt, CreatedAt: old},
+				oldKeys[1]: {Status: state.PendingImageStatusBuilt, CreatedAt: old},
+			},
+		}
+	}
+
+	t.Run("success clears expired and leaves live", func(t *testing.T) {
+		pruneState := setup(t)
+		if errs := pruneState.clearExpiredPendingImages(); len(errs) != 0 {
+			t.Fatalf("clearExpiredPendingImages() = %v, want no errors", errs)
+		}
+		for _, key := range oldKeys {
+			if _, err := state.ReadPendingImage(key); !errors.Is(err, state.ErrPendingImageNotFound) {
+				t.Errorf("expired marker %+v still present: %v", key, err)
+			}
+		}
+		if _, err := state.ReadPendingImage(liveKey); err != nil {
+			t.Errorf("live marker was cleared: %v", err)
+		}
+	})
+
+	t.Run("collects every clear error", func(t *testing.T) {
+		pruneState := setup(t)
+		removeErr := errors.New("remove boom")
+		calls := 0
+		restore := state.OverridePendingImageRemoveForTest(func(string) error {
+			calls++
+			return removeErr
+		})
+		defer restore()
+		errs := pruneState.clearExpiredPendingImages()
+		if len(errs) != 2 {
+			t.Fatalf("clearExpiredPendingImages() returned %d errors, want 2: %v", len(errs), errs)
+		}
+		if calls != 2 {
+			t.Errorf("remove calls = %d, want 2 expired markers", calls)
+		}
+		for _, err := range errs {
+			if !errors.Is(err, removeErr) {
+				t.Errorf("error = %v, want %v", err, removeErr)
+			}
+		}
+	})
+}
+
+func TestSortedPendingImageKeysOrdersSameSlugByAgent(t *testing.T) {
+	keys := sortedPendingImageKeys(map[state.Key]state.PendingImage{
+		{Slug: "proj", Agent: "pi"}:    {},
+		{Slug: "proj", Agent: "codex"}: {},
+		{Slug: "alpha", Agent: "pi"}:   {},
+	})
+	want := []state.Key{
+		{Slug: "alpha", Agent: "pi"},
+		{Slug: "proj", Agent: "codex"},
+		{Slug: "proj", Agent: "pi"},
+	}
+	if len(keys) != len(want) {
+		t.Fatalf("sortedPendingImageKeys = %v, want %v", keys, want)
+	}
+	for i := range want {
+		if keys[i] != want[i] {
+			t.Errorf("sortedPendingImageKeys[%d] = %+v, want %+v", i, keys[i], want[i])
+		}
+	}
+	if got := comparePendingImageKeys(
+		state.Key{Slug: "alpha", Agent: "pi"},
+		state.Key{Slug: "proj", Agent: "pi"},
+	); got >= 0 {
+		t.Errorf("comparePendingImageKeys(alpha, proj) = %d, want negative by slug", got)
+	}
+	if got := comparePendingImageKeys(
+		state.Key{Slug: "proj", Agent: "codex"},
+		state.Key{Slug: "proj", Agent: "pi"},
+	); got >= 0 {
+		t.Errorf("comparePendingImageKeys(codex, pi) = %d, want negative by agent", got)
+	}
+}

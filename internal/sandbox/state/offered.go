@@ -11,7 +11,7 @@ func RemoveOfferedVersion(k Key, version string) error {
 		return nil
 	}
 	return WithHomeState(k, func(hs *HomeState, exists bool) (bool, error) {
-		if !exists || !hs.Offered(version) {
+		if !hs.Offered(version) {
 			return false, nil
 		}
 		hs.OfferedVersions = slices.DeleteFunc(hs.OfferedVersions, func(v string) bool {

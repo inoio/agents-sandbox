@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,14 +13,18 @@ import (
 	"testing"
 	"time"
 
+	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
+	"github.com/moby/moby/client"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
@@ -1839,5 +1844,923 @@ func TestGuardWriteBackBaselineOnlyProvisionsForAnAgentWithoutAPolicy(t *testing
 
 	if !provisioned || generation != 0 {
 		t.Errorf("provisioned = %v, generation = %d; want provisioned at generation 0", provisioned, generation)
+	}
+}
+
+func TestAlignFreshHomeImageSkipsSameDigestAndMissingState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "freshproj", Agent: "opencode2"}
+	ui := termiotest.NewTestMock(t)
+
+	same := preparedHome{homeState: state.HomeState{ImageDigest: "sha256:same"}, freshState: true}
+	alignFreshHomeImage(k, "sha256:same", &same, &ui)
+	if len(ui.WarnCalls) != 0 {
+		t.Errorf("WarnCalls = %v, want none for same digest", ui.WarnCalls)
+	}
+	if _, err := state.ReadState(k); !errors.Is(err, state.ErrStateNotFound) {
+		t.Fatalf("ReadState error = %v, want missing state left missing", err)
+	}
+
+	missing := preparedHome{homeState: state.HomeState{ImageDigest: "sha256:old"}, freshState: true}
+	alignFreshHomeImage(k, "sha256:new", &missing, &ui)
+	if missing.homeState.ImageDigest != "sha256:new" {
+		t.Errorf(
+			"in-memory ImageDigest = %q, want updated even when persisted state is missing",
+			missing.homeState.ImageDigest,
+		)
+	}
+	if _, err := state.ReadState(k); !errors.Is(err, state.ErrStateNotFound) {
+		t.Fatalf("ReadState error = %v, want align not to create missing state", err)
+	}
+}
+
+func TestAlignFreshHomeImageWarnsOnWriteError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "freshproj", Agent: "opencode2"}
+	if err := seedHomeState(k, state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:old"}); err != nil {
+		t.Fatal(err)
+	}
+	writeErr := errors.New("write boom")
+	restore := state.OverrideStateWriteForTest(func(string, []byte) error { return writeErr })
+	defer restore()
+	home := preparedHome{homeState: state.HomeState{ImageDigest: "sha256:old"}, freshState: true}
+	ui := termiotest.NewTestMock(t)
+	alignFreshHomeImage(k, "sha256:new", &home, &ui)
+	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not update the home image digest") {
+		t.Errorf("WarnCalls = %v, want update failure warning", ui.WarnCalls)
+	}
+	if home.homeState.ImageDigest != "sha256:old" {
+		t.Errorf("in-memory digest changed despite write failure: %q", home.homeState.ImageDigest)
+	}
+}
+
+func TestMaterializeImageDecisionEarlyReturnConditions(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
+	cases := []struct {
+		name     string
+		decision imageDecision
+	}{
+		{
+			name: "background disposition keeps current",
+			decision: imageDecision{
+				Plan:        image.ImagePlan{Tag: "runner:tag", NeedsBuild: true},
+				RunInfo:     image.ImageInfo{Ref: "current-ref", Digest: "sha256:current"},
+				Disposition: imageDispositionBackground,
+			},
+		},
+		{
+			name: "keep disposition keeps current",
+			decision: imageDecision{
+				Plan:        image.ImagePlan{Tag: "runner:tag", NeedsBuild: true},
+				RunInfo:     image.ImageInfo{Ref: "current-ref", Digest: "sha256:current"},
+				Disposition: imageDispositionKeep,
+			},
+		},
+		{
+			name: "materialized plan-image target is not rebuilt",
+			decision: imageDecision{
+				Plan:         image.ImagePlan{Tag: "runner:tag", NeedsBuild: true},
+				RunInfo:      image.ImageInfo{Ref: "built-ref", Digest: "sha256:built"},
+				Materialized: true,
+				Disposition:  imageDispositionNow,
+			},
+		},
+		{
+			name: "current plan needs no build",
+			decision: imageDecision{
+				Plan:        image.ImagePlan{Tag: "runner:tag", NeedsBuild: false},
+				RunInfo:     image.ImageInfo{Ref: "current-ref", Digest: "sha256:current"},
+				Disposition: imageDispositionNow,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dockertest.WithNoopDockerMock(t)
+			ui := termiotest.NewTestMock(t)
+			home := preparedHome{}
+			assessment := reconfigAssessment{}
+			err := materializeImageDecision(
+				context.Background(), docker.Get(), session, versionDecision{},
+				&tc.decision, assessment, &home, false, &ui,
+			)
+			if err != nil {
+				t.Fatalf("materializeImageDecision error = %v, want early no-build return", err)
+			}
+			want := "Using image '" + tc.decision.RunInfo.Ref + "' (digest=" + tc.decision.RunInfo.Digest + ")"
+			if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), want) {
+				t.Errorf("VerboseCalls = %v, want %q", ui.VerboseCalls, want)
+			}
+		})
+	}
+}
+
+func TestMaterializeImageDecisionEarlyBranchSkipsBackgroundUpgradePersistence(t *testing.T) {
+	cases := []struct {
+		name     string
+		decision imageDecision
+	}{
+		{
+			name: "background disposition is not treated as fallback adoption",
+			decision: imageDecision{
+				Plan:        image.ImagePlan{Tag: "runner:tag", NeedsBuild: false},
+				RunInfo:     image.ImageInfo{Digest: "sha256:new", Ref: "new-ref", AgentVersion: "2.0.0"},
+				Disposition: imageDispositionBackground,
+			},
+		},
+		{
+			name: "materialized target skips early adoption",
+			decision: imageDecision{
+				Plan:         image.ImagePlan{Tag: "runner:tag", NeedsBuild: false},
+				RunInfo:      image.ImageInfo{Digest: "sha256:new", Ref: "new-ref", AgentVersion: "2.0.0"},
+				Materialized: true,
+				Disposition:  imageDispositionNow,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := testVMKey()
+			if err := seedHomeState(k, state.HomeState{
+				HomeVolume: "home-vol", ImageDigest: "sha256:old", AgentVersion: "1.0.0",
+				AgentSource: state.AgentSourceTool,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			home := preparedHome{
+				homeState:  state.HomeState{HomeVolume: "home-vol", ImageDigest: "sha256:old"},
+				freshState: true,
+			}
+			ui := termiotest.NewTestMock(t)
+			err := materializeImageDecision(
+				context.Background(), docker.Get(),
+				sessionIdentity{key: k, agent: opencodeResolved(t)},
+				versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0", offeredVersion: "2.0.0"},
+				&tc.decision, reconfigAssessment{}, &home, false, &ui,
+			)
+			if err != nil {
+				t.Fatalf("materializeImageDecision: %v", err)
+			}
+			hs, err := state.ReadState(k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hs.AgentVersion != "1.0.0" {
+				t.Errorf("AgentVersion = %q, want 1.0.0 unchanged", hs.AgentVersion)
+			}
+			if hs.ImageDigest != "sha256:old" {
+				t.Errorf("ImageDigest = %q, want sha256:old unchanged", hs.ImageDigest)
+			}
+		})
+	}
+}
+
+func TestMaterializeImageDecisionBuildFailureReleasesBackgroundUpgradeClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		shallUpgrade bool
+		backgroundUp bool
+	}{
+		{name: "synchronous accepted upgrade", shallUpgrade: true},
+		{name: "background upgrade fallback", backgroundUp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := testVMKey()
+			seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
+			if err := state.WithHomeState(k, func(hs *state.HomeState, _ bool) (bool, error) {
+				hs.OfferedVersions = []string{"2.0.0"}
+				return true, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			dockerErr := errors.New("docker unavailable")
+			dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+				ImageInspectFn: func(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+					return client.ImageInspectResult{}, dockerErr
+				},
+				ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+					return client.ImageBuildResult{}, dockerErr
+				},
+			})
+			decision := imageDecision{
+				Plan: image.ImagePlan{
+					Tag: "runner:tag", AgentName: "opencode2", DockerfileID: "id",
+					NeedsBuild: true,
+				},
+				RunInfo:     image.ImageInfo{Ref: "old-ref", Digest: "sha256:old"},
+				Disposition: imageDispositionNow,
+			}
+			version := versionDecision{
+				shallUpgrade:      tc.shallUpgrade,
+				backgroundUpgrade: tc.backgroundUp,
+				offeredVersion:    "2.0.0",
+			}
+			ui := termiotest.NewTestMock(t)
+			home := preparedHome{}
+			assessment := reconfigAssessment{}
+			err := materializeImageDecision(
+				context.Background(), docker.Get(), sessionIdentity{key: k, agent: opencodeResolved(t)},
+				version, &decision, assessment, &home, false, &ui,
+			)
+			if err == nil {
+				t.Fatal("materializeImageDecision error = nil, want build failure")
+			}
+			hs, readErr := state.ReadState(k)
+			if readErr != nil {
+				t.Fatalf("ReadState: %v", readErr)
+			}
+			if hs.Offered("2.0.0") {
+				t.Errorf("OfferedVersions = %v, want 2.0.0 released after build failure", hs.OfferedVersions)
+			}
+		})
+	}
+}
+
+func TestMaterializeImageDecisionAdoptedBackgroundUpgradePersistsAgentVersion(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
+	if err := seedHomeState(k, state.HomeState{
+		HomeVolume: "home-vol", ImageDigest: "sha256:old", AgentVersion: "1.0.0",
+		AgentSource: state.AgentSourceTool,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	decision := imageDecision{
+		Plan: image.ImagePlan{
+			Tag: "runner:tag", NeedsBuild: false, HasCurrent: true,
+			Current: image.ImageInfo{Digest: "sha256:new", Ref: "new-ref", AgentVersion: "2.0.0"},
+		},
+		RunInfo:     image.ImageInfo{Digest: "sha256:new", Ref: "new-ref", AgentVersion: "2.0.0"},
+		Disposition: imageDispositionNow,
+	}
+	home := preparedHome{
+		homeState:  state.HomeState{HomeVolume: "home-vol", ImageDigest: "sha256:old", AgentVersion: "1.0.0"},
+		freshState: true,
+	}
+	assessment := reconfigAssessment{}
+	ui := termiotest.NewTestMock(t)
+	err := materializeImageDecision(
+		context.Background(), docker.Get(), sessionIdentity{key: k, agent: opencodeResolved(t)},
+		versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0", offeredVersion: "2.0.0"},
+		&decision, assessment, &home, false, &ui,
+	)
+	if err != nil {
+		t.Fatalf("materializeImageDecision: %v", err)
+	}
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.AgentVersion != "2.0.0" {
+		t.Errorf("AgentVersion = %q, want adopted 2.0.0 persisted", hs.AgentVersion)
+	}
+	if hs.ImageDigest != "sha256:new" {
+		t.Errorf("ImageDigest = %q, want fresh home aligned to %q", hs.ImageDigest, "sha256:new")
+	}
+}
+
+func TestMaterializeImageDecisionFreshHomeAlignmentConditions(t *testing.T) {
+	cases := []struct {
+		name      string
+		skipVM    bool
+		fresh     bool
+		live      bool
+		wantAlign bool
+	}{
+		{name: "fresh vmless run aligns", fresh: true, wantAlign: true},
+		{name: "skipVM does not align", skipVM: true, fresh: true, wantAlign: false},
+		{name: "existing state does not align", fresh: false, wantAlign: false},
+		{name: "live handle does not align", fresh: true, live: true, wantAlign: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := testVMKey()
+			if err := seedHomeState(k, state.HomeState{
+				HomeVolume: "home-vol", ImageDigest: "sha256:old", AgentVersion: "1.0.0",
+				AgentSource: state.AgentSourceTool,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			decision := imageDecision{
+				Plan:        image.ImagePlan{Tag: "runner:tag", NeedsBuild: false, HasCurrent: true},
+				RunInfo:     image.ImageInfo{Digest: "sha256:new", Ref: "new-ref", AgentVersion: "2.0.0"},
+				Disposition: imageDispositionNow,
+			}
+			home := preparedHome{
+				homeState:  state.HomeState{HomeVolume: "home-vol", ImageDigest: "sha256:old"},
+				freshState: tc.fresh,
+			}
+			assessment := reconfigAssessment{}
+			if tc.live {
+				assessment.live.handle = &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusRunning}
+			}
+			ui := termiotest.NewTestMock(t)
+			err := materializeImageDecision(
+				context.Background(), docker.Get(), sessionIdentity{key: k, agent: opencodeResolved(t)},
+				versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0", offeredVersion: "2.0.0"},
+				&decision, assessment, &home, tc.skipVM, &ui,
+			)
+			if err != nil {
+				t.Fatalf("materializeImageDecision: %v", err)
+			}
+			hs, err := state.ReadState(k)
+			if err != nil {
+				t.Fatalf("ReadState: %v", err)
+			}
+			if tc.wantAlign && hs.ImageDigest != "sha256:new" {
+				t.Errorf("ImageDigest = %q, want aligned sha256:new", hs.ImageDigest)
+			}
+			if !tc.wantAlign && hs.ImageDigest != "sha256:old" {
+				t.Errorf("ImageDigest = %q, want unchanged sha256:old", hs.ImageDigest)
+			}
+			if hs.AgentVersion != "2.0.0" {
+				t.Errorf("AgentVersion = %q, want 2.0.0 persisted", hs.AgentVersion)
+			}
+		})
+	}
+}
+
+func TestImageDeferralEligibleEarlyRejections(t *testing.T) {
+	running := &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusRunning}
+	stopped := &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusStopped}
+	cases := []struct {
+		name   string
+		skipVM bool
+		live   liveProjectVM
+		want   bool
+	}{
+		{name: "skipVM", skipVM: true, live: liveProjectVM{handle: running}, want: false},
+		{name: "no handle", live: liveProjectVM{}, want: false},
+		{name: "stopped handle", live: liveProjectVM{handle: stopped}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := imageDeferralEligible(
+				reconfigAssessment{live: tc.live},
+				image.ImageInfo{},
+				preparedHome{},
+				tc.skipVM,
+			)
+			if got != tc.want {
+				t.Errorf("imageDeferralEligible = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveBackgroundUpgradeDispositionBranches(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	a := opencodeResolved(t)
+	session := sessionIdentity{
+		key:   testVMKey(),
+		agent: a,
+	}
+	paths := configpaths.Get()
+
+	t.Run("missing current image already materialized waits for ensure-image", func(t *testing.T) {
+		decision := imageDecision{Plan: image.ImagePlan{HasCurrent: false, NeedsBuild: true}}
+		version := versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0"}
+		ui := termiotest.NewTestMock(t)
+		err := resolveBackgroundUpgradeDisposition(
+			context.Background(), paths, nil, session, version, &decision,
+			reconfigAssessment{}, preparedHome{}, false, &ui,
+		)
+		if err != nil {
+			t.Fatalf("resolveBackgroundUpgradeDisposition: %v", err)
+		}
+		if decision.Disposition != imageDispositionNow {
+			t.Errorf("Disposition = %v, want now", decision.Disposition)
+		}
+	})
+
+	t.Run("rebuild flag makes background ineligible", func(t *testing.T) {
+		dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+			ImageInspectFn: func(ctx context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+				if ref == "docker.io/library/debian:trixie-slim" {
+					return client.ImageInspectResult{ID: "sha256:base"}, nil
+				}
+				return client.ImageInspectResult{}, errors.New("No such image")
+			},
+		})
+		registered := false
+		assessment := reconfigAssessment{opts: options.RunOptions{
+			Agent:   "opencode2",
+			Rebuild: true,
+			RegisterMaintenance: func(string, func(context.Context, termio.Reporter) error) {
+				registered = true
+			},
+		}}
+		decision := imageDecision{
+			Plan:        image.ImagePlan{HasCurrent: true, NeedsBuild: true, Tag: "runner:tag"},
+			RunInfo:     image.ImageInfo{Digest: "sha256:old", Ref: "old-ref"},
+			Disposition: imageDispositionNow,
+		}
+		version := versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0"}
+		ui := termiotest.NewTestMock(t)
+		err := resolveBackgroundUpgradeDisposition(
+			context.Background(), paths, docker.Get(), session, version, &decision,
+			assessment, preparedHome{client: &msbtest.MockMsbClient{}}, false, &ui,
+		)
+		if err != nil {
+			t.Fatalf("resolveBackgroundUpgradeDisposition: %v", err)
+		}
+		if registered {
+			t.Error("background upgrade registered despite --rebuild making it ineligible")
+		}
+		if decision.Disposition != imageDispositionNow {
+			t.Errorf("Disposition = %v, want now fallback", decision.Disposition)
+		}
+		if decision.RunInfo.AgentVersion != "" || decision.RunInfo.Digest != "sha256:old" {
+			t.Errorf(
+				"RunInfo = %+v, want old current unchanged while the upgrade plan still needs a build",
+				decision.RunInfo,
+			)
+		}
+	})
+
+	t.Run("already built upgrade target becomes run info", func(t *testing.T) {
+		desiredID, err := image.RunnerDockerfileID(paths, opencodeAgent(t), "2.0.0", options.DockerSetting{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		newDigest := "sha256:" + strings.Repeat("2", 64)
+		dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+			ImageInspectFn: func(ctx context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+				if ref == "docker.io/library/debian:trixie-slim" {
+					return client.ImageInspectResult{ID: "sha256:base"}, nil
+				}
+				return client.ImageInspectResult{
+					ID: newDigest,
+					Config: &dockerspec.DockerOCIImageConfig{
+						Env: []string{"PATH=/usr/bin"},
+						Labels: map[string]string{
+							"org.agents-sandbox.dockerfile-id":          desiredID,
+							"org.agents-sandbox.identity.agent-version": "2.0.0",
+						},
+					},
+				}, nil
+			},
+		})
+		decision := imageDecision{
+			Plan:        image.ImagePlan{HasCurrent: true, NeedsBuild: true, Tag: "runner:tag"},
+			RunInfo:     image.ImageInfo{Digest: "sha256:old", Ref: "old-ref"},
+			Disposition: imageDispositionNow,
+		}
+		version := versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0"}
+		ui := termiotest.NewTestMock(t)
+		err = resolveBackgroundUpgradeDisposition(
+			context.Background(), paths, docker.Get(), session, version, &decision,
+			reconfigAssessment{opts: options.RunOptions{Agent: "opencode2"}}, preparedHome{}, true, &ui,
+		)
+		if err != nil {
+			t.Fatalf("resolveBackgroundUpgradeDisposition: %v", err)
+		}
+		if decision.Disposition != imageDispositionNow {
+			t.Errorf("Disposition = %v, want now", decision.Disposition)
+		}
+		if decision.Plan.NeedsBuild || !decision.Plan.HasCurrent {
+			t.Fatalf("planned upgrade target = %+v, want the already-built current target", decision.Plan)
+		}
+		if decision.RunInfo.AgentVersion != "2.0.0" || decision.RunInfo.Digest != newDigest {
+			t.Errorf("RunInfo = %+v, want already-built 2.0.0 target", decision.RunInfo)
+		}
+	})
+
+	t.Run("plan error wraps ensuring image", func(t *testing.T) {
+		if err := os.MkdirAll(filepath.Dir(paths.ProjectDockerfile()), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(paths.ProjectDockerfile(),
+			[]byte("FROM debian:trixie-slim AS agents-sandbox-runner\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		decision := imageDecision{
+			Plan:        image.ImagePlan{HasCurrent: true, NeedsBuild: true, Tag: "runner:tag"},
+			RunInfo:     image.ImageInfo{Digest: "sha256:old", Ref: "old-ref"},
+			Disposition: imageDispositionNow,
+		}
+		version := versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0"}
+		ui := termiotest.NewTestMock(t)
+		err := resolveBackgroundUpgradeDisposition(
+			context.Background(), paths, docker.Get(), session, version, &decision,
+			reconfigAssessment{opts: options.RunOptions{Agent: "opencode2"}}, preparedHome{}, false, &ui,
+		)
+		if err == nil || !strings.Contains(err.Error(), "ensuring image failed") {
+			t.Fatalf("resolveBackgroundUpgradeDisposition error = %v, want ensuring image failure", err)
+		}
+	})
+}
+
+type ignoredWorktreeConfigPaths struct {
+	configpaths.ConfigPaths
+
+	ignoredDir string
+}
+
+func (p ignoredWorktreeConfigPaths) IgnoredWorktreeConfigDir() string { return p.ignoredDir }
+
+func TestPlanImageStageWarnsOnIgnoredProjectConfig(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := ignoredWorktreeConfigPaths{
+		ConfigPaths: configpaths.Get(),
+		ignoredDir:  "/repo/worktree/.agents-sandbox",
+	}
+	desiredID, err := image.RunnerDockerfileID(paths, opencodeAgent(t), "1.0.0", options.DockerSetting{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(ctx context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == "docker.io/library/debian:trixie-slim" {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			return client.ImageInspectResult{
+				ID: "sha256:current",
+				Config: &dockerspec.DockerOCIImageConfig{
+					Env: []string{"PATH=/usr/bin"},
+					Labels: map[string]string{
+						"org.agents-sandbox.dockerfile-id":          desiredID,
+						"org.agents-sandbox.identity.agent-version": "1.0.0",
+					},
+				},
+			}, nil
+		},
+	})
+	session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
+	ui := termiotest.NewTestMock(t)
+	if _, err := planImageStage(
+		context.Background(), docker.Get(), paths, session,
+		versionDecision{buildVersion: "1.0.0"}, options.RunOptions{Agent: "opencode2"}, &ui,
+	); err != nil {
+		t.Fatalf("planImageStage: %v", err)
+	}
+	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), paths.ignoredDir) {
+		t.Errorf("WarnCalls = %v, want ignored project config warning naming %s", ui.WarnCalls, paths.ignoredDir)
+	}
+}
+
+func TestResolveIdentityAndMountsAddsSharedGitDirMount(t *testing.T) {
+	repo := testutil.InitRepo(t)
+	outside := filepath.Join(t.TempDir(), "wt")
+	testutil.RunGit(
+		t,
+		repo,
+		"worktree",
+		"add",
+		outside,
+	) //testenv:allow fixture creates a real worktree for identity resolution
+
+	// Move the recorded shared git dir path outside the managed /tmp guest
+	// mount so the resolver accepts it as a mount target.
+	//nolint:usetesting // t.TempDir lies under the managed /tmp guest mount on Linux
+	linkDir, err := os.MkdirTemp("/var/tmp", "agents-sandbox-test-")
+	if err != nil {
+		t.Skipf("no writable /var/tmp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(linkDir) })
+	link := filepath.Join(linkDir, "repo")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Fatalf("symlink %q: %v", link, err)
+	}
+	gitdir := filepath.Join(link, ".git", "worktrees", filepath.Base(outside))
+	if err := os.WriteFile(filepath.Join(outside, ".git"), []byte("gitdir: "+gitdir+"\n"), 0o644); err != nil {
+		t.Fatalf("rewrite .git: %v", err)
+	}
+	t.Chdir(outside)
+
+	opts := resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"})
+	ui := termiotest.NewTestMock(t)
+	session, err := resolveIdentityAndMounts(&opts, &ui)
+	if err != nil {
+		t.Fatalf("resolveIdentityAndMounts: %v", err)
+	}
+	if !session.identity.OutsideWorktree {
+		t.Fatal("identity.OutsideWorktree = false, want true")
+	}
+	mount, ok := opts.Mounts[session.identity.RecordedSharedGitDir]
+	if !ok {
+		t.Fatalf("opts.Mounts = %+v, want a mount at %q", opts.Mounts, session.identity.RecordedSharedGitDir)
+	}
+	if mount.Source != session.identity.SharedGitDir {
+		t.Errorf("shared git dir mount source = %q, want %q", mount.Source, session.identity.SharedGitDir)
+	}
+	if mount.Readonly {
+		t.Error("shared git dir mount is read-only, want read-write")
+	}
+}
+
+func TestPlanImageStageMaterializesMissingImageAndBackgroundFallback(t *testing.T) {
+	t.Run("missing image materializes target", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		const newDigest = "sha256:0123456789abcdef000000000000000000000000000000000000000000000000"
+		built := false
+		buildCalls := 0
+		dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+			ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+				if ref == "docker.io/library/debian:trixie-slim" {
+					return client.ImageInspectResult{ID: "sha256:base"}, nil
+				}
+				if !built {
+					return client.ImageInspectResult{}, errors.New("No such image")
+				}
+				return client.ImageInspectResult{
+					ID: newDigest,
+					Config: &dockerspec.DockerOCIImageConfig{
+						Env:    []string{"PATH=/usr/bin"},
+						Labels: map[string]string{"org.agents-sandbox.identity.agent-version": "1.0.0"},
+					},
+				}, nil
+			},
+			ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+				buildCalls++
+				built = true
+				return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+			},
+		})
+		session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
+		ui := termiotest.NewTestMock(t)
+		decision, err := planImageStage(
+			context.Background(), docker.Get(), configpaths.Get(), session,
+			versionDecision{buildVersion: "1.0.0"}, options.RunOptions{Agent: "opencode2"}, &ui,
+		)
+		if err != nil {
+			t.Fatalf("planImageStage: %v", err)
+		}
+		if buildCalls != 1 || !decision.Materialized || decision.RunInfo.Digest != newDigest {
+			t.Errorf("decision = %+v (builds %d), want materialized %s", decision, buildCalls, newDigest)
+		}
+		if decision.Disposition != imageDispositionNow {
+			t.Errorf("Disposition = %v, want now", decision.Disposition)
+		}
+	})
+
+	t.Run("background upgrade with vanished current builds accepted version", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		const newDigest = "sha256:fedcba9876543210000000000000000000000000000000000000000000000000"
+		built := false
+		buildCalls := 0
+		var builtAgentVersion string
+		dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+			ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+				if ref == "docker.io/library/debian:trixie-slim" {
+					return client.ImageInspectResult{ID: "sha256:base"}, nil
+				}
+				if !built {
+					return client.ImageInspectResult{}, errors.New("No such image")
+				}
+				return client.ImageInspectResult{
+					ID: newDigest,
+					Config: &dockerspec.DockerOCIImageConfig{
+						Env:    []string{"PATH=/usr/bin"},
+						Labels: map[string]string{"org.agents-sandbox.identity.agent-version": builtAgentVersion},
+					},
+				}, nil
+			},
+			ImageBuildFn: func(_ context.Context, _ io.Reader, opts client.ImageBuildOptions) (client.ImageBuildResult, error) {
+				buildCalls++
+				built = true
+				if version := opts.BuildArgs["OPENCODE2_VERSION"]; version != nil {
+					builtAgentVersion = *version
+				}
+				return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+			},
+		})
+		session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
+		ui := termiotest.NewTestMock(t)
+		decision, err := planImageStage(
+			context.Background(), docker.Get(), configpaths.Get(), session,
+			versionDecision{
+				buildVersion: "1.0.0", backgroundUpgrade: true,
+				backgroundVersion: "2.0.0", offeredVersion: "2.0.0",
+			},
+			options.RunOptions{Agent: "opencode2"}, &ui,
+		)
+		if err != nil {
+			t.Fatalf("planImageStage: %v", err)
+		}
+		if buildCalls != 1 || !decision.Materialized {
+			t.Errorf("decision = %+v (builds %d), want 1 materialized build", decision, buildCalls)
+		}
+		if decision.Plan.AgentVersion != "2.0.0" || decision.RunInfo.AgentVersion != "2.0.0" {
+			t.Errorf("plan/run agent version = (%q, %q), want accepted background target 2.0.0",
+				decision.Plan.AgentVersion, decision.RunInfo.AgentVersion)
+		}
+		if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "runner image rebuilt with a newer") {
+			t.Errorf("VerboseCalls = %v, want newer-version log", ui.VerboseCalls)
+		}
+	})
+
+	t.Run("build failure releases accepted upgrade claim", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := testVMKey()
+		seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
+		if err := state.WithHomeState(k, func(hs *state.HomeState, _ bool) (bool, error) {
+			hs.OfferedVersions = []string{"2.0.0"}
+			return true, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		buildErr := errors.New("build boom")
+		dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+			ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+				if ref == "docker.io/library/debian:trixie-slim" {
+					return client.ImageInspectResult{ID: "sha256:base"}, nil
+				}
+				return client.ImageInspectResult{}, errors.New("No such image")
+			},
+			ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+				return client.ImageBuildResult{}, buildErr
+			},
+		})
+		session := sessionIdentity{key: k, agent: opencodeResolved(t)}
+		ui := termiotest.NewTestMock(t)
+		_, err := planImageStage(
+			context.Background(), docker.Get(), configpaths.Get(), session,
+			versionDecision{buildVersion: "2.0.0", shallUpgrade: true, offeredVersion: "2.0.0"},
+			options.RunOptions{Agent: "opencode2"}, &ui,
+		)
+		if !errors.Is(err, buildErr) {
+			t.Fatalf("planImageStage error = %v, want %v", err, buildErr)
+		}
+		hs, readErr := state.ReadState(k)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if hs.Offered("2.0.0") {
+			t.Errorf("OfferedVersions = %v, want 2.0.0 released after plan-image build failure", hs.OfferedVersions)
+		}
+	})
+
+	t.Run("background target plan error releases claim", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := testVMKey()
+		seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
+		if err := state.WithHomeState(k, func(hs *state.HomeState, _ bool) (bool, error) {
+			hs.OfferedVersions = []string{"2.0.0"}
+			return true, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		planErr := errors.New("target plan boom")
+		withMockBuildVersionResolver(t, func(_ context.Context, _ agent.Agent, requested string) (string, error) {
+			if requested == "2.0.0" {
+				return "", planErr
+			}
+			return requested, nil
+		})
+		dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+			ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+				if ref == "docker.io/library/debian:trixie-slim" {
+					return client.ImageInspectResult{ID: "sha256:base"}, nil
+				}
+				return client.ImageInspectResult{}, errors.New("No such image")
+			},
+		})
+		session := sessionIdentity{key: k, agent: opencodeResolved(t)}
+		ui := termiotest.NewTestMock(t)
+		_, err := planImageStage(
+			context.Background(), docker.Get(), configpaths.Get(), session,
+			versionDecision{
+				buildVersion: "1.0.0", backgroundUpgrade: true,
+				backgroundVersion: "2.0.0", offeredVersion: "2.0.0",
+			},
+			options.RunOptions{Agent: "opencode2"}, &ui,
+		)
+		if !errors.Is(err, planErr) {
+			t.Fatalf("planImageStage error = %v, want %v", err, planErr)
+		}
+		hs, readErr := state.ReadState(k)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if hs.Offered("2.0.0") {
+			t.Errorf("OfferedVersions = %v, want 2.0.0 released after target plan failure", hs.OfferedVersions)
+		}
+	})
+}
+
+func TestAlignFreshHomeImageSameDigestDoesNotWrite(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "freshproj", Agent: "opencode2"}
+	if err := seedHomeState(k, state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"}); err != nil {
+		t.Fatal(err)
+	}
+	writes := 0
+	restore := state.OverrideStateWriteForTest(func(path string, data []byte) error {
+		writes++
+		return atomicwrite.WriteFile(path, data)
+	})
+	defer restore()
+	home := preparedHome{homeState: state.HomeState{ImageDigest: "sha256:same"}, freshState: true}
+	ui := termiotest.NewTestMock(t)
+	alignFreshHomeImage(k, "sha256:same", &home, &ui)
+	if writes != 0 {
+		t.Errorf("state writes = %d, want 0 when digest already matches", writes)
+	}
+}
+
+func TestMaterializeImageDecisionBuildPathAlignmentConditions(t *testing.T) {
+	cases := []struct {
+		name      string
+		skipVM    bool
+		fresh     bool
+		live      bool
+		wantAlign bool
+	}{
+		{name: "fresh vmless run aligns", fresh: true, wantAlign: true},
+		{name: "skipVM does not align", skipVM: true, fresh: true, wantAlign: false},
+		{name: "existing state does not align", fresh: false, wantAlign: false},
+		{name: "live handle does not align", fresh: true, live: true, wantAlign: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := testVMKey()
+			oldDigest := "sha256:old"
+			if err := seedHomeState(k, state.HomeState{
+				HomeVolume: "home-vol", ImageDigest: oldDigest, AgentVersion: "1.0.0",
+				AgentSource: state.AgentSourceTool,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			const newDigest = "sha256:0123456789abcdef000000000000000000000000000000000000000000000000"
+			built := false
+			dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+				ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+					if ref == "docker.io/library/debian:trixie-slim" {
+						return client.ImageInspectResult{ID: "sha256:base"}, nil
+					}
+					if !built {
+						return client.ImageInspectResult{}, errors.New("No such image")
+					}
+					return client.ImageInspectResult{
+						ID: newDigest,
+						Config: &dockerspec.DockerOCIImageConfig{
+							Env:    []string{"PATH=/usr/bin"},
+							Labels: map[string]string{"org.agents-sandbox.identity.agent-version": "2.0.0"},
+						},
+					}, nil
+				},
+				ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+					built = true
+					return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+				},
+			})
+			session := sessionIdentity{key: k, agent: opencodeResolved(t)}
+			plan, err := image.PlanImage(
+				context.Background(), docker.Get(), opencodeAgent(t), nil, k.Slug,
+				image.BuildOptions{AgentVersion: "2.0.0"}, &termiotest.Mock{},
+			)
+			if err != nil {
+				t.Fatalf("PlanImage: %v", err)
+			}
+			decision := imageDecision{
+				Plan:        plan,
+				RunInfo:     image.ImageInfo{Digest: oldDigest, Ref: "old-ref", AgentVersion: "1.0.0"},
+				Disposition: imageDispositionNow,
+			}
+			home := preparedHome{
+				homeState:  state.HomeState{HomeVolume: "home-vol", ImageDigest: oldDigest},
+				freshState: tc.fresh,
+			}
+			assessment := reconfigAssessment{}
+			if tc.live {
+				assessment.live.handle = &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusRunning}
+			}
+			ui := termiotest.NewTestMock(t)
+			err = materializeImageDecision(
+				context.Background(), docker.Get(), session,
+				versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0", offeredVersion: "2.0.0"},
+				&decision, assessment, &home, tc.skipVM, &ui,
+			)
+			if err != nil {
+				t.Fatalf("materializeImageDecision: %v", err)
+			}
+			if decision.RunInfo.Digest != newDigest {
+				t.Errorf("decision.RunInfo.Digest = %q, want built %q", decision.RunInfo.Digest, newDigest)
+			}
+			wantUse := "Using image '" + decision.RunInfo.Ref + "' (digest=" + newDigest + ")"
+			if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), wantUse) {
+				t.Errorf("VerboseCalls = %v, want %q", ui.VerboseCalls, wantUse)
+			}
+			hs, err := state.ReadState(k)
+			if err != nil {
+				t.Fatalf("ReadState: %v", err)
+			}
+			if hs.AgentVersion != "2.0.0" {
+				t.Errorf("AgentVersion = %q, want 2.0.0 persisted after build", hs.AgentVersion)
+			}
+			if tc.wantAlign && hs.ImageDigest != newDigest {
+				t.Errorf("ImageDigest = %q, want aligned %q", hs.ImageDigest, newDigest)
+			}
+			if !tc.wantAlign && hs.ImageDigest != oldDigest {
+				t.Errorf("ImageDigest = %q, want unchanged %q", hs.ImageDigest, oldDigest)
+			}
+		})
 	}
 }

@@ -1,9 +1,11 @@
 package state
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -39,28 +41,14 @@ func TestImageBuildLockSerializesSameKeyAndAllowsOtherKeys(t *testing.T) {
 	}
 	releaseOtherSlug()
 
-	admitted := make(chan error, 1)
-	go func() {
-		waiterRelease, acquireErr := AcquireImageBuildLock(k)
-		if acquireErr == nil {
-			waiterRelease()
+	if secondRelease, secondErr := AcquireImageBuildLock(
+		k,
+	); secondErr == nil ||
+		!strings.Contains(secondErr.Error(), "already held") {
+		if secondRelease != nil {
+			secondRelease()
 		}
-		admitted <- acquireErr
-	}()
-	select {
-	case err := <-admitted:
-		t.Fatalf("blocking acquire returned while the lock was held: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	release()
-	select {
-	case err := <-admitted:
-		if err != nil {
-			t.Fatalf("waiter acquire after release: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("release did not admit the waiting acquire")
+		t.Fatalf("same-process blocking acquire while held = %v, want already-held error", secondErr)
 	}
 }
 
@@ -120,5 +108,197 @@ func TestImageBuildLockUsesNeverDeletedLocksTree(t *testing.T) {
 	}
 	if !hostlock.IsContention(contentionErr) {
 		t.Fatalf("probe must fail because the lock is held, got: %v", contentionErr)
+	}
+}
+
+func TestImageBuildLockBlockingWaitsForFlock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := Key{Slug: "proj", Agent: "opencode"}
+	dir := ProjectVMLockDir(k)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := os.OpenFile(filepath.Join(dir, ImageBuildLockName), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hostlock.Exclusive(holder); err != nil {
+		_ = holder.Close()
+		t.Fatalf("hold raw flock: %v", err)
+	}
+
+	result := make(chan error, 1)
+	go func() {
+		release, _, lockErr := lockImageBuild(k, true)
+		if lockErr == nil {
+			release()
+		}
+		result <- lockErr
+	}()
+	select {
+	case err := <-result:
+		_ = holder.Close()
+		t.Fatalf("blocking acquire returned while the lock was held: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	_ = holder.Close()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("blocking acquire after release: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("release did not admit the waiting acquire")
+	}
+}
+
+func TestImageBuildLockFailurePaths(t *testing.T) {
+	t.Run("mkdir failure wraps error and reports not ok", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		wantErr := errors.New("mkdir boom")
+		orig := mkdirImageBuildLock
+		mkdirImageBuildLock = func(string, os.FileMode) error { return wantErr }
+		t.Cleanup(func() { mkdirImageBuildLock = orig })
+
+		release, ok, err := lockImageBuild(testKey(), false)
+		if !errors.Is(err, wantErr) || ok || release != nil {
+			t.Fatalf(
+				"lockImageBuild = (release set=%v, ok=%v, err=%v), want false, false, %v",
+				release != nil,
+				ok,
+				err,
+				wantErr,
+			)
+		}
+	})
+
+	t.Run("open failure releases blocking registry", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := testKey()
+		wantErr := errors.New("open boom")
+		orig := openImageBuildLock
+		openImageBuildLock = func(string, int, os.FileMode) (*os.File, error) { return nil, wantErr }
+		t.Cleanup(func() { openImageBuildLock = orig })
+
+		release, ok, err := lockImageBuild(k, true)
+		if !errors.Is(err, wantErr) || ok || release != nil {
+			t.Fatalf(
+				"lockImageBuild = (release set=%v, ok=%v, err=%v), want false, false, %v",
+				release != nil,
+				ok,
+				err,
+				wantErr,
+			)
+		}
+		path := filepath.Join(ProjectVMLockDir(k), ImageBuildLockName)
+		if holdErr := holdLockPath(path); holdErr != nil {
+			t.Fatalf("open failure leaked registry entry: %v", holdErr)
+		}
+		releaseLockPath(path)
+	})
+
+	t.Run("blocking flock failure releases registry", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := testKey()
+		wantErr := errors.New("flock boom")
+		orig := flockImageBuildLock
+		flockImageBuildLock = func(*os.File, bool) error { return wantErr }
+		t.Cleanup(func() { flockImageBuildLock = orig })
+
+		release, ok, err := lockImageBuild(k, true)
+		if !errors.Is(err, wantErr) || ok || release != nil {
+			t.Fatalf(
+				"lockImageBuild = (release set=%v, ok=%v, err=%v), want false, false, %v",
+				release != nil,
+				ok,
+				err,
+				wantErr,
+			)
+		}
+		path := filepath.Join(ProjectVMLockDir(k), ImageBuildLockName)
+		if holdErr := holdLockPath(path); holdErr != nil {
+			t.Fatalf("flock failure leaked registry entry: %v", holdErr)
+		}
+		releaseLockPath(path)
+	})
+
+	t.Run("blocking contention still wraps as error", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := testKey()
+		contention := syscall.EWOULDBLOCK
+		orig := flockImageBuildLock
+		flockImageBuildLock = func(*os.File, bool) error { return contention }
+		t.Cleanup(func() { flockImageBuildLock = orig })
+
+		release, ok, err := lockImageBuild(k, true)
+		if !errors.Is(err, contention) || ok || release != nil {
+			t.Fatalf("blocking contention = (release set=%v, ok=%v, err=%v), want false, false, wrapped contention",
+				release != nil, ok, err)
+		}
+	})
+
+	t.Run("non-blocking contention is not an error", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := testKey()
+		orig := flockImageBuildLock
+		flockImageBuildLock = func(*os.File, bool) error { return syscall.EWOULDBLOCK }
+		t.Cleanup(func() { flockImageBuildLock = orig })
+
+		release, ok, err := lockImageBuild(k, false)
+		if err != nil || ok || release != nil {
+			t.Fatalf(
+				"non-blocking contention = (release set=%v, ok=%v, err=%v), want nil, false, nil",
+				release != nil,
+				ok,
+				err,
+			)
+		}
+	})
+
+	t.Run("non-blocking flock error wraps", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := testKey()
+		wantErr := errors.New("flock boom")
+		orig := flockImageBuildLock
+		flockImageBuildLock = func(*os.File, bool) error { return wantErr }
+		t.Cleanup(func() { flockImageBuildLock = orig })
+
+		release, ok, err := lockImageBuild(k, false)
+		if !errors.Is(err, wantErr) || ok || release != nil {
+			t.Fatalf(
+				"non-blocking flock error = (release set=%v, ok=%v, err=%v), want false, false, %v",
+				release != nil,
+				ok,
+				err,
+				wantErr,
+			)
+		}
+	})
+}
+
+func TestImageBuildLockUsesPrivateModes(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	var dirMode, fileMode os.FileMode
+	origMkdir, origOpen := mkdirImageBuildLock, openImageBuildLock
+	mkdirImageBuildLock = func(dir string, mode os.FileMode) error {
+		dirMode = mode
+		return os.MkdirAll(dir, mode)
+	}
+	openImageBuildLock = func(path string, flag int, mode os.FileMode) (*os.File, error) {
+		fileMode = mode
+		return os.OpenFile(path, flag, mode)
+	}
+	t.Cleanup(func() { mkdirImageBuildLock, openImageBuildLock = origMkdir, origOpen })
+
+	release, _, err := lockImageBuild(testKey(), false)
+	if err != nil {
+		t.Fatalf("lockImageBuild: %v", err)
+	}
+	release()
+	if dirMode != 0o700 {
+		t.Errorf("lock dir mode = %o, want 700", dirMode)
+	}
+	if fileMode != 0o600 {
+		t.Errorf("lock file mode = %o, want 600", fileMode)
 	}
 }

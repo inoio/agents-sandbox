@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 )
 
@@ -69,5 +70,38 @@ func TestRemoveOfferedVersionMissingStateIsNoop(t *testing.T) {
 	}
 	if _, err := ReadState(k); !errors.Is(err, ErrStateNotFound) {
 		t.Fatalf("ReadState error = %v, want ErrStateNotFound (no state created)", err)
+	}
+}
+
+func TestRemoveOfferedVersionNoWriteForEmptyOrMissingVersion(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := Key{Slug: "proj", Agent: "opencode2"}
+	if err := writeState(k, HomeState{
+		HomeVolume:      "vol",
+		OfferedVersions: []string{"", "1.0.0"},
+	}); err != nil {
+		t.Fatalf("writeState: %v", err)
+	}
+	writes := 0
+	restore := OverrideStateWriteForTest(func(path string, data []byte) error {
+		writes++
+		return atomicwrite.WriteFile(path, data)
+	})
+	defer restore()
+
+	for _, version := range []string{"", "9.9.9"} {
+		if err := RemoveOfferedVersion(k, version); err != nil {
+			t.Fatalf("RemoveOfferedVersion(%q): %v", version, err)
+		}
+	}
+	if writes != 0 {
+		t.Errorf("state writes = %d, want 0 for empty or missing versions", writes)
+	}
+	hs, err := ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !reflect.DeepEqual(hs.OfferedVersions, []string{"", "1.0.0"}) {
+		t.Errorf("OfferedVersions = %v, want empty and 1.0.0 preserved", hs.OfferedVersions)
 	}
 }

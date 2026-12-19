@@ -14,11 +14,8 @@ import (
 	"github.com/spf13/cobra"
 	msb "github.com/superradcompany/microsandbox/sdk/go"
 
-	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/maintenance"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
-	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
-	"github.com/inoio/agents-sandbox/internal/sandbox/doctor/doctortest"
 	sandboxmsb "github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -133,14 +130,10 @@ func setupRunMocksWithUI(
 ) *cobra.Command {
 	t.Helper()
 	mock.CreatedSandbox = sandboxToReturn
-	configpathstest.WithMockConfigPaths(t)
-	withMockAgentVersion(t, "0.0.0-test")
+	root := setupCommandFixturesWithUI(t, ui, args...)
 	msbtest.WithMsbMock(t, mock.SetGetSandboxErr(
 		&msb.Error{Kind: msb.ErrSandboxNotFound, Message: "not found"},
 	))
-	dockertest.WithNoopDockerMock(t)
-	doctortest.MockedCheckAll(t, true)
-	doctortest.MockedCheckDocker(t, true)
 	origSeams := runSeams
 	runSeams.DaemonHealth = func(ctx context.Context, sb sandboxmsb.Sandbox, command string) (string, int, error) {
 		_ = ctx
@@ -149,8 +142,6 @@ func setupRunMocksWithUI(
 		return `{"healthy":true,"version":"0.0.0-test"}`, 0, nil
 	}
 	t.Cleanup(func() { runSeams = origSeams })
-	root := buildRootCmd(ui)
-	root.SetArgs(args)
 	return root
 }
 

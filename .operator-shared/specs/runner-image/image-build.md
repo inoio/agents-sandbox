@@ -133,7 +133,8 @@ deferred. The decision uses `image.rebuild` (`now`, `background`, `ask`; empty m
 - **`ask`** (the default) shows one interactive dialog naming `plan.Reasons` with the choices rebuild now, reconnect
   now and rebuild in background, or reconnect now and skip this rebuild. Choices 1/2 may remember `now`/`background`
   in the user config layer through `WriteSetting`/`resourceproposal.PersistSetting` (refusing a project config or an
-  overriding environment variable); skip offers no remember.
+  overriding environment variable); skip offers no remember, and a background answer that falls back to `now` because
+  registration is unavailable is not offered for remembering as `background`.
 
 A background job records a keyed pending-image marker (`state.PendingImage`, a sidecar under `KeyDir`, not a
 `HomeState` field) as `building` before the build, `built` with digest/ref after the Docker build, and `loaded` after

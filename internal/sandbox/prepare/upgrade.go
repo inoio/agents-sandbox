@@ -168,7 +168,8 @@ func resolveBuildVersion(
 		// No recorded baseline and no existing image to recover one from (e.g.,
 		// first run): resolve latest at build time rather than prompting against
 		// an unknown version.
-		return buildVersionResultFor("", ""), nil
+		// gomutants:disable-next-line RETURN_ZERO reason="buildVersionResult{} is already the zero value"
+		return buildVersionResult{}, nil
 	}
 	// Accepting an upgrade would rebuild the image --no-rebuild keeps.
 	if opts.NoRebuild {
@@ -184,8 +185,10 @@ func resolveBuildVersion(
 		upgradeBackgroundAvailable(ctx, client, dclient, k, skipVM, opts, ui)
 	choice, promptErr := promptUpgrade(ui, a.Profile, current, latest, allowBackground)
 	if promptErr != nil {
-		return buildVersionResultFor("", ""), promptErr
+		// gomutants:disable-next-line RETURN_ZERO reason="buildVersionResult{} is already the zero value"
+		return buildVersionResult{}, promptErr
 	}
+	//nolint:exhaustive // upgradeQuit exits with errUpgradeQuit before this switch; upgradeKeep uses the fall-through result
 	switch choice {
 	case upgradeNow:
 		return buildVersionResult{
@@ -203,10 +206,6 @@ func resolveBuildVersion(
 			backgroundVersion: latest,
 			offeredVersion:    latest,
 		}, nil
-	case upgradeKeep:
-		return buildVersionResultFor(current, latest), nil
-	case upgradeQuit:
-		return buildVersionResultFor("", ""), errUpgradeQuit
 	}
 	return buildVersionResultFor(current, latest), nil
 }
@@ -230,12 +229,12 @@ func upgradeBackgroundAvailable(
 	if !runnerImagePresent(ctx, dclient, k.Slug, k.Agent) {
 		return false
 	}
-	handle, found, err := vm.FindProjectVM(ctx, client, k)
+	handle, _, err := vm.FindProjectVM(ctx, client, k)
 	if err != nil {
 		ui.Verbosef("project VM lookup for background upgrade eligibility failed: %v (continuing)", err)
 		return false
 	}
-	return found && handle != nil && handle.Status() == msb.SandboxStatusRunning
+	return handle != nil && handle.Status() == msb.SandboxStatusRunning
 }
 
 // reconcileStaleBackgroundUpgradeMarker releases the offered claim left by a
@@ -278,9 +277,6 @@ type warningLogger interface {
 // failed or cancelled background upgrade is offered again. It never depends on
 // the caller's context, which may already be cancelled.
 func releaseOfferedVersion(k state.Key, version string, logger warningLogger) {
-	if version == "" {
-		return
-	}
 	if err := state.RemoveOfferedVersion(k, version); err != nil {
 		logger.Warnf("could not release offered upgrade version %s: %v (continuing)", version, err)
 	}
@@ -342,6 +338,7 @@ func promptUpgrade(
 	}
 	switch choice {
 	case "r":
+		// gomutants:disable-next-line RETURN_ZERO reason="upgradeNow is upgradeChoice's zero value, so a fresh zero value is identical"
 		return upgradeNow, nil
 	case "b":
 		if allowBackground {

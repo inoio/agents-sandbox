@@ -317,9 +317,7 @@ func PrepareSandbox(
 		}},
 	}
 	if err := lifecycle.Run(opts.Trace, stages); err != nil {
-		if decision.backgroundUpgradeRegistered {
-			releaseAbortedBackgroundUpgrade(session.key, version.backgroundVersion, ui)
-		}
+		releaseFailedBackgroundUpgrade(session.key, version, decision.backgroundUpgradeRegistered, ui)
 		return nil, err
 	}
 
@@ -329,6 +327,19 @@ func PrepareSandbox(
 	prepared := newSession(sb, session, sandboxTarget, imageDigest, opts, plan, boot)
 	prepared.provisioningGeneration = generation
 	return prepared, nil
+}
+
+// releaseFailedBackgroundUpgrade releases the offered claim of a background
+// upgrade whose prepare failed, clearing its pending marker when the background
+// task had already been registered but never started.
+func releaseFailedBackgroundUpgrade(
+	k state.Key, version versionDecision, registered bool, ui termio.Logger,
+) {
+	if registered {
+		releaseAbortedBackgroundUpgrade(k, version.backgroundVersion, ui)
+		return
+	}
+	releaseOfferedVersion(k, version.backgroundVersion, ui)
 }
 
 // connectedImageDigest returns the runner-image digest the VM this session
@@ -574,11 +585,17 @@ func planImageStage(
 	ui termio.UI,
 ) (imageDecision, error) {
 	image.WarnIgnoredProjectConfig(paths, ui)
+	fail := func(err error) (imageDecision, error) {
+		if version.shallUpgrade || version.backgroundUpgrade {
+			releaseOfferedVersion(session.key, version.offeredVersion, ui)
+		}
+		return imageDecision{}, fmt.Errorf("ensuring image failed: %w", err)
+	}
 	plan, err := planRunnerImage(
 		ctx, dclient, paths, session, opts, version.buildVersion, version.userProvided, ui,
 	)
 	if err != nil {
-		return imageDecision{}, fmt.Errorf("ensuring image failed: %w", err)
+		return fail(err)
 	}
 	decision := imageDecision{
 		Plan:                        plan,
@@ -597,13 +614,13 @@ func planImageStage(
 			ctx, dclient, paths, session, opts, version.backgroundVersion, version.userProvided, ui,
 		)
 		if err != nil {
-			return imageDecision{}, fmt.Errorf("ensuring image failed: %w", err)
+			return fail(err)
 		}
 		decision.Plan = plan
 	}
 	info, err := image.BuildImage(ctx, dclient, plan, ui)
 	if err != nil {
-		return imageDecision{}, fmt.Errorf("ensuring image failed: %w", err)
+		return fail(err)
 	}
 	decision.RunInfo = info
 	decision.Materialized = true
@@ -631,6 +648,13 @@ func materializeImageDecision(
 ) error {
 	if decision.Disposition != imageDispositionNow ||
 		decision.Materialized || !decision.Plan.NeedsBuild {
+		if decision.Disposition == imageDispositionNow && !decision.Materialized &&
+			version.backgroundUpgrade {
+			persistAgentVersion(session.key, decision.RunInfo.AgentVersion, ui)
+			if !skipVM && home.freshState && assessment.live.handle == nil {
+				alignFreshHomeImage(session.key, decision.RunInfo.Digest, home, ui)
+			}
+		}
 		ui.Verbosef("Using image '%s' (digest=%s)", decision.RunInfo.Ref, decision.RunInfo.Digest)
 		return nil
 	}
@@ -645,7 +669,6 @@ func materializeImageDecision(
 		ui.Verbosef("runner image rebuilt with a newer %s version", session.agent.Profile.Name())
 	}
 	decision.RunInfo = info
-	persistOfferedVersion(session.key, version.offeredVersion, ui)
 	persistAgentVersion(session.key, info.AgentVersion, ui)
 	if !skipVM && home.freshState && assessment.live.handle == nil {
 		alignFreshHomeImage(session.key, info.Digest, home, ui)
@@ -927,9 +950,8 @@ func resolveImageDispositionStage(
 			ctx, paths, dclient, session, version, decision, assessment, home, skipVM, ui,
 		)
 	}
-	eligible := decision.Plan.HasCurrent &&
-		imageDeferralEligible(assessment, decision.RunInfo, home, skipVM)
-	disposition, err := resolveImageDisposition(imageDispositionRequest{
+	eligible := imageDeferralEligible(assessment, decision.RunInfo, home, skipVM)
+	chosen, remember, err := resolveImageDisposition(imageDispositionRequest{
 		Plan:     decision.Plan,
 		Opts:     assessment.opts,
 		Key:      session.key,
@@ -941,10 +963,7 @@ func resolveImageDispositionStage(
 	if err != nil {
 		return reconfigAssessment{}, err
 	}
-	if disposition == imageDispositionBackground &&
-		!imageDeferralEligible(assessment, decision.RunInfo, home, skipVM) {
-		disposition = imageDispositionNow
-	}
+	disposition := chosen
 	if disposition == imageDispositionBackground {
 		job := image.BackgroundJob{
 			Key:          session.key,
@@ -957,6 +976,9 @@ func resolveImageDispositionStage(
 		} else {
 			ui.Verbosef("runner image '%s' rebuild deferred to background", decision.Plan.Tag)
 		}
+	}
+	if remember && disposition == chosen {
+		offerRememberImageRebuild(ui, paths, assessment.opts, session.key, disposition)
 	}
 	decision.Disposition = disposition
 	return assessment, nil
@@ -993,8 +1015,7 @@ func resolveBackgroundUpgradeDisposition(
 	if err != nil {
 		return fmt.Errorf("ensuring image failed: %w", err)
 	}
-	eligible := !assessment.opts.Rebuild &&
-		imageDeferralEligible(assessment, decision.RunInfo, home, skipVM)
+	eligible := imageDeferralEligible(assessment, decision.RunInfo, home, skipVM)
 	if eligible {
 		job := image.BackgroundJob{
 			Key:          session.key,
@@ -1018,8 +1039,7 @@ func resolveBackgroundUpgradeDisposition(
 		}
 	}
 	decision.Plan = upgradePlan
-	decision.Disposition = imageDispositionNow
-	if !upgradePlan.NeedsBuild && upgradePlan.HasCurrent {
+	if !upgradePlan.NeedsBuild {
 		decision.RunInfo = upgradePlan.Current
 	}
 	return nil
@@ -1090,11 +1110,13 @@ func planReconfigForRun(
 		ctx, paths, session, imageInfo, home, assessment, skipVM, ui,
 	)
 	if err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="every caller discards the options when the error is non-nil, so zeroing opts is unobservable"
 		return reconfigPlan{}, opts, err
 	}
 	opts.Recreate = plan.decision.Recreate
 	serveHostPort, err := resolveServeHostPort(opts, plan.decision.ServeHostPort)
 	if err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="every caller discards the options when the error is non-nil, so zeroing opts is unobservable"
 		return reconfigPlan{}, opts, err
 	}
 	opts.ServeHostPort = serveHostPort
