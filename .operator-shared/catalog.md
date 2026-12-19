@@ -223,6 +223,9 @@
 - `plans/2026-12-18-learn-applier-refactor.md`
   - Description: Plan for #1226: plan each finding once under the slug lock, typed writes, authorization out of `readback`, an `analyser` split, and learn-mode docs cut to the contract.
   - Read If: Executing or resuming #1226; changing how the applier plans, locks, or prompts for a finding, the shape of `analyser.Write`, or the `readback`/`analyser` package seams.
+- `plans/2026-12-19-go-guest-helper.md`
+  - Description: Design spec for #263's Go guest helper: image stage, CLI, exit codes, HTTP/SSE migration, Phase 3 verbs.
+  - Read If: #263 or `agents-sandbox-guest`: Dockerfile stage, `http`/`sse` verbs, `guesthelper` client, `StdinBytes` seam, typed HTTP requests, `open`/`chmod`/`chown`/`docker-ps`.
 
 ### `research/` - Findings on external tools and services
 
