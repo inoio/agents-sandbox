@@ -35,6 +35,15 @@ const unreadableVMConfigChangeLabel = "unreadable VM config"
 type reconfigDecision struct {
 	Recreate bool
 	Restart  bool
+	// ModifyEnv reports whether only environment variables changed and can be
+	// applied live, restarting the agent daemon when one runs.
+	ModifyEnv bool
+	// ModifyMounts reports whether only extra host bind mounts changed and can
+	// be applied live with a stop/start of the existing VM.
+	ModifyMounts bool
+	// FallbackRecreate allows a failed live modify to fall back to recreating
+	// the VM instead of deferring the change.
+	FallbackRecreate bool
 	// PortsChanged reports whether the requested user ports differ from the
 	// bindings the existing VM carries. When the VM is kept despite a ports
 	// change, the change is deferred to the next recreate.
@@ -249,6 +258,9 @@ func resolveReconfigDecision(
 	decision := reconfigDecision{
 		Recreate:          actions.Recreate,
 		Restart:           actions.Restart,
+		ModifyEnv:         actions.ModifyEnv,
+		ModifyMounts:      actions.ModifyMounts,
+		FallbackRecreate:  actions.FallbackRecreate,
 		PortsChanged:      portsChanged,
 		ServePortDeferred: servePortDeferred,
 		ServeHostPort:     serveHostPort,

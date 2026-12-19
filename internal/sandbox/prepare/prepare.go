@@ -306,7 +306,7 @@ func PrepareSandbox(
 				return violation
 			}
 			var err error
-			sb, boot, err = ensureVMStage(ctx, session, imageInfo, home, plan, skipVM, opts, ui)
+			sb, boot, err = ensureVMStage(ctx, session, imageInfo, home, &plan, skipVM, opts, ui)
 			return err
 		}},
 		{ID: lifecycle.SetupSandbox, Run: func() error {
@@ -736,7 +736,7 @@ func ensureVMStage(
 	session sessionIdentity,
 	imageInfo image.ImageInfo,
 	home preparedHome,
-	plan reconfigPlan,
+	plan *reconfigPlan,
 	skipVM bool,
 	opts options.RunOptions,
 	ui termio.UI,
@@ -744,19 +744,27 @@ func ensureVMStage(
 	// The plan's limits include raises accepted while planning.
 	opts = plan.limits.applyTo(opts)
 	sb, boot, err := vm.EnsureProjectVM(ctx, vm.ProjectVMCreation{
-		Client:       home.client,
-		DockerClient: home.dclient,
-		Options:      opts,
-		Image:        imageInfo,
-		HomeVolume:   plan.homeVolume,
-		RepoPath:     session.identity.BindRoot,
-		Key:          session.key,
-		Existing:     plan.existingVM,
-		RepoSlug:     session.identity.RepoSlug,
-		SkipVM:       skipVM,
-		Env:          home.env,
-		UI:           ui,
-		Seams:        opts.Seams,
+		Client:           home.client,
+		DockerClient:     home.dclient,
+		Options:          opts,
+		Image:            imageInfo,
+		HomeVolume:       plan.homeVolume,
+		RepoPath:         session.identity.BindRoot,
+		Key:              session.key,
+		Existing:         plan.existingVM,
+		RepoSlug:         session.identity.RepoSlug,
+		SkipVM:           skipVM,
+		Env:              home.env,
+		UI:               ui,
+		Seams:            opts.Seams,
+		LiveModify:       liveModifyKind(plan.decision),
+		FallbackRecreate: plan.decision.FallbackRecreate,
+		WriteLiveFingerprint: func(kind vm.LiveModifyKind) error {
+			return writeLiveFingerprint(session.key, home.fingerprints, kind)
+		},
+		OnLiveModifyDeferred: func() {
+			plan.decision.Restart = false
+		},
 	})
 	if err != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="EnsureProjectVM returns vm.VMBootConnected (the vm.VMBoot zero value, the first iota constant) on every error path, so a RETURN_ZERO replacement of boot is the identical constant"
@@ -766,6 +774,38 @@ func ensureVMStage(
 		persistConfigHashes(session.key, home.fingerprints, ui)
 	}
 	return sb, boot, nil
+}
+
+// liveModifyKind maps the resolved decision's live modify actions to the VM
+// lifecycle request. ResolveReconfig leaves the actions mutually exclusive.
+func liveModifyKind(decision reconfigDecision) vm.LiveModifyKind {
+	switch {
+	case decision.ModifyEnv:
+		return vm.LiveModifyEnv
+	case decision.ModifyMounts:
+		return vm.LiveModifyMounts
+	default:
+		return vm.LiveModifyNone
+	}
+}
+
+// writeLiveFingerprint records only the fingerprint of the applied live
+// modification, leaving the other fingerprints unchanged.
+func writeLiveFingerprint(
+	k state.Key,
+	fingerprints state.Fingerprints,
+	kind vm.LiveModifyKind,
+) error {
+	switch kind {
+	case vm.LiveModifyEnv:
+		return persistEnvState(k, fingerprints.Env)
+	case vm.LiveModifyMounts:
+		return persistMountState(k, fingerprints.Mount)
+	case vm.LiveModifyNone:
+		return nil
+	default:
+		return fmt.Errorf("unknown live modification kind %d", kind)
+	}
 }
 
 // setupSandboxStage is the setup-sandbox stage: it provisions the VM and

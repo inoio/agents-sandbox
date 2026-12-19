@@ -259,7 +259,7 @@ func TestPlanAndEnsureVMLookUpProjectVMOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("planReconfigStage: %v", err)
 	}
-	sb, boot, err := ensureVMStage(context.Background(), session, image.ImageInfo{}, home, plan, false, opts, &ui)
+	sb, boot, err := ensureVMStage(context.Background(), session, image.ImageInfo{}, home, &plan, false, opts, &ui)
 	if err != nil {
 		t.Fatalf("ensureVMStage: %v", err)
 	}
@@ -290,12 +290,13 @@ func TestEnsureVMStageAppliesThePlannedMemory(t *testing.T) {
 	}}
 	msbtest.WithMsbMock(t, client)
 
+	plan := reconfigPlan{existingVM: handle, homeVolume: "vol", limits: plannedLimits{memory: "8G"}}
 	_, _, err := ensureVMStage(
 		context.Background(),
 		sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)},
 		image.ImageInfo{},
 		preparedHome{client: client, homeVolume: "vol"},
-		reconfigPlan{existingVM: handle, homeVolume: "vol", limits: plannedLimits{memory: "8G"}},
+		&plan,
 		false,
 		options.RunOptions{Agent: "opencode2", Memory: "4G"},
 		&ui,
@@ -336,12 +337,13 @@ func TestEnsureVMStageFailureSkipsFingerprints(t *testing.T) {
 	k := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode2"}
 	ui := termiotest.NewTestMock(t)
 
+	plan := reconfigPlan{homeVolume: "home-vol"}
 	sb, _, err := ensureVMStage(
 		context.Background(),
 		sessionIdentity{key: k},
 		image.ImageInfo{},
 		preparedHome{client: &msbtest.MockMsbClient{}},
-		reconfigPlan{homeVolume: "home-vol"},
+		&plan,
 		false,
 		options.RunOptions{Seams: seams},
 		&ui,
@@ -354,6 +356,272 @@ func TestEnsureVMStageFailureSkipsFingerprints(t *testing.T) {
 	}
 	if statePresent(t, k) {
 		t.Error("a failed ensure-vm persisted state")
+	}
+}
+
+// TestEnsureVMStageLiveEnvModifyWritesOnlyEnvFingerprint pins the live env
+// wiring: ensure-vm asks the VM lifecycle for a live env modify with recreate
+// fallback and a writer that persists only the env fingerprint.
+func TestEnsureVMStageLiveEnvModifyWritesOnlyEnvFingerprint(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	seeded := state.HomeState{
+		HomeVolume:   "vol",
+		ImageDigest:  "sha256:existing",
+		EnvState:     state.EnvState{Hash: "old-env", Entries: []string{"OLD"}},
+		SecretState:  state.SecretState{Hash: "secret", Entries: []string{"PASS"}},
+		NetworkState: state.NetworkState{Hash: "network", Entries: []string{"none"}},
+		MountState:   state.MountState{Hash: "mount", Entries: []string{"/old ← /host/old"}},
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	desiredEnv := map[string]string{"HOST": "new", "ADDED": "new"}
+	wantedEnvState := state.BuildEnvState(desiredEnv)
+	wantSB := &msbtest.MockSandbox{Name_: vm.ProjectVMName(k)}
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(k),
+		ID_:       "vm-running",
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: wantSB,
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:   vm.ProjectVMName(k),
+		ID_:     "vm-running",
+		Status_: msb.SandboxStatusRunning,
+		Env:     map[string]string{"HOST": "old", "GONE": "x"},
+	}
+	post := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(k),
+		ID_:       "vm-running",
+		Status_:   msb.SandboxStatusRunning,
+		Env:       desiredEnv,
+		ConnectSb: wantSB,
+	}
+	handles := []msb.SandboxHandle{pre, post}
+	client := &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+		if len(handles) == 0 {
+			t.Fatal("unexpected extra project VM lookup")
+		}
+		handle := handles[0]
+		handles = handles[1:]
+		return handle, nil
+	}}
+	ui := termiotest.NewTestMock(t)
+	plan := reconfigPlan{
+		existingVM: existing,
+		homeVolume: "vol",
+		decision: reconfigDecision{
+			ModifyEnv:        true,
+			Restart:          true,
+			FallbackRecreate: true,
+		},
+	}
+	home := preparedHome{
+		client: client,
+		env:    envsecret.EnvSecrets{Vars: desiredEnv},
+		fingerprints: state.Fingerprints{
+			Env:    wantedEnvState,
+			Secret: state.SecretState{Hash: "must-not-write"},
+			Mount:  state.MountState{Hash: "must-not-write"},
+		},
+	}
+
+	sb, boot, err := ensureVMStage(
+		context.Background(),
+		sessionIdentity{key: k, agent: opencodeResolved(t)},
+		image.ImageInfo{},
+		home,
+		&plan,
+		false,
+		options.RunOptions{Agent: "opencode2"},
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("ensureVMStage: %v", err)
+	}
+	if sb != wantSB || boot != vm.VMBootConnected {
+		t.Errorf("ensureVMStage = (%v, %v), want the modified VM connected", sb, boot)
+	}
+	if len(pre.ModifiedOptions) != 1 {
+		t.Fatalf("Modify calls = %+v, want one live env modify", pre.ModifiedOptions)
+	}
+	if pre.ModifiedOptions[0].Policy != msb.ModificationPolicyNoRestart {
+		t.Errorf("Modify policy = %q, want %q", pre.ModifiedOptions[0].Policy, msb.ModificationPolicyNoRestart)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	want := seeded
+	want.EnvState = wantedEnvState
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("state = %+v, want only EnvState updated to %+v", *got, want)
+	}
+	if !plan.decision.Restart {
+		t.Error("Restart cleared on a successful live env modify")
+	}
+}
+
+// TestEnsureVMStageLiveEnvModifyDeferredClearsRestart pins the deferred path:
+// when a live env modify fails without recreate fallback, ensure-vm clears the
+// pending daemon restart and leaves the persisted fingerprints untouched.
+func TestEnsureVMStageLiveEnvModifyDeferredClearsRestart(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	seeded := state.HomeState{
+		HomeVolume:  "vol",
+		ImageDigest: "sha256:existing",
+		EnvState:    state.EnvState{Hash: "old-env", Entries: []string{"OLD"}},
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	wantSB := &msbtest.MockSandbox{Name_: vm.ProjectVMName(k)}
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(k),
+		ID_:       "vm-deferred",
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: wantSB,
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(k),
+		ID_:       "vm-deferred",
+		Status_:   msb.SandboxStatusRunning,
+		Env:       map[string]string{"HOST": "old"},
+		ModifyErr: errors.New("modify failed"),
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+		return pre, nil
+	}}
+	ui := termiotest.NewTestMock(t)
+	plan := reconfigPlan{
+		existingVM: existing,
+		homeVolume: "vol",
+		decision: reconfigDecision{
+			ModifyEnv: true,
+			Restart:   true,
+		},
+	}
+	home := preparedHome{
+		client:       client,
+		env:          envsecret.EnvSecrets{Vars: map[string]string{"HOST": "new"}},
+		fingerprints: state.Fingerprints{Env: state.BuildEnvState(map[string]string{"HOST": "new"})},
+	}
+
+	sb, boot, err := ensureVMStage(
+		context.Background(),
+		sessionIdentity{key: k, agent: opencodeResolved(t)},
+		image.ImageInfo{},
+		home,
+		&plan,
+		false,
+		options.RunOptions{Agent: "opencode2"},
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("ensureVMStage: %v", err)
+	}
+	if sb != wantSB || boot != vm.VMBootConnected {
+		t.Errorf("ensureVMStage = (%v, %v), want the current VM connected", sb, boot)
+	}
+	if plan.decision.Restart {
+		t.Error("Restart = true after a deferred live env modify; want cleared")
+	}
+	if !strings.Contains(joinStrings(ui.WarnCalls), "deferring the change") {
+		t.Errorf("warnings = %v, want the live modify deferral warning", ui.WarnCalls)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !reflect.DeepEqual(*got, seeded) {
+		t.Errorf("state = %+v, want %+v untouched after a failed live modify", *got, seeded)
+	}
+}
+
+// TestLiveModifyKindMapping pins the decision-to-request mapping the ensure-vm
+// stage passes to the VM lifecycle.
+func TestLiveModifyKindMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		decision reconfigDecision
+		want     vm.LiveModifyKind
+	}{
+		{name: "env", decision: reconfigDecision{ModifyEnv: true}, want: vm.LiveModifyEnv},
+		{name: "mounts", decision: reconfigDecision{ModifyMounts: true}, want: vm.LiveModifyMounts},
+		{name: "none", decision: reconfigDecision{}, want: vm.LiveModifyNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := liveModifyKind(tc.decision); got != tc.want {
+				t.Errorf("liveModifyKind = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestWriteLiveFingerprintPersistsOnlyTheAppliedKind pins that the selected
+// writer updates only the applied kind and ignores the other desired
+// fingerprints.
+func TestWriteLiveFingerprintPersistsOnlyTheAppliedKind(t *testing.T) {
+	seeded := state.HomeState{
+		HomeVolume:  "vol",
+		ImageDigest: "sha256:existing",
+		EnvState:    state.EnvState{Hash: "seed-env", Entries: []string{"SEED"}},
+		MountState:  state.MountState{Hash: "seed-mount", Entries: []string{"/seed ← /host/seed"}},
+	}
+	newEnv := state.EnvState{Hash: "new-env", Entries: []string{"FOO"}}
+	newMount := state.MountState{Hash: "new-mount", Entries: []string{"/host ← /"}}
+	for _, tc := range []struct {
+		name         string
+		kind         vm.LiveModifyKind
+		fingerprints state.Fingerprints
+		wantEnv      state.EnvState
+		wantMount    state.MountState
+	}{
+		{
+			name: "env",
+			kind: vm.LiveModifyEnv,
+			fingerprints: state.Fingerprints{
+				Env:   newEnv,
+				Mount: state.MountState{Hash: "must-not-write"},
+			},
+			wantEnv:   newEnv,
+			wantMount: seeded.MountState,
+		},
+		{
+			name: "mounts",
+			kind: vm.LiveModifyMounts,
+			fingerprints: state.Fingerprints{
+				Env:   state.EnvState{Hash: "must-not-write"},
+				Mount: newMount,
+			},
+			wantEnv:   seeded.EnvState,
+			wantMount: newMount,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "livewrite-" + tc.name, Agent: "opencode2"}
+			if err := seedHomeState(k, seeded); err != nil {
+				t.Fatalf("seedHomeState: %v", err)
+			}
+
+			if err := writeLiveFingerprint(k, tc.fingerprints, tc.kind); err != nil {
+				t.Fatalf("writeLiveFingerprint: %v", err)
+			}
+
+			got, err := state.ReadState(k)
+			if err != nil {
+				t.Fatalf("ReadState: %v", err)
+			}
+			want := seeded
+			want.EnvState = tc.wantEnv
+			want.MountState = tc.wantMount
+			if !reflect.DeepEqual(*got, want) {
+				t.Errorf("state = %+v, want %+v", *got, want)
+			}
+		})
 	}
 }
 
