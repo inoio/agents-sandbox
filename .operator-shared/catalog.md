@@ -223,6 +223,12 @@
 - `plans/2026-12-18-learn-applier-refactor.md`
   - Description: Plan for #1226: plan each finding once under the slug lock, typed writes, authorization out of `readback`, an `analyser` split, and learn-mode docs cut to the contract.
   - Read If: Executing or resuming #1226; changing how the applier plans, locks, or prompts for a finding, the shape of `analyser.Write`, or the `readback`/`analyser` package seams.
+- `plans/2026-12-19-hook-phases-design.md`
+  - Description: #147 hook phases/detached/order design.
+  - Read If: #147; `hook: startup|docker|ready`, `detached`, `order`.
+- `plans/2026-12-19-hook-phases-plan.md`
+  - Description: #147 hook phases/detached/order plan.
+  - Read If: Executing #147; `homeconfig`, `SetUpSandbox`, `StdinNull`.
 
 ### `research/` - Findings on external tools and services
 
