@@ -16,11 +16,13 @@ Sources are the SDK's own primary docs and sources (`microsandbox@v0.8.3`, `go@v
 `go/core@v0.8.3`), the merged adapter, and the updated specs
 (`specs/architecture/msb-seam.md`, `specs/vm/live-mount-readback.md`).
 
-The pin has since moved to 0.8.4 and 0.8.5. The Go surface changes are additive —
-`SecretSourceStore`, `RestoreNetworkOptions`/`WithRestoreNetwork`, `ModifyOptions.Mounts`/`MountsRemove`,
-and `ComputePerformance` with `ComputeStandard` deprecated — and the launcher classifies the two mount
-fields as recreate-only in the drift register. The runtime and secret-store changes since 0.8.3 are in
-[`research/msb-0.8.5-release-review.md`](../research/msb-0.8.5-release-review.md).
+The pin has since moved to 0.8.7. The Go surface changes from 0.8.3 are additive except the
+snapshot-inspection pointer fields and positional `FsEntry`/`FsStat` literals (neither used here);
+the launcher classifies the new option and observation fields it does not model in the drift register.
+0.8.5's runtime and secret-store changes are in
+[`research/msb-0.8.5-release-review.md`](../research/msb-0.8.5-release-review.md); 0.8.7 also brings
+dangling-only image pruning, sandbox-wide secret passthrough, richer filesystem metadata, metrics
+sampling controls, and host secret-store administration.
 
 ## What the v0.8 migration did
 
@@ -269,10 +271,11 @@ instead of the ambient package-level `GetSandbox`/`CreateSandbox`/`ListSandboxes
 functions. The destination is named explicitly rather than read from the process-global `MSB_HOME`,
 which is the same reason the launcher pins its private home. Resolution is per call, as the SDK
 resolves its configured context per operation. That per-call resolution re-runs the catalog open each
-time; upstream #2319 documents that a call cancelled inside that window leaves `install_exclusive`
-held by the live process for 30 minutes, so every later call in that process fails. Retaining one
-`LocalContext` for the process (or one `ConfiguredContext` opened with `context.WithoutCancel`) is
-upstream's documented workaround; it is not adopted yet. The package-level functions remain only for the
+time; upstream #2319 documented that a call cancelled inside that window left `install_exclusive`
+held by the live process for 30 minutes, so every later call in that process failed. 0.8.7 fixed
+that (#2323) by releasing the lease when the catalog open is dropped; retaining one `LocalContext`
+for the process remains a possible optimization but the 30-minute wedge no longer applies. The
+package-level functions remain only for the
 context-less image and storage surfaces (`msbSdk.Image.*`, `StorageUsage`/`PruneStorage`), for which
 the SDK exposes no context collection; `GetRunningSandbox`/`Sandboxes.GetRunning` stays unused, since
 `Connect` keeps its own status gate and deliberate `ErrSandboxNotRunning` construction.
