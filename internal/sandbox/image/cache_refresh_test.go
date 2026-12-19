@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -17,9 +18,25 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
+	"github.com/inoio/agents-sandbox/internal/sandbox/runtime"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
+
+// writeCachedManifest writes a microsandbox manifest-cache file under home for
+// a reference's canonical cache key. The key is SHA-256 over the normalized
+// reference microsandbox prints (docker.io/library/... for a prefix-free runner
+// ref, docker.io/... for the legacy prefixed form).
+func writeCachedManifest(t *testing.T, key, contents string) {
+	t.Helper()
+	dir := filepath.Join(runtime.PrivateHome(), "cache", "manifests")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("create manifest cache dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, key+".json"), []byte(contents), 0o600); err != nil {
+		t.Fatalf("write cached manifest %s: %v", key, err)
+	}
+}
 
 // listAndRefresh lists the cached runner images and walks them, the two steps
 // RefreshRunnerImages takes once it decides to refresh.
@@ -495,6 +512,219 @@ func TestRefreshNoopWhenFresh(t *testing.T) {
 	}
 	if len(report.Reloaded)+len(report.Removed)+len(report.Failed) != 0 {
 		t.Errorf("a fresh marker must report nothing: %+v", report)
+	}
+}
+
+// TestRefreshSkipsCurrentRunnerImageManifest pins that an msb version bump does
+// not re-import a runner image whose cached manifest already carries the
+// local-archive provenance the current runtime writes: the marker moves to the
+// new version, but no Docker save/load or refresh announcement happens.
+func TestRefreshSkipsCurrentRunnerImageManifest(t *testing.T) {
+	const slug = "myproj-1mjusbm3wikhb0"
+	ref := naming.ContentImageRef(slug, "opencode", "0123456789abcdef")
+	configpathstest.WithMockConfigPaths(t)
+	if err := writeCacheMarker("0.8.5"); err != nil {
+		t.Fatalf("writeCacheMarker: %v", err)
+	}
+	writeCachedManifest(
+		t,
+		"9c99bcd04cf09bd636ea01d06f3fe2b320e3669cfc0a4a399be0dd133cc2db35",
+		`{"manifest_digest":"sha256:x","pull_auth":"local_archive"}`,
+	)
+
+	var loaded, removed, inspected bool
+	dclient := &dockertest.MockDockerClient{
+		ImageInspectFn: func(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			inspected = true
+			return client.ImageInspectResult{ID: "sha256:0123456789abcdef0000"}, nil
+		},
+		ImageSaveFn: func(context.Context, []string, ...client.ImageSaveOption) (client.ImageSaveResult, error) {
+			return io.NopCloser(nil), nil
+		},
+	}
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			return []msb.ImageHandle{msbtest.MockImageHandle{Reference_: ref}}, nil
+		},
+		ImageLoadFn: func(context.Context, string, io.Reader) error {
+			loaded = true
+			return nil
+		},
+		ImageRemoveFn: func(context.Context, string, bool) error {
+			removed = true
+			return nil
+		},
+	}
+	ui := &termiotest.Mock{}
+
+	report, err := RefreshRunnerImages(context.Background(), dclient, mclient, ui, "0.8.7")
+	if err != nil {
+		t.Fatalf("RefreshRunnerImages: %v", err)
+	}
+	if loaded || removed || inspected {
+		t.Errorf(
+			"a current cached manifest must not be re-imported (loaded=%v removed=%v inspected=%v)",
+			loaded,
+			removed,
+			inspected,
+		)
+	}
+	if len(report.Reloaded)+len(report.Removed)+len(report.Failed) != 0 {
+		t.Errorf("a current cached manifest must report nothing: %+v", report)
+	}
+	if !cacheFresh("0.8.7") {
+		t.Error("a cache whose entries are already current must still stamp the new version marker")
+	}
+	if len(ui.InfoCalls) != 0 || len(ui.SpinnerCalls) != 0 {
+		t.Errorf("nothing to reload must stay quiet: info=%v spinner=%v", ui.InfoCalls, ui.SpinnerCalls)
+	}
+}
+
+// TestRefreshReloadsManifestWithoutLocalArchiveProvenance pins the cases that
+// still need a reload: an absent or unknown/authenticated provenance field, a
+// corrupt manifest, and a manifest that was never written under the cache key.
+func TestRefreshReloadsManifestWithoutLocalArchiveProvenance(t *testing.T) {
+	const slug = "myproj-1mjusbm3wikhb0"
+	ref := naming.ContentImageRef(slug, "opencode", "0123456789abcdef")
+	const key = "9c99bcd04cf09bd636ea01d06f3fe2b320e3669cfc0a4a399be0dd133cc2db35"
+
+	for _, tc := range []struct {
+		name     string
+		contents string
+		write    bool
+	}{
+		{"missing field", `{"manifest_digest":"sha256:x"}`, true},
+		{"unknown provenance", `{"pull_auth":"unknown"}`, true},
+		{"authenticated provenance", `{"pull_auth":"authenticated"}`, true},
+		{"anonymous provenance", `{"pull_auth":"anonymous"}`, true},
+		{"corrupt json", `{not-json`, true},
+		{"missing file", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			if tc.write {
+				writeCachedManifest(t, key, tc.contents)
+			}
+			var loaded bool
+			dclient := &dockertest.MockDockerClient{
+				ImageInspectFn: func(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+					return client.ImageInspectResult{ID: "sha256:0123456789abcdef0000"}, nil
+				},
+				ImageSaveFn: func(context.Context, []string, ...client.ImageSaveOption) (client.ImageSaveResult, error) {
+					return io.NopCloser(nil), nil
+				},
+			}
+			mclient := &msbtest.MockImageStore{
+				ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+					return []msb.ImageHandle{msbtest.MockImageHandle{Reference_: ref}}, nil
+				},
+				ImageLoadFn: func(context.Context, string, io.Reader) error {
+					loaded = true
+					return nil
+				},
+			}
+			ui := &termiotest.Mock{}
+
+			if _, err := RefreshRunnerImages(context.Background(), dclient, mclient, ui, "0.8.7"); err != nil {
+				t.Fatalf("RefreshRunnerImages: %v", err)
+			}
+			if !loaded {
+				t.Error("a manifest without local_archive provenance must be re-imported")
+			}
+			if !cacheFresh("0.8.7") {
+				t.Error("a successful refresh must stamp the new version marker")
+			}
+			if len(ui.InfoCalls) == 0 || len(ui.SpinnerCalls) == 0 {
+				t.Errorf("a real reload must announce itself: info=%v spinner=%v", ui.InfoCalls, ui.SpinnerCalls)
+			}
+		})
+	}
+}
+
+// TestRefreshSkipsCurrentLegacyPrefixedManifest pins the manifest cache key for
+// the legacy prefixed Docker-tag reference, which keeps its repository path
+// under docker.io in microsandbox's normalized reference.
+func TestRefreshSkipsCurrentLegacyPrefixedManifest(t *testing.T) {
+	const slug = "myproj-1mjusbm3wikhb0"
+	ref := naming.DockerImageRef(slug, "opencode")
+	configpathstest.WithMockConfigPaths(t)
+	writeCachedManifest(
+		t,
+		"2ae79df2012bf8b7bb892fca7df07a04b20f2679eb70b49294d74ab1e720a6c9",
+		`{"pull_auth":"local_archive"}`,
+	)
+
+	var loaded bool
+	dclient := &dockertest.MockDockerClient{
+		ImageInspectFn: func(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			return client.ImageInspectResult{ID: "sha256:0123456789abcdef0000"}, nil
+		},
+		ImageSaveFn: func(context.Context, []string, ...client.ImageSaveOption) (client.ImageSaveResult, error) {
+			return io.NopCloser(nil), nil
+		},
+	}
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			return []msb.ImageHandle{msbtest.MockImageHandle{Reference_: ref}}, nil
+		},
+		ImageLoadFn: func(context.Context, string, io.Reader) error {
+			loaded = true
+			return nil
+		},
+	}
+
+	if _, err := RefreshRunnerImages(context.Background(), dclient, mclient, &termiotest.Mock{}, "0.8.7"); err != nil {
+		t.Fatalf("RefreshRunnerImages: %v", err)
+	}
+	if loaded {
+		t.Error("a current legacy prefixed manifest must not be re-imported")
+	}
+}
+
+// TestRefreshReloadsOnlyStaleRunnerImageManifests pins the per-entry decision:
+// one current entry is skipped while its stale sibling is still reloaded.
+func TestRefreshReloadsOnlyStaleRunnerImageManifests(t *testing.T) {
+	const slug = "myproj-1mjusbm3wikhb0"
+	currentRef := naming.ContentImageRef(slug, "opencode", "0123456789abcdef")
+	staleRef := naming.RunnerImageRef(slug, "opencode")
+	configpathstest.WithMockConfigPaths(t)
+	writeCachedManifest(
+		t,
+		"9c99bcd04cf09bd636ea01d06f3fe2b320e3669cfc0a4a399be0dd133cc2db35",
+		`{"pull_auth":"local_archive"}`,
+	)
+
+	var loadedRefs []string
+	dclient := &dockertest.MockDockerClient{
+		ImageInspectFn: func(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			return client.ImageInspectResult{ID: "sha256:0123456789abcdef0000"}, nil
+		},
+		ImageSaveFn: func(context.Context, []string, ...client.ImageSaveOption) (client.ImageSaveResult, error) {
+			return io.NopCloser(nil), nil
+		},
+	}
+	mclient := &msbtest.MockImageStore{
+		ImageListFn: func(context.Context) ([]msb.ImageHandle, error) {
+			return []msb.ImageHandle{
+				msbtest.MockImageHandle{Reference_: currentRef},
+				msbtest.MockImageHandle{Reference_: staleRef},
+			}, nil
+		},
+		ImageLoadFn: func(_ context.Context, ref string, _ io.Reader) error {
+			loadedRefs = append(loadedRefs, ref)
+			return nil
+		},
+	}
+
+	report, err := RefreshRunnerImages(context.Background(), dclient, mclient, &termiotest.Mock{}, "0.8.7")
+	if err != nil {
+		t.Fatalf("RefreshRunnerImages: %v", err)
+	}
+	if !slices.Equal(loadedRefs, []string{staleRef}) {
+		t.Errorf("loaded refs = %v, want only the stale ref [%s]", loadedRefs, staleRef)
+	}
+	if !slices.Equal(report.Reloaded, []string{staleRef}) {
+		t.Errorf("report.Reloaded = %v, want [%s]", report.Reloaded, staleRef)
 	}
 }
 

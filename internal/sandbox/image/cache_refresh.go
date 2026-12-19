@@ -2,7 +2,11 @@ package image
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
@@ -18,7 +22,55 @@ const (
 	// cacheLockName names the advisory lock that serializes a cache refresh
 	// across concurrent sessions.
 	cacheLockName = "image-cache.lock"
+	// localArchiveProvenance is the cached-manifest pull_auth value microsandbox
+	// writes for a locally loaded image; it makes the entry resolve locally
+	// without pulling from a registry.
+	localArchiveProvenance = "local_archive"
 )
+
+// cachedRunnerImageManifestCurrent reports whether ref's cached manifest in the
+// microsandbox image cache already carries the local-archive provenance the
+// current runtime writes. An entry written by a runtime before provenance
+// tracking, or a manifest that cannot be read or parsed, reports false so the
+// refresh re-imports it.
+func cachedRunnerImageManifestCurrent(ref string) bool {
+	data, err := os.ReadFile(microsandboxManifestPath(ref))
+	if err != nil {
+		return false
+	}
+	var manifest struct {
+		PullAuth string `json:"pull_auth"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return false
+	}
+	return manifest.PullAuth == localArchiveProvenance
+}
+
+// microsandboxManifestPath returns the manifest-cache file microsandbox writes
+// for ref. Runner references are prefix-free or use the legacy agents-sandbox/
+// prefix, so normalizing them to their docker.io form matches the reference
+// string microsandbox hashes.
+func microsandboxManifestPath(ref string) string {
+	normalized := "docker.io/library/" + ref
+	if strings.Contains(ref, "/") {
+		normalized = "docker.io/" + ref
+	}
+	key := fmt.Sprintf("%x", sha256.Sum256([]byte(normalized)))
+	return filepath.Join(runtime.PrivateHome(), "cache", "manifests", key+".json")
+}
+
+// runnerImagesNeedingRefresh keeps the cached references whose manifest is not
+// current under the runtime's local-archive provenance scheme.
+func runnerImagesNeedingRefresh(images []cachedRunnerImage) []cachedRunnerImage {
+	pending := make([]cachedRunnerImage, 0, len(images))
+	for _, cached := range images {
+		if !cachedRunnerImageManifestCurrent(cached.ref) {
+			pending = append(pending, cached)
+		}
+	}
+	return pending
+}
 
 // cacheStateDir returns the directory holding the launcher's bookkeeping about
 // the microsandbox runtime home: the image-cache version marker and lock.
@@ -53,18 +105,19 @@ func markerPath() string {
 	return runtime.ImageCacheMarkerPath()
 }
 
-// RefreshRunnerImages re-loads the launcher-owned runner images into the
-// microsandbox cache when runtimeVersion has not already refreshed it, then
-// records runtimeVersion as the version that did. A marker naming runtimeVersion
-// is the cheap no-op path. Otherwise the refresh runs under image-cache.lock so
-// concurrent sessions serialize, and the marker is re-checked once the lock is
-// held so a session that waited finds the work done and returns. A cache holding
-// no runner image, as on a fresh install, has nothing to refresh: the marker is
-// recorded without announcing a refresh. The marker is
-// written only when every image succeeded: a per-image failure, a failed
-// listing, or a cancelled context leaves it stale so the next run retries. The
-// returned error names the failed references for the caller to warn with; it is
-// never fatal to the command.
+// RefreshRunnerImages re-loads the launcher-owned runner images whose cached
+// manifest lacks the current local-archive provenance when runtimeVersion has
+// not already refreshed them, then records runtimeVersion as the version that
+// did. A marker naming runtimeVersion is the cheap no-op path. Otherwise the
+// refresh runs under image-cache.lock so concurrent sessions serialize, and the
+// marker is re-checked once the lock is held so a session that waited finds the
+// work done and returns. A cache holding no runner image, as on a fresh install,
+// or only entries whose manifests are already current has nothing to reload:
+// the marker is recorded without announcing a refresh. The marker is written
+// only when every image that needed work succeeded: a per-image failure, a
+// failed listing, or a cancelled context leaves it stale so the next run
+// retries. The returned error names the failed references for the caller to
+// warn with; it is never fatal to the command.
 func RefreshRunnerImages(
 	ctx context.Context,
 	dclient docker.Client,
@@ -88,13 +141,14 @@ func RefreshRunnerImages(
 	if err != nil {
 		return CacheRefreshReport{}, err
 	}
-	if len(images) == 0 {
+	pending := runnerImagesNeedingRefresh(images)
+	if len(pending) == 0 {
 		return CacheRefreshReport{}, writeCacheMarker(runtimeVersion)
 	}
 
 	ui.Infof("refreshing the runner image cache for the microsandbox update")
 	spin := ui.Spinner("Refreshing runner image cache")
-	report := refreshRunnerImages(ctx, dclient, mclient, ui, images)
+	report := refreshRunnerImages(ctx, dclient, mclient, ui, pending)
 	if len(report.Failed) > 0 {
 		err := fmt.Errorf("failed to refresh runner images: %s", failuresSummary(report.Failed))
 		spin.StopError(err)
