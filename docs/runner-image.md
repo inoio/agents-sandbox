@@ -146,7 +146,9 @@ The default is `ask` on an eligible interactive reconnect and `now` non-interact
 reuse-with-warning behavior described under [Reuse a stale image](#reuse-a-stale-image). `--dry-run` stays read-only. A background build uses the same per-project image build
 lock, and a built-but-not-yet-adopted image and its pending marker survive image pruning until the next start adopts
 them or the marker expires. A background job never changes the running VM's home state; the next start recreates the VM
-on the new image and applies the normal home-volume policy and agent-version update.
+on the new image and applies the normal home-volume policy and agent-version update. The one state exception is a
+failed or cancelled background agent upgrade, which releases its offered-upgrade mark so the newer release is offered
+again; a successful build keeps it.
 
 ### Content-verified load
 
@@ -619,7 +621,12 @@ agents-sandbox build          # uses the latest release
 release. On `run`/`shell`, when a newer agent release exists than the version baked into the image, the launcher offers to
 rebuild the image (interactive) or prints a notice advising `agents-sandbox build` (non-interactive). The prompt names both
 the available release and the version currently baked into this project's image, so you can tell exactly what a rebuild
-would change. The recorded version is only a cache of that label: whenever the image is present, the launcher reconciles
+would change. When the project's existing runner image is present and its running VM can be kept without a recreate, the
+interactive prompt also offers to rebuild in the background: this session stays on the current image and version, and the
+newer release is built and loaded after the session for the next start to adopt. The background build uses the same
+per-project image build lock and pending-image marker as a deferred stale rebuild. A failed or cancelled background build
+releases the offered-upgrade mark so the next start offers the release again; a successful build keeps it, even when the
+lazy microsandbox load must be retried on the next start. The recorded version is only a cache of that label: whenever the image is present, the launcher reconciles
 it with the label before deciding whether to build, so a recorded version never pulls the image backwards and an offline
 check keeps the existing image instead of rebuilding. Only when the image itself is missing (for example after pruning)
 does the recorded version stand on its own, so an unpinned run still sees the version last used and asks before changing

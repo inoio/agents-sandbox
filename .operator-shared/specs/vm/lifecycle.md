@@ -29,7 +29,7 @@ reverse.
 | 2 | `upgrade-check`    | `cmd.runStartupStages` → `checkForUpgrade`             | launcher release, root state → self-upgrade, `updates.launcher`   |
 | 3 | `prune`            | `cmd.registerStartupMaintenance` → `maintenance.Group` → `pruning.AutoPrune` | msb VMs/volumes/images, home states → reclaimed artifacts         |
 | 4 | `resolve-identity` | `prepare.resolveIdentityStage`                         | cwd, agent, legacy artifacts → project key, adopted legacy state  |
-| 5 | `resolve-version`  | `prepare.resolveVersionStage` → `resolveBuildVersion`  | pin, image label, `agent_version`, upgrade prompt → build version |
+| 5 | `resolve-version`  | `prepare.resolveVersionStage` → `resolveBuildVersion`  | pin, image label, `agent_version`, upgrade prompt, stale upgrade marker → build version, background upgrade target |
 | 6 | `plan-image`       | `prepare.planImageStage` → `image.PlanImage`/`BuildImage` | build plan, Docker → `ImagePlan`, current image info, reasons (absent target materialized) |
 | 7 | `ensure-home`      | `prepare.ensureHomeStage` → `volume.ResolveHomeVolume` | state, live VM mounts → home volume, `HomeState`, agent version   |
 | 8 | `resolve-image-disposition` | `prepare.assessReconfig`, `resolveImageDisposition` | reconfig facts, live VM, raise offers, policy/flags → `imageDisposition`; background task registered |
@@ -117,8 +117,9 @@ reported as a failure. An outliving task that is still running after the bounded
 that Ctrl-C cancels it, then waits for completion; SIGINT/SIGTERM cancels it and reports a non-fatal `cancelled; kept
 current image` warning. If it already finished during the attach, no notice or wait happens. Replay is in registration
 order after the session, through the real UI, so `--quiet` and the log level still apply; a task error or panic is a
-warned `maintenance:` line and never changes the session's exit status. Background image work never writes `HomeState`
-or touches the running VM. The group's context is detached from the caller's, so
+warned `maintenance:` line and never changes the session's exit status. Background image work never touches the
+running VM and never writes `HomeState`, except that a failed or cancelled background agent upgrade releases its own
+`offered_versions` claim. The group's context is detached from the caller's, so
 a serve-only teardown does not abort a pending sweep. The one-time legacy runtime notice (`runtimemigration.ShowNotice`)
 is shown at the same post-drain point: after a prepared, non-preview session, and only when the migration decision is
 made or there is nothing left to decide.
@@ -128,21 +129,26 @@ slug, checkout slug) before any artifact is touched, so every later stage keys o
 legacy state is not migrated. See `specs/identity/checkout-identity.md`, `specs/worktrees/worktree-layout.md`.
 
 **`resolve-version`.** Decides the agent release to bake: an explicit pin, else the release the existing image's label
-reports, else the `agent_version` cache, then the upgrade prompt, which may raise it. A user-provided agent is the one
-exception: the tool does not own it, so `resolveBuildVersion` returns its recorded version before the pin, skipping
-label recovery and the upgrade prompt (empty when nothing is recorded, leaving resolution to the build). The
-`--dry-run` preview (`previewAgentVersion`) follows the same precedence. Folds legacy updater state. Its only
-`HomeState` writes copy the authority into the cache (a stale or empty `agent_version` is rewritten from the
-label) and mark an offered upgrade when state already exists.
+reports, else the `agent_version` cache, then the upgrade prompt, which may raise it or defer it to a background target
+while keeping the current version for this run (the background choice is offered only when an existing image and a
+running project VM allow it). A user-provided agent is the one exception: the tool does not own it, so
+`resolveBuildVersion` returns its recorded version before the pin, skipping label recovery and the upgrade prompt
+(empty when nothing is recorded, leaving resolution to the build). A stale `building` pending marker from an
+interrupted background upgrade releases its offered claim and is cleared here (not under `--dry-run-vm`); built or
+loaded markers are left for adoption. The `--dry-run` preview (`previewAgentVersion`) follows the same precedence.
+Folds legacy updater state. Its `HomeState` writes copy the authority into the cache (a stale or empty `agent_version`
+is rewritten from the label), mark an offered upgrade when state already exists, and release an interrupted background
+upgrade's claim.
 Prevents a stale `agent_version` cache from selecting a release older than the image already holds; an explicit pin
 may intentionally select an older release. See `specs/state/upgrade-state.md`, `specs/state/upgrade-state.md`.
 
 **`plan-image`.** Computes the runner-image plan (`image.PlanImage`) without building or contacting the network
 (except a deferred version resolution) and returns the desired tag, source signature, build decision and reasons, plus
 the current `ImageInfo` when the local Docker tag exists. If no current image exists, it materializes the target
-immediately and returns that target as the run image; the mandatory first build stays off the deferral path. It clears a
-pending-image marker whose source signature was superseded by the desired source (leaving a background-upgrade
-`building` marker for its own reconciliation), and does nothing on `--dry-run-vm`. See
+immediately and returns that target as the run image; the mandatory first build stays off the deferral path. When an
+accepted background upgrade's current image vanished before this stage, it builds the upgrade target instead. It clears
+a pending-image marker whose source signature was superseded by the desired source (leaving a `building` upgrade marker
+for the resolve-version claim reconciliation), and does nothing on `--dry-run-vm`. See
 `specs/runner-image/image-build.md`, `specs/runner-image/image-composition.md`.
 
 **`ensure-home`.** Offers the opt-in legacy runtime-home copy, then resolves the project's home volume: state, else the
@@ -166,9 +172,11 @@ against that final desired configuration: deferral is eligible only when a curre
 running, and the pure reconfig plan on the current image does not require a recreate. Eligible stale images follow
 `image.rebuild` (`now`, `background`, `ask`; `ask` prompts once with the build reasons and may remember a `now` or
 `background` answer in the user layer); an explicit `--rebuild`, a changed `--agent-version` pin, `--dry-run-vm`, and
-non-interactive `ask` resolve `now` without prompting; `--no-rebuild` keeps its reuse path. `background` registers the
-outliving `image rebuild` task via `RunOptions.RegisterMaintenance` after the final eligibility check, falling back to
-`now` when no registrar is available or eligibility was lost. `keep` is per-run only. See
+non-interactive `ask` resolve `now` without prompting; `--no-rebuild` keeps its reuse path. An accepted background agent
+upgrade plans the newer version and registers a `Trigger: "upgrade"` job only when that same final eligibility holds,
+falling back to building now otherwise; its failed or cancelled build releases the offered claim. `background`
+registers the outliving `image rebuild` task via `RunOptions.RegisterMaintenance` after the final eligibility check,
+falling back to `now` when no registrar is available or eligibility was lost. `keep` is per-run only. See
 `specs/runner-image/image-build.md`.
 
 **`ensure-image`.** Materializes the planned target (`image.BuildImage`, which rechecks the decision under the

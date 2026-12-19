@@ -47,6 +47,12 @@ const (
 	imageRebuildKept       = "keep"
 )
 
+// Background image rebuild triggers recorded in the pending-image marker.
+const (
+	backgroundTriggerStale   = "stale"
+	backgroundTriggerUpgrade = "upgrade"
+)
+
 // imageDecision is what the plan-image and ensure-image stages hand to the
 // later stages: the planned target, the image this run uses, and the resolved
 // disposition.
@@ -243,7 +249,7 @@ func reconcileSupersededPendingImage(
 	if pending.SourceSignature == "" || pending.SourceSignature == desiredSource {
 		return
 	}
-	if pending.Status == state.PendingImageStatusBuilding && pending.Trigger == "upgrade" {
+	if pending.Status == state.PendingImageStatusBuilding && pending.Trigger == backgroundTriggerUpgrade {
 		return
 	}
 	if err := state.ClearPendingImage(k); err != nil {

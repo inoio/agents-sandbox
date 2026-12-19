@@ -385,7 +385,9 @@ func TestResolveVersionStageLeavesLegacyUpdaterStateUntouched(t *testing.T) {
 	if _, err := resolveVersionStage(
 		context.Background(),
 		nil,
+		nil,
 		sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)},
+		false,
 		options.RunOptions{AgentVersion: "1.2.3"},
 		&termiotest.Mock{},
 	); err != nil {
@@ -1001,14 +1003,18 @@ func TestHomeWritersPreserveUnrelatedFields(t *testing.T) {
 				existingAgentVersion = func(context.Context, docker.Client, string, string) (string, bool) { return "1.2.3", true }
 				t.Cleanup(func() { existingAgentVersion = orig })
 				// The recorded baseline disagrees, so the image label wins.
-				if got := recoverAgentVersion(
+				got, present := recoverAgentVersion(
 					context.Background(),
 					docker.Get(),
 					k,
 					"0.0.0",
 					&termiotest.Mock{},
-				); got != "1.2.3" {
+				)
+				if got != "1.2.3" {
 					t.Fatalf("recoverAgentVersion = %q, want 1.2.3", got)
+				}
+				if !present {
+					t.Fatal("recoverAgentVersion present = false, want existing image reported")
 				}
 			},
 			want: func() state.HomeState {

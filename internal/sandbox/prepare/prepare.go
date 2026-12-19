@@ -259,7 +259,7 @@ func PrepareSandbox(
 		}},
 		{ID: lifecycle.ResolveVersion, Run: func() error {
 			var err error
-			version, err = resolveVersionStage(ctx, dclient, session, opts, ui)
+			version, err = resolveVersionStage(ctx, client, dclient, session, skipVM, opts, ui)
 			return err
 		}},
 		{ID: lifecycle.PlanImage, Run: func() error {
@@ -454,12 +454,15 @@ func resolveIdentityStage(opts options.RunOptions) (sessionIdentity, error) {
 
 // versionDecision is what resolve-version hands to the later stages: the
 // release to build, whether it is user-provided, whether an upgrade was
-// accepted, and the release whose upgrade prompt was shown.
+// accepted synchronously or deferred to a background target, and the release
+// whose upgrade prompt was shown.
 type versionDecision struct {
-	buildVersion   string
-	userProvided   bool
-	shallUpgrade   bool
-	offeredVersion string
+	buildVersion      string
+	userProvided      bool
+	shallUpgrade      bool
+	backgroundUpgrade bool
+	backgroundVersion string
+	offeredVersion    string
 }
 
 // resolveVersionStage is the resolve-version stage. It decides the agent
@@ -468,28 +471,34 @@ type versionDecision struct {
 // resolveBuildVersion for the decision rules.
 func resolveVersionStage(
 	ctx context.Context,
+	client msb.Client,
 	dclient docker.Client,
 	session sessionIdentity,
+	skipVM bool,
 	opts options.RunOptions,
 	ui termio.UI,
 ) (versionDecision, error) {
-	agentVersion, shallUpgrade, offeredVersion, err := resolveBuildVersion(
+	result, err := resolveBuildVersion(
 		ctx,
+		client,
 		dclient,
 		session.key,
 		session.agent,
+		skipVM,
 		ui,
 		opts,
 	)
 	if err != nil {
 		return versionDecision{}, err
 	}
-	buildVersion, userProvided := ResolveAgentVersionForBuild(session.key, agentVersion)
+	buildVersion, userProvided := ResolveAgentVersionForBuild(session.key, result.version)
 	return versionDecision{
-		buildVersion:   buildVersion,
-		userProvided:   userProvided,
-		shallUpgrade:   shallUpgrade,
-		offeredVersion: offeredVersion,
+		buildVersion:      buildVersion,
+		userProvided:      userProvided,
+		shallUpgrade:      result.shallUpgrade,
+		backgroundUpgrade: result.backgroundUpgrade,
+		backgroundVersion: result.backgroundVersion,
+		offeredVersion:    result.offeredVersion,
 	}, nil
 }
 
@@ -524,6 +533,29 @@ func planImageAndReconcile(
 	return decision, nil
 }
 
+// planRunnerImage computes the runner-image plan for agentVersion without
+// building it. Planning with an explicit version performs no network lookup.
+func planRunnerImage(
+	ctx context.Context,
+	dclient docker.Client,
+	paths configpaths.ConfigPaths,
+	session sessionIdentity,
+	opts options.RunOptions,
+	agentVersion string,
+	userProvided bool,
+	ui termio.UI,
+) (image.ImagePlan, error) {
+	return image.PlanImage(
+		ctx,
+		dclient,
+		session.agent.Profile,
+		image.ReadProjectDockerfile(paths),
+		session.key.Slug,
+		buildOptions(opts, agentVersion, opts.Rebuild, userProvided, session.identity.BindRoot),
+		ui,
+	)
+}
+
 // planImageStage is the plan-image stage: it computes the runner image plan
 // without building when a current image exists, and materializes the target
 // immediately when no current image is present. The returned RunInfo is the
@@ -539,14 +571,8 @@ func planImageStage(
 	ui termio.UI,
 ) (imageDecision, error) {
 	image.WarnIgnoredProjectConfig(paths, ui)
-	plan, err := image.PlanImage(
-		ctx,
-		dclient,
-		session.agent.Profile,
-		image.ReadProjectDockerfile(paths),
-		session.key.Slug,
-		buildOptions(opts, version.buildVersion, opts.Rebuild, version.userProvided, session.identity.BindRoot),
-		ui,
+	plan, err := planRunnerImage(
+		ctx, dclient, paths, session, opts, version.buildVersion, version.userProvided, ui,
 	)
 	if err != nil {
 		return imageDecision{}, fmt.Errorf("ensuring image failed: %w", err)
@@ -555,12 +581,23 @@ func planImageStage(
 	if plan.HasCurrent {
 		return decision, nil
 	}
+	if version.backgroundUpgrade {
+		// The current image vanished after the upgrade check: build the
+		// accepted upgrade now rather than materializing the older version.
+		plan, err = planRunnerImage(
+			ctx, dclient, paths, session, opts, version.backgroundVersion, version.userProvided, ui,
+		)
+		if err != nil {
+			return imageDecision{}, fmt.Errorf("ensuring image failed: %w", err)
+		}
+		decision.Plan = plan
+	}
 	info, err := image.BuildImage(ctx, dclient, plan, ui)
 	if err != nil {
 		return imageDecision{}, fmt.Errorf("ensuring image failed: %w", err)
 	}
 	decision.RunInfo = info
-	if version.shallUpgrade {
+	if version.shallUpgrade || version.backgroundUpgrade {
 		ui.Verbosef("runner image rebuilt with a newer %s version", session.agent.Profile.Name())
 	}
 	return decision, nil
@@ -588,7 +625,7 @@ func materializeImageDecision(
 		if err != nil {
 			return fmt.Errorf("ensuring image failed: %w", err)
 		}
-		if version.shallUpgrade {
+		if version.shallUpgrade || version.backgroundUpgrade {
 			ui.Verbosef("runner image rebuilt with a newer %s version", session.agent.Profile.Name())
 		}
 		decision.RunInfo = info
@@ -870,6 +907,11 @@ func resolveImageDispositionStage(
 	if err != nil {
 		return reconfigAssessment{}, err
 	}
+	if version.backgroundUpgrade {
+		return assessment, resolveBackgroundUpgradeDisposition(
+			ctx, paths, dclient, session, version, decision, assessment, home, skipVM, ui,
+		)
+	}
 	eligible := decision.Plan.HasCurrent &&
 		imageDeferralEligible(assessment, decision.RunInfo, home, skipVM)
 	disposition, err := resolveImageDisposition(imageDispositionRequest{
@@ -892,7 +934,7 @@ func resolveImageDispositionStage(
 		job := image.BackgroundJob{
 			Key:          session.key,
 			Plan:         decision.Plan,
-			Trigger:      "stale",
+			Trigger:      backgroundTriggerStale,
 			AgentVersion: decision.Plan.AgentVersion,
 		}
 		if !registerBackgroundBuild(assessment.opts, dclient, home.client, job, nil) {
@@ -903,6 +945,62 @@ func resolveImageDispositionStage(
 	}
 	decision.Disposition = disposition
 	return assessment, nil
+}
+
+// resolveBackgroundUpgradeDisposition handles an upgrade whose user chose the
+// background choice: it plans the newer version's target snapshot and
+// revalidates eligibility against the final assessed configuration. Only an
+// eligible job is registered; otherwise the accepted upgrade falls back to
+// materializing now rather than being dropped. The current run keeps its image
+// when the job is registered.
+func resolveBackgroundUpgradeDisposition(
+	ctx context.Context,
+	paths configpaths.ConfigPaths,
+	dclient docker.Client,
+	session sessionIdentity,
+	version versionDecision,
+	decision *imageDecision,
+	assessment reconfigAssessment,
+	home preparedHome,
+	skipVM bool,
+	ui termio.UI,
+) error {
+	if !decision.Plan.HasCurrent {
+		// plan-image already materialized the fallback target because the
+		// current image was absent.
+		decision.Disposition = imageDispositionNow
+		return nil
+	}
+	upgradePlan, err := planRunnerImage(
+		ctx, dclient, paths, session, assessment.opts,
+		version.backgroundVersion, version.userProvided, ui,
+	)
+	if err != nil {
+		return fmt.Errorf("ensuring image failed: %w", err)
+	}
+	eligible := !assessment.opts.Rebuild &&
+		imageDeferralEligible(assessment, decision.RunInfo, home, skipVM)
+	if eligible {
+		job := image.BackgroundJob{
+			Key:          session.key,
+			Plan:         upgradePlan,
+			Trigger:      backgroundTriggerUpgrade,
+			AgentVersion: version.backgroundVersion,
+		}
+		if registerBackgroundBuild(assessment.opts, dclient, home.client, job, func(context.Context) {
+			releaseOfferedVersion(session.key, version.backgroundVersion, ui)
+		}) {
+			decision.Disposition = imageDispositionBackground
+			ui.Verbosef("runner image '%s' upgrade deferred to background", upgradePlan.Tag)
+			return nil
+		}
+	}
+	decision.Plan = upgradePlan
+	decision.Disposition = imageDispositionNow
+	if !upgradePlan.NeedsBuild && upgradePlan.HasCurrent {
+		decision.RunInfo = upgradePlan.Current
+	}
+	return nil
 }
 
 // imageDeferralEligible reports whether the current image can be kept for this
