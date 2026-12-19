@@ -24,6 +24,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
@@ -1414,13 +1415,13 @@ func TestPrepareSandboxRunsDefaultAgentDaemon(t *testing.T) {
 	// path, exercising both the start and health commands; later probes report
 	// healthy so the run finishes. The body carries both agents' healthy
 	// markers, keeping the mock agnostic to which profile is the default.
-	var commands []string
+	var probed []guest.HTTPRequest
 	healthProbes := 0
 	opts := options.RunOptions{Seams: options.Seams{DaemonHealth: func(
-		_ context.Context, _ msb.Sandbox, command string,
+		_ context.Context, _ msb.Sandbox, req guest.HTTPRequest,
 	) (string, int, error) {
-		commands = append(commands, command)
-		if command == provider.DaemonHealthCmd() {
+		probed = append(probed, req)
+		if reflect.DeepEqual(req, provider.DaemonHealthRequest()) {
 			healthProbes++
 			if healthProbes == 1 {
 				return "", 0, nil
@@ -1441,8 +1442,10 @@ func TestPrepareSandboxRunsDefaultAgentDaemon(t *testing.T) {
 	defer sess.Cleanup()
 
 	assertDetachedHelperLaunch(t, *detached, provider.DaemonCommand(false).Binary)
-	if !slices.Contains(commands, provider.DaemonHealthCmd()) {
-		t.Errorf("default agent %q daemon health was not probed; commands = %v", agent.DefaultAgentName, commands)
+	if !slices.ContainsFunc(probed, func(req guest.HTTPRequest) bool {
+		return reflect.DeepEqual(req, provider.DaemonHealthRequest())
+	}) {
+		t.Errorf("default agent %q daemon health was not probed; requests = %v", agent.DefaultAgentName, probed)
 	}
 }
 
@@ -2275,7 +2278,7 @@ func prepareOwnedStages(t *testing.T) []lifecycle.StageID {
 }
 
 // opencodeProvider returns the opencode profile's DaemonProvider so tests can
-// build the exact commands the production path shells out with.
+// build the exact typed requests the production path sends through the helper.
 func opencodeProvider(t *testing.T) agent.DaemonProvider {
 	t.Helper()
 	p, ok := agent.AsDaemonProvider(opencodeAgent(t))
@@ -2283,6 +2286,16 @@ func opencodeProvider(t *testing.T) agent.DaemonProvider {
 		t.Fatal("opencode2 agent does not implement DaemonProvider")
 	}
 	return p
+}
+
+// isOpencodeHealthRequest reports whether req is opencode2's daemon health
+// request, so tests compare typed requests rather than shell command strings.
+func isOpencodeHealthRequest(t *testing.T, req guest.HTTPRequest) bool {
+	t.Helper()
+	want := opencodeProvider(t).DaemonHealthRequest()
+	return req.Method == want.Method &&
+		req.URL == want.URL &&
+		reflect.DeepEqual(req.Header, want.Header)
 }
 
 // mustIdentity resolves a fixture cwd to its project identity, failing the test
@@ -2322,12 +2335,14 @@ const dockerdBinaryCheckCmd = "command -v dockerd >/dev/null 2>&1"
 // real daemon.
 func daemonHealthSeams(t *testing.T) options.Seams {
 	t.Helper()
-	return options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, command string) (string, int, error) {
-		if command == opencodeProvider(t).DaemonHealthCmd() {
-			return `{"healthy":true,"version":"test"}`, 0, nil
-		}
-		return "", 0, nil
-	}}
+	return options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+			if isOpencodeHealthRequest(t, req) {
+				return `{"healthy":true,"version":"test"}`, 0, nil
+			}
+			return "", 0, nil
+		},
+	}
 }
 
 // sandboxRunOptions resolves opts' capabilities and, unless a test already set
@@ -2526,14 +2541,17 @@ func TestPrepareSandboxDropsAWriteBackBaselineItsProvisioningDoesNotMatch(t *tes
 			seedMatchingHomeState(t, k)
 			seeded := seedWriteBackBaseline(t, k)
 			opts := options.RunOptions{
-				Agent: "opencode2", DaemonReadyTimeout: 50 * time.Millisecond,
-				Ports: []ports.PortMapping{{HostPort: 18080, GuestPort: 8080}},
-				Seams: options.Seams{DaemonHealth: func(context.Context, msb.Sandbox, string) (string, int, error) {
-					if daemonFails {
-						return "", 1, nil
-					}
-					return `{"healthy":true,"version":"test"}`, 0, nil
-				}},
+				Agent:              "opencode2",
+				DaemonReadyTimeout: 50 * time.Millisecond,
+				Ports:              []ports.PortMapping{{HostPort: 18080, GuestPort: 8080}},
+				Seams: options.Seams{
+					DaemonHealth: func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
+						if daemonFails {
+							return "", 1, nil
+						}
+						return `{"healthy":true,"version":"test"}`, 0, nil
+					},
+				},
 			}
 
 			ui := termiotest.NewTestMock(t)

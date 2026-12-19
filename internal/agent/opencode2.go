@@ -2,10 +2,16 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"strings"
+	"time"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 )
 
 // opencode2Name is the canonical registry name of the opencode 2 agent.
@@ -28,14 +34,16 @@ const (
 	opencode2ServerPassword = "opencode"
 )
 
-// opencode2CurlFlags apply to every v2 worktree API call: -m bounds the request
-// so a hung daemon cannot block the launcher indefinitely, and -sS keeps curl's
-// error message on stderr (plain -s would silence it, leaving an empty error
-// message) while -f makes an HTTP error status a failure.
+// opencode2CurlFlags apply to the remaining curl-based v2 requests (the SSE
+// stream and its session-list seed): -m bounds the request so a hung daemon
+// cannot block the launcher indefinitely, and -sS keeps curl's error message on
+// stderr (plain -s would silence it, leaving an empty error message) while -f
+// makes an HTTP error status a failure.
 const opencode2CurlFlags = "-fsS -m 30"
 
 // opencode2CurlAuth is the curl basic-auth flag for the fixed opencode2 server
-// credential, used by the health probe and the worktree API calls.
+// credential, used by the remaining curl-based event stream and session-list
+// requests.
 const opencode2CurlAuth = "-u " + opencode2ServerUsername + ":" + opencode2ServerPassword
 
 // opencode2Profile is the opencode 2 (beta) coding agent. It embeds
@@ -120,13 +128,30 @@ func (opencode2Profile) DaemonCommand(serveOnly bool) DaemonCommand {
 	}
 }
 
-func (opencode2Profile) DaemonHealthCmd() string {
+// opencode2BasicAuthHeader returns the basic-auth header for the fixed opencode2
+// server credential, built once per request so callers never mutate a shared map.
+func opencode2BasicAuthHeader() http.Header {
+	encoded := base64.StdEncoding.EncodeToString([]byte(opencode2ServerUsername + ":" + opencode2ServerPassword))
+	return http.Header{
+		"Authorization": {"Basic " + encoded},
+	}
+}
+
+func (opencode2Profile) DaemonHealthRequest() guest.HTTPRequest {
 	// v2's health endpoint is /api/info. There is no /api/health route: once
 	// authenticated it answers 404 with an empty body, which fails to parse as
-	// JSON and so reads as not-ready. No -f: on an HTTP error the body (e.g.
-	// v2's UnauthorizedError) is kept for the probe's diagnostic detail instead
-	// of being swallowed.
-	return "curl -sm2 " + opencode2CurlAuth + " http://127.0.0.1:" + opencode2Port + "/api/info"
+	// JSON and so reads as not-ready. FailOnStatus stays false: on an HTTP error
+	// the body (e.g. v2's UnauthorizedError) is kept for the probe's diagnostic
+	// detail instead of being swallowed.
+	return guest.HTTPRequest{
+		Method:       http.MethodGet,
+		URL:          "http://127.0.0.1:" + opencode2Port + "/api/info",
+		Header:       opencode2BasicAuthHeader(),
+		Body:         nil,
+		Timeout:      2 * time.Second,
+		FailOnStatus: false,
+		Include:      false,
+	}
 }
 
 // parseOpencode2Health decodes v2's ServerInfo response. Unlike v1's
@@ -146,13 +171,21 @@ func (opencode2Profile) DaemonHealthParse(stdout string) (bool, error) {
 	return parseOpencode2Health(stdout)
 }
 
-// DirectoryLoadCmd asks for the plugins of target, which makes the daemon load
-// it. The daemon applies the config through plugins and lists them only once
-// all have been applied; before that it offers its built-in models, and a
+// DirectoryLoadRequest asks for the plugins of target, which makes the daemon
+// load it. The daemon applies the config through plugins and lists them only
+// once all have been applied; before that it offers its built-in models, and a
 // session created then keeps its built-in default model.
-func (opencode2Profile) DirectoryLoadCmd(target string) string {
-	return "curl -sm5 " + opencode2CurlAuth + " --get --data-urlencode " +
-		shellQuote("location[directory]="+target) + " " + opencode2ServerURL + "/api/plugin"
+func (opencode2Profile) DirectoryLoadRequest(target string) guest.HTTPRequest {
+	query := url.Values{"location[directory]": {target}}
+	return guest.HTTPRequest{
+		Method:       http.MethodGet,
+		URL:          opencode2ServerURL + "/api/plugin?" + query.Encode(),
+		Header:       opencode2BasicAuthHeader(),
+		Body:         nil,
+		Timeout:      5 * time.Second,
+		FailOnStatus: false,
+		Include:      false,
+	}
 }
 
 func parseOpencode2DirectoryLoad(stdout string) (bool, error) {
@@ -177,14 +210,22 @@ func (opencode2Profile) DaemonAuthHint() string {
 }
 
 // opencode2ServerURL is the loopback base URL of the opencode2 serve daemon,
-// used by the worktree API calls.
+// used by the daemon's typed HTTP API requests.
 const opencode2ServerURL = "http://127.0.0.1:" + opencode2Port
 
-// WorktreeResolveCmd resolves the launch directory to its project through v2's
-// /api/location route, which registers the project as a side effect.
-func (opencode2Profile) WorktreeResolveCmd(target string) string {
-	return "curl " + opencode2CurlFlags + " " + opencode2CurlAuth + " --get --data-urlencode " +
-		shellQuote("location[directory]="+target) + " " + opencode2ServerURL + "/api/location"
+// WorktreeResolveRequest resolves the launch directory to its project through
+// v2's /api/location route, which registers the project as a side effect.
+func (opencode2Profile) WorktreeResolveRequest(target string) guest.HTTPRequest {
+	query := url.Values{"location[directory]": {target}}
+	return guest.HTTPRequest{
+		Method:       http.MethodGet,
+		URL:          opencode2ServerURL + "/api/location?" + query.Encode(),
+		Header:       opencode2BasicAuthHeader(),
+		Body:         nil,
+		Timeout:      30 * time.Second,
+		FailOnStatus: true,
+		Include:      false,
+	}
 }
 
 // WorktreeParseProject decodes /api/location. Both the id and the canonical
@@ -210,11 +251,19 @@ func (opencode2Profile) WorktreeParseProject(stdout string) (WorktreeProject, bo
 	return parseOpencode2WorktreeProject(stdout)
 }
 
-// WorktreeListCmd lists the project's worktrees. The canonical root is dropped
-// by WorktreeParseList, not here.
-func (opencode2Profile) WorktreeListCmd(project WorktreeProject) string {
-	return "curl " + opencode2CurlFlags + " " + opencode2CurlAuth + " " +
-		opencode2ServerURL + "/api/worktree?projectID=" + shellQuote(project.ID)
+// WorktreeListRequest lists the project's worktrees. The canonical root is
+// dropped by WorktreeParseList, not here.
+func (opencode2Profile) WorktreeListRequest(project WorktreeProject) guest.HTTPRequest {
+	query := url.Values{"projectID": {project.ID}}
+	return guest.HTTPRequest{
+		Method:       http.MethodGet,
+		URL:          opencode2ServerURL + "/api/worktree?" + query.Encode(),
+		Header:       opencode2BasicAuthHeader(),
+		Body:         nil,
+		Timeout:      30 * time.Second,
+		FailOnStatus: true,
+		Include:      false,
+	}
 }
 
 // WorktreeParseList decodes /api/worktree into directories, dropping the
@@ -254,18 +303,25 @@ type worktreeCreateInput struct {
 	Branch    string `json:"branch,omitempty"`
 }
 
-// WorktreeCreateCmd creates a worktree. The body is built in Go and
-// shell-quoted, so arbitrary names and refs need no guest tooling.
-func (opencode2Profile) WorktreeCreateCmd(spec WorktreeSpec, project WorktreeProject) string {
+// WorktreeCreateRequest creates a worktree. The body is built in Go and sent on
+// stdin, so arbitrary names and refs need no guest tooling.
+func (opencode2Profile) WorktreeCreateRequest(spec WorktreeSpec, project WorktreeProject) guest.HTTPRequest {
 	body, _ := json.Marshal(worktreeCreateInput{
 		ProjectID: project.ID,
 		Name:      spec.Name,
 		Branch:    spec.Base,
 	})
-	return "curl " + opencode2CurlFlags + " " + opencode2CurlAuth + " -X POST " + opencode2ServerURL + "/api/worktree " +
-		"-H 'Content-Type: application/json' -d " + shellQuote(
-		string(body),
-	)
+	header := opencode2BasicAuthHeader()
+	header.Set("Content-Type", "application/json")
+	return guest.HTTPRequest{
+		Method:       http.MethodPost,
+		URL:          opencode2ServerURL + "/api/worktree",
+		Header:       header,
+		Body:         body,
+		Timeout:      30 * time.Second,
+		FailOnStatus: true,
+		Include:      false,
+	}
 }
 
 func (opencode2Profile) WorktreeParseDir(stdout string) (string, bool) {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/doctor/doctortest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	sandboxmsb "github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -28,6 +30,37 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
+
+func helperExecKey(req guest.HTTPRequest) string {
+	args := []string{"http"}
+	if req.Method != "" {
+		args = append(args, "--method", req.Method)
+	}
+	names := make([]string, 0, len(req.Header))
+	for name := range req.Header {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		for _, value := range req.Header[name] {
+			args = append(args, "--header", name+": "+value)
+		}
+	}
+	if req.Timeout > 0 {
+		args = append(args, "--timeout", req.Timeout.String())
+	}
+	if req.FailOnStatus {
+		args = append(args, "--fail-on-status")
+	}
+	if req.Include {
+		args = append(args, "--include")
+	}
+	if req.Body != nil {
+		args = append(args, "--body-stdin")
+	}
+	args = append(args, req.URL)
+	return guest.HelperPath + " " + strings.Join(args, " ")
+}
 
 // setupRunMocks configures all mock dependencies needed for run/shell tests,
 // builds the root command for the given args, and returns it with the UI so
@@ -48,10 +81,10 @@ func setupRunMocks(t *testing.T, mock *msbtest.MockMsbClient, sandboxToReturn sa
 	msbtest.WithMsbMock(t, mock.SetGetSandboxErr(&msb.Error{Kind: msb.ErrSandboxNotFound, Message: "not found"}))
 
 	origSeams := runSeams
-	runSeams.DaemonHealth = func(ctx context.Context, sb sandboxmsb.Sandbox, command string) (string, int, error) {
+	runSeams.DaemonHealth = func(ctx context.Context, sb sandboxmsb.Sandbox, req guest.HTTPRequest) (string, int, error) {
 		_ = ctx
 		_ = sb
-		_ = command
+		_ = req
 		// A body both daemon parsers accept: v1 reads `healthy`, v2 reads a
 		// version from its ServerInfo.
 		return `{"healthy":true,"version":"0.0.0-test"}`, 0, nil
@@ -61,28 +94,35 @@ func setupRunMocks(t *testing.T, mock *msbtest.MockMsbClient, sandboxToReturn sa
 	return cmd, ui
 }
 
-// setupShellRunMocks is like setupRunMocks but adds shell output for worktree creation.
-// Worktree scenarios need the mock sandbox to return valid JSON for the worktree curl commands.
+// setupShellRunMocks is like setupRunMocks but adds helper exec output for
+// worktree requests. Worktree scenarios need the mock sandbox to return valid
+// JSON from the guest helper requests.
 func setupShellRunMocks(t *testing.T, mock *msbtest.MockMsbClient, sandboxToReturn sandboxmsb.Sandbox,
 	args ...string,
 ) (*cobra.Command, *termiotest.Mock) {
 	t.Helper()
 
-	// Ensure shell responses include the opencode2 worktree API responses.
+	// Ensure helper exec responses include the opencode2 worktree API responses.
 	if sb, ok := sandboxToReturn.(*msbtest.MockSandbox); ok {
-		if sb.ShellOut == nil {
-			sb.ShellOut = make(map[string]sandboxmsb.ShellResult)
+		if sb.ExecOut == nil {
+			sb.ExecOut = make(map[string]sandboxmsb.ShellResult)
 		}
 		a, _ := agent.Lookup("opencode2")
 		provider, _ := agent.AsWorktreeProvider(a)
 		project := agent.WorktreeProject{ID: "abc", Canonical: "/repo"}
-		sb.ShellOut[provider.WorktreeResolveCmd(mounts.WorkspaceMountPath)] = msbtest.NewTestResult(
+		sb.ExecOut[helperExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath))] = msbtest.NewTestResult(
 			true, 0, `{"project":{"id":"abc","canonical":"/repo"}}`, "", nil,
 		)
-		sb.ShellOut[provider.WorktreeListCmd(project)] = msbtest.NewTestResult(true, 0, `[]`, "", nil)
+		sb.ExecOut[helperExecKey(provider.WorktreeListRequest(project))] = msbtest.NewTestResult(
+			true, 0, `[]`, "", nil,
+		)
 		for _, name := range []string{"x", "main", "foo"} {
-			sb.ShellOut[provider.WorktreeCreateCmd(agent.WorktreeSpec{Name: name}, project)] = msbtest.NewTestResult(
-				true, 0, `{"directory":"/workspace/worktrees/`+name+`"}`, "", nil,
+			sb.ExecOut[helperExecKey(provider.WorktreeCreateRequest(agent.WorktreeSpec{Name: name}, project))] = msbtest.NewTestResult(
+				true,
+				0,
+				`{"directory":"/workspace/worktrees/`+name+`"}`,
+				"",
+				nil,
 			)
 		}
 	}
@@ -339,19 +379,19 @@ func TestRunShellWorktreeOpencode2ReusesExisting(t *testing.T) {
 
 	mock := &msbtest.MockMsbClient{}
 	sb := &msbtest.MockSandbox{
-		AttachErr:  errors.New("fail"),
-		ShellOut:   map[string]sandboxmsb.ShellResult{},
-		ShellCalls: &[]string{},
+		AttachErr: errors.New("fail"),
+		ExecOut:   map[string]sandboxmsb.ShellResult{},
+		ExecCalls: &[]string{},
 	}
 	project := agent.WorktreeProject{ID: "abc", Canonical: "/repo"}
-	sb.ShellOut[provider.WorktreeResolveCmd(mounts.WorkspaceMountPath)] = msbtest.NewTestResult(
+	sb.ExecOut[helperExecKey(provider.WorktreeResolveRequest(mounts.WorkspaceMountPath))] = msbtest.NewTestResult(
 		true,
 		0,
 		`{"project":{"id":"abc","canonical":"/repo"}}`,
 		"",
 		nil,
 	)
-	sb.ShellOut[provider.WorktreeListCmd(project)] = msbtest.NewTestResult(
+	sb.ExecOut[helperExecKey(provider.WorktreeListRequest(project))] = msbtest.NewTestResult(
 		true,
 		0,
 		`[{"directory":"/home/dev/.local/share/opencode/worktree/abc/bugfix-exit-zero"}]`,
@@ -371,8 +411,8 @@ func TestRunShellWorktreeOpencode2ReusesExisting(t *testing.T) {
 	if !found {
 		t.Errorf("expected default-visible 'reusing existing worktree'; got: %v", ui.InfoCalls)
 	}
-	for _, call := range *sb.ShellCalls {
-		if strings.Contains(call, "POST /api/worktree") {
+	for _, call := range *sb.ExecCalls {
+		if strings.Contains(call, "--method POST") {
 			t.Errorf("expected reuse without create, but created a new worktree: %q", call)
 		}
 	}

@@ -2,11 +2,13 @@ package vm
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -77,9 +79,9 @@ type branchWorktreeAgent struct{ fakeAgent }
 
 func (branchWorktreeAgent) WorktreeCreatesDetachedHead() bool { return false }
 
-// failingCommandSandbox fails one shell command with err and lets every other
-// command through to the embedded mock, so a test can fail one step of a
-// multi-command flow.
+// failingCommandSandbox fails one helper Exec invocation with err and lets
+// every other command through to the embedded mock, so a test can fail one step
+// of a multi-request flow.
 type failingCommandSandbox struct {
 	*msbtest.MockSandbox
 
@@ -87,16 +89,33 @@ type failingCommandSandbox struct {
 	err     error
 }
 
-func (s failingCommandSandbox) Shell(
-	ctx context.Context, command string, req msb.ExecRequest,
+func (s failingCommandSandbox) Exec(
+	ctx context.Context, command string, args []string, req msb.ExecRequest,
 ) (msb.ShellResult, error) {
-	if command == s.command {
+	if command+" "+strings.Join(args, " ") == s.command {
 		return nil, s.err
 	}
-	return s.MockSandbox.Shell(ctx, command, req)
+	return s.MockSandbox.Exec(ctx, command, args, req)
 }
 
 var _ agent.Agent = branchWorktreeAgent{}
+
+var (
+	recordingResolveRequest = guest.HTTPRequest{Method: "GET", URL: "http://recording.invalid/resolve"}
+	recordingListRequest    = guest.HTTPRequest{Method: "GET", URL: "http://recording.invalid/list"}
+	recordingCreateRequest  = guest.HTTPRequest{Method: "POST", URL: "http://recording.invalid/create"}
+)
+
+func recordingRequestFor(step string) guest.HTTPRequest {
+	switch step {
+	case "resolve":
+		return recordingResolveRequest
+	case "list":
+		return recordingListRequest
+	default:
+		return recordingCreateRequest
+	}
+}
 
 // recordingWorktreeAgent records the project and spec ResolveTarget hands to the
 // provider, so the seam contract is pinned without a real agent.
@@ -113,10 +132,10 @@ type recordingWorktreeAgent struct {
 	createProject agent.WorktreeProject
 }
 
-func (r *recordingWorktreeAgent) WorktreeResolveCmd(target string) string {
+func (r *recordingWorktreeAgent) WorktreeResolveRequest(target string) guest.HTTPRequest {
 	r.resolveTarget = target
 	r.resolveCalls++
-	return "resolve"
+	return recordingResolveRequest
 }
 
 func (r *recordingWorktreeAgent) WorktreeParseProject(string) (agent.WorktreeProject, bool) {
@@ -126,9 +145,9 @@ func (r *recordingWorktreeAgent) WorktreeParseProject(string) (agent.WorktreePro
 	return agent.WorktreeProject{ID: "abc", Canonical: "/repo"}, true
 }
 
-func (r *recordingWorktreeAgent) WorktreeListCmd(project agent.WorktreeProject) string {
+func (r *recordingWorktreeAgent) WorktreeListRequest(project agent.WorktreeProject) guest.HTTPRequest {
 	r.listProject = project
-	return "list"
+	return recordingListRequest
 }
 
 func (r *recordingWorktreeAgent) WorktreeParseList(string, agent.WorktreeProject) ([]string, bool) {
@@ -138,10 +157,12 @@ func (r *recordingWorktreeAgent) WorktreeParseList(string, agent.WorktreeProject
 	return []string{}, true
 }
 
-func (r *recordingWorktreeAgent) WorktreeCreateCmd(spec agent.WorktreeSpec, project agent.WorktreeProject) string {
+func (r *recordingWorktreeAgent) WorktreeCreateRequest(
+	spec agent.WorktreeSpec, project agent.WorktreeProject,
+) guest.HTTPRequest {
 	r.createSpec = spec
 	r.createProject = project
-	return "create"
+	return recordingCreateRequest
 }
 
 func (r *recordingWorktreeAgent) WorktreeParseDir(string) (string, bool) {
@@ -149,4 +170,11 @@ func (r *recordingWorktreeAgent) WorktreeParseDir(string) (string, bool) {
 		return "", false
 	}
 	return "/workspace/wt/feat-x", true
+}
+
+// isOpencodeHealthRequest reports whether req is opencode2's daemon health
+// request, so tests compare typed requests rather than shell command strings.
+func isOpencodeHealthRequest(t *testing.T, req guest.HTTPRequest) bool {
+	t.Helper()
+	return reflect.DeepEqual(req, opencodeProvider(t).DaemonHealthRequest())
 }

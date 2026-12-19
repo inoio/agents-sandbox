@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 )
 
 func TestOpencode2LookupAndName(t *testing.T) {
@@ -144,19 +147,47 @@ func TestOpencode2DaemonCommand(t *testing.T) {
 	}
 }
 
-func TestOpencode2DaemonHealthCmd(t *testing.T) {
+func TestOpencode2DaemonHealthRequest(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	daemon := mustDaemon(t, a)
-	health := daemon.DaemonHealthCmd()
-	if !strings.Contains(health, "127.0.0.1:4096/api/info") {
-		t.Errorf("DaemonHealthCmd = %q, want v2 /api/info endpoint", health)
+	got := daemon.DaemonHealthRequest()
+	want := guest.HTTPRequest{
+		Method: http.MethodGet,
+		URL:    "http://127.0.0.1:4096/api/info",
+		Header: http.Header{
+			"Authorization": {"Basic b3BlbmNvZGU6b3BlbmNvZGU="},
+		},
+		Timeout:      2 * time.Second,
+		FailOnStatus: false,
+		Body:         nil,
 	}
-	if !strings.Contains(health, "-u opencode:opencode") {
-		t.Errorf("DaemonHealthCmd = %q, want basic auth credentials", health)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("DaemonHealthRequest() = %+v, want %+v", got, want)
 	}
 	if hint := daemon.DaemonAuthHint(); !strings.Contains(hint, `user "opencode"`) ||
 		!strings.Contains(hint, `password "opencode"`) {
 		t.Errorf("DaemonAuthHint = %q, want the baked opencode:opencode credential", hint)
+	}
+}
+
+func TestOpencode2DirectoryLoadRequest(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
+	loader, ok := agent.AsDirectoryLoader(a)
+	if !ok {
+		t.Fatal("opencode2 should implement DirectoryLoader")
+	}
+	got := loader.DirectoryLoadRequest("/workspace/a b")
+	want := guest.HTTPRequest{
+		Method: http.MethodGet,
+		URL:    "http://127.0.0.1:4096/api/plugin?location%5Bdirectory%5D=%2Fworkspace%2Fa+b",
+		Header: http.Header{
+			"Authorization": {"Basic b3BlbmNvZGU6b3BlbmNvZGU="},
+		},
+		Timeout:      5 * time.Second,
+		FailOnStatus: false,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("DirectoryLoadRequest() = %+v, want %+v", got, want)
 	}
 }
 
@@ -184,99 +215,91 @@ func TestOpencode2DaemonHealthParse(t *testing.T) {
 	}
 }
 
-func TestOpencode2WorktreeResolveCmd(t *testing.T) {
+func TestOpencode2WorktreeRequests(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	worktree := mustWorktree(t, a)
-	got := worktree.WorktreeResolveCmd("/workspace")
-	want := "curl -fsS -m 30 -u opencode:opencode --get --data-urlencode 'location[directory]=/workspace' http://127.0.0.1:4096/api/location"
-	if got != want {
-		t.Errorf("WorktreeResolveCmd = %q, want %q", got, want)
+	basicAuth := http.Header{
+		"Authorization": {"Basic b3BlbmNvZGU6b3BlbmNvZGU="},
 	}
-}
+	resolve := worktree.WorktreeResolveRequest("/workspace/a b")
+	wantResolve := guest.HTTPRequest{
+		Method:       http.MethodGet,
+		URL:          "http://127.0.0.1:4096/api/location?location%5Bdirectory%5D=%2Fworkspace%2Fa+b",
+		Header:       basicAuth,
+		Timeout:      30 * time.Second,
+		FailOnStatus: true,
+	}
+	if !reflect.DeepEqual(resolve, wantResolve) {
+		t.Errorf("WorktreeResolveRequest() = %+v, want %+v", resolve, wantResolve)
+	}
 
-func TestOpencode2WorktreeListCmd(t *testing.T) {
-	a, _ := agent.Lookup("opencode2")
-	worktree := mustWorktree(t, a)
-	got := worktree.WorktreeListCmd(agent.WorktreeProject{ID: "abc"})
-	want := "curl -fsS -m 30 -u opencode:opencode http://127.0.0.1:4096/api/worktree?projectID='abc'"
-	if got != want {
-		t.Errorf("WorktreeListCmd = %q, want %q", got, want)
+	list := worktree.WorktreeListRequest(agent.WorktreeProject{ID: "abc"})
+	wantList := guest.HTTPRequest{
+		Method:       http.MethodGet,
+		URL:          "http://127.0.0.1:4096/api/worktree?projectID=abc",
+		Header:       basicAuth,
+		Timeout:      30 * time.Second,
+		FailOnStatus: true,
 	}
-}
+	if !reflect.DeepEqual(list, wantList) {
+		t.Errorf("WorktreeListRequest() = %+v, want %+v", list, wantList)
+	}
 
-// TestOpencode2WorktreeCommandsHaveNoJq is the point of the change: a custom
-// runner base without jq must work, so no worktree command may invoke jq.
-func TestOpencode2WorktreeCommandsHaveNoJq(t *testing.T) {
-	a, _ := agent.Lookup("opencode2")
-	worktree := mustWorktree(t, a)
-	commands := map[string]string{
-		"resolve": worktree.WorktreeResolveCmd("/workspace"),
-		"list":    worktree.WorktreeListCmd(agent.WorktreeProject{ID: "abc"}),
-		"create": worktree.WorktreeCreateCmd(
-			agent.WorktreeSpec{Name: "feature-x"}, agent.WorktreeProject{ID: "abc"},
-		),
+	create := worktree.WorktreeCreateRequest(
+		agent.WorktreeSpec{Name: "feature-x"}, agent.WorktreeProject{ID: "abc"},
+	)
+	wantCreate := guest.HTTPRequest{
+		Method: http.MethodPost,
+		URL:    "http://127.0.0.1:4096/api/worktree",
+		Header: http.Header{
+			"Authorization": {"Basic b3BlbmNvZGU6b3BlbmNvZGU="},
+			"Content-Type":  {"application/json"},
+		},
+		Body:         []byte(`{"projectID":"abc","name":"feature-x"}`),
+		Timeout:      30 * time.Second,
+		FailOnStatus: true,
 	}
-	for name, cmd := range commands {
-		if strings.Contains(cmd, "jq") {
-			t.Errorf("%s command still requires jq: %q", name, cmd)
-		}
+	if !reflect.DeepEqual(create, wantCreate) {
+		t.Errorf("WorktreeCreateRequest() = %+v, want %+v", create, wantCreate)
 	}
-}
 
-// TestOpencode2WorktreeCurlsBoundedAndKeepStderr pins that every v2 worktree
-// curl carries a bounded timeout and keeps curl's error message, so a hung
-// daemon cannot block the launcher forever and an HTTP failure reaches the user
-// instead of emerging as an empty stderr.
-func TestOpencode2WorktreeCurlsBoundedAndKeepStderr(t *testing.T) {
-	a, _ := agent.Lookup("opencode2")
-	worktree := mustWorktree(t, a)
-	commands := map[string]string{
-		"resolve": worktree.WorktreeResolveCmd("/workspace"),
-		"list":    worktree.WorktreeListCmd(agent.WorktreeProject{ID: "abc"}),
-		"create": worktree.WorktreeCreateCmd(
-			agent.WorktreeSpec{Name: "feature-x"}, agent.WorktreeProject{ID: "abc"},
-		),
-	}
-	for name, cmd := range commands {
-		if !strings.HasPrefix(cmd, "curl -fsS -m 30 -u opencode:opencode ") {
-			t.Errorf("%s command must lead with the bounded, authenticated curl: %q", name, cmd)
-		}
-	}
-}
-
-func TestOpencode2WorktreeCreateCmd(t *testing.T) {
-	a, _ := agent.Lookup("opencode2")
-	worktree := mustWorktree(t, a)
-	got := worktree.WorktreeCreateCmd(agent.WorktreeSpec{Name: "feature-x"}, agent.WorktreeProject{ID: "abc"})
-	want := `curl -fsS -m 30 -u opencode:opencode -X POST http://127.0.0.1:4096/api/worktree -H 'Content-Type: application/json' -d '{"projectID":"abc","name":"feature-x"}'`
-	if got != want {
-		t.Errorf("WorktreeCreateCmd = %q, want %q", got, want)
-	}
-}
-
-func TestOpencode2WorktreeCreateCmdWithBase(t *testing.T) {
-	a, _ := agent.Lookup("opencode2")
-	worktree := mustWorktree(t, a)
-	got := worktree.WorktreeCreateCmd(
+	createWithBase := worktree.WorktreeCreateRequest(
 		agent.WorktreeSpec{Name: "feature-x", Base: "main"}, agent.WorktreeProject{ID: "abc"},
 	)
-	want := `curl -fsS -m 30 -u opencode:opencode -X POST http://127.0.0.1:4096/api/worktree -H 'Content-Type: application/json' -d '{"projectID":"abc","name":"feature-x","branch":"main"}'`
-	if got != want {
-		t.Errorf("WorktreeCreateCmd(with base) = %q, want %q", got, want)
+	if got, want := string(createWithBase.Body), `{"projectID":"abc","name":"feature-x","branch":"main"}`; got != want {
+		t.Errorf("WorktreeCreateRequest(with base) body = %q, want %q", got, want)
+	}
+	if createWithBase.Method != http.MethodPost || createWithBase.URL != wantCreate.URL ||
+		createWithBase.Timeout != 30*time.Second || !createWithBase.FailOnStatus {
+		t.Errorf(
+			"WorktreeCreateRequest(with base) = %+v, want POST %s with 30s fail-on-status",
+			createWithBase,
+			wantCreate.URL,
+		)
 	}
 }
 
-// TestOpencode2WorktreeCreateCmdQuotesJSON pins that a base ref with a single
-// quote is JSON-encoded and the whole -d argument single-quoted, so no shell
-// expansion or quoting bug reaches the daemon.
-func TestOpencode2WorktreeCreateCmdQuotesJSON(t *testing.T) {
+func TestOpencode2WorktreeRequestsHaveNoCurlOrJq(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	worktree := mustWorktree(t, a)
-	got := worktree.WorktreeCreateCmd(
-		agent.WorktreeSpec{Name: "feat-x", Base: "it's"}, agent.WorktreeProject{ID: "abc"},
-	)
-	if !strings.Contains(got, `-d '{"projectID":"abc","name":"feat-x","branch":"it'\''s"}'`) {
-		t.Errorf("create body not shell-quoted as expected: %q", got)
+	requests := map[string]guest.HTTPRequest{
+		"resolve": worktree.WorktreeResolveRequest("/workspace"),
+		"list":    worktree.WorktreeListRequest(agent.WorktreeProject{ID: "abc"}),
+		"create": worktree.WorktreeCreateRequest(
+			agent.WorktreeSpec{Name: "feature-x"}, agent.WorktreeProject{ID: "abc"},
+		),
+	}
+	for name, req := range requests {
+		fields := []string{req.Method, req.URL, string(req.Body)}
+		for headerName, values := range req.Header {
+			fields = append(fields, headerName)
+			fields = append(fields, values...)
+		}
+		for _, field := range fields {
+			if strings.Contains(field, "curl") || strings.Contains(field, "jq") {
+				t.Errorf("%s request still contains curl or jq in %q", name, field)
+			}
+		}
 	}
 }
 
@@ -546,18 +569,13 @@ func TestOpencode2EventStream(t *testing.T) {
 	}
 }
 
-// TestOpencode2DirectoryLoad pins the request that makes the daemon load a
-// directory, and that only a non-empty plugin list reads as loaded.
-func TestOpencode2DirectoryLoad(t *testing.T) {
+// TestOpencode2DirectoryLoadParse pins that only a non-empty plugin list reads
+// as loaded.
+func TestOpencode2DirectoryLoadParse(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	loader, ok := agent.AsDirectoryLoader(a)
 	if !ok {
 		t.Fatal("opencode2 should implement DirectoryLoader")
-	}
-	want := "curl -sm5 -u opencode:opencode --get --data-urlencode " +
-		"'location[directory]=/workspace/a b' http://127.0.0.1:4096/api/plugin"
-	if got := loader.DirectoryLoadCmd("/workspace/a b"); got != want {
-		t.Errorf("DirectoryLoadCmd = %q, want %q", got, want)
 	}
 	cases := []struct {
 		name, stdout string
