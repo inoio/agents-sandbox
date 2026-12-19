@@ -87,11 +87,12 @@ reference, silently migrating the project.
 
 The Docker build is skipped when the baked `org.agents-sandbox.dockerfile-id` label matches the current content. This
 label is a hash of the rendered Dockerfile, the build-context files it installs (the `/etc/profile.d` `PATH` merge
-script and the CA-trust helper), and the agent version, so an image already built from the exact same inputs is reused
-instead of being rebuilt.
+script, the CA-trust helper and its license, the `xdg-open` shim, and the embedded `guestcmd` guest helper sources), and
+the agent version, so an image already built from the exact same inputs is reused instead of being rebuilt.
 
 Each tool stage pins its version as an `ARG` default in the rendered Dockerfile (`NODE_VERSION`, the agent's
-`<AGENT>_VERSION`, `DOCKER_VERSION`, `BUILDX_VERSION`, `COMPOSE_VERSION`). The version is therefore part of the build
+`<AGENT>_VERSION`, `DOCKER_VERSION`, `BUILDX_VERSION`, `COMPOSE_VERSION`, `GUEST_HELPER_GO_VERSION`). The version is
+therefore part of the build
 content, so bumping it changes the build identity and invalidates that stage's install layer — the agent layer re-runs
 on an agent upgrade while the node and Docker layers stay cached, and a Docker version bump, a buildx bump, and a
 Compose toggle each invalidate only their own stage — regardless of how the builder tracks version build arguments.
@@ -216,6 +217,10 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
 - **`agents-sandbox-compose`** *(only when Compose is enabled)* — installs the pinned Docker Compose plugin (`v5.8.1`)
   at its stable path `/opt/agents-sandbox/staged-plugins/docker-compose`. Compose is opt-in; see
   [Buildx and Compose plugins](#buildx-and-compose-plugins).
+- **`agents-sandbox-guest`** — compiles the static `agents-sandbox-guest` helper from embedded Go source on the tool
+  base, for the launcher's in-VM HTTP and SSE calls (opencode2 daemon requests, notifications, and host-opener callback
+  replay). The runner copies the binary to `/opt/agents-sandbox/bin/agents-sandbox-guest`; the launcher invokes it by
+  absolute path, so a custom base needs no `curl` for those features.
 - **`agents-sandbox-runner`** — `FROM agents-sandbox-base`, creates the `dev` user, runs your Dockerfile body **without**
   the tool trees available, then `COPY`s the tool trees in and links the bundled Docker plugins from their stable
   `/opt/agents-sandbox/staged-plugins` paths into Docker's plugin directory only when no working plugin is already
@@ -287,17 +292,6 @@ base must meet these requirements:
   working means the runtime user `dev` can execute it, since the plugin probes run as `dev`. A plugin only in
   `/home/dev/.docker/cli-plugins` does not count: the probes ignore the home plugin directory, because a retained home
   volume would hide that base file at runtime.
-  stage. If one is missing, the build fails and names the missing package. The engine download itself runs on the tool
-  base, so docker adds no `curl` or `tar` requirement of its own.
-- **For the daemon agent (`opencode2`)**: the in-VM tool the launcher uses — `curl`. It reaches the daemon
-  (the health probe, session and worktree calls, and notifications); the daemon is launched and stopped as a
-  runtime-owned job, so no process-control tool is needed. `curl` is checked after your Dockerfile body runs, so it may
-  be installed in the body or an earlier stage; if it is missing, the build fails and names the tool. Every other agent
-  runs no daemon and needs none.
-- **For the host opener**: `curl`. The launcher replays a browser-login callback inside the VM with it, so every custom
-  base needs `curl` even when the agent runs no daemon (the daemon agents' `curl` requirement covers the same tool). It
-  is checked after your Dockerfile body runs, and a missing `curl` fails the build naming the tool. See
-  [Opening links]({% link configuration/opening-links.md %}#logging-in-to-an-agent).
 - **For creating and migrating the home volume**: `tar`. A fresh volume is prefilled from the image, and when the image
   changes and you choose **migrate**, the launcher copies your old home volume onto the new one, both with `tar` inside
   the VM, so every custom base needs it. It is checked after your Dockerfile body runs, and a missing `tar` fails the
@@ -487,11 +481,11 @@ stage where the block should be injected:
 FROM ubuntu:24.04
 
 # The Docker runtime prerequisites are checked after this body runs, and every
-# runner image must also provide the launcher runtime tools curl and tar. Install
-# them here. The engine and plugin downloads run on the tool base, so curl and
-# tar are not needed for those downloads, but they remain required in the
-# finished image.
-RUN apt-get update && apt-get install -y iptables git procps xz-utils uidmap slirp4netns iproute2 curl tar && \
+# runner image must also provide the launcher runtime tool tar. Install them
+# here. The engine and plugin downloads run on the tool base, so they need no
+# curl or tar from the base, and the bundled guest helper replaces any in-VM
+# curl use.
+RUN apt-get update && apt-get install -y iptables git procps xz-utils uidmap slirp4netns iproute2 tar && \
     rm -rf /var/lib/apt/lists/*
 
 # agents-sandbox:docker-compose

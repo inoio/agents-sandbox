@@ -198,7 +198,10 @@ func TestHTTPTimeoutDuringBodyReadExits4WithoutLeakingURL(t *testing.T) {
 
 func TestHTTPConnectFailureExits3WithoutLeakingURL(t *testing.T) {
 	const secretToken = "secret-oauth-code"
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen(
+		"tcp",
+		"127.0.0.1:0",
+	) //testenv:allow binds loopback to get a refused port for the connect-failure test
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -713,7 +716,10 @@ func readIncludedResponse(t *testing.T, raw string, request *http.Request) (*htt
 
 func startRawResponseServer(t *testing.T, rawResponse string) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen(
+		"tcp",
+		"127.0.0.1:0",
+	) //testenv:allow binds loopback to drive the raw HTTP response framing tests
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}

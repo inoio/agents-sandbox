@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
@@ -114,27 +113,6 @@ func TestOpencode2ImplementsWorktreeProvider(t *testing.T) {
 	}
 	if _, ok := agent.AsDaemonProvider(a); !ok {
 		t.Fatal("opencode2 should implement DaemonProvider")
-	}
-}
-
-// The daemon agents declare the in-VM tools the launcher uses (checked at image
-// build); agents that run no daemon declare none.
-func TestGuestToolRequirer(t *testing.T) {
-	for _, name := range agent.Names() {
-		a, _ := agent.Lookup(name)
-		requirer, ok := agent.AsGuestToolRequirer(a)
-		wantDaemon := name == "opencode2"
-		if ok != wantDaemon {
-			t.Errorf("%s: AsGuestToolRequirer = %v, want %v", name, ok, wantDaemon)
-			continue
-		}
-		if !wantDaemon {
-			continue
-		}
-		want := []string{"curl"}
-		if got := requirer.GuestTools(); !slices.Equal(got, want) {
-			t.Errorf("%s: GuestTools() = %v, want %v", name, got, want)
-		}
 	}
 }
 

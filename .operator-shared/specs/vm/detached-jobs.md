@@ -91,10 +91,12 @@ read_if: 'Working on the VM''s dockerd/agent-serve startup, readiness, or restar
   `daemon.json` already sets that key (`storage-driver`, `data-root`), and the start fails when the file sets any driver
   other than those two.
 - **Agent command shape.** `agent.DaemonProvider` exposes a structured `DaemonCommand{Binary, Args}` for the detached
-  launch (health command/parse unchanged); it no longer exposes shell start/kill strings or a log path. Serve-only binds
-  `0.0.0.0` (loopback `127.0.0.1` otherwise) so the host's published-port forwarder reaches the guest.
-- **Guest tools.** The daemon agents declare only `curl` (health/session/worktree/notify); `nohup`/`pkill` are no longer
-  daemon runtime prerequisites, since the job owns start/stop.
+  launch and a typed `DaemonHealthRequest()`/`DaemonHealthParse` probe; it no longer exposes shell start/kill strings or
+  a log path. Serve-only binds `0.0.0.0` (loopback `127.0.0.1` otherwise) so the host's published-port forwarder
+  reaches the guest.
+- **Guest tools.** The daemon agents declare no in-VM runtime tools: health, directory-load, worktree, and notify
+  requests run through the bundled `agents-sandbox-guest` helper, and `nohup`/`pkill` are no longer daemon runtime
+  prerequisites, since the job owns start/stop.
 - `restartDaemons` (config change) forces a restart via `detached.EnsureDaemon(…, force=true)` even when the current daemon is
   healthy, because a config change must be picked up by a fresh process. `SetUpSandbox` reaches it only for a VM that was
   already running when the reconfiguration decision was read; a VM this run booted takes the boot path instead

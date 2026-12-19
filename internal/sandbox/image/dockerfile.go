@@ -634,7 +634,6 @@ func runnerStage(a agent.Resolved, baseAlias, body string, docker, compose, dock
 		agentRunnerCommandBlock(a.Profile),
 		agentImageConfigBlock(a.Profile),
 		finalizationBlock(),
-		guestToolsBlock(a),
 		runtimeLibsBlock(a.Profile),
 		launcherToolsBlock(),
 	)
@@ -831,38 +830,24 @@ type launcherGuestTool struct {
 
 // launcherGuestTools are verified in every runner image, so a custom base that
 // lacks one fails the image build naming the tool instead of failing when the
-// feature runs: curl replays a browser-login callback inside the VM for the
-// host opener (on by default), and tar both creates a fresh home volume from
-// the image and copies the old volume onto the new one on migrate
-// (volume.copyVolumeScript). The managed base provides both.
+// feature runs: tar both creates a fresh home volume from the image and copies
+// the old volume onto the new one on migrate (volume.copyVolumeScript). The
+// managed base provides it.
 var launcherGuestTools = []launcherGuestTool{
-	{name: "curl", reason: "required by the host opener"},
 	{name: "tar", reason: "required to create and migrate a home volume"},
 }
 
-// launcherToolsBlock verifies the in-VM tools the launcher's own features need,
-// on top of the agent's runtime tools. It runs last, with the same PATH as
-// guestToolsBlock, and fails the build naming the missing tool.
+// launcherToolsBlock verifies the in-VM tools the launcher's own features need.
+// It runs last, as the runtime user and after finalizationBlock finalizes the
+// image PATH (which adds ~/.local/bin), so it sees the same PATH the launcher's
+// commands will; a tool installed only there is still found. It fails the build
+// naming the missing tool instead of failing at runtime.
 func launcherToolsBlock() string {
 	var blocks strings.Builder
 	for _, tool := range launcherGuestTools {
 		blocks.WriteString(guestToolCheck([]string{tool.name}, "launcher runtime tool missing", tool.reason))
 	}
 	return blocks.String()
-}
-
-// guestToolsBlock verifies the in-VM tools this agent's runtime needs (daemon
-// health, session and worktree calls, notifications, and process control). It
-// runs last, as the runtime user and after finalizationBlock finalizes the
-// image PATH (which adds ~/.local/bin), so it sees the same PATH the launcher's
-// commands will; a tool installed only there is still found. It fails the build
-// naming the missing tool instead of failing at runtime. Agents that run no
-// daemon declare no tools and emit nothing.
-func guestToolsBlock(a agent.Resolved) string {
-	if a.GuestTools == nil {
-		return ""
-	}
-	return guestToolCheck(a.GuestTools.GuestTools(), "agent runtime tool missing", "required by "+a.Profile.Name())
 }
 
 // guestToolCheck renders the RUN loop that fails the build when any of tools is
@@ -880,7 +865,7 @@ func guestToolCheck(tools []string, missing, reason string) string {
 
 // runtimeLibsBlock verifies that the shared libraries an agent's provisioned
 // runtime links are resolvable in the final image, failing the build naming the
-// library otherwise. It is the shared-library counterpart of guestToolsBlock:
+// library otherwise. It is the shared-library counterpart of launcherToolsBlock:
 // the agent's runtime is installed in the agent stage on the tool base, while
 // the runner copies only the tool tree into the project's base, so a system
 // library the runtime links is absent unless the base provides it. It runs after

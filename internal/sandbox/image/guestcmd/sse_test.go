@@ -196,7 +196,10 @@ func TestSSETimeoutExits4WithoutLeakingURL(t *testing.T) {
 
 func TestSSEConnectFailureExits3(t *testing.T) {
 	const secretToken = "secret-oauth-code"
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen(
+		"tcp",
+		"127.0.0.1:0",
+	) //testenv:allow binds loopback to get a refused port for the connect-failure test
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}

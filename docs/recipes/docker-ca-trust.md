@@ -46,8 +46,8 @@ $ agents-sandbox cp vm:/usr/local/share/ca-certificates/microsandbox-ca.crt ./ca
 ```
 
 The image you build is a custom base, so it must also meet the [base image
-contract]({% link runner-image.md %}#the-base-image-contract). The examples install the `curl` and shadow-utils
-prerequisites those checks require.
+contract]({% link runner-image.md %}#the-base-image-contract). The examples install `curl` as a convenience and
+shadow-utils, which those checks require.
 
 ### Alpine
 

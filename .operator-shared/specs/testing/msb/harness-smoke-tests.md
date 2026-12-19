@@ -7,8 +7,8 @@ read_if: 'Adding or changing the harness smoke tests, the `msb` build tag, the `
 
 ## Problem
 
-Harness support can break without any test noticing. `opencode2` did: its `DaemonProvider.DaemonHealthCmd`
-sent no credentials, v2's `serve` answers every `/api/*` route with `401` when unauthenticated, and
+Harness support can break without any test noticing. `opencode2` did: its health probe sent no credentials,
+v2's `serve` answers every `/api/*` route with `401` when unauthenticated, and
 `detached.EnsureDaemon` (`internal/sandbox/detached/daemon.go`) polled to its `daemonReadyTimeout` (60s) before failing. The
 daemon was healthy; the launcher could not see it, and the user got "… did not become ready within 60s"
 instead of a TUI. See `specs/agents/opencode2.md` for the fix.

@@ -87,18 +87,6 @@ type DirectoryLoader interface {
 	DirectoryLoadParse(stdout string) (bool, error)
 }
 
-// GuestToolRequirer declares the shell tools the launcher invokes inside the
-// running VM for this agent's runtime: curl for the daemon health probe,
-// session and worktree calls, and the notify event stream. The daemon itself is
-// launched and stopped as a runtime-owned job, so no guest process control tool
-// is needed. The renderer verifies each with command -v in the
-// final runner stage, so a custom base missing one fails the image build naming
-// the tool instead of failing at runtime. Agents that run no daemon in the VM
-// (pi, claude-code) do not implement it.
-type GuestToolRequirer interface {
-	GuestTools() []string
-}
-
 // WorktreeProject identifies the daemon project a worktree request is scoped to.
 // Canonical is the repository root, which the worktree list must exclude so a
 // worktree named like the repository never reuses the main checkout. Both fields
@@ -211,12 +199,6 @@ func AsDaemonProvider(a Agent) (DaemonProvider, bool) {
 // AsDirectoryLoader returns the agent's DirectoryLoader, if it implements one.
 func AsDirectoryLoader(a Agent) (DirectoryLoader, bool) {
 	p, ok := a.(DirectoryLoader)
-	return p, ok
-}
-
-// AsGuestToolRequirer returns the agent's GuestToolRequirer, if it implements one.
-func AsGuestToolRequirer(a Agent) (GuestToolRequirer, bool) {
-	p, ok := a.(GuestToolRequirer)
 	return p, ok
 }
 

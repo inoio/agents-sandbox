@@ -1,6 +1,6 @@
 ---
-description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, node, agent, docker, buildx, compose) cache independently of the user body, the base, and each other; includes when the node/buildx/compose stages are emitted, the native vs npm agent install methods, and the `docker` capability token.'
-read_if: 'Changing RenderDockerfile/stage composition, image layer caching, build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage guest tool, runtime library, and `RunnerCommand` checks.'
+description: 'Contract for how the per-project runner Dockerfile is composed into per-tool multistage stages so tool-owned layers (apt tools, guest helper, node, agent, docker, buildx, compose) cache independently of the user body, the base, and each other; includes when the node/buildx/compose stages are emitted, the native vs npm agent install methods, and the `docker` capability token.'
+read_if: 'Changing RenderDockerfile/stage composition, image layer caching, the `agents-sandbox-guest` helper stage and embedded-source build-context entries, build-time CA trust in the tool stages (`build-ca-certificates`/`agents-sandbox-build-ca.crt`/`NODE_EXTRA_CA_CERTS`/`UV_NATIVE_TLS`), which agents need node, agent install methods (native installer vs npm), the `ImageSpec.OwnsToolTree` tool-tree ownership (`COPY --chown=dev:dev`, the `devUserBlock` `dev`-group guarantee), the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`), custom-base handling, the node pin/libatomic dependency (node-removal direction), tool install paths (/opt/agents-sandbox), or login-shell PATH handling (AGENTS_SANDBOX_IMAGE_PATH, the /etc/profile.d merge script); [docker-engine.md](docker-engine.md) owns the in-VM Docker engine, the buildx/Compose plugin stages and adoption, and the final-stage launcher tool, runtime library, and `RunnerCommand` checks.'
 ---
 
 # Runner image composition and tool-layer caching
@@ -35,25 +35,38 @@ FROM agents-sandbox-toolbase AS agents-sandbox-buildx  # only when docker is ena
   ARG BUILDX_VERSION=<buildxVersion>           # docker-buildx -> /opt/agents-sandbox/staged-plugins
 FROM agents-sandbox-toolbase AS agents-sandbox-compose # only when docker-compose is enabled
   ARG COMPOSE_VERSION=<composeVersion>         # docker-compose -> /opt/agents-sandbox/staged-plugins
+FROM agents-sandbox-toolbase AS agents-sandbox-guest   # always; Go 1.27.5, CGO_ENABLED=0
+  ARG GUEST_HELPER_GO_VERSION=<goVersion>      # agents-sandbox-guest -> /out/agents-sandbox-guest
 FROM <baseRoot> AS agents-sandbox-base         # managed: debian:trixie-slim + embedded apt tools; custom: user image
 FROM agents-sandbox-base AS runner
   [dev user] [ENV PATH+=/opt/agents-sandbox/bin] [user body]
   COPY --from=agents-sandbox-agent /opt/agents-sandbox ...
+  COPY --from=agents-sandbox-guest /out/agents-sandbox-guest /opt/agents-sandbox/bin/agents-sandbox-guest
   COPY --from=agents-sandbox-docker /opt/agents-sandbox ...  # at the first marker when present, else after the body
   COPY --from=agents-sandbox-buildx /opt/agents-sandbox/staged-plugins/docker-buildx ...
   COPY --from=agents-sandbox-compose /opt/agents-sandbox/staged-plugins/docker-compose ...  # compose only
-  [plugin link] [adoption] [runner command] [finalize] [guest tool and runtime library checks]
+  [plugin link] [adoption] [runner command] [finalize] [runtime library checks] [launcher tool checks]
 ```
 
 The final-stage checks are the runner's contract with the base. `ImageSpec.RunnerCommand` runs before the finalize
-block; the guest tools the launcher invokes in the VM (`agent.GuestToolRequirer`, `launcherGuestTools`) and the agent's
-runtime shared libraries (`ImageSpec.RuntimeLibs`) run after it, so they resolve on the finalized `PATH`.
+block; the agent's runtime shared libraries (`ImageSpec.RuntimeLibs`) and the launcher's own in-VM tool
+(`launcherGuestTools`, currently only `tar`) run after it, so they resolve on the finalized `PATH`.
 `docker-engine.md` owns what each one verifies.
 
 The tool stages build on the tool-owned `agents-sandbox-toolbase` (a pinned `debian:trixie-slim` plus `curl`,
-`ca-certificates`, and `tar`), not on the user's base, so a custom base needs neither `curl` nor `tar` inside the image
-and the tool layers cache across bases. The tool base is never part of the runner's lineage; the runner still builds on
+`ca-certificates`, and `tar`), not on the user's base, so a custom base needs no `curl` or `tar` to build those tool
+layers and the tool layers cache across bases. The final image still requires `tar` for home-volume creation and
+migration (`launcherToolsBlock`), while no custom base needs `curl` for launcher HTTP calls: the `agents-sandbox-guest`
+stage supplies the helper. The tool base is never part of the runner's lineage; the runner still builds on
 `agents-sandbox-base` (the managed block or the custom base).
+
+**Guest helper.** The always-emitted `agents-sandbox-guest` stage builds the `guestcmd` sources on the tool base with
+`ARG GUEST_HELPER_GO_VERSION` (pinned to the repo's Go version) and
+`CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOPROXY=off`, writing the static binary to `/out/agents-sandbox-guest`; it
+generates a `go.mod` in place because the helper is a standalone stdlib-only module. The runner copies only that binary
+to `/opt/agents-sandbox/bin/agents-sandbox-guest`, which the host launches by absolute path (never through a shell or
+PATH), so the helper runs on any custom base without `curl`. The helper's production `.go` sources are embedded as
+build-context entries under `guestcmd/` (test files excluded); editing a source changes the `dockerfile-id`.
 
 **Build-time CA trust.** A runner-image build inside a TLS-intercepting environment runs its tool stages' HTTPS
 downloads through that interception, so the tool base takes a PEM bundle as a build-context file
@@ -124,8 +137,10 @@ Resulting cache behaviour:
 ## Tool artifact contract
 
 - Every tool is exposed from **`/opt/agents-sandbox/bin`**, which the runner appends to `PATH` (append, so a base-provided
-  binary keeps precedence). Node/npm live under `/opt/agents-sandbox`. The buildx and optional Compose plugin binaries
-  are the exception to the `/opt/agents-sandbox/bin` location: they live at stable paths under
+  binary keeps precedence). Node/npm live under `/opt/agents-sandbox`. The static `agents-sandbox-guest` helper lives at
+  `/opt/agents-sandbox/bin/agents-sandbox-guest` but is invoked by absolute path, not through `PATH`. The buildx and
+  optional Compose plugin binaries are the exception to the `/opt/agents-sandbox/bin` location: they live at stable
+  paths under
   `/opt/agents-sandbox/staged-plugins`, are copied there once, and when no working base- or user-provided plugin exists
   at the system plugin path are discovered through symlinks in `/usr/libexec/docker/cli-plugins` that point directly at
   those stable paths; probes isolate `DOCKER_CONFIG` so a home-local plugin does not suppress the link. Their stage,
@@ -146,10 +161,11 @@ Resulting cache behaviour:
   `/etc/profile.d/agents-sandbox-path.sh` (mode 644), **`/usr/local/bin/msb-trust`** (mode 755: the executable bit
   travels in the context entry rather than a `chmod` `RUN`), and its license at
   **`/usr/share/licenses/msb-trust/LICENSE`** (mode 644), which Apache-2.0 section 4(a) requires to travel with the
-  vendored helper (see [ca-trust-helper.md](ca-trust-helper.md)), and the in-VM **`/usr/local/bin/xdg-open`** opener
-  shim (mode 755, from `hostOpenerShimAsset`/`hostOpenerShimScript()`), installed by `hostOpenerBlock()` with the
+  vendored helper (see [ca-trust-helper.md](ca-trust-helper.md)), the in-VM **`/usr/local/bin/xdg-open`** opener shim
+  (mode 755, from `hostOpenerShimAsset`/`hostOpenerShimScript()`), installed by `hostOpenerBlock()` with the
   `x-www-browser`/`sensible-browser` aliases and `BROWSER=xdg-open` set (#273; see
-  [agent-link-opening.md](../../guides/agent-link-opening.md)).
+  [agent-link-opening.md](../../guides/agent-link-opening.md)), and the embedded **`guestcmd/*.go`** production sources
+  (mode 644) for the `agents-sandbox-guest` stage.
 - `ImageSpec.InstallCommand` is responsible for landing the agent in that prefix: npm agents (pi) use
   `npm install -g --prefix /opt/agents-sandbox <pkg>@$VERSION`; every other agent copies the binary produced by its
   upstream installer to `/opt/agents-sandbox/bin` (opencode2 copies the native installer's binary to
@@ -226,7 +242,7 @@ must provide git 2.48 or later itself for that layout.
 ## Invariants
 
 - Stage aliases are deterministic and reserved
-  (`agents-sandbox-base|toolbase|node|agent|docker|buildx|compose|runner`); a user Dockerfile declaring or referencing one
+  (`agents-sandbox-base|toolbase|guest|node|agent|docker|buildx|compose|runner`); a user Dockerfile declaring or referencing one
   is a hard error, and the `node`, `buildx`, and `compose` aliases stay reserved even when their stages are not emitted.
   They must not contain a random uuid/hash — the `dockerfile-id` is a content hash of the rendered Dockerfile, and
   nondeterminism would defeat the skip-build check in `specs/runner-image/image-build.md`.

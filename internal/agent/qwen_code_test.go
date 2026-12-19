@@ -307,7 +307,4 @@ func TestQwenCodeHasNoDaemonOrWorktree(t *testing.T) {
 	if _, ok := agent.AsEventStreamProvider(a); ok {
 		t.Error("qwen-code must not implement EventStreamProvider")
 	}
-	if _, ok := agent.AsGuestToolRequirer(a); ok {
-		t.Error("qwen-code must not implement GuestToolRequirer (no daemon tools)")
-	}
 }

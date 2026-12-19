@@ -240,7 +240,4 @@ func TestOhMyPiHasNoDaemonOrWorktree(t *testing.T) {
 	if _, ok := agent.AsEventStreamProvider(a); ok {
 		t.Error("oh-my-pi must not implement EventStreamProvider")
 	}
-	if _, ok := agent.AsGuestToolRequirer(a); ok {
-		t.Error("oh-my-pi must not implement GuestToolRequirer (no daemon tools)")
-	}
 }

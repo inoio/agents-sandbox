@@ -1041,42 +1041,19 @@ func TestRenderDockerfileDockerPrereqsExcludeDownloadTools(t *testing.T) {
 	}
 }
 
-// TestRenderDockerfileChecksGuestRuntimeTools guards the custom-base contract:
-// the in-VM tools the daemon agent's runtime needs (curl) must be verified in
-// the final stage after the user body, so a body that installs them is accepted
-// and a base missing one fails the build naming the tool.
-func TestRenderDockerfileChecksGuestRuntimeTools(t *testing.T) {
-	a, _ := agent.Lookup("opencode2")
-	project := []byte("FROM debian:trixie-slim\nRUN apt-get update && apt-get install -y curl procps\n")
-	final := finalStage(t, mustRender(t, a, project, dockerOff))
-
-	checkIdx := strings.Index(final, "agent runtime tool missing")
-	if checkIdx < 0 {
-		t.Fatalf("the final stage must verify the agent's runtime tools; got:\n%s", final)
-	}
-	if !strings.Contains(final, "for p in curl;") {
-		t.Errorf("the check must cover curl; got:\n%s", final)
-	}
-	if !strings.Contains(final, "command -v") {
-		t.Errorf("the check must probe the tools with command -v; got:\n%s", final)
-	}
-	bodyIdx := strings.Index(final, "apt-get install -y curl procps")
-	if bodyIdx < 0 || checkIdx < bodyIdx {
-		t.Errorf("the runtime tool check must run after the user body; got:\n%s", final)
-	}
-}
-
-// TestRenderDockerfileNoGuestToolsForDaemonlessAgents guards that agents which
-// run no daemon in the VM declare no guest tools, so no check is emitted.
-func TestRenderDockerfileNoGuestToolsForDaemonlessAgents(t *testing.T) {
+// TestRenderDockerfileHasNoGuestToolRequirerBlock guards that no runner image
+// emits the retired per-agent guest runtime tool check: the launcher's in-VM
+// HTTP calls run through the bundled agents-sandbox-guest helper, not a
+// base-provided curl.
+func TestRenderDockerfileHasNoGuestToolRequirerBlock(t *testing.T) {
 	for _, name := range agent.Names() {
-		a, _ := agent.Lookup(name)
-		if _, ok := agent.AsDaemonProvider(a); ok {
-			continue
+		a, ok := agent.Lookup(name)
+		if !ok {
+			t.Fatalf("agent %q not registered", name)
 		}
 		final := finalStage(t, mustRender(t, a, nil, dockerOff))
 		if strings.Contains(final, "agent runtime tool missing") {
-			t.Errorf("%s runs no daemon and must not emit a guest-tool check; got:\n%s", name, final)
+			t.Errorf("%s: final stage must not emit a guest-tool-requirer check; got:\n%s", name, final)
 		}
 	}
 }
@@ -1238,10 +1215,11 @@ func TestRenderDockerfileNoChownForStatelessAgents(t *testing.T) {
 }
 
 // TestRenderDockerfileChecksLauncherTools guards the launcher's custom-base
-// contract: the host opener replays a browser-login callback inside the VM with
-// curl, and migrate copies the home volume with tar, so every runner image must
-// verify both in the final stage, including the daemonless agents (pi,
-// claude-code) that declare no agent tools.
+// contract: migrates and home-volume prefill copy the home volume with tar, so
+// every runner image must verify tar in the final stage, including the
+// daemonless agents (pi, claude-code) that declare no agent tools. The host
+// opener and daemon calls run through the bundled guest helper, so curl is not
+// a launcher runtime tool.
 func TestRenderDockerfileChecksLauncherTools(t *testing.T) {
 	for _, name := range []string{"opencode2", "pi", "claude-code"} {
 		a, ok := agent.Lookup(name)
@@ -1249,16 +1227,17 @@ func TestRenderDockerfileChecksLauncherTools(t *testing.T) {
 			t.Fatalf("agent %q not registered", name)
 		}
 		final := finalStage(t, mustRender(t, a, nil, dockerOff))
-		for _, check := range []struct{ tool, reason string }{
-			{"curl", "required by the host opener"},
-			{"tar", "required to create and migrate a home volume"},
-		} {
-			if !strings.Contains(final, "for p in "+check.tool+";") {
-				t.Errorf("%s: the final stage must verify the launcher's %s; got:\n%s", name, check.tool, final)
-			}
-			if !strings.Contains(final, "launcher runtime tool missing: $p ("+check.reason+")") {
-				t.Errorf("%s: the missing-%s error must name its launcher feature; got:\n%s", name, check.tool, final)
-			}
+		if !strings.Contains(final, "for p in tar;") {
+			t.Errorf("%s: the final stage must verify the launcher's tar; got:\n%s", name, final)
+		}
+		if !strings.Contains(
+			final,
+			"launcher runtime tool missing: $p (required to create and migrate a home volume)",
+		) {
+			t.Errorf("%s: the missing-tar error must name its launcher feature; got:\n%s", name, final)
+		}
+		if strings.Contains(final, "curl") {
+			t.Errorf("%s: the final stage must not require or mention curl; got:\n%s", name, final)
 		}
 	}
 }
@@ -2597,12 +2576,6 @@ func TestInjectDockerBlockDisabledComposeIgnoresCompose(t *testing.T) {
 	}
 }
 
-func TestGuestToolsBlockEmptyListEmitsNothing(t *testing.T) {
-	if got := guestToolsBlock(agent.Resolve(emptyGuestToolsAgent{})); got != "" {
-		t.Errorf("guestToolsBlock with an empty tool list = %q, want empty", got)
-	}
-}
-
 func TestAgentImageConfigBlock(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	block := agentImageConfigBlock(a)
@@ -2776,16 +2749,6 @@ func stageBlock(t *testing.T, rendered, alias string) string {
 	}
 	return rest
 }
-
-// emptyGuestToolsAgent declares the GuestToolRequirer capability with no tools,
-// covering guestToolsBlock's empty-list guard. The interface contract is that a
-// daemonless agent does not implement it, but a capability that returns an empty
-// list must still emit no check.
-type emptyGuestToolsAgent struct{ agent.Agent }
-
-func (emptyGuestToolsAgent) Name() string { return "stub" }
-
-func (emptyGuestToolsAgent) GuestTools() []string { return nil }
 
 // versionlessAgent has no VersionProvider, so agentBinary falls back to the
 // profile name.

@@ -585,13 +585,32 @@ func TestOpencode2EventStream(t *testing.T) {
 	}
 }
 
-func TestOpencode2EventStreamRequestsHaveNoCurl(t *testing.T) {
+// TestOpencode2RequestBuildersHaveNoCurl guards the boundary between the agent
+// profile and the guest: every request builder produces a typed guest.HTTPRequest
+// executed by the bundled helper, never a curl command string.
+func TestOpencode2RequestBuildersHaveNoCurl(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
-	provider, _ := agent.AsEventStreamProvider(a)
-	spec := provider.EventStream()
+	daemon := mustDaemon(t, a)
+	loader, ok := agent.AsDirectoryLoader(a)
+	if !ok {
+		t.Fatal("opencode2 should implement DirectoryLoader")
+	}
+	worktree := mustWorktree(t, a)
+	provider, ok := agent.AsEventStreamProvider(a)
+	if !ok {
+		t.Fatal("opencode2 should implement EventStreamProvider")
+	}
+	eventStream := provider.EventStream()
 	requests := map[string]guest.HTTPRequest{
-		"stream":      spec.StreamRequest,
-		"sessionList": spec.SessionList.Request(),
+		"health":        daemon.DaemonHealthRequest(),
+		"directoryLoad": loader.DirectoryLoadRequest("/workspace/a b"),
+		"resolve":       worktree.WorktreeResolveRequest("/workspace"),
+		"list":          worktree.WorktreeListRequest(agent.WorktreeProject{ID: "abc"}),
+		"create": worktree.WorktreeCreateRequest(
+			agent.WorktreeSpec{Name: "feature-x"}, agent.WorktreeProject{ID: "abc"},
+		),
+		"stream":      eventStream.StreamRequest,
+		"sessionList": eventStream.SessionList.Request(),
 	}
 	for name, req := range requests {
 		fields := []string{req.Method, req.URL, string(req.Body)}
