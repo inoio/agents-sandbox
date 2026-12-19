@@ -105,7 +105,8 @@ log. A placeholder the write-back introduces never appears without its entry: a 
 not propose as a secret (no host, no env-var name) leaves the whole file uncopied rather than copied with an orphan
 `${ENVVAR}` or a raw sibling value.
 The applier installs the managed file only while every placeholder the write-back introduced — each `${ENVVAR}`,
-or a native-indirection name — is declared in a user-scope `env.secret.yaml`, re-read at apply time. A secret
+or a native-indirection name — is declared in a user-scope `env.secret.yaml` or legacy `env.secret`, re-read at
+apply time and read as the analysis and the runtime read them (an unreadable legacy file declares nothing). A secret
 finding the user declined, skipped, or that was not installed leaves the placeholder without a proposed entry, so the
 write-back refuses the file unless a user-scope declaration already provides that name; it never installs the file
 against the proposal alone. A file that holds a credential whose name two sources claim with a different value or
