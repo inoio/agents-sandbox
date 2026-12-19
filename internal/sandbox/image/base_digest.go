@@ -31,7 +31,7 @@ func resolveBaseDigest(
 	dclient docker.Client,
 	baseRef string,
 	refresh bool,
-	ui termio.Logger,
+	ui termio.Progress,
 ) (string, error) {
 	if refresh {
 		pullErr := pullBaseImage(ctx, dclient, baseRef)

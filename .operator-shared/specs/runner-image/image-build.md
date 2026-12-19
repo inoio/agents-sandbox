@@ -7,9 +7,22 @@ read_if: 'Changing image build/caching, the build-time CA bundle (`buildCACertif
 
 How the rendered Dockerfile is arranged into stages (so layer caching works as assumed here) is owned by `specs/runner-image/image-composition.md`.
 
+## Plan and materialize
+
+`PlanImage` computes the target without building: it resolves the agent version, renders the Dockerfile, derives the
+source signature/content identity, and inspects the local stable Docker tag to produce `ImagePlan{Tag, AgentName,
+AgentVersion, DockerfileID, NeedsBuild, Reasons, Current, HasCurrent}`. A present tag yields the current `ImageInfo`
+even when stale. The unexported snapshot fields hold the approved build inputs (rendered Dockerfile, build options,
+agent, project slug) so `BuildImage` materializes that snapshot rather than re-reading caller inputs.
+
+`BuildImage` takes the per-key image-build lock, re-runs the build decision against the snapshot, skips the build when a
+concurrent builder already made the desired image current, and otherwise builds and inspects the tag, returning the new
+`ImageInfo`. `EnsureImageWithClient` (and `image.EnsureImage`/`image.Build` for the eager callers: `build`, volume
+operations, previews) composes the two: plan, then return `Current` when `NeedsBuild` is false, else build.
+
 ## Build decision vs cache bypass
 
-`EnsureImageWithClient` makes two independent decisions from one input, `BuildOptions.Force`:
+The decision (`buildDecision`) makes two independent choices from one input, `BuildOptions.Force`:
 
 - **Build at all:** `buildDecision` (`internal/sandbox/image/inspect.go`) short-circuits on `Force`, then `buildReasons` requests a build when the host Docker image is absent or its recorded `dockerfile-id` differs from the rendered one. The `dockerfile-id` label is the source signature (rendered Dockerfile + resolved agent version + every build-context file with its name, mode, and content; the files travel via the build context rather than the Dockerfile text, so each is folded into the signature for an edit to invalidate a warm image — see `specs/runner-image/image-composition.md`); a mismatch means the rendered recipe changed and triggers a build. It is a signature of the declared inputs, not a content identity: it deliberately excludes host-dependent inputs (the resolved base digest, the dev user's uid/gid, and the CA bundle carried as a build-context file, which trusts HTTPS only in the tool stages and is not installed in the runner), so a label match does not imply equal image bytes.
 - **Bypass cache:** `Force` is passed through to `NoCache` on the Docker build.
@@ -28,7 +41,8 @@ A build triggered by a stale identity (changed project Dockerfile, agent version
 2. the prefix-free name ref `info.Identity.NameRef()` (`<slug>:<agent>-latest`; a 0.6.0 install cached under it);
 3. the legacy prefixed Docker-tag ref `info.DockerTag` (`agents-sandbox/runner-<slug>:<agent>-latest`, a pre-0.6 cache).
 
-A cache hit on the content ref is trusted directly — its `<contentid>` already identifies the content — so no digest is read for it. The name and legacy refs do not encode content, so each is reused only when the digest microsandbox records equals `info.Digest`; a cached image with no digest is unknown content and is reloaded, never matched by the `dockerfile-id` label. A digest mismatch is never overridden by a matching label — the label is a source signature and can match while the bytes differ (base tag move + `--rebuild`). The runtime's recorded `config.digest` does not reliably equal Docker's image ID, so comparing it on the content ref would reimport the image on every run; trusting the content ref is what makes a repeated `run` reimport nothing. When no candidate matches, the Docker image is loaded under `info.Ref`; a load never removes a cached image first, because an existing VM may still reference it. The build/load split is deliberate: `run`/`shell` build eagerly via `EnsureImage` but load lazily, only when a VM is actually created or recreated.
+A cache hit on the content ref is trusted directly — its `<contentid>` already identifies the content — so no digest is read for it. The name and legacy refs do not encode content, so each is reused only when the digest microsandbox records equals `info.Digest`; a cached image with no digest is unknown content and is reloaded, never matched by the `dockerfile-id` label. A digest mismatch is never overridden by a matching label — the label is a source signature and can match while the bytes differ (base tag move + `--rebuild`). The runtime's recorded `config.digest` does not reliably equal Docker's image ID, so comparing it on the content ref would reimport the image on every run; trusting the content ref is what makes a repeated `run` reimport nothing. When no candidate matches, the Docker image is loaded under `info.Ref`; a load never removes a cached image first, because an existing VM may still reference it. The build/load split is deliberate: `run`/`shell` plan and materialize only when needed (an absent image, a `now`
+disposition, or an ineligible path) and load lazily, only when a VM is actually created or recreated.
 
 Which cached references a prune retains is owned by `../vm/lifecycle.md`; this section covers only the reference shape a build produces. The build-side consequence is that a rebuild under changed content leaves the previous content ref in the cache for the age rule, so a `build` followed by a `run` reimports nothing.
 
@@ -92,10 +106,52 @@ Each profile's `LatestVersion` (the upgrade-check source) must mirror the source
 - `pi` → `pi.dev`; `claude-code` → npm `latest` dist-tag.
 - `opencode2` → the opencode update API's `latest` channel (`https://opencode.ai/update/api/latest/cli/npm`), the same endpoint `https://opencode.ai/v2/install` queries when unpinned. Do **not** read an npm dist-tag here: the deprecated `@opencode-ai/cli` `beta` tag resolves to a version whose platform tarball ships `bin/opencode2`, which the v2 installer (expecting `bin/opencode`) cannot install, so the runner-image build fails at the installer's `mv` step. The `0.0.0-beta-<build>` shape needs no comparison of its own: the profile's `AcceptsVersion` guard rejects it whether it is cached or freshly resolved, so `checkAgentUpgrade` re-resolves a cached beta to a GA release and defers (warn, no offer, window open) on a freshly fetched one instead of ordering build numbers as semver.
 
+## Deferred rebuilds on run/shell
+
+`run`/`shell` split the image stage in two. `plan-image` calls `PlanImage`; when no current image exists it materializes
+the target immediately (`BuildImage`), because a VM cannot boot without one. When a current image exists (`HasCurrent`,
+stale `NeedsBuild`), `run`/`shell` reconnect on that current image while deciding whether the stale target may be
+deferred. The decision uses `image.rebuild` (`now`, `background`, `ask`; empty means `ask`):
+
+- **Eligibility** is strict: the current Docker image exists, the project VM is running, and the pure reconfig plan on
+  the current image does not require a recreate (a daemon restart is allowed). Memory/disk raise offers run in the
+  preliminary assessment, so an accepted raise that makes the plan recreate resolves `now`; no background task is
+  registered. Explicit `--rebuild`, a changed explicit `--agent-version` pin, `--dry-run-vm`, and non-interactive `ask`
+  resolve `now` without prompting or backgrounding; `--no-rebuild` keeps its existing reuse-with-warning path.
+- **`now`** materializes the plan through `BuildImage` in `ensure-image`, updates the run image info, and persists the
+  final image's agent version/offered mark before `plan-reconfig`/`ensure-vm`. `plan-reconfig` remains the only
+  home-action owner and sees the final image.
+- **`background`** keeps the current image for this run and registers an outliving maintenance task named
+  `image rebuild` via `RunOptions.RegisterMaintenance` (`group.RegisterOutliving`) after the final eligibility check.
+  If no registrar/background image store is available the disposition falls back to `now`. The task runs
+  `image.MaterializeBackground` (build the snapshot under the build lock, then `EnsureLoaded` under the target content
+  ref) and never touches the VM or `HomeState`; a build/cancel leaves the stable Docker tag on the old image. On the
+  next start `PlanImage` sees the new tag, `plan-reconfig` recreates the VM for the new digest, and `ensure-home`/
+  plan-reconfig run the normal agent-version and home-volume policy.
+- **`keep`** is a per-run skip only: it reconnects on the current image, writes no marker, registers no task, is not an
+  `image.rebuild` value, and is never remembered; the next run evaluates the stale image again.
+- **`ask`** (the default) shows one interactive dialog naming `plan.Reasons` with the choices rebuild now, reconnect
+  now and rebuild in background, or reconnect now and skip this rebuild. Choices 1/2 may remember `now`/`background`
+  in the user config layer through `WriteSetting`/`resourceproposal.PersistSetting` (refusing a project config or an
+  overriding environment variable); skip offers no remember.
+
+A background job records a keyed pending-image marker (`state.PendingImage`, a sidecar under `KeyDir`, not a
+`HomeState` field) as `building` before the build, `built` with digest/ref after the Docker build, and `loaded` after
+the msb load. A failed/cancelled build clears it; a failed load keeps `built`. Prune retains the key's images and the
+pending ref while the marker is live, and defers native image-data prune; the marker expires with the prune age. The
+marker is cleared only once a VM is actually created/recreated on the target digest/ref (not when a plan merely reads the
+new tag); a stale marker whose source signature differs from the newer desired source is cleared best-effort. A marker
+left `building` with trigger `upgrade` is preserved for background-upgrade claim reconciliation. The wrapper invokes
+`onBuildFailure` when `outcome.Built` is false (used to release an offered upgrade claim). `--dry-run` remains
+read-only: no build, prompt, marker write, or maintenance registration.
+
 ## Callers
 
 - `build` / `image build` → `image.Build` → `Force = -r/--rebuild`.
-- `run` / `shell` → `PrepareSandbox` → `Force = opts.Rebuild` (`-r/--rebuild`). An accepted upgrade (`shallUpgrade`) is **not** a force; it triggers the build via the changed version identity.
+- `run` / `shell` → `PrepareSandbox` → `plan-image` (`PlanImage`, mandatory `BuildImage` when absent) then
+  `resolve-image-disposition`/`ensure-image` (`BuildImage` when `now`; background task for `background`) →
+  `Force = opts.Rebuild` (`-r/--rebuild`). An accepted upgrade (`shallUpgrade`) is **not** a force; it resolves `now`
+  and triggers the build via the changed version identity.
 - `volume migrate` / `volume reset` / `volume edit` → `image.EnsureImage` → `Force = false`. The former `--rebuild` no-op was removed; it now fails as an unknown flag. For a clean rebuild, run `agents-sandbox build --agent <name> --rebuild` with the same agent the volume operation uses (for example `build --agent pi --rebuild` for `volume edit --agent pi`). The volume operations resolve the latest release rather than the recorded baseline, so if an older version was recorded, the operation may still rebuild once with `Force=false` after the clean rebuild.
 
 ## Failure reporting

@@ -34,6 +34,8 @@ type Config struct {
 	// empty.
 	ImageCacheFrom string `mapstructure:"image-cache-from"`
 	ImageCacheTo   string `mapstructure:"image-cache-to"`
+	// Image holds the runner-image rebuild policy.
+	Image ImageConfig `mapstructure:"image"`
 	// BuildCACertificates lists extra CA files the runner-image build trusts in
 	// its tool stages. The sandbox's interception CA and any host CA bundle it
 	// publishes are detected without configuration; these files cover a host
@@ -151,6 +153,13 @@ type SecretCommon struct {
 //exhaustruct:ignore
 type NotifyConfig = notify.Config
 
+// ImageConfig holds the runner-image settings.
+type ImageConfig struct {
+	// Rebuild selects how a stale runner image is handled on an eligible
+	// reconnect: now, background, or ask. Empty means ask.
+	Rebuild string `mapstructure:"rebuild"`
+}
+
 // UpgradeConfig holds self-upgrade settings.
 type UpgradeConfig struct {
 	Mode     string        `mapstructure:"mode"`
@@ -266,6 +275,9 @@ const (
 	// KeyHomeVolumeOnImageChange answers the home-volume question on an image
 	// change.
 	KeyHomeVolumeOnImageChange = "home-volume.on-image-change"
+	// KeyImageRebuild selects how a stale runner image is handled on an
+	// eligible reconnect: now, background, or ask.
+	KeyImageRebuild = "image.rebuild"
 	// keyMemoryAutogrowEnabled and keyMemoryAutogrowMax name the opt-in
 	// mid-session memory auto-grow block.
 	keyMemoryAutogrowEnabled = "memory-autogrow.enabled"

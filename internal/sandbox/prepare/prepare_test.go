@@ -385,7 +385,9 @@ func TestResolveVersionStageLeavesLegacyUpdaterStateUntouched(t *testing.T) {
 	if _, err := resolveVersionStage(
 		context.Background(),
 		nil,
+		nil,
 		sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)},
+		false,
 		options.RunOptions{AgentVersion: "1.2.3"},
 		&termiotest.Mock{},
 	); err != nil {
@@ -824,6 +826,37 @@ func TestPrepareHomeVolumeRecoversPersistedAdoptionVolume(t *testing.T) {
 
 // TestPersistAgentVersionWarnsOnError verifies that a failure to record the
 // baked agent version only warns: recording must never fail a run.
+func TestAlignFreshHomeImageUpdatesFreshState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "freshproj", Agent: "opencode2"}
+	if err := seedHomeState(k, state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:old"}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	home := preparedHome{
+		homeState:  state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:old"},
+		freshState: true,
+	}
+	ui := termiotest.NewTestMock(t)
+	alignFreshHomeImage(k, "sha256:new", &home, &ui)
+	if home.homeState.ImageDigest != "sha256:new" {
+		t.Errorf("in-memory ImageDigest = %q, want sha256:new", home.homeState.ImageDigest)
+	}
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.ImageDigest != "sha256:new" {
+		t.Errorf("persisted ImageDigest = %q, want sha256:new", hs.ImageDigest)
+	}
+
+	// An empty digest is a no-op, and a missing state stays missing.
+	empty := preparedHome{homeState: state.HomeState{ImageDigest: "sha256:old"}}
+	alignFreshHomeImage(k, "", &empty, &ui)
+	if empty.homeState.ImageDigest != "sha256:old" {
+		t.Errorf("empty digest changed state to %q, want unchanged", empty.homeState.ImageDigest)
+	}
+}
+
 func TestPersistAgentVersionWarnsOnError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
@@ -970,14 +1003,18 @@ func TestHomeWritersPreserveUnrelatedFields(t *testing.T) {
 				existingAgentVersion = func(context.Context, docker.Client, string, string) (string, bool) { return "1.2.3", true }
 				t.Cleanup(func() { existingAgentVersion = orig })
 				// The recorded baseline disagrees, so the image label wins.
-				if got := recoverAgentVersion(
+				got, present := recoverAgentVersion(
 					context.Background(),
 					docker.Get(),
 					k,
 					"0.0.0",
 					&termiotest.Mock{},
-				); got != "1.2.3" {
+				)
+				if got != "1.2.3" {
 					t.Fatalf("recoverAgentVersion = %q, want 1.2.3", got)
+				}
+				if !present {
+					t.Fatal("recoverAgentVersion present = false, want existing image reported")
 				}
 			},
 			want: func() state.HomeState {

@@ -8,8 +8,10 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -37,6 +39,11 @@ func agentLatestVersionFor(seams options.Seams) func(context.Context, agent.Agen
 // runner image, read from its identity label. A package seam so tests do not
 // touch a real docker daemon.
 var existingAgentVersion = image.ExistingAgentVersion
+
+// runnerImagePresent reports whether a project's runner image exists locally,
+// independently of whether it carries a release version label. A package seam
+// so tests do not touch a real docker daemon.
+var runnerImagePresent = image.RunnerImagePresent
 
 // buildVersionResolver is the release resolver PrepareSandbox injects into the
 // image build (image.BuildOptions.ResolveVersion). It defaults to the shared
@@ -67,11 +74,44 @@ func agentVersionResolverFor(seams options.Seams) image.AgentVersionResolver {
 	}
 }
 
+// upgradeChoice is the user's answer to the agent-upgrade prompt.
+type upgradeChoice int
+
+const (
+	upgradeNow upgradeChoice = iota
+	upgradeBackground
+	upgradeKeep
+	upgradeQuit
+)
+
+// buildVersionResult is resolveBuildVersion's decision: the version this run
+// builds and uses, whether an upgrade was accepted synchronously or deferred to
+// a background job targeting backgroundVersion, and the release whose prompt
+// was shown this run (empty when none was offered).
+type buildVersionResult struct {
+	version           string
+	shallUpgrade      bool
+	backgroundUpgrade bool
+	backgroundVersion string
+	offeredVersion    string
+}
+
+// buildVersionResultFor returns a decision that builds version with no upgrade.
+func buildVersionResultFor(version, offered string) buildVersionResult {
+	return buildVersionResult{
+		version:           version,
+		shallUpgrade:      false,
+		backgroundUpgrade: false,
+		backgroundVersion: "",
+		offeredVersion:    offered,
+	}
+}
+
 // resolveBuildVersion decides the agent version to bake into the runner
 // image before the image is built, so a normal run never builds twice (once
-// for the current version and once for an upgrade). It returns the target
-// version, whether that version is a freshly chosen upgrade, and the release
-// whose prompt was shown this run (empty when none was offered).
+// for the current version and once for an upgrade). A background upgrade keeps
+// the current image for this run and returns the newer release as the
+// background target; no synchronous build is triggered.
 //
 // A user-provided agent wins over an explicit pin: the tool does not own such an
 // agent, so a rebuild would not change its version and any pin is ignored. An
@@ -94,56 +134,156 @@ func agentVersionResolverFor(seams options.Seams) image.AgentVersionResolver {
 // choice would be forgotten for that project.
 func resolveBuildVersion(
 	ctx context.Context,
+	client msb.Client,
 	dclient docker.Client,
 	k state.Key,
 	a agent.Resolved,
+	skipVM bool,
 	ui termio.UI,
 	opts options.RunOptions,
-) (string, bool, string, error) {
+) (buildVersionResult, error) {
+	reconcileStaleBackgroundUpgradeMarker(k, skipVM, ui)
+
 	// A user-provided agent is not owned by the tool: a rebuild would not
 	// change its version, so never check or offer an upgrade, and ignore any pin.
 	// If no version was recorded, leave it empty so the image build can resolve a
 	// real version if the current base image does not provide the agent.
 	if version, userProvided := ResolveAgentVersionForBuild(k, opts.AgentVersion); userProvided {
-		return version, false, "", nil
+		return buildVersionResultFor(version, ""), nil
 	}
 
 	// An explicitly pinned version is authoritative: never prompt for an upgrade.
 	if opts.AgentVersion != "" {
-		return opts.AgentVersion, false, "", nil
+		return buildVersionResultFor(opts.AgentVersion, ""), nil
 	}
 
 	// Without an upgrade checker there is nothing to check against; reuse the
 	// recorded version so the image identity stays stable.
 	if a.Upgrade == nil {
-		return currentAgentVersion(k), false, "", nil
+		return buildVersionResultFor(currentAgentVersion(k), ""), nil
 	}
 
-	current := recoverAgentVersion(ctx, dclient, k, currentAgentVersion(k), ui)
+	current, _ := recoverAgentVersion(ctx, dclient, k, currentAgentVersion(k), ui)
 	if current == "" {
 		// No recorded baseline and no existing image to recover one from (e.g.,
 		// first run): resolve latest at build time rather than prompting against
 		// an unknown version.
-		return "", false, "", nil
+		return buildVersionResultFor("", ""), nil
 	}
 	// Accepting an upgrade would rebuild the image --no-rebuild keeps.
 	if opts.NoRebuild {
-		return current, false, "", nil
+		return buildVersionResultFor(current, ""), nil
 	}
 
 	latest, offer := pendingUpgrade(ctx, a, k, ui, current, agentLatestVersionFor(opts.Seams))
 	if !offer {
-		return current, false, "", nil
+		return buildVersionResultFor(current, ""), nil
 	}
 
-	upgrade, promptErr := promptUpgrade(ui, a.Profile, current, latest)
+	allowBackground := ui.IsInteractive() &&
+		upgradeBackgroundAvailable(ctx, client, dclient, k, skipVM, opts, ui)
+	choice, promptErr := promptUpgrade(ui, a.Profile, current, latest, allowBackground)
 	if promptErr != nil {
-		return "", false, "", promptErr
+		return buildVersionResultFor("", ""), promptErr
 	}
-	if upgrade {
-		return latest, true, latest, nil
+	switch choice {
+	case upgradeNow:
+		return buildVersionResult{
+			version:           latest,
+			shallUpgrade:      true,
+			backgroundUpgrade: false,
+			backgroundVersion: "",
+			offeredVersion:    latest,
+		}, nil
+	case upgradeBackground:
+		return buildVersionResult{
+			version:           current,
+			shallUpgrade:      false,
+			backgroundUpgrade: true,
+			backgroundVersion: latest,
+			offeredVersion:    latest,
+		}, nil
+	case upgradeKeep:
+		return buildVersionResultFor(current, latest), nil
+	case upgradeQuit:
+		return buildVersionResultFor("", ""), errUpgradeQuit
 	}
-	return current, false, latest, nil
+	return buildVersionResultFor(current, latest), nil
+}
+
+// upgradeBackgroundAvailable reports whether the upgrade prompt may offer a
+// background rebuild: an existing current runner image and a running project
+// VM that the disposition stage can later revalidate as keepable without a
+// recreate. Explicit build flags and skipVM build now, so they never offer it.
+func upgradeBackgroundAvailable(
+	ctx context.Context,
+	client msb.Client,
+	dclient docker.Client,
+	k state.Key,
+	skipVM bool,
+	opts options.RunOptions,
+	ui termio.Logger,
+) bool {
+	if skipVM || opts.Rebuild || opts.NoRebuild || client == nil {
+		return false
+	}
+	if !runnerImagePresent(ctx, dclient, k.Slug, k.Agent) {
+		return false
+	}
+	handle, found, err := vm.FindProjectVM(ctx, client, k)
+	if err != nil {
+		ui.Verbosef("project VM lookup for background upgrade eligibility failed: %v (continuing)", err)
+		return false
+	}
+	return found && handle != nil && handle.Status() == msb.SandboxStatusRunning
+}
+
+// reconcileStaleBackgroundUpgradeMarker releases the offered claim left by a
+// background upgrade that stopped while still building (a crashed or killed
+// process) and clears its marker best-effort, so the next run can offer the
+// release again. Built and loaded markers represent a successful background
+// image waiting for adoption and are left for adoption to clear; skipVM leaves
+// both the marker and its claim untouched.
+func reconcileStaleBackgroundUpgradeMarker(k state.Key, skipVM bool, ui termio.Logger) {
+	if skipVM {
+		return
+	}
+	pending, err := state.ReadPendingImage(k)
+	if err != nil {
+		if errors.Is(err, state.ErrPendingImageNotFound) {
+			return
+		}
+		ui.Warnf("could not read pending image marker: %v (continuing)", err)
+		return
+	}
+	if pending.Status != state.PendingImageStatusBuilding ||
+		pending.Trigger != backgroundTriggerUpgrade ||
+		pending.AgentVersion == "" {
+		return
+	}
+	releaseOfferedVersion(k, pending.AgentVersion, ui)
+	if err := state.ClearPendingImage(k); err != nil {
+		ui.Warnf("could not clear stale pending image marker: %v (continuing)", err)
+	}
+}
+
+// warningLogger is the narrow warning surface releaseOfferedVersion writes
+// through: the prepare-stage Logger for stale-marker reconciliation, or a
+// background task's Reporter so its warning is replayable after attach.
+type warningLogger interface {
+	Warnf(format string, args ...any)
+}
+
+// releaseOfferedVersion removes a release from the project's offered set so a
+// failed or cancelled background upgrade is offered again. It never depends on
+// the caller's context, which may already be cancelled.
+func releaseOfferedVersion(k state.Key, version string, logger warningLogger) {
+	if version == "" {
+		return
+	}
+	if err := state.RemoveOfferedVersion(k, version); err != nil {
+		logger.Warnf("could not release offered upgrade version %s: %v (continuing)", version, err)
+	}
 }
 
 // ResolveAgentVersionForBuild applies the one agent-version precedence shared by
@@ -159,9 +299,12 @@ func ResolveAgentVersionForBuild(k state.Key, requestedVersion string) (string, 
 }
 
 // promptUpgrade offers to rebuild the runner image with a newer release. It
-// reports whether the user chose the upgrade, or an error when the user aborts.
-// A non-interactive session logs the availability but keeps the current version.
-func promptUpgrade(ui termio.UI, a agent.Agent, current, latest string) (bool, error) {
+// reports the user's choice, or an error when the user aborts or the prompt
+// fails. The background choice is appended only when allowBackground holds. A
+// non-interactive session logs the availability but keeps the current version.
+func promptUpgrade(
+	ui termio.UI, a agent.Agent, current, latest string, allowBackground bool,
+) (upgradeChoice, error) {
 	if !ui.IsInteractive() {
 		ui.Infof(
 			"%s %s available (image has %s); run 'agents-sandbox build' to upgrade",
@@ -169,26 +312,46 @@ func promptUpgrade(ui termio.UI, a agent.Agent, current, latest string) (bool, e
 			latest,
 			current,
 		)
-		return false, nil
+		return upgradeKeep, nil
 	}
 
 	prompt := fmt.Sprintf("Rebuild the runner image with %s %s? (current image has %s)", a.Name(), latest, current)
 	choices := []termio.Choice{
 		{Label: "Rebuild", Key: "r", Description: "Upgrade " + a.Name() + " " + current + " → " + latest},
-		{Label: "Keep", Key: "k", Description: "Keep " + a.Name() + " " + current + ", don't remind again"},
-		{Label: "Quit", Key: "q", Description: "Abort this session"},
 	}
+	if allowBackground {
+		choices = append(choices, termio.Choice{
+			Label: "Rebuild in background",
+			Key:   "b",
+			Description: "Keep " + a.Name() + " " + current +
+				" for this run and build " + latest + " after the session for the next start",
+		})
+	}
+	choices = append(
+		choices,
+		termio.Choice{
+			Label:       "Keep",
+			Key:         "k",
+			Description: "Keep " + a.Name() + " " + current + ", don't remind again",
+		},
+		termio.Choice{Label: "Quit", Key: "q", Description: "Abort this session"},
+	)
 	choice, err := ui.Select(prompt, choices, "r")
 	if err != nil {
-		return false, err
+		return upgradeKeep, err
 	}
 	switch choice {
 	case "r":
-		return true, nil
+		return upgradeNow, nil
+	case "b":
+		if allowBackground {
+			return upgradeBackground, nil
+		}
+		return upgradeKeep, nil
 	case "q":
-		return false, errUpgradeQuit
+		return upgradeQuit, errUpgradeQuit
 	default:
-		return false, nil
+		return upgradeKeep, nil
 	}
 }
 
@@ -388,20 +551,21 @@ func currentAgentSource(k state.Key) string {
 // its existing runner image reports. A missing image (or a non-release sentinel)
 // leaves the recorded value as the authoritative offline fallback; a label that
 // disagrees with the recorded value wins, because the image is what is actually
-// installed, and the cache is rewritten. It returns the version to build.
+// installed, and the cache is rewritten. It returns the version to build and
+// whether an existing runner image supplied a release label.
 func recoverAgentVersion(
 	ctx context.Context,
 	dclient docker.Client,
 	k state.Key,
 	recorded string,
 	ui termio.Logger,
-) string {
+) (string, bool) {
 	version, ok := existingAgentVersion(ctx, dclient, k.Slug, k.Agent)
 	if !ok || version == recorded {
-		return recorded
+		return recorded, ok
 	}
 	if err := state.RecordAgentVersion(k, version); err != nil {
 		ui.Verbosef("could not record recovered agent version: %v", err)
 	}
-	return version
+	return version, true
 }

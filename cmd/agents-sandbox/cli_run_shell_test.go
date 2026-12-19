@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/client"
 	"github.com/spf13/cobra"
@@ -17,6 +18,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
+	"github.com/inoio/agents-sandbox/internal/maintenance"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/doctor/doctortest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
@@ -1081,5 +1083,94 @@ func TestResolveAgentRejectsRemovedOpencode(t *testing.T) {
 	_, err := resolveAgent("opencode")
 	if err == nil || !strings.Contains(err.Error(), `agent "opencode" was removed in 0.9.0; use "opencode2" instead`) {
 		t.Fatalf("resolveAgent(opencode) = %v, want removed-profile error", err)
+	}
+}
+
+// TestRunAndShellCarryRegisterMaintenance pins that both run and shell wire
+// opts.RegisterMaintenance to the maintenance group's outliving registrar
+// alongside opts.StartMaintenance, so prepare can register the post-session
+// image rebuild before the group starts.
+func TestRunAndShellCarryRegisterMaintenance(t *testing.T) {
+	for _, command := range []string{cmdRun, cmdShell} {
+		t.Run(command, func(t *testing.T) {
+			initTestProjectDir(t)
+			ui := newNoticingUI()
+
+			originalRegister := registerRunMaintenance
+			registerRunMaintenance = func(*maintenance.Group, *cobra.Command, options.Mode, options.RunOptions) {}
+			t.Cleanup(func() { registerRunMaintenance = originalRegister })
+
+			taskStarted := make(chan struct{})
+			taskCancelled := make(chan struct{})
+			stubSession := func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ termio.UI) error {
+				if opts.StartMaintenance == nil {
+					t.Error("opts.StartMaintenance is nil, want group.Start")
+				}
+				if opts.RegisterMaintenance == nil {
+					t.Fatal("opts.RegisterMaintenance is nil, want group.RegisterOutliving")
+				}
+				opts.RegisterMaintenance("image rebuild", func(taskCtx context.Context, _ termio.Reporter) error {
+					close(taskStarted)
+					<-taskCtx.Done()
+					close(taskCancelled)
+					return taskCtx.Err()
+				})
+				if opts.StartMaintenance != nil {
+					opts.StartMaintenance(ctx)
+				}
+				return nil
+			}
+
+			originalSessionRun := sessionRun
+			originalSessionShell := sessionShell
+			t.Cleanup(func() {
+				sessionRun = originalSessionRun
+				sessionShell = originalSessionShell
+			})
+			if command == cmdRun {
+				sessionRun = stubSession
+			} else {
+				sessionShell = stubSession
+			}
+
+			drainCtx, cancelDrain := context.WithCancel(context.Background())
+			t.Cleanup(cancelDrain)
+			originalNotify := notifyMaintenanceContext
+			notifyMaintenanceContext = func(context.Context, ...os.Signal) (context.Context, context.CancelFunc) {
+				return drainCtx, cancelDrain
+			}
+			t.Cleanup(func() { notifyMaintenanceContext = originalNotify })
+
+			mock := &msbtest.MockMsbClient{}
+			root := setupRunMocksWithUI(t, ui, mock, &msbtest.MockSandbox{}, command)
+			result := make(chan error, 1)
+			go func() {
+				result <- root.Execute()
+			}()
+
+			select {
+			case <-ui.notice:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for the still-running notice")
+			}
+			cancelDrain()
+			select {
+			case err := <-result:
+				if err != nil {
+					t.Fatalf("Execute: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("command did not return after the drain context was cancelled")
+			}
+			select {
+			case <-taskCancelled:
+			case <-time.After(time.Second):
+				t.Fatal("cancelling the drain context did not cancel the registered task")
+			}
+			select {
+			case <-taskStarted:
+			default:
+			}
+		})
 	}
 }

@@ -20,6 +20,14 @@ func IsVolumeNotFound(err error) bool {
 	return msbSdk.IsKind(err, msbSdk.ErrVolumeNotFound)
 }
 
+// IsImageNotFound reports whether err is the microsandbox "image does not
+// exist" error, unwrapping any wrapped errors. Cleanup that must never remove a
+// pre-existing image treats only this definite not-found as absence; any other
+// lookup error fails safe.
+func IsImageNotFound(err error) bool {
+	return msbSdk.IsKind(err, msbSdk.ErrImageNotFound)
+}
+
 // IsVolumeAlreadyExists reports whether err is the microsandbox "volume with
 // this name already exists" error, unwrapping any wrapped errors.
 func IsVolumeAlreadyExists(err error) bool {

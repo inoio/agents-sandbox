@@ -2615,6 +2615,37 @@ func TestBuildReadyTimeouts(t *testing.T) {
 	}
 }
 
+func TestBuildCarriesImageRebuildFromConfig(t *testing.T) {
+	r := viperconfig.NewResolverWithConfig(viperconfig.Config{
+		Image: viperconfig.ImageConfig{Rebuild: "background"},
+	})
+	opts, err := Build(r.Config(), newRunCommand(), &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if opts.ImageRebuild != "background" {
+		t.Errorf("opts.ImageRebuild = %q, want background from the config", opts.ImageRebuild)
+	}
+}
+
+func TestBuildCarriesImageRebuildFromEnv(t *testing.T) {
+	isolateLauncherEnv(t)
+	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_IMAGE_REBUILD", "now")
+	cmd := newRunCommand()
+	r, err := viperconfig.NewResolver(cmd, configpaths.Get(), "")
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	opts, err := Build(r.Config(), newRunCommand(), &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if opts.ImageRebuild != "now" {
+		t.Errorf("opts.ImageRebuild = %q, want now from AGENTS_SANDBOX_IMAGE_REBUILD", opts.ImageRebuild)
+	}
+}
+
 func TestBuildHomeVolumeOnImageChangeFromConfig(t *testing.T) {
 	r := viperconfig.NewResolverWithConfig(viperconfig.Config{
 		HomeVolume: viperconfig.HomeVolumeConfig{OnImageChange: "ask"},

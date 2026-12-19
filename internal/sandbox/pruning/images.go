@@ -39,19 +39,28 @@ func imageStaleFor(imageHandle msb.ImageHandle) time.Duration {
 	return time.Since(used)
 }
 
+func warnPendingImageClearErrors(ctx context.Context, ui termio.Reporter, errs []error) {
+	for _, err := range errs {
+		warnPhaseFailuref(ctx, ui, "failed to clear expired pending image marker: %v", err)
+	}
+}
+
 // PruneImages prunes MSB runner-image references that the launcher no longer
 // needs, then asks microsandbox to reclaim unreferenced image data, which is
 // skipped whenever it would take a retained ref with it (nativePruneSpares).
 // Retained are
 // the refs a kept sandbox still holds or, when a kept sandbox exposes no
 // reference at all, every ref of its key, plus the keys the current invocation is
-// about to use and any agent ref used within the prune age; a pruned key's refs,
-// an agent-less ref, and an aged-out ref are reclaimed, plus host-side dangling
-// Docker images. Ownership is positional (see ListImages) and applies the same
-// name-shape predicate as list and remove: a reference is a runner image only
-// when its parsed slug embeds the launcher's 14-character slug hash
-// (naming.IsRunnerImageRef). A manually loaded single-segment image in the
-// private runtime home is foreign and never removed.
+// about to use, any agent ref used within the prune age, and runner refs held by
+// a live pending-image marker (all refs of a building key, or the pending ref of
+// a built/loaded marker); a pruned key's refs, an agent-less ref, and an
+// aged-out ref are reclaimed, plus host-side dangling Docker images. The Docker
+// sweep is skipped while any live building marker exists, and expired pending
+// markers are cleared only on a mutating prune. Ownership is positional (see
+// ListImages) and applies the same name-shape predicate as list and remove: a
+// reference is a runner image only when its parsed slug embeds the launcher's
+// 14-character slug hash (naming.IsRunnerImageRef). A manually loaded
+// single-segment image in the private runtime home is foreign and never removed.
 func PruneImages(
 	ctx context.Context,
 	dclient docker.Client,
@@ -65,6 +74,9 @@ func PruneImages(
 	if err != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="report is still its zero value at this point, so returning a fresh zero ImageReport is identical"
 		return report, err
+	}
+	if !dryRun {
+		warnPendingImageClearErrors(ctx, ui, pruneState.clearExpiredPendingImages())
 	}
 	keptImageRefs := referencedImages(pruneState.ToKeep)
 	var retained []msb.ImageHandle
@@ -108,11 +120,13 @@ func PruneImages(
 			report.BytesReclaimed = nativeReport.BytesReclaimed
 		}
 	}
-	// A docker failure is warned inside pruneDockerImages and must not fail the
-	// prune; the count and details fall back to zero and empty.
-	dockerPruned, dockerDetails, _ := pruneDockerImages(ctx, dclient, pruneState.Age, dryRun, ui)
-	report.DockerImagesPruned = dockerPruned
-	report.Details = append(report.Details, dockerDetails...)
+	if !pruneState.hasLiveBuildingPendingImage() {
+		// A docker failure is warned inside pruneDockerImages and must not fail the
+		// prune; the count and details fall back to zero and empty.
+		dockerPruned, dockerDetails, _ := pruneDockerImages(ctx, dclient, pruneState.Age, dryRun, ui)
+		report.DockerImagesPruned = dockerPruned
+		report.Details = append(report.Details, dockerDetails...)
+	}
 	return report, nil
 }
 

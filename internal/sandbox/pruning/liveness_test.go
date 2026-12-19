@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
@@ -15,6 +16,7 @@ import (
 var errBoom = errors.New("boom")
 
 func TestBuildPruneState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	recent := time.Now().Add(-5 * time.Minute)
 	stale := time.Now().Add(-15 * 24 * time.Hour)
 
@@ -118,6 +120,7 @@ func TestBuildPruneState(t *testing.T) {
 // stale. The task goes to Tasks; the running project VM stays in ToKeep and the
 // project key never appears in ToPrune.
 func TestPruneStateKeepsTaskOutOfProjectKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	const slug = "myproj-1mjusbm3wikhb0"
 	task := &msbtest.MockSandboxHandle{
 		Name_:      slug + "-opencode-1729000000000000000",
@@ -152,6 +155,7 @@ func TestPruneStateKeepsTaskOutOfProjectKey(t *testing.T) {
 // a project VM whose folder begins with the legacy task prefix is not a task
 // when it carries the project type label, and a labelled task is a task.
 func TestPruneStateLabelBeatsLegacyNamePrefix(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	project := &msbtest.MockSandboxHandle{
 		Name_:      "agents-sandbox-task-1mjusbm3wikhb0-opencode",
 		Status_:    msb.SandboxStatusRunning,
@@ -192,6 +196,7 @@ func TestPruneStateLabelBeatsLegacyNamePrefix(t *testing.T) {
 }
 
 func TestBuildPruneState_AgeZero(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	client := &msbtest.MockMsbClient{
 		Sandboxes: []msb.SandboxHandle{
 			&msbtest.MockSandboxHandle{
@@ -216,6 +221,7 @@ func TestBuildPruneState_AgeZero(t *testing.T) {
 // enter the snapshot with the VM classification, so every liveness input is
 // built in one place.
 func TestBuildPruneStateRecordsRetainKeys(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
 	key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
 
@@ -333,6 +339,7 @@ func TestVolumeOlderThan(t *testing.T) {
 }
 
 func TestBuildPruneStateRecordsAge(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
 
 	pruneState, err := buildPruneState(context.Background(), 24*time.Hour)
@@ -360,6 +367,7 @@ func TestBuildPruneStateRecordsAge(t *testing.T) {
 }
 
 func TestBuildPruneState_SkipsUnparseableName(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	client := &msbtest.MockMsbClient{
 		Sandboxes: []msb.SandboxHandle{
 			// Vm-prefixed but with no slug remainder -> must be skipped.
@@ -455,6 +463,7 @@ func TestKeySetReturnsNilForNoKeys(t *testing.T) {
 // processing after an unparseable name and a task sandbox: a stale project VM
 // after them must still be scheduled.
 func TestBuildPruneStateContinuesPastSkippedEntries(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	stale := &msbtest.MockSandboxHandle{
 		Name_:      "agents-sandbox-vm-proj-1mjusbm3wikhb0",
 		Status_:    msb.SandboxStatusStopped,

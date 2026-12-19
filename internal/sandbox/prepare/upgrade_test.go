@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,10 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/client"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -132,14 +137,17 @@ func TestResolveBuildVersionNoRebuildSkipsUpgradeCheck(t *testing.T) {
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	withExistingAgentVersion(t)
 
-	got, upgraded, offered, err := resolveBuildVersion(
+	result, err := resolveBuildVersion(
 		context.Background(),
+		nil,
 		docker.Get(),
 		k,
 		opencodeResolved(t),
+		false,
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2", NoRebuild: true},
 	)
+	got, upgraded, offered := result.version, result.shallUpgrade, result.offeredVersion
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -181,9 +189,17 @@ func TestResolveBuildVersionAppliesTheUpgradePromptAnswer(t *testing.T) {
 				},
 			}
 
-			got, upgraded, _, err := resolveBuildVersion(
-				context.Background(), docker.Get(), k, opencodeResolved(t), ui, options.RunOptions{Agent: "opencode2"},
+			result, err := resolveBuildVersion(
+				context.Background(),
+				nil,
+				docker.Get(),
+				k,
+				opencodeResolved(t),
+				false,
+				ui,
+				options.RunOptions{Agent: "opencode2"},
 			)
+			got, upgraded := result.version, result.shallUpgrade
 
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
@@ -208,14 +224,17 @@ func TestResolveBuildVersionWithoutUpgradeChecker(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "fake"}
 	seedAgentState(t, k, "1.5.0", state.AgentSourceTool)
-	got, upgraded, _, err := resolveBuildVersion(
+	result, err := resolveBuildVersion(
 		context.Background(),
+		nil,
 		docker.Get(),
 		k,
 		agent.Resolve(&fakeAgent{}),
+		false,
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2"},
 	)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -239,14 +258,17 @@ func TestResolveBuildVersionWithoutUpgradeCheckerIgnoresImageLabel(t *testing.T)
 	seedAgentState(t, k, "1.5.0", state.AgentSourceTool)
 	withExistingAgentVersionValue(t, "2.0.0")
 
-	got, upgraded, _, err := resolveBuildVersion(
+	result, err := resolveBuildVersion(
 		context.Background(),
+		nil,
 		docker.Get(),
 		k,
 		agent.Resolve(&fakeAgent{}),
+		false,
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2"},
 	)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -274,11 +296,17 @@ func TestResolveBuildVersionSkipsCheckForUserAgentSource(t *testing.T) {
 	}
 	t.Cleanup(func() { agentLatestVersion = origLatest })
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k,
+	result, err := resolveBuildVersion(
+		context.Background(),
+		nil,
+		docker.Get(),
+		k,
 		opencodeResolved(t),
+		false,
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2"},
 	)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -306,11 +334,17 @@ func TestResolveBuildVersionUserAgentEmptyVersionLeavesResolutionToImageBuild(t 
 	}
 	t.Cleanup(func() { agentLatestVersion = origLatest })
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k,
+	result, err := resolveBuildVersion(
+		context.Background(),
+		nil,
+		docker.Get(),
+		k,
 		opencodeResolved(t),
+		false,
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2"},
 	)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -339,7 +373,8 @@ func TestResolveBuildVersionPinnedSkipsUpdateCheck(t *testing.T) {
 	opts := options.RunOptions{AgentVersion: "2.0.0"}
 	ui := &termiotest.Mock{}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -369,7 +404,8 @@ func TestResolveBuildVersionRebuildStillChecksUpdate(t *testing.T) {
 	opts := options.RunOptions{Rebuild: true}
 	ui := &termiotest.Mock{}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -399,7 +435,8 @@ func TestResolveBuildVersionUserProvidedWinsOverPin(t *testing.T) {
 	opts := options.RunOptions{AgentVersion: "9.9.9"}
 	ui := &termiotest.Mock{}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -428,7 +465,8 @@ func TestResolveBuildVersionNoBaseline(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -466,11 +504,17 @@ func TestResolveBuildVersionRecoversBaselineFromExistingImage(t *testing.T) {
 		},
 	}
 
-	got, upgraded, offered, err := resolveBuildVersion(context.Background(), docker.Get(), k,
+	result, err := resolveBuildVersion(
+		context.Background(),
+		nil,
+		docker.Get(),
+		k,
 		opencodeResolved(t),
+		false,
 		ui,
 		options.RunOptions{Agent: "opencode2"},
 	)
+	got, upgraded, offered := result.version, result.shallUpgrade, result.offeredVersion
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -510,14 +554,17 @@ func TestResolveBuildVersionRecoveryDoesNotCreatePartialState(t *testing.T) {
 	// home recovery (#183).
 	withExistingAgentVersion(t)
 
-	got, upgraded, _, err := resolveBuildVersion(
+	result, err := resolveBuildVersion(
 		context.Background(),
+		nil,
 		docker.Get(),
 		k,
 		opencodeResolved(t),
+		false,
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2"},
 	)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -543,14 +590,17 @@ func TestResolveBuildVersionRecoveredBaselineReusedOffline(t *testing.T) {
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	withExistingAgentVersion(t)
 
-	got, upgraded, _, err := resolveBuildVersion(
+	result, err := resolveBuildVersion(
 		context.Background(),
+		nil,
 		docker.Get(),
 		k,
 		opencodeResolved(t),
+		false,
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2"},
 	)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -576,14 +626,17 @@ func TestResolveBuildVersionReconcilesStaleBaselineWithImage(t *testing.T) {
 	seedAgentState(t, k, "0.9.0", state.AgentSourceTool) // stale: the image holds 1.0.0
 	withExistingAgentVersion(t)                          // seam returns "1.0.0", true
 
-	got, upgraded, _, err := resolveBuildVersion(
+	result, err := resolveBuildVersion(
 		context.Background(),
+		nil,
 		docker.Get(),
 		k,
 		opencodeResolved(t),
+		false,
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2"},
 	)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -610,14 +663,17 @@ func TestResolveBuildVersionPinWinsOverImageLabel(t *testing.T) {
 	seedAgentState(t, k, "0.9.0", state.AgentSourceTool)
 	withExistingAgentVersion(t) // image reports 1.0.0
 
-	got, _, _, err := resolveBuildVersion(
+	result, err := resolveBuildVersion(
 		context.Background(),
+		nil,
 		docker.Get(),
 		k,
 		opencodeResolved(t),
+		false,
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2", AgentVersion: "3.0.0"},
 	)
+	got := result.version
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -639,14 +695,17 @@ func TestResolveBuildVersionKeepsBaselineWhenImageAbsent(t *testing.T) {
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool) // no withExistingAgentVersion: seam defaults to absent
 
 	ui := &termiotest.Mock{SelectFn: func(string, []termio.Choice, string) (string, error) { return "k", nil }}
-	got, upgraded, _, err := resolveBuildVersion(
+	result, err := resolveBuildVersion(
 		context.Background(),
+		nil,
 		docker.Get(),
 		k,
 		opencodeResolved(t),
+		false,
 		ui,
 		options.RunOptions{Agent: "opencode2"},
 	)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -673,11 +732,17 @@ func TestResolveBuildVersionRecoveryPersistFailureStillUsesVersion(t *testing.T)
 	}
 
 	ui := &termiotest.Mock{}
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k,
+	result, err := resolveBuildVersion(
+		context.Background(),
+		nil,
+		docker.Get(),
+		k,
 		opencodeResolved(t),
+		false,
 		ui,
 		options.RunOptions{Agent: "opencode2"},
 	)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -703,7 +768,8 @@ func TestResolveBuildVersionNoNewerVersion(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -726,7 +792,8 @@ func TestResolveBuildVersionNonInteractiveLogsUpgradeAvailable(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: false}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -763,7 +830,8 @@ func TestResolveBuildVersionSkipsCheckWhenCheckedToday(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: false}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -800,7 +868,17 @@ func TestResolveBuildVersionRefreshesACachedPreGABeta(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencode2Resolved(t), ui, opts)
+	result, err := resolveBuildVersion(
+		context.Background(),
+		nil,
+		docker.Get(),
+		k,
+		opencode2Resolved(t),
+		false,
+		ui,
+		opts,
+	)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -847,7 +925,8 @@ func TestResolveBuildVersionDoesNotReOfferVersion(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -871,11 +950,13 @@ func TestResolveBuildVersionRecordsOfferedBeforePrompt(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 
-	if _, _, _, err := resolveBuildVersion(
+	if _, err := resolveBuildVersion(
 		context.Background(),
+		nil,
 		docker.Get(),
 		k,
 		opencodeResolved(t),
+		false,
 		ui,
 		opts,
 	); err != nil {
@@ -917,7 +998,17 @@ func TestResolveBuildVersionUnparsableLatestKeepsCurrent(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencode2Resolved(t), ui, opts)
+	result, err := resolveBuildVersion(
+		context.Background(),
+		nil,
+		docker.Get(),
+		k,
+		opencode2Resolved(t),
+		false,
+		ui,
+		opts,
+	)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("unparsable latest version must not fail the session, got: %v", err)
 	}
@@ -943,7 +1034,8 @@ func TestResolveBuildVersionOfflineDoesNotUpdateLastChecked(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
+	got, upgraded := result.version, result.shallUpgrade
 	if err != nil {
 		t.Fatalf("offline check must not fail the session, got: %v", err)
 	}
@@ -996,8 +1088,13 @@ func TestResolveBuildVersionPromptNamesThisProjectsVersion(t *testing.T) {
 			return "k", nil
 		},
 	}
-	if _, _, _, err := resolveBuildVersion(context.Background(), docker.Get(), k,
+	if _, err := resolveBuildVersion(
+		context.Background(),
+		nil,
+		docker.Get(),
+		k,
 		opencodeResolved(t),
+		false,
 		ui,
 		options.RunOptions{Agent: "opencode2"},
 	); err != nil {
@@ -1085,7 +1182,14 @@ func TestPromptUpgradeNamesBothVersions(t *testing.T) {
 			return "k", nil
 		},
 	}
-	if _, err := promptUpgrade(ui, opencodeAgent(t), "1.0.0", "2.0.0"); err != nil {
+	if choice, err := promptUpgrade(
+		ui,
+		opencodeAgent(t),
+		"1.0.0",
+		"2.0.0",
+		false,
+	); err != nil ||
+		choice != upgradeKeep {
 		t.Fatalf("promptUpgrade: %v", err)
 	}
 	for _, want := range []string{"1.0.0", "2.0.0"} {
@@ -1683,9 +1787,17 @@ func TestResolveBuildVersionDoesNotOfferAFreshRejectedRelease(t *testing.T) {
 		return defaultKey, nil
 	}
 
-	got, upgraded, offered, err := resolveBuildVersion(
-		context.Background(), docker.Get(), k, opencode2Resolved(t), ui, options.RunOptions{Agent: "opencode2"},
+	result, err := resolveBuildVersion(
+		context.Background(),
+		nil,
+		docker.Get(),
+		k,
+		opencode2Resolved(t),
+		false,
+		ui,
+		options.RunOptions{Agent: "opencode2"},
 	)
+	got, upgraded, offered := result.version, result.shallUpgrade, result.offeredVersion
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1964,4 +2076,638 @@ func withExistingAgentVersionValue(t *testing.T, version string) {
 	orig := existingAgentVersion
 	existingAgentVersion = func(_ context.Context, _ docker.Client, _, _ string) (string, bool) { return version, true }
 	t.Cleanup(func() { existingAgentVersion = orig })
+	origPresent := runnerImagePresent
+	runnerImagePresent = func(_ context.Context, _ docker.Client, _, _ string) bool { return true }
+	t.Cleanup(func() { runnerImagePresent = origPresent })
+}
+
+func TestPromptUpgradeOffersBackgroundOnlyWhenAllowed(t *testing.T) {
+	t.Run("offers background when allowed", func(t *testing.T) {
+		var choices []termio.Choice
+		var defaultKey string
+		ui := &termiotest.Mock{
+			IsInteractiveResult: true,
+			SelectFn: func(_ string, got []termio.Choice, gotDefault string) (string, error) {
+				choices, defaultKey = got, gotDefault
+				return "b", nil
+			},
+		}
+		choice, err := promptUpgrade(ui, opencodeAgent(t), "1.0.0", "2.0.0", true)
+		if err != nil {
+			t.Fatalf("promptUpgrade: %v", err)
+		}
+		if choice != upgradeBackground {
+			t.Errorf("choice = %v, want upgradeBackground", choice)
+		}
+		if defaultKey != "r" {
+			t.Errorf("default key = %q, want r", defaultKey)
+		}
+		var keys []string
+		for _, c := range choices {
+			keys = append(keys, c.Key)
+		}
+		if want := []string{"r", "b", "k", "q"}; !slices.Equal(keys, want) {
+			t.Errorf("choice keys = %v, want %v", keys, want)
+		}
+		for answer, want := range map[string]upgradeChoice{
+			"r": upgradeNow,
+			"b": upgradeBackground,
+			"k": upgradeKeep,
+		} {
+			answerUI := &termiotest.Mock{
+				IsInteractiveResult: true,
+				SelectFn: func(string, []termio.Choice, string) (string, error) {
+					return answer, nil
+				},
+			}
+			got, err := promptUpgrade(answerUI, opencodeAgent(t), "1.0.0", "2.0.0", true)
+			if err != nil {
+				t.Fatalf("promptUpgrade(%q): %v", answer, err)
+			}
+			if got != want {
+				t.Errorf("promptUpgrade(%q) = %v, want %v", answer, got, want)
+			}
+		}
+		quitUI := &termiotest.Mock{
+			IsInteractiveResult: true,
+			SelectFn: func(string, []termio.Choice, string) (string, error) {
+				return "q", nil
+			},
+		}
+		got, err := promptUpgrade(quitUI, opencodeAgent(t), "1.0.0", "2.0.0", true)
+		if !errors.Is(err, errUpgradeQuit) || got != upgradeQuit {
+			t.Errorf("promptUpgrade(q) = (%v, %v), want (upgradeQuit, errUpgradeQuit)", got, err)
+		}
+		unknownUI := &termiotest.Mock{
+			IsInteractiveResult: true,
+			SelectFn: func(string, []termio.Choice, string) (string, error) {
+				return "unknown", nil
+			},
+		}
+		got, err = promptUpgrade(unknownUI, opencodeAgent(t), "1.0.0", "2.0.0", true)
+		if err != nil || got != upgradeKeep {
+			t.Errorf("promptUpgrade(unknown) = (%v, %v), want (upgradeKeep, nil)", got, err)
+		}
+	})
+
+	t.Run("omits background when not allowed", func(t *testing.T) {
+		var choices []termio.Choice
+		var defaultKey string
+		ui := &termiotest.Mock{
+			IsInteractiveResult: true,
+			SelectFn: func(_ string, got []termio.Choice, gotDefault string) (string, error) {
+				choices, defaultKey = got, gotDefault
+				return "k", nil
+			},
+		}
+		choice, err := promptUpgrade(ui, opencodeAgent(t), "1.0.0", "2.0.0", false)
+		if err != nil {
+			t.Fatalf("promptUpgrade: %v", err)
+		}
+		if choice != upgradeKeep {
+			t.Errorf("choice = %v, want upgradeKeep", choice)
+		}
+		if defaultKey != "r" {
+			t.Errorf("default key = %q, want r", defaultKey)
+		}
+		var keys []string
+		for _, c := range choices {
+			keys = append(keys, c.Key)
+			if c.Key == "b" {
+				t.Errorf("background choice %+v offered when not allowed", c)
+			}
+		}
+		if want := []string{"r", "k", "q"}; !slices.Equal(keys, want) {
+			t.Errorf("choice keys = %v, want %v", keys, want)
+		}
+	})
+
+	t.Run("non-interactive logs and keeps", func(t *testing.T) {
+		ui := &termiotest.Mock{
+			IsInteractiveResult: false,
+			SelectFn: func(string, []termio.Choice, string) (string, error) {
+				t.Fatal("non-interactive promptUpgrade must not select")
+				return "", nil
+			},
+		}
+		choice, err := promptUpgrade(ui, opencodeAgent(t), "1.0.0", "2.0.0", true)
+		if err != nil {
+			t.Fatalf("promptUpgrade: %v", err)
+		}
+		if choice != upgradeKeep {
+			t.Errorf("choice = %v, want upgradeKeep", choice)
+		}
+		want := "opencode2 2.0.0 available (image has 1.0.0); run 'agents-sandbox build' to upgrade"
+		if !slices.Contains(ui.InfoCalls, want) {
+			t.Errorf("InfoCalls = %v, want %q", ui.InfoCalls, want)
+		}
+	})
+}
+
+func TestResolveBuildVersionBackgroundReturnsCurrentForRun(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
+	withExistingAgentVersionValue(t, "1.0.0")
+	withMockAgentLatestVersion(t, "2.0.0")
+	client := &msbtest.MockMsbClient{
+		GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+			return &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusRunning}, nil
+		},
+	}
+	selects := 0
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(_ string, choices []termio.Choice, _ string) (string, error) {
+		selects++
+		if !slices.ContainsFunc(choices, func(c termio.Choice) bool { return c.Key == "b" }) {
+			t.Errorf("background choice missing from %+v", choices)
+		}
+		return "b", nil
+	}
+
+	got, err := resolveBuildVersion(
+		context.Background(), client, docker.Get(), k, opencodeResolved(t), false, ui,
+		options.RunOptions{Agent: "opencode2"},
+	)
+	if err != nil {
+		t.Fatalf("resolveBuildVersion: %v", err)
+	}
+	if got.version != "1.0.0" {
+		t.Errorf("version = %q, want current 1.0.0", got.version)
+	}
+	if got.shallUpgrade {
+		t.Error("shallUpgrade = true, want false for a background upgrade")
+	}
+	if !got.backgroundUpgrade {
+		t.Error("backgroundUpgrade = false, want true")
+	}
+	if got.backgroundVersion != "2.0.0" {
+		t.Errorf("backgroundVersion = %q, want 2.0.0", got.backgroundVersion)
+	}
+	if got.offeredVersion != "2.0.0" {
+		t.Errorf("offeredVersion = %q, want 2.0.0", got.offeredVersion)
+	}
+	if selects != 1 {
+		t.Errorf("select calls = %d, want 1", selects)
+	}
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !hs.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want 2.0.0 recorded", hs.OfferedVersions)
+	}
+}
+
+func TestResolveBuildVersionOffersBackgroundWhenImageLacksReleaseLabel(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
+	withMockAgentLatestVersion(t, "2.0.0")
+
+	origVersion := existingAgentVersion
+	existingAgentVersion = func(context.Context, docker.Client, string, string) (string, bool) {
+		return "", false
+	}
+	t.Cleanup(func() { existingAgentVersion = origVersion })
+	origPresent := runnerImagePresent
+	runnerImagePresent = func(context.Context, docker.Client, string, string) bool { return true }
+	t.Cleanup(func() { runnerImagePresent = origPresent })
+
+	client := &msbtest.MockMsbClient{
+		GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+			return &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusRunning}, nil
+		},
+	}
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(_ string, choices []termio.Choice, _ string) (string, error) {
+		if !slices.ContainsFunc(choices, func(c termio.Choice) bool { return c.Key == "b" }) {
+			t.Errorf("background choice missing from %+v", choices)
+		}
+		return "b", nil
+	}
+
+	got, err := resolveBuildVersion(
+		context.Background(), client, docker.Get(), k, opencodeResolved(t), false, ui,
+		options.RunOptions{Agent: "opencode2"},
+	)
+	if err != nil {
+		t.Fatalf("resolveBuildVersion: %v", err)
+	}
+	if !got.backgroundUpgrade || got.backgroundVersion != "2.0.0" {
+		t.Errorf("resolveBuildVersion = %+v, want background upgrade to 2.0.0", got)
+	}
+}
+
+func TestBackgroundUpgradeFailureReleasesOfferedClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+	}{
+		{name: "build fails"},
+		{name: "build cancelled", cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runBackgroundUpgradeFailureCase(t, tc.cancel)
+		})
+	}
+	t.Run("successful build with failed load keeps the claim", runBackgroundUpgradeLoadFailureCase)
+}
+
+func runBackgroundUpgradeFailureCase(t *testing.T, cancel bool) {
+	t.Helper()
+	fixture := installUpgradeBackgroundFixture(t)
+	var tasks *[]registeredBackgroundTask
+	opts := options.RunOptions{
+		Agent:               "opencode2",
+		RegisterMaintenance: captureBackgroundTasks(&tasks),
+	}
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "Rebuild the runner image with") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "b", nil
+	}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if len(*tasks) != 1 {
+		t.Fatalf("registered tasks = %d, want 1", len(*tasks))
+	}
+	before, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !before.Offered("2.0.0") {
+		t.Fatalf("offered versions before task = %v, want 2.0.0", before.OfferedVersions)
+	}
+
+	if cancel {
+		buildStarted := make(chan struct{})
+		fixture.dockerMock.ImageBuildFn = func(ctx context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			close(buildStarted)
+			<-ctx.Done()
+			return client.ImageBuildResult{}, ctx.Err()
+		}
+		taskCtx, cancelTask := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- (*tasks)[0].run(taskCtx, &termiotest.Mock{})
+		}()
+		<-buildStarted
+		cancelTask()
+		if err := <-errCh; err == nil {
+			t.Fatal("cancelled background task succeeded, want an error")
+		}
+	} else {
+		fixture.dockerMock.ImageBuildFn = func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			return client.ImageBuildResult{}, errors.New("build failed")
+		}
+		if err := (*tasks)[0].run(context.Background(), &termiotest.Mock{}); err == nil {
+			t.Fatal("failing background task succeeded, want an error")
+		}
+	}
+
+	after, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if after.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want 2.0.0 released after failure", after.OfferedVersions)
+	}
+	want := *before
+	want.OfferedVersions = nil
+	if !reflect.DeepEqual(*after, want) {
+		t.Errorf("released claim changed other fields:\n got %+v\nwant %+v", *after, want)
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("pending marker after failed build = %v, want not found", err)
+	}
+
+	secondUI := &termiotest.Mock{IsInteractiveResult: true}
+	promptShown := false
+	secondUI.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		promptShown = true
+		return "k", nil
+	}
+	again, err := resolveBuildVersion(
+		context.Background(), fixture.msbMock, docker.Get(), fixture.key,
+		opencodeResolved(t), false, secondUI, options.RunOptions{Agent: "opencode2"},
+	)
+	if err != nil {
+		t.Fatalf("second resolveBuildVersion: %v", err)
+	}
+	if !promptShown || again.offeredVersion != "2.0.0" {
+		t.Errorf("second resolveBuildVersion = %+v (prompted=%v), want 2.0.0 offered again",
+			again, promptShown)
+	}
+	if again.version != "1.0.0" || again.backgroundUpgrade || again.shallUpgrade {
+		t.Errorf("second resolveBuildVersion = %+v, want current version kept", again)
+	}
+}
+
+func runBackgroundUpgradeLoadFailureCase(t *testing.T) {
+	t.Helper()
+	fixture := installUpgradeBackgroundFixture(t)
+	fixture.msbMock.ImageLoadFn = func(context.Context, string, io.Reader) error {
+		return errors.New("load failed")
+	}
+	var tasks *[]registeredBackgroundTask
+	opts := options.RunOptions{
+		Agent:               "opencode2",
+		RegisterMaintenance: captureBackgroundTasks(&tasks),
+	}
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "Rebuild the runner image with") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "b", nil
+	}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if len(*tasks) != 1 {
+		t.Fatalf("registered tasks = %d, want 1", len(*tasks))
+	}
+	if err := (*tasks)[0].run(context.Background(), &termiotest.Mock{}); err == nil {
+		t.Fatal("background task succeeded with a failed load, want an error")
+	}
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1", *fixture.buildCalls)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !hs.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want 2.0.0 kept after a successful build", hs.OfferedVersions)
+	}
+	marker, err := state.ReadPendingImage(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadPendingImage: %v", err)
+	}
+	if marker.Status != state.PendingImageStatusBuilt || marker.Trigger != backgroundTriggerUpgrade ||
+		marker.AgentVersion != "2.0.0" {
+		t.Errorf("pending marker = %+v, want built upgrade marker kept for lazy load", marker)
+	}
+}
+
+func TestReleaseOfferedVersionWarnsOnFailure(t *testing.T) {
+	withFailingStateDir(t)
+	reporter := &termiotest.Mock{}
+	var logger termio.Reporter = reporter
+	releaseOfferedVersion(state.Key{Slug: "proj", Agent: "opencode2"}, "2.0.0", logger)
+	if !strings.Contains(strings.Join(reporter.WarnCalls, " "), "could not release offered upgrade version") {
+		t.Errorf("reporter WarnCalls = %v, want a release failure warning", reporter.WarnCalls)
+	}
+}
+
+func TestBackgroundUpgradeFailureReleaseWarningUsesTaskReporter(t *testing.T) {
+	installUpgradeBackgroundFixture(t)
+	var tasks *[]registeredBackgroundTask
+	opts := options.RunOptions{
+		Agent:               "opencode2",
+		RegisterMaintenance: captureBackgroundTasks(&tasks),
+	}
+	prepareUI := &termiotest.Mock{IsInteractiveResult: true}
+	prepareUI.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "Rebuild the runner image with") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "b", nil
+	}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, prepareUI)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if len(*tasks) != 1 {
+		t.Fatalf("registered tasks = %d, want 1", len(*tasks))
+	}
+	warningsBeforeTask := slices.Clone(prepareUI.WarnCalls)
+	withFailingStateDir(t)
+	taskReporter := &termiotest.Mock{}
+	if err := (*tasks)[0].run(context.Background(), taskReporter); err == nil {
+		t.Fatal("background task succeeded with an unwritable state dir, want an error")
+	}
+	if !strings.Contains(strings.Join(taskReporter.WarnCalls, " "), "could not release offered upgrade version") {
+		t.Errorf("task reporter WarnCalls = %v, want the release failure warning", taskReporter.WarnCalls)
+	}
+	if !slices.Equal(prepareUI.WarnCalls, warningsBeforeTask) {
+		t.Errorf("prepare UI WarnCalls = %v, want unchanged %v", prepareUI.WarnCalls, warningsBeforeTask)
+	}
+}
+
+func TestStaleBackgroundUpgradeMarkerReleasesClaimOnNextStart(t *testing.T) {
+	cases := []struct {
+		name           string
+		status         string
+		skipVM         bool
+		targetVersion  string
+		wantPrompt     bool
+		wantMarkerKept bool
+		wantClaimKept  bool
+	}{
+		{
+			name:           "building upgrade releases claim and clears marker",
+			status:         state.PendingImageStatusBuilding,
+			targetVersion:  "2.0.0",
+			wantPrompt:     true,
+			wantMarkerKept: false,
+			wantClaimKept:  true,
+		},
+		{
+			name:           "built upgrade marker is kept with its claim",
+			status:         state.PendingImageStatusBuilt,
+			targetVersion:  "2.0.0",
+			wantMarkerKept: true,
+			wantClaimKept:  true,
+		},
+		{
+			name:           "loaded upgrade marker is kept with its claim",
+			status:         state.PendingImageStatusLoaded,
+			targetVersion:  "2.0.0",
+			wantMarkerKept: true,
+			wantClaimKept:  true,
+		},
+		{
+			name:           "skipVM leaves the building marker and claim untouched",
+			status:         state.PendingImageStatusBuilding,
+			skipVM:         true,
+			targetVersion:  "2.0.0",
+			wantMarkerKept: true,
+			wantClaimKept:  true,
+		},
+		{
+			name:           "building upgrade without an agent version is left untouched",
+			status:         state.PendingImageStatusBuilding,
+			targetVersion:  "",
+			wantMarkerKept: true,
+			wantClaimKept:  true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "proj", Agent: "opencode2"}
+			seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
+			hs, err := state.ReadState(k)
+			if err != nil {
+				t.Fatalf("ReadState: %v", err)
+			}
+			hs.OfferedVersions = []string{"1.5.0", "2.0.0"}
+			if err := seedHomeState(k, *hs); err != nil {
+				t.Fatalf("seedHomeState: %v", err)
+			}
+			pending := state.PendingImage{
+				Status:       tc.status,
+				Trigger:      "upgrade",
+				AgentVersion: tc.targetVersion,
+				CreatedAt:    time.Now(),
+			}
+			if err := state.WritePendingImage(k, pending); err != nil {
+				t.Fatalf("WritePendingImage: %v", err)
+			}
+			withExistingAgentVersionValue(t, "1.0.0")
+			withMockAgentLatestVersion(t, "2.0.0")
+			client := &msbtest.MockMsbClient{
+				GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+					return &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusRunning}, nil
+				},
+			}
+			prompted := false
+			ui := &termiotest.Mock{IsInteractiveResult: true}
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				prompted = true
+				return "k", nil
+			}
+
+			got, err := resolveBuildVersion(
+				context.Background(), client, docker.Get(), k, opencodeResolved(t), tc.skipVM, ui,
+				options.RunOptions{Agent: "opencode2"},
+			)
+			if err != nil {
+				t.Fatalf("resolveBuildVersion: %v", err)
+			}
+			if prompted != tc.wantPrompt {
+				t.Errorf("prompted = %v, want %v (result %+v)", prompted, tc.wantPrompt, got)
+			}
+			if tc.wantPrompt && got.offeredVersion != "2.0.0" {
+				t.Errorf("offeredVersion = %q, want 2.0.0", got.offeredVersion)
+			}
+
+			after, err := state.ReadState(k)
+			if err != nil {
+				t.Fatalf("ReadState after: %v", err)
+			}
+			if gotClaim := after.Offered("2.0.0"); gotClaim != tc.wantClaimKept {
+				t.Errorf("Offered(2.0.0) = %v, want %v (versions %v)",
+					gotClaim, tc.wantClaimKept, after.OfferedVersions)
+			}
+			if !after.Offered("1.5.0") {
+				t.Errorf("offered versions = %v, want unrelated 1.5.0 preserved", after.OfferedVersions)
+			}
+			marker, markerErr := state.ReadPendingImage(k)
+			if tc.wantMarkerKept {
+				if markerErr != nil {
+					t.Fatalf("ReadPendingImage: %v, want marker kept", markerErr)
+				}
+				if marker.Status != pending.Status || marker.Trigger != pending.Trigger ||
+					marker.AgentVersion != pending.AgentVersion {
+					t.Errorf("pending marker = %+v, want preserved %+v", marker, pending)
+				}
+				return
+			}
+			if !errors.Is(markerErr, state.ErrPendingImageNotFound) {
+				t.Errorf("ReadPendingImage = %+v, %v; want cleared", marker, markerErr)
+			}
+		})
+	}
+}
+
+func TestBackgroundUpgradeSuccessKeepsClaimAndAdopts(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	var tasks *[]registeredBackgroundTask
+	opts := options.RunOptions{
+		Agent:               "opencode2",
+		RegisterMaintenance: captureBackgroundTasks(&tasks),
+	}
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "Rebuild the runner image with") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "b", nil
+	}
+	first, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, ui)
+	if err != nil {
+		t.Fatalf("first PrepareSandbox: %v", err)
+	}
+	defer first.Cleanup()
+	if len(*tasks) != 1 {
+		t.Fatalf("registered tasks = %d, want 1", len(*tasks))
+	}
+	if err := (*tasks)[0].run(context.Background(), &termiotest.Mock{}); err != nil {
+		t.Fatalf("background task: %v", err)
+	}
+	hsAfterTask, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState after task: %v", err)
+	}
+	if !hsAfterTask.Offered("2.0.0") {
+		t.Errorf("offered versions after success = %v, want 2.0.0 kept", hsAfterTask.OfferedVersions)
+	}
+	if hsAfterTask.AgentVersion != "1.0.0" || hsAfterTask.ImageDigest != fixture.oldDigest {
+		t.Errorf("background task changed HomeState to %+v, want current version/digest untouched", hsAfterTask)
+	}
+	marker, err := state.ReadPendingImage(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadPendingImage after task: %v", err)
+	}
+	if marker.Status != state.PendingImageStatusLoaded || marker.Trigger != "upgrade" ||
+		marker.AgentVersion != "2.0.0" || marker.Digest != fixture.newDigest || marker.Ref != fixture.newRef {
+		t.Errorf("pending marker = %+v, want loaded upgrade target", marker)
+	}
+
+	secondUI := &termiotest.Mock{IsInteractiveResult: true}
+	secondUI.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("next start must not re-prompt for the adopted upgrade")
+		return "", nil
+	}
+	second, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, secondUI)
+	if err != nil {
+		t.Fatalf("second PrepareSandbox: %v", err)
+	}
+	defer second.Cleanup()
+	if got := second.ImageDigest(); got != fixture.newDigest {
+		t.Errorf("session ImageDigest = %q, want adopted %q", got, fixture.newDigest)
+	}
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1 (no rebuild on adoption)", *fixture.buildCalls)
+	}
+	if !fixture.existing.DidDestroy() {
+		t.Error("existing VM was not recreated for the background-built image")
+	}
+	hsAfterAdoption, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState after adoption: %v", err)
+	}
+	if hsAfterAdoption.AgentVersion != "2.0.0" {
+		t.Errorf("AgentVersion = %q, want adopted 2.0.0", hsAfterAdoption.AgentVersion)
+	}
+	if hsAfterAdoption.ImageDigest != fixture.newDigest {
+		t.Errorf("ImageDigest = %q, want adopted %q", hsAfterAdoption.ImageDigest, fixture.newDigest)
+	}
+	if !hsAfterAdoption.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want claim kept through adoption", hsAfterAdoption.OfferedVersions)
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("pending marker after adoption = %v, want cleared", err)
+	}
 }

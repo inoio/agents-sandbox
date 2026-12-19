@@ -287,6 +287,31 @@ func TestValidateDispatchesMaxLifetime(t *testing.T) {
 	}
 }
 
+func TestValidateImageRebuild(t *testing.T) {
+	if err := validate(viper.New()); err != nil {
+		t.Fatalf("validate() with unset image.rebuild should pass, got %v", err)
+	}
+	for value, wantErr := range map[string]bool{
+		"now": false, "background": false, "ask": false,
+		"keep": true, "": true, "always": true,
+	} {
+		v := viper.New()
+		v.Set(KeyImageRebuild, value)
+		err := validate(v)
+		if (err != nil) != wantErr {
+			t.Errorf("validate %s=%q err = %v, wantErr %v", KeyImageRebuild, value, err, wantErr)
+		}
+		if err != nil {
+			if !strings.Contains(err.Error(), KeyImageRebuild) {
+				t.Errorf("validate error %v does not name %s", err, KeyImageRebuild)
+			}
+			if !strings.Contains(err.Error(), "now, background, ask") {
+				t.Errorf("validate error %v does not list the accepted values", err)
+			}
+		}
+	}
+}
+
 func TestValidateHomeVolumeOnImageChange(t *testing.T) {
 	for value, wantErr := range map[string]bool{"keep": false, "migrate": false, "reset": false, "ask": false, "prompt": true, "": true} {
 		v := viper.New()

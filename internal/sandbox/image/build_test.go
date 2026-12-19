@@ -169,7 +169,7 @@ func TestRenderBuildPlanIdentityHashesProjectDockerfile(t *testing.T) {
 func TestPlanRunnerImageRebuildsWhenLocalBaseAdvanced(t *testing.T) {
 	runnerAndBaseMock(t, seededRunnerLabels(t, "debian:trixie-slim@sha256:old"), "sha256:new")
 
-	_, _, needsBuild, reasons, err := planRunnerImage(
+	_, _, needsBuild, reasons, _, err := planRunnerImage(
 		context.Background(),
 		docker.Get(),
 		agentOpencode(t),
@@ -198,7 +198,7 @@ func TestPlanRunnerImageReusesImageWhenBaseUnchangedOrAbsent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			runnerAndBaseMock(t, seededRunnerLabels(t, "debian:trixie-slim@sha256:same"), tc.baseID)
 
-			_, _, needsBuild, reasons, err := planRunnerImage(
+			_, _, needsBuild, reasons, _, err := planRunnerImage(
 				context.Background(),
 				docker.Get(),
 				agentOpencode(t),
@@ -224,7 +224,7 @@ func TestPlanRunnerImageReusesImageWhenBaseUnchangedOrAbsent(t *testing.T) {
 func TestPlanRunnerImageNoRebuildReusesChangedImage(t *testing.T) {
 	runnerAndBaseMock(t, seededRunnerLabels(t, "debian:trixie-slim@sha256:old"), "sha256:new")
 
-	_, _, needsBuild, reasons, err := planRunnerImage(
+	_, _, needsBuild, reasons, _, err := planRunnerImage(
 		context.Background(),
 		docker.Get(),
 		agentOpencode(t),
@@ -254,7 +254,7 @@ func TestPlanRunnerImageNoRebuildStillBuildsMissingImage(t *testing.T) {
 		},
 	})
 
-	_, _, needsBuild, reasons, err := planRunnerImage(
+	_, _, needsBuild, reasons, _, err := planRunnerImage(
 		context.Background(),
 		docker.Get(),
 		agentOpencode(t),

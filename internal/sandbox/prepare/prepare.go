@@ -242,8 +242,9 @@ func PrepareSandbox(
 	var (
 		session       sessionIdentity
 		version       versionDecision
-		imageInfo     image.ImageInfo
+		decision      imageDecision
 		home          preparedHome
+		assessment    reconfigAssessment
 		plan          reconfigPlan
 		sb            msb.Sandbox
 		boot          vm.VMBoot
@@ -253,51 +254,45 @@ func PrepareSandbox(
 	stages := []lifecycle.Stage{
 		{ID: lifecycle.ResolveIdentity, Run: func() error {
 			var err error
-			session, err = resolveIdentityStage(opts)
-			if err != nil {
-				return err
-			}
-			opts.Mounts = withSharedGitDirMount(opts.Mounts, session.identity, ui)
-			return nil
+			session, err = resolveIdentityAndMounts(&opts, ui)
+			return err
 		}},
 		{ID: lifecycle.ResolveVersion, Run: func() error {
 			var err error
-			version, err = resolveVersionStage(ctx, dclient, session, opts, ui)
+			version, err = resolveVersionStage(ctx, client, dclient, session, skipVM, opts, ui)
 			return err
 		}},
-		{ID: lifecycle.EnsureImage, Run: func() error {
+		{ID: lifecycle.PlanImage, Run: func() error {
 			var err error
-			imageInfo, err = ensureImageStage(ctx, dclient, paths, session, version, opts, ui)
+			decision, err = planImageAndReconcile(ctx, dclient, paths, session, version, opts, skipVM, ui)
 			return err
 		}},
 		{ID: lifecycle.EnsureHome, Run: func() error {
 			var err error
 			home, err = ensureHomeStage(
-				ctx,
-				client,
-				dclient,
-				session.key,
-				imageInfo,
-				version.offeredVersion,
-				skipVM,
-				opts,
-				ui,
+				ctx, client, dclient, session.key, decision.RunInfo,
+				version.offeredVersion, skipVM, opts, ui,
 			)
 			return err
 		}},
+		{ID: lifecycle.ResolveImageDisposition, Run: func() error {
+			var err error
+			assessment, err = resolveImageDispositionStage(
+				ctx, paths, dclient, session, version, &decision, home, skipVM, opts, ui,
+			)
+			return err
+		}},
+		{ID: lifecycle.EnsureImage, Run: func() error {
+			return materializeImageDecision(
+				ctx, dclient, session, version, &decision, assessment, &home, skipVM, ui,
+			)
+		}},
 		{ID: lifecycle.PlanReconfig, Run: func() error {
 			var err error
-			plan, err = planReconfigStage(ctx, paths, session, imageInfo, home, skipVM, opts, ui)
-			if err != nil {
-				return err
-			}
-			opts.Recreate = plan.decision.Recreate
-			serveHostPort, err := resolveServeHostPort(opts, plan.decision.ServeHostPort)
-			if err != nil {
-				return err
-			}
-			opts.ServeHostPort = serveHostPort
-			return nil
+			plan, opts, err = planReconfigForRun(
+				ctx, paths, session, decision.RunInfo, home, assessment, skipVM, opts, ui,
+			)
+			return err
 		}},
 		{ID: lifecycle.EnsureVM, Run: func() error {
 			// Every project input this run uses has been read by now; one that
@@ -306,21 +301,30 @@ func PrepareSandbox(
 				return violation
 			}
 			var err error
-			sb, boot, err = ensureVMStage(ctx, session, imageInfo, home, plan, skipVM, opts, ui)
-			return err
+			sb, boot, err = ensureVMStage(ctx, session, decision.RunInfo, home, plan, skipVM, opts, ui)
+			if err != nil {
+				return err
+			}
+			clearAdoptedPendingImage(session.key, decision.RunInfo, boot, skipVM, ui)
+			return nil
 		}},
 		{ID: lifecycle.SetupSandbox, Run: func() error {
 			var err error
-			sandboxTarget, generation, err = setupSandboxStage(ctx, session, sb, boot, plan, imageInfo, opts, ui)
+			sandboxTarget, generation, err = setupSandboxStage(
+				ctx, session, sb, boot, plan, decision.RunInfo, opts, ui,
+			)
 			return err
 		}},
 	}
 	if err := lifecycle.Run(opts.Trace, stages); err != nil {
+		if decision.backgroundUpgradeRegistered {
+			releaseAbortedBackgroundUpgrade(session.key, version.backgroundVersion, ui)
+		}
 		return nil, err
 	}
 
 	imageDigest := connectedImageDigest(
-		imageInfo.Digest, home.homeState.ImageDigest, plan.connectedImageRef, boot,
+		decision.RunInfo.Digest, home.homeState.ImageDigest, plan.connectedImageRef, boot,
 	)
 	prepared := newSession(sb, session, sandboxTarget, imageDigest, opts, plan, boot)
 	prepared.provisioningGeneration = generation
@@ -453,12 +457,15 @@ func resolveIdentityStage(opts options.RunOptions) (sessionIdentity, error) {
 
 // versionDecision is what resolve-version hands to the later stages: the
 // release to build, whether it is user-provided, whether an upgrade was
-// accepted, and the release whose upgrade prompt was shown.
+// accepted synchronously or deferred to a background target, and the release
+// whose upgrade prompt was shown.
 type versionDecision struct {
-	buildVersion   string
-	userProvided   bool
-	shallUpgrade   bool
-	offeredVersion string
+	buildVersion      string
+	userProvided      bool
+	shallUpgrade      bool
+	backgroundUpgrade bool
+	backgroundVersion string
+	offeredVersion    string
 }
 
 // resolveVersionStage is the resolve-version stage. It decides the agent
@@ -467,29 +474,204 @@ type versionDecision struct {
 // resolveBuildVersion for the decision rules.
 func resolveVersionStage(
 	ctx context.Context,
+	client msb.Client,
 	dclient docker.Client,
 	session sessionIdentity,
+	skipVM bool,
 	opts options.RunOptions,
 	ui termio.UI,
 ) (versionDecision, error) {
-	agentVersion, shallUpgrade, offeredVersion, err := resolveBuildVersion(
+	result, err := resolveBuildVersion(
 		ctx,
+		client,
 		dclient,
 		session.key,
 		session.agent,
+		skipVM,
 		ui,
 		opts,
 	)
 	if err != nil {
 		return versionDecision{}, err
 	}
-	buildVersion, userProvided := ResolveAgentVersionForBuild(session.key, agentVersion)
+	buildVersion, userProvided := ResolveAgentVersionForBuild(session.key, result.version)
 	return versionDecision{
-		buildVersion:   buildVersion,
-		userProvided:   userProvided,
-		shallUpgrade:   shallUpgrade,
-		offeredVersion: offeredVersion,
+		buildVersion:      buildVersion,
+		userProvided:      userProvided,
+		shallUpgrade:      result.shallUpgrade,
+		backgroundUpgrade: result.backgroundUpgrade,
+		backgroundVersion: result.backgroundVersion,
+		offeredVersion:    result.offeredVersion,
 	}, nil
+}
+
+// resolveIdentityAndMounts resolves the workspace identity and adds the shared
+// git-dir mount when the session is an outside worktree.
+func resolveIdentityAndMounts(opts *options.RunOptions, ui termio.Logger) (sessionIdentity, error) {
+	session, err := resolveIdentityStage(*opts)
+	if err != nil {
+		return sessionIdentity{}, err
+	}
+	opts.Mounts = withSharedGitDirMount(opts.Mounts, session.identity, ui)
+	return session, nil
+}
+
+// planImageAndReconcile runs the plan-image stage and clears a pending marker
+// superseded by the desired source signature.
+func planImageAndReconcile(
+	ctx context.Context,
+	dclient docker.Client,
+	paths configpaths.ConfigPaths,
+	session sessionIdentity,
+	version versionDecision,
+	opts options.RunOptions,
+	skipVM bool,
+	ui termio.UI,
+) (imageDecision, error) {
+	decision, err := planImageStage(ctx, dclient, paths, session, version, opts, ui)
+	if err != nil {
+		return imageDecision{}, err
+	}
+	reconcileSupersededPendingImage(session.key, decision.Plan.DockerfileID, skipVM, ui)
+	return decision, nil
+}
+
+// planRunnerImage computes the runner-image plan for agentVersion without
+// building it. Planning with an explicit version performs no network lookup.
+func planRunnerImage(
+	ctx context.Context,
+	dclient docker.Client,
+	paths configpaths.ConfigPaths,
+	session sessionIdentity,
+	opts options.RunOptions,
+	agentVersion string,
+	userProvided bool,
+	ui termio.UI,
+) (image.ImagePlan, error) {
+	return image.PlanImage(
+		ctx,
+		dclient,
+		session.agent.Profile,
+		image.ReadProjectDockerfile(paths),
+		session.key.Slug,
+		buildOptions(opts, agentVersion, opts.Rebuild, userProvided, session.identity.BindRoot),
+		ui,
+	)
+}
+
+// planImageStage is the plan-image stage: it computes the runner image plan
+// without building when a current image exists, and materializes the target
+// immediately when no current image is present. The returned RunInfo is the
+// image this run starts with: the current image when a deferral may keep it, or
+// the freshly built target.
+func planImageStage(
+	ctx context.Context,
+	dclient docker.Client,
+	paths configpaths.ConfigPaths,
+	session sessionIdentity,
+	version versionDecision,
+	opts options.RunOptions,
+	ui termio.UI,
+) (imageDecision, error) {
+	image.WarnIgnoredProjectConfig(paths, ui)
+	plan, err := planRunnerImage(
+		ctx, dclient, paths, session, opts, version.buildVersion, version.userProvided, ui,
+	)
+	if err != nil {
+		return imageDecision{}, fmt.Errorf("ensuring image failed: %w", err)
+	}
+	decision := imageDecision{
+		Plan:                        plan,
+		RunInfo:                     plan.Current,
+		Materialized:                false,
+		Disposition:                 imageDispositionNow,
+		backgroundUpgradeRegistered: false,
+	}
+	if plan.HasCurrent {
+		return decision, nil
+	}
+	if version.backgroundUpgrade {
+		// The current image vanished after the upgrade check: build the
+		// accepted upgrade now rather than materializing the older version.
+		plan, err = planRunnerImage(
+			ctx, dclient, paths, session, opts, version.backgroundVersion, version.userProvided, ui,
+		)
+		if err != nil {
+			return imageDecision{}, fmt.Errorf("ensuring image failed: %w", err)
+		}
+		decision.Plan = plan
+	}
+	info, err := image.BuildImage(ctx, dclient, plan, ui)
+	if err != nil {
+		return imageDecision{}, fmt.Errorf("ensuring image failed: %w", err)
+	}
+	decision.RunInfo = info
+	decision.Materialized = true
+	if version.shallUpgrade || version.backgroundUpgrade {
+		ui.Verbosef("runner image rebuilt with a newer %s version", session.agent.Profile.Name())
+	}
+	return decision, nil
+}
+
+// materializeImageDecision is the ensure-image stage: it materializes the
+// planned target when the disposition is now (the absent-image case was already
+// materialized by plan-image), records the final image's agent version and
+// offered mark, and otherwise keeps the current image. It logs the image the
+// run uses.
+func materializeImageDecision(
+	ctx context.Context,
+	dclient docker.Client,
+	session sessionIdentity,
+	version versionDecision,
+	decision *imageDecision,
+	assessment reconfigAssessment,
+	home *preparedHome,
+	skipVM bool,
+	ui termio.UI,
+) error {
+	if decision.Disposition != imageDispositionNow ||
+		decision.Materialized || !decision.Plan.NeedsBuild {
+		ui.Verbosef("Using image '%s' (digest=%s)", decision.RunInfo.Ref, decision.RunInfo.Digest)
+		return nil
+	}
+	info, err := image.BuildImage(ctx, dclient, decision.Plan, ui)
+	if err != nil {
+		if version.shallUpgrade || version.backgroundUpgrade {
+			releaseOfferedVersion(session.key, version.offeredVersion, ui)
+		}
+		return fmt.Errorf("ensuring image failed: %w", err)
+	}
+	if version.shallUpgrade || version.backgroundUpgrade {
+		ui.Verbosef("runner image rebuilt with a newer %s version", session.agent.Profile.Name())
+	}
+	decision.RunInfo = info
+	persistOfferedVersion(session.key, version.offeredVersion, ui)
+	persistAgentVersion(session.key, info.AgentVersion, ui)
+	if !skipVM && home.freshState && assessment.live.handle == nil {
+		alignFreshHomeImage(session.key, info.Digest, home, ui)
+	}
+	ui.Verbosef("Using image '%s' (digest=%s)", decision.RunInfo.Ref, decision.RunInfo.Digest)
+	return nil
+}
+
+// alignFreshHomeImage keeps a home state created in this run from recording the
+// pre-build current image when this run then materializes a new target for a
+// fresh VM.
+func alignFreshHomeImage(k state.Key, digest string, home *preparedHome, ui termio.Logger) {
+	if digest == "" || home.homeState.ImageDigest == digest {
+		return
+	}
+	if err := state.WithHomeState(k, func(hs *state.HomeState, exists bool) (bool, error) {
+		if !exists || hs.ImageDigest == digest {
+			return false, nil
+		}
+		hs.ImageDigest = digest
+		return true, nil
+	}); err != nil {
+		ui.Warnf("could not update the home image digest: %v (continuing)", err)
+		return
+	}
+	home.homeState.ImageDigest = digest
 }
 
 // ensureImageHook is the image entry point ensureImageStage calls. It is a
@@ -497,9 +679,12 @@ func resolveVersionStage(
 // docker daemon.
 var ensureImageHook = image.EnsureImage
 
-// ensureImageStage is the ensure-image stage: it builds or reuses the runner
-// image at the decided version and loads it into microsandbox. The image build
-// receives the session's bind root for the build CA containment check.
+// ensureImageStage is the eager ensure-image stage seam: it builds or reuses
+// the runner image at the decided version and loads it into microsandbox. The
+// image build receives the session's bind root for the build CA containment
+// check.
+//
+//deadcode:ignore reason="eager EnsureImage stage seam retained for tests outside PrepareSandbox's plan/materialize flow"
 func ensureImageStage(
 	ctx context.Context,
 	dclient docker.Client,
@@ -540,6 +725,9 @@ type preparedHome struct {
 	volumes      *volume.Manager
 	homeVolume   string
 	homeState    state.HomeState
+	// freshState reports that this run created or recovered the key's home
+	// state rather than reusing an existing one.
+	freshState bool
 }
 
 // ensureHomeStage is the ensure-home stage: it loads the host env/secret files,
@@ -563,6 +751,9 @@ func ensureHomeStage(
 	if opts.SecretsLoaded != nil {
 		opts.SecretsLoaded(env.Secrets)
 	}
+	_, stateReadErr := state.ReadState(k)
+	freshState := errors.Is(stateReadErr, state.ErrStateNotFound) ||
+		errors.Is(stateReadErr, state.ErrStateUnparsable)
 	volumes, homeVolume, homeState, err := prepareHomeVolume(
 		ctx,
 		client,
@@ -587,6 +778,7 @@ func ensureHomeStage(
 		volumes:      volumes,
 		homeVolume:   homeVolume,
 		homeState:    homeState,
+		freshState:   freshState,
 	}, nil
 }
 
@@ -642,36 +834,44 @@ func (l plannedLimits) applyTo(opts options.RunOptions) options.RunOptions {
 	return opts
 }
 
-// planReconfigStage is the plan-reconfig stage: it loads the merged agent
-// config, reads the live project VM, decides recreate vs restart vs nothing,
-// and applies the resulting home-volume action.
-func planReconfigStage(
+// reconfigAssessment is the reconfiguration work shared by eligibility and the
+// final decision: the loaded config files, the live VM facts, and the run
+// options after accepted memory/disk raise offers. It is computed once so the
+// raise prompts run once and eligibility sees the final desired configuration.
+type reconfigAssessment struct {
+	configFiles *reprovision.ConfigFiles
+	live        liveProjectVM
+	opts        options.RunOptions
+}
+
+// assessReconfig loads the merged agent config, reads the live project VM, and
+// offers the recorded resource-limit raises, returning the shared assessment.
+func assessReconfig(
 	ctx context.Context,
 	paths configpaths.ConfigPaths,
 	session sessionIdentity,
-	imageInfo image.ImageInfo,
 	home preparedHome,
 	skipVM bool,
 	opts options.RunOptions,
 	ui termio.UI,
-) (reconfigPlan, error) {
+) (reconfigAssessment, error) {
 	// Reject the unexpressible `intercept-tls: off` + secrets combination here,
 	// before any prompt or VM read: the runtime re-enables interception to
 	// substitute secret placeholders, so a recreate cannot honour `off`, and the
 	// user must not be prompted for one that will fail.
 	if err := opts.Network.ValidateWithSecrets(len(home.env.Secrets) > 0); err != nil {
-		return reconfigPlan{}, fmt.Errorf("network config: %w", err)
+		return reconfigAssessment{}, fmt.Errorf("network config: %w", err)
 	}
 	configFiles, err := reprovision.LoadConfigFiles(session.agent, opts.ConfigSlug, ui, provisionHostConfig(opts))
 	if err != nil {
-		return reconfigPlan{}, err
+		return reconfigAssessment{}, err
 	}
 	reprovision.WarnUnprovisionedDependencies(
 		session.agent, configFiles, mounts.MountTargets(opts.Mounts), provisionHostConfig(opts), ui,
 	)
 	live, err := readLiveProjectVM(ctx, home.client, session.key, configFiles.ComparedPaths(), ui)
 	if err != nil {
-		return reconfigPlan{}, err
+		return reconfigAssessment{}, err
 	}
 	// A hit left by a previous session is offered before the decision, so a
 	// raise the user accepts applies to the VM this run creates or reconciles
@@ -699,9 +899,226 @@ func planReconfigStage(
 		}
 		opts = detectAndOfferDiskRaise(session.key, opts, home.homeState, paths, ui)
 	}
+	return reconfigAssessment{configFiles: configFiles, live: live, opts: opts}, nil
+}
+
+// resolveImageDispositionStage assesses the reconfiguration facts once and
+// resolves the image disposition against them. A background choice registers
+// the outliving rebuild task after the final eligibility check and falls back
+// to now when no registrar is available.
+func resolveImageDispositionStage(
+	ctx context.Context,
+	paths configpaths.ConfigPaths,
+	dclient docker.Client,
+	session sessionIdentity,
+	version versionDecision,
+	decision *imageDecision,
+	home preparedHome,
+	skipVM bool,
+	opts options.RunOptions,
+	ui termio.UI,
+) (reconfigAssessment, error) {
+	assessment, err := assessReconfig(ctx, paths, session, home, skipVM, opts, ui)
+	if err != nil {
+		return reconfigAssessment{}, err
+	}
+	if version.backgroundUpgrade {
+		return assessment, resolveBackgroundUpgradeDisposition(
+			ctx, paths, dclient, session, version, decision, assessment, home, skipVM, ui,
+		)
+	}
+	eligible := decision.Plan.HasCurrent &&
+		imageDeferralEligible(assessment, decision.RunInfo, home, skipVM)
+	disposition, err := resolveImageDisposition(imageDispositionRequest{
+		Plan:     decision.Plan,
+		Opts:     assessment.opts,
+		Key:      session.key,
+		Paths:    paths,
+		UI:       ui,
+		Eligible: eligible,
+		ForceNow: version.shallUpgrade,
+	})
+	if err != nil {
+		return reconfigAssessment{}, err
+	}
+	if disposition == imageDispositionBackground &&
+		!imageDeferralEligible(assessment, decision.RunInfo, home, skipVM) {
+		disposition = imageDispositionNow
+	}
+	if disposition == imageDispositionBackground {
+		job := image.BackgroundJob{
+			Key:          session.key,
+			Plan:         decision.Plan,
+			Trigger:      backgroundTriggerStale,
+			AgentVersion: decision.Plan.AgentVersion,
+		}
+		if !registerBackgroundBuild(assessment.opts, dclient, home.client, job, nil) {
+			disposition = imageDispositionNow
+		} else {
+			ui.Verbosef("runner image '%s' rebuild deferred to background", decision.Plan.Tag)
+		}
+	}
+	decision.Disposition = disposition
+	return assessment, nil
+}
+
+// resolveBackgroundUpgradeDisposition handles an upgrade whose user chose the
+// background choice: it plans the newer version's target snapshot and
+// revalidates eligibility against the final assessed configuration. Only an
+// eligible job is registered; otherwise the accepted upgrade falls back to
+// materializing now rather than being dropped. The current run keeps its image
+// when the job is registered.
+func resolveBackgroundUpgradeDisposition(
+	ctx context.Context,
+	paths configpaths.ConfigPaths,
+	dclient docker.Client,
+	session sessionIdentity,
+	version versionDecision,
+	decision *imageDecision,
+	assessment reconfigAssessment,
+	home preparedHome,
+	skipVM bool,
+	ui termio.UI,
+) error {
+	if !decision.Plan.HasCurrent {
+		// plan-image already materialized the fallback target because the
+		// current image was absent.
+		decision.Disposition = imageDispositionNow
+		return nil
+	}
+	upgradePlan, err := planRunnerImage(
+		ctx, dclient, paths, session, assessment.opts,
+		version.backgroundVersion, version.userProvided, ui,
+	)
+	if err != nil {
+		return fmt.Errorf("ensuring image failed: %w", err)
+	}
+	eligible := !assessment.opts.Rebuild &&
+		imageDeferralEligible(assessment, decision.RunInfo, home, skipVM)
+	if eligible {
+		job := image.BackgroundJob{
+			Key:          session.key,
+			Plan:         upgradePlan,
+			Trigger:      backgroundTriggerUpgrade,
+			AgentVersion: version.backgroundVersion,
+		}
+		if registerBackgroundBuild(
+			assessment.opts,
+			dclient,
+			home.client,
+			job,
+			func(_ context.Context, reporter termio.Reporter) {
+				releaseOfferedVersion(session.key, version.backgroundVersion, reporter)
+			},
+		) {
+			decision.Disposition = imageDispositionBackground
+			decision.backgroundUpgradeRegistered = true
+			ui.Verbosef("runner image '%s' upgrade deferred to background", upgradePlan.Tag)
+			return nil
+		}
+	}
+	decision.Plan = upgradePlan
+	decision.Disposition = imageDispositionNow
+	if !upgradePlan.NeedsBuild && upgradePlan.HasCurrent {
+		decision.RunInfo = upgradePlan.Current
+	}
+	return nil
+}
+
+// imageDeferralEligible reports whether the current image can be kept for this
+// run: the project VM is running and the pure reconfig plan on the current
+// image does not require a recreate.
+func imageDeferralEligible(
+	assessment reconfigAssessment,
+	current image.ImageInfo,
+	home preparedHome,
+	skipVM bool,
+) bool {
+	if skipVM || assessment.live.handle == nil ||
+		assessment.live.handle.Status() != msb.SandboxStatusRunning {
+		return false
+	}
+	plan, _ := buildReconfigPlan(
+		assessment.opts,
+		current,
+		home.homeVolume,
+		home.homeState,
+		assessment.configFiles,
+		home.env,
+		assessment.live,
+	)
+	return !plan.Recreate
+}
+
+// planReconfigStage is the plan-reconfig stage wrapper used by direct callers
+// and tests: it assesses the reconfiguration facts and then resolves the final
+// decision and home action.
+//
+//deadcode:ignore reason="plan-reconfig stage wrapper retained for tests and callers outside PrepareSandbox's assessed flow"
+//nolint:unparam // preserves the stage wrapper signature for tests that pass an empty image
+func planReconfigStage(
+	ctx context.Context,
+	paths configpaths.ConfigPaths,
+	session sessionIdentity,
+	imageInfo image.ImageInfo,
+	home preparedHome,
+	skipVM bool,
+	opts options.RunOptions,
+	ui termio.UI,
+) (reconfigPlan, error) {
+	assessment, err := assessReconfig(ctx, paths, session, home, skipVM, opts, ui)
+	if err != nil {
+		return reconfigPlan{}, err
+	}
+	return planReconfigFromAssessment(ctx, paths, session, imageInfo, home, assessment, skipVM, ui)
+}
+
+// planReconfigForRun runs the plan-reconfig stage and resolves the serve-only
+// host port into the returned options.
+func planReconfigForRun(
+	ctx context.Context,
+	paths configpaths.ConfigPaths,
+	session sessionIdentity,
+	imageInfo image.ImageInfo,
+	home preparedHome,
+	assessment reconfigAssessment,
+	skipVM bool,
+	opts options.RunOptions,
+	ui termio.UI,
+) (reconfigPlan, options.RunOptions, error) {
+	plan, err := planReconfigFromAssessment(
+		ctx, paths, session, imageInfo, home, assessment, skipVM, ui,
+	)
+	if err != nil {
+		return reconfigPlan{}, opts, err
+	}
+	opts.Recreate = plan.decision.Recreate
+	serveHostPort, err := resolveServeHostPort(opts, plan.decision.ServeHostPort)
+	if err != nil {
+		return reconfigPlan{}, opts, err
+	}
+	opts.ServeHostPort = serveHostPort
+	return plan, opts, nil
+}
+
+// planReconfigFromAssessment is the plan-reconfig stage: it resolves the final
+// recreate/restart decision against the assessed live VM and applies the
+// resulting home-volume action.
+func planReconfigFromAssessment(
+	ctx context.Context,
+	paths configpaths.ConfigPaths,
+	session sessionIdentity,
+	imageInfo image.ImageInfo,
+	home preparedHome,
+	assessment reconfigAssessment,
+	skipVM bool,
+	ui termio.UI,
+) (reconfigPlan, error) {
+	opts := assessment.opts
 	decision, err := resolveReconfigDecision(
-		ctx, home.volumes, session.key, opts, imageInfo, home.homeVolume, home.homeState, configFiles,
-		home.env, live, homeVolumePolicy(paths, opts, session.key, skipVM), ui,
+		ctx, home.volumes, session.key, opts, imageInfo, home.homeVolume, home.homeState,
+		assessment.configFiles, home.env, assessment.live,
+		homeVolumePolicy(paths, opts, session.key, skipVM), ui,
 	)
 	if err != nil {
 		return reconfigPlan{}, err
@@ -715,17 +1132,17 @@ func planReconfigStage(
 	}
 	ui.Verbosef("recreate: %v, restart: %v", decision.Recreate, decision.Restart)
 	connectedImageRef := ""
-	if live.config != nil {
-		connectedImageRef = live.config.Image
+	if assessment.live.config != nil {
+		connectedImageRef = assessment.live.config.Image
 	}
 	return reconfigPlan{
-		configFiles:       configFiles,
-		existingVM:        live.handle,
+		configFiles:       assessment.configFiles,
+		existingVM:        assessment.live.handle,
 		connectedImageRef: connectedImageRef,
 		decision:          decision,
 		homeVolume:        homeVolume,
 		limits:            plannedLimitsOf(opts),
-		bootMaxMemoryMiB:  bootMaxMemoryMiB(live),
+		bootMaxMemoryMiB:  bootMaxMemoryMiB(assessment.live),
 	}, nil
 }
 

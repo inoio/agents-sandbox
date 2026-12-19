@@ -54,7 +54,9 @@ agents-sandbox image list
 
 The image name includes the checkout slug and Docker image hash, so changes to the Dockerfile automatically trigger a
 rebuild. When the resulting image digest differs from the image the existing project VM was booted from, the VM is
-recreated on the next run so it uses the new image (the home volume is preserved).
+recreated on the next run so it uses the new image (the home volume is preserved). A stale rebuild may instead be
+deferred into the background after a reconnect and adopted on the next start; see
+[Deferring a stale rebuild](#deferring-a-stale-rebuild).
 
 Runner images are tagged **per agent**. The `-latest` tag is namespaced by the agent, so each agent's image can be
 identified and updated independently. The Docker tag keeps the `agents-sandbox/runner-` prefix so it stays
@@ -124,6 +126,30 @@ the agent upgrade check, because accepting an upgrade would rebuild the image. A
 gets one built. `--no-rebuild` can't be combined with `--rebuild` or `--agent-version`, since both only take effect
 through a rebuild. The next run without the flag rebuilds as usual.
 
+### Deferring a stale rebuild
+
+When a runner image is stale but a current image still exists and the project VM is running, `run`/`shell` can
+reconnect on the current image without waiting for the Docker build. This is eligible only when the reconfig plan on the
+current image does not require recreating the VM (a memory or disk raise accepted at launch that forces a recreate makes
+it ineligible). The `image.rebuild` setting controls the choice:
+
+- `now` — rebuild before reconnecting, as before.
+- `background` — reconnect on the current image and rebuild in the background after the session ends. The build and
+  the microsandbox load continue after the agent session exits; the launcher prints a notice that the task is still
+  running and Ctrl-C cancels it, keeping the current image. The rebuilt image is adopted on the next start.
+- `ask` — show one dialog naming the build reasons, offering rebuild now, reconnect now and rebuild in background, or
+  reconnect now and skip this rebuild. The skip choice applies to this run only and is never remembered; after the
+  other two choices the launcher may remember the answer as `image.rebuild` in your user config.
+
+The default is `ask` on an eligible interactive reconnect and `now` non-interactively or when the path is ineligible.
+`--rebuild`, a changed explicit `--agent-version` pin, and `--dry-run-vm` always build now; `--no-rebuild` keeps the
+reuse-with-warning behavior described under [Reuse a stale image](#reuse-a-stale-image). `--dry-run` stays read-only. A background build uses the same per-project image build
+lock, and a built-but-not-yet-adopted image and its pending marker survive image pruning until the next start adopts
+them or the marker expires. A background job never changes the running VM's home state; the next start recreates the VM
+on the new image and applies the normal home-volume policy and agent-version update. The one state exception is a
+failed or cancelled background agent upgrade, which releases its offered-upgrade mark so the newer release is offered
+again; a successful build keeps it.
+
 ### Content-verified load
 
 Before skipping a load, `EnsureLoaded` verifies the microsandbox cache content by comparing its config digest against the
@@ -162,7 +188,9 @@ That sweep takes no age term or keep list, so it runs only when every runner-ima
 project VM holds, or points at the same image as one that does. A held reference reloaded under the same name after
 its VM was created is the exception: the sweep can still remove that reference, while the image the VM pinned stays. A `run`/`shell`'s startup auto-prune passes its own
 key and always defers it, keeping the image it is about to load, as does a batch `prune` that leaves a stale VM in
-place. See [Commands]({% link commands.md %})
+place. An in-progress or built-but-not-adopted background rebuild is protected by its pending-image marker: prune
+retains its key's images and the pending content reference and defers the native image-data prune until the next start
+adopts it, a newer desired source supersedes it, or the marker ages out with the prune age. See [Commands]({% link commands.md %})
 for details on the prune command.
 
 agents-sandbox also auto-prunes, behind `run` and `shell` and reporting after the session closes, the resources that
@@ -593,7 +621,12 @@ agents-sandbox build          # uses the latest release
 release. On `run`/`shell`, when a newer agent release exists than the version baked into the image, the launcher offers to
 rebuild the image (interactive) or prints a notice advising `agents-sandbox build` (non-interactive). The prompt names both
 the available release and the version currently baked into this project's image, so you can tell exactly what a rebuild
-would change. The recorded version is only a cache of that label: whenever the image is present, the launcher reconciles
+would change. When the project's existing runner image is present and its running VM can be kept without a recreate, the
+interactive prompt also offers to rebuild in the background: this session stays on the current image and version, and the
+newer release is built and loaded after the session for the next start to adopt. The background build uses the same
+per-project image build lock and pending-image marker as a deferred stale rebuild. A failed or cancelled background build
+releases the offered-upgrade mark so the next start offers the release again; a successful build keeps it, even when the
+lazy microsandbox load must be retried on the next start. The recorded version is only a cache of that label: whenever the image is present, the launcher reconciles
 it with the label before deciding whether to build, so a recorded version never pulls the image backwards and an offline
 check keeps the existing image instead of rebuilding. Only when the image itself is missing (for example after pruning)
 does the recorded version stand on its own, so an unpinned run still sees the version last used and asks before changing

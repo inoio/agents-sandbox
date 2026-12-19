@@ -790,7 +790,7 @@ func TestBuildCommandForwardsConfiguredBuildCache(t *testing.T) {
 		_ string,
 		_ []byte,
 		opts image.BuildOptions,
-		_ termio.UI,
+		_ termio.Progress,
 	) (image.ImageInfo, error) {
 		got = opts
 		return image.ImageInfo{AgentVersion: "9.9.9"}, nil
@@ -831,7 +831,7 @@ func TestBuildCommandLeavesBuildCacheOffByDefault(t *testing.T) {
 		_ string,
 		_ []byte,
 		opts image.BuildOptions,
-		_ termio.UI,
+		_ termio.Progress,
 	) (image.ImageInfo, error) {
 		got = opts
 		return image.ImageInfo{AgentVersion: "9.9.9"}, nil
@@ -871,7 +871,7 @@ func TestBuildCommandCarriesBuildCACertificates(t *testing.T) {
 		_ string,
 		_ []byte,
 		opts image.BuildOptions,
-		_ termio.UI,
+		_ termio.Progress,
 	) (image.ImageInfo, error) {
 		got = opts
 		return image.ImageInfo{AgentVersion: "9.9.9"}, nil
@@ -918,7 +918,7 @@ func TestBuildCommandLeavesBuildCACertificatesOffByDefault(t *testing.T) {
 		_ string,
 		_ []byte,
 		opts image.BuildOptions,
-		_ termio.UI,
+		_ termio.Progress,
 	) (image.ImageInfo, error) {
 		got = opts
 		return image.ImageInfo{AgentVersion: "9.9.9"}, nil

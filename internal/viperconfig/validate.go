@@ -34,47 +34,26 @@ func validateWithRemovedKeyCheck(v *viper.Viper, rejectRemovedKeys bool) error {
 	}
 	// prune-age validation does not gate on cpus being set, so run it
 	// before the cpus early-exit below.
-	if err := validatePruneAges(v); err != nil {
-		return err
-	}
-	if err := validateAutoStop(v); err != nil {
-		return err
-	}
-	if err := validateAutoStopTimeout(v); err != nil {
-		return err
-	}
-	if err := validateMaxLifetime(v); err != nil {
-		return err
-	}
-	if err := validateReadyTimeouts(v); err != nil {
-		return err
-	}
-	if err := normalizeNetworkProfile(v); err != nil {
-		return err
-	}
-	if err := validateNetworkDNSServers(v); err != nil {
-		return err
-	}
-	if err := validateNetworkInterceptTLS(v); err != nil {
-		return err
-	}
-	if err := validateNetworkTLSBypass(v); err != nil {
-		return err
-	}
-	if err := validateNetworkProxy(v); err != nil {
-		return err
-	}
-	if err := validatePorts(v); err != nil {
-		return err
-	}
-	if err := validateHomeVolume(v); err != nil {
-		return err
-	}
-	if err := validateUpgrade(v); err != nil {
-		return err
-	}
-	if err := validateNotify(v); err != nil {
-		return err
+	for _, check := range []func(*viper.Viper) error{
+		validatePruneAges,
+		validateAutoStop,
+		validateAutoStopTimeout,
+		validateMaxLifetime,
+		validateReadyTimeouts,
+		normalizeNetworkProfile,
+		validateNetworkDNSServers,
+		validateNetworkInterceptTLS,
+		validateNetworkTLSBypass,
+		validateNetworkProxy,
+		validatePorts,
+		validateHomeVolume,
+		validateImageRebuild,
+		validateUpgrade,
+		validateNotify,
+	} {
+		if err := check(v); err != nil {
+			return err
+		}
 	}
 	// gomutants:disable-next-line BRANCH_IF reason="the fall-through checks GetInt's zero value, which is in range"
 	if !v.IsSet(keyCPUs) {
@@ -273,6 +252,22 @@ func validateHomeVolume(v *viper.Viper) error {
 	if !slices.Contains(homeVolumeOnImageChangeValues, value) {
 		return fmt.Errorf("invalid %s %q (want %s)",
 			KeyHomeVolumeOnImageChange, value, strings.Join(homeVolumeOnImageChangeValues, ", "))
+	}
+	return nil
+}
+
+// imageRebuildValues are the answers image.rebuild accepts.
+var imageRebuildValues = []string{"now", "background", "ask"}
+
+// validateImageRebuild validates the image.rebuild key.
+func validateImageRebuild(v *viper.Viper) error {
+	if !v.IsSet(KeyImageRebuild) {
+		return nil
+	}
+	value := v.GetString(KeyImageRebuild)
+	if !slices.Contains(imageRebuildValues, value) {
+		return fmt.Errorf("invalid %s %q (want %s)",
+			KeyImageRebuild, value, strings.Join(imageRebuildValues, ", "))
 	}
 	return nil
 }

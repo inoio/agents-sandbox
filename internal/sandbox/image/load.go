@@ -8,6 +8,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -47,7 +48,36 @@ func EnsureLoaded(
 	dclient docker.Client,
 	mclient msb.ImageStore,
 	info ImageInfo,
-	ui termio.UI,
+	ui termio.Progress,
+) (ImageInfo, error) {
+	release, err := acquireImageLoadLock(info)
+	if err != nil {
+		return ImageInfo{}, fmt.Errorf("acquire image build lock: %w", err)
+	}
+	defer release()
+	return ensureLoadedLocked(ctx, dclient, mclient, info, ui)
+}
+
+// acquireImageLoadLock takes the per-key image build lock when info carries a
+// complete structured identity; an ImageInfo without one has no key to lock.
+func acquireImageLoadLock(info ImageInfo) (func(), error) {
+	if info.Identity.Slug == "" || info.Identity.Agent == "" {
+		return func() {}, nil
+	}
+	return state.AcquireImageBuildLock(state.Key{
+		Slug:  info.Identity.Slug,
+		Agent: info.Identity.Agent,
+	})
+}
+
+// ensureLoadedLocked performs EnsureLoaded's cache check and load; its caller
+// holds the key's image build lock when info names a key.
+func ensureLoadedLocked(
+	ctx context.Context,
+	dclient docker.Client,
+	mclient msb.ImageStore,
+	info ImageInfo,
+	ui termio.Progress,
 ) (ImageInfo, error) {
 	anyCandidateCached := false
 	for _, candidate := range imageRefCandidates(info) {
