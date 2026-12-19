@@ -24,6 +24,8 @@ read_if: 'Changing the idle timeout default, Config.AutoStopTimeout/Config.IdleT
   `msbSdk.WithIdleTimeout`.
 - The fallback is load-bearing: the SDK's `WithIdleTimeout` treats zero as
   *unlimited*, so a zero `RunOptions.IdleTimeout` must never reach the SDK.
+- Activity resets the idle timer; the launcher's `Touch` keepers hold a VM through startup and the
+  serve-only/directory-load waits (`specs/vm/startup-keepalive.md`).
 - The idle timer is not the only creation-time bound. `max-lifetime` is a
   second, opt-in bound (`RunOptions.MaxLifetime` → `msb.SandboxSpec.MaxDuration`
   → `WithMaxDuration`), zero meaning unlimited. It is applied at creation only

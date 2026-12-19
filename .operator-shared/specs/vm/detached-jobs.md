@@ -122,10 +122,9 @@ read_if: 'Working on the VM''s dockerd/agent-serve startup, readiness, or restar
   context, which would silently drop the warning.
 - **The keeper holds the VM with `Touch`.** `keepVMAlive` (the directory-load wait, and `runServeOnly`) no
   longer starts a silent `sleep` exec session on the assumption that `active_exec_sessions > 0` suppresses the idle
-  timer — the aggregate v0.7.11 changed. It now calls the SDK's `Touch` keepalive (`SandboxActivity`) at
-  `clamp(idleTimeout/2, 1s, 2s)`, the cadence capped because an existing VM keeps its creation-time idle timeout, which
-  may differ from this run's. A touch the runtime rejects is tolerated (the loop keeps going) and the last error is
-  returned on release, where the caller logs it at Verbose. See `specs/vm/idle-timeout.md`.
+  timer — the aggregate v0.7.11 changed. It uses the shared keeper in `internal/sandbox/keepalive`, which calls the
+  SDK's `Touch` keepalive (`SandboxActivity`); cadence, first-touch, and error semantics are in
+  `specs/vm/startup-keepalive.md`.
 
 ## Verification
 
