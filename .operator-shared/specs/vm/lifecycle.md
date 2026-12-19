@@ -167,7 +167,8 @@ from `RunOptions`: the optional `max-lifetime` bound on the VM's uptime since it
 `msb.SandboxSpec.MaxDuration`) and nested virtualization (`RunOptions.NestedVirt` → `msb.SandboxSpec.NestedVirt`); a
 creation first loads the runner image into msb
 unless it is cached with matching content (`createProjectVM` → `image.EnsureLoaded`), then persists the fingerprints
-(`persistConfigHashes`). Returns the boot kind. Skipped under `--dry-run-vm` (no VM, nil sandbox). See
+(`persistConfigHashes`). Returns the boot kind. A connected VM is held with a `Touch` keeper through reconciliation
+(`specs/vm/startup-keepalive.md`). Skipped under `--dry-run-vm` (no VM, nil sandbox). See
 `specs/vm/reconfig-decision.md`, `specs/identity/sandbox-identity.md`, `specs/vm/idle-timeout.md`.
 A VM that `ensure-vm` creates is created fresh: a warm start spawned from a captured baseline is not
 adopted (`adr/0003-warm-start-snapshots.md`).
@@ -180,15 +181,17 @@ plan asked for it and the VM was already running), and resolves the attach targe
 a transient daemon answer up to 15 s of its own before reporting it. The dockerd and agent
 daemon readiness waits (`resolvedReadyTimeout`) take `RunOptions.DockerReadyTimeout`/`DaemonReadyTimeout` (the
 `docker-ready-timeout`/`daemon-ready-timeout` config keys) when positive, else the package default
-(`dockerdReadyTimeout` 30s / `daemonReadyTimeout` 60s). Skipped under
+(`dockerdReadyTimeout` 30s / `daemonReadyTimeout` 60s). A startup keeper holds the VM through
+setup until the session handoff (`specs/vm/startup-keepalive.md`). Skipped under
 `--dry-run-vm`. See `specs/vm/detached-jobs.md`, `../agents/opencode2.md`.
 
 **`attach`.** Waits, best effort and holding the VM, until the daemon of an agent with a `DirectoryLoader`
 (opencode2) has loaded the attach target, then opens the interactive session as a login shell (`runAttach`), with the notify watcher and host link
 opener alongside; `shell` attaches a plain login shell. Under `--serve-only` the attach is replaced by a keeper that
 holds the VM until EOF/SIGINT/SIGTERM (`runServeOnlySession`); both flows hold the client lease through
-`withClientSession`, which releases it before the last-client reap. The serve-only keeper and the reaper hold the VM
-with the SDK's `Touch` keepalive (`specs/vm/detached-jobs.md`); a keep with no reachable serve binding
+`withClientSession`, which releases it before the last-client reap. The session releases prepare's startup keeper at
+the attach or serve-only handoff, and the serve-only keeper holds the VM with the shared `Touch` keepalive
+(`specs/vm/startup-keepalive.md`, `specs/vm/detached-jobs.md`); a keep with no reachable serve binding
 (`reconfigDecision.ServePortDeferred`) makes `serveOnlyMessage` state the agent server is unreachable and withhold the
 connect URL until the next recreate; when it does hand out a URL, its stop hint names the key that can actually cancel
 the run — Ctrl-D for a watched terminal stdin, else Ctrl-C. A deferred keep takes no client lease and runs no reaper and
@@ -346,4 +349,6 @@ A change to any stage must keep all of these. Each names the spec that owns the 
   (`specs/vm/reconfig-decision.md`).
 - Pre-split legacy state is not migrated; every artifact is keyed by the checkout slug (`specs/identity/checkout-identity.md`).
 - A lost state recovers the live VM's home volume before minting a new one (`specs/volumes/home-volume-recovery.md`).
+- A connected project VM stays held from `ensure-vm` through setup until attach or serve-only ownership takes over
+  (`specs/vm/startup-keepalive.md`).
 - `--dry-run` performs no mutation and no network request (`specs/architecture/dry-run-preview.md`).

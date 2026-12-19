@@ -182,8 +182,8 @@
 #### `specs/vm/` - VM lifecycle and per-VM behaviours
 
 - `specs/vm/`
-  - Description: Per-VM contracts: lifecycle, detached jobs, host environment, idle timeout, live-mount read-back, reconfig, reaper, startup hooks, workspace bind.
-  - Read If: Any run/shell/session lifecycle change; dockerd/agent startup or idle timeout; host env defaults; reconfig; the reaper; startup hooks; the `/workspace` bind permissions.
+  - Description: Per-VM contracts: lifecycle, detached jobs, host environment, idle timeout, live-mount read-back, reconfig, reaper, startup hooks, startup keepalive, workspace bind.
+  - Read If: Any run/shell/session lifecycle change; dockerd/agent startup or idle timeout; a VM idling out during ensure-vm/setup/handoff or the `Touch` keeper; host env defaults; reconfig; the reaper; startup hooks; the `/workspace` bind permissions.
 
 #### `specs/volumes/` - Home volume recovery/decoupling and volume commands
 

@@ -2567,3 +2567,193 @@ func TestPrepareSandboxDropsAWriteBackBaselineItsProvisioningDoesNotMatch(t *tes
 		})
 	}
 }
+
+// prepareVMForKeepAlive arranges a running mocked project VM so PrepareSandbox
+// reaches setup-sandbox and returns a ready session.
+func prepareVMForKeepAlive(t *testing.T, shellErr error) *msbtest.MockSandbox {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	stubPrepareSandboxImage(t)
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	connectSb := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: msbtest.NewTestFS(nil),
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+		ShellErr: shellErr,
+	}
+	sh := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(k),
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: connectSb,
+		Cfg:       &msb.SandboxConfig{},
+	}
+	mock := &msbtest.MockMsbClient{
+		ImageGetFn: func(_ context.Context, _ string) error { return nil },
+		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
+			return &msb.ImageConfig{
+				Env:    []string{"PATH=/usr/bin"},
+				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
+			}, nil
+		},
+		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	}
+	mock.SetGotSandbox(sh)
+	msbtest.WithMsbMock(t, mock)
+	seedMatchingHomeState(t, k)
+	return connectSb
+}
+
+// TestPrepareSandboxHoldsVMAliveUntilSessionRelease pins the startup keeper:
+// PrepareSandbox starts it with the run's idle timeout once ensure-vm yields a
+// VM, keeps it running through setup-sandbox and after returning, and releases
+// it idempotently through Session.ReleaseStartupKeepAlive.
+func TestPrepareSandboxHoldsVMAliveUntilSessionRelease(t *testing.T) {
+	connectSb := prepareVMForKeepAlive(t, nil)
+	var kept msb.SandboxActivity
+	var gotIdleTimeout time.Duration
+	stops := 0
+	orig := startStartupKeepAlive
+	startStartupKeepAlive = func(_ context.Context, sb msb.SandboxActivity, idleTimeout time.Duration) (func() error, error) {
+		kept = sb
+		gotIdleTimeout = idleTimeout
+		return func() error {
+			stops++
+			return nil
+		}, nil
+	}
+	t.Cleanup(func() { startStartupKeepAlive = orig })
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", IdleTimeout: 7 * time.Second}),
+		false,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+
+	if kept != connectSb {
+		t.Errorf("keepalive started for %v, want the project VM %v", kept, connectSb)
+	}
+	if gotIdleTimeout != 7*time.Second {
+		t.Errorf("keepalive idle timeout = %v, want 7s", gotIdleTimeout)
+	}
+	if stops != 0 {
+		t.Errorf("keepalive stops after prepare = %d, want 0 before session release", stops)
+	}
+	if err := sess.ReleaseStartupKeepAlive(); err != nil {
+		t.Fatalf("ReleaseStartupKeepAlive: %v", err)
+	}
+	if stops != 1 {
+		t.Errorf("keepalive stops after release = %d, want 1", stops)
+	}
+	if err := sess.ReleaseStartupKeepAlive(); err != nil {
+		t.Fatalf("second ReleaseStartupKeepAlive: %v", err)
+	}
+	if stops != 1 {
+		t.Errorf("keepalive stops after second release = %d, want 1", stops)
+	}
+}
+
+// TestPrepareSandboxReleasesKeepAliveOnSetupFailure pins that a failed
+// setup-sandbox stops the startup keeper before PrepareSandbox returns its
+// error, so no goroutine keeps touching a VM the run did not hand off.
+func TestPrepareSandboxReleasesKeepAliveOnSetupFailure(t *testing.T) {
+	prepareVMForKeepAlive(t, errors.New("shell boom"))
+	stops := 0
+	orig := startStartupKeepAlive
+	startStartupKeepAlive = func(context.Context, msb.SandboxActivity, time.Duration) (func() error, error) {
+		return func() error {
+			stops++
+			return nil
+		}, nil
+	}
+	t.Cleanup(func() { startStartupKeepAlive = orig })
+
+	ui := termiotest.NewTestMock(t)
+	_, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		false,
+		&ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), "docker startup") {
+		t.Fatalf("PrepareSandbox error = %v, want the setup failure", err)
+	}
+	if stops != 1 {
+		t.Errorf("keepalive stops after failed prepare = %d, want 1", stops)
+	}
+}
+
+// TestPrepareSandboxReportsStartupKeepAliveFailure pins that a failed keepalive
+// start fails prepare with an error that names the held project VM and wraps
+// the keeper's cause.
+func TestPrepareSandboxReportsStartupKeepAliveFailure(t *testing.T) {
+	prepareVMForKeepAlive(t, nil)
+	boom := errors.New("first touch boom")
+	orig := startStartupKeepAlive
+	startStartupKeepAlive = func(context.Context, msb.SandboxActivity, time.Duration) (func() error, error) {
+		return nil, boom
+	}
+	t.Cleanup(func() { startStartupKeepAlive = orig })
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		false,
+		&ui,
+	)
+	if sess != nil {
+		t.Fatalf("PrepareSandbox session = %v, want nil on keepalive failure", sess)
+	}
+	if !errors.Is(err, boom) {
+		t.Errorf("PrepareSandbox error = %v, want it to wrap %v", err, boom)
+	}
+	wantName := vm.ProjectVMName(state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"})
+	if want := `hold project VM "` + wantName + `" alive`; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("PrepareSandbox error = %v, want it to contain %q", err, want)
+	}
+}
+
+// TestPrepareSandboxLogsKeepAliveStopErrorOnSetupFailure pins that a setup
+// failure still stops the startup keeper and reports its last touch error at
+// Verbose without masking the setup error.
+func TestPrepareSandboxLogsKeepAliveStopErrorOnSetupFailure(t *testing.T) {
+	prepareVMForKeepAlive(t, errors.New("shell boom"))
+	stopBoom := errors.New("later touch boom")
+	stops := 0
+	orig := startStartupKeepAlive
+	startStartupKeepAlive = func(context.Context, msb.SandboxActivity, time.Duration) (func() error, error) {
+		return func() error {
+			stops++
+			return stopBoom
+		}, nil
+	}
+	t.Cleanup(func() { startStartupKeepAlive = orig })
+
+	ui := termiotest.NewTestMock(t)
+	_, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		false,
+		&ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), "docker startup") {
+		t.Fatalf("PrepareSandbox error = %v, want the setup failure", err)
+	}
+	if stops != 1 {
+		t.Errorf("keepalive stops after failed prepare = %d, want 1", stops)
+	}
+	wantLog := "vm keepalive touch failed: " + stopBoom.Error()
+	if !slices.ContainsFunc(ui.VerboseCalls, func(line string) bool {
+		return strings.Contains(line, wantLog)
+	}) {
+		t.Errorf("verbose calls = %v, want a line containing %q", ui.VerboseCalls, wantLog)
+	}
+}
