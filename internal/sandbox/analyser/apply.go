@@ -767,9 +767,13 @@ func proposedSecretSpec(secret *SecretWrite, opts ApplyOptions) (envsecret.Secre
 }
 
 // declaredEnvVars returns the env-var names the user-scope secret files declare,
-// across the scopes a ${ENVVAR} placeholder can be declared in. The project scope
-// is skipped: it needs its own approval and never carries a per-slug
-// provisioned config's secret.
+// across the scopes a ${ENVVAR} placeholder can be declared in, from
+// env.secret.yaml and the legacy env.secret alike: the runtime loads both, and
+// the analysis offered the save on the same declarations. The legacy file is
+// read as the runtime reads it, so an unreadable one declares nothing rather
+// than blocking a save another file backs. The project scope is skipped: it
+// needs its own approval and never carries a per-slug provisioned config's
+// secret.
 func declaredEnvVars(opts ApplyOptions) (map[string]bool, error) {
 	declared := map[string]bool{}
 	for _, scope := range configpaths.ConfigScopes(opts.Paths, opts.Slug) {
@@ -782,6 +786,9 @@ func declaredEnvVars(opts ApplyOptions) (map[string]bool, error) {
 			return nil, err
 		}
 		for name := range names {
+			declared[name] = true
+		}
+		for name := range envsecret.ParseSecretSpecLegacy(scope.EnvSecretFile(), termio.DiscardLogger()) {
 			declared[name] = true
 		}
 	}
