@@ -394,12 +394,13 @@ type buildContextFile struct {
 // It is the single source of truth for the context tar and the image identity,
 // so a new asset is both shipped and identity-invalidating.
 func buildContextFiles() []buildContextFile {
-	return []buildContextFile{
+	files := []buildContextFile{
 		{pathMergeAsset, pathMergeScript(), dockerfileMode},
 		{trustHelperAsset, trustHelperScript(), executableFileMode},
 		{trustHelperLicenseAsset, trustHelperLicense(), dockerfileMode},
 		{hostOpenerShimAsset, hostOpenerShimScript(), executableFileMode},
 	}
+	return append(files, guestHelperSourceFiles()...)
 }
 
 // buildCACertificatesContextFile returns the request-scoped build-context entry

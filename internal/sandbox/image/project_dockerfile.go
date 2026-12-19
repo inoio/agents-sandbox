@@ -542,6 +542,7 @@ func (p parsedProjectDockerfile) renderValid(
 	if composeEnabled {
 		blocks = append(blocks, composeStage())
 	}
+	blocks = append(blocks, guestStage())
 	blocks = append(
 		blocks,
 		baseStage,

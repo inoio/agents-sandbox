@@ -46,13 +46,14 @@ const (
 	dockerStageAlias   = "agents-sandbox-docker"
 	buildxStageAlias   = "agents-sandbox-buildx"
 	composeStageAlias  = "agents-sandbox-compose"
+	guestStageAlias    = "agents-sandbox-guest"
 	runnerStageAlias   = "agents-sandbox-runner"
 )
 
 // reservedStageAliases is the set of stage aliases the renderer owns.
 var reservedStageAliases = []string{
 	baseStageAlias, toolbaseStageAlias, nodeStageAlias, agentStageAlias, dockerStageAlias,
-	buildxStageAlias, composeStageAlias, runnerStageAlias,
+	buildxStageAlias, composeStageAlias, guestStageAlias, runnerStageAlias,
 }
 
 // Tool artifact contract: every tool lands under toolDir and is exposed through
@@ -267,10 +268,11 @@ func computeDockerfileID(rendered []byte, agentVersion string) string {
 // not provide, while v24 (no libatomic on x86_64/arm64) satisfies every npm
 // agent.
 const (
-	nodeVersion    = "v24.24.0"
-	dockerVersion  = "29.10.2"
-	buildxVersion  = "v0.39.1"
-	composeVersion = "v5.8.1"
+	nodeVersion          = "v24.24.0"
+	dockerVersion        = "29.10.2"
+	buildxVersion        = "v0.39.1"
+	composeVersion       = "v5.8.1"
+	guestHelperGoVersion = "1.27.5"
 )
 
 // dockerMarker and dockerComposeMarker are the comment lines a project
@@ -590,6 +592,28 @@ RUN set -e; mkdir -p %s && \
 `, toolbaseStageAlias, composeStageAlias, composeVersion, stagedPluginDir, composeBinary, composeBinary)
 }
 
+// guestStage renders the cached Go build stage for the static guest helper. It
+// builds on the tool base so build-time CA trust is inherited and no base
+// dependency is added; the runner copies only the compiled binary.
+func guestStage() string {
+	return fmt.Sprintf(`FROM %s AS %s
+USER root
+ARG GUEST_HELPER_GO_VERSION=%s
+RUN set -e; case "$(uname -m)" in \
+      x86_64) goarch=amd64 ;; \
+      aarch64) goarch=arm64 ;; \
+      *) echo "error: unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://go.dev/dl/go${GUEST_HELPER_GO_VERSION}.linux-${goarch}.tar.gz" \
+      | tar -C /usr/local -xzf -
+COPY guestcmd /src/guestcmd
+RUN set -e; cd /src/guestcmd; \
+    printf 'module agents-sandbox-guest\n\ngo 1.27\n' > go.mod; \
+    CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOPROXY=off \
+      /usr/local/go/bin/go build -trimpath -ldflags="-s -w" -o /out/agents-sandbox-guest .
+`, toolbaseStageAlias, guestStageAlias, guestHelperGoVersion)
+}
+
 // runnerStage renders the final image stage: it creates the dev user, runs the
 // user body without the tool trees available, merges the tool trees with COPY,
 // records provenance, and finalizes the image contract.
@@ -605,6 +629,7 @@ func runnerStage(a agent.Resolved, baseAlias, body string, docker, compose, dock
 	}
 	parts = append(parts,
 		agentToolTreeCopy(a.Profile),
+		guestHelperCopyBlock(),
 		agentAdoptionBlock(a),
 		agentRunnerCommandBlock(a.Profile),
 		agentImageConfigBlock(a.Profile),
@@ -629,6 +654,12 @@ func agentToolTreeCopy(a agent.Agent) string {
 		return fmt.Sprintf("COPY --from=%s %s %s\n", agentStageAlias, toolDir, toolDir)
 	}
 	return fmt.Sprintf("COPY --chown=dev:dev --from=%s %s %s\n", agentStageAlias, toolDir, toolDir)
+}
+
+// guestHelperCopyBlock installs the static guest helper from its build stage.
+// The absolute path keeps a base-provided command from shadowing it.
+func guestHelperCopyBlock() string {
+	return fmt.Sprintf("COPY --from=%s /out/agents-sandbox-guest %s/agents-sandbox-guest\n", guestStageAlias, toolBin)
 }
 
 // injectDockerBlock replaces the first top-level docker marker line in the

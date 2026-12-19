@@ -303,6 +303,36 @@ func TestBuildKitWriteContextWritesDockerfileAndContextFiles(t *testing.T) {
 	}
 }
 
+// TestBuildKitContextCarriesGuestHelperSources pins that the BuildKit context
+// stages every guest helper production .go file under guestcmd/ with mode 0644.
+func TestBuildKitContextCarriesGuestHelperSources(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeBuildKitContext(dir, []byte("FROM scratch\n"), ""); err != nil {
+		t.Fatalf("writeBuildKitContext: %v", err)
+	}
+	names := guestHelperProductionSourceNames(t)
+	if len(names) == 0 {
+		t.Fatal("guestcmd has no production .go sources to ship")
+	}
+	for _, name := range names {
+		asset := "guestcmd/" + name
+		path := filepath.Join(dir, asset)
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Errorf("read staged %s: %v", asset, err)
+			continue
+		}
+		want, err := os.ReadFile(filepath.Join("guestcmd", name))
+		if err != nil {
+			t.Fatalf("read guestcmd/%s: %v", name, err)
+		}
+		if !bytes.Equal(content, want) {
+			t.Errorf("staged %s = %d bytes, want %d", asset, len(content), len(want))
+		}
+		assertMode(t, path, 0o644)
+	}
+}
+
 // assertMode fails the test unless path's permission bits equal want.
 func assertMode(t *testing.T, path string, want os.FileMode) {
 	t.Helper()

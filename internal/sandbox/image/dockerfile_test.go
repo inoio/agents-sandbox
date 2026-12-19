@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -98,6 +99,32 @@ func TestComputeDockerfileIDFoldsMergeScript(t *testing.T) {
 	embeddedPathMergeScript = append(append([]byte(nil), original...), []byte("\n# changed\n")...)
 	if after := computeDockerfileID(rendered, "1.2.3"); after == before {
 		t.Error("computeDockerfileID did not change after the merge script changed")
+	}
+}
+
+// TestDockerfileIDChangesWhenGuestHelperSourceChanges pins that the guest
+// helper source travels in the image identity: editing it must invalidate a warm
+// runner image.
+func TestDockerfileIDChangesWhenGuestHelperSourceChanges(t *testing.T) {
+	rendered := []byte("FROM scratch\n")
+	original := guestHelperSources
+	t.Cleanup(func() { guestHelperSources = original })
+
+	before := computeDockerfileID(rendered, "1.2.3")
+	sources := guestHelperSourceFiles()
+	if len(sources) == 0 {
+		t.Fatal("guest helper has no embedded production sources")
+	}
+	changed := fstest.MapFS{}
+	for _, file := range sources {
+		changed[file.name] = &fstest.MapFile{Data: file.content}
+	}
+	changed[sources[0].name] = &fstest.MapFile{
+		Data: append(append([]byte(nil), sources[0].content...), []byte("\n// changed\n")...),
+	}
+	guestHelperSources = changed
+	if after := computeDockerfileID(rendered, "1.2.3"); after == before {
+		t.Error("computeDockerfileID did not change after the guest helper source changed")
 	}
 }
 
@@ -809,6 +836,71 @@ func TestRenderDockerfileInstallsProfilePathScript(t *testing.T) {
 	final := finalStage(t, mustRender(t, a, nil, dockerOn))
 	if !strings.Contains(final, "COPY "+pathMergeAsset+" "+pathMergeDest) {
 		t.Errorf("final stage must COPY %s to %s; got:\n%s", pathMergeAsset, pathMergeDest, final)
+	}
+}
+
+// TestRenderDockerfileIncludesGuestHelperStage pins that every agent's runner
+// image compiles the static guest helper in a cached tool stage and copies the
+// binary into the tool-owned bin tree.
+func TestRenderDockerfileIncludesGuestHelperStage(t *testing.T) {
+	for _, name := range []string{"opencode2", "pi", "claude-code"} {
+		t.Run(name, func(t *testing.T) {
+			a, ok := agent.Lookup(name)
+			if !ok {
+				t.Fatalf("%s agent not registered", name)
+			}
+			rendered := mustRender(t, a, nil, dockerOn)
+			for _, want := range []string{
+				"FROM agents-sandbox-toolbase AS agents-sandbox-guest",
+				"ARG GUEST_HELPER_GO_VERSION=1.27.5",
+				"COPY guestcmd /src/guestcmd",
+				"CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOPROXY=off",
+				`/usr/local/go/bin/go build -trimpath -ldflags="-s -w" -o /out/agents-sandbox-guest .`,
+				"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest /opt/agents-sandbox/bin/agents-sandbox-guest",
+			} {
+				if !strings.Contains(rendered, want) {
+					t.Errorf("rendered Dockerfile missing %q; got:\n%s", want, rendered)
+				}
+			}
+			guestLoc := stageFromLine("agents-sandbox-guest").FindStringIndex(rendered)
+			runnerLoc := stageFromLine(runnerStageAlias).FindStringIndex(rendered)
+			if guestLoc == nil || runnerLoc == nil {
+				t.Fatalf("rendered Dockerfile missing guest or runner stage; got:\n%s", rendered)
+			}
+			if guestLoc[0] > runnerLoc[0] {
+				t.Errorf("guest helper stage must be emitted before the runner stage; got:\n%s", rendered)
+			}
+			if final := finalStage(t, rendered); !strings.Contains(
+				final,
+				"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest /opt/agents-sandbox/bin/agents-sandbox-guest",
+			) {
+				t.Errorf("runner stage does not copy the guest helper binary; got:\n%s", final)
+			}
+		})
+	}
+}
+
+// TestRenderDockerfileGuestHelperStageIsReserved pins that a project Dockerfile
+// cannot declare the guest helper stage or reach it with FROM or COPY --from.
+func TestRenderDockerfileGuestHelperStageIsReserved(t *testing.T) {
+	a, _ := agent.Lookup("opencode2")
+	for _, tc := range []struct {
+		name    string
+		project string
+	}{
+		{"declares alias", "FROM ubuntu:24.04 AS agents-sandbox-guest\nRUN echo hi\n"},
+		{"uses as final base", "FROM agents-sandbox-guest\nRUN echo hi\n"},
+		{
+			"copies from stage",
+			"FROM alpine:3.20\nCOPY --from=agents-sandbox-guest /out/agents-sandbox-guest /tmp/helper\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := RenderDockerfile(a, testAgentVersion, []byte(tc.project), dockerOff)
+			if err == nil || !strings.Contains(err.Error(), "reserved stage") {
+				t.Errorf("RenderDockerfile() = %v, want the reserved-stage rejection", err)
+			}
+		})
 	}
 }
 
@@ -1897,7 +1989,7 @@ func TestRenderDockerfileReservedAliasCollision(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	for _, alias := range []string{
 		baseStageAlias, toolbaseStageAlias, nodeStageAlias, agentStageAlias, dockerStageAlias,
-		buildxStageAlias, composeStageAlias, runnerStageAlias,
+		buildxStageAlias, composeStageAlias, guestStageAlias, runnerStageAlias,
 	} {
 		project := []byte("FROM ubuntu:24.04 AS " + alias + "\nRUN echo hi\n")
 		if _, err := RenderDockerfile(a, testAgentVersion, project, dockerOff); err == nil {
