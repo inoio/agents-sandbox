@@ -2,6 +2,7 @@ package homeconfig
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"math"
 	"os"
@@ -307,6 +308,24 @@ func TestParseHomeSectionStructuredHookOptions(t *testing.T) {
 			t.Errorf("got %v, want %v", m, want)
 		}
 	})
+
+	t.Run("json exact integer order", func(t *testing.T) {
+		for _, order := range []int{math.MaxInt64, 9007199254740993} {
+			data := []byte(fmt.Sprintf(
+				`{"home":{".x":{"source":"x","hook":"startup","order":%d}}}`, order,
+			))
+			m, has, err := ParseHomeConfig("config.json", data)
+			if err != nil {
+				t.Fatalf("ParseHomeConfig(order=%d): %v", order, err)
+			}
+			if !has {
+				t.Fatalf("order=%d: expected has=true", order)
+			}
+			if got := m[".x"].Order; got != order {
+				t.Errorf("order=%d: got %d", order, got)
+			}
+		}
+	})
 }
 
 func TestParseHomeConfigRejectsOutOfRangeOrder(t *testing.T) {
@@ -321,6 +340,22 @@ func TestParseHomeConfigRejectsOutOfRangeOrder(t *testing.T) {
 		{
 			name: "below int64 range",
 			data: `{"home":{".x":{"source":"x","hook":"startup","order":-1e19}}}`,
+		},
+		{
+			name: "fractional",
+			data: `{"home":{".x":{"source":"x","hook":"startup","order":1.5}}}`,
+		},
+		{
+			name: "NaN",
+			data: `{"home":{".x":{"source":"x","hook":"startup","order":NaN}}}`,
+		},
+		{
+			name: "positive infinity",
+			data: `{"home":{".x":{"source":"x","hook":"startup","order":Infinity}}}`,
+		},
+		{
+			name: "negative infinity",
+			data: `{"home":{".x":{"source":"x","hook":"startup","order":-Infinity}}}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

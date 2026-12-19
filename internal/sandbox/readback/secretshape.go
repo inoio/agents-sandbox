@@ -232,9 +232,8 @@ func flagTokenLeaksValue(token string, following []string) bool {
 
 // nameValuePairLeaksValue reports whether a mapping is a {name, value} env
 // entry (the Kubernetes-style list form) whose value the env-table rule does
-// not clear. The value is judged on its raw form: a number decoded as a
-// float64 is a stored secret under a secret-named key, so the string rule alone
-// would clear it.
+// not clear. The value is judged on its raw form: a numeric scalar is a stored
+// secret under a secret-named key, so the string rule alone would clear it.
 func nameValuePairLeaksValue(entry map[string]any) bool {
 	name, hasName := entry["name"].(string)
 	if !hasName {

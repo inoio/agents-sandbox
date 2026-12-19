@@ -1248,7 +1248,9 @@ func TestSetUpSandboxSkipsDockerPhaseHooksWhenDockerdFails(t *testing.T) {
 		{Target: "/home/dev/.ready.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseReady},
 	}}
 
-	err := setUpOpencodeSandbox(t, sb, cfs, &ui, VMBootStarted, options.Seams{})
+	err := setUpOpencodeSandbox(t, sb, cfs, &ui, VMBootStarted, options.Seams{
+		HookInteractive: func() bool { return false },
+	})
 	if !errors.Is(err, shellErr) || !strings.Contains(err.Error(), "docker startup") {
 		t.Fatalf("SetUpSandbox error = %v, want the docker startup failure wrapping %v", err, shellErr)
 	}
@@ -1265,9 +1267,12 @@ func TestSetUpSandboxSkipsDockerPhaseHooksWhenDockerdFails(t *testing.T) {
 func TestSetUpSandboxSkipsReadyPhaseHooksWhenDaemonFails(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	startFailed := errors.New("daemon start failed")
-	seams := options.Seams{DaemonHealth: func(context.Context, msb.Sandbox, string) (string, int, error) {
-		return "", 0, errors.New("daemon shell failed")
-	}}
+	seams := options.Seams{
+		DaemonHealth: func(context.Context, msb.Sandbox, string) (string, int, error) {
+			return "", 0, errors.New("daemon shell failed")
+		},
+		HookInteractive: func() bool { return false },
+	}
 	sb := &msbtest.MockSandbox{
 		Name_:    "vm",
 		FSValue_: msbtest.NewTestFS(nil),

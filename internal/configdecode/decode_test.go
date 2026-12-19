@@ -3,6 +3,7 @@ package configdecode_test
 import (
 	"errors"
 	"io/fs"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -54,6 +55,62 @@ func TestDecodeJSON5AcceptsCommentsAndTrailingCommas(t *testing.T) {
 	}
 	if m["memory"] != "8G" {
 		t.Errorf("memory = %v, want 8G", m["memory"])
+	}
+}
+
+// TestDecodeJSONPreservesExactIntegers pins that JSON integer literals decode
+// to exact Go integers beyond float64's 53-bit precision and int64 range, while
+// fractional and non-finite numbers stay float64.
+func TestDecodeJSONPreservesExactIntegers(t *testing.T) {
+	m, err := configdecode.Decode(configdecode.FormatJSON, []byte(`{
+		"maxInt64": 9223372036854775807,
+		"minInt64": -9223372036854775808,
+		"precise": 9007199254740993,
+		"maxUint64": 18446744073709551615,
+		"small": 10,
+		"fractional": 1.5,
+		"exponent": 1e3,
+		"nan": NaN,
+		"infinity": Infinity,
+		"nested": [9007199254740993]
+	}`))
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	want := map[string]any{
+		"maxInt64":   int(math.MaxInt64),
+		"minInt64":   int(math.MinInt64),
+		"precise":    9007199254740993,
+		"maxUint64":  uint64(math.MaxUint64),
+		"small":      int(10),
+		"fractional": 1.5,
+		"exponent":   float64(1000),
+	}
+	for key, expected := range want {
+		if m[key] != expected {
+			t.Errorf("%s = %v (%T), want %v (%T)", key, m[key], m[key], expected, expected)
+		}
+	}
+	if !math.IsNaN(m["nan"].(float64)) {
+		t.Errorf("nan = %v, want NaN", m["nan"])
+	}
+	if !math.IsInf(m["infinity"].(float64), 1) {
+		t.Errorf("infinity = %v, want +Inf", m["infinity"])
+	}
+	if nested, ok := m["nested"].([]any); !ok || len(nested) != 1 || nested[0] != 9007199254740993 {
+		t.Errorf("nested = %v, want [9007199254740993]", m["nested"])
+	}
+}
+
+// TestDecodeJSONRejectsAnOutOfRangeNumber pins that a literal float64 cannot
+// hold is refused rather than silently decoded to infinity.
+func TestDecodeJSONRejectsAnOutOfRangeNumber(t *testing.T) {
+	_, err := configdecode.Decode(configdecode.FormatJSON, []byte(`{"order": 1e400}`))
+	if err == nil {
+		t.Fatal("Decode = nil error, want an out-of-range number refusal")
+	}
+	if _, ok := errors.AsType[*json5.UnmarshalTypeError](err); !ok {
+		t.Errorf("err = %v, want a *json5.UnmarshalTypeError", err)
 	}
 }
 
