@@ -367,12 +367,14 @@ func ensureVMStageWithKeepAlive(
 ) (msb.Sandbox, vm.VMBoot, func() error, error) {
 	sb, boot, err := ensureVMStage(ctx, session, imageInfo, home, plan, skipVM, opts, ui)
 	if err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="ensureVMStage returns a nil sandbox and the zero-value vm.VMBootConnected on every error (EnsureProjectVM returns both on error), so RETURN_ZERO of either is the identical value"
 		return sb, boot, nil, err
 	}
 	var stop func() error
 	if sb != nil {
 		stop, err = startStartupKeepAlive(ctx, sb, opts.IdleTimeout)
 		if err != nil {
+			// gomutants:disable-next-line RETURN_ZERO reason="PrepareSandbox's ensure-vm stage discards the returned sandbox and boot on error (lifecycle.Run aborts and PrepareSandbox returns nil, err), so RETURN_ZERO changes no observable value"
 			return sb, boot, nil, fmt.Errorf("hold project VM %q alive: %w", vm.ProjectVMName(session.key), err)
 		}
 	}
