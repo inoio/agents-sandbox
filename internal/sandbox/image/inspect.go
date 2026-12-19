@@ -7,15 +7,20 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 )
 
-// runnerImageState is the inspected identity of an existing runner image.
+// runnerImageState is the inspected state of an existing runner image,
+// carrying both the identity labels the build decision compares and the image
+// data ImageInfo is built from.
 type runnerImageState struct {
 	Present      bool
 	DockerfileID string
 	Labels       map[string]string
+	ImageID      string
+	Env          map[string]string
 }
 
-// inspectRunnerImage reads the runner image's identity labels. A missing image
-// or one without config is reported as absent so the caller rebuilds.
+// inspectRunnerImage reads the runner image's identity labels and config. A
+// missing image or one without config is reported as absent so the caller
+// rebuilds.
 func inspectRunnerImage(ctx context.Context, dclient docker.Client, rTag string) runnerImageState {
 	inspect, err := dclient.ImageInspect(ctx, rTag)
 	if err != nil || inspect.Config == nil {
@@ -26,6 +31,8 @@ func inspectRunnerImage(ctx context.Context, dclient docker.Client, rTag string)
 		Present:      true,
 		DockerfileID: labels[dockerfileIDLabelKey],
 		Labels:       labels,
+		ImageID:      inspect.ID,
+		Env:          parseImageEnv(inspect.Config.Env),
 	}
 }
 
@@ -58,7 +65,9 @@ func agentReleaseFromLabels(labels map[string]string) string {
 // buildDecision decides whether the runner image must be rebuilt, and the
 // reasons it is out of date. A forced build short-circuits so no image inspect
 // is made. Under NoRebuild a present image is reused, and the reasons that
-// would have rebuilt it are still returned so the caller can name them.
+// would have rebuilt it are still returned so the caller can name them. The
+// inspected state is returned so callers describing the existing image use the
+// same read as the decision instead of inspecting the tag again.
 func buildDecision(
 	ctx context.Context,
 	dclient docker.Client,
@@ -66,16 +75,16 @@ func buildDecision(
 	buildOpts BuildOptions,
 	dockerfileID string,
 	identity imageIdentity,
-) (bool, []string) {
+) (bool, []string, runnerImageState) {
 	if buildOpts.Force {
-		return true, []string{"forced by --rebuild"}
+		return true, []string{"forced by --rebuild"}, runnerImageState{}
 	}
 	state := inspectRunnerImage(ctx, dclient, rTag)
 	needsBuild, reasons := buildReasons(state, dockerfileID, identity)
 	if buildOpts.NoRebuild && state.Present {
-		return false, reasons
+		return false, reasons, state
 	}
-	return needsBuild, reasons
+	return needsBuild, reasons, state
 }
 
 // buildReasons explains why the runner image must be rebuilt. A differing

@@ -28,7 +28,7 @@ func previewRunnerImage(
 	project := parseProjectDockerfile(projectDockerfile)
 	EmitDockerfileDiagnostics(ui, project.diagnostics(buildOpts.Docker))
 	agentVersion, identityVersion, _ := initialBuildVersions(buildOpts)
-	_, tag, needsBuild, reasons, err := planRunnerImage(
+	_, tag, needsBuild, reasons, _, err := planRunnerImage(
 		ctx, dclient, a, project, projectSlug, agentVersion, identityVersion, buildOpts,
 	)
 	if err != nil {

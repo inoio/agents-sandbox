@@ -133,6 +133,64 @@ func TestPlanImageReportsCurrentInfoWithoutBuilding(t *testing.T) {
 	}
 }
 
+func TestPlanImageUsesTheDecisionInspectForCurrentInfo(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	a := agentOpencode(t)
+	labels := seededRunnerLabels(t, "debian:trixie-slim@sha256:base")
+	runnerInspects := 0
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(
+			_ context.Context, ref string, _ ...client.ImageInspectOption,
+		) (client.ImageInspectResult, error) {
+			if ref != runnerTag("proj", a.Name()) {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			runnerInspects++
+			if runnerInspects > 1 {
+				return client.ImageInspectResult{}, errors.New("image disappeared after the decision")
+			}
+			return client.ImageInspectResult{
+				ID: testDockerImageID,
+				Config: &dockerspec.DockerOCIImageConfig{
+					Labels: labels,
+					Env:    []string{"PATH=/usr/bin"},
+				},
+			}, nil
+		},
+	})
+
+	plan, err := PlanImage(
+		context.Background(),
+		docker.Get(),
+		a,
+		nil,
+		"proj",
+		BuildOptions{AgentVersion: testAgentVersion, Docker: dockerOff},
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("PlanImage: %v", err)
+	}
+	if runnerInspects != 1 {
+		t.Errorf("runner image inspected %d times, want the decision's one inspect", runnerInspects)
+	}
+	if plan.NeedsBuild {
+		t.Error("NeedsBuild = true, want false for a current image")
+	}
+	if !plan.HasCurrent {
+		t.Fatal("HasCurrent = false after a reuse decision, want the current image")
+	}
+	if plan.Current.Digest != testDockerImageID {
+		t.Errorf("Current.Digest = %q, want %q", plan.Current.Digest, testDockerImageID)
+	}
+	if plan.Current.DockerfileID != plan.DockerfileID {
+		t.Errorf("Current.DockerfileID = %q, want %q", plan.Current.DockerfileID, plan.DockerfileID)
+	}
+	if plan.Current.Env["PATH"] != "/usr/bin" {
+		t.Errorf("Current.Env = %v, want PATH=/usr/bin", plan.Current.Env)
+	}
+}
+
 func TestPlanImageReportsMissingImageNeedsBuild(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	a := agentOpencode(t)

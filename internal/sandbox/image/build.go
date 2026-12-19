@@ -198,7 +198,9 @@ func withHostUser(identity imageIdentity) imageIdentity {
 
 // planRunnerImage renders the build plan and computes the local build decision,
 // including whether the locally cached base image moved past the one the runner
-// was built from. It performs no build and no network access.
+// was built from. It returns the inspected state the decision used so callers
+// can describe the existing image without another inspect. It performs no build
+// and no network access.
 func planRunnerImage(
 	ctx context.Context,
 	dclient docker.Client,
@@ -207,15 +209,17 @@ func planRunnerImage(
 	projectSlug string,
 	agentVersion, identityVersion string,
 	buildOpts BuildOptions,
-) (buildPlan, string, bool, []string, error) {
+) (buildPlan, string, bool, []string, runnerImageState, error) {
 	plan, err := renderBuildPlan(a, project, buildOpts.Docker, agentVersion, identityVersion)
 	if err != nil {
-		return buildPlan{}, "", false, nil, err
+		return buildPlan{}, "", false, nil, runnerImageState{}, err
 	}
 	plan.identity.BaseImage = localBaseImage(ctx, dclient, baseImageRef(plan.rendered))
 	tag := runnerTag(projectSlug, a.Name())
-	needsBuild, reasons := buildDecision(ctx, dclient, tag, buildOpts, plan.dockerfileID, plan.identity)
-	return plan, tag, needsBuild, reasons, nil
+	needsBuild, reasons, inspected := buildDecision(
+		ctx, dclient, tag, buildOpts, plan.dockerfileID, plan.identity,
+	)
+	return plan, tag, needsBuild, reasons, inspected, nil
 }
 
 // buildFromPlan builds the image described by plan, resolving the base digest

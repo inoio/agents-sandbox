@@ -59,7 +59,7 @@ func PlanImage(
 		agentVersion, identityVersion = resolved, resolved
 	}
 
-	plan, rTag, needsBuild, reasons, err := planRunnerImage(
+	plan, rTag, needsBuild, reasons, inspected, err := planRunnerImage(
 		ctx, dclient, a, project, projectSlug, agentVersion, identityVersion, buildOpts,
 	)
 	if err != nil {
@@ -79,7 +79,25 @@ func PlanImage(
 	plan.rendered = slices.Clone(plan.rendered)
 	logBuildDecision(ui, rTag, needsBuild, reasons, a.Name(), agentVersion, buildOpts.AgentVersion)
 
-	current, hasCurrent := inspectCurrentImage(ctx, dclient, rTag, projectSlug, a.Name())
+	// A forced decision short-circuits before inspecting; read the current tag
+	// only to describe an existing image. Every other path uses the decision's
+	// own inspect, so a reuse decision and its Current image are one read.
+	currentState := inspected
+	if buildOpts.Force {
+		currentState = inspectRunnerImage(ctx, dclient, rTag)
+	}
+	var current ImageInfo
+	if currentState.Present {
+		current = imageInfoFromInspection(
+			rTag,
+			projectSlug,
+			a.Name(),
+			currentState.DockerfileID,
+			currentState.ImageID,
+			currentState.Labels,
+			currentState.Env,
+		)
+	}
 	return ImagePlan{
 		Tag:          rTag,
 		AgentName:    a.Name(),
@@ -88,7 +106,7 @@ func PlanImage(
 		NeedsBuild:   needsBuild,
 		Reasons:      reasons,
 		Current:      current,
-		HasCurrent:   hasCurrent,
+		HasCurrent:   currentState.Present,
 		buildPlan:    plan,
 		buildOpts:    cloneBuildOptions(buildOpts),
 		agent:        a,
@@ -108,7 +126,7 @@ func BuildImage(ctx context.Context, dclient docker.Client, plan ImagePlan, ui t
 	}
 	defer release()
 
-	needsBuild, _ := buildDecision(
+	needsBuild, _, _ := buildDecision(
 		ctx,
 		dclient,
 		plan.Tag,
@@ -126,35 +144,6 @@ func BuildImage(ctx context.Context, dclient docker.Client, plan ImagePlan, ui t
 	return inspectBuiltImage(ctx, dclient, plan.Tag, plan.projectSlug, plan.AgentName, plan.DockerfileID, ui)
 }
 
-// inspectCurrentImage reads the existing runner image's ImageInfo without
-// treating an absent or unreadable tag as an error, matching the build
-// decision's local probe.
-func inspectCurrentImage(
-	ctx context.Context,
-	dclient docker.Client,
-	rTag, projectSlug, agentName string,
-) (ImageInfo, bool) {
-	inspect, err := dclient.ImageInspect(ctx, rTag)
-	if err != nil || inspect.Config == nil {
-		return ImageInfo{}, false
-	}
-	labels := inspect.Config.Labels
-	identity := naming.ImageIdentity{
-		Slug:      projectSlug,
-		Agent:     agentName,
-		ContentID: imageContentID(inspect.ID),
-	}
-	return ImageInfo{
-		DockerTag:    rTag,
-		Ref:          identity.Ref(),
-		Identity:     identity,
-		Digest:       inspect.ID,
-		DockerfileID: labels[dockerfileIDLabelKey],
-		Env:          parseImageEnv(inspect.Config.Env),
-		AgentVersion: agentReleaseFromLabels(labels),
-	}, true
-}
-
 // inspectBuiltImage inspects the materialized runner image and builds its
 // ImageInfo from the Docker image config and labels.
 func inspectBuiltImage(
@@ -170,28 +159,39 @@ func inspectBuiltImage(
 	imageDigest := inspect.ID
 	ui.Verbosef("image %s (digest %s)", rTag, imageDigest)
 
-	var bakedVersion string
-	if inspect.Config != nil {
-		bakedVersion = agentReleaseFromLabels(inspect.Config.Labels)
-	}
 	env, err := readImageInfoFromDocker(ctx, dclient, rTag)
 	if err != nil {
 		return ImageInfo{}, fmt.Errorf("inspect built image: %w", err)
 	}
+	var labels map[string]string
+	if inspect.Config != nil {
+		labels = inspect.Config.Labels
+	}
+	return imageInfoFromInspection(
+		rTag, projectSlug, agentName, dockerfileID, imageDigest, labels, env,
+	), nil
+}
+
+// imageInfoFromInspection assembles ImageInfo from the inspected Docker image
+// fields, deriving the content-addressed identity and baked release label.
+func imageInfoFromInspection(
+	rTag, projectSlug, agentName, dockerfileID, imageID string,
+	labels, env map[string]string,
+) ImageInfo {
 	identity := naming.ImageIdentity{
 		Slug:      projectSlug,
 		Agent:     agentName,
-		ContentID: imageContentID(imageDigest),
+		ContentID: imageContentID(imageID),
 	}
 	return ImageInfo{
 		DockerTag:    rTag,
 		Ref:          identity.Ref(),
 		Identity:     identity,
-		Digest:       imageDigest,
+		Digest:       imageID,
 		DockerfileID: dockerfileID,
 		Env:          env,
-		AgentVersion: bakedVersion,
-	}, nil
+		AgentVersion: agentReleaseFromLabels(labels),
+	}
 }
 
 // cloneBuildOptions copies a plan's build options so later caller mutation
