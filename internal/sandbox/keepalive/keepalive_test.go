@@ -246,10 +246,12 @@ func TestKeepAliveDropsCancellation(t *testing.T) {
 }
 
 // TestStartTouchesBeforeReturningAndStopsCleanly pins the startup contract:
-// Start performs its first touch synchronously before returning, continues at
-// the keeper cadence, and stops touching on Stop.
+// Start performs its first touch synchronously before returning and stops
+// touching cleanly on Stop. The interval is long enough that the background
+// ticker cannot race the synchronous-touch assertion; later ticker touches are
+// covered by TestStartReportsLaterTouchErrorFromStop.
 func TestStartTouchesBeforeReturningAndStopsCleanly(t *testing.T) {
-	restore := swapKeeperInterval(t, time.Millisecond)
+	restore := swapKeeperInterval(t, time.Hour)
 	defer restore()
 
 	sb := &touchRecorder{}
@@ -257,17 +259,13 @@ func TestStartTouchesBeforeReturningAndStopsCleanly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start() = %v", err)
 	}
+	t.Cleanup(func() {
+		if err := stop(); err != nil {
+			t.Errorf("cleanup stop() = %v, want nil", err)
+		}
+	})
 	if got := sb.touches.Load(); got != 1 {
 		t.Fatalf("touches after Start = %d, want the synchronous first touch (1)", got)
-	}
-	for range 50 {
-		if sb.touches.Load() >= 2 {
-			break
-		}
-		time.Sleep(time.Millisecond) //testenv:allow poll until a later ticker touch lands
-	}
-	if sb.touches.Load() < 2 {
-		t.Fatal("Start keeper did not continue touching after the first touch")
 	}
 	if err := stop(); err != nil {
 		t.Fatalf("stop() = %v, want nil", err)
