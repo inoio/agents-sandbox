@@ -1745,3 +1745,38 @@ func TestPlanReconfigStageSkipVMSuppressesMemoryRaise(t *testing.T) {
 		t.Fatalf("selects=%d on a real prepare, want 2 (the memory and the /tmp hit)", selects)
 	}
 }
+
+// TestSessionReleaseStartupKeepAlive pins the session handoff: the release
+// runs the keeper stop once, reports its error, and Cleanup remains a safe
+// fallback that does not call the stop a second time.
+func TestSessionReleaseStartupKeepAlive(t *testing.T) {
+	stops := 0
+	s := &Session{startupKeepAlive: func() error {
+		stops++
+		return nil
+	}}
+	if err := s.ReleaseStartupKeepAlive(); err != nil {
+		t.Fatalf("ReleaseStartupKeepAlive() = %v, want nil", err)
+	}
+	if err := s.ReleaseStartupKeepAlive(); err != nil {
+		t.Fatalf("second ReleaseStartupKeepAlive() = %v, want nil", err)
+	}
+	s.Cleanup()
+	if stops != 1 {
+		t.Errorf("keeper stops = %d, want once", stops)
+	}
+
+	boom := errors.New("keepalive stop failed")
+	failingStops := 0
+	failing := &Session{startupKeepAlive: func() error {
+		failingStops++
+		return boom
+	}}
+	if err := failing.ReleaseStartupKeepAlive(); !errors.Is(err, boom) {
+		t.Errorf("ReleaseStartupKeepAlive() = %v, want %v", err, boom)
+	}
+	failing.Cleanup()
+	if failingStops != 1 {
+		t.Errorf("failing keeper stops = %d, want once", failingStops)
+	}
+}
