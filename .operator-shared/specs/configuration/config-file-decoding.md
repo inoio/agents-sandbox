@@ -173,6 +173,12 @@ fatal stack exhaustion rather than return an error. A leading UTF-8 BOM is strip
 - **`.json` and `.json5` become json5-lenient everywhere.** A `.json` launcher config, a `.json`
   owner-scan file, and a `.json`/`.json5`/`.jsonc` home manifest may now carry `//` comments, trailing
   commas, and non-finite numbers. Loosening only for syntax; the non-finite case is called out next.
+- **Whole JSON numbers decode to exact integers.** `configdecode.Decode` turns a whole JSON5 number
+  literal (decimal, exponent, or hex) into `int64`, or `uint64` above `int64` range, from the literal
+  rather than through `float64`; a whole literal outside `uint64`/`int64` range is a parse error.
+  Fractional and non-finite literals stay `float64`. The home manifest's `order` validation therefore
+  accepts exact integers beyond float64's 53-bit precision and rejects any float, including a
+  fractional literal such as `1.0000000000000001` that rounds to a whole `float64`.
 - **Non-finite numbers now decode.** `titanous/json5` accepts `NaN`/`Infinity`, so `Decode` returns
   them successfully. The previous rejection was a side effect of the removed normalize step
   (`json.Marshal` on a `NaN`), not a designed guard. The decode core no longer rejects them; how one is

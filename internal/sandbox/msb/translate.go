@@ -400,22 +400,16 @@ func attachOptions(r AttachRequest) []msbSdk.AttachOption {
 
 // jobExecOptions translates a JobSpec into the SDK detached-job exec options.
 // A job spec is an exec request, so the exec options are reused; the SDK's
-// ExecOption implements JobExecOption.
-//
-// StdinPipe is asymmetric with a plain exec: ExecDetached defaults it to true
-// (retained stdin pipes) while Exec defaults it to false. A zero JobSpec
-// therefore keeps stdin piped, StdinPipe: true is redundant, and
-// StdinPipe: false is not expressible (it would need WithExecStdinNull, which
-// would overwrite the retained-pipe default no caller wants changed). See the
-// JobSpec doc comment.
+// ExecOption implements JobExecOption. StdinNull is appended last so it closes
+// the SDK's retained stdin pipe even when StdinPipe was also requested.
 func jobExecOptions(s JobSpec) []msbSdk.JobExecOption {
 	execOpts := execOptions(s.ExecRequest)
-	if len(execOpts) == 0 {
-		return nil
-	}
-	jobOpts := make([]msbSdk.JobExecOption, 0, len(execOpts))
+	var jobOpts []msbSdk.JobExecOption
 	for _, opt := range execOpts {
 		jobOpts = append(jobOpts, opt)
+	}
+	if s.StdinNull {
+		jobOpts = append(jobOpts, msbSdk.WithExecStdinNull())
 	}
 	return jobOpts
 }

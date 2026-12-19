@@ -725,6 +725,7 @@ func TestLoadConfigFilesPopulatesHooks(t *testing.T) {
 			Source:     filepath.Join(cp.ProjectConfigDir(), "connect.sh"),
 			HasShebang: true,
 			Root:       true,
+			Phase:      homeconfig.HookPhaseStartup,
 		},
 	}
 	if !reflect.DeepEqual(cf.Hooks, want) {

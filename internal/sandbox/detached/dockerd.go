@@ -217,24 +217,32 @@ func stringDirective(directives map[string]json.RawMessage, key string) (string,
 
 // StartDockerdIfPresent starts the Docker engine inside the VM, rootless as
 // dev, as a runtime-owned detached job if the docker image is in use, or does
-// nothing otherwise. It is safe to call on every VM bootstrap because it checks
-// for the dockerd binary and handles the case where the engine is already
-// running. An image with dockerd but without the rootless entrypoint predates
-// the rootless engine and must be rebuilt; the launcher never falls back to a
-// root-equivalent engine. The launch/readiness sequence is the shared
-// ensureDetachedService recipe. readyTimeout overrides the readiness window
-// (docker-ready-timeout); zero uses dockerdReadyTimeoutDefault.
-func StartDockerdIfPresent(ctx context.Context, sb msb.Sandbox, ui termio.Logger, readyTimeout time.Duration) error {
+// nothing otherwise. It returns whether the image contains dockerd, plus any
+// startup error: an absent binary is (false, nil), while a binary present in an
+// image whose startup or readiness fails is (true, err). It is safe to call on
+// every VM bootstrap because it checks for the dockerd binary and handles the
+// case where the engine is already running. An image with dockerd but without
+// the rootless entrypoint predates the rootless engine and must be rebuilt; the
+// launcher never falls back to a root-equivalent engine. The launch/readiness
+// sequence is the shared ensureDetachedService recipe. readyTimeout overrides
+// the readiness window (docker-ready-timeout); zero uses
+// dockerdReadyTimeoutDefault.
+func StartDockerdIfPresent(
+	ctx context.Context,
+	sb msb.Sandbox,
+	ui termio.Logger,
+	readyTimeout time.Duration,
+) (bool, error) {
 	out, checkErr := sb.Shell(ctx, dockerdBinaryCheckCmd, msb.ExecRequest{User: guest.RootUser})
 	if checkErr != nil {
-		return fmt.Errorf("while checking dockerd binary: %w", checkErr)
+		return false, fmt.Errorf("while checking dockerd binary: %w", checkErr)
 	}
 	if !out.Success() {
 		ui.Verbosef("/usr/bin/dockerd not present, skipping Docker startup")
-		return nil
+		return false, nil
 	}
 
-	return ensureDetachedService(ctx, sb, ui, detachedService{
+	err := ensureDetachedService(ctx, sb, ui, detachedService{
 		helper: dockerdHelper(),
 		probe: func(probeCtx context.Context) (bool, string) {
 			return probeHealthy(probeCtx, sb, dockerdReadyCmd)
@@ -270,6 +278,7 @@ func StartDockerdIfPresent(ctx context.Context, sb msb.Sandbox, ui termio.Logger
 		closeNote:          "closing dockerd job handle failed: %v",
 		cleanupNote:        "dockerd residue cleanup failed (continuing): %v",
 	})
+	return true, err
 }
 
 // cleanDockerdResidue is a test seam for the best-effort cleanup before a

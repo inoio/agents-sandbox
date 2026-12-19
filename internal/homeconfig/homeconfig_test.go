@@ -2,10 +2,14 @@ package homeconfig
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -72,9 +76,9 @@ func TestParseHomeSectionNilHomeNonNilManifest(t *testing.T) {
 }
 
 // TestParseHomeSectionRejectsInvalidEntries pins the manifest's shape rules:
-// home must be a map, an entry is a source string or a map whose source and
-// hook are strings, the only hook is "startup" and root is a boolean. Each
-// refusal names the file and the entry.
+// home must be a map, an entry is a source string or a map whose source, hook,
+// detached, and order fields are typed, the hook phase is startup/docker/ready,
+// and root/keep-login are booleans. Each refusal names the file and the entry.
 func TestParseHomeSectionRejectsInvalidEntries(t *testing.T) {
 	cases := []struct {
 		name string
@@ -91,12 +95,42 @@ func TestParseHomeSectionRejectsInvalidEntries(t *testing.T) {
 		{
 			"unknown hook",
 			"home:\n  .x:\n    source: x\n    hook: boot\n",
-			`entry ".x": hook must be "startup", got "boot"`,
+			`entry ".x": hook must be "startup", "docker", or "ready", got "boot"`,
 		},
 		{
 			"non-boolean root",
 			"home:\n  .x:\n    source: x\n    hook: startup\n    root: yes\n",
 			`entry ".x": root must be a boolean`,
+		},
+		{
+			"non-boolean detached",
+			"home:\n  .x:\n    source: x\n    hook: startup\n    detached: yes\n",
+			`entry ".x": detached must be a boolean`,
+		},
+		{
+			"fractional order",
+			"home:\n  .x:\n    source: x\n    hook: startup\n    order: 1.5\n",
+			`entry ".x": order must be an integer`,
+		},
+		{
+			"string order",
+			"home:\n  .x:\n    source: x\n    hook: startup\n    order: ten\n",
+			`entry ".x": order must be an integer`,
+		},
+		{
+			"uint64 order above int range",
+			"home:\n  .x:\n    source: x\n    hook: startup\n    order: 18446744073709551615\n",
+			`entry ".x": order must be an integer`,
+		},
+		{
+			"detached without hook",
+			"home:\n  .x:\n    source: x\n    detached: true\n",
+			`entry ".x": detached requires hook`,
+		},
+		{
+			"order without hook",
+			"home:\n  .x:\n    source: x\n    order: 1\n",
+			`entry ".x": order requires hook`,
 		},
 		{"scalar value", "home:\n  .x: 42\n", `entry ".x": unsupported value type int`},
 		{"list value", "home:\n  .x:\n    - a\n    - b\n", `entry ".x": unsupported value type []interface {}`},
@@ -219,6 +253,195 @@ func TestParseHomeSectionStructuredEntry(t *testing.T) {
 	}
 	if !reflect.DeepEqual(m, want) {
 		t.Errorf("got %v, want %v", m, want)
+	}
+}
+
+func TestParseHomeSectionStructuredHookOptions(t *testing.T) {
+	t.Run("yaml", func(t *testing.T) {
+		data := []byte("home:\n" +
+			"  .vpn/connect.sh:\n" +
+			"    source: vpn/connect.sh\n" +
+			"    hook: docker\n" +
+			"    detached: true\n" +
+			"    order: 10\n" +
+			"    root: true\n")
+		m, has, err := ParseHomeSection(data, "config.yaml")
+		if err != nil {
+			t.Fatalf("ParseHomeSection: %v", err)
+		}
+		if !has {
+			t.Fatal("expected has=true")
+		}
+		want := Manifest{
+			".vpn/connect.sh": Entry{
+				Source:   "vpn/connect.sh",
+				Hook:     HookPhaseDocker,
+				Root:     true,
+				Detached: true,
+				Order:    10,
+			},
+		}
+		if !reflect.DeepEqual(m, want) {
+			t.Errorf("got %v, want %v", m, want)
+		}
+	})
+
+	t.Run("json whole number order", func(t *testing.T) {
+		data := []byte(
+			`{"home":{".vpn/connect.sh":{"source":"vpn/connect.sh","hook":"ready","detached":true,"order":10}}}`,
+		)
+		m, has, err := ParseHomeConfig("config.json", data)
+		if err != nil {
+			t.Fatalf("ParseHomeConfig: %v", err)
+		}
+		if !has {
+			t.Fatal("expected has=true")
+		}
+		want := Manifest{
+			".vpn/connect.sh": Entry{
+				Source:   "vpn/connect.sh",
+				Hook:     HookPhaseReady,
+				Detached: true,
+				Order:    10,
+			},
+		}
+		if !reflect.DeepEqual(m, want) {
+			t.Errorf("got %v, want %v", m, want)
+		}
+	})
+
+	t.Run("json exact integer order", func(t *testing.T) {
+		for _, tc := range []struct {
+			literal string
+			want    int
+		}{
+			{literal: strconv.Itoa(math.MaxInt64), want: math.MaxInt64},
+			{literal: "9007199254740993", want: 9007199254740993},
+			{literal: "9007199254740993e0", want: 9007199254740993},
+		} {
+			data := []byte(fmt.Sprintf(
+				`{"home":{".x":{"source":"x","hook":"startup","order":%s}}}`, tc.literal,
+			))
+			m, has, err := ParseHomeConfig("config.json", data)
+			if err != nil {
+				t.Fatalf("ParseHomeConfig(order=%s): %v", tc.literal, err)
+			}
+			if !has {
+				t.Fatalf("order=%s: expected has=true", tc.literal)
+			}
+			if got := m[".x"].Order; got != tc.want {
+				t.Errorf("order=%s: got %d, want %d", tc.literal, got, tc.want)
+			}
+		}
+	})
+}
+
+func TestParseHomeConfigRejectsOutOfRangeOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		data      string
+		wantError string
+	}{
+		{
+			name:      "at 2^63",
+			data:      `{"home":{".x":{"source":"x","hook":"startup","order":9223372036854775808}}}`,
+			wantError: `entry ".x": order must be an integer`,
+		},
+		{
+			name: "below int64 range",
+			data: `{"home":{".x":{"source":"x","hook":"startup","order":-1e19}}}`,
+		},
+		{
+			name: "below int64 literal",
+			data: `{"home":{".x":{"source":"x","hook":"startup","order":-9223372036854775809}}}`,
+		},
+		{
+			name:      "fractional",
+			data:      `{"home":{".x":{"source":"x","hook":"startup","order":1.5}}}`,
+			wantError: `entry ".x": order must be an integer`,
+		},
+		{
+			name:      "fractional rounding to whole float",
+			data:      `{"home":{".x":{"source":"x","hook":"startup","order":1.0000000000000001}}}`,
+			wantError: `entry ".x": order must be an integer`,
+		},
+		{
+			name:      "NaN",
+			data:      `{"home":{".x":{"source":"x","hook":"startup","order":NaN}}}`,
+			wantError: `entry ".x": order must be an integer`,
+		},
+		{
+			name:      "positive infinity",
+			data:      `{"home":{".x":{"source":"x","hook":"startup","order":Infinity}}}`,
+			wantError: `entry ".x": order must be an integer`,
+		},
+		{
+			name:      "negative infinity",
+			data:      `{"home":{".x":{"source":"x","hook":"startup","order":-Infinity}}}`,
+			wantError: `entry ".x": order must be an integer`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := ParseHomeConfig("config.json", []byte(tc.data))
+			if err == nil {
+				t.Fatal("ParseHomeConfig = nil error, want an out-of-range order refusal")
+			}
+			if tc.wantError != "" && !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("ParseHomeConfig error = %v, want %q", err, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestParseOrderField(t *testing.T) {
+	cases := []struct {
+		name    string
+		value   any
+		want    int
+		wantErr bool
+	}{
+		{name: "int", value: 7, want: 7},
+		{name: "int zero", value: 0, want: 0},
+		{name: "int64 min", value: int64(math.MinInt64), want: math.MinInt64},
+		{name: "int64 max", value: int64(math.MaxInt64), want: math.MaxInt64},
+		{name: "uint64 max int", value: uint64(math.MaxInt64), want: math.MaxInt64},
+		{name: "uint64 above max int", value: uint64(math.MaxInt64) + 1, wantErr: true},
+		{name: "uint64 max", value: uint64(math.MaxUint64), wantErr: true},
+		{name: "whole float", value: 10.0, wantErr: true},
+		{name: "negative whole float", value: -3.0, wantErr: true},
+		{name: "float min int64", value: float64(math.MinInt64), wantErr: true},
+		{name: "float max below 2^63", value: math.Nextafter(math.Ldexp(1, 63), 0), wantErr: true},
+		{name: "fractional float", value: 1.5, wantErr: true},
+		{name: "negative fractional float", value: -0.5, wantErr: true},
+		{name: "NaN", value: math.NaN(), wantErr: true},
+		{name: "positive infinity", value: math.Inf(1), wantErr: true},
+		{name: "negative infinity", value: math.Inf(-1), wantErr: true},
+		{name: "float below int64 min", value: -math.Ldexp(1, 64), wantErr: true},
+		{name: "float at 2^63", value: math.Ldexp(1, 63), wantErr: true},
+		{name: "float above 2^63", value: math.Ldexp(1, 64), wantErr: true},
+		{name: "unsupported string", value: "10", wantErr: true},
+		{name: "unsupported bool", value: true, wantErr: true},
+		{name: "unsupported nil", value: nil, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseOrderField(map[string]any{"order": tc.value})
+			if tc.wantErr {
+				if err == nil || err.Error() != "order must be an integer" {
+					t.Fatalf("parseOrderField(%v) error = %v, want order must be an integer", tc.value, err)
+				}
+				if got != 0 {
+					t.Errorf("parseOrderField(%v) = %d, want 0 on error", tc.value, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseOrderField(%v): %v", tc.value, err)
+			}
+			if got != tc.want {
+				t.Errorf("parseOrderField(%v) = %d, want %d", tc.value, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1269,6 +1492,7 @@ func TestBuildHooksFiltersAndSorts(t *testing.T) {
 			Source:     filepath.Join(proj, "vpn/connect.sh"),
 			HasShebang: true,
 			Root:       true,
+			Phase:      HookPhaseStartup,
 		},
 	}
 	if !reflect.DeepEqual(hooks, want) {
@@ -1382,17 +1606,112 @@ func TestBuildHooksSortsByTarget(t *testing.T) {
 	}
 }
 
+func TestBuildHooksSortsByPhaseOrderThenTarget(t *testing.T) {
+	user := t.TempDir()
+	proj := t.TempDir()
+	testutil.WritePath(t, filepath.Join(proj, "hook.sh"), "#!/bin/sh\n")
+	writeHomeConfig(t, proj, ""+
+		".ready-first:\n  source: hook.sh\n  hook: ready\n"+
+		".docker-b:\n  source: hook.sh\n  hook: docker\n  order: 5\n"+
+		".startup-z:\n  source: hook.sh\n  hook: startup\n  order: 10\n"+
+		".startup-a:\n  source: hook.sh\n  hook: startup\n  order: 10\n"+
+		".startup-b:\n  source: hook.sh\n  hook: startup\n  order: -1\n  detached: true\n"+
+		".docker-a:\n  source: hook.sh\n  hook: docker\n  order: -100\n")
+
+	hooks, err := BuildHooks([]string{user, proj}, vmHome, nil)
+	if err != nil {
+		t.Fatalf("BuildHooks: %v", err)
+	}
+	got := make([]string, len(hooks))
+	for i, hook := range hooks {
+		got[i] = hook.Target
+	}
+	want := []string{
+		"/home/dev/.startup-b",
+		"/home/dev/.startup-a",
+		"/home/dev/.startup-z",
+		"/home/dev/.docker-a",
+		"/home/dev/.docker-b",
+		"/home/dev/.ready-first",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("hook order = %v, want %v", got, want)
+	}
+	if !hooks[0].Detached || hooks[0].Order != -1 || hooks[0].Phase != HookPhaseStartup {
+		t.Errorf("startup-b = %+v, want detached startup hook with order -1", hooks[0])
+	}
+}
+
+func TestHookPhaseRank(t *testing.T) {
+	cases := []struct {
+		phase HookPhase
+		want  int
+	}{
+		{HookPhaseStartup, 0},
+		{"", 0},
+		{HookPhaseDocker, 1},
+		{HookPhaseReady, 2},
+		{"future", 3},
+	}
+	for _, tc := range cases {
+		if got := hookPhaseRank(tc.phase); got != tc.want {
+			t.Errorf("hookPhaseRank(%q) = %d, want %d", tc.phase, got, tc.want)
+		}
+	}
+}
+
 func TestHookSpecLess(t *testing.T) {
-	a := HookSpec{Target: "/a"}
-	b := HookSpec{Target: "/b"}
-	if !hookSpecLess(a, b) {
-		t.Error("/a must sort before /b")
+	cases := []struct {
+		name string
+		a, b HookSpec
+		want bool
+	}{
+		{"same phase order zero target", HookSpec{Target: "/a"}, HookSpec{Target: "/b"}, true},
+		{"same phase target reverse", HookSpec{Target: "/b"}, HookSpec{Target: "/a"}, false},
+		{"equal", HookSpec{Target: "/a"}, HookSpec{Target: "/a"}, false},
+		{
+			"startup before docker",
+			HookSpec{Phase: HookPhaseStartup, Target: "/z"},
+			HookSpec{Phase: HookPhaseDocker, Target: "/a"},
+			true,
+		},
+		{
+			"docker before ready",
+			HookSpec{Phase: HookPhaseDocker, Target: "/z"},
+			HookSpec{Phase: HookPhaseReady, Target: "/a"},
+			true,
+		},
+		{
+			"empty phase is startup",
+			HookSpec{Phase: "", Order: 1, Target: "/z"},
+			HookSpec{Phase: HookPhaseStartup, Order: 2, Target: "/a"},
+			true,
+		},
+		{
+			"lower order first",
+			HookSpec{Phase: HookPhaseDocker, Order: -1, Target: "/z"},
+			HookSpec{Phase: HookPhaseDocker, Order: 0, Target: "/a"},
+			true,
+		},
+		{
+			"higher order later",
+			HookSpec{Phase: HookPhaseDocker, Order: 5, Target: "/a"},
+			HookSpec{Phase: HookPhaseDocker, Order: 1, Target: "/z"},
+			false,
+		},
+		{
+			"same order uses target",
+			HookSpec{Phase: HookPhaseDocker, Order: 5, Target: "/a"},
+			HookSpec{Phase: HookPhaseDocker, Order: 5, Target: "/z"},
+			true,
+		},
 	}
-	if hookSpecLess(b, a) {
-		t.Error("/b must not sort before /a")
-	}
-	if hookSpecLess(a, a) {
-		t.Error("equal targets must not sort before each other")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hookSpecLess(tc.a, tc.b); got != tc.want {
+				t.Errorf("hookSpecLess(%+v, %+v) = %v, want %v", tc.a, tc.b, got, tc.want)
+			}
+		})
 	}
 }
 
