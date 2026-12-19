@@ -1403,6 +1403,14 @@ func TestResolveReconfigLiveActions(t *testing.T) {
 			wantPromptContains: []string{"restarting the server"},
 		},
 		{
+			name:               "env daemon attached prompt fails",
+			plan:               envDaemonPlan,
+			otherClients:       1,
+			selectKey:          quitKey,
+			selectErr:          errors.New("select failed"),
+			wantPromptContains: []string{"restarting the server"},
+		},
+		{
 			name:             "env daemonless alone",
 			plan:             envDaemonlessPlan,
 			want:             ApplyActions{ModifyEnv: true, FallbackRecreate: true},

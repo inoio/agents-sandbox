@@ -3217,6 +3217,14 @@ func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		t.Chdir(testutil.InitRepo(t))
 		testutil.WriteFile(t, configpaths.Get().UserConfigDir(), configpaths.EnvFileName, "HOST_ENV=new\n")
+		cp := configpaths.Get()
+		testutil.WritePath(t, filepath.Join(cp.ProjectConfigDir(), "connect.sh"), "#!/bin/sh\necho hook\n")
+		testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml",
+			"home:\n"+
+				"  .vpn/connect.sh:\n"+
+				"    source: connect.sh\n"+
+				"    hook: startup\n"+
+				"    root: true\n")
 		stubPrepareSandboxImage(t)
 
 		k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
@@ -3287,8 +3295,8 @@ func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
 		if len(mock.CreatedSandboxes) != 0 || existing.DidDestroy() {
 			t.Errorf("created %v, destroyed %v; want no recreate", mock.CreatedSandboxes, existing.DidDestroy())
 		}
-		if contains(joinStrings(ui.InfoCalls), "started existing project VM") {
-			t.Errorf("infos = %v, want the running VM connected without a stop/start", ui.InfoCalls)
+		if wantSB.ExecStreamCmd != "" {
+			t.Errorf("startup hook ran (%q); want the running VM connected without a boot", wantSB.ExecStreamCmd)
 		}
 		got, err := state.ReadState(k)
 		if err != nil {
@@ -3304,6 +3312,14 @@ func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
 	t.Run("mounts", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		t.Chdir(testutil.InitRepo(t))
+		cp := configpaths.Get()
+		testutil.WritePath(t, filepath.Join(cp.ProjectConfigDir(), "connect.sh"), "#!/bin/sh\necho hook\n")
+		testutil.WriteFile(t, cp.ProjectConfigDir(), "config.yaml",
+			"home:\n"+
+				"  .vpn/connect.sh:\n"+
+				"    source: connect.sh\n"+
+				"    hook: startup\n"+
+				"    root: true\n")
 		stubPrepareSandboxImage(t)
 
 		source := t.TempDir()
@@ -3334,9 +3350,11 @@ func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
 			Cfg:       &msb.SandboxConfig{},
 			ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
 		}
+		daemonCalls := &[]msbtest.MockDetachedCall{}
 		wantSB := &msbtest.MockSandbox{
-			Name_:    "vm",
-			FSValue_: msbtest.NewTestFS(nil),
+			Name_:             "vm",
+			FSValue_:          msbtest.NewTestFS(nil),
+			ExecDetachedCalls: daemonCalls,
 			ShellOut: map[string]msb.ShellResult{
 				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 			},
@@ -3371,8 +3389,15 @@ func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
 		if len(mock.CreatedSandboxes) != 0 || existing.DidDestroy() {
 			t.Errorf("created %v, destroyed %v; want no recreate", mock.CreatedSandboxes, existing.DidDestroy())
 		}
-		if contains(joinStrings(ui.InfoCalls), "started existing project VM") {
-			t.Errorf("infos = %v, want the running VM connected without a stop/start", ui.InfoCalls)
+		if wantSB.ExecStreamCmd != "" {
+			t.Errorf("startup hook ran (%q); want the running VM connected without a boot", wantSB.ExecStreamCmd)
+		}
+		if len(*daemonCalls) != 0 || contains(joinStrings(ui.InfoCalls), "serve restarting") {
+			t.Errorf(
+				"daemon launches = %+v, infos = %v; want no daemon restart",
+				*daemonCalls,
+				ui.InfoCalls,
+			)
 		}
 		got, err := state.ReadState(k)
 		if err != nil {

@@ -571,7 +571,10 @@ func (m *MockSandboxHandle) ConfigPorts() ([]msb.PortBinding, error) {
 // ConfigJSON() needs the FFI runtime, so the mock carries the decoded env
 // directly and the parser carries the decode tests.
 func (m *MockSandboxHandle) ConfigEnv() (map[string]string, error) {
-	return m.Env, m.EnvErr
+	if m.EnvErr != nil {
+		return nil, m.EnvErr
+	}
+	return m.Env, nil
 }
 
 func (m *MockSandboxHandle) Modify(

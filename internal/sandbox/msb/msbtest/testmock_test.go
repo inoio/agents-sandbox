@@ -145,6 +145,29 @@ func TestMockSandboxHandleConfigMounts(t *testing.T) {
 	}
 }
 
+// TestMockSandboxHandleConfigEnv pins that the handle double returns its
+// seeded env and surfaces a configured error with a nil map.
+func TestMockSandboxHandleConfigEnv(t *testing.T) {
+	m := &MockSandboxHandle{Env: map[string]string{"LIVE_ENV": "yes"}}
+	got, err := m.ConfigEnv()
+	if err != nil {
+		t.Fatalf("ConfigEnv() error = %v", err)
+	}
+	if got["LIVE_ENV"] != "yes" {
+		t.Errorf("ConfigEnv() = %+v, want the seeded env", got)
+	}
+
+	envErr := errors.New("env boom")
+	failing := &MockSandboxHandle{Env: got, EnvErr: envErr}
+	errored, err := failing.ConfigEnv()
+	if !errors.Is(err, envErr) {
+		t.Errorf("ConfigEnv() error = %v, want %v", err, envErr)
+	}
+	if errored != nil {
+		t.Errorf("ConfigEnv() on error = %+v, want nil map", errored)
+	}
+}
+
 // TestMockSandboxHandleConfigPorts pins that the handle double returns its
 // seeded bindings and surfaces a configured error.
 func TestMockSandboxHandleConfigPorts(t *testing.T) {

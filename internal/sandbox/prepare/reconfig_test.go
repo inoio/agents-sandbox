@@ -621,6 +621,7 @@ func TestResolveReconfigDecisionResolvesRecordedFingerprintDifferences(t *testin
 		desired              envsecret.EnvSecrets
 		wantRecreate         bool
 		wantModifyEnv        bool
+		wantModifyMounts     bool
 		wantRestart          bool
 		wantFallbackRecreate bool
 	}{
@@ -711,13 +712,16 @@ func TestResolveReconfigDecisionResolvesRecordedFingerprintDifferences(t *testin
 			}
 			if decision.Recreate != tc.wantRecreate ||
 				decision.ModifyEnv != tc.wantModifyEnv ||
+				decision.ModifyMounts != tc.wantModifyMounts ||
 				decision.Restart != tc.wantRestart ||
 				decision.FallbackRecreate != tc.wantFallbackRecreate {
 				t.Errorf(
-					"decision = %+v, want recreate=%v modifyEnv=%v restart=%v fallbackRecreate=%v (warnings: %v)",
+					"decision = %+v, want recreate=%v modifyEnv=%v modifyMounts=%v restart=%v "+
+						"fallbackRecreate=%v (warnings: %v)",
 					decision,
 					tc.wantRecreate,
 					tc.wantModifyEnv,
+					tc.wantModifyMounts,
 					tc.wantRestart,
 					tc.wantFallbackRecreate,
 					ui.WarnCalls,

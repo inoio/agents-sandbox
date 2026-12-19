@@ -126,8 +126,9 @@ type Plan struct {
 	// when not serving).
 	ServeHostPort int
 	Recreate      bool
-	// ModifyEnv reports that only environment variables changed, so the VM can
-	// be modified live and its agent daemon restarted.
+	// ModifyEnv reports that environment variables changed, so the VM can be
+	// modified live. Daemon agents also set RestartDaemons; daemonless agents
+	// have no daemon to restart.
 	ModifyEnv bool
 	// ModifyMounts reports that only extra host bind mounts changed, so the VM
 	// can be modified with a stop/start instead of recreated.
@@ -515,7 +516,7 @@ func ResolveReconfig(
 		return resolveMountModify(ui, otherClientCount, changes)
 	}
 	if plan.RestartDaemons || plan.ModifyEnv {
-		return resolveDaemonOrEnvModify(ui, plan, otherClientCount, changes)
+		return resolveDaemonRestartOrEnvModify(ui, plan, otherClientCount, changes)
 	}
 	if len(plan.NewSessionAgentConfig) > 0 {
 		ui.Infof("agent config changed (%s); it is written for the agent's next start",
@@ -566,7 +567,7 @@ func resolveMountModify(ui termio.UI, otherClientCount int, changes []Change) (A
 	return ApplyActions{}, nil // keep
 }
 
-func resolveDaemonOrEnvModify(
+func resolveDaemonRestartOrEnvModify(
 	ui termio.UI,
 	plan *Plan,
 	otherClientCount int,

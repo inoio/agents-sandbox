@@ -578,6 +578,7 @@ func TestWriteLiveFingerprintPersistsOnlyTheAppliedKind(t *testing.T) {
 		fingerprints state.Fingerprints
 		wantEnv      state.EnvState
 		wantMount    state.MountState
+		wantErr      bool
 	}{
 		{
 			name: "env",
@@ -599,6 +600,17 @@ func TestWriteLiveFingerprintPersistsOnlyTheAppliedKind(t *testing.T) {
 			wantEnv:   seeded.EnvState,
 			wantMount: newMount,
 		},
+		{
+			name: "unknown kind",
+			kind: vm.LiveModifyKind(99),
+			fingerprints: state.Fingerprints{
+				Env:   newEnv,
+				Mount: newMount,
+			},
+			wantEnv:   seeded.EnvState,
+			wantMount: seeded.MountState,
+			wantErr:   true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
@@ -607,8 +619,9 @@ func TestWriteLiveFingerprintPersistsOnlyTheAppliedKind(t *testing.T) {
 				t.Fatalf("seedHomeState: %v", err)
 			}
 
-			if err := writeLiveFingerprint(k, tc.fingerprints, tc.kind); err != nil {
-				t.Fatalf("writeLiveFingerprint: %v", err)
+			err := writeLiveFingerprint(k, tc.fingerprints, tc.kind)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("writeLiveFingerprint error = %v, wantErr %v", err, tc.wantErr)
 			}
 
 			got, err := state.ReadState(k)

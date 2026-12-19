@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,7 +42,11 @@ func TestLiveEnvModifyUpdatesFutureExec(t *testing.T) {
 		msbSdk.WithReplace(),
 		msbSdk.WithDetached(),
 		msbSdk.WithIdleTimeout(runtime.TestIdleTimeout),
-		msbSdk.WithEnv(map[string]string{"LIVE_ENV": "old"}),
+		msbSdk.WithEnv(map[string]string{
+			"LIVE_ENV":      "old",
+			"UNTOUCHED_ENV": "stay",
+			"DROPPED_ENV":   "dropped",
+		}),
 	); err != nil {
 		t.Fatalf("CreateSandbox: %v", err)
 	}
@@ -62,10 +67,17 @@ func TestLiveEnvModifyUpdatesFutureExec(t *testing.T) {
 	if before["LIVE_ENV"] != "old" {
 		t.Fatalf("ConfigEnv before modify [LIVE_ENV] = %q, want old", before["LIVE_ENV"])
 	}
+	if before["UNTOUCHED_ENV"] != "stay" {
+		t.Fatalf("ConfigEnv before modify [UNTOUCHED_ENV] = %q, want stay", before["UNTOUCHED_ENV"])
+	}
+	if before["DROPPED_ENV"] != "dropped" {
+		t.Fatalf("ConfigEnv before modify [DROPPED_ENV] = %q, want dropped", before["DROPPED_ENV"])
+	}
 
 	plan, err := handle.Modify(ctx, ModifyOptions{
-		Env:    map[string]string{"LIVE_ENV": "new"},
-		Policy: ModificationPolicyNoRestart,
+		Env:       map[string]string{"LIVE_ENV": "new"},
+		EnvRemove: []string{"DROPPED_ENV"},
+		Policy:    ModificationPolicyNoRestart,
 	})
 	if err != nil {
 		t.Fatalf("Modify: %v", err)
@@ -89,24 +101,48 @@ func TestLiveEnvModifyUpdatesFutureExec(t *testing.T) {
 	if after["LIVE_ENV"] != "new" {
 		t.Errorf("ConfigEnv after modify [LIVE_ENV] = %q, want new", after["LIVE_ENV"])
 	}
+	if after["UNTOUCHED_ENV"] != "stay" {
+		t.Errorf("ConfigEnv after modify [UNTOUCHED_ENV] = %q, want stay", after["UNTOUCHED_ENV"])
+	}
+	if _, ok := after["DROPPED_ENV"]; ok {
+		t.Errorf("ConfigEnv after modify still contains DROPPED_ENV: %q", after["DROPPED_ENV"])
+	}
 
 	sb, err := freshHandle.Connect(ctx)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
 	defer func() { _ = sb.Detach(context.Background()) }()
-	result, err := sb.Shell(ctx, `printf '%s' "$LIVE_ENV"`, ExecRequest{})
+	result, err := sb.Shell(
+		ctx,
+		`printf '%s\n%s\n%s\n%s' "$LIVE_ENV" "$UNTOUCHED_ENV" "${DROPPED_ENV+set}" "$PATH"`,
+		ExecRequest{},
+	)
 	if err != nil {
 		t.Fatalf("Shell: %v", err)
 	}
-	if !result.Success() || result.Stdout() != "new" {
-		t.Errorf(
-			"Shell LIVE_ENV = %q (success=%v, exit=%d, stderr=%q), want new",
-			result.Stdout(),
-			result.Success(),
+	if !result.Success() {
+		t.Fatalf(
+			"Shell exited %d (stderr=%q), want success",
 			result.ExitCode(),
 			result.Stderr(),
 		)
+	}
+	fields := strings.Split(result.Stdout(), "\n")
+	if len(fields) != 4 {
+		t.Fatalf("Shell output = %q, want 4 fields (env, untouched env, dropped marker, PATH)", result.Stdout())
+	}
+	if fields[0] != "new" {
+		t.Errorf("Shell LIVE_ENV = %q, want new", fields[0])
+	}
+	if fields[1] != "stay" {
+		t.Errorf("Shell UNTOUCHED_ENV = %q, want stay", fields[1])
+	}
+	if fields[2] != "" {
+		t.Errorf("Shell DROPPED_ENV marker = %q, want empty (absent)", fields[2])
+	}
+	if fields[3] == "" {
+		t.Error("Shell PATH is empty; want the image-provided PATH to survive")
 	}
 }
 
@@ -129,6 +165,17 @@ func TestRestartMountModifyPreservesSandboxAndRootDisk(t *testing.T) {
 	writeHostFile(t, addedDir, "added-mount.txt", "added-content")
 	writeHostFile(t, removedDir, "removed-mount.txt", "removed-content")
 
+	volumeName := "agents-sandbox-msb-test-live-mount-vol-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	volume, err := msbSdk.CreateVolume(ctx, volumeName)
+	if err != nil {
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), runtime.DestroyTimeout)
+		defer cleanupCancel()
+		_ = volume.Destroy(cleanupCtx)
+	})
+
 	raw, err := msbSdk.CreateSandbox(
 		ctx,
 		name,
@@ -137,8 +184,9 @@ func TestRestartMountModifyPreservesSandboxAndRootDisk(t *testing.T) {
 		msbSdk.WithDetached(),
 		msbSdk.WithIdleTimeout(runtime.TestIdleTimeout),
 		msbSdk.WithMounts(map[string]msbSdk.MountConfig{
-			"/data":    msbSdk.Mount.Bind(oldDir, msbSdk.MountOptions{}),
-			"/removed": msbSdk.Mount.Bind(removedDir, msbSdk.MountOptions{}),
+			"/data":     msbSdk.Mount.Bind(oldDir, msbSdk.MountOptions{}),
+			"/removed":  msbSdk.Mount.Bind(removedDir, msbSdk.MountOptions{}),
+			"/home/dev": msbSdk.Mount.Named(volumeName, msbSdk.MountOptions{}),
 		}),
 	)
 	if err != nil {
@@ -169,6 +217,22 @@ func TestRestartMountModifyPreservesSandboxAndRootDisk(t *testing.T) {
 			"write root-disk sentinel exited %d: %s",
 			sentinel.ExitCode(),
 			sentinel.Stderr(),
+		)
+	}
+	homeSentinel, err := raw.Exec(
+		ctx,
+		"sh",
+		[]string{"-c", "mkdir -p /home/dev && printf 'home-sentinel' > /home/dev/sentinel && sync"},
+		msbSdk.WithExecUser("root"),
+	)
+	if err != nil {
+		t.Fatalf("write home-volume sentinel: %v", err)
+	}
+	if !homeSentinel.Success() {
+		t.Fatalf(
+			"write home-volume sentinel exited %d: %s",
+			homeSentinel.ExitCode(),
+			homeSentinel.Stderr(),
 		)
 	}
 
@@ -242,6 +306,19 @@ func TestRestartMountModifyPreservesSandboxAndRootDisk(t *testing.T) {
 			survived.Success(),
 			survived.ExitCode(),
 			survived.Stderr(),
+		)
+	}
+	homeSurvived, err := sb.Exec(ctx, "cat", []string{"/home/dev/sentinel"}, ExecRequest{User: "root"})
+	if err != nil {
+		t.Fatalf("read home-volume sentinel: %v", err)
+	}
+	if !homeSurvived.Success() || homeSurvived.Stdout() != "home-sentinel" {
+		t.Errorf(
+			"home-volume sentinel = %q (success=%v, exit=%d, stderr=%q), want home-sentinel",
+			homeSurvived.Stdout(),
+			homeSurvived.Success(),
+			homeSurvived.ExitCode(),
+			homeSurvived.Stderr(),
 		)
 	}
 }
