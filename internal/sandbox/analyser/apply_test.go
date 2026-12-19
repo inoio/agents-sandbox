@@ -3599,47 +3599,94 @@ func TestApplyPlansTheBindingUnderTheLock(t *testing.T) {
 // TestApplyReResolvesThePlaceholderUnderTheLock: a rewritten secret resolves its
 // placeholder from the source when it is planned under the lock, so a
 // placeholder changed since the finding was derived is written current rather
-// than stale.
+// than stale, and one the source dropped leaves the env-var default.
 func TestApplyReResolvesThePlaceholderUnderTheLock(t *testing.T) {
+	declaredOnly := func(placeholder string) (string, bool) { return placeholder, placeholder != "" }
+	for name, tc := range map[string]struct {
+		current, written string
+		resolve          func(placeholder string) (string, bool)
+	}{
+		"changed": {current: "msb-after", written: "msb-after", resolve: declaredOnly},
+		"dropped": {current: "", written: "${OPENAI_API_KEY}", resolve: declaredOnly},
+		"undeclared token ignored": {
+			current: "", written: "${OPENAI_API_KEY}",
+			resolve: func(string) (string, bool) { return "msb-unconfirmed", false },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			cp := configpaths.Get()
+			scopeDir := cp.UserSlugConfigDir(testSlug)
+			hosts := []string{"api.openai.com", "wide.example"}
+			require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
+				Value: "sk-learned", Hosts: hosts, Placeholder: "msb-before",
+			}))
+			restore := acquireApplyLock
+			acquireApplyLock = func(string, string, func()) (func(), error) {
+				if err := envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
+					Value: "sk-learned", Hosts: hosts, Placeholder: tc.current,
+				}); err != nil {
+					return nil, err
+				}
+				return func() {}, nil
+			}
+			t.Cleanup(func() { acquireApplyLock = restore })
+
+			// The finding captured msb-before when it was derived; the plan made
+			// under the lock has to write what the source declares by then.
+			finding := staticSecretFinding([]string{"api.openai.com"})
+			finding.Kind = KindConfig
+			finding.Writes[0].Secret().Source = scopeDir
+			finding.Writes[0].Secret().Placeholder = "msb-before"
+			ui, _ := interactiveUI()
+			applyOptions := learnedSecretOptions(cp, ui)
+			applyOptions.SecretPlaceholder = func(write SecretWrite) (string, bool) {
+				specs := envsecret.ParseSecretSpecYAML(
+					filepath.Join(write.Source, configpaths.EnvSecretFileName+".yaml"), ui)
+				return tc.resolve(specs[write.EnvVar].Placeholder)
+			}
+
+			results := Apply([]Finding{finding}, applyOptions)
+
+			require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
+			written := envsecret.ParseSecretSpecYAML(
+				filepath.Join(scopeDir, configpaths.EnvSecretFileName+".yaml"), ui)["OPENAI_API_KEY"]
+			require.Equal(
+				t,
+				tc.written,
+				placeholderFor(&SecretWrite{EnvVar: "OPENAI_API_KEY", Placeholder: written.Placeholder}),
+			)
+			require.Equal(t, "msb-before", finding.Writes[0].Secret().Placeholder,
+				"the plan leaves the finding's own write untouched")
+		})
+	}
+}
+
+// TestApplyRefusesANarrowingThatActivatesACustomPlaceholder pins the guard on a
+// per-slug write that is not a move: an agent config already references the
+// custom placeholder, so the narrowed declaration is not written.
+func TestApplyRefusesANarrowingThatActivatesACustomPlaceholder(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
 	scopeDir := cp.UserSlugConfigDir(testSlug)
 	require.NoError(t, envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
-		Value: "sk-learned", Hosts: []string{"api.openai.com", "wide.example"}, Placeholder: "msb-before",
+		Value: "sk-learned", Hosts: []string{"api.openai.com", "wide.example"}, Placeholder: "msb-custom",
 	}))
-	restore := acquireApplyLock
-	acquireApplyLock = func(string, string, func()) (func(), error) {
-		if err := envsecret.WriteSecretSpec(scopeDir, "OPENAI_API_KEY", envsecret.SecretSpec{
-			Value: "sk-learned", Hosts: []string{"api.openai.com", "wide.example"}, Placeholder: "msb-after",
-		}); err != nil {
-			return nil, err
-		}
-		return func() {}, nil
-	}
-	t.Cleanup(func() { acquireApplyLock = restore })
-
-	// The finding captured msb-before when it was derived; the plan made under
-	// the lock has to write what the source declares by then.
+	agentDir := filepath.Join(cp.UserConfigDir(), "opencode2")
+	require.NoError(t, os.MkdirAll(agentDir, 0o750))
+	testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"auth":"msb-custom"}`)
 	finding := staticSecretFinding([]string{"api.openai.com"})
 	finding.Kind = KindConfig
 	finding.Writes[0].Secret().Source = scopeDir
-	finding.Writes[0].Secret().Placeholder = "msb-before"
+	finding.Writes[0].Secret().Placeholder = "msb-custom"
+	finding.Writes[0].Secret().Target = "msb-custom"
 	ui, _ := interactiveUI()
-	applyOptions := learnedSecretOptions(cp, ui)
-	applyOptions.SecretPlaceholder = func(write SecretWrite) (string, bool) {
-		specs := envsecret.ParseSecretSpecYAML(filepath.Join(write.Source, configpaths.EnvSecretFileName+".yaml"), ui)
-		placeholder := specs[write.EnvVar].Placeholder
-		return placeholder, placeholder != ""
-	}
 
-	results := Apply([]Finding{finding}, applyOptions)
+	results := Apply([]Finding{finding}, learnedSecretOptions(cp, ui))
 
-	require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
-	written := readFile(t, filepath.Join(scopeDir, "env.secret.yaml"))
-	require.Contains(t, written, "placeholder: msb-after")
-	require.NotContains(t, written, "msb-before")
-	require.Equal(t, "msb-before", finding.Writes[0].Secret().Placeholder,
-		"the plan leaves the finding's own write untouched")
+	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
+	require.Contains(t, results[0].Note, "already references it")
+	require.Contains(t, readFile(t, filepath.Join(scopeDir, "env.secret.yaml")), "wide.example")
 }
 
 // TestApplyKeepsTheCarriedPlaceholderWithoutAResolver: a session proposal has no
@@ -3742,22 +3789,17 @@ func TestApplyLetsConfigHardenMoveAProjectSecret(t *testing.T) {
 		"without the project removal the inline copy is a new binding")
 }
 
-// TestApplyRefusesAMoveThatActivatesACustomPlaceholder pins the fail-closed check
-// on a project→per-slug move: when an agent config reaching the VM already
-// references the entry's custom placeholder, writing it at the shared per-slug
-// scope would substitute the secret there before the removal, so the move is
-// refused whole and the project entry stays.
-func TestApplyRefusesAMoveThatActivatesACustomPlaceholder(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		reference string
-		refused   bool
-	}{
-		{name: "the token itself", reference: "msb-custom", refused: true},
-		{name: "a reference macro", reference: "${OPENAI_API_KEY}", refused: true},
-		{name: "a prose mention", reference: "see the docs on msb-customization", refused: false},
+// TestApplyMovesASecretWhoseCustomPlaceholderIsReferenced pins that the
+// activation check exempts a project→per-slug move: a reference to the entry's
+// custom placeholder already substitutes the same value on the same hosts, so
+// the move applies whole and keeps the placeholder.
+func TestApplyMovesASecretWhoseCustomPlaceholderIsReferenced(t *testing.T) {
+	for name, reference := range map[string]string{
+		"the token itself":  "msb-custom",
+		"a reference macro": "${OPENAI_API_KEY}",
+		"a prose mention":   "see the docs on msb-customization",
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			cp := configpaths.Get()
 			projectSecret := filepath.Join(cp.ProjectConfigDir(), configpaths.EnvSecretFileName+".yaml")
@@ -3765,28 +3807,18 @@ func TestApplyRefusesAMoveThatActivatesACustomPlaceholder(t *testing.T) {
 				"OPENAI_API_KEY:\n  value: sk-project\n  host: api.openai.com\n  placeholder: msb-custom\n")
 			agentDir := filepath.Join(cp.UserSlugConfigDir(testSlug), "opencode2")
 			require.NoError(t, os.MkdirAll(agentDir, 0o750))
-			testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"note":"`+tc.reference+`"}`)
+			testutil.WriteFile(t, agentDir, "snippet.jsonc", `{"note":"`+reference+`"}`)
 
-			finding := projectMoveFinding()
 			ui, _ := interactiveUI()
 			applyOptions := ApplyOptions{
 				Paths: cp, Slug: testSlug, CheckoutSlug: "checkout", UI: ui, Mode: options.ModeRun,
 				SecretValue: func(SecretWrite) (string, bool) { return "sk-project", true },
 			}
 			applyOptions.SecretPlaceholder = hardenPlaceholderResolver(applyOptions)
-			results := Apply([]Finding{finding}, applyOptions)
+			results := Apply([]Finding{projectMoveFinding()}, applyOptions)
 
-			remaining, err := os.ReadFile(projectSecret)
-			require.NoError(t, err)
-			if tc.refused {
-				require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
-				require.Contains(t, results[0].Note, "already references it")
-				require.Contains(t, string(remaining), "sk-project", "the project entry must stay")
-				assertNoFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), configpaths.EnvSecretFileName+".yaml"))
-				return
-			}
 			require.Equal(t, OutcomeApplied, results[0].Outcome, "%+v", results[0])
-			require.NotContains(t, string(remaining), "sk-project")
+			require.NotContains(t, readFile(t, projectSecret), "sk-project")
 			moved := readFile(t, filepath.Join(cp.UserSlugConfigDir(testSlug), configpaths.EnvSecretFileName+".yaml"))
 			require.Contains(t, moved, "placeholder: msb-custom")
 		})
