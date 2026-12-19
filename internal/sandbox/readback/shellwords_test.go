@@ -63,9 +63,29 @@ func TestSplitCommandLineWords(t *testing.T) {
 		"a $(b c":                       {"a", "$|", "b", "c"},
 		"Don't curl x":                  {"Don't", "curl", "x"},
 		`say "hi`:                       {"say", `"hi`},
+		"say \"a # b\" c":               {"say", "a # b", "c"},
 		"":                              {},
 	} {
 		require.Equal(t, want, wordValues(wordsOf(line)), line)
+	}
+}
+
+// TestSplitBackgroundedCommandLineEndsACommandAtAnInWordAmpersand pins the
+// second reading: an unquoted, unescaped '&' ends its command even inside a
+// word, while a quoted, escaped, or redirection '&' does not.
+func TestSplitBackgroundedCommandLineEndsACommandAtAnInWordAmpersand(t *testing.T) {
+	t.Parallel()
+	for line, want := range map[string][]string{
+		"done&curl x":    {"done|", "curl", "x"},
+		"curl x?a=1&b=2": {"curl", "x?a=1|", "b=2"},
+		"a 2>&1 b":       {"a", "2", "1", "b"},
+		"a &>out b":      {"a", "out", "b"},
+		"a <&0 b":        {"a", "0", "b"},
+		`a\>&b c`:        {"a>|", "b", "c"},
+		`a\&b c`:         {"a&b", "c"},
+		"'a&b' c":        {"a&b", "c"},
+	} {
+		require.Equal(t, want, wordValues(splitBackgroundedCommandLine(line)), line)
 	}
 }
 
@@ -111,6 +131,11 @@ func TestSplitCommandLineReturnsTheEmbeddedText(t *testing.T) {
 		"a#b":                  nil,
 		`a "$(b)"`:             nil,
 		"curl -u $(printf a):": {"printf a"},
+		"a $(b # c )\n) d":     {"b # c )\n"},
+		"a $(b#c) d":           {"b#c"},
+		"a $(b# )\n) d":        {"b# "},
+		"a $(b '#)' c) d":      {"b '#)' c"},
+		"a $(b # c)":           {" c)"},
 	} {
 		_, embedded := splitCommandLine(line)
 		require.Equal(t, want, embedded, line)

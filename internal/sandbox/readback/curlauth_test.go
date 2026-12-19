@@ -73,11 +73,3 @@ func TestPairColon(t *testing.T) {
 		require.Equal(t, test.want, pairColon(test.word), name)
 	}
 }
-
-func TestCurlTextLeaksReadsQuotedCommandsToTheGivenDepth(t *testing.T) {
-	t.Parallel()
-	const quoted = `sh -c "curl -u alice:pw x"`
-
-	require.True(t, curlTextLeaks(quoted, 1))
-	require.False(t, curlTextLeaks(quoted, 0))
-}

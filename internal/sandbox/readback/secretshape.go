@@ -85,66 +85,6 @@ func looksLikeSecretValue(value string) bool {
 	return false
 }
 
-// argumentsLeakValue reports whether a list of command arguments passes a
-// literal credential through a flag that names a secret: "--access-token abc"
-// as two elements, or "--client-secret=abc" as one. A flag naming where a
-// secret lives (--token-file, --password-stdin) passes none. A following
-// element that is not a string is judged on its raw form, so a native number
-// (a numeric token or password) is not cleared by the string rule. An
-// environment flag introduces an assignment the env-table rule judges, whether
-// it is separate ("-e", "API_KEY=abc") or joined ("--env=API_KEY=abc").
-func argumentsLeakValue(arguments []any) bool {
-	for index, argument := range arguments {
-		if argumentFlagLeaksValue(argument, arguments[index+1:]) {
-			return true
-		}
-	}
-	var words []shellWord
-	for _, argument := range arguments {
-		if word, isString := argument.(string); isString {
-			words = append(words, argumentWord(word))
-		}
-	}
-	return curlCommandLeaks(words)
-}
-
-// argumentFlagLeaksValue reports whether one argument leaks as a flag, judged by
-// the arguments that follow it: a secret-named flag with its value joined or in
-// the next element, or an environment flag introducing a NAME=value the env
-// rule does not clear.
-func argumentFlagLeaksValue(argument any, following []any) bool {
-	flag, _ := argument.(string)
-	if !strings.HasPrefix(flag, "-") {
-		return false
-	}
-	name, value, joined := strings.Cut(strings.TrimLeft(flag, "-"), "=")
-	switch {
-	case flagNamesASecret(name):
-		if joined {
-			return literalCredential(value)
-		}
-		return len(following) > 0 && argumentLeaksValue(following[0])
-	case isEnvironmentFlag(name):
-		if joined {
-			return assignmentLeaksValue(value)
-		}
-		return len(following) > 0 && assignmentLeaksValue(following[0])
-	}
-	return false
-}
-
-// argumentLeaksValue reports whether a separate list element following a
-// secret-named flag is a literal credential. A string is judged by the flag
-// rule; a non-string element (a native number: a numeric token or password) is
-// judged on its raw form, so it is not coerced to "" and cleared. A bare flag
-// value is always a literal, so a number under one has no token-count exemption.
-func argumentLeaksValue(argument any) bool {
-	if value, isString := argument.(string); isString {
-		return literalCredential(value)
-	}
-	return holdsRawSecretString(argument, false)
-}
-
 // flagNamesASecret reports whether a flag name names a secret itself, not a
 // place one is read from.
 func flagNamesASecret(name string) bool {
@@ -177,7 +117,7 @@ func literalCredential(value string) bool {
 }
 
 // assignmentPattern matches an environment assignment NAME=value.
-var assignmentPattern = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)=(.*)$`)
+var assignmentPattern = regexp.MustCompile(`(?s)^([A-Za-z_][A-Za-z0-9_]*)=(.*)$`)
 
 // assignmentLeaksValue reports whether node is a NAME=value string (an env
 // array entry, a docker "-e" argument) whose value the env-table rule does not
@@ -194,29 +134,6 @@ func assignmentLeaksValue(node any) bool {
 // or joined ("--env=API_KEY=abc").
 func isEnvironmentFlag(name string) bool {
 	return name == "e" || name == envTableKey
-}
-
-// commandStringLeaksValue reports whether a single command string passes a
-// literal credential, so the string form agrees with the args list form: a flag
-// that names a secret with a separate following token ("--api_key hunter2pass"),
-// and an environment assignment after "-e"/"--env" ("-e API_KEY=hunter2pass").
-// The flag and assignment names are judged by the same predicates as the list
-// rule, so a name spelled with an underscore is not missed.
-func commandStringLeaksValue(value string) bool {
-	tokens := strings.Fields(value)
-	for index, token := range tokens {
-		if flagTokenLeaksValue(token, tokens[index+1:]) {
-			return true
-		}
-	}
-	// A user:password pair carries its colon in the text as written.
-	// gomutants:disable-next-line EXPRESSION_REMOVE,BRANCH_IF reason="only skips work the curl scan would do for nothing"
-	if !strings.Contains(value, ":") {
-		return false
-	}
-	// Read whole, as a quoted password may span lines. Text an apostrophe in
-	// prose swallows into one word is still read as a command of its own.
-	return curlTextLeaks(joinContinuedLines(value), quotedCommandDepth)
 }
 
 // schemelessUserinfo matches a user:password@host pair outside a URL scheme
@@ -248,30 +165,6 @@ func schemelessUserinfoLeaks(value string) bool {
 	// gomutants:disable-next-line EXPRESSION_REMOVE reason="only skips work the pattern would do for nothing; it requires the '@'"
 	return strings.Contains(value, "@") &&
 		schemelessUserinfo.MatchString(schemesWithoutAuthority.ReplaceAllString(value, "$1 "))
-}
-
-// flagTokenLeaksValue reports whether one whitespace-separated command token
-// leaks a credential, given the tokens that follow it: a flag that names a
-// secret, or an environment flag introducing an assignment, whether the value
-// is joined ("--env=NAME=value") or a following token ("--env NAME=value").
-func flagTokenLeaksValue(token string, following []string) bool {
-	if !strings.HasPrefix(token, "-") {
-		return false
-	}
-	name, assigned, joined := strings.Cut(strings.TrimLeft(token, "-"), "=")
-	switch {
-	case flagNamesASecret(name):
-		if joined {
-			return literalCredential(assigned)
-		}
-		return len(following) > 0 && literalCredential(following[0])
-	case isEnvironmentFlag(name):
-		if joined {
-			return assignmentLeaksValue(assigned)
-		}
-		return len(following) > 0 && assignmentLeaksValue(following[0])
-	}
-	return false
 }
 
 // nameValuePairLeaksValue reports whether a mapping is a {name, value} env

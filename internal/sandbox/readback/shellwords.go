@@ -92,6 +92,18 @@ func (b *wordBuilder) word(endsCommand bool) shellWord {
 // own: the body of each $(…) substitution and the comment, which may document
 // one.
 func splitCommandLine(line string) ([]shellWord, []string) {
+	return splitShellCommands(line, false)
+}
+
+// splitBackgroundedCommandLine splits line as splitCommandLine does, except
+// that every unquoted, unescaped '&' outside a redirection ends a command, as a
+// POSIX shell reads one inside a word ("done&curl …").
+func splitBackgroundedCommandLine(line string) []shellWord {
+	words, _ := splitShellCommands(line, true)
+	return words
+}
+
+func splitShellCommands(line string, inWordAmpersandEndsCommand bool) ([]shellWord, []string) {
 	var words []shellWord
 	var embedded []string
 	var builder wordBuilder
@@ -137,7 +149,7 @@ func splitCommandLine(line string) ([]shellWord, []string) {
 			embedded = append(embedded, comment)
 			index += len(comment)
 		case strings.IndexByte(";|`()\n", character) >= 0,
-			character == '&' && (!inWord || strings.HasPrefix(line[index+1:], "&")):
+			character == '&' && (!inWord || inWordAmpersandEndsCommand || strings.HasPrefix(line[index+1:], "&")):
 			endWord(true)
 		default:
 			inWord = true
@@ -316,6 +328,14 @@ func (s *shellScanner) scan(start int) int {
 			index = inner
 		case opener == '(' && (character == '\'' || character == '"'):
 			index = max(index, s.end(index))
+		case opener == '(' && character == '#' && strings.IndexByte(" \t\n;|&(", s.line[index-1]) >= 0:
+			// A comment opening a word runs to the end of its line; a ')' in it
+			// does not close the substitution.
+			newline := strings.IndexByte(s.line[index:], '\n')
+			if newline == -1 {
+				return -1
+			}
+			index += newline
 		case character == '(':
 			nesting++
 		case opener == '(' && character == ')':
