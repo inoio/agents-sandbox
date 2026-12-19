@@ -341,14 +341,11 @@ func (p opencode2Policy) apiKeyDecision(
 		return refuse(ReasonCredentialUnclassified)
 	case !isReference:
 		return Decision{Disposition: StaticCredential, Reason: "", Binding: &CredentialBinding{
-			Provider: keyPath[1], EnvVar: derivedEnvVarName(keyPath[1]), Hosts: []string{host},
+			Provider: keyPath[1], EnvVar: derivedEnvVarName(keyPath[1]), Hosts: []string{host}, Host: host,
 		}}
 	}
 	scopes, declared := ctx.DeclaredEnvVars[name]
-	covering := slices.DeleteFunc(
-		slices.Clone(scopes),
-		func(scope string) bool { return !hostScopeCovers(scope, host) },
-	)
+	covering := coveringScopes(scopes, host)
 	switch {
 	case !declared:
 		return refuse(ReasonDependencyMissing)
@@ -361,7 +358,7 @@ func (p opencode2Policy) apiKeyDecision(
 		return refuse(ReasonCredentialConflict)
 	}
 	return Decision{Disposition: AuthorizedReference, Reason: "", Binding: &CredentialBinding{
-		Provider: keyPath[1], EnvVar: name, Hosts: covering,
+		Provider: keyPath[1], EnvVar: name, Hosts: covering, Host: host,
 	}}
 }
 
@@ -385,6 +382,11 @@ func isEnvVarName(name string) bool {
 		// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="MaxASCII is DEL, which is neither a letter nor a digit"
 		return r != '_' && (r > unicode.MaxASCII || !unicode.IsLetter(r) && !unicode.IsDigit(r))
 	})
+}
+
+// coveringScopes returns the host scopes that cover host.
+func coveringScopes(scopes []string, host string) []string {
+	return slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return !hostScopeCovers(scope, host) })
 }
 
 // hostScopeCovers reports whether a declared host scope covers host: the same

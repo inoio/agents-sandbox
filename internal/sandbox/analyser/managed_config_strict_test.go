@@ -394,7 +394,48 @@ func TestStrictWriteBackRequiresTheSecretAWrittenReferenceNames(t *testing.T) {
 	findings := managedConfigFindings(t, facts)
 
 	require.Len(t, findings, 1)
-	require.Equal(t, []string{"ANTHROPIC_API_KEY"}, findings[0].Writes[0].ManagedConfig().RequiresEnvVars)
+	managed := findings[0].Writes[0].ManagedConfig()
+	require.Equal(t, []string{"ANTHROPIC_API_KEY"}, managed.RequiresEnvVars)
+	require.Equal(t, []readback.CredentialReference{{
+		Path: []string{"provider", "anthropic", "options", "apiKey"}, Provider: "anthropic",
+		EnvVar: "ANTHROPIC_API_KEY", Hosts: []string{"api.anthropic.com"}, Host: "api.anthropic.com",
+		Form: readback.ReferenceEnv,
+	}}, managed.References)
+}
+
+// TestStrictWriteBackWithoutASnippetCarriesEveryReference: without a snippet
+// the whole effect is written, so a reference under an unchanged setting is
+// written too and its binding is checked at commit.
+func TestStrictWriteBackWithoutASnippetCarriesEveryReference(t *testing.T) {
+	const anthropic = `"provider":{"anthropic":{"options":{"apiKey":"{env:ANTHROPIC_API_KEY}"}}}`
+	facts, ui := strictFacts(t, `{"compaction":{"buffer":"1%"},`+anthropic+`}`,
+		`{"compaction":{"buffer":"2%"},`+anthropic+`}`)
+	require.NoError(t, envsecret.WriteSecretSpec(facts.Paths.UserConfigDir(), "ANTHROPIC_API_KEY",
+		envsecret.SecretSpec{Value: "v", Hosts: []string{"api.anthropic.com"}}))
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1, "%v", ui.WarnCalls)
+	references := findings[0].Writes[0].ManagedConfig().References
+	require.Len(t, references, 1)
+	require.Equal(t, "ANTHROPIC_API_KEY", references[0].EnvVar)
+}
+
+// TestStrictWriteBackCarriesOnlyTheReferencesItWrites: a reference under a
+// setting the session left unchanged is not written, so the commit does not
+// check its binding.
+func TestStrictWriteBackCarriesOnlyTheReferencesItWrites(t *testing.T) {
+	const anthropic = `"provider":{"anthropic":{"options":{"apiKey":"{env:ANTHROPIC_API_KEY}"}}}`
+	facts, ui := strictFacts(t, `{"compaction":{"buffer":"1%"},`+anthropic+`}`,
+		`{"compaction":{"buffer":"2%"},`+anthropic+`}`)
+	require.NoError(t, envsecret.WriteSecretSpec(facts.Paths.UserConfigDir(), "ANTHROPIC_API_KEY",
+		envsecret.SecretSpec{Value: "v", Hosts: []string{"api.anthropic.com"}}))
+	writePerSlugConfig(t, facts.Paths, `{}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Len(t, findings, 1, "%v", ui.WarnCalls)
+	require.Empty(t, findings[0].Writes[0].ManagedConfig().References)
 }
 
 // TestStrictWriteBackKeysTheDeclineMemoryByTheWrittenContent pins that a
@@ -739,11 +780,15 @@ func TestWrittenCredentialsKeepsTheLiteralsUnderAChange(t *testing.T) {
 	second := readback.Credential{Path: []string{"provider", "b", "options", "apiKey"}, EnvVar: "B"}
 	credentials := []readback.Credential{first, second}
 
-	require.Equal(t, []readback.Credential{second}, writtenCredentials(credentials, [][]string{{"provider", "b"}}))
+	require.Equal(
+		t,
+		[]readback.Credential{second},
+		writtenItems(credentials, credentialPath, [][]string{{"provider", "b"}}),
+	)
 	require.Equal(t, []readback.Credential{first},
-		writtenCredentials(credentials, [][]string{{"provider", "a", "options", "apiKey"}}))
-	require.Empty(t, writtenCredentials(credentials, [][]string{{"provider", "a", "options", "apiKey", "x"}}))
-	require.Empty(t, writtenCredentials(credentials, [][]string{{"model"}}))
+		writtenItems(credentials, credentialPath, [][]string{{"provider", "a", "options", "apiKey"}}))
+	require.Empty(t, writtenItems(credentials, credentialPath, [][]string{{"provider", "a", "options", "apiKey", "x"}}))
+	require.Empty(t, writtenItems(credentials, credentialPath, [][]string{{"model"}}))
 }
 
 func TestRequiredSecretsNamesEachProposedSecretOnce(t *testing.T) {

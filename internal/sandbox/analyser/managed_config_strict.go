@@ -70,7 +70,8 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy readback.WriteBack
 	var ok bool
 	replaces := ManagedConfigAbsent
 	written := effectAt(result.Effect, changes)
-	credentials := writtenCredentials(result.Credentials, changes)
+	credentials := writtenItems(result.Credentials, credentialPath, changes)
+	references := writtenItems(result.References, referencePath, changes)
 	if layers.snippets {
 		var err error
 		content, replaces, ok, err = f.patchedPerSlugConfig(layers, result.Effect, changes,
@@ -85,7 +86,8 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy readback.WriteBack
 		effect := withoutMemberSettings(result.Effect, others)
 		written = []*configdecode.TransferValue{effect.Root}
 		content, ok = encodedConfig(f, effect)
-		credentials = credentialsOutside(result.Credentials, others)
+		credentials = outsideMembers(result.Credentials, credentialPath, others)
+		references = outsideMembers(result.References, referencePath, others)
 	}
 	if !ok {
 		return nil, nil
@@ -97,6 +99,7 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy readback.WriteBack
 	requires = sortedUnique(append(requires, referencedNames(written)...))
 	finding := newManagedConfigFinding(policy.ManagedFile(), content, requires)
 	finding.Writes[0].ManagedConfig().Replaces = replaces
+	finding.Writes[0].ManagedConfig().References = references
 	// Every strict write-back of the agent shares the summary, so the decline
 	// memory is keyed by the content it writes, which holds only placeholders.
 	contentDigest := sha256.Sum256([]byte(content))
@@ -150,18 +153,27 @@ func (f ManagedConfigFacts) warnUnitRefusals(refusals []readback.UnitRefusal) {
 	}
 }
 
-// writtenCredentials keeps the replaced literals the write carries: a literal
-// under a setting the session left unchanged is not written.
-func writtenCredentials(credentials []readback.Credential, changes [][]string) []readback.Credential {
-	var written []readback.Credential
-	for _, credential := range credentials {
-		if slices.ContainsFunc(changes, func(change []string) bool {
-			return len(change) <= len(credential.Path) && slices.Equal(change, credential.Path[:len(change)])
-		}) {
-			written = append(written, credential)
+// writtenItems keeps the items whose path a change holds: a credential or
+// reference under a setting the session left unchanged is not written.
+func writtenItems[T any](items []T, pathOf func(T) []string, changes [][]string) []T {
+	var kept []T
+	for _, item := range items {
+		if pathWritten(pathOf(item), changes) {
+			kept = append(kept, item)
 		}
 	}
-	return written
+	return kept
+}
+
+func credentialPath(credential readback.Credential) []string { return credential.Path }
+
+func referencePath(reference readback.CredentialReference) []string { return reference.Path }
+
+// pathWritten reports whether a change holds keyPath.
+func pathWritten(keyPath []string, changes [][]string) bool {
+	return slices.ContainsFunc(changes, func(change []string) bool {
+		return len(change) <= len(keyPath) && slices.Equal(change, keyPath[:len(change)])
+	})
 }
 
 // requiredSecrets returns the secrets the replaced literals need, and false
@@ -320,14 +332,14 @@ func cloneTransferValue(value *configdecode.TransferValue) *configdecode.Transfe
 	return &clone
 }
 
-// credentialsOutside keeps the credentials no member holds.
-func credentialsOutside(credentials []readback.Credential, members []memberDocument) []readback.Credential {
-	var kept []readback.Credential
-	for _, credential := range credentials {
+// outsideMembers keeps the credentials or references no other member holds.
+func outsideMembers[T any](items []T, pathOf func(T) []string, members []memberDocument) []T {
+	var kept []T
+	for _, item := range items {
 		if !slices.ContainsFunc(members, func(member memberDocument) bool {
-			return lookupTransferPath(member.document, credential.Path) != nil
+			return lookupTransferPath(member.document, pathOf(item)) != nil
 		}) {
-			kept = append(kept, credential)
+			kept = append(kept, item)
 		}
 	}
 	return kept

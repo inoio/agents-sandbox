@@ -77,14 +77,14 @@ func TestTransferRefusesAnUnresolvableProviderHost(t *testing.T) {
 func TestTransferAcceptsADeclaredReferenceOnlyAtAPIKey(t *testing.T) {
 	t.Parallel()
 	declared := map[string][]string{"X_API_KEY": {"other.example", "api.x.example"}}
-	for _, reference := range []string{"${X_API_KEY}", "{env:X_API_KEY}"} {
+	for reference, form := range map[string]ReferenceForm{"${X_API_KEY}": ReferenceDollar, "{env:X_API_KEY}": ReferenceEnv} {
 		result := seedDeclared(t, `{"provider":{"x":{"options":{"baseURL":"https://api.x.example/v1",`+
 			`"apiKey":"`+reference+`"}}}}`, declared)
 
 		require.Empty(t, result.Refusals, reference)
 		require.Equal(t, []CredentialReference{{
 			Path: []string{"provider", "x", "options", "apiKey"}, Provider: "x", EnvVar: "X_API_KEY",
-			Hosts: []string{"api.x.example"},
+			Hosts: []string{"api.x.example"}, Host: "api.x.example", Form: form,
 		}}, result.References, reference)
 		require.Empty(t, result.Credentials)
 
@@ -250,4 +250,27 @@ func TestCloneTransferDocumentCopiesEveryLevel(t *testing.T) {
 	after, err := configdecode.Encode(parsed)
 	require.NoError(t, err)
 	require.Equal(t, before, after, "the original is untouched")
+}
+
+func TestCredentialReferenceBoundBy(t *testing.T) {
+	t.Parallel()
+	reference := CredentialReference{EnvVar: "X_API_KEY", Host: "api.x.example", Form: ReferenceEnv}
+	dollar := reference
+	dollar.Form = ReferenceDollar
+
+	for name, test := range map[string]struct {
+		reference CredentialReference
+		hosts     map[string][]string
+		literal   map[string]bool
+		want      bool
+	}{
+		"a declaration covering the host":      {reference, map[string][]string{"X_API_KEY": {"api.x.example"}}, nil, true},
+		"a wildcard covering the host":         {reference, map[string][]string{"X_API_KEY": {"*.x.example"}}, nil, true},
+		"no declaration":                       {reference, map[string][]string{}, nil, false},
+		"a declaration scoped to another host": {reference, map[string][]string{"X_API_KEY": {"other.example"}}, nil, false},
+		"a dollar form with the literal":       {dollar, map[string][]string{"X_API_KEY": {"api.x.example"}}, map[string]bool{"X_API_KEY": true}, true},
+		"a dollar form without the literal":    {dollar, map[string][]string{"X_API_KEY": {"api.x.example"}}, nil, false},
+	} {
+		require.Equal(t, test.want, test.reference.BoundBy(test.hosts, test.literal), name)
+	}
 }

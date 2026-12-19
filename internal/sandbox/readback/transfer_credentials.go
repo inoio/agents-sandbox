@@ -55,7 +55,7 @@ func referenceName(value string) (ReferenceForm, string, bool) {
 func bindingOf(decision Decision) CredentialBinding {
 	if decision.Binding == nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="the literal is the zero CredentialBinding"
-		return CredentialBinding{Provider: "", EnvVar: "", Hosts: nil}
+		return CredentialBinding{Provider: "", EnvVar: "", Hosts: nil, Host: ""}
 	}
 	return *decision.Binding
 }
