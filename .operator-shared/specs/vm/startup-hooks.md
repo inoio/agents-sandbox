@@ -1,54 +1,96 @@
 ---
-description: 'The startup-hook contract: hooks run before the Docker engine (when present) and the agent daemon and never on the agent-daemon restart path, a hook may prompt but must never require a terminal, the two-fd interactivity predicate, the streaming-exec requirement for the non-interactive arm, and the no-fallback rule.'
-read_if: 'Changing runStartupHooks / SetUpSandbox hook handling, the HookInteractive seam, hook ordering relative to StartDockerdIfPresent / restartDaemons, or the home-provisioning docs; or diagnosing a startup hook that did not run, a Docker command that failed from a hook, or a prompting hook that failed without a terminal.'
+description: 'The home-hook contract: startup/docker/ready boot phases, per-phase order and target sorting, boot-only execution, blocking hook attach/stream rules, detached runtime-owned hook jobs, and the HookInteractive seam.'
+read_if: 'Changing runHooksInPhase / runBootPipeline / SetUpSandbox hook handling, hook phases or ordering, detached hook launch, the HookInteractive seam, or the home-provisioning docs; or diagnosing a hook that did not run, ordering, a Docker-dependent hook, or a prompting hook that failed without a terminal.'
 ---
 
-# Startup hooks
+# Home hooks
 
-`home:` `hook: startup` entries run once per VM boot, before the agent session
-(`specs/vm/lifecycle.md`). They are declared and provisioned through the home-provisioning path;
-this spec covers only their execution contract.
+`home:` entries with a `hook:` run once per VM boot (`specs/vm/lifecycle.md`). They are declared and
+provisioned through the home-provisioning path; this spec covers their declaration, ordering, and
+execution contract.
 
-## Contract
+## Declaration and ordering
 
-- A hook may prompt (password, MFA) but must never *require* a terminal. It runs through the
-  interactive PTY attach (`sb.AttachWith`) only when the launcher's stdin **and** stdout are both
-  terminals; otherwise it runs through a streaming exec (`sb.ExecStream`) with stdin closed, so a
-  prompting hook reads EOF and fails visibly.
-- Requiring stdout is deliberate. A redirected or piped run (`agents-sandbox | tee run.log`) falls
-  back to the non-interactive path instead of blocking on a prompt the user cannot see; the docs
-  state this pitfall.
-- The non-interactive arm uses `sb.ExecStream`, never the collected `sb.Exec`. The collected
-  response is capped at ~1 MiB, which would misreport a large-output hook as failed.
-- A failed attach is a warning and the remaining hooks still run. There is no automatic fallback
-  from a failed attach to the exec path: re-running a hook whose side effects may already have
-  started is worse than skipping it.
-- The terminal predicate takes no `RunOptions`, so `--yes` does not disable hook interactivity:
-  interactivity is a property of the terminal, not of the launcher's confirmation mode.
-- `--serve-only` runs hooks non-interactively regardless of the terminal. Its stdin is owned by the
-  stop watcher (`serveOnlyContext`), so a hook prompt could not reach a reader; `SetUpSandbox`
-  suppresses interactivity for it with an explicit guard, not by changing the predicate.
-- Ctrl-C during an interactive hook (SIGINT/SIGTERM) cancels the attach, restores the terminal, skips
-  the remaining hooks and ends the run with `ExitError{Code: 130}` (128+SIGINT, the shell's
-  convention for a signal-ended process), so the cancelled hook does not let this run proceed into
-  the agent. Because hooks run only when the VM boots and the VM keeps running, a re-run attaches to
-  the booted VM and skips the hooks; stop the VM (`agents-sandbox stop`) to run them again. A plain
-  non-interactive run installs no handler and dies on the signal (a wrapping shell reports 130 too).
-- Hooks run only when the VM boots (created, recreated, or booted from stopped/crashed), never on
-  attach to an already-running VM.
-- Hooks run before `detached.StartDockerdIfPresent` and the agent daemon start, so a hook can assume
-  neither is running and cannot reach the Docker socket; `StartDockerdIfPresent` no-ops when the
-  image has no dockerd, so Docker is conditional. A Docker-dependent hook must daemonize into a new
-  session and poll the engine there; polling inline would deadlock the boot, because the engine
-  starts only after every hook returns.
-- Hooks do not run on the config-restart path: `restartDaemons` restarts only the agent daemon
-  (`detached.EnsureDaemon(force=true)`) on a VM that was already running when the reconfiguration
-  decision was read, and never re-runs hooks; it never touches dockerd. A VM this run booted is not
-  on that path — its startup hooks, `dockerd`, and a fresh daemon start run as on any boot.
+- `hook` is `startup`, `docker`, or `ready`; any other non-empty value is a parse error.
+- `detached` (bool, default false) and `order` (integer, default 0; whole JSON numbers accepted)
+  are valid only with `hook`; otherwise parsing fails. Invalid types fail parsing too.
+- Effective sort key in `homeconfig.BuildHooks`: `(phase rank startup < docker < ready, order,
+  resolved VM target path)`. Ties use the target path, so manifests without `order` keep their
+  existing target-path order; `order` never crosses phases. A constructed `HookSpec` with an empty
+  `Phase` is treated as `startup`.
+- The project-trust home-manifest projection includes `detached` and `order` only when set, so an
+  existing approval stays valid and enabling either changes the projection.
+
+## Boot placement
+
+`vm.SetUpSandbox` calls `runBootPipeline` after provisioning, provenance, and the restart guard:
+
+1. `startup` hooks run before `detached.StartDockerdIfPresent`.
+2. `detached.StartDockerdIfPresent` returns whether the image contains `dockerd` plus any startup
+   error. A startup error aborts setup as `docker startup: …`; no `docker` or `ready` hook runs.
+   If the image has no `dockerd` (false, nil), the `docker` phase still runs, with each
+   `docker`-phase hook warned first: `docker hook <target>: the runner image has no Docker engine;
+   running it anyway`.
+3. `docker` hooks run after the engine is healthy and before `detached.EnsureDaemon`.
+4. `detached.EnsureDaemon` starts or checks the agent daemon (no-op for daemonless agents); its
+   failure aborts setup before any `ready` hook.
+5. `ready` hooks run after the daemon is healthy (or the daemonless no-op) and before
+   `ResolveTarget` and attach.
+
+All phases, including detached hooks, are gated on `boot.Booted()`: connecting to an already-running
+VM runs none. The config-restart path (`restart && !boot.Booted()`) returns before the pipeline and
+calls `restartDaemons`, which restarts only the agent daemon and never reruns hooks or touches
+dockerd. A VM this run booted is not on that path; it runs the boot pipeline even when a restart was
+planned.
+
+## Blocking hooks
+
+- A blocking hook (default, `detached` false) runs through interactive PTY attach (`sb.AttachWith`)
+  only when the launcher's stdin and stdout are both terminals and `--serve-only` is off; otherwise
+  it runs through `sb.ExecStream` with stdin closed, so a prompting hook reads EOF and fails
+  visibly. Requiring stdout keeps `agents-sandbox | tee log` non-interactive rather than blocking on
+  an unseen prompt. `--yes` does not change interactivity.
+- The non-interactive arm uses `sb.ExecStream`, never collected `sb.Exec`. The collected response is
+  capped at ~1 MiB, which would misreport a large-output hook as failed. Output goes verbatim to the
+  session streams; the retained stderr tail caps the failure warning at the last 8 KiB.
+- A hook runs with `HOME` set (`/home/dev` as `dev`, `/root` as root), executes its target directly
+  when it has a shebang, and falls back to `/bin/sh <target>` otherwise.
+- A failed attach, launch, stream, or non-zero exit warns and later hooks still run. There is no
+  automatic fallback from a failed attach to the exec path: re-running a hook whose side effects may
+  have already started is worse than skipping it.
+- Log and warning text names the phase: `running <phase> hook <target> (as <user>, via <command>)`,
+  `<phase> hook <target> failed: …`, and `<phase> hook <target> interrupted`; `startup` retains the
+  existing wording.
+- Ctrl-C/SIGINT or SIGTERM during an interactive blocking hook cancels the attach, restores the
+  terminal, resets guest-TUI emulator modes on abnormal end, warns, and returns true from the phase
+  runner; `SetUpSandbox` returns `ExitError{Code: 130}` (128+SIGINT), skipping the rest of that
+  phase, later phases, daemon start, and attach. A non-interactive run installs no handler and dies
+  on the signal (a wrapping shell reports 130 too). A plain cancelled run context is not reported as
+  a user interrupt.
+
+## Detached hooks
+
+- A detached hook launches in its declared phase through `sb.ExecDetached`, with the same command
+  shape, user (`dev`, or root with `root: true`), and `HOME` as a blocking hook. `JobSpec.StdinNull`
+  is true: `msb.jobExecOptions` appends `WithExecStdinNull()` after the exec options, overriding the
+  SDK retained-stdin-pipe default and any `StdinPipe` request, so the job cannot wait on input.
+- Detached hooks never attach a terminal and never use `sb.ExecStream`, regardless of the
+  interactivity setting. They never wait for readiness, inspect the job, restart it, or kill it; a
+  detached hook therefore has no readiness ordering behind it.
+- The launcher logs `starting detached <phase> hook <target> (as <user>, via <command>)`, closes the
+  returned job handle after a successful launch, and returns. A launch error warns `detached <phase>
+  hook <target> failed: <err>` and later hooks and phases continue. A close error is verbose
+  (`closing detached <phase> hook <target> handle failed: <err>`) and non-fatal.
+- The runtime owns the process: it survives setup, is inspectable, log-readable, and killable
+  through the jobs ABI by later clients (the user-facing surface is the `jobs` follow-up), dies with
+  the VM, and is launched again on the next boot. No job ID is persisted and no new job label is
+  added. The script stays in the foreground and should `exec` its process instead of daemonizing.
+- Idle behavior is unchanged from `specs/vm/detached-jobs.md`: a quiet job does not suppress
+  idle-stop; job output resets the idle timer.
 
 ## Seam
 
-`options.Seams.HookInteractive func() bool` injects the predicate; nil uses the production default
-(`hookInteractiveDefault`, stdin and stdout both terminals). `SetUpSandbox` resolves it once per
-boot and threads the resulting bool, so `runStartupHooks` stays pure over a bool; a test that
-exercises the hooks injects the seam rather than depending on the ambient TTY.
+`options.Seams.HookInteractive func() bool` injects the interactivity predicate for blocking hooks;
+detached hooks ignore it. Nil uses `hookInteractiveDefault` (stdin and stdout both terminals).
+`SetUpSandbox` resolves it once on a booted VM and threads the resulting bool through
+`runHooksInPhase`; tests inject the seam rather than depending on the ambient terminal.

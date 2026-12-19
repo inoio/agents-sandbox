@@ -279,7 +279,8 @@ still reaches the host run:
   other spelling reports every input as removed and new and never reaches a stable approval.
 - The `home:` entries are projected as home provisioning parses them, case-sensitive (`homeconfig`), in
   addition to the lowercased launcher config keys: a case-only edit (`Root:` → `root:`) that changes what
-  runs changes the projection.
+  runs changes the projection. `detached` and `order` are rendered only when set, so existing approvals stay
+  valid while enabling either changes the projection.
 - An input whose effect is empty is no input: a file with nothing to contribute to a role (a config file
   without `home:` keys, an empty env or secret file) adds no input for that role, so a first-run change list
   and the flat path warnings name each file once per role it actually plays (F5). A recorded approval is
