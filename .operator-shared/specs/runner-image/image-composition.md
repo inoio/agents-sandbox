@@ -158,17 +158,19 @@ Resulting cache behaviour:
   restores the full composed `PATH` rather than only the tool binaries, with precedence governed by image `PATH` order. See
   [login-shell-path.md](login-shell-path.md).
 - The build context is the rendered Dockerfile plus a set of **build-context files** (`buildContextFiles()`), each
-  installed by an invariant `COPY` in the final stage. The list is the single source of truth for both the context tar
-  and `computeDockerfileID`, which hashes every file's name, mode, and content alongside the rendered Dockerfile and the
-  agent version — so adding a file both ships it and invalidates an existing image. The files are
-  `/etc/profile.d/agents-sandbox-path.sh` (mode 644), **`/usr/local/bin/msb-trust`** (mode 755: the executable bit
-  travels in the context entry rather than a `chmod` `RUN`), and its license at
+  consumed by an invariant `COPY` in the stage that installs it: the final stage copies the runner-installed assets,
+  while the `agents-sandbox-guest` stage copies the embedded `guestcmd/*.go` sources. The list is the single source of
+  truth for both the context tar and `computeDockerfileID`, which hashes every file's name, mode, and content alongside
+  the rendered Dockerfile and the agent version — so adding a file both ships it and invalidates an existing image. The
+  final-stage files are `/etc/profile.d/agents-sandbox-path.sh` (mode 644), **`/usr/local/bin/msb-trust`** (mode 755:
+  the executable bit travels in the context entry rather than a `chmod` `RUN`), and its license at
   **`/usr/share/licenses/msb-trust/LICENSE`** (mode 644), which Apache-2.0 section 4(a) requires to travel with the
-  vendored helper (see [ca-trust-helper.md](ca-trust-helper.md)), the in-VM **`/usr/local/bin/xdg-open`** opener shim
-  (mode 755, from `hostOpenerShimAsset`/`hostOpenerShimScript()`), installed by `hostOpenerBlock()` with the
+  vendored helper (see [ca-trust-helper.md](ca-trust-helper.md)), and the in-VM **`/usr/local/bin/xdg-open`** opener
+  shim (mode 755, from `hostOpenerShimAsset`/`hostOpenerShimScript()`), installed by `hostOpenerBlock()` with the
   `x-www-browser`/`sensible-browser` aliases and `BROWSER=xdg-open` set (#273; see
-  [agent-link-opening.md](../../guides/agent-link-opening.md)), and the embedded **`guestcmd/*.go`** production sources
-  (mode 644) for the `agents-sandbox-guest` stage.
+  [agent-link-opening.md](../../guides/agent-link-opening.md)). The embedded **`guestcmd/*.go`** production sources
+  (mode 644) are copied into the `agents-sandbox-guest` stage (`COPY guestcmd /src/guestcmd`), not the final runner
+  stage.
 - `ImageSpec.InstallCommand` is responsible for landing the agent in that prefix: npm agents (pi) use
   `npm install -g --prefix /opt/agents-sandbox <pkg>@$VERSION`; every other agent copies the binary produced by its
   upstream installer to `/opt/agents-sandbox/bin` (opencode2 copies the native installer's binary to
@@ -187,9 +189,10 @@ The helper is the single guest-side HTTP surface for the launcher. It is one mul
 `/opt/agents-sandbox/bin/agents-sandbox-guest` (mode `0755`, root-owned, no setuid/capabilities), invoked as
 `agents-sandbox-guest <verb> [flags] [arguments...]` by absolute path through `msb.Exec`/`msb.ExecStream`, never through a
 shell or `PATH`. It never invokes `sh`, expands globs or variables, or resolves another executable by `PATH`; request
-bodies arrive on stdin. It runs as the invoking user (`dev` normally; root only for verbs that require it). Missing/unknown
-verbs and bad flags exit `2` with usage on stderr. Stdout carries only the verb's response bytes/output; stderr carries
-only a short diagnostic (no verbose logging or request/response dumps).
+bodies arrive on stdin. It runs as the invoking user (`dev` normally; root only for verbs that require it). Missing or
+unknown verbs exit `2` with the usage line on stderr; bad flags and malformed requests exit `2` with a flag error or
+`invalid request` on stderr (no usage line). Stdout carries only the verb's response bytes/output; stderr carries only a
+short diagnostic (no verbose logging or request/response dumps).
 
 **Source boundary.** The helper is a standalone stdlib-only `package main` under
 `internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch, `http.go`, `sse.go`); a boundary test fails
@@ -324,7 +327,7 @@ must provide git 2.48 or later itself for that layout.
   base reports the classified base-image error with its troubleshooting link, not a misleading post-pull inspect
   failure (#425).
 - `BuildOptions.Force`, `NoCache`, and the `dockerfile-id` skip-build contract are unchanged.
-- The body still runs without node/agent/docker available (they are `COPY`ed after it), preserving prior ordering.
+- The body still runs without node/agent/docker/guest available (they are `COPY`ed after it), preserving prior ordering.
 - The project Dockerfile is scanned for stage headers by a dependency-free walker aligned with BuildKit's
   `frontend/dockerfile/parser`: instruction keywords match case-insensitively (`FROMAGE` is not `FROM`), a line's
   trailing whitespace is trimmed (CRLF is handled), and blank lines, comments, continuation lines (honoring a

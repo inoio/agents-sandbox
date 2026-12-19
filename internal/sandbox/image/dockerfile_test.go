@@ -1363,8 +1363,9 @@ func TestRenderDockerfileCodexNodeFree(t *testing.T) {
 }
 
 // TestRenderDockerfileToolStagesBuildOnToolbase is the red test for #143: the
-// node/agent/docker stages must build on the tool-owned agents-sandbox-toolbase,
-// never on the user's custom base, so a custom base needs neither curl nor tar.
+// node, agent, docker, buildx, compose, and guest stages must build on the
+// tool-owned agents-sandbox-toolbase, never on the user's custom base, so a
+// custom base needs neither curl nor tar.
 func TestRenderDockerfileToolStagesBuildOnToolbase(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	project := []byte("FROM ubuntu:24.04\n")
@@ -1653,8 +1654,8 @@ func TestRenderDockerfileComposeStageOptional(t *testing.T) {
 
 // TestRenderDockerfilePluginStageOrder pins the tool-stage order: the plugin
 // stages follow the docker stage on the shared tool base and precede the base
-// and runner stages, keeping node, agent, docker, buildx, and compose caches
-// independent.
+// and runner stages, keeping node, agent, docker, buildx, compose, and guest
+// caches independent.
 func TestRenderDockerfilePluginStageOrder(t *testing.T) {
 	a, _ := agent.Lookup("opencode2")
 	s := mustRender(t, a, nil, options.DockerSetting{Compose: true, ComposeExplicit: true})

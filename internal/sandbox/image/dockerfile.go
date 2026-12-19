@@ -31,8 +31,9 @@ const (
 
 // distroBaseRef is the distro image the managed base builds on, rendered into
 // both the embedded managed-base tools block (data/Dockerfile) and the tool base
-// the node/agent/docker stages build on. It is registry-qualified so a build
-// never depends on the engine's short-name resolution configuration.
+// the node, agent, docker, buildx, compose, and guest stages build on. It is
+// registry-qualified so a build never depends on the engine's short-name
+// resolution configuration.
 const distroBaseRef = "docker.io/library/debian:trixie-slim"
 
 // Fixed, reserved stage aliases the renderer emits. They are deterministic

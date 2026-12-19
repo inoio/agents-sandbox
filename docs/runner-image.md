@@ -12,15 +12,15 @@ agents-sandbox builds a Docker image for each sandbox. The image contains the se
 CLI tools.
 Projects can extend the image with their own tooling.
 
-The image is built to rebuild fast and stay lean. Its tools — the base CLI tools, Node, the selected agent, and, when
-enabled, the Docker engine, its buildx plugin, and the optional Compose plugin — live in separate build stages whose
-layers are reused unchanged, so editing your project's Dockerfile body does not re-run the tool installs, and the same
-tool layers are shared across every project on the machine. Node
+The image is built to rebuild fast and stay lean. Its tools — the base CLI tools, Node, the selected agent, the static
+guest helper, and, when enabled, the Docker engine, its buildx plugin, and the optional Compose plugin — live in
+separate build stages whose layers are reused unchanged, so editing your project's Dockerfile body does not re-run the
+tool installs, and the same tool layers are shared across every project on the machine. Node
 is present only for the agent that needs it, and the image build's downloads need no `curl` or `tar` from your base — they
 run on the tool base. The tool stages also trust the CA a TLS-intercepting environment publishes (the sandbox's
 interception CA, or the host CA bundle a sandbox ships) plus any files listed in `build-ca-certificates`, so the agent
-and Node downloads succeed without adding the CA to your project Dockerfile, as do the Docker, buildx, and Compose
-downloads; that trust and its CA-only environment
+and Node downloads succeed without adding the CA to your project Dockerfile, as do the Docker, buildx, Compose, and
+guest-helper Go downloads; that trust and its CA-only environment
 never reach the final image. The bundle is one of the synthetic build context's files, so a project body that broadly
 copies the context (`COPY . …`) copies the public certificate too, without installing or trusting it. A project
 Dockerfile body that fetches over HTTPS still needs the CA — see
@@ -94,8 +94,9 @@ Each tool stage pins its version as an `ARG` default in the rendered Dockerfile 
 `<AGENT>_VERSION`, `DOCKER_VERSION`, `BUILDX_VERSION`, `COMPOSE_VERSION`, `GUEST_HELPER_GO_VERSION`). The version is
 therefore part of the build
 content, so bumping it changes the build identity and invalidates that stage's install layer — the agent layer re-runs
-on an agent upgrade while the node and Docker layers stay cached, and a Docker version bump, a buildx bump, and a
-Compose toggle each invalidate only their own stage — regardless of how the builder tracks version build arguments.
+on an agent upgrade while the node and Docker layers stay cached, and a Docker version bump, a buildx bump, a Compose
+toggle, and a guest-helper Go version bump each invalidate only their own stage — regardless of how the builder tracks
+version build arguments.
 
 With `--log-level verbose`, the launcher reports why a build happens on every rebuild path. Before building, each image
 also records its individual inputs as `org.agents-sandbox.identity.*` labels (project Dockerfile hash, agent version,
