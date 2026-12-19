@@ -81,15 +81,15 @@ func (b *wordBuilder) word(endsCommand bool) shellWord {
 // does: whitespace outside quotes separates words; single quotes keep their
 // content literal; double quotes keep it, with a backslash escaping '"', '\',
 // '$' and '`'; a backslash outside quotes escapes the next character; a
-// newline, ';', '|', '&&', a lone '&', '`', '(' and ')' outside quotes end a
-// command; and a '#' opening a word starts a comment to the end of its line. A
-// '&' inside a word is data, as in a URL query, and a $(…) substitution is part
-// of its word, as the shell passes its output. A '$' marks literal unless an
+// newline, ';', '|', '&&', a lone '&', an unclosed '`', '(' and ')' outside
+// quotes end a command; and a '#' opening a word starts a comment to the end of
+// its line. A '&' inside a word is data, as in a URL query, and a $(…) or `…`
+// substitution is part of its word, as the shell passes its output. A '$' marks literal unless an
 // expansion follows it. A quote with no closing partner is an ordinary
 // character, so an apostrophe in prose ("Don't") does not swallow the rest.
 //
 // The second result is the text inside that may hold a command of its
-// own: the body of each $(…) substitution and the comment, which may document
+// own: the body of each $(…) or `…` substitution and the comment, which may document
 // one.
 func splitCommandLine(line string) ([]shellWord, []string) {
 	return splitShellCommands(line, false)
@@ -120,6 +120,12 @@ func splitShellCommands(line string, inWordAmpersandEndsCommand bool) ([]shellWo
 	for index := 0; index < len(line); index++ {
 		character := line[index]
 		switch {
+		case character == '`' && closingBacktick(line, index) != -1:
+			inWord = true
+			closing := closingBacktick(line, index)
+			builder.add(line[index:closing+1], false)
+			embedded = append(embedded, line[index+1:closing])
+			index = closing
 		case strings.HasPrefix(line[index:], "$(") && scanner.end(index+1) != -1:
 			inWord = true
 			closing := scanner.end(index + 1)
@@ -328,7 +334,7 @@ func (s *shellScanner) scan(start int) int {
 			index = inner
 		case opener == '(' && (character == '\'' || character == '"'):
 			index = max(index, s.end(index))
-		case opener == '(' && character == '#' && strings.IndexByte(" \t\n;|&(", s.line[index-1]) >= 0:
+		case opener == '(' && character == '#' && opensWord(s.line, index):
 			// A comment opening a word runs to the end of its line; a ')' in it
 			// does not close the substitution.
 			newline := strings.IndexByte(s.line[index:], '\n')
@@ -343,6 +349,32 @@ func (s *shellScanner) scan(start int) int {
 				return index
 			}
 			nesting--
+		}
+	}
+	return -1
+}
+
+// opensWord reports whether line[index] starts a word: the byte before it is
+// a blank or an operator that no backslash escapes.
+func opensWord(line string, index int) bool {
+	operator := index - 1
+	if strings.IndexByte(" \t\n;|&(", line[operator]) == -1 {
+		return false
+	}
+	unescaped := strings.TrimRight(line[:operator], "\\")
+	backslashes := line[len(unescaped):operator]
+	return len(backslashes)%2 == 0
+}
+
+// closingBacktick returns the index of the backtick closing the `…`
+// substitution that opens at line[start], skipping escaped characters, or -1.
+func closingBacktick(line string, start int) int {
+	for index := start + 1; index < len(line); index++ {
+		switch line[index] {
+		case '\\':
+			index++
+		case '`':
+			return index
 		}
 	}
 	return -1

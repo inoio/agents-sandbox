@@ -242,6 +242,8 @@ func TestCommandStringLeaksValue(t *testing.T) {
 		"in-word '&' then redirects":   {"echo done&curl 2>&1 -u alice:hunter2 https://api.example.com", true},
 		"in-word '&' then &> redirect": {"echo done&curl &>/dev/null -u alice:hunter2 https://api.example.com", true},
 		"in-word '&' then <& redirect": {"echo done&curl <&0 -u alice:hunter2 https://api.example.com", true},
+		"backtick before the password": {"curl -u `whoami`:hunter2 https://api.example.com", true},
+		"escaped '|' before a '#'":     {"curl -u $(printf alice\\|#):hunter2 https://api.example.com", true},
 		"comment ')' in a substitution": {
 			"curl -u $(printf alice # ignored )\n):hunter2 https://api.example.com",
 			true,
