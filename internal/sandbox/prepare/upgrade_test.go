@@ -2417,10 +2417,47 @@ func runBackgroundUpgradeLoadFailureCase(t *testing.T) {
 
 func TestReleaseOfferedVersionWarnsOnFailure(t *testing.T) {
 	withFailingStateDir(t)
-	ui := &termiotest.Mock{}
-	releaseOfferedVersion(state.Key{Slug: "proj", Agent: "opencode2"}, "2.0.0", ui)
-	if !strings.Contains(strings.Join(ui.WarnCalls, " "), "could not release offered upgrade version") {
-		t.Errorf("WarnCalls = %v, want a release failure warning", ui.WarnCalls)
+	reporter := &termiotest.Mock{}
+	var logger termio.Reporter = reporter
+	releaseOfferedVersion(state.Key{Slug: "proj", Agent: "opencode2"}, "2.0.0", logger)
+	if !strings.Contains(strings.Join(reporter.WarnCalls, " "), "could not release offered upgrade version") {
+		t.Errorf("reporter WarnCalls = %v, want a release failure warning", reporter.WarnCalls)
+	}
+}
+
+func TestBackgroundUpgradeFailureReleaseWarningUsesTaskReporter(t *testing.T) {
+	installUpgradeBackgroundFixture(t)
+	var tasks *[]registeredBackgroundTask
+	opts := options.RunOptions{
+		Agent:               "opencode2",
+		RegisterMaintenance: captureBackgroundTasks(&tasks),
+	}
+	prepareUI := &termiotest.Mock{IsInteractiveResult: true}
+	prepareUI.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "Rebuild the runner image with") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "b", nil
+	}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, prepareUI)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if len(*tasks) != 1 {
+		t.Fatalf("registered tasks = %d, want 1", len(*tasks))
+	}
+	warningsBeforeTask := slices.Clone(prepareUI.WarnCalls)
+	withFailingStateDir(t)
+	taskReporter := &termiotest.Mock{}
+	if err := (*tasks)[0].run(context.Background(), taskReporter); err == nil {
+		t.Fatal("background task succeeded with an unwritable state dir, want an error")
+	}
+	if !strings.Contains(strings.Join(taskReporter.WarnCalls, " "), "could not release offered upgrade version") {
+		t.Errorf("task reporter WarnCalls = %v, want the release failure warning", taskReporter.WarnCalls)
+	}
+	if !slices.Equal(prepareUI.WarnCalls, warningsBeforeTask) {
+		t.Errorf("prepare UI WarnCalls = %v, want unchanged %v", prepareUI.WarnCalls, warningsBeforeTask)
 	}
 }
 

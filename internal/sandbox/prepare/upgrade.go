@@ -259,15 +259,22 @@ func reconcileStaleBackgroundUpgradeMarker(k state.Key, skipVM bool, ui termio.L
 	}
 }
 
+// warningLogger is the narrow warning surface releaseOfferedVersion writes
+// through: the prepare-stage Logger for stale-marker reconciliation, or a
+// background task's Reporter so its warning is replayable after attach.
+type warningLogger interface {
+	Warnf(format string, args ...any)
+}
+
 // releaseOfferedVersion removes a release from the project's offered set so a
 // failed or cancelled background upgrade is offered again. It never depends on
 // the caller's context, which may already be cancelled.
-func releaseOfferedVersion(k state.Key, version string, ui termio.Logger) {
+func releaseOfferedVersion(k state.Key, version string, logger warningLogger) {
 	if version == "" {
 		return
 	}
 	if err := state.RemoveOfferedVersion(k, version); err != nil {
-		ui.Warnf("could not release offered upgrade version %s: %v (continuing)", version, err)
+		logger.Warnf("could not release offered upgrade version %s: %v (continuing)", version, err)
 	}
 }
 

@@ -487,20 +487,28 @@ func TestRegisterBackgroundBuildInvokesFailureCallback(t *testing.T) {
 		},
 	}
 	callbackCalled := false
+	var callbackReporter termio.Reporter
 	ok := registerBackgroundBuild(
 		opts,
 		docker.Get(),
 		&msbtest.MockMsbClient{},
 		image.BackgroundJob{Key: state.Key{Slug: "widget-abc", Agent: "opencode2"}},
-		func(context.Context) { callbackCalled = true },
+		func(_ context.Context, reporter termio.Reporter) {
+			callbackCalled = true
+			callbackReporter = reporter
+		},
 	)
 	if !ok || runner == nil {
 		t.Fatalf("registerBackgroundBuild = (%v, runner present %v), want registered runner", ok, runner != nil)
 	}
-	if err := runner(context.Background(), &termiotest.Mock{}); err == nil {
+	taskReporter := &termiotest.Mock{}
+	if err := runner(context.Background(), taskReporter); err == nil {
 		t.Fatal("background runner succeeded, want build failure")
 	}
 	if !callbackCalled {
 		t.Error("onBuildFailure was not invoked when outcome.Built was false")
+	}
+	if callbackReporter != taskReporter {
+		t.Error("onBuildFailure did not receive the task's reporter")
 	}
 }

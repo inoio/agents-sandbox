@@ -207,13 +207,14 @@ func rememberImageRebuildAnswer(
 // registerBackgroundBuild registers the deferred image rebuild as an outliving
 // maintenance task named "image rebuild". It returns false when no registrar or
 // background image store is available, so callers materialize now instead. The
-// wrapper invokes onBuildFailure when the job produced no built image.
+// wrapper invokes onBuildFailure with the task's reporter when the job produced
+// no built image, so a callback warning is recorded and replayed after attach.
 func registerBackgroundBuild(
 	opts options.RunOptions,
 	dclient docker.Client,
 	mclient msb.ImageStore,
 	job image.BackgroundJob,
-	onBuildFailure func(context.Context),
+	onBuildFailure func(context.Context, termio.Reporter),
 ) bool {
 	if opts.RegisterMaintenance == nil || dclient == nil || mclient == nil {
 		return false
@@ -221,7 +222,7 @@ func registerBackgroundBuild(
 	opts.RegisterMaintenance("image rebuild", func(ctx context.Context, reporter termio.Reporter) error {
 		outcome, err := image.MaterializeBackground(ctx, dclient, mclient, job, reporter)
 		if !outcome.Built && onBuildFailure != nil {
-			onBuildFailure(ctx)
+			onBuildFailure(ctx, reporter)
 		}
 		return err
 	})

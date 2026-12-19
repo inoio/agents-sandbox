@@ -987,9 +987,15 @@ func resolveBackgroundUpgradeDisposition(
 			Trigger:      backgroundTriggerUpgrade,
 			AgentVersion: version.backgroundVersion,
 		}
-		if registerBackgroundBuild(assessment.opts, dclient, home.client, job, func(context.Context) {
-			releaseOfferedVersion(session.key, version.backgroundVersion, ui)
-		}) {
+		if registerBackgroundBuild(
+			assessment.opts,
+			dclient,
+			home.client,
+			job,
+			func(_ context.Context, reporter termio.Reporter) {
+				releaseOfferedVersion(session.key, version.backgroundVersion, reporter)
+			},
+		) {
 			decision.Disposition = imageDispositionBackground
 			ui.Verbosef("runner image '%s' upgrade deferred to background", upgradePlan.Tag)
 			return nil
