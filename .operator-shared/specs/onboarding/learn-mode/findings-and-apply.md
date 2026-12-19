@@ -313,7 +313,8 @@ the finding is refused. It still scopes a secret no user scope declares yet to t
   source then, following the value's rule: a declaration at the source is authoritative, its absent placeholder included,
   and only a source that declares nothing falls through to the scopes. The binding decision uses that resolved
   placeholder too, so the binding judged and the note shown are the ones that would be written, and a placeholder changed
-  while the prompt was open is never written stale. A project-scope write takes no per-slug lock: the trust approvals
+  while the prompt was open is never written stale; one no declaration supplies any more leaves the env-var default. A
+  project-scope write takes no per-slug lock: the trust approvals
   gate it, and holding the two lock kinds in an unbounded order would risk a deadlock.
 - A **report-only** finding (a write that carries only text) makes no machine change: the applier asks nothing and
   records no decline, and every caller that applies findings (the after-run summary and the `config learn` replay)
