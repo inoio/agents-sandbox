@@ -140,7 +140,9 @@ rather than substituting elsewhere.
   is refused like its quoted form;
 - a **secret-shaped value** under any key, in the decoded document or anywhere in the raw text (a comment is copied
   verbatim): a credential header with a literal token (`authorization:`, `x-api-key:`, `x-auth-token:`, `Bearer …`,
-  `Basic …` with a digit or padding), a URL with userinfo, a credential in a query string or a `password=` connection
+  `Basic …` with a digit or padding), a URL with userinfo (also `user:pass@host` without a scheme, except
+  `mailto:`-style URIs), a literal `user:pass` passed to curl's `-u`/`--user`/`-U`/`--proxy-user` (only after
+  curl in the same command: docker's `-u 1000:1000` is a uid and gid), a credential in a query string or a `password=` connection
   string, a credential command-line flag (any flag whose name names a secret, also as separate list elements
   `["--access-token", "…"]` or `["--access-token", 84736251]` — a bare flag value is a literal, so a native number is
   one too, with no token-count exemption; a flag naming where a secret lives, `--token-file`/`--password-stdin`, is not
