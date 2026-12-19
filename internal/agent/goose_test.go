@@ -205,7 +205,4 @@ func TestGooseHasNoDaemonOrWorktree(t *testing.T) {
 	if _, ok := agent.AsEventStreamProvider(a); ok {
 		t.Error("goose must not implement EventStreamProvider")
 	}
-	if _, ok := agent.AsGuestToolRequirer(a); ok {
-		t.Error("goose must not implement GuestToolRequirer (no daemon tools)")
-	}
 }

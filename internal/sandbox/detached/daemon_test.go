@@ -3,12 +3,15 @@ package detached
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -21,27 +24,28 @@ import (
 func TestDaemonHealthSeamResolution(t *testing.T) {
 	orig := daemonHealthFunc
 	t.Cleanup(func() { daemonHealthFunc = orig })
-	daemonHealthFunc = func(context.Context, msb.Sandbox, string) (string, int, error) {
+	daemonHealthFunc = func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
 		return "default", 1, nil
 	}
+	probeRequest := guest.HTTPRequest{Method: "GET", URL: "http://127.0.0.1:4096/api/info"}
 	if out, code, _ := daemonHealth(
 		options.Seams{},
 	)(
 		context.Background(),
 		nil,
-		"probe",
+		probeRequest,
 	); out != "default" ||
 		code != 1 {
 		t.Errorf("nil seam probe = (%q, %d), want the production default (default, 1)", out, code)
 	}
 
-	seam := func(context.Context, msb.Sandbox, string) (string, int, error) { return "seam", 2, nil }
+	seam := func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) { return "seam", 2, nil }
 	if out, code, _ := daemonHealth(
 		options.Seams{DaemonHealth: seam},
 	)(
 		context.Background(),
 		nil,
-		"probe",
+		probeRequest,
 	); out != "seam" ||
 		code != 2 {
 		t.Errorf("set seam probe = (%q, %d), want (seam, 2)", out, code)
@@ -56,16 +60,18 @@ func TestEnsureDaemonContextCancelled(t *testing.T) {
 
 	provider := opencodeProvider(t)
 	healthChecks := 0
-	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, command string) (string, int, error) {
-		if command == provider.DaemonHealthCmd() {
-			healthChecks++
-			if healthChecks == 3 {
-				cancel()
+	seams := options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+			if reflect.DeepEqual(req, provider.DaemonHealthRequest()) {
+				healthChecks++
+				if healthChecks == 3 {
+					cancel()
+				}
+				return "", 1, nil
 			}
-			return "", 1, nil
-		}
-		return "", 0, nil
-	}}
+			return "", 0, nil
+		},
+	}
 
 	origPoll := daemonPollInterval
 	t.Cleanup(func() { daemonPollInterval = origPoll })
@@ -318,7 +324,7 @@ func TestEnsureDaemonFailsAfterTimeout(t *testing.T) {
 	daemonPollInterval = time.Millisecond
 
 	// A health func that is always unhealthy forces the timeout path.
-	seams := options.Seams{DaemonHealth: func(context.Context, msb.Sandbox, string) (string, int, error) {
+	seams := options.Seams{DaemonHealth: func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
 		return "", 1, nil
 	}}
 
@@ -347,7 +353,7 @@ func TestEnsureDaemonFailsAfterTimeout(t *testing.T) {
 func TestEnsureDaemonUsesReadyTimeoutOverride(t *testing.T) {
 	testUI := termiotest.NewTestMock(t)
 	fastDaemonPoll(t)
-	seams := options.Seams{DaemonHealth: func(context.Context, msb.Sandbox, string) (string, int, error) {
+	seams := options.Seams{DaemonHealth: func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
 		return "", 1, nil
 	}}
 
@@ -366,12 +372,14 @@ func TestEnsureDaemonUsesReadyTimeoutOverride(t *testing.T) {
 func TestEnsureDaemonPollingReportsProbeDetail(t *testing.T) {
 	testUI := termiotest.NewTestMock(t)
 	provider := opencodeProvider(t)
-	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, command string) (string, int, error) {
-		if command == provider.DaemonHealthCmd() {
-			return "", 22, nil // non-zero probe exit, e.g. connection refused (7)
-		}
-		return "", 0, nil
-	}}
+	seams := options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+			if reflect.DeepEqual(req, provider.DaemonHealthRequest()) {
+				return "", 22, nil // non-zero probe exit, e.g. connection refused (7)
+			}
+			return "", 0, nil
+		},
+	}
 
 	origTimeout, origInterval := daemonReadyTimeout, daemonPollInterval
 	t.Cleanup(func() { daemonReadyTimeout, daemonPollInterval = origTimeout, origInterval })
@@ -411,12 +419,14 @@ func TestEnsureDaemonPollingReportsProbeDetail(t *testing.T) {
 func TestEnsureDaemonTimeoutIncludesJobLogs(t *testing.T) {
 	testUI := termiotest.NewTestMock(t)
 	provider := opencodeProvider(t)
-	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, command string) (string, int, error) {
-		if command == provider.DaemonHealthCmd() {
-			return "", 7, nil // connection refused: nothing listening
-		}
-		return "", 0, nil
-	}}
+	seams := options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+			if reflect.DeepEqual(req, provider.DaemonHealthRequest()) {
+				return "", 7, nil // connection refused: nothing listening
+			}
+			return "", 0, nil
+		},
+	}
 
 	origTimeout, origInterval := daemonReadyTimeout, daemonPollInterval
 	t.Cleanup(func() { daemonReadyTimeout, daemonPollInterval = origTimeout, origInterval })
@@ -482,15 +492,21 @@ func TestProbeDaemonHealth(t *testing.T) {
 			wantDetail: `server reported unhealthy: {"healthy":false}`,
 		},
 	}
+	wantReq := guest.HTTPRequest{Method: "GET", URL: "http://127.0.0.1:4096/api/info"}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			health := func(context.Context, msb.Sandbox, string) (string, int, error) {
+			gotReq := guest.HTTPRequest{}
+			health := func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+				gotReq = req
 				return tc.stdout, tc.exitCode, tc.probeErr
 			}
 			probe := probeDaemonHealth(context.Background(), health, nil, fakeDaemonProvider{
-				healthCmd: "health",
+				healthReq: wantReq,
 				parse:     tc.parse,
 			})
+			if !reflect.DeepEqual(gotReq, wantReq) {
+				t.Errorf("probe request = %+v, want %+v", gotReq, wantReq)
+			}
 			if probe.healthy != tc.wantHealthy || probe.detail != tc.wantDetail {
 				t.Errorf("probe = %+v, want healthy %v with detail %q", probe, tc.wantHealthy, tc.wantDetail)
 			}
@@ -498,22 +514,105 @@ func TestProbeDaemonHealth(t *testing.T) {
 	}
 }
 
-// TestDaemonHealthFunc pins the production health probe: it runs the command
-// in the sandbox and forwards stdout and the exit code, and a command that
-// cannot run reports exit code -1 with its cause.
-func TestDaemonHealthFunc(t *testing.T) {
-	sb := &msbtest.MockSandbox{
-		ShellOut: map[string]msb.ShellResult{"cmd": msbtest.NewTestResult(true, 7, "hello", "", nil)},
+// TestProbeDaemonHealthThroughHelper pins the production health probe against
+// the typed helper request: a 200 body parses healthy, while a connect or
+// timeout helper failure becomes the verbose "health probe failed" detail.
+func TestProbeDaemonHealthThroughHelper(t *testing.T) {
+	provider := opencodeProvider(t)
+	const (
+		helperKey = "/opt/agents-sandbox/bin/agents-sandbox-guest http --method GET " +
+			"--header Authorization: Basic b3BlbmNvZGU6b3BlbmNvZGU= --timeout 2s " +
+			"http://127.0.0.1:4096/api/info"
+		wantSuccess = `{"version":"2.0.0"}`
+	)
+	cases := []struct {
+		name        string
+		result      msb.ShellResult
+		wantHealthy bool
+		wantDetail  string
+	}{
+		{
+			name:        "healthy body",
+			result:      msbtest.NewTestResult(true, guest.ExitOK, wantSuccess, "", nil),
+			wantHealthy: true,
+		},
+		{
+			name:       "connect failure",
+			result:     msbtest.NewTestResult(false, guest.ExitConnect, "", "dial refused", nil),
+			wantDetail: "health probe failed: " + guesthelper.ErrConnect.Error(),
+		},
+		{
+			name:       "timeout failure",
+			result:     msbtest.NewTestResult(false, guest.ExitTimeout, "", "request deadline exceeded", nil),
+			wantDetail: "health probe failed: " + guesthelper.ErrTimeout.Error(),
+		},
 	}
-	stdout, code, err := daemonHealthFunc(context.Background(), sb, "cmd")
-	if err != nil || stdout != "hello" || code != 7 {
-		t.Errorf("daemonHealthFunc = (%q, %d, %v), want (hello, 7, nil)", stdout, code, err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			execCalls := &[]string{}
+			sb := &msbtest.MockSandbox{
+				ExecOut:   map[string]msb.ShellResult{helperKey: tc.result},
+				ExecCalls: execCalls,
+			}
+			probe := probeDaemonHealth(context.Background(), daemonHealthFunc, sb, provider)
+			if probe.healthy != tc.wantHealthy {
+				t.Errorf("probe healthy = %v, want %v", probe.healthy, tc.wantHealthy)
+			}
+			if tc.wantDetail == "" {
+				if probe.detail != "" {
+					t.Errorf("probe detail = %q, want empty", probe.detail)
+				}
+			} else if !strings.Contains(probe.detail, tc.wantDetail) || !strings.Contains(probe.detail, "exit code") {
+				t.Errorf("probe detail = %q, want it to contain %q and the exit code", probe.detail, tc.wantDetail)
+			}
+			if want := []string{helperKey}; !slices.Equal(*execCalls, want) {
+				t.Errorf("Exec calls = %v, want %v", *execCalls, want)
+			}
+		})
+	}
+}
+
+// TestDaemonHealthFunc pins the production health probe helper call: success
+// forwards stdout with exit code 0, and a failure reports exit code -1 with
+// its helper or exec cause.
+func TestDaemonHealthFunc(t *testing.T) {
+	req := opencodeProvider(t).DaemonHealthRequest()
+	const helperKey = "/opt/agents-sandbox/bin/agents-sandbox-guest http --method GET " +
+		"--header Authorization: Basic b3BlbmNvZGU6b3BlbmNvZGU= --timeout 2s " +
+		"http://127.0.0.1:4096/api/info"
+	execCalls := &[]string{}
+	sb := &msbtest.MockSandbox{
+		ExecOut:   map[string]msb.ShellResult{helperKey: msbtest.NewTestResult(true, guest.ExitOK, "hello", "", nil)},
+		ExecCalls: execCalls,
+	}
+	stdout, code, err := daemonHealthFunc(context.Background(), sb, req)
+	if err != nil || stdout != "hello" || code != 0 {
+		t.Errorf("daemonHealthFunc = (%q, %d, %v), want (hello, 0, nil)", stdout, code, err)
+	}
+	if want := []string{helperKey}; !slices.Equal(*execCalls, want) {
+		t.Errorf("Exec calls = %v, want %v", *execCalls, want)
 	}
 
-	shellErr := errors.New("shell failed")
-	stdout, code, err = daemonHealthFunc(context.Background(), &msbtest.MockSandbox{ShellErr: shellErr}, "cmd")
-	if !errors.Is(err, shellErr) || stdout != "" || code != -1 {
-		t.Errorf("daemonHealthFunc on a failed shell = (%q, %d, %v), want (\"\", -1, %v)", stdout, code, err, shellErr)
+	timeoutErr := &msbtest.MockSandbox{
+		ExecOut: map[string]msb.ShellResult{
+			helperKey: msbtest.NewTestResult(false, guest.ExitTimeout, "", "timed out", nil),
+		},
+	}
+	stdout, code, err = daemonHealthFunc(context.Background(), timeoutErr, req)
+	if !errors.Is(err, guesthelper.ErrTimeout) || stdout != "" || code != -1 {
+		t.Errorf(
+			"daemonHealthFunc on timeout = (%q, %d, %v), want (\"\", -1, %v)",
+			stdout,
+			code,
+			err,
+			guesthelper.ErrTimeout,
+		)
+	}
+
+	execErr := errors.New("exec failed")
+	stdout, code, err = daemonHealthFunc(context.Background(), &msbtest.MockSandbox{ExecErr: execErr}, req)
+	if !errors.Is(err, execErr) || stdout != "" || code != -1 {
+		t.Errorf("daemonHealthFunc on a failed exec = (%q, %d, %v), want (\"\", -1, %v)", stdout, code, err, execErr)
 	}
 }
 
@@ -534,7 +633,7 @@ func TestDaemonReadinessDefaults(t *testing.T) {
 // order. When the queue is exhausted the probe reports healthy.
 func healthQueue(responses ...mockShellResp) options.Seams {
 	index := 0
-	return options.Seams{DaemonHealth: func(context.Context, msb.Sandbox, string) (string, int, error) {
+	return options.Seams{DaemonHealth: func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
 		if index >= len(responses) {
 			return `{"version":"2.0.0"}`, 0, nil
 		}

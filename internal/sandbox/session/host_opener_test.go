@@ -3,52 +3,63 @@ package session
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/opener"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper/guesthelpertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
-func TestGuestFetcherReplaysCallbackWithCurl(t *testing.T) {
+const guestFetcherFailure = "replaying the login callback in the VM failed"
+
+func callbackRequest(url string) guest.HTTPRequest {
+	return guest.HTTPRequest{Method: http.MethodGet, URL: url, Timeout: 110 * time.Second, Include: true}
+}
+
+func TestGuestFetcherReplaysCallbackWithHelper(t *testing.T) {
 	var calls []string
 	sb := &msbtest.MockSandbox{ExecCalls: &calls}
 	url := "http://127.0.0.1:43117/callback?code=secret"
-	key := "curl --silent --include --raw --noproxy * --max-time 110 -- " + url
-	sb.ExecOut = map[string]msb.ShellResult{key: msbtest.NewTestResult(true, 0, "HTTP/1.1 200 OK\r\n\r\n", "", nil)}
+	key := guesthelpertest.ExecKey(callbackRequest(url))
+	wantResponse := "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+	sb.ExecOut = map[string]msb.ShellResult{key: msbtest.NewTestResult(true, 0, wantResponse, "", nil)}
 
 	raw, err := guestFetcher(sb)(context.Background(), url)
 
-	if err != nil || string(raw) != "HTTP/1.1 200 OK\r\n\r\n" {
+	if err != nil || string(raw) != wantResponse {
 		t.Fatalf("raw %q, err %v", raw, err)
 	}
 	if len(calls) != 1 || calls[0] != key {
-		t.Fatalf("calls %q", calls)
+		t.Fatalf("calls %q, want [%s]", calls, key)
 	}
 }
 
 func TestGuestFetcherRetriesOnIPv6WhenIPv4IsRefused(t *testing.T) {
 	var calls []string
 	sb := &msbtest.MockSandbox{ExecCalls: &calls}
-	prefix := "curl --silent --include --raw --noproxy * --max-time 110 -- "
+	url := "http://127.0.0.1:1455/auth/callback?code=c"
+	retried := "http://[::1]:1455/auth/callback?code=c"
+	ipv4Key := guesthelpertest.ExecKey(callbackRequest(url))
+	ipv6Key := guesthelpertest.ExecKey(callbackRequest(retried))
+	wantResponse := "HTTP/1.1 200 OK\r\n\r\n"
 	sb.ExecOut = map[string]msb.ShellResult{
-		prefix + "http://127.0.0.1:1455/auth/callback?code=c": msbtest.NewTestResult(false, 7, "", "", nil),
-		prefix + "http://[::1]:1455/auth/callback?code=c": msbtest.NewTestResult(
-			true,
-			0,
-			"HTTP/1.1 200 OK\r\n\r\n",
-			"",
-			nil,
-		),
+		ipv4Key: msbtest.NewTestResult(false, 3, "", "", nil),
+		ipv6Key: msbtest.NewTestResult(true, 0, wantResponse, "", nil),
 	}
 
-	if _, err := guestFetcher(sb)(context.Background(), "http://127.0.0.1:1455/auth/callback?code=c"); err != nil {
-		t.Fatalf("err %v", err)
+	raw, err := guestFetcher(sb)(context.Background(), url)
+
+	if err != nil || string(raw) != wantResponse {
+		t.Fatalf("raw %q, err %v", raw, err)
 	}
-	if len(calls) != 2 {
-		t.Fatalf("calls %q", calls)
+	if len(calls) != 2 || calls[0] != ipv4Key || calls[1] != ipv6Key {
+		t.Fatalf("calls %q, want [%s %s]", calls, ipv4Key, ipv6Key)
 	}
 }
 
@@ -57,39 +68,93 @@ func TestGuestFetcherRetriesOnIPv6WhenIPv4IsRefused(t *testing.T) {
 func TestGuestFetcherRetriesOnlyTheCallbackHost(t *testing.T) {
 	var calls []string
 	sb := &msbtest.MockSandbox{ExecCalls: &calls}
-	prefix := "curl --silent --include --raw --noproxy * --max-time 110 -- "
 	url := "http://127.0.0.1:1455/auth/callback?u=http://127.0.0.1:9999/x"
 	retried := "http://[::1]:1455/auth/callback?u=http://127.0.0.1:9999/x"
+	ipv4Key := guesthelpertest.ExecKey(callbackRequest(url))
+	ipv6Key := guesthelpertest.ExecKey(callbackRequest(retried))
 	sb.ExecOut = map[string]msb.ShellResult{
-		prefix + url:     msbtest.NewTestResult(false, 7, "", "", nil),
-		prefix + retried: msbtest.NewTestResult(true, 0, "HTTP/1.1 200 OK\r\n\r\n", "", nil),
+		ipv4Key: msbtest.NewTestResult(false, 3, "", "", nil),
+		ipv6Key: msbtest.NewTestResult(true, 0, "HTTP/1.1 200 OK\r\n\r\n", "", nil),
 	}
 
 	if _, err := guestFetcher(sb)(context.Background(), url); err != nil {
 		t.Fatalf("err %v", err)
 	}
-	if len(calls) != 2 || calls[1] != prefix+retried {
+	if len(calls) != 2 || calls[0] != ipv4Key || calls[1] != ipv6Key {
 		t.Fatalf("calls %q, want only the callback host rewritten", calls)
 	}
 }
 
 func TestGuestFetcherErrorsNeverContainTheCallbackURL(t *testing.T) {
 	url := "http://127.0.0.1:1455/cb?code=secret"
-	failing := &msbtest.MockSandbox{ExecOut: map[string]msb.ShellResult{
-		"curl --silent --include --raw --noproxy * --max-time 110 -- " + url: msbtest.NewTestResult(
+	retried := "http://[::1]:1455/cb?code=secret"
+	originalKey := guesthelpertest.ExecKey(callbackRequest(url))
+	retriedKey := guesthelpertest.ExecKey(callbackRequest(retried))
+	for _, testCase := range []struct {
+		name string
+		sb   *msbtest.MockSandbox
+	}{
+		{
+			name: "timeout exit",
+			sb: &msbtest.MockSandbox{ExecOut: map[string]msb.ShellResult{
+				originalKey: msbtest.NewTestResult(false, 4, "partial secret", "timeout "+url, nil),
+			}},
+		},
+		{
+			name: "connect exit on both hosts",
+			sb: &msbtest.MockSandbox{ExecOut: map[string]msb.ShellResult{
+				originalKey: msbtest.NewTestResult(false, 3, "", "connect "+url, nil),
+				retriedKey:  msbtest.NewTestResult(false, 3, "", "connect "+retried, nil),
+			}},
+		},
+		{
+			name: "operational failure exit",
+			sb: &msbtest.MockSandbox{ExecOut: map[string]msb.ShellResult{
+				originalKey: msbtest.NewTestResult(false, 1, "", "failed "+url, nil),
+			}},
+		},
+		{
+			name: "exec error",
+			sb:   &msbtest.MockSandbox{ExecErr: errors.New("exec failed for " + url)},
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			raw, err := guestFetcher(testCase.sb)(context.Background(), url)
+			if err == nil || err.Error() != guestFetcherFailure {
+				t.Fatalf("err = %v, want the generic failure", err)
+			}
+			if len(raw) != 0 {
+				t.Fatalf("output %q, want it empty and free of the callback URL", raw)
+			}
+		})
+	}
+}
+
+func TestGuestFetcherRejectsNonSuccessHelperExit(t *testing.T) {
+	var calls []string
+	sb := &msbtest.MockSandbox{ExecCalls: &calls}
+	url := "http://127.0.0.1:1455/cb?code=secret"
+	key := guesthelpertest.ExecKey(callbackRequest(url))
+	sb.ExecOut = map[string]msb.ShellResult{
+		key: msbtest.NewTestResult(
 			false,
-			28,
-			"",
-			"timeout "+url,
+			5,
+			"HTTP/1.1 500 Internal Server Error\r\n\r\n",
+			"HTTP status 500",
 			nil,
 		),
-	}}
-	broken := &msbtest.MockSandbox{ExecErr: errors.New("exec failed for " + url)}
-	for _, sb := range []*msbtest.MockSandbox{failing, broken} {
-		_, err := guestFetcher(sb)(context.Background(), url)
-		if err == nil || strings.Contains(err.Error(), "secret") {
-			t.Fatalf("err = %v", err)
-		}
+	}
+
+	raw, err := guestFetcher(sb)(context.Background(), url)
+
+	if err == nil || err.Error() != guestFetcherFailure {
+		t.Fatalf("err = %v, want the generic failure", err)
+	}
+	if len(raw) != 0 {
+		t.Fatalf("raw %q, want no output on a non-success helper exit", raw)
+	}
+	if len(calls) != 1 || calls[0] != key {
+		t.Fatalf("calls %q, want only the IPv4 attempt", calls)
 	}
 }
 

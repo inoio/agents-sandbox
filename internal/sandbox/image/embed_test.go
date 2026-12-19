@@ -9,12 +9,53 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/opener"
 )
+
+// TestGuestHelperGoVersionMatchesRepo pins the rendered Go toolchain version to
+// the module's .go-version so a Go bump cannot leave the helper stage on a stale
+// compiler.
+func TestGuestHelperGoVersionMatchesRepo(t *testing.T) {
+	data, err := os.ReadFile("../../../.go-version")
+	if err != nil {
+		t.Fatalf("read .go-version: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != guestHelperGoVersion {
+		t.Errorf("guestHelperGoVersion = %q, want the repo Go version %q", guestHelperGoVersion, got)
+	}
+	majorMinor := strings.Join(strings.SplitN(guestHelperGoVersion, ".", 3)[:2], ".")
+	if want := "go " + majorMinor + `\n`; !strings.Contains(guestStage(), want) {
+		t.Errorf("guest helper stage go.mod directive missing %q", want)
+	}
+}
+
+// guestHelperProductionSourceNames returns the guest helper's production .go
+// files on disk, so the context tests assert against the real package contents
+// rather than the embedded list.
+func guestHelperProductionSourceNames(t *testing.T) []string {
+	t.Helper()
+	entries, err := os.ReadDir("guestcmd")
+	if err != nil {
+		t.Fatalf("read guestcmd: %v", err)
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
 
 func TestAgentsSandboxPathMergeScript(t *testing.T) {
 	cases := []struct {

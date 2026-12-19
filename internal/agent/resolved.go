@@ -15,7 +15,6 @@ type Resolved struct {
 	Worktree         WorktreeProvider
 	Version          VersionProvider
 	Upgrade          UpgradeChecker
-	GuestTools       GuestToolRequirer
 	DetachedWorktree DetachedWorktreeReporter
 	ConfigMerger     ConfigMerger
 	Provisioner      Provisioner
@@ -36,7 +35,6 @@ func Resolve(a Agent) Resolved {
 	r.Worktree, _ = AsWorktreeProvider(a)
 	r.Version, _ = AsVersionProvider(a)
 	r.Upgrade, _ = AsUpgradeChecker(a)
-	r.GuestTools, _ = AsGuestToolRequirer(a)
 	r.DetachedWorktree, _ = AsDetachedWorktreeReporter(a)
 	r.ConfigMerger, _ = AsConfigMerger(a)
 	r.Provisioner, _ = AsProvisioner(a)

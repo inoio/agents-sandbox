@@ -94,7 +94,7 @@ func TestForwarderReplaysCallbackInGuestAndRelaysResponse(t *testing.T) {
 }
 
 // TestForwarderRelaysChunkedGuestResponse covers a guest server that streams
-// its page: the raw chunked framing (curl --raw) is decoded once, not twice.
+// its page: the helper's chunked framing is decoded once, not twice.
 func TestForwarderRelaysChunkedGuestResponse(t *testing.T) {
 	port := freePort(t)
 	fetcher := &recordingFetcher{
@@ -161,7 +161,7 @@ func TestForwarderAnswersOtherPathsLocally(t *testing.T) {
 
 func TestForwarderReportsGuestFailureAsBadGateway(t *testing.T) {
 	port := freePort(t)
-	fetcher := &recordingFetcher{err: errors.New("curl exit 7")}
+	fetcher := &recordingFetcher{err: errors.New("guest helper connect failed")}
 	forwarder := NewCallbackForwarder(fetcher.fetch)
 	ctx := t.Context()
 	if err := forwarder.Forward(ctx, LoopbackRedirect{Port: port, Path: "/cb"}); err != nil {

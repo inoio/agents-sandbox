@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 )
 
@@ -133,34 +135,34 @@ func (s *dropSummary) err() error {
 }
 
 // StreamOpener opens the sandbox's agent event stream and runs the one-shot
-// commands the watcher needs. It is the watcher's whole dependency on the
+// HTTP requests the watcher needs. It is the watcher's whole dependency on the
 // sandbox: a fake carrying only these two operations drives Watch, without an
 // msb.Sandbox, and production adapts one with SandboxStreamOpener. It is
 // exported because it is Watch's parameter and the session package's tests
 // substitute their own; an unexported interface would be unnameable there.
 type StreamOpener interface {
-	// ShellStream starts a long-running command in the sandbox and returns the
-	// handle for its output and exit events.
-	ShellStream(ctx context.Context, command string) (msb.StreamHandle, error)
-	// Shell runs a command to completion in the sandbox.
-	Shell(ctx context.Context, command string) (msb.ShellResult, error)
+	// OpenStream starts a long-running SSE request through the guest helper and
+	// returns the handle for its output and exit events.
+	OpenStream(ctx context.Context, request guest.HTTPRequest) (msb.StreamHandle, error)
+	// Do runs a one-shot HTTP request through the guest helper and returns its
+	// response body.
+	Do(ctx context.Context, request guest.HTTPRequest) ([]byte, error)
 }
 
-// SandboxStreamOpener adapts an msb.SandboxStreamer to StreamOpener, narrowing
-// it to the two operations the watcher uses and dropping the exec options it
-// never passes.
+// SandboxStreamOpener adapts an msb.Sandbox to StreamOpener, narrowing it to
+// the two operations the watcher uses.
 type SandboxStreamOpener struct {
-	Sandbox msb.SandboxStreamer
+	Sandbox msb.Sandbox
 }
 
-// ShellStream delegates to the sandbox.
-func (s SandboxStreamOpener) ShellStream(ctx context.Context, command string) (msb.StreamHandle, error) {
-	return s.Sandbox.ShellStream(ctx, command, msb.ExecRequest{})
+// OpenStream delegates to the guest helper through the sandbox.
+func (s SandboxStreamOpener) OpenStream(ctx context.Context, request guest.HTTPRequest) (msb.StreamHandle, error) {
+	return guesthelper.OpenStream(ctx, s.Sandbox, request)
 }
 
-// Shell delegates to the sandbox.
-func (s SandboxStreamOpener) Shell(ctx context.Context, command string) (msb.ShellResult, error) {
-	return s.Sandbox.Shell(ctx, command, msb.ExecRequest{})
+// Do delegates to the guest helper through the sandbox.
+func (s SandboxStreamOpener) Do(ctx context.Context, request guest.HTTPRequest) ([]byte, error) {
+	return guesthelper.Do(ctx, s.Sandbox, request)
 }
 
 // Watch relays the in-VM SSE stream to the tracker and backend until ctx is
@@ -209,7 +211,7 @@ func watchOnce(
 	sink Backend,
 	spec agent.EventStreamSpec,
 ) error {
-	handle, err := streams.ShellStream(ctx, spec.StreamCommand)
+	handle, err := streams.OpenStream(ctx, spec.StreamRequest)
 	if err != nil {
 		return fmt.Errorf("opening stream: %w", err)
 	}
@@ -222,11 +224,11 @@ func watchOnce(
 	tracker.ResetTransient()
 
 	// Seed the tracker with child sessions created before this stream opened.
-	// Best-effort: an error, non-success, or unparsable body is ignored and the
-	// stream proceeds, since session.created still teaches new children.
+	// Best-effort: a helper error or unparsable body is ignored and the stream
+	// proceeds, since session.created still teaches new children.
 	if spec.SessionList != nil {
-		if res, err := streams.Shell(ctx, spec.SessionList.Command()); err == nil && res.Success() {
-			tracker.Seed(spec.SessionList.Parse([]byte(res.Stdout())))
+		if payload, err := streams.Do(ctx, spec.SessionList.Request()); err == nil {
+			tracker.Seed(spec.SessionList.Parse(payload))
 		}
 	}
 

@@ -12,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inoio/agents-sandbox/internal/agent/agenttest"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
@@ -59,12 +61,14 @@ func TestSetUpSandboxUsesTheThreadedResolvedAgent(t *testing.T) {
 // TestSetUpSandboxContinuesWhenProvisioningFails pins that a failed config
 // write is a warning, not a setup failure: provisioning is non-disruptive.
 func TestSetUpSandboxContinuesWhenProvisioningFails(t *testing.T) {
-	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, command string) (string, int, error) {
-		if command == opencodeProvider(t).DaemonHealthCmd() {
-			return `{"healthy":true,"version":"test"}`, 0, nil
-		}
-		return "", 0, nil
-	}}
+	seams := options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+			if agenttest.IsOpencode2DaemonHealthRequest(req) {
+				return `{"healthy":true,"version":"test"}`, 0, nil
+			}
+			return "", 0, nil
+		},
+	}
 
 	configpathstest.WithMockConfigPaths(t)
 
@@ -108,9 +112,11 @@ func TestSetUpSandboxContinuesWhenProvisioningFails(t *testing.T) {
 // that cannot be started fails the setup with the start's cause.
 func TestSetUpSandboxReportsADaemonThatCannotStart(t *testing.T) {
 	startFailed := errors.New("daemon start failed")
-	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ string) (string, int, error) {
-		return "", 0, errors.New("daemon shell failed")
-	}}
+	seams := options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ guest.HTTPRequest) (string, int, error) {
+			return "", 0, errors.New("daemon shell failed")
+		},
+	}
 
 	ui := termiotest.NewTestMock(t)
 	sb := &msbtest.MockSandbox{
@@ -270,7 +276,7 @@ func TestSetUpSandboxStopsWhenDockerdCannotStart(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	// An unhealthy daemon would be probed and launched if the setup went on.
 	probes := 0
-	seams := options.Seams{DaemonHealth: func(context.Context, msb.Sandbox, string) (string, int, error) {
+	seams := options.Seams{DaemonHealth: func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
 		probes++
 		return "", 1, nil
 	}}
@@ -346,16 +352,18 @@ func TestSetUpSandboxProvisionsTheMergedConfig(t *testing.T) {
 // would skip the health pre-check while never running either.
 func TestSetUpSandboxStartsDaemonInsteadOfRestartingOnStartedVM(t *testing.T) {
 	probes := 0
-	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, command string) (string, int, error) {
-		if command != opencodeProvider(t).DaemonHealthCmd() {
-			return "", 0, nil
-		}
-		probes++
-		if probes == 1 {
-			return "", 1, nil // a fresh boot has no daemon yet
-		}
-		return `{"healthy":true,"version":"test"}`, 0, nil
-	}}
+	seams := options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+			if !agenttest.IsOpencode2DaemonHealthRequest(req) {
+				return "", 0, nil
+			}
+			probes++
+			if probes == 1 {
+				return "", 1, nil // a fresh boot has no daemon yet
+			}
+			return `{"healthy":true,"version":"test"}`, 0, nil
+		},
+	}
 	seams.HookInteractive = func() bool { return false }
 
 	var shellCalls []string
@@ -421,9 +429,11 @@ func TestSetUpSandboxStartsDaemonInsteadOfRestartingOnStartedVM(t *testing.T) {
 }
 
 func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
-	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ string) (string, int, error) {
-		return `{"healthy":true,"version":"x"}`, 0, nil
-	}}
+	seams := options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ guest.HTTPRequest) (string, int, error) {
+			return `{"healthy":true,"version":"x"}`, 0, nil
+		},
+	}
 
 	var shellCalls []string
 	calls := &[]msbtest.MockDetachedCall{}
@@ -491,13 +501,15 @@ func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
 // daemon commands are issued, but a target is still returned.
 func TestSetUpSandboxSkipsRestartOnProvisionError(t *testing.T) {
 	var commands []string
-	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, command string) (string, int, error) {
-		commands = append(commands, command)
-		if command == opencodeProvider(t).DaemonHealthCmd() {
-			return `{"healthy":true,"version":"x"}`, 0, nil
-		}
-		return "", 0, nil
-	}}
+	seams := options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+			commands = append(commands, req.URL)
+			if agenttest.IsOpencode2DaemonHealthRequest(req) {
+				return `{"healthy":true,"version":"x"}`, 0, nil
+			}
+			return "", 0, nil
+		},
+	}
 
 	configpathstest.WithMockConfigPaths(t)
 
@@ -546,13 +558,15 @@ func TestSetUpSandboxSkipsRestartOnProvisionError(t *testing.T) {
 // and takes the non-forced daemon start.
 func TestSetUpSandboxBootsWhenProvisionFailsDespiteRestartPlan(t *testing.T) {
 	healthProbes := 0
-	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, command string) (string, int, error) {
-		if command != opencodeProvider(t).DaemonHealthCmd() {
-			return "", 0, nil
-		}
-		healthProbes++
-		return `{"healthy":true,"version":"x"}`, 0, nil
-	}}
+	seams := options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+			if !agenttest.IsOpencode2DaemonHealthRequest(req) {
+				return "", 0, nil
+			}
+			healthProbes++
+			return `{"healthy":true,"version":"x"}`, 0, nil
+		},
+	}
 	seams.HookInteractive = func() bool { return false }
 
 	configpathstest.WithMockConfigPaths(t)
@@ -880,12 +894,14 @@ func TestSetUpSandboxReturnsGuestCWD(t *testing.T) {
 // healthy, so SetUpSandbox finds the opencode daemon running and starts nothing.
 func healthyOpencodeDaemon(t *testing.T) options.Seams {
 	t.Helper()
-	return options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, command string) (string, int, error) {
-		if command == opencodeProvider(t).DaemonHealthCmd() {
-			return `{"healthy":true,"version":"test"}`, 0, nil
-		}
-		return "", 0, nil
-	}}
+	return options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+			if agenttest.IsOpencode2DaemonHealthRequest(req) {
+				return `{"healthy":true,"version":"test"}`, 0, nil
+			}
+			return "", 0, nil
+		},
+	}
 }
 
 func setUpOpencodeSandbox(

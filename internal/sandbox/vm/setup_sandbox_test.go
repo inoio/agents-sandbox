@@ -16,6 +16,7 @@ import (
 	"github.com/creack/pty"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/agent/agenttest"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -432,9 +433,11 @@ func TestStderrTailKeepsOnlyTheLastBytes(t *testing.T) {
 // TestRestartDaemonsRestartsPastAFailedKill pins that a stale daemon job that
 // cannot be killed is a verbose diagnostic, and the daemon is still started.
 func TestRestartDaemonsRestartsPastAFailedKill(t *testing.T) {
-	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ string) (string, int, error) {
-		return `{"healthy":true,"version":"test"}`, 0, nil
-	}}
+	seams := options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ guest.HTTPRequest) (string, int, error) {
+			return `{"healthy":true,"version":"test"}`, 0, nil
+		},
+	}
 
 	ui := termiotest.NewTestMock(t)
 	stale := &msbtest.MockJob{KillErr: errors.New("kill failed")}
@@ -480,12 +483,14 @@ func TestRestartDaemonsWithoutADaemonDoesNothing(t *testing.T) {
 // TestRestartDaemonsWarnsWhenTheDaemonCannotStart pins that a failed restart
 // is a warning, not a setup failure: the config is already provisioned.
 func TestRestartDaemonsWarnsWhenTheDaemonCannotStart(t *testing.T) {
-	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, command string) (string, int, error) {
-		if command == opencodeProvider(t).DaemonHealthCmd() {
-			return "", 0, errors.New("health check failed")
-		}
-		return "", 0, errors.New("command failed")
-	}}
+	seams := options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+			if agenttest.IsOpencode2DaemonHealthRequest(req) {
+				return "", 0, errors.New("health check failed")
+			}
+			return "", 0, errors.New("command failed")
+		},
+	}
 
 	ui := termiotest.NewTestMock(t)
 	sb := &msbtest.MockSandbox{
@@ -505,9 +510,11 @@ func TestRestartDaemonsWarnsWhenTheDaemonCannotStart(t *testing.T) {
 // TestRestartDaemonsRestartsServe pins that a restart launches the agent's
 // serve daemon even while the running one is healthy.
 func TestRestartDaemonsRestartsServe(t *testing.T) {
-	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ string) (string, int, error) {
-		return `{"healthy":true,"version":"x"}`, 0, nil
-	}}
+	seams := options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ guest.HTTPRequest) (string, int, error) {
+			return `{"healthy":true,"version":"x"}`, 0, nil
+		},
+	}
 
 	calls := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{Name_: "vm", ExecDetachedCalls: calls}

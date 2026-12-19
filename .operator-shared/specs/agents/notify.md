@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the notify event watcher on opencode2 - the agent owns the harness JSON via `EventStreamSpec.Parse`/`SessionListSpec`, `notify` keeps only SSE framing; a session''s own state is live from busy to settle, a subagent (`parentID` non-empty) never notifies except for input, and a top-level `session.execution.succeeded` is classified by subtree-wide pending reasons (`subagents`, `commands`) that gate the done alert.'
-read_if: 'Changing notify for opencode2, the event-stream decode seam (`agent.EventStreamSpec`/`Parse`/`SessionListSpec`/`SessionRef`), the subtree done classification (`DoneReasons`, `SubtreeDoneStates`, `notify.on-done-subagents-running`, `notify.on-done-commands-running`), the tracker (`Seed`, `ResetTransient`, parent links, running shells), the message format, or the per-request dedup; or diagnosing "notify does nothing on opencode2", a done firing while a subagent runs, a blocked subagent that never alarms, or a done that stays silent after a reconnect.'
+read_if: 'Changing notify for opencode2, the event-stream decode seam (`agent.EventStreamSpec`/`StreamRequest`/`Parse`/`SessionListSpec`/`SessionRef`, `notify.StreamOpener`/`SandboxStreamOpener`), the subtree done classification (`DoneReasons`, `SubtreeDoneStates`, `notify.on-done-subagents-running`, `notify.on-done-commands-running`), the tracker (`Seed`, `ResetTransient`, parent links, running shells), the message format, or the per-request dedup; or diagnosing "notify does nothing on opencode2", a done firing while a subagent runs, a blocked subagent that never alarms, or a done that stays silent after a reconnect.'
 ---
 
 # notify: opencode2 event stream and subtree-aware done
@@ -25,7 +25,7 @@ type StreamEvent struct {
 }
 
 type EventStreamSpec struct {
-    StreamCommand     string
+    StreamRequest     guest.HTTPRequest
     BusyEvents        []string
     AwaitingInput     []string
     IdleEvents        []string
@@ -47,10 +47,10 @@ type EventStreamSpec struct {
 // seed, and child links come from ParentID.
 type SessionRef struct { ID, ParentID, Title string }
 
-// SessionListSpec pairs a one-shot session-list command with the parser for its
-// stdout. Both fields unexported so an incomplete pair is unrepresentable;
-// NewSessionList panics on "", nil.
-type SessionListSpec struct { command string; parse func([]byte) []SessionRef }
+// SessionListSpec pairs a one-shot session-list HTTP request with the parser for
+// its response body. Both fields unexported so an incomplete pair is
+// unrepresentable; NewSessionList panics on an empty URL or nil parser.
+type SessionListSpec struct { request guest.HTTPRequest; parse func([]byte) []SessionRef }
 ```
 
 Per-profile decoders:
@@ -82,20 +82,20 @@ The tracker sets `Notification.DoneReasons` to the present reasons and always em
 
 ## Seeding and reconnect
 
-`watchOnce` gains the spec. Immediately after `ShellStream` opens and before reading the stream, when `spec.SessionList != nil`, it runs `sb.Shell(ctx, spec.SessionList.Command())`, hands stdout to `spec.SessionList.Parse`, and calls `tracker.Seed(refs)`. Seeding is best-effort: a shell error, non-zero exit, or unreadable body is ignored and does not abort the stream (new children are still learned from `session.created`). Running it per-connect closes the gap for a child created while the watcher was disconnected.
+`watchOnce` takes a `StreamOpener` and the spec. It opens the stream with `streams.OpenStream(ctx, spec.StreamRequest)`; before reading the stream, when `spec.SessionList != nil`, it runs `streams.Do(ctx, spec.SessionList.Request())`, hands the response body to `spec.SessionList.Parse`, and calls `tracker.Seed(refs)`. Seeding is best-effort: a helper error, non-2xx status, or unreadable body is ignored and does not abort the stream (new children are still learned from `session.created`). Running it per-connect closes the gap for a child created while the watcher was disconnected.
 
 `Seed(refs []SessionRef)` marks every ref with a non-empty `ParentID` as a child (the empty id is skipped, so a malformed seed can never mark the empty session id a child) and records every ref's `Title`.
 
 A fresh stream has no replay, so in-flight subtree state from before a gap is unreliable. Each (re)connect therefore calls `tracker.ResetTransient()` before seeding: it clears the state of every child session and every running shell. Top-level session states persist across a reconnect. The bounded cost is a single plain done if a child was already live at reconnect — **never** a permanently silent done; `/api/session`'s `outcome` cannot substitute for a live signal (it is the *last* execution's outcome, and a running session reports `succeeded`).
 
-The list's JSON shape lives in the agent (`SessionListSpec.parse`), like the event decoder: opencode2's `/api/session` wraps sessions under `data`, and the parser keeps every session (child links come from `parentID`). This keeps the command a bare `curl` and avoids a `jq` dependency — the tool-owned toolbase is deliberately not in the runner's lineage, so a custom base cannot be assumed to have `jq`.
+The list's JSON shape lives in the agent (`SessionListSpec.parse`), like the event decoder: opencode2's `/api/session` wraps sessions under `data`, and the parser keeps every session (child links come from `parentID`). Both the stream and the seed request are typed `guest.HTTPRequest`s run by the bundled `agents-sandbox-guest` helper, so neither `curl` nor `jq` is required in a custom base.
 
 ## Profile event lists
 
 **opencode2** (`opencode2Name`):
 
 ```
-StreamCommand:     "curl -N -s " + opencode2CurlAuth + " " + opencode2ServerURL + "/api/event"
+StreamRequest:     GET http://127.0.0.1:4096/api/event (Basic auth, no timeout, fail-on-status off)
 BusyEvents:        {"session.execution.started", "session.step.started"}
 AwaitingInput:     {"permission.asked", "form.created"}
 IdleEvents:        {"session.execution.succeeded"}
@@ -106,7 +106,7 @@ SubtreeDoneStates: true
 ShellStartedEvents:{"session.shell.started", "shell.created"}
 ShellEndedEvents:  {"session.shell.ended", "shell.exited"}
 InterruptedEvents: {"session.execution.interrupted"}
-SessionList: NewSessionList("curl " + opencode2CurlFlags + " " + opencode2CurlAuth + " " + opencode2ServerURL + "/api/session", parseOpencodeV2SessionList)
+SessionList: NewSessionList(GET http://127.0.0.1:4096/api/session (Basic auth, 30s, fail-on-status on), parseOpencodeV2SessionList)
 Parse: parseOpencodeV2Event
 ```
 
@@ -131,5 +131,5 @@ Config keys (defaults in parentheses): `notify.on-input` (true), `notify.on-done
 - **The opencode2 done is subtree-aware.** `SubtreeDoneStates` is the opt-in; the reasons are a set, so `subagents` and `commands` at once need no extra state. Nothing is held or synthesized — the daemon's parent wake produces the later, quiet `execution.succeeded`.
 - **opencode2's error events are turn-scoped.** Both `session.error` and `session.execution.failed` are non-sticky; a non-sticky error sets `stateIdle`, so a same-turn `succeeded` still cannot fire a false done.
 - **Reconnect resets subtree liveness and shells** (`ResetTransient`) and re-seeds, so a missed child `succeeded` cannot suppress the main session's done forever.
-- **`notify.Watch`'s whole dependency on the sandbox is the two-method `StreamOpener` seam** (`ShellStream`/`Shell`, each taking only a command); it never demands `msb.Sandbox`. `SandboxStreamOpener` adapts an `msb.SandboxStreamer` to the seam at the call site.
+- **`notify.Watch`'s whole dependency on the sandbox is the two-method `StreamOpener` seam** (`OpenStream`/`Do`, each taking a typed `guest.HTTPRequest`); it never demands `msb.Sandbox`. `SandboxStreamOpener` wraps an `msb.Sandbox` and delegates to `guesthelper.OpenStream`/`Do` at the call site (`session/run.go`).
 - **Cross-client dedup** (`internal/notify/dedup.go`) claims on (session, trigger, and for input the envelope id); a claim's release removes its file, so per-request tokens do not accumulate. A notification the trigger config disables is dropped **before** claiming, so a classified silent done never spends the `(session, done)` token — the later genuinely-quiet done still alerts, and two clients with different trigger configs do not contend for a token neither should deliver. `SessionBusy` releases a session's claims on the busy events. `state.AcquireClaim`'s release removes the claim file while holding the flock, with an inode check so a caller that opened a file another holder removed retries.

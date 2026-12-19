@@ -16,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	sandboxmsb "github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -275,9 +276,9 @@ func awaitDaemonHealthy(
 	t.Helper()
 	deadline := time.Now().Add(daemonReadyTimeout)
 	for {
-		result, err := sandbox.Shell(ctx, daemon.DaemonHealthCmd(), sandboxmsb.ExecRequest{})
+		body, err := guesthelper.Do(ctx, sandbox, daemon.DaemonHealthRequest())
 		if err == nil {
-			if healthy, _ := daemon.DaemonHealthParse(result.Stdout()); healthy {
+			if healthy, _ := daemon.DaemonHealthParse(string(body)); healthy {
 				return
 			}
 		}

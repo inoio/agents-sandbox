@@ -27,9 +27,10 @@ const defaultForwardLifetime = 5 * time.Minute
 // gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT,ARITHMETIC_BASE reason="the timeout only bounds a slow guest; tests drive the fetch seam directly, so the value is unobservable"
 const guestCallbackTimeout = 2 * time.Minute
 
-// GuestFetcher performs an HTTP GET for url inside the VM and returns the raw
-// response as `curl -i` prints it: status line, headers, blank line, body.
-// Errors must not include url: it carries the authorization code.
+// GuestFetcher performs an HTTP GET for url inside the VM and returns the
+// canonical HTTP/1.1 response the guest helper writes with `http --include`:
+// status line, headers, blank line, body. Errors must not include url: it
+// carries the authorization code.
 type GuestFetcher func(ctx context.Context, url string) ([]byte, error)
 
 // activeForward is one login's forward on the host: the callback it serves. A
