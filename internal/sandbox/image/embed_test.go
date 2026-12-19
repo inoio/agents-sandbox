@@ -28,6 +28,10 @@ func TestGuestHelperGoVersionMatchesRepo(t *testing.T) {
 	if got := strings.TrimSpace(string(data)); got != guestHelperGoVersion {
 		t.Errorf("guestHelperGoVersion = %q, want the repo Go version %q", guestHelperGoVersion, got)
 	}
+	majorMinor := strings.Join(strings.SplitN(guestHelperGoVersion, ".", 3)[:2], ".")
+	if want := "go " + majorMinor + `\n`; !strings.Contains(guestStage(), want) {
+		t.Errorf("guest helper stage go.mod directive missing %q", want)
+	}
 }
 
 // guestHelperProductionSourceNames returns the guest helper's production .go

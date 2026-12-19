@@ -331,6 +331,15 @@ func TestBuildKitContextCarriesGuestHelperSources(t *testing.T) {
 		}
 		assertMode(t, path, 0o644)
 	}
+	staged, err := os.ReadDir(filepath.Join(dir, "guestcmd"))
+	if err != nil {
+		t.Fatalf("read staged guestcmd: %v", err)
+	}
+	for _, entry := range staged {
+		if strings.HasSuffix(entry.Name(), "_test.go") {
+			t.Errorf("BuildKit context staged test file guestcmd/%s", entry.Name())
+		}
+	}
 }
 
 // assertMode fails the test unless path's permission bits equal want.

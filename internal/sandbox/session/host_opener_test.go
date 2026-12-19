@@ -80,7 +80,7 @@ func TestGuestFetcherRetriesOnlyTheCallbackHost(t *testing.T) {
 	if _, err := guestFetcher(sb)(context.Background(), url); err != nil {
 		t.Fatalf("err %v", err)
 	}
-	if len(calls) != 2 || calls[1] != ipv6Key {
+	if len(calls) != 2 || calls[0] != ipv4Key || calls[1] != ipv6Key {
 		t.Fatalf("calls %q, want only the callback host rewritten", calls)
 	}
 }
@@ -123,7 +123,7 @@ func TestGuestFetcherErrorsNeverContainTheCallbackURL(t *testing.T) {
 			if err == nil || err.Error() != guestFetcherFailure {
 				t.Fatalf("err = %v, want the generic failure", err)
 			}
-			if len(raw) != 0 || strings.Contains(string(raw), "secret") {
+			if len(raw) != 0 {
 				t.Fatalf("output %q, want it empty and free of the callback URL", raw)
 			}
 		})

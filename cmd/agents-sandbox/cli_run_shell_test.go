@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -74,21 +75,54 @@ type worktreeCreateHelperSandbox struct {
 func (s *worktreeCreateHelperSandbox) Exec(
 	ctx context.Context, command string, args []string, req sandboxmsb.ExecRequest,
 ) (sandboxmsb.ShellResult, error) {
-	if command == guest.HelperPath && len(args) > 0 && args[0] == "http" && len(req.StdinBytes) > 0 {
-		var input struct {
-			Name string `json:"name"`
-		}
-		if json.Unmarshal(req.StdinBytes, &input) == nil && input.Name != "" {
-			return msbtest.NewTestResult(
-				true,
-				0,
-				`{"directory":"/workspace/worktrees/`+input.Name+`"}`,
-				"",
-				nil,
-			), nil
+	if !isWorktreeCreateHelperCall(command, args, req.StdinBytes) {
+		return s.MockSandbox.Exec(ctx, command, args, req)
+	}
+	name, ok := worktreeCreateName(req.StdinBytes)
+	if !ok {
+		return s.MockSandbox.Exec(ctx, command, args, req)
+	}
+	if s.ExecErr != nil {
+		return nil, s.ExecErr
+	}
+	if s.ExecCalls != nil {
+		*s.ExecCalls = append(*s.ExecCalls, command+" "+strings.Join(args, " "))
+	}
+	return msbtest.NewTestResult(
+		true,
+		0,
+		`{"directory":"/workspace/worktrees/`+name+`"}`,
+		"",
+		nil,
+	), nil
+}
+
+func worktreeCreateName(body []byte) (string, bool) {
+	var input struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(body, &input) != nil || input.Name == "" {
+		return "", false
+	}
+	return input.Name, true
+}
+
+// isWorktreeCreateHelperCall recognizes only the opencode2 worktree create
+// helper request, so other helper HTTP requests keep using the configured
+// MockSandbox responses.
+func isWorktreeCreateHelperCall(command string, args []string, body []byte) bool {
+	if command != guest.HelperPath || len(body) == 0 || len(args) < 4 || args[0] != "http" {
+		return false
+	}
+	if args[len(args)-1] != "http://127.0.0.1:4096/api/worktree" {
+		return false
+	}
+	for i := 1; i+1 < len(args); i++ {
+		if args[i] == "--method" && args[i+1] == http.MethodPost {
+			return true
 		}
 	}
-	return s.MockSandbox.Exec(ctx, command, args, req)
+	return false
 }
 
 // setupShellRunMocks is like setupRunMocks but adds helper exec output for

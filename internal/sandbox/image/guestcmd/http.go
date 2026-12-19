@@ -442,7 +442,8 @@ func isConnectError(err error) bool {
 	if _, ok := errors.AsType[*net.DNSError](err); ok {
 		return true
 	}
-	if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "dial" {
+	if opErr, ok := errors.AsType[*net.OpError](err); ok &&
+		(opErr.Op == "dial" || opErr.Op == "remote error") {
 		return true
 	}
 	if _, ok := errors.AsType[tls.RecordHeaderError](err); ok {

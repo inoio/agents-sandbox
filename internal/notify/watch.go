@@ -224,9 +224,8 @@ func watchOnce(
 	tracker.ResetTransient()
 
 	// Seed the tracker with child sessions created before this stream opened.
-	// Best-effort: a helper error (including a non-2xx status) or unparsable
-	// body is ignored and the stream proceeds, since session.created still
-	// teaches new children.
+	// Best-effort: a helper error or unparsable body is ignored and the stream
+	// proceeds, since session.created still teaches new children.
 	if spec.SessionList != nil {
 		if payload, err := streams.Do(ctx, spec.SessionList.Request()); err == nil {
 			tracker.Seed(spec.SessionList.Parse(payload))

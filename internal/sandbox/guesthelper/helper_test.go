@@ -202,9 +202,27 @@ func TestDoMapsExitCodesToSentinels(t *testing.T) {
 	}
 }
 
+func TestDoEmptyStderrExitError(t *testing.T) {
+	sandbox := newRecordingSandbox()
+	sandbox.execResult = msbtest.NewTestResult(false, guest.ExitFailure, "", " \n\t ", nil)
+
+	_, err := guesthelper.Do(context.Background(), sandbox, guest.HTTPRequest{
+		Method: http.MethodGet,
+		URL:    "http://127.0.0.1:4096/info",
+	})
+	if !errors.Is(err, guesthelper.ErrFailed) {
+		t.Fatalf("Do() error = %v, want errors.Is %v", err, guesthelper.ErrFailed)
+	}
+	if got := err.Error(); got != "guest helper failed (exit code 1)" {
+		t.Fatalf("Do() error = %q, want bare exit reason", got)
+	}
+}
+
 func TestOpenStreamBuildsSSEArgv(t *testing.T) {
 	handle := &stubStreamHandle{}
+	var shellCalls []string
 	sandbox := newRecordingSandbox()
+	sandbox.ShellCalls = &shellCalls
 	sandbox.streamHandle = handle
 
 	target := "http://127.0.0.1:4096/event?code=value"
@@ -244,6 +262,9 @@ func TestOpenStreamBuildsSSEArgv(t *testing.T) {
 	}
 	if len(sandbox.execCalls) != 0 {
 		t.Fatalf("Exec calls = %d, want 0", len(sandbox.execCalls))
+	}
+	if len(shellCalls) != 0 {
+		t.Fatalf("Shell calls = %#v, want none", shellCalls)
 	}
 }
 

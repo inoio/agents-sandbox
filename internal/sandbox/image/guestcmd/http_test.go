@@ -121,6 +121,126 @@ func TestHTTPStatusNon2xxSucceedsWithoutFailFlag(t *testing.T) {
 	}
 }
 
+func TestHTTPFailOnStatusBoundary(t *testing.T) {
+	tests := []struct {
+		name       string
+		status     int
+		wantExit   int
+		wantStdout string
+		wantStderr string
+	}{
+		{name: "2xx passes", status: http.StatusOK, wantExit: exitOK, wantStdout: "body"},
+		{
+			name:       "3xx rejected",
+			status:     http.StatusFound,
+			wantExit:   exitHTTPStatus,
+			wantStderr: "HTTP status 302",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte("body"))
+			}))
+			defer server.Close()
+
+			code, stdout, stderr := runHTTPForTest(t, nil, "--fail-on-status", server.URL)
+			if code != tt.wantExit {
+				t.Fatalf("exit = %d, want %d; stderr = %q", code, tt.wantExit, stderr)
+			}
+			if stdout != tt.wantStdout {
+				t.Fatalf("stdout = %q, want %q", stdout, tt.wantStdout)
+			}
+			if tt.wantStderr == "" {
+				if stderr != "" {
+					t.Fatalf("stderr = %q, want empty", stderr)
+				}
+			} else if !strings.Contains(stderr, tt.wantStderr) {
+				t.Fatalf("stderr = %q, want %q", stderr, tt.wantStderr)
+			}
+		})
+	}
+}
+
+func TestHTTPTLSConnectFailuresExit3WithoutLeakingURL(t *testing.T) {
+	const secretToken = "secret-oauth-code"
+	tests := []struct {
+		name  string
+		start func(t *testing.T) string
+	}{
+		{
+			name: "certificate verification",
+			start: func(t *testing.T) string {
+				server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte("ok"))
+				}))
+				t.Cleanup(server.Close)
+				return server.URL
+			},
+		},
+		{
+			name: "non-TLS first record",
+			start: func(t *testing.T) string {
+				return startRawTLSResponseServer(t, []byte("garbage bytes here"))
+			},
+		},
+		{
+			name: "TLS alert during handshake",
+			start: func(t *testing.T) string {
+				// TLS alert record: alert, TLS 1.2, length 2, fatal, handshake_failure.
+				return startRawTLSResponseServer(t, []byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28})
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			target := tt.start(t) + "/callback?code=" + secretToken
+			code, stdout, stderr := runHTTPForTest(t, nil, target)
+			if code != exitConnect {
+				t.Fatalf("exit = %d, want %d; stderr = %q", code, exitConnect, stderr)
+			}
+			if stdout != "" {
+				t.Fatalf("stdout = %q, want empty", stdout)
+			}
+			if !strings.Contains(stderr, "could not connect") {
+				t.Fatalf("stderr = %q, want could not connect", stderr)
+			}
+			if strings.Contains(stderr, secretToken) || strings.Contains(stderr, "127.0.0.1") {
+				t.Fatalf("stderr = %q leaked request details", stderr)
+			}
+		})
+	}
+}
+
+func startRawTLSResponseServer(t *testing.T, response []byte) string {
+	t.Helper()
+	listener, err := net.Listen(
+		"tcp",
+		"127.0.0.1:0",
+	) //testenv:allow binds loopback to drive TLS handshake failure responses
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		connection, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = connection.Close() }()
+		_ = connection.SetDeadline(time.Now().Add(5 * time.Second))
+		_, _ = connection.Read(make([]byte, 1024))
+		_, _ = connection.Write(response)
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-done
+	})
+	return "https://" + listener.Addr().String()
+}
+
 func TestHTTPFailOnStatusSuppressesBodyAndExits5(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -264,6 +384,14 @@ func TestHTTPRejectsInvalidURLAndHeader(t *testing.T) {
 		{
 			name: "multiple urls",
 			args: []string{validURL, validURL},
+		},
+		{
+			name: "invalid method token",
+			args: []string{"--method", "GET POST", validURL},
+		},
+		{
+			name: "negative timeout",
+			args: []string{"--timeout", "-1s", validURL},
 		},
 	}
 	for _, tt := range tests {
