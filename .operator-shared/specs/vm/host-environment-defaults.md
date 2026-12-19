@@ -1,6 +1,6 @@
 ---
-description: 'Contract for the host facts the launcher applies as defaults to a project VM''s environment — the host time zone, the UTF-8 locale, and the git commit identity — the precedence rule that an explicitly configured value wins, and the suppression rule for a user-provisioned git config.'
-read_if: 'Changing how the project VM environment is assembled or fingerprinted (`prepare.loadEnvFingerprints`, `envsecret.LoadEnvAndSecrets`, `vm.buildProjectVMEnv`, `desiredFingerprints`); adding a host fact forwarded into the sandbox; or diagnosing a guest `date`, locale, or commit identity that differs from the host, a missing `TZ`/`LANG`/`GIT_AUTHOR_*` in the VM, or a custom base whose `date` is off by the host''s UTC offset.'
+description: 'Contract for the host facts the launcher applies as defaults to a project VM''s environment — the host time zone, the UTF-8 locale, and the git commit identity — the precedence rule that an explicitly configured value wins, the suppression rule for a user-provisioned git config, and how host-default changes reach an existing VM through the env live-modify tier.'
+read_if: 'Changing how the project VM environment is assembled, fingerprinted, or live-patched (`prepare.loadEnvFingerprints`, `envsecret.LoadEnvAndSecrets`, `vm.buildProjectVMEnv`, `vm.buildEnvModifyOptions`, `desiredFingerprints`); adding a host fact forwarded into the sandbox; or diagnosing a guest `date`, locale, or commit identity that differs from the host, a missing `TZ`/`LANG`/`GIT_AUTHOR_*` in the VM, or a custom base whose `date` is off by the host''s UTC offset.'
 ---
 
 # Host environment defaults
@@ -13,8 +13,10 @@ identity without user configuration. Found in the 0.8 e2e pass (#783): Claude Co
 the host saw at 17:05.
 
 The defaults are the same values on every run for a given host, so they participate in the env fingerprint like any
-other env entry: a host fact that changes recreates the VM on the next run, and one that cannot be resolved is left
-unset rather than warned about.
+other env entry: a host fact that changes is handled like any other env change on the next run — normally applied
+live to future commands (with a daemon restart when one runs), or by recreating the VM when combined with a
+recreate-tier change or if the live update falls back — and one that cannot be resolved is left unset rather than
+warned about.
 
 ## Precedence
 
@@ -27,7 +29,8 @@ value.
 The defaults are part of the desired env, so they reach the VM through the same path as a configured value:
 `desiredFingerprints` hashes them, and `vm.buildProjectVMEnv` merges them into the sandbox spec's env, where the
 microsandbox runtime applies them to the sandbox and exec/attach overlay their own `HOME` on top without replacing
-them.
+them. On an existing VM a host-fact change is included in the effective desired env patch of the live env-modify path
+(`vm.buildEnvModifyOptions`), with image `ENV` still winning on collisions.
 
 ## The defaults
 
