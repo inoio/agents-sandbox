@@ -59,12 +59,13 @@ func TestManagedBaselineRoundTripsAnEmptyEffect(t *testing.T) {
 
 func TestReadManagedBaselineRefusesAMissingOrForeignSidecar(t *testing.T) {
 	for name, content := range map[string]string{
-		"missing":                   "",
-		"other version":             `{"version":2,"generation":7,"effect":{}}`,
-		"malformed":                 `{"version":`,
-		"no effect":                 `{"version":1,"generation":7}`,
-		"no generation":             `{"version":1,"effect":{}}`,
-		"an earlier provisioning's": `{"version":1,"generation":6,"effect":{}}`,
+		"missing":                          "",
+		"a later version":                  `{"version":3,"generation":7,"effect":{}}`,
+		"the format before the held paths": `{"version":1,"generation":7,"effect":{}}`,
+		"malformed":                        `{"version":`,
+		"no effect":                        `{"version":2,"generation":7}`,
+		"no generation":                    `{"version":2,"effect":{}}`,
+		"an earlier provisioning's":        `{"version":2,"generation":6,"effect":{}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
@@ -685,13 +686,13 @@ func recordBaseline(k state.Key, fingerprint transfer.EffectFingerprint) error {
 	})
 }
 
-func TestReadManagedBaselineReadsAVersionOneSidecar(t *testing.T) {
+func TestReadManagedBaselineReadsACurrentVersionSidecar(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	writeGeneration(t, k, "7")
 	require.NoError(t, os.MkdirAll(state.KeyDir(k), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(state.KeyDir(k), managedBaselineFile),
-		[]byte(`{"version":1,"generation":7,"effect":{"p":{"value":"v"}}}`), 0o600))
+		[]byte(`{"version":2,"generation":7,"effect":{"p":{"value":"v"}}}`), 0o600))
 
 	got, err := ReadManagedBaseline(k)
 

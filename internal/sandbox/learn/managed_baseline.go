@@ -29,7 +29,7 @@ const managedBaselineFile = "managed-baseline.json"
 
 // managedBaselineVersion is the sidecar's format version. A sidecar of another
 // version is no baseline: the write-back refuses rather than guess its shape.
-const managedBaselineVersion = 1
+const managedBaselineVersion = 2
 
 // ErrManagedBaselineMissing reports that the key has no usable managed
 // baseline: none was recorded, the sidecar is malformed or of another
