@@ -543,7 +543,7 @@ func (h *coderabbitSweepHarness) setHeadRead(number int, head string) {
 func (h *coderabbitSweepHarness) writes() []string {
 	h.t.Helper()
 	var writes []string
-	for _, line := range strings.Split(readText(h.t, h.argvPath), "\n") {
+	for line := range strings.SplitSeq(readText(h.t, h.argvPath), "\n") {
 		if strings.HasPrefix(line, "pr edit ") || strings.HasPrefix(line, "pr comment ") {
 			writes = append(writes, line)
 		}
@@ -597,75 +597,87 @@ func requestCoderabbitReviewFakeGh(args []string) (handled bool, stdout, stderr 
 		return false, "", "", 0
 	}
 	joined := strings.Join(args, " ")
-	if failures := readTextNoTest(filepath.Join(dir, "fail-reads.txt")); failures != "" {
-		for _, pattern := range strings.Split(strings.TrimSpace(failures), "\n") {
-			if pattern != "" && strings.Contains(joined, pattern) {
-				return true, "", "gh: simulated read failure\n", 1
-			}
+	if sweepSimulatedReadFailure(dir, joined) {
+		return true, "", "gh: simulated read failure\n", 1
+	}
+	if len(args) >= 2 {
+		switch args[0] {
+		case "pr":
+			return requestCoderabbitReviewFakePR(dir, args, joined)
+		case "api":
+			return requestCoderabbitReviewFakeAPI(dir, args)
 		}
 	}
-	fail := func() (bool, string, string, int) {
-		return true, "", "fake gh: unexpected call: " + joined + "\n", 1
+	return sweepFakeGhFailure(joined)
+}
+
+func sweepSimulatedReadFailure(dir, joined string) bool {
+	failures := readTextNoTest(filepath.Join(dir, "fail-reads.txt"))
+	for pattern := range strings.SplitSeq(strings.TrimSpace(failures), "\n") {
+		if pattern != "" && strings.Contains(joined, pattern) {
+			return true
+		}
 	}
-	serve := func(name, fallback string) (bool, string, string, int) {
-		data, err := os.ReadFile(filepath.Join(dir, name))
+	return false
+}
+
+func sweepFakeGhFailure(joined string) (bool, string, string, int) {
+	return true, "", "fake gh: unexpected call: " + joined + "\n", 1
+}
+
+func sweepServe(dir, name, fallback string) (bool, string, string, int) {
+	data, err := os.ReadFile(filepath.Join(dir, name))
+	switch {
+	case err == nil:
+		return true, string(data), "", 0
+	case errors.Is(err, os.ErrNotExist):
+		return true, fallback, "", 0
+	default:
+		return true, "", "fake gh: " + err.Error() + "\n", 1
+	}
+}
+
+func requestCoderabbitReviewFakePR(dir string, args []string, joined string) (bool, string, string, int) {
+	switch args[1] {
+	case "list":
+		return sweepServe(dir, "prs.json", "[]\n")
+	case "view":
+		if len(args) < 3 {
+			return sweepFakeGhFailure(joined)
+		}
 		switch {
-		case err == nil:
-			return true, string(data), "", 0
-		case errors.Is(err, os.ErrNotExist):
-			return true, fallback, "", 0
+		case strings.Contains(joined, "--json statusCheckRollup"):
+			return sweepServe(dir, fmt.Sprintf("pr-%s-checks.json", args[2]), "{\"statusCheckRollup\":[]}\n")
+		case strings.Contains(joined, "--json headRefOid"):
+			return sweepServe(dir, fmt.Sprintf("pr-%s-head.json", args[2]), "{\"headRefOid\":\"\"}\n")
 		default:
-			return true, "", "fake gh: " + err.Error() + "\n", 1
+			return sweepFakeGhFailure(joined)
 		}
+	case "edit", "comment":
+		return true, "", "", 0
+	default:
+		return sweepFakeGhFailure(joined)
 	}
-	if len(args) >= 2 && args[0] == "pr" {
-		switch args[1] {
-		case "list":
-			return serve("prs.json", "[]\n")
-		case "view":
-			if len(args) < 3 {
-				return fail()
-			}
-			switch {
-			case strings.Contains(joined, "--json statusCheckRollup"):
-				return serve(fmt.Sprintf("pr-%s-checks.json", args[2]), "{\"statusCheckRollup\":[]}\n")
-			case strings.Contains(joined, "--json headRefOid"):
-				return serve(fmt.Sprintf("pr-%s-head.json", args[2]), "{\"headRefOid\":\"\"}\n")
-			default:
-				return fail()
-			}
-		case "edit", "comment":
-			return true, "", "", 0
-		default:
-			return fail()
-		}
+}
+
+func requestCoderabbitReviewFakeAPI(dir string, args []string) (bool, string, string, int) {
+	joined := strings.Join(args, " ")
+	parts := strings.Split(strings.TrimSuffix(args[1], "/"), "/")
+	if len(parts) < 5 || parts[0] != "repos" {
+		return sweepFakeGhFailure(joined)
 	}
-	if len(args) >= 2 && args[0] == "api" {
-		path := args[1]
-		parts := strings.Split(strings.TrimSuffix(path, "/"), "/")
-		if len(parts) >= 5 && parts[0] == "repos" && parts[3] == "pulls" {
-			number := parts[4]
-			if len(parts) == 6 {
-				switch parts[5] {
-				case "reviews":
-					return serve(fmt.Sprintf("pr-%s-reviews.json", number), "[]\n")
-				case "files":
-					return serve(fmt.Sprintf("pr-%s-files.json", number), "[[]]\n")
-				}
-			}
-		}
-		if len(parts) == 6 && parts[0] == "repos" && parts[3] == "issues" {
-			number := parts[4]
-			switch parts[5] {
-			case "comments":
-				return serve(fmt.Sprintf("pr-%s-comments.json", number), "[]\n")
-			case "events":
-				return serve(fmt.Sprintf("pr-%s-events.json", number), "[]\n")
-			}
-		}
-		if len(parts) == 5 && parts[0] == "repos" && parts[3] == "commits" {
-			return serve(fmt.Sprintf("commit-%s.json", parts[4]), "{}\n")
-		}
+	switch {
+	case len(parts) == 6 && parts[3] == "pulls" && parts[5] == "reviews":
+		return sweepServe(dir, fmt.Sprintf("pr-%s-reviews.json", parts[4]), "[]\n")
+	case len(parts) == 6 && parts[3] == "pulls" && parts[5] == "files":
+		return sweepServe(dir, fmt.Sprintf("pr-%s-files.json", parts[4]), "[[]]\n")
+	case len(parts) == 6 && parts[3] == "issues" && parts[5] == "comments":
+		return sweepServe(dir, fmt.Sprintf("pr-%s-comments.json", parts[4]), "[]\n")
+	case len(parts) == 6 && parts[3] == "issues" && parts[5] == "events":
+		return sweepServe(dir, fmt.Sprintf("pr-%s-events.json", parts[4]), "[]\n")
+	case len(parts) == 5 && parts[3] == "commits":
+		return sweepServe(dir, fmt.Sprintf("commit-%s.json", parts[4]), "{}\n")
+	default:
+		return sweepFakeGhFailure(joined)
 	}
-	return fail()
 }
