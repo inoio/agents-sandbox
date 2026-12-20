@@ -58,9 +58,6 @@ sandbox can neither read your cookies nor reach other services on your computer.
 the same port the login uses, such as Codex's `/success` page: agents-sandbox answers that request itself by passing it
 on to the agent too.
 
-If you build the runner image on a custom base, that base must provide `curl`: the launcher uses it to pass the callback
-into the sandbox. See the [base image contract]({% link runner-image.md %}#the-base-image-contract).
-
 If that port is already in use on your computer, agents-sandbox can't listen on it and refuses the sign-in link. The
 agent then falls back to its other login options: Claude Code and pi ask you to paste a code or the final URL, and
 opencode2 offers a device-code login for some providers, and Codex offers a device-code login.

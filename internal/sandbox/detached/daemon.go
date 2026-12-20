@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -20,18 +22,18 @@ var daemonPollInterval = 2 * time.Second
 // overrides through options.Seams.DaemonHealth. Only the health probe goes
 // through it: the daemon itself is started and stopped as a runtime-owned job,
 // not by a shell command.
-var daemonHealthFunc = func(ctx context.Context, sb msb.Sandbox, command string) (string, int, error) {
-	out, err := sb.Shell(ctx, command, msb.ExecRequest{})
+var daemonHealthFunc = func(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+	out, err := guesthelper.Do(ctx, sb, req)
 	if err != nil {
 		return "", -1, err
 	}
-	return out.Stdout(), out.ExitCode(), nil
+	return string(out), 0, nil
 }
 
 // daemonHealth returns the health probe for this ensure: the injected seam when
 // a test set one, else daemonHealthFunc.
 func daemonHealth(seams options.Seams) func(
-	ctx context.Context, sb msb.Sandbox, command string,
+	ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest,
 ) (string, int, error) {
 	if seams.DaemonHealth != nil {
 		return seams.DaemonHealth
@@ -41,8 +43,8 @@ func daemonHealth(seams options.Seams) func(
 
 // EnsureDaemon guarantees the agent's serve daemon is healthy inside the VM as
 // a runtime-owned detached job, through the shared ensureDetachedService recipe.
-// It health checks via the provider's command; if unhealthy (or force is set, as
-// for a config restart), it kills any stale daemon job, launches a fresh one,
+// It health checks via the provider's typed request; if unhealthy (or force is
+// set, as for a config restart), it kills any stale daemon job, launches a fresh one,
 // and waits until healthy or timeout. An agent without a daemon provider is a
 // no-op. The health probe comes from seams (the production default when nil).
 // readyTimeout overrides the readiness window (daemon-ready-timeout); zero uses
@@ -95,16 +97,16 @@ type daemonProbe struct {
 	detail  string
 }
 
-// probeDaemonHealth runs the provider's health command once through health and
+// probeDaemonHealth runs the provider's health request once through health and
 // classifies the result. A healthy probe carries no detail; an unhealthy one
 // carries a human-readable explanation for verbose logging.
 func probeDaemonHealth(
 	ctx context.Context,
-	health func(ctx context.Context, sb msb.Sandbox, command string) (string, int, error),
+	health func(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) (string, int, error),
 	sb msb.Sandbox,
 	provider agent.DaemonProvider,
 ) daemonProbe {
-	stdout, exitCode, err := health(ctx, sb, provider.DaemonHealthCmd())
+	stdout, exitCode, err := health(ctx, sb, provider.DaemonHealthRequest())
 	if err != nil {
 		return daemonProbe{healthy: false, detail: fmt.Sprintf("health probe failed: %v", err)}
 	}

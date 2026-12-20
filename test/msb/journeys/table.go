@@ -24,6 +24,8 @@ var Journeys = []Journey{
 	worktreeSessionJourney,
 	dockerInSandboxJourney,
 	notifyJourney,
+	curlLessWorktreeJourney,
+	curlLessNotifyJourney,
 }
 
 // placedHarnesses lists every registered agent the journey table has placed.
@@ -129,6 +131,16 @@ var Exemptions = map[string]map[string]string{
 	notifyJourney.Name: exemptionsFor(
 		notifyJourney,
 		"notifications read the agent daemon's session event stream, which only opencode2 exposes (#791)",
+		nil,
+	),
+	curlLessWorktreeJourney.Name: exemptionsFor(
+		curlLessWorktreeJourney,
+		"the curl-less custom-base acceptance rerun drives opencode2's guest HTTP/SSE paths (#263)",
+		nil,
+	),
+	curlLessNotifyJourney.Name: exemptionsFor(
+		curlLessNotifyJourney,
+		"the curl-less custom-base acceptance rerun drives opencode2's guest HTTP/SSE paths (#263)",
 		nil,
 	),
 	exposedLoginKeyJourney.Name: exemptionsFor(

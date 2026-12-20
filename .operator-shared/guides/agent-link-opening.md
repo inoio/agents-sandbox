@@ -60,9 +60,9 @@ open forever and hang the watcher, which session shutdown waits on) and each req
 `O_NONBLOCK|O_NOFOLLOW` plus a regular-file check before it is read.
 
 Direction note: the existing `internal/notify` watcher is the opposite direction — the host
-reads the in-VM daemon's SSE stream through the msb exec channel (`sb.ShellStream`,
-host→guest), which needs no guest egress. An opener is the launcher's first VM→host *action*
-channel.
+reads the in-VM daemon's SSE stream through the msb exec channel (`guesthelper.OpenStream` →
+`sb.ExecStream`, running the guest helper's `sse` verb, host→guest), which needs no guest
+egress. An opener is the launcher's first VM→host *action* channel.
 
 ## OAuth login flows: the return leg
 
@@ -105,8 +105,9 @@ Implemented in `internal/opener` (#273): `ClassifyTarget` detects the loopback `
 keeps the agents' paste/device-code fallbacks. Return-leg forwarding: the watcher detects a loopback `redirect_uri`, listens on the host's
 `127.0.0.1` and `::1` at that port (browsers may resolve `localhost` to `::1`; the agents bind
 `127.0.0.1` in the VM), and replays the single callback GET inside the VM through the msb exec
-channel (`curl -i http://127.0.0.1:<port><path>?<query>`), relaying the response. It needs no
-guest egress or published port, and random ports are fine because the port comes from the URL.
+channel as a typed `guest.HTTPRequest` (`http --include`, run by the bundled
+`agents-sandbox-guest` helper), relaying the response. It needs no guest egress or published
+port, and random ports are fine because the port comes from the URL.
 
 Host-browser boundary of the return leg: the guest's response is untrusted, so the forwarder drops
 `Set-Cookie`/`Clear-Site-Data` (host cookies are not port-separated) and serves the page with
@@ -124,8 +125,10 @@ login's nearly expired deadline. Reuse also hands ownership of the listener to t
 earlier callback still being answered in the guest does not close the listener when it returns, so
 it cannot cut off the browser callback the new login is still waiting for.
 
-The replay needs guest `curl`. The managed base provides it and the daemon agents already require
-it; because the opener is on by default, every runner image now verifies `curl` in the final stage
-(`launcherGuestTools` in `internal/sandbox/image/dockerfile.go`), so a custom base without `curl`
-fails the image build naming the tool instead of failing at login. Documented in
-`docs/runner-image.md` (base image contract) and `docs/configuration/opening-links.md`.
+The replay runs through the static `agents-sandbox-guest` helper (`http --include`) every current
+runner image ships at `/opt/agents-sandbox/bin/agents-sandbox-guest`; the helper uses `net/http`
+directly, so a custom base needs no `curl` and a connect failure retries the callback on `::1`. It
+is invoked by absolute path through `guesthelper.Do`, never through a shell, and its error text
+never includes the callback URL. A retained pre-upgrade image without the helper falls back to its
+`curl` through `guesthelper.Do` with the same error hygiene. Documented in `docs/runner-image.md` (base image contract) and
+`docs/configuration/opening-links.md`.

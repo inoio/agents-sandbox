@@ -3,7 +3,9 @@
 package image
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,6 +19,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 )
@@ -100,8 +103,7 @@ func TestRenderDockerfileBuilds(t *testing.T) {
 			dockerOff,
 		},
 		// #143: the image build's downloads run on the tool base, so a custom
-		// base needs no tar; curl is installed only because the daemon agent's
-		// in-VM runtime tool (curl) is checked at build time.
+		// base needs no tar.
 		{"custom-base-slim-no-tar", []byte(
 			"FROM debian:trixie-slim\n" +
 				"RUN apt-get update && apt-get install -y --no-install-recommends curl procps && rm -rf /var/lib/apt/lists/*\n"), dockerOff},
@@ -185,11 +187,11 @@ func TestRenderDockerfileBuildsEveryAgent(t *testing.T) {
 	}
 }
 
-// TestRenderDockerfileMissingGuestToolFailsBuild is the expected-failure guard
-// for the in-VM runtime tool check: a custom base lacking a required tool must
-// fail the build naming the tool, not build successfully and then fail at the
-// daemon health probe.
-func TestRenderDockerfileMissingGuestToolFailsBuild(t *testing.T) {
+// TestRenderDockerfileBuildsOpencode2WithoutCurl proves a curl-less custom
+// base needs no in-VM curl for opencode2: the build succeeds, the bundled
+// static guest helper lands executable in /opt/agents-sandbox/bin, and running
+// it with no arguments exits 2 with usage on stderr.
+func TestRenderDockerfileBuildsOpencode2WithoutCurl(t *testing.T) {
 	origGet := docker.Get
 	docker.Get = docker.RealClient
 	t.Cleanup(func() { docker.Get = origGet })
@@ -205,28 +207,43 @@ func TestRenderDockerfileMissingGuestToolFailsBuild(t *testing.T) {
 		t.Skipf("docker daemon not available: %v", err)
 	}
 
-	// debian:trixie-slim ships no curl, so the runtime tool check must stop the build.
-	tag := "agents-sandbox/it-missing-guest-tool"
+	// debian:trixie-slim ships no curl; the runner image supplies the static
+	// helper from its cached tool stage, so the build invokes no base curl.
+	tag := "agents-sandbox/it-opencode2-without-curl"
 	t.Cleanup(func() { removeTestImage(tag) })
-
-	var lines []string
-	req := testBuildRequest(
+	buildDockerfileTag(
+		t, a,
 		renderBytesVersion(t, a, version, []byte("FROM debian:trixie-slim\n"), dockerOff),
-		version, "", "", imageIdentity{},
+		version, false, tag,
 	)
-	req.plan.rendered, req.plan.dockerfileID = withTestImageLabel(req.plan.rendered, version)
-	req.buildCACertificates = integrationBuildCACertificates(t)
-	buildErr := buildImage(
-		ctx, docker.Get(), a,
-		req,
-		tag, false,
-		func(s string) { lines = append(lines, s) },
-	)
-	if buildErr == nil {
-		t.Fatal("the build must fail when the base lacks a required in-VM tool")
+	requireNoCurlCommand(t, tag, "built runner image")
+	requireNoCurlCommand(t, "debian:trixie-slim", "custom base image")
+
+	if out, err := exec.Command("docker", "run", "--rm", tag, "test", "-x", guest.HelperPath).
+		CombinedOutput(); err != nil {
+		t.Fatalf("%s is not executable in the built image: %v\n%s", guest.HelperPath, err, out)
 	}
-	if out := strings.Join(lines, "\n"); !strings.Contains(out, "agent runtime tool missing: curl") {
-		t.Errorf("the failed build must name the missing tool; output:\n%s", out)
+
+	command := exec.Command("docker", "run", "--rm", tag, guest.HelperPath)
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	err := command.Run()
+	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		t.Fatalf("run the helper with no arguments: %v (stdout %q, stderr %q)", err, stdout.String(), stderr.String())
+	}
+	if exitErr.ExitCode() != guest.ExitUsage {
+		t.Errorf(
+			"helper exit code = %d, want %d (stdout %q, stderr %q)",
+			exitErr.ExitCode(), guest.ExitUsage, stdout.String(), stderr.String(),
+		)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("helper stdout = %q, want empty", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "usage: agents-sandbox-guest") {
+		t.Errorf("helper stderr = %q, want usage", stderr.String())
 	}
 }
 
@@ -1330,6 +1347,24 @@ func dockerRunOutput(t *testing.T, tag string, args ...string) (string, error) {
 	command := exec.Command("docker", append([]string{"run", "--rm", tag}, args...)...)
 	out, err := command.CombinedOutput()
 	return string(out), err
+}
+
+// requireNoCurlCommand fails when image (tag, described by description) can
+// resolve curl, proving the curl-less acceptance uses a genuinely curl-free
+// image.
+func requireNoCurlCommand(t *testing.T, tag, description string) {
+	t.Helper()
+	command := exec.Command("docker", "run", "--rm", tag, "sh", "-c", "command -v curl || true")
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("check %s (%s) lacks curl: %v\nstdout:\n%s\nstderr:\n%s",
+			description, tag, err, stdout.String(), stderr.String())
+	}
+	if path := strings.TrimSpace(stdout.String()); path != "" {
+		t.Fatalf("%s (%s) provides curl at %s, want curl absent", description, tag, path)
+	}
 }
 
 func requirePluginSymlink(t *testing.T, tag, binary, pluginPath string) {

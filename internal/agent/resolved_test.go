@@ -34,7 +34,6 @@ func TestResolveMaterializesEveryConsumedCapability(t *testing.T) {
 				{"WorktreeProvider", r.Worktree != nil, capabilityPresent(agent.AsWorktreeProvider(a))},
 				{"VersionProvider", r.Version != nil, capabilityPresent(agent.AsVersionProvider(a))},
 				{"UpgradeChecker", r.Upgrade != nil, capabilityPresent(agent.AsUpgradeChecker(a))},
-				{"GuestToolRequirer", r.GuestTools != nil, capabilityPresent(agent.AsGuestToolRequirer(a))},
 				{
 					"DetachedWorktreeReporter",
 					r.DetachedWorktree != nil,
@@ -70,7 +69,6 @@ func TestResolveOfPlainProfileHasNoCapabilities(t *testing.T) {
 		{"WorktreeProvider", r.Worktree != nil},
 		{"VersionProvider", r.Version != nil},
 		{"UpgradeChecker", r.Upgrade != nil},
-		{"GuestToolRequirer", r.GuestTools != nil},
 		{"DetachedWorktreeReporter", r.DetachedWorktree != nil},
 		{"ConfigMerger", r.ConfigMerger != nil},
 		{"Provisioner", r.Provisioner != nil},

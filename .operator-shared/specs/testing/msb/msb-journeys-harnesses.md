@@ -345,6 +345,18 @@ The probes behind these choices ran against opencode2 v2.4.5: its default permis
 call without asking, so a permission prompt would need a config change, while the `question` tool needs
 none. The other profiles have no event stream.
 
+## Curl-less custom base (#263)
+
+Two opencode2 journeys rerun the `worktree-session` and `notify` flows on the curl-less custom-base
+fixture (`curl-less-worktree-session`, `curl-less-notify`). The fixture (`driver.CurlLessProjectDockerfile`)
+builds `FROM debian:trixie-slim` with git from `trixie-backports` (for relative worktrees) and the test
+label, installing no `curl`; the steps select their own projects and prebuild those images through
+`Context.ProjectDockerfile`, so the managed-base journeys stay unchanged. Both append
+`StepAssertOutputOmitsMissingCurl`, which fails when any launcher client output contains
+a missing-curl shell diagnostic (`curl: command not found` or `curl: not found`): the guest helper's HTTP and SSE paths
+must work without a base `curl`. The
+owned contract is `specs/runner-image/image-composition.md`'s guest-helper section.
+
 ## Production-closure gate
 
 Add `internal/testutil/production_closure_contract_test.go`: run `go list -deps ./cmd/agents-sandbox`

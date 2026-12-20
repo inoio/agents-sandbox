@@ -425,6 +425,44 @@ func TestWriteDockerfileTarShipsHostOpenerShimExecutable(t *testing.T) {
 	}
 }
 
+// TestBuildContextCarriesGuestHelperSources pins that the classic build context
+// ships every guest helper production .go file under guestcmd/ at mode 0644,
+// and leaves the helper's test files out of the image build.
+func TestBuildContextCarriesGuestHelperSources(t *testing.T) {
+	var buildContext bytes.Buffer
+	if err := writeDockerfileTar(&buildContext, []byte("FROM scratch\n"), ""); err != nil {
+		t.Fatalf("writeDockerfileTar: %v", err)
+	}
+	entries, modes := readTarEntries(t, &buildContext)
+	names := guestHelperProductionSourceNames(t)
+	if len(names) == 0 {
+		t.Fatal("guestcmd has no production .go sources to ship")
+	}
+	for _, name := range names {
+		asset := "guestcmd/" + name
+		want, err := os.ReadFile(filepath.Join("guestcmd", name))
+		if err != nil {
+			t.Fatalf("read guestcmd/%s: %v", name, err)
+		}
+		got, ok := entries[asset]
+		if !ok {
+			t.Errorf("build context lacks %s", asset)
+			continue
+		}
+		if got != string(want) {
+			t.Errorf("build context entry %s = %d bytes, want %d", asset, len(got), len(want))
+		}
+		if modes[asset] != 0o644 {
+			t.Errorf("build context entry %s mode = %o, want 644", asset, modes[asset])
+		}
+	}
+	for asset := range entries {
+		if strings.HasPrefix(asset, "guestcmd/") && strings.HasSuffix(asset, "_test.go") {
+			t.Errorf("build context carries guest helper test file %s", asset)
+		}
+	}
+}
+
 func TestDockerfileTarContents(t *testing.T) {
 	dockerfile := []byte("FROM debian:trixie-slim\nRUN echo hi\n")
 	var tarBuf bytes.Buffer

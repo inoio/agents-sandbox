@@ -19,12 +19,13 @@ import (
 //nolint:goconst // The repeated strings are SDK field names the registers pin verbatim, not extractable constants.
 var (
 	execProjected = map[string]struct{}{
-		"Cwd":       {},
-		"Timeout":   {},
-		"StdinPipe": {},
-		"TTY":       {},
-		"User":      {},
-		"Env":       {},
+		"Cwd":        {},
+		"Timeout":    {},
+		"StdinPipe":  {},
+		"StdinBytes": {},
+		"TTY":        {},
+		"User":       {},
+		"Env":        {},
 	}
 
 	attachProjected = map[string]struct{}{
@@ -51,8 +52,7 @@ var (
 	// execNotModeled names msbSdk.ExecConfig fields the launcher deliberately
 	// drops.
 	execNotModeled = map[string]string{
-		"StdinBytes": "the launcher streams stdin through a pipe rather than supplying fixed bytes",
-		"Rlimits":    "the launcher sets no per-command resource limits",
+		"Rlimits": "the launcher sets no per-command resource limits",
 	}
 
 	// attachNotModeled names msbSdk.AttachConfig fields the launcher
@@ -357,6 +357,8 @@ var (
 
 // execOptions translates an ExecRequest into the SDK exec options. Options
 // equal to the SDK defaults are omitted so a zero request yields no options.
+// StdinBytes and StdinPipe are mutually exclusive: StdinBytes wins structurally
+// and no stdin-option order or last-option-wins behaviour is relied on.
 func execOptions(r ExecRequest) []msbSdk.ExecOption {
 	var opts []msbSdk.ExecOption
 	if r.User != "" {
@@ -374,7 +376,9 @@ func execOptions(r ExecRequest) []msbSdk.ExecOption {
 	if r.Timeout != 0 {
 		opts = append(opts, msbSdk.WithExecTimeout(r.Timeout))
 	}
-	if r.StdinPipe {
+	if r.StdinBytes != nil {
+		opts = append(opts, msbSdk.WithExecStdinBytes(r.StdinBytes))
+	} else if r.StdinPipe {
 		opts = append(opts, msbSdk.WithExecStdinPipe())
 	}
 	return opts

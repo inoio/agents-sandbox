@@ -213,6 +213,11 @@ type ManagedConfigWrite struct {
 	// Content replaces whatever is there. The applier refuses a destination
 	// that no longer matches, so a write never discards a change made meanwhile.
 	Replaces string
+	// Layers is the digest of the other config snippets the write was checked
+	// against (ManagedConfigLayersDigest), or empty when it was checked against
+	// none. The applier refuses a write once the snippets differ, since a
+	// snippet added or changed meanwhile may override a saved setting.
+	Layers string
 }
 
 // ManagedConfigAbsent is ManagedConfigWrite.Replaces for a destination that
