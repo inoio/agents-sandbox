@@ -194,6 +194,58 @@ func TestStepOwnDockerProjectKeepsReusedImageAndCleansFreshImage(t *testing.T) {
 	}
 }
 
+func TestBuildProjectImageUsesTheJourneyDockerfileWhenSet(t *testing.T) {
+	cases := []struct {
+		name        string
+		dockerfile  []byte
+		wantExact   string
+		wantManaged bool
+	}{
+		{name: "empty dockerfile uses the managed fixture", wantManaged: true},
+		{name: "one-byte dockerfile is used", dockerfile: []byte("#"), wantExact: "#"},
+		{
+			name:       "custom dockerfile is used",
+			dockerfile: driver.CurlLessProjectDockerfile,
+			wantExact:  string(driver.CurlLessProjectDockerfile),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			binary := filepath.Join(root, "agents-sandbox")
+			script := "#!/bin/sh\ncp .agents-sandbox/Dockerfile \"$PWD/observed-dockerfile\"\n"
+			if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+				t.Fatalf("write fake launcher: %v", err)
+			}
+			ctx := &Context{
+				TB:                t,
+				Root:              root,
+				Binary:            binary,
+				Agent:             opencode2AgentName,
+				ProjectDockerfile: tc.dockerfile,
+			}
+			project := driver.ProjectDir(root, "opencode2-custom-dockerfile")
+			if _, err := ctx.buildProjectImage(project, false); err != nil {
+				t.Fatalf("buildProjectImage: %v", err)
+			}
+			observed, err := os.ReadFile(filepath.Join(project, "observed-dockerfile"))
+			if err != nil {
+				t.Fatalf("read the Dockerfile observed by the builder: %v", err)
+			}
+			if tc.wantManaged {
+				label := "LABEL " + driver.TestImageLabelKey + "=" + driver.TestImageLabelValue
+				if !strings.Contains(string(observed), label) {
+					t.Errorf("observed Dockerfile = %q, want the managed fixture carrying %q", observed, label)
+				}
+				return
+			}
+			if string(observed) != tc.wantExact {
+				t.Errorf("observed Dockerfile = %q, want %q", observed, tc.wantExact)
+			}
+		})
+	}
+}
+
 func TestStepOwnProjectCleansOnlyADockerImageItTagged(t *testing.T) {
 	t.Run("a project without Docker", func(t *testing.T) {
 		root := t.TempDir()

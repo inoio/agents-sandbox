@@ -210,7 +210,8 @@ section is settled as declined:
 - **Raw agent client — decline.** `ConnectAgentSandbox`/`AgentClient` speak microsandbox's `agentd`
   CBOR frames — the layer beneath the SDK's typed `Shell`/`Exec`/`ShellStream`/`Attach`/`FS`
   wrappers the launcher already uses — and offer no capability those lack. They do not touch the
-  notify seam, which reads the harness's own SSE stream over an in-guest `curl`, not `agentd`.
+  notify seam, which reads the harness's own SSE stream through the bundled in-guest guest helper's
+  `sse` verb, not `agentd`.
 - **`Service`** stays out: cloud-only.
 
 The one separable angle — making a launcher-managed VM reachable by standard tooling

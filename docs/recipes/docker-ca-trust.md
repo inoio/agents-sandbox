@@ -15,8 +15,8 @@ trust the CA.
 
 The launcher's own runner-image build needs no step: it auto-detects the sandbox interception CA and adds any CA files
 listed in `build-ca-certificates`, then trusts the bundle only in the earlier tool stages (the agent, Node, Docker,
-buildx, and Compose installs), carried as a build-context file. Those stages are not part of the final image, so the
-tool-stage trust and its CA-only environment do not reach the runner. This recipe is for your project Dockerfile's body
+buildx, Compose, and guest-helper installs), carried as a build-context file. Those stages are not part of the final
+image, so the tool-stage trust and its CA-only environment do not reach the runner. This recipe is for your project Dockerfile's body
 (the final stage), Compose builds inside the sandbox, and `docker run`.
 
 > **Note:** The `Dockerfile` snippets in this recipe add the microsandbox CA to the container's bundle. Everything here
@@ -46,8 +46,8 @@ $ agents-sandbox cp vm:/usr/local/share/ca-certificates/microsandbox-ca.crt ./ca
 ```
 
 The image you build is a custom base, so it must also meet the [base image
-contract]({% link runner-image.md %}#the-base-image-contract). The examples install the `curl` and shadow-utils
-prerequisites those checks require.
+contract]({% link runner-image.md %}#the-base-image-contract). The examples install `curl` as a convenience and
+shadow-utils, which those checks require.
 
 ### Alpine
 

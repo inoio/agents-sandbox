@@ -1,6 +1,6 @@
 ---
-description: 'Contract for the in-VM Docker engine and its bundled CLI plugins - the `# agents-sandbox:docker` and `# agents-sandbox:docker-compose` markers, docker and docker-compose enablement, precedence, implication and divergence diagnostics, the `docker` naming, the buildx and Compose tool stages and plugin-symlink adoption, image identity, fuse-overlayfs storage-driver selection with a vfs fallback, and rootless prerequisites - and for which guest tools and runtime libraries a runner image''s final stage verifies (`ImageSpec.RuntimeLibs`, `agent.GuestToolRequirer`, `launcherGuestTools`) plus the per-agent `ImageSpec.RunnerCommand` setup.'
-read_if: 'Changing the `# agents-sandbox:docker` or `# agents-sandbox:docker-compose` marker, docker/docker-compose enablement, precedence, implication, or divergence warnings, the buildx/Compose plugin stages or symlink adoption, the `docker` naming, dockerd storage-driver selection (`fuse-overlayfs`/`vfs`), or the rootless prerequisites; which guest tools or runtime shared libraries the final stage verifies (`ImageSpec.RuntimeLibs`, `agent.GuestToolRequirer`, `launcherGuestTools`), or the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`); diagnosing docker that stays off, a marker in a heredoc or earlier stage, plugin overwrite or broken-plugin failures, a storage-driver/`daemon.json` conflict, or a runner image missing fuse-overlayfs, rootless-extras, a guest tool, or a library.'
+description: 'Contract for the in-VM Docker engine and its bundled CLI plugins - the `# agents-sandbox:docker` and `# agents-sandbox:docker-compose` markers, docker and docker-compose enablement, precedence, implication and divergence diagnostics, the `docker` naming, the buildx and Compose tool stages and plugin-symlink adoption, image identity, fuse-overlayfs storage-driver selection with a vfs fallback, and rootless prerequisites - and for which launcher tools and runtime libraries a runner image''s final stage verifies (`ImageSpec.RuntimeLibs`, `launcherGuestTools`) plus the per-agent `ImageSpec.RunnerCommand` setup.'
+read_if: 'Changing the `# agents-sandbox:docker` or `# agents-sandbox:docker-compose` marker, docker/docker-compose enablement, precedence, implication, or divergence warnings, the buildx/Compose plugin stages or symlink adoption, the `docker` naming, dockerd storage-driver selection (`fuse-overlayfs`/`vfs`), or the rootless prerequisites; which launcher tools or runtime shared libraries the final stage verifies (`ImageSpec.RuntimeLibs`, `launcherGuestTools`), or the `ImageSpec.RunnerCommand` runner-stage setup (`/etc/grok/requirements.toml`); diagnosing docker that stays off, a marker in a heredoc or earlier stage, plugin overwrite or broken-plugin failures, a storage-driver/`daemon.json` conflict, or a runner image missing fuse-overlayfs, rootless-extras, `tar`, or a library.'
 ---
 
 # In-VM Docker engine
@@ -158,7 +158,7 @@ is true and `COMPOSE_VERSION` when `docker.Compose` is true, while the rendered 
 authoritative for cache invalidation (the args and the effective identity labels differ when a marker enables a
 capability without an explicit setting).
 
-## Final-stage verification: guest tools and runtime libraries
+## Final-stage verification: launcher tools and runtime libraries
 
 The docker **runtime** prerequisite check (`iptables git ps xz`) runs when the docker block is adopted, not in the
 install stage: at the `# agents-sandbox:docker` marker when the body has one, so there it sees only what the body
@@ -167,29 +167,24 @@ installed above the marker, and otherwise after the whole body. The install stag
 installed above the marker, or anywhere in the body when there is none.
 
 The docker marker's copy is not the only thing the final stage verifies, and these checks are deliberate about where
-they sit. After the agent tool-tree copy come, in order, `ImageSpec.RunnerCommand`, `finalizationBlock` (image contract
-labels, `dev` as the runtime user, and `/home/dev/.local/bin` on `PATH`), the guest-tool check, the `ImageSpec.RuntimeLibs`
-check, and the launcher tools. The checks therefore run after finalization and resolve tools and libraries on the
-finalized `PATH`, while `RunnerCommand` runs before it. The runner copies only the agent's tool tree out of the agent
-stage, so every other thing the agent's runtime needs from the base is checked here, each failing the build by name:
+they sit. After the agent tool-tree copy and the guest-helper copy come, in order, `ImageSpec.RunnerCommand`,
+`finalizationBlock` (image contract labels, `dev` as the runtime user, and `/home/dev/.local/bin` on `PATH`), the
+`ImageSpec.RuntimeLibs` check, and the launcher tools. The checks therefore run after finalization and resolve tools and
+libraries on the finalized `PATH`, while `RunnerCommand` runs before it. The runner copies only the agent's tool tree
+out of the agent stage, so every other thing the agent's runtime needs from the base is checked here, each failing the
+build by name:
 
-The agent's **guest runtime tools** are declared per agent (`agent.GuestToolRequirer`, implemented by the daemon profiles)
-and rendered into the same final stage after the user body. For `opencode`/`opencode2` they are `curl` only (health probe,
-session and worktree calls, notifications) — the runtime-owned detachment job owns process start/stop, so no
-`nohup`/`pkill` is required; `pi` and `claude-code` run no daemon
-and declare none. The check fails the build naming the tool, so a custom base missing one fails at build time rather than
-at the daemon health probe. This is the honest-contract counterpart to #143: the *build's* downloads need no `curl`/`tar`
-from the base (they run on the tool base), but a daemon agent's *runtime* still does. Removing the `curl` requirement
-altogether — moving the daemon HTTP/SSE calls host-side — is #263.
+The launcher no longer verifies any per-agent guest runtime tool. The in-VM HTTP and SSE calls the launcher makes
+(daemon health, directory load, worktree, notifications, and host-opener callback replay) run through the bundled
+`agents-sandbox-guest` helper (`image-composition.md`), so a custom base needs no `curl`; the runtime-owned detached job
+owns daemon process start/stop, so no `nohup`/`pkill` is required either.
 
-On top of the agent's tools, the launcher declares its own in-VM tools (`launcherGuestTools`), each with the feature that
-needs it, rendered as checks in the same final stage: `curl` for the host opener, which replays a browser-login callback
-inside the VM (#273), and `tar` for creating and migrating home volumes, which copies the image's home directory into a
-fresh volume and the old volume onto the new one in a throwaway sandbox (`cp -a` cannot copy from a volume: it exposes
-the host's `security.selinux` xattr, whose read fails with `ERANGE`, #627).
-Both features are available to every agent, so these checks run for the daemonless ones too, and a custom base missing
-a tool fails the image build naming it instead of failing when the feature runs. Moving these tools out of the guest is
-#263.
+The launcher declares its own in-VM tools (`launcherGuestTools`), each with the feature that needs it, rendered as
+checks in the same final stage: `tar` for creating and migrating home volumes, which copies the image's home directory
+into a fresh volume and the old volume onto the new one in a throwaway sandbox (`cp -a` cannot copy from a volume: it
+exposes the host's `security.selinux` xattr, whose read fails with `ERANGE`, #627). The check runs for every agent, so a
+custom base missing `tar` fails the image build naming it instead of failing when the feature runs. The host opener's
+callback replay runs through the same bundled helper (#273).
 
 The agent's **runtime shared libraries** are declared per agent (`ImageSpec.RuntimeLibs`) and rendered into the same final
 stage after the user body. They exist because the agent's runtime is installed in the agent stage on the tool base while

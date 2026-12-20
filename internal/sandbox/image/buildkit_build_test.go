@@ -303,6 +303,83 @@ func TestBuildKitWriteContextWritesDockerfileAndContextFiles(t *testing.T) {
 	}
 }
 
+// TestBuildKitContextCarriesGuestHelperSources pins that the BuildKit context
+// stages every guest helper production .go file under guestcmd/ with mode 0644.
+func TestBuildKitContextCarriesGuestHelperSources(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeBuildKitContext(dir, []byte("FROM scratch\n"), ""); err != nil {
+		t.Fatalf("writeBuildKitContext: %v", err)
+	}
+	names := guestHelperProductionSourceNames(t)
+	if len(names) == 0 {
+		t.Fatal("guestcmd has no production .go sources to ship")
+	}
+	for _, name := range names {
+		asset := "guestcmd/" + name
+		path := filepath.Join(dir, asset)
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Errorf("read staged %s: %v", asset, err)
+			continue
+		}
+		want, err := os.ReadFile(filepath.Join("guestcmd", name))
+		if err != nil {
+			t.Fatalf("read guestcmd/%s: %v", name, err)
+		}
+		if !bytes.Equal(content, want) {
+			t.Errorf("staged %s = %d bytes, want %d", asset, len(content), len(want))
+		}
+		assertMode(t, path, 0o644)
+	}
+	staged, err := os.ReadDir(filepath.Join(dir, "guestcmd"))
+	if err != nil {
+		t.Fatalf("read staged guestcmd: %v", err)
+	}
+	for _, entry := range staged {
+		if strings.HasSuffix(entry.Name(), "_test.go") {
+			t.Errorf("BuildKit context staged test file guestcmd/%s", entry.Name())
+		}
+	}
+}
+
+// TestBuildKitWriteContextReportsContextDirectoryFailure pins that failing to
+// create a nested context directory names the directory's entry and keeps the
+// filesystem cause.
+func TestBuildKitWriteContextReportsContextDirectoryFailure(t *testing.T) {
+	guestSource := guestHelperSourceFiles()[0].name
+	if filepath.Dir(guestSource) == "." {
+		t.Fatalf("guest helper source %q is not in a nested directory", guestSource)
+	}
+	dir := t.TempDir()
+	obstruction := filepath.Join(dir, filepath.Dir(guestSource))
+	if err := os.WriteFile(obstruction, []byte("not a directory"), 0o600); err != nil {
+		t.Fatalf("create directory obstruction: %v", err)
+	}
+
+	err := writeBuildKitContext(dir, []byte("FROM scratch\n"), "")
+	if err == nil || !strings.Contains(err.Error(), "create build context directory for "+guestSource) {
+		t.Fatalf("writeBuildKitContext error = %v, want the context directory failure for %s", err, guestSource)
+	}
+	if _, ok := errors.AsType[*fs.PathError](err); !ok {
+		t.Errorf("writeBuildKitContext error = %v, want it to wrap the filesystem error", err)
+	}
+}
+
+// TestBuildKitWriteContextCreatesGuestHelperDirectoryWithMode pins the mode on
+// the nested context directory; the umask is cleared so the requested mode is
+// observable, and the test is not parallel because umask is process-global.
+func TestBuildKitWriteContextCreatesGuestHelperDirectoryWithMode(t *testing.T) {
+	previousUmask := syscall.Umask(0)
+	defer syscall.Umask(previousUmask)
+
+	dir := t.TempDir()
+	if err := writeBuildKitContext(dir, []byte("FROM scratch\n"), ""); err != nil {
+		t.Fatalf("writeBuildKitContext: %v", err)
+	}
+	guestSource := guestHelperSourceFiles()[0].name
+	assertMode(t, filepath.Join(dir, filepath.Dir(guestSource)), 0o750)
+}
+
 // assertMode fails the test unless path's permission bits equal want.
 func assertMode(t *testing.T, path string, want os.FileMode) {
 	t.Helper()

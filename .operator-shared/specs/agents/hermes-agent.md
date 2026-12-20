@@ -18,7 +18,6 @@ the behaviour below falls out of the type assertions already in place:
 
 - `--worktree` and `--serve-only` are rejected for `hermes`, exactly as for `pi`, `claude-code`, and `codex` (no daemon).
 - Notify has no event stream for `hermes`; the `opencode`/`opencode2` event path is the only one.
-- No guest-tool requirement block is rendered, matching the other no-daemon agents.
 
 Hermes has server surfaces (`hermes serve`, `hermes gateway`, `hermes acp`, `hermes proxy`, `hermes chat --format
 stream-json`). They are out of scope; see [Non-goals](#non-goals).

@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/opener"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -24,7 +28,7 @@ var resolveHomeVolumePath = func(ctx context.Context, volumeName string) (string
 // watchHostOpener serves the in-VM xdg-open shim's spool until ctx is done. It
 // is a test seam; production runs an opener.Watcher with the host handler,
 // forwarding OAuth login callbacks into sb.
-var watchHostOpener = func(ctx context.Context, homeVolumePath string, sb msb.SandboxExecutor) (opener.Report, error) {
+var watchHostOpener = func(ctx context.Context, homeVolumePath string, sb msb.Sandbox) (opener.Report, error) {
 	watcher := &opener.Watcher{
 		HomeVolumePath: homeVolumePath,
 		Handle:         opener.NewHostHandler(opener.OpenOnHost, opener.NewCallbackForwarder(guestFetcher(sb))),
@@ -32,40 +36,35 @@ var watchHostOpener = func(ctx context.Context, homeVolumePath string, sb msb.Sa
 	return watcher.Watch(ctx)
 }
 
-// curlExitCouldNotConnect is curl's exit status when nothing accepts the
-// connection.
-const curlExitCouldNotConnect = 7
-
-// guestFetcher replays a login callback inside the VM with curl over the msb
-// exec channel, so it works without guest egress. Agents bind their callback
-// on 127.0.0.1 or, for some, on ::1, so a refused IPv4 connection is retried
-// on IPv6. Errors carry only the exit status: the URL holds the authorization
-// code and must not end up in a log.
-func guestFetcher(sb msb.SandboxExecutor) opener.GuestFetcher {
+// guestFetcher replays a login callback inside the VM through the guest helper
+// over the msb exec channel, so it works without guest egress. The helper's
+// `http --include` writes the canonical HTTP/1.1 response so the opener decodes
+// the body once. Agents bind their callback on 127.0.0.1 or, for some, on ::1,
+// so a refused IPv4 connection is retried on IPv6. Failures carry one generic
+// error: the URL holds the authorization code and must not end up in a log.
+func guestFetcher(sb msb.Sandbox) opener.GuestFetcher {
+	fetch := func(ctx context.Context, url string) ([]byte, error) {
+		request := guest.HTTPRequest{
+			Method:       http.MethodGet,
+			URL:          url,
+			Header:       nil,
+			Body:         nil,
+			Timeout:      110 * time.Second,
+			FailOnStatus: false,
+			Include:      true,
+		}
+		return guesthelper.Do(ctx, sb, request)
+	}
 	return func(ctx context.Context, url string) ([]byte, error) {
-		result, err := fetchInGuest(ctx, sb, url)
-		if err == nil && result.ExitCode() == curlExitCouldNotConnect {
-			result, err = fetchInGuest(ctx, sb, strings.Replace(url, "://127.0.0.1:", "://[::1]:", 1))
+		raw, err := fetch(ctx, url)
+		if errors.Is(err, guesthelper.ErrConnect) {
+			raw, err = fetch(ctx, strings.Replace(url, "://127.0.0.1:", "://[::1]:", 1))
 		}
 		if err != nil {
 			return nil, errors.New("replaying the login callback in the VM failed")
 		}
-		if !result.Success() {
-			return nil, fmt.Errorf("replaying the login callback in the VM failed: curl exit %d", result.ExitCode())
-		}
-		return result.StdoutBytes(), nil
+		return raw, nil
 	}
-}
-
-// curlCallbackArguments makes curl print the response exactly as received:
-// --include adds the status line and headers, and --raw keeps transfer
-// encodings such as chunked framing intact, so the host decodes the body once.
-func curlCallbackArguments(url string) []string {
-	return []string{"--silent", "--include", "--raw", "--noproxy", "*", "--max-time", "110", "--", url}
-}
-
-func fetchInGuest(ctx context.Context, sb msb.SandboxExecutor, url string) (msb.ShellResult, error) {
-	return sb.Exec(ctx, "curl", curlCallbackArguments(url), msb.ExecRequest{})
 }
 
 // startHostOpener runs the host side of the in-VM xdg-open shim for the

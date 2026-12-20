@@ -5,6 +5,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -29,8 +30,8 @@ type Seams struct {
 	// ProjectVMStartLock takes the same lock shared while an existing project VM
 	// is connected to or started, so a prune cannot destroy it mid-start.
 	ProjectVMStartLock func(k ProjectVMKey) (func(), error)
-	// DaemonHealth runs the agent serve daemon's health probe command.
-	DaemonHealth func(ctx context.Context, sb msb.Sandbox, command string) (string, int, error)
+	// DaemonHealth runs the agent serve daemon's typed health probe request.
+	DaemonHealth func(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) (string, int, error)
 	// AgentLatestVersion resolves an agent's newest release for the upgrade
 	// check and the deferred image-build version.
 	AgentLatestVersion func(ctx context.Context, a agent.Agent) (string, error)

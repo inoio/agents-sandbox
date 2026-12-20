@@ -6,15 +6,57 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/opener"
 )
+
+// TestGuestHelperGoVersionMatchesRepo pins the rendered Go toolchain version to
+// the module's .go-version so a Go bump cannot leave the helper stage on a stale
+// compiler.
+func TestGuestHelperGoVersionMatchesRepo(t *testing.T) {
+	data, err := os.ReadFile("../../../.go-version")
+	if err != nil {
+		t.Fatalf("read .go-version: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); got != guestHelperGoVersion {
+		t.Errorf("guestHelperGoVersion = %q, want the repo Go version %q", guestHelperGoVersion, got)
+	}
+	majorMinor := strings.Join(strings.SplitN(guestHelperGoVersion, ".", 3)[:2], ".")
+	if want := "go " + majorMinor + `\n`; !strings.Contains(guestStage(), want) {
+		t.Errorf("guest helper stage go.mod directive missing %q", want)
+	}
+}
+
+// guestHelperProductionSourceNames returns the guest helper's production .go
+// files on disk, so the context tests assert against the real package contents
+// rather than the embedded list.
+func guestHelperProductionSourceNames(t *testing.T) []string {
+	t.Helper()
+	entries, err := os.ReadDir("guestcmd")
+	if err != nil {
+		t.Fatalf("read guestcmd: %v", err)
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
 
 func TestAgentsSandboxPathMergeScript(t *testing.T) {
 	cases := []struct {
@@ -239,4 +281,134 @@ func recordedTrustHelperHash(t *testing.T, license string) string {
 	}
 	t.Fatalf("%s records no SHA-256 line", vendoredTrustHelperLicensePath)
 	return ""
+}
+
+type fakeGuestHelperDirEntry struct {
+	name string
+	dir  bool
+}
+
+func (e fakeGuestHelperDirEntry) Name() string { return e.name }
+func (e fakeGuestHelperDirEntry) IsDir() bool  { return e.dir }
+func (e fakeGuestHelperDirEntry) Type() fs.FileMode {
+	if e.dir {
+		return fs.ModeDir
+	}
+	return 0
+}
+
+func (e fakeGuestHelperDirEntry) Info() (fs.FileInfo, error) {
+	return nil, errors.New("fake dir entry has no FileInfo")
+}
+
+type fakeGuestHelperTree struct {
+	entries        []fs.DirEntry
+	files          map[string][]byte
+	readDirErr     error
+	readFileErrors map[string]error
+}
+
+func (t fakeGuestHelperTree) Open(string) (fs.File, error) {
+	return nil, fs.ErrNotExist
+}
+
+func (t fakeGuestHelperTree) ReadDir(name string) ([]fs.DirEntry, error) {
+	if name != guestHelperSourceDir {
+		return nil, fmt.Errorf("unexpected ReadDir(%q)", name)
+	}
+	if t.readDirErr != nil {
+		return nil, t.readDirErr
+	}
+	return t.entries, nil
+}
+
+func (t fakeGuestHelperTree) ReadFile(name string) ([]byte, error) {
+	if err := t.readFileErrors[name]; err != nil {
+		return nil, err
+	}
+	content, ok := t.files[name]
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return content, nil
+}
+
+func TestGuestHelperSourceFilesFiltersSortsAndReads(t *testing.T) {
+	original := guestHelperSources
+	t.Cleanup(func() { guestHelperSources = original })
+
+	tree := fakeGuestHelperTree{
+		entries: []fs.DirEntry{
+			fakeGuestHelperDirEntry{name: "sse.go"},
+			fakeGuestHelperDirEntry{name: "nested.go", dir: true},
+			fakeGuestHelperDirEntry{name: "README.md"},
+			fakeGuestHelperDirEntry{name: "main.go"},
+			fakeGuestHelperDirEntry{name: "http_test.go"},
+			fakeGuestHelperDirEntry{name: "http.go"},
+		},
+		files: map[string][]byte{
+			"guestcmd/http.go":   []byte("package main\n// http"),
+			"guestcmd/main.go":   []byte("package main\n// main"),
+			"guestcmd/sse.go":    []byte("package main\n// sse"),
+			"guestcmd/nested.go": []byte("directory contents must not be read"),
+		},
+	}
+	guestHelperSources = tree
+
+	got := guestHelperSourceFiles()
+	wantNames := []string{"guestcmd/http.go", "guestcmd/main.go", "guestcmd/sse.go"}
+	if len(got) != len(wantNames) {
+		t.Fatalf("guestHelperSourceFiles() returned %d files, want %d: %+v", len(got), len(wantNames), got)
+	}
+	for index, name := range wantNames {
+		file := got[index]
+		if file.name != name {
+			t.Errorf("file %d name = %q, want %q", index, file.name, name)
+		}
+		if !bytes.Equal(file.content, tree.files[name]) {
+			t.Errorf("file %s content = %q, want %q", name, file.content, tree.files[name])
+		}
+		if file.mode != dockerfileMode {
+			t.Errorf("file %s mode = %o, want %o", name, file.mode, dockerfileMode)
+		}
+	}
+}
+
+func TestGuestHelperSourceFilesPanicsOnReadDirError(t *testing.T) {
+	original := guestHelperSources
+	t.Cleanup(func() { guestHelperSources = original })
+
+	guestHelperSources = fakeGuestHelperTree{readDirErr: errors.New("readdir boom")}
+	recovered := capturePanic(func() { _ = guestHelperSourceFiles() })
+	if recovered == nil {
+		t.Fatal("guestHelperSourceFiles did not panic on a ReadDir error")
+	}
+	if message := fmt.Sprint(recovered); !strings.Contains(message, "read embedded guestcmd sources") ||
+		!strings.Contains(message, "readdir boom") {
+		t.Errorf("guestHelperSourceFiles panic = %q, want the ReadDir failure", message)
+	}
+}
+
+func TestGuestHelperSourceFilesPanicsOnReadFileError(t *testing.T) {
+	original := guestHelperSources
+	t.Cleanup(func() { guestHelperSources = original })
+
+	guestHelperSources = fakeGuestHelperTree{
+		entries:        []fs.DirEntry{fakeGuestHelperDirEntry{name: "http.go"}},
+		readFileErrors: map[string]error{"guestcmd/http.go": errors.New("readfile boom")},
+	}
+	recovered := capturePanic(func() { _ = guestHelperSourceFiles() })
+	if recovered == nil {
+		t.Fatal("guestHelperSourceFiles did not panic on a ReadFile error")
+	}
+	if message := fmt.Sprint(recovered); !strings.Contains(message, "read embedded guestcmd/http.go") ||
+		!strings.Contains(message, "readfile boom") {
+		t.Errorf("guestHelperSourceFiles panic = %q, want the ReadFile failure", message)
+	}
+}
+
+func capturePanic(run func()) (recovered any) {
+	defer func() { recovered = recover() }()
+	run()
+	return nil
 }

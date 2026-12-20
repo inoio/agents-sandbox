@@ -40,7 +40,7 @@ Each `ARG *_VERSION` sits in the **stage that installs its tool**, so a bump inv
 
 ## Invariants
 
-- No stage alias may collide with the launcher's reserved aliases (`agents-sandbox-base`, `-toolbase`, `-node`, `-agent`, `-docker`, `-runner`); the renderer fails on a collision.
+- No stage alias may collide with the launcher's reserved aliases (`agents-sandbox-base`, `-toolbase`, `-guest`, `-node`, `-agent`, `-docker`, `-buildx`, `-compose`, `-runner`); the renderer fails on a collision.
 - `ENV` set in an earlier stage is dropped — Docker keeps config only from the final stage — so the runtime `PATH` (`/usr/local/go/bin`, `/usr/local/zig`, `/home/dev/go/bin`) is set in the final-stage body.
 - The `# agents-sandbox:docker` marker stays in the final-stage body; the launcher injects the docker `COPY`/adopt block at it.
-- The final stage builds on `system`, so the image provides what the launcher requires of a custom base: `/bin/bash`, `curl`, and `tar`.
+- The final stage builds on `system`, so the image provides what the launcher requires of a custom base: a POSIX shell (`/bin/bash`) and `tar`; the runner image supplies the `agents-sandbox-guest` helper, so no base `curl` is required.

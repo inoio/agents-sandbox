@@ -236,6 +236,9 @@ func writeBuildKitContext(dir string, dockerfile []byte, buildCACertificates str
 	files := append(buildContextFiles(), buildCACertificatesContextFile(buildCACertificates))
 	for _, file := range files {
 		path := filepath.Join(dir, file.name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			return fmt.Errorf("create build context directory for %s: %w", file.name, err)
+		}
 		mode := os.FileMode(file.mode) //nolint:gosec // the context modes are constants (0644/0755)
 		if err := os.WriteFile(path, file.content, mode); err != nil {
 			return fmt.Errorf("write build context %s: %w", file.name, err)

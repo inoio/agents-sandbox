@@ -23,11 +23,11 @@ A runner-image base the project supplies (`FROM <any other image>`); its final `
 _Avoid_: user base
 
 **Stage**:
-A named build stage in the rendered runner Dockerfile. The reserved aliases (`agents-sandbox-base`, `-toolbase`, `-node`, `-agent`, `-docker`, `-runner`) are owned by the renderer; a project declaring one is a hard error.
+A named build stage in the rendered runner Dockerfile. The reserved aliases (`agents-sandbox-base`, `-toolbase`, `-node`, `-agent`, `-docker`, `-buildx`, `-compose`, `-guest`, `-runner`) are owned by the renderer; a project declaring one is a hard error.
 _Avoid_: layer
 
 **Tool stage**:
-A stage agents-sandbox owns that installs one tool (node, agent, docker) into the tool artifact, merged into the runner with `COPY`.
+A stage agents-sandbox owns that installs one tool (node, agent, docker, buildx, compose, guest helper) into the tool artifact, merged into the runner with `COPY`.
 _Avoid_: tool layer
 
 **Tool base**:

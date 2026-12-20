@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 
 	"github.com/inoio/agents-sandbox/internal/globmatch"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 )
 
 // settingsFileName is the settings filename shared by the pi, claude-code, and
@@ -64,7 +65,10 @@ type DaemonCommand struct {
 // DaemonProvider runs a long-lived server that clients attach to (opencode).
 type DaemonProvider interface {
 	DaemonCommand(serveOnly bool) DaemonCommand
-	DaemonHealthCmd() string
+	// DaemonHealthRequest returns the typed HTTP request that probes the daemon's
+	// health.
+	DaemonHealthRequest() guest.HTTPRequest
+	// DaemonHealthParse decodes that request's response body.
 	DaemonHealthParse(stdout string) (bool, error)
 	// DaemonAuthHint is the one-line basic-auth note shown in serve-only
 	// guidance, telling an external client how to authenticate (or that auth is
@@ -75,24 +79,12 @@ type DaemonProvider interface {
 // DirectoryLoader is a daemon that loads a directory's config only when a client
 // first asks for it, and answers with its built-in defaults until then.
 type DirectoryLoader interface {
-	// DirectoryLoadCmd returns the command that makes the daemon load target
-	// and reports whether it has.
-	DirectoryLoadCmd(target string) string
-	// DirectoryLoadParse decodes that command's stdout. The error means the
-	// daemon cannot report its load state, so asking again is pointless.
+	// DirectoryLoadRequest returns the typed HTTP request that makes the daemon
+	// load target and reports whether it has.
+	DirectoryLoadRequest(target string) guest.HTTPRequest
+	// DirectoryLoadParse decodes that request's response body. The error means
+	// the daemon cannot report its load state, so asking again is pointless.
 	DirectoryLoadParse(stdout string) (bool, error)
-}
-
-// GuestToolRequirer declares the shell tools the launcher invokes inside the
-// running VM for this agent's runtime: curl for the daemon health probe,
-// session and worktree calls, and the notify event stream. The daemon itself is
-// launched and stopped as a runtime-owned job, so no guest process control tool
-// is needed. The renderer verifies each with command -v in the
-// final runner stage, so a custom base missing one fails the image build naming
-// the tool instead of failing at runtime. Agents that run no daemon in the VM
-// (pi, claude-code) do not implement it.
-type GuestToolRequirer interface {
-	GuestTools() []string
 }
 
 // WorktreeProject identifies the daemon project a worktree request is scoped to.
@@ -108,28 +100,29 @@ type WorktreeProject struct {
 // WorktreeProvider manages git worktrees through a running daemon. The daemon's
 // JSON is decoded in Go by the owning agent, so no guest command needs jq (which
 // a custom runner base need not have). The steps are explicit because v2's
-// routes are project-scoped: the resolve command turns the launch directory into
-// a project (empty for agents whose routes are global, which skip the step), the
-// list and create commands take that project, and each response has its own
-// parser.
+// routes are project-scoped: the resolve request turns the launch directory into
+// a project (an empty request URL for agents whose routes are global, which skip
+// the step), the list and create requests take that project, and each response
+// has its own parser.
 type WorktreeProvider interface {
-	// WorktreeResolveCmd returns the command that resolves the launch directory
-	// to a project, or "" when the agent's routes are global (no step).
-	WorktreeResolveCmd(target string) string
-	// WorktreeParseProject decodes the resolve command's stdout. ok is false on
+	// WorktreeResolveRequest returns the request that resolves the launch
+	// directory to a project, or a zero request when the agent's routes are
+	// global (no step).
+	WorktreeResolveRequest(target string) guest.HTTPRequest
+	// WorktreeParseProject decodes the resolve response body. ok is false on
 	// a bad payload or an empty id/canonical.
 	WorktreeParseProject(stdout string) (WorktreeProject, bool)
-	// WorktreeListCmd returns the command that lists project's worktrees.
-	WorktreeListCmd(project WorktreeProject) string
-	// WorktreeParseList decodes the list command's stdout into directory paths,
+	// WorktreeListRequest returns the request that lists project's worktrees.
+	WorktreeListRequest(project WorktreeProject) guest.HTTPRequest
+	// WorktreeParseList decodes the list response body into directory paths,
 	// already filtered of the project's canonical root. ok is false on a bad
 	// payload (a non-array, or an entry without a non-empty directory), so a
 	// failed list never reads as "no worktrees".
 	WorktreeParseList(stdout string, project WorktreeProject) ([]string, bool)
-	// WorktreeCreateCmd returns the command that creates spec's worktree in
+	// WorktreeCreateRequest returns the request that creates spec's worktree in
 	// project.
-	WorktreeCreateCmd(spec WorktreeSpec, project WorktreeProject) string
-	// WorktreeParseDir decodes the create command's stdout into the created
+	WorktreeCreateRequest(spec WorktreeSpec, project WorktreeProject) guest.HTTPRequest
+	// WorktreeParseDir decodes the create response body into the created
 	// worktree directory.
 	WorktreeParseDir(stdout string) (string, bool)
 }
@@ -206,12 +199,6 @@ func AsDaemonProvider(a Agent) (DaemonProvider, bool) {
 // AsDirectoryLoader returns the agent's DirectoryLoader, if it implements one.
 func AsDirectoryLoader(a Agent) (DirectoryLoader, bool) {
 	p, ok := a.(DirectoryLoader)
-	return p, ok
-}
-
-// AsGuestToolRequirer returns the agent's GuestToolRequirer, if it implements one.
-func AsGuestToolRequirer(a Agent) (GuestToolRequirer, bool) {
-	p, ok := a.(GuestToolRequirer)
 	return p, ok
 }
 
@@ -335,11 +322,11 @@ type StreamEvent struct {
 }
 
 // EventStreamSpec describes the SSE event stream notify watches for an agent:
-// the shell command that streams events in the VM, the event-type names that
-// drive tracker transitions, and the agent's identity (Name), used in tests and
-// logging rather than in the message text.
+// the typed HTTP request that streams events in the VM, the event-type names
+// that drive tracker transitions, and the agent's identity (Name), used in
+// tests and logging rather than in the message text.
 type EventStreamSpec struct {
-	StreamCommand string
+	StreamRequest guest.HTTPRequest
 	BusyEvents    []string
 	AwaitingInput []string
 	IdleEvents    []string
@@ -370,9 +357,9 @@ type EventStreamSpec struct {
 	// interrupted child drains its parent's pending set.
 	InterruptedEvents []string
 	// SessionList seeds the tracker with sessions created before the watcher
-	// (re)connected, by running one shell command and parsing its output. Nil
-	// disables seeding; a non-nil value always carries both the command and its
-	// parser, so seeding can never be disabled by an omitted parser.
+	// (re)connected, by running one typed HTTP request and parsing its response.
+	// Nil disables seeding; a non-nil value always carries both the request and
+	// its parser, so seeding can never be disabled by an omitted parser.
 	SessionList *SessionListSpec
 	Name        string
 	// Parse decodes one SSE data payload into a StreamEvent. ok is false when
@@ -389,36 +376,37 @@ type SessionRef struct {
 	Title    string
 }
 
-// SessionListSpec is an agent's one-shot session-list command together with the
-// parser for its stdout. The two belong together: a command without a parser
-// cannot seed anything, and a nil parser once made the notify watcher silently
-// skip seeding. Build one with NewSessionList.
+// SessionListSpec is an agent's one-shot session-list HTTP request together with
+// the parser for its response body. The two belong together: a request without
+// a parser cannot seed anything, and a nil parser once made the notify watcher
+// silently skip seeding. Build one with NewSessionList.
 type SessionListSpec struct {
-	command string
+	request guest.HTTPRequest
 	parse   func(payload []byte) []SessionRef
 }
 
-// NewSessionList returns the seeding spec for command, using parse to extract
-// the sessions from its stdout. Both are required: an agent that declares a
-// session list must also declare how to read it, so an incomplete pair is a
-// programming error and fails fast. A profile that omits its parser would
-// otherwise silently lose subagent filtering. The parser owns the list's JSON
-// shape, so the command needs no jq (or other tooling) in the runner image,
+// NewSessionList returns the seeding spec for request, using parse to extract
+// the sessions from its response body. Both are required: an agent that
+// declares a session list must also declare how to read it, so an incomplete
+// pair is a programming error and fails fast. A profile that omits its parser
+// would otherwise silently lose subagent filtering. The parser owns the list's
+// JSON shape, so the request needs no jq (or other tooling) in the runner image,
 // which a custom base need not have.
-func NewSessionList(command string, parse func(payload []byte) []SessionRef) *SessionListSpec {
-	if command == "" {
-		panic("agent.NewSessionList: empty command")
+func NewSessionList(request guest.HTTPRequest, parse func(payload []byte) []SessionRef) *SessionListSpec {
+	if request.URL == "" {
+		panic("agent.NewSessionList: empty URL")
 	}
 	if parse == nil {
 		panic("agent.NewSessionList: nil parser")
 	}
-	return &SessionListSpec{command: command, parse: parse}
+	return &SessionListSpec{request: request, parse: parse}
 }
 
-// Command is the shell command that prints the daemon's raw session list.
-func (s *SessionListSpec) Command() string { return s.command }
+// Request returns the typed HTTP request that fetches the daemon's raw session
+// list.
+func (s *SessionListSpec) Request() guest.HTTPRequest { return s.request }
 
-// Parse extracts the sessions from Command's stdout.
+// Parse extracts the sessions from Request's response body.
 func (s *SessionListSpec) Parse(payload []byte) []SessionRef { return s.parse(payload) }
 
 // EventStreamProvider exposes the SSE event stream an agent daemon serves.

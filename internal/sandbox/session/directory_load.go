@@ -2,21 +2,19 @@ package session
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 var directoryLoadTimeout = 15 * time.Second
 
-const (
-	directoryLoadPollInterval = 100 * time.Millisecond
-	// curlTimeoutExitCode is curl's exit code for a request that took too long.
-	curlTimeoutExitCode = 28
-)
+const directoryLoadPollInterval = 100 * time.Millisecond
 
 // awaitDirectoryLoaded makes the agent's daemon load target and waits until it
 // has, so the client attached next never sees the daemon's defaults in place of
@@ -46,9 +44,9 @@ func awaitDirectoryLoaded(
 		}
 	}()
 
-	command := loader.DirectoryLoadCmd(target)
+	request := loader.DirectoryLoadRequest(target)
 	for {
-		loaded, err := directoryLoaded(waitCtx, loader, sb, command)
+		loaded, err := directoryLoaded(waitCtx, loader, sb, request)
 		if loaded {
 			return
 		}
@@ -69,20 +67,17 @@ func awaitDirectoryLoaded(
 }
 
 // directoryLoaded asks the daemon once. A request that timed out reads as not
-// loaded yet, since a daemon under load may be busy loading; any other failure
-// is an error.
+// loaded yet, since a daemon under load may be busy loading; any other helper
+// failure is an error.
 func directoryLoaded(
-	ctx context.Context, loader agent.DirectoryLoader, sb msb.Sandbox, command string,
+	ctx context.Context, loader agent.DirectoryLoader, sb msb.Sandbox, request guest.HTTPRequest,
 ) (bool, error) {
-	out, err := sb.Shell(ctx, command, msb.ExecRequest{})
+	out, err := guesthelper.Do(ctx, sb, request)
 	if err != nil {
+		if errors.Is(err, guesthelper.ErrTimeout) {
+			return false, nil
+		}
 		return false, err
 	}
-	if out.ExitCode() == curlTimeoutExitCode {
-		return false, nil
-	}
-	if !out.Success() {
-		return false, fmt.Errorf("load request: exit %d", out.ExitCode())
-	}
-	return loader.DirectoryLoadParse(out.Stdout())
+	return loader.DirectoryLoadParse(string(out))
 }

@@ -414,6 +414,16 @@ var projectImageBuilds = make(chan struct{}, prebuildConcurrency)
 // in-VM engine is included. It returns the tag derived from the validated
 // project identity.
 func BuildProjectImage(root, binary, projectDir, agentName string, docker bool) (string, error) {
+	return buildProjectImage(root, binary, projectDir, agentName, docker, testProjectDockerfile)
+}
+
+// buildProjectImage is BuildProjectImage with the project Dockerfile fixture
+// that is written around the build and removed afterwards.
+func buildProjectImage(
+	root, binary, projectDir, agentName string,
+	docker bool,
+	projectDockerfile []byte,
+) (string, error) {
 	projectImageBuilds <- struct{}{}
 	defer func() { <-projectImageBuilds }()
 	projectName := filepath.Base(projectDir)
@@ -424,7 +434,7 @@ func BuildProjectImage(root, binary, projectDir, agentName string, docker bool) 
 	if err != nil {
 		return "", fmt.Errorf("prepare project dir %s: %w", projectDir, err)
 	}
-	if err := writeTestProjectDockerfile(project.Dir); err != nil {
+	if err := writeProjectDockerfile(project.Dir, projectDockerfile); err != nil {
 		return "", fmt.Errorf("prepare test project %s: %w", projectDir, err)
 	}
 	defer removeTestProjectDockerfile(project.Dir)
