@@ -73,7 +73,7 @@ structural and secrecy checks.
   partial provisioning, or a main config left unread, records none): its content for the managed file (the merged host
   snippets, or the host drop-in without them) and any other member it overwrites at every start (a `home:` or
   mirror file), never the agent-editable VM files, so an edit an earlier session left in the home volume is
-  still compared. The record holds only digests (each decoded key path mapped to the unsalted SHA-256 of its
+  still compared. The sidecar also names the members the launcher provisioned. The record holds only digests (each decoded key path mapped to the unsalted SHA-256 of its
   canonical value, and the marker of a path the policy compares), never a key or a value; a guessed low-entropy
   value can still be confirmed against it, so it is owner-only (0600) like the state it sits in. It is a
   versioned sidecar beside the learn session record: a new session removes an earlier one once its own record
@@ -138,7 +138,14 @@ structural and secrecy checks.
   (opencode2's `opencode/`), which a new primary per-slug file would displace, and while a per-slug snippet merges
   after the managed file and could override it. A snippet provisioning would skip as unreadable refuses the
   write, since it would be overwritten unread. A leaf the project layer sets, or sits below a non-object value it
-  sets, is reported and left out, since the project merges last. With a snippet, a removed uncompared setting is not written back: the digest baseline cannot
+  sets, is reported and left out, since the project merges last. After patching, the agent's snippets merge in
+  provisioning order with the patched file in place, and a change whose value does not survive that merge (a later
+  snippet replaces the object holding it, or sets it) is reported by path and left out. A provisioned member the
+  session deleted leaves out each change at a setting the baseline holds, since the baseline does not say which
+  member held it and the member's next provisioning would set it again; a removal alone writes nothing then, and
+  without a snippet nothing is written at all, since the whole effect would set them again. The
+  finding carries a digest of the other snippets, and the write is refused at the commit when they no longer match
+  it. With a snippet, a removed uncompared setting is not written back: the digest baseline cannot
   name it. A
   literal credential in a written leaf is replaced by its placeholder and needs the secret the analysis
   proposes; without it the write-back refuses. A literal under an unchanged setting is not written into a snippet patch; without a snippet

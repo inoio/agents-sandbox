@@ -51,6 +51,9 @@ type Analysis struct {
 	// ManagedBaseline is the strict write-back's baseline for Key, read with
 	// ReadBack; Analyse fills it, and the write-back refuses without it.
 	ManagedBaseline transfer.EffectFingerprint
+	// ManagedBaselineMembers are the unit members the launcher provisioned for
+	// ManagedBaseline.
+	ManagedBaselineMembers []string
 	// StrictTransfer selects the strict write-back of the agent's config,
 	// compared against the managed baseline recorded for Key.
 	StrictTransfer bool
@@ -80,8 +83,9 @@ func (a Analysis) Findings(logger termio.Logger) ([]analyser.Finding, error) {
 		SecretEnvVars: proposedSecretEnvVars(findings),
 		Logger:        logger,
 
-		StrictTransfer: a.StrictTransfer,
-		Baseline:       a.ManagedBaseline,
+		StrictTransfer:  a.StrictTransfer,
+		Baseline:        a.ManagedBaseline,
+		BaselineMembers: a.ManagedBaselineMembers,
 	})
 	if err != nil {
 		return nil, err
@@ -113,11 +117,11 @@ func (a Analysis) derivedFindings(ctx context.Context, logger termio.Logger) (An
 	}
 	a.ReadBack = readBackState
 	if strict {
-		baseline, baselineErr := ReadManagedBaseline(a.Key)
+		baseline, members, baselineErr := readManagedBaselineSidecar(a.Key)
 		if baselineErr != nil && !errors.Is(baselineErr, ErrManagedBaselineMissing) {
 			return Analysis{}, nil, baselineErr
 		}
-		a.ManagedBaseline = baseline
+		a.ManagedBaseline, a.ManagedBaselineMembers = baseline, members
 	}
 	findings, err := a.Findings(logger)
 	return a, findings, err

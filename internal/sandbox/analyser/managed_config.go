@@ -44,6 +44,9 @@ type ManagedConfigFacts struct {
 	// Baseline is the session's recorded managed baseline the strict
 	// write-back compares against; nil when none could be read.
 	Baseline transfer.EffectFingerprint
+	// BaselineMembers are the unit members the launcher provisioned for
+	// Baseline, by home-relative path; none when the baseline records none.
+	BaselineMembers []string
 }
 
 // ManagedConfigFindings returns one finding per changed, non-credential agent
