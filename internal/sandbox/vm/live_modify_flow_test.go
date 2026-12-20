@@ -136,49 +136,25 @@ func assertSingleLiveModify(t *testing.T, rec *liveModifyRecorder, kind LiveModi
 }
 
 func TestEnsureProjectVMLiveEnvModifiesRunningVM(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	lock := &nonReentrantLock{}
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-running",
-		Status_: msb.SandboxStatusRunning,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-running",
-		Status_: msb.SandboxStatusRunning,
-		Env:     liveEnvOldEnv(),
-	}
-	post := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-running",
-		Status_:   msb.SandboxStatusRunning,
-		Env:       liveEnvDesiredEnv(),
-		ConnectSb: wantSB,
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
-	creation := liveEnvCreation(t, client, &ui, existing, true)
-	creation.Seams.ProjectVMLock = lock.acquire
-	recorder := installLiveModifyRecorder(&creation)
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootConnected {
+	if sb != f.wantSandbox || boot != VMBootConnected {
 		t.Errorf("EnsureProjectVM = %v, %v; want the connected VM", sb, boot)
 	}
-	if len(client.CreatedSandboxes) != 0 {
-		t.Errorf("created sandboxes = %v, want none", client.CreatedSandboxes)
+	if len(f.client.CreatedSandboxes) != 0 {
+		t.Errorf("created sandboxes = %v, want none", f.client.CreatedSandboxes)
 	}
-	if existing.DidDestroy() || pre.DidDestroy() {
+	if f.existing.DidDestroy() || f.pre.DidDestroy() {
 		t.Error("live env modify destroyed a VM")
 	}
-	if len(pre.ModifiedOptions) != 1 {
-		t.Fatalf("Modify calls = %+v, want one", pre.ModifiedOptions)
+	if len(f.pre.ModifiedOptions) != 1 {
+		t.Fatalf("Modify calls = %+v, want one", f.pre.ModifiedOptions)
 	}
-	opts := pre.ModifiedOptions[0]
+	opts := f.pre.ModifiedOptions[0]
 	if opts.Policy != msb.ModificationPolicyNoRestart {
 		t.Errorf("Modify policy = %q, want %q", opts.Policy, msb.ModificationPolicyNoRestart)
 	}
@@ -188,12 +164,12 @@ func TestEnsureProjectVMLiveEnvModifiesRunningVM(t *testing.T) {
 	if want := []string{"GONE"}; !slices.Equal(opts.EnvRemove, want) {
 		t.Errorf("Modify EnvRemove = %v, want %v", opts.EnvRemove, want)
 	}
-	assertSingleLiveModify(t, recorder, LiveModifyEnv, false)
-	if lock.held {
+	assertSingleLiveModify(t, f.recorder, LiveModifyEnv, false)
+	if f.lock.held {
 		t.Error("the project lock is still held after EnsureProjectVM returned")
 	}
-	if lock.acquires != 1 {
-		t.Errorf("lock acquisitions = %d, want 1", lock.acquires)
+	if f.lock.acquires != 1 {
+		t.Errorf("lock acquisitions = %d, want 1", f.lock.acquires)
 	}
 }
 
@@ -201,47 +177,25 @@ func TestEnsureProjectVMLiveEnvModifiesRunningVM(t *testing.T) {
 // host env key that also names a secret still patches EnvRemove and verifies
 // against the desired effective env (secret placeholders are not in spec.env).
 func TestEnsureProjectVMLiveEnvRemovesHostKeySharedWithSecret(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-secret-placeholder",
-		Status_: msb.SandboxStatusRunning,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-secret-placeholder",
-		Status_: msb.SandboxStatusRunning,
-		Env:     liveEnvOldEnv(),
-	}
-	post := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-secret-placeholder",
-		Status_:   msb.SandboxStatusRunning,
-		Env:       liveEnvDesiredEnv(),
-		ConnectSb: wantSB,
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
-	creation := liveEnvCreation(t, client, &ui, existing, true)
-	creation.Env.Secrets = []msb.SecretEntry{
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.creation.Env.Secrets = []msb.SecretEntry{
 		{EnvVar: "GONE", Value: "secret-value", Placeholder: "$CUSTOM_PLACEHOLDER"},
 	}
-	recorder := installLiveModifyRecorder(&creation)
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootConnected {
+	if sb != f.wantSandbox || boot != VMBootConnected {
 		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
 	}
-	if len(pre.ModifiedOptions) != 1 {
-		t.Fatalf("Modify calls = %+v, want one", pre.ModifiedOptions)
+	if len(f.pre.ModifiedOptions) != 1 {
+		t.Fatalf("Modify calls = %+v, want one", f.pre.ModifiedOptions)
 	}
-	if want := []string{"GONE"}; !slices.Equal(pre.ModifiedOptions[0].EnvRemove, want) {
-		t.Errorf("Modify EnvRemove = %v, want %v", pre.ModifiedOptions[0].EnvRemove, want)
+	if want := []string{"GONE"}; !slices.Equal(f.pre.ModifiedOptions[0].EnvRemove, want) {
+		t.Errorf("Modify EnvRemove = %v, want %v", f.pre.ModifiedOptions[0].EnvRemove, want)
 	}
-	assertSingleLiveModify(t, recorder, LiveModifyEnv, false)
+	assertSingleLiveModify(t, f.recorder, LiveModifyEnv, false)
 }
 
 // TestEnsureProjectVMLiveEnvModifiesStartingVMWritesPendingEnvRecord pins that a
@@ -249,274 +203,167 @@ func TestEnsureProjectVMLiveEnvRemovesHostKeySharedWithSecret(t *testing.T) {
 // leaves completion to the setup follow-up, because its fresh start may use
 // old env.
 func TestEnsureProjectVMLiveEnvModifiesStartingVMWritesPendingEnvRecord(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-starting",
-		Status_: msb.SandboxStatusStarting,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-starting",
-		Status_: msb.SandboxStatusStarting,
-		Env:     liveEnvOldEnv(),
-	}
-	post := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-starting",
-		Status_:   msb.SandboxStatusStarting,
-		Env:       liveEnvDesiredEnv(),
-		ConnectSb: wantSB,
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
-	creation := liveEnvCreation(t, client, &ui, existing, true)
-	recorder := installLiveModifyRecorder(&creation)
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusStarting, true)
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootConnected {
+	if sb != f.wantSandbox || boot != VMBootConnected {
 		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
 	}
-	assertSingleLiveModify(t, recorder, LiveModifyEnv, false)
+	assertSingleLiveModify(t, f.recorder, LiveModifyEnv, false)
 }
 
 func TestEnsureProjectVMLiveEnvModifiesStoppedVM(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-stopped",
-		Status_: msb.SandboxStatusStopped,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-stopped",
-		Status_: msb.SandboxStatusStopped,
-		Env:     liveEnvOldEnv(),
-	}
-	post := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-stopped",
-		Status_: msb.SandboxStatusStopped,
-		Env:     liveEnvDesiredEnv(),
-		StartSb: wantSB,
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
-	creation := liveEnvCreation(t, client, &ui, existing, true)
-	recorder := installLiveModifyRecorder(&creation)
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusStopped, true)
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootStarted {
+	if sb != f.wantSandbox || boot != VMBootStarted {
 		t.Errorf("EnsureProjectVM = %v, %v; want the started VM", sb, boot)
 	}
-	if len(client.CreatedSandboxes) != 0 || existing.DidDestroy() {
-		t.Errorf("created %v, destroyed %v; want the existing VM kept", client.CreatedSandboxes, existing.DidDestroy())
+	if len(f.client.CreatedSandboxes) != 0 || f.existing.DidDestroy() {
+		t.Errorf(
+			"created %v, destroyed %v; want the existing VM kept",
+			f.client.CreatedSandboxes,
+			f.existing.DidDestroy(),
+		)
 	}
-	if len(pre.ModifiedOptions) != 1 {
-		t.Fatalf("Modify calls = %+v, want one", pre.ModifiedOptions)
+	if len(f.pre.ModifiedOptions) != 1 {
+		t.Fatalf("Modify calls = %+v, want one", f.pre.ModifiedOptions)
 	}
-	if pre.ModifiedOptions[0].Policy != msb.ModificationPolicyNoRestart {
-		t.Errorf("Modify policy = %q, want %q", pre.ModifiedOptions[0].Policy, msb.ModificationPolicyNoRestart)
+	if f.pre.ModifiedOptions[0].Policy != msb.ModificationPolicyNoRestart {
+		t.Errorf("Modify policy = %q, want %q", f.pre.ModifiedOptions[0].Policy, msb.ModificationPolicyNoRestart)
 	}
-	assertSingleLiveModify(t, recorder, LiveModifyEnv, false)
+	assertSingleLiveModify(t, f.recorder, LiveModifyEnv, false)
 }
 
 func TestEnsureProjectVMLiveEnvModifyErrorFallsBackToRecreate(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	lock := &nonReentrantLock{}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-error",
-		Status_: msb.SandboxStatusRunning,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-error",
-		Status_:   msb.SandboxStatusRunning,
-		Env:       liveEnvOldEnv(),
-		ModifyErr: errors.New("modify failed"),
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-	creation := liveEnvCreation(t, client, &ui, existing, true)
-	creation.Seams.ProjectVMLock = lock.acquire
-	recorder := installLiveModifyRecorder(&creation)
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.pre.ModifyErr = errors.New("modify failed")
+	f.client.GetSandboxFn = getSandboxSequence(f.pre)
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
 	if sb == nil || boot != VMBootCreated {
 		t.Errorf("EnsureProjectVM = %v, %v; want a recreated VM", sb, boot)
 	}
-	if !existing.DidDestroy() {
+	if !f.existing.DidDestroy() {
 		t.Error("fallback did not destroy the held VM")
 	}
-	if len(client.CreatedSandboxes) != 1 {
-		t.Errorf("created sandboxes = %v, want one replacement", client.CreatedSandboxes)
+	if len(f.client.CreatedSandboxes) != 1 {
+		t.Errorf("created sandboxes = %v, want one replacement", f.client.CreatedSandboxes)
 	}
-	if len(pre.ModifiedOptions) != 1 {
-		t.Errorf("Modify calls = %+v, want one failed attempt", pre.ModifiedOptions)
+	if len(f.pre.ModifiedOptions) != 1 {
+		t.Errorf("Modify calls = %+v, want one failed attempt", f.pre.ModifiedOptions)
 	}
-	if len(recorder.completes) != 0 {
-		t.Errorf("CompleteLiveModify calls = %v, want none after a failed live modify", recorder.completes)
+	if len(f.recorder.completes) != 0 {
+		t.Errorf("CompleteLiveModify calls = %v, want none after a failed live modify", f.recorder.completes)
 	}
 	if want := "live env update failed: modify env: modify failed; recreating the project VM"; !warnsContaining(
-		&ui,
+		f.ui,
 		want,
 	) {
-		t.Errorf("warnings = %v, want %q", ui.WarnCalls, want)
+		t.Errorf("warnings = %v, want %q", f.ui.WarnCalls, want)
 	}
-	if lock.held {
+	if f.lock.held {
 		t.Error("the project lock is still held after EnsureProjectVM returned")
 	}
-	if lock.acquires != 2 {
-		t.Errorf("lock acquisitions = %d, want live apply then recreate", lock.acquires)
+	if f.lock.acquires != 2 {
+		t.Errorf("lock acquisitions = %d, want live apply then recreate", f.lock.acquires)
 	}
 }
 
 func TestEnsureProjectVMLiveEnvModifyErrorDefersWhenFallbackDisabled(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	lock := &nonReentrantLock{}
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-defer",
-		Status_:   msb.SandboxStatusRunning,
-		ConnectSb: wantSB,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-defer",
-		Status_:   msb.SandboxStatusRunning,
-		Env:       liveEnvOldEnv(),
-		ModifyErr: errors.New("modify failed"),
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-	creation := liveEnvCreation(t, client, &ui, existing, false)
-	creation.Seams.ProjectVMLock = lock.acquire
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, false)
+	f.pre.ModifyErr = errors.New("modify failed")
 	deferred := 0
-	creation.OnLiveModifyDeferred = func() { deferred++ }
-	recorder := installLiveModifyRecorder(&creation)
+	f.creation.OnLiveModifyDeferred = func() { deferred++ }
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootConnected {
+	if sb != f.wantSandbox || boot != VMBootConnected {
 		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
 	}
-	if len(client.CreatedSandboxes) != 0 || existing.DidDestroy() {
-		t.Errorf("created %v, destroyed %v; want no recreate", client.CreatedSandboxes, existing.DidDestroy())
+	if len(f.client.CreatedSandboxes) != 0 || f.existing.DidDestroy() {
+		t.Errorf("created %v, destroyed %v; want no recreate", f.client.CreatedSandboxes, f.existing.DidDestroy())
 	}
 	if deferred != 1 {
 		t.Errorf("OnLiveModifyDeferred calls = %d, want 1", deferred)
 	}
-	if len(pre.ModifiedOptions) != 1 {
-		t.Errorf("Modify calls = %+v, want one failed attempt", pre.ModifiedOptions)
+	if len(f.pre.ModifiedOptions) != 1 {
+		t.Errorf("Modify calls = %+v, want one failed attempt", f.pre.ModifiedOptions)
 	}
-	if len(recorder.completes) != 0 {
-		t.Errorf("CompleteLiveModify calls = %v, want none after a failed live modify", recorder.completes)
+	if len(f.recorder.completes) != 0 {
+		t.Errorf("CompleteLiveModify calls = %v, want none after a failed live modify", f.recorder.completes)
 	}
 	if want := "live env update failed: modify env: modify failed; keeping the current VM and deferring the change"; !warnsContaining(
-		&ui,
+		f.ui,
 		want,
 	) {
-		t.Errorf("warnings = %v, want %q", ui.WarnCalls, want)
+		t.Errorf("warnings = %v, want %q", f.ui.WarnCalls, want)
 	}
-	if warnings := strings.Join(ui.WarnCalls, "\n"); strings.Contains(warnings, "recreating the project VM") {
-		t.Errorf("warnings = %v, must not recreate with fallback disabled", ui.WarnCalls)
+	if warnings := strings.Join(f.ui.WarnCalls, "\n"); strings.Contains(warnings, "recreating the project VM") {
+		t.Errorf("warnings = %v, must not recreate with fallback disabled", f.ui.WarnCalls)
 	}
-	if lock.held {
+	if f.lock.held {
 		t.Error("the project lock is still held after EnsureProjectVM returned")
 	}
-	if lock.acquires != 1 {
-		t.Errorf("lock acquisitions = %d, want 1", lock.acquires)
+	if f.lock.acquires != 1 {
+		t.Errorf("lock acquisitions = %d, want 1", f.lock.acquires)
 	}
 }
 
 func TestEnsureProjectVMLiveEnvPlanConflictFallsBack(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-conflict",
-		Status_: msb.SandboxStatusRunning,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-conflict",
-		Status_: msb.SandboxStatusRunning,
-		Env:     liveEnvOldEnv(),
-		Plan: &msb.SandboxModificationPlan{Conflicts: []msb.ModificationConflict{
-			{Field: "env", Message: "requires restart"},
-		}},
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-	creation := liveEnvCreation(t, client, &ui, existing, true)
-	recorder := installLiveModifyRecorder(&creation)
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.pre.Plan = &msb.SandboxModificationPlan{Conflicts: []msb.ModificationConflict{
+		{Field: "env", Message: "requires restart"},
+	}}
+	f.client.GetSandboxFn = getSandboxSequence(f.pre)
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
 	if sb == nil || boot != VMBootCreated {
 		t.Errorf("EnsureProjectVM = %v, %v; want a recreated VM", sb, boot)
 	}
-	if !existing.DidDestroy() || len(client.CreatedSandboxes) != 1 {
-		t.Errorf("destroyed=%v created=%v, want fallback recreate", existing.DidDestroy(), client.CreatedSandboxes)
+	if !f.existing.DidDestroy() || len(f.client.CreatedSandboxes) != 1 {
+		t.Errorf("destroyed=%v created=%v, want fallback recreate", f.existing.DidDestroy(), f.client.CreatedSandboxes)
 	}
-	if len(recorder.completes) != 0 {
-		t.Errorf("CompleteLiveModify calls = %v, want none after a plan conflict", recorder.completes)
+	if len(f.recorder.completes) != 0 {
+		t.Errorf("CompleteLiveModify calls = %v, want none after a plan conflict", f.recorder.completes)
 	}
-	if !warnsContaining(&ui, "recreating the project VM") {
-		t.Errorf("warnings = %v, want the recreate fallback warning", ui.WarnCalls)
+	if !warnsContaining(f.ui, "recreating the project VM") {
+		t.Errorf("warnings = %v, want the recreate fallback warning", f.ui.WarnCalls)
 	}
 }
 
 func TestEnsureProjectVMLiveEnvAlreadyMatchingSkipsModify(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-stale",
-		Status_: msb.SandboxStatusRunning,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-stale",
-		Status_: msb.SandboxStatusRunning,
-		Env:     liveEnvDesiredEnv(),
-	}
-	post := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-stale",
-		Status_:   msb.SandboxStatusRunning,
-		Env:       liveEnvDesiredEnv(),
-		ConnectSb: wantSB,
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
-	creation := liveEnvCreation(t, client, &ui, existing, true)
-	recorder := installLiveModifyRecorder(&creation)
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.pre.Env = liveEnvDesiredEnv()
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootConnected {
+	if sb != f.wantSandbox || boot != VMBootConnected {
 		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
 	}
-	if len(pre.ModifiedOptions) != 0 {
-		t.Errorf("Modify calls = %+v, want none when env already matches", pre.ModifiedOptions)
+	if len(f.pre.ModifiedOptions) != 0 {
+		t.Errorf("Modify calls = %+v, want none when env already matches", f.pre.ModifiedOptions)
 	}
-	if len(client.CreatedSandboxes) != 0 || existing.DidDestroy() {
-		t.Errorf("created %v, destroyed %v; want no recreate", client.CreatedSandboxes, existing.DidDestroy())
+	if len(f.client.CreatedSandboxes) != 0 || f.existing.DidDestroy() {
+		t.Errorf("created %v, destroyed %v; want no recreate", f.client.CreatedSandboxes, f.existing.DidDestroy())
 	}
-	assertSingleLiveModify(t, recorder, LiveModifyEnv, false)
+	assertSingleLiveModify(t, f.recorder, LiveModifyEnv, false)
 }
 
 func TestEnsureProjectVMLiveEnvReadErrorFallsBackOrDefers(t *testing.T) {
@@ -529,157 +376,106 @@ func TestEnsureProjectVMLiveEnvReadErrorFallsBackOrDefers(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ui := termiotest.NewTestMock(t)
-			wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-			existing := &msbtest.MockSandboxHandle{
-				Name_:     existingVMName,
-				ID_:       "vm-read-error",
-				Status_:   msb.SandboxStatusRunning,
-				ConnectSb: wantSB,
-			}
-			pre := &msbtest.MockSandboxHandle{
-				Name_:   existingVMName,
-				ID_:     "vm-read-error",
-				Status_: msb.SandboxStatusRunning,
-				EnvErr:  errors.New("config unreadable"),
-			}
-			client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-			creation := liveEnvCreation(t, client, &ui, existing, tc.fallback)
+			f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, tc.fallback)
+			f.pre.EnvErr = errors.New("config unreadable")
+			f.client.GetSandboxFn = getSandboxSequence(f.pre)
 			deferred := 0
-			creation.OnLiveModifyDeferred = func() { deferred++ }
-			recorder := installLiveModifyRecorder(&creation)
+			f.creation.OnLiveModifyDeferred = func() { deferred++ }
 
-			sb, boot, err := EnsureProjectVM(context.Background(), creation)
+			sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 			if err != nil {
 				t.Fatalf("EnsureProjectVM: %v", err)
 			}
-			if len(pre.ModifiedOptions) != 0 {
-				t.Errorf("Modify calls = %+v, want none after a readback error", pre.ModifiedOptions)
+			if len(f.pre.ModifiedOptions) != 0 {
+				t.Errorf("Modify calls = %+v, want none after a readback error", f.pre.ModifiedOptions)
 			}
-			if len(recorder.begins) != 0 || len(recorder.completes) != 0 {
+			if len(f.recorder.begins) != 0 || len(f.recorder.completes) != 0 {
 				t.Errorf(
 					"live modify callbacks begins=%v completes=%v, want none after a readback error",
-					recorder.begins,
-					recorder.completes,
+					f.recorder.begins,
+					f.recorder.completes,
 				)
 			}
 			if tc.fallback {
 				if sb == nil || boot != VMBootCreated {
 					t.Errorf("EnsureProjectVM = %v, %v; want a recreated VM", sb, boot)
 				}
-				if !existing.DidDestroy() || len(client.CreatedSandboxes) != 1 {
+				if !f.existing.DidDestroy() || len(f.client.CreatedSandboxes) != 1 {
 					t.Errorf(
 						"destroyed=%v created=%v, want fallback recreate",
-						existing.DidDestroy(),
-						client.CreatedSandboxes,
+						f.existing.DidDestroy(),
+						f.client.CreatedSandboxes,
 					)
 				}
 				if deferred != 0 {
 					t.Errorf("OnLiveModifyDeferred calls = %d, want 0", deferred)
 				}
-				if !warnsContaining(&ui, "recreating the project VM") {
-					t.Errorf("warnings = %v, want the recreate fallback warning", ui.WarnCalls)
+				if !warnsContaining(f.ui, "recreating the project VM") {
+					t.Errorf("warnings = %v, want the recreate fallback warning", f.ui.WarnCalls)
 				}
 				return
 			}
-			if sb != wantSB || boot != VMBootConnected {
+			if sb != f.wantSandbox || boot != VMBootConnected {
 				t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
 			}
-			if len(client.CreatedSandboxes) != 0 || existing.DidDestroy() {
-				t.Errorf("created %v, destroyed %v; want no recreate", client.CreatedSandboxes, existing.DidDestroy())
+			if len(f.client.CreatedSandboxes) != 0 || f.existing.DidDestroy() {
+				t.Errorf(
+					"created %v, destroyed %v; want no recreate",
+					f.client.CreatedSandboxes,
+					f.existing.DidDestroy(),
+				)
 			}
 			if deferred != 1 {
 				t.Errorf("OnLiveModifyDeferred calls = %d, want 1", deferred)
 			}
-			if !warnsContaining(&ui, "deferring") {
-				t.Errorf("warnings = %v, want the deferred warning", ui.WarnCalls)
+			if !warnsContaining(f.ui, "deferring") {
+				t.Errorf("warnings = %v, want the deferred warning", f.ui.WarnCalls)
 			}
 		})
 	}
 }
 
 func TestEnsureProjectVMLiveEnvCompletionErrorContinues(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-fingerprint",
-		Status_: msb.SandboxStatusRunning,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-fingerprint",
-		Status_: msb.SandboxStatusRunning,
-		Env:     liveEnvOldEnv(),
-	}
-	post := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-fingerprint",
-		Status_:   msb.SandboxStatusRunning,
-		Env:       liveEnvDesiredEnv(),
-		ConnectSb: wantSB,
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
-	creation := liveEnvCreation(t, client, &ui, existing, true)
-	creation.HasDaemon = false
-	recorder := installLiveModifyRecorder(&creation)
-	recorder.completeErr = errors.New("state write failed")
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.creation.HasDaemon = false
+	f.recorder.completeErr = errors.New("state write failed")
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootConnected {
+	if sb != f.wantSandbox || boot != VMBootConnected {
 		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
 	}
-	if len(client.CreatedSandboxes) != 0 || existing.DidDestroy() {
+	if len(f.client.CreatedSandboxes) != 0 || f.existing.DidDestroy() {
 		t.Errorf("created %v, destroyed %v; want a fingerprint error to continue, not fall back",
-			client.CreatedSandboxes, existing.DidDestroy())
+			f.client.CreatedSandboxes, f.existing.DidDestroy())
 	}
-	assertSingleLiveModify(t, recorder, LiveModifyEnv, true)
-	if want := "persisting live env state: state write failed (continuing)"; !warnsContaining(&ui, want) {
-		t.Errorf("warnings = %v, want %q", ui.WarnCalls, want)
+	assertSingleLiveModify(t, f.recorder, LiveModifyEnv, true)
+	if want := "persisting live env state: state write failed (continuing)"; !warnsContaining(f.ui, want) {
+		t.Errorf("warnings = %v, want %q", f.ui.WarnCalls, want)
 	}
 }
 
 func TestEnsureProjectVMLiveEnvVerificationMismatchFallsBack(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-mismatch",
-		Status_: msb.SandboxStatusRunning,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-mismatch",
-		Status_: msb.SandboxStatusRunning,
-		Env:     liveEnvOldEnv(),
-	}
-	post := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-mismatch",
-		Status_: msb.SandboxStatusRunning,
-		Env:     liveEnvOldEnv(),
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
-	creation := liveEnvCreation(t, client, &ui, existing, true)
-	recorder := installLiveModifyRecorder(&creation)
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.post.Env = liveEnvOldEnv()
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
 	if sb == nil || boot != VMBootCreated {
 		t.Errorf("EnsureProjectVM = %v, %v; want a recreated VM", sb, boot)
 	}
-	if !existing.DidDestroy() || len(client.CreatedSandboxes) != 1 {
-		t.Errorf("destroyed=%v created=%v, want fallback recreate", existing.DidDestroy(), client.CreatedSandboxes)
+	if !f.existing.DidDestroy() || len(f.client.CreatedSandboxes) != 1 {
+		t.Errorf("destroyed=%v created=%v, want fallback recreate", f.existing.DidDestroy(), f.client.CreatedSandboxes)
 	}
-	if len(recorder.completes) != 0 {
-		t.Errorf("CompleteLiveModify calls = %v, want none when verification mismatches", recorder.completes)
+	if len(f.recorder.completes) != 0 {
+		t.Errorf("CompleteLiveModify calls = %v, want none when verification mismatches", f.recorder.completes)
 	}
-	if !warnsContaining(&ui, "recreating the project VM") {
-		t.Errorf("warnings = %v, want the recreate fallback warning", ui.WarnCalls)
+	if !warnsContaining(f.ui, "recreating the project VM") {
+		t.Errorf("warnings = %v, want the recreate fallback warning", f.ui.WarnCalls)
 	}
 }
 
@@ -707,35 +503,28 @@ func TestEnsureProjectVMLiveEnvFreshHandleFailureFallsBack(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ui := termiotest.NewTestMock(t)
-			existing := &msbtest.MockSandboxHandle{
-				Name_:   existingVMName,
-				ID_:     "vm-original",
-				Status_: msb.SandboxStatusRunning,
-			}
-			client := &msbtest.MockMsbClient{GetSandboxFn: tc.getHandle}
-			creation := liveEnvCreation(t, client, &ui, existing, true)
-			recorder := installLiveModifyRecorder(&creation)
+			f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+			f.client.GetSandboxFn = tc.getHandle
 
-			sb, boot, err := EnsureProjectVM(context.Background(), creation)
+			sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 			if err != nil {
 				t.Fatalf("EnsureProjectVM: %v", err)
 			}
 			if sb == nil || boot != VMBootCreated {
 				t.Errorf("EnsureProjectVM = %v, %v; want a recreated VM", sb, boot)
 			}
-			if !existing.DidDestroy() || len(client.CreatedSandboxes) != 1 {
+			if !f.existing.DidDestroy() || len(f.client.CreatedSandboxes) != 1 {
 				t.Errorf(
 					"destroyed=%v created=%v, want fallback recreate",
-					existing.DidDestroy(),
-					client.CreatedSandboxes,
+					f.existing.DidDestroy(),
+					f.client.CreatedSandboxes,
 				)
 			}
-			if len(recorder.completes) != 0 {
-				t.Errorf("CompleteLiveModify calls = %v, want none after a fresh-handle failure", recorder.completes)
+			if len(f.recorder.completes) != 0 {
+				t.Errorf("CompleteLiveModify calls = %v, want none after a fresh-handle failure", f.recorder.completes)
 			}
-			if !warnsContaining(&ui, tc.wantWarn) || !warnsContaining(&ui, "recreating the project VM") {
-				t.Errorf("warnings = %v, want %q and the recreate fallback", ui.WarnCalls, tc.wantWarn)
+			if !warnsContaining(f.ui, tc.wantWarn) || !warnsContaining(f.ui, "recreating the project VM") {
+				t.Errorf("warnings = %v, want %q and the recreate fallback", f.ui.WarnCalls, tc.wantWarn)
 			}
 		})
 	}
@@ -796,50 +585,98 @@ func liveMountCreation(
 	return creation
 }
 
-func TestEnsureProjectVMLiveMountsModifiesRunningVM(t *testing.T) {
+// liveFlowFixture builds the common existing/pre/post handle trio, lookup
+// sequence, project lock, and live-modify recorder for the flow tests. Tests
+// mutate its fields for scenario-specific errors, statuses, and callbacks.
+type liveFlowFixture struct {
+	ui          *termiotest.Mock
+	lock        *nonReentrantLock
+	wantSandbox *msbtest.MockSandbox
+	existing    *msbtest.MockSandboxHandle
+	pre         *msbtest.MockSandboxHandle
+	post        *msbtest.MockSandboxHandle
+	client      *msbtest.MockMsbClient
+	creation    ProjectVMCreation
+	recorder    *liveModifyRecorder
+}
+
+func newLiveFlowFixture(
+	t *testing.T,
+	kind LiveModifyKind,
+	status msb.SandboxStatus,
+	fallbackRecreate bool,
+) *liveFlowFixture {
+	t.Helper()
 	ui := termiotest.NewTestMock(t)
 	lock := &nonReentrantLock{}
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
+	wantSandbox := &msbtest.MockSandbox{Name_: existingVMName}
 	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-running",
-		Status_: msb.SandboxStatusRunning,
+		Name_:     existingVMName,
+		ID_:       "vm-live",
+		Status_:   status,
+		ConnectSb: wantSandbox,
+		StartSb:   wantSandbox,
 	}
 	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-running",
-		Status_: msb.SandboxStatusRunning,
-		Mounts:  liveMountOldMounts(),
+		Name_:     existingVMName,
+		ID_:       "vm-live",
+		Status_:   status,
+		ConnectSb: wantSandbox,
+		StartSb:   wantSandbox,
 	}
 	post := &msbtest.MockSandboxHandle{
 		Name_:     existingVMName,
-		ID_:       "vm-running",
-		Status_:   msb.SandboxStatusRunning,
-		Mounts:    liveMountDesiredConfigs(),
-		ConnectSb: wantSB,
+		ID_:       "vm-live",
+		Status_:   status,
+		ConnectSb: wantSandbox,
+		StartSb:   wantSandbox,
 	}
 	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
-	creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
+	var creation ProjectVMCreation
+	if kind == LiveModifyMounts {
+		pre.Mounts = liveMountOldMounts()
+		post.Mounts = liveMountDesiredConfigs()
+		creation = liveMountCreation(t, client, &ui, existing, fallbackRecreate, liveMountDesiredMounts())
+	} else {
+		pre.Env = liveEnvOldEnv()
+		post.Env = liveEnvDesiredEnv()
+		creation = liveEnvCreation(t, client, &ui, existing, fallbackRecreate)
+	}
 	creation.Seams.ProjectVMLock = lock.acquire
 	recorder := installLiveModifyRecorder(&creation)
+	return &liveFlowFixture{
+		ui:          &ui,
+		lock:        lock,
+		wantSandbox: wantSandbox,
+		existing:    existing,
+		pre:         pre,
+		post:        post,
+		client:      client,
+		creation:    creation,
+		recorder:    recorder,
+	}
+}
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+func TestEnsureProjectVMLiveMountsModifiesRunningVM(t *testing.T) {
+	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
+
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootStarted {
+	if sb != f.wantSandbox || boot != VMBootStarted {
 		t.Errorf("EnsureProjectVM = %v, %v; want the started VM", sb, boot)
 	}
-	if len(client.CreatedSandboxes) != 0 {
-		t.Errorf("created sandboxes = %v, want none", client.CreatedSandboxes)
+	if len(f.client.CreatedSandboxes) != 0 {
+		t.Errorf("created sandboxes = %v, want none", f.client.CreatedSandboxes)
 	}
-	if existing.DidDestroy() || pre.DidDestroy() || post.DidDestroy() {
+	if f.existing.DidDestroy() || f.pre.DidDestroy() || f.post.DidDestroy() {
 		t.Error("live mount modify destroyed a VM")
 	}
-	if len(pre.ModifiedOptions) != 1 {
-		t.Fatalf("Modify calls = %+v, want one", pre.ModifiedOptions)
+	if len(f.pre.ModifiedOptions) != 1 {
+		t.Fatalf("Modify calls = %+v, want one", f.pre.ModifiedOptions)
 	}
-	opts := pre.ModifiedOptions[0]
+	opts := f.pre.ModifiedOptions[0]
 	if opts.Policy != msb.ModificationPolicyRestart {
 		t.Errorf("Modify policy = %q, want %q", opts.Policy, msb.ModificationPolicyRestart)
 	}
@@ -853,130 +690,75 @@ func TestEnsureProjectVMLiveMountsModifiesRunningVM(t *testing.T) {
 	if want := []string{"/removed"}; !slices.Equal(opts.MountsRemove, want) {
 		t.Errorf("Modify MountsRemove = %v, want %v", opts.MountsRemove, want)
 	}
-	assertSingleLiveModify(t, recorder, LiveModifyMounts, false)
-	if lock.held {
+	assertSingleLiveModify(t, f.recorder, LiveModifyMounts, false)
+	if f.lock.held {
 		t.Error("the project lock is still held after EnsureProjectVM returned")
 	}
-	if lock.acquires != 1 {
-		t.Errorf("lock acquisitions = %d, want 1", lock.acquires)
+	if f.lock.acquires != 1 {
+		t.Errorf("lock acquisitions = %d, want 1", f.lock.acquires)
 	}
 }
 
 func TestEnsureProjectVMLiveMountsModifiesStoppedVM(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-stopped",
-		Status_: msb.SandboxStatusStopped,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-stopped",
-		Status_: msb.SandboxStatusStopped,
-		Mounts:  liveMountOldMounts(),
-	}
-	post := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-stopped",
-		Status_: msb.SandboxStatusStopped,
-		Mounts:  liveMountDesiredConfigs(),
-		StartSb: wantSB,
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
-	creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
-	recorder := installLiveModifyRecorder(&creation)
+	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusStopped, true)
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootStarted {
+	if sb != f.wantSandbox || boot != VMBootStarted {
 		t.Errorf("EnsureProjectVM = %v, %v; want the started VM", sb, boot)
 	}
-	if len(client.CreatedSandboxes) != 0 || existing.DidDestroy() {
-		t.Errorf("created %v, destroyed %v; want the existing VM kept", client.CreatedSandboxes, existing.DidDestroy())
+	if len(f.client.CreatedSandboxes) != 0 || f.existing.DidDestroy() {
+		t.Errorf(
+			"created %v, destroyed %v; want the existing VM kept",
+			f.client.CreatedSandboxes,
+			f.existing.DidDestroy(),
+		)
 	}
-	if len(pre.ModifiedOptions) != 1 {
-		t.Fatalf("Modify calls = %+v, want one", pre.ModifiedOptions)
+	if len(f.pre.ModifiedOptions) != 1 {
+		t.Fatalf("Modify calls = %+v, want one", f.pre.ModifiedOptions)
 	}
-	if pre.ModifiedOptions[0].Policy != msb.ModificationPolicyRestart {
-		t.Errorf("Modify policy = %q, want %q", pre.ModifiedOptions[0].Policy, msb.ModificationPolicyRestart)
+	if f.pre.ModifiedOptions[0].Policy != msb.ModificationPolicyRestart {
+		t.Errorf("Modify policy = %q, want %q", f.pre.ModifiedOptions[0].Policy, msb.ModificationPolicyRestart)
 	}
-	assertSingleLiveModify(t, recorder, LiveModifyMounts, false)
+	assertSingleLiveModify(t, f.recorder, LiveModifyMounts, false)
 }
 
 // TestEnsureProjectVMLiveMountsModifiesStartingVMForcesBootStarted pins that a
 // mount modify on an actively starting VM marks the boot obligation and reports
 // VMBootStarted so boot-scoped setup runs after the restart.
 func TestEnsureProjectVMLiveMountsModifiesStartingVMForcesBootStarted(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-mount-starting",
-		Status_: msb.SandboxStatusStarting,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-mount-starting",
-		Status_: msb.SandboxStatusStarting,
-		Mounts:  liveMountOldMounts(),
-	}
-	post := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-mount-starting",
-		Status_:   msb.SandboxStatusStarting,
-		Mounts:    liveMountDesiredConfigs(),
-		ConnectSb: wantSB,
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
-	creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
-	recorder := installLiveModifyRecorder(&creation)
+	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusStarting, true)
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootStarted {
+	if sb != f.wantSandbox || boot != VMBootStarted {
 		t.Errorf("EnsureProjectVM = %v, %v; want the restarted VM started", sb, boot)
 	}
-	assertSingleLiveModify(t, recorder, LiveModifyMounts, false)
+	assertSingleLiveModify(t, f.recorder, LiveModifyMounts, false)
 }
 
 func TestEnsureProjectVMLiveMountsAlreadyMatchingSkipsModify(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-stale",
-		Status_: msb.SandboxStatusRunning,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-stale",
-		Status_:   msb.SandboxStatusRunning,
-		Mounts:    liveMountDesiredConfigs(),
-		ConnectSb: wantSB,
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-	creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
-	recorder := installLiveModifyRecorder(&creation)
+	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
+	f.pre.Mounts = liveMountDesiredConfigs()
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootConnected {
+	if sb != f.wantSandbox || boot != VMBootConnected {
 		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
 	}
-	if len(pre.ModifiedOptions) != 0 {
-		t.Errorf("Modify calls = %+v, want none when mounts already match", pre.ModifiedOptions)
+	if len(f.pre.ModifiedOptions) != 0 {
+		t.Errorf("Modify calls = %+v, want none when mounts already match", f.pre.ModifiedOptions)
 	}
-	if len(client.CreatedSandboxes) != 0 || existing.DidDestroy() {
-		t.Errorf("created %v, destroyed %v; want no recreate", client.CreatedSandboxes, existing.DidDestroy())
+	if len(f.client.CreatedSandboxes) != 0 || f.existing.DidDestroy() {
+		t.Errorf("created %v, destroyed %v; want no recreate", f.client.CreatedSandboxes, f.existing.DidDestroy())
 	}
-	assertSingleLiveModify(t, recorder, LiveModifyMounts, true)
+	assertSingleLiveModify(t, f.recorder, LiveModifyMounts, true)
 }
 
 func TestEnsureProjectVMLiveMountsReadFailureFallsBackOrDefers(t *testing.T) {
@@ -1010,60 +792,40 @@ func TestEnsureProjectVMLiveMountsReadFailureFallsBackOrDefers(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ui := termiotest.NewTestMock(t)
-			wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-			existing := &msbtest.MockSandboxHandle{
-				Name_:     existingVMName,
-				ID_:       "vm-read-error",
-				Status_:   msb.SandboxStatusRunning,
-				ConnectSb: wantSB,
-			}
-			pre := &msbtest.MockSandboxHandle{
-				Name_:           existingVMName,
-				ID_:             "vm-read-error",
-				Status_:         msb.SandboxStatusRunning,
-				Mounts:          tc.liveMounts,
-				MountsStrictErr: tc.mountsStrictErr,
-			}
-			client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-			creation := liveMountCreation(
-				t,
-				client,
-				&ui,
-				existing,
-				tc.fallback,
-				mounts.Mounts{"/data": {Source: "/host/data"}},
-			)
+			f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, tc.fallback)
+			f.creation.Options.Mounts = mounts.Mounts{"/data": {Source: "/host/data"}}
+			f.pre.Mounts = tc.liveMounts
+			f.pre.MountsStrictErr = tc.mountsStrictErr
+			f.client.GetSandboxFn = getSandboxSequence(f.pre)
 			deferred := 0
-			creation.OnLiveModifyDeferred = func() { deferred++ }
-			recorder := installLiveModifyRecorder(&creation)
+			f.creation.OnLiveModifyDeferred = func() { deferred++ }
 
-			sb, boot, err := EnsureProjectVM(context.Background(), creation)
+			sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 			if err != nil {
 				t.Fatalf("EnsureProjectVM: %v", err)
 			}
-			if len(pre.ModifiedOptions) != 0 {
-				t.Errorf("Modify calls = %+v, want none after a read failure", pre.ModifiedOptions)
+			if len(f.pre.ModifiedOptions) != 0 {
+				t.Errorf("Modify calls = %+v, want none after a read failure", f.pre.ModifiedOptions)
 			}
-			if len(recorder.begins) != 0 || len(recorder.completes) != 0 {
+			if len(f.recorder.begins) != 0 || len(f.recorder.completes) != 0 {
 				t.Errorf(
 					"live modify callbacks begins=%v completes=%v, want none after a read failure",
-					recorder.begins,
-					recorder.completes,
+					f.recorder.begins,
+					f.recorder.completes,
 				)
 			}
-			if !warnsContaining(&ui, tc.wantWarn) {
-				t.Errorf("warnings = %v, want %q", ui.WarnCalls, tc.wantWarn)
+			if !warnsContaining(f.ui, tc.wantWarn) {
+				t.Errorf("warnings = %v, want %q", f.ui.WarnCalls, tc.wantWarn)
 			}
 			if tc.fallback {
 				if sb == nil || boot != VMBootCreated {
 					t.Errorf("EnsureProjectVM = %v, %v; want a recreated VM", sb, boot)
 				}
-				if !existing.DidDestroy() || len(client.CreatedSandboxes) != 1 {
+				if !f.existing.DidDestroy() || len(f.client.CreatedSandboxes) != 1 {
 					t.Errorf(
 						"destroyed=%v created=%v, want fallback recreate",
-						existing.DidDestroy(),
-						client.CreatedSandboxes,
+						f.existing.DidDestroy(),
+						f.client.CreatedSandboxes,
 					)
 				}
 				if deferred != 0 {
@@ -1071,11 +833,15 @@ func TestEnsureProjectVMLiveMountsReadFailureFallsBackOrDefers(t *testing.T) {
 				}
 				return
 			}
-			if sb != wantSB || boot != VMBootConnected {
+			if sb != f.wantSandbox || boot != VMBootConnected {
 				t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
 			}
-			if len(client.CreatedSandboxes) != 0 || existing.DidDestroy() {
-				t.Errorf("created %v, destroyed %v; want no recreate", client.CreatedSandboxes, existing.DidDestroy())
+			if len(f.client.CreatedSandboxes) != 0 || f.existing.DidDestroy() {
+				t.Errorf(
+					"created %v, destroyed %v; want no recreate",
+					f.client.CreatedSandboxes,
+					f.existing.DidDestroy(),
+				)
 			}
 			if deferred != 1 {
 				t.Errorf("OnLiveModifyDeferred calls = %d, want 1", deferred)
@@ -1106,51 +872,40 @@ func TestEnsureProjectVMLiveMountsModifyFailureFallsBack(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ui := termiotest.NewTestMock(t)
-			lock := &nonReentrantLock{}
-			existing := &msbtest.MockSandboxHandle{
-				Name_:   existingVMName,
-				ID_:     "vm-modify-error",
-				Status_: msb.SandboxStatusRunning,
-			}
-			pre := &msbtest.MockSandboxHandle{
-				Name_:     existingVMName,
-				ID_:       "vm-modify-error",
-				Status_:   msb.SandboxStatusRunning,
-				Mounts:    liveMountOldMounts(),
-				ModifyErr: tc.modifyErr,
-				Plan:      tc.plan,
-			}
-			client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-			creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
-			creation.Seams.ProjectVMLock = lock.acquire
-			recorder := installLiveModifyRecorder(&creation)
+			f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
+			f.pre.ModifyErr = tc.modifyErr
+			f.pre.Plan = tc.plan
+			f.client.GetSandboxFn = getSandboxSequence(f.pre)
 
-			sb, boot, err := EnsureProjectVM(context.Background(), creation)
+			sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 			if err != nil {
 				t.Fatalf("EnsureProjectVM: %v", err)
 			}
 			if sb == nil || boot != VMBootCreated {
 				t.Errorf("EnsureProjectVM = %v, %v; want a recreated VM", sb, boot)
 			}
-			if !existing.DidDestroy() || len(client.CreatedSandboxes) != 1 {
+			if !f.existing.DidDestroy() || len(f.client.CreatedSandboxes) != 1 {
 				t.Errorf(
 					"destroyed=%v created=%v, want fallback recreate",
-					existing.DidDestroy(),
-					client.CreatedSandboxes,
+					f.existing.DidDestroy(),
+					f.client.CreatedSandboxes,
 				)
 			}
-			if len(pre.ModifiedOptions) != 1 {
-				t.Errorf("Modify calls = %+v, want one failed attempt", pre.ModifiedOptions)
+			if len(f.pre.ModifiedOptions) != 1 {
+				t.Errorf("Modify calls = %+v, want one failed attempt", f.pre.ModifiedOptions)
 			}
-			if len(recorder.completes) != 0 {
-				t.Errorf("CompleteLiveModify calls = %v, want none after a failed live modify", recorder.completes)
+			if len(f.recorder.completes) != 0 {
+				t.Errorf("CompleteLiveModify calls = %v, want none after a failed live modify", f.recorder.completes)
 			}
-			if !warnsContaining(&ui, tc.wantWarn) || !warnsContaining(&ui, "recreating the project VM") {
-				t.Errorf("warnings = %v, want %q and the recreate fallback", ui.WarnCalls, tc.wantWarn)
+			if !warnsContaining(f.ui, tc.wantWarn) || !warnsContaining(f.ui, "recreating the project VM") {
+				t.Errorf("warnings = %v, want %q and the recreate fallback", f.ui.WarnCalls, tc.wantWarn)
 			}
-			if lock.held || lock.acquires != 2 {
-				t.Errorf("lock held=%v acquisitions=%d, want released then reacquired once", lock.held, lock.acquires)
+			if f.lock.held || f.lock.acquires != 2 {
+				t.Errorf(
+					"lock held=%v acquisitions=%d, want released then reacquired once",
+					f.lock.held,
+					f.lock.acquires,
+				)
 			}
 		})
 	}
@@ -1166,7 +921,7 @@ func TestEnsureProjectVMLiveMountsVerificationFailureFallsBack(t *testing.T) {
 			name: "post-modify mounts mismatch",
 			post: &msbtest.MockSandboxHandle{
 				Name_:   existingVMName,
-				ID_:     "vm-verify",
+				ID_:     "vm-live",
 				Status_: msb.SandboxStatusRunning,
 				Mounts:  liveMountOldMounts(),
 			},
@@ -1176,7 +931,7 @@ func TestEnsureProjectVMLiveMountsVerificationFailureFallsBack(t *testing.T) {
 			name: "post-modify mounts read error",
 			post: &msbtest.MockSandboxHandle{
 				Name_:           existingVMName,
-				ID_:             "vm-verify",
+				ID_:             "vm-live",
 				Status_:         msb.SandboxStatusRunning,
 				MountsStrictErr: errors.New("verify unreadable"),
 			},
@@ -1186,7 +941,7 @@ func TestEnsureProjectVMLiveMountsVerificationFailureFallsBack(t *testing.T) {
 			name: "post-modify extra non-bind mount",
 			post: &msbtest.MockSandboxHandle{
 				Name_:   existingVMName,
-				ID_:     "vm-verify",
+				ID_:     "vm-live",
 				Status_: msb.SandboxStatusRunning,
 				Mounts: map[string]msb.MountConfig{
 					"/weird": msb.Mount.Named("volume", msb.MountOptions{}),
@@ -1197,45 +952,33 @@ func TestEnsureProjectVMLiveMountsVerificationFailureFallsBack(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ui := termiotest.NewTestMock(t)
-			existing := &msbtest.MockSandboxHandle{
-				Name_:   existingVMName,
-				ID_:     "vm-verify",
-				Status_: msb.SandboxStatusRunning,
-			}
-			pre := &msbtest.MockSandboxHandle{
-				Name_:   existingVMName,
-				ID_:     "vm-verify",
-				Status_: msb.SandboxStatusRunning,
-				Mounts:  liveMountOldMounts(),
-			}
-			client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, tc.post)}
-			creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
-			recorder := installLiveModifyRecorder(&creation)
+			f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
+			f.post = tc.post
+			f.client.GetSandboxFn = getSandboxSequence(f.pre, f.post)
 
-			sb, boot, err := EnsureProjectVM(context.Background(), creation)
+			sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 			if err != nil {
 				t.Fatalf("EnsureProjectVM: %v", err)
 			}
 			if sb == nil || boot != VMBootCreated {
 				t.Errorf("EnsureProjectVM = %v, %v; want a recreated VM", sb, boot)
 			}
-			if !existing.DidDestroy() || len(client.CreatedSandboxes) != 1 {
+			if !f.existing.DidDestroy() || len(f.client.CreatedSandboxes) != 1 {
 				t.Errorf(
 					"destroyed=%v created=%v, want fallback recreate",
-					existing.DidDestroy(),
-					client.CreatedSandboxes,
+					f.existing.DidDestroy(),
+					f.client.CreatedSandboxes,
 				)
 			}
-			if len(recorder.begins) != 1 || len(recorder.completes) != 0 {
+			if len(f.recorder.begins) != 1 || len(f.recorder.completes) != 0 {
 				t.Errorf(
 					"live modify callbacks begins=%v completes=%v, want pending record recorded and no completion when verification fails",
-					recorder.begins,
-					recorder.completes,
+					f.recorder.begins,
+					f.recorder.completes,
 				)
 			}
-			if !warnsContaining(&ui, tc.wantWarn) || !warnsContaining(&ui, "recreating the project VM") {
-				t.Errorf("warnings = %v, want %q and the recreate fallback", ui.WarnCalls, tc.wantWarn)
+			if !warnsContaining(f.ui, tc.wantWarn) || !warnsContaining(f.ui, "recreating the project VM") {
+				t.Errorf("warnings = %v, want %q and the recreate fallback", f.ui.WarnCalls, tc.wantWarn)
 			}
 		})
 	}
@@ -1269,80 +1012,53 @@ func TestEnsureProjectVMLiveMountsFreshHandleFailureFallsBack(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ui := termiotest.NewTestMock(t)
-			existing := &msbtest.MockSandboxHandle{
-				Name_:   existingVMName,
-				ID_:     "vm-original",
-				Status_: msb.SandboxStatusRunning,
-			}
-			pre := &msbtest.MockSandboxHandle{
-				Name_:   existingVMName,
-				ID_:     "vm-original",
-				Status_: msb.SandboxStatusRunning,
-				Mounts:  liveMountOldMounts(),
-			}
-			client := &msbtest.MockMsbClient{GetSandboxFn: tc.getHandle(pre)}
-			creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
-			recorder := installLiveModifyRecorder(&creation)
+			f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
+			f.client.GetSandboxFn = tc.getHandle(f.pre)
 
-			sb, boot, err := EnsureProjectVM(context.Background(), creation)
+			sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 			if err != nil {
 				t.Fatalf("EnsureProjectVM: %v", err)
 			}
 			if sb == nil || boot != VMBootCreated {
 				t.Errorf("EnsureProjectVM = %v, %v; want a recreated VM", sb, boot)
 			}
-			if !existing.DidDestroy() || len(client.CreatedSandboxes) != 1 {
+			if !f.existing.DidDestroy() || len(f.client.CreatedSandboxes) != 1 {
 				t.Errorf(
 					"destroyed=%v created=%v, want fallback recreate",
-					existing.DidDestroy(),
-					client.CreatedSandboxes,
+					f.existing.DidDestroy(),
+					f.client.CreatedSandboxes,
 				)
 			}
-			if len(recorder.completes) != 0 {
-				t.Errorf("CompleteLiveModify calls = %v, want none after a fresh-handle failure", recorder.completes)
+			if len(f.recorder.completes) != 0 {
+				t.Errorf("CompleteLiveModify calls = %v, want none after a fresh-handle failure", f.recorder.completes)
 			}
-			if !warnsContaining(&ui, tc.wantWarn) || !warnsContaining(&ui, "recreating the project VM") {
-				t.Errorf("warnings = %v, want %q and the recreate fallback", ui.WarnCalls, tc.wantWarn)
+			if !warnsContaining(f.ui, tc.wantWarn) || !warnsContaining(f.ui, "recreating the project VM") {
+				t.Errorf("warnings = %v, want %q and the recreate fallback", f.ui.WarnCalls, tc.wantWarn)
 			}
 		})
 	}
 }
 
 func TestEnsureProjectVMLiveMountsCompletionErrorContinues(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-fingerprint",
-		Status_: msb.SandboxStatusRunning,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-fingerprint",
-		Status_:   msb.SandboxStatusRunning,
-		Mounts:    liveMountDesiredConfigs(),
-		ConnectSb: wantSB,
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-	creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
-	recorder := installLiveModifyRecorder(&creation)
-	recorder.completeErr = errors.New("state write failed")
+	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
+	f.pre.Mounts = liveMountDesiredConfigs()
+	f.client.GetSandboxFn = getSandboxSequence(f.pre)
+	f.recorder.completeErr = errors.New("state write failed")
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootConnected {
+	if sb != f.wantSandbox || boot != VMBootConnected {
 		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
 	}
-	if len(client.CreatedSandboxes) != 0 || existing.DidDestroy() {
+	if len(f.client.CreatedSandboxes) != 0 || f.existing.DidDestroy() {
 		t.Errorf("created %v, destroyed %v; want a completion error to continue, not fall back",
-			client.CreatedSandboxes, existing.DidDestroy())
+			f.client.CreatedSandboxes, f.existing.DidDestroy())
 	}
-	assertSingleLiveModify(t, recorder, LiveModifyMounts, true)
-	if want := "persisting live mount state: state write failed (continuing)"; !warnsContaining(&ui, want) {
-		t.Errorf("warnings = %v, want %q", ui.WarnCalls, want)
+	assertSingleLiveModify(t, f.recorder, LiveModifyMounts, true)
+	if want := "persisting live mount state: state write failed (continuing)"; !warnsContaining(f.ui, want) {
+		t.Errorf("warnings = %v, want %q", f.ui.WarnCalls, want)
 	}
 }
 
@@ -1350,119 +1066,64 @@ func TestEnsureProjectVMLiveMountsCompletionErrorContinues(t *testing.T) {
 // daemonless env change has no setup follow-up and commits the verified
 // fingerprint while clearing the pending env record immediately.
 func TestEnsureProjectVMLiveEnvDaemonlessCompletesPendingRecord(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-running",
-		Status_: msb.SandboxStatusRunning,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-running",
-		Status_: msb.SandboxStatusRunning,
-		Env:     liveEnvOldEnv(),
-	}
-	post := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-running",
-		Status_:   msb.SandboxStatusRunning,
-		Env:       liveEnvDesiredEnv(),
-		ConnectSb: wantSB,
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
-	creation := liveEnvCreation(t, client, &ui, existing, true)
-	creation.HasDaemon = false
-	recorder := installLiveModifyRecorder(&creation)
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.creation.HasDaemon = false
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootConnected {
+	if sb != f.wantSandbox || boot != VMBootConnected {
 		t.Errorf("EnsureProjectVM = %v, %v; want the connected VM", sb, boot)
 	}
-	assertSingleLiveModify(t, recorder, LiveModifyEnv, true)
+	assertSingleLiveModify(t, f.recorder, LiveModifyEnv, true)
 }
 
 func TestEnsureProjectVMLiveEnvPostModifyHandleFailureFallsBack(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-post-fresh",
-		Status_: msb.SandboxStatusRunning,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-post-fresh",
-		Status_: msb.SandboxStatusRunning,
-		Env:     liveEnvOldEnv(),
-	}
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
 	calls := 0
-	client := &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+	f.client.GetSandboxFn = func(context.Context, string) (msb.SandboxHandle, error) {
 		calls++
 		if calls == 1 {
-			return pre, nil
+			return f.pre, nil
 		}
 		return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: "gone"}
-	}}
-	creation := liveEnvCreation(t, client, &ui, existing, true)
-	recorder := installLiveModifyRecorder(&creation)
+	}
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
 	if sb == nil || boot != VMBootCreated {
 		t.Errorf("EnsureProjectVM = %v, %v; want a recreated VM", sb, boot)
 	}
-	if len(pre.ModifiedOptions) != 1 {
-		t.Fatalf("Modify calls = %+v, want one", pre.ModifiedOptions)
+	if len(f.pre.ModifiedOptions) != 1 {
+		t.Fatalf("Modify calls = %+v, want one", f.pre.ModifiedOptions)
 	}
-	if len(recorder.completes) != 0 {
-		t.Errorf("CompleteLiveModify calls = %v, want none after post-modify handle failure", recorder.completes)
+	if len(f.recorder.completes) != 0 {
+		t.Errorf("CompleteLiveModify calls = %v, want none after post-modify handle failure", f.recorder.completes)
 	}
-	if !warnsContaining(&ui, "re-check sandbox") || !warnsContaining(&ui, "recreating the project VM") {
-		t.Errorf("warnings = %v, want re-check failure and recreate fallback", ui.WarnCalls)
+	if !warnsContaining(f.ui, "re-check sandbox") || !warnsContaining(f.ui, "recreating the project VM") {
+		t.Errorf("warnings = %v, want re-check failure and recreate fallback", f.ui.WarnCalls)
 	}
 }
 
 func TestEnsureProjectVMLiveEnvVerifyReadErrorFallsBack(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-verify-env",
-		Status_: msb.SandboxStatusRunning,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-verify-env",
-		Status_: msb.SandboxStatusRunning,
-		Env:     liveEnvOldEnv(),
-	}
-	post := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-verify-env",
-		Status_: msb.SandboxStatusRunning,
-		Env:     liveEnvDesiredEnv(),
-		EnvErr:  errors.New("verify unreadable"),
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
-	creation := liveEnvCreation(t, client, &ui, existing, true)
-	recorder := installLiveModifyRecorder(&creation)
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.post.EnvErr = errors.New("verify unreadable")
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
 	if sb == nil || boot != VMBootCreated {
 		t.Errorf("EnsureProjectVM = %v, %v; want a recreated VM", sb, boot)
 	}
-	if len(recorder.completes) != 0 {
-		t.Errorf("CompleteLiveModify calls = %v, want none on verification read failure", recorder.completes)
+	if len(f.recorder.completes) != 0 {
+		t.Errorf("CompleteLiveModify calls = %v, want none on verification read failure", f.recorder.completes)
 	}
-	if !warnsContaining(&ui, "verify live env") || !warnsContaining(&ui, "recreating the project VM") {
-		t.Errorf("warnings = %v, want verify failure and recreate fallback", ui.WarnCalls)
+	if !warnsContaining(f.ui, "verify live env") || !warnsContaining(f.ui, "recreating the project VM") {
+		t.Errorf("warnings = %v, want verify failure and recreate fallback", f.ui.WarnCalls)
 	}
 }
 
@@ -1471,221 +1132,129 @@ func TestEnsureProjectVMLiveEnvVerifyReadErrorFallsBack(t *testing.T) {
 // already modified: the pending env record was written before Modify, so the
 // next launch resumes the daemon restart even though setup never ran.
 func TestEnsureProjectVMLiveEnvConnectFailureAfterModifyKeepsPendingRecord(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
 	connectErr := errors.New("connect failed")
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-after-env",
-		Status_: msb.SandboxStatusRunning,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-after-env",
-		Status_: msb.SandboxStatusRunning,
-		Env:     liveEnvOldEnv(),
-	}
-	post := &msbtest.MockSandboxHandle{
-		Name_:      existingVMName,
-		ID_:        "vm-after-env",
-		Status_:    msb.SandboxStatusRunning,
-		Env:        liveEnvDesiredEnv(),
-		ConnectErr: connectErr,
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
-	creation := liveEnvCreation(t, client, &ui, existing, true)
-	recorder := installLiveModifyRecorder(&creation)
+	f.post.ConnectErr = connectErr
 
-	_, _, err := EnsureProjectVM(context.Background(), creation)
+	_, _, err := EnsureProjectVM(context.Background(), f.creation)
 	if !errors.Is(err, connectErr) {
 		t.Fatalf("EnsureProjectVM error = %v, want connect failure %v", err, connectErr)
 	}
-	if len(pre.ModifiedOptions) != 1 {
-		t.Fatalf("Modify calls = %+v, want one", pre.ModifiedOptions)
+	if len(f.pre.ModifiedOptions) != 1 {
+		t.Fatalf("Modify calls = %+v, want one", f.pre.ModifiedOptions)
 	}
-	if len(recorder.begins) != 1 || recorder.begins[0] != LiveModifyEnv {
-		t.Fatalf("BeginLiveModify calls = %v, want [env] recorded before connect", recorder.begins)
+	if len(f.recorder.begins) != 1 || f.recorder.begins[0] != LiveModifyEnv {
+		t.Fatalf("BeginLiveModify calls = %v, want [env] recorded before connect", f.recorder.begins)
 	}
-	if len(recorder.completes) != 0 {
-		t.Fatalf("CompleteLiveModify calls = %v, want none on connect failure", recorder.completes)
+	if len(f.recorder.completes) != 0 {
+		t.Fatalf("CompleteLiveModify calls = %v, want none on connect failure", f.recorder.completes)
 	}
-	if existing.DidDestroy() || len(client.CreatedSandboxes) != 0 {
+	if f.existing.DidDestroy() || len(f.client.CreatedSandboxes) != 0 {
 		t.Error("a failure after a successful env modify must not recreate the VM")
 	}
 }
 
 func TestEnsureProjectVMLiveModifyLockFailureReturnsError(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
 	lockErr := errors.New("lock boom")
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-lock",
-		Status_: msb.SandboxStatusRunning,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-lock",
-		Status_: msb.SandboxStatusRunning,
-		Env:     liveEnvOldEnv(),
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-	creation := liveEnvCreation(t, client, &ui, existing, true)
-	creation.Seams.ProjectVMLock = func(options.ProjectVMKey) (func(), error) {
+	f.creation.Seams.ProjectVMLock = func(options.ProjectVMKey) (func(), error) {
 		return nil, lockErr
 	}
 
-	_, _, err := EnsureProjectVM(context.Background(), creation)
+	_, _, err := EnsureProjectVM(context.Background(), f.creation)
 	if !errors.Is(err, lockErr) {
 		t.Fatalf("EnsureProjectVM error = %v, want lock failure %v", err, lockErr)
 	}
-	if len(pre.ModifiedOptions) != 0 {
-		t.Errorf("Modify calls = %+v, want none on lock failure", pre.ModifiedOptions)
+	if len(f.pre.ModifiedOptions) != 0 {
+		t.Errorf("Modify calls = %+v, want none on lock failure", f.pre.ModifiedOptions)
 	}
 }
 
 func TestEnsureProjectVMLiveModifyUnsupportedKindDefers(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-kind",
-		Status_:   msb.SandboxStatusRunning,
-		ConnectSb: wantSB,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-kind",
-		Status_: msb.SandboxStatusRunning,
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-	creation := liveEnvCreation(t, client, &ui, existing, false)
-	creation.LiveModify = LiveModifyKind(99)
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, false)
+	f.creation.LiveModify = LiveModifyKind(99)
 	deferred := 0
-	creation.OnLiveModifyDeferred = func() { deferred++ }
+	f.creation.OnLiveModifyDeferred = func() { deferred++ }
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootConnected {
+	if sb != f.wantSandbox || boot != VMBootConnected {
 		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
 	}
 	if deferred != 1 {
 		t.Errorf("OnLiveModifyDeferred calls = %d, want 1", deferred)
 	}
-	if !warnsContaining(&ui, "unsupported live modification kind") || !warnsContaining(&ui, "deferring the change") {
-		t.Errorf("warnings = %v, want unsupported-kind deferral warning", ui.WarnCalls)
+	if !warnsContaining(f.ui, "unsupported live modification kind") || !warnsContaining(f.ui, "deferring the change") {
+		t.Errorf("warnings = %v, want unsupported-kind deferral warning", f.ui.WarnCalls)
 	}
 }
 
 func TestEnsureProjectVMLiveMountsStrictReadbackErrorRejectsBeforeStateWrite(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-strict",
-		Status_: msb.SandboxStatusRunning,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:           existingVMName,
-		ID_:             "vm-strict",
-		Status_:         msb.SandboxStatusRunning,
-		Mounts:          liveMountOldMounts(),
-		MountsStrictErr: errors.New("unknown mount type: \"Future\" at guest \"/future\""),
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-	creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
-	recorder := installLiveModifyRecorder(&creation)
+	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
+	f.pre.MountsStrictErr = errors.New("unknown mount type: \"Future\" at guest \"/future\"")
+	f.client.GetSandboxFn = getSandboxSequence(f.pre)
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
 	if sb == nil || boot != VMBootCreated {
 		t.Errorf("EnsureProjectVM = %v, %v; want a recreated VM", sb, boot)
 	}
-	if len(pre.ModifiedOptions) != 0 {
-		t.Errorf("Modify calls = %+v, want none on strict readback error", pre.ModifiedOptions)
+	if len(f.pre.ModifiedOptions) != 0 {
+		t.Errorf("Modify calls = %+v, want none on strict readback error", f.pre.ModifiedOptions)
 	}
-	if len(recorder.begins) != 0 || len(recorder.completes) != 0 {
+	if len(f.recorder.begins) != 0 || len(f.recorder.completes) != 0 {
 		t.Errorf(
 			"live modify callbacks begins=%v completes=%v, want none on strict readback error",
-			recorder.begins,
-			recorder.completes,
+			f.recorder.begins,
+			f.recorder.completes,
 		)
 	}
-	if !warnsContaining(&ui, "read live mounts") || !warnsContaining(&ui, "unknown mount type") {
-		t.Errorf("warnings = %v, want strict readback error", ui.WarnCalls)
+	if !warnsContaining(f.ui, "read live mounts") || !warnsContaining(f.ui, "unknown mount type") {
+		t.Errorf("warnings = %v, want strict readback error", f.ui.WarnCalls)
 	}
 }
 
 func TestEnsureProjectVMLiveMountsConnectFailureAfterVerifyRetainsState(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
+	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
 	connectErr := errors.New("connect failed")
-	existing := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-mount-connect",
-		Status_: msb.SandboxStatusRunning,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-mount-connect",
-		Status_: msb.SandboxStatusRunning,
-		Mounts:  liveMountOldMounts(),
-	}
-	post := &msbtest.MockSandboxHandle{
-		Name_:      existingVMName,
-		ID_:        "vm-mount-connect",
-		Status_:    msb.SandboxStatusRunning,
-		Mounts:     liveMountDesiredConfigs(),
-		ConnectErr: connectErr,
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
-	creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
-	recorder := installLiveModifyRecorder(&creation)
+	f.post.ConnectErr = connectErr
 
-	_, _, err := EnsureProjectVM(context.Background(), creation)
+	_, _, err := EnsureProjectVM(context.Background(), f.creation)
 	if !errors.Is(err, connectErr) {
 		t.Fatalf("EnsureProjectVM error = %v, want connect failure %v", err, connectErr)
 	}
-	if len(recorder.begins) != 1 || recorder.begins[0] != LiveModifyMounts {
-		t.Fatalf("BeginLiveModify calls = %v, want [mount] written before reconnect", recorder.begins)
+	if len(f.recorder.begins) != 1 || f.recorder.begins[0] != LiveModifyMounts {
+		t.Fatalf("BeginLiveModify calls = %v, want [mount] written before reconnect", f.recorder.begins)
 	}
-	if len(recorder.completes) != 0 {
-		t.Fatalf("CompleteLiveModify calls = %v, want none on reconnect failure", recorder.completes)
+	if len(f.recorder.completes) != 0 {
+		t.Fatalf("CompleteLiveModify calls = %v, want none on reconnect failure", f.recorder.completes)
 	}
-	if existing.DidDestroy() || len(client.CreatedSandboxes) != 0 {
+	if f.existing.DidDestroy() || len(f.client.CreatedSandboxes) != 0 {
 		t.Error("a reconnect failure after mount modify must not recreate the VM")
 	}
 }
 
 func TestEnsureProjectVMLiveFailureDeferResolveErrorReturnsError(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, false)
 	connectErr := errors.New("connect failed")
-	existing := &msbtest.MockSandboxHandle{
-		Name_:      existingVMName,
-		ID_:        "vm-defer-error",
-		Status_:    msb.SandboxStatusRunning,
-		ConnectErr: connectErr,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-defer-error",
-		Status_: msb.SandboxStatusRunning,
-		EnvErr:  errors.New("env unreadable"),
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-	creation := liveEnvCreation(t, client, &ui, existing, false)
+	f.existing.ConnectErr = connectErr
+	f.pre.EnvErr = errors.New("env unreadable")
 	deferred := 0
-	creation.OnLiveModifyDeferred = func() { deferred++ }
+	f.creation.OnLiveModifyDeferred = func() { deferred++ }
 
-	_, _, err := EnsureProjectVM(context.Background(), creation)
+	_, _, err := EnsureProjectVM(context.Background(), f.creation)
 	if !errors.Is(err, connectErr) {
 		t.Fatalf("EnsureProjectVM error = %v, want connect failure %v", err, connectErr)
 	}
 	if deferred != 1 {
 		t.Errorf("OnLiveModifyDeferred calls = %d, want 1", deferred)
 	}
-	if !warnsContaining(&ui, "deferring the change") || warnsContaining(&ui, "recreating the project VM") {
-		t.Errorf("warnings = %v, want deferral without recreate warning", ui.WarnCalls)
+	if !warnsContaining(f.ui, "deferring the change") || warnsContaining(f.ui, "recreating the project VM") {
+		t.Errorf("warnings = %v, want deferral without recreate warning", f.ui.WarnCalls)
 	}
 }
 
@@ -1694,23 +1263,8 @@ func TestEnsureProjectVMLiveFailureDeferResolveErrorReturnsError(t *testing.T) {
 // attaches between the live-modify lock and the recreate lock makes the
 // fallback defer with state unchanged and no recreate warning.
 func TestEnsureProjectVMLiveFallbackClientAttachBeforeDestroyDefers(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-race",
-		Status_:   msb.SandboxStatusRunning,
-		ConnectSb: wantSB,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-race",
-		Status_:   msb.SandboxStatusRunning,
-		Env:       liveEnvOldEnv(),
-		ModifyErr: errors.New("modify failed"),
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-	creation := liveEnvCreation(t, client, &ui, existing, true)
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.pre.ModifyErr = errors.New("modify failed")
 	var leaseRelease func()
 	defer func() {
 		if leaseRelease != nil {
@@ -1719,14 +1273,14 @@ func TestEnsureProjectVMLiveFallbackClientAttachBeforeDestroyDefers(t *testing.T
 	}()
 	held := false
 	acquires := 0
-	creation.Seams.ProjectVMLock = func(options.ProjectVMKey) (func(), error) {
+	f.creation.Seams.ProjectVMLock = func(options.ProjectVMKey) (func(), error) {
 		if held {
 			return nil, errors.New("project lock re-entered")
 		}
 		held = true
 		acquires++
 		if acquires == 2 {
-			release, err := state.AcquireClientLease(creation.Key)
+			release, err := state.AcquireClientLease(f.creation.Key)
 			if err != nil {
 				return nil, err
 			}
@@ -1735,14 +1289,13 @@ func TestEnsureProjectVMLiveFallbackClientAttachBeforeDestroyDefers(t *testing.T
 		return func() { held = false }, nil
 	}
 	deferred := 0
-	creation.OnLiveModifyDeferred = func() { deferred++ }
-	recorder := installLiveModifyRecorder(&creation)
+	f.creation.OnLiveModifyDeferred = func() { deferred++ }
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootConnected {
+	if sb != f.wantSandbox || boot != VMBootConnected {
 		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
 	}
 	if acquires != 2 {
@@ -1751,53 +1304,39 @@ func TestEnsureProjectVMLiveFallbackClientAttachBeforeDestroyDefers(t *testing.T
 	if deferred != 1 {
 		t.Errorf("OnLiveModifyDeferred calls = %d, want 1", deferred)
 	}
-	if len(recorder.completes) != 0 {
-		t.Errorf("CompleteLiveModify calls = %v, want none on deferred fallback", recorder.completes)
+	if len(f.recorder.completes) != 0 {
+		t.Errorf("CompleteLiveModify calls = %v, want none on deferred fallback", f.recorder.completes)
 	}
-	if existing.DidDestroy() || len(client.CreatedSandboxes) != 0 {
+	if f.existing.DidDestroy() || len(f.client.CreatedSandboxes) != 0 {
 		t.Error("attached-client fallback destroyed or recreated the VM")
 	}
-	warnings := strings.Join(ui.WarnCalls, "\n")
+	warnings := strings.Join(f.ui.WarnCalls, "\n")
 	if !strings.Contains(warnings, "deferring the change") {
-		t.Errorf("warnings = %v, want the deferral warning", ui.WarnCalls)
+		t.Errorf("warnings = %v, want the deferral warning", f.ui.WarnCalls)
 	}
 	if strings.Contains(warnings, "recreating the project VM") {
-		t.Errorf("warnings = %v, must not announce a recreate when deferring", ui.WarnCalls)
+		t.Errorf("warnings = %v, must not announce a recreate when deferring", f.ui.WarnCalls)
 	}
 }
 
 func TestApplyLiveModifyNoneKindDefers(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-none-kind",
-		Status_:   msb.SandboxStatusRunning,
-		ConnectSb: wantSB,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-none-kind",
-		Status_: msb.SandboxStatusRunning,
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-	creation := liveEnvCreation(t, client, &ui, existing, false)
-	creation.LiveModify = LiveModifyNone
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, false)
+	f.creation.LiveModify = LiveModifyNone
 	deferred := 0
-	creation.OnLiveModifyDeferred = func() { deferred++ }
+	f.creation.OnLiveModifyDeferred = func() { deferred++ }
 
-	result, err := applyLiveModify(context.Background(), creation, existingVMName)
+	result, err := applyLiveModify(context.Background(), f.creation, existingVMName)
 	if err != nil {
 		t.Fatalf("applyLiveModify: %v", err)
 	}
-	if result.outcome != liveModifyDeferred || result.sb != wantSB || result.boot != VMBootConnected {
+	if result.outcome != liveModifyDeferred || result.sb != f.wantSandbox || result.boot != VMBootConnected {
 		t.Errorf("applyLiveModify = %+v, want deferred existing VM", result)
 	}
 	if deferred != 1 {
 		t.Errorf("OnLiveModifyDeferred calls = %d, want 1", deferred)
 	}
-	if !warnsContaining(&ui, "no live modification requested") {
-		t.Errorf("warnings = %v, want no-live-modification failure", ui.WarnCalls)
+	if !warnsContaining(f.ui, "no live modification requested") {
+		t.Errorf("warnings = %v, want no-live-modification failure", f.ui.WarnCalls)
 	}
 }
 
@@ -1806,62 +1345,46 @@ func TestApplyLiveModifyNoneKindDefers(t *testing.T) {
 // mount modify defer without stopping/restarting the VM, mutating state, or
 // writing a pending live-modify record.
 func TestEnsureProjectVMLiveMountsDefersWhenClientAttachedBeforeRestart(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-mount-client",
-		Status_:   msb.SandboxStatusRunning,
-		ConnectSb: wantSB,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-mount-client",
-		Status_: msb.SandboxStatusRunning,
-		Mounts:  liveMountOldMounts(),
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-	creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
-	release, err := state.AcquireClientLease(creation.Key)
+	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
+	release, err := state.AcquireClientLease(f.creation.Key)
 	if err != nil {
 		t.Fatalf("AcquireClientLease: %v", err)
 	}
 	defer release()
 
 	deferred := 0
-	creation.OnLiveModifyDeferred = func() { deferred++ }
-	recorder := installLiveModifyRecorder(&creation)
+	f.creation.OnLiveModifyDeferred = func() { deferred++ }
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootConnected {
+	if sb != f.wantSandbox || boot != VMBootConnected {
 		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
 	}
-	if len(pre.ModifiedOptions) != 0 {
-		t.Errorf("Modify calls = %+v, want none when a client is attached", pre.ModifiedOptions)
+	if len(f.pre.ModifiedOptions) != 0 {
+		t.Errorf("Modify calls = %+v, want none when a client is attached", f.pre.ModifiedOptions)
 	}
-	if len(recorder.begins) != 0 || len(recorder.completes) != 0 {
+	if len(f.recorder.begins) != 0 || len(f.recorder.completes) != 0 {
 		t.Errorf(
 			"live modify callbacks begins=%v completes=%v, want none on deferred mount modify",
-			recorder.begins,
-			recorder.completes,
+			f.recorder.begins,
+			f.recorder.completes,
 		)
 	}
 	if deferred != 1 {
 		t.Errorf("OnLiveModifyDeferred calls = %d, want 1", deferred)
 	}
-	if existing.DidDestroy() || len(client.CreatedSandboxes) != 0 {
+	if f.existing.DidDestroy() || len(f.client.CreatedSandboxes) != 0 {
 		t.Error("deferred mount modify destroyed or recreated the VM")
 	}
-	warnings := strings.Join(ui.WarnCalls, "\n")
+	warnings := strings.Join(f.ui.WarnCalls, "\n")
 	if !strings.Contains(warnings, "live mount update deferred") ||
 		!strings.Contains(warnings, "deferring the change") {
-		t.Errorf("warnings = %v, want the deferral warning", ui.WarnCalls)
+		t.Errorf("warnings = %v, want the deferral warning", f.ui.WarnCalls)
 	}
 	if strings.Contains(warnings, "recreating the project VM") {
-		t.Errorf("warnings = %v, must not announce a recreate when deferring", ui.WarnCalls)
+		t.Errorf("warnings = %v, must not announce a recreate when deferring", f.ui.WarnCalls)
 	}
 }
 
@@ -1869,48 +1392,33 @@ func TestEnsureProjectVMLiveMountsDefersWhenClientAttachedBeforeRestart(t *testi
 // active-client count before a mount restart fails closed: the modify defers
 // without calling Modify or writing state.
 func TestEnsureProjectVMLiveMountsDefersOnClientCountError(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-mount-count-error",
-		Status_:   msb.SandboxStatusRunning,
-		ConnectSb: wantSB,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-mount-count-error",
-		Status_: msb.SandboxStatusRunning,
-		Mounts:  liveMountOldMounts(),
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-	creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
-	if err := os.MkdirAll(state.KeyDir(creation.Key), 0o700); err != nil {
+	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
+	if err := os.MkdirAll(state.KeyDir(f.creation.Key), 0o700); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(state.KeyDir(creation.Key), "clients"), []byte("x"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(state.KeyDir(f.creation.Key), "clients"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	deferred := 0
-	creation.OnLiveModifyDeferred = func() { deferred++ }
+	f.creation.OnLiveModifyDeferred = func() { deferred++ }
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootConnected {
+	if sb != f.wantSandbox || boot != VMBootConnected {
 		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
 	}
-	if len(pre.ModifiedOptions) != 0 {
-		t.Errorf("Modify calls = %+v, want none on an incomplete client count", pre.ModifiedOptions)
+	if len(f.pre.ModifiedOptions) != 0 {
+		t.Errorf("Modify calls = %+v, want none on an incomplete client count", f.pre.ModifiedOptions)
 	}
 	if deferred != 1 {
 		t.Errorf("OnLiveModifyDeferred calls = %d, want 1", deferred)
 	}
-	if !warnsContaining(&ui, "checking active clients") || !warnsContaining(&ui, "deferring the change") {
-		t.Errorf("warnings = %v, want count-error deferral", ui.WarnCalls)
+	if !warnsContaining(f.ui, "checking active clients") || !warnsContaining(f.ui, "deferring the change") {
+		t.Errorf("warnings = %v, want count-error deferral", f.ui.WarnCalls)
 	}
-	if existing.DidDestroy() || len(client.CreatedSandboxes) != 0 {
+	if f.existing.DidDestroy() || len(f.client.CreatedSandboxes) != 0 {
 		t.Error("count-error deferral destroyed or recreated the VM")
 	}
 }
@@ -1919,52 +1427,37 @@ func TestEnsureProjectVMLiveMountsDefersOnClientCountError(t *testing.T) {
 // fallback recreate guard fails closed when the active-client count is
 // incomplete, leaving the VM and state untouched.
 func TestEnsureProjectVMLiveFallbackDefersOnClientCountError(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-fallback-count-error",
-		Status_:   msb.SandboxStatusRunning,
-		ConnectSb: wantSB,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-fallback-count-error",
-		Status_:   msb.SandboxStatusRunning,
-		Env:       liveEnvOldEnv(),
-		ModifyErr: errors.New("modify failed"),
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-	creation := liveEnvCreation(t, client, &ui, existing, true)
-	if err := os.MkdirAll(state.KeyDir(creation.Key), 0o700); err != nil {
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.pre.ModifyErr = errors.New("modify failed")
+	if err := os.MkdirAll(state.KeyDir(f.creation.Key), 0o700); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(state.KeyDir(creation.Key), "clients"), []byte("x"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(state.KeyDir(f.creation.Key), "clients"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	deferred := 0
-	creation.OnLiveModifyDeferred = func() { deferred++ }
+	f.creation.OnLiveModifyDeferred = func() { deferred++ }
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootConnected {
+	if sb != f.wantSandbox || boot != VMBootConnected {
 		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
 	}
 	if deferred != 1 {
 		t.Errorf("OnLiveModifyDeferred calls = %d, want 1", deferred)
 	}
-	if existing.DidDestroy() || len(client.CreatedSandboxes) != 0 {
+	if f.existing.DidDestroy() || len(f.client.CreatedSandboxes) != 0 {
 		t.Error("incomplete-count fallback destroyed or recreated the VM")
 	}
-	warnings := strings.Join(ui.WarnCalls, "\n")
+	warnings := strings.Join(f.ui.WarnCalls, "\n")
 	if !strings.Contains(warnings, "cannot confirm no active clients") ||
 		!strings.Contains(warnings, "deferring the change") {
-		t.Errorf("warnings = %v, want fail-closed deferral warning", ui.WarnCalls)
+		t.Errorf("warnings = %v, want fail-closed deferral warning", f.ui.WarnCalls)
 	}
 	if strings.Contains(warnings, "recreating the project VM") {
-		t.Errorf("warnings = %v, must not announce a recreate when deferring", ui.WarnCalls)
+		t.Errorf("warnings = %v, must not announce a recreate when deferring", f.ui.WarnCalls)
 	}
 }
 
@@ -1983,49 +1476,26 @@ func TestEnsureProjectVMLiveMountsRecordsPendingBeforeModify(t *testing.T) {
 		{name: "stopped VM", status: msb.SandboxStatusStopped, wantBoot: VMBootStarted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ui := termiotest.NewTestMock(t)
-			wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-			existing := &msbtest.MockSandboxHandle{
-				Name_:     existingVMName,
-				ID_:       "vm-mount-mark",
-				Status_:   tc.status,
-				ConnectSb: wantSB,
-				StartSb:   wantSB,
-			}
-			pre := &msbtest.MockSandboxHandle{
-				Name_:   existingVMName,
-				ID_:     "vm-mount-mark",
-				Status_: tc.status,
-				Mounts:  liveMountOldMounts(),
-			}
-			post := &msbtest.MockSandboxHandle{
-				Name_:           existingVMName,
-				ID_:             "vm-mount-mark",
-				Status_:         tc.status,
-				Mounts:          liveMountDesiredConfigs(),
-				MountsStrictErr: errors.New("post-modify readback failed"),
-			}
-			client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
-			creation := liveMountCreation(t, client, &ui, existing, false, liveMountDesiredMounts())
-			recorder := installLiveModifyRecorder(&creation)
-			begin := creation.BeginLiveModify
-			creation.BeginLiveModify = func(kind LiveModifyKind) (string, bool, error) {
-				if len(pre.ModifiedOptions) != 0 {
-					t.Errorf("BeginLiveModify ran after Modify: %+v", pre.ModifiedOptions)
+			f := newLiveFlowFixture(t, LiveModifyMounts, tc.status, false)
+			f.post.MountsStrictErr = errors.New("post-modify readback failed")
+			begin := f.creation.BeginLiveModify
+			f.creation.BeginLiveModify = func(kind LiveModifyKind) (string, bool, error) {
+				if len(f.pre.ModifiedOptions) != 0 {
+					t.Errorf("BeginLiveModify ran after Modify: %+v", f.pre.ModifiedOptions)
 				}
 				return begin(kind)
 			}
 
-			sb, boot, err := EnsureProjectVM(context.Background(), creation)
+			sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 			if err != nil {
 				t.Fatalf("EnsureProjectVM: %v", err)
 			}
-			if sb != wantSB || boot != tc.wantBoot {
+			if sb != f.wantSandbox || boot != tc.wantBoot {
 				t.Errorf("EnsureProjectVM = %v, %v; want the existing VM at boot %v", sb, boot, tc.wantBoot)
 			}
-			assertSingleLiveModify(t, recorder, LiveModifyMounts, false)
-			if !warnsContaining(&ui, "verify live mounts") || !warnsContaining(&ui, "deferring the change") {
-				t.Errorf("warnings = %v, want verification-failure deferral", ui.WarnCalls)
+			assertSingleLiveModify(t, f.recorder, LiveModifyMounts, false)
+			if !warnsContaining(f.ui, "verify live mounts") || !warnsContaining(f.ui, "deferring the change") {
+				t.Errorf("warnings = %v, want verification-failure deferral", f.ui.WarnCalls)
 			}
 		})
 	}
@@ -2036,69 +1506,42 @@ func TestEnsureProjectVMLiveMountsRecordsPendingBeforeModify(t *testing.T) {
 // and follows the defer rule without touching the VM.
 func TestEnsureProjectVMLiveModifyPendingWriteFailureSkipsMutation(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		prepare func(t *testing.T, client *msbtest.MockMsbClient, ui *termiotest.Mock, existing msb.SandboxHandle, pre msb.SandboxHandle) ProjectVMCreation
+		name string
+		kind LiveModifyKind
 	}{
-		{
-			name: "env",
-			prepare: func(t *testing.T, client *msbtest.MockMsbClient, ui *termiotest.Mock, existing msb.SandboxHandle, pre msb.SandboxHandle) ProjectVMCreation {
-				return liveEnvCreation(t, client, ui, existing, false)
-			},
-		},
-		{
-			name: "mounts",
-			prepare: func(t *testing.T, client *msbtest.MockMsbClient, ui *termiotest.Mock, existing msb.SandboxHandle, pre msb.SandboxHandle) ProjectVMCreation {
-				return liveMountCreation(t, client, ui, existing, false, liveMountDesiredMounts())
-			},
-		},
+		{name: "env", kind: LiveModifyEnv},
+		{name: "mounts", kind: LiveModifyMounts},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ui := termiotest.NewTestMock(t)
-			wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-			existing := &msbtest.MockSandboxHandle{
-				Name_:     existingVMName,
-				ID_:       "vm-record-error",
-				Status_:   msb.SandboxStatusRunning,
-				ConnectSb: wantSB,
-			}
-			pre := &msbtest.MockSandboxHandle{
-				Name_:   existingVMName,
-				ID_:     "vm-record-error",
-				Status_: msb.SandboxStatusRunning,
-				Env:     liveEnvOldEnv(),
-				Mounts:  liveMountOldMounts(),
-			}
-			client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-			creation := tc.prepare(t, client, &ui, existing, pre)
+			f := newLiveFlowFixture(t, tc.kind, msb.SandboxStatusRunning, false)
 			deferred := 0
-			creation.OnLiveModifyDeferred = func() { deferred++ }
-			recorder := installLiveModifyRecorder(&creation)
-			recorder.beginErr = errors.New("record write failed")
+			f.creation.OnLiveModifyDeferred = func() { deferred++ }
+			f.recorder.beginErr = errors.New("record write failed")
 
-			sb, boot, err := EnsureProjectVM(context.Background(), creation)
+			sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 			if err != nil {
 				t.Fatalf("EnsureProjectVM: %v", err)
 			}
-			if sb != wantSB || boot != VMBootConnected {
+			if sb != f.wantSandbox || boot != VMBootConnected {
 				t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
 			}
-			if len(pre.ModifiedOptions) != 0 {
-				t.Errorf("Modify calls = %+v, want none after a pending-record write failure", pre.ModifiedOptions)
+			if len(f.pre.ModifiedOptions) != 0 {
+				t.Errorf("Modify calls = %+v, want none after a pending-record write failure", f.pre.ModifiedOptions)
 			}
-			if len(recorder.completes) != 0 {
+			if len(f.recorder.completes) != 0 {
 				t.Errorf(
 					"CompleteLiveModify calls = %v, want none after a pending-record write failure",
-					recorder.completes,
+					f.recorder.completes,
 				)
 			}
 			if deferred != 1 {
 				t.Errorf("OnLiveModifyDeferred calls = %d, want 1", deferred)
 			}
-			if !warnsContaining(&ui, "record pending live") || !warnsContaining(&ui, "record write failed") {
-				t.Errorf("warnings = %v, want pending-record failure warning", ui.WarnCalls)
+			if !warnsContaining(f.ui, "record pending live") || !warnsContaining(f.ui, "record write failed") {
+				t.Errorf("warnings = %v, want pending-record failure warning", f.ui.WarnCalls)
 			}
-			if warnsContaining(&ui, "recreating the project VM") {
-				t.Errorf("warnings = %v, must not recreate when fallback is disabled", ui.WarnCalls)
+			if warnsContaining(f.ui, "recreating the project VM") {
+				t.Errorf("warnings = %v, must not recreate when fallback is disabled", f.ui.WarnCalls)
 			}
 		})
 	}
@@ -2110,82 +1553,51 @@ func TestEnsureProjectVMLiveModifyPendingWriteFailureSkipsMutation(t *testing.T)
 // and recreates it from new config without completing the pending record.
 func TestEnsureProjectVMLiveModifyPendingWriteFailureFallsBackToRecreate(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		prepare func(t *testing.T, client *msbtest.MockMsbClient, ui *termiotest.Mock, existing msb.SandboxHandle) ProjectVMCreation
+		name string
+		kind LiveModifyKind
 	}{
-		{
-			name: "env",
-			prepare: func(t *testing.T, client *msbtest.MockMsbClient, ui *termiotest.Mock, existing msb.SandboxHandle) ProjectVMCreation {
-				return liveEnvCreation(t, client, ui, existing, true)
-			},
-		},
-		{
-			name: "mounts",
-			prepare: func(t *testing.T, client *msbtest.MockMsbClient, ui *termiotest.Mock, existing msb.SandboxHandle) ProjectVMCreation {
-				return liveMountCreation(t, client, ui, existing, true, liveMountDesiredMounts())
-			},
-		},
+		{name: "env", kind: LiveModifyEnv},
+		{name: "mounts", kind: LiveModifyMounts},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ui := termiotest.NewTestMock(t)
-			lock := &nonReentrantLock{}
-			existing := &msbtest.MockSandboxHandle{
-				Name_:   existingVMName,
-				ID_:     "vm-record-fallback",
-				Status_: msb.SandboxStatusRunning,
-			}
-			pre := &msbtest.MockSandboxHandle{
-				Name_:   existingVMName,
-				ID_:     "vm-record-fallback",
-				Status_: msb.SandboxStatusRunning,
-				Env:     liveEnvOldEnv(),
-				Mounts:  liveMountOldMounts(),
-			}
-			client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-			creation := tc.prepare(t, client, &ui, existing)
-			creation.Seams.ProjectVMLock = lock.acquire
-			deferred := 0
-			creation.OnLiveModifyDeferred = func() { deferred++ }
-			recorder := installLiveModifyRecorder(&creation)
-			recorder.beginErr = errors.New("record write failed")
+			f := newLiveFlowFixture(t, tc.kind, msb.SandboxStatusRunning, true)
+			f.client.GetSandboxFn = getSandboxSequence(f.pre)
+			f.recorder.beginErr = errors.New("record write failed")
 
-			sb, boot, err := EnsureProjectVM(context.Background(), creation)
+			sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 			if err != nil {
 				t.Fatalf("EnsureProjectVM: %v", err)
 			}
 			if sb == nil || boot != VMBootCreated {
 				t.Errorf("EnsureProjectVM = %v, %v; want a recreated VM", sb, boot)
 			}
-			if !existing.DidDestroy() {
+			if !f.existing.DidDestroy() {
 				t.Error("fallback did not destroy the existing VM")
 			}
-			if len(client.CreatedSandboxes) != 1 {
-				t.Errorf("created sandboxes = %v, want one replacement", client.CreatedSandboxes)
+			if len(f.client.CreatedSandboxes) != 1 {
+				t.Errorf("created sandboxes = %v, want one replacement", f.client.CreatedSandboxes)
 			}
-			if len(pre.ModifiedOptions) != 0 {
-				t.Errorf("Modify calls = %+v, want none after a pending-record write failure", pre.ModifiedOptions)
+			if len(f.pre.ModifiedOptions) != 0 {
+				t.Errorf("Modify calls = %+v, want none after a pending-record write failure", f.pre.ModifiedOptions)
 			}
-			if len(recorder.begins) != 1 {
-				t.Errorf("BeginLiveModify calls = %v, want one failed attempt", recorder.begins)
+			if len(f.recorder.begins) != 1 {
+				t.Errorf("BeginLiveModify calls = %v, want one failed attempt", f.recorder.begins)
 			}
-			if len(recorder.completes) != 0 {
+			if len(f.recorder.completes) != 0 {
 				t.Errorf(
 					"CompleteLiveModify calls = %v, want none after a pending-record write failure",
-					recorder.completes,
+					f.recorder.completes,
 				)
 			}
-			if deferred != 0 {
-				t.Errorf("OnLiveModifyDeferred calls = %d, want none on recreate fallback", deferred)
+			if !warnsContaining(f.ui, "record pending live") || !warnsContaining(f.ui, "record write failed") ||
+				!warnsContaining(f.ui, "recreating the project VM") {
+				t.Errorf("warnings = %v, want pending-record failure and recreate fallback", f.ui.WarnCalls)
 			}
-			if !warnsContaining(&ui, "record pending live") || !warnsContaining(&ui, "record write failed") ||
-				!warnsContaining(&ui, "recreating the project VM") {
-				t.Errorf("warnings = %v, want pending-record failure and recreate fallback", ui.WarnCalls)
-			}
-			if lock.held {
+			if f.lock.held {
 				t.Error("the project lock is still held after EnsureProjectVM returned")
 			}
-			if lock.acquires != 2 {
-				t.Errorf("lock acquisitions = %d, want live apply then recreate", lock.acquires)
+			if f.lock.acquires != 2 {
+				t.Errorf("lock acquisitions = %d, want live apply then recreate", f.lock.acquires)
 			}
 		})
 	}
@@ -2195,84 +1607,46 @@ func TestEnsureProjectVMLiveModifyPendingWriteFailureFallsBackToRecreate(t *test
 // mount live action resuming a pending record mints a fresh token and leaves the
 // record for boot-scheduled setup even when the live mounts already match.
 func TestEnsureProjectVMLiveMountsResumedPendingRecordRunsFollowUp(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-mount-resume",
-		Status_:   msb.SandboxStatusRunning,
-		ConnectSb: wantSB,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-mount-resume",
-		Status_:   msb.SandboxStatusRunning,
-		Mounts:    liveMountDesiredConfigs(),
-		ConnectSb: wantSB,
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
-	creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
-	recorder := installLiveModifyRecorder(&creation)
-	recorder.resumed = true
+	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
+	f.pre.Mounts = liveMountDesiredConfigs()
+	f.client.GetSandboxFn = getSandboxSequence(f.pre)
+	f.recorder.resumed = true
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootConnected {
+	if sb != f.wantSandbox || boot != VMBootConnected {
 		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
 	}
-	if len(pre.ModifiedOptions) != 0 {
-		t.Errorf("Modify calls = %+v, want none when mounts already match", pre.ModifiedOptions)
+	if len(f.pre.ModifiedOptions) != 0 {
+		t.Errorf("Modify calls = %+v, want none when mounts already match", f.pre.ModifiedOptions)
 	}
-	assertSingleLiveModify(t, recorder, LiveModifyMounts, false)
+	assertSingleLiveModify(t, f.recorder, LiveModifyMounts, false)
 }
 
 // TestEnsureProjectVMLiveEnvRecordsPendingBeforeModify pins that the durable
 // pending record is written before Modify can mutate the VM.
 func TestEnsureProjectVMLiveEnvRecordsPendingBeforeModify(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-env-reconcile",
-		Status_:   msb.SandboxStatusRunning,
-		ConnectSb: wantSB,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-env-reconcile",
-		Status_: msb.SandboxStatusRunning,
-		Env:     liveEnvOldEnv(),
-	}
-	post := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-env-reconcile",
-		Status_:   msb.SandboxStatusRunning,
-		Env:       liveEnvDesiredEnv(),
-		ConnectSb: wantSB,
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
-	creation := liveEnvCreation(t, client, &ui, existing, true)
-	recorder := installLiveModifyRecorder(&creation)
-	begin := creation.BeginLiveModify
-	creation.BeginLiveModify = func(kind LiveModifyKind) (string, bool, error) {
-		if len(pre.ModifiedOptions) != 0 {
-			t.Errorf("BeginLiveModify ran after Modify: %+v", pre.ModifiedOptions)
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	begin := f.creation.BeginLiveModify
+	f.creation.BeginLiveModify = func(kind LiveModifyKind) (string, bool, error) {
+		if len(f.pre.ModifiedOptions) != 0 {
+			t.Errorf("BeginLiveModify ran after Modify: %+v", f.pre.ModifiedOptions)
 		}
 		return begin(kind)
 	}
 
-	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	if sb != wantSB || boot != VMBootConnected {
+	if sb != f.wantSandbox || boot != VMBootConnected {
 		t.Errorf("EnsureProjectVM = %v, %v; want connected VM", sb, boot)
 	}
-	assertSingleLiveModify(t, recorder, LiveModifyEnv, false)
-	if len(pre.ModifiedOptions) != 1 {
-		t.Errorf("Modify calls = %+v, want one", pre.ModifiedOptions)
+	assertSingleLiveModify(t, f.recorder, LiveModifyEnv, false)
+	if len(f.pre.ModifiedOptions) != 1 {
+		t.Errorf("Modify calls = %+v, want one", f.pre.ModifiedOptions)
 	}
 }
 
@@ -2280,57 +1654,29 @@ func TestEnsureProjectVMLiveEnvRecordsPendingBeforeModify(t *testing.T) {
 // verification failure after Modify leaves the pending record without
 // completing or committing a fingerprint.
 func TestEnsureProjectVMLiveEnvVerificationFailureKeepsPendingRecord(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
-	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-env-verify-fail",
-		Status_:   msb.SandboxStatusRunning,
-		ConnectSb: wantSB,
-	}
-	pre := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-env-verify-fail",
-		Status_: msb.SandboxStatusRunning,
-		Env:     liveEnvOldEnv(),
-	}
-	post := &msbtest.MockSandboxHandle{
-		Name_:   existingVMName,
-		ID_:     "vm-env-verify-fail",
-		Status_: msb.SandboxStatusRunning,
-		Env:     liveEnvOldEnv(),
-	}
-	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
-	creation := liveEnvCreation(t, client, &ui, existing, false)
-	recorder := installLiveModifyRecorder(&creation)
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, false)
+	f.post.Env = liveEnvOldEnv()
 
-	if _, _, err := EnsureProjectVM(context.Background(), creation); err != nil {
+	if _, _, err := EnsureProjectVM(context.Background(), f.creation); err != nil {
 		t.Fatalf("EnsureProjectVM: %v", err)
 	}
-	assertSingleLiveModify(t, recorder, LiveModifyEnv, false)
-	if len(pre.ModifiedOptions) != 1 {
-		t.Errorf("Modify calls = %+v, want one", pre.ModifiedOptions)
+	assertSingleLiveModify(t, f.recorder, LiveModifyEnv, false)
+	if len(f.pre.ModifiedOptions) != 1 {
+		t.Errorf("Modify calls = %+v, want one", f.pre.ModifiedOptions)
 	}
-	if !warnsContaining(&ui, "live env did not match desired state after modify") {
-		t.Errorf("warnings = %v, want verification mismatch warning", ui.WarnCalls)
+	if !warnsContaining(f.ui, "live env did not match desired state after modify") {
+		t.Errorf("warnings = %v, want verification mismatch warning", f.ui.WarnCalls)
 	}
 }
 
 func TestDeferLiveModifyResolveFailureReturnsError(t *testing.T) {
-	ui := termiotest.NewTestMock(t)
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, false)
 	connectErr := errors.New("connect failed")
-	existing := &msbtest.MockSandboxHandle{
-		Name_:      existingVMName,
-		ID_:        "vm-defer-fail",
-		Status_:    msb.SandboxStatusRunning,
-		ConnectErr: connectErr,
-	}
-	client := &msbtest.MockMsbClient{}
-	creation := liveEnvCreation(t, client, &ui, existing, false)
+	f.existing.ConnectErr = connectErr
 
 	if _, err := deferLiveModify(
 		context.Background(),
-		creation,
+		f.creation,
 		existingVMName,
 		errors.New("boom"),
 	); !errors.Is(
