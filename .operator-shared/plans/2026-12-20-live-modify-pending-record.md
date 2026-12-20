@@ -73,10 +73,11 @@ obligation:
    reverted config (mount/env changed to one value, state save failed, config
    reverted) and resumption after a crash.
    - The planner reads live env/mounts during the live apply anyway; if live
-     config already matches desired, it still performs the owed follow-up
-     (daemon restart for env when an active daemon exists; boot-scoped setup for
-     mounts when the VM was active or the record may reflect an interrupted
-     restart), then commits the fingerprint and clears the record.
+     config already matches desired while a pending record exists, it still
+     performs the owed follow-up (daemon restart for env when an active daemon
+     exists; boot-scoped setup for a pending mount record or a booted/restarted
+     VM), then commits the fingerprint and clears the record. A connected no-op
+     with no pending record has no follow-up and commits immediately.
    - Env live action schedules the daemon restart whenever an active daemon VM
      is modified or resumed, not only when the live delta was non-empty.
    - Mount live action chooses boot-scoped setup when the VM was active and the
