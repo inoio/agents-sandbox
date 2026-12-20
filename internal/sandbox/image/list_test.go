@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +137,33 @@ func TestListImagesEmptyReturnsNil(t *testing.T) {
 	}
 	if result != nil {
 		t.Errorf("expected nil for empty list, got %+v", result)
+	}
+}
+
+// TestListImagesPreservesRawSizes pins that negative and zero raw sizes pass
+// through unchanged instead of being clamped or treated as unknown.
+func TestListImagesPreservesRawSizes(t *testing.T) {
+	for _, size := range []int64{-1, 0} {
+		t.Run("size "+strconv.FormatInt(size, 10), func(t *testing.T) {
+			rawSize := size
+			mockClient := &msbtest.MockMsbClient{
+				Images: []msb.ImageHandle{
+					msbtest.MockImageHandle{
+						Reference_: "agents-sandbox/runner-proj-1mjusbm3wikhb0:opencode-latest",
+						SizeBytes_: &rawSize,
+					},
+				},
+			}
+			msbtest.WithMsbMock(t, mockClient)
+
+			result, err := ListImages(context.Background())
+			if err != nil {
+				t.Fatalf("ListImages() = %v", err)
+			}
+			if len(result) != 1 || result[0].SizeBytes == nil || *result[0].SizeBytes != size {
+				t.Errorf("ListImages() = %+v, want raw SizeBytes %d", result, size)
+			}
+		})
 	}
 }
 

@@ -2,6 +2,7 @@ package image
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -89,6 +90,49 @@ func TestInspectImageUnknownLayerSize(t *testing.T) {
 	if got.SizeBytes != nil || got.Layers[0].CompressedSizeBytes != nil ||
 		got.Layers[0].ErofsSizeBytes != nil {
 		t.Errorf("InspectImage() unknown sizes = %+v", got)
+	}
+}
+
+// TestInspectImagePreservesRawBytePointers pins that negative and zero raw
+// byte pointers pass through unchanged on the detail and its layers.
+func TestInspectImagePreservesRawBytePointers(t *testing.T) {
+	for _, size := range []int64{-1, 0} {
+		t.Run(fmt.Sprintf("size=%d", size), func(t *testing.T) {
+			detailSize := size
+			compressedSize := size
+			erofsSize := size
+			mock := &msbtest.MockMsbClient{
+				ImageInspectDetailFn: func(_ context.Context, _ string) (*msb.ImageDetail, error) {
+					return &msb.ImageDetail{
+						Reference: "agents-sandbox/runner-x",
+						SizeBytes: &detailSize,
+						Layers: []msb.ImageLayer{{
+							Position:            0,
+							DiffID:              "sha256:l",
+							CompressedSizeBytes: &compressedSize,
+							ErofsSizeBytes:      &erofsSize,
+						}},
+					}, nil
+				},
+			}
+			msbtest.WithMsbMock(t, mock)
+
+			got, err := InspectImage(context.Background(), "agents-sandbox/runner-x")
+			if err != nil {
+				t.Fatalf("InspectImage() error = %v", err)
+			}
+			if got.SizeBytes == nil || *got.SizeBytes != size {
+				t.Errorf("InspectImage() SizeBytes = %v, want %d", got.SizeBytes, size)
+			}
+			if len(got.Layers) != 1 {
+				t.Fatalf("InspectImage() layers = %+v, want 1", got.Layers)
+			}
+			layer := got.Layers[0]
+			if layer.CompressedSizeBytes == nil || *layer.CompressedSizeBytes != size ||
+				layer.ErofsSizeBytes == nil || *layer.ErofsSizeBytes != size {
+				t.Errorf("InspectImage() layer sizes = %+v, want %d", layer, size)
+			}
+		})
 	}
 }
 
