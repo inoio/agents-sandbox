@@ -64,12 +64,18 @@ elseif (env only?) then (yes: live env modify)
     if (daemon agent and other clients attached?) then (yes)
         :Prompt: restart server?\nKeep / Quit / Restart;
         if (Restart chosen?) then (yes)
-            :Write/keep PendingLiveModify (env)\nModify env if delta (no restart)\nverify; failure defers without fallback;\ndaemonless connected commits now;\ndaemon agent or booted/started VM\nleaves record for setup follow-up;
-        else (Keep / Quit)
-            :Keep current VM (defer env change);
+            :Write/keep PendingLiveModify (env)\nModify env if delta (no restart)\nverify; failure defers without fallback;\nleave record for setup daemon restart;
+        elseif (Keep chosen?) then (yes)
+            :Keep current server\n(defer env change);
+        else (Quit)
+            :Abort run\n(config apply aborted by user);
         endif
     else (no)
-        :Write/keep PendingLiveModify (env)\nModify env if delta (no restart)\nverify; failure recreates or defers;\ndaemonless connected commits now;\ndaemon agent or booted/started VM\nleaves record for setup follow-up;
+        if (other clients attached?) then (yes: daemonless env change)
+            :Write/keep PendingLiveModify (env)\nModify env if delta (no restart)\nverify; failure defers without fallback;\ndaemonless connected commits now;\nbooted/started VM leaves record for boot setup;
+        else (no: no other clients)
+            :Write/keep PendingLiveModify (env)\nModify env if delta (no restart)\nverify; failure recreates or defers;\ndaemonless connected commits now;\ndaemon agent or booted/started VM\nleaves record for setup follow-up;
+        endif
     endif
 elseif (daemon agent config changed?) then (yes: daemon restart)
     if (other clients attached?) then (yes)
