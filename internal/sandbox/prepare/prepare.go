@@ -847,8 +847,11 @@ func ensureVMStage(
 		OnVMCreated: func() {
 			// Runs under the exclusive project lock immediately after creation, so
 			// no live-modify writer can install a newer pending record between this
-			// fresh fingerprint write and its clear.
-			persistConfigHashes(session.key, home.fingerprints, ui)
+			// fresh fingerprint write and its clear. Keep the owned record when the
+			// write fails so setup's completion retries the commit.
+			if err := persistConfigHashes(session.key, home.fingerprints, ui); err != nil {
+				return
+			}
 			plan.pendingLiveModify = nil
 		},
 	})
@@ -1259,11 +1262,15 @@ func desiredFingerprints(opts options.RunOptions, env envsecret.EnvSecrets) stat
 // persistConfigHashes records the desired env/secret/network/mount
 // fingerprints when a project VM is freshly created (or recreated), so
 // subsequent runs can detect changes. It persists the fingerprints computed by
-// desiredFingerprints, so the seeded and persisted sets cannot diverge.
-func persistConfigHashes(k state.Key, fingerprints state.Fingerprints, ui termio.Logger) {
+// desiredFingerprints, so the seeded and persisted sets cannot diverge. A write
+// failure warns and returns the error so callers can keep in-memory state
+// aligned with the persisted state.
+func persistConfigHashes(k state.Key, fingerprints state.Fingerprints, ui termio.Logger) error {
 	if err := persistFingerprints(k, fingerprints); err != nil {
 		ui.Warnf("persisting config fingerprints on VM creation: %v (continuing)", err)
+		return err
 	}
+	return nil
 }
 
 // provisionHostConfig reports whether the agent's host config files should be

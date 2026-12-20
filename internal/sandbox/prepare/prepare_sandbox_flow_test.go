@@ -3199,6 +3199,111 @@ func TestPrepareSandboxFailedLiveEnvModifyFallsBackToRecreate(t *testing.T) {
 	}
 }
 
+// TestPrepareSandboxFailedFreshFingerprintWriteKeepsPendingRecordForSetup pins
+// that when the fresh-VM fingerprint write fails after a fallback recreate, the
+// in-memory pending record is kept so setup retries the completion commit.
+func TestPrepareSandboxFailedFreshFingerprintWriteKeepsPendingRecordForSetup(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(testutil.InitRepo(t))
+	testutil.WriteFile(t, configpaths.Get().UserConfigDir(), configpaths.EnvFileName, "HOST_ENV=new\n")
+	stubPrepareSandboxImage(t)
+
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	opts := sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"})
+	fingerprints := liveFlowFingerprints(t, opts)
+	seeded := state.HomeState{
+		HomeVolume:   "home-vol",
+		ImageDigest:  "sha256:abc123",
+		AgentVersion: "1.5.0",
+		AgentSource:  state.AgentSourceTool,
+		DockerSource: "docker.io/library/alpine:3.20",
+		EnvState:     state.EnvState{Hash: "old-env", Entries: []string{"HOST_ENV"}},
+		SecretState:  fingerprints.Secret,
+		NetworkState: fingerprints.Network,
+		MountState:   fingerprints.Mount,
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+
+	name := vm.ProjectVMName(k)
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     name,
+		ID_:       "vm-fingerprint-fallback",
+		Status_:   msb.SandboxStatusRunning,
+		Cfg:       &msb.SandboxConfig{},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:     name,
+		ID_:       "vm-fingerprint-fallback",
+		Status_:   msb.SandboxStatusRunning,
+		Env:       map[string]string{"HOST_ENV": "old"},
+		ModifyErr: errors.New("modify failed"),
+	}
+	createdSb := &msbtest.MockSandbox{
+		Name_:    name,
+		FSValue_: msbtest.NewTestFS(nil),
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	mock := &msbtest.MockMsbClient{
+		ImageGetFn:     func(context.Context, string) error { return nil },
+		CreatedSandbox: createdSb,
+		GetSandboxFn:   getSandboxSequence(existing, existing, pre),
+		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	}
+	msbtest.WithMsbMock(t, mock)
+
+	fingerprintWriteAttempts := 0
+	restoreWrites := state.OverrideStateWriteForTest(func(path string, data []byte) error {
+		if strings.Contains(string(data), fingerprints.Env.Hash) {
+			fingerprintWriteAttempts++
+			if fingerprintWriteAttempts == 1 {
+				return errors.New("fingerprint save failed")
+			}
+		}
+		return atomicwrite.WriteFile(path, data)
+	})
+	defer restoreWrites()
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(context.Background(), opts, false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+
+	if len(mock.CreatedSandboxes) != 1 {
+		t.Fatalf("created sandboxes = %v, want one replacement", mock.CreatedSandboxes)
+	}
+	if fingerprintWriteAttempts < 2 {
+		t.Errorf(
+			"fingerprint write attempts = %d, want the failed creation write then a retried completion",
+			fingerprintWriteAttempts,
+		)
+	}
+	warnings := joinStrings(ui.WarnCalls)
+	if !contains(warnings, "persisting config fingerprints on VM creation") ||
+		!contains(warnings, "fingerprint save failed") {
+		t.Errorf("warnings = %v, want the fresh-fingerprint persistence failure warning", ui.WarnCalls)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	want := seeded
+	want.EnvState = fingerprints.Env
+	want.SecretState = fingerprints.Secret
+	want.NetworkState = fingerprints.Network
+	want.MountState = fingerprints.Mount
+	want.PendingLiveModify = nil
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("state = %+v, want retried completion committing fingerprints %+v", *got, want)
+	}
+}
+
 // TestPrepareSandboxAttachedLiveEnvFailureDefersWithoutRestart pins the
 // attached-client env failure path end to end: after the user chose "Restart
 // server", a failed live env modify warns, clears the restart action so setup
