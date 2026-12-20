@@ -63,4 +63,21 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 	assertAssignable[func(
 		*Manager, context.Context, msb.Client, state.Key, image.ImageInfo, bool, state.Fingerprints, string, OpsUI,
 	) (string, state.HomeState, error)]((*Manager).ResolveHomeVolume)
+	assertAssignable[func(
+		*Manager, context.Context, msb.Client, state.Key, image.ImageInfo, bool, state.Fingerprints, string, OpsUI,
+	) (string, state.HomeState, error)]((*Manager).EnsureNewHome)
+	assertAssignable[func(
+		*Manager, context.Context, msb.Client, state.Key, string, image.ImageInfo, OpsUI,
+	) error]((*Manager).PrefillVolume)
+	assertAssignable[func(
+		*Manager, context.Context, msb.Client, state.Key, string, image.ImageInfo, VolumeAction, bool, OpsUI,
+	) (string, error)]((*Manager).ApplyHomeAction)
+	assertAssignable[func(
+		*Manager, context.Context, msb.Client, state.Key, string, string, image.ImageInfo, OpsUI,
+	) error]((*Manager).CopyVolume)
+	assertAssignable[func(editConfirmUI, string, string, bool) error](confirmEditTransfer)
+	assertAssignable[func(homeActionUI) (VolumeAction, bool)](askHomeAction)
+	assertAssignable[func(
+		context.Context, docker.Client, msb.Client, state.Key, image.ImageInfo, OpsUI,
+	) (string, error)](checkLoginShell)
 }

@@ -89,4 +89,8 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 	assertAssignable[func(
 		context.Context, docker.Client, state.Key, agent.Resolved, promptUI, options.RunOptions,
 	) (string, bool, string, error)](resolveBuildVersion)
+	assertAssignable[func(options.Seams) func(context.Context, msb.Client, runtimemigration.UI) error](
+		runtimeHomeMigrationOffer,
+	)
+	assertAssignable[func(context.Context, msb.Client, runtimemigration.UI) error](offerRuntimeHomeMigration)
 }

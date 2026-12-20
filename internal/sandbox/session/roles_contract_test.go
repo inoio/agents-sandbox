@@ -3,7 +3,9 @@ package session
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
@@ -39,4 +41,20 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 	assertAssignable[func(context.Context, options.RunOptions, options.Mode, UI) error](Shell)
 	assertAssignable[func(context.Context, state.Key, msb.Sandbox, termio.Logger)](reapOnLastClient)
 	assertAssignable[func(*interruptGuard, promptUI) promptUI]((*interruptGuard).promptingUI)
+	assertAssignable[func(
+		context.Context, agent.Resolved, state.Key, msb.Sandbox, options.RunOptions, resourceSupervision,
+		promptUI, int, time.Duration, bool,
+	) error](runServeOnly)
+	assertAssignable[func(
+		context.Context, agent.Resolved, state.Key, msb.Sandbox, promptUI, int, time.Duration, bool, bool,
+		options.RunOptions, resourceSupervision,
+	) error](runServeOnlySession)
+	assertAssignable[func(
+		context.Context, state.Key, msb.Sandbox, string, string, attachUI, resourceSupervision,
+		options.RunOptions, ...string,
+	) error](runAttach)
+	assertAssignable[func(
+		context.Context, *interruptGuard, state.Key, msb.Sandbox, string, string, attachUI,
+		resourceSupervision, options.RunOptions, ...string,
+	) error](runGuardedAttach)
 }
