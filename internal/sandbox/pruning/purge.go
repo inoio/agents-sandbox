@@ -83,20 +83,21 @@ type purgeScope struct {
 	agent string
 }
 
+// volumeScope is the ownership-scope view of the purge target.
+func (s purgeScope) volumeScope() volume.Scope {
+	return volume.Scope{Slugs: s.slugs, Agent: s.agent}
+}
+
 // ownsSlug reports whether a project slug is inside the purge.
 func (s purgeScope) ownsSlug(slug string) bool {
-	_, ok := s.slugs[slug]
-	return ok
+	return s.volumeScope().OwnsSlug(slug)
 }
 
 // ownsKey reports whether a project/agent key falls inside the purge: its slug
 // is targeted and, when an agent is given, its agent matches (an empty agent
 // matches every agent, including the legacy agent-less key).
 func (s purgeScope) ownsKey(k state.Key) bool {
-	if !s.ownsSlug(k.Slug) {
-		return false
-	}
-	return s.agent == "" || s.agent == k.Agent
+	return s.volumeScope().OwnsKey(k)
 }
 
 // PlanRemoval enumerates everything one project owns. slugs are the on-disk
@@ -322,73 +323,30 @@ func planVolumes(
 	if err != nil {
 		return nil, err
 	}
-	ownedInScope, ownedElsewhere := classifyVolumeOwners(scope, references, root)
+	ownership := volume.NewVolumeOwnership(references, root)
+	scopeView := scope.volumeScope()
 	volumes := make(map[string]struct{})
 	for _, handle := range handles {
 		name := handle.Name()
 		artifact := naming.ParseHomeVolumeName(name)
-		nameOwned := artifact.Slug != "" && scope.ownsSlug(artifact.Slug) &&
-			(scope.agent == "" || artifact.Agent == scope.agent)
-		if !nameOwned {
-			if _, referenced := ownedInScope[name]; !referenced {
-				continue
-			}
+		nameOwned := artifact.Slug != "" && scopeView.OwnsKey(state.Key{Slug: artifact.Slug, Agent: artifact.Agent})
+		ownedInScope, ownedElsewhere := ownership.SplitByScope(name, scopeView)
+		if !nameOwned && len(ownedInScope) == 0 {
+			continue
 		}
-		if _, blocked := ownedElsewhere[name]; blocked {
+		if len(ownedElsewhere) > 0 {
 			ui.Warnf("keeping home volume %s: still owned by another project", name)
 			continue
 		}
 		if nameOwned {
 			addKey(state.Key{Slug: artifact.Slug, Agent: artifact.Agent})
 		}
+		for _, owner := range ownedInScope {
+			addKey(owner.Key)
+		}
 		volumes[name] = struct{}{}
 	}
 	return volumes, nil
-}
-
-// classifyVolumeOwners maps every volume name to the scope that owns it: a
-// state key in scope or an in-scope checkout's adoption claim puts a name in
-// owned, while an out-of-scope state key or checkout puts it in elsewhere. A
-// name can be in both, and elsewhere always wins the removal decision, so an
-// in-scope pointer never overrides an outside owner.
-func classifyVolumeOwners(
-	scope purgeScope,
-	references map[string][]state.Key,
-	root *state.RootState,
-) (map[string]struct{}, map[string]struct{}) {
-	owned := map[string]struct{}{}
-	elsewhere := map[string]struct{}{}
-	for name, keys := range references {
-		for _, key := range keys {
-			if scope.ownsKey(key) {
-				owned[name] = struct{}{}
-			} else {
-				elsewhere[name] = struct{}{}
-			}
-		}
-	}
-	for _, claim := range volume.AdoptionClaims(root) {
-		if claim.Malformed {
-			// A claim with no reconstructable identity owns nothing, so fail
-			// closed: never claim its volume, and never let a purge delete it.
-			if claim.Volume != "" {
-				elsewhere[claim.Volume] = struct{}{}
-			}
-			continue
-		}
-		if claim.Volume == "" {
-			continue
-		}
-		// The claim's owner is the checkout, not the legacy identity the claim
-		// is keyed under: purging the checkout reclaims the volume, purging the
-		// legacy slug leaves the checkout's saved home untouched.
-		if scope.ownsClaim(claim) {
-			owned[claim.Volume] = struct{}{}
-		} else {
-			elsewhere[claim.Volume] = struct{}{}
-		}
-	}
-	return owned, elsewhere
 }
 
 // ownsClaim reports whether the scope owns an adoption claim: the claim holds
@@ -396,10 +354,7 @@ func classifyVolumeOwners(
 // matches. The legacy slug the claim is keyed under does not scope ownership —
 // a checkout's claim belongs to that checkout.
 func (s purgeScope) ownsClaim(claim volume.AdoptionClaim) bool {
-	if !s.ownsSlug(claim.CheckoutSlug) {
-		return false
-	}
-	return s.agent == "" || s.agent == claim.Agent
+	return s.volumeScope().OwnsClaim(claim)
 }
 
 // planImages returns the slug set's runner-image references; a reference that is
@@ -946,9 +901,10 @@ func (p *RemovalPlan) removeVolumes(
 		if err != nil {
 			return err
 		}
-		_, ownedElsewhere := classifyVolumeOwners(p.scope, references, txn.State())
+		ownership := volume.NewVolumeOwnership(references, txn.State())
+		scopeView := p.scope.volumeScope()
 		for _, name := range p.Volumes {
-			if _, blocked := ownedElsewhere[name]; blocked {
+			if _, ownedElsewhere := ownership.SplitByScope(name, scopeView); len(ownedElsewhere) > 0 {
 				ui.Warnf("keeping home volume %s: adopted by another project while confirming", name)
 				continue
 			}
@@ -959,7 +915,17 @@ func (p *RemovalPlan) removeVolumes(
 			}
 			removed[name] = struct{}{}
 		}
-		if p.pruneSurvivingClaims(txn.State(), removed, ownedElsewhere) {
+		blocked := make(map[string]struct{})
+		for _, plannedClaim := range p.adoptionClaims {
+			claim, ok := volume.AdoptedHomeVolume(txn.State(), plannedClaim.Slug, plannedClaim.Agent)
+			if !ok || claim.Volume == "" {
+				continue
+			}
+			if _, elsewhere := ownership.SplitByScope(claim.Volume, scopeView); len(elsewhere) > 0 {
+				blocked[claim.Volume] = struct{}{}
+			}
+		}
+		if p.pruneSurvivingClaims(txn.State(), removed, blocked) {
 			return txn.Commit()
 		}
 		return nil

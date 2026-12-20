@@ -227,7 +227,8 @@ func TestClassifyVolumeOwnersSkipsEmptyClaimVolume(t *testing.T) {
 		},
 	}
 	scope := purgeScope{slugs: map[string]struct{}{"checkout": {}}}
-	owned, elsewhere := classifyVolumeOwners(scope, map[string][]state.Key{}, root)
+	ownership := volume.NewVolumeOwnership(map[string][]state.Key{}, root)
+	owned, elsewhere := ownership.SplitByScope("", scope.volumeScope())
 	if len(owned) != 0 || len(elsewhere) != 0 {
 		t.Fatalf("owned = %v, elsewhere = %v, want both empty", owned, elsewhere)
 	}
@@ -483,11 +484,12 @@ func TestClassifyVolumeOwnersFailsClosedOnAMalformedClaim(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			owned, elsewhere := classifyVolumeOwners(tc.scope, map[string][]state.Key{}, root)
+			ownership := volume.NewVolumeOwnership(map[string][]state.Key{}, root)
+			owned, elsewhere := ownership.SplitByScope(volumeName, tc.scope.volumeScope())
 			if len(owned) != 0 {
 				t.Errorf("owned = %v, want none for a malformed claim", owned)
 			}
-			if _, blocked := elsewhere[volumeName]; !blocked {
+			if len(elsewhere) == 0 {
 				t.Errorf("elsewhere = %v, want the malformed claim's volume %q", elsewhere, volumeName)
 			}
 		})
@@ -2758,4 +2760,75 @@ func TestExecuteRefusesUnplannedProjectVMs(t *testing.T) {
 			t.Fatalf("Execute: %v", err)
 		}
 	})
+}
+
+// TestPlanVolumesAddsInScopeOwnerKey pins that an in-scope state key that
+// references a volume under another name is planned even when the volume's name
+// parses out of the scope.
+func TestPlanVolumesAddsInScopeOwnerKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const legacyVolume = "agents-sandbox-home-legacyslug-20260101T000000"
+	key := state.Key{Slug: "checkout", Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{HomeVolume: legacyVolume}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: legacyVolume}},
+	})
+	ui := termiotest.NewTestMock(t)
+	added := map[state.Key]struct{}{}
+	volumes, err := planVolumes(
+		context.Background(),
+		msb.Get(),
+		purgeScope{slugs: map[string]struct{}{"checkout": {}}, agent: "opencode"},
+		&state.RootState{},
+		func(k state.Key) { added[k] = struct{}{} },
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("planVolumes: %v", err)
+	}
+	if _, ok := volumes[legacyVolume]; !ok {
+		t.Fatalf("volumes = %v, want %q planned", volumes, legacyVolume)
+	}
+	if _, ok := added[key]; !ok {
+		t.Errorf("added keys = %v, want in-scope owner key %v", added, key)
+	}
+}
+
+// TestPlanVolumesRefusesOutsideOwnerOfSameVolume pins that an outside adoption
+// claim on a volume an in-scope state key also references blocks the removal.
+func TestPlanVolumesRefusesOutsideOwnerOfSameVolume(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const volumeName = "agents-sandbox-home-shared-20260101T000000"
+	key := state.Key{Slug: "checkout", Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{HomeVolume: volumeName}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	root := &state.RootState{
+		AdoptedHomeVolumes: map[string]state.AdoptedHomeVolume{
+			"legacy/opencode": {CheckoutSlug: "other", Volume: volumeName},
+		},
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: volumeName}},
+	})
+	ui := termiotest.NewTestMock(t)
+	volumes, err := planVolumes(
+		context.Background(),
+		msb.Get(),
+		purgeScope{slugs: map[string]struct{}{"checkout": {}}},
+		root,
+		func(state.Key) {},
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("planVolumes: %v", err)
+	}
+	if _, ok := volumes[volumeName]; ok {
+		t.Fatalf("volumes = %v, want %q refused while another owner names it", volumes, volumeName)
+	}
+	if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], "still owned by another project") {
+		t.Errorf("WarnCalls = %v, want outside-owner warning", ui.WarnCalls)
+	}
 }
