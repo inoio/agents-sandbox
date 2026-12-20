@@ -1,7 +1,6 @@
 ---
 name: correctness-review
 description: Use when reviewing a diff — a PR or a local branch — for correctness defects at a distance: cross-component breakage, invariant bypasses, tests that do not assert, and docs that overstate. Run it as the correctness axis of review, beside the `code-review` skill's Standards and Spec.
-disable-model-invocation: true
 ---
 
 # Correctness review

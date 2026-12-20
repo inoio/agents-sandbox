@@ -144,4 +144,25 @@ func TestMsbTargets(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("TEST narrows the caching targets to matching tests", func(t *testing.T) {
+		t.Setenv("MSB_PARALLEL", "")
+		t.Setenv("TEST", "^TestLiveModify$")
+		for _, target := range []string{"test-msb-startup", "test-msb-sdk", "test-msb"} {
+			output := dryRunMake(t, target)
+			if !strings.Contains(output, "-run '^TestLiveModify$'") {
+				t.Errorf("%s does not pass TEST to -run:\n%s", target, output)
+			}
+		}
+	})
+
+	t.Run("unset TEST leaves the targets unfiltered", func(t *testing.T) {
+		t.Setenv("MSB_PARALLEL", "")
+		t.Setenv("TEST", "")
+		for _, target := range []string{"test-msb-startup", "test-msb-sdk", "test-msb"} {
+			if output := dryRunMake(t, target); strings.Contains(output, " -run '") {
+				t.Errorf("%s passes -run with TEST unset:\n%s", target, output)
+			}
+		}
+	})
 }
