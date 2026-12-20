@@ -5,9 +5,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
 )
 
 // EffectFingerprint records a merged config effect without holding any of it:
@@ -67,6 +69,36 @@ func (f EffectFingerprint) add(policy TransferPolicy, keyPath []string, node *co
 // is never compared as a whole.
 func comparedPath(policy TransferPolicy, keyPath []string) bool {
 	return len(keyPath) > 0 && policy.Compare(keyPath) != CompareNone
+}
+
+// HeldPaths returns the path digest of each node of document the user patterns
+// cover, sorted: the paths the write-back must still find. The fingerprint holds
+// no names, so a leaf removed below a subtree pattern is told only by these.
+func HeldPaths(document *configdecode.TransferDocument, patterns []keypattern.Pattern) []string {
+	if document == nil || document.Root == nil || len(patterns) == 0 {
+		return nil
+	}
+	set := keypattern.NewSet(patterns)
+	held := map[string]bool{}
+	var walk func(keyPath []string, node *configdecode.TransferValue)
+	walk = func(keyPath []string, node *configdecode.TransferValue) {
+		for _, member := range node.Members {
+			memberPath := append(slices.Clip(keyPath), member.Key)
+			container := member.Value.Kind == configdecode.TransferObject ||
+				member.Value.Kind == configdecode.TransferArray
+			if set.Match(memberPath, container) {
+				held[pathDigest(memberPath)] = true
+			}
+			walk(memberPath, member.Value)
+		}
+	}
+	walk(nil, document.Root)
+	return slices.Sorted(maps.Keys(held))
+}
+
+// lacksHeld reports whether a digest of held is missing from present.
+func lacksHeld(held []string, present map[string]bool) bool {
+	return slices.ContainsFunc(held, func(digest string) bool { return !present[digest] })
 }
 
 // lacksFixed reports whether the baseline holds a path marked fixed that

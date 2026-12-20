@@ -43,8 +43,16 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	}
 	declared := envsecret.DeclaredForTransfer(f.Paths, f.Slug)
 	result := transfer.WriteBack(transfer.WriteBackRequest{
-		Policy: policy, Baseline: f.Baseline, Files: files,
-		UserPatterns: learnpatterns.Load(f.Paths, f.Slug, f.Agent).Patterns, DeclaredEnvVars: declared.Hosts,
+		Policy:   policy,
+		Baseline: f.Baseline,
+		Files:    files,
+		UserPatterns: learnpatterns.Load(
+			f.Paths,
+			f.Slug,
+			f.Agent,
+		).Patterns,
+		Held:                f.BaselineHeld,
+		DeclaredEnvVars:     declared.Hosts,
 		LiteralPlaceholders: declared.LiteralPlaceholders,
 	})
 	if len(result.Refusals) > 0 {

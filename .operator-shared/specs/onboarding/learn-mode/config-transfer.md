@@ -45,15 +45,16 @@ an absent or ambiguous trusted comparison is sensitive. Use existing scope/merge
 the proposed managed effect, and write only the per-slug delta so a project- or generic-layer value is
 never moved into user scope. Never remove omitted fields from that proposal merely to obtain approval.
 
-**Not built: the per-candidate confirmation below.** `Save all` keeps accept-all semantics for changes inside the
-authorized policy. Two limits apply: a new provider entry or key (a literal or a reference) needs the
+**Narrowed, not built: the per-candidate confirmation below.** `Save all` keeps accept-all semantics for changes inside the
+authorized policy, which admits only settings that cannot redirect data, run code, or widen access. Three limits apply: a new provider entry or key (a literal or a reference) needs the
 individual consent in the opencode2 policy, keyless entries included, because a model or provider change can
-redirect data to a provider the user never configured; and the policy's write-back integrity group stays fixed
-against the launcher-provisioned merged effect. The integrity/persistence threat of an agent-widened setting
-inside the authorized policy is a **known residual**. Structural authorization still refuses unsupported content (an
+redirect data to a provider the user never configured; the policy's write-back integrity group, including the provider lists, stays fixed
+against the launcher-provisioned merged effect; and a path a user pattern covers may not be removed. A setting
+the policy admits but does not compare (see Integrity) is the remaining residual, narrowed to leaves without effect
+on data flow or execution. Structural authorization still refuses unsupported content (an
 arbitrary new MCP command or prompt is refused, not confirmed), and no credential crosses.
 
-The intended write-back confirmation, one per candidate, summarizes these changes using fixed paths, policy-authorized
+The write-back confirmation a later change may add, one per candidate, summarizes these changes using fixed paths, policy-authorized
 non-secret literals, and indexed/redacted dynamic segments; it covers the per-slug effect on other clones.
 An existing per-finding review satisfies that confirmation. Under `Save all`, a sensitive candidate still
 asks once, with skip as the default. Unchanged ordinary settings do not cause per-leaf prompts. If a safe
@@ -116,9 +117,14 @@ structural and secrecy checks.
   files is not a reviewed fact. The merged members are the candidate effect.
 - **Integrity.** A path the policy compares (`CompareExact`, `CompareOrderedGroup`) whose value the session
   added, changed, removed, or reordered refuses the unit (`writeback-changed`); so does a user-tier path whose
-  value differs from the baseline, and so does removing the path a user pattern names. A leaf removed below a
-  `.**` pattern has no name in the digest baseline and is not caught (#1225). An addition a consent covers is
-  admitted.
+  value differs from the baseline, and so does removing a path a user pattern covers: the baseline records the
+  digest of every node a pattern covered (`transfer.HeldPaths`), so a leaf removed below a `.**` pattern refuses
+  too, without a name. `enabled_providers` and `disabled_providers` are compared like the other fixed groups:
+  they decide which providers the harness may use. Every other uncompared row (display names, cost and limit
+  fields, `models` entries under a baselined provider, `compaction`, `snapshot`) is a leaf the policy admits by
+  type and domain and writes back unconfirmed: none of them redirects data, runs code, or widens access. A
+  change that can (provider entries and keys, `model`, `small_model`, `websearch.provider`) needs the consent
+  below. An addition a consent covers is admitted.
 - **Consent.** A provider entry the baseline lacks, a key the baseline lacks, and a `model`/`small_model`/
   `websearch.provider` changed to a provider the baseline has no entry for each need individual consent: the
   finding names them with their hosts in one question it asks even under `Save all`.

@@ -16,6 +16,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
@@ -44,6 +45,10 @@ type managedBaselineSidecar struct {
 	// Members are the unit members the launcher provisioned, by home-relative
 	// path. A sidecar without them records none.
 	Members []string `json:"members,omitempty"`
+	// Held are the path digests the user patterns covered (transfer.HeldPaths):
+	// the digest baseline holds no names, so a removal below a pattern is told
+	// only by these.
+	Held []string `json:"held,omitempty"`
 }
 
 // managedBaselineLockName is the flock every writer and remover of the key's
@@ -62,12 +67,18 @@ func withManagedBaselineLock(k state.Key, change func() error) error {
 	return change()
 }
 
-func writeManagedBaseline(
-	k state.Key, generation uint64, fingerprint transfer.EffectFingerprint, members []string,
-) error {
+// provisionedBaseline is what a baseline records of the provisioned unit.
+type provisionedBaseline struct {
+	fingerprint transfer.EffectFingerprint
+	members     []string
+	held        []string
+}
+
+func writeManagedBaseline(k state.Key, generation uint64, provisioned provisionedBaseline) error {
 	// A map of plain string fields always encodes.
 	data, _ := json.Marshal(managedBaselineSidecar{
-		Version: managedBaselineVersion, Generation: generation, Effect: &fingerprint, Members: members,
+		Version: managedBaselineVersion, Generation: generation, Effect: &provisioned.fingerprint,
+		Members: provisioned.members, Held: provisioned.held,
 	})
 	if err := os.MkdirAll(state.KeyDir(k), 0o700); err != nil {
 		return fmt.Errorf("create the state directory for the managed config baseline: %w", err)
@@ -83,27 +94,32 @@ func writeManagedBaseline(
 // when there is none to use, or the error of a sidecar or generation that
 // exists but cannot be read.
 func ReadManagedBaseline(k state.Key) (transfer.EffectFingerprint, error) {
-	baseline, _, err := readManagedBaselineSidecar(k)
-	return baseline, err
+	sidecar, err := readManagedBaselineSidecar(k)
+	if err != nil {
+		return nil, err
+	}
+	return *sidecar.Effect, nil
 }
 
-func readManagedBaselineSidecar(k state.Key) (transfer.EffectFingerprint, []string, error) {
+// readManagedBaselineSidecar reads the key's sidecar under the conditions of
+// ReadManagedBaseline.
+func readManagedBaselineSidecar(k state.Key) (managedBaselineSidecar, error) {
 	data, err := os.ReadFile(managedBaselinePath(k))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, nil, fmt.Errorf("read the managed config baseline: %w", err)
+		return managedBaselineSidecar{}, fmt.Errorf("read the managed config baseline: %w", err)
 	}
 	var sidecar managedBaselineSidecar
 	if json.Unmarshal(data, &sidecar) != nil || sidecar.Version != managedBaselineVersion || sidecar.Effect == nil {
-		return nil, nil, ErrManagedBaselineMissing
+		return managedBaselineSidecar{}, ErrManagedBaselineMissing
 	}
 	current, err := provisioningGeneration(k)
 	if err != nil {
-		return nil, nil, err
+		return managedBaselineSidecar{}, err
 	}
 	if sidecar.Generation == 0 || sidecar.Generation != current {
-		return nil, nil, ErrManagedBaselineMissing
+		return managedBaselineSidecar{}, ErrManagedBaselineMissing
 	}
-	return *sidecar.Effect, sidecar.Members, nil
+	return sidecar, nil
 }
 
 // retireManagedBaseline is the best-effort removal of a baseline no session
@@ -177,7 +193,7 @@ func managedBaselinePath(k state.Key) string {
 // keeps that session's baseline, which its provisioning confirmed.
 func (r *Run) RecordManagedBaseline(
 	k state.Key, launcherFiles map[string][]byte, provisioned bool, generation uint64,
-	policy transfer.WriteBackPolicy,
+	policy transfer.WriteBackPolicy, userPatterns []keypattern.Pattern,
 ) error {
 	if !r.continuedFrom.IsZero() {
 		return nil
@@ -185,7 +201,7 @@ func (r *Run) RecordManagedBaseline(
 	if !provisioned {
 		return ErrHomeNotProvisioned
 	}
-	fingerprint, err := fingerprintProvisioned(provisionedUnit(launcherFiles, policy), policy)
+	baseline, err := provisionBaseline(launcherFiles, policy, userPatterns)
 	if err != nil {
 		return err
 	}
@@ -197,7 +213,7 @@ func (r *Run) RecordManagedBaseline(
 		if generation == 0 || current != generation {
 			return ErrManagedBaselineChanged
 		}
-		return writeManagedBaseline(k, generation, fingerprint, provisionedMemberPaths(launcherFiles, policy))
+		return writeManagedBaseline(k, generation, baseline)
 	})
 }
 
@@ -238,7 +254,7 @@ func GuardProvisioning(
 		return 0, errors.Join(fmt.Errorf("lock the managed config baseline: %w", lockErr), retireErr, removeErr)
 	}
 	defer release()
-	kept, keptErr := ReadManagedBaseline(k)
+	kept, keptErr := readManagedBaselineSidecar(k)
 	generation, fenceErr := advanceProvisioningGeneration(k)
 	if fenceErr != nil {
 		retireErr := retireProvisioningGeneration(k)
@@ -257,14 +273,17 @@ func GuardProvisioning(
 // while launcherFiles match it, under the baseline lock the caller holds, and
 // removes it otherwise.
 func confirmManagedBaseline(
-	k state.Key, kept transfer.EffectFingerprint, generation uint64,
+	k state.Key, kept managedBaselineSidecar, generation uint64,
 	launcherFiles map[string][]byte, provisioned bool, policy transfer.WriteBackPolicy,
 ) error {
 	reason := ErrHomeNotProvisioned
 	if provisioned {
 		fingerprint, err := fingerprintProvisioned(provisionedUnit(launcherFiles, policy), policy)
-		if err == nil && maps.Equal(kept, fingerprint) {
-			return writeManagedBaseline(k, generation, kept, provisionedMemberPaths(launcherFiles, policy))
+		if err == nil && kept.Effect != nil && maps.Equal(*kept.Effect, fingerprint.fingerprint) {
+			// The paths the user patterns held stay those of the session the
+			// baseline was recorded for.
+			fingerprint.held = kept.Held
+			return writeManagedBaseline(k, generation, fingerprint)
 		}
 		reason = ErrManagedBaselineChanged
 	}
@@ -345,14 +364,22 @@ func provisionedUnit(launcherFiles map[string][]byte, policy transfer.WriteBackP
 	return files
 }
 
-// provisionedMemberPaths names the unit's members the launcher wrote into the
-// home, in the policy's order.
-func provisionedMemberPaths(launcherFiles map[string][]byte, policy transfer.WriteBackPolicy) []string {
-	var paths []string
-	for _, file := range provisionedUnit(launcherFiles, policy) {
-		paths = append(paths, file.Path)
+// provisionBaseline fingerprints the provisioned unit and records the members
+// the launcher wrote and the paths the user patterns hold in it.
+func provisionBaseline(
+	launcherFiles map[string][]byte, policy transfer.WriteBackPolicy, userPatterns []keypattern.Pattern,
+) (provisionedBaseline, error) {
+	files := provisionedUnit(launcherFiles, policy)
+	baseline, err := fingerprintProvisioned(files, policy)
+	if err != nil {
+		return provisionedBaseline{}, err
 	}
-	return paths
+	for _, file := range files {
+		baseline.members = append(baseline.members, file.Path)
+	}
+	effect, _ := transfer.UnitEffect(policy, files) // fingerprintProvisioned parsed it
+	baseline.held = transfer.HeldPaths(effect, userPatterns)
+	return baseline, nil
 }
 
 // fingerprintProvisioned parses the provisioned unit as the write-back parses
@@ -360,10 +387,11 @@ func provisionedMemberPaths(launcherFiles map[string][]byte, policy transfer.Wri
 // reason, never a value.
 func fingerprintProvisioned(
 	files []transfer.UnitFile, policy transfer.WriteBackPolicy,
-) (transfer.EffectFingerprint, error) {
+) (provisionedBaseline, error) {
 	effect, refusal := transfer.UnitEffect(policy, files)
 	if refusal != nil {
-		return nil, fmt.Errorf("%s: %s", refusal.File, refusal.Refusal.Reason)
+		return provisionedBaseline{}, fmt.Errorf("%s: %s", refusal.File, refusal.Refusal.Reason)
 	}
-	return transfer.FingerprintEffect(policy, effect)
+	fingerprint, err := transfer.FingerprintEffect(policy, effect)
+	return provisionedBaseline{fingerprint: fingerprint, members: nil, held: nil}, err
 }

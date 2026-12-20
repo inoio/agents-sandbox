@@ -15,6 +15,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
@@ -115,7 +116,7 @@ func TestRunRecordsTheProvisionedConfigAsTheManagedBaseline(t *testing.T) {
 
 	require.NoError(t, run.RecordManagedBaseline(k, map[string][]byte{
 		provisionedPath: []byte("{\n  // provisioned\n  \"share\": \"manual\"\n}\n"),
-	}, true, drawGeneration(t, k), opencode2WriteBack(t)))
+	}, true, drawGeneration(t, k), opencode2WriteBack(t), nil))
 
 	got, err := ReadManagedBaseline(k)
 	require.NoError(t, err)
@@ -130,7 +131,7 @@ func TestRunRecordsAnEmptyBaselineWhenNothingWasProvisioned(t *testing.T) {
 
 	require.NoError(
 		t,
-		run.RecordManagedBaseline(k, map[string][]byte{}, true, drawGeneration(t, k), opencode2WriteBack(t)),
+		run.RecordManagedBaseline(k, map[string][]byte{}, true, drawGeneration(t, k), opencode2WriteBack(t), nil),
 	)
 
 	got, err := ReadManagedBaseline(k)
@@ -151,7 +152,7 @@ func TestRunRecordsEveryProvisionedUnitMember(t *testing.T) {
 		provisionedPath: []byte(`{"share":"manual"}`),
 		"/home/dev/.config/opencode/opencode.json": []byte(`{"lsp":false}`),
 		"/home/dev/.config/opencode/notes.json":    []byte(`{"theme":"dark"}`),
-	}, true, drawGeneration(t, k), opencode2WriteBack(t)))
+	}, true, drawGeneration(t, k), opencode2WriteBack(t), nil))
 
 	got, err := ReadManagedBaseline(k)
 	require.NoError(t, err)
@@ -168,8 +169,16 @@ func TestRunKeepsTheBaselineOfTheSessionItContinues(t *testing.T) {
 	//exhaustruct:ignore // a run that continued an unfinished session
 	run := &Run{continuedFrom: time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)}
 
-	require.NoError(t, run.RecordManagedBaseline(k,
-		map[string][]byte{provisionedPath: []byte(`{ "share": "auto" }`)}, true, generation, opencode2WriteBack(t)))
+	require.NoError(t, run.RecordManagedBaseline(
+		k,
+		map[string][]byte{
+			provisionedPath: []byte(`{ "share": "auto" }`),
+		},
+		true,
+		generation,
+		opencode2WriteBack(t),
+		nil,
+	))
 
 	got, err := ReadManagedBaseline(k)
 	require.NoError(t, err)
@@ -293,7 +302,7 @@ func TestManagedBaselineReportsAGenerationItCannotRead(t *testing.T) {
 
 			_, readErr := ReadManagedBaseline(k)
 			recordErr := run.RecordManagedBaseline(k, map[string][]byte{provisionedPath: []byte(`{}`)}, true, 7,
-				opencode2WriteBack(t))
+				opencode2WriteBack(t), nil)
 
 			for _, err := range []error{readErr, recordErr} {
 				require.ErrorContains(t, err, "read the provisioning generation")
@@ -331,7 +340,7 @@ func TestManagedBaselineIsBoundToADrawnGeneration(t *testing.T) {
 
 	_, readErr := ReadManagedBaseline(k)
 	recordErr := run.RecordManagedBaseline(k, map[string][]byte{provisionedPath: []byte(`{}`)}, true, 0,
-		opencode2WriteBack(t))
+		opencode2WriteBack(t), nil)
 
 	require.ErrorIs(t, readErr, ErrManagedBaselineMissing)
 	require.ErrorIs(t, recordErr, ErrManagedBaselineChanged)
@@ -432,7 +441,7 @@ func TestRunRecordsNoBaselineOfAHomeAnotherRunProvisionedSince(t *testing.T) {
 	run := &Run{}
 
 	err = run.RecordManagedBaseline(k, map[string][]byte{provisionedPath: []byte(`{"share":"manual"}`)}, true,
-		generation, policy)
+		generation, policy, nil)
 
 	require.ErrorIs(t, err, ErrManagedBaselineChanged)
 	_, err = ReadManagedBaseline(k)
@@ -488,7 +497,7 @@ func TestGuardProvisioningRetiresTheGenerationWhenItCannotDrawOne(t *testing.T) 
 	//exhaustruct:ignore // a run that has not continued a session
 	run := &Run{}
 	err = run.RecordManagedBaseline(k, map[string][]byte{provisionedPath: []byte(`{}`)}, true, previous,
-		opencode2WriteBack(t))
+		opencode2WriteBack(t), nil)
 	require.ErrorIs(t, err, ErrManagedBaselineChanged)
 }
 
@@ -560,6 +569,7 @@ func TestRunRecordsNoBaselineForAnIncompleteProvisioning(t *testing.T) {
 		false,
 		0,
 		opencode2WriteBack(t),
+		nil,
 	)
 
 	require.ErrorIs(t, err, ErrHomeNotProvisioned)
@@ -581,6 +591,7 @@ func TestRunRecordsNoBaselineForAConfigItCannotCompare(t *testing.T) {
 		true,
 		drawGeneration(t, k),
 		opencode2WriteBack(t),
+		nil,
 	)
 
 	require.ErrorContains(t, err, ".config/opencode/opencode.jsonc: ambiguous-document")
@@ -666,7 +677,11 @@ func recordBaseline(k state.Key, fingerprint transfer.EffectFingerprint) error {
 		if err != nil {
 			return err
 		}
-		return writeManagedBaseline(k, generation, fingerprint, nil)
+		return writeManagedBaseline(
+			k,
+			generation,
+			provisionedBaseline{fingerprint: fingerprint, members: nil, held: nil},
+		)
 	})
 }
 
@@ -728,7 +743,7 @@ func TestGuardProvisioningDrawsAFreshGeneration(t *testing.T) {
 			//exhaustruct:ignore // a run that has not continued a session
 			run := &Run{}
 			require.NoError(t, run.RecordManagedBaseline(k,
-				map[string][]byte{provisionedPath: []byte(`{"share":"manual"}`)}, true, generation, policy),
+				map[string][]byte{provisionedPath: []byte(`{"share":"manual"}`)}, true, generation, policy, nil),
 				"a run records the baseline of its own provisioning")
 			_, err = ReadManagedBaseline(k)
 			require.NoError(t, err)
@@ -766,11 +781,12 @@ func TestRunRecordsTheProvisionedMembersWithTheBaseline(t *testing.T) {
 		"/home/dev/.config/opencode/opencode.json":  []byte(`{"share":"manual"}`),
 		"/home/dev/.config/opencode/opencode.jsonc": []byte(`{}`),
 		"/home/dev/unrelated.json":                  []byte(`{}`),
-	}, true, drawGeneration(t, k), opencode2WriteBack(t)))
+	}, true, drawGeneration(t, k), opencode2WriteBack(t), nil))
 
-	_, members, err := readManagedBaselineSidecar(k)
+	sidecar, err := readManagedBaselineSidecar(k)
 	require.NoError(t, err)
-	require.ElementsMatch(t, []string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"}, members)
+	require.ElementsMatch(t,
+		[]string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"}, sidecar.Members)
 }
 
 func TestManagedBaselineSidecarWithoutMembersHoldsNone(t *testing.T) {
@@ -778,16 +794,32 @@ func TestManagedBaselineSidecarWithoutMembersHoldsNone(t *testing.T) {
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	require.NoError(t, recordBaseline(k, testBaseline(t, `{}`)))
 
-	_, members, err := readManagedBaselineSidecar(k)
+	sidecar, err := readManagedBaselineSidecar(k)
 
 	require.NoError(t, err)
-	require.Empty(t, members)
+	require.Empty(t, sidecar.Members)
 }
 
 func TestManagedBaselineSidecarRefusesAMissingBaselineWithItsMembers(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	_, _, err := readManagedBaselineSidecar(state.Key{Slug: "proj", Agent: "opencode2"})
+	_, err := readManagedBaselineSidecar(state.Key{Slug: "proj", Agent: "opencode2"})
 
 	require.ErrorIs(t, err, ErrManagedBaselineMissing)
+}
+
+func TestRecordManagedBaselineRecordsThePathsTheUserPatternsHold(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	run := &Run{}
+	pattern, err := keypattern.Compile("compaction.**")
+	require.NoError(t, err)
+
+	require.NoError(t, run.RecordManagedBaseline(k, map[string][]byte{
+		provisionedPath: []byte(`{"compaction":{"auto":true,"buffer":"2%"},"share":"manual"}`),
+	}, true, drawGeneration(t, k), opencode2WriteBack(t), []keypattern.Pattern{pattern}))
+
+	sidecar, err := readManagedBaselineSidecar(k)
+	require.NoError(t, err)
+	require.Len(t, sidecar.Held, 3) // compaction, compaction.auto, compaction.buffer
 }

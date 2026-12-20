@@ -96,8 +96,6 @@ func (p Pattern) Path() []string { return slices.Clone(p.segments) }
 func pathKey(path []string) string { return fmt.Sprintf("%q", path) }
 
 // String renders the pattern as written.
-//
-//deadcode:ignore reason="the write-back baseline (Slice C Task 8) renders a held path; until then only tests read it"
 func (p Pattern) String() string {
 	if p.subtree {
 		return strings.Join(p.segments, ".") + "." + subtree
