@@ -253,12 +253,14 @@ detects and retries the change. With no other client attached, or under a plan a
 recreate/keep-quit prompt (mount path only applies alone), the fallback runs the normal recreate flow after the
 fresh-client re-check below.
 
-Attached clients are re-checked under the exclusive project-VM lock before any fallback recreate would destroy the
-existing VM, including the alone-path fallback: the apply step takes a fresh `state.CountActiveClients` count after
-acquiring the lock. If any client is attached, the fallback does not destroy the VM; it warns, defers the change,
-connects/starts the existing VM as for a server-restart deferral, clears any pending restart action, leaves
-fingerprints and markers unchanged, and lets the next launch retry. This closes the window where a client attaches
-after planning resolved `otherClientCount == 0` and before the fallback takes the lock.
+Attached clients are re-checked under the exclusive project-VM lock that actually guards the fallback destroy,
+including the alone-path fallback: after a failed live modify returns its fallback outcome, `EnsureProjectVM` releases
+the live-modify lock, runs `EnsureInstalled`, reacquires the exclusive recreate lock, and — immediately before
+`destroyProjectVMHandle`, inside that recreate block — takes a fresh `state.CountActiveClients` count. The count is
+deliberately not taken under the earlier live-modify lock, because a client can attach in the gap before the destroy
+lock. If any client is attached, the fallback does not destroy the VM; under that same recreate lock it warns, defers
+the change, calls `OnLiveModifyDeferred` to clear any pending restart action, connects/starts the existing VM as for
+a server-restart deferral, leaves fingerprints and markers unchanged, and lets the next launch retry.
 
 Fallback recreate is never preceded by a fingerprint or pending-marker write; if the recreate itself fails, the old
 fingerprints remain and the next run detects the change again. Successful recreate records all desired fingerprints
@@ -269,17 +271,19 @@ as today.
 - The live apply (readback, patch computation, `Modify` call, verification if needed, selected fingerprint and
   pending-marker write) runs in the ensure-vm stage under the exclusive per-`(slug, agent)` lock. Concurrent launches
   serialize instead of racing two modifies or a modify against recreate/prune.
-- Before a fallback recreate destroys the existing VM, the same exclusive lock holder re-reads the attached-client
-  count (`state.CountActiveClients`) and defers, leaving state unchanged, if it is non-zero. The plan-time count is
-  authorization for the prompt only, never for the destroy.
+- Before a fallback recreate destroys the existing VM, the exclusive recreate lock holder re-reads the attached-client
+  count (`state.CountActiveClients`) inside the recreate block, immediately before `destroyProjectVMHandle`, and
+  defers under that lock (calling `OnLiveModifyDeferred`) if it is non-zero, leaving fingerprints and markers
+  unchanged. The earlier live-modify lock is released before the recreate lock is acquired, so the re-check lives with
+  the destroy, not the modify attempt; the plan-time count is authorization for the prompt only, never for the destroy.
 - Because reconfig planning reads live state before the lock, the apply step confirms the patch against current
   persisted config readback under the lock or verifies the post-modify readback matches the desired setting. A
   mismatch or read failure is treated as a modify failure and follows the fallback rule; the launcher must not
   record a fingerprint for a state it could not verify.
 - Selected fingerprint writes go through `state.WithHomeState`, updating only `EnvState` or `MountState` (and the
   matching pending marker) and preserving home volume, image digest, and every other fingerprint and field.
-  `persistConfigHashes` remains the create/recreate writer. Pending markers are cleared in separate `WithHomeState`
-  transactions only after the daemon restart or boot-scoped setup they name succeeds.
+  `persistConfigHashes` remains the create/recreate writer. `vm.SetUpSandbox` clears the pending markers in
+  separate `state.WithHomeState` transactions only after the daemon restart or boot-scoped setup they name succeeds.
 
 ## SDK seam changes
 
