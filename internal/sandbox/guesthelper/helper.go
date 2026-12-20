@@ -167,24 +167,43 @@ func (h *curlStreamHandle) Recv(ctx context.Context) (msb.StreamEvent, error) {
 			return event, nil
 		}
 		h.header = append(h.header, event.Data...)
-		headerBlock, body, found := bytes.Cut(h.header, []byte("\r\n\r\n"))
-		if !found {
+		body, done, headerErr := h.consumeResponseHeaders()
+		if headerErr != nil {
+			h.terminalErr = headerErr
+			return msb.StreamEvent{}, headerErr
+		}
+		if !done {
 			continue
-		}
-		h.headerRead = true
-		h.header = nil
-		status, ok := curlResponseStatus(headerBlock)
-		if !ok {
-			h.terminalErr = fmt.Errorf("%w (curl response missing status line)", ErrHTTPStatus)
-			return msb.StreamEvent{}, h.terminalErr
-		}
-		if status < http.StatusOK || status >= http.StatusMultipleChoices {
-			h.terminalErr = fmt.Errorf("%w (curl HTTP status %d)", ErrHTTPStatus, status)
-			return msb.StreamEvent{}, h.terminalErr
 		}
 		if len(body) > 0 {
 			return msb.StreamEvent{Kind: msb.StreamEventStdout, Data: append([]byte(nil), body...)}, nil
 		}
+	}
+}
+
+// consumeResponseHeaders consumes buffered complete header blocks until the
+// final response status is known, discarding interim 1xx blocks. It returns
+// any bytes after the final header block as body once the status is 2xx.
+func (h *curlStreamHandle) consumeResponseHeaders() ([]byte, bool, error) {
+	for {
+		headerBlock, rest, found := bytes.Cut(h.header, []byte("\r\n\r\n"))
+		if !found {
+			return nil, false, nil
+		}
+		h.header = rest
+		status, ok := curlResponseStatus(headerBlock)
+		if !ok {
+			return nil, false, fmt.Errorf("%w (curl response missing status line)", ErrHTTPStatus)
+		}
+		if status >= http.StatusContinue && status < http.StatusOK {
+			continue
+		}
+		h.headerRead = true
+		h.header = nil
+		if status < http.StatusOK || status >= http.StatusMultipleChoices {
+			return nil, false, fmt.Errorf("%w (curl HTTP status %d)", ErrHTTPStatus, status)
+		}
+		return rest, true, nil
 	}
 }
 

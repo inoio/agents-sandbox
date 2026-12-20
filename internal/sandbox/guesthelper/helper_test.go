@@ -760,6 +760,45 @@ func TestOpenStreamFallsBackToCurlWhenHelperMissing(t *testing.T) {
 	})
 }
 
+func TestOpenStreamCurlFallbackSkipsInterimOneXXHeaders(t *testing.T) {
+	const sseBody = "data: {}\n\n"
+	sandbox := newRecordingSandbox()
+	sandbox.FSValue_ = msbtest.NewTestFS(nil)
+	sandbox.streamFn = func(command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+		if command == guest.HelperPath {
+			return nil, errors.New("spawn helper: no such file")
+		}
+		return msbtest.NewScriptedStreamHandle(
+			msb.StreamEvent{
+				Kind: msb.StreamEventStdout,
+				Data: []byte("HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n"),
+			},
+			msb.StreamEvent{
+				Kind: msb.StreamEventStdout,
+				Data: []byte("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"),
+			},
+			msb.StreamEvent{Kind: msb.StreamEventStdout, Data: []byte(sseBody)},
+			msb.StreamEvent{Kind: msb.StreamEventExited, ExitCode: 0},
+		), nil
+	}
+
+	stream, err := guesthelper.OpenStream(
+		context.Background(), sandbox, guest.HTTPRequest{URL: "http://127.0.0.1:4096/event"},
+	)
+	if err != nil {
+		t.Fatalf("OpenStream() error = %v", err)
+	}
+	defer stream.Close()
+	event, err := stream.Recv(context.Background())
+	if err != nil || event.Kind != msb.StreamEventStdout || string(event.Data) != sseBody {
+		t.Fatalf("Recv() = (%+v, %v), want the curl SSE body", event, err)
+	}
+	event, err = stream.Recv(context.Background())
+	if err != nil || event.Kind != msb.StreamEventExited || event.ExitCode != 0 {
+		t.Fatalf("Recv() = (%+v, %v), want the curl clean exit", event, err)
+	}
+}
+
 func TestOpenStreamCurlFallbackRejectsThreeXXStatus(t *testing.T) {
 	const secretBody = "redirect body SECRET"
 	target := "http://127.0.0.1:4096/event?token=SECRET"
