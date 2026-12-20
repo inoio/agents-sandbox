@@ -82,13 +82,14 @@ func newCheckHarness(t *testing.T) *checkHarness {
 // CHECK_HEAVY_TARGETS; jobs, serial, verbose, progress, cpu and order overlay
 // the runner's environment, each defaulting to the bash harness's default.
 type checkRun struct {
-	heavy    string
-	jobs     string
-	serial   string
-	verbose  string
-	progress string
-	cpu      string
-	order    string
+	heavy     string
+	jobs      string
+	serial    string
+	verbose   string
+	progress  string
+	cpu       string
+	order     string
+	keepGoing string
 }
 
 // checkRun drives check.sh with the targets and environment, returning its
@@ -105,6 +106,7 @@ func (h *checkHarness) run(run checkRun, targets ...string) ScriptResult {
 		"CHECK_PROGRESS":      run.progress,
 		"STUB_CPU":            run.cpu,
 		"STUB_ORDER":          checkDefaultString(run.order, "0"),
+		"KEEP_GOING":          run.keepGoing,
 	}
 	return RunScript(h.t, h.dir, env, repositoryScript(h.t, "check.sh"), targets...)
 }
@@ -225,6 +227,64 @@ func TestCheck(t *testing.T) {
 		assertStatus(t, result, 1)
 		assertContains(t, "stdout", result.Stdout, "FAIL alpha")
 		assertContains(t, "stdout", result.Stdout, "--- FAIL alpha ---")
+	})
+
+	t.Run("fail-fast skips pending targets after a failure", func(t *testing.T) {
+		t.Parallel()
+		h := newCheckHarness(t)
+		h.failTarget("alpha")
+		result := h.run(checkRun{heavy: "alpha beta gamma", order: "1"}, "alpha", "beta", "gamma")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "FAIL alpha")
+		assertContains(t, "stdout", result.Stdout, "SKIP beta")
+		assertContains(t, "stdout", result.Stdout, "SKIP gamma")
+		assertContains(t, "stdout", result.Stdout, "check: 1 of 3 targets in ")
+		assertNotContains(t, "stdout", result.Stdout, "PASS beta")
+		assertNotContains(t, "stdout", result.Stdout, "PASS gamma")
+		order := readText(t, h.orderPath)
+		assertContains(t, "order", order, "start alpha")
+		assertNotContains(t, "order", order, "start beta")
+		assertNotContains(t, "order", order, "start gamma")
+	})
+
+	t.Run("fail-fast lets already-running targets finish", func(t *testing.T) {
+		t.Parallel()
+		h := newCheckHarness(t)
+		h.failTarget("beta")
+		result := h.run(
+			checkRun{heavy: "alpha", jobs: "1", order: "1"},
+			"alpha",
+			"beta",
+			"gamma",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "PASS alpha")
+		assertContains(t, "stdout", result.Stdout, "FAIL beta")
+		assertContains(t, "stdout", result.Stdout, "SKIP gamma")
+		assertContains(t, "stdout", result.Stdout, "check: 2 of 3 targets in ")
+		order := readText(t, h.orderPath)
+		assertContains(t, "order", order, "start alpha")
+		assertContains(t, "order", order, "start beta")
+		assertNotContains(t, "order", order, "start gamma")
+	})
+
+	t.Run("KEEP_GOING runs remaining targets after a failure", func(t *testing.T) {
+		t.Parallel()
+		h := newCheckHarness(t)
+		h.failTarget("alpha")
+		result := h.run(
+			checkRun{heavy: "alpha beta", keepGoing: "1"},
+			"alpha",
+			"beta",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "FAIL alpha")
+		assertContains(t, "stdout", result.Stdout, "PASS beta")
+		assertContains(t, "stdout", result.Stdout, "check: 2 targets in ")
+		assertNotContains(t, "stdout", result.Stdout, "SKIP ")
 	})
 
 	t.Run("unknown heavy target", func(t *testing.T) {
