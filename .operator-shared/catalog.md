@@ -214,6 +214,9 @@
 - `plans/2026-12-20-live-modify-pending-record.md`
   - Description: Approved simplification for #1109: one pre-mutation pending live-modify record, verified fingerprint committed after follow-up, reconciliation independent of fingerprints.
   - Read If: `HomeState.PendingLiveModify`, begin/complete live-modify writes, crash or config-revert recovery, PR #1280 review findings.
+- `plans/2026-12-20-live-modify-cleanup.md`
+  - Description: Follow-up cleanup after #1280: delete the landed live-modify plans, deduplicate the live-modify flow-test fixtures, and fold the mechanical helpers in `vm/live_modify.go`.
+  - Read If: Cleaning up live env/mount modification after #1280 merges; reducing `live_modify_flow_test.go` or `prepare_sandbox_flow_test.go` boilerplate; simplifying `liveFailure`, `deferLiveModify`, `modifyEnv`, or `modifyAndVerifyMounts`.
 
 ### `research/` - Findings on external tools and services
 
