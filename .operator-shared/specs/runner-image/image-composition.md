@@ -204,8 +204,8 @@ unbuffered streaming, and literal URLs (`--globoff`); fail-on-status rejects eve
 `curl`'s final status with `--write-out` (curl `--fail` alone stops at >=400), and fails closed as `ErrFailed` when the
 status marker is missing (the `%{stderr}` write-out destination requires curl 7.63+, so an older curl cannot silently
 accept a 3xx). The SSE fallback passes `--include` and wraps the stream so it reads the final HTTP status line
-(skipping interim 1xx response blocks) before forwarding any body, rejecting every non-2xx with `ErrHTTPStatus` just as
-the helper's `sse` verb does. Curl exit codes
+(skipping interim 1xx response blocks other than 101 Switching Protocols, and bounding buffered headers to 10 MiB)
+before forwarding any body, rejecting every non-2xx with `ErrHTTPStatus` just as the helper's `sse` verb does. Curl exit codes
 map to the same sentinel errors (6/7 connect, 28 timeout, 22 HTTP status). No curl stderr or status marker is exposed in
 errors, so URLs and credentials stay out. The filesystem check runs only after a helper start failure (never on the
 success path, and a check error does not trigger fallback), so current images never invoke `curl`; `OpenStream` swaps to

@@ -42,6 +42,7 @@ const (
 	// body on stdout. curlDo fails closed when the marker is absent, such as on
 	// a curl older than 7.63 without the %{stderr} write-out destination.
 	curlStatusWriteOut = "%{stderr}" + curlStatusMarker + "%{http_code}"
+	curlMaxHeaderBytes = 10 << 20
 )
 
 // Do runs an HTTP request through the guest helper and returns its response
@@ -166,6 +167,14 @@ func (h *curlStreamHandle) Recv(ctx context.Context) (msb.StreamEvent, error) {
 		if event.Kind != msb.StreamEventStdout || h.headerRead {
 			return event, nil
 		}
+		if len(h.header)+len(event.Data) > curlMaxHeaderBytes {
+			h.terminalErr = fmt.Errorf(
+				"%w (curl response headers exceed %d bytes)",
+				ErrFailed,
+				curlMaxHeaderBytes,
+			)
+			return msb.StreamEvent{}, h.terminalErr
+		}
 		h.header = append(h.header, event.Data...)
 		body, done, headerErr := h.consumeResponseHeaders()
 		if headerErr != nil {
@@ -195,7 +204,10 @@ func (h *curlStreamHandle) consumeResponseHeaders() ([]byte, bool, error) {
 		if !ok {
 			return nil, false, fmt.Errorf("%w (curl response missing status line)", ErrHTTPStatus)
 		}
-		if status >= http.StatusContinue && status < http.StatusOK {
+		// 101 Switching Protocols ends the HTTP exchange; it is not an interim
+		// block followed by a final response.
+		if status >= http.StatusContinue && status < http.StatusOK &&
+			status != http.StatusSwitchingProtocols {
 			continue
 		}
 		h.headerRead = true
