@@ -1,6 +1,6 @@
 ---
 description: 'Boundary contract tests pin raw domain presentation, domain-free view ownership, termio without sandbox status vocabulary, and narrow role surfaces.'
-read_if: 'Adding or changing boundary contract tests for `internal/view`, `internal/termio`, `internal/cliout`, domain `humanize` imports, `StyleStatus`, raw list/inspect field types, or minimal role fakes; a presentation boundary regressions.'
+read_if: 'Adding or changing boundary contract tests for `internal/view`, `internal/termio`, `internal/cliout`, domain `humanize` imports, `StyleStatus`, raw list/inspect field types, or minimal role fakes; a presentation boundary regression.'
 ---
 
 # Presentation boundary contract tests

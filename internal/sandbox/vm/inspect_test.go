@@ -63,11 +63,12 @@ func TestInspectSandboxPopulatesDetail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InspectSandbox() error = %v", err)
 	}
-	if got.Name != "agents-sandbox-vm-abc" || got.ID != "sbx-123" || got.Status != "running" ||
+	if got.Name != "agents-sandbox-vm-abc" || got.ID != "sbx-123" || got.Status != msb.SandboxStatusRunning ||
 		got.Image != "agents-sandbox/runner-proj:latest" || got.Backend != "local" {
 		t.Errorf("InspectSandbox() identity = %+v", got)
 	}
-	if got.CreatedAt != "2026-08-17 10:30:00" || got.UpdatedAt != "2026-08-17 11:00:00" {
+	if !got.CreatedAt.Equal(time.Date(2026, 8, 17, 10, 30, 0, 0, time.UTC)) ||
+		!got.UpdatedAt.Equal(time.Date(2026, 8, 17, 11, 0, 0, 0, time.UTC)) {
 		t.Errorf("InspectSandbox() times = %+v", got)
 	}
 	if got.MemoryMiB != 4096 || got.CPUs != 4 || got.MaxMemoryMiB != 8192 || got.MaxCPUs != 8 {

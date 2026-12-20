@@ -10,8 +10,8 @@ read_if: 'Moving a Printer, report-JSON DTO, or renderer between `internal/cliou
 `internal/cliout` is the reusable command-output core and must stay importable by any package, including the sandbox domain packages. The domain-shaped code lives in `internal/view`.
 
 - `internal/cliout` imports no `internal/sandbox/...` package. It keeps `Mode`/`ResolveMode`, `WriteJSON`, `Printer[T]`/`PrintList`, and `RenderPruneReport` — the last switches between a caller's human renderer and a prebuilt JSON value, so it is domain-free despite the name.
-- `internal/view` holds the domain renderers: `SandboxPrinter`/`ImagePrinter`/`VolumePrinter` (the `cliout.Printer` implementations, including digest truncation and the volume SIZE-column rules) and the prune/compact report JSON DTOs with their constructors.
-- `internal/cliout/boundary_contract_test.go` enforces the rule by reading the package's own non-test imports, so a new domain import fails the suite rather than shipping.
+- `internal/view` holds the domain renderers: `SandboxPrinter`/`ImagePrinter`/`VolumePrinter` (the `cliout.Printer` implementations, including digest truncation, timestamp/size formatting, and the volume SIZE-column rules), sandbox-status styling, the inspect human renderers (`RenderVolumeInspect`/`RenderImageInspect`/`RenderSandboxInspect`) and inspect JSON DTOs/constructors, and the prune/compact report JSON DTOs with their constructors.
+- `internal/cliout/boundary_contract_test.go` enforces the domain-free rule, while `internal/view/boundary_contract_test.go` pins raw domain field types, `view`-only presentation imports, and the inspect surface; `internal/termio/boundary_contract_test.go` pins termio's domain-free status surface.
 - `internal/view` is the launcher's presentation of the domain, imported only by `cmd/agents-sandbox` today. A renderer for another domain belongs there, not in `cliout`.
 
 ## Run orchestration layer

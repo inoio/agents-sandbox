@@ -6,39 +6,17 @@ import (
 	"unicode"
 )
 
-// Sandbox status strings styled by StyleStatus. They mirror the lowercase
-// values reported by the msb sandbox SDK.
-const (
-	StatusCreated  = "created"
-	StatusStarting = "starting"
-	StatusRunning  = "running"
-	StatusStopped  = "stopped"
-	StatusPaused   = "paused"
-	StatusDraining = "draining"
-	StatusCrashed  = "crashed"
-)
+// GreenBold wraps text in the green bold SGR style and reset.
+func GreenBold(text string) string { return ansiGreenBold + text + ansiReset }
 
-// StyleStatus returns a sandbox status rendered with the color microsandbox
-// uses in its list output: running is green, stopped/created dim, transitional
-// states yellow, crashed red. The returned string embeds ANSI codes; callers
-// strip them via StripANSICodes when writing with color disabled. Unknown
-// statuses are returned lowercased and unstyled.
-func StyleStatus(status string) string {
-	var style string
-	switch status {
-	case StatusRunning:
-		style = ansiGreenBold
-	case StatusStopped, StatusCreated:
-		style = ansiDim
-	case StatusStarting, StatusPaused, StatusDraining:
-		style = ansiYellowBold
-	case StatusCrashed:
-		style = ansiRedBold
-	default:
-		return status
-	}
-	return style + status + ansiReset
-}
+// YellowBold wraps text in the yellow bold SGR style and reset.
+func YellowBold(text string) string { return ansiYellowBold + text + ansiReset }
+
+// RedBold wraps text in the red bold SGR style and reset.
+func RedBold(text string) string { return ansiRedBold + text + ansiReset }
+
+// Dim wraps text in the dim SGR style and reset.
+func Dim(text string) string { return ansiDim + text + ansiReset }
 
 // StripANSICodes removes ANSI escape sequences from s, returning the visible
 // text. It handles CSI sequences (ESC [ ... final byte) and two-byte escapes

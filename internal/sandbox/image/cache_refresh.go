@@ -224,10 +224,7 @@ func failuresSummary(failures []CacheRefreshFailure) string {
 
 // CacheRefreshUI is the narrow UI surface the cache refresh reports through: a
 // leveled logger for the reason and a spinner for the walk's progress.
-type CacheRefreshUI interface {
-	termio.Logger
-	termio.SpinnerFactory
-}
+type CacheRefreshUI = LoadUI
 
 // runnerImageDockerTag maps a launcher-owned microsandbox runner image
 // reference to the Docker tag that holds its bytes and the content id the

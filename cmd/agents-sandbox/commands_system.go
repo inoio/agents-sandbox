@@ -435,7 +435,7 @@ func buildImageCmd(ui termio.UI) *cobra.Command {
 // buildImageRemoveCmd builds `image remove <ref>...`, which deletes cached
 // runner images by reference. It refuses when an image is still in use unless
 // --force is set, and prompts unless --yes is set.
-func buildImageRemoveCmd(ui termio.Prompter) *cobra.Command {
+func buildImageRemoveCmd(ui termio.Confirmer) *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
 		Use:     cmdRemove + " <ref>...",
@@ -492,7 +492,7 @@ func buildVolumeCmd(ui termio.UI) *cobra.Command {
 // volumeRemoveUI is the role set `volume remove` needs: confirm the removal and
 // report each removed volume. It is narrower than termio.UI.
 type volumeRemoveUI interface {
-	termio.Prompter
+	termio.Confirmer
 	termio.Logger
 }
 
