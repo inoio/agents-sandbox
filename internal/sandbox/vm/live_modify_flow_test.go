@@ -238,6 +238,26 @@ func TestEnsureProjectVMLiveEnvUnknownStatusConnectedDefersCompletion(t *testing
 	assertSingleLiveModify(t, f.recorder, LiveModifyEnv, false)
 }
 
+// TestEnsureProjectVMLiveMountsUnknownStatusConnectedMarksBootStarted pins that
+// a changed mount modify whose captured status is unclassified still reports a
+// booted VM when connect-or-start observes the restarted VM as connected, so
+// boot-scoped setup runs and the pending record is not completed early.
+func TestEnsureProjectVMLiveMountsUnknownStatusConnectedMarksBootStarted(t *testing.T) {
+	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatus("unclassified"), true)
+	f.post.ConnectOrStartFn = func(context.Context) (msb.Sandbox, bool, error) {
+		return f.wantSandbox, false, nil
+	}
+
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
+	if err != nil {
+		t.Fatalf("EnsureProjectVM: %v", err)
+	}
+	if sb != f.wantSandbox || boot != VMBootStarted {
+		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM booted", sb, boot)
+	}
+	assertSingleLiveModify(t, f.recorder, LiveModifyMounts, false)
+}
+
 func TestEnsureProjectVMLiveEnvModifiesStoppedVM(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusStopped, true)
 	f.connect(f.post)

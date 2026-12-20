@@ -354,7 +354,6 @@ func applyLiveMounts(
 	if err != nil {
 		return liveFailure(ctx, creation, name, fmt.Errorf("read live mounts: %w", err))
 	}
-	originalStatus := fresh.Status()
 	opts, changed, err := buildMountModifyOptions(liveMounts, creation.Options.Mounts)
 	if err != nil {
 		return liveFailure(ctx, creation, name, fmt.Errorf("plan live mounts: %w", err))
@@ -379,12 +378,14 @@ func applyLiveMounts(
 	if err != nil {
 		return liveModifyResult{}, err
 	}
-	if changed && msb.IsSandboxActive(originalStatus) && boot == VMBootConnected {
+	// A changed mount modify stops and starts the VM; connect-or-start observes
+	// the restarted VM as connected, so report a boot to run boot-scoped setup.
+	// A booted/restarted VM or a resumed pending mount record commits after that
+	// setup; a stale-fingerprint no-op with neither has no follow-up and commits
+	// the verified fingerprint now.
+	if changed && boot == VMBootConnected {
 		boot = VMBootStarted
 	}
-	// A booted/restarted VM or a resumed pending mount record runs boot-scoped
-	// setup and commits after it; a stale-fingerprint no-op with neither has no
-	// follow-up and commits the verified fingerprint now.
 	if !boot.Booted() && !resumed {
 		completeLiveModify(creation, LiveModifyMounts, token)
 	}
