@@ -96,7 +96,7 @@ func learnedKeyFinding(key readback.ExposedKey, scope learnedKeyScope) Finding {
 		evidence := Evidence{
 			Summary:      stored + "; " + scope.unscoped + ".",
 			Destinations: scope.observed,
-			Channel:      evidenceChannelProxy,
+			Channel:      EvidenceChannelProxy,
 		}
 		advice := Write{
 			Scope:  ScopePerSlugUser,
@@ -111,7 +111,7 @@ func learnedKeyFinding(key readback.ExposedKey, scope learnedKeyScope) Finding {
 		Summary:      stored + "; the session used it at " + scope.host + " in the " + scope.header + " header.",
 		Destinations: []string{scope.host},
 		HeaderFields: []string{scope.header},
-		Channel:      evidenceChannelProxy,
+		Channel:      EvidenceChannelProxy,
 	}
 	secret := Write{
 		Scope: ScopePerSlugUser,

@@ -141,6 +141,11 @@ func TestReconcile(t *testing.T) {
 			live: "", launcher: `{"model":"haiku"}`,
 			want: ReconcileWrite, wantContent: `{"model":"haiku"}`,
 		},
+		"a finite whole number outside int64/uint64 range stays beside the launcher's change": {
+			base: `{"model":"opus"}`, live: `{"model":"opus","limit":1e20,"theme":"dark"}`,
+			launcher: `{"model":"haiku"}`,
+			want:     ReconcileWrite, wantContent: `{"model":"haiku","limit":1e20,"theme":"dark"}`,
+		},
 	}
 	for name, tc := range cases {
 		live := []byte(tc.live)

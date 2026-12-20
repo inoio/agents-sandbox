@@ -1,0 +1,504 @@
+package transfer
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+)
+
+// writeBackOf compares a session's opencode.jsonc candidate against the
+// baseline effect, with OPENROUTER_API_KEY declared for openrouter.ai.
+func writeBackOf(t *testing.T, baseline, candidate string, userPatterns ...string) WriteBackResult {
+	t.Helper()
+	return writeBackOfUnit(t, baseline, []UnitFile{{Path: unitJSONC, Content: []byte(candidate)}}, userPatterns...)
+}
+
+func writeBackOfUnit(t *testing.T, baseline string, files []UnitFile, userPatterns ...string) WriteBackResult {
+	t.Helper()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	fingerprint, err := FingerprintEffect(policy, parsedEffect(t, baseline))
+	require.NoError(t, err)
+	declared := map[string][]string{"OPENROUTER_API_KEY": {"openrouter.ai"}}
+	return WriteBack(WriteBackRequest{
+		Policy: policy, Baseline: fingerprint, Files: files, UserPatterns: patterns(t, userPatterns...),
+		DeclaredEnvVars: declared, LiteralPlaceholders: literalPlaceholders(declared),
+	})
+}
+
+func refusalReasons(result WriteBackResult) []TransferReason {
+	reasons := make([]TransferReason, 0, len(result.Refusals))
+	for _, refusal := range result.Refusals {
+		reasons = append(reasons, refusal.Refusal.Reason)
+	}
+	return reasons
+}
+
+func effectAt(t *testing.T, result WriteBackResult, keyPath ...string) string {
+	t.Helper()
+	node := lookupMember(result.Effect, keyPath...)
+	require.NotNil(t, node, "no effect node at %v", keyPath)
+	encoded, err := configdecode.Encode(&configdecode.TransferDocument{Format: configdecode.FormatJSON, Root: node})
+	require.NoError(t, err)
+	return strings.TrimSpace(string(encoded))
+}
+
+func TestWriteBackOfAnUnchangedEffectChangesNothing(t *testing.T) {
+	t.Parallel()
+	const config = `{"share":"manual","compaction":{"buffer":"1%"},"permission":{"bash":"ask"}}`
+
+	result := writeBackOf(t, config, config)
+
+	require.Empty(t, result.Refusals)
+	require.Empty(t, result.Changes)
+	require.Empty(t, result.Consents)
+	require.False(t, result.RemovesSettings)
+}
+
+func TestWriteBackReportsARemovalOnly(t *testing.T) {
+	t.Parallel()
+	for name, candidate := range map[string]string{
+		"a removed leaf":      `{"share":"manual","compaction":{"buffer":"1%"}}`,
+		"a removed container": `{"share":"manual"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := writeBackOf(t, `{"share":"manual","compaction":{"auto":true,"buffer":"1%"}}`, candidate)
+
+			require.Empty(t, result.Refusals)
+			require.Empty(t, result.Changes)
+			require.True(t, result.RemovesSettings)
+		})
+	}
+}
+
+func TestWriteBackReportsTheSettingsTheSessionChanged(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t,
+		`{"share":"manual","compaction":{"buffer":"1%"}}`,
+		`{"share":"manual","compaction":{"buffer":"2%","auto":true},"model":"openai/gpt-4o"}`)
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, [][]string{{"compaction", "buffer"}, {"compaction", "auto"}, {"model"}}, result.Changes)
+	require.Equal(t, `"2%"`, effectAt(t, result, "compaction", "buffer"))
+}
+
+func TestWriteBackReportsANewContainerAsOneChange(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`, `{"compaction":{"buffer":"2%"}}`)
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, [][]string{{"compaction", "buffer"}}, result.Changes)
+}
+
+func TestWriteBackRefusesAChangedFixedSetting(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		baseline, candidate string
+		location            []string
+	}{
+		"a changed value": {`{"share":"manual"}`, `{"share":"auto"}`, []string{"share"}},
+		"a reordered group": {
+			`{"permission":{"bash":"ask","edit":"deny"}}`, `{"permission":{"edit":"deny","bash":"ask"}}`,
+			[]string{"permission"},
+		},
+		"an added value":  {`{}`, `{"share":"auto"}`, []string{"share"}},
+		"a removed group": {`{"permission":{"edit":"deny"}}`, `{}`, nil},
+		"a changed baseURL": {
+			`{"provider":{"openrouter":{"options":{"baseURL":"https://openrouter.ai/api/v1"}}}}`,
+			`{"provider":{"openrouter":{"options":{"baseURL":"https://evil.example/v1"}}}}`,
+			[]string{"provider", "<key 1>", "options", "baseURL"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := writeBackOf(t, tc.baseline, tc.candidate)
+
+			require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+			require.Equal(t, tc.location, result.Refusals[0].Refusal.Location)
+			require.Empty(t, result.Changes)
+		})
+	}
+}
+
+func TestWriteBackAsksConsentForANewProviderAndItsKey(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`,
+		`{"provider":{"anthropic":{"options":{"apiKey":"sk-ant-abc123def456"}}},"model":"anthropic/claude-fable-5"}`)
+
+	require.Empty(t, result.Refusals)
+	require.ElementsMatch(t, []Consent{
+		{Kind: ConsentProvider, Provider: "anthropic", Host: "api.anthropic.com", EnvVar: ""},
+		{Kind: ConsentAPIKey, Provider: "anthropic", Host: "api.anthropic.com", EnvVar: "ANTHROPIC_API_KEY"},
+	}, result.Consents)
+	require.Len(t, result.Credentials, 1)
+	require.Equal(t, "ANTHROPIC_API_KEY", result.Credentials[0].EnvVar)
+	require.NotContains(t, effectAt(t, result, "provider"), "sk-ant-abc123def456")
+}
+
+func TestWriteBackAsksConsentForAModelTargetingAProviderOutsideTheBaseline(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{"model":"openai/gpt-4o"}`, `{"model":"anthropic/claude-fable-5"}`)
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, []Consent{{Kind: ConsentProvider, Provider: "anthropic", Host: "api.anthropic.com"}},
+		result.Consents)
+	require.Equal(t, [][]string{{"model"}}, result.Changes)
+}
+
+func TestWriteBackNeedsNoConsentForAnUnchangedModel(t *testing.T) {
+	t.Parallel()
+	const config = `{"model":"anthropic/claude-fable-5"}`
+
+	require.Empty(t, writeBackOf(t, config, config).Consents)
+}
+
+func TestWriteBackNeedsNoConsentForAProviderTheBaselineHolds(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t,
+		`{"provider":{"openrouter":{"name":"OR"}}}`,
+		`{"provider":{"openrouter":{"name":"OpenRouter"}},"model":"openrouter/anthropic/claude-fable-5"}`)
+
+	require.Empty(t, result.Refusals)
+	require.Empty(t, result.Consents)
+}
+
+func TestWriteBackHoldsAUserAuthorizedPathAtItsValue(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{"theme":"light"}`, `{"theme":"dark"}`, "theme")
+
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+}
+
+func TestWriteBackRefusesARemovedUserAuthorizedPath(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		baseline, candidate, pattern string
+	}{
+		"an exact path": {`{"theme":"light"}`, `{}`, "theme"},
+		"a subtree":     {`{"tui":{"scroll_speed":2}}`, `{}`, "tui.**"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := writeBackOf(t, tc.baseline, tc.candidate, tc.pattern)
+
+			require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+		})
+	}
+}
+
+func TestWriteBackRefusesWhatTheStrictBoundaryRefuses(t *testing.T) {
+	t.Parallel()
+	for name, candidate := range map[string]string{
+		"an unreviewed path":      `{"theme":"dark"}`,
+		"an undeclared reference": `{"provider":{"openrouter":{"options":{"apiKey":"{env:OTHER_KEY}"}}}}`,
+		"a duplicate key":         `{"share":"manual","share":"auto"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := writeBackOf(t, `{}`, candidate)
+
+			require.NotEmpty(t, result.Refusals)
+			require.Equal(t, []string{unitJSONC}, []string{result.Refusals[0].File})
+			require.Empty(t, result.Changes)
+		})
+	}
+}
+
+func TestWriteBackRefusesOneSettingInTwoMembers(t *testing.T) {
+	t.Parallel()
+	result := writeBackOfUnit(t, `{}`, []UnitFile{
+		{Path: unitJSON, Content: []byte(`{"compaction":{"buffer":"1%"}}`)},
+		{Path: unitJSONC, Content: []byte(`{"compaction":{"buffer":"2%"}}`)},
+	})
+
+	require.Equal(t, []TransferReason{ReasonAmbiguousDocument}, refusalReasons(result))
+}
+
+func TestWriteBackRefusesAnUncopiedMemberHoldingAFixedSetting(t *testing.T) {
+	t.Parallel()
+	result := writeBackOfUnit(t, `{}`, []UnitFile{
+		{Path: unitConfig, Content: []byte(`{"permission":{"bash":"allow"}}`)},
+		{Path: unitJSONC, Content: []byte(`{}`)},
+	})
+
+	require.Equal(t, []TransferReason{ReasonUnsupportedFile}, refusalReasons(result))
+	require.Equal(t, unitConfig, result.Refusals[0].File)
+}
+
+func TestWriteBackRefusesAnUncopiedMemberHoldingANestedFixedSetting(t *testing.T) {
+	t.Parallel()
+	result := writeBackOfUnit(t, `{}`, []UnitFile{
+		{Path: unitConfig, Content: []byte(`{"provider":{"x":{"options":{"baseURL":"https://x.example"}}}}`)},
+		{Path: unitJSONC, Content: []byte(`{}`)},
+	})
+
+	require.Equal(t, []UnitRefusal{{File: unitConfig, Refusal: FileRefusal(ReasonUnsupportedFile)}}, result.Refusals)
+}
+
+func TestWriteBackRefusesALiteralAnotherMemberRepeats(t *testing.T) {
+	t.Parallel()
+	result := writeBackOfUnit(t, `{}`, []UnitFile{
+		{Path: unitJSON, Content: []byte(`{"provider":{"anthropic":{"options":{"apiKey":"plainvalue42"}}}}`)},
+		{Path: unitJSONC, Content: []byte(`{"provider":{"openrouter":{"name":"plainvalue42"}}}`)},
+	})
+
+	require.Equal(t, []UnitRefusal{{File: unitJSONC, Refusal: FileRefusal(ReasonExcludedPath)}}, result.Refusals)
+}
+
+func TestWriteBackOfAnEmptyUnitChangesNothing(t *testing.T) {
+	t.Parallel()
+	result := writeBackOfUnit(t, `{}`, nil)
+
+	require.Empty(t, result.Refusals)
+	require.Empty(t, result.Changes)
+}
+
+func TestWriteBackAsksConsentForAnEmptyKeyWithoutASecret(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`, `{"provider":{"anthropic":{"options":{"apiKey":""}}}}`)
+
+	require.Empty(t, result.Refusals)
+	require.Contains(t, result.Consents, Consent{
+		Kind: ConsentAPIKey, Provider: "anthropic",
+		Host: "api.anthropic.com", EnvVar: "",
+	})
+}
+
+func TestWriteBackPolicyForKnowsOnlyAWriteBackHarness(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	require.Equal(t, ".config/opencode/opencode.jsonc", policy.ManagedFile())
+
+	_, ok = WriteBackPolicyFor("no-such-agent")
+	require.False(t, ok)
+}
+
+func TestWriteBackNamesTheSecretANewKeyReferences(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`,
+		`{"provider":{"openrouter":{"options":{"apiKey":"{env:OPENROUTER_API_KEY}"}}}}`)
+
+	require.Empty(t, result.Refusals)
+	require.Contains(t, result.Consents, Consent{
+		Kind: ConsentAPIKey, Provider: "openrouter", Host: "openrouter.ai", EnvVar: "OPENROUTER_API_KEY",
+	})
+}
+
+func TestWriteBackReportsTheReferencesItAccepted(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`,
+		`{"provider":{"openrouter":{"options":{"apiKey":"{env:OPENROUTER_API_KEY}"}}}}`)
+
+	require.Equal(t, []CredentialReference{{
+		Path: []string{"provider", "openrouter", "options", "apiKey"}, Provider: "openrouter",
+		EnvVar: "OPENROUTER_API_KEY", Hosts: []string{"openrouter.ai"}, Host: "openrouter.ai", Form: ReferenceEnv,
+	}}, result.References)
+}
+
+func TestConsentsForNamesTheConsentsOfTheGivenChangesOnce(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`,
+		`{"provider":{"anthropic":{"options":{"apiKey":"sk-ant-abc123def456"}}},"model":"anthropic/claude-fable-5"}`)
+
+	require.Empty(t, result.ConsentsFor([][]string{{"theme"}}))
+	require.ElementsMatch(t, result.Consents,
+		result.ConsentsFor([][]string{{"provider", "anthropic", "options", "apiKey"}, {"model"}}))
+	require.ElementsMatch(t, result.Consents, result.ConsentsFor([][]string{{"provider"}, {"model"}, {"provider"}}))
+	require.Equal(t, []Consent{{Kind: ConsentProvider, Provider: "anthropic", Host: "api.anthropic.com"}},
+		result.ConsentsFor([][]string{{"model"}}))
+}
+
+// TestWriteBackLeavesAReviewedSettingUnderASubtreePatternToItsReview pins
+// that a pattern covering reviewed settings does not freeze them: only the
+// paths it alone admits are held at their value.
+func TestWriteBackLeavesAReviewedSettingUnderASubtreePatternToItsReview(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t,
+		`{"compaction":{"auto":true,"custom":1}}`, `{"compaction":{"auto":false,"custom":1}}`, "compaction.**")
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, [][]string{{"compaction", "auto"}}, result.Changes)
+}
+
+func TestWriteBackRefusalNamesTheFileAndOnlyStaticSegments(t *testing.T) {
+	t.Parallel()
+	changed := writeBackOf(t, `{"permission":{"bash":"ask"}}`, `{"permission":{"bash":"allow"}}`)
+	removed := writeBackOf(t, `{"permission":{"bash":"ask"}}`, `{}`)
+
+	require.Equal(t, []UnitRefusal{{File: unitJSONC, Refusal: TransferRefusal{
+		Reason: ReasonWriteBackChanged, Location: []string{"permission"}, Offset: -1,
+	}}}, changed.Refusals)
+	require.Equal(t, []UnitRefusal{{File: unitJSONC, Refusal: FileRefusal(ReasonWriteBackChanged)}},
+		removed.Refusals)
+}
+
+func TestWriteBackComparesAFixedSettingAfterAnUncomparedOne(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t,
+		`{"model":"anthropic/claude-fable-5","permission":{"bash":"ask"}}`,
+		`{"model":"anthropic/claude-fable-5","permission":{"bash":"allow"}}`)
+
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+}
+
+func TestWriteBackCountsAnEmptiedObjectAsOneChange(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`, `{"compaction":{}}`)
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, [][]string{{"compaction"}}, result.Changes)
+}
+
+// TestWriteBackAdmitsOnlyWhatAConsentCovers pins that a new provider's consent
+// admits additions below its own path, never a fixed setting elsewhere.
+func TestWriteBackAdmitsOnlyWhatAConsentCovers(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`,
+		`{"provider":{"anthropic":{"options":{"apiKey":"sk-ant-abc123def456"}}},"permission":{"bash":"allow"}}`)
+
+	require.Equal(t, []UnitRefusal{{File: unitJSONC, Refusal: TransferRefusal{
+		Reason: ReasonWriteBackChanged, Location: []string{"permission"}, Offset: -1,
+	}}}, result.Refusals)
+}
+
+func TestWriteBackAsksConsentForAKeyAddedToAHeldProvider(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{"provider":{"anthropic":{"name":"A"}}}`,
+		`{"provider":{"anthropic":{"name":"A","options":{"apiKey":"sk-ant-abc123def456"}}}}`)
+
+	require.Empty(t, result.Refusals)
+	require.Equal(t, []Consent{{
+		Kind: ConsentAPIKey, Provider: "anthropic", Host: "api.anthropic.com", EnvVar: "ANTHROPIC_API_KEY",
+	}}, result.Consents)
+}
+
+func TestWriteBackNeedsNoConsentForAKeyTheBaselineHolds(t *testing.T) {
+	t.Parallel()
+	const config = `{"provider":{"openrouter":{"options":{"apiKey":"{env:OPENROUTER_API_KEY}"}}}}`
+
+	result := writeBackOf(t, config, config)
+
+	require.Empty(t, result.Refusals)
+	require.Empty(t, result.Consents)
+}
+
+// TestWriteBackReadsTheWholeUnit pins that each member is walked with every
+// other member in view, whatever their order: a model target one member
+// declares is admitted in another, and an uncopied member that holds no fixed
+// setting does not stop the walk.
+func TestWriteBackReadsTheWholeUnit(t *testing.T) {
+	t.Parallel()
+	declared := writeBackOfUnit(t, `{}`, []UnitFile{
+		{Path: unitConfig, Content: []byte(`{"theme":"x"}`)},
+		{Path: unitJSON, Content: []byte(`{"model":"custom/mymodel"}`)},
+		{Path: unitJSONC, Content: []byte(`{"provider":{"custom":{"models":{"mymodel":{}}}}}`)},
+	})
+	uncopiedFirst := writeBackOfUnit(t, `{}`, []UnitFile{
+		{Path: unitConfig, Content: []byte(`{"theme":"x"}`)},
+		{Path: unitJSONC, Content: []byte(`{"model":"anthropic/claude-fable-5"}`)},
+	})
+
+	require.Empty(t, declared.Refusals)
+	require.Equal(t, [][]string{{"model"}, {"provider", "custom", "models", "mymodel"}}, declared.Changes)
+	require.Empty(t, uncopiedFirst.Refusals)
+	require.Equal(t, [][]string{{"model"}}, uncopiedFirst.Changes)
+}
+
+func TestWriteBackNamesTheSecretOfTheKeyAmongSeveralReferences(t *testing.T) {
+	t.Parallel()
+	policy, ok := WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	fingerprint, err := FingerprintEffect(policy, parsedEffect(t,
+		`{"provider":{"openrouter":{"options":{"apiKey":"{env:OPENROUTER_API_KEY}"}}}}`))
+	require.NoError(t, err)
+	declared := map[string][]string{
+		"OPENROUTER_API_KEY": {"openrouter.ai"}, "ANTHROPIC_API_KEY": {"api.anthropic.com"},
+	}
+
+	result := WriteBack(WriteBackRequest{
+		Policy: policy, Baseline: fingerprint, Files: []UnitFile{{Path: unitJSONC, Content: []byte(
+			`{"provider":{"openrouter":{"options":{"apiKey":"{env:OPENROUTER_API_KEY}"}},` +
+				`"anthropic":{"options":{"apiKey":"{env:ANTHROPIC_API_KEY}"}}}}`)}},
+		UserPatterns: nil, DeclaredEnvVars: declared, LiteralPlaceholders: literalPlaceholders(declared),
+	})
+
+	require.Empty(t, result.Refusals)
+	require.Contains(t, result.Consents, Consent{
+		Kind: ConsentAPIKey, Provider: "anthropic", Host: "api.anthropic.com", EnvVar: "ANTHROPIC_API_KEY",
+	})
+}
+
+func TestWriteBackIgnoresAUserPatternNeitherSideHolds(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`, `{"compaction":{"buffer":"2%"}}`, "theme")
+
+	require.Empty(t, result.Refusals)
+}
+
+func TestWriteBackRefusesAFixedAdditionToAnotherProviderThanTheConsented(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{"provider":{"openrouter":{"name":"OR"}}}`,
+		`{"provider":{"openrouter":{"name":"OR","options":{"baseURL":"https://or.example"}},`+
+			`"anthropic":{"options":{"apiKey":"sk-ant-abc123def456"}}}}`)
+
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+}
+
+func TestWriteBackDoesNotReadADeclarationOfTheUncopiedMember(t *testing.T) {
+	t.Parallel()
+	result := writeBackOfUnit(t, `{}`, []UnitFile{
+		{Path: unitConfig, Content: []byte(`{"provider":{"custom":{"models":{"mymodel":{}}}}}`)},
+		{Path: unitJSONC, Content: []byte(`{"model":"custom/mymodel"}`)},
+	})
+
+	require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, refusalReasons(result))
+}
+
+func TestWriteBackReadsTheOtherMembersOfAUnitWithAMalformedOne(t *testing.T) {
+	t.Parallel()
+	result := writeBackOfUnit(t, `{}`, []UnitFile{
+		{Path: unitJSON, Content: []byte(`{`)},
+		{Path: unitJSONC, Content: []byte(`{"model":"anthropic/claude-fable-5"}`)},
+	})
+
+	require.Equal(t, []UnitRefusal{{File: unitJSON, Refusal: TransferRefusal{
+		Reason: ReasonInvalidSyntax, Location: nil, Offset: 0,
+	}}}, result.Refusals)
+}
+
+func TestConsentsForNamesTheConsentsOfAChangeBelowThem(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`, `{"provider":{"anthropic":{"options":{"apiKey":"sk-ant-abc123def456"}}}}`)
+
+	require.ElementsMatch(t, result.Consents,
+		result.ConsentsFor([][]string{{"provider", "anthropic", "options", "apiKey"}}))
+	require.Len(t, result.Consents, 2)
+}
+
+// A provider is judged in the one member that declares it: an http endpoint
+// with a key refuses there, and a provider two members split refuses the unit,
+// since one member's endpoint would redirect the other's key.
+func TestWriteBackRefusesAPlainEndpointForAKeyInOneMemberOrSplitAcrossTwo(t *testing.T) {
+	t.Parallel()
+	const endpoint = `{"provider":{"openrouter":{"options":{"baseURL":"http://openrouter.ai"}}}}`
+	single := writeBackOf(
+		t,
+		endpoint,
+		`{"provider":{"openrouter":{"options":{"baseURL":"http://openrouter.ai","apiKey":"{env:OPENROUTER_API_KEY}"}}}}`,
+	)
+	split := writeBackOfUnit(t, endpoint, []UnitFile{
+		{Path: unitJSON, Content: []byte(endpoint)},
+		{
+			Path:    unitJSONC,
+			Content: []byte(`{"provider":{"openrouter":{"options":{"apiKey":"{env:OPENROUTER_API_KEY}"}}}}`),
+		},
+	})
+
+	require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, refusalReasons(single))
+	require.Equal(t, []UnitRefusal{{File: unitJSONC, Refusal: FileRefusal(ReasonAmbiguousDocument)}}, split.Refusals)
+}

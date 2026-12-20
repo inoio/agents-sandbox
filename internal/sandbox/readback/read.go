@@ -16,6 +16,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
 // CredentialKind classifies a credential the read-back found: a static secret
@@ -168,7 +169,7 @@ func (r *ReadBack) fillStaticCredentialHosts(home string, manifest Manifest) {
 		if len(r.Static[i].Hosts) > 0 {
 			continue
 		}
-		r.Static[i].Hosts = hostsByProvider[normalizeToken(r.Static[i].Provider)]
+		r.Static[i].Hosts = hostsByProvider[secretshape.NormalizeToken(r.Static[i].Provider)]
 	}
 }
 
@@ -284,7 +285,7 @@ func collectEndpointHosts(node any, hostsByProvider map[string][]string) {
 		if len(hosts) == 0 {
 			return
 		}
-		normalized := normalizeToken(provider)
+		normalized := secretshape.NormalizeToken(provider)
 		hostsByProvider[normalized] = append(hostsByProvider[normalized], hosts...)
 	})
 }
@@ -297,12 +298,12 @@ func collectEndpointHosts(node any, hostsByProvider map[string][]string) {
 // either.
 func providerNamedByEntry(entry map[string]any, entryKey string) (string, bool) {
 	if provider, _ := entry["provider"].(string); provider != "" {
-		if normalizeToken(provider) == "" {
+		if secretshape.NormalizeToken(provider) == "" {
 			return "", false
 		}
 		return provider, true
 	}
-	if entryKey != "" && normalizeToken(entryKey) != "" {
+	if secretshape.NormalizeToken(entryKey) != "" {
 		return entryKey, true
 	}
 	return "", false
@@ -318,7 +319,7 @@ var providerContainers = []string{"provider", "providers", "modelproviders", "mo
 
 // isProviderContainer reports whether a config key holds provider-keyed entries.
 func isProviderContainer(key string) bool {
-	return slices.Contains(providerContainers, normalizeToken(key))
+	return slices.Contains(providerContainers, secretshape.NormalizeToken(key))
 }
 
 // isModelCatalog reports whether the child under key is a model catalog rather
@@ -327,7 +328,7 @@ func isProviderContainer(key string) bool {
 // wrapper, whose value holds a "providers" key. A catalog's descendants are
 // never provider entries.
 func isModelCatalog(key string, child any) bool {
-	if normalizeToken(key) != "models" {
+	if secretshape.NormalizeToken(key) != "models" {
 		return false
 	}
 	entry, ok := child.(map[string]any)
@@ -370,7 +371,7 @@ func endpointHosts(node map[string]any) []string {
 // case-insensitively and treats '_' and '-' as separators, so baseURL,
 // base_url, and BASE-URL all name the endpoint.
 func isEndpointKey(key string) bool {
-	normalized := normalizeToken(key)
+	normalized := secretshape.NormalizeToken(key)
 	return slices.Contains(endpointKeys, normalized)
 }
 
@@ -386,13 +387,6 @@ func endpointHost(raw string) string {
 		return ""
 	}
 	return parsed.Hostname()
-}
-
-// normalizeToken folds a provider name or a config key to its comparison form:
-// lowercase, with '_' and '-' dropped, so OPENAI_API_KEY matches openai and
-// baseURL matches base_url.
-func normalizeToken(token string) string {
-	return strings.NewReplacer("_", "", "-", "").Replace(strings.ToLower(strings.TrimSpace(token)))
 }
 
 // loginCredentialStore classifies a declared login store: the provider its
@@ -704,7 +698,7 @@ func envKeyDestinations(document map[string]any) map[string]envKeyBinding {
 			return
 		}
 		bindingsByName[envVar] = append(bindingsByName[envVar], envKeyBinding{
-			provider: normalizeToken(provider),
+			provider: secretshape.NormalizeToken(provider),
 			hosts:    hosts,
 		})
 	})
@@ -745,7 +739,7 @@ func documentEnvCredentials(
 	source string,
 	destinations map[string]envKeyBinding,
 ) []Credential {
-	env := stringKeyedEntries(document[envTableKey])
+	env := secretshape.StringKeyedEntries(document[secretshape.EnvTableKey])
 	var credentials []Credential
 	for _, key := range slices.Sorted(maps.Keys(env)) {
 		if !looksLikeSecretKey(key) {
@@ -763,7 +757,7 @@ func documentEnvCredentials(
 			EnvVar:   key,
 			Hosts:    destination.hosts,
 			Value:    value,
-			Path:     []string{envTableKey, key},
+			Path:     []string{secretshape.EnvTableKey, key},
 		})
 	}
 	return credentials
@@ -804,7 +798,7 @@ func configInlineCredentials(home string, manifest Manifest) []Credential {
 // each credential extends by its own key, options.<key>, or env.<key>.
 func entryCredentials(entry map[string]any, provider string, path []string, source string) []Credential {
 	hosts := entryEndpointHosts(entry)
-	normalizedProvider := normalizeToken(provider)
+	normalizedProvider := secretshape.NormalizeToken(provider)
 	credentials := inlineKeyCredentials(entry, provider, normalizedProvider, path, source, hosts)
 	if options, ok := entry["options"].(map[string]any); ok {
 		credentials = append(
@@ -854,7 +848,7 @@ func inlineKeyCredentials(
 ) []Credential {
 	var credentials []Credential
 	for _, key := range slices.Sorted(maps.Keys(node)) {
-		if !slices.Contains(inlineCredentialKeys, normalizeToken(key)) {
+		if !slices.Contains(inlineCredentialKeys, secretshape.NormalizeToken(key)) {
 			continue
 		}
 		if value, ok := inlineCredentialValue(node[key]); ok {
@@ -862,7 +856,7 @@ func inlineKeyCredentials(
 				Kind:     CredentialStatic,
 				Source:   source,
 				Provider: normalizedProvider,
-				EnvVar:   derivedEnvVarName(provider),
+				EnvVar:   DerivedEnvVarName(provider),
 				Hosts:    hosts,
 				Value:    value,
 				Path:     appendPathSegment(path, key),
@@ -878,16 +872,16 @@ func inlineKeyCredentials(
 // predicate returns only the classification.
 func inlineCredentialValue(raw any) (string, bool) {
 	value, ok := raw.(string)
-	if !ok || isReferenceValue(value) {
+	if !ok || secretshape.IsReferenceValue(value) {
 		return "", false
 	}
 	return value, true
 }
 
-// derivedEnvVarName returns the env-var name an inline credential is scoped by
+// DerivedEnvVarName returns the env-var name an inline credential is scoped by
 // when its entry names none: <PROVIDER>_API_KEY, uppercased with
 // non-alphanumerics folded to '_'.
-func derivedEnvVarName(provider string) string {
+func DerivedEnvVarName(provider string) string {
 	var name strings.Builder
 	for _, r := range strings.ToUpper(provider) {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
@@ -898,50 +892,6 @@ func derivedEnvVarName(provider string) string {
 	}
 	name.WriteString("_API_KEY")
 	return name.String()
-}
-
-// isReferenceValue reports whether a config value is a reference rather than a
-// literal secret to copy: a ${...} placeholder, a leading-! command reference
-// (oh-my-pi's "!op read ..."), or a bare environment-variable identifier (a
-// value the read-back cannot tell apart from a bound variable name). Only the
-// classification leaves this predicate; the value stays in memory.
-func isReferenceValue(value string) bool {
-	return isExplicitReference(value) || isEnvVarIdentifier(strings.TrimSpace(value))
-}
-
-// isExplicitReference reports whether a value is an explicit reference rather
-// than a literal: a ${...} placeholder, opencode's {env:...}/{file:...} form, or
-// a leading-! command reference. It does not treat a bare upper-case word as a
-// reference, so a caller for whom a bare word is a value (a nested table under
-// an env or header table) can use it directly.
-func isExplicitReference(value string) bool {
-	trimmed := strings.TrimSpace(value)
-	return strings.HasPrefix(trimmed, "${") ||
-		strings.HasPrefix(trimmed, "{env:") ||
-		strings.HasPrefix(trimmed, "{file:") ||
-		strings.HasPrefix(trimmed, "!")
-}
-
-// isEnvVarIdentifier reports whether value is a bare environment-variable name:
-// at least four characters of A-Z, 0-9, and '_', starting with a letter. A value
-// in that form is a variable name the read-back cannot confidently classify as a
-// literal secret.
-func isEnvVarIdentifier(value string) bool {
-	if len(value) < 4 {
-		return false
-	}
-	if c := value[0]; c < 'A' || c > 'Z' {
-		return false
-	}
-	for i := 1; i < len(value); i++ {
-		c := value[i]
-		switch {
-		case c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_':
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // credentialProviders maps a provider token in a secret's key name to the

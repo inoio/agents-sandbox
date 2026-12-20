@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learnapply"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -50,7 +51,7 @@ func TestExitPromptReviewAppliesPerFinding(t *testing.T) {
 
 	var acceptAll *bool
 	orig := applyFindings
-	applyFindings = func(_ []analyser.Finding, opts analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func(_ []analyser.Finding, opts learnapply.ApplyOptions) []learnapply.ApplyResult {
 		accepted := opts.AcceptAll
 		acceptAll = &accepted
 		return nil
@@ -75,7 +76,7 @@ func TestExitPromptSaveAllAppliesWithoutAsking(t *testing.T) {
 
 	var acceptAll *bool
 	orig := applyFindings
-	applyFindings = func(_ []analyser.Finding, opts analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func(_ []analyser.Finding, opts learnapply.ApplyOptions) []learnapply.ApplyResult {
 		accepted := opts.AcceptAll
 		acceptAll = &accepted
 		return nil
@@ -98,7 +99,7 @@ func TestExitPromptNotNowWritesNothing(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	applied := false
 	orig := applyFindings
-	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func([]analyser.Finding, learnapply.ApplyOptions) []learnapply.ApplyResult {
 		applied = true
 		return nil
 	}
@@ -358,7 +359,7 @@ func TestExitPromptInteractiveNotNowSummarizesObservation(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	applied := false
 	orig := applyFindings
-	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func([]analyser.Finding, learnapply.ApplyOptions) []learnapply.ApplyResult {
 		applied = true
 		return nil
 	}
@@ -557,7 +558,7 @@ func stubFinishAnalysis(t *testing.T) {
 	t.Helper()
 	stubReadBack(t)
 	orig := applyFindings
-	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult { return nil }
+	applyFindings = func([]analyser.Finding, learnapply.ApplyOptions) []learnapply.ApplyResult { return nil }
 	t.Cleanup(func() { applyFindings = orig })
 }
 
@@ -572,7 +573,7 @@ func TestFinishScopesASecretByTheSessionsAttribution(t *testing.T) {
 		}}}, nil
 	}
 	var applied []analyser.Finding
-	applyFindings = func(findings []analyser.Finding, _ analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func(findings []analyser.Finding, _ learnapply.ApplyOptions) []learnapply.ApplyResult {
 		applied = findings
 		return nil
 	}
@@ -606,7 +607,7 @@ func TestFinishScopesAHomeKeyByTheValueTheChannelResolved(t *testing.T) {
 		return readback.ReadBack{Exposed: []readback.ExposedKey{homeKey}}, nil
 	}
 	var applied []analyser.Finding
-	applyFindings = func(findings []analyser.Finding, _ analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func(findings []analyser.Finding, _ learnapply.ApplyOptions) []learnapply.ApplyResult {
 		applied = findings
 		return nil
 	}
@@ -657,9 +658,9 @@ func TestFinishSuccessSavesDeletesAndPrints(t *testing.T) {
 	seedHomeVolume(t, k, "vol-1")
 	stubLearnReadback(t, "/home/vol", readback.Manifest{})
 	stubFinishAnalysis(t)
-	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func([]analyser.Finding, learnapply.ApplyOptions) []learnapply.ApplyResult {
 		//exhaustruct:ignore // only the outcome matters
-		return []analyser.ApplyResult{{Outcome: analyser.OutcomeApplied}, {Outcome: analyser.OutcomeSkipped}}
+		return []learnapply.ApplyResult{{Outcome: learnapply.OutcomeApplied}, {Outcome: learnapply.OutcomeSkipped}}
 	}
 
 	savedPath := ""
@@ -714,9 +715,9 @@ func TestFinishKeepsTheSessionWhenAFindingFailed(t *testing.T) {
 	seedHomeVolume(t, k, "vol-1")
 	stubLearnReadback(t, "/home/vol", readback.Manifest{})
 	stubFinishAnalysis(t)
-	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func([]analyser.Finding, learnapply.ApplyOptions) []learnapply.ApplyResult {
 		//exhaustruct:ignore // only the failed outcome matters
-		return []analyser.ApplyResult{{Outcome: analyser.OutcomeFailed, Err: "lock failed"}}
+		return []learnapply.ApplyResult{{Outcome: learnapply.OutcomeFailed, Err: "lock failed"}}
 	}
 	savedPath := ""
 	origSave := saveArtefact
@@ -764,9 +765,9 @@ func TestFinishKeepsNoCaptureNoRecordPointsTo(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode"}
 	stubFinishAnalysis(t)
-	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func([]analyser.Finding, learnapply.ApplyOptions) []learnapply.ApplyResult {
 		//exhaustruct:ignore // only the failed outcome matters
-		return []analyser.ApplyResult{{Outcome: analyser.OutcomeFailed, Err: "lock failed"}}
+		return []learnapply.ApplyResult{{Outcome: learnapply.OutcomeFailed, Err: "lock failed"}}
 	}
 	savedPath := ""
 	origSave := saveArtefact
@@ -804,9 +805,9 @@ func TestFinishClearsAPassiveSessionWhenAFindingFailed(t *testing.T) {
 	seedHomeVolume(t, k, "vol-1")
 	stubLearnReadback(t, "/home/vol", readback.Manifest{})
 	stubFinishAnalysis(t)
-	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func([]analyser.Finding, learnapply.ApplyOptions) []learnapply.ApplyResult {
 		//exhaustruct:ignore // only the failed outcome matters
-		return []analyser.ApplyResult{{Outcome: analyser.OutcomeFailed, Err: "lock failed"}}
+		return []learnapply.ApplyResult{{Outcome: learnapply.OutcomeFailed, Err: "lock failed"}}
 	}
 	run := Passive(network.Policy{})
 	t.Cleanup(run.Close)
@@ -956,20 +957,20 @@ func TestChosenExitDiscardsTypeAheadBeforeAsking(t *testing.T) {
 func TestPrintSummaryWarnsWithAReportedFinding(t *testing.T) {
 	ui := &termiotest.Mock{}
 	//exhaustruct:ignore // only the outcome and the rendered text matter
-	reported := analyser.ApplyResult{
-		Outcome: analyser.OutcomeNotApplicable,
+	reported := learnapply.ApplyResult{
+		Outcome: learnapply.OutcomeNotApplicable,
 		Finding: analyser.Finding{
 			Evidence: analyser.Evidence{Summary: "An API key is stored in plain text."},
 			Writes:   []analyser.Write{{Text: "Declare it as an env secret."}, {Text: ""}},
 		},
 	}
 	//exhaustruct:ignore // only the outcome matters
-	applied := analyser.ApplyResult{
-		Outcome: analyser.OutcomeApplied,
+	applied := learnapply.ApplyResult{
+		Outcome: learnapply.OutcomeApplied,
 		Finding: analyser.Finding{Evidence: analyser.Evidence{Summary: "applied"}},
 	}
 
-	printSummary(ui, Summary{Results: []analyser.ApplyResult{applied, reported}})
+	printSummary(ui, Summary{Results: []learnapply.ApplyResult{applied, reported}})
 
 	if len(ui.InfoCalls) != 1 {
 		t.Fatalf("InfoCalls = %v, want the summary line only", ui.InfoCalls)
@@ -1048,22 +1049,22 @@ func TestPrintReportedNamesWhatAnAppliedOrSkippedFindingLeftOut(t *testing.T) {
 	finding := analyser.Finding{Evidence: analyser.Evidence{Summary: "lock egress"}}
 	ui := &termiotest.Mock{}
 
-	PrintReported(ui, []analyser.ApplyResult{
-		{Finding: finding, Outcome: analyser.OutcomeApplied, Note: "login.example is not added"},
-		{Finding: finding, Outcome: analyser.OutcomeSkipped, Note: "the policy cannot be read"},
-		{Finding: finding, Outcome: analyser.OutcomeSkipped, Note: "declined for this evidence"},
-		{Finding: finding, Outcome: analyser.OutcomeSkipped, Note: "no interactive terminal"},
-		{Finding: finding, Outcome: analyser.OutcomeSkipped, Note: "preview: the run makes no changes"},
-		{Finding: finding, Outcome: analyser.OutcomeApplied},
-		{Finding: finding, Outcome: analyser.OutcomeFailed, Err: "disk full"},
+	PrintReported(ui, []learnapply.ApplyResult{
+		{Finding: finding, Outcome: learnapply.OutcomeApplied, Note: "login.example is not added"},
+		{Finding: finding, Outcome: learnapply.OutcomeSkipped, Note: "the policy cannot be read"},
+		{Finding: finding, Outcome: learnapply.OutcomeSkipped, Note: "declined for this evidence"},
+		{Finding: finding, Outcome: learnapply.OutcomeSkipped, Note: "no interactive terminal"},
+		{Finding: finding, Outcome: learnapply.OutcomeSkipped, Note: "preview: the run makes no changes"},
+		{Finding: finding, Outcome: learnapply.OutcomeApplied},
+		{Finding: finding, Outcome: learnapply.OutcomeFailed, Err: "disk full"},
 		{
 			Finding: finding,
-			Outcome: analyser.OutcomeFailed,
+			Outcome: learnapply.OutcomeFailed,
 			Err:     "disk full",
 			Note:    "The login host login.example is not added.",
 		},
-		{Finding: finding, Outcome: analyser.OutcomeFailed, Err: "unreadable", Note: "unreadable"},
-		{Finding: finding, Outcome: analyser.OutcomeFailed, Note: "only a note"},
+		{Finding: finding, Outcome: learnapply.OutcomeFailed, Err: "unreadable", Note: "unreadable"},
+		{Finding: finding, Outcome: learnapply.OutcomeFailed, Note: "only a note"},
 	})
 
 	want := []string{

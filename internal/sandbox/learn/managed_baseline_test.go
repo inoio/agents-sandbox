@@ -17,14 +17,15 @@ import (
 	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
 // testBaseline is the baseline of a unit whose effect is content.
-func testBaseline(t *testing.T, content string) readback.EffectFingerprint {
+func testBaseline(t *testing.T, content string) transfer.EffectFingerprint {
 	t.Helper()
 	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), readback.MaxHashedBytes)
 	require.NoError(t, err)
-	fingerprint, err := readback.FingerprintEffect(opencode2WriteBack(t), document)
+	fingerprint, err := transfer.FingerprintEffect(opencode2WriteBack(t), document)
 	require.NoError(t, err)
 	return fingerprint
 }
@@ -48,7 +49,7 @@ func TestManagedBaselineRoundTripsAnEmptyEffect(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 
-	require.NoError(t, recordBaseline(k, readback.EffectFingerprint{}))
+	require.NoError(t, recordBaseline(k, transfer.EffectFingerprint{}))
 	got, err := ReadManagedBaseline(k)
 
 	require.NoError(t, err)
@@ -587,9 +588,9 @@ func TestRunRecordsNoBaselineForAConfigItCannotCompare(t *testing.T) {
 	require.ErrorIs(t, err, ErrManagedBaselineMissing)
 }
 
-func opencode2WriteBack(t *testing.T) readback.WriteBackPolicy {
+func opencode2WriteBack(t *testing.T) transfer.WriteBackPolicy {
 	t.Helper()
-	policy, ok := readback.WriteBackPolicyFor("opencode2")
+	policy, ok := transfer.WriteBackPolicyFor("opencode2")
 	require.True(t, ok)
 	return policy
 }
@@ -609,7 +610,7 @@ func TestManagedBaselineReportsWhatItCannotChange(t *testing.T) {
 	}{
 		"a lock it cannot take": {
 			block:  func(k state.Key) string { return filepath.Join(state.ProjectVMLockDir(k), managedBaselineLockName) },
-			change: func(k state.Key) error { return recordBaseline(k, readback.EffectFingerprint{}) },
+			change: func(k state.Key) error { return recordBaseline(k, transfer.EffectFingerprint{}) },
 			want:   "lock the managed config baseline",
 		},
 		"a state directory it cannot create": {
@@ -618,13 +619,13 @@ func TestManagedBaselineReportsWhatItCannotChange(t *testing.T) {
 				require.NoError(t, os.RemoveAll(state.KeyDir(k)))
 				require.NoError(t, os.MkdirAll(filepath.Dir(state.KeyDir(k)), 0o700))
 				require.NoError(t, os.WriteFile(state.KeyDir(k), nil, 0o600))
-				return recordBaseline(k, readback.EffectFingerprint{})
+				return recordBaseline(k, transfer.EffectFingerprint{})
 			},
 			want: "create the state directory",
 		},
 		"a baseline it cannot write": {
 			block:  managedBaselinePath,
-			change: func(k state.Key) error { return recordBaseline(k, readback.EffectFingerprint{}) },
+			change: func(k state.Key) error { return recordBaseline(k, transfer.EffectFingerprint{}) },
 			want:   "write the managed config baseline",
 		},
 		"a baseline it cannot remove": {
@@ -656,7 +657,7 @@ func TestManagedBaselineReportsWhatItCannotChange(t *testing.T) {
 // session's start does.
 // It binds the baseline to the key's provisioning generation, drawing one
 // when the key has none.
-func recordBaseline(k state.Key, fingerprint readback.EffectFingerprint) error {
+func recordBaseline(k state.Key, fingerprint transfer.EffectFingerprint) error {
 	return withManagedBaselineLock(k, func() error {
 		generation, err := provisioningGeneration(k)
 		if err == nil && generation == 0 {
@@ -680,14 +681,14 @@ func TestReadManagedBaselineReadsAVersionOneSidecar(t *testing.T) {
 	got, err := ReadManagedBaseline(k)
 
 	require.NoError(t, err)
-	require.Equal(t, readback.EffectFingerprint{"p": {Value: "v", Fixed: false}}, got)
+	require.Equal(t, transfer.EffectFingerprint{"p": {Value: "v", Fixed: false}}, got)
 }
 
 func TestRecordedBaselineIsOwnerOnly(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 
-	require.NoError(t, recordBaseline(k, readback.EffectFingerprint{}))
+	require.NoError(t, recordBaseline(k, transfer.EffectFingerprint{}))
 	_, err := GuardProvisioning(k, opencode2WriteBack(t), provisioning(`{}`, true))
 	require.ErrorIs(t, err, ErrManagedBaselineChanged)
 
@@ -738,7 +739,7 @@ func TestGuardProvisioningDrawsAFreshGeneration(t *testing.T) {
 func TestGuardProvisioningDropsAnEmptyBaselineItCannotCompare(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
-	require.NoError(t, recordBaseline(k, readback.EffectFingerprint{}))
+	require.NoError(t, recordBaseline(k, transfer.EffectFingerprint{}))
 
 	_, err := GuardProvisioning(k, opencode2WriteBack(t),
 		provisioning(`{"share":"manual","share":"auto"}`, true))

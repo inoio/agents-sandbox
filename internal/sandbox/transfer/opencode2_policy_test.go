@@ -1,0 +1,1185 @@
+package transfer
+
+import (
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+)
+
+const opencode2ConfigPath = ".config/opencode/opencode.jsonc"
+
+// opencode2Decide parses document and returns the policy's decision for the
+// node at keyPath.
+func opencode2Decide(t *testing.T, document string, declared map[string][]string, keyPath ...string) Decision {
+	t.Helper()
+	return opencode2DecideIn(t, TransferSeed, document, declared, keyPath...)
+}
+
+func opencode2DecideIn(
+	t *testing.T, direction Direction, document string, declared map[string][]string, keyPath ...string,
+) Decision {
+	t.Helper()
+	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), readback.MaxHashedBytes)
+	require.NoError(t, err)
+	node := lookupMember(parsed, keyPath...)
+	require.NotNil(t, node, "no node at %v", keyPath)
+	ctx := &PolicyContext{
+		Direction: direction, Document: parsed, DeclaredEnvVars: declared,
+		LiteralPlaceholders: literalPlaceholders(declared),
+	}
+	return opencode2TransferPolicy().Decides(keyPath, node, ctx)
+}
+
+// literalPlaceholders marks every declared name as carrying the launcher's
+// ${NAME} placeholder, as a seeded or learned declaration does.
+func literalPlaceholders(declared map[string][]string) map[string]bool {
+	literal := map[string]bool{}
+	for name := range declared {
+		literal[name] = true
+	}
+	return literal
+}
+
+// opencode2Value decides a top-level key holding the JSON value raw.
+func opencode2Value(t *testing.T, key, raw string) Decision {
+	t.Helper()
+	return opencode2Decide(t, `{"`+key+`":`+raw+`}`, nil, key)
+}
+
+// opencode2Seed transfers document through the opencode2 policy.
+func opencode2Seed(t *testing.T, document string, userPatterns ...string) TransferResult {
+	t.Helper()
+	return Transfer(TransferRequest{
+		Path:            opencode2ConfigPath,
+		Content:         []byte(document),
+		Policy:          opencode2TransferPolicy(),
+		Direction:       TransferSeed,
+		UserPatterns:    patterns(t, userPatterns...),
+		DeclaredEnvVars: map[string][]string{"OPENROUTER_API_KEY": {"openrouter.ai"}},
+	})
+}
+
+// everyTopLevelKey authorizes each top-level key of document and everything
+// below it through the user tier.
+func everyTopLevelKey(t *testing.T, document string) []string {
+	t.Helper()
+	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), readback.MaxHashedBytes)
+	require.NoError(t, err)
+	keys := make([]string, 0, len(parsed.Root.Members))
+	for _, member := range parsed.Root.Members {
+		keys = append(keys, member.Key+".**")
+	}
+	return keys
+}
+
+func requireAllowed(t *testing.T, decision Decision, msgAndArgs ...any) {
+	t.Helper()
+	require.Equal(t, Allow, decision.Disposition, msgAndArgs...)
+}
+
+func requireRefused(t *testing.T, want TransferReason, decision Decision, msgAndArgs ...any) {
+	t.Helper()
+	require.Equal(t, Decision{Disposition: Refuse, Reason: want}, decision, msgAndArgs...)
+}
+
+func TestOpencode2SchemaRow(t *testing.T) {
+	t.Parallel()
+
+	requireAllowed(t, opencode2Value(t, "$schema", `"https://opencode.ai/config.json"`))
+	requireAllowed(t, opencode2Value(t, "$schema", `"https://v2.opencode.ai/config.json"`))
+	requireRefused(t, ReasonValueOutsideDomain, opencode2Value(t, "$schema", `"https://example.com/config.json"`))
+}
+
+func TestOpencode2RendersAControlByteKeyAsAnUnnamedSegment(t *testing.T) {
+	t.Parallel()
+
+	result := opencode2Seed(t, `{"provider":{"bad\u001b]0;owned\u0007":{"options":{"apiKey":"${UNDECLARED}"}}},`+
+		`"bad\u001b]0;owned\u0007":1}`)
+
+	require.Equal(t, []string{"provider.<key 1>", "<key 2>"}, locations(result.Refusals))
+	rendered := Render(opencode2ConfigPath, "opencode2", TransferSeed, result.Refusals)
+	require.NotContains(t, rendered, "\x1b")
+	require.NotContains(t, rendered, "\x07")
+	require.NotContains(t, rendered, "owned")
+}
+
+func TestOpencode2BindsALiteralKeyWithoutABaseURLToTheSDKDefaultHost(t *testing.T) {
+	t.Parallel()
+	for provider, host := range map[string]string{
+		"anthropic": "api.anthropic.com",
+		"openai":    "api.openai.com",
+		"google":    "generativelanguage.googleapis.com",
+	} {
+		result := opencode2Seed(t, `{"provider":{"`+provider+`":{"options":{"apiKey":"sk-literal-key1"}}}}`)
+
+		require.Empty(t, result.Refusals, provider)
+		require.Len(t, result.Credentials, 1, provider)
+		require.Equal(t, []string{host}, result.Credentials[0].Hosts, provider)
+		require.NotContains(t, string(result.Content), "sk-literal-key1", provider)
+	}
+}
+
+func TestOpencode2ProviderIDGrammar(t *testing.T) {
+	t.Parallel()
+	for id, allowed := range map[string]bool{
+		"openrouter": true, "my.local-llm": true,
+		"302ai": false, "a_b": false, "A": false, "a" + strings.Repeat("b", 64): false,
+		"a" + strings.Repeat("b", 63): true,
+	} {
+		decision := opencode2Decide(t, `{"provider":{"`+id+`":{}}}`, nil, "provider", id)
+
+		if allowed {
+			requireAllowed(t, decision, id)
+		} else {
+			requireRefused(t, ReasonValueOutsideDomain, decision, id)
+		}
+	}
+
+	collision := opencode2Decide(t, `{"provider":{"a-b":{},"a.b":{}}}`, nil, "provider", "a-b")
+	requireRefused(t, ReasonCredentialConflict, collision)
+}
+
+func TestOpencode2NPMFollowsTheProvider(t *testing.T) {
+	t.Parallel()
+	npm := func(provider, value string) Decision {
+		return opencode2Decide(t, `{"provider":{"`+provider+`":{"npm":"`+value+`"}}}`, nil, "provider", provider, "npm")
+	}
+
+	requireAllowed(t, npm("openrouter", "@openrouter/ai-sdk-provider"))
+	requireAllowed(t, npm("my-local", openAICompatibleNPM))
+	requireRefused(t, ReasonValueOutsideDomain, npm("openrouter", "@ai-sdk/openai"))
+	requireRefused(t, ReasonValueOutsideDomain, npm("my-local", "@ai-sdk/openai"))
+	requireRefused(t, ReasonValueOutsideDomain, npm("my-local", "file:../../evil"))
+}
+
+func TestOpencode2BaseURLDomain(t *testing.T) {
+	t.Parallel()
+	baseURL := func(value string, keyed bool) Decision {
+		options := `"baseURL":"` + value + `"`
+		if keyed {
+			options += `,"apiKey":"${OPENROUTER_API_KEY}"`
+		}
+		return opencode2Decide(t, `{"provider":{"p":{"options":{`+options+`}}}}`, nil,
+			"provider", "p", "options", "baseURL")
+	}
+
+	for _, allowed := range []string{
+		"https://api.example.com", "https://api.example.com/", "https://api.example.com/v1",
+		"https://api.example.com/v1/", "https://openrouter.ai/api/v1",
+		"http://127.0.0.1:8080/v1", "http://localhost:11434/v1", "http://[::1]/v1",
+		"http://host.microsandbox.internal:4000/v1",
+	} {
+		requireAllowed(t, baseURL(allowed, true), allowed)
+	}
+	for _, refused := range []string{
+		"https://user:pw@api.example.com/v1", "https://api.example.com/v1?key=x", "https://api.example.com/v1#x",
+		"https://api.example.com/custom/path", "http://api.example.com/v1", "not a url", "ftp://api.example.com/v1",
+		"https:///v1",
+	} {
+		requireRefused(t, ReasonValueOutsideDomain, baseURL(refused, true), refused)
+	}
+	requireAllowed(t, baseURL("http://models.lan/v1", false), "a keyless provider may use http")
+	requireRefused(t, ReasonValueOutsideDomain, baseURL("http://models.lan/custom", false))
+	requireRefused(t, ReasonUnauthorizedReference, baseURL("{env:BASE}", false))
+}
+
+func TestOpencode2ResolvesANameAnotherUnitMemberDeclares(t *testing.T) {
+	t.Parallel()
+	member, err := configdecode.ParseTransfer(configdecode.FormatJSON,
+		[]byte(`{"provider":{"local":{"models":{"m1":{}}}}}`), readback.MaxHashedBytes)
+	require.NoError(t, err)
+	selecting := func(model string, unit ...*configdecode.TransferDocument) TransferResult {
+		return Transfer(TransferRequest{
+			Path: opencode2ConfigPath, Policy: opencode2TransferPolicy(), Direction: TransferSeed, UnitDocuments: unit,
+			Content: []byte(`{"model":"` + model + `","enabled_providers":["local"],"websearch":{"provider":"local"}}`),
+		})
+	}
+
+	require.Empty(t, selecting("local/m1", member).Refusals)
+	require.Equal(t, []string{"model"}, locations(selecting("local/m2", member).Refusals))
+	require.Len(t, selecting("local/m1").Refusals, 3, "without the member nothing declares the names")
+}
+
+func TestOpencode2ModelReferenceDomain(t *testing.T) {
+	t.Parallel()
+	const document = `{"provider":{"local":{"models":{"m1":{}}}},"model":%q}`
+	model := func(value string) Decision {
+		return opencode2Decide(t, strings.Replace(document, "%q", `"`+value+`"`, 1), nil, "model")
+	}
+
+	requireAllowed(t, model("local/m1"))
+	requireAllowed(t, model("openrouter/aion-labs/aion-2.0"), "split at the first slash")
+	requireAllowed(t, opencode2Decide(t, `{"small_model":"openai/gpt-4o"}`, nil, "small_model"))
+	requireRefused(t, ReasonValueOutsideDomain, model("local/m2"))
+	requireRefused(t, ReasonValueOutsideDomain, model("elsewhere/m1"))
+	requireRefused(t, ReasonValueOutsideDomain, model("m1"), "no provider")
+	requireRefused(t, ReasonValueOutsideDomain, model("Local/m1"), "provider outside the grammar")
+	requireRefused(t, ReasonUnauthorizedReference, model("{env:MODEL}"))
+
+	requireRefused(t, ReasonValueOutsideDomain,
+		opencode2Decide(t, `{"provider":{"a/b":{}}}`, nil, "provider", "a/b"))
+	requireAllowed(t, opencode2Decide(t, `{"enabled_providers":["openrouter","local"],"provider":{"local":{}}}`,
+		nil, "enabled_providers"))
+	result := opencode2Seed(t, `{"disabled_providers":["openrouter","nowhere"]}`)
+	require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasons(result.Refusals))
+}
+
+func TestOpencode2PermissionRules(t *testing.T) {
+	t.Parallel()
+	rule := func(action, resource, effect string) string {
+		return `{"action":"` + action + `","resource":"` + resource + `","effect":"` + effect + `"}`
+	}
+	v2 := func(rules ...string) TransferResult {
+		return opencode2Seed(t, `{"permissions":[`+strings.Join(rules, ",")+`]}`)
+	}
+
+	require.Empty(
+		t,
+		v2(rule("read", "*.env", "deny"), rule("shell", "git status *", "ask"), rule("*", "*", "allow")).Refusals,
+	)
+	for _, action := range []string{"mcp.use", "plugin.use", "integration.connect", "made_up", "bash"} {
+		require.Equal(
+			t,
+			[]TransferReason{ReasonValueOutsideDomain},
+			reasons(v2(rule(action, "*", "allow")).Refusals),
+			action,
+		)
+	}
+	require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasons(v2(rule("read", "*", "sometimes")).Refusals))
+	for _, resource := range []string{"{env:HOME}", "a}b", "$HOME/*", "line\nbreak"} {
+		require.NotEmpty(t, v2(rule("read", strings.ReplaceAll(resource, "\n", `\n`), "deny")).Refusals, resource)
+	}
+	require.Equal(t, []TransferReason{ReasonValueOutsideDomain},
+		reasons(v2(`{"action":"read","resource":"*","effect":"deny","extra":1}`).Refusals))
+	require.Equal(
+		t,
+		[]TransferReason{ReasonValueOutsideDomain},
+		reasons(v2(`{"action":"read","effect":"deny"}`).Refusals),
+	)
+
+	v1 := opencode2Seed(t, `{"permission":{"*":"allow","bash":{"git *":"allow","rm *":"deny"},`+
+		`"read":{"*":"allow","*.env":"deny","**/secrets/**":"deny"},"write":"ask","patch":"ask","task":"allow"}}`)
+	require.Empty(t, v1.Refusals)
+	content := string(v1.Content)
+	for _, pair := range [][2]string{{`"git *"`, `"rm *"`}, {`"write"`, `"patch"`}} {
+		first, second := strings.Index(content, pair[0]), strings.Index(content, pair[1])
+		require.NotEqual(t, -1, first, "%s is kept", pair[0])
+		require.NotEqual(t, -1, second, "%s is kept", pair[1])
+		require.Less(t, first, second, "v1 order is kept")
+	}
+	for _, refused := range []string{`{"todowrite":"allow"}`, `{"read":"maybe"}`, `{"read":{"${X}":"deny"}}`, `"allow"`} {
+		require.NotEmpty(t, opencode2Seed(t, `{"permission":`+refused+`}`).Refusals, refused)
+	}
+}
+
+func TestOpencode2FiniteDomains(t *testing.T) {
+	t.Parallel()
+	model := func(member, raw string) TransferResult {
+		return opencode2Seed(t, `{"provider":{"local":{"models":{"m":{`+member+`:`+raw+`}}}}}`)
+	}
+	for member, cases := range map[string]map[string]bool{
+		`"attachment"`:  {`true`: true, `"yes"`: false},
+		`"tool_call"`:   {`false`: true, `1`: false},
+		`"cost"`:        {`{"input":0,"output":1000,"cache_read":0.5}`: true, `{"input":1000.5}`: false, `{"input":-1}`: false},
+		`"limit"`:       {`{"context":100000000,"output":0}`: true, `{"context":100000001}`: false, `{"output":1.5}`: false},
+		`"modalities"`:  {`{"input":["text","image"],"output":["text"]}`: true, `{"input":["smell"]}`: false},
+		`"interleaved"`: {`true`: true, `{"field":"reasoning_details"}`: true, `false`: false, `{"field":"x"}`: false},
+		`"family"`:      {`"gpt"`: true, `"no-such-family"`: false},
+		`"name"`:        {`"Local model"`: true, `"` + strings.Repeat("n", 65) + `"`: false, `"tab\there"`: false},
+	} {
+		for raw, allowed := range cases {
+			require.Equal(t, allowed, len(model(member, raw).Refusals) == 0, "%s: %s", member, raw)
+		}
+	}
+	for key, cases := range map[string]map[string]bool{
+		"share":         {`"manual"`: true, `"auto"`: true, `"disabled"`: true, `"bogus"`: false},
+		"default_agent": {`"build"`: true, `"plan"`: true, `"no-such-agent"`: false, `"explore"`: false},
+		"shell":         {`"bash"`: true, `"/bin/zsh"`: true, `"/usr/bin/fish"`: true, `"/opt/whatever --token x"`: false, `"/usr/local/bin/bash"`: false},
+		"snapshot":      {`true`: true, `"yes"`: false},
+		"formatter":     {`false`: true, `{"x":{"command":["y"]}}`: false},
+		"lsp":           {`true`: true, `{}`: false},
+		"compaction":    {`{"auto":true,"prune":false,"reserved":123456}`: true, `{"buffer":"10%"}`: true, `{"buffer":"100%"}`: false, `{"reserved":1000001}`: false, `{"reserved":"0%"}`: false},
+		"websearch":     {`{"provider":"random"}`: true, `{"provider":false}`: true, `{"provider":"openrouter"}`: true, `{"provider":"bogus"}`: false, `{"provider":true}`: false},
+	} {
+		for raw, allowed := range cases {
+			result := opencode2Seed(t, `{"`+key+`":`+raw+`}`)
+			require.Equal(t, allowed, len(result.Refusals) == 0, "%s: %s → %v", key, raw, reasons(result.Refusals))
+		}
+	}
+}
+
+func TestOpencode2ExcludedPaths(t *testing.T) {
+	t.Parallel()
+	declared := map[string][]string{"OPENROUTER_API_KEY": {"openrouter.ai"}, "ELSEWHERE_KEY": {"api.example.com"}}
+	apiKey := func(raw string) Decision {
+		return opencode2Decide(t, `{"provider":{"openrouter":{"options":{"apiKey":`+raw+`}}}}`, declared,
+			"provider", "openrouter", "options", "apiKey")
+	}
+
+	require.Equal(t, StaticCredential, apiKey(`"sk-or-v1-abcdef"`).Disposition)
+	require.Equal(
+		t,
+		StaticCredential,
+		apiKey(`"deny"`).Disposition,
+		"an enum-looking key is a credential, never a domain value",
+	)
+	requireRefused(t, ReasonCredentialUnclassified, apiKey(`1234`))
+	requireRefused(t, ReasonCredentialUnclassified, apiKey(`true`))
+	require.Equal(t, AuthorizedReference, apiKey(`"${OPENROUTER_API_KEY}"`).Disposition)
+	require.Equal(t, AuthorizedReference, apiKey(`"{env:OPENROUTER_API_KEY}"`).Disposition)
+	requireRefused(t, ReasonDependencyMissing, apiKey(`"${UNDECLARED}"`))
+	requireRefused(t, ReasonCredentialConflict, apiKey(`"${ELSEWHERE_KEY}"`))
+	requireRefused(t, ReasonWriteBackChanged, opencode2DecideIn(t, TransferWriteBack,
+		`{"provider":{"openrouter":{"options":{"apiKey":"${ELSEWHERE_KEY}"}}}}`, declared,
+		"provider", "openrouter", "options", "apiKey"))
+	for _, form := range []string{`"{file:/etc/key}"`, `"prefix ${OPENROUTER_API_KEY}"`, `"${OPENROUTER_API_KEY"`} {
+		requireRefused(t, ReasonUnauthorizedReference, apiKey(form), form)
+	}
+	requireAllowed(t, apiKey(`""`), "an empty key holds no credential")
+	lmstudio := opencode2Decide(t, `{"provider":{"lmstudio":{"options":{"apiKey":"k"}}}}`, nil,
+		"provider", "lmstudio", "options", "apiKey")
+	require.Equal(t, []string{"127.0.0.1"}, lmstudio.Binding.Hosts, "the catalogue host loses its port")
+	requireRefused(t, ReasonCredentialUnclassified,
+		opencode2Decide(t, `{"provider":{"azure":{"options":{"apiKey":"sk-x"}}}}`, nil,
+			"provider", "azure", "options", "apiKey"), "no endpoint host: never an any-host scope")
+	for provider, host := range map[string]string{
+		"anthropic": "api.anthropic.com", "openai": "api.openai.com", "google": "generativelanguage.googleapis.com",
+	} {
+		decision := opencode2Decide(t, `{"provider":{"`+provider+`":{"options":{"apiKey":"k"}}}}`, nil,
+			"provider", provider, "options", "apiKey")
+		require.Equal(t, StaticCredential, decision.Disposition, provider)
+		require.Equal(t, []string{host}, decision.Binding.Hosts, "the reviewed SDK default host for %s", provider)
+	}
+	proxied := opencode2Decide(t,
+		`{"provider":{"anthropic":{"options":{"baseURL":"https://proxy.example/v1","apiKey":"k"}}}}`, nil,
+		"provider", "anthropic", "options", "apiKey")
+	require.Equal(t, []string{"proxy.example"}, proxied.Binding.Hosts, "a baseURL wins over the SDK default")
+	require.Equal(t, StaticCredential, opencode2Decide(t,
+		`{"provider":{"openai":{"options":{"baseURL":"https://api.openai.com/v1","apiKey":"sk-x"}}}}`, nil,
+		"provider", "openai", "options", "apiKey").Disposition)
+
+	for _, document := range []string{
+		`{"mcp":{"srv":{"headers":{"X":"y"}}}}`,
+		`{"mcp":{"srv":{"oauth":{"clientSecret":"y"}}}}`,
+		`{"mcp":{"srv":{"environment":{"A":"b"}}}}`,
+		`{"provider":{"p":{"options":{"headers":{"A":"b"}}}}}`,
+		`{"provider":{"p":{"options":{"secretToken":"b"}}}}`,
+		`{"provider":{"p":{"models":{"m":{"headers":{"A":"b"}}}}}}`,
+		`{"provider":{"p":{"models":{"m":{"options":{"apiKey":"b"}}}}}}`,
+		// An empty table passes the shape rules, so only the path refuses it.
+		`{"mcp":{"srv":{"headers":{}}}}`,
+		`{"mcp":{"srv":{"oauth":{}}}}`,
+		`{"provider":{"p":{"options":{"headers":{}}}}}`,
+		`{"provider":{"p":{"models":{"m":{"headers":{}}}}}}`,
+	} {
+		result := opencode2Seed(t, document, everyTopLevelKey(t, document)...)
+		require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals), document)
+	}
+}
+
+func TestOpencode2UnreviewedPaths(t *testing.T) {
+	t.Parallel()
+	for _, document := range []string{
+		`{"provider":{"p":{"options":{"timeout":30000}}}}`,
+		`{"provider":{"p":{"models":{"m":{"options":{"reasoningEffort":"high"}}}}}}`,
+		`{"provider":{"p":{"settings":{}}}}`,
+		`{"plugins":["opencode-plugin@1.2.3"]}`,
+		`{"mcp":{"local":{"type":"local","command":["npx","server"]}}}`,
+		`{"mcp":{"remote":{"type":"remote","url":"https://mcp.example.com/mcp"}}}`,
+		`{"mcp":{"oauth":{"type":"local"}}}`,
+		`{"agent":{"reviewer":{"prompt":"x"}}}`,
+		`{"command":{"test":{"template":"x"}}}`,
+		`{"instructions":["AGENTS.md"]}`,
+		`{"unknown_top_level":1}`,
+	} {
+		refused := opencode2Seed(t, document)
+		require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(refused.Refusals), document)
+
+		authorized := opencode2Seed(t, document, everyTopLevelKey(t, document)...)
+		require.Empty(t, authorized.Refusals, document)
+	}
+	for _, selector := range []string{`"file:///tmp/x.js"`, `"git+https://x/y"`, `"./local"`, `"pkg@^1.0.0"`, `{"package":"x"}`} {
+		result := opencode2Seed(t, `{"plugins":[`+selector+`]}`, "plugins.**")
+		require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasons(result.Refusals), selector)
+	}
+	require.Equal(t, []TransferReason{ReasonValueOutsideDomain},
+		reasons(opencode2Seed(t, `{"mcp":{"Bad Name":{}}}`, "mcp.**").Refusals))
+}
+
+func TestOpencode2FileSet(t *testing.T) {
+	t.Parallel()
+	policy := opencode2TransferPolicy()
+
+	require.True(t, policy.FileSupported(".config/opencode/opencode.json"))
+	require.True(t, policy.FileSupported(".config/opencode/opencode.jsonc"))
+	for _, name := range []string{"config.json", "opencode-model.json", "opencode.json5", "opencode.yaml"} {
+		require.False(t, policy.FileSupported(".config/opencode/"+name), name)
+		result := Transfer(TransferRequest{
+			Path:      ".config/opencode/" + name,
+			Content:   []byte(`{}`),
+			Policy:    opencode2TransferPolicy(),
+			Direction: TransferSeed,
+		})
+		require.Equal(t, []TransferReason{ReasonUnsupportedFile}, reasons(result.Refusals), name)
+	}
+	require.Equal(t, "v2.2.5", policy.HarnessVersion())
+	require.Equal(t, "opencode2", policy.Name())
+}
+
+func TestOpencode2V1V2PairsAreAmbiguous(t *testing.T) {
+	t.Parallel()
+	for _, document := range []string{
+		`{"permission":{"read":"allow"},"permissions":[]}`,
+		`{"plugin":[],"plugins":[]}`,
+		`{"snapshot":true,"snapshots":true}`,
+		`{"compaction":{"reserved":1,"buffer":2}}`,
+	} {
+		result := opencode2Seed(t, document, everyTopLevelKey(t, document)...)
+
+		require.Equal(t, []TransferReason{ReasonAmbiguousDocument, ReasonAmbiguousDocument},
+			reasons(result.Refusals), document)
+	}
+
+	for v1, v2 := range map[string]string{
+		"permission.read": "permissions.read", "plugin": "plugins", "snapshots": "snapshots",
+		"compaction.reserved": "compaction.buffer",
+	} {
+		got, ok := opencode2Spelling(strings.Split(v1, "."))
+		require.True(t, ok, v1)
+		require.Equal(t, strings.Split(v2, "."), got)
+	}
+	_, ok := opencode2Spelling([]string{"share"})
+	require.False(t, ok)
+	require.Len(t, opencode2TransferPolicy().SpellingPairs(), 4)
+	require.True(t, opencode2TransferPolicy().UnitMember(".config/opencode/config.json"))
+	require.False(t, opencode2TransferPolicy().UnitMember(".config/opencode/opencode-model.json"))
+}
+
+func TestOpencode2ShapeRulesAddRefusals(t *testing.T) {
+	t.Parallel()
+	for _, document := range []string{
+		`{"provider":{"p":{"name":"sk-live-abcdefghijklmnopqrstuvwxyz0123"}}}`,
+		`{"permissions":[{"action":"shell","resource":"curl -H 'Authorization: Bearer sk-live-abcdefghijklmnopqrstuvwx' *","effect":"allow"}]}`,
+		`{"provider":{"p":{"options":{"baseURL":"https://sk-live-abcdefghijklmnopqrstuvwxyz0123.example.com/v1"}}}}`,
+		`{"permission":{"shell":{"curl -H 'Authorization: Bearer sk-live-abcdefghijklmnopqrstuvwx' *":"allow"}}}`,
+	} {
+		result := opencode2Seed(t, document)
+
+		require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals), document)
+	}
+}
+
+func TestOpencode2G4AndConsentRows(t *testing.T) {
+	t.Parallel()
+	policy := opencode2TransferPolicy()
+	for path, want := range map[string]CompareMode{
+		"permission":                       CompareOrderedGroup,
+		"permissions":                      CompareOrderedGroup,
+		"agent.reviewer.permission":        CompareOrderedGroup,
+		"agent.reviewer.permissions":       CompareOrderedGroup,
+		"provider.p.npm":                   CompareExact,
+		"provider.p.options.baseURL":       CompareExact,
+		"provider.p.options.apiKey":        CompareExact,
+		"plugin":                           CompareExact,
+		"plugins":                          CompareExact,
+		"shell":                            CompareExact,
+		"mcp":                              CompareExact,
+		"mcp.srv.url":                      CompareExact,
+		"share":                            CompareExact,
+		"default_agent":                    CompareExact,
+		"formatter":                        CompareExact,
+		"lsp":                              CompareExact,
+		"model":                            CompareNone,
+		"provider.p.name":                  CompareNone,
+		"provider.p.models.m.limit.output": CompareNone,
+		"agent.reviewer.prompt":            CompareNone,
+	} {
+		require.Equal(t, want, policy.Compare(strings.Split(path, ".")), path)
+	}
+
+	const document = `{"provider":{"local":{"options":{"baseURL":"https://models.example.com/v1","apiKey":"sk"}}},` +
+		`"model":"openrouter/aion-labs/aion-2.0","small_model":"local/m","websearch":{"provider":"openrouter"}}`
+	consent := func(keyPath ...string) (Consent, bool) {
+		parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), readback.MaxHashedBytes)
+		require.NoError(t, err)
+		ctx := &PolicyContext{Direction: TransferWriteBack, Document: parsed, DeclaredEnvVars: nil}
+		return opencode2WriteBackPolicy(t).Consent(keyPath, lookupMember(parsed, keyPath...), ctx)
+	}
+	for keyPath, want := range map[string]Consent{
+		"provider.local":                {Kind: ConsentProvider, Provider: "local", Host: "models.example.com"},
+		"provider.local.options.apiKey": {Kind: ConsentAPIKey, Provider: "local", Host: "models.example.com"},
+		"model":                         {Kind: ConsentProvider, Provider: "openrouter", Host: "openrouter.ai"},
+		"small_model":                   {Kind: ConsentProvider, Provider: "local", Host: "models.example.com"},
+		"websearch.provider":            {Kind: ConsentProvider, Provider: "openrouter", Host: "openrouter.ai"},
+	} {
+		got, ok := consent(strings.Split(keyPath, ".")...)
+		require.True(t, ok, keyPath)
+		require.Equal(t, want, got, keyPath)
+	}
+	_, ok := consent("provider", "local", "options", "baseURL")
+	require.False(t, ok)
+
+	for _, raw := range []string{`false`, `"random"`} {
+		parsed, err := configdecode.ParseTransfer(
+			configdecode.FormatJSON,
+			[]byte(`{"websearch":{"provider":`+raw+`}}`),
+			readback.MaxHashedBytes,
+		)
+		require.NoError(t, err)
+		_, ok := opencode2WriteBackPolicy(
+			t,
+		).Consent([]string{"websearch", "provider"}, lookupMember(parsed, "websearch", "provider"),
+			&PolicyContext{Direction: TransferWriteBack, Document: parsed, DeclaredEnvVars: nil})
+		require.False(t, ok, raw)
+	}
+}
+
+func TestOpencode2ListRowsAdmitOnlyAFlatArrayOfReviewedItems(t *testing.T) {
+	t.Parallel()
+	model := func(input string) string {
+		return `{"provider":{"p":{"models":{"m":{"modalities":{"input":` + input + `}}}}}}`
+	}
+	for document, want := range map[string][]TransferReason{
+		model(`["text","image"]`):                    {},
+		model(`[["text"]]`):                          {ReasonValueOutsideDomain},
+		model(`["smell"]`):                           {ReasonValueOutsideDomain},
+		`{"disabled_providers":["openrouter"]}`:      {},
+		`{"disabled_providers":"openrouter"}`:        {ReasonValueOutsideDomain},
+		`{"disabled_providers":[["openrouter"]]}`:    {ReasonValueOutsideDomain},
+		`{"enabled_providers":["no-such-provider"]}`: {ReasonValueOutsideDomain},
+	} {
+		require.Equal(t, want, reasons(opencode2Seed(t, document).Refusals), document)
+	}
+	for document, want := range map[string][]TransferReason{
+		`{"plugin":["@scope/pkg","a@1.0.0"]}`: {},
+		`{"plugin":"@scope/pkg"}`:             {ReasonValueOutsideDomain},
+		`{"plugin":[["@scope/pkg"]]}`:         {ReasonValueOutsideDomain},
+		`{"plugin":["a@^1"]}`:                 {ReasonValueOutsideDomain},
+		`{"plugin":["a@1.2.3-rc.1"]}`:         {},
+		`{"plugin":["a@1.2.3-.."]}`:           {ReasonValueOutsideDomain},
+		`{"plugin":["a@01.2.3"]}`:             {ReasonValueOutsideDomain},
+		`{"plugin":["a@1.2.3-01"]}`:           {ReasonValueOutsideDomain},
+	} {
+		require.Equal(t, want, reasons(opencode2Seed(t, document, "plugin.**").Refusals), document)
+	}
+}
+
+func TestOpencode2BaseURLTreatsAnEmptyAPIKeyAsKeyless(t *testing.T) {
+	t.Parallel()
+
+	requireAllowed(t, opencode2Decide(t,
+		`{"provider":{"p":{"options":{"baseURL":"http://models.lan/v1","apiKey":""}}}}`, nil,
+		"provider", "p", "options", "baseURL"))
+}
+
+func TestOpencode2ProviderIDCollisionsScaleWithTheDocument(t *testing.T) {
+	t.Parallel()
+	var providers strings.Builder
+	for index := range 20000 {
+		if index > 0 {
+			providers.WriteString(",")
+		}
+		providers.WriteString(`"p` + strconv.Itoa(index) + `":{}`)
+	}
+	document := `{"provider":{` + providers.String() + `}}`
+
+	start := time.Now()
+	result := opencode2Seed(t, document)
+	require.Empty(t, result.Refusals)
+	require.Less(t, time.Since(start), 5*time.Second)
+}
+
+func TestOpencode2StaticSegmentNamesOnlyRowSpelledKeys(t *testing.T) {
+	t.Parallel()
+	policy := opencode2TransferPolicy()
+	named := []string{
+		"$schema", "provider", "model", "small_model", "enabled_providers", "disabled_providers", "websearch",
+		"permission", "permissions", "shell", "share", "default_agent", "compaction", "snapshot", "snapshots",
+		"formatter", "lsp", "mcp", "plugin", "plugins", "agent", "command", "instructions",
+		"provider.p.npm", "provider.p.name", "provider.p.options", "provider.p.models",
+		"provider.p.options.baseURL", "provider.p.options.apiKey", "provider.p.options.setCacheKey",
+		"provider.p.options.headers",
+		"provider.p.models.m.name", "provider.p.models.m.attachment", "provider.p.models.m.reasoning",
+		"provider.p.models.m.tool_call", "provider.p.models.m.cost", "provider.p.models.m.limit",
+		"provider.p.models.m.modalities", "provider.p.models.m.family", "provider.p.models.m.interleaved",
+		"provider.p.models.m.headers", "provider.p.models.m.options",
+		"provider.p.models.m.cost.input", "provider.p.models.m.cost.output", "provider.p.models.m.cost.cache_read",
+		"provider.p.models.m.cost.cache_write", "provider.p.models.m.cost.input_audio",
+		"provider.p.models.m.cost.output_audio", "provider.p.models.m.cost.reasoning",
+		"provider.p.models.m.limit.context", "provider.p.models.m.limit.output", "provider.p.models.m.limit.input",
+		"provider.p.models.m.modalities.input", "provider.p.models.m.modalities.output",
+		"provider.p.models.m.interleaved.field",
+		"mcp.s.type", "mcp.s.url", "mcp.s.enabled", "mcp.s.timeout", "mcp.s.headers", "mcp.s.oauth",
+		"mcp.s.environment", "mcp.s.command",
+		"permissions.action", "permissions.resource", "permissions.effect",
+		"permission.bash", "permission.edit", "permission.read",
+		"websearch.provider",
+		"compaction.auto", "compaction.prune", "compaction.reserved", "compaction.buffer",
+	}
+	unnamed := []string{
+		"theme", "provider.p", "provider.p.unknown", "provider.p.options.organization", "provider.p.options.baseURL.x",
+		"provider.p.models.m", "provider.p.models.m.unknown", "provider.p.models.m.cost.unknown",
+		"provider.p.models.m.limit.unknown", "provider.p.models.m.modalities.unknown",
+		"provider.p.models.m.interleaved.unknown", "provider.p.models.m.options.x",
+		"provider.p.models.m.cost.input.x",
+		"provider.p.x.baseURL", "provider.p.options.m.name", "provider.p.x.m.cost.input",
+		"provider.p.models.m.limit.input_audio", "provider.p.models.m.cost.field",
+		"provider.p.models.m.modalities.field", "provider.p.models.m.interleaved.input",
+		"mcp.s", "mcp.s.unknown", "mcp.s.headers.Authorization", "mcp.type",
+		"permissions.unknown", "permissions.action.x", "permissions.x.action", "permission.x.bash",
+		"websearch.x.provider", "compaction.x.auto", "permission.unknown", "permission.bash.git *",
+		"websearch.unknown", "websearch.provider.x",
+		"compaction.unknown", "compaction.auto.x",
+		"shell.unknown", "agent.build", "command.deploy",
+	}
+	for _, path := range named {
+		require.True(t, policy.StaticSegment(strings.Split(path, ".")), path)
+	}
+	for _, path := range unnamed {
+		require.False(t, policy.StaticSegment(strings.Split(path, ".")), path)
+	}
+}
+
+func refusedAs(reason TransferReason) Decision {
+	return Decision{Disposition: Refuse, Reason: reason, Binding: nil}
+}
+
+func requireRows(t *testing.T, rows []opencode2Row) {
+	t.Helper()
+	for _, row := range rows {
+		got := opencode2Decide(t, row.document, nil, strings.Split(row.path, ".")...)
+		require.Equal(t, row.want, got, "%s in %s", row.path, row.document)
+	}
+}
+
+func TestOpencode2ProviderRowsRefuseAValueOfTheWrongShape(t *testing.T) {
+	t.Parallel()
+	model := func(member string) string {
+		return `{"provider":{"p":{"models":{"m":{` + member + `}}}}}`
+	}
+	requireRows(t, []opencode2Row{
+		{`{"provider":"x"}`, "provider", outside},
+		{`{"provider":{"p":"x"}}`, "provider.p", outside},
+		{`{"provider":{"p":{"npm":{"x":"y"}}}}`, "provider.p.npm.x", unreviewedAt},
+		{`{"provider":{"p":{"name":{"x":"y"}}}}`, "provider.p.name.x", unreviewedAt},
+		{`{"provider":{"p":{"name":5}}}`, "provider.p.name", outside},
+		{`{"provider":{"p":{"name":"` + strings.Repeat("n", 64) + `"}}}`, "provider.p.name", allowed},
+		{`{"provider":{"p":{"name":"` + strings.Repeat("n", 65) + `"}}}`, "provider.p.name", outside},
+		{`{"provider":{"p":{"options":"x"}}}`, "provider.p.options", outside},
+		{`{"provider":{"p":{"options":{"baseURL":{"x":"y"}}}}}`, "provider.p.options.baseURL.x", unreviewedAt},
+		{`{"provider":{"p":{"options":{"setCacheKey":"x"}}}}`, "provider.p.options.setCacheKey", outside},
+		{`{"provider":{"p":{"options":{"maxTokens":5}}}}`, "provider.p.options.maxTokens", unreviewedAt},
+		{`{"provider":{"p":{"models":"x"}}}`, "provider.p.models", outside},
+		{`{"provider":{"p":{"models":{"Bad Model":{}}}}}`, "provider.p.models.Bad Model", outside},
+		{model(`"x":1`), "provider.p.models.m.x", unreviewedAt},
+		{`{"provider":{"p":{"models":{"m":"x"}}}}`, "provider.p.models.m", outside},
+		{model(`"options":{"apiKey":"k"}`), "provider.p.models.m.options.apiKey", refusedAs(ReasonExcludedPath)},
+		{model(`"options":{"temperature":1}`), "provider.p.models.m.options.temperature", unreviewedAt},
+		{model(`"options":"x"`), "provider.p.models.m.options", outside},
+		{model(`"cost":"x"`), "provider.p.models.m.cost", outside},
+		{model(`"limit":"x"`), "provider.p.models.m.limit", outside},
+		{model(`"modalities":"x"`), "provider.p.models.m.modalities", outside},
+		{model(`"interleaved":false`), "provider.p.models.m.interleaved", outside},
+		{model(`"interleaved":true`), "provider.p.models.m.interleaved", allowed},
+		{model(`"interleaved":{}`), "provider.p.models.m.interleaved", outside},
+		{model(`"interleaved":{"other":"x"}`), "provider.p.models.m.interleaved", outside},
+		{model(`"cost":{"unknown":1}`), "provider.p.models.m.cost.unknown", unreviewedAt},
+		{model(`"cost":{"input":-0.5}`), "provider.p.models.m.cost.input", outside},
+		{model(`"cost":{"input":"1"}`), "provider.p.models.m.cost.input", outside},
+		{model(`"limit":{"unknown":1}`), "provider.p.models.m.limit.unknown", unreviewedAt},
+		{model(`"limit":{"context":-1}`), "provider.p.models.m.limit.context", outside},
+		{model(`"limit":{"context":0}`), "provider.p.models.m.limit.context", allowed},
+		{model(`"modalities":{"unknown":[]}`), "provider.p.models.m.modalities.unknown", unreviewedAt},
+		{model(`"modalities":{"field":"x"}`), "provider.p.models.m.modalities.field", unreviewedAt},
+		{model(`"modalities":{"input":[]}`), "provider.p.models.m.modalities.input", allowed},
+		{model(`"modalities":{"input":"text"}`), "provider.p.models.m.modalities.input", outside},
+		{model(`"modalities":{"input":"smell"}`), "provider.p.models.m.modalities.input", outside},
+		{model(`"interleaved":{"input":"x"}`), "provider.p.models.m.interleaved.input", unreviewedAt},
+		{model(`"interleaved":{"other":"x"}`), "provider.p.models.m.interleaved.other", unreviewedAt},
+	})
+}
+
+func TestOpencode2NPMRowFallsBackToTheOpenAICompatiblePackage(t *testing.T) {
+	t.Parallel()
+
+	requireRows(t, []opencode2Row{
+		{`{"provider":{"my-proxy":{"npm":"@ai-sdk/openai-compatible"}}}`, "provider.my-proxy.npm", allowed},
+		{`{"provider":{"my-proxy":{"npm":"@ai-sdk/anthropic"}}}`, "provider.my-proxy.npm", outside},
+		{`{"provider":{"anthropic":{"npm":"@ai-sdk/anthropic"}}}`, "provider.anthropic.npm", allowed},
+		{`{"provider":{"anthropic":{"npm":"@ai-sdk/openai-compatible"}}}`, "provider.anthropic.npm", outside},
+	})
+}
+
+func TestOpencode2BaseURLRowRefusesAnUnsafeEndpoint(t *testing.T) {
+	t.Parallel()
+	baseURL := func(value string, apiKey bool) string {
+		key := ""
+		if apiKey {
+			key = `,"apiKey":"k"`
+		}
+		return `{"provider":{"p":{"options":{"baseURL":"` + value + `"` + key + `}}}}`
+	}
+	const path = "provider.p.options.baseURL"
+	requireRows(t, []opencode2Row{
+		{baseURL("https://h.example/%zz", false), path, outside},
+		{baseURL("https://h.example/v1?", false), path, outside},
+		{baseURL("https://h.example/v1#", false), path, outside},
+		{baseURL("https://h.example/v1#top", false), path, outside},
+		{baseURL("http://10.0.0.1/v1", true), path, outside},
+		{baseURL("http://10.0.0.1/v1", false), path, allowed},
+		{baseURL("http://127.0.0.1/v1", true), path, allowed},
+		{baseURL("http://[::1]/v1", true), path, allowed},
+	})
+}
+
+func TestOpencode2APIKeyRowAuthorizesOnlyAnEnvReference(t *testing.T) {
+	t.Parallel()
+	declared := map[string][]string{"FOO": {"h.example"}, "A_1": {"h.example"}}
+	apiKey := func(value string) Decision {
+		return opencode2Decide(
+			t,
+			`{"provider":{"p":{"options":{"baseURL":"https://h.example/v1","apiKey":"`+value+`"}}}}`,
+			declared,
+			"provider",
+			"p",
+			"options",
+			"apiKey",
+		)
+	}
+
+	require.Equal(t, AuthorizedReference, apiKey("${A_1}").Disposition)
+	require.Equal(t, AuthorizedReference, apiKey("{env:FOO}").Disposition)
+	for _, value := range []string{"{file:FOO}", "${}", "${1FOO}", "${F-O}", "${FÖO}", "${F OO}"} {
+		requireRefused(t, ReasonUnauthorizedReference, apiKey(value), value)
+	}
+	unparsable := opencode2Decide(t, `{"provider":{"p":{"options":{"baseURL":"file:///x","apiKey":"k"}}}}`, nil,
+		"provider", "p", "options", "apiKey")
+	requireRefused(t, ReasonCredentialUnclassified, unparsable, "a baseURL without a host scopes nothing")
+}
+
+func TestOpencode2ModelRowsRefuseAMalformedReference(t *testing.T) {
+	t.Parallel()
+
+	requireRows(t, []opencode2Row{
+		{`{"model":{"x":"anthropic/claude-fable-5"}}`, "model.x", outside},
+		{`{"model":"anthropic/claude-fable-5"}`, "model", allowed},
+		{`{"provider":{"Bad_P":{"models":{"m":{}}}},"model":"Bad_P/m"}`, "model", outside},
+		{`{"provider":{"p":{"models":{"Bad Model":{}}}},"model":"p/Bad Model"}`, "model", outside},
+		{`{"model":"nosl"}`, "model", outside},
+		{`{"model":"Bad_Provider/m"}`, "model", outside},
+		{`{"model":"anthropic/"}`, "model", outside},
+		{`{"model":"anthropic/Bad Model"}`, "model", outside},
+		{`{"enabled_providers":{"x":1}}`, "enabled_providers.x", unreviewedAt},
+		{`{"websearch":"x"}`, "websearch", outside},
+		{`{"websearch":{"other":1}}`, "websearch.other", unreviewedAt},
+		{`{"websearch":{"provider":"false"}}`, "websearch.provider", outside},
+		{`{"websearch":{"provider":false}}`, "websearch.provider", allowed},
+		{`{"provider":{"Bad":{}},"websearch":{"provider":"Bad"}}`, "websearch.provider", outside},
+	})
+}
+
+func TestOpencode2PermissionRowsBoundTheResource(t *testing.T) {
+	t.Parallel()
+	// A v2 rule's members are decided under "permissions.<member>"; the
+	// lookup needs an object at that path to hand the node over.
+	resource := func(value string) string { return `{"permissions":{"resource":` + value + `}}` }
+
+	requireRows(t, []opencode2Row{
+		{`{"permission":{"bash":{"rm {x}":"deny"}}}`, "permission.bash.rm {x}", outside},
+		{`{"permission":{"bash":{"git *":"maybe"}}}`, "permission.bash.git *", outside},
+		{`{"permission":{"bash":{"git *":"deny"}}}`, "permission.bash.git *", allowed},
+		{resource(`5`), "permissions.resource", outside},
+		{resource(`""`), "permissions.resource", outside},
+		{resource(`"é"`), "permissions.resource", outside},
+		{resource(`"~"`), "permissions.resource", allowed},
+		{resource(`"` + strings.Repeat("r", 256) + `"`), "permissions.resource", allowed},
+		{resource(`"` + strings.Repeat("r", 257) + `"`), "permissions.resource", outside},
+	})
+}
+
+func TestOpencode2ToolRowsRefuseAValueOfTheWrongShape(t *testing.T) {
+	t.Parallel()
+
+	requireRows(t, []opencode2Row{
+		{`{"shell":"/bin//usr/bin/bash"}`, "shell", outside},
+		{`{"shell":"/usr/bin/zsh"}`, "shell", allowed},
+		{`{"compaction":"x"}`, "compaction", outside},
+		{`{"compaction":{"auto":"x"}}`, "compaction.auto", outside},
+		{`{"compaction":{"buffer":0}}`, "compaction.buffer", allowed},
+		{`{"compaction":{"buffer":-1}}`, "compaction.buffer", outside},
+		{`{"compaction":{"buffer":1000000}}`, "compaction.buffer", allowed},
+		{`{"compaction":{"buffer":1000001}}`, "compaction.buffer", outside},
+		{`{"compaction":{"buffer":"1%"}}`, "compaction.buffer", allowed},
+		{`{"compaction":{"buffer":"01%"}}`, "compaction.buffer", outside},
+		{`{"compaction":{"buffer":"+1%"}}`, "compaction.buffer", outside},
+		{`{"compaction":{"buffer":"1.5%"}}`, "compaction.buffer", outside},
+		{`{"mcp":"x"}`, "mcp", outside},
+		{`{"mcp":{"` + strings.Repeat("s", 64) + `":{}}}`, "mcp." + strings.Repeat("s", 64), unreviewedAt},
+		{`{"mcp":{"` + strings.Repeat("s", 65) + `":{}}}`, "mcp." + strings.Repeat("s", 65), outside},
+		{`{"mcp":{"s":{"type":"local"}}}`, "mcp.s.type", unreviewedAt},
+		{`{"mcp":{"s":{"timeout":0}}}`, "mcp.s.timeout", outside},
+		{`{"mcp":{"s":{"timeout":1}}}`, "mcp.s.timeout", allowed},
+		{`{"mcp":{"s":{"timeout":600000}}}`, "mcp.s.timeout", allowed},
+		{`{"mcp":{"s":{"timeout":600001}}}`, "mcp.s.timeout", outside},
+		{`{"mcp":{"s":{"timeout":{"x":1}}}}`, "mcp.s.timeout.x", unreviewedAt},
+		{`{"mcp":{"timeout":{"timeout":1}}}`, "mcp.timeout.timeout", allowed},
+		{`{"plugin":{"x":"y"}}`, "plugin.x", outside},
+		{`{"plugin":5}`, "plugin", outside},
+		{`{"plugin":"@scope/pkg"}`, "plugin", outside},
+	})
+}
+
+func TestOpencode2CompareNamesOnlyTheFixedGroups(t *testing.T) {
+	t.Parallel()
+	policy := opencode2TransferPolicy()
+	for path, want := range map[string]CompareMode{
+		"agent":                          CompareNone,
+		"agent.build":                    CompareNone,
+		"agent.build.permission":         CompareOrderedGroup,
+		"command.x.permission":           CompareNone,
+		"provider.p":                     CompareNone,
+		"provider.p.npm":                 CompareExact,
+		"provider.p.npm.x":               CompareNone,
+		"theme.p.npm":                    CompareNone,
+		"provider.p.options.apiKey":      CompareExact,
+		"provider.p.options.baseURL":     CompareExact,
+		"provider.p.options.setCacheKey": CompareNone,
+		"theme.p.options.apiKey":         CompareNone,
+		"provider.p.models.apiKey":       CompareNone,
+		"provider.p.options.apiKey.x":    CompareNone,
+	} {
+		require.Equal(t, want, policy.Compare(strings.Split(path, ".")), path)
+	}
+}
+
+func TestOpencode2ConsentNamesOnlyAProviderTarget(t *testing.T) {
+	t.Parallel()
+	consent := func(document, path string) bool {
+		parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), readback.MaxHashedBytes)
+		require.NoError(t, err)
+		keyPath := strings.Split(path, ".")
+		_, ok := opencode2WriteBackPolicy(t).Consent(keyPath, lookupMember(parsed, keyPath...),
+			&PolicyContext{Direction: TransferWriteBack, Document: parsed, DeclaredEnvVars: nil})
+		return ok
+	}
+
+	require.True(t, consent(`{"provider":{"p":{"options":{"apiKey":"k"}}}}`, "provider.p.options.apiKey"))
+	require.False(t, consent(`{"provider":{"p":{"options":{}}}}`, "provider.p.options"))
+	require.False(t, consent(`{"mcp":{"p":{"options":{"apiKey":"k"}}}}`, "mcp.p.options.apiKey"))
+	require.False(t, consent(`{"provider":{"p":{"models":{"apiKey":{}}}}}`, "provider.p.models.apiKey"))
+	require.False(t, consent(`{"model":{"x":"p/m"}}`, "model.x"))
+	require.False(t, consent(`{"share":"p/m"}`, "share"))
+	require.False(t, consent(`{"model":5}`, "model"))
+}
+
+func TestOpencode2DocumentLookups(t *testing.T) {
+	t.Parallel()
+	parse := func(document string) *configdecode.TransferDocument {
+		parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), readback.MaxHashedBytes)
+		require.NoError(t, err)
+		return parsed
+	}
+
+	require.Nil(t, documentProviderIDs(parse(`{}`)))
+	require.Nil(t, documentProviderIDs(parse(`{"provider":5}`)))
+	require.Equal(t, []string{"a", "b"}, documentProviderIDs(parse(`{"provider":{"a":{},"b":{}}}`)))
+	require.Nil(t, lookupMember(nil, "provider"))
+	require.Nil(t, lookupMember(parse(`{"a":5}`), "a", "b"))
+}
+
+func TestOpencode2UnitMembership(t *testing.T) {
+	t.Parallel()
+	policy := opencode2TransferPolicy()
+
+	for _, name := range []string{"opencode.json", "opencode.jsonc", "config.json"} {
+		require.True(t, policy.UnitMember(".config/opencode/"+name), name)
+	}
+	require.False(t, policy.UnitMember(".config/opencode/tui.json"))
+}
+
+// opencode2Row is one decision a row makes: the node at path in document.
+type opencode2Row struct {
+	document string
+	path     string
+	want     Decision
+}
+
+var (
+	allowed      = Decision{Disposition: Allow, Reason: "", Binding: nil}
+	unreviewedAt = Decision{Disposition: Unreviewed, Reason: ReasonUnsupportedPath, Binding: nil}
+	outside      = refusedAs(ReasonValueOutsideDomain)
+)
+
+func TestOpencode2StringRowsRefuseAScalarSpelledLikeAProviderID(t *testing.T) {
+	t.Parallel()
+	const declaresTrue = `"provider":{"true":{}}`
+
+	requireRefused(t, ReasonValueOutsideDomain,
+		opencode2Decide(t, `{`+declaresTrue+`,"websearch":{"provider":true}}`, nil, "websearch", "provider"))
+	require.Equal(t, []TransferReason{ReasonValueOutsideDomain},
+		reasons(opencode2Seed(t, `{`+declaresTrue+`,"enabled_providers":[true]}`).Refusals))
+	require.Equal(t, []TransferReason{ReasonValueOutsideDomain},
+		reasons(opencode2Seed(t, `{"plugin":[true]}`, "plugin.**").Refusals))
+	requireRefused(t, ReasonValueOutsideDomain, opencode2Decide(
+		t,
+		`{"provider":{"p":{"models":{"m":{"interleaved":"true"}}}}}`,
+		nil,
+		"provider",
+		"p",
+		"models",
+		"m",
+		"interleaved",
+	))
+}
+
+func TestOpencode2WebsearchReviewsOnlyItsProviderMember(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, Unreviewed, opencode2Decide(t, `{"websearch":{"provider":{"x":"openrouter"}}}`, nil,
+		"websearch", "provider", "x").Disposition)
+}
+
+func TestOpencode2ShapeRowsRefuseAScalarOfTheWrongKind(t *testing.T) {
+	t.Parallel()
+
+	requireRefused(t, ReasonValueOutsideDomain, opencode2Value(t, "shell", `1`))
+	require.Equal(t, []TransferReason{ReasonValueOutsideDomain},
+		reasons(opencode2Seed(t, `{"permissions":["x"]}`).Refusals))
+}
+
+func TestOpencode2BaseURLCountsANonStringAPIKeyAsAKey(t *testing.T) {
+	t.Parallel()
+
+	requireRefused(t, ReasonValueOutsideDomain, opencode2Decide(t,
+		`{"provider":{"p":{"options":{"baseURL":"http://models.example.com/v1","apiKey":{}}}}}`, nil,
+		"provider", "p", "options", "baseURL"))
+}
+
+func TestOpencode2EndpointHostFallsBackPastAnUnusableBaseURL(t *testing.T) {
+	t.Parallel()
+	host := func(baseURL string) string {
+		parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON,
+			[]byte(`{"provider":{"openai":{"options":{"baseURL":`+baseURL+`}}}}`), readback.MaxHashedBytes)
+		require.NoError(t, err)
+		found, _ := hostsForProvider(parsed, "openai", opencode2TransferPolicy().(opencode2Policy).catalogue)
+		return found
+	}
+
+	require.Equal(t, "api.openai.com", host(`1`), "a non-string baseURL names no host")
+	require.Empty(t, host(`"http://[::1"`), "an unparsable baseURL names no host")
+}
+
+func TestHostScopeCoversOnlyASubdomainOfAWildcard(t *testing.T) {
+	t.Parallel()
+
+	require.True(t, hostScopeCovers("*.example.com", "api.example.com"))
+	require.False(t, hostScopeCovers("*.example.com", "api.other.org"))
+	require.False(t, hostScopeCovers("*.example.com", "example.com"))
+}
+
+func TestOpencode2PluginListIsLeftToTheUserTierAsAWhole(t *testing.T) {
+	t.Parallel()
+
+	unauthorized := opencode2Seed(t, `{"plugin":["a"]}`)
+	require.Equal(t, []DeclarablePath{{Path: []string{"plugin"}, Container: true}}, unauthorized.Declarable)
+	authorized := opencode2Seed(t, `{"plugin":["a"]}`, "plugin.**")
+	require.Empty(t, authorized.Refusals)
+	require.Equal(t, [][]string{{"plugin"}}, authorized.Approved)
+}
+
+func TestOpencode2PluginListWithAnInvalidSelectorIsNeverOffered(t *testing.T) {
+	t.Parallel()
+
+	for _, document := range []string{`{"plugins":["./local"]}`, `{"plugin":["a","file:/x"]}`} {
+		result := opencode2Seed(t, document)
+
+		require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasons(result.Refusals), document)
+		require.Empty(t, result.Declarable, document)
+	}
+}
+
+func TestOpencode2MCPServerIsOfferedOnlyWhenAcceptingItAdmitsItsMembers(t *testing.T) {
+	t.Parallel()
+
+	eligible := opencode2Seed(t, `{"mcp":{"srv":{"timeout":1}}}`)
+	require.Equal(t, []DeclarablePath{{Path: []string{"mcp", "srv"}, Container: true}}, eligible.Declarable)
+
+	for _, document := range []string{`{"mcp":{"srv":{"timeout":0}}}`, `{"mcp":{"srv":{"headers":{"a":"b"}}}}`} {
+		result := opencode2Seed(t, document)
+
+		require.NotEmpty(t, result.Refusals, document)
+		require.NotContains(t, reasons(result.Refusals), ReasonUnsupportedPath, document)
+		require.Empty(t, result.Declarable, document)
+	}
+}
+
+func TestOpencode2RefusalsUnderAWithheldOfferKeepTheirKeyNumbers(t *testing.T) {
+	t.Parallel()
+
+	result := opencode2Seed(t, `{"mcp":{"a":{"zz":"sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA"},"b":{"timeout":1}}}`)
+
+	require.Equal(t, []string{"mcp.<key 1>.<key 2>", "mcp.<key 3>"}, locations(result.Refusals),
+		"a later unnamed key is not renumbered after a trial walk")
+}
+
+func TestOpencode2RowsBeyondTheirReviewedDepth(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, Unreviewed, opencode2Decide(t,
+		`{"provider":{"p":{"models":{"m":{"options":{"a":{"b":1}}}}}}}`, nil,
+		"provider", "p", "models", "m", "options", "a", "b").Disposition)
+	require.Equal(t, Unreviewed, opencode2Decide(t,
+		`{"provider":{"p":{"models":{"m":{"variants":{"a":{"b":1}}}}}}}`, nil,
+		"provider", "p", "models", "m", "variants", "a", "b").Disposition)
+	requireRefused(t, ReasonValueOutsideDomain, opencode2Decide(t,
+		`{"permission":{"bash":{"git *":{"a":"allow"}}}}`, nil, "permission", "bash", "git *", "a"))
+	require.Equal(t, Unreviewed, opencode2Decide(t, `{"compaction":{"other":1}}`, nil,
+		"compaction", "other").Disposition)
+}
+
+func TestOpencode2LiteralAPIKeyOverTheHTTPSHostGatewayIsUnclassified(t *testing.T) {
+	t.Parallel()
+	apiKey := func(baseURL string) Decision {
+		return opencode2Decide(t,
+			`{"provider":{"p":{"options":{"baseURL":"`+baseURL+`","apiKey":"sk-literal-key"}}}}`, nil,
+			"provider", "p", "options", "apiKey")
+	}
+
+	for _, gateway := range []string{
+		"https://host.microsandbox.internal/v1", "https://HOST.microsandbox.internal:4000/v1",
+	} {
+		requireRefused(t, ReasonCredentialUnclassified, apiKey(gateway),
+			"the host-gateway HTTPS route passes the placeholder through: %s", gateway)
+	}
+	for _, substituted := range []string{"https://h.example/v1", "http://host.microsandbox.internal:4000/v1"} {
+		require.Equal(t, StaticCredential, apiKey(substituted).Disposition, substituted)
+	}
+	declared := opencode2Decide(t,
+		`{"provider":{"p":{"options":{"baseURL":"https://host.microsandbox.internal/v1","apiKey":"${K}"}}}}`,
+		map[string][]string{"K": {"host.microsandbox.internal"}}, "provider", "p", "options", "apiKey")
+	require.Equal(t, AuthorizedReference, declared.Disposition, "a declared reference stays the user's choice")
+}
+
+func TestOpencode2ProviderListsScaleWithTheDocument(t *testing.T) {
+	t.Parallel()
+	var providers, list strings.Builder
+	for index := range 10000 {
+		if index > 0 {
+			providers.WriteString(",")
+			list.WriteString(",")
+		}
+		id := "c" + strconv.Itoa(index)
+		providers.WriteString(`"` + id + `":{}`)
+		list.WriteString(`"` + id + `"`)
+	}
+	document := `{"provider":{` + providers.String() + `},"enabled_providers":[` + list.String() + `]}`
+
+	start := time.Now()
+	result := opencode2Seed(t, document)
+	require.Empty(t, result.Refusals)
+	require.Less(t, time.Since(start), 5*time.Second)
+}
+
+func TestOpencode2PermissionsIsAFlatListOfRules(t *testing.T) {
+	t.Parallel()
+	rule := `{"action":"read","resource":"*","effect":"allow"}`
+
+	require.Empty(t, opencode2Seed(t, `{"permissions":[`+rule+`,`+rule+`]}`).Refusals)
+	for _, document := range []string{
+		`{"permissions":` + rule + `}`,
+		`{"permissions":[[` + rule + `]]}`,
+		`{"permissions":["read"]}`,
+	} {
+		require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasons(opencode2Seed(t, document).Refusals),
+			document)
+	}
+}
+
+func TestOpencode2ApprovesOnlyTheUserAuthorizedContainer(t *testing.T) {
+	t.Parallel()
+
+	result := opencode2Seed(t, `{"mcp":{"srv":{"type":"local"},"srv-other":{}}}`, "mcp.srv.**")
+
+	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(result.Refusals),
+		"a sibling sharing the container's prefix stays unreviewed")
+	require.Contains(t, result.Approved, []string{"mcp", "srv", "type"})
+	require.NotContains(t, result.Approved, []string{"mcp", "srv-other"})
+}
+
+func TestOpencode2DollarReferenceNeedsTheLiteralPlaceholder(t *testing.T) {
+	t.Parallel()
+	const document = `{"provider":{"p":{"options":{"baseURL":"https://h.example/v1","apiKey":"${KEY}"}}}}`
+	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), readback.MaxHashedBytes)
+	require.NoError(t, err)
+	keyPath := []string{"provider", "p", "options", "apiKey"}
+	decide := func(value string, literalPlaceholders map[string]bool) Decision {
+		lookupMember(parsed, keyPath...).Scalar = value
+		return opencode2TransferPolicy().Decides(keyPath, lookupMember(parsed, keyPath...), &PolicyContext{
+			Direction: TransferSeed, Document: parsed,
+			DeclaredEnvVars:     map[string][]string{"KEY": {"h.example"}},
+			LiteralPlaceholders: literalPlaceholders,
+		})
+	}
+
+	requireRefused(t, ReasonUnauthorizedReference, decide("${KEY}", nil),
+		"opencode2 sends ${KEY} verbatim, and the runtime substitutes only the declared placeholder")
+	require.Equal(t, AuthorizedReference, decide("{env:KEY}", nil).Disposition)
+	require.Equal(t, AuthorizedReference, decide("${KEY}", map[string]bool{"KEY": true}).Disposition)
+}
+
+func TestOpencode2DecidesAPluginSelectorOnItsOwn(t *testing.T) {
+	t.Parallel()
+	parsed, err := configdecode.ParseTransfer(
+		configdecode.FormatJSON,
+		[]byte(`{"plugin":["./local","pkg"]}`),
+		readback.MaxHashedBytes,
+	)
+	require.NoError(t, err)
+	ctx := &PolicyContext{Direction: TransferSeed, Document: parsed}
+	elements := lookupMember(parsed, "plugin").Elements
+
+	requireRefused(t, ReasonValueOutsideDomain, opencode2TransferPolicy().Decides([]string{"plugin"}, elements[0], ctx))
+	require.Equal(t, Unreviewed, opencode2TransferPolicy().Decides([]string{"plugin"}, elements[1], ctx).Disposition)
+}
+
+func TestHTTPSHostGatewayRejectsAnUnparsableBaseURL(t *testing.T) {
+	t.Parallel()
+	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON,
+		[]byte(`{"provider":{"p":{"options":{"baseURL":"https://%zz"}}}}`), readback.MaxHashedBytes)
+	require.NoError(t, err)
+
+	require.False(t, httpsHostGateway(parsed, "p"))
+}
+
+// opencode2WriteBackPolicy is the opencode2 policy's write-back part.
+func opencode2WriteBackPolicy(t *testing.T) WriteBackPolicy {
+	t.Helper()
+	policy, ok := opencode2TransferPolicy().(WriteBackPolicy)
+	require.True(t, ok, "the opencode2 policy supports the write-back")
+	return policy
+}
+
+func TestSplitProviderMemberNamesTheSecondDeclaration(t *testing.T) {
+	t.Parallel()
+	parse := func(content string) *configdecode.TransferDocument {
+		document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), readback.MaxHashedBytes)
+		require.NoError(t, err)
+		return document
+	}
+	documents := []*configdecode.TransferDocument{
+		parse(`{"provider":{"a":{},"b":{}}}`), parse(`{"model":"a/x"}`), parse(`{"provider":{"c":{},"b":{}}}`),
+	}
+
+	index, split := SplitProviderMember(documents)
+
+	require.True(t, split)
+	require.Equal(t, 2, index)
+	_, split = SplitProviderMember(documents[:2])
+	require.False(t, split)
+}

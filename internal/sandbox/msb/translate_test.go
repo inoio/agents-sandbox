@@ -325,13 +325,40 @@ func TestAttachOptionsOmitSDKDefaults(t *testing.T) {
 }
 
 func TestJobExecOptionsReuseExecOptions(t *testing.T) {
-	if opts := jobExecOptions(JobSpec{}); len(opts) != 0 {
-		t.Fatalf("zero job spec produced %d options, want 0", len(opts))
+	if opts := jobExecOptions(JobSpec{}); opts != nil {
+		t.Fatalf("zero job spec produced %v, want nil", opts)
 	}
 
-	spec := JobSpec{ExecRequest{User: "dev", Cwd: "/workspace"}}
+	spec := JobSpec{User: "dev", Cwd: "/workspace"}
 	if opts := jobExecOptions(spec); len(opts) != 2 {
 		t.Fatalf("job spec produced %d options, want 2", len(opts))
+	}
+}
+
+func TestJobExecOptionsProjectsStdinNull(t *testing.T) {
+	if opts := jobExecOptions(JobSpec{StdinNull: true}); len(opts) != 1 {
+		t.Fatalf("stdin-null job spec produced %d options, want 1", len(opts))
+	}
+
+	spec := JobSpec{
+		User:      "dev",
+		StdinPipe: true,
+		StdinNull: true,
+	}
+	opts := jobExecOptions(spec)
+	if len(opts) != 3 {
+		t.Fatalf("job spec produced %d options, want 3", len(opts))
+	}
+	var cfg msbSdk.ExecConfig
+	for i, opt := range opts {
+		execOpt, ok := opt.(msbSdk.ExecOption)
+		if !ok {
+			t.Fatalf("option %d has type %T, want msbSdk.ExecOption", i, opt)
+		}
+		execOpt(&cfg)
+	}
+	if cfg.StdinPipe {
+		t.Error("StdinPipe = true, want the trailing stdin-null option to close stdin")
 	}
 }
 

@@ -5,11 +5,15 @@
 # Each target runs as its own `make` invocation with stdout+stderr captured to a
 # per-target log. One `PASS|FAIL <target> <n>s (cpu <m>s) [heavy|light]` line is
 # printed as each target finishes, followed by a `check: <n> targets in <t>s`
-# total; the captured log of every failing target is dumped last, so failures
-# land at the end by construction. The CPU-heavy targets run one at a time; the
-# rest run in a pool. A single writer (this shell) owns all output, so on an
-# interactive terminal it keeps a live status line on the last row naming the
-# running targets, grouped as `heavy`/`light`. See
+# total (singular `target` for one; `check: <done> of <total> targets in <t>s`
+# when skipped pending targets leave some undone); the captured log of every
+# failing target is dumped last, so failures land at the end by construction.
+# After a failure it stops launching pending targets; already-running targets
+# finish, and pending ones are reported as `SKIP <target>`. The CPU-heavy
+# targets run one at a time; the rest run in a pool.
+# A single writer (this shell) owns all output, so on an interactive terminal it
+# keeps a live status line on the last row naming the running targets, grouped
+# as `heavy`/`light`. See
 # .operator-shared/specs/ci/quality-gates.md.
 #
 # Usage:
@@ -20,6 +24,8 @@
 #   JOBS                 light-pool width (default: max(2, nproc/4))
 #   VERBOSE=1            stream each target's output instead of capturing it
 #   SERIAL=1             run one target at a time
+#   KEEP_GOING=1         keep launching pending targets after a failure instead
+#                        of skipping them (already-running targets still finish)
 #   CHECK_PROGRESS=1/0   force the live status line on/off (default: on for a TTY;
 #                        a forced on still requires capture mode, so it is off under VERBOSE)
 #   MAKE                 make command (default: make)
@@ -89,6 +95,9 @@ if [[ "${VERBOSE:-0}" == 1 ]]; then capture=0; fi
 pool_width="${JOBS:-$(default_jobs)}"
 serial=0
 if [[ "${SERIAL:-0}" == 1 ]]; then pool_width=1; serial=1; fi
+keep_going=0
+if [[ "${KEEP_GOING:-0}" == 1 ]]; then keep_going=1; fi
+stop_requested=0
 
 # The live status line needs capture mode (a single writer, this shell, see the
 # schedule below) and a terminal to redraw; CHECK_PROGRESS forces it for testing,
@@ -189,6 +198,7 @@ launch() {
 # time. Heavy and light run concurrently, as before.
 launch_available() {
   local i
+  if [[ "$stop_requested" == 1 ]]; then return; fi
   if [[ "$serial" == 1 ]]; then
     if [[ "$(running_count)" == 0 ]]; then
       if i="$(first_pending)"; then launch "$i"; fi
@@ -261,8 +271,9 @@ reap_finished() {
     wait "${pid[$i]}" 2>/dev/null || true
     state[i]="done"
     done_count=$((done_count + 1))
+    status="$(cat "${statfiles[$i]}")"
+    if [[ "$status" -ne 0 && "$keep_going" != 1 ]]; then stop_requested=1; fi
     if [[ "$capture" == 1 ]]; then
-      status="$(cat "${statfiles[$i]}")"
       elapsed="$(cat "${timefiles[$i]}")"
       cpu="$(cpu_seconds "${cpus[$i]}")"
       lane=light
@@ -285,12 +296,23 @@ while [[ "$done_count" -lt "${#targets[@]}" ]]; do
   reap_finished
   launch_available
   draw_progress
+  if [[ "$stop_requested" == 1 && "$(running_count)" -eq 0 ]]; then break; fi
   if [[ "$done_count" -lt "${#targets[@]}" ]]; then sleep 0.2; fi
 done
 clear_progress
 
+skipped=0
+for i in "${!targets[@]}"; do
+  if [[ "${state[$i]}" == pending ]]; then
+    skipped=$((skipped + 1))
+    printf 'SKIP %s\n' "${targets[$i]}"
+  fi
+done
+
 total=$((SECONDS - start_seconds))
-if [[ "${#targets[@]}" -eq 1 ]]; then
+if [[ "$skipped" -gt 0 ]]; then
+  printf 'check: %s of %s targets in %ss\n' "$done_count" "${#targets[@]}" "$total"
+elif [[ "${#targets[@]}" -eq 1 ]]; then
   printf 'check: 1 target in %ss\n' "$total"
 else
   printf 'check: %s targets in %ss\n' "${#targets[@]}" "$total"
@@ -298,6 +320,7 @@ fi
 
 failed=0
 for i in "${!targets[@]}"; do
+  if [[ "${state[$i]}" != "done" ]]; then continue; fi
   status="$(cat "${statfiles[$i]}")"
   if [[ "$status" -ne 0 ]]; then
     failed=1

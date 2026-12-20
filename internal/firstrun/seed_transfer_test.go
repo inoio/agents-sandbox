@@ -16,11 +16,12 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configread"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
 func TestDeclareOfferPatternSpellsTheExactKeys(t *testing.T) {
 	t.Parallel()
-	offer := DeclareOffer{Agent: "opencode2", HostPath: "h", Paths: nil, decoded: []readback.DeclarablePath{
+	offer := DeclareOffer{Agent: "opencode2", HostPath: "h", Paths: nil, decoded: []transfer.DeclarablePath{
 		{Path: []string{"mcp", "srv"}, Container: true},
 		{Path: []string{"theme"}, Container: false},
 		{Path: []string{"mcp", "Srv"}, Container: true},
@@ -58,7 +59,7 @@ func TestAdmitTransferredRefusesAnUndeclaredDependency(t *testing.T) {
 
 func TestDeclareOfferPatternRefusesAnEmptySegment(t *testing.T) {
 	t.Parallel()
-	offer := DeclareOffer{decoded: []readback.DeclarablePath{{Path: []string{""}, Container: false}}}
+	offer := DeclareOffer{decoded: []transfer.DeclarablePath{{Path: []string{""}, Container: false}}}
 
 	_, ok := offer.Pattern(0)
 	require.False(t, ok)
@@ -66,7 +67,7 @@ func TestDeclareOfferPatternRefusesAnEmptySegment(t *testing.T) {
 
 func TestDeclareOfferPatternRefusesAKeyNoPatternCanSpell(t *testing.T) {
 	t.Parallel()
-	offer := DeclareOffer{decoded: []readback.DeclarablePath{{Path: []string{"a/b"}, Container: false}}}
+	offer := DeclareOffer{decoded: []transfer.DeclarablePath{{Path: []string{"a/b"}, Container: false}}}
 
 	_, ok := offer.Pattern(0)
 	require.False(t, ok)
@@ -74,7 +75,7 @@ func TestDeclareOfferPatternRefusesAKeyNoPatternCanSpell(t *testing.T) {
 
 func TestDeclareOfferPatternRefusesADoubleWildcardSegment(t *testing.T) {
 	t.Parallel()
-	offer := DeclareOffer{decoded: []readback.DeclarablePath{{Path: []string{"a", "**"}, Container: false}}}
+	offer := DeclareOffer{decoded: []transfer.DeclarablePath{{Path: []string{"a", "**"}, Container: false}}}
 
 	_, ok := offer.Pattern(0)
 	require.False(t, ok)
@@ -94,7 +95,7 @@ func TestExistingCopiesRefusesATargetDirItCannotList(t *testing.T) {
 	notADir := filepath.Join(t.TempDir(), "opencode2")
 	require.NoError(t, os.WriteFile(notADir, []byte("x"), 0o600))
 	run := seedRun{agentName: "opencode2", targetDir: notADir}
-	policy, ok := readback.PolicyFor("opencode2")
+	policy, ok := transfer.PolicyFor("opencode2")
 	require.True(t, ok)
 
 	require.Equal(t, []string{notADir}, run.existingCopies(policy))

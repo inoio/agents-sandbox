@@ -24,7 +24,7 @@ const maxOrderedDepth = 16
 // document keeps its source order, because opencode turns a permission object
 // into rules in member order and the last matching rule wins; a YAML or TOML
 // document is ordered by key, as their encoders write it. Values are strings,
-// float64, bool, nil, []any, or *object.
+// integers, float64, bool, nil, []any, or *object.
 type object struct {
 	keys   []string
 	values map[string]any

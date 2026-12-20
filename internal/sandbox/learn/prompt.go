@@ -9,6 +9,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learnapply"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -193,9 +194,9 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 
 // ApplyFailed reports whether any finding failed to write, the unexpected
 // execution-time failure a retry of the retained session can complete.
-func ApplyFailed(results []analyser.ApplyResult) bool {
+func ApplyFailed(results []learnapply.ApplyResult) bool {
 	for _, result := range results {
-		if result.Outcome == analyser.OutcomeFailed {
+		if result.Outcome == learnapply.OutcomeFailed {
 			return true
 		}
 	}
@@ -283,7 +284,7 @@ func PrintProxyDiagnostics(ui termio.Logger, observation channel.Observation) {
 
 // failureReason states why a finding failed: the error, then the note of a
 // write that completed before it, such as a login host left out of the list.
-func failureReason(result analyser.ApplyResult) string {
+func failureReason(result learnapply.ApplyResult) string {
 	if result.Note == "" || result.Note == result.Err {
 		return cmp.Or(result.Err, result.Note)
 	}
@@ -299,17 +300,17 @@ func failureReason(result analyser.ApplyResult) string {
 // once), and with why a finding failed. The applier asks nothing for a report-only finding
 // and returns the rest only as results, so every caller that applies findings
 // prints them: the live after-run and the config learn replay.
-func PrintReported(ui termio.Logger, results []analyser.ApplyResult) {
+func PrintReported(ui termio.Logger, results []learnapply.ApplyResult) {
 	for _, result := range results {
 		switch {
-		case result.Outcome == analyser.OutcomeNotApplicable:
+		case result.Outcome == learnapply.OutcomeNotApplicable:
 			ui.Warnf("%s", reportedFindingText(result.Finding))
-		case result.Outcome == analyser.OutcomeFailed:
+		case result.Outcome == learnapply.OutcomeFailed:
 			ui.Warnf("%s: failed, %s", result.Finding.Evidence.Summary, failureReason(result))
-		case result.Note == "" || analyser.SkipStatedElsewhere(result.Note):
-		case result.Outcome == analyser.OutcomeApplied:
+		case result.Note == "" || learnapply.SkipStatedElsewhere(result.Note):
+		case result.Outcome == learnapply.OutcomeApplied:
 			ui.Warnf("%s: %s", result.Finding.Evidence.Summary, result.Note)
-		case result.Outcome == analyser.OutcomeSkipped:
+		case result.Outcome == learnapply.OutcomeSkipped:
 			ui.Warnf("%s: not applied, %s", result.Finding.Evidence.Summary, result.Note)
 		}
 	}

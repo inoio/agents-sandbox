@@ -250,7 +250,7 @@ type ConfigFiles struct {
 	// Provision deletes them; Materialize does not, because its target is a
 	// machine where the agent itself may write them.
 	Retired []string
-	Hooks   []homeconfig.HookSpec // startup hooks to run at vm.SetUpSandbox
+	Hooks   []homeconfig.HookSpec // home hooks (all phases) to run at vm.SetUpSandbox
 	// StateDefaults are keys merged into the agent's own state files.
 	StateDefaults []StateDefault
 	// SuggestedSnippetDir is the generic user config dir for the agent, shown
@@ -467,7 +467,7 @@ func loadHomeFiles(
 	return homeFiles, homeModes, keepLogin, nil
 }
 
-// loadHooks builds the merged startup hooks from the ordered config scope dirs.
+// loadHooks builds the merged home hooks from the ordered config scope dirs.
 func loadHooks(dirs []string, vmHome string, reserved []string) ([]homeconfig.HookSpec, error) {
 	hooks, err := homeconfig.BuildHooks(
 		dirs,
@@ -480,7 +480,7 @@ func loadHooks(dirs []string, vmHome string, reserved []string) ([]homeconfig.Ho
 	return hooks, nil
 }
 
-// ensureHookExecutable adds the owner-execute bit to every startup-hook target
+// ensureHookExecutable adds the owner-execute bit to every home-hook target
 // so the VM can execute it directly (the kernel applies the script's shebang)
 // even when the host source is not marked executable.
 func ensureHookExecutable(modes map[string]os.FileMode, hooks []homeconfig.HookSpec) {

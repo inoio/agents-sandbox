@@ -1,9 +1,12 @@
 package analyser
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -1077,4 +1080,77 @@ func TestStrictWriteBackOnlyUnderTheSwitch(t *testing.T) {
 
 	require.Len(t, managedConfigFindings(t, facts), 1, "the heuristic write-back copies the file")
 	require.Empty(t, ui.WarnCalls)
+}
+
+func TestReadManagedFile(t *testing.T) {
+	directory := t.TempDir()
+
+	t.Run("a regular file is read whole", func(t *testing.T) {
+		path := filepath.Join(directory, "regular.json")
+		require.NoError(t, os.WriteFile(path, []byte(`{"a":1}`), 0o600))
+		content, ok, err := ReadManagedFile(path)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, `{"a":1}`, string(content))
+	})
+
+	t.Run("a missing file reads nothing and is no error", func(t *testing.T) {
+		content, ok, err := ReadManagedFile(filepath.Join(directory, "missing.json"))
+		require.NoError(t, err)
+		require.False(t, ok)
+		require.Nil(t, content)
+	})
+
+	t.Run("a dangling symlink reads nothing and is no error", func(t *testing.T) {
+		path := filepath.Join(directory, "dangling.json")
+		require.NoError(t, os.Symlink(filepath.Join(directory, "nowhere"), path))
+		_, ok, err := ReadManagedFile(path)
+		require.NoError(t, err)
+		require.False(t, ok)
+	})
+
+	t.Run("a directory is a special entry and reads nothing", func(t *testing.T) {
+		content, ok, err := ReadManagedFile(directory)
+		require.NoError(t, err)
+		require.False(t, ok)
+		require.Nil(t, content)
+	})
+
+	t.Run("a FIFO is refused rather than waited on", func(t *testing.T) {
+		path := filepath.Join(directory, "fifo.json")
+		require.NoError(t, syscall.Mkfifo(path, 0o600))
+		_, ok, err := ReadManagedFile(path)
+		require.NoError(t, err)
+		require.False(t, ok)
+	})
+
+	t.Run("an open failure other than absence is returned", func(t *testing.T) {
+		file := filepath.Join(directory, "plain.txt")
+		require.NoError(t, os.WriteFile(file, nil, 0o600))
+		content, ok, err := ReadManagedFile(filepath.Join(file, "child.json"))
+		require.Error(t, err)
+		require.False(t, ok)
+		require.Nil(t, content)
+	})
+
+	t.Run("a file past the cap is read one byte beyond it", func(t *testing.T) {
+		path := filepath.Join(directory, "large.json")
+		require.NoError(t, os.WriteFile(path, make([]byte, readback.MaxHashedBytes+10), 0o600))
+		content, ok, err := ReadManagedFile(path)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Len(t, content, readback.MaxHashedBytes+1)
+	})
+
+	t.Run("a read fault is returned with ok false", func(t *testing.T) {
+		path := filepath.Join(directory, "fault.json")
+		require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
+		original := readManagedContent
+		t.Cleanup(func() { readManagedContent = original })
+		readManagedContent = func(io.Reader) ([]byte, error) { return nil, errors.New("i/o fault") }
+		content, ok, err := ReadManagedFile(path)
+		require.ErrorContains(t, err, "i/o fault")
+		require.False(t, ok)
+		require.Nil(t, content)
+	})
 }

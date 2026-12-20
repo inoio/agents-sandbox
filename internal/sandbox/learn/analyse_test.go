@@ -17,6 +17,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learnapply"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -364,11 +365,11 @@ func TestAnalyseReadsBackAndApplies(t *testing.T) {
 		return readback.ReadBack{}, nil
 	}
 	var applied []analyser.Finding
-	applyFindings = func(findings []analyser.Finding, _ analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func(findings []analyser.Finding, _ learnapply.ApplyOptions) []learnapply.ApplyResult {
 		applied = findings
-		results := make([]analyser.ApplyResult, 0, len(findings))
+		results := make([]learnapply.ApplyResult, 0, len(findings))
 		for _, finding := range findings {
-			results = append(results, analyser.ApplyResult{Finding: finding, Outcome: analyser.OutcomeApplied})
+			results = append(results, learnapply.ApplyResult{Finding: finding, Outcome: learnapply.OutcomeApplied})
 		}
 		return results
 	}
@@ -462,15 +463,15 @@ func TestSummarizeCountsServicesDeniedAndKeys(t *testing.T) {
 		{Host: "blocked.example", Denied: true},
 		{Host: "ok.example", Success: true},
 	}}}
-	results := []analyser.ApplyResult{
+	results := []learnapply.ApplyResult{
 		{
-			Outcome: analyser.OutcomeSkipped,
+			Outcome: learnapply.OutcomeSkipped,
 			Finding: analyser.Finding{Writes: []analyser.Write{
 				{Action: &analyser.SecretWrite{EnvVar: "SKIPPED_KEY"}},
 			}},
 		},
 		{
-			Outcome: analyser.OutcomeApplied,
+			Outcome: learnapply.OutcomeApplied,
 			Finding: analyser.Finding{Writes: []analyser.Write{
 				{Action: &analyser.ConfigKeyWrite{Key: "network.egress-allow"}},
 				{Action: &analyser.SecretWrite{EnvVar: "OPENAI_API_KEY"}},
@@ -558,7 +559,7 @@ func TestAnalyseDerivesSecretFindingFromReadBack(t *testing.T) {
 		}}, nil
 	}
 	var applied []analyser.Finding
-	applyFindings = func(findings []analyser.Finding, _ analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func(findings []analyser.Finding, _ learnapply.ApplyOptions) []learnapply.ApplyResult {
 		applied = findings
 		return nil
 	}
@@ -609,7 +610,7 @@ func TestAnalyseCarriesTheUndeterminedSources(t *testing.T) {
 	readBack = func(string, string, readback.Manifest) (readback.ReadBack, error) {
 		return readback.ReadBack{Unreadable: []string{".kimi-code/credentials/*.json"}}, nil
 	}
-	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult { return nil }
+	applyFindings = func([]analyser.Finding, learnapply.ApplyOptions) []learnapply.ApplyResult { return nil }
 	t.Cleanup(func() { readBack, applyFindings = origRead, origApply })
 
 	//exhaustruct:ignore // a read-back-only analysis
@@ -658,7 +659,7 @@ func TestAnalyseWithoutTheStrictTransferDoesNotWaitForTheBaselineLock(t *testing
 	origRead, origApply := readBack, applyFindings
 	t.Cleanup(func() { readBack, applyFindings = origRead, origApply })
 	readBack = func(string, string, readback.Manifest) (readback.ReadBack, error) { return readback.ReadBack{}, nil }
-	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult { return nil }
+	applyFindings = func([]analyser.Finding, learnapply.ApplyOptions) []learnapply.ApplyResult { return nil }
 
 	done := make(chan error, 1)
 	go func() {
@@ -674,4 +675,36 @@ func TestAnalyseWithoutTheStrictTransferDoesNotWaitForTheBaselineLock(t *testing
 	case <-time.After(10 * time.Second):
 		t.Fatal("a heuristic review waits for the baseline lock")
 	}
+}
+
+func TestAppliedSecretCountCountsOnlyAppliedStaticSecretWrites(t *testing.T) {
+	secretFinding := func(remove bool) analyser.Finding {
+		//exhaustruct:ignore // only the writes are read
+		return analyser.Finding{Writes: []analyser.Write{
+			{
+				Action: &analyser.SecretWrite{EnvVar: "A_KEY", Remove: remove},
+			}, //exhaustruct:ignore // only the action is read
+			{Action: &analyser.ConfigKeyWrite{}}, //exhaustruct:ignore // not a secret
+		}}
+	}
+	results := []learnapply.ApplyResult{
+		{
+			Finding: secretFinding(false),
+			Outcome: learnapply.OutcomeApplied,
+		}, //exhaustruct:ignore // outcome and finding only
+		{
+			Finding: secretFinding(false),
+			Outcome: learnapply.OutcomeDeclined,
+		}, //exhaustruct:ignore // outcome and finding only
+		{
+			Finding: secretFinding(false),
+			Outcome: learnapply.OutcomeFailed,
+		}, //exhaustruct:ignore // outcome and finding only
+		{
+			Finding: secretFinding(true),
+			Outcome: learnapply.OutcomeApplied,
+		}, //exhaustruct:ignore // a removal is not a saved secret
+	}
+
+	require.Equal(t, 1, appliedSecretCount(results))
 }

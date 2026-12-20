@@ -13,8 +13,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
-	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -229,7 +229,7 @@ func (f *fakeLearnRun) CaptureBaseline(context.Context, state.Key, string) (stri
 }
 
 func (f *fakeLearnRun) RecordManagedBaseline(
-	_ state.Key, launcherFiles map[string][]byte, _ bool, generation uint64, _ readback.WriteBackPolicy,
+	_ state.Key, launcherFiles map[string][]byte, _ bool, generation uint64, _ transfer.WriteBackPolicy,
 ) error {
 	f.record("managed-baseline")
 	f.recordedBaseline = true
