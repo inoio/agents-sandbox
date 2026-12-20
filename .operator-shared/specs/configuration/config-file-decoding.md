@@ -177,9 +177,10 @@ fatal stack exhaustion rather than return an error. A leading UTF-8 BOM is strip
   literal (decimal, exponent, or hex) in the range `[-2^63, 2^64-1]` into that exact integer from the
   literal rather than through `float64`; this applies to every JSON-family config the launcher decodes —
   launcher configuration, agent snippets, and the home manifest including hook `order`. Finite
-  decimal/exponent whole literals outside that range stay `float64` as before, out-of-range hex
-  literals remain refused like `json5`'s float conversion, and fractional and non-finite literals stay
-  `float64`. Existing launcher configs and agent snippets therefore still decode finite numbers such as
+  decimal/exponent whole literals outside that range stay `float64` as before when representable as a
+  finite `float64`; one that overflows `float64` is refused like `json5`'s float conversion, as are
+  out-of-range hex literals, and fractional and non-finite literals stay `float64` when representable.
+  Existing launcher configs and agent snippets therefore still decode finite numbers such as
   `1e20`, while the home manifest's `order` validation accepts exact integers beyond float64's 53-bit
   precision within the signed `int` range and rejects any float, including a fractional literal such as
   `1.0000000000000001` that rounds to a whole `float64`.

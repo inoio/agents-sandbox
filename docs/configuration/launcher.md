@@ -40,8 +40,8 @@ first one found is used. All three JSON extensions are parsed as JSON5, so they 
 
 JSON-family config values — in launcher configuration, agent config snippets, and `home:` entries including hook `order` —
 decode whole numbers in the range `[-2^63, 2^64-1]` as exact integers. A finite decimal or exponent whole number outside
-that range decodes as a floating-point number, while a hexadecimal number outside it is rejected. Hook `order` accepts
-only exact integers from `-2^63` through `2^63-1`.
+that range decodes as a floating-point number when it fits a finite `float64`; one that overflows `float64` is rejected,
+as is a hexadecimal number outside the range. Hook `order` accepts only exact integers from `-2^63` through `2^63-1`.
 
 ## Project-level configuration
 
