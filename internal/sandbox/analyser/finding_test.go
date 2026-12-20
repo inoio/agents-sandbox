@@ -121,3 +121,26 @@ func TestActionChangesMachineForEveryActionButAReference(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteRendersTextOnly(t *testing.T) {
+	require.True(
+		t,
+		Write{Action: nil}.RendersTextOnly(),
+		"no action",
+	) //exhaustruct:ignore // only the action is read
+	require.True(
+		t,
+		Write{Action: &Reference{}}.RendersTextOnly(),
+		"a reference step",
+	) //exhaustruct:ignore // only the action is read
+	require.False(
+		t,
+		Write{Action: &SecretWrite{}}.RendersTextOnly(),
+		"a secret write",
+	) //exhaustruct:ignore // only the action is read
+	require.False(
+		t,
+		Write{Action: &ConfigKeyWrite{}}.RendersTextOnly(),
+		"a config key write",
+	) //exhaustruct:ignore // only the action is read
+}

@@ -1,6 +1,10 @@
 package secretshape
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 func TestLooksLikeSecretValue(t *testing.T) {
 	secret := map[string]string{
@@ -300,4 +304,54 @@ func TestBareLiteralSecretValueTreatsABareWordAsALiteral(t *testing.T) {
 			t.Errorf("isBareLiteralSecretValue(%q) = %v, want %v", value, got, want)
 		}
 	}
+}
+
+// TestNameValuePairLeaksValueJudgesNonStringValues pins the raw-form rule for a
+// {name, value} pair whose value is not a string: a number under a secret-named
+// entry leaks, one under a count-named entry does not.
+func TestNameValuePairLeaksValueJudgesNonStringValues(t *testing.T) {
+	require.True(t, NameValuePairLeaksValue(map[string]any{"name": "API_KEY", "value": 12345}))
+	require.False(t, NameValuePairLeaksValue(map[string]any{"name": "MAX_THINKING_TOKENS", "value": 31999}))
+	require.False(t, NameValuePairLeaksValue(map[string]any{"value": 12345}))
+}
+
+// TestEnvEntryIsSafe pins the env-entry rule: a filesystem path and a number
+// under a count-named key are configuration, a number under a secret-named key
+// is not.
+func TestEnvEntryIsSafeFilesystemAndCountRules(t *testing.T) {
+	require.True(t, envEntryIsSafe("SOME_DIR", "/usr/local/bin"))
+	require.True(t, envEntryIsSafe("MAX_THINKING_TOKENS", "31999"))
+	require.False(t, envEntryIsSafe("API_KEY", "31999"))
+}
+
+// TestOnlyPlaceholdersCarrySecretsScansEveryRun pins that every leftover token
+// run is checked, not only the first: a clean run before a digit run still leaks.
+func TestOnlyPlaceholdersCarrySecretsScansEveryRun(t *testing.T) {
+	require.True(t, onlyPlaceholdersCarrySecrets("x-api-key: ${X_API_KEY}"))
+	require.False(t, onlyPlaceholdersCarrySecrets("${X} abcdefgh tok3nvalue99"))
+}
+
+// TestIsSecretTable pins that each table spelling is recognised and that only a
+// mapping counts.
+func TestIsSecretTable(t *testing.T) {
+	table := map[string]any{"A": "b"}
+	for _, key := range []string{"env", "environment", "headers", "http_headers", "query_params"} {
+		require.Truef(t, IsSecretTable(key, table), "%q is a secret table", key)
+	}
+	require.False(t, IsSecretTable("model", table))
+	require.False(t, IsSecretTable("env", "text"))
+}
+
+// TestTableLeaksValueJudgesEnvEntries pins that an env table is judged by the
+// env rule.
+func TestTableLeaksValueJudgesEnvEntries(t *testing.T) {
+	require.True(t, TableLeaksValue("env", map[string]any{"API_KEY": "hunter2hunter"}))
+	require.False(t, TableLeaksValue("env", map[string]any{"HOME_DIR": "/home/dev"}))
+}
+
+// TestEnvEntryIsSafeClearsAPathUnderASecretShapedKey pins that a filesystem path
+// is configuration even under a secret-named key (a key file location).
+func TestEnvEntryIsSafeClearsAPathUnderASecretShapedKey(t *testing.T) {
+	require.True(t, envEntryIsSafe("SSH_KEY_FILE", "/home/dev/.ssh/id_ed25519"))
+	require.False(t, envEntryIsSafe("SSH_KEY_FILE", "id_ed25519_literal"))
 }
