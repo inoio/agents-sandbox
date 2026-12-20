@@ -1562,6 +1562,8 @@ func TestEnsureProjectVMLiveModifyPendingWriteFailureFallsBackToRecreate(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLiveFlowFixture(t, tc.kind, msb.SandboxStatusRunning, true)
 			f.client.GetSandboxFn = getSandboxSequence(f.pre)
+			deferred := 0
+			f.creation.OnLiveModifyDeferred = func() { deferred++ }
 			f.recorder.beginErr = errors.New("record write failed")
 
 			sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
@@ -1588,6 +1590,9 @@ func TestEnsureProjectVMLiveModifyPendingWriteFailureFallsBackToRecreate(t *test
 					"CompleteLiveModify calls = %v, want none after a pending-record write failure",
 					f.recorder.completes,
 				)
+			}
+			if deferred != 0 {
+				t.Errorf("OnLiveModifyDeferred calls = %d, want none on recreate fallback", deferred)
 			}
 			if !warnsContaining(f.ui, "record pending live") || !warnsContaining(f.ui, "record write failed") ||
 				!warnsContaining(f.ui, "recreating the project VM") {

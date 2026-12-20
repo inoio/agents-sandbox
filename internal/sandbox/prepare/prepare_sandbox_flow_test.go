@@ -2836,6 +2836,7 @@ func TestPrepareSandboxLiveEnvModifyUpdatesRunningVM(t *testing.T) {
 				Hash:    "old-env",
 				Entries: []string{"GONE", "HOST_ENV", "IMAGE_DEFINED", "PATH"},
 			}
+			hs.OfferedVersions = []string{"1.0.0"}
 		},
 	)
 
@@ -3291,6 +3292,7 @@ func TestPrepareSandboxAttachedLiveEnvFailureDefersWithoutRestart(t *testing.T) 
 		false,
 		func(hs *state.HomeState) {
 			hs.EnvState = state.EnvState{Hash: "old-env", Entries: []string{"HOST_ENV"}}
+			hs.DockerSource = ""
 		},
 	)
 	release, err := state.AcquireClientLease(f.key)
@@ -3394,6 +3396,7 @@ func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
 			true,
 			func(hs *state.HomeState) {
 				hs.EnvState = state.EnvState{Hash: "old-env", Entries: []string{"HOST_ENV"}}
+				hs.DockerSource = ""
 			},
 		)
 
@@ -3460,6 +3463,7 @@ func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
 			true,
 			func(hs *state.HomeState) {
 				hs.MountState = state.BuildMountState(previous)
+				hs.DockerSource = ""
 			},
 		)
 
@@ -3728,6 +3732,7 @@ func TestPrepareSandboxStaleMountFingerprintWithAgentConfigChangeRestartsDaemon(
 	}
 	f := newPrepareLiveFixture(t, opts, "", nil, false, func(hs *state.HomeState) {
 		hs.MountState = state.BuildMountState(previous)
+		hs.DockerSource = ""
 	})
 	cp := configpaths.Get()
 	snippet := filepath.Join(
