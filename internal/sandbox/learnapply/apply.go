@@ -41,6 +41,15 @@ const nonInteractiveNotice = "Learn-mode proposals need an interactive terminal;
 // drive the lock without a filesystem.
 var acquireApplyLock = state.AcquireSlugLock
 
+// ApplyUI is the role set the applier needs to decide and ask whether to apply
+// a finding: terminal interactivity, per-finding selection, and the
+// non-interactive notice.
+type ApplyUI interface {
+	IsInteractive() bool
+	Select(prompt string, choices []termio.Choice, defaultKey string) (string, error)
+	Acknowledge(message string) error
+}
+
 // ApplyOptions carries the dependencies the applier writes through. Paths, Slug,
 // UI and Mode are required; SecretValue is required only when a finding proposes
 // a static secret; SetByFlag may be nil (a config-only run).
@@ -50,7 +59,7 @@ type ApplyOptions struct {
 	CheckoutSlug string // for a project-scope write's approval
 	// Agent is the agent whose config-dir name a managed-config write targets.
 	Agent string
-	UI    termio.Prompter
+	UI    ApplyUI
 	// Logger says why a finding waits for the slug lock another launcher
 	// holds; nil says nothing.
 	Logger termio.Logger
@@ -1429,10 +1438,15 @@ func askApplyOrAcceptAll(opts ApplyOptions, finding analyser.Finding) (bool, err
 	return askApply(opts.UI, finding)
 }
 
+// selectUI is the role set askApply needs: one interactive choice.
+type selectUI interface {
+	Select(prompt string, choices []termio.Choice, defaultKey string) (string, error)
+}
+
 // askApply puts one finding to the user and reports whether it was accepted.
 // Select is not answered by assume-yes, mirroring the project trust gate, and
 // its default declines, so an unanswered prompt never writes.
-func askApply(ui termio.Prompter, finding analyser.Finding) (bool, error) {
+func askApply(ui selectUI, finding analyser.Finding) (bool, error) {
 	key, err := ui.Select(applyPrompt(finding), []termio.Choice{
 		{Key: applyFindingKey, Label: "Apply", Description: "write the proposed change"},
 		{Key: skipFindingKey, Label: "Skip", Description: "leave it unchanged"},
