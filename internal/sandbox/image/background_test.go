@@ -556,6 +556,13 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 		if err == nil || !errors.Is(err, context.Canceled) {
 			t.Fatalf("MaterializeBackground error = %v, want it to wrap context.Canceled", err)
 		}
+		var kept *BackgroundBuildKeptError
+		if !errors.As(err, &kept) {
+			t.Fatalf("MaterializeBackground error = %T (%v), want *BackgroundBuildKeptError", err, err)
+		}
+		if kept.CancellationOutcome() != "kept completed build for next start" {
+			t.Errorf("CancellationOutcome = %q, want kept completed build for next start", kept.CancellationOutcome())
+		}
 		if !outcome.Built || outcome.Loaded {
 			t.Errorf("outcome Built=%v Loaded=%v, want Built=true Loaded=false", outcome.Built, outcome.Loaded)
 		}

@@ -88,7 +88,7 @@ func MaterializeBackground(
 	loaded, loadErr := loadBackgroundImage(ctx, dclient, mclient, info, progress)
 	if loadErr != nil {
 		return BackgroundOutcome{Built: true, Loaded: false, Info: info},
-			fmt.Errorf("load background image %s: %w", backgroundLoadRef(info), loadErr)
+			&BackgroundBuildKeptError{Ref: backgroundLoadRef(info), Err: loadErr}
 	}
 
 	if err := updatePendingImageProgress(
@@ -98,6 +98,27 @@ func MaterializeBackground(
 			fmt.Errorf("mark loaded pending image %s: %w", loaded.Ref, err)
 	}
 	return BackgroundOutcome{Built: true, Loaded: true, Info: loaded}, nil
+}
+
+// BackgroundBuildKeptError reports a load failure after the Docker build
+// completed and moved the stable tag. The completed build remains valid and
+// adoptable by a later start. It unwraps to the load error, preserving
+// errors.Is(err, context.Canceled).
+type BackgroundBuildKeptError struct {
+	Ref string
+	Err error
+}
+
+func (e *BackgroundBuildKeptError) Error() string {
+	return fmt.Sprintf("load background image %s: %v", e.Ref, e.Err)
+}
+
+func (e *BackgroundBuildKeptError) Unwrap() error { return e.Err }
+
+// CancellationOutcome reports what a cancelled background task left behind: a
+// completed build and moved stable tag kept for the next start.
+func (e *BackgroundBuildKeptError) CancellationOutcome() string {
+	return "kept completed build for next start"
 }
 
 // loadBackgroundImage checks whether info's target ref existed before loading

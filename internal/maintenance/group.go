@@ -126,13 +126,13 @@ func (g *Group) Drain(ctx context.Context) {
 			case boundedTimedOut && !t.outliving && isContextError(t.err):
 				g.ui.Warnf("maintenance: %s did not finish within %s", t.name, drainTimeout)
 			case outlivingCancelled && t.outliving && isContextError(t.err):
-				g.ui.Warnf("maintenance: %s cancelled; kept current image", t.name)
+				g.ui.Warnf("maintenance: %s cancelled; %s", t.name, cancellationOutcome(t.err))
 			default:
 				g.ui.Warnf("maintenance: %s: %v", t.name, t.err)
 			}
 		default:
 			if t.outliving {
-				g.ui.Warnf("maintenance: %s cancelled; kept current image", t.name)
+				g.ui.Warnf("maintenance: %s cancelled; %s", t.name, cancellationOutcome(t.err))
 				continue
 			}
 			g.ui.Warnf("maintenance: %s did not finish within %s", t.name, drainTimeout)
@@ -212,6 +212,20 @@ func allTasksDone(tasks []*task) <-chan struct{} {
 
 func isContextError(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// cancellationOutcome names the state a cancelled outliving task kept. An
+// error may report its own outcome through CancellationOutcome so a task that
+// completed its build before cancellation is not described as keeping the
+// current image; otherwise the task is assumed to have kept the current image.
+func cancellationOutcome(err error) string {
+	var reporter interface{ CancellationOutcome() string }
+	if errors.As(err, &reporter) {
+		if outcome := reporter.CancellationOutcome(); outcome != "" {
+			return outcome
+		}
+	}
+	return "kept current image"
 }
 
 type level uint8

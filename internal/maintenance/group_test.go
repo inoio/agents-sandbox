@@ -412,6 +412,52 @@ func TestGroupDrainCancelsOutlivingTaskOnContextCancel(t *testing.T) {
 	}
 }
 
+type cancellationOutcomeError struct {
+	outcome string
+}
+
+func (e cancellationOutcomeError) Error() string { return "task canceled" }
+
+func (e cancellationOutcomeError) Unwrap() error { return context.Canceled }
+
+func (e cancellationOutcomeError) CancellationOutcome() string { return e.outcome }
+
+func TestGroupDrainReportsTaskCancellationOutcome(t *testing.T) {
+	ui := &recordingReporter{}
+	group := New(ui)
+	group.RegisterOutliving("image rebuild", func(ctx context.Context, _ termio.Reporter) error {
+		<-ctx.Done()
+		return fmt.Errorf("wrapped: %w", cancellationOutcomeError{outcome: "kept completed build for next start"})
+	})
+	group.Start(context.Background())
+
+	drainCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		group.Drain(drainCtx)
+		close(done)
+	}()
+	ui.waitFor(t, "background maintenance still running: image rebuild")
+	cancel()
+	<-done
+	output := strings.Join(ui.snapshot(), "\n")
+	if !strings.Contains(output, "maintenance: image rebuild cancelled; kept completed build for next start") {
+		t.Errorf("output = %v, want the task-reported cancellation outcome", ui.snapshot())
+	}
+	if strings.Contains(output, "kept current image") {
+		t.Errorf("output = %v, want no wrong current-image claim", ui.snapshot())
+	}
+}
+
+func TestCancellationOutcomeDefaultsToKeptCurrentImage(t *testing.T) {
+	if got := cancellationOutcome(context.Canceled); got != "kept current image" {
+		t.Errorf("cancellationOutcome = %q, want kept current image", got)
+	}
+	if got := cancellationOutcome(cancellationOutcomeError{outcome: ""}); got != "kept current image" {
+		t.Errorf("cancellationOutcome(empty outcome) = %q, want kept current image", got)
+	}
+}
+
 func TestGroupBoundedTaskTimeoutDoesNotCancelOutlivingTask(t *testing.T) {
 	originalTimeout, originalGrace := drainTimeout, cancelGrace
 	drainTimeout, cancelGrace = 20*time.Millisecond, 20*time.Millisecond
