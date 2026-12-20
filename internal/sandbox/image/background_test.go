@@ -553,8 +553,9 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 			},
 		}
 		job := BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion}
+		reporter := &termiotest.Mock{}
 
-		outcome, err := MaterializeBackground(ctx, docker.Get(), msbClient, job, &termiotest.Mock{})
+		outcome, err := MaterializeBackground(ctx, docker.Get(), msbClient, job, reporter)
 		if err == nil || !errors.Is(err, context.Canceled) {
 			t.Fatalf("MaterializeBackground error = %v, want it to wrap context.Canceled", err)
 		}
@@ -574,6 +575,9 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 		wantRemoved := []msbtest.MockRemoveImageCall{{Ref: wantRef, Force: true}}
 		if !slices.Equal(msbClient.RemovedImages, wantRemoved) {
 			t.Errorf("RemovedImages = %+v, want %+v", msbClient.RemovedImages, wantRemoved)
+		}
+		if reporterContains(reporter, "could not remove incomplete image") {
+			t.Errorf("reporter warnings = %v, want no removal warning when cleanup succeeded", reporter.WarnCalls)
 		}
 		if marker := readPendingImage(t, key); marker.Status != state.PendingImageStatusBuilt {
 			t.Errorf("marker status = %q, want %q", marker.Status, state.PendingImageStatusBuilt)
@@ -734,23 +738,65 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 	})
 }
 
+func TestMaterializeBackgroundRetiresAbandonedUpgradeMarkerClaim(t *testing.T) {
+	a, slug, key := backgroundTestTarget(t)
+	if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
+		hs.OfferedVersions = []string{"2.0.0"}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("seed HomeState: %v", err)
+	}
+	if err := state.WritePendingImage(key, state.PendingImage{
+		Status:          state.PendingImageStatusBuilding,
+		Trigger:         state.PendingImageTriggerUpgrade,
+		AgentVersion:    "2.0.0",
+		SourceSignature: "upgrade-source",
+		CreatedAt:       time.Now(),
+	}); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+
+	built := false
+	buildCalls := 0
+	dockertest.WithDockerMock(t, builtRunnerDockerMock(
+		t, runnerTag(slug, a.Name()), backgroundTestDigest, &built, &buildCalls,
+	))
+	plan := backgroundPlan(t, a)
+	msbClient := &msbtest.MockMsbClient{
+		ImageGetFn: func(_ context.Context, ref string) error { return imageNotFound(ref) },
+		ImageLoadFn: func(context.Context, string, io.Reader) error {
+			return nil
+		},
+	}
+	job := BackgroundJob{Key: key, Plan: plan, Trigger: state.PendingImageTriggerStale, AgentVersion: testAgentVersion}
+	outcome, err := MaterializeBackground(
+		context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("MaterializeBackground: %v", err)
+	}
+	if !outcome.Built || !outcome.Loaded {
+		t.Errorf("outcome = %+v, want built and loaded successor job", outcome)
+	}
+	hs, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v, want the abandoned upgrade claim released by the successor job",
+			hs.OfferedVersions)
+	}
+	marker := readPendingImage(t, key)
+	if marker.Trigger != state.PendingImageTriggerStale || marker.Status != state.PendingImageStatusLoaded {
+		t.Errorf("marker = %+v, want the successor stale loaded marker", marker)
+	}
+}
+
 func TestMaterializeBackgroundPreLoadCheckNeverRemovesExistingRef(t *testing.T) {
 	t.Run("uses a non-cancelled context for the pre-load check", func(t *testing.T) {
-		a, slug, key := backgroundTestTarget(t)
-
-		built := false
-		buildCalls := 0
-		dockerMock := builtRunnerDockerMock(
-			t, runnerTag(slug, a.Name()), "", &built, &buildCalls,
-		)
-		dockerMock.ImageSaveFn = func(
-			_ context.Context, _ []string, _ ...client.ImageSaveOption,
-		) (client.ImageSaveResult, error) {
-			return io.NopCloser(strings.NewReader("tar")), nil
-		}
-		dockertest.WithDockerMock(t, dockerMock)
-		plan := backgroundPlan(t, a)
+		a, slug, _ := backgroundTestTarget(t)
 		nameRef := naming.RunnerImageRef(slug, a.Name())
+		nameTag := runnerTag(slug, a.Name())
 
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
@@ -767,21 +813,25 @@ func TestMaterializeBackgroundPreLoadCheckNeverRemovesExistingRef(t *testing.T) 
 				}
 				return imageNotFound(ref)
 			},
-			ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
-				return &msb.ImageConfig{Digest: "sha256:older"}, nil
-			},
-			ImageLoadFn: func(_ context.Context, _ string, _ io.Reader) error {
-				return ctx.Err()
-			},
 		}
-		job := BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion}
+		dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+			ImageSaveFn: func(saveCtx context.Context, _ []string, _ ...client.ImageSaveOption) (client.ImageSaveResult, error) {
+				return nil, saveCtx.Err()
+			},
+		})
 
-		_, err := MaterializeBackground(ctx, docker.Get(), msbClient, job, &termiotest.Mock{})
-		if err == nil || !errors.Is(err, context.Canceled) {
-			t.Fatalf("MaterializeBackground error = %v, want it to wrap context.Canceled", err)
+		// Zero identity keeps acquireImageLoadLock a no-op so a cancelled context
+		// still reaches the pre-load ImageGet lookup.
+		info := ImageInfo{DockerTag: nameTag, Ref: nameRef}
+		_, err := loadBackgroundImage(ctx, docker.Get(), msbClient, info, &termiotest.Mock{})
+		if !preCheckSeen {
+			t.Fatal("pre-load ImageGet was not called; cancellation blocked the lookup")
 		}
 		if checkCtxErr != nil {
 			t.Errorf("pre-load ImageGet context error = %v, want a non-cancelled context", checkCtxErr)
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("loadBackgroundImage error = %v, want context.Canceled from the cancelled load", err)
 		}
 		if len(msbClient.RemovedImages) != 0 {
 			t.Errorf("RemovedImages = %+v, want none for a pre-existing target ref",

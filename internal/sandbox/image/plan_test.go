@@ -894,9 +894,21 @@ func TestTagChangedSincePlan(t *testing.T) {
 			want:    false,
 		},
 		{
-			name:    "empty baseline",
+			name:    "absent current ignores stale fields",
+			plan:    ImagePlan{},
+			current: runnerImageState{Present: false, ImageID: "sha256:stale"},
+			want:    false,
+		},
+		{
+			name:    "empty baseline with present tag is superseded",
 			plan:    ImagePlan{},
 			current: runnerImageState{Present: true, ImageID: "sha256:new"},
+			want:    true,
+		},
+		{
+			name:    "matching digest is unchanged",
+			plan:    ImagePlan{Current: ImageInfo{Digest: "sha256:same"}},
+			current: runnerImageState{Present: true, ImageID: "sha256:same"},
 			want:    false,
 		},
 		{
@@ -917,6 +929,12 @@ func TestTagChangedSincePlan(t *testing.T) {
 			current: runnerImageState{Present: true, DockerfileID: "new"},
 			want:    true,
 		},
+		{
+			name:    "present tag without identity is not reported changed",
+			plan:    ImagePlan{Current: ImageInfo{Digest: "sha256:a"}},
+			current: runnerImageState{Present: true},
+			want:    false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -924,6 +942,69 @@ func TestTagChangedSincePlan(t *testing.T) {
 				t.Errorf("tagChangedSincePlan() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestBuildImageDeferredPlanReusesTagMadeCurrent(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	a := agentOpencode(t)
+	matchingLabels := seededRunnerLabels(t, "debian:trixie-slim@sha256:base")
+	var concurrentBuilt atomic.Bool
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(
+			_ context.Context, ref string, _ ...client.ImageInspectOption,
+		) (client.ImageInspectResult, error) {
+			if ref == distroBaseRef {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			if !concurrentBuilt.Load() {
+				return client.ImageInspectResult{
+					ID: "sha256:stale",
+					Config: &dockerspec.DockerOCIImageConfig{
+						Labels: map[string]string{dockerfileIDLabelKey: "stale"},
+					},
+				}, nil
+			}
+			return client.ImageInspectResult{
+				ID: testDockerImageID,
+				Config: &dockerspec.DockerOCIImageConfig{
+					Labels: matchingLabels,
+					Env:    []string{"PATH=/usr/bin"},
+				},
+			}, nil
+		},
+		ImageBuildFn: func(
+			context.Context, io.Reader, client.ImageBuildOptions,
+		) (client.ImageBuildResult, error) {
+			t.Error("docker build ran although the tag was already made current")
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+	})
+
+	plan, err := PlanImage(
+		context.Background(),
+		docker.Get(),
+		a,
+		nil,
+		"proj",
+		BuildOptions{AgentVersion: testAgentVersion, Docker: dockerOff},
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("PlanImage: %v", err)
+	}
+	if !plan.NeedsBuild {
+		t.Fatalf("NeedsBuild = false (reasons %v), want true for the stale image", plan.Reasons)
+	}
+	plan.deferred = true
+	concurrentBuilt.Store(true)
+
+	info, err := BuildImage(context.Background(), docker.Get(), plan, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("BuildImage = %v, want reuse of the now-current tag without a superseded error", err)
+	}
+	if info.Digest != testDockerImageID {
+		t.Errorf("Digest = %q, want the now-current image %q", info.Digest, testDockerImageID)
 	}
 }
 

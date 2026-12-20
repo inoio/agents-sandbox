@@ -188,7 +188,9 @@ func tagChangedSincePlan(plan ImagePlan, current runnerImageState) bool {
 		baseline = plan.Current.DockerfileID
 	}
 	if baseline == "" {
-		return false
+		// The plan had no baseline tag; a tag present now was published after
+		// the plan was captured, so publishing this older target would overwrite it.
+		return true
 	}
 	published := current.ImageID
 	if published == "" {
