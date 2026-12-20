@@ -18,9 +18,23 @@ type minimalPromptUI struct {
 	termio.Prompter
 }
 
+type minimalInteractiveUI struct{}
+
+func (minimalInteractiveUI) IsInteractive() bool { return false }
+
+type minimalExitPromptUI struct{}
+
+func (minimalExitPromptUI) IsInteractive() bool { return false }
+func (minimalExitPromptUI) DiscardTypeAhead()   {}
+func (minimalExitPromptUI) Select(string, []termio.Choice, string) (string, error) {
+	return "", nil
+}
+
 var (
-	_ PromptUI = minimalPromptUI{}
-	_          = FinishInput{UI: minimalPromptUI{}}
+	_ PromptUI      = minimalPromptUI{}
+	_               = FinishInput{UI: minimalPromptUI{}}
+	_ interactiveUI = minimalInteractiveUI{}
+	_ exitPromptUI  = minimalExitPromptUI{}
 )
 
 func TestNarrowRoleSurfaces(t *testing.T) {
@@ -30,4 +44,6 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 	assertAssignable[func(context.Context, PromptUI, state.Key, bool) bool](OfferUnfinished)
 	assertAssignable[func(termio.Logger, Summary)](printSummary)
 	assertAssignable[func(termio.Logger, state.Key, state.LearnSession) bool](discardUnfinished)
+	assertAssignable[func(interactiveUI) bool](interactive)
+	assertAssignable[func(exitPromptUI) (string, error)](chosenExit)
 }

@@ -21,6 +21,17 @@ var _ UI = struct {
 	termio.Prompter
 }{}
 
+type minimalAskUI struct{}
+
+func (minimalAskUI) IsInteractive() bool { return false }
+func (minimalAskUI) DiscardTypeAhead()   {}
+func (minimalAskUI) Select(string, []termio.Choice, string) (string, error) {
+	return "", nil
+}
+func (minimalAskUI) Input(string, string) (string, error) { return "", nil }
+
+var _ AskUI = minimalAskUI{}
+
 func TestNarrowRoleSurfaces(t *testing.T) {
 	assertAssignable[func(
 		context.Context, state.Key, msb.SandboxObserver, *state.ResourcePressureState, MemoryLimits,
@@ -36,4 +47,6 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 	assertAssignable[func(
 		state.Key, uint32, options.RunOptions, configpaths.ConfigPaths, UI,
 	) string](OfferPermanentRaise)
+	assertAssignable[func(AskUI, pressure.Signal, Suggestion) (uint32, bool, error)](Ask)
+	assertAssignable[func(AskUI, raiseOffer) (uint32, bool, error)](askRaise)
 }

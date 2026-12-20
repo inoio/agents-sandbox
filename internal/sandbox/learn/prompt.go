@@ -48,15 +48,29 @@ type PromptUI interface {
 	termio.Prompter
 }
 
+// interactiveUI is the role set interactive needs: whether the terminal can
+// answer prompts.
+type interactiveUI interface {
+	IsInteractive() bool
+}
+
+// exitPromptUI is the role set chosenExit needs: interactivity, stale-input
+// discard, and the exit choice.
+type exitPromptUI interface {
+	interactiveUI
+	DiscardTypeAhead()
+	Select(prompt string, choices []termio.Choice, defaultKey string) (string, error)
+}
+
 // interactive reports whether ui can answer a prompt.
-func interactive(ui termio.Prompter) bool { return ui != nil && ui.IsInteractive() }
+func interactive(ui interactiveUI) bool { return ui != nil && ui.IsInteractive() }
 
 // chosenExit returns the user's choice, or Not now on a non-interactive terminal
 // (which then lets the applier print its one-line notice). The prompt follows
 // the agent's full-screen session, so input typed for it and not consumed — a
 // surplus Ctrl-D after the one that quit it, read as end of input — is dropped
 // first.
-func chosenExit(ui termio.Prompter) (string, error) {
+func chosenExit(ui exitPromptUI) (string, error) {
 	if !interactive(ui) {
 		return exitNotNow, nil
 	}
