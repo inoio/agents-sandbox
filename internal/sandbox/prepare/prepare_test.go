@@ -1200,6 +1200,109 @@ func TestProvisionHostConfig(t *testing.T) {
 	}
 }
 
+func TestProjectVMCreationMapsVMInputs(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	client := &msbtest.MockMsbClient{}
+	existing := &msbtest.MockSandboxHandle{Name_: "existing"}
+	env := envsecret.EnvSecrets{Vars: map[string]string{"K": "V"}}
+	ui := &termiotest.Mock{}
+	var lockKey, startLockKey options.ProjectVMKey
+	lock := func(k options.ProjectVMKey) (func(), error) {
+		lockKey = k
+		return func() {}, nil
+	}
+	startLock := func(k options.ProjectVMKey) (func(), error) {
+		startLockKey = k
+		return func() {}, nil
+	}
+	opts := options.RunOptions{
+		Recreate:       true,
+		Network:        network.Policy{DNSServers: []string{"1.1.1.1"}},
+		Memory:         "4G",
+		TmpSize:        "512M",
+		DiskSize:       "20G",
+		WorkspaceQuota: "1G",
+		CPUs:           4,
+		NestedVirt:     true,
+		IdleTimeout:    5 * time.Minute,
+		MaxLifetime:    2 * time.Hour,
+		Ports:          []ports.PortMapping{{HostPort: 8080, GuestPort: 80}},
+		Mounts: mounts.Mounts{
+			"/data": mounts.BindMount{Source: "/host/data", Readonly: true},
+		},
+		ServeOnly:     true,
+		ServeHostPort: 4096,
+		Seams: options.Seams{
+			ProjectVMLock:      lock,
+			ProjectVMStartLock: startLock,
+		},
+	}
+	plan := reconfigPlan{
+		existingVM: existing,
+		homeVolume: "home-vol",
+		limits: plannedLimits{
+			memory:          "8G",
+			diskSize:        "40G",
+			workspaceQuota:  "2G",
+			tmpSize:         "1G",
+			autogrowEnabled: true,
+			autogrowMax:     "16G",
+		},
+	}
+	imageInfo := image.ImageInfo{DockerTag: "img:tag", Ref: "img:ref", Digest: "sha256:runner"}
+	identity := sessionIdentity{
+		key:      key,
+		identity: git.Identity{BindRoot: "/repo", RepoSlug: "repo-slug"},
+	}
+
+	got := projectVMCreationFor(
+		identity, imageInfo, preparedHome{client: client, env: env}, plan, true, opts, ui,
+	)
+
+	if got.Client != client || got.DockerClient != nil || !reflect.DeepEqual(got.Image, imageInfo) ||
+		got.HomeVolume != "home-vol" || got.RepoPath != "/repo" || got.Key != key ||
+		got.Existing != existing || got.RepoSlug != "repo-slug" || !got.SkipVM ||
+		!reflect.DeepEqual(got.Env, env) || got.UI != ui {
+		t.Errorf("identity/runtime fields not mapped: %+v", got)
+	}
+	wantConfig := vm.ProjectVMConfig{
+		Recreate:       true,
+		Network:        opts.Network,
+		Memory:         "8G",
+		TmpSize:        "1G",
+		DiskSize:       "40G",
+		WorkspaceQuota: "2G",
+		CPUs:           4,
+		NestedVirt:     true,
+		IdleTimeout:    5 * time.Minute,
+		MaxLifetime:    2 * time.Hour,
+		Ports:          opts.Ports,
+		Mounts:         opts.Mounts,
+		ServeOnly:      true,
+		ServeHostPort:  4096,
+	}
+	if !reflect.DeepEqual(got.Config, wantConfig) {
+		t.Errorf("Config = %+v, want %+v", got.Config, wantConfig)
+	}
+	if got.Seams.ProjectVMLock == nil || got.Seams.ProjectVMStartLock == nil {
+		t.Fatalf("seam callbacks not mapped: %+v", got.Seams)
+	}
+	release, err := got.Seams.ProjectVMLock(options.ProjectVMKey{Slug: "lock", Agent: "a"})
+	if err != nil {
+		t.Fatalf("ProjectVMLock seam: %v", err)
+	}
+	release()
+	release, err = got.Seams.ProjectVMStartLock(options.ProjectVMKey{Slug: "start", Agent: "a"})
+	if err != nil {
+		t.Fatalf("ProjectVMStartLock seam: %v", err)
+	}
+	release()
+	if lockKey != (options.ProjectVMKey{Slug: "lock", Agent: "a"}) ||
+		startLockKey != (options.ProjectVMKey{Slug: "start", Agent: "a"}) {
+		t.Errorf("seam callbacks mapped to wrong fields: lock=%+v start=%+v", lockKey, startLockKey)
+	}
+}
+
 func TestSessionServeHostPort(t *testing.T) {
 	s := &Session{serveHostPort: 4096, servePortDeferred: true}
 	if got := s.ServeHostPort(); got != 4096 {

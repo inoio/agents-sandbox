@@ -24,7 +24,7 @@ func TestReconcileResourceConfigNextLaunchShrinksAnUnpinnedGrowth(t *testing.T) 
 
 	grown := reconcileHandle(8, 8192)
 	grown.Cfg.MemoryMiB = 4301
-	if err := reconcileResourceConfig(context.Background(), grown, options.RunOptions{Memory: "4G"}, &ui); err != nil {
+	if err := reconcileResourceConfig(context.Background(), grown, ProjectVMConfig{Memory: "4G"}, &ui); err != nil {
 		t.Fatalf("reconcileResourceConfig(grown) error = %v", err)
 	}
 	if len(grown.ModifiedOptions) != 1 || grown.ModifiedOptions[0].MemoryMiB != 4096 {
@@ -36,7 +36,7 @@ func TestReconcileResourceConfigNextLaunchShrinksAnUnpinnedGrowth(t *testing.T) 
 	if err := reconcileResourceConfig(
 		context.Background(),
 		persisted,
-		options.RunOptions{Memory: "4G"},
+		ProjectVMConfig{Memory: "4G"},
 		&ui,
 	); err != nil {
 		t.Fatalf("reconcileResourceConfig(persisted) error = %v", err)
@@ -60,7 +60,7 @@ func TestReconcileResourceConfig(t *testing.T) {
 	cases := []struct {
 		name       string
 		handle     *msbtest.MockSandboxHandle // boot config: 2 CPUs, 2048 MiB
-		opts       options.RunOptions
+		opts       ProjectVMConfig
 		wantModify *msb.ModifyOptions
 		wantWarn   []string
 		wantErr    func(error) bool
@@ -68,52 +68,52 @@ func TestReconcileResourceConfig(t *testing.T) {
 		{
 			name:       "cpus and memory change",
 			handle:     reconcileHandle(8, 8192),
-			opts:       options.RunOptions{CPUs: 4, Memory: "4G"},
+			opts:       ProjectVMConfig{CPUs: 4, Memory: "4G"},
 			wantModify: &msb.ModifyOptions{CPUs: 4, MemoryMiB: 4096},
 		},
 		{
 			name:       "one cpu is a change",
 			handle:     reconcileHandle(0, 0),
-			opts:       options.RunOptions{CPUs: 1},
+			opts:       ProjectVMConfig{CPUs: 1},
 			wantModify: &msb.ModifyOptions{CPUs: 1},
 		},
 		{
 			name:       "memory with an unknown boot maximum",
 			handle:     reconcileHandle(0, 0),
-			opts:       options.RunOptions{Memory: "4G"},
+			opts:       ProjectVMConfig{Memory: "4G"},
 			wantModify: &msb.ModifyOptions{MemoryMiB: 4096},
 		},
 		{
 			name:       "memory-only change",
 			handle:     reconcileHandle(8, 8192),
-			opts:       options.RunOptions{Memory: "4G"},
+			opts:       ProjectVMConfig{Memory: "4G"},
 			wantModify: &msb.ModifyOptions{MemoryMiB: 4096},
 		},
 		{
 			name:       "both clamped to the boot maximum",
 			handle:     reconcileHandle(4, 4096),
-			opts:       options.RunOptions{CPUs: 16, Memory: "16G"},
+			opts:       ProjectVMConfig{CPUs: 16, Memory: "16G"},
 			wantModify: &msb.ModifyOptions{CPUs: 4, MemoryMiB: 4096},
 			wantWarn:   []string{"cpus limited to 4 (boot maximum); requested 16", "memory limited to 4096 MiB"},
 		},
 		{
 			name:       "a boot maximum of one cpu clamps",
 			handle:     reconcileHandle(1, 0),
-			opts:       options.RunOptions{CPUs: 4},
+			opts:       ProjectVMConfig{CPUs: 4},
 			wantModify: &msb.ModifyOptions{CPUs: 1},
 			wantWarn:   []string{"cpus limited to 1"},
 		},
 		{
 			name:       "a boot maximum of one MiB clamps",
 			handle:     reconcileHandle(0, 1),
-			opts:       options.RunOptions{Memory: "4G"},
+			opts:       ProjectVMConfig{Memory: "4G"},
 			wantModify: &msb.ModifyOptions{MemoryMiB: 1},
 			wantWarn:   []string{"memory limited to 1 MiB"},
 		},
 		{
 			name:       "a request at the boot maximum does not warn",
 			handle:     reconcileHandle(8, 4096),
-			opts:       options.RunOptions{CPUs: 8, Memory: "4G"},
+			opts:       ProjectVMConfig{CPUs: 8, Memory: "4G"},
 			wantModify: &msb.ModifyOptions{CPUs: 8, MemoryMiB: 4096},
 		},
 		{
@@ -121,30 +121,30 @@ func TestReconcileResourceConfig(t *testing.T) {
 			handle: &msbtest.MockSandboxHandle{
 				Cfg: &msb.SandboxConfig{CPUs: 2, MaxCPUs: 8, MemoryMiB: 4096, MaxMemoryMiB: 8192},
 			},
-			opts:       options.RunOptions{CPUs: 16, Memory: "4G"},
+			opts:       ProjectVMConfig{CPUs: 16, Memory: "4G"},
 			wantModify: &msb.ModifyOptions{CPUs: 8},
 			wantWarn:   []string{"cpus limited to 8"},
 		},
 		{
 			name:       "a larger root disk grows live",
 			handle:     reconcileHandleWithRootDisk(),
-			opts:       options.RunOptions{DiskSize: "8G"},
+			opts:       ProjectVMConfig{DiskSize: "8G"},
 			wantModify: &msb.ModifyOptions{RootDiskSizeMiB: 8192},
 		},
 		{
 			name:   "a root disk at the requested size",
 			handle: reconcileHandleWithRootDisk(),
-			opts:   options.RunOptions{DiskSize: "4G"},
+			opts:   ProjectVMConfig{DiskSize: "4G"},
 		},
 		{
 			name:   "a smaller root disk is not staged",
 			handle: reconcileHandleWithRootDisk(),
-			opts:   options.RunOptions{DiskSize: "2G"},
+			opts:   ProjectVMConfig{DiskSize: "2G"},
 		},
 		{
 			name:   "an unrecorded root disk is not staged",
 			handle: reconcileHandle(8, 8192),
-			opts:   options.RunOptions{DiskSize: "8G"},
+			opts:   ProjectVMConfig{DiskSize: "8G"},
 		},
 		{
 			name:   "no disk size keeps the root disk",
@@ -153,7 +153,7 @@ func TestReconcileResourceConfig(t *testing.T) {
 		{
 			name:   "unchanged request",
 			handle: reconcileHandle(8, 8192),
-			opts:   options.RunOptions{CPUs: 2, Memory: "2048"},
+			opts:   ProjectVMConfig{CPUs: 2, Memory: "2048"},
 		},
 		{
 			name:   "nothing requested",
@@ -166,7 +166,7 @@ func TestReconcileResourceConfig(t *testing.T) {
 				h.ConfigErr = errors.New("config boom")
 				return h
 			}(),
-			opts: options.RunOptions{CPUs: 8, Memory: "4G"},
+			opts: ProjectVMConfig{CPUs: 8, Memory: "4G"},
 		},
 		{
 			name: "modify fails",
@@ -175,7 +175,7 @@ func TestReconcileResourceConfig(t *testing.T) {
 				h.ModifyWithResizeTrackingErr = modifyFailed
 				return h
 			}(),
-			opts:       options.RunOptions{CPUs: 4},
+			opts:       ProjectVMConfig{CPUs: 4},
 			wantModify: &msb.ModifyOptions{CPUs: 4},
 			wantErr:    func(err error) bool { return errors.Is(err, modifyFailed) },
 		},
@@ -190,7 +190,7 @@ func TestReconcileResourceConfig(t *testing.T) {
 				}
 				return h
 			}(),
-			opts:       options.RunOptions{CPUs: 4},
+			opts:       ProjectVMConfig{CPUs: 4},
 			wantModify: &msb.ModifyOptions{CPUs: 4},
 			wantErr: func(err error) bool {
 				return strings.Contains(err.Error(), "resource change not applied: cpus: conflict")
@@ -273,7 +273,7 @@ func TestReconcileResourceConfigNilPlanNoOperationsReturnsNil(t *testing.T) {
 	handle := reconcileHandle(8, 8192)
 	handle.ModifyWithResizeTrackingResult = &msb.SandboxModificationResult{Plan: nil}
 	ui := termiotest.NewTestMock(t)
-	if err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "4G"}, &ui); err != nil {
+	if err := reconcileResourceConfig(context.Background(), handle, ProjectVMConfig{Memory: "4G"}, &ui); err != nil {
 		t.Fatalf("reconcileResourceConfig() error = %v, want nil", err)
 	}
 }
@@ -288,7 +288,7 @@ func TestReconcileResourceConfigAppliedReturnsNil(t *testing.T) {
 		Resource: msb.ResizeResourceMemory, State: msb.ResizeConvergenceApplied,
 	}}
 	ui := termiotest.NewTestMock(t)
-	if err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "4G"}, &ui); err != nil {
+	if err := reconcileResourceConfig(context.Background(), handle, ProjectVMConfig{Memory: "4G"}, &ui); err != nil {
 		t.Fatalf("reconcileResourceConfig() error = %v, want nil", err)
 	}
 }
@@ -303,7 +303,7 @@ func TestReconcileResourceConfigRefusedSurfaces(t *testing.T) {
 		Resource: msb.ResizeResourceMemory, State: msb.ResizeConvergenceGuestRefused,
 	}}
 	ui := termiotest.NewTestMock(t)
-	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "4G"}, &ui)
+	err := reconcileResourceConfig(context.Background(), handle, ProjectVMConfig{Memory: "4G"}, &ui)
 	if err == nil || !strings.Contains(err.Error(), "memory") || !strings.Contains(err.Error(), "guest-refused") {
 		t.Fatalf("error = %v, want a memory guest-refused error", err)
 	}
@@ -325,7 +325,7 @@ func TestReconcileResourceConfigTimeoutReportsOnlyUnfinished(t *testing.T) {
 	}
 	handle.ResizeWaitErr = msb.ErrResizeTimeout
 	ui := termiotest.NewTestMock(t)
-	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{CPUs: 4, Memory: "4G"}, &ui)
+	err := reconcileResourceConfig(context.Background(), handle, ProjectVMConfig{CPUs: 4, Memory: "4G"}, &ui)
 	if err == nil || !strings.Contains(err.Error(), "memory") {
 		t.Fatalf("error = %v, want a memory not-converged error", err)
 	}
@@ -340,7 +340,7 @@ func TestReconcileResourceConfigModifyErrorSurfaces(t *testing.T) {
 		"memory_pressure: memory shrink to 1024 MiB refused before unplugging",
 	)
 	ui := termiotest.NewTestMock(t)
-	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "1G"}, &ui)
+	err := reconcileResourceConfig(context.Background(), handle, ProjectVMConfig{Memory: "1G"}, &ui)
 	if err == nil || !strings.Contains(err.Error(), "memory_pressure") {
 		t.Fatalf("error = %v, want the refused-shrink Modify error", err)
 	}
@@ -355,7 +355,7 @@ func TestReconcileResourceConfigNoOperationsDoesNotWait(t *testing.T) {
 		Plan: &msb.SandboxModificationPlan{},
 	}
 	ui := termiotest.NewTestMock(t)
-	if err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "4G"}, &ui); err != nil {
+	if err := reconcileResourceConfig(context.Background(), handle, ProjectVMConfig{Memory: "4G"}, &ui); err != nil {
 		t.Fatalf("reconcileResourceConfig() error = %v, want nil", err)
 	}
 	if len(handle.ResizeWaitTimeouts) != 0 {
@@ -372,7 +372,7 @@ func TestReconcileResourceConfigPlanConflictFailsBeforeWait(t *testing.T) {
 		Operations: []msb.ResizeOperation{{Status: msb.ResizeStatus{Resource: msb.ResizeResourceMemory}}},
 	}
 	ui := termiotest.NewTestMock(t)
-	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "4G"}, &ui)
+	err := reconcileResourceConfig(context.Background(), handle, ProjectVMConfig{Memory: "4G"}, &ui)
 	if err == nil || !strings.Contains(err.Error(), "memory: no") {
 		t.Fatalf("error = %v, want the plan conflict", err)
 	}
@@ -391,7 +391,7 @@ func TestReconcileResourceConfigTimeoutWithoutReadsSurfaces(t *testing.T) {
 	// No statuses: the wait timed out before any read completed.
 	handle.ResizeWaitErr = msb.ErrResizeTimeout
 	ui := termiotest.NewTestMock(t)
-	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "4G"}, &ui)
+	err := reconcileResourceConfig(context.Background(), handle, ProjectVMConfig{Memory: "4G"}, &ui)
 	if err == nil {
 		t.Fatal("a timed-out wait with no per-resource read must be reported, not assumed applied")
 	}
@@ -419,7 +419,7 @@ func TestReconcileResourceConfigTimeoutUnreadResourceSurfaces(t *testing.T) {
 	}
 	handle.ResizeWaitErr = msb.ErrResizeTimeout
 	ui := termiotest.NewTestMock(t)
-	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{CPUs: 4, Memory: "4G"}, &ui)
+	err := reconcileResourceConfig(context.Background(), handle, ProjectVMConfig{CPUs: 4, Memory: "4G"}, &ui)
 	if err == nil || !strings.Contains(err.Error(), "memory") {
 		t.Fatalf("error = %v, want the unread memory operation reported", err)
 	}
@@ -443,7 +443,7 @@ func TestReconcileResourceConfigMatchingMemoryNotConvergedSurfaces(t *testing.T)
 		},
 	}}
 	ui := termiotest.NewTestMock(t)
-	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "2048"}, &ui)
+	err := reconcileResourceConfig(context.Background(), handle, ProjectVMConfig{Memory: "2048"}, &ui)
 	if err == nil || !strings.Contains(err.Error(), "memory") || !strings.Contains(err.Error(), "converging") {
 		t.Fatalf("error = %v, want a memory converging error", err)
 	}
@@ -463,7 +463,7 @@ func TestReconcileResourceConfigMatchingMemoryAppliedReturnsNil(t *testing.T) {
 	if err := reconcileResourceConfig(
 		context.Background(),
 		handle,
-		options.RunOptions{Memory: "2048"},
+		ProjectVMConfig{Memory: "2048"},
 		&ui,
 	); err != nil {
 		t.Fatalf("reconcileResourceConfig() error = %v, want nil", err)
@@ -479,7 +479,7 @@ func TestReconcileResourceConfigMatchingMemoryNoRecordedOperationReturnsNil(t *t
 	if err := reconcileResourceConfig(
 		context.Background(),
 		handle,
-		options.RunOptions{Memory: "2048"},
+		ProjectVMConfig{Memory: "2048"},
 		&ui,
 	); err != nil {
 		t.Fatalf("reconcileResourceConfig() error = %v, want nil", err)
@@ -502,7 +502,7 @@ func TestReconcileResourceConfigStagedMemorySkipsRecordedRead(t *testing.T) {
 	if err := reconcileResourceConfig(
 		context.Background(),
 		handle,
-		options.RunOptions{Memory: "4G"},
+		ProjectVMConfig{Memory: "4G"},
 		&ui,
 	); err != nil {
 		t.Fatalf("reconcileResourceConfig() error = %v, want nil for a staged memory change", err)
@@ -518,7 +518,7 @@ func TestReconcileResourceConfigMatchingMemoryEmptyStatusResourceSurfaces(t *tes
 		Status:          msb.ResizeStatus{State: msb.ResizeConvergenceConverging},
 	}}
 	ui := termiotest.NewTestMock(t)
-	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "2048"}, &ui)
+	err := reconcileResourceConfig(context.Background(), handle, ProjectVMConfig{Memory: "2048"}, &ui)
 	if err == nil || !strings.Contains(err.Error(), "memory") || !strings.Contains(err.Error(), "converging") {
 		t.Fatalf("error = %v, want the empty-status-resource memory record reported", err)
 	}
@@ -534,7 +534,7 @@ func TestReconcileResourceConfigMatchingMemoryEmptyStatusResourceAppliedReturnsN
 	if err := reconcileResourceConfig(
 		context.Background(),
 		handle,
-		options.RunOptions{Memory: "2048"},
+		ProjectVMConfig{Memory: "2048"},
 		&ui,
 	); err != nil {
 		t.Fatalf("reconcileResourceConfig() error = %v, want nil for an applied memory record", err)
@@ -546,7 +546,7 @@ func TestReconcileResourceConfigMatchingMemoryReadErrorSurfaces(t *testing.T) {
 	handle := reconcileHandle(8, 8192)
 	handle.ResizeOperationsErr = readFailed
 	ui := termiotest.NewTestMock(t)
-	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "2048"}, &ui)
+	err := reconcileResourceConfig(context.Background(), handle, ProjectVMConfig{Memory: "2048"}, &ui)
 	if !errors.Is(err, readFailed) {
 		t.Fatalf("error = %v, want the read error", err)
 	}
@@ -569,7 +569,7 @@ func TestReconcileResourceConfigMatchingMemoryReadHonorsDeadline(t *testing.T) {
 		return nil, ctx.Err()
 	}
 	ui := termiotest.NewTestMock(t)
-	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "2048"}, &ui)
+	err := reconcileResourceConfig(context.Background(), handle, ProjectVMConfig{Memory: "2048"}, &ui)
 	if err == nil || !strings.Contains(err.Error(), "read live resize operations") {
 		t.Fatalf("error = %v, want the read bounded by the deadline", err)
 	}
@@ -588,7 +588,7 @@ func TestReconcileResourceConfigMatchingMemoryIgnoresOtherResources(t *testing.T
 	if err := reconcileResourceConfig(
 		context.Background(),
 		handle,
-		options.RunOptions{Memory: "2048"},
+		ProjectVMConfig{Memory: "2048"},
 		&ui,
 	); err != nil {
 		t.Fatalf("reconcileResourceConfig() error = %v, want nil for a non-memory record", err)
@@ -612,7 +612,7 @@ func TestReconcileResourceConfigMemoryNotRequestedIgnoresRecordedMemory(t *testi
 		},
 	}}
 	ui := termiotest.NewTestMock(t)
-	if err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{CPUs: 4}, &ui); err != nil {
+	if err := reconcileResourceConfig(context.Background(), handle, ProjectVMConfig{CPUs: 4}, &ui); err != nil {
 		t.Fatalf("reconcileResourceConfig() error = %v, want nil without a memory request", err)
 	}
 }
@@ -626,7 +626,7 @@ func TestReconcileResourceConfigMatchingMemoryAfterOtherResourceSurfaces(t *test
 		{Status: msb.ResizeStatus{Resource: msb.ResizeResourceMemory, State: msb.ResizeConvergenceConverging}},
 	}
 	ui := termiotest.NewTestMock(t)
-	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "2048"}, &ui)
+	err := reconcileResourceConfig(context.Background(), handle, ProjectVMConfig{Memory: "2048"}, &ui)
 	if err == nil || !strings.Contains(err.Error(), "memory") {
 		t.Fatalf("error = %v, want the memory record reported after the cpus record", err)
 	}
@@ -640,7 +640,7 @@ func TestReconcileResourceConfigResizeWaitFailureSurfaces(t *testing.T) {
 	}
 	handle.ResizeWaitErr = &msb.ResizeWaitError{Reason: "superseded"}
 	ui := termiotest.NewTestMock(t)
-	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "4G"}, &ui)
+	err := reconcileResourceConfig(context.Background(), handle, ProjectVMConfig{Memory: "4G"}, &ui)
 	if err == nil || !strings.Contains(err.Error(), "could not confirm the live resource change") ||
 		!strings.Contains(err.Error(), "superseded") {
 		t.Fatalf("error = %v, want the wait failure reason", err)
@@ -656,7 +656,7 @@ func TestReconcileResourceConfigWaitTransportErrorSurfaces(t *testing.T) {
 	}
 	handle.ResizeWaitErr = transportErr
 	ui := termiotest.NewTestMock(t)
-	err := reconcileResourceConfig(context.Background(), handle, options.RunOptions{Memory: "4G"}, &ui)
+	err := reconcileResourceConfig(context.Background(), handle, ProjectVMConfig{Memory: "4G"}, &ui)
 	if !errors.Is(err, transportErr) {
 		t.Fatalf("error = %v, want the wait transport error", err)
 	}

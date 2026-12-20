@@ -807,12 +807,36 @@ func ensureVMStage(
 	opts options.RunOptions,
 	ui termio.UI,
 ) (msb.Sandbox, vm.VMBoot, error) {
+	sb, boot, err := vm.EnsureProjectVM(
+		ctx,
+		projectVMCreationFor(session, imageInfo, home, plan, skipVM, opts, ui),
+	)
+	if err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="EnsureProjectVM returns vm.VMBootConnected (the vm.VMBoot zero value, the first iota constant) on every error path, so a RETURN_ZERO replacement of boot is the identical constant"
+		return nil, boot, err
+	}
+	if boot == vm.VMBootCreated {
+		persistConfigHashes(session.key, home.fingerprints, ui)
+	}
+	return sb, boot, nil
+}
+
+// projectVMCreationFor maps the run stages' outputs and the plan's applied
+// limits into the narrow VM creation request.
+func projectVMCreationFor(
+	session sessionIdentity,
+	imageInfo image.ImageInfo,
+	home preparedHome,
+	plan reconfigPlan,
+	skipVM bool,
+	opts options.RunOptions,
+	ui termio.UI,
+) vm.ProjectVMCreation {
 	// The plan's limits include raises accepted while planning.
 	opts = plan.limits.applyTo(opts)
-	sb, boot, err := vm.EnsureProjectVM(ctx, vm.ProjectVMCreation{
+	return vm.ProjectVMCreation{
 		Client:       home.client,
 		DockerClient: home.dclient,
-		Options:      opts,
 		Image:        imageInfo,
 		HomeVolume:   plan.homeVolume,
 		RepoPath:     session.identity.BindRoot,
@@ -822,16 +846,27 @@ func ensureVMStage(
 		SkipVM:       skipVM,
 		Env:          home.env,
 		UI:           ui,
-		Seams:        opts.Seams,
-	})
-	if err != nil {
-		// gomutants:disable-next-line RETURN_ZERO reason="EnsureProjectVM returns vm.VMBootConnected (the vm.VMBoot zero value, the first iota constant) on every error path, so a RETURN_ZERO replacement of boot is the identical constant"
-		return nil, boot, err
+		Config: vm.ProjectVMConfig{
+			Recreate:       opts.Recreate,
+			Network:        opts.Network,
+			Memory:         opts.Memory,
+			TmpSize:        opts.TmpSize,
+			DiskSize:       opts.DiskSize,
+			WorkspaceQuota: opts.WorkspaceQuota,
+			CPUs:           opts.CPUs,
+			NestedVirt:     opts.NestedVirt,
+			IdleTimeout:    opts.IdleTimeout,
+			MaxLifetime:    opts.MaxLifetime,
+			Ports:          opts.Ports,
+			Mounts:         opts.Mounts,
+			ServeOnly:      opts.ServeOnly,
+			ServeHostPort:  opts.ServeHostPort,
+		},
+		Seams: vm.CreationSeams{
+			ProjectVMLock:      opts.Seams.ProjectVMLock,
+			ProjectVMStartLock: opts.Seams.ProjectVMStartLock,
+		},
 	}
-	if boot == vm.VMBootCreated {
-		persistConfigHashes(session.key, home.fingerprints, ui)
-	}
-	return sb, boot, nil
 }
 
 // setupSandboxStage is the setup-sandbox stage: it provisions the VM and
