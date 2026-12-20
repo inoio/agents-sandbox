@@ -170,8 +170,9 @@ home:
 ```
 
 Its output streams to the session and a non-zero exit produces the usual hook-failure warning. No `setsid` wrapper or
-`docker info` poll loop is needed. Hooks run only on boot, so after adding or changing one, stop the sandbox with
-`agents-sandbox stop` and start it again.
+`docker info` poll loop is needed. Hooks run on boot (and on a pending-mount retry of an already-running VM), so after
+adding or changing one, stop the sandbox with `agents-sandbox stop` and start it again unless a pending mount record
+triggers the boot-scoped retry first.
 
 ## Prompting from a hook
 
