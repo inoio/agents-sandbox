@@ -69,6 +69,23 @@ func TestWaitForChecks(t *testing.T) {
 		}
 	})
 
+	t.Run("a required check turning pending during the read retries", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.writeRead(1, `[{"name":"lint","bucket":"pass"}]`)
+		h.writeRequiredRead(1, `[{"name":"lint","bucket":"pending"}]`)
+		h.writeRead(2, `[{"name":"lint","bucket":"pass"}]`)
+		h.writeRequiredRead(2, `[{"name":"lint","bucket":"pass"}]`)
+
+		result := h.runWithFakeSleep("42", head, "--interval", "1")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stderr", result.Stderr, "checks pending; retrying")
+		if got := h.plainReads(); got != 2 {
+			t.Errorf("plain reads = %d, want 2", got)
+		}
+	})
+
 	t.Run("required mode reads only required checks and skips advisory waits", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForChecksHarness(t)

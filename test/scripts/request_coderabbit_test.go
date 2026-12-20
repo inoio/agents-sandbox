@@ -86,7 +86,7 @@ func TestRequestCoderabbit(t *testing.T) {
 		h := newRequestCoderabbitHarness(t)
 		h.writePR(12, false)
 		h.extraEnv = map[string]string{
-			"FAKE_ALLOWANCE_STATUS": "3\n",
+			"FAKE_ALLOWANCE_STATUS": "3",
 			"FAKE_ALLOWANCE_OUTPUT": "coderabbit-allowance: spent until 2026-12-20T13:00:00Z (https://example.test/pull/1)\n",
 		}
 
@@ -103,7 +103,7 @@ func TestRequestCoderabbit(t *testing.T) {
 		h := newRequestCoderabbitHarness(t)
 		h.writePR(12, false)
 		h.extraEnv = map[string]string{
-			"FAKE_ALLOWANCE_STATUS": "1\n",
+			"FAKE_ALLOWANCE_STATUS": "1",
 			"FAKE_ALLOWANCE_OUTPUT": "coderabbit-allowance: cannot read the issue events\n",
 		}
 

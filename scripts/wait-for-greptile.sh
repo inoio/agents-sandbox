@@ -8,8 +8,9 @@
 #
 # Greptile answers a re-request by editing its existing `<!-- greptile_summary -->`
 # issue comment in place, so a new comment never appears: this polls the PR's
-# issue comments for the summary whose footer names SHA and returns as soon as it
-# is present, never matching a summary of an earlier head. It prints the
+# issue comments for the summary posted by Greptile's bot whose footer names SHA
+# and returns as soon as it is present, never matching a summary of an earlier
+# head or a comment by another author. It prints the
 # adoption body on stdout - the confidence score, the full 40-character reviewed
 # commit, and the comment with its marker removed - and a one-line status on
 # stderr. `--body-file` writes the same body to FILE. `--record` posts it through
@@ -110,6 +111,7 @@ while :; do
   if (( read_status == 0 )); then
     if ! summary="$(printf '%s\n' "$comments" | jq -r --arg sha "$sha" '
       [.[][]?
+       | select((.user.login // "") == "greptile-apps[bot]")
        | select((.body // "") | test("^\\s*<!--\\s*greptile_summary\\s*-->"))
        | select((((.body // "") | ascii_downcase) | test("last reviewed commit[^\\n]*" + $sha)))
        | {body: .body, at: ((.updated_at // .created_at) // "")}]

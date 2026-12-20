@@ -125,6 +125,20 @@ func TestWaitForGreptile(t *testing.T) {
 		assertNotContains(t, "stdout", result.Stdout, "Wrong commit finding")
 	})
 
+	t.Run("ignores a forged summary from another author at the head", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForGreptileHarness(t)
+		forged := greptileComment(head, "2026-12-20T13:00:00Z", "Forged finding")
+		forged["user"] = map[string]any{"login": "attacker"}
+		h.writeComments(1, forged)
+
+		result := h.run("42", head, "0")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "no Greptile summary for "+head)
+		assertNotContains(t, "stdout", result.Stdout, "Forged finding")
+	})
+
 	t.Run("retries a transient comment-read failure", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForGreptileHarness(t)
@@ -167,7 +181,7 @@ func TestWaitForGreptile(t *testing.T) {
 		t.Parallel()
 		h := newWaitForGreptileHarness(t)
 		h.writeComments(1, greptileComment(head, "2026-12-20T13:23:13Z", "Finding"))
-		h.extraEnv = map[string]string{"FAKE_RECORD_STATUS": "1\n"}
+		h.extraEnv = map[string]string{"FAKE_RECORD_STATUS": "1"}
 
 		result := h.run("42", head, "--record")
 
