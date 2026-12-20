@@ -50,7 +50,7 @@ func TestReopenSetupKeepsExistingInstructionsAndImportsConfig(t *testing.T) {
 	const instructions = "opencode2/AGENTS.md"
 	const keptContent = "Existing instructions\n"
 	writeHostFile(t, slugDir, instructions, keptContent)
-	writeHostFile(t, paths.UserConfigDir(), "opencode2/opencode-extra.jsonc", `{"snapshot":false}`)
+	writeHostFile(t, paths.UserConfigDir(), "opencode2/opencode.jsonc", `{"snapshot":false}`)
 	facts, err := BuildFacts("opencode2", slug, hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
 	require.NoError(t, err)
 	facts.ReopenSetup(paths, hostHome, false)
@@ -68,4 +68,28 @@ func TestReopenSetupKeepsExistingInstructionsAndImportsConfig(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.JSONEq(t, `{"snapshot":false,"share":"disabled"}`, string(merged.Content))
+}
+
+func TestReopenSetupProtectsConfigFromHomeMapping(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"share":"disabled"}`)
+	const slug = "widget-abc"
+	slugDir := paths.UserSlugConfigDir(slug)
+	facts, err := BuildFacts("opencode2", slug, hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	facts.ReopenSetup(paths, hostHome, false)
+	require.NoError(t, facts.seedConflict)
+
+	writeHostFile(t, slugDir, "config.yaml", "home:\n  .config/opencode/config.json: current.json\n")
+	writeHostFile(t, slugDir, "current.json", `{"share":"manual"}`)
+	_, err = SeedFromHost(facts, paths, hostHome, SeedOptions{})
+	require.ErrorContains(t, err, "home: mapping for")
+	require.ErrorContains(t, err, ".config/opencode/config.json")
+	require.NoFileExists(t, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
+
+	facts.ReopenSetup(paths, hostHome, false)
+	require.ErrorContains(t, facts.seedConflict, "current.json")
+	require.False(t, facts.canOfferHostSeed())
 }

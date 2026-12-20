@@ -61,12 +61,13 @@ quiet.
 **Explicit setup.** `run --setup` opens the same menu on an interactive attach with the learn gate enabled,
 regardless of the prior decision or the presence of managed config. It cannot be combined with `--learn` and
 does not replace or clear a decision until the user chooses an outcome. Its prompt explains how the existing
-configuration is used and omits the host-import choice if the seed would overlap an existing agent snippet or
-displace the active legacy config directory. In the strict seed, independent top-level groups from other snippets
-may coexist; a shared group, including alternative spellings, requires a manual merge. The seed rechecks its actual
-output against the snippets under the per-slug lock. A retry does not seed instruction files, which could replace
+configuration is used and omits the host-import choice if the seed would overlap an existing agent config, including
+one provisioned by `home:`, or displace the active legacy config directory. In the strict seed, independent top-level
+groups from other snippets may coexist; a shared group, including alternative spellings, requires a manual merge.
+The seed rechecks its actual output against the snippets under the per-slug lock. A retry does not seed instruction files, which could replace
 instructions created in the sandbox. Other launcher settings, and a previously refused import of unchanged source
-files, do not disable the explicit menu. A pending session against the current home is reviewed before reopening setup.
+files, do not disable the explicit menu. A pending session against the current home is reviewed before reopening setup;
+baseline capture checks this again under the session owner lock, so it cannot take over a review that appeared meanwhile.
 
 **The menu (`Prompt`, on `termio.Prompter.Select`).** One consent sentence, then the choices:
 

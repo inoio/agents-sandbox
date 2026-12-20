@@ -528,6 +528,32 @@ func TestCaptureBaselineKeepsTheReplacedCaptureWhenRecordingFails(t *testing.T) 
 	}
 }
 
+func TestCaptureFreshBaselineKeepsAPendingReview(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	run.RequireFreshBaseline()
+	capture := filepath.Join(t.TempDir(), "capture.json")
+	if err := os.WriteFile(capture, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// This capture appears after the setup run has begun.
+	recordOrphanedSession(t, k, state.LearnSession{HomeVolume: "vol-1", ArtefactPath: capture})
+	if _, err := run.CaptureBaseline(context.Background(), k, k.Agent); !errors.Is(err, ErrPendingReview) {
+		t.Fatalf("CaptureBaseline error = %v, want pending review", err)
+	}
+	previous, present, err := ReadSession(k)
+	if err != nil || !present || previous.ArtefactPath != capture {
+		t.Fatalf("the pending record should remain reviewable: %+v, %v", previous, err)
+	}
+	if _, err := os.Stat(capture); err != nil {
+		t.Fatalf("the prior capture should still exist: %v", err)
+	}
+}
+
 // TestCaptureBaselineContinuesAnUnfinishedSession pins that a learning run
 // over an orphaned session whose observation was lost keeps that session's
 // start and baseline, so its after-run covers the home changes of both.

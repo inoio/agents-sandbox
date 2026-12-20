@@ -102,9 +102,10 @@ To revisit setup or retry a refused host import after a launcher update, run `ag
 interactive terminal with the experimental learn gate enabled. To select a specific agent, add `--agent <name>`.
 Choose **Learn from my host setup** to check the current host files again, even if they have not changed.
 
-Opening the menu keeps your existing launcher configuration. If an import would overlap with managed agent config or
-displace a legacy agent config directory, the menu names the conflict and leaves out the host-import choice. A
-conflict detected later also prevents the import. A retry imports config files only, so it leaves instruction files in
+Opening the menu keeps your existing launcher configuration. If an import would overlap with managed agent config
+(including config supplied by `home:`) or displace a legacy agent config directory, the menu names the conflict and
+leaves out the host-import choice. A conflict detected later also prevents the import. A retry imports config files
+only, so it leaves instruction files in
 the sandbox alone. It uses the same checks for secrets as the first-run import. **Learn by using it** offers changes for
 review after the session. Both learning choices keep your existing
 `provision-host-config` setting. **Configure it myself** asks whether to copy raw host config into the sandbox

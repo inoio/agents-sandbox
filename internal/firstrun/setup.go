@@ -6,11 +6,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
@@ -50,7 +52,11 @@ func (f *Facts) ReopenSetup(paths configpaths.ConfigPaths, hostHome string, rawP
 // setupSeedSnippets checks which existing files a retried seed would join. A
 // new primary directory would displace an active legacy config directory.
 func setupSeedSnippets(f Facts, profile agent.Agent, paths configpaths.ConfigPaths) ([]string, error) {
-	source, err := reprovision.ResolveConfigSource(profile, configpaths.ConfigScopes(paths, f.Slug))
+	scopes := configpaths.ConfigScopes(paths, f.Slug)
+	if err := setupHomeConflict(profile, scopes); err != nil {
+		return nil, err
+	}
+	source, err := reprovision.ResolveConfigSource(profile, scopes)
 	if err != nil {
 		return nil, fmt.Errorf("cannot check the existing agent configuration: %w", err)
 	}
@@ -60,20 +66,54 @@ func setupSeedSnippets(f Facts, profile agent.Agent, paths configpaths.ConfigPat
 		dirs = append(dirs, projectDir)
 	}
 	policy, _ := strictTransferPolicy(f.Agent, f.StrictTransfer)
+	target, err := filepath.Abs(filepath.Join(paths.UserSlugConfigDir(f.Slug), profile.ConfigDirName()))
+	if err != nil {
+		return nil, fmt.Errorf("cannot check the host import destination: %w", err)
+	}
 	var snippets []string
 	for _, dir := range dirs {
-		found, err := setupSeedDirectorySnippets(dir, f.Agent, policy, source.Fallback != "")
-		if err != nil {
-			return nil, err
+		found, snippetErr := setupSeedDirectorySnippets(dir, f.Agent, policy, source.Fallback != "", dir == target)
+		if snippetErr != nil {
+			return nil, snippetErr
 		}
 		snippets = append(snippets, found...)
 	}
 	return snippets, nil
 }
 
-func setupSeedDirectorySnippets(dir, agentName string, policy transfer.TransferPolicy, legacy bool) ([]string, error) {
-	if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("a host import cannot use the symlinked agent config directory %q", dir)
+func setupHomeConflict(profile agent.Agent, scopes []configpaths.ConfigScope) error {
+	merger, ok := agent.AsConfigMerger(profile)
+	if !ok {
+		return nil
+	}
+	layers, present, err := homeconfig.LoadLayers(configpaths.ScopeDirs(scopes))
+	if err != nil || !present {
+		return err
+	}
+	mappings, err := homeconfig.DescribeLayers(layers, reprovision.VMHomeDir, nil)
+	if err != nil {
+		return err
+	}
+	main := merger.VMConfigPath(reprovision.VMHomeDir)
+	for _, mapping := range mappings {
+		target, source := mapping[0], mapping[1]
+		if target == main || filepath.Dir(target) == filepath.Dir(main) &&
+			slices.Contains(merger.ConfigFileNames(), filepath.Base(target)) {
+			return fmt.Errorf("a host import would overlap with the home: mapping for %q from %q", target, source)
+		}
+	}
+	return nil
+}
+
+func setupSeedDirectorySnippets(
+	dir, agentName string,
+	policy transfer.TransferPolicy,
+	legacy, destination bool,
+) ([]string, error) {
+	if destination {
+		if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("a host import cannot use the symlinked agent config directory %q", dir)
+		}
 	}
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -89,10 +129,11 @@ func setupSeedDirectorySnippets(dir, agentName string, policy transfer.TransferP
 	for _, entry := range entries {
 		name := entry.Name()
 		path := filepath.Join(dir, name)
-		if policy != nil && policy.UnitMember(name) {
+		merges := !entry.IsDir() && agent.MergesSnippetName(agentName, name)
+		if policy != nil && policy.UnitMember(name) && (destination || !merges) {
 			return nil, fmt.Errorf("a host import would overlap with the existing transfer unit at %q", path)
 		}
-		if entry.IsDir() || !agent.MergesSnippetName(agentName, name) {
+		if !merges {
 			continue
 		}
 		if policy == nil {

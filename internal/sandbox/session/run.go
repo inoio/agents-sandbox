@@ -126,6 +126,7 @@ type learnSession interface {
 	Close()
 	ContinuedFrom() (time.Time, bool)
 	ReplacedSavedSession() (time.Time, bool)
+	RequireFreshBaseline()
 	CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error)
 	RecordManagedBaseline(
 		k state.Key, launcherFiles map[string][]byte, provisioned bool, generation uint64,
@@ -357,6 +358,9 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	if opts.Learn {
 		learnRun = beginLearn(base, ui)
 		defer learnRun.Close()
+		if opts.Setup {
+			learnRun.RequireFreshBaseline()
+		}
 		opts.Network = learnRun.Overlay()
 		opts.SecretsLoaded = learnRun.SetCredentials
 	}
@@ -385,16 +389,9 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	k := ses.Key()
 	opts = applyAppliedLimits(ses, opts)
 
-	learnHome := ""
-	if learnRun != nil {
-		home, err := learnRun.CaptureBaseline(ctx, k, k.Agent)
-		if err != nil {
-			ui.Warnf("learn mode: capturing the session baseline failed: %v", err)
-		} else {
-			learnHome = home
-			reportTakenOverSession(learnRun, k.Agent, ui)
-			recordManagedBaseline(learnRun, k, opts.ConfigSlug, ses, opts.StrictConfigTransferEnabled, ui)
-		}
+	learnHome, err := captureRunBaseline(ctx, learnRun, ses, opts, ui)
+	if err != nil {
+		return err
 	}
 
 	a := opts.ResolvedAgent
@@ -486,6 +483,26 @@ func printHostResumeCommand(a agent.Resolved, relaunchFlags []string, ui termio.
 
 // beginLearn opens the observation channel, or a passive learn session when it
 // is unavailable.
+func captureRunBaseline(
+	ctx context.Context, learning learnSession, ses *prepare.Session, opts options.RunOptions, ui termio.Logger,
+) (string, error) {
+	if learning == nil {
+		return "", nil
+	}
+	key := ses.Key()
+	home, err := learning.CaptureBaseline(ctx, key, key.Agent)
+	if errors.Is(err, learn.ErrPendingReview) {
+		return "", err
+	}
+	if err != nil {
+		ui.Warnf("learn mode: capturing the session baseline failed: %v", err)
+		return "", nil
+	}
+	reportTakenOverSession(learning, key.Agent, ui)
+	recordManagedBaseline(learning, key, opts.ConfigSlug, ses, opts.StrictConfigTransferEnabled, ui)
+	return home, nil
+}
+
 func beginLearn(base network.Policy, ui termio.Logger) learnSession {
 	learnRun, err := learnBegin(base)
 	if err != nil {
