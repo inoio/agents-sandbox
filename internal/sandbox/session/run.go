@@ -20,7 +20,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
-	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
 	"github.com/inoio/agents-sandbox/internal/sandbox/loginshell"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
@@ -323,65 +322,48 @@ func runServeOnly(
 //
 // Note: Run is called from cli.go after all flags are resolved.
 func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui termio.UI) error {
-	if mode.Previews() {
-		return previewAndRender(ctx, opts, ui, false)
-	}
-
 	// The never-widen diff compares against the pre-overlay policy, so capture it
 	// before learn.Begin injects the proxy address and upstream CA.
-	base := opts.Network
+	var base network.Policy
 	var learnRun learnSession
-	if opts.Learn {
-		learnRun = beginLearn(base, ui)
-		defer learnRun.Close()
-		opts.Network = learnRun.Overlay()
-		opts.SecretsLoaded = learnRun.SetCredentials
-	}
-
-	ses, err := prepareSandbox(ctx, opts, mode.SkipsVM(), ui)
+	var learnHome string
+	setup, done, err := setupCommand(
+		ctx,
+		opts,
+		mode,
+		ui,
+		false,
+		"dry-run: Would start agent session in VM",
+		func(o *options.RunOptions) func() {
+			base = o.Network
+			if !o.Learn {
+				return nil
+			}
+			learnRun = beginLearn(base, ui)
+			o.Network = learnRun.Overlay()
+			o.SecretsLoaded = learnRun.SetCredentials
+			return func() { learnRun.Close() }
+		},
+		runSetupBetween(ctx, &learnRun, &learnHome, ui),
+	)
 	if err != nil {
 		return err
 	}
-	defer ses.Cleanup()
-	startDeferredMaintenance(ctx, opts)
-	sb := ses.Sandbox
-
-	// A skip-VM prepare leaves sb nil (PrepareSandbox's skipVM contract), so
-	// this mode check alone decides the dry-run-vm path. Keeping only
-	// mode.SkipsVM() avoids a redundant sb == nil operand whose mutations cannot
-	// change behaviour.
-	if mode.SkipsVM() {
-		ui.Infof("dry-run: Would start agent session in VM")
-		if opts.MaxLifetime > 0 {
-			ui.Infof("dry-run: max lifetime %s", opts.MaxLifetime)
-		}
+	if done {
+		return nil
+	}
+	defer setup.Close()
+	if setup.SkipVM {
 		return nil
 	}
 
-	opts.Trace.Record(lifecycle.Attach)
-	k := ses.Key
-	opts = applyAppliedLimits(ses, opts)
-
-	learnHome := ""
-	if learnRun != nil {
-		home, err := learnRun.CaptureBaseline(ctx, k, k.Agent)
-		if err != nil {
-			ui.Warnf("learn mode: capturing the session baseline failed: %v", err)
-		} else {
-			learnHome = home
-			reportTakenOverSession(learnRun, k.Agent, ui)
-			recordManagedBaseline(learnRun, k, opts.ConfigSlug, ses, opts.StrictConfigTransferEnabled, ui)
-		}
-	}
-
+	ses := setup.Session
+	sb := setup.Sandbox
+	k := setup.Key
+	opts = setup.Options
 	a := opts.ResolvedAgent
-	stopNotify := startNotifyWatcher(ctx, sb, opts.Notify, ui, eventStreamSpec(a), k.Slug)
-	defer logNotifyWatcherError(stopNotify, ui)
-	stopHostOpener := startHostOpener(ctx, ses, opts.OpenLinks, ui)
-	defer stopHostOpener()
 
 	if opts.ServeOnly {
-		supervision := supervisionFor(ses)
 		releaseStartupKeeper(ses, ui)
 		return runServeOnlySession(
 			ctx,
@@ -394,15 +376,15 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 			ses.ServePortDeferred,
 			opts.ServeOnlyStdinWatched,
 			opts,
-			supervision,
+			setup.Supervision,
 		)
 	}
 
 	awaitDirectoryLoaded(ctx, a, sb, ses.Target, effectiveIdleTimeout(opts.IdleTimeout), ui)
 	releaseStartupKeeper(ses, ui)
 
-	setup := buildAttachCommand(a, ses.Target, opts.Args)
-	ui.Verbosef("%s", setup)
+	setupAttach := buildAttachCommand(a, ses.Target, opts.Args)
+	ui.Verbosef("%s", setupAttach)
 	// Run through the resolved guest login shell so /etc/profile and
 	// ~/.profile are sourced, putting tools installed under /usr/local/go/bin
 	// and ~/go/bin on PATH for the agent and its child shells. The image's
@@ -410,9 +392,8 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	// merge.
 	guard := guardLearnTeardown(ctx, learnRun, ui)
 	defer guard.close()
-	supervision := supervisionFor(ses)
 	attachErr := runGuardedAttach(
-		ctx, guard, k, sb, ses.GuestCWD, ses.ImageDigest, ui, supervision, opts, "-l", "-c", setup,
+		ctx, guard, k, sb, ses.GuestCWD, ses.ImageDigest, ui, setup.Supervision, opts, "-l", "-c", setupAttach,
 	)
 
 	if learnRun != nil {
@@ -433,6 +414,37 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	}
 	printHostResumeCommand(a, opts.RelaunchFlags, ui)
 	return attachErr
+}
+
+// runSetupBetween runs the Run-only setup between applied limits and the host
+// opener: the learn baseline capture and the notify watcher, whose stop is
+// registered on the shared cleanup stack.
+func runSetupBetween(
+	ctx context.Context,
+	learnRun *learnSession,
+	learnHome *string,
+	ui termio.UI,
+) func(*commandSetup) {
+	return func(s *commandSetup) {
+		if *learnRun != nil {
+			home, captureErr := (*learnRun).CaptureBaseline(ctx, s.Key, s.Key.Agent)
+			if captureErr != nil {
+				ui.Warnf("learn mode: capturing the session baseline failed: %v", captureErr)
+			} else {
+				*learnHome = home
+				reportTakenOverSession(*learnRun, s.Key.Agent, ui)
+				recordManagedBaseline(
+					*learnRun, s.Key, s.Options.ConfigSlug, s.Session,
+					s.Options.StrictConfigTransferEnabled, ui,
+				)
+			}
+		}
+		a := s.Options.ResolvedAgent
+		stopNotify := startNotifyWatcher(
+			ctx, s.Sandbox, s.Options.Notify, ui, eventStreamSpec(a), s.Key.Slug,
+		)
+		s.deferCleanup(func() { logNotifyWatcherError(stopNotify, ui) })
+	}
 }
 
 // eventStreamSpec returns the agent's session event stream for the notify
@@ -606,36 +618,39 @@ func runServeOnlySession(
 // Shell creates (or reuses) the project VM and drops the user into an
 // interactive shell session, without starting the agent serve daemon.
 func Shell(ctx context.Context, opts options.RunOptions, mode options.Mode, ui termio.UI) error {
-	if mode.Previews() {
-		return previewAndRender(ctx, opts, ui, true)
-	}
-
-	ses, err := prepareSandbox(ctx, opts, mode.SkipsVM(), ui)
+	setup, done, err := setupCommand(
+		ctx,
+		opts,
+		mode,
+		ui,
+		true,
+		"dry-run: Would start interactive shell session",
+		nil,
+		nil,
+	)
 	if err != nil {
 		return err
 	}
-	defer ses.Cleanup()
-	startDeferredMaintenance(ctx, opts)
-	sb := ses.Sandbox
-
-	// See Run: the skip-VM mode alone decides this path because a skip-VM
-	// prepare leaves sb nil.
-	if mode.SkipsVM() {
-		ui.Infof("dry-run: Would start interactive shell session")
-		if opts.MaxLifetime > 0 {
-			ui.Infof("dry-run: max lifetime %s", opts.MaxLifetime)
-		}
+	if done {
+		return nil
+	}
+	defer setup.Close()
+	if setup.SkipVM {
 		return nil
 	}
 
-	opts.Trace.Record(lifecycle.Attach)
-	opts = applyAppliedLimits(ses, opts)
-	stopHostOpener := startHostOpener(ctx, ses, opts.OpenLinks, ui)
-	defer stopHostOpener()
-
-	supervision := supervisionFor(ses)
-	releaseStartupKeeper(ses, ui)
-	return runAttach(ctx, ses.Key, sb, ses.GuestCWD, ses.ImageDigest, ui, supervision, opts, "-l")
+	releaseStartupKeeper(setup.Session, ui)
+	return runAttach(
+		ctx,
+		setup.Key,
+		setup.Sandbox,
+		setup.Session.GuestCWD,
+		setup.Session.ImageDigest,
+		ui,
+		setup.Supervision,
+		setup.Options,
+		"-l",
+	)
 }
 
 func finalizeRun(attachErr error, exitCode int) error {
