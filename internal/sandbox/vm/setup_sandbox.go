@@ -529,23 +529,23 @@ func runBootPipeline(
 		}
 	}
 
+	pendingOwned := pendingLiveModifyOwned(ui, pending)
+	if !pendingOwned {
+		restart = false
+	}
+
 	dockerPresent, dockerErr := detached.StartDockerdIfPresent(ctx, sb, ui, opts.DockerReadyTimeout)
 	if dockerErr != nil {
 		return "", fmt.Errorf("docker startup: %w", dockerErr)
 	}
 
-	if bootScoped {
+	if bootScoped && pendingOwned {
 		if !dockerPresent {
 			warnDockerHooksWithoutEngine(cfs.Hooks, ui)
 		}
 		if runHooksInPhase(ctx, sb, cfs.Hooks, homeconfig.HookPhaseDocker, ui, interactive) {
 			return "", &ExitError{Code: interruptedExitCode}
 		}
-	}
-
-	pendingOwned := pendingLiveModifyOwned(ui, pending)
-	if !pendingOwned {
-		restart = false
 	}
 	forceRestart := restart && !boot.Booted() && provisioned
 	if forceRestart {
@@ -576,7 +576,8 @@ func runBootPipeline(
 }
 
 // runReadyPhaseWhenOwned runs the ready hooks and commits the pending record
-// only while this launch still owns the record.
+// only while this launch still owns the record and the run was not canceled
+// during the hooks.
 func runReadyPhaseWhenOwned(
 	ctx context.Context,
 	sb msb.Sandbox,
@@ -592,6 +593,9 @@ func runReadyPhaseWhenOwned(
 	}
 	if runHooksInPhase(ctx, sb, cfs.Hooks, homeconfig.HookPhaseReady, ui, interactive) {
 		return &ExitError{Code: interruptedExitCode}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if provisioned {
 		completeLiveModifyPending(ui, pending)

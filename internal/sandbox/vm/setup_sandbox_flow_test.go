@@ -1464,6 +1464,60 @@ func TestSetUpSandboxPendingCompletionFailureWarns(t *testing.T) {
 	}
 }
 
+// TestSetUpSandboxCanceledReadyHookRetainsPendingRecord pins that a parent
+// context cancellation during a ready hook returns the context error without
+// committing the pending record, so the next launch retries unfinished setup.
+func TestSetUpSandboxCanceledReadyHookRetainsPendingRecord(t *testing.T) {
+	seams := healthyOpencodeDaemon(t)
+	seams.HookInteractive = func() bool { return false }
+	configpathstest.WithMockConfigPaths(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sb := &msbtest.MockSandbox{
+		Name_:             "vm",
+		FSValue_:          msbtest.NewTestFS(nil),
+		ExecDetachedCalls: &[]msbtest.MockDetachedCall{},
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+		ExecStreamFn: func(context.Context, string, []string, msb.ExecRequest) (msb.StreamHandle, error) {
+			cancel()
+			return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{Hooks: []homeconfig.HookSpec{
+		{Target: "/home/dev/.ready.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseReady},
+	}}
+	completions := 0
+	pending := ownedPendingLiveModify(LiveModifyMounts, "mount-token", func() error {
+		completions++
+		return nil
+	})
+	_, err := SetUpSandbox(
+		ctx,
+		testVMKey(),
+		sb,
+		opencodeResolved(t),
+		withTestReadiness(options.RunOptions{Agent: "opencode2"}),
+		seams,
+		cfs,
+		&ui,
+		false,
+		VMBootConnected,
+		pending,
+		"",
+		mounts.WorkspaceMountPath,
+		nil,
+	)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("SetUpSandbox error = %v, want %v", err, context.Canceled)
+	}
+	if completions != 0 {
+		t.Errorf("pending completion calls = %d, want none after a canceled ready hook", completions)
+	}
+}
+
 // ownedPendingLiveModify builds a pending record whose ownership check succeeds
 // for tests about the follow-up and completion paths.
 func ownedPendingLiveModify(kind LiveModifyKind, token string, complete func() error) LiveModifyPending {
@@ -1702,6 +1756,7 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 		ui := termiotest.NewTestMock(t)
 		cfs := &reprovision.ConfigFiles{Hooks: []homeconfig.HookSpec{
 			{Target: "/home/dev/.startup.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseStartup},
+			{Target: "/home/dev/.docker.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseDocker},
 			{Target: "/home/dev/.ready.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseReady},
 		}}
 		completions := 0
