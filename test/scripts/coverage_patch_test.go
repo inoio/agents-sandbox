@@ -37,6 +37,38 @@ func TestCoveragePatchScript(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "1/3 coverable added lines covered (33.33%); 2 uncovered")
 	})
 
+	t.Run("reports uncovered lines with forced diff color", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		writeFixtureFile(t, filepath.Join(repo.Dir(), "coverage.out"),
+			"mode: set\n"+
+				"example.com/fixture/internal/foo/foo.go:5.1,5.10 1 0\n"+
+				"example.com/fixture/internal/foo/foo.go:6.1,6.10 1 1\n"+
+				"example.com/fixture/internal/foo/foo.go:7.1,7.2 1 0\n")
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			map[string]string{
+				"GIT_CONFIG_COUNT":   "2",
+				"GIT_CONFIG_KEY_0":   "color.ui",
+				"GIT_CONFIG_VALUE_0": "always",
+				"GIT_CONFIG_KEY_1":   "color.diff",
+				"GIT_CONFIG_VALUE_1": "always",
+			},
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"main",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "internal/foo/foo.go:5: func Added() int {")
+		assertContains(t, "stdout", result.Stdout, "internal/foo/foo.go:7: }")
+		assertContains(t, "stdout", result.Stdout, "1/3 coverable added lines covered (33.33%); 2 uncovered")
+	})
+
 	t.Run("clean profile exits zero", func(t *testing.T) {
 		t.Parallel()
 		repo := seedCoveragePatchRepo(t)
@@ -123,7 +155,7 @@ func seedCoveragePatchRepo(tb testing.TB) *Repo {
 	tb.Helper()
 	repo := New(tb)
 	repo.Write("go.mod", "module example.com/fixture\n\ngo 1.27\n")
-	repo.Write(".codecov.yml", "coverage:\n  ignore:\n    - \"test/**\"\n")
+	repo.Write(".codecov.yml", "ignore:\n  - \"test/**\"\n")
 	repo.Write("internal/foo/foo.go", "package foo\n\nfunc Base() {}\n")
 	base := repo.Commit("base")
 	repo.SetBranch("feature", base)

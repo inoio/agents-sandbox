@@ -9,21 +9,17 @@ import (
 )
 
 type codecovConfig struct {
-	Coverage codecovCoverage `yaml:"coverage"`
-}
-
-type codecovCoverage struct {
 	Ignore []string `yaml:"ignore"`
 }
 
-// ParseCodecovIgnore extracts the coverage.ignore globs from a .codecov.yml
+// ParseCodecovIgnore extracts the top-level ignore globs from a .codecov.yml
 // document.
 func ParseCodecovIgnore(config []byte) ([]string, error) {
 	var parsed codecovConfig
 	if err := yaml.Unmarshal(config, &parsed); err != nil {
 		return nil, fmt.Errorf("parse .codecov.yml: %w", err)
 	}
-	return parsed.Coverage.Ignore, nil
+	return parsed.Ignore, nil
 }
 
 // ignorer matches repository-relative paths against Codecov ignore globs.

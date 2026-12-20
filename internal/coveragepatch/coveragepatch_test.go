@@ -2,19 +2,20 @@ package coveragepatch
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
 
 const codecovIgnoreConfig = `
-coverage:
-  ignore:
-    - "**/testmock*.go"
-    - "**/termiotest/mock.go"
-    - "**/msbtest/runtime/*.go"
-    - "**/testutil/testgit.go"
-    - "test/**"
+ignore:
+  - "**/testmock*.go"
+  - "**/termiotest/mock.go"
+  - "**/msbtest/runtime/*.go"
+  - "**/testutil/testgit.go"
+  - "test/**"
 `
 
 func TestParseCodecovIgnoreAndMatch(t *testing.T) {
@@ -61,6 +62,40 @@ func TestParseCodecovIgnoreAndMatch(t *testing.T) {
 	for _, c := range cases {
 		if got := ignored.Matches(c.path); got != c.want {
 			t.Errorf("Matches(%q) = %v, want %v", c.path, got, c.want)
+		}
+	}
+}
+
+func TestParseCheckedInCodecovIgnore(t *testing.T) {
+	t.Parallel()
+
+	config, err := os.ReadFile(filepath.Join("..", "..", ".codecov.yml"))
+	if err != nil {
+		t.Fatalf("read checked-in .codecov.yml: %v", err)
+	}
+	patterns, err := ParseCodecovIgnore(config)
+	if err != nil {
+		t.Fatalf("ParseCodecovIgnore: %v", err)
+	}
+	if len(patterns) == 0 {
+		t.Fatal("ParseCodecovIgnore returned no patterns for checked-in .codecov.yml")
+	}
+
+	ignored := newIgnorer(patterns)
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"internal/sandbox/testmock.go", true},
+		{"internal/termio/termiotest/mock.go", true},
+		{"internal/sandbox/msb/msbtest/runtime/probe.go", true},
+		{"internal/testutil/testgit.go", true},
+		{"test/scripts/foo.go", true},
+		{"internal/coveragepatch/ignore.go", false},
+	}
+	for _, c := range cases {
+		if got := ignored.Matches(c.path); got != c.want {
+			t.Errorf("checked-in .codecov.yml Matches(%q) = %v, want %v", c.path, got, c.want)
 		}
 	}
 }
