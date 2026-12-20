@@ -58,6 +58,14 @@ dir holding only the agent's top-level instruction files (and instruction trees,
 managed config layer: a seeded `CLAUDE.md` configures nothing, so the recorded decision, not those files, keeps later runs
 quiet.
 
+**Explicit setup.** `run --setup` opens the same menu on an interactive attach with the learn gate enabled,
+regardless of the prior decision or the presence of managed config. It cannot be combined with `--learn` and
+does not replace or clear a decision until the user chooses an outcome. Its prompt explains how the existing
+configuration is used and omits the host-import choice if the seed would overlap an existing agent snippet or
+displace the active legacy config directory. The seed rechecks under the per-slug lock and skips instruction
+units whose destination already exists in any active agent config scope. Other launcher settings, and a
+previously refused import of unchanged source files, do not disable the explicit menu.
+
 **The menu (`Prompt`, on `termio.Prompter.Select`).** One consent sentence, then the choices:
 
 - **Learn by using it** — the recommended choice when the host has no agent config; starts a learning session with no

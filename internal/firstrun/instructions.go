@@ -1,6 +1,9 @@
 package firstrun
 
 import (
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -84,6 +87,7 @@ type instructionSeedOutcome struct {
 	scriptedSkills []string // root-relative skill dirs holding a non-Markdown file
 	escapingLinks  []string // symlinks resolving outside the home, to it, or nowhere
 	overCap        int      // files of the units past the seed's file-count or byte cap
+	existing       []string // paths of units kept instead of retrying the import
 }
 
 // seedInstructions copies a's planned instruction units (planInstructions) to
@@ -93,7 +97,7 @@ type instructionSeedOutcome struct {
 // looks like a literal credential (secretshape.TextLeaksSecret), and skipped when
 // it would take the copy past maxSeedInstructionFiles or
 // maxSeedInstructionBytes, while a later smaller unit may still fit.
-func seedInstructions(a agent.Agent, hostHome, targetDir string) instructionSeedOutcome {
+func seedInstructions(a agent.Agent, hostHome, targetDir string, protectedDirs []string) instructionSeedOutcome {
 	plan := planInstructions(a, hostHome)
 	outcome := instructionSeedOutcome{
 		copied:         0,
@@ -102,9 +106,14 @@ func seedInstructions(a agent.Agent, hostHome, targetDir string) instructionSeed
 		scriptedSkills: plan.scriptedSkills,
 		escapingLinks:  plan.escapingLinks,
 		overCap:        0,
+		existing:       nil,
 	}
 	copiedBytes := 0
 	for _, unit := range plan.units {
+		if existing := existingInstruction(protectedDirs, unit.name); existing != "" {
+			outcome.existing = append(outcome.existing, existing)
+			continue
+		}
 		contents, unreadable, secretShaped := readInstructionUnit(unit)
 		outcome.unseedable = append(outcome.unseedable, unreadable...)
 		outcome.secretShaped = append(outcome.secretShaped, secretShaped...)
@@ -131,6 +140,22 @@ func seedInstructions(a agent.Agent, hostHome, targetDir string) instructionSeed
 		}
 	}
 	return outcome
+}
+
+func existingInstruction(dirs []string, name string) string {
+	for _, dir := range dirs {
+		path := filepath.Join(dir, name)
+		for candidate := path; candidate != dir; candidate = filepath.Dir(candidate) {
+			info, err := os.Lstat(candidate)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil || candidate == path || !info.IsDir() {
+				return candidate
+			}
+		}
+	}
+	return ""
 }
 
 // readInstructionUnit reads every file of unit from its resolved path under the

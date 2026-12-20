@@ -14,6 +14,11 @@ const firstRunConsent = "Let agents-sandbox learn from this session: set up your
 // firstRunQuestion heads the menu choices.
 const firstRunQuestion = "How would you like to set up this checkout?"
 
+const reopenSetupContext = "This run starts with your existing launcher configuration. Opening this menu does not reset it.\n" +
+	"Learn by using it offers changes for review after the session. Learn from my host setup tries to import host files " +
+	"before the session, while keeping existing managed config and secrets. Configure it myself skips learning; " +
+	"using raw host config for this run requires separate confirmation."
+
 // manualProvisionWarning is the one confirmation the manual path asks before it
 // turns on host-config provisioning: that path copies host credentials into the
 // sandbox, so the unsafe opt-in is only set on an explicit yes.
@@ -47,7 +52,15 @@ func Prompt(ui termio.UI, f Facts) (Outcome, bool) {
 	}
 
 	ui.Info(firstRunConsent)
-	key, err := ui.Select(firstRunQuestion, firstRunChoices(f), firstRunDefault(f))
+	question := firstRunQuestion
+	if f.reopenSetup {
+		question = reopenSetupContext + "\n"
+		if f.seedConflict != nil {
+			question += "Host import is unavailable: " + f.seedConflict.Error() + ".\n"
+		}
+		question += "\n" + firstRunQuestion
+	}
+	key, err := ui.Select(question, firstRunChoices(f), firstRunDefault(f))
 	if err != nil {
 		ui.Warnf("first-run setup: %v", err)
 		return Outcome{}, false
@@ -94,7 +107,7 @@ func firstRunChoices(f Facts) []termio.Choice {
 		Label:       "Learn by using it",
 		Description: "sign in and use the agent; save what it needed when you exit",
 	})
-	if f.HasHostSetup() {
+	if f.HasHostSetup() && f.seedConflict == nil {
 		choices = append(choices, termio.Choice{
 			Key:         string(ChoiceLearnFromHost),
 			Label:       "Learn from my host setup",
@@ -112,7 +125,7 @@ func firstRunChoices(f Facts) []termio.Choice {
 // firstRunDefault recommends the host seed when the host has a setup, else the
 // unseeded learning session (the hub's "recommended in that case").
 func firstRunDefault(f Facts) string {
-	if f.HasHostSetup() {
+	if f.HasHostSetup() && f.seedConflict == nil {
 		return string(ChoiceLearnFromHost)
 	}
 	return string(ChoiceLearnByUsing)

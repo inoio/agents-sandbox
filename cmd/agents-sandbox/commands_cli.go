@@ -39,7 +39,10 @@ import (
 	launcherconfig "github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
-const minUsagePadding = 25
+const (
+	minUsagePadding = 25
+	flagSetup       = "setup"
+)
 
 // autoPrune is the startup-prune seam: a variable so a test can assert the run
 // path invokes the prune without consuming the pruning package's process-wide
@@ -82,6 +85,9 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 	if err != nil {
 		return err
 	}
+	if opts.Setup {
+		facts.ReopenSetup(paths)
+	}
 	outcome, offered := firstrun.Prompt(ui, facts)
 	if !offered {
 		return nil
@@ -90,6 +96,12 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 		seeded, err := firstrun.SeedFromHost(facts, paths, hostHome, seedOptions(ui, paths, slug, agentName))
 		if err != nil {
 			ui.Warnf("first-run setup: seeding from your host config was incomplete: %v", err)
+			if opts.Setup {
+				ui.Infof("The learning session will start with the configuration in place after the import attempt.")
+			}
+			if opts.StrictConfigTransferEnabled && !opts.Setup {
+				ui.Warnf("To try the host import again, run: agents-sandbox run --agent %s --setup", agentName)
+			}
 		} else if seeded.Secrets > 0 {
 			ui.Infof("first-run setup: seeded %d secret(s) from your host config", seeded.Secrets)
 		}
@@ -274,6 +286,15 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 		opts.Args = args
 		opts.Trace = newLifecycleTrace()
 		opts = withRunSeams(opts)
+		mode := runoptions.ResolveMode(cmd)
+		setup, err := cmd.Flags().GetBool(flagSetup)
+		if err != nil {
+			return err
+		}
+		if err := validateExplicitSetup(ui, opts, mode, setup); err != nil {
+			return err
+		}
+		opts.Setup = setup
 
 		ctx := cmd.Context()
 		if opts.ServeOnly {
@@ -285,12 +306,13 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 			// gomutants:disable-next-line STATEMENT_REMOVE reason="a CLI-side test cannot read the session package's unexported handoff key; the registration's effect is covered by session's handoff tests, and dropping it only loses the pre-prompt release"
 			ctx = session.WithServeOnlyTerminalHandoff(ctx, release)
 		}
-		mode := runoptions.ResolveMode(cmd)
 		exit, err := runStartupStages(ctx, cmd, mode, opts, ui)
 		if err != nil || exit {
 			return err
 		}
-		continueUnfinishedLearning(ctx, ui, &opts, mode)
+		if !opts.Setup {
+			continueUnfinishedLearning(ctx, ui, &opts, mode)
+		}
 		offerFirstRunMenu(ui, &opts, mode)
 		group := maintenance.New(ui)
 		registerStartupMaintenance(group, cmd, mode, opts)
@@ -308,6 +330,23 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 		}
 		return runErr
 	}
+}
+
+func validateExplicitSetup(ui termio.UI, opts options.RunOptions, mode options.Mode, setup bool) error {
+	if !setup {
+		return nil
+	}
+	switch {
+	case opts.Learn:
+		return errors.New("--setup opens the setup menu and cannot be combined with --learn")
+	case mode.SkipsVM() || opts.ServeOnly:
+		return errors.New("--setup requires a run that attaches to the agent")
+	case !opts.LearnModeEnabled:
+		return errors.New(runoptions.LearnGateMessage)
+	case !ui.IsInteractive():
+		return errors.New("--setup requires an interactive terminal")
+	}
+	return nil
 }
 
 // offerUnfinishedLearn is the unfinished-learning-session seam: a variable so
@@ -675,6 +714,7 @@ func registerRunFlags(cmd *cobra.Command) {
 		BoolP(flagServeOnly, "s", false, "(opencode2) Serve on a dynamically allocated host port (http://127.0.0.1:<port>) for clients like Opencode Desktop, without attaching the TUI")
 	cmd.Flags().
 		Bool(flagLearn, false, "let agents-sandbox learn your config from this session")
+	cmd.Flags().Bool(flagSetup, false, "Open the sandbox setup menu again")
 	cmd.Flags().
 		String(flagNotify, "", `Notify on session status: "on", "off", "desktop", or "audio" (--notify <mode> or --notify=<mode>; bare --notify = on)`)
 	if notifyFlag := cmd.Flags().Lookup(flagNotify); notifyFlag != nil {

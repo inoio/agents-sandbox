@@ -25,6 +25,7 @@ session needed.
 
 | I want to ... | Run |
 | --- | --- |
+| Reopen the setup menu or retry a host import | `agents-sandbox run --setup` |
 | Learn from a session | `agents-sandbox run --learn` |
 | Review a session whose process is gone | `agents-sandbox config learn` |
 | Audit your configuration without a session | `agents-sandbox config harden` |
@@ -92,7 +93,23 @@ not bring the menu back.
 "Configure it myself" is the only choice that turns on
 [drop-in provisioning]({% link configuration/agent.md %}#drop-in-provisioning-opt-in), and it warns first.
 
-The choice is recorded, so later runs start the agent directly. It returns if you change your host agent config.
+The choice is recorded, so later runs start the agent directly. If no managed config layer exists, a change to your
+host agent config can bring the menu back.
+
+## Reopen the setup menu
+
+To revisit setup or retry a refused host import after a launcher update, run `agents-sandbox run --setup` in an
+interactive terminal with the experimental learn gate enabled. To select a specific agent, add `--agent <name>`.
+Choose **Learn from my host setup** to check the current host files again, even if they have not changed.
+
+Opening the menu keeps your existing launcher configuration. If an import would overlap with managed agent config or
+displace a legacy agent config directory, the menu names the conflict and leaves out the host-import choice. A
+conflict detected later also prevents the import. The seed keeps existing instruction paths and uses the same checks
+for secrets as the first-run import. **Learn by using it** offers changes for review after the session.
+**Configure it myself** only copies raw host config into the sandbox for this run if you separately confirm it.
+
+Use `--setup` on a run that attaches to the agent. `--learn` starts a learning session directly and cannot be combined
+with `--setup`.
 
 ## Learn from a session
 

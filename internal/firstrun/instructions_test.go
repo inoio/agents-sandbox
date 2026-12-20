@@ -175,7 +175,7 @@ func TestSeedInstructionsReportsAFailedWriteAndContinues(t *testing.T) {
 	writeHostFile(t, targetDir, "CLAUDE.md/blocker", "a directory where the file would go\n")
 	writeHostFile(t, targetDir, "skills/deploy/README.md/blocker", "a directory where the file would go\n")
 
-	outcome := seedInstructions(claudeCodeAgent(t), hostHome, targetDir)
+	outcome := seedInstructions(claudeCodeAgent(t), hostHome, targetDir, nil)
 
 	require.Equal(t, []string{
 		filepath.Join(hostHome, ".claude/CLAUDE.md"),

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -412,6 +413,111 @@ func TestRunFirstRunMenuSeedsFromHostAndStartsLearning(t *testing.T) {
 	}
 	if !captured().Learn {
 		t.Error("session.Run did not see opts.Learn for the host-seed choice")
+	}
+}
+
+func TestRunSetupRetriesUnchangedHostSeed(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	enableStrictConfigTransfer(t)
+	captureSessionRun(t)
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2")
+	paths := configpaths.Get()
+	hostHome, err := paths.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+	const source = `{"share":"disabled","mcp":{"srv":{"type":"local"}}}`
+	hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
+	if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", source)
+	managed := filepath.Join(paths.UserSlugConfigDir(slug), "opencode2", "opencode.jsonc")
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(managed); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("initial refusal should leave no config: %v", err)
+	}
+	// An independent user setting authorizes the previously refused path without
+	// changing the source or deleting the recorded first-run choice.
+	if err := os.MkdirAll(paths.UserSlugConfigDir(slug), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(
+		t,
+		paths.UserSlugConfigDir(slug),
+		"config.yaml",
+		"learn:\n  safe-key-patterns:\n    opencode2: [mcp.srv.**]\n",
+	)
+	root.SetArgs([]string{cmdRun, "--agent", "opencode2", "--setup"})
+	ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(question, "existing launcher configuration") {
+			t.Errorf("setup prompt does not explain existing config: %q", question)
+		}
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(managed)
+	if err != nil || !strings.Contains(string(content), `"srv"`) {
+		t.Fatalf("retry should seed the same source: %q, %v", content, err)
+	}
+	ui.SelectFn = func(question string, choices []termio.Choice, defaultKey string) (string, error) {
+		if !strings.Contains(question, managed) || defaultKey != string(firstrun.ChoiceLearnByUsing) {
+			t.Errorf(
+				"existing config should be named and the host import should not be the default: %q, %q",
+				question,
+				defaultKey,
+			)
+		}
+		for _, choice := range choices {
+			if choice.Key == string(firstrun.ChoiceLearnFromHost) {
+				t.Error("the blocked host import should not be offered")
+			}
+		}
+		return string(firstrun.ChoiceLearnByUsing), nil
+	}
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	afterRetry, err := os.ReadFile(managed)
+	if err != nil || string(afterRetry) != string(content) {
+		t.Fatalf("setup must keep the existing config: %q, %v", afterRetry, err)
+	}
+}
+
+func TestRunSetupRequiresAnInteractiveAttach(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		args []string
+		gate bool
+		tty  bool
+		want string
+	}{
+		{name: "learn", args: []string{"--learn"}, gate: true, tty: true, want: "cannot be combined with --learn"},
+		{name: "preview", args: []string{"--dry-run"}, gate: true, tty: true, want: "requires a run that attaches"},
+		{name: "serve only", args: []string{"--serve-only"}, gate: true, tty: true, want: "requires a run that attaches"},
+		{name: "noninteractive", args: nil, gate: true, tty: false, want: "requires an interactive terminal"},
+		{name: "gate off", args: nil, gate: false, tty: true, want: "learn mode is experimental"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			initTestProjectDir(t)
+			t.Setenv("AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE", strconv.FormatBool(test.gate))
+			args := append([]string{cmdRun, "--agent", "opencode2", "--setup"}, test.args...)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, args...)
+			ui.IsInteractiveResult = test.tty
+			if err := root.Execute(); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("run error = %v, want %q", err, test.want)
+			}
+		})
 	}
 }
 
