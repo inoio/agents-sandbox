@@ -5018,7 +5018,10 @@ func TestPlanManagedLayersRefusesChangedSnippets(t *testing.T) {
 func TestPlanManagedConfigWriteRefusesChangedSnippets(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
-	managed := &analyser.ManagedConfigWrite{Name: "opencode.jsonc", Layers: "stale"} //exhaustruct:ignore // name and layers only
+	managed := &analyser.ManagedConfigWrite{
+		Name:   "opencode.jsonc",
+		Layers: "stale",
+	} //exhaustruct:ignore // name and layers only
 
 	dir, refused, err := planManagedConfigWrite(analyser.ScopePerSlugUser, managed,
 		ApplyOptions{Paths: cp, Slug: testSlug, Agent: "opencode2"}, applyBatch{})
