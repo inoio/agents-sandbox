@@ -35,6 +35,7 @@ The normative narrowing rule is stated once in `specs/architecture/termio-ui.md`
 - Prompt plus level logging: `firstrun.PromptUI`, `upgrade`'s `promptUI`, and `cmd`'s
   `loggerPrompterUI` (`gateProjectConfig`, first-run helpers) compose `termio.Logger`
   with `termio.Prompter`; `continueUnfinishedLearning` takes `learn.PromptUI`.
+- Select-only: `reconfig.PromptA`/`PromptB` take `reconfig.SelectUI`.
 - Logging plus spinner: `image.LoadUI` composes `termio.Logger` and `termio.SpinnerFactory`;
   `image.EnsureLoaded` takes `image.LoadUI`. `volume`'s throwaway-sandbox path narrows to the same
   two roles for its load/create/destroy work. Existing composite surfaces such as
