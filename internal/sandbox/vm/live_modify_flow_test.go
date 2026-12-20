@@ -664,12 +664,11 @@ func newLiveFlowFixture(
 // connect-or-start path, so a wrong-handle resolution returns a different
 // sandbox.
 func (f *liveFlowFixture) connect(handle *msbtest.MockSandboxHandle) {
-	switch handle.Status_ {
-	case msb.SandboxStatusRunning, msb.SandboxStatusStarting:
+	if handle.Status_ == msb.SandboxStatusRunning || handle.Status_ == msb.SandboxStatusStarting {
 		handle.ConnectSb = f.wantSandbox
-	default:
-		handle.StartSb = f.wantSandbox
+		return
 	}
+	handle.StartSb = f.wantSandbox
 }
 
 // onlyPreLookup restricts the fixture client to the pre handle, then reports
