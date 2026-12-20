@@ -666,7 +666,7 @@ func recordBaseline(k state.Key, fingerprint transfer.EffectFingerprint) error {
 		if err != nil {
 			return err
 		}
-		return writeManagedBaseline(k, generation, fingerprint)
+		return writeManagedBaseline(k, generation, fingerprint, nil)
 	})
 }
 
@@ -752,6 +752,42 @@ func TestGuardProvisioningReportsAMissingBaselineOfAnEmptyProvisioning(t *testin
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 
 	_, err := GuardProvisioning(k, opencode2WriteBack(t), func() (map[string][]byte, bool) { return nil, true })
+
+	require.ErrorIs(t, err, ErrManagedBaselineMissing)
+}
+
+func TestRunRecordsTheProvisionedMembersWithTheBaseline(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	//exhaustruct:ignore // a run that has not continued a session
+	run := &Run{}
+
+	require.NoError(t, run.RecordManagedBaseline(k, map[string][]byte{
+		"/home/dev/.config/opencode/opencode.json":  []byte(`{"share":"manual"}`),
+		"/home/dev/.config/opencode/opencode.jsonc": []byte(`{}`),
+		"/home/dev/unrelated.json":                  []byte(`{}`),
+	}, true, drawGeneration(t, k), opencode2WriteBack(t)))
+
+	_, members, err := readManagedBaselineSidecar(k)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"}, members)
+}
+
+func TestManagedBaselineSidecarWithoutMembersHoldsNone(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	require.NoError(t, recordBaseline(k, testBaseline(t, `{}`)))
+
+	_, members, err := readManagedBaselineSidecar(k)
+
+	require.NoError(t, err)
+	require.Empty(t, members)
+}
+
+func TestManagedBaselineSidecarRefusesAMissingBaselineWithItsMembers(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	_, _, err := readManagedBaselineSidecar(state.Key{Slug: "proj", Agent: "opencode2"})
 
 	require.ErrorIs(t, err, ErrManagedBaselineMissing)
 }

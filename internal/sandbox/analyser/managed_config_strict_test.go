@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/configmerge"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
@@ -988,4 +989,194 @@ func writeAt(content string) func(t *testing.T, path string) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func projectSnippet(t *testing.T, facts ManagedConfigFacts, name, content string) {
+	t.Helper()
+	dir := configpaths.ConfigScope{Kind: configpaths.ScopeProject, Dir: facts.Paths.ProjectConfigDir()}.
+		AgentConfigDir("opencode2")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
+}
+
+func TestStrictWriteBackLeavesOutASettingALaterSnippetReplacesTheObjectOf(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"compaction":{"auto":true,"buffer":"2%"}}`)
+	projectSnippet(t, facts, "opencode-a.jsonc", `{"compaction":true}`)
+	projectSnippet(t, facts, "opencode-b.jsonc", `{"compaction":{"auto":true}}`)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.Empty(t, findings, "the project merge holds compaction.auto and replaces the rest")
+	require.NotEmpty(t, ui.WarnCalls)
+}
+
+func TestStrictWriteBackReportsASettingTheProvisioningMergeOverrides(t *testing.T) {
+	facts, ui := strictFacts(
+		t,
+		`{}`,
+		`{"$schema":"https://opencode.ai/config.json","compaction":{"auto":true,"buffer":"2%"}}`,
+	)
+	projectSnippet(t, facts, "opencode-a.jsonc", `{"compaction":true}`)
+	projectSnippet(t, facts, "opencode-b.jsonc", `{"compaction":{"auto":true}}`)
+
+	content := managedContent(t, managedConfigFindings(t, facts))
+
+	require.JSONEq(t, `{"$schema":"https://opencode.ai/config.json"}`, content)
+	require.Len(t, ui.WarnCalls, 2)
+	require.Contains(t, ui.WarnCalls[1], "`compaction.buffer`")
+	require.NotContains(t, ui.WarnCalls[1], "2%")
+}
+
+func TestStrictWriteBackKeepsEverySettingTheProvisioningMergeKeeps(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"$schema":"https://opencode.ai/config.json","compaction":{"buffer":"2%"}}`)
+	genericSnippet(t, facts, "opencode.jsonc", `{"compaction":{"auto":true}}`)
+
+	content := managedContent(t, managedConfigFindings(t, facts))
+
+	require.JSONEq(t, `{"$schema":"https://opencode.ai/config.json","compaction":{"buffer":"2%"}}`, content)
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictWriteBackCarriesTheDigestOfTheOtherSnippets(t *testing.T) {
+	facts, _ := strictFacts(t, `{}`, `{"$schema":"https://opencode.ai/config.json"}`)
+	genericSnippet(t, facts, "opencode.jsonc", `{"compaction":{"auto":true}}`)
+
+	findings := managedConfigFindings(t, facts)
+	digest, ok := ManagedConfigLayersDigest(facts, "opencode.jsonc")
+
+	require.True(t, ok)
+	require.NotEmpty(t, digest)
+	require.Equal(t, digest, findings[0].Writes[0].ManagedConfig().Layers)
+
+	genericSnippet(t, facts, "opencode0.jsonc", `{"compaction":{"auto":false}}`)
+	changed, ok := ManagedConfigLayersDigest(facts, "opencode.jsonc")
+	require.True(t, ok)
+	require.NotEqual(t, digest, changed)
+}
+
+func TestManagedConfigLayersDigestOfNoSnippetsIsNone(t *testing.T) {
+	facts, _ := strictFacts(t, `{}`, `{"share":"manual"}`)
+
+	digest, ok := ManagedConfigLayersDigest(facts, "opencode.jsonc")
+
+	require.True(t, ok)
+	require.Equal(t, "none", digest)
+}
+
+func TestManagedConfigLayersDigestIsNotKnownForAnUnknownAgent(t *testing.T) {
+	facts, _ := strictFacts(t, `{}`, `{"share":"manual"}`)
+	facts.Agent = "no-such-agent"
+
+	_, ok := ManagedConfigLayersDigest(facts, "opencode.jsonc")
+
+	require.False(t, ok)
+}
+
+func TestStrictWriteBackLeavesOutAProvisionedSettingWhoseMemberTheSessionDeleted(t *testing.T) {
+	facts, ui := strictFacts(t, `{"compaction":{"auto":false}}`, `{"compaction":{"auto":true,"buffer":"2%"}}`)
+	facts.BaselineMembers = []string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"}
+	genericSnippet(t, facts, "opencode.jsonc", `{"lsp":false}`)
+
+	content := managedContent(t, managedConfigFindings(t, facts))
+
+	require.JSONEq(t, `{"compaction":{"buffer":"2%"}}`, content)
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], ".config/opencode/opencode.json")
+	require.Contains(t, ui.WarnCalls[0], "`compaction.auto`")
+}
+
+func TestStrictWriteBackWritesNothingWithoutASnippetWhenAProvisionedMemberIsMissing(t *testing.T) {
+	facts, ui := strictFacts(t, `{"compaction":{"auto":false}}`, `{"compaction":{"auto":true,"buffer":"2%"}}`)
+	facts.BaselineMembers = []string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"}
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], ".config/opencode/opencode.json")
+	require.Contains(t, ui.WarnCalls[0], "start a new learning session")
+}
+
+func TestStrictWriteBackSavesNoRemovalAloneWhenAProvisionedMemberIsMissing(t *testing.T) {
+	facts, _ := strictFacts(t, `{"share":"manual","compaction":{"auto":false}}`, `{"compaction":{"auto":false}}`)
+	genericSnippet(t, facts, "opencode.jsonc", `{"lsp":false}`)
+	facts.BaselineMembers = []string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"}
+
+	require.Empty(t, managedConfigFindings(t, facts))
+}
+
+func TestMissingMembersNamesTheProvisionedMembersWithoutAFile(t *testing.T) {
+	files := []transfer.UnitFile{{Path: "a.json"}}
+
+	require.Equal(t, []string{"b.json"}, missingMembers([]string{"a.json", "b.json"}, files))
+	require.Empty(t, missingMembers(nil, files))
+}
+
+func substituteProvisionedMerge(t *testing.T, merged configmerge.MergedConfig, err error) {
+	t.Helper()
+	original := mergeProvisioned
+	t.Cleanup(func() { mergeProvisioned = original })
+	mergeProvisioned = func(string, string, []string, string, map[string][]byte) (configmerge.MergedConfig, error) {
+		return merged, err
+	}
+}
+
+func TestStrictWriteBackRefusesWhenTheProvisionedMergeCannotBeRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		merged configmerge.MergedConfig
+		err    error
+	}{
+		"a merge error": {
+			merged: configmerge.MergedConfig{Content: []byte(`{"compaction":{"buffer":"2%"}}`)}, err: errors.New("merge failed"),
+		},
+		"a skipped snippet": {merged: configmerge.MergedConfig{
+			Content: []byte(`{"compaction":{"buffer":"2%"}}`), Skipped: []configmerge.SkippedSnippet{{Path: "x"}},
+		}},
+		"a non-object merge": {merged: configmerge.MergedConfig{Content: []byte(`[]`), HasSnippets: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := strictFacts(t, `{}`, `{"compaction":{"buffer":"2%"}}`)
+			genericSnippet(t, facts, "opencode.jsonc", `{"compaction":{"auto":true}}`)
+			substituteProvisionedMerge(t, tc.merged, tc.err)
+
+			require.Empty(t, managedConfigFindings(t, facts))
+			require.Len(t, ui.WarnCalls, 1)
+			require.Contains(t, ui.WarnCalls[0], "a config snippet of the agent cannot be read")
+		})
+	}
+}
+
+func TestSameTransferValueNeedsBothValues(t *testing.T) {
+	value := newTransferObject()
+
+	require.True(t, sameTransferValue(value, newTransferObject()))
+	require.False(
+		t,
+		sameTransferValue(value, &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "x"}),
+	)
+	require.False(t, sameTransferValue(
+		&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "a"},
+		&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "b"}))
+	require.False(t, sameTransferValue(value, nil))
+	require.False(t, sameTransferValue(nil, value))
+}
+
+func TestStrictWriteBackSaysNothingAboutAMissingMemberWhenNoProvisionedSettingChanged(t *testing.T) {
+	facts, ui := strictFacts(t, `{"compaction":{"auto":false}}`, `{"compaction":{"auto":false,"buffer":"2%"}}`)
+	facts.BaselineMembers = []string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"}
+	genericSnippet(t, facts, "opencode.jsonc", `{"lsp":false}`)
+
+	content := managedContent(t, managedConfigFindings(t, facts))
+
+	require.JSONEq(t, `{"compaction":{"buffer":"2%"}}`, content)
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestWholeEffectWriteProposesNothingForAnEffectItCannotEncode(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{}`)
+	//exhaustruct:ignore // only the effect is read
+	result := transfer.WriteBackResult{
+		Effect: &configdecode.TransferDocument{Format: configdecode.FormatTOML, Root: newTransferObject()},
+	}
+
+	require.Nil(t, facts.wholeEffectWrite(result, nil, nil))
+	require.Len(t, ui.WarnCalls, 1)
 }
