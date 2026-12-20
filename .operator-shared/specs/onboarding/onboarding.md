@@ -69,6 +69,9 @@ instructions created in the sandbox. Other launcher settings, and a previously r
 files, do not disable the explicit menu. A pending session against the current home is reviewed before reopening setup.
 After the user chooses, setup claims the session owner lock and checks again before importing or provisioning. The run
 reuses that reservation through the after-run so it cannot invalidate a review that appeared while the menu was open.
+Import checks the active scopes of the invoking checkout. Its destination is shared by repo slug: a new primary
+directory can displace a project-local legacy directory in another clone, without changing its files. The menu
+discloses that scope and effect before the choice.
 
 **The menu (`Prompt`, on `termio.Prompter.Select`).** One consent sentence, then the choices:
 

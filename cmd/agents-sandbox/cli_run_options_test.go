@@ -518,6 +518,10 @@ func TestRunSetupRetriesUnchangedHostSeed(t *testing.T) {
 		if !strings.Contains(question, "existing launcher configuration") {
 			t.Errorf("setup prompt does not explain existing config: %q", question)
 		}
+		if !strings.Contains(question, "Imports are shared with other clones") ||
+			!strings.Contains(question, "take precedence over a legacy directory") {
+			t.Errorf("setup prompt does not explain cross-checkout config effects: %q", question)
+		}
 		return string(firstrun.ChoiceLearnFromHost), nil
 	}
 	if err := root.Execute(); err != nil {
@@ -627,10 +631,26 @@ func TestRunSetupRefusesAnIdentityChangeDuringTheMenu(t *testing.T) {
 			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--setup")
 			ui.IsInteractiveResult = true
 			identity := mustIdentity(t, ".")
+			paths := configpaths.Get()
+			slug := effectiveConfigSlugForTest(t, identity)
+			hostHome, err := paths.UserHomeDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
+			if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", `{"share":"disabled"}`)
 			original := resolveIdentity
 			t.Cleanup(func() { resolveIdentity = original })
 			identityErr := errors.New("identity cannot be read")
-			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+			ui.SelectFn = func(_ string, choices []termio.Choice, _ string) (string, error) {
+				if !slices.ContainsFunc(choices, func(choice termio.Choice) bool {
+					return choice.Key == string(firstrun.ChoiceLearnFromHost)
+				}) {
+					t.Fatal("the setup must offer the valid host import before the identity changes")
+				}
 				resolveIdentity = func(string) (git.Identity, error) {
 					switch change {
 					case "checkout":
@@ -642,7 +662,7 @@ func TestRunSetupRefusesAnIdentityChangeDuringTheMenu(t *testing.T) {
 					}
 					return identity, nil
 				}
-				return string(firstrun.ChoiceLearnByUsing), nil
+				return string(firstrun.ChoiceLearnFromHost), nil
 			}
 			run := sessionRun
 			sessionRun = func(context.Context, options.RunOptions, options.Mode, termio.UI) error {
@@ -650,13 +670,17 @@ func TestRunSetupRefusesAnIdentityChangeDuringTheMenu(t *testing.T) {
 				return nil
 			}
 			t.Cleanup(func() { sessionRun = run })
-			err := root.Execute()
+			err = root.Execute()
 			if change == "unreadable" {
 				if !errors.Is(err, identityErr) {
 					t.Fatalf("setup should report the identity error: %v", err)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), "project identity changed") {
 				t.Fatalf("setup should refuse the changed identity: %v", err)
+			}
+			managed := filepath.Join(paths.UserSlugConfigDir(slug), "opencode2", "opencode.jsonc")
+			if _, statErr := os.Stat(managed); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("setup must not import host config after the identity changes: %v", statErr)
 			}
 		})
 	}

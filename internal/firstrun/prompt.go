@@ -16,7 +16,9 @@ const firstRunQuestion = "How would you like to set up this checkout?"
 
 const reopenSetupContext = "This run starts with your existing launcher configuration. Opening this menu does not reset it.\n" +
 	"Learn by using it offers changes for review after the session. Learn from my host setup tries to import host config " +
-	"before the session, while keeping existing managed config, secrets, and instruction files. " +
+	"before the session, without replacing managed files, secrets, or instructions.\n" +
+	"Imports are shared with other clones. Setup checks config conflicts in this checkout only; " +
+	"a new primary config directory can take precedence over a legacy directory in another clone.\n" +
 	"Configure it myself skips learning and asks whether to copy raw host config for this run."
 
 // manualProvisionWarning is the one confirmation the manual path asks before it

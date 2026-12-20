@@ -111,6 +111,10 @@ review after the session. Both learning choices keep your existing
 `provision-host-config` setting. **Configure it myself** asks whether to copy raw host config into the sandbox
 for this run; answering no disables raw provisioning for this run even if you enabled it in your config.
 
+A host import writes to the user config shared by all clones of the same repository. Setup checks the config layers
+visible from the checkout where you run it. If the import creates the primary `opencode2/` directory, another clone
+that still uses a project-local `opencode/` directory stops using that legacy directory. Its files remain in place.
+
 Use `--setup` on a run that attaches to the agent. `--learn` starts a learning session directly and cannot be combined
 with `--setup`. If a learning session is still pending, review it with `agents-sandbox config learn` before reopening
 setup.

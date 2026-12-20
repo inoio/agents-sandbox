@@ -845,9 +845,10 @@ func TestRunSetupRequiresABaselineBeforeAttach(t *testing.T) {
 			t.Cleanup(func() { learnBegin, prepareSandbox = originalBegin, originalPrepare })
 			learnBegin = func(network.Policy) (learnSession, error) { return fake, nil }
 			sandbox := learnRunSandbox()
+			prepared := &fakePrepared{sb: sandbox, target: "/workspace", key: key}
 			prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
 				assertOwnership("VM preparation")
-				return &fakePrepared{sb: sandbox, target: "/workspace", key: key}, nil
+				return prepared, nil
 			}
 
 			ui := &termiotest.Mock{}
@@ -857,6 +858,9 @@ func TestRunSetupRequiresABaselineBeforeAttach(t *testing.T) {
 			}
 			if !fake.closed {
 				t.Error("setup run did not close the learning session")
+			}
+			if !prepared.cleanedUp {
+				t.Error("setup run did not clean up preparation")
 			}
 			if warnContains(ui, "capturing the session baseline failed") {
 				t.Error("setup must return a baseline failure as an error")
