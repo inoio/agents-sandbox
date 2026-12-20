@@ -137,6 +137,7 @@ func assertSingleLiveModify(t *testing.T, rec *liveModifyRecorder, kind LiveModi
 
 func TestEnsureProjectVMLiveEnvModifiesRunningVM(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.connect(f.post)
 
 	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
@@ -178,6 +179,7 @@ func TestEnsureProjectVMLiveEnvModifiesRunningVM(t *testing.T) {
 // against the desired effective env (secret placeholders are not in spec.env).
 func TestEnsureProjectVMLiveEnvRemovesHostKeySharedWithSecret(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.connect(f.post)
 	f.creation.Env.Secrets = []msb.SecretEntry{
 		{EnvVar: "GONE", Value: "secret-value", Placeholder: "$CUSTOM_PLACEHOLDER"},
 	}
@@ -204,6 +206,7 @@ func TestEnsureProjectVMLiveEnvRemovesHostKeySharedWithSecret(t *testing.T) {
 // old env.
 func TestEnsureProjectVMLiveEnvModifiesStartingVMWritesPendingEnvRecord(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusStarting, true)
+	f.connect(f.post)
 
 	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
@@ -217,6 +220,7 @@ func TestEnsureProjectVMLiveEnvModifiesStartingVMWritesPendingEnvRecord(t *testi
 
 func TestEnsureProjectVMLiveEnvModifiesStoppedVM(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusStopped, true)
+	f.connect(f.post)
 
 	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
@@ -244,7 +248,7 @@ func TestEnsureProjectVMLiveEnvModifiesStoppedVM(t *testing.T) {
 func TestEnsureProjectVMLiveEnvModifyErrorFallsBackToRecreate(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
 	f.pre.ModifyErr = errors.New("modify failed")
-	f.client.GetSandboxFn = getSandboxSequence(f.pre)
+	f.onlyPreLookup()
 
 	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
@@ -281,6 +285,8 @@ func TestEnsureProjectVMLiveEnvModifyErrorFallsBackToRecreate(t *testing.T) {
 
 func TestEnsureProjectVMLiveEnvModifyErrorDefersWhenFallbackDisabled(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, false)
+	f.connect(f.existing)
+	f.onlyPreLookup()
 	f.pre.ModifyErr = errors.New("modify failed")
 	deferred := 0
 	f.creation.OnLiveModifyDeferred = func() { deferred++ }
@@ -326,7 +332,7 @@ func TestEnsureProjectVMLiveEnvPlanConflictFallsBack(t *testing.T) {
 	f.pre.Plan = &msb.SandboxModificationPlan{Conflicts: []msb.ModificationConflict{
 		{Field: "env", Message: "requires restart"},
 	}}
-	f.client.GetSandboxFn = getSandboxSequence(f.pre)
+	f.onlyPreLookup()
 
 	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
@@ -348,6 +354,7 @@ func TestEnsureProjectVMLiveEnvPlanConflictFallsBack(t *testing.T) {
 
 func TestEnsureProjectVMLiveEnvAlreadyMatchingSkipsModify(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.connect(f.post)
 	f.pre.Env = liveEnvDesiredEnv()
 
 	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
@@ -377,8 +384,9 @@ func TestEnsureProjectVMLiveEnvReadErrorFallsBackOrDefers(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, tc.fallback)
+			f.connect(f.existing)
 			f.pre.EnvErr = errors.New("config unreadable")
-			f.client.GetSandboxFn = getSandboxSequence(f.pre)
+			f.onlyPreLookup()
 			deferred := 0
 			f.creation.OnLiveModifyDeferred = func() { deferred++ }
 
@@ -437,6 +445,7 @@ func TestEnsureProjectVMLiveEnvReadErrorFallsBackOrDefers(t *testing.T) {
 
 func TestEnsureProjectVMLiveEnvCompletionErrorContinues(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.connect(f.post)
 	f.creation.HasDaemon = false
 	f.recorder.completeErr = errors.New("state write failed")
 
@@ -611,25 +620,19 @@ func newLiveFlowFixture(
 	lock := &nonReentrantLock{}
 	wantSandbox := &msbtest.MockSandbox{Name_: existingVMName}
 	existing := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-live",
-		Status_:   status,
-		ConnectSb: wantSandbox,
-		StartSb:   wantSandbox,
+		Name_:   existingVMName,
+		ID_:     "vm-live",
+		Status_: status,
 	}
 	pre := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-live",
-		Status_:   status,
-		ConnectSb: wantSandbox,
-		StartSb:   wantSandbox,
+		Name_:   existingVMName,
+		ID_:     "vm-live",
+		Status_: status,
 	}
 	post := &msbtest.MockSandboxHandle{
-		Name_:     existingVMName,
-		ID_:       "vm-live",
-		Status_:   status,
-		ConnectSb: wantSandbox,
-		StartSb:   wantSandbox,
+		Name_:   existingVMName,
+		ID_:     "vm-live",
+		Status_: status,
 	}
 	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
 	var creation ProjectVMCreation
@@ -657,8 +660,27 @@ func newLiveFlowFixture(
 	}
 }
 
+// connect gives handle the fixture sandbox for its status-matched
+// connect-or-start path, so a wrong-handle resolution returns a different
+// sandbox.
+func (f *liveFlowFixture) connect(handle *msbtest.MockSandboxHandle) {
+	switch handle.Status_ {
+	case msb.SandboxStatusRunning, msb.SandboxStatusStarting:
+		handle.ConnectSb = f.wantSandbox
+	default:
+		handle.StartSb = f.wantSandbox
+	}
+}
+
+// onlyPreLookup restricts the fixture client to the pre handle, then reports
+// the sandbox absent.
+func (f *liveFlowFixture) onlyPreLookup() {
+	f.client.GetSandboxFn = getSandboxSequence(f.pre)
+}
+
 func TestEnsureProjectVMLiveMountsModifiesRunningVM(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
+	f.connect(f.post)
 
 	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
@@ -701,6 +723,7 @@ func TestEnsureProjectVMLiveMountsModifiesRunningVM(t *testing.T) {
 
 func TestEnsureProjectVMLiveMountsModifiesStoppedVM(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusStopped, true)
+	f.connect(f.post)
 
 	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
@@ -730,6 +753,7 @@ func TestEnsureProjectVMLiveMountsModifiesStoppedVM(t *testing.T) {
 // VMBootStarted so boot-scoped setup runs after the restart.
 func TestEnsureProjectVMLiveMountsModifiesStartingVMForcesBootStarted(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusStarting, true)
+	f.connect(f.post)
 
 	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
@@ -743,6 +767,8 @@ func TestEnsureProjectVMLiveMountsModifiesStartingVMForcesBootStarted(t *testing
 
 func TestEnsureProjectVMLiveMountsAlreadyMatchingSkipsModify(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
+	f.connect(f.pre)
+	f.onlyPreLookup()
 	f.pre.Mounts = liveMountDesiredConfigs()
 
 	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
@@ -793,10 +819,11 @@ func TestEnsureProjectVMLiveMountsReadFailureFallsBackOrDefers(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, tc.fallback)
+			f.connect(f.existing)
 			f.creation.Options.Mounts = mounts.Mounts{"/data": {Source: "/host/data"}}
 			f.pre.Mounts = tc.liveMounts
 			f.pre.MountsStrictErr = tc.mountsStrictErr
-			f.client.GetSandboxFn = getSandboxSequence(f.pre)
+			f.onlyPreLookup()
 			deferred := 0
 			f.creation.OnLiveModifyDeferred = func() { deferred++ }
 
@@ -875,7 +902,7 @@ func TestEnsureProjectVMLiveMountsModifyFailureFallsBack(t *testing.T) {
 			f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
 			f.pre.ModifyErr = tc.modifyErr
 			f.pre.Plan = tc.plan
-			f.client.GetSandboxFn = getSandboxSequence(f.pre)
+			f.onlyPreLookup()
 
 			sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 			if err != nil {
@@ -1041,8 +1068,9 @@ func TestEnsureProjectVMLiveMountsFreshHandleFailureFallsBack(t *testing.T) {
 
 func TestEnsureProjectVMLiveMountsCompletionErrorContinues(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
+	f.connect(f.pre)
 	f.pre.Mounts = liveMountDesiredConfigs()
-	f.client.GetSandboxFn = getSandboxSequence(f.pre)
+	f.onlyPreLookup()
 	f.recorder.completeErr = errors.New("state write failed")
 
 	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
@@ -1067,6 +1095,7 @@ func TestEnsureProjectVMLiveMountsCompletionErrorContinues(t *testing.T) {
 // fingerprint while clearing the pending env record immediately.
 func TestEnsureProjectVMLiveEnvDaemonlessCompletesPendingRecord(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.connect(f.post)
 	f.creation.HasDaemon = false
 
 	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
@@ -1156,6 +1185,7 @@ func TestEnsureProjectVMLiveEnvConnectFailureAfterModifyKeepsPendingRecord(t *te
 
 func TestEnsureProjectVMLiveModifyLockFailureReturnsError(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.onlyPreLookup()
 	lockErr := errors.New("lock boom")
 	f.creation.Seams.ProjectVMLock = func(options.ProjectVMKey) (func(), error) {
 		return nil, lockErr
@@ -1172,6 +1202,8 @@ func TestEnsureProjectVMLiveModifyLockFailureReturnsError(t *testing.T) {
 
 func TestEnsureProjectVMLiveModifyUnsupportedKindDefers(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, false)
+	f.connect(f.existing)
+	f.onlyPreLookup()
 	f.creation.LiveModify = LiveModifyKind(99)
 	deferred := 0
 	f.creation.OnLiveModifyDeferred = func() { deferred++ }
@@ -1194,7 +1226,7 @@ func TestEnsureProjectVMLiveModifyUnsupportedKindDefers(t *testing.T) {
 func TestEnsureProjectVMLiveMountsStrictReadbackErrorRejectsBeforeStateWrite(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
 	f.pre.MountsStrictErr = errors.New("unknown mount type: \"Future\" at guest \"/future\"")
-	f.client.GetSandboxFn = getSandboxSequence(f.pre)
+	f.onlyPreLookup()
 
 	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
 	if err != nil {
@@ -1240,6 +1272,7 @@ func TestEnsureProjectVMLiveMountsConnectFailureAfterVerifyRetainsState(t *testi
 
 func TestEnsureProjectVMLiveFailureDeferResolveErrorReturnsError(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, false)
+	f.onlyPreLookup()
 	connectErr := errors.New("connect failed")
 	f.existing.ConnectErr = connectErr
 	f.pre.EnvErr = errors.New("env unreadable")
@@ -1264,6 +1297,8 @@ func TestEnsureProjectVMLiveFailureDeferResolveErrorReturnsError(t *testing.T) {
 // fallback defer with state unchanged and no recreate warning.
 func TestEnsureProjectVMLiveFallbackClientAttachBeforeDestroyDefers(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.connect(f.existing)
+	f.onlyPreLookup()
 	f.pre.ModifyErr = errors.New("modify failed")
 	var leaseRelease func()
 	defer func() {
@@ -1321,6 +1356,8 @@ func TestEnsureProjectVMLiveFallbackClientAttachBeforeDestroyDefers(t *testing.T
 
 func TestApplyLiveModifyNoneKindDefers(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, false)
+	f.connect(f.existing)
+	f.onlyPreLookup()
 	f.creation.LiveModify = LiveModifyNone
 	deferred := 0
 	f.creation.OnLiveModifyDeferred = func() { deferred++ }
@@ -1346,6 +1383,8 @@ func TestApplyLiveModifyNoneKindDefers(t *testing.T) {
 // writing a pending live-modify record.
 func TestEnsureProjectVMLiveMountsDefersWhenClientAttachedBeforeRestart(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
+	f.connect(f.existing)
+	f.onlyPreLookup()
 	release, err := state.AcquireClientLease(f.creation.Key)
 	if err != nil {
 		t.Fatalf("AcquireClientLease: %v", err)
@@ -1393,6 +1432,8 @@ func TestEnsureProjectVMLiveMountsDefersWhenClientAttachedBeforeRestart(t *testi
 // without calling Modify or writing state.
 func TestEnsureProjectVMLiveMountsDefersOnClientCountError(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
+	f.connect(f.existing)
+	f.onlyPreLookup()
 	if err := os.MkdirAll(state.KeyDir(f.creation.Key), 0o700); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
@@ -1428,6 +1469,8 @@ func TestEnsureProjectVMLiveMountsDefersOnClientCountError(t *testing.T) {
 // incomplete, leaving the VM and state untouched.
 func TestEnsureProjectVMLiveFallbackDefersOnClientCountError(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.connect(f.existing)
+	f.onlyPreLookup()
 	f.pre.ModifyErr = errors.New("modify failed")
 	if err := os.MkdirAll(state.KeyDir(f.creation.Key), 0o700); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
@@ -1477,6 +1520,7 @@ func TestEnsureProjectVMLiveMountsRecordsPendingBeforeModify(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLiveFlowFixture(t, LiveModifyMounts, tc.status, false)
+			f.connect(f.existing)
 			f.post.MountsStrictErr = errors.New("post-modify readback failed")
 			begin := f.creation.BeginLiveModify
 			f.creation.BeginLiveModify = func(kind LiveModifyKind) (string, bool, error) {
@@ -1514,6 +1558,8 @@ func TestEnsureProjectVMLiveModifyPendingWriteFailureSkipsMutation(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLiveFlowFixture(t, tc.kind, msb.SandboxStatusRunning, false)
+			f.connect(f.existing)
+			f.onlyPreLookup()
 			deferred := 0
 			f.creation.OnLiveModifyDeferred = func() { deferred++ }
 			f.recorder.beginErr = errors.New("record write failed")
@@ -1561,7 +1607,7 @@ func TestEnsureProjectVMLiveModifyPendingWriteFailureFallsBackToRecreate(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLiveFlowFixture(t, tc.kind, msb.SandboxStatusRunning, true)
-			f.client.GetSandboxFn = getSandboxSequence(f.pre)
+			f.onlyPreLookup()
 			deferred := 0
 			f.creation.OnLiveModifyDeferred = func() { deferred++ }
 			f.recorder.beginErr = errors.New("record write failed")
@@ -1613,8 +1659,10 @@ func TestEnsureProjectVMLiveModifyPendingWriteFailureFallsBackToRecreate(t *test
 // record for boot-scheduled setup even when the live mounts already match.
 func TestEnsureProjectVMLiveMountsResumedPendingRecordRunsFollowUp(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, true)
+	f.connect(f.existing)
+	f.connect(f.pre)
 	f.pre.Mounts = liveMountDesiredConfigs()
-	f.client.GetSandboxFn = getSandboxSequence(f.pre)
+	f.onlyPreLookup()
 	f.recorder.resumed = true
 
 	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
@@ -1634,6 +1682,8 @@ func TestEnsureProjectVMLiveMountsResumedPendingRecordRunsFollowUp(t *testing.T)
 // pending record is written before Modify can mutate the VM.
 func TestEnsureProjectVMLiveEnvRecordsPendingBeforeModify(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, true)
+	f.connect(f.existing)
+	f.connect(f.post)
 	begin := f.creation.BeginLiveModify
 	f.creation.BeginLiveModify = func(kind LiveModifyKind) (string, bool, error) {
 		if len(f.pre.ModifiedOptions) != 0 {
@@ -1660,6 +1710,7 @@ func TestEnsureProjectVMLiveEnvRecordsPendingBeforeModify(t *testing.T) {
 // completing or committing a fingerprint.
 func TestEnsureProjectVMLiveEnvVerificationFailureKeepsPendingRecord(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, false)
+	f.connect(f.existing)
 	f.post.Env = liveEnvOldEnv()
 
 	if _, _, err := EnsureProjectVM(context.Background(), f.creation); err != nil {
@@ -1676,6 +1727,7 @@ func TestEnsureProjectVMLiveEnvVerificationFailureKeepsPendingRecord(t *testing.
 
 func TestDeferLiveModifyResolveFailureReturnsError(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusRunning, false)
+	f.client.GetSandboxFn = getSandboxSequence()
 	connectErr := errors.New("connect failed")
 	f.existing.ConnectErr = connectErr
 
