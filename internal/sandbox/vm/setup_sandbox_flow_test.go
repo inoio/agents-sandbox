@@ -1162,13 +1162,15 @@ func (s bootEventSandbox) Shell(
 func TestSetUpSandboxRunsHookPhasesInBootOrder(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	var events []string
-	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, command string) (string, int, error) {
-		if command == opencodeProvider(t).DaemonHealthCmd() {
-			events = append(events, "daemon-health")
-			return `{"healthy":true,"version":"test"}`, 0, nil
-		}
-		return "", 0, nil
-	}}
+	seams := options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+			if agenttest.IsOpencode2DaemonHealthRequest(req) {
+				events = append(events, "daemon-health")
+				return `{"healthy":true,"version":"test"}`, 0, nil
+			}
+			return "", 0, nil
+		},
+	}
 	seams.HookInteractive = func() bool { return false }
 	sb := &bootEventSandbox{
 		MockSandbox: &msbtest.MockSandbox{
@@ -1284,7 +1286,7 @@ func TestSetUpSandboxSkipsReadyPhaseHooksWhenDaemonFails(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	startFailed := errors.New("daemon start failed")
 	seams := options.Seams{
-		DaemonHealth: func(context.Context, msb.Sandbox, string) (string, int, error) {
+		DaemonHealth: func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
 			return "", 0, errors.New("daemon shell failed")
 		},
 		HookInteractive: func() bool { return false },
@@ -1363,13 +1365,15 @@ func TestSetUpSandboxSkipsAllHookPhasesOnConnectedVM(t *testing.T) {
 func TestSetUpSandboxLaunchesDetachedHookAndContinues(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	daemonProbes := 0
-	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, command string) (string, int, error) {
-		if command == opencodeProvider(t).DaemonHealthCmd() {
-			daemonProbes++
-			return `{"healthy":true,"version":"test"}`, 0, nil
-		}
-		return "", 0, nil
-	}}
+	seams := options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+			if agenttest.IsOpencode2DaemonHealthRequest(req) {
+				daemonProbes++
+				return `{"healthy":true,"version":"test"}`, 0, nil
+			}
+			return "", 0, nil
+		},
+	}
 	seams.HookInteractive = func() bool { return false }
 	calls := &[]msbtest.MockDetachedCall{}
 	job := &msbtest.MockJob{}
