@@ -2492,8 +2492,11 @@ func TestUpgradeBackgroundAvailableDecisionTable(t *testing.T) {
 			client: nil, want: false,
 		},
 		{
-			name:   "missing runner image stops",
-			client: &msbtest.MockMsbClient{}, presentCalls: 1, present: false, want: false,
+			name: "missing runner image stops",
+			client: &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+				return &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusRunning}, nil
+			}},
+			presentCalls: 1, present: false, want: false,
 		},
 		{
 			name: "lookup error logs verbose and stops",
@@ -2925,6 +2928,25 @@ func TestReconcileStaleBackgroundUpgradeMarkerFailurePaths(t *testing.T) {
 		}
 		if _, err := state.ReadPendingImage(key); err != nil {
 			t.Errorf("ReadPendingImage = %v, want built marker preserved", err)
+		}
+	})
+
+	t.Run("building marker with unknown trigger is preserved", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "unknown-trigger", Agent: "opencode2"}
+		if err := state.WritePendingImage(key, state.PendingImage{
+			Status: state.PendingImageStatusBuilding, Trigger: "other",
+			AgentVersion: "2.0.0", CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		ui := termiotest.NewTestMock(t)
+		reconcileStaleBackgroundImageMarker(key, false, &ui)
+		if len(ui.WarnCalls) != 0 {
+			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+		}
+		if _, err := state.ReadPendingImage(key); err != nil {
+			t.Errorf("ReadPendingImage = %v, want unknown-trigger marker preserved", err)
 		}
 	})
 

@@ -111,6 +111,7 @@ func TestResolveImageDispositionIneligibleAlwaysNow(t *testing.T) {
 				Reasons:      []string{"runner image not present locally"},
 				HasCurrent:   false,
 			},
+			opts:     options.RunOptions{ImageRebuild: "background"},
 			eligible: true,
 		},
 		{
@@ -274,6 +275,7 @@ func TestResolveImageDispositionPolicyNowBackgroundAsk(t *testing.T) {
 	for answer, wantValue := range map[string]string{"1": "now", "2": "background"} {
 		t.Run("ask remembers choice "+answer+" to user config", func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
+			t.Setenv("AGENTS_SANDBOX_IMAGE_REBUILD", "")
 			paths := configpaths.Get()
 			if err := os.MkdirAll(paths.UserSlugConfigDir("widget-abc"), 0o755); err != nil {
 				t.Fatal(err)
@@ -368,6 +370,13 @@ func TestReportConfiguredImageRebuild(t *testing.T) {
 			disposition: imageDispositionNow,
 			want:        "",
 		},
+		{
+			name:        "plan without current image reports nothing even for background",
+			opts:        options.RunOptions{ImageRebuild: "background"},
+			plan:        image.ImagePlan{HasCurrent: false, NeedsBuild: true},
+			disposition: imageDispositionBackground,
+			want:        "",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -443,6 +452,7 @@ func TestRememberImageRebuildAnswerRefusesAnOverridingEnvironmentVariable(t *tes
 
 func TestRememberImageRebuildAnswerWritesToUserLayer(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	t.Setenv("AGENTS_SANDBOX_IMAGE_REBUILD", "")
 	paths := configpaths.Get()
 	if err := os.MkdirAll(paths.UserSlugConfigDir("widget-abc"), 0o755); err != nil {
 		t.Fatal(err)
@@ -837,6 +847,7 @@ func TestOfferRememberImageRebuildBranches(t *testing.T) {
 
 	t.Run("success logs saved location", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
+		t.Setenv("AGENTS_SANDBOX_IMAGE_REBUILD", "")
 		paths := configpaths.Get()
 		if err := os.MkdirAll(paths.UserSlugConfigDir("widget-abc"), 0o755); err != nil {
 			t.Fatal(err)
@@ -965,6 +976,53 @@ func TestPendingImageMatchesRunTable(t *testing.T) {
 			info:    image.ImageInfo{Digest: digest, Ref: "slug:agent.new"},
 			want:    false,
 		},
+		{
+			name:    "content ref with empty info ref does not match",
+			pending: state.PendingImage{Status: state.PendingImageStatusBuilt, Ref: contentRef},
+			info:    image.ImageInfo{Digest: digest, Ref: ""},
+			want:    false,
+		},
+		{
+			name: "nonempty digest blocks signature fallback",
+			pending: state.PendingImage{
+				Status: state.PendingImageStatusBuilt, Digest: "sha256:different",
+				SourceSignature: "sig",
+			},
+			info: image.ImageInfo{Digest: "sha256:other", DockerfileID: "sig"},
+			want: false,
+		},
+		{
+			name: "nonempty digest and ref block signature fallback",
+			pending: state.PendingImage{
+				Status: state.PendingImageStatusBuilt, Digest: "sha256:dddddddddddddddddddddddddddddddd",
+				Ref: "slug:agent.aaaaaaaaaaaaaaaa", SourceSignature: "sig",
+			},
+			info: image.ImageInfo{
+				Digest: "sha256:ffffffffffffffffffffffffffffffff",
+				Ref:    "slug:agent.bbbbbbbbbbbbbbbb", DockerfileID: "sig",
+			},
+			want: false,
+		},
+		{
+			name: "nonempty ref blocks signature fallback",
+			pending: state.PendingImage{
+				Status: state.PendingImageStatusBuilt, Ref: "slug:agent.aaaaaaaaaaaaaaaa",
+				SourceSignature: "sig",
+			},
+			info: image.ImageInfo{
+				Digest: "sha256:ffffffffffffffffffffffffffffffff",
+				Ref:    "slug:agent.bbbbbbbbbbbbbbbb", DockerfileID: "sig",
+			},
+			want: false,
+		},
+		{
+			name: "empty digest and ref match source signature",
+			pending: state.PendingImage{
+				Status: state.PendingImageStatusBuilt, SourceSignature: "sig",
+			},
+			info: image.ImageInfo{DockerfileID: "sig"},
+			want: true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -972,6 +1030,65 @@ func TestPendingImageMatchesRunTable(t *testing.T) {
 				t.Errorf("pendingImageMatchesRun(%+v, %+v) = %v, want %v", tc.pending, tc.info, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPendingImageMatchesMissingCorruptAndValid(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "widget-abc", Agent: "opencode2"}
+	ui := termiotest.NewTestMock(t)
+	acceptAll := func(state.PendingImage) bool { return true }
+	if pendingImageMatches(k, acceptAll, &ui) {
+		t.Error("pendingImageMatches(missing) = true, want false")
+	}
+	if len(ui.WarnCalls) != 0 {
+		t.Errorf("WarnCalls = %v, want none for a missing marker", ui.WarnCalls)
+	}
+	if err := os.MkdirAll(state.KeyDir(k), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(state.PendingImagePath(k), []byte("schema: 1\nstatus: [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if pendingImageMatches(k, acceptAll, &ui) {
+		t.Error("pendingImageMatches(corrupt) = true, want false")
+	}
+	if len(ui.WarnCalls) != 1 {
+		t.Errorf("WarnCalls = %v, want one read warning for a corrupt marker", ui.WarnCalls)
+	}
+	if err := os.Remove(state.PendingImagePath(k)); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.WritePendingImage(k, state.PendingImage{Status: state.PendingImageStatusBuilt}); err != nil {
+		t.Fatal(err)
+	}
+	if !pendingImageMatches(k, acceptAll, &ui) {
+		t.Error("pendingImageMatches(valid) = false, want the predicate's result")
+	}
+}
+
+func TestClearPendingImageWhenJobIdleMismatchedMarkerSkipsLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "widget-abc", Agent: "opencode2"}
+	if err := state.WritePendingImage(k, state.PendingImage{
+		Status: state.PendingImageStatusBuilt, SourceSignature: "new", CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	originalAcquire := tryAcquirePendingImageJobLock
+	calls := 0
+	tryAcquirePendingImageJobLock = func(k state.Key) (func(), bool, error) {
+		calls++
+		return originalAcquire(k)
+	}
+	t.Cleanup(func() { tryAcquirePendingImageJobLock = originalAcquire })
+	ui := termiotest.NewTestMock(t)
+	clearPendingImageWhenJobIdle(k, func(state.PendingImage) bool { return false }, "clear failed", &ui)
+	if calls != 0 {
+		t.Errorf("job lock acquire calls = %d, want 0 for a mismatched marker", calls)
+	}
+	if _, err := state.ReadPendingImage(k); err != nil {
+		t.Errorf("ReadPendingImage = %v, want mismatched marker preserved", err)
 	}
 }
 

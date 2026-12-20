@@ -1675,6 +1675,7 @@ func TestPrepareSandboxDryRunVMSkipsTheVM(t *testing.T) {
 	if sess == nil {
 		t.Fatal("expected a non-nil session")
 	}
+	defer sess.Cleanup()
 	if sess.Sandbox() != nil {
 		t.Error("expected a nil sandbox for dry-run-vm")
 	}
@@ -1738,6 +1739,7 @@ func TestPrepareSandboxDryRunVMFreshProjectCreatesNoHome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareSandbox (dry-run-vm): %v", err)
 	}
+	defer sess.Cleanup()
 	if sess.Sandbox() != nil {
 		t.Error("expected a nil sandbox for dry-run-vm")
 	}
@@ -1789,6 +1791,7 @@ func TestPrepareSandboxDryRunVMServeOnlyPublishesPort(t *testing.T) {
 	if sess == nil {
 		t.Fatal("expected a non-nil session")
 	}
+	defer sess.Cleanup()
 	if sess.ServeHostPort() == 0 {
 		t.Error("expected a probed serve host port on the Session")
 	}
@@ -1858,6 +1861,7 @@ func TestPrepareSandboxDryRunVMLaunchSubdirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareSandbox (dry-run-vm, subdirectory): %v", err)
 	}
+	defer sess.Cleanup()
 	if sess.Target() != "/workspace/internal/foo" {
 		t.Errorf("expected target /workspace/internal/foo, got %q", sess.Target())
 	}
@@ -3024,9 +3028,11 @@ func TestPrepareSandboxBackgroundTaskAdoptsOnNextStart(t *testing.T) {
 	}
 	tasks := withBackgroundTaskCapture(&opts)
 	ui := termiotest.NewTestMock(t)
-	if _, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui); err != nil {
+	firstSess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
 		t.Fatalf("first PrepareSandbox: %v", err)
 	}
+	defer firstSess.Cleanup()
 	if len(*tasks) != 1 {
 		t.Fatalf("registered tasks = %d, want 1", len(*tasks))
 	}
@@ -3152,9 +3158,11 @@ func TestPrepareSandboxNowStillBuildsBeforeVM(t *testing.T) {
 	trace := &lifecycle.Trace{}
 	opts := options.RunOptions{Agent: "opencode2", Trace: trace}
 	ui := termiotest.NewTestMock(t)
-	if _, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui); err != nil {
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
 		t.Fatalf("PrepareSandbox: %v", err)
 	}
+	defer sess.Cleanup()
 	if *fixture.buildCalls != 1 {
 		t.Errorf("docker build calls = %d, want 1 for the default now path", *fixture.buildCalls)
 	}
@@ -3196,9 +3204,11 @@ func TestPrepareSandboxEligibilityFallsBackToNowWhenRaiseRequiresRecreate(t *tes
 	}
 	ui.InputFn = func(string, string) (string, error) { return "8G", nil }
 
-	if _, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui); err != nil {
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
 		t.Fatalf("PrepareSandbox: %v", err)
 	}
+	defer sess.Cleanup()
 	for _, prompt := range prompts {
 		if strings.Contains(prompt, "runner image is out of date") {
 			t.Errorf("image disposition prompted after an accepted raise made the plan recreate: %q", prompt)
@@ -3413,9 +3423,11 @@ func TestPrepareSandboxIneligibleRecreateBuildsNowWithoutPrompt(t *testing.T) {
 		t.Fatal("an ineligible recreate must not prompt for image disposition")
 		return "", nil
 	}
-	if _, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui); err != nil {
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
 		t.Fatalf("PrepareSandbox: %v", err)
 	}
+	defer sess.Cleanup()
 	if *fixture.buildCalls != 1 {
 		t.Errorf("docker build calls = %d, want 1 (ineligible resolves now)", *fixture.buildCalls)
 	}

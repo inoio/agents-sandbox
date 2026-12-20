@@ -270,21 +270,22 @@ func PrepareSandbox(
 		sandboxTarget    string
 		generation       uint64
 		startupKeepAlive func() error
+		err              error
 	)
 	defer func() { stopPrepareKeepAlive(startupKeepAlive, ui) }()
 	stages := []lifecycle.Stage{
 		{ID: lifecycle.ResolveIdentity, Run: func() error {
-			var err error
-			session, err = resolveIdentityAndMounts(&opts, ui)
-			return err
+			if session, err = resolveIdentityStage(opts); err != nil {
+				return err
+			}
+			opts.Mounts = withSharedGitDirMount(opts.Mounts, session.identity, ui)
+			return nil
 		}},
 		{ID: lifecycle.ResolveVersion, Run: func() error {
-			var err error
 			version, err = resolveVersionStage(ctx, client, dclient, session, skipVM, opts, ui)
 			return err
 		}},
 		{ID: lifecycle.PlanImage, Run: func() error {
-			var err error
 			decision, err = planImageStage(ctx, dclient, paths, session, version, opts, ui)
 			if err != nil {
 				return err
@@ -293,19 +294,17 @@ func PrepareSandbox(
 			return nil
 		}},
 		{ID: lifecycle.EnsureHome, Run: func() error {
-			var err error
 			home, err = ensureHomeForRun(ctx, client, dclient, session, version, &decision, skipVM, opts, ui)
 			return err
 		}},
 		{ID: lifecycle.ResolveImageDisposition, Run: func() error {
-			var err error
 			assessment, err = resolveImageDispositionStage(
 				ctx, paths, dclient, session, version, &decision, home, skipVM, opts, ui,
 			)
 			return err
 		}},
 		{ID: lifecycle.EnsureImage, Run: func() error {
-			if err := materializeImageDecision(
+			if err = materializeImageDecision(
 				ctx, dclient, session, version, &decision, assessment, &home, skipVM, ui,
 			); err != nil {
 				return err
@@ -313,7 +312,6 @@ func PrepareSandbox(
 			return commitPendingFreshHome(ctx, client, session.key, decision.RunInfo, version.offeredVersion, &home, ui)
 		}},
 		{ID: lifecycle.PlanReconfig, Run: func() error {
-			var err error
 			plan, opts, err = planReconfigForRun(
 				ctx, paths, session, decision.RunInfo, home, assessment, skipVM, opts, ui,
 			)
@@ -324,14 +322,12 @@ func PrepareSandbox(
 			if violation := projectguard.Violation(); violation != nil {
 				return violation
 			}
-			var err error
 			sb, boot, startupKeepAlive, err = ensureVMStageWithKeepAlive(
 				ctx, session, decision.RunInfo, home, plan, skipVM, opts, ui,
 			)
 			return err
 		}},
 		{ID: lifecycle.SetupSandbox, Run: func() error {
-			var err error
 			sandboxTarget, generation, err = setupSandboxStage(ctx, session, sb, boot, plan, decision.RunInfo, opts, ui)
 			return err
 		}},
@@ -574,17 +570,6 @@ func resolveVersionStage(
 	}, nil
 }
 
-// resolveIdentityAndMounts resolves the workspace identity and adds the shared
-// git-dir mount when the session is an outside worktree.
-func resolveIdentityAndMounts(opts *options.RunOptions, ui termio.Logger) (sessionIdentity, error) {
-	session, err := resolveIdentityStage(*opts)
-	if err != nil {
-		return sessionIdentity{}, err
-	}
-	opts.Mounts = withSharedGitDirMount(opts.Mounts, session.identity, ui)
-	return session, nil
-}
-
 // planRunnerImage computes the runner-image plan for agentVersion without
 // building it. Planning with an explicit version performs no network lookup.
 func planRunnerImage(
@@ -625,15 +610,9 @@ func planImageStage(
 	image.WarnIgnoredProjectConfig(paths, ui)
 	fail := func(err error) (imageDecision, error) {
 		version.releaseAcceptedUpgrade(ui)
-		var zeroPlan image.ImagePlan
-		var zeroInfo image.ImageInfo
-		//exhaustruct:ignore // only the disposition is meaningful on an error return
-		return imageDecision{
-			Plan:         zeroPlan,
-			RunInfo:      zeroInfo,
-			Materialized: false,
-			Disposition:  imageDispositionNow,
-		}, fmt.Errorf("ensuring image failed: %w", err)
+		//exhaustruct:ignore // every field is its zero value on an error return
+		// gomutants:disable-next-line RETURN_ZERO reason="imageDecision{} is already the zero value, identical to a fresh zero value"
+		return imageDecision{}, fmt.Errorf("ensuring image failed: %w", err)
 	}
 	plan, err := planRunnerImage(
 		ctx, dclient, paths, session, opts, version.buildVersion, version.userProvided, ui,
@@ -1142,7 +1121,7 @@ func resolveImageDispositionStage(
 		Paths:    paths,
 		UI:       ui,
 		Eligible: eligible,
-		ForceNow: version.accepted != nil && !version.accepted.background,
+		ForceNow: version.accepted != nil,
 	})
 	if err != nil {
 		return reconfigAssessment{}, err
@@ -1224,7 +1203,6 @@ func resolveBackgroundUpgradeDisposition(
 		}
 	}
 	decision.Plan = upgradePlan
-	decision.Materialized = false
 	if !upgradePlan.NeedsBuild {
 		decision.RunInfo = upgradePlan.Current
 	}

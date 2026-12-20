@@ -150,7 +150,7 @@ func reportConfiguredImageRebuild(
 			imageRebuildNow,
 		)
 	case imageDispositionKeep:
-		return
+		// Keeping the current image prints no configured-rebuild line.
 	}
 }
 
@@ -395,7 +395,7 @@ func pendingImageMatchesRun(pending state.PendingImage, info image.ImageInfo) bo
 	if pending.Digest != "" && pending.Digest == info.Digest {
 		return true
 	}
-	if pending.Ref != "" && info.Ref != "" {
+	if info.Ref != "" {
 		if pending.Ref == info.Ref || image.MatchesContentID(pending.Ref, info.Digest) {
 			return true
 		}
