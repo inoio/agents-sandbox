@@ -1,5 +1,5 @@
 ---
-description: 'Contract for termio''s UI seam — the landed role-interface split (Logger/Output/Confirmer/Prompter/SpinnerFactory/TerminalState/Streams) composed into termio.UI, role composites for multi-role domain operations — plus the deferred (not-on-main) design for a huh-backed prompt switch and the accessibility/non-TTY invariants.'
+description: 'Contract for termio''s UI seam — the landed role-interface split (Logger/Output/Reporter/Confirmer/Prompter/SpinnerFactory/TerminalState/Streams) composed into termio.UI, role composites for multi-role domain operations — plus the deferred (not-on-main) design for a huh-backed prompt switch and the accessibility/non-TTY invariants.'
 read_if: 'Changing a termio role interface, `termio.UI` or `New`, which UI surface a caller depends on, a role composite, the termio test double (`internal/termio/termiotest`), interactive prompts or spinners, swapping in or scoping a UI library (huh, bubbletea, ...), or reasoning about mockability and non-TTY/accessibility behavior.'
 ---
 
@@ -16,6 +16,7 @@ to depend on prompts, spinners, tables, terminal state, and raw streams too).
 |------|---------|---------|
 | `Logger` | `Info`/`Infof`, `Warn`/`Warnf`, `Error`/`Errorf`, `Verbose`/`Verbosef` | level-gated diagnostics to stderr |
 | `Output` | `Out`/`Outf`, `Print`, `Header`, `NewTable` | unleveled stdout data lines and tables |
+| `Reporter` | `Out`/`Outf`, `Warn`/`Warnf`, `Verbose`/`Verbosef` | write-only reporting for a background maintenance task |
 | `Confirmer` | `Confirm` | yes/no confirmation of a destructive action |
 | `Prompter` | embeds `Confirmer`; `HasTerminal`, `IsInteractive`, `Select`, `Input`, `Acknowledge`, `DiscardTypeAhead` | interactive prompts and their non-interactive fallbacks |
 | `SpinnerFactory` | `Spinner`, `Spinnerf` | progress spinners |
@@ -25,7 +26,10 @@ to depend on prompts, spinners, tables, terminal state, and raw streams too).
 `UI` is `interface { Logger; Output; Prompter; SpinnerFactory; TerminalState; Streams }`. `New` returns
 `UI` because the CLI wiring root threads one value through every command builder; a consumer that only logs
 takes a `termio.Logger` in its signature, and so on. `Confirmer` is the narrow role for functions that only
-ask a yes/no question; `Prompter` embeds it so its method set is unchanged.
+ask a yes/no question; `Prompter` embeds it so its method set is unchanged. `Reporter` is the write-only
+subset of `Output` (`Out`/`Outf`) and `Logger` (`Warn`/`Warnf`/`Verbose`/`Verbosef`) that a background
+maintenance task may use (e.g. `pruning.AutoPrune`), so the task cannot prompt, spin, or write to the
+terminal it cannot see; it is not part of the `UI` union.
 
 **Mockability is preserved as long as new UI work stays behind these interfaces** - a backend swap changes
 only how `Select`/`Input`/`Spinner` render internally; callers and tests keep driving a role interface. The
@@ -125,7 +129,8 @@ and the command builder that forwards to it, so the narrow type reaches the CLI 
 | `internal/sandbox/**` leaves, `image`/`vm`/`prepare`/`reprovision`/`envsecret`/`doctor`/`runoptions`, `notify`, the cmd tree/warnings and `buildUpgradeCmd`, and `upgrade.Upgrade` | `termio.Logger` |
 | confirmation-only actions: `termio.ConfirmAction`, `image.RemoveImages`, `buildImageRemoveCmd`, `vm`'s task-sandbox removal, `cmd`'s `confirmPrune` and `declareUnreviewedPaths` | `termio.Confirmer` |
 | removal and confirmation flows reporting outcomes: `volume.RemoveVolumes`/`rememberHomeAction`/`confirmLoggerUI`/`volumeRemoveUI`, `vm.RemoveUI`/`RemoveSandbox` | `termio.Confirmer` + `termio.Logger` |
-| reconfig prompt choices (`reconfig.PromptA`/`PromptB`, `reconfig.SelectUI`) | `Select`-only |
+| select-only prompt choices (`reconfig.PromptA`/`PromptB`, `reconfig.SelectUI`; `learnapply.askApply`'s select-only role) | `Select`-only |
+| interactive apply/approval prompts (`learnapply.ApplyUI`: `IsInteractive` + `Select` + `Acknowledge`; `projecttrust.Approve`'s `approvalUI`: `IsInteractive` + `Select`) | `IsInteractive` + `Select` (+ `Acknowledge` for apply) |
 | targeted purge planning/execution (`cmd`'s `purgeUI`) | `termio.Confirmer` + `termio.Output` + `termio.Logger` |
 | build/load/cache and throwaway-sandbox work: `image.LoadUI` (`EnsureLoaded`), `image.BuildUI` (build/ensure), `image.CacheRefreshUI`, `volume.OpsUI` and its throwaway/prefill/copy/state paths, `vm.LifecycleUI` (`ProjectVMCreation.UI`, stop/kill), `prepare`'s `opsUI` | `termio.Logger` + `termio.SpinnerFactory` |
 | edit volume operations (`volume.EditUI`) and prepare's home flow (`prepare`'s `homeUI`) | `termio.Logger` + `termio.SpinnerFactory` + `termio.Prompter` |
