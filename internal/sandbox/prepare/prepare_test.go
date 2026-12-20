@@ -456,6 +456,16 @@ func TestEnsureVMStageLiveEnvModifyWritesOnlyEnvFingerprint(t *testing.T) {
 	want := seeded
 	want.EnvState = wantedEnvState
 	want.PendingDaemonRestart = true
+	if got.PendingDaemonRestartToken == "" {
+		t.Error("PendingDaemonRestartToken is empty, want an ownership token")
+	}
+	want.PendingDaemonRestartToken = got.PendingDaemonRestartToken
+	if plan.followUps.DaemonRestartToken != got.PendingDaemonRestartToken {
+		t.Errorf(
+			"plan owned daemon token = %q, want persisted %q",
+			plan.followUps.DaemonRestartToken, got.PendingDaemonRestartToken,
+		)
+	}
 	if !reflect.DeepEqual(*got, want) {
 		t.Errorf("state = %+v, want only EnvState updated to %+v with PendingDaemonRestart", *got, want)
 	}
@@ -661,7 +671,7 @@ func TestWriteLiveStatePersistsOnlyTheAppliedKind(t *testing.T) {
 				t.Fatalf("seedHomeState: %v", err)
 			}
 
-			err := writeLiveState(k, tc.fingerprints, tc.kind, tc.pending)
+			token, err := writeLiveState(k, tc.fingerprints, tc.kind, tc.pending)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("writeLiveState error = %v, wantErr %v", err, tc.wantErr)
 			}
@@ -675,6 +685,18 @@ func TestWriteLiveStatePersistsOnlyTheAppliedKind(t *testing.T) {
 			want.MountState = tc.wantMount
 			want.PendingDaemonRestart = tc.wantDaemonPending
 			want.PendingBootSetup = tc.wantBootPending
+			if tc.wantDaemonPending {
+				if token == "" {
+					t.Error("writeLiveState daemon pending token is empty")
+				}
+				want.PendingDaemonRestartToken = token
+			}
+			if tc.wantBootPending {
+				if token == "" {
+					t.Error("writeLiveState boot pending token is empty")
+				}
+				want.PendingBootSetupToken = token
+			}
 			if !reflect.DeepEqual(*got, want) {
 				t.Errorf("state = %+v, want %+v", *got, want)
 			}

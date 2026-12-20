@@ -1383,6 +1383,13 @@ func TestResolveReconfigLiveActions(t *testing.T) {
 			wantPromptContains: []string{"restarting the VM", changeLabelBindMounts},
 		},
 		{
+			name:               "mounts with agent config attached keep skips daemon prompt",
+			plan:               mountRestartPlan,
+			otherClients:       1,
+			selectKey:          keepKey,
+			wantPromptContains: []string{"restarting the VM", changeLabelBindMounts},
+		},
+		{
 			name:               "mounts attached prompt fails",
 			plan:               mountPlan,
 			otherClients:       1,

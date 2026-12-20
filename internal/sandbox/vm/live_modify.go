@@ -8,6 +8,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 )
 
 // LiveModifyKind selects the live modification to apply to an existing project
@@ -194,8 +195,11 @@ func applyLiveEnvModify(
 	if !maps.Equal(got, desired) {
 		return liveFailure(ctx, creation, name, fmt.Errorf("live env did not match desired state after modify"))
 	}
+	// A running daemon VM owes a restart even on a stale-fingerprint no-op: the
+	// live env may already match after a modify whose state write failed, so the
+	// launch that records the fingerprint must also record the daemon obligation.
 	pending := LivePendingNone
-	if changed && creation.HasDaemon && originalStatus == msb.SandboxStatusRunning {
+	if creation.HasDaemon && originalStatus == msb.SandboxStatusRunning {
 		pending = LivePendingDaemonRestart
 	}
 	if creation.WriteLiveState != nil {
@@ -334,7 +338,10 @@ func applyLiveMounts(
 	}
 	verified := fresh
 	if changed {
-		verified, err = modifyAndVerifyMounts(ctx, creation, name, fresh, opts)
+		if guardResult, deferred, guardErr := guardMountRestartClients(ctx, creation, name); deferred {
+			return guardResult, guardErr
+		}
+		verified, err = modifyAndVerifyMounts(ctx, creation, name, fresh, opts, originalStatus)
 		if err != nil {
 			return liveFailure(ctx, creation, name, err)
 		}
@@ -362,14 +369,49 @@ func applyLiveMounts(
 	return liveModifyResult{outcome: liveModifyApplied, sb: sb, boot: boot}, nil
 }
 
-// modifyAndVerifyMounts applies the mount patch, re-resolves the handle, and
-// confirms the persisted mounts match the desired configured mounts.
+// guardMountRestartClients re-checks attached clients under the exclusive apply
+// lock before a mount modify can stop and start the VM. Client lease acquisition
+// takes the same project-VM lock shared, so no client can attach between this
+// count and the modify; an attached client or an incomplete count defers the
+// change without mutating the VM or its state.
+func guardMountRestartClients(
+	ctx context.Context,
+	creation ProjectVMCreation,
+	name string,
+) (liveModifyResult, bool, error) {
+	active, countErr := state.CountActiveClientsChecked(creation.Key)
+	if countErr != nil {
+		result, err := deferLiveModify(
+			ctx,
+			creation,
+			name,
+			fmt.Errorf("checking active clients before mount restart: %w", countErr),
+		)
+		return result, true, err
+	}
+	if active > 0 {
+		result, err := deferLiveModify(
+			ctx,
+			creation,
+			name,
+			fmt.Errorf("%d active client(s) attached before mount restart", active),
+		)
+		return result, true, err
+	}
+	return liveModifyResult{}, false, nil
+}
+
+// modifyAndVerifyMounts applies the mount patch, records the set-only
+// boot-setup marker as soon as a running VM has been restarted (before
+// verification), re-resolves the handle, and confirms the persisted mounts
+// match the desired configured mounts.
 func modifyAndVerifyMounts(
 	ctx context.Context,
 	creation ProjectVMCreation,
 	name string,
 	fresh msb.SandboxHandle,
 	opts msb.ModifyOptions,
+	originalStatus msb.SandboxStatus,
 ) (msb.SandboxHandle, error) {
 	plan, err := fresh.Modify(ctx, opts)
 	if err != nil {
@@ -377,6 +419,11 @@ func modifyAndVerifyMounts(
 	}
 	if plan != nil && len(plan.Conflicts) > 0 {
 		return nil, fmt.Errorf("modify mounts conflicts: %+v", plan.Conflicts)
+	}
+	if originalStatus == msb.SandboxStatusRunning && creation.MarkPendingBootSetup != nil {
+		if markErr := creation.MarkPendingBootSetup(); markErr != nil {
+			creation.UI.Warnf("persisting pending boot setup state: %v (continuing)", markErr)
+		}
 	}
 	verified, err := freshProjectVMHandle(ctx, creation, name)
 	if err != nil {
@@ -394,6 +441,31 @@ func modifyAndVerifyMounts(
 		return nil, fmt.Errorf("live mounts did not match desired state after modify")
 	}
 	return verified, nil
+}
+
+// deferLiveModify keeps the current VM connected and defers a live change that
+// must not proceed (for example because a client attached before a mount
+// restart). It runs under the exclusive apply lock and leaves fingerprints and
+// markers untouched.
+func deferLiveModify(
+	ctx context.Context,
+	creation ProjectVMCreation,
+	name string,
+	cause error,
+) (liveModifyResult, error) {
+	creation.UI.Warnf(
+		"live %s update deferred: %v; keeping the current VM and deferring the change",
+		creation.LiveModify.label(),
+		cause,
+	)
+	if creation.OnLiveModifyDeferred != nil {
+		creation.OnLiveModifyDeferred()
+	}
+	sb, boot, err := resolveExistingVM(ctx, creation.Existing, creation.Options, name, creation.UI, nil)
+	if err != nil {
+		return liveModifyResult{}, err
+	}
+	return liveModifyResult{outcome: liveModifyDeferred, sb: sb, boot: boot}, nil
 }
 
 // liveFailure handles a failed live modification: when fallback is allowed it

@@ -123,8 +123,12 @@ type ProjectVMCreation struct {
 	// WriteLiveState persists the fingerprint for the applied live modification
 	// kind together with its durable pending follow-up marker.
 	WriteLiveState func(LiveModifyKind, LivePending) error
-	// OnLiveModifyDeferred clears pending restart actions when a failed live
-	// modification defers the change.
+	// MarkPendingBootSetup persists the set-only pending boot-setup marker
+	// (leaving the mount fingerprint untouched) as soon as a mount modify has
+	// restarted a running VM, before post-modify verification.
+	MarkPendingBootSetup func() error
+	// OnLiveModifyDeferred clears pending restart actions when a failed or
+	// deferred live modification keeps the current VM.
 	OnLiveModifyDeferred func()
 }
 
@@ -252,11 +256,16 @@ func recreateHeldVM(
 	name string,
 	fallbackFailure error,
 ) (recreateOutcome, error) {
-	if fallbackFailure != nil && state.CountActiveClients(creation.Key) > 0 {
-		sb, boot, err := deferFallbackLiveModify(ctx, creation, name, fallbackFailure)
-		return recreateOutcome{sb: sb, boot: boot, done: true}, err
-	}
 	if fallbackFailure != nil {
+		// The exclusive project-VM lock is held across this count and the
+		// destroy below; client lease acquisition takes the same lock shared, so
+		// no client can acquire a lease and attach between the check and destroy.
+		// An incomplete count fails closed and defers like an attached client.
+		active, countErr := state.CountActiveClientsChecked(creation.Key)
+		if countErr != nil || active > 0 {
+			sb, boot, err := deferFallbackLiveModify(ctx, creation, name, fallbackFailure, countErr)
+			return recreateOutcome{sb: sb, boot: boot, done: true}, err
+		}
 		creation.UI.Warnf(
 			"live %s update failed: %v; recreating the project VM",
 			creation.LiveModify.label(),
@@ -290,12 +299,22 @@ func deferFallbackLiveModify(
 	creation ProjectVMCreation,
 	name string,
 	fallbackFailure error,
+	countErr error,
 ) (msb.Sandbox, VMBoot, error) {
-	creation.UI.Warnf(
-		"live %s update failed: %v; keeping the current VM and deferring the change",
-		creation.LiveModify.label(),
-		fallbackFailure,
-	)
+	if countErr != nil {
+		creation.UI.Warnf(
+			"live %s update failed: %v; cannot confirm no active clients (%v); keeping the current VM and deferring the change",
+			creation.LiveModify.label(),
+			fallbackFailure,
+			countErr,
+		)
+	} else {
+		creation.UI.Warnf(
+			"live %s update failed: %v; keeping the current VM and deferring the change",
+			creation.LiveModify.label(),
+			fallbackFailure,
+		)
+	}
 	if creation.OnLiveModifyDeferred != nil {
 		creation.OnLiveModifyDeferred()
 	}

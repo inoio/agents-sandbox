@@ -666,3 +666,108 @@ func TestClientLeaseScopedByKey(t *testing.T) {
 		t.Errorf("CountActiveClients(other agent) = %d, want 0", got)
 	}
 }
+
+// TestCountActiveClientsCheckedFailsClosedOnIncompleteCount pins that the
+// checked count reports errors for an unreadable clients entry and an
+// unreadable directory while still counting the leases it could read, so a
+// destructive guard can defer instead of mistaking an incomplete count for zero.
+func TestCountActiveClientsCheckedFailsClosedOnIncompleteCount(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	k := Key{Slug: "checkedcount-proj", Agent: "opencode"}
+	clientsDir := filepath.Join(stateRoot(), k.Slug, k.Agent, "clients")
+	if err := os.MkdirAll(filepath.Join(clientsDir, "unopenable-subdir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	release, err := AcquireClientLease(k)
+	if err != nil {
+		t.Fatalf("AcquireClientLease: %v", err)
+	}
+	defer release()
+
+	count, countErr := CountActiveClientsChecked(k)
+	if countErr == nil {
+		t.Fatal("CountActiveClientsChecked error = nil, want an incomplete-count error for the unopenable entry")
+	}
+	if count != 1 {
+		t.Errorf("CountActiveClientsChecked = %d, want the live lease still counted", count)
+	}
+
+	other := Key{Slug: "checkedcount-filedir", Agent: "opencode"}
+	if err := os.MkdirAll(KeyDir(other), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(KeyDir(other), "clients"), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CountActiveClientsChecked(other); err == nil {
+		t.Fatal("CountActiveClientsChecked error = nil, want a directory read error")
+	}
+}
+
+// TestCountActiveClientsCheckedMissingDirIsZero pins that an absent clients
+// directory is a complete zero count, not an incomplete one.
+func TestCountActiveClientsCheckedMissingDirIsZero(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	count, err := CountActiveClientsChecked(Key{Slug: "checkedcount-nodir", Agent: "opencode"})
+	if err != nil || count != 0 {
+		t.Fatalf("CountActiveClientsChecked = (%d, %v), want (0, nil)", count, err)
+	}
+}
+
+// TestAcquireClientLeaseWaitsForProjectVMLock pins that lease acquisition takes
+// the project-VM lock shared: while an exclusive holder (a live modify or the
+// fallback destroy block) holds it, a new client cannot acquire a lease and
+// attach between that holder's active-client check and its mutation.
+func TestAcquireClientLeaseWaitsForProjectVMLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := Key{Slug: "leasecoord-proj", Agent: "opencode"}
+
+	exclusive, err := AcquireProjectVMLock(k)
+	if err != nil {
+		t.Fatalf("AcquireProjectVMLock: %v", err)
+	}
+	exclusiveHeld := true
+	t.Cleanup(func() {
+		if exclusiveHeld {
+			exclusive()
+		}
+	})
+
+	type acquired struct {
+		release func()
+		err     error
+	}
+	result := make(chan acquired, 1)
+	go func() {
+		release, acquireErr := AcquireClientLease(k)
+		result <- acquired{release: release, err: acquireErr}
+	}()
+
+	select {
+	case got := <-result:
+		if got.release != nil {
+			got.release()
+		}
+		t.Fatalf("AcquireClientLease returned while the project-VM lock was held exclusively: %v", got.err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if count := CountActiveClients(k); count != 0 {
+		t.Fatalf("CountActiveClients while lease acquire is blocked = %d, want 0", count)
+	}
+
+	exclusive()
+	exclusiveHeld = false
+	select {
+	case got := <-result:
+		if got.err != nil {
+			t.Fatalf("AcquireClientLease after release: %v", got.err)
+		}
+		defer got.release()
+		if count := CountActiveClients(k); count != 1 {
+			t.Fatalf("CountActiveClients after lease acquire = %d, want 1", count)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("AcquireClientLease did not unblock after the project-VM lock was released")
+	}
+}

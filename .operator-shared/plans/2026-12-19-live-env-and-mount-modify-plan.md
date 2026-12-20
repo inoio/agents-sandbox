@@ -17,9 +17,9 @@
 - Mixed env+mount and every existing recreate trigger keep the recreate path; env/secret/agent-config fold as today, mount diff is shown.
 - Managed mounts `/home/dev`, `/workspace`, `/tmp` are never touched; only extra configured bind mounts are patched. The mount decision uses strict mount readback (`ConfigMountsStrict`), which rejects unknown mount variants instead of skipping them.
 - Desired effective env is image `ENV` over host env; never remove an image-defined key or secret placeholder.
-- Persist only the applied fingerprint (`EnvState` or `MountState`) after a successful modify/verification; persist nothing on failure; recreate persists all on `VMBootCreated`. Persist the matching durable pending marker (`PendingDaemonRestart` with an applied env change on a running daemon VM; `PendingBootSetup` with an applied mount change that restarted/booted the VM) in the same state transaction, and clear it only after the daemon restart or boot-scoped setup succeeds.
-- Live modify runs under the exclusive per-`(slug, agent)` `ensure-vm.lock`; re-resolve and verify the same VM identity.
-- Failed live modify falls back to recreate only after a fresh attached-client count under the exclusive lock finds no client attached; with any client attached (including one that attached after planning, and the alone-path fallback) it warns, clears the restart action, writes no fingerprint or marker, and defers.
+- Persist only the applied fingerprint (`EnvState` or `MountState`) after a successful modify/verification; persist nothing on failure, except the set-only `PendingBootSetup` marker written as soon as a mount modify restarts a running VM (before verification); recreate persists all on `VMBootCreated`. Persist the matching durable pending marker with a fresh ownership token (`PendingDaemonRestart`/`PendingDaemonRestartToken` with an applied env change or a running-daemon stale no-op; `PendingBootSetup`/`PendingBootSetupToken` with an applied mount change that restarted/booted the VM) set-only, retry the set-only boot marker if the combined mount write fails, and clear it only after the daemon restart or boot-scoped setup succeeds and the persisted token still matches. `HomeStateSchema` bumps 6 -> 7 and the schema pin includes both markers and tokens.
+- Live modify runs under the exclusive per-`(slug, agent)` `ensure-vm.lock`; re-resolve and verify the same VM identity. Client lease acquisition takes the same project-VM lock shared until the lease is locked, so it cannot race an exclusive check-plus-mutation.
+- Failed live modify falls back to recreate only after a fresh error-returning `state.CountActiveClientsChecked` under the exclusive recreate lock confirms zero clients; with any client attached or an incomplete count (including one that attached after planning, and the alone-path fallback) it warns, clears the restart action, writes no fingerprint or new marker, and defers. A non-empty mount modify also re-checks the checked count under the apply lock before calling `Modify` and defers on any attached client or count error.
 - Workdir has no launcher setting and stays `notModeled` with the fixed-`/workspace` reason. Do not implement live ports or secrets here.
 - Use `make fmt`, `make lint`, and `-tags microsandbox_ffi_path` for package tests; final gate is `make check`.
 
@@ -29,7 +29,9 @@
 - **Attached env fallback:** an env modify failure after the user chose "Restart server" must not recreate/destroy the VM, restart the daemon, or write an `EnvState` fingerprint; it warns and defers. Task 3/4/6 pin this.
 - **Mount boot handling and empty delta:** a mirrored mount change must preserve the root disk and return `VMBootStarted`; an already-matching live mount with a stale fingerprint must skip `Modify`/stop-start but still write `MountState` without a pending boot-setup marker. Pending boot setup is durable before reconnect and survives reconnect/setup failure so the next launch runs hooks even when connected; strict mount readback rejects an unknown variant before state writes. Task 5 pins these.
 - **Fingerprint and pending-marker ordering on failure:** readback failure, strict mount readback failure, modify error, plan conflict, or post-modify verification mismatch must leave `state.yaml` untouched; fallback recreate writes all desired fingerprints only on creation; an applied env/mount change writes its durable pending marker with the fingerprint and clears it only after a successful restart/setup. State remains unchanged for an attached-client deferral, including the fresh client count under the exclusive recreate lock immediately before destroy. Task 3/4/5/6 pin this.
-- **Prompt and change visibility:** with attached clients, mounts use the keep/quit restart-VM prompt (no apply option), env daemon restarts use keep/quit/restart-server and keep skips the modify; alone warnings carry the action-specific wording and change list. Task 2 tests pin these.
+- **Prompt and change visibility:** with attached clients, mounts use the keep/quit restart-VM prompt (no apply option), env daemon restarts use keep/quit/restart-server and keep skips the modify; mount + daemon agent-config keeps the restart intent without a second daemon prompt; alone warnings carry the action-specific wording and change list. Task 2 tests pin these.
+- **Client leases and fail-closed counts:** an incomplete active-client count must defer both the mount restart and the fallback recreate; `AcquireClientLease` shares the project-VM lock so no lease can appear between the check and the mutation. Task 3/5/6 and the state client-lock tests pin the lock ordering and checked-count errors.
+- **Marker ownership and boot-marker failure paths:** a newer launch's marker token survives an older launch's late clear; a mount modify on a running VM records the set-only boot marker before post-modify verification, keeps it across a failed combined write/reconnect, and a stale env no-op after a failed write still records the pending daemon restart. Task 4/5/6 pin these.
 
 ---
 
@@ -146,7 +148,9 @@ In `plan_test.go`, add `TestPlanReconfigLiveModificationTiers` table covering:
 // env only, DaemonlessAgent -> ModifyEnv true, RestartDaemons false.
 // mounts only -> ModifyMounts true, Recreate false, RestartDaemons false,
 //   Changes contains changeLabelBindMounts.
-// mounts only + AgentConfig (daemon) -> folded: no RestartDaemons, no agent-config Change.
+// mounts only + AgentConfig (daemon) -> ModifyMounts true, RestartDaemons true,
+//   Changes contains only bind-mounts (agent-config change row suppressed so it
+//   does not double-prompt; an empty mount delta still restarts the daemon).
 // env + mounts + AgentConfig (daemon) -> Recreate true, ModifyEnv/ModifyMounts false,
 //   Changes contains bind-mounts (env/agent config folded).
 // secret changed -> Recreate true; env+secret remains folded (no env change row).
@@ -156,7 +160,8 @@ In `plan_test.go`, add `TestPlanReconfigLiveModificationTiers` table covering:
 
 Add `TestResolveReconfigLiveActions` cases:
 - `Plan{ModifyMounts:true, Changes:...}` alone -> `ApplyActions{ModifyMounts:true, FallbackRecreate:true}`, warning contains `"restarting the project VM"`.
-- same with one other client, select keep -> empty actions; quit -> error; prompt message contains `"restarting the VM"` and change label.
+- `Plan{ModifyMounts:true, RestartDaemons:true, Changes:...}` (mount + daemon agent config) alone -> `ApplyActions{ModifyMounts:true, Restart:true, FallbackRecreate:true}`.
+- same with one other client, select keep -> empty actions; quit -> error; prompt message contains `"restarting the VM"` and change label, never a daemon prompt.
 - `Plan{ModifyEnv:true, RestartDaemons:true, Changes:...}` alone -> `ApplyActions{ModifyEnv:true, Restart:true, FallbackRecreate:true}`, warning `"restarting the agent daemon"`.
 - same with other client: select restart -> `ApplyActions{ModifyEnv:true, Restart:true}` (`FallbackRecreate:false`); keep -> empty; quit -> error.
 - `Plan{ModifyEnv:true, RestartDaemons:false, Changes:...}` alone -> `ApplyActions{ModifyEnv:true, FallbackRecreate:true}` and warning; with other client -> `ApplyActions{ModifyEnv:true}` and no prompt (info line).
@@ -193,17 +198,21 @@ if !d.Recreate && flags.Env.Changed {
         d.RestartDaemons = true
     }
 }
-if !d.Recreate && !d.ModifyMounts && len(flags.AgentConfig) > 0 {
+if !d.Recreate && len(flags.AgentConfig) > 0 {
     if flags.DaemonlessAgent {
-        d.NewSessionAgentConfig = flags.AgentConfig
+        if !d.ModifyMounts {
+            d.NewSessionAgentConfig = flags.AgentConfig
+        }
     } else {
         d.RestartDaemons = true
-        d.Changes = append(d.Changes, Change{Label: changeLabelAgentConfig, Details: flags.AgentConfig})
+        if !d.ModifyMounts {
+            d.Changes = append(d.Changes, Change{Label: changeLabelAgentConfig, Details: flags.AgentConfig})
+        }
     }
 }
 ```
 
-In `prompts.go`, share the VM prompt body between `PromptA` (verb "rebuilding the VM") and `PromptRestartVM` (verb "restarting the VM"). In `ResolveReconfig`, resolve in order: `Recreate` (unchanged); `ModifyMounts` (alone warn `"restarting the project VM"` + `ApplyActions{ModifyMounts:true, FallbackRecreate:true}`; attached use `PromptRestartVM`, keep/quit only, no apply action); then `RestartDaemons || ModifyEnv` (alone warn action `"restarting the agent daemon"` or `"updating environment variables for new commands"` for daemonless env, return `ModifyEnv/ Restart` with `FallbackRecreate: plan.ModifyEnv`; attached daemonless env logs one info line and applies with no prompt; attached daemon uses `PromptB`, restart returns `ModifyEnv`/`Restart` with `FallbackRecreate:false`, keep skips the modify); then `NewSessionAgentConfig` info line unchanged.
+In `prompts.go`, share the VM prompt body between `PromptA` (verb "rebuilding the VM") and `PromptRestartVM` (verb "restarting the VM"). In `ResolveReconfig`, resolve in order: `Recreate` (unchanged); `ModifyMounts` (alone warn `"restarting the project VM"` + `ApplyActions{ModifyMounts:true, Restart: plan.RestartDaemons, FallbackRecreate:true}`; attached use `PromptRestartVM`, keep/quit only, no apply action and no daemon prompt even when `RestartDaemons` is set); then `RestartDaemons || ModifyEnv` (alone warn action `"restarting the agent daemon"` or `"updating environment variables for new commands"` for daemonless env, return `ModifyEnv/ Restart` with `FallbackRecreate: plan.ModifyEnv`; attached daemonless env logs one info line and applies with no prompt; attached daemon uses `PromptB`, restart returns `ModifyEnv`/`Restart` with `FallbackRecreate:false`, keep skips the modify); then `NewSessionAgentConfig` info line unchanged.
 
 - [ ] **Step 4: Run tests to confirm pass**
 
@@ -250,13 +259,15 @@ func TestSameVMHandleMatchesIDThenName(t *testing.T) { /* IDs both nonempty comp
 
 In `live_modify_flow_test.go`, drive `EnsureProjectVM` with `ProjectVMCreation{Existing: existing, LiveModify: LiveModifyEnv, ...}` and a `MockMsbClient` whose `GetSandboxFn` returns pre/post fresh handles:
 
-- running VM + env change: pre fresh status running, `ConfigEnv` old, `Modify` records options; post fresh `ConfigEnv` desired, `ConnectSb` connected; assert no `Destroy`/`CreateSandbox`; pre `ModifiedOptions` has `PolicyNoRestart`, `Env` desired changes, `EnvRemove`; boot `VMBootConnected`; `WriteLiveState` called with `(LiveModifyEnv, LivePendingDaemonRestart)` (or `LivePendingNone` for a daemonless agent).
+- running VM + env change: pre fresh status running, `ConfigEnv` old, `Modify` records options; post fresh `ConfigEnv` desired, `ConnectSb` connected; assert no `Destroy`/`CreateSandbox`; pre `ModifiedOptions` has `PolicyNoRestart`, `Env` desired changes, `EnvRemove`; boot `VMBootConnected`; `WriteLiveState` called with `(LiveModifyEnv, LivePendingDaemonRestart)` (or `LivePendingNone` for a daemonless agent). A running daemon VM whose live env already matches (stale fingerprint) skips `Modify` but still writes `(LiveModifyEnv, LivePendingDaemonRestart)`.
 - stopped VM: pre status stopped; modify + post fresh `StartSb`; boot `VMBootStarted`; no destroy/create; `WriteLiveState` pending is `LivePendingNone` (fresh boot starts the daemon with the new env).
-- modify error with `FallbackRecreate:true` and fresh `CountActiveClients == 0` in the exclusive recreate block: the `recreating the project VM` warning is emitted only after that zero-client check, then `Destroy` called and `CreateSandbox` called, boot `VMBootCreated`, `WriteLiveState` not called by the failed live path.
+- modify error with `FallbackRecreate:true` and fresh `CountActiveClientsChecked == 0` in the exclusive recreate block: the `recreating the project VM` warning is emitted only after that zero-client check, then `Destroy` called and `CreateSandbox` called, boot `VMBootCreated`, `WriteLiveState` not called by the failed live path.
 - modify error with `FallbackRecreate:true` and a client attached after `applyLiveModify` released its exclusive lock and before `EnsureProjectVM` acquires the exclusive recreate lock (drive the lock seam so the second acquisition observes the client lease): the re-check inside the recreate block before `destroyProjectVMHandle` sees the fresh count > 0 and defers — `OnLiveModifyDeferred` called, no destroy/create, existing VM connected/started, boot `VMBootConnected`, state untouched, warning contains `deferring` and does **not** contain `recreating the project VM`. This test must exercise the lock acquisition that guards the destroy, not the earlier live-modify lock.
+- modify error with `FallbackRecreate:true` and an incomplete checked count (unreadable clients directory/entry): fails closed with the same deferral, no destroy/create, warning contains `deferring` and not `recreating the project VM`.
+- `AcquireClientLease` while the project-VM lock is held exclusively blocks until release (state client-lock test), proving no lease can appear between the count and the mutation.
 - modify error with `FallbackRecreate:false`: `OnLiveModifyDeferred` called, no destroy/create, post/connect existing VM returned, boot `VMBootConnected`, warning contains `deferring`.
 - plan conflicts with nil error: treated as failure (fallback/defer path above).
-- live env already equals desired (stale fingerprint): no `Modify` call, `WriteLiveState` called with pending `LivePendingNone` (preserving any existing pending marker), VM connected.
+- live env already equals desired (stale fingerprint) on a running daemon VM: no `Modify` call, `WriteLiveState` called with pending `LivePendingDaemonRestart`, VM connected; daemonless and stopped/fresh-boot exceptions keep `LivePendingNone` (preserving any existing marker).
 - `ConfigEnv` read error: live failure with fallback/defer, no Modify call.
 - state callback error: warns and still returns success (no fallback).
 
@@ -287,7 +298,8 @@ if found && !creation.Options.Recreate && creation.LiveModify != LiveModifyNone 
 // ... EnsureInstalled, then reacquire projectVMLock exclusively ...
 if found {
     if fallbackFromLive {
-        if state.CountActiveClients(creation.Key) > 0 {
+        active, countErr := state.CountActiveClientsChecked(creation.Key)
+        if countErr != nil || active > 0 {
             creation.UI.Warnf("live %s update failed: %v; keeping the current VM and deferring the change", creation.LiveModify.label(), fallbackFailure)
             creation.OnLiveModifyDeferred()
             sb, boot, err := resolveExistingVM(ctx, creation.Existing, creation.Options, name, creation.UI, spin)
@@ -301,7 +313,7 @@ if found {
 
 In `live_modify.go`, define the outcome enum and implement `applyLiveModify`: take `projectVMLock(creation.Seams)(creation.Key)` exclusively; resolve a fresh handle by name and require `sameVMHandle(creation.Existing, fresh)`; dispatch `LiveModifyEnv`; on any failure use a shared `liveFailure` helper. `applyLiveModify` returns the failure reason alongside its outcome (e.g. a `failure error` result) so `EnsureProjectVM` can report it. When `FallbackRecreate` is true, the helper does **not** warn yet: it returns `liveModifyFallback` with the failure reason, deferring both the attached-client re-check and the `live %s update failed: %v; recreating the project VM` warning to `EnsureProjectVM`'s exclusive recreate block, under the lock that guards the destroy and only in the `CountActiveClients == 0` branch immediately before `destroyProjectVMHandle`. A deferred fallback therefore emits only the deferral warning, never a premature recreate warning. When `FallbackRecreate` is false, or for any deferral, `liveFailure` warns `live %s update failed: %v; keeping the current VM and deferring the change`, calls `OnLiveModifyDeferred`, connects/starts `creation.Existing` via `resolveExistingVM` under the current live-modify lock, and returns `liveModifyDeferred`, leaving fingerprints and pending markers untouched. No client count is read under this first lock: it does not guard the fallback destroy.
 
-Env path: read `fresh.ConfigEnv()`; compute `desired := buildProjectVMEnv(creation.Env.Vars, creation.Image.Env)`; `opts, changed := buildEnvModifyOptions(liveEnv, desired)`; when changed call `fresh.Modify(ctx, opts)` and treat error or `plan != nil && len(plan.Conflicts)>0` as failure; re-resolve a fresh handle with `sameVMHandle`, re-read `ConfigEnv`, and require `maps.Equal(got, desired)` or fail; invoke `WriteLiveState(LiveModifyEnv, pending)` if non-nil and warn `persisting live %s state: %v (continuing)` using `LiveModifyEnv.label()` on error. `pending` is `LivePendingDaemonRestart` when `changed`, `creation.HasDaemon`, and the VM was already running (`originalStatus == msb.SandboxStatusRunning`), otherwise `LivePendingNone` (daemonless, stopped/fresh-boot, or stale-fingerprint no-op leave any existing marker alone). Then call `resolveExistingVM(ctx, verified, creation.Options, name, creation.UI, nil)` and return `liveModifyApplied` with its `sb, boot`.
+Env path: read `fresh.ConfigEnv()`; compute `desired := buildProjectVMEnv(creation.Env.Vars, creation.Image.Env)`; `opts, changed := buildEnvModifyOptions(liveEnv, desired)`; when changed call `fresh.Modify(ctx, opts)` and treat error or `plan != nil && len(plan.Conflicts)>0` as failure; re-resolve a fresh handle with `sameVMHandle`, re-read `ConfigEnv`, and require `maps.Equal(got, desired)` or fail; invoke `WriteLiveState(LiveModifyEnv, pending)` if non-nil and warn `persisting live %s state: %v (continuing)` using `LiveModifyEnv.label()` on error. `pending` is `LivePendingDaemonRestart` whenever `creation.HasDaemon` and the VM was already running (`originalStatus == msb.SandboxStatusRunning`), including a stale-fingerprint no-op, otherwise `LivePendingNone` (daemonless or stopped/fresh-boot). Then call `resolveExistingVM(ctx, verified, creation.Options, name, creation.UI, nil)` and return `liveModifyApplied` with its `sb, boot`.
 
 `buildEnvModifyOptions` sets `Policy: ModificationPolicyNoRestart`, adds only differing/absent desired keys to `Env`, and sorts live keys absent from desired into `EnvRemove`; with no diff return zero-ish options and `changed=false`.
 
@@ -332,15 +344,15 @@ git commit -m "feat(vm): apply live env changes without recreating the project V
 - Modify: `internal/sandbox/vm/setup_sandbox_test.go`
 
 **Interfaces:**
-- Produces on `state.HomeState`: `PendingDaemonRestart bool` (`yaml:"pending_daemon_restart,omitempty"`) and `PendingBootSetup bool` (`yaml:"pending_boot_setup,omitempty"`).
+- Produces on `state.HomeState`: `PendingDaemonRestart bool` (`yaml:"pending_daemon_restart,omitempty"`), `PendingDaemonRestartToken string` (`yaml:"pending_daemon_restart_token,omitempty"`), `PendingBootSetup bool` (`yaml:"pending_boot_setup,omitempty"`), `PendingBootSetupToken string` (`yaml:"pending_boot_setup_token,omitempty"`); bump `HomeStateSchema` 6 -> 7 and add the pinned field set including both tokens in `schema_test.go`.
 - Produces on `prepare.reconfigDecision`: `ModifyEnv bool`, `ModifyMounts bool`, `FallbackRecreate bool`.
-- Produces in `prepare`: `persistEnvState(k state.Key, env state.EnvState, pendingDaemonRestart bool) error`, `persistMountState(k state.Key, mount state.MountState, pendingBootSetup bool) error` (set-only; they never clear an existing marker).
-- Produces in `vm` (unexported): `clearPendingDaemonRestart(k state.Key) error` and `clearPendingBootSetup(k state.Key) error`, called by `vm.SetUpSandbox` via `state.WithHomeState`; clearing is owned by `vm`, not `prepare`.
+- Produces in `prepare`: `persistEnvState(k, env, pendingDaemonRestart) (token string, err error)`, `persistMountState(k, mount, pendingBootSetup) (token string, err error)`, and `persistPendingBootSetup(k) (token string, err error)` (set-only; they never clear an existing marker and each stamps a fresh ownership token). Add `vm.PendingFollowUps` (`DaemonRestartToken`, `BootSetup`, `BootSetupToken`) threaded from planning/state and updated by the live state callbacks.
+- Produces in `vm` (unexported): `clearPendingDaemonRestart(k state.Key, token string) error` and `clearPendingBootSetup(k state.Key, token string) error`, called by `vm.SetUpSandbox` via `state.WithHomeState`; each clears only when the persisted marker token equals the owned token; clearing is owned by `vm`, not `prepare`.
 - Consumes: `reconfig.ApplyActions` from Task 2 and the `vm.ProjectVMCreation` live fields from Task 3 (`LiveModify`, `FallbackRecreate`, `HasDaemon`, `WriteLiveState`, `OnLiveModifyDeferred`).
 
 - [ ] **Step 1: Write the failing tests**
 
-In `run_envstate_test.go`, add tests: existing state with all fingerprints -> `persistEnvState(..., true)` changes only `EnvState` and sets `PendingDaemonRestart`, preserving secret/network/mount/home/image and `PendingBootSetup`; `persistEnvState(..., false)` changes only `EnvState` and preserves an existing `PendingDaemonRestart`; `persistMountState(..., true)` changes only `MountState` and sets `PendingBootSetup`, preserving env/secret/network/home/image and `PendingDaemonRestart`; `persistMountState(..., false)` preserves an existing `PendingBootSetup`; missing state is a no-op; corrupt state returns an error. In `reconfig_test.go`, add tests through `resolveReconfigDecision` asserting `ModifyEnv`/`ModifyMounts`/`FallbackRecreate` carry the actions' values and that a persisted `PendingDaemonRestart` schedules `decision.Restart` when the VM is not recreated, `HasDaemon` is true, and fingerprints are current (and neither daemonless nor recreated plans keep it). In `setup_sandbox_test.go`, add cases that the `vm` clear helpers clear only their own marker, that a daemon restart or fresh daemon start success clears `PendingDaemonRestart`, a provisioning/restart/daemon failure leaves it set, a successful boot-scoped setup clears `PendingBootSetup`, a setup failure leaves it set, and `pendingBootSetup` on a connected VM runs hooks/dockerd/daemon setup. In `prepare_test.go`, update the three direct `ensureVMStage` calls and the `ensureVMStageWithKeepAlive` wrapper/call sites for the pointer `plan` parameter, update `setupSandboxStage` calls for the threaded home/pending flag, assert the live-state callbacks set matching markers, and assert an `OnLiveModifyDeferred` restart clear propagates from the wrapper to `setupSandboxStage`.
+In `run_envstate_test.go`, add tests: existing state with all fingerprints -> `persistEnvState(..., true)` changes only `EnvState` and sets `PendingDaemonRestart` with a fresh token, preserving secret/network/mount/home/image and `PendingBootSetup`; `persistEnvState(..., false)` changes only `EnvState` and preserves an existing `PendingDaemonRestart` and token; `persistMountState(..., true)` changes only `MountState` and sets `PendingBootSetup` with a fresh token, preserving env/secret/network/home/image and `PendingDaemonRestart`; `persistMountState(..., false)` preserves an existing `PendingBootSetup` and token; `persistPendingBootSetup` sets only `PendingBootSetup` and token, leaving `MountState` untouched; missing state is a no-op; corrupt state returns an error. In `schema_test.go`, pin schema 7 with both pending flags and token fields. In `reconfig_test.go`, add tests through `resolveReconfigDecision` asserting `ModifyEnv`/`ModifyMounts`/`FallbackRecreate` carry the actions' values and that a persisted `PendingDaemonRestart` schedules `decision.Restart` when the VM is not recreated, `HasDaemon` is true, and fingerprints are current (and neither daemonless nor recreated plans keep it). In `setup_sandbox_test.go`, add cases that the `vm` clear helpers clear only their own marker and matching token while leaving a newer token untouched, that a daemon restart or fresh daemon start success clears `PendingDaemonRestart`, a provisioning/restart/daemon failure leaves it set, a successful boot-scoped setup clears `PendingBootSetup`, a setup failure leaves it set, a superseded launch's token leaves a newer marker set, and `pendingBootSetup` on a connected VM runs hooks/dockerd/daemon setup. In `prepare_test.go`, update the three direct `ensureVMStage` calls and the `ensureVMStageWithKeepAlive` wrapper/call sites for the pointer `plan` parameter, update `setupSandboxStage` calls for the threaded follow-ups, assert the live-state callbacks set matching markers/tokens, retry the set-only boot marker when the combined mount write fails, and assert an `OnLiveModifyDeferred` restart clear propagates from the wrapper to `setupSandboxStage`.
 
 - [ ] **Step 2: Run tests to confirm failure**
 
@@ -349,34 +361,42 @@ Expected: FAIL — fields/helpers undefined.
 
 - [ ] **Step 3: Implement plumbing and writers**
 
-Add the two pending flags to `state.HomeState`. Add the three fields to `reconfigDecision` and populate `ModifyEnv`/`ModifyMounts`/`FallbackRecreate` from `ResolveReconfig` actions in `resolveReconfigDecision`; honor a persisted `hs.PendingDaemonRestart` when the agent has a daemon and the plan does not recreate by setting `decision.Restart = true` (the restart was already authorized when the change applied, so it retries without a new change prompt), while daemonless and fresh-boot paths do not schedule a pending restart. In `run_envstate.go`:
+Add the two pending flags and their ownership-token fields to `state.HomeState`, bump `HomeStateSchema` to 7, and extend the pinned schema field set with all four fields. Add the three fields to `reconfigDecision` and populate `ModifyEnv`/`ModifyMounts`/`FallbackRecreate` from `ResolveReconfig` actions in `resolveReconfigDecision`; honor a persisted `hs.PendingDaemonRestart` when the agent has a daemon and the plan does not recreate by setting `decision.Restart = true` (the restart was already authorized when the change applied, so it retries without a new change prompt), while daemonless and fresh-boot paths do not schedule a pending restart. In `run_envstate.go`:
 
 ```go
-func persistEnvState(k state.Key, env state.EnvState, pendingDaemonRestart bool) error {
-    return state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+func persistEnvState(k state.Key, env state.EnvState, pendingDaemonRestart bool) (string, error) {
+    token := ""
+    if pendingDaemonRestart { token = newPendingMarkerToken() }
+    wrote := false
+    err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
         if !exists { return false, nil }
         cur.EnvState = env
-        if pendingDaemonRestart { cur.PendingDaemonRestart = true }
+        if pendingDaemonRestart {
+            cur.PendingDaemonRestart = true
+            cur.PendingDaemonRestartToken = token
+        }
+        wrote = true
         return true, nil
     })
+    if !wrote { return "", err }
+    return token, err
 }
-func persistMountState(k state.Key, mount state.MountState, pendingBootSetup bool) error {
-    return state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
-        if !exists { return false, nil }
-        cur.MountState = mount
-        if pendingBootSetup { cur.PendingBootSetup = true }
-        return true, nil
-    })
+func persistMountState(k state.Key, mount state.MountState, pendingBootSetup bool) (string, error) {
+    // mirror env: set MountState, and when pendingBootSetup set
+    // PendingBootSetup + PendingBootSetupToken to a fresh token
+}
+func persistPendingBootSetup(k state.Key) (string, error) {
+    // set-only PendingBootSetup + fresh token, leaving MountState untouched
 }
 ```
 
-The `pending=false` case must not clear an already-persisted marker: only `vm.SetUpSandbox`'s clear helpers do, after the corresponding step succeeds.
+The `pending=false` case must not clear an already-persisted marker or its token: only `vm.SetUpSandbox`'s clear helpers do, after the corresponding step succeeds and with the owned token. Initialize `reconfigPlan.followUps` from the persisted marker tokens at planning; update it when a live state write installs a new token; on a failed combined mount write retry the set-only marker so the boot obligation survives a failed reconnect.
 
 Change both `ensureVMStage` and `ensureVMStageWithKeepAlive` to take `plan *reconfigPlan` (update the `PrepareSandbox` call at `prepare.go:333-335` to `&plan` and the wrapper's own call to `ensureVMStage` to pass the same pointer). The wrapper takes the plan by value today, so without this change `OnLiveModifyDeferred`'s `plan.decision.Restart = false` mutation would be lost and `setupSandboxStage` would still see the stale restart flag. Add a wrapper/call-site test asserting the deferred callback's restart clear reaches `setupSandboxStage`. Pass to `vm.ProjectVMCreation`: `LiveModify` mapped from `plan.decision.ModifyEnv`/`ModifyMounts` to `vm.LiveModifyEnv`/`vm.LiveModifyMounts` (`vm.LiveModifyNone` otherwise); `FallbackRecreate: plan.decision.FallbackRecreate`; `HasDaemon: !isDaemonless(opts.ResolvedAgent)`; `WriteLiveState` selecting `persistEnvState(session.key, home.fingerprints.Env, pending == vm.LivePendingDaemonRestart)` or `persistMountState(session.key, home.fingerprints.Mount, pending == vm.LivePendingBootSetup)` by kind; `OnLiveModifyDeferred: func() { plan.decision.Restart = false }`.
 
-Thread `preparedHome` (or a `pendingBootSetup bool` derived from it) into `setupSandboxStage` and update its `PrepareSandbox` call at `prepare.go:340`, because `setupSandboxStage` currently has no `home` parameter. Read `home.homeState.PendingBootSetup` and pass it as `pendingBootSetup` into `vm.SetUpSandbox`; adding that argument requires updating the parameter list and the existing ~16 calls in `internal/sandbox/vm/setup_sandbox_flow_test.go` (plus any direct `setupSandboxStage` test calls in `prepare_test.go`). Change `SetUpSandbox` so `restartDaemons` reports success internally instead of swallowing a failure (still warning and continuing attach on failure), and run boot-scoped setup (startup hooks, dockerd, fresh daemon start) when `boot.Booted() || pendingBootSetup` even if `boot == VMBootConnected`. Guard the restart early-return branch with `!pendingBootSetup` (`if restart && !boot.Booted() && !pendingBootSetup`), so a connected launch carrying `PendingBootSetup` runs the boot-scoped path — startup hooks, dockerd, and a fresh daemon start — instead of returning early through the daemon-restart branch.
+Thread `preparedHome` (or a `pendingBootSetup bool` derived from it) into `setupSandboxStage` and update its `PrepareSandbox` call at `prepare.go:340`, because `setupSandboxStage` currently has no `home` parameter. Read the initial marker/tokens and the live-updated follow-ups from `plan.followUps` and pass `vm.PendingFollowUps` into `vm.SetUpSandbox`; adding that argument requires updating the parameter list and the existing ~16 calls in `internal/sandbox/vm/setup_sandbox_flow_test.go` (plus any direct `setupSandboxStage` test calls in `prepare_test.go`). Change `SetUpSandbox` so `restartDaemons` reports success internally instead of swallowing a failure (still warning and continuing attach on failure), and run boot-scoped setup (startup hooks, dockerd, fresh daemon start) when `boot.Booted() || pendingBootSetup` even if `boot == VMBootConnected`. Guard the restart early-return branch with `!pending.BootSetup` (`if restart && !boot.Booted() && !pending.BootSetup`), so a connected launch carrying `PendingBootSetup` runs the boot-scoped path — startup hooks, dockerd, and a fresh daemon start — instead of returning early through the daemon-restart branch. A mount plus daemon agent-config plan keeps `RestartDaemons`, and the empty-delta mount path stays connected so that restart runs.
 
-Make `vm.SetUpSandbox` the single owner of clearing pending markers: add unexported `clearPendingDaemonRestart`/`clearPendingBootSetup` in `vm/setup_sandbox.go` using `state.WithHomeState` (set false, preserve every other field), and call them from `SetUpSandbox`, not from `prepare`:
+Make `vm.SetUpSandbox` the single owner of clearing pending markers: add unexported `clearPendingDaemonRestart(k, token)`/`clearPendingBootSetup(k, token)` in `vm/setup_sandbox.go` using `state.WithHomeState` (clear the flag and token only when the persisted marker token equals the owned token, preserving every other field and any newer marker), and call them from `SetUpSandbox`, not from `prepare`:
 - clear `PendingDaemonRestart` after a daemon restart succeeds or a fresh daemon start succeeds on a booted/pending-boot-setup path; leave it set if provisioning or restart/start failed (and do not write it for daemonless agents).
 - clear `PendingBootSetup` after boot-scoped setup actually ran (booted or pending-boot-setup path) and completed successfully; leave it set on any setup error, including a failed `resolveExistingVM` before setup is reached (Task 5).
 
@@ -402,8 +422,8 @@ git commit -m "feat(prepare): carry live intents and pending restart markers"
 - Modify: `internal/sandbox/vm/live_modify_flow_test.go`
 
 **Interfaces:**
-- Consumes: live-modify framework, outcome/failure helper, `freshProjectVMHandle`, `sameVMHandle`, `WriteLiveState`, `LivePendingBootSetup` from Task 3, and strict `ConfigMountsStrict` from Task 1.
-- Produces helpers: `buildMountModifyOptions(live map[string]msb.MountConfig, desired mounts.Mounts) (msb.ModifyOptions, bool, error)`, `isManagedMountTarget(target string) bool`, `bindMountMatches(live, desired msb.MountConfig) bool`.
+- Consumes: live-modify framework, outcome/failure/def normal helpers, `freshProjectVMHandle`, `sameVMHandle`, `WriteLiveState`, `MarkPendingBootSetup`, `LivePendingBootSetup` from Task 3, strict `ConfigMountsStrict` from Task 1, and `state.CountActiveClientsChecked`.
+- Produces helpers: `buildMountModifyOptions(live map[string]msb.MountConfig, desired mounts.Mounts) (msb.ModifyOptions, bool, error)`, `isManagedMountTarget(target string) bool`, `bindMountMatches(live, desired msb.MountConfig) bool`, and `guardMountRestartClients` (checked active-client re-check under the apply lock).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -431,12 +451,14 @@ func TestBuildMountModifyOptionsEmptyDelta(t *testing.T) { /* matching -> change
 
 In `live_modify_flow_test.go`:
 
-- running VM mount change: pre fresh status running with live mounts old + managed; strict readback succeeds; Modify succeeds; post fresh strict readback desired; assert no destroy/create; pre `ModifiedOptions` has `PolicyRestart`, expected `Mounts`/`MountsRemove`; boot `VMBootStarted` even if post `ConnectOrStart` returns connected; `WriteLiveState(LiveModifyMounts, LivePendingBootSetup)` called once before reconnect.
-- stopped VM mount change: pre status stopped; modify succeeds; post fresh `StartSb` -> boot `VMBootStarted`; no destroy/create; `WriteLiveState` pending is `LivePendingBootSetup`.
-- empty delta running: no `Modify`, boot `VMBootConnected`, `WriteLiveState(LiveModifyMounts, LivePendingNone)` called (does not set/clear an existing boot-setup marker).
-- reconnect failure after a changed mount modify: `WriteLiveState` was already called with `LivePendingBootSetup` before `resolveExistingVM`, so the marker is retained for the next launch even though the run returns the reconnect error.
-- strict `ConfigMountsStrict` error (unknown mount type) or non-bind extra: no Modify, no `WriteLiveState`, fallback/defer per config (mount alone uses fallback only when the fresh client count in `EnsureProjectVM`'s exclusive recreate block, immediately before destroy, is zero).
-- post-modify mount verification mismatch: treated as failure and falls back (no `WriteLiveState` callback).
+- running VM mount change: pre fresh status running with live mounts old + managed; strict readback succeeds; Modify succeeds; post fresh strict readback desired; assert no destroy/create; pre `ModifiedOptions` has `PolicyRestart`, expected `Mounts`/`MountsRemove`; boot `VMBootStarted` even if post `ConnectOrStart` returns connected; `MarkPendingBootSetup` is called after Modify success and before post-modify verification; `WriteLiveState(LiveModifyMounts, LivePendingBootSetup)` called once before reconnect.
+- stopped VM mount change: pre status stopped; modify succeeds (no early `MarkPendingBootSetup` before verification); post fresh `StartSb` -> boot `VMBootStarted`; no destroy/create; `WriteLiveState` pending is `LivePendingBootSetup`.
+- empty delta running: no `Modify`, no `MarkPendingBootSetup`, boot `VMBootConnected`, `WriteLiveState(LiveModifyMounts, LivePendingNone)` called (does not set/clear an existing boot-setup marker).
+- reconnect failure after a changed mount modify: `MarkPendingBootSetup` was called before verification and `WriteLiveState` was already called with `LivePendingBootSetup` before `resolveExistingVM`, so the marker is retained for the next launch even though the run returns the reconnect error.
+- combined state-write failure on a changed running mount modify: `MarkPendingBootSetup` happened first, `WriteLiveState` error warns and continues, the set-only marker retry persists the boot obligation, and a reconnect failure still leaves the next launch honoring it; a marker-write failure also warns and continues.
+- attached client check under the apply lock before `Modify`: an active client lease or an incomplete `CountActiveClientsChecked` count defers the mount modify with no `Modify`, no `MarkPendingBootSetup`, no `WriteLiveState`, no destroy/create, and no recreate warning; a client cannot acquire a lease because `AcquireClientLease` takes the project-VM lock shared (state test).
+- strict `ConfigMountsStrict` error (unknown mount type) or non-bind extra: no Modify, no `WriteLiveState`, fallback/defer per config (mount alone uses fallback only when the fresh checked count in `EnsureProjectVM`'s exclusive recreate block, immediately before destroy, is zero; an incomplete count fails closed).
+- post-modify mount verification mismatch: treated as failure and falls back/defer; on a running VM the earlier set-only `PendingBootSetup` marker remains (no `WriteLiveState` callback).
 
 - [ ] **Step 2: Run tests to confirm failure**
 
@@ -447,7 +469,7 @@ Expected: FAIL — mount helper/case missing.
 
 `buildMountModifyOptions` builds `msb.Mount.Bind(m.Source, msb.MountOptions{Readonly: m.Readonly})` for each desired mount, ignores managed targets in live (`/home/dev`, `/workspace`, `/tmp`), errors if a non-managed live mount is not `msb.MountKindBind`, compares bind source/access/flags to decide replacement (`Mounts`), and sorts removed live non-managed targets into `MountsRemove`; set `Policy: msb.ModificationPolicyRestart`.
 
-Add the `LiveModifyMounts` case to `applyLiveModify`: read `fresh.ConfigMountsStrict()` (not the lenient `ConfigMounts()`, so an unknown mount variant is an error rather than silently omitted); any readback error rejects the check before building options or writing state and goes through `liveFailure` (fallback subject to the fresh attached-client re-check). Capture `originalStatus := fresh.Status()`; if `changed`, call `fresh.Modify`, treat error/conflicts as failure, re-resolve a fresh handle and re-read mounts with `ConfigMountsStrict()`, require `buildMountModifyOptions(postMounts, desired)` to return `changed == false` and no error. Before reconnecting, invoke `WriteLiveState(LiveModifyMounts, LivePendingBootSetup)` with the same warning-on-error rule (`LiveModifyMounts.label()` is `"mount"`); then connect/start the verified handle via `resolveExistingVM`. If `resolveExistingVM` fails, return the error with the `MountState` and `PendingBootSetup` marker already durable (no rollback, no fingerprint clear), so the next launch honors the marker and runs boot setup even when the VM is running and the fingerprint is current. If `changed && originalStatus == msb.SandboxStatusRunning && boot == VMBootConnected`, force `boot = VMBootStarted` (the Modify stop/start booted the VM); return `liveModifyApplied`. With `changed == false`, skip `Modify` and the post readback, invoke `WriteLiveState(LiveModifyMounts, LivePendingNone)` (persisting `MountState` without setting or clearing `PendingBootSetup`), and return the normal connect/start boot.
+Add the `LiveModifyMounts` case to `applyLiveModify`: read `fresh.ConfigMountsStrict()` (not the lenient `ConfigMounts()`, so an unknown mount variant is an error rather than silently omitted); any readback error rejects the check before building options or writing state and goes through `liveFailure` (fallback subject to the fresh attached-client re-check). Capture `originalStatus := fresh.Status()`; if `changed`, re-check `state.CountActiveClientsChecked` under the apply lock before `Modify` and defer through `OnLiveModifyDeferred`/`resolveExistingVM` on an active client or count error (no Modify, no state writes, no fallback); then call `fresh.Modify`, treat error/conflicts as failure, and as soon as it returns changed on a running VM call `MarkPendingBootSetup` (set-only marker, warn on error and continue) before re-resolving a fresh handle and re-reading mounts with `ConfigMountsStrict()`, require `buildMountModifyOptions(postMounts, desired)` to return `changed == false` and no error. Before reconnecting, invoke `WriteLiveState(LiveModifyMounts, LivePendingBootSetup)` with the same warning-on-error rule (`LiveModifyMounts.label()` is `"mount"`); then connect/start the verified handle via `resolveExistingVM`. If `resolveExistingVM` fails, return the error with the `PendingBootSetup` marker (set-only and/or combined) already durable (no rollback, no fingerprint clear), so the next launch honors the marker and runs boot setup even when the VM is running and the fingerprint is current. If `changed && originalStatus == msb.SandboxStatusRunning && boot == VMBootConnected`, force `boot = VMBootStarted` (the Modify stop/start booted the VM); return `liveModifyApplied`. With `changed == false`, skip `Modify` and the post readback, invoke `WriteLiveState(LiveModifyMounts, LivePendingNone)` (persisting `MountState` without setting or clearing `PendingBootSetup`), and return the normal connect/start boot.
 
 - [ ] **Step 4: Run tests to confirm pass**
 
@@ -477,8 +499,8 @@ git commit -m "feat(vm): apply extra-mount changes with Modify stop/start"
 
 In `prepare_sandbox_flow_test.go`, add/extend tests using the existing prepare flow harness:
 
-- env-only change against a running VM: `Modify` receives `PolicyNoRestart` with expected env diff; no `Destroy`/`CreateSandbox`; daemon restart path is exercised (force-restart daemon mock); `EnvState` and `PendingDaemonRestart` are written before setup and the marker is cleared only after the restart succeeds, other fingerprints/home fields preserved. A failed provisioning/restart leaves `PendingDaemonRestart` set and the next launch retries the restart with current fingerprints.
-- mount-only change against a running VM: `Modify` receives `PolicyRestart` with expected mount patch; no destroy/create; `MountState` and `PendingBootSetup` are written before reconnect; boot setup runs (mock startup hook/daemon setup) and clears `PendingBootSetup` only after setup completes. A failed reconnect/setup leaves the marker and the next launch runs startup hooks even with the VM running and fingerprint current.
+- env-only change against a running VM: `Modify` receives `PolicyNoRestart` with expected env diff; no `Destroy`/`CreateSandbox`; daemon restart path is exercised (force-restart daemon mock); `EnvState` and `PendingDaemonRestart` (with token) are written before setup and the marker is cleared only after the restart succeeds, other fingerprints/home fields preserved. A failed provisioning/restart leaves `PendingDaemonRestart` set and the next launch retries the restart with current fingerprints. A failed live state write followed by a stale no-op retry writes `PendingDaemonRestart`; when that retry's restart also fails, the next launch still schedules the restart. A late older launch's clear leaves a newer launch's marker token intact.
+- mount-only change against a running VM: `Modify` receives `PolicyRestart` with expected mount patch; no destroy/create; the set-only `PendingBootSetup` marker is written before verification and before reconnect; boot setup runs (mock startup hook/daemon setup) and clears `PendingBootSetup` only after setup completes with its owned token. A failed combined state write still retains the retried set-only marker; a failed reconnect/setup leaves the marker and the next launch runs startup hooks even with the VM running and fingerprint current. A mount client re-check defers on an attached lease or incomplete count; an incomplete count fails closed before fallback recreate.
 - mixed env+mount: still destroys/creates and persists all fingerprints on `VMBootCreated`.
 - modify failure alone: falls back to recreate, emitting the `recreating the project VM` warning only after the fresh zero-client check in the exclusive recreate block, and persists all desired fingerprints after creation; modify failure with `FallbackRecreate:false` (attached env case), or with a client attached after the failed live-modify lock is released and before the exclusive recreate lock's fresh client check immediately before destroy: `state.yaml` unchanged, no destroy/create, no `recreating the project VM` warning, and `plan.decision.Restart` cleared so setup does not restart the daemon. The race test mounts the client lease while the recreate lock is contended so it exercises the lock acquisition that actually destroys.
 - unknown live mount entry in strict readback: rejects the live mount check before writing `MountState`/`PendingBootSetup` and falls back or defers.

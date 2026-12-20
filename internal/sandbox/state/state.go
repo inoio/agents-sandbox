@@ -112,12 +112,18 @@ type HomeState struct {
 	// persisted env for future execs but the agent daemon has not yet been
 	// restarted (or freshly started) to pick it up. It is written together with
 	// EnvState and cleared only after the restart or fresh start succeeds.
-	PendingDaemonRestart bool `yaml:"pending_daemon_restart,omitempty"`
+	// PendingDaemonRestartToken is the ownership token of the obligation last
+	// written, so a superseded launch cannot clear a newer launch's marker.
+	PendingDaemonRestart      bool   `yaml:"pending_daemon_restart,omitempty"`
+	PendingDaemonRestartToken string `yaml:"pending_daemon_restart_token,omitempty"`
 	// PendingBootSetup records that a live mount modify restarted or booted the
 	// VM and it still owes boot-scoped setup (startup hooks, dockerd, daemon).
-	// It is written together with MountState and cleared only after that setup
-	// completes.
-	PendingBootSetup bool `yaml:"pending_boot_setup,omitempty"`
+	// It is written with MountState (or set-only before post-modify
+	// verification) and cleared only after that setup completes.
+	// PendingBootSetupToken is the ownership token of the obligation last
+	// written, so a superseded launch cannot clear a newer launch's marker.
+	PendingBootSetup      bool   `yaml:"pending_boot_setup,omitempty"`
+	PendingBootSetupToken string `yaml:"pending_boot_setup_token,omitempty"`
 
 	// LoginShell records the guest account's login shell for the runner image.
 	LoginShell *LoginShellState `yaml:"login_shell,omitempty"`

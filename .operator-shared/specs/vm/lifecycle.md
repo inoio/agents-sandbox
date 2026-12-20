@@ -186,7 +186,8 @@ daemon readiness waits (`resolvedReadyTimeout`) take `RunOptions.DockerReadyTime
 setup until the session handoff (`specs/vm/startup-keepalive.md`). A connected launch carrying
 `PendingBootSetup` takes the boot-scoped path (hooks, dockerd, fresh daemon setup) instead of the restart early return;
 `vm.SetUpSandbox` clears `PendingDaemonRestart`/`PendingBootSetup` through `state.WithHomeState` only after the
-corresponding daemon restart/fresh start or boot-scoped setup succeeds, leaving them set on failure. Skipped under
+corresponding daemon restart/fresh start or boot-scoped setup succeeds, leaving them set on failure; each clear compares
+the ownership token this launch applied, so a launch that finishes late leaves a newer marker set. Skipped under
 `--dry-run-vm`. See `specs/vm/detached-jobs.md`, `../agents/opencode2.md`.
 
 **`attach`.** Waits, best effort and holding the VM, until the daemon of an agent with a `DirectoryLoader`
@@ -231,7 +232,8 @@ Each value has one writer of record. A reader never re-derives it from a second 
   `specs/state/state-model.md`)
 - **Fingerprints and pending markers.** Fingerprints are written when a VM is created (`ensure-vm`), seeded into a
   fresh state by `ensure-home`, and updated per applied live env/mount change (`ensure-vm`) together with its set-only
-  `PendingDaemonRestart`/`PendingBootSetup` marker; every other state rewrite carries them forward unchanged. Read by
+  `PendingDaemonRestart`/`PendingBootSetup` marker and ownership token; every other state rewrite carries them forward
+  unchanged. Read by
   `plan-reconfig`; the markers are cleared only by `setup-sandbox` after the named restart/setup succeeds.
   (`specs/vm/reconfig-decision.md`, `specs/state/state-model.md`)
 - **Liveness.** Decided once per process by `prune`, under the rule below.

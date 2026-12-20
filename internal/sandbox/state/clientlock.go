@@ -1,6 +1,7 @@
 package state
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,12 +44,24 @@ var (
 // crashes, so a dead client never pins the VM. CountActiveClients derives the
 // live client count from held locks, avoiding stale persisted counters.
 //
+// Acquisition holds the project-VM lock shared until the lease is visible, so an
+// exclusive holder that counts clients and then restarts or destroys the VM
+// cannot race a new client attaching between its count and its mutation
+// (specs/vm/reconfig-decision.md). Releasing the lease needs no lock: removal is
+// safe against a concurrent count, which treats a vanished lease as released.
+//
 // CountActiveClients removes an unlocked lease, so the file can be unlinked
 // between this caller's create and its lock (a client stalled longer than
 // clientLeaseGraceWindow between the two). A caller that locked a file removed
 // underneath it detects that via sameFile and retries on a fresh name, so a lease
 // is never left locked on an anonymous inode no later count can see.
 func AcquireClientLease(k Key) (func(), error) {
+	releaseProjectVM, err := AcquireProjectVMLockShared(k)
+	if err != nil {
+		return nil, fmt.Errorf("coordinate client lease with project VM lock: %w", err)
+	}
+	defer releaseProjectVM()
+
 	dir := filepath.Join(KeyDir(k), "clients")
 	if err := requireAbsoluteStatePath(dir); err != nil {
 		return nil, err
@@ -56,6 +69,12 @@ func AcquireClientLease(k Key) (func(), error) {
 	if err := mkdirClientLeaseDir(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create client lock dir: %w", err)
 	}
+	return createClientLeaseFile(k, dir)
+}
+
+// createClientLeaseFile creates and locks a unique lease file in dir, retrying
+// when a concurrent count unlinked the path before the lock was taken.
+func createClientLeaseFile(k Key, dir string) (func(), error) {
 	for range 5 {
 		path := filepath.Join(dir, fmt.Sprintf("%d-%d.lock", os.Getpid(), time.Now().UnixNano()))
 		if clientLeaseDirReady != nil {
@@ -110,32 +129,56 @@ func AcquireClientLease(k Key) (func(), error) {
 // The walk is shared with SweepClientLeases, so both apply the exact
 // leaseIsFresh rule.
 func CountActiveClients(k Key) int {
-	active, _ := sweepClientLeases(k)
+	active, _, _ := sweepClientLeases(k)
 	return active
 }
 
+// CountActiveClientsChecked is CountActiveClients for callers that must fail
+// closed when the count is incomplete: a clients directory that cannot be read,
+// a lease file that cannot be opened, or a lease probe that fails with a real
+// error is returned as an error. A missing clients directory is an empty count,
+// and a lease that vanishes before it can be opened is a concurrent release and
+// is skipped. Callers guarding a destructive action must defer when the error is
+// non-nil, even if active is zero.
+func CountActiveClientsChecked(k Key) (int, error) {
+	active, _, err := sweepClientLeases(k)
+	return active, err
+}
+
 // sweepClientLeases walks a key's clients dir once, counting live leases and
-// unlinking free, non-fresh ones (a crashed client's leftover). CountActiveClients
-// and SweepClientLeases share it so the leaseIsFresh rule cannot drift between
-// the two.
-func sweepClientLeases(k Key) (int, int) {
+// unlinking free, non-fresh ones (a crashed client's leftover). CountActiveClients,
+// CountActiveClientsChecked, and SweepClientLeases share it so the leaseIsFresh
+// rule cannot drift between them. The walk keeps going after an unusable entry so
+// the lenient callers still count the readable leases, and joins every such
+// failure into err so a checked caller can fail closed.
+func sweepClientLeases(k Key) (int, int, error) {
 	dir := filepath.Join(KeyDir(k), "clients")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return 0, 0
+		if os.IsNotExist(err) {
+			return 0, 0, nil
+		}
+		return 0, 0, fmt.Errorf("read client leases %s: %w", dir, err)
 	}
 	active := 0
 	removed := 0
+	var errs []error
 	for _, e := range entries {
 		path := filepath.Join(dir, e.Name())
 		// No O_CREATE: the file already exists, so the mode argument is ignored.
 		f, err := os.OpenFile(path, os.O_RDWR, 0)
 		if err != nil {
+			if !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("open client lease %s: %w", path, err))
+			}
 			continue
 		}
 		if err := hostlock.ExclusiveNonBlocking(f); err != nil {
-			// Held by a live client.
 			_ = f.Close()
+			if !hostlock.IsContention(err) {
+				errs = append(errs, fmt.Errorf("probe client lease %s: %w", path, err))
+			}
+			// Held by a live client (or unprobeable, counted conservatively).
 			active++
 			continue
 		}
@@ -150,7 +193,7 @@ func sweepClientLeases(k Key) (int, int) {
 		_ = f.Close()
 		removed++
 	}
-	return active, removed
+	return active, removed, errors.Join(errs...)
 }
 
 // leaseIsFresh reports whether an unlocked lease file is young enough to be a

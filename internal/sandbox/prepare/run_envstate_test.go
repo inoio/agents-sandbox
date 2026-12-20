@@ -137,7 +137,7 @@ func TestPersistEnvStateChangesOnlyEnvFingerprint(t *testing.T) {
 	}
 	newEnv := state.EnvState{Hash: "new-env", Entries: []string{"FOO"}}
 
-	if err := persistEnvState(k, newEnv, false); err != nil {
+	if _, err := persistEnvState(k, newEnv, false); err != nil {
 		t.Fatalf("persistEnvState: %v", err)
 	}
 
@@ -171,7 +171,7 @@ func TestPersistMountStateChangesOnlyMountFingerprint(t *testing.T) {
 	}
 	newMount := state.MountState{Hash: "new-mount", Entries: []string{"/host ← /"}}
 
-	if err := persistMountState(k, newMount, false); err != nil {
+	if _, err := persistMountState(k, newMount, false); err != nil {
 		t.Fatalf("persistMountState: %v", err)
 	}
 
@@ -198,13 +198,15 @@ func TestLiveFingerprintWritersSkipMissingState(t *testing.T) {
 		{
 			name: "persistEnvState",
 			write: func(k state.Key) error {
-				return persistEnvState(k, state.EnvState{Hash: "h", Entries: []string{"FOO"}}, true)
+				_, err := persistEnvState(k, state.EnvState{Hash: "h", Entries: []string{"FOO"}}, true)
+				return err
 			},
 		},
 		{
 			name: "persistMountState",
 			write: func(k state.Key) error {
-				return persistMountState(k, state.MountState{Hash: "h", Entries: []string{"/host ← /"}}, true)
+				_, err := persistMountState(k, state.MountState{Hash: "h", Entries: []string{"/host ← /"}}, true)
+				return err
 			},
 		},
 	}
@@ -236,13 +238,15 @@ func TestLiveFingerprintWritersFailOnCorruptState(t *testing.T) {
 		{
 			name: "persistEnvState",
 			write: func(k state.Key) error {
-				return persistEnvState(k, state.EnvState{Hash: "h"}, true)
+				_, err := persistEnvState(k, state.EnvState{Hash: "h"}, true)
+				return err
 			},
 		},
 		{
 			name: "persistMountState",
 			write: func(k state.Key) error {
-				return persistMountState(k, state.MountState{Hash: "h"}, true)
+				_, err := persistMountState(k, state.MountState{Hash: "h"}, true)
+				return err
 			},
 		},
 	}
@@ -306,8 +310,12 @@ func TestPersistEnvStateSetsPendingDaemonRestartInSameTransaction(t *testing.T) 
 	}
 	newEnv := state.EnvState{Hash: "new-env", Entries: []string{"FOO"}}
 
-	if err := persistEnvState(k, newEnv, true); err != nil {
+	token, err := persistEnvState(k, newEnv, true)
+	if err != nil {
 		t.Fatalf("persistEnvState: %v", err)
+	}
+	if token == "" {
+		t.Fatal("persistEnvState pending token is empty, want an ownership token")
 	}
 	got, err := state.ReadState(k)
 	if err != nil {
@@ -316,6 +324,7 @@ func TestPersistEnvStateSetsPendingDaemonRestartInSameTransaction(t *testing.T) 
 	want := seeded
 	want.EnvState = newEnv
 	want.PendingDaemonRestart = true
+	want.PendingDaemonRestartToken = token
 	if !reflect.DeepEqual(*got, want) {
 		t.Errorf("state = %+v, want %+v", *got, want)
 	}
@@ -327,17 +336,18 @@ func TestPersistEnvStateWithoutPendingPreservesMarker(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "envpreserve", Agent: "opencode2"}
 	seeded := state.HomeState{
-		HomeVolume:           "existing-vol",
-		ImageDigest:          "sha256:existing",
-		EnvState:             state.EnvState{Hash: "old-env", Entries: []string{"OLD"}},
-		PendingDaemonRestart: true,
+		HomeVolume:                "existing-vol",
+		ImageDigest:               "sha256:existing",
+		EnvState:                  state.EnvState{Hash: "old-env", Entries: []string{"OLD"}},
+		PendingDaemonRestart:      true,
+		PendingDaemonRestartToken: "existing-token",
 	}
 	if err := seedHomeState(k, seeded); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
 	}
 	newEnv := state.EnvState{Hash: "new-env", Entries: []string{"FOO"}}
 
-	if err := persistEnvState(k, newEnv, false); err != nil {
+	if _, err := persistEnvState(k, newEnv, false); err != nil {
 		t.Fatalf("persistEnvState: %v", err)
 	}
 	got, err := state.ReadState(k)
@@ -371,8 +381,12 @@ func TestPersistMountStateSetsPendingBootSetupInSameTransaction(t *testing.T) {
 	}
 	newMount := state.MountState{Hash: "new-mount", Entries: []string{"/host ← /"}}
 
-	if err := persistMountState(k, newMount, true); err != nil {
+	token, err := persistMountState(k, newMount, true)
+	if err != nil {
 		t.Fatalf("persistMountState: %v", err)
+	}
+	if token == "" {
+		t.Fatal("persistMountState pending token is empty, want an ownership token")
 	}
 	got, err := state.ReadState(k)
 	if err != nil {
@@ -381,6 +395,7 @@ func TestPersistMountStateSetsPendingBootSetupInSameTransaction(t *testing.T) {
 	want := seeded
 	want.MountState = newMount
 	want.PendingBootSetup = true
+	want.PendingBootSetupToken = token
 	if !reflect.DeepEqual(*got, want) {
 		t.Errorf("state = %+v, want %+v", *got, want)
 	}
@@ -393,17 +408,18 @@ func TestPersistMountStateWithoutPendingPreservesMarker(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "mountpreserve", Agent: "opencode2"}
 	seeded := state.HomeState{
-		HomeVolume:       "existing-vol",
-		ImageDigest:      "sha256:existing",
-		MountState:       state.MountState{Hash: "old-mount", Entries: []string{"/old ← /host/old"}},
-		PendingBootSetup: true,
+		HomeVolume:            "existing-vol",
+		ImageDigest:           "sha256:existing",
+		MountState:            state.MountState{Hash: "old-mount", Entries: []string{"/old ← /host/old"}},
+		PendingBootSetup:      true,
+		PendingBootSetupToken: "existing-boot-token",
 	}
 	if err := seedHomeState(k, seeded); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
 	}
 	newMount := state.MountState{Hash: "new-mount", Entries: []string{"/host ← /"}}
 
-	if err := persistMountState(k, newMount, false); err != nil {
+	if _, err := persistMountState(k, newMount, false); err != nil {
 		t.Fatalf("persistMountState: %v", err)
 	}
 	got, err := state.ReadState(k)
@@ -414,5 +430,41 @@ func TestPersistMountStateWithoutPendingPreservesMarker(t *testing.T) {
 	want.MountState = newMount
 	if !reflect.DeepEqual(*got, want) {
 		t.Errorf("state = %+v, want %+v (existing PendingBootSetup preserved)", *got, want)
+	}
+}
+
+// TestPersistPendingBootSetupSetsOnlyMarker pins the set-only boot marker
+// write: it records PendingBootSetup and its ownership token while leaving the
+// mount fingerprint and every other field untouched.
+func TestPersistPendingBootSetupSetsOnlyMarker(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "bootmarker", Agent: "opencode2"}
+	seeded := state.HomeState{
+		HomeVolume:   "existing-vol",
+		ImageDigest:  "sha256:existing",
+		EnvState:     state.EnvState{Hash: "env", Entries: []string{"FOO"}},
+		MountState:   state.MountState{Hash: "old-mount", Entries: []string{"/old ← /host/old"}},
+		SecretState:  state.SecretState{Hash: "secret"},
+		NetworkState: state.NetworkState{Hash: "network"},
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	token, err := persistPendingBootSetup(k)
+	if err != nil {
+		t.Fatalf("persistPendingBootSetup: %v", err)
+	}
+	if token == "" {
+		t.Fatal("persistPendingBootSetup token is empty, want an ownership token")
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	want := seeded
+	want.PendingBootSetup = true
+	want.PendingBootSetupToken = token
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("state = %+v, want %+v", *got, want)
 	}
 }

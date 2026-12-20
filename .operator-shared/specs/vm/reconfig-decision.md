@@ -74,13 +74,18 @@ Fingerprints are written by `persistConfigHashes`, which runs when the VM was cr
 VMBootCreated`). A verified live env or extra-mount modify writes only the applied kind's fingerprint through
 `persistEnvState`/`persistMountState` (`state.WithHomeState`), preserving every other `HomeState` field; the same
 transaction sets the matching durable pending marker (`PendingDaemonRestart` with `EnvState` for a running daemon
-agent, `PendingBootSetup` with `MountState` for a changed mount modify), set-only on persist. `vm.SetUpSandbox` is the
-sole owner of clearing them: `PendingDaemonRestart` clears after a daemon restart or fresh daemon start succeeds,
-`PendingBootSetup` after boot-scoped setup completes, and `resolveReconfigDecision` honors a persisted
-`PendingDaemonRestart` on a later launch with current fingerprints by scheduling `decision.Restart` for a daemon agent
-when not recreating. A failed live modify writes nothing, and a fallback recreate writes all desired fingerprints on
-`VMBootCreated`; a write error after a successful live modify warns and continues, leaving the old fingerprint for an
-idempotent retry on the next run. A fresh
+agent, including a stale-fingerprint no-op, `PendingBootSetup` with `MountState` for a changed mount modify), set-only
+on persist. Each marker write stamps an ownership token (`PendingDaemonRestartToken`/`PendingBootSetupToken`), and
+`vm.SetUpSandbox` is the sole owner of clearing them: `PendingDaemonRestart` clears after a daemon restart or fresh
+daemon start succeeds, `PendingBootSetup` after boot-scoped setup completes, and each clear compares the token it owns
+so a superseded launch cannot erase a newer marker. A mount modify that restarts a running VM also records a set-only
+`PendingBootSetup` as soon as `Modify` returns changed, before post-modify verification, leaving `MountState` untouched;
+this boot marker is the one exemption from "persist nothing on a failed live modify". `resolveReconfigDecision` honors
+a persisted `PendingDaemonRestart` on a later launch with current fingerprints by scheduling `decision.Restart` for a
+daemon agent when not recreating. A failed live modify writes no fingerprint, and a fallback recreate writes all
+desired fingerprints on `VMBootCreated`; a write error after a successful live modify warns and continues, leaving the
+old fingerprint for an idempotent retry on the next run (a failed combined mount-state write retries the set-only boot
+marker so the boot obligation survives even if reconnect then fails). A fresh
 home volume's state is additionally seeded with the desired fingerprints at creation
 (`volume.Manager.EnsureNewHome`), so a `HomeState` is never fingerprint-less while a VM exists (see Resolution below).
 
@@ -129,14 +134,15 @@ stay because they are part of the effective env; secret placeholders are not par
 protects a removal targeting a placeholder. It calls `Modify` with `ModificationPolicyNoRestart`, treats any error or
 non-empty plan conflicts as failure, re-resolves the VM handle, and requires the same VM identity and `ConfigEnv()`
 equal to the desired effective env via `maps.Equal` before writing `EnvState` and, when the VM was already running
-with a daemon and changed, `PendingDaemonRestart` in the same transaction. A verification or identity failure follows
-the fallback rule; a state write error warns and continues. Running processes, startup hooks, dockerd,
-and existing detached jobs keep their old environment. When the VM was already running and stays running, the resolved
-restart action restarts the agent daemon so it and its children see the new environment, clearing
-`PendingDaemonRestart` only after the restart succeeds; a stopped VM booted by this run starts a fresh daemon with the
-new environment and needs no extra restart, and a fresh daemon start clears any stale pending marker. A daemonless
-agent never sets the marker. `Workdir` stays `notModeled` at the fixed `/workspace` because the launcher has no
-setting that changes it.
+with a daemon, `PendingDaemonRestart` in the same transaction — including on a stale-fingerprint no-op where the live
+env already matches, so a failed state write or a failed restart cannot lose the daemon obligation. A verification or
+identity failure follows the fallback rule; a state write error warns and continues. Running processes, startup hooks,
+dockerd, and existing detached jobs keep their old environment. When the VM was already running and stays running, the
+resolved restart action restarts the agent daemon so it and its children see the new environment, clearing
+`PendingDaemonRestart` only after the restart succeeds and only while its ownership token still matches; a stopped VM
+booted by this run starts a fresh daemon with the new environment and needs no extra restart, and a fresh daemon start
+clears any stale pending marker. A daemonless agent never sets the marker. `Workdir` stays `notModeled` at the fixed
+`/workspace` because the launcher has no setting that changes it.
 
 **Mount apply.** `vm.applyLiveMounts` reads live mounts through the strict `ConfigMountsStrict()` and ignores the
 managed targets `/home/dev`, `/workspace`, and `/tmp`; an unknown mount variant is an error that rejects the live
@@ -145,35 +151,46 @@ mount follows the fallback rule. `ModifyOptions.Mounts` replaces desired bind ta
 source, readonly, or the launcher-expressible bind flags; unset launcher defaults compare equal to the runtime's
 persisted concrete defaults (`stat_virtualization` `strict`, `host_permissions` `private`), while real differences such
 as `relaxed` or `mirror` still replace the mount. Sorted `MountsRemove` removes extra live binds no longer desired.
-`Modify` uses `ModificationPolicyRestart` when the delta is non-empty: on a running VM it stops and starts the
-same VM, and on a stopped VM it persists the mounts for the next start. An empty delta with a stale fingerprint skips
-`Modify` and still self-heals the fingerprint. After `Modify`, the launcher re-resolves the same VM identity and
-requires a fresh `ConfigMountsStrict()` readback to leave no desired delta before writing `MountState`. A changed
-mount modify also writes `PendingBootSetup` together with `MountState` before reconnecting; an empty delta writes only
+Before calling `Modify` for a non-empty delta, the apply path re-checks attached clients with
+`state.CountActiveClientsChecked` under the exclusive apply lock and defers without mutating the VM or state on any
+attached client or an incomplete count (client lease acquisition takes the same project-VM lock shared, so no lease can
+appear between the check and the restart). `Modify` uses `ModificationPolicyRestart` when the delta is non-empty: on a
+running VM it stops and starts the same VM, and on a stopped VM it persists the mounts for the next start. An empty
+delta with a stale fingerprint skips `Modify` and still self-heals the fingerprint (and preserves any existing
+`PendingBootSetup`). As soon as `Modify` returns changed on a running VM the launcher performs a set-only
+`PendingBootSetup` marker write before post-modify verification, so the boot obligation is durable even if
+verification fails or a later step defers; it leaves `MountState` untouched. After `Modify`, the launcher re-resolves
+the same VM identity and requires a fresh `ConfigMountsStrict()` readback to leave no desired delta before writing
+`MountState` together with `PendingBootSetup` (and its ownership token) before reconnecting; an empty delta writes only
 `MountState`, set-only, preserving any existing marker. The same VM keeps its root disk and home volume. When a changed
 running VM's `ConnectOrStart` reports `VMBootConnected`, the ensure path reports `VMBootStarted` so `SetUpSandbox` runs
 startup hooks, starts/probes dockerd, and ensures the agent daemon with the new mounts visible. The marker survives a
 failed reconnect or setup and makes the next connected launch run boot-scoped setup; `SetUpSandbox` clears it only
-after that setup succeeds (and `restart && !boot.Booted() && !pendingBootSetup` guards the restart early return).
+after that setup succeeds and only while its ownership token still matches (and `restart && !boot.Booted() &&
+!pendingBootSetup` guards the restart early return).
 
 **Locking, fallback, and prompts.** The live apply runs in the ensure-vm stage under the exclusive per-`(slug, agent)`
 `ensure-vm.lock`; it re-resolves and verifies the same VM identity (ID when available, else name) under that lock and
 releases the lock before a fallback recreate reacquires it. Any readback error, non-bind extra mount, SDK error, plan
 conflict, identity mismatch, or post-modify verification mismatch follows the fallback rule. With `FallbackRecreate`
 true (no other clients attached, or the alone-authorized mount path), failure returns to the exclusive recreate
-block, which re-checks `state.CountActiveClients` immediately before destroying the VM: zero clients warns
-`recreating the project VM` and recreates, while any client attached warns and defers with state and markers unchanged
-and without a recreate warning. With `FallbackRecreate` false (an attached env change, whether daemonless or after the
-user chose Restart server), failure warns, clears the pending restart action through `OnLiveModifyDeferred`, writes no
-fingerprint or marker, and defers the change so the next launch retries. Selected fingerprint and pending-marker
-writes happen only after verified success and preserve every other `HomeState` field.
+block, which re-checks `state.CountActiveClientsChecked` immediately before destroying the VM: zero confirmed clients
+warns `recreating the project VM` and recreates, while any client attached or an incomplete count (fail closed) warns
+and defers with fingerprints and markers unchanged and without a recreate warning. Because client lease acquisition
+takes the project-VM lock shared, no client can acquire a lease and attach between that count and the destroy. With
+`FallbackRecreate` false (an attached env change, whether daemonless or after the user chose Restart server), failure
+warns, clears the pending restart action through `OnLiveModifyDeferred`, writes no fingerprint or new marker, and defers
+the change so the next launch retries. Selected fingerprint and pending-marker writes happen only after verified
+success and preserve every other `HomeState` field; the only write before verification is the set-only
+`PendingBootSetup` marker for a running VM a mount `Modify` already restarted.
 
 When alone, the warning action is `restarting the project VM` for a mount change, `restarting the agent daemon` for an
 env change on a daemon agent, and `updating environment variables for new commands` for a daemonless agent. With other
 clients attached, a mount change uses the VM keep/quit prompt (`restarting the VM ... disconnect`), and keep skips the
-live modify; an env change on a daemon agent uses the server keep/quit/restart prompt, where keep skips the modify and
-restart returns `ModifyEnv` + `Restart` with `FallbackRecreate=false`; a daemonless env change logs one info line and
-applies without a prompt. Recreate prompts and the default keep/defer choice are unchanged.
+live modify; a mount change that also carries a daemon agent-config restart keeps that restart request for an empty
+mount delta but uses only the mount prompt (no daemon prompt); an env change on a daemon agent uses the server
+keep/quit/restart prompt, where keep skips the modify and restart returns `ModifyEnv` + `Restart` with
+`FallbackRecreate=false`; a daemonless env change logs one info line and applies without a prompt. Recreate prompts and the default keep/defer choice are unchanged.
 
 ## Agent-config changes restart only a daemon
 

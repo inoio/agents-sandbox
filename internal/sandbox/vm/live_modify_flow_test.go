@@ -3,6 +3,8 @@ package vm
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -415,8 +417,8 @@ func TestEnsureProjectVMLiveEnvAlreadyMatchingSkipsModify(t *testing.T) {
 	if len(client.CreatedSandboxes) != 0 || existing.DidDestroy() {
 		t.Errorf("created %v, destroyed %v; want no recreate", client.CreatedSandboxes, existing.DidDestroy())
 	}
-	if !reflect.DeepEqual(writes, []liveStateWrite{{kind: LiveModifyEnv, pending: LivePendingNone}}) {
-		t.Errorf("live state writes = %+v, want Env repaired with no new pending marker", writes)
+	if !reflect.DeepEqual(writes, []liveStateWrite{{kind: LiveModifyEnv, pending: LivePendingDaemonRestart}}) {
+		t.Errorf("live state writes = %+v, want Env repaired with a pending daemon restart marker", writes)
 	}
 }
 
@@ -1726,4 +1728,348 @@ func TestApplyLiveModifyNoneKindDefers(t *testing.T) {
 	if !warnsContaining(&ui, "no live modification requested") {
 		t.Errorf("warnings = %v, want no-live-modification failure", ui.WarnCalls)
 	}
+}
+
+// TestEnsureProjectVMLiveMountsDefersWhenClientAttachedBeforeRestart pins the
+// apply-lock client re-check: a client lease acquired after planning makes the
+// mount modify defer without stopping/restarting the VM, mutating state, or
+// writing a pending marker.
+func TestEnsureProjectVMLiveMountsDefersWhenClientAttachedBeforeRestart(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     existingVMName,
+		ID_:       "vm-mount-client",
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: wantSB,
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		ID_:     "vm-mount-client",
+		Status_: msb.SandboxStatusRunning,
+		Mounts:  liveMountOldMounts(),
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
+	creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
+	release, err := state.AcquireClientLease(creation.Key)
+	if err != nil {
+		t.Fatalf("AcquireClientLease: %v", err)
+	}
+	defer release()
+
+	deferred := 0
+	creation.OnLiveModifyDeferred = func() { deferred++ }
+	writes := 0
+	creation.WriteLiveState = func(LiveModifyKind, LivePending) error {
+		writes++
+		return nil
+	}
+	marks := 0
+	creation.MarkPendingBootSetup = func() error {
+		marks++
+		return nil
+	}
+
+	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	if err != nil {
+		t.Fatalf("EnsureProjectVM: %v", err)
+	}
+	if sb != wantSB || boot != VMBootConnected {
+		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
+	}
+	if len(pre.ModifiedOptions) != 0 {
+		t.Errorf("Modify calls = %+v, want none when a client is attached", pre.ModifiedOptions)
+	}
+	if writes != 0 || marks != 0 {
+		t.Errorf("state writes=%d boot marks=%d, want none on deferred mount modify", writes, marks)
+	}
+	if deferred != 1 {
+		t.Errorf("OnLiveModifyDeferred calls = %d, want 1", deferred)
+	}
+	if existing.DidDestroy() || len(client.CreatedSandboxes) != 0 {
+		t.Error("deferred mount modify destroyed or recreated the VM")
+	}
+	warnings := strings.Join(ui.WarnCalls, "\n")
+	if !strings.Contains(warnings, "live mount update deferred") ||
+		!strings.Contains(warnings, "deferring the change") {
+		t.Errorf("warnings = %v, want the deferral warning", ui.WarnCalls)
+	}
+	if strings.Contains(warnings, "recreating the project VM") {
+		t.Errorf("warnings = %v, must not announce a recreate when deferring", ui.WarnCalls)
+	}
+}
+
+// TestEnsureProjectVMLiveMountsDefersOnClientCountError pins that an incomplete
+// active-client count before a mount restart fails closed: the modify defers
+// without calling Modify or writing state.
+func TestEnsureProjectVMLiveMountsDefersOnClientCountError(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     existingVMName,
+		ID_:       "vm-mount-count-error",
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: wantSB,
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		ID_:     "vm-mount-count-error",
+		Status_: msb.SandboxStatusRunning,
+		Mounts:  liveMountOldMounts(),
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
+	creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
+	if err := os.MkdirAll(state.KeyDir(creation.Key), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(state.KeyDir(creation.Key), "clients"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	deferred := 0
+	creation.OnLiveModifyDeferred = func() { deferred++ }
+
+	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	if err != nil {
+		t.Fatalf("EnsureProjectVM: %v", err)
+	}
+	if sb != wantSB || boot != VMBootConnected {
+		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
+	}
+	if len(pre.ModifiedOptions) != 0 {
+		t.Errorf("Modify calls = %+v, want none on an incomplete client count", pre.ModifiedOptions)
+	}
+	if deferred != 1 {
+		t.Errorf("OnLiveModifyDeferred calls = %d, want 1", deferred)
+	}
+	if !warnsContaining(&ui, "checking active clients") || !warnsContaining(&ui, "deferring the change") {
+		t.Errorf("warnings = %v, want count-error deferral", ui.WarnCalls)
+	}
+	if existing.DidDestroy() || len(client.CreatedSandboxes) != 0 {
+		t.Error("count-error deferral destroyed or recreated the VM")
+	}
+}
+
+// TestEnsureProjectVMLiveFallbackDefersOnClientCountError pins that the
+// fallback recreate guard fails closed when the active-client count is
+// incomplete, leaving the VM and state untouched.
+func TestEnsureProjectVMLiveFallbackDefersOnClientCountError(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     existingVMName,
+		ID_:       "vm-fallback-count-error",
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: wantSB,
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:     existingVMName,
+		ID_:       "vm-fallback-count-error",
+		Status_:   msb.SandboxStatusRunning,
+		Env:       liveEnvOldEnv(),
+		ModifyErr: errors.New("modify failed"),
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
+	creation := liveEnvCreation(t, client, &ui, existing, true)
+	if err := os.MkdirAll(state.KeyDir(creation.Key), 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(state.KeyDir(creation.Key), "clients"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	deferred := 0
+	creation.OnLiveModifyDeferred = func() { deferred++ }
+
+	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	if err != nil {
+		t.Fatalf("EnsureProjectVM: %v", err)
+	}
+	if sb != wantSB || boot != VMBootConnected {
+		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
+	}
+	if deferred != 1 {
+		t.Errorf("OnLiveModifyDeferred calls = %d, want 1", deferred)
+	}
+	if existing.DidDestroy() || len(client.CreatedSandboxes) != 0 {
+		t.Error("incomplete-count fallback destroyed or recreated the VM")
+	}
+	warnings := strings.Join(ui.WarnCalls, "\n")
+	if !strings.Contains(warnings, "cannot confirm no active clients") ||
+		!strings.Contains(warnings, "deferring the change") {
+		t.Errorf("warnings = %v, want fail-closed deferral warning", ui.WarnCalls)
+	}
+	if strings.Contains(warnings, "recreating the project VM") {
+		t.Errorf("warnings = %v, must not announce a recreate when deferring", ui.WarnCalls)
+	}
+}
+
+// TestEnsureProjectVMLiveMountsMarksPendingBootSetupBeforeVerification pins that
+// a running VM restarted by a mount modify records the boot-setup marker before
+// post-modify verification, so a verification or later failure cannot lose the
+// boot obligation; a stopped VM does not set the marker before verification.
+func TestEnsureProjectVMLiveMountsMarksPendingBootSetupBeforeVerification(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    msb.SandboxStatus
+		wantMarks int
+		wantBoot  VMBoot
+	}{
+		{name: "running VM", status: msb.SandboxStatusRunning, wantMarks: 1, wantBoot: VMBootConnected},
+		{name: "stopped VM", status: msb.SandboxStatusStopped, wantMarks: 0, wantBoot: VMBootStarted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ui := termiotest.NewTestMock(t)
+			wantSB := &msbtest.MockSandbox{Name_: existingVMName}
+			existing := &msbtest.MockSandboxHandle{
+				Name_:     existingVMName,
+				ID_:       "vm-mount-mark",
+				Status_:   tc.status,
+				ConnectSb: wantSB,
+				StartSb:   wantSB,
+			}
+			pre := &msbtest.MockSandboxHandle{
+				Name_:   existingVMName,
+				ID_:     "vm-mount-mark",
+				Status_: tc.status,
+				Mounts:  liveMountOldMounts(),
+			}
+			post := &msbtest.MockSandboxHandle{
+				Name_:           existingVMName,
+				ID_:             "vm-mount-mark",
+				Status_:         tc.status,
+				Mounts:          liveMountDesiredConfigs(),
+				MountsStrictErr: errors.New("post-modify readback failed"),
+			}
+			client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
+			creation := liveMountCreation(t, client, &ui, existing, false, liveMountDesiredMounts())
+			marks := 0
+			creation.MarkPendingBootSetup = func() error {
+				marks++
+				if len(pre.ModifiedOptions) != 1 {
+					t.Errorf("MarkPendingBootSetup ran before Modify: %+v", pre.ModifiedOptions)
+				}
+				return nil
+			}
+			writes := 0
+			creation.WriteLiveState = func(LiveModifyKind, LivePending) error {
+				writes++
+				return nil
+			}
+
+			sb, boot, err := EnsureProjectVM(context.Background(), creation)
+			if err != nil {
+				t.Fatalf("EnsureProjectVM: %v", err)
+			}
+			if sb != wantSB || boot != tc.wantBoot {
+				t.Errorf("EnsureProjectVM = %v, %v; want the existing VM at boot %v", sb, boot, tc.wantBoot)
+			}
+			if marks != tc.wantMarks {
+				t.Errorf("MarkPendingBootSetup calls = %d, want %d", marks, tc.wantMarks)
+			}
+			if writes != 0 {
+				t.Errorf("WriteLiveState calls = %d, want none on verification failure", writes)
+			}
+			if !warnsContaining(&ui, "verify live mounts") || !warnsContaining(&ui, "deferring the change") {
+				t.Errorf("warnings = %v, want verification-failure deferral", ui.WarnCalls)
+			}
+		})
+	}
+}
+
+// TestEnsureProjectVMLiveMountsStateWriteFailureKeepsMarkerAndWarns pins that a
+// combined live-state write failure after a running mount restart warns and
+// continues while the earlier set-only boot marker remains recorded, and that a
+// marker-write failure likewise warns without failing the run.
+func TestEnsureProjectVMLiveMountsStateWriteFailureKeepsMarkerAndWarns(t *testing.T) {
+	t.Run("combined live state write fails after marker", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		wantSB := &msbtest.MockSandbox{Name_: existingVMName}
+		existing := &msbtest.MockSandboxHandle{
+			Name_:   existingVMName,
+			ID_:     "vm-mount-write-error",
+			Status_: msb.SandboxStatusRunning,
+		}
+		pre := &msbtest.MockSandboxHandle{
+			Name_:   existingVMName,
+			ID_:     "vm-mount-write-error",
+			Status_: msb.SandboxStatusRunning,
+			Mounts:  liveMountOldMounts(),
+		}
+		post := &msbtest.MockSandboxHandle{
+			Name_:     existingVMName,
+			ID_:       "vm-mount-write-error",
+			Status_:   msb.SandboxStatusRunning,
+			Mounts:    liveMountDesiredConfigs(),
+			ConnectSb: wantSB,
+		}
+		client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
+		creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
+		var calls []string
+		creation.MarkPendingBootSetup = func() error {
+			calls = append(calls, "mark")
+			return nil
+		}
+		writeErr := errors.New("state write failed")
+		creation.WriteLiveState = func(LiveModifyKind, LivePending) error {
+			calls = append(calls, "write")
+			return writeErr
+		}
+
+		sb, boot, err := EnsureProjectVM(context.Background(), creation)
+		if err != nil {
+			t.Fatalf("EnsureProjectVM: %v", err)
+		}
+		if sb != wantSB || boot != VMBootStarted {
+			t.Errorf("EnsureProjectVM = %v, %v; want the restarted VM", sb, boot)
+		}
+		if !reflect.DeepEqual(calls, []string{"mark", "write"}) {
+			t.Errorf("state callback order = %v, want mark before write", calls)
+		}
+		if !warnsContaining(&ui, "persisting live mount state") || !warnsContaining(&ui, "state write failed") {
+			t.Errorf("warnings = %v, want the state-write failure warning", ui.WarnCalls)
+		}
+		if warnsContaining(&ui, "recreating the project VM") {
+			t.Errorf("warnings = %v, must not recreate after a state-write warning", ui.WarnCalls)
+		}
+	})
+
+	t.Run("set-only marker write fails and warns", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		wantSB := &msbtest.MockSandbox{Name_: existingVMName}
+		existing := &msbtest.MockSandboxHandle{
+			Name_:   existingVMName,
+			ID_:     "vm-mark-write-error",
+			Status_: msb.SandboxStatusRunning,
+		}
+		pre := &msbtest.MockSandboxHandle{
+			Name_:   existingVMName,
+			ID_:     "vm-mark-write-error",
+			Status_: msb.SandboxStatusRunning,
+			Mounts:  liveMountOldMounts(),
+		}
+		post := &msbtest.MockSandboxHandle{
+			Name_:     existingVMName,
+			ID_:       "vm-mark-write-error",
+			Status_:   msb.SandboxStatusRunning,
+			Mounts:    liveMountDesiredConfigs(),
+			ConnectSb: wantSB,
+		}
+		client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
+		creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
+		creation.MarkPendingBootSetup = func() error {
+			return errors.New("marker write failed")
+		}
+		creation.WriteLiveState = func(LiveModifyKind, LivePending) error { return nil }
+
+		sb, boot, err := EnsureProjectVM(context.Background(), creation)
+		if err != nil {
+			t.Fatalf("EnsureProjectVM: %v", err)
+		}
+		if sb != wantSB || boot != VMBootStarted {
+			t.Errorf("EnsureProjectVM = %v, %v; want the restarted VM", sb, boot)
+		}
+		if !warnsContaining(&ui, "persisting pending boot setup state") ||
+			!warnsContaining(&ui, "marker write failed") {
+			t.Errorf("warnings = %v, want the marker-write failure warning", ui.WarnCalls)
+		}
+	})
 }
