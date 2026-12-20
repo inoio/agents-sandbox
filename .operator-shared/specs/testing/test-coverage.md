@@ -90,18 +90,21 @@ tests never execute is the failure mode this catches.
 ## Verification
 
 `make coverage` runs the suite and prints the total; `make coverage-junit` also writes `junit.xml`. Neither is a gate.
-Use `make coverage-patch BASE=origin/main` to turn the local profile into a deterministic pre-push patch-coverage
-check: it runs the default `make coverage` profile (per-package, never `-coverpkg`), then
-`scripts/coverage-patch.sh --profile coverage.out --base <BASE>` computes the coverage of the production Go lines the
-branch diff `BASE...HEAD` adds. The script also runs directly against an existing `coverage.out`, for example
-`scripts/coverage-patch.sh --profile coverage.out --base origin/main`, without rerunning the suite.
+Use `make coverage-patch BASE=<base>` (default `origin/main`; pass the PR's base branch for a stacked or release PR)
+to turn the local profile into a deterministic pre-push patch-coverage check: it runs the default `make coverage`
+profile (per-package, never `-coverpkg`), then `scripts/coverage-patch.sh --profile coverage.out --base <BASE>`
+computes the coverage of the production Go lines the branch diff `BASE...HEAD` adds. The script also runs directly
+against an existing `coverage.out`, for example `scripts/coverage-patch.sh --profile coverage.out --base
+origin/main`, without rerunning the suite. It rejects uncommitted Go changes (exit 2): the profile reflects the
+working tree while the diff is committed `BASE...HEAD`, so commit Go changes first.
 
 The helper reads the top-level `ignore` globs from `.codecov.yml` (including the `**` path semantics used by
 its patterns), ignores non-Go files and `_test.go` lines (they never appear in the profile), and omits added
 lines outside every statement block, such as blank lines and comments. A production `.go` file absent from the
 profile has no statement blocks and therefore contributes no coverable added lines; keep the profile fresh relative
-to the diff (the `make coverage-patch` target regenerates it). An added line is covered when at least one statement
-block covering it has `numStmt > 0` and `count > 0`; it is uncovered when it falls inside at least one statement
+to the diff (the `make coverage-patch` target regenerates it) and keep the Go tree clean against HEAD, since
+regenerating the profile alone does not make it match the committed diff. An added line is covered when at least
+one statement block covering it has `numStmt > 0` and `count > 0`; it is uncovered when it falls inside at least one statement
 block with `numStmt > 0` and every covering block has `count == 0`. It prints every uncovered added line (path,
 line number, and source line when available) sorted by path and line, then a concise summary. It exits 1 when any
 uncovered added line exists, 0 when clean, and 2 on a usage or input error.

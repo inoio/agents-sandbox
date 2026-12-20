@@ -79,8 +79,8 @@ Run these from the module root:
 | `make build`         | Build the `agents-sandbox` binary                        |
 | `make coverage`      | Run tests and print the coverage total                     |
 | `make coverage-junit`| Run tests, write coverage + JUnit XML (`junit.xml`)        |
-| `make coverage-patch` | Run tests and report uncovered added Go lines vs `BASE` (see `.operator-shared/specs/testing/test-coverage.md`) |
-| `make check-base-merge` | Merge `BASE` into a temporary copy of HEAD, report conflicts, and compile the merged tree |
+| `make coverage-patch` | Run tests and report uncovered added Go lines vs `BASE`; commit Go changes first (see `.operator-shared/specs/testing/test-coverage.md`) |
+| `make check-base-merge` | Merge `BASE` into a temporary copy of HEAD, report conflicts, and compile the merged tree; a fresh base exits without compiling (`make compile-all` checks a fresh base) |
 | `go mod tidy`        | Sync `go.mod` / `go.sum` after changing imports            |
 
 ## Writing code
@@ -189,7 +189,7 @@ If you change a CLI command or flag, update the relevant docs in the same PR.
 2. Create a focused branch with a descriptive name.
 3. Make your changes, following the testing and formatting rules above.
 4. Add a `changelog.d/` fragment for any change that touches production code (see [Changelog & versioning](#changelog--versioning)).
-5. Run `make check` and make sure it passes. Before pushing a fix round, run `make check-base-merge BASE=origin/main` and, when production Go changed, `make coverage-patch BASE=origin/main`; see `.operator-shared/specs/testing/test-coverage.md`.
+5. Run `make check` and make sure it passes. Before pushing a fix round, resolve the PR's base branch once (`gh pr view <n> --json baseRefName`, then fetch it; for a stacked or release PR it is not `origin/main`), run `make check-base-merge BASE=<base>`, and, when production Go changed, commit the Go changes and run `make coverage-patch BASE=<base>`; see `.operator-shared/specs/testing/test-coverage.md`.
 6. Commit the fragment, then run `make changelog-presence MODE=branch` (with `BASE=<ref>` for a base other than `origin/main`) so a production-code change without a committed fragment, a fragment with the wrong slug, or an edit to an existing fragment fails here rather than in CI; the slug is checked against the branch's PR (auto-detected, or `PR=<n>`). An untracked `changelog.d/` file satisfies the local check but not CI. A "base ref unresolvable" message means nothing was checked — fetch and resolve the base, then rerun.
 7. Open a pull request and fill out the template.
 8. Address review feedback; keep the commit history clean.

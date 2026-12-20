@@ -65,8 +65,8 @@ Per PR, task a subagent with fixing these issues. Shape the task before dispatch
 
 Run these in order before pushing a fix round:
 
-1. Run `scripts/check-base-merge.sh origin/main` (or the PR's base branch). It reports when the base is ahead of HEAD and merges the base into a temporary detached worktree to check conflicts and run `make compile-all` on the merged tree. When the base has moved, merge or rebase it into the branch, resolve any conflict or compile failure, and re-run until the base is fresh; this catches a branch that merges cleanly with `main` but fails compilation.
-2. When production Go code changed, run `make coverage-patch BASE=origin/main` after the base is fresh so the diff aligns. Treat every uncovered added line as a finding under `specs/testing/test-coverage.md`: add tests for reachable lines or delete unreachable branches.
+1. Resolve the PR's base branch once (read it with `gh pr view <n> --json baseRefName` and fetch it; for a stacked or release PR it is not `origin/main`), then run `scripts/check-base-merge.sh <base>`. It reports when the base is ahead of HEAD and merges the base into a temporary detached worktree to check conflicts and run `make compile-all` on the merged tree; when HEAD already contains the base it exits without compiling, so run `make compile-all` yourself when you need a fresh-base compile check. When the base has moved, merge or rebase it into the branch, resolve any conflict or compile failure, and re-run until the base is fresh; this catches a branch that merges cleanly with `main` but fails compilation.
+2. When production Go code changed, commit the Go changes first so the profile and `BASE...HEAD` describe the same tree (`coverage-patch` rejects uncommitted Go changes), then run `make coverage-patch BASE=<base>` after the base is fresh so the diff aligns. Treat every uncovered added line as a finding under `specs/testing/test-coverage.md`: add tests for reachable lines or delete unreachable branches.
 
 ## Review rounds and the gate
 
