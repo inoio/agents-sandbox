@@ -122,7 +122,7 @@ is the same extraction over bytes already read, which the trust projection uses.
 
 Automatic config transfer does not use `Decode`: a map cannot keep a duplicate key, a member's source order, or a
 value's location, and the sanitizer must replace a credential where it was classified. `configdecode` also exposes a
-transfer-only pair, called by `readback.SanitizeConfig` and nothing on the ordinary loading path:
+transfer-only pair, called by `transfer.SanitizeConfig` and nothing on the ordinary loading path:
 
 ```go
 // ParseTransfer parses one JSON-family or YAML document into an ordered tree.

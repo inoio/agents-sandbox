@@ -56,7 +56,7 @@ var openDatabase = func(dsn string) (*sql.DB, error) {
 
 // opencode2Probe reads opencode2's credential table only. SQLite opens the
 // database by path, so the probe first requires a regular file inside the home
-// (lstatInHome) and records anything else unreadable; a swap between that check
+// (LstatInHome) and records anything else unreadable; a swap between that check
 // and SQLite's open remains possible. The database is
 // ~13 MB and mostly a churny model catalog, so its file is never hashed: the
 // digest covers the credential rows, which is what a credential change moves.
@@ -70,7 +70,7 @@ var openDatabase = func(dsn string) (*sql.DB, error) {
 // undetermined rather than silently dropping the row.
 func opencode2Probe(agentName, home string) (probeResult, error) {
 	databasePath := filepath.Join(home, opencode2DatabasePath)
-	info, err := lstatInHome(home, opencode2DatabasePath)
+	info, err := LstatInHome(home, opencode2DatabasePath)
 	if errors.Is(err, os.ErrNotExist) {
 		return probeResult{Credentials: nil, RowHash: hashCredentialRows(nil)}, nil
 	}

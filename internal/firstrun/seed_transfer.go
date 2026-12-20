@@ -16,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/learnpatterns"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
 // DeclareOffer asks the user to authorize the unreviewed paths that refused
@@ -26,7 +27,7 @@ type DeclareOffer struct {
 	// Paths are display-only: the declarable refusals' rendered locations,
 	// e.g. ["mcp", "<key 1>"]. Use Pattern for the pattern to append.
 	Paths   [][]string
-	decoded []readback.DeclarablePath
+	decoded []transfer.DeclarablePath
 }
 
 // Pattern returns the dot-joined key pattern the Paths entry at index would
@@ -65,7 +66,7 @@ type SeedOptions struct {
 type transferredFile struct {
 	seedCandidate
 
-	result readback.TransferResult
+	result transfer.TransferResult
 	// copied is false for a member the transfer never installs (config.json).
 	copied bool
 }
@@ -99,7 +100,7 @@ type declarations struct {
 // each whose every refusal is an unreviewed path. It writes nothing: the seed
 // revalidates the accepted patterns under its lock.
 func (run seedRun) collectDeclarations(
-	policy readback.TransferPolicy, members []seedCandidate, opts SeedOptions,
+	policy transfer.TransferPolicy, members []seedCandidate, opts SeedOptions,
 ) declarations {
 	var collected declarations
 	declared := envsecret.DeclaredForTransfer(run.paths, run.slug)
@@ -167,7 +168,7 @@ func (run seedRun) declareOffer(file transferredFile) (DeclareOffer, []offeredPa
 // what installs: every member or none. It records the accepted patterns for
 // the install to save.
 func (run seedRun) transferSeedUnit(
-	policy readback.TransferPolicy, members []seedCandidate, loaded []keypattern.Pattern, decl declarations,
+	policy transfer.TransferPolicy, members []seedCandidate, loaded []keypattern.Pattern, decl declarations,
 ) transferUnit {
 	declared := envsecret.DeclaredForTransfer(run.paths, run.slug)
 	unit := transferUnit{
@@ -234,7 +235,7 @@ func (run seedRun) saveAcceptedPatterns(unit *transferUnit) bool {
 // passes. A member the transfer does not copy (config.json) passes only while
 // it holds no path the write-back would hold fixed.
 func (run seedRun) transferMember(
-	policy readback.TransferPolicy, member seedCandidate, patterns []keypattern.Pattern,
+	policy transfer.TransferPolicy, member seedCandidate, patterns []keypattern.Pattern,
 	declared envsecret.TransferDeclarations, unit parsedUnit,
 ) (transferredFile, string) {
 	skipped := transferredFile{seedCandidate: member, result: emptyTransferResult(), copied: false}
@@ -244,8 +245,8 @@ func (run seedRun) transferMember(
 		return skipped, fmt.Sprintf(
 			"Did not copy `%s`: it is unreadable or over the %d-byte cap.", member.hostPath, readback.MaxHashedBytes)
 	}
-	request := readback.TransferRequest{
-		Path: member.path, Content: content, Policy: policy, Direction: readback.TransferSeed,
+	request := transfer.TransferRequest{
+		Path: member.path, Content: content, Policy: policy, Direction: transfer.TransferSeed,
 		UserPatterns: patterns, DeclaredEnvVars: declared.Hosts, LiteralPlaceholders: declared.LiteralPlaceholders,
 		UnitDocuments: unit.besides(member),
 	}
@@ -255,9 +256,9 @@ func (run seedRun) transferMember(
 		skipped.result.Original = document
 		return skipped, refusal
 	}
-	result := readback.Transfer(request)
+	result := transfer.Transfer(request)
 	file := transferredFile{seedCandidate: member, result: result, copied: true}
-	return file, readback.Render(member.hostPath, run.agentName, readback.TransferSeed, result.Refusals)
+	return file, transfer.Render(member.hostPath, run.agentName, transfer.TransferSeed, result.Refusals)
 }
 
 // parsedUnit maps a unit member's host path to its parsed document.
@@ -266,7 +267,7 @@ type parsedUnit map[string]*configdecode.TransferDocument
 // parseUnit parses every member the transfer copies: a name only an uncopied
 // member (config.json) declares would not reach the sandbox. A member that
 // does not read or parse refuses on its own walk, so it declares nothing here.
-func parseUnit(policy readback.TransferPolicy, members []seedCandidate) parsedUnit {
+func parseUnit(policy transfer.TransferPolicy, members []seedCandidate) parsedUnit {
 	unit := parsedUnit{}
 	for _, member := range members {
 		if policy.FileSupported(member.path) {
@@ -296,23 +297,23 @@ func (unit parsedUnit) besides(member seedCandidate) []*configdecode.TransferDoc
 // member holds a path the write-back holds fixed, since opencode2 would apply
 // it beside the managed config; otherwise it is skipped.
 func (run seedRun) uncopiedMember(
-	policy readback.TransferPolicy, member seedCandidate, request readback.TransferRequest,
+	policy transfer.TransferPolicy, member seedCandidate, request transfer.TransferRequest,
 ) (*configdecode.TransferDocument, string) {
 	format, _ := configdecode.FormatFor(member.path)
 	document, err := configdecode.ParseTransfer(format, request.Content, readback.MaxHashedBytes)
 	if err != nil || holdsFixedGroup(policy, document.Root, nil) {
-		return nil, readback.Render(member.hostPath, run.agentName, readback.TransferSeed,
-			[]readback.TransferRefusal{readback.FileRefusal(readback.ReasonUnsupportedFile)})
+		return nil, transfer.Render(member.hostPath, run.agentName, transfer.TransferSeed,
+			[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonUnsupportedFile)})
 	}
 	return document, ""
 }
 
 // holdsFixedGroup reports whether any path in the tree is one the policy's
 // write-back compares.
-func holdsFixedGroup(policy readback.TransferPolicy, node *configdecode.TransferValue, keyPath []string) bool {
+func holdsFixedGroup(policy transfer.TransferPolicy, node *configdecode.TransferValue, keyPath []string) bool {
 	for _, member := range node.Members {
 		childPath := append(slices.Clone(keyPath), member.Key)
-		if policy.Compare(childPath) != readback.CompareNone || holdsFixedGroup(policy, member.Value, childPath) {
+		if policy.Compare(childPath) != transfer.CompareNone || holdsFixedGroup(policy, member.Value, childPath) {
 			return true
 		}
 	}
@@ -321,7 +322,7 @@ func holdsFixedGroup(policy readback.TransferPolicy, node *configdecode.Transfer
 
 // splitSpellingRefusal refuses the unit as ambiguous when the two spellings
 // of one pair are split across its members.
-func splitSpellingRefusal(policy readback.TransferPolicy, walked []transferredFile) string {
+func splitSpellingRefusal(policy transfer.TransferPolicy, walked []transferredFile) string {
 	for _, pair := range policy.SpellingPairs() {
 		var first, second []string
 		for _, file := range walked {
@@ -333,8 +334,8 @@ func splitSpellingRefusal(policy readback.TransferPolicy, walked []transferredFi
 			}
 		}
 		if len(first) > 0 && len(second) > 0 {
-			return readback.Render(second[0], "", readback.TransferSeed,
-				[]readback.TransferRefusal{readback.FileRefusal(readback.ReasonAmbiguousDocument)})
+			return transfer.Render(second[0], "", transfer.TransferSeed,
+				[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonAmbiguousDocument)})
 		}
 	}
 	return ""
@@ -349,9 +350,9 @@ func crossMemberResidue(walked []transferredFile) string {
 		for _, credential := range source.result.Credentials {
 			for _, file := range walked {
 				// An uncopied member installs no document, so it never matches.
-				if readback.DocumentContains(file.result.Installed, credential.Value) {
-					return readback.Render(file.hostPath, "", readback.TransferSeed,
-						[]readback.TransferRefusal{readback.FileRefusal(readback.ReasonExcludedPath)})
+				if transfer.DocumentContains(file.result.Installed, credential.Value) {
+					return transfer.Render(file.hostPath, "", transfer.TransferSeed,
+						[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonExcludedPath)})
 				}
 			}
 		}
@@ -367,12 +368,12 @@ func splitProviderRefusal(walked []transferredFile) string {
 	for _, file := range walked {
 		originals = append(originals, file.result.Original)
 	}
-	index, split := readback.SplitProviderMember(originals)
+	index, split := transfer.SplitProviderMember(originals)
 	if !split {
 		return ""
 	}
-	return readback.Render(walked[index].hostPath, "", readback.TransferSeed,
-		[]readback.TransferRefusal{readback.FileRefusal(readback.ReasonAmbiguousDocument)})
+	return transfer.Render(walked[index].hostPath, "", transfer.TransferSeed,
+		[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonAmbiguousDocument)})
 }
 
 // lookupPath reports whether the member names lead from the document root to
@@ -457,7 +458,7 @@ var appendPatterns = learnpatterns.Append
 // appeared while the offer was open is the user's, the seed never overwrites
 // it, and the harness would merge it with what the seed writes. A dir it
 // cannot list is returned itself, so the seed refuses rather than guess.
-func (run seedRun) existingCopies(policy readback.TransferPolicy) []string {
+func (run seedRun) existingCopies(policy transfer.TransferPolicy) []string {
 	entries, err := os.ReadDir(run.targetDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -641,7 +642,7 @@ func ignoreError(err, ignored error) error {
 }
 
 // emptyTransferResult is the result of a member no walk produced.
-func emptyTransferResult() readback.TransferResult {
+func emptyTransferResult() transfer.TransferResult {
 	//exhaustruct:ignore // no walk ran, so every field is empty
-	return readback.TransferResult{}
+	return transfer.TransferResult{}
 }

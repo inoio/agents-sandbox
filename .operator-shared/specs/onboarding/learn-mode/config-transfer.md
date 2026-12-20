@@ -1,5 +1,5 @@
 ---
-description: 'Target contract for strict automatic agent-config transfer: whole-candidate authorization, user-authorized paths, snapshot-bound credential transformation, collision refusal, effective secret dependencies, safe diagnostics, and unchanged existing configuration on refusal.'
+description: 'Contract for strict automatic agent-config transfer: whole-candidate authorization, user-authorized paths, snapshot-bound credential transformation, collision refusal, effective secret dependencies, safe diagnostics, and unchanged existing configuration on refusal.'
 read_if: 'Changing SanitizeConfig, SeedFromHost, ManagedConfigFindings, credential classification/identity, generated placeholders, or their apply/provisioning dependencies; defining harness/key-path policies or the user-authorized path tier; or diagnosing a rejected import, orphan placeholder, or setting changed by secret substitution.'
 ---
 
@@ -7,18 +7,12 @@ read_if: 'Changing SanitizeConfig, SeedFromHost, ManagedConfigFindings, credenti
 
 ## Status and scope
 
-This is the **target contract for #849**, not a description of a completed implementation. The current
-heuristic sanitizer, text substitution, and independently applied findings do not satisfy it. The
-[decision](https://github.com/inoio/agents-sandbox/issues/849#issuecomment-7224012185) selects the original
-structural proposal A; the [adversarial review](https://github.com/inoio/agents-sandbox/issues/849#issuecomment-7230222580)
-adds transfer-wide identity and dependency requirements.
-
 The contract covers the first-run host seed and the after-run managed-config write-back, including
 `config learn`. Both use the same authorization and transformation boundary. A candidate is one complete
 agent config file; files the harness itself merges are one transfer unit, and a refused member refuses the
 unit. A provider or model one copied member declares resolves in another member's references; a provider declared
 in two members refuses the unit. Rejection of a candidate does not prevent independent, valid candidates from being considered.
-The target remains full transfer of supported semantic configuration, with authorized credential
+The transfer covers the full supported semantic configuration, with authorized credential
 transformations and non-semantic comment removal. There is no silent provider-only projection.
 
 Learn mode is default-off (`experimental.learn-mode` / `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE`, the #947
@@ -51,22 +45,21 @@ an absent or ambiguous trusted comparison is sensitive. Use existing scope/merge
 the proposed managed effect, and write only the per-slug delta so a project- or generic-layer value is
 never moved into user scope. Never remove omitted fields from that proposal merely to obtain approval.
 
-**Deferred to a follow-up issue (not part of #849's closure).** The per-candidate confirmation below is the
-agreed target, tracked separately. Until it lands, `Save all` keeps accept-all semantics for changes inside the
-authorized policy. Two limits apply now: a new provider entry or key (a literal or a reference) needs the
+**Not built: the per-candidate confirmation below.** `Save all` keeps accept-all semantics for changes inside the
+authorized policy. Two limits apply: a new provider entry or key (a literal or a reference) needs the
 individual consent in the opencode2 policy, keyless entries included, because a model or provider change can
 redirect data to a provider the user never configured; and the policy's write-back integrity group stays fixed
 against the launcher-provisioned merged effect. The integrity/persistence threat of an agent-widened setting
-inside the authorized policy remains a **known residual**, not something #849 claims to close. #849's core still applies: structural authorization refuses unsupported content (an
+inside the authorized policy is a **known residual**. Structural authorization still refuses unsupported content (an
 arbitrary new MCP command or prompt is refused, not confirmed), and no credential crosses.
 
-One write-back confirmation per candidate summarizes these changes using fixed paths, policy-authorized
+The intended write-back confirmation, one per candidate, summarizes these changes using fixed paths, policy-authorized
 non-secret literals, and indexed/redacted dynamic segments; it covers the per-slug effect on other clones.
 An existing per-finding review satisfies that confirmation. Under `Save all`, a sensitive candidate still
 asks once, with skip as the default. Unchanged ordinary settings do not cause per-leaf prompts. If a safe
-comparison cannot be shown, state that rather than rendering raw contents. This is a target exception to
-the current accept-all behavior; diagnostics and choice descriptions must advertise it, and the change is
-a breaking default-behavior change to be called out in the changelog and release notes.
+comparison cannot be shown, state that rather than rendering raw contents. It is an exception to the
+accept-all behavior; diagnostics and choice descriptions must advertise it, and the change is a breaking
+default-behavior change to be called out in the changelog and release notes.
 
 Confirmation occurs only after structural authorization and never overrides a refusal or a missing secret
 dependency. A new arbitrary MCP command or prompt is not authorized by accepting a confirmation. Host seed
@@ -240,11 +233,22 @@ in this contract still applies to what it authorizes.
   of strings) authorizes nothing in its scope and is reported by key, never by value; saving an accepted
   offer into such a file is refused and leaves it unchanged. A key left empty (YAML null) reads as absent.
 - **Shape rules first.** A recognizable credential is refused even under a user-authorized path: a
-  secret-shaped key, a credential header, URL userinfo or a query secret, a `NAME=value` env or `-e`
-  argument, a credential flag, a vendor-prefixed token (`sk-`/`sk_live_`, `ghp_`/`github_pat_`, `xox?-`,
-  `AKIA`/`ASIA`, `glpat-`, `AIza`, `xai-`, `hf_`, `gsk_`, `npm_`, `pypi-`), a JWT, or a PEM private key.
+  secret-shaped key, a credential header, URL userinfo or a query secret, `user:pass@host` without a scheme
+  (the host a dotted domain with a letters-only TLD, an IPv4 address, or `localhost`, each with an optional
+  port, or a single label with a port; a bare single label and an IPv6 host are not matched, so a digest or
+  a package version reads as no host), a `NAME=value` env or `-e` argument, a credential flag, a literal
+  `user:pass` to curl's `-u`/`--user`/`-U`/`--proxy-user` (curl named in the same command string or
+  argument list: a separate `command: curl` field is not read with its `args`), a vendor-prefixed token
+  (`sk-`/`sk_live_`, `ghp_`/`github_pat_`, `xox?-`, `AKIA`/`ASIA`, `glpat-`, `AIza`, `xai-`, `hf_`, `gsk_`,
+  `npm_`, `pypi-`), a JWT, or a PEM private key.
   The user can therefore authorize only a value that already defeated every shape rule; the residual class
-  is opaque, shape-free secrets. This mitigation bounds the regression to strictly less than the pre-#820
+  is opaque, shape-free secrets. The curl rule reads a command as a POSIX shell reads an ordinary script
+  (quotes, escapes, continuations, `$(…)` and backticks, comments, redirections, `sh -c "…"`), following commands nested
+  up to four levels deep. It catches a credential written plainly, not shell written to hide one: a value
+  split by a redirection, computed (`$(echo … | base64 -d)`), or nested
+  deeper is out of scope, since no text rule follows every expansion. A password counts as a reference only when it is one whole expansion or placeholder with no
+  literal operand (`${PASS:-s3cret}` is refused) and nothing glued to it by a quote or escape
+  (`$KEY"x"`, `$KEY""x`, `$KEY\x` are refused). This mitigation bounds the regression to strictly less than the pre-#820
   behavior.
 - **Structural proofs are not global.** A reference/placeholder, a filesystem path, a typed scalar, an empty
   string, a boolean, or null clears nothing on its own; a leaf is accepted only where a reviewed policy or a
@@ -399,10 +403,10 @@ entry and credential form before the strict path replaces the heuristic, or its 
 is an explicit, documented release decision reported per run ("automatic transfer is not supported for
 <harness> yet"). Once the strict path ships, the heuristic remains the path for no harness.
 
-**Scope split.** #849 ships the strict boundary with policies for the initial evidence harness, the
-no-weaker-fallback rule, and the per-run report for every other harness. That loss of automatic transfer
+**Scope.** The strict boundary has policies for the initial evidence harness only, with the
+no-weaker-fallback rule and a per-run report for every other harness. That loss of automatic transfer
 for the remaining harnesses is a breaking default-behavior change called out in the changelog and release
-notes. Adding policies for further harnesses is follow-up work, one harness at a time. Until a harness has
+notes. Policies for further harnesses are added one harness at a time. Until a harness has
 policies, a user can still transfer a specific path by authorizing it themselves
 (see [User-authorized paths](#user-authorized-paths)) — a user-owned escape hatch, not automatic support.
 
@@ -413,9 +417,7 @@ arbitrary resource patterns or dynamic keys. Endpoint-path and identifier domain
 rules before they can be enabled; until then those candidates are refused.
 
 The old accepted set is retained only where explicit policies justify it. Compatibility evidence
-separates unit fixtures, documentation examples, and host-validated complete setups. The private 40/3
-measurements from #897 are not reproducible from the published summary alone. Necessary refusals are
-documented. A meaningful supported whole config must work through seed, apply, provisioning, a provider
+separates unit fixtures, documentation examples, and host-validated complete setups. Necessary refusals are documented. A meaningful supported whole config must work through seed, apply, provisioning, a provider
 request, and subsequent starts; passing leaf tests alone is not feature acceptance.
 
 ## Keeping support current and retrying an import
@@ -440,43 +442,47 @@ must not repeatedly nag or silently retry writes; keep retry explicit and preser
 Determine the minimal existing or additional retry surface before feature enablement rather than
 recommending `config learn` as a host-import command when it only replays sandbox analysis.
 
-**Deferred to a follow-up issue, with an ordering constraint.** Today a first-run choice records the
-decision even when the seed refuses a file, so an unchanged host config stays suppressed. The full retry
-path is follow-up work, but it **must land before or with the first follow-up that adds support for another
-harness or widens a policy**: otherwise users refused under #849 can never reach the import that a later
-release would accept. Until then, #849's refusal message must not imply that a later update will import
-the file automatically. The user-authorized tier's interactive surface (see
-[User-authorized paths](#user-authorized-paths)) ships with #849 and offers the retry at the point of
-refusal, when the user authorizes the refused path and the file is re-walked; re-offering an already
-recorded refusal later remains follow-up.
+**Not built: the full retry path.** A first-run choice records the decision even when the seed refuses a file,
+so an unchanged host config stays suppressed. The retry path **must land before or with the first change that adds
+support for another harness or widens a policy**: otherwise a refused user can never reach the import that a later
+release would accept. Until then the refusal message must not imply that a later update imports the file
+automatically. The user-authorized tier's interactive surface (see [User-authorized paths](#user-authorized-paths))
+offers the retry at the point of refusal, when the user authorizes the refused path and the file is re-walked;
+re-offering an already recorded refusal later is not built.
 
-## Relationship to #849's acceptance criteria
+## Parsers and policy maintenance
 
-#849 states five acceptance criteria. This target meets or amends them as follows, so closure is auditable
-rather than asserted:
+**JSON family:** `github.com/tailscale/hujson` strips comments and trailing commas (`Standardize` blank-fills them, so
+offsets stay those of the input), then stdlib `encoding/json/jsontext` reads the standardized bytes as tokens, refuses
+duplicate member names including escaped spellings, and yields offsets and JSON Pointers. The ordered tree is built from
+those tokens, with names and strings decoded once: hujson only strips comments, so there is one interpretation of the
+document. A `//` comment ending the file without a newline is a hujson error; the transfer appends a newline first.
+Output is serialized from the checked tree, without comments. A hand-written comment lexer (a second grammar) and
+strict JSON (it refuses every commented `opencode.jsonc`) were rejected.
 
-- **AC1 (table-driven matrix test in `internal/sandbox/readback`).** Met by Task 7; the matrix asserts the
-  fail-closed outcome per cell and marks unsupported cells explicitly. Where the strict walker replaces the
-  old deciders, the matrix targets the new boundary rather than the removed heuristics.
-- **AC2 (no unprovable string leaf in output).** Met as a bounded supported-schema claim, not proof about
-  arbitrary strings; the honest limitation for a literal that equals an allowed value is stated above.
-- **AC3 (the listed bypass spellings red before, green after).** Met by Task 1 and Task 7 regressions.
-- **AC4 (keep the whole previously accepted set green).** **Amended.** The decision supersedes it: the old
-  accepted set is retained only where explicit policies justify it, and necessary refusals are documented.
-  This criterion is not silently dropped; the compatibility assessment records what is retained and lost.
-- **AC5 (over-refusals fixed or removed; spec and `changelog.d/832.fixed.md` describe the code).** Met in
-  Task 8 by reconciling `findings-and-apply.md` and the spec with the implemented behavior.
+**YAML:** `go.yaml.in/yaml/v4`'s `Node` API keeps order, positions, anchors, and aliases but reports no duplicate keys
+and ignores a second document, so the walker refuses duplicate keys (compared on the decoded string), anchors and
+aliases, tags, and any document after the first. A mapping key must be a scalar resolving to `!!str`.
 
-The write-back integrity confirmation, the rejected-import retry, and policies for harnesses beyond the
-initial evidence harness are **deferred to linked follow-up issues by decision**; #849 closes on its core
-(AC1–AC3, amended AC4, AC5, both entry points, refusal preserving existing state). The per-run report for
-unsupported harnesses and the no-weaker-fallback rule stay in #849, since without them the strict switch
-would silently drop transfer.
+**Maintenance** for a harness version bump or a catalogue refresh (`internal/modelsdev` holds only provider ids, model
+ids, families, and each provider's `api` host and `npm` value, with the fetch time and source digest; nothing fetches it
+at run time):
+
+1. Read the upstream changelog for new, changed, or removed config fields and validation.
+2. Re-run the policy tests' probe cases against the new binary in a network-less container with a fresh home per case
+   (`opencode debug config`, `debug agents`) and compare the grammar, per-field drop, and action-set results.
+3. Update the reviewed version only after 1–2; a new field or action stays refused until a row is reviewed, and a
+   schema or catalogue update alone authorizes no new path.
+4. hujson is untagged, so `go get -u ./...` can move it to a newer pseudo-version: re-run the grammar cases before a bump.
+5. A refresh that adds a provider without an API URL fails `TestEveryHostlessProviderIsClassified` until
+   `internal/modelsdev/default_hosts.go` classifies it: into `sdkDefaultHosts` only after reading the default base URL
+   from its SDK package (record the version), else into `providersWithoutDefaultHost`. A harness bump re-reads the
+   default base URL of every `sdkDefaultHosts` provider from the SDK version the harness bundles.
 
 ## Adjacent surfaces
 
 - Explicit raw host provisioning and user-invoked file copy (`sandbox cp`, when available) are separate
-  trust decisions, not sanitizer fallbacks or evidence of checked config transfer. This issue makes no
+  trust decisions, not sanitizer fallbacks or evidence of checked config transfer. The transfer makes no
   claim to sanitize arbitrary manual copying, mounted workspace files, or instruction/Markdown seeding.
 - Host environment defaults are a separate producer. They authorize no general env-table exception;
   tests isolate them rather than read host identity or locale.

@@ -27,7 +27,7 @@ func narrowNone() network.Policy {
 func egressAllowWrite(t *testing.T, finding Finding) Write {
 	t.Helper()
 	for _, write := range finding.Writes {
-		if sharedNetworkKey(keyOf(write)) == "network.egress-allow" {
+		if SharedNetworkKey(keyOf(write)) == "network.egress-allow" {
 			return write
 		}
 	}
@@ -53,7 +53,7 @@ func TestObservationNetworkDiffNeverWidens(t *testing.T) {
 
 	require.Len(t, findings, 1)
 	require.Equal(t, KindObservation, findings[0].Kind)
-	require.Equal(t, evidenceChannelProxy, findings[0].Evidence.Channel)
+	require.Equal(t, EvidenceChannelProxy, findings[0].Evidence.Channel)
 	require.Equal(t, []string{"api.example"}, findings[0].Evidence.Destinations)
 
 	allow := egressAllowWrite(t, findings[0])
@@ -288,7 +288,7 @@ func loginSession(current network.Policy) SessionFacts {
 func loginNotice(t *testing.T, findings []Finding) Write {
 	t.Helper()
 	for _, finding := range findings {
-		if finding.Evidence.Channel == evidenceChannelReadback && len(finding.Writes) == 1 &&
+		if finding.Evidence.Channel == EvidenceChannelReadback && len(finding.Writes) == 1 &&
 			finding.Writes[0].Action == nil {
 			return finding.Writes[0]
 		}
@@ -379,12 +379,12 @@ func TestEgressEntriesCoverUseTheEgressSuffixSyntax(t *testing.T) {
 		"10.1.2.3":            false,
 		"platform.claude.com": false,
 	} {
-		if got := egressEntriesCover(entries, host); got != want {
-			t.Errorf("egressEntriesCover(%q) = %v, want %v", host, got, want)
+		if got := EgressEntriesCover(entries, host); got != want {
+			t.Errorf("EgressEntriesCover(%q) = %v, want %v", host, got, want)
 		}
 	}
 	for _, wildcard := range wildcardEgressEntries {
-		if !egressEntriesCover([]string{wildcard}, "platform.claude.com") {
+		if !EgressEntriesCover([]string{wildcard}, "platform.claude.com") {
 			t.Errorf("wildcard entry %q covers no host, want every host", wildcard)
 		}
 	}
@@ -847,7 +847,7 @@ func TestObservationSecretUsesChannelAttributionThenConfigEntryHosts(t *testing.
 		"the write scopes substitution to the attributed header name, not the credential's hint")
 	require.True(t, findings[0].Evidence.Succeeded,
 		"a channel attribution is a positive observation")
-	require.Equal(t, evidenceChannelProxy, findings[0].Evidence.Channel,
+	require.Equal(t, EvidenceChannelProxy, findings[0].Evidence.Channel,
 		"attributed hosts come from the observation proxy")
 	require.Contains(t, findings[0].Evidence.Summary, "used at attributed.example")
 
@@ -885,7 +885,7 @@ func TestObservationSecretRejectsCrossHostHeaderPairFlattening(t *testing.T) {
 	require.Equal(t, []string{"authorization"}, findings[0].Writes[0].Secret().HeaderFields,
 		"fallback uses the credential field hint")
 	require.False(t, findings[0].Evidence.Succeeded)
-	require.Equal(t, evidenceChannelReadback, findings[0].Evidence.Channel)
+	require.Equal(t, EvidenceChannelReadback, findings[0].Evidence.Channel)
 }
 
 func TestObservationSecretIgnoresPlaceholderOnlyAttribution(t *testing.T) {
@@ -909,7 +909,7 @@ func TestObservationSecretIgnoresPlaceholderOnlyAttribution(t *testing.T) {
 	require.NotNil(t, secret)
 	require.Equal(t, []string{"configured.example"}, secret.Hosts,
 		"an unsubstituted placeholder does not prove that the real secret reached the observed host")
-	require.Equal(t, evidenceChannelReadback, findings[0].Evidence.Channel)
+	require.Equal(t, EvidenceChannelReadback, findings[0].Evidence.Channel)
 	require.False(t, findings[0].Evidence.Succeeded)
 }
 
@@ -1140,7 +1140,7 @@ func TestObservationSecretWriteShape(t *testing.T) {
 
 	require.Len(t, findings, 1)
 	finding := findings[0]
-	require.Equal(t, evidenceChannelReadback, finding.Evidence.Channel)
+	require.Equal(t, EvidenceChannelReadback, finding.Evidence.Channel)
 	require.Equal(t, []string{"x-api-key"}, finding.Evidence.HeaderFields,
 		"the evidence carries header NAMES only")
 	write := finding.Writes[0]
@@ -1493,7 +1493,7 @@ func TestObservationFindingsStampEvidenceHash(t *testing.T) {
 	require.NotEmpty(t, findings)
 	for _, finding := range findings {
 		require.NotEmpty(t, finding.EvidenceHash)
-		require.Equal(t, finding.Evidence.hash(), finding.EvidenceHash)
+		require.Equal(t, finding.Evidence.Hash(), finding.EvidenceHash)
 	}
 }
 
@@ -1533,7 +1533,7 @@ func TestObservationProjectOwnedKeyIsStillEmitted(t *testing.T) {
 func configWrite(t *testing.T, finding Finding, key string) Write {
 	t.Helper()
 	for _, write := range finding.Writes {
-		if sharedNetworkKey(keyOf(write)) == key {
+		if SharedNetworkKey(keyOf(write)) == key {
 			return write
 		}
 	}
@@ -1681,7 +1681,7 @@ func TestObservationNetworkLockWritesTheAllowListFirst(t *testing.T) {
 	finding, ok := networkFinding(network.Policy{}, destinations, nil, "")
 
 	require.True(t, ok)
-	require.Equal(t, egressAllowKey, keyOf(finding.Writes[0]))
+	require.Equal(t, EgressAllowKey, keyOf(finding.Writes[0]))
 	require.Equal(t, "network.profile", keyOf(finding.Writes[1]))
 }
 
@@ -1695,11 +1695,11 @@ func TestObservationNetworkLockIsDeclinedPerAgent(t *testing.T) {
 	require.True(t, ok)
 
 	require.Contains(t, codex.Evidence.Summary, "codex")
-	require.NotEqual(t, codex.Evidence.hash(), pi.Evidence.hash())
+	require.NotEqual(t, codex.Evidence.Hash(), pi.Evidence.Hash())
 
 	codexInterception := interceptionFinding(network.Policy{}, []string{"api.example"}, "codex")
 	piInterception := interceptionFinding(network.Policy{}, []string{"api.example"}, "pi")
-	require.NotEqual(t, codexInterception.Evidence.hash(), piInterception.Evidence.hash())
+	require.NotEqual(t, codexInterception.Evidence.Hash(), piInterception.Evidence.Hash())
 }
 
 // TestObservationNetworkLockWithoutAnAgentUsesTheSharedKeys: a session with no
@@ -1732,8 +1732,8 @@ func TestObservationNetworkLockWithoutAnAgentUsesTheSharedKeys(t *testing.T) {
 
 func TestShadowingKeys(t *testing.T) {
 	require.Equal(t, []string{"agents.codex.network.profile", "network.profile"},
-		shadowingKeys("agents.codex.network.profile"))
+		ShadowingKeys("agents.codex.network.profile"))
 	require.Equal(t, []string{"network.egress-allow"},
-		shadowingKeys("agents.codex.network.egress-allow"))
-	require.Equal(t, []string{"network.profile"}, shadowingKeys("network.profile"))
+		ShadowingKeys("agents.codex.network.egress-allow"))
+	require.Equal(t, []string{"network.profile"}, ShadowingKeys("network.profile"))
 }

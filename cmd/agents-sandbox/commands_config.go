@@ -22,6 +22,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learnapply"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -647,7 +648,7 @@ func runConfigHarden(cmd *cobra.Command, ui termio.UI) error {
 	}
 
 	//exhaustruct:ignore // SecretValue and SecretPlaceholder are set below; a config-only run accepts no --yes
-	opts := analyser.ApplyOptions{
+	opts := learnapply.ApplyOptions{
 		Paths:             paths,
 		Slug:              slug,
 		CheckoutSlug:      identity.CheckoutSlug,
@@ -658,7 +659,7 @@ func runConfigHarden(cmd *cobra.Command, ui termio.UI) error {
 		SecretValue:       hardenSecretValue(scopes, agentNameForHarden(cmd), ui),
 		SecretPlaceholder: hardenSecretPlaceholder(scopes, ui),
 	}
-	results := analyser.Apply(findings, opts)
+	results := learnapply.Apply(findings, opts)
 	switch {
 	case opts.Mode.Previews():
 		// A dry run previews each finding's proposed change without writing; the
@@ -895,19 +896,19 @@ func agentConfigDirNames(agentName string) []string {
 // were applied, declined, reported, or skipped — and a line for each finding
 // that was not applied, so an interactive run shows what it wrote and why a
 // finding stayed.
-func printHardenSummary(ui termio.UI, results []analyser.ApplyResult) {
+func printHardenSummary(ui termio.UI, results []learnapply.ApplyResult) {
 	var applied, declined, skipped, notApplicable, failed int
 	for _, result := range results {
 		switch result.Outcome {
-		case analyser.OutcomeApplied:
+		case learnapply.OutcomeApplied:
 			applied++
-		case analyser.OutcomeDeclined:
+		case learnapply.OutcomeDeclined:
 			declined++
-		case analyser.OutcomeSkipped:
+		case learnapply.OutcomeSkipped:
 			skipped++
-		case analyser.OutcomeFailed:
+		case learnapply.OutcomeFailed:
 			failed++
-		case analyser.OutcomeNotApplicable:
+		case learnapply.OutcomeNotApplicable:
 			notApplicable++
 		}
 	}
@@ -915,13 +916,13 @@ func printHardenSummary(ui termio.UI, results []analyser.ApplyResult) {
 		len(results), applied, declined, skipped, notApplicable, failed)
 	for _, result := range results {
 		switch result.Outcome {
-		case analyser.OutcomeSkipped:
+		case learnapply.OutcomeSkipped:
 			ui.Infof("config harden: skipped %s: %s", findingNoun(result.Finding), result.Note)
-		case analyser.OutcomeNotApplicable:
+		case learnapply.OutcomeNotApplicable:
 			ui.Infof("config harden: reported %s: %s", findingNoun(result.Finding), result.Note)
-		case analyser.OutcomeFailed:
+		case learnapply.OutcomeFailed:
 			ui.Warnf("config harden: %s failed: %s", findingNoun(result.Finding), result.Err)
-		case analyser.OutcomeApplied, analyser.OutcomeDeclined:
+		case learnapply.OutcomeApplied, learnapply.OutcomeDeclined:
 		}
 	}
 }
@@ -929,7 +930,7 @@ func printHardenSummary(ui termio.UI, results []analyser.ApplyResult) {
 // printHardenPreview renders each finding's proposed change under --dry-run: its
 // evidence summary and every write's Text, which carries no secret value. The
 // applier writes nothing and asks nothing, so this is what a preview shows.
-func printHardenPreview(ui termio.UI, results []analyser.ApplyResult) {
+func printHardenPreview(ui termio.UI, results []learnapply.ApplyResult) {
 	for _, result := range results {
 		ui.Outf("config harden: would change %s", findingNoun(result.Finding))
 		for _, write := range result.Finding.Writes {

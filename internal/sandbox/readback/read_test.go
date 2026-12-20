@@ -955,9 +955,9 @@ func TestReadLoginCredentialHasNoEnvVar(t *testing.T) {
 // when its entry names none: the provider id uppercased, non-alphanumerics
 // folded to '_', with an _API_KEY suffix.
 func TestDerivedEnvVarName(t *testing.T) {
-	require.Equal(t, "MOONSHOT_API_KEY", derivedEnvVarName("moonshot"))
-	require.Equal(t, "KIMI_API_KEY", derivedEnvVarName("kimi"))
-	require.Equal(t, "OH_MY_PI_API_KEY", derivedEnvVarName("oh-my-pi"))
+	require.Equal(t, "MOONSHOT_API_KEY", DerivedEnvVarName("moonshot"))
+	require.Equal(t, "KIMI_API_KEY", DerivedEnvVarName("kimi"))
+	require.Equal(t, "OH_MY_PI_API_KEY", DerivedEnvVarName("oh-my-pi"))
 }
 
 // TestReadClassifiesInlineConfigSecret: a credential key inline in a provider
@@ -1113,31 +1113,6 @@ func TestReadInlineSecretKeepsALiteralValue(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, rb.Static, 1, "%q is a literal secret", value)
 		require.Equal(t, value, rb.Static[0].Value)
-	}
-}
-
-// TestIsReferenceValue pins the reference forms the read-back refuses.
-func TestIsReferenceValue(t *testing.T) {
-	for _, value := range []string{
-		"${MOONSHOT_API_KEY}",
-		"  ${VAR}  ",
-		"!op read op://vault/openai/key",
-		"COPILOT_GITHUB_TOKEN",
-		"ABCD",
-	} {
-		require.True(t, isReferenceValue(value), "%q is a reference", value)
-	}
-	for _, value := range []string{
-		"sk-abcd1234",
-		"abc.def/xyz=",
-		"sk",
-		"1234",
-		"aB12",
-		"ABC",     // one character short of a bare identifier
-		"ABC.DEF", // uppercase but carries a non-identifier character
-		"ABC-123", // uppercase but carries a separator
-	} {
-		require.False(t, isReferenceValue(value), "%q is a literal", value)
 	}
 }
 

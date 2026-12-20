@@ -129,8 +129,11 @@ print_snapshot() {
     def prompt_findings($prompt):
       reduce ($prompt | split("\n")[]) as $line (
         {in_findings: false, current: null, findings: []};
-        if ($line | test("^[A-Za-z][^:]* findings:\\s*$"; "i")) then
+        if ($line | test("^[A-Za-z][^:]* (findings|comments):\\s*$"; "i")) then
           .in_findings = true
+        elif (.in_findings and ($line | test("^Review comments at "; "i"))) then
+          .findings = (if .current != null then .findings + [.current] else .findings end)
+          | .current = null
         elif (.in_findings and ($line | section_heading)) then
           .in_findings = false
           | (if .current != null then .findings += [.current] | .current = null else . end)

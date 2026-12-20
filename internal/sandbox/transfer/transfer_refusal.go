@@ -1,0 +1,136 @@
+package transfer
+
+import (
+	"slices"
+	"strings"
+)
+
+// FileRefusal refuses a whole file for reason: it names no location and no
+// offset.
+func FileRefusal(reason TransferReason) TransferRefusal {
+	return TransferRefusal{Reason: reason, Location: nil, Offset: -1}
+}
+
+// refusalRank orders the reasons: a lower rank renders first. Reasons of one
+// tier share a rank.
+var refusalRank = map[TransferReason]int{
+	ReasonHarnessUnsupported:     0,
+	ReasonUnsupportedFormat:      0,
+	ReasonInvalidSyntax:          1,
+	ReasonLimitExceeded:          1,
+	ReasonAmbiguousDocument:      1,
+	ReasonExcludedPath:           2,
+	ReasonCredentialUnclassified: 2,
+	ReasonUnauthorizedReference:  2,
+	ReasonCredentialConflict:     2,
+	ReasonDependencyMissing:      2,
+	ReasonWriteBackChanged:       3,
+	ReasonBaselineMissing:        3,
+	ReasonValueOutsideDomain:     4,
+	ReasonUnsupportedPath:        5,
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="the highest rank orders last at any larger value"
+	ReasonUnsupportedFile: 6,
+}
+
+// reasonMeanings is the one-line meaning a generic refusal text states.
+//
+//nolint:gosec // G101: refusal texts, not credentials
+var reasonMeanings = map[TransferReason]string{
+	ReasonUnsupportedFormat:  "its format has no strict parser",
+	ReasonInvalidSyntax:      "it does not parse as strict JSON or YAML",
+	ReasonAmbiguousDocument:  "it is ambiguous (a duplicate key, both spellings of one setting, or a YAML anchor, alias, or tag)",
+	ReasonUnsupportedFile:    "it is outside the files the transfer copies",
+	ReasonValueOutsideDomain: "a value is outside what the transfer policy admits",
+	ReasonCredentialConflict: "its credential conflicts with another secret, or with the host scope its " +
+		"declared secret allows",
+	ReasonDependencyMissing:      "it references a secret that is not declared",
+	ReasonWriteBackChanged:       "the session changed a setting the write-back holds fixed",
+	ReasonLimitExceeded:          "it exceeds the size, depth, or node bound",
+	ReasonUnsupportedPath:        "it holds settings outside the reviewed transfer policy",
+	ReasonExcludedPath:           "it holds a credential",
+	ReasonUnauthorizedReference:  "it uses a reference the transfer policy does not authorize",
+	ReasonHarnessUnsupported:     "automatic config transfer is not available for this agent",
+	ReasonCredentialUnclassified: "it holds a credential the transfer cannot turn into a secret reference",
+	ReasonBaselineMissing:        "the launch baseline was not recorded",
+}
+
+// Highest returns the refusal whose reason ranks highest, the first of its
+// rank in document order.
+func Highest(refusals []TransferRefusal) (TransferRefusal, bool) {
+	if len(refusals) == 0 {
+		return TransferRefusal{}, false
+	}
+	return slices.MinFunc(refusals, func(a, b TransferRefusal) int {
+		return refusalRank[a.Reason] - refusalRank[b.Reason]
+	}), true
+}
+
+// Render states why file was not transferred, from its highest refusal. It
+// receives only the file name, the harness, the direction, and the rendered
+// locations: never content, a raw key, or a value.
+func Render(file, agentName string, direction Direction, refusals []TransferRefusal) string {
+	refusal, ok := Highest(refusals)
+	if !ok {
+		return ""
+	}
+	if direction == TransferWriteBack {
+		return renderWriteBack(file, refusal)
+	}
+	at := locationClause(refusal.Location)
+	unchanged := " Your host file is unchanged."
+	switch refusal.Reason {
+	case ReasonHarnessUnsupported:
+		return "Did not copy `" + file + "`: automatic config transfer is not available for " + agentName + "."
+	case ReasonUnsupportedPath:
+		first := ""
+		if len(refusal.Location) > 0 {
+			first = " (first: `" + strings.Join(refusal.Location, ".") + "`)"
+		}
+		return "Did not copy `" + file + "` into this repo's agent config: it holds settings outside the " +
+			"reviewed transfer policy" + first + "." + unchanged + " Copy the settings you need into your user " +
+			"config's `" + agentName + "/` directory, or allow the paths with `learn.safe-key-patterns`."
+	case ReasonExcludedPath, ReasonCredentialUnclassified:
+		return "Did not copy `" + file + "`: it holds a credential" + at + ". Credentials reach the VM only as " +
+			"secrets (`env.secret.yaml`), and no path pattern can admit it." + unchanged
+	case ReasonUnsupportedFormat, ReasonInvalidSyntax, ReasonAmbiguousDocument, ReasonUnsupportedFile,
+		ReasonValueOutsideDomain, ReasonCredentialConflict, ReasonDependencyMissing, ReasonWriteBackChanged,
+		ReasonBaselineMissing, ReasonLimitExceeded:
+	case ReasonUnauthorizedReference:
+		return "Did not copy `" + file + "`: it uses a reference (`{env:…}`, `{file:…}`, or `${…}`)" + at +
+			" that the transfer policy does not authorize. Remove it, or move the value into a secret " +
+			"(`env.secret.yaml`)." + unchanged
+	}
+	return "Did not copy `" + file + "`: " + reasonMeanings[refusal.Reason] + at + "." + unchanged
+}
+
+// renderWriteBack states why the managed file was not updated. It never
+// suggests a path pattern: the tier is a seed-time offer.
+func renderWriteBack(file string, refusal TransferRefusal) string {
+	return "Did not update the managed `" + file + "`: " + reasonMeanings[refusal.Reason] + locationClause(
+		refusal.Location,
+	) +
+		". It stays as it was."
+}
+
+// RenderBaseline states a baseline condition once per harness. It carries no
+// file and no location: the baseline is session-level.
+func RenderBaseline(agentName string, reason TransferReason) string {
+	switch reason {
+	case ReasonBaselineMissing:
+		return "Did not update " + agentName + "'s managed config: the launch baseline was not recorded, so no " +
+			"new managed version is installed. Start " + agentName + " again with learn mode to record one."
+	case ReasonHarnessUnsupported, ReasonUnsupportedFormat, ReasonInvalidSyntax, ReasonAmbiguousDocument,
+		ReasonUnsupportedFile, ReasonUnsupportedPath, ReasonExcludedPath, ReasonValueOutsideDomain,
+		ReasonCredentialUnclassified, ReasonCredentialConflict, ReasonDependencyMissing,
+		ReasonUnauthorizedReference, ReasonWriteBackChanged, ReasonLimitExceeded:
+	}
+	return ""
+}
+
+// locationClause renders " (at `a.<key 1>`)", or nothing for no location.
+func locationClause(location []string) string {
+	if len(location) == 0 {
+		return ""
+	}
+	return " (at `" + strings.Join(location, ".") + "`)"
+}

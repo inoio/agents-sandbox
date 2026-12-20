@@ -339,10 +339,10 @@ func (f ConfigFacts) wildcardEgressFinding(policy network.Policy) (Finding, bool
 		Channel:      evidenceChannelConfig,
 	}
 	write := Write{
-		Scope: f.ownerScope(egressAllowKey),
+		Scope: f.ownerScope(EgressAllowKey),
 		Text:  "This drops the wildcard entry and keeps the remaining allow entries.",
 		//exhaustruct:ignore // a setting never removes and adds no allow-list entries
-		Action: &ConfigKeyWrite{Key: egressAllowKey, Value: remaining},
+		Action: &ConfigKeyWrite{Key: EgressAllowKey, Value: remaining},
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ConfigFindings
 	return Finding{Evidence: evidence, Writes: []Write{write}, Kind: KindConfig}, true
