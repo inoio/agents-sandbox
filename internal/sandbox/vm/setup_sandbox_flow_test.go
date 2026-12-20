@@ -1630,7 +1630,12 @@ func TestSetUpSandboxSkipsLiveFollowUpWhenPendingOwnershipLost(t *testing.T) {
 			t.Errorf("warnings = %v, want the missing ownership check warning", ui.WarnCalls)
 		}
 	})
+}
 
+// TestSetUpSandboxRechecksPendingOwnershipDuringSetup pins that a launch that
+// starts owning a pending record still skips disruptive follow-up steps when a
+// later launch replaces the record while setup is running.
+func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 	t.Run("env in-place restart lost before restart", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		daemonCalls := &[]msbtest.MockDetachedCall{}

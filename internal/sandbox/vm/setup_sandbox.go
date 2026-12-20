@@ -444,6 +444,15 @@ func provisionSandbox(
 	return provisioned
 }
 
+// pendingLiveModifyOwned reports whether a present pending record is still
+// owned by this launch; no pending record has no ownership requirement.
+func pendingLiveModifyOwned(ui termio.Logger, pending LiveModifyPending) bool {
+	if pending.Kind == LiveModifyNone {
+		return true
+	}
+	return pendingLiveModifyStillOwned(ui, pending)
+}
+
 // pendingLiveModifyStillOwned checks whether this launch still owns the
 // persisted pending record before a live follow-up. Missing ownership check
 // configuration, a checker error, or a lost record all fail closed.
@@ -478,10 +487,7 @@ func finishInPlaceRestart(
 	provisioned bool,
 	pending LiveModifyPending,
 ) {
-	if !provisioned {
-		return
-	}
-	if pending.Kind != LiveModifyNone && !pendingLiveModifyStillOwned(ui, pending) {
+	if !provisioned || !pendingLiveModifyOwned(ui, pending) {
 		return
 	}
 	if restartErr := restartDaemons(
@@ -537,9 +543,8 @@ func runBootPipeline(
 		}
 	}
 
-	pendingOwned := true
-	if pending.Kind != LiveModifyNone && !pendingLiveModifyStillOwned(ui, pending) {
-		pendingOwned = false
+	pendingOwned := pendingLiveModifyOwned(ui, pending)
+	if !pendingOwned {
 		restart = false
 	}
 	forceRestart := restart && !boot.Booted() && provisioned
@@ -560,20 +565,38 @@ func runBootPipeline(
 	}
 
 	if bootScoped {
-		if pendingOwned && pending.Kind != LiveModifyNone && !pendingLiveModifyStillOwned(ui, pending) {
-			pendingOwned = false
-		}
-		if pendingOwned {
-			if runHooksInPhase(ctx, sb, cfs.Hooks, homeconfig.HookPhaseReady, ui, interactive) {
-				return "", &ExitError{Code: interruptedExitCode}
-			}
-			if provisioned {
-				completeLiveModifyPending(ui, pending)
-			}
+		if err := runReadyPhaseWhenOwned(
+			ctx, sb, cfs, ui, interactive, provisioned, pending, pendingOwned,
+		); err != nil {
+			return "", err
 		}
 	}
 
 	return ResolveTarget(ctx, a, sb, opts.Worktree, guestCWD, ui)
+}
+
+// runReadyPhaseWhenOwned runs the ready hooks and commits the pending record
+// only while this launch still owns the record.
+func runReadyPhaseWhenOwned(
+	ctx context.Context,
+	sb msb.Sandbox,
+	cfs *reprovision.ConfigFiles,
+	ui termio.UI,
+	interactive bool,
+	provisioned bool,
+	pending LiveModifyPending,
+	pendingOwned bool,
+) error {
+	if !pendingOwned || !pendingLiveModifyOwned(ui, pending) {
+		return nil
+	}
+	if runHooksInPhase(ctx, sb, cfs.Hooks, homeconfig.HookPhaseReady, ui, interactive) {
+		return &ExitError{Code: interruptedExitCode}
+	}
+	if provisioned {
+		completeLiveModifyPending(ui, pending)
+	}
+	return nil
 }
 
 // completeLiveModifyPending runs the pending record's completion callback,
