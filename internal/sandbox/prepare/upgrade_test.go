@@ -2943,3 +2943,71 @@ func TestReconcileStaleBackgroundUpgradeMarkerFailurePaths(t *testing.T) {
 		}
 	})
 }
+
+func TestUpgradeClaimReleaseRemovesOfferedVersionOnce(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "claim-proj", Agent: "opencode2"}
+	if err := seedHomeState(k, state.HomeState{OfferedVersions: []string{"2.0.0"}}); err != nil {
+		t.Fatal(err)
+	}
+	ui := termiotest.NewTestMock(t)
+	claim := newUpgradeClaim(k, "2.0.0")
+	claim.Release(&ui)
+	claim.Release(&ui)
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v, want 2.0.0 released", hs.OfferedVersions)
+	}
+	if len(ui.WarnCalls) != 0 {
+		t.Errorf("WarnCalls = %v, want no warning on a successful release", ui.WarnCalls)
+	}
+}
+
+func TestUpgradeClaimReleaseAfterCommitKeepsOfferedVersion(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "claim-built-proj", Agent: "opencode2"}
+	if err := seedHomeState(k, state.HomeState{OfferedVersions: []string{"2.0.0"}}); err != nil {
+		t.Fatal(err)
+	}
+	claim := newUpgradeClaim(k, "2.0.0")
+	claim.Commit()
+	claim.Release(&termiotest.Mock{})
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v, want committed 2.0.0 kept", hs.OfferedVersions)
+	}
+}
+
+func TestUpgradeClaimNilReceiverIsSafe(t *testing.T) {
+	var claim *upgradeClaim
+	claim.Commit()
+	claim.Release(&termiotest.Mock{})
+}
+
+func TestUpgradeClaimReleaseIsNoopAfterFirstRelease(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "claim-released-proj", Agent: "opencode2"}
+	if err := seedHomeState(k, state.HomeState{OfferedVersions: []string{"2.0.0"}}); err != nil {
+		t.Fatal(err)
+	}
+	ui := termiotest.NewTestMock(t)
+	claim := newUpgradeClaim(k, "2.0.0")
+	claim.Release(&ui)
+	if err := seedHomeState(k, state.HomeState{OfferedVersions: []string{"2.0.0"}}); err != nil {
+		t.Fatal(err)
+	}
+	claim.Release(&ui)
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v, want second Release to be a no-op", hs.OfferedVersions)
+	}
+}

@@ -292,6 +292,34 @@ func releaseOfferedVersion(k state.Key, version string, logger warningLogger) {
 	}
 }
 
+// upgradeClaim owns the offered_versions claim of an accepted upgrade. Commit
+// keeps the claim after a successful build; Release removes it unless the claim
+// was committed or already released.
+type upgradeClaim struct {
+	key       state.Key
+	version   string
+	released  bool
+	committed bool
+}
+
+func newUpgradeClaim(k state.Key, version string) *upgradeClaim {
+	return &upgradeClaim{key: k, version: version, released: false, committed: false}
+}
+
+func (c *upgradeClaim) Commit() {
+	if c != nil {
+		c.committed = true
+	}
+}
+
+func (c *upgradeClaim) Release(logger warningLogger) {
+	if c == nil || c.committed || c.released {
+		return
+	}
+	c.released = true
+	releaseOfferedVersion(c.key, c.version, logger)
+}
+
 // ResolveAgentVersionForBuild applies the one agent-version precedence shared by
 // the standalone build and a run. A user-provided agent is not owned by the
 // tool, so any requested version (an explicit --agent-version pin) is ignored in
