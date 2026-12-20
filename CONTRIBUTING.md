@@ -236,7 +236,9 @@ rather than in the queue; the podman suite is not in the queue either.
   production-code changes; a docs-only or test-only change needs none, and a Dependabot pull request is
   exempt because the bot cannot author one (the check still validates the naming of any fragment it adds). To catch a missing fragment
   before you push, commit it and run `make changelog-presence MODE=branch` (with `BASE=<ref>` when the
-  branch is based on something other than `origin/main`, such as a stacked PR). Only committed files
+  branch is based on something other than `origin/main`, such as a stacked PR). Branch mode also checks
+  the fragment slug against the branch's PR (`PR=<n>` overrides the `gh` lookup) and rejects editing a
+  fragment already on the base. Only committed files
   reach CI, so an untracked fragment passes locally and fails there, and an unresolvable base makes the
   check skip rather than fail — resolve it and rerun. `CHANGELOG.md` is assembled from the fragments at
   release time, so no two pull requests touch it. See `changelog.d/README.md`.
