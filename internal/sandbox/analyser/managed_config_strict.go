@@ -560,6 +560,11 @@ func snippetAfter(perSlugDir, managedName, pattern string) (string, bool) {
 	return "", false
 }
 
+// mergeProvisioned merges the snippets as provisioning does, with the patched
+// per-slug config in place. A seam: the snippets were read once already, so a
+// test substitutes a merge that fails now.
+var mergeProvisioned = configmerge.BuildMergedOverriding
+
 // survivingChanges returns the changes whose value the next provisioning keeps:
 // the snippets of every scope merge in order with the patched per-slug config
 // in place, and a later snippet may set a value above, or replace the object
@@ -568,7 +573,7 @@ func snippetAfter(perSlugDir, managedName, pattern string) (string, bool) {
 func (f ManagedConfigFacts) survivingChanges(
 	layers *snippetLayers, content string, effect *configdecode.TransferDocument, changes [][]string,
 ) ([][]string, bool) {
-	merged, err := configmerge.BuildMergedOverriding(layers.managedName, layers.pattern, layers.dirs, "",
+	merged, err := mergeProvisioned(layers.managedName, layers.pattern, layers.dirs, "",
 		map[string][]byte{layers.perSlugFile: []byte(content)})
 	if err != nil || len(merged.Skipped) > 0 {
 		f.warnf("Did not update the managed config: a config snippet of the agent cannot be read.")

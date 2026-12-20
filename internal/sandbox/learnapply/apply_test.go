@@ -5014,3 +5014,16 @@ func TestPlanManagedLayersRefusesChangedSnippets(t *testing.T) {
 	opts.Agent = "no-such-agent"
 	require.NotNil(t, planManagedLayers(managed, opts), "snippets that cannot be resolved are a change")
 }
+
+func TestPlanManagedConfigWriteRefusesChangedSnippets(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	managed := &analyser.ManagedConfigWrite{Name: "opencode.jsonc", Layers: "stale"} //exhaustruct:ignore // name and layers only
+
+	dir, refused, err := planManagedConfigWrite(analyser.ScopePerSlugUser, managed,
+		ApplyOptions{Paths: cp, Slug: testSlug, Agent: "opencode2"}, applyBatch{})
+
+	require.NoError(t, err)
+	require.Empty(t, dir)
+	require.NotNil(t, refused)
+}

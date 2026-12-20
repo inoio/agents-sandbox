@@ -87,14 +87,6 @@ func ReadManagedBaseline(k state.Key) (transfer.EffectFingerprint, error) {
 	return baseline, err
 }
 
-// ReadManagedBaselineMembers returns the unit members the launcher provisioned
-// for the key's baseline, under the same conditions as ReadManagedBaseline. A
-// baseline recorded without them yields none.
-func ReadManagedBaselineMembers(k state.Key) ([]string, error) {
-	_, members, err := readManagedBaselineSidecar(k)
-	return members, err
-}
-
 func readManagedBaselineSidecar(k state.Key) (transfer.EffectFingerprint, []string, error) {
 	data, err := os.ReadFile(managedBaselinePath(k))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {

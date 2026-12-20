@@ -768,26 +768,26 @@ func TestRunRecordsTheProvisionedMembersWithTheBaseline(t *testing.T) {
 		"/home/dev/unrelated.json":                  []byte(`{}`),
 	}, true, drawGeneration(t, k), opencode2WriteBack(t)))
 
-	members, err := ReadManagedBaselineMembers(k)
+	_, members, err := readManagedBaselineSidecar(k)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"}, members)
 }
 
-func TestReadManagedBaselineMembersOfASidecarWithoutThemIsNone(t *testing.T) {
+func TestManagedBaselineSidecarWithoutMembersHoldsNone(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	require.NoError(t, recordBaseline(k, testBaseline(t, `{}`)))
 
-	members, err := ReadManagedBaselineMembers(k)
+	_, members, err := readManagedBaselineSidecar(k)
 
 	require.NoError(t, err)
 	require.Empty(t, members)
 }
 
-func TestReadManagedBaselineMembersRefusesAMissingBaseline(t *testing.T) {
+func TestManagedBaselineSidecarRefusesAMissingBaselineWithItsMembers(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	_, err := ReadManagedBaselineMembers(state.Key{Slug: "proj", Agent: "opencode2"})
+	_, _, err := readManagedBaselineSidecar(state.Key{Slug: "proj", Agent: "opencode2"})
 
 	require.ErrorIs(t, err, ErrManagedBaselineMissing)
 }

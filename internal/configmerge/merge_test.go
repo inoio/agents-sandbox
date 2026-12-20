@@ -1198,3 +1198,14 @@ func TestBuildMergedOverridingIgnoresAnOverrideOutsideTheDirectories(t *testing.
 		t.Fatalf("merged = %+v, err = %v; want no snippet", merged, err)
 	}
 }
+
+func TestVirtualEntryIsAFileWithoutInfo(t *testing.T) {
+	entry := virtualEntry("opencode.jsonc")
+
+	if entry.Name() != "opencode.jsonc" || entry.IsDir() || entry.Type() != 0 {
+		t.Fatalf("entry = %v %v %v; want a plain unwritten file", entry.Name(), entry.IsDir(), entry.Type())
+	}
+	if _, err := entry.Info(); err == nil {
+		t.Fatal("Info of an unwritten snippet succeeded")
+	}
+}

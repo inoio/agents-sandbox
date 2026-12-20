@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/configmerge"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
@@ -1095,4 +1096,41 @@ func TestMissingMembersNamesTheProvisionedMembersWithoutAFile(t *testing.T) {
 
 	require.Equal(t, []string{"b.json"}, missingMembers([]string{"a.json", "b.json"}, files))
 	require.Empty(t, missingMembers(nil, files))
+}
+
+func substituteProvisionedMerge(t *testing.T, merged configmerge.MergedConfig, err error) {
+	t.Helper()
+	original := mergeProvisioned
+	t.Cleanup(func() { mergeProvisioned = original })
+	mergeProvisioned = func(string, string, []string, string, map[string][]byte) (configmerge.MergedConfig, error) {
+		return merged, err
+	}
+}
+
+func TestStrictWriteBackRefusesWhenTheProvisionedMergeCannotBeRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		merged configmerge.MergedConfig
+		err    error
+	}{
+		"a merge error":      {err: errors.New("merge failed")},
+		"a skipped snippet":  {merged: configmerge.MergedConfig{Skipped: []configmerge.SkippedSnippet{{Path: "x"}}}},
+		"a non-object merge": {merged: configmerge.MergedConfig{Content: []byte(`[]`), HasSnippets: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := strictFacts(t, `{}`, `{"compaction":{"buffer":"2%"}}`)
+			genericSnippet(t, facts, "opencode.jsonc", `{"compaction":{"auto":true}}`)
+			substituteProvisionedMerge(t, tc.merged, tc.err)
+
+			require.Empty(t, managedConfigFindings(t, facts))
+			require.Contains(t, ui.WarnCalls[len(ui.WarnCalls)-1], "a config snippet of the agent cannot be read")
+		})
+	}
+}
+
+func TestSameTransferValueNeedsBothValues(t *testing.T) {
+	value := newTransferObject()
+
+	require.True(t, sameTransferValue(value, newTransferObject()))
+	require.False(t, sameTransferValue(value, nil))
+	require.False(t, sameTransferValue(nil, value))
 }
