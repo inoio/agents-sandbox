@@ -217,6 +217,9 @@
 - `plans/2026-12-20-live-modify-cleanup.md`
   - Description: Follow-up cleanup after #1280: delete the landed live-modify plans, deduplicate the live-modify flow-test fixtures, and fold the mechanical helpers in `vm/live_modify.go`.
   - Read If: Cleaning up live env/mount modification after #1280 merges; reducing `live_modify_flow_test.go` or `prepare_sandbox_flow_test.go` boilerplate; simplifying `liveFailure`, `deferLiveModify`, `modifyEnv`, or `modifyAndVerifyMounts`.
+- `plans/2026-12-20-live-modify-cleanup-plan.md`
+  - Description: Task-by-task implementation plan for the post-#1280 live-modify cleanup: plan deletion, flow-test fixture extraction, and `vm/live_modify.go` helper folding.
+  - Read If: Executing the post-#1280 live-modify cleanup task-by-task; extracting `liveFlowFixture` or `prepareLiveFixture`; sharing keep-existing or Modify conflict helpers in `vm/live_modify.go`.
 
 ### `research/` - Findings on external tools and services
 

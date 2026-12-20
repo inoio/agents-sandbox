@@ -64,7 +64,8 @@ Delete:
 Remove their entries from `.operator-shared/catalog.md`. Confirm no spec links
 to them (`make check-docs` / `make brain-check`): the durable clauses must
 already be in the owning specs, never moved into a new plan or left dangling.
-Do not add another planning document for this cleanup.
+Keep only this cleanup spec and its implementation plan; do not add separate
+planning documents per task.
 
 ### 2. Deduplicate live-modify flow tests
 
