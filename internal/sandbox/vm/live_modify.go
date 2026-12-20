@@ -458,19 +458,11 @@ func deferLiveModify(
 	name string,
 	cause error,
 ) (liveModifyResult, error) {
-	creation.UI.Warnf(
+	return keepExistingVMAfterLiveModify(ctx, creation, name, fmt.Sprintf(
 		"live %s update deferred: %v; keeping the current VM and deferring the change",
 		creation.LiveModify.label(),
 		cause,
-	)
-	if creation.OnLiveModifyDeferred != nil {
-		creation.OnLiveModifyDeferred()
-	}
-	sb, boot, err := resolveExistingVM(ctx, creation.Existing, creation.Options, name, creation.UI, nil)
-	if err != nil {
-		return liveModifyResult{}, err
-	}
-	return liveModifyResult{outcome: liveModifyDeferred, sb: sb, boot: boot}, nil
+	))
 }
 
 // liveFailure handles a failed live modification: when fallback is allowed it
@@ -486,12 +478,22 @@ func liveFailure(
 	if creation.FallbackRecreate {
 		return liveModifyResult{outcome: liveModifyFallback, failure: cause}, nil
 	}
-	kindLabel := creation.LiveModify.label()
-	creation.UI.Warnf(
+	return keepExistingVMAfterLiveModify(ctx, creation, name, fmt.Sprintf(
 		"live %s update failed: %v; keeping the current VM and deferring the change",
-		kindLabel,
+		creation.LiveModify.label(),
 		cause,
-	)
+	))
+}
+
+// keepExistingVMAfterLiveModify warns about a live change that did not apply,
+// notifies the caller, and resolves the current VM to connect or start.
+func keepExistingVMAfterLiveModify(
+	ctx context.Context,
+	creation ProjectVMCreation,
+	name string,
+	warning string,
+) (liveModifyResult, error) {
+	creation.UI.Warnf("%s", warning)
 	if creation.OnLiveModifyDeferred != nil {
 		creation.OnLiveModifyDeferred()
 	}
