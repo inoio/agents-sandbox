@@ -3,11 +3,14 @@
 # request-coderabbit-review.sh - use a free CodeRabbit allowance for one head.
 #
 # Usage:
-#   request-coderabbit-review.sh [--dry-run]
+#   request-coderabbit-review.sh [--once] [--dry-run]
 #
-# Runs one stateless pass, intended for cron or a systemd timer. It asks
-# scripts/coderabbit-allowance.sh whether this account's hourly CodeRabbit
-# allowance is free, then selects at most one open pull request that lacks a
+# Runs one pass over the open pull requests. It asks scripts/coderabbit-allowance.sh
+# whether this account's hourly CodeRabbit allowance is free; when it is spent,
+# the default mode idles until the reported reset time (re-checking the allowance
+# after sleeping) and then runs its pass. --once returns immediately with a
+# nothing line when the allowance is spent, which is the mode for cron or a
+# systemd timer. It then selects at most one open pull request that lacks a
 # CodeRabbit review at its exact head commit and triggers it:
 #
 #   - an unlabelled pull request gets the `review-ready` label, so the label
@@ -25,8 +28,9 @@
 #
 # Selection prefers labelled candidates, then the oldest head commit, then the
 # lowest PR number. The head is re-read before writing; a push in between prints
-# a nothing line and exits 0. --dry-run prints the chosen action without
-# writing. REQUEST_CODERABBIT_REVIEW_ALLOWANCE overrides the allowance script.
+# a nothing line and exits 0. --dry-run prints the chosen action without writing
+# and does not wait out a spent allowance. REQUEST_CODERABBIT_REVIEW_ALLOWANCE
+# overrides the allowance script.
 #
 # Exit status: 0 when a trigger was written, dry-run printed, or nothing was
 # needed; 1 on a read/write/allowance failure; 2 on a usage error.
@@ -39,6 +43,7 @@ classify_script="$script_dir/../ci/classify-changes.sh"
 settle_seconds="${REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS:-900}"
 inflight_seconds=3600
 dry_run=false
+wait_for_allowance=true
 
 usage() {
   sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
@@ -66,6 +71,7 @@ fi
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) dry_run=true ;;
+    --once) wait_for_allowance=false ;;
     *) usage_error "unexpected argument: $1" ;;
   esac
   shift
@@ -82,20 +88,35 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/request-coderabbit-review.XXXXXX")" ||
 # shellcheck disable=SC2064 # the path is already concrete; expanding it now is the point
 trap "rm -rf '$tmp'" EXIT
 
-allowance_status=0
-allowance_output="$("$allowance_script" 2>"$tmp/allowance.err")" || allowance_status=$?
-case "$allowance_status" in
-  0) ;;
-  3)
-    printf 'request-coderabbit-review: nothing - %s\n' "$(printf '%s\n' "$allowance_output" | sed -n '1p')"
-    exit 0
-    ;;
-  *)
+while :; do
+  allowance_status=0
+  allowance_output="$("$allowance_script" 2>"$tmp/allowance.err")" || allowance_status=$?
+  if [[ "$allowance_status" -eq 0 ]]; then
+    break
+  fi
+  if [[ "$allowance_status" -ne 3 ]]; then
     reason="$(first_line "$tmp/allowance.err")"
     [[ -n "$reason" ]] || reason="coderabbit allowance check failed (exit $allowance_status)"
     fail "$reason"
-    ;;
-esac
+  fi
+  spent_line="$(printf '%s\n' "$allowance_output" | sed -n '1p')"
+  if [[ "$wait_for_allowance" != true || "$dry_run" == true ]]; then
+    printf 'request-coderabbit-review: nothing - %s\n' "$spent_line"
+    exit 0
+  fi
+  until_text="$(printf '%s\n' "$spent_line" | sed -n 's/.*spent until \([^ ]*\).*/\1/p')"
+  [[ -n "$until_text" ]] || fail "could not parse the CodeRabbit allowance reset time: $spent_line"
+  if ! until_epoch="$(jq -rn --arg at "$until_text" '$at | fromdateiso8601' 2>"$tmp/jq.err")"; then
+    fail "could not parse the CodeRabbit allowance reset time: $(first_line "$tmp/jq.err")"
+  fi
+  [[ "$until_epoch" =~ ^[0-9]+$ ]] ||
+    fail "the CodeRabbit allowance reset time is not a timestamp: $until_text"
+  now="$(date +%s)"
+  if ((until_epoch > now)); then
+    printf 'request-coderabbit-review: waiting until %s for the CodeRabbit allowance\n' "$until_text"
+    sleep $((until_epoch - now))
+  fi
+done
 
 if ! gh pr list --state open --limit 1000 \
   --json number,isDraft,headRefOid,baseRefName,author,labels,changedFiles \

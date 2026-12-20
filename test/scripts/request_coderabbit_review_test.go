@@ -16,14 +16,46 @@ import (
 func TestRequestCoderabbitReview(t *testing.T) {
 	t.Parallel()
 
-	t.Run("spent allowance is a no-op", func(t *testing.T) {
+	t.Run("spent allowance is a no-op with --once", func(t *testing.T) {
 		t.Parallel()
 		h := newCoderabbitSweepHarness(t)
 		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute)})
 		h.setAllowance(3, "coderabbit-allowance: spent until 2026-12-20T13:00:00Z "+
 			"(https://example.test/pull/1#c) - request Greptile with @greptileai or run a delegated round\n", "")
 
+		result := h.run("--once")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout,
+			"request-coderabbit-review: nothing - coderabbit-allowance: spent until")
+		assertNoWrites(t, h)
+	})
+
+	t.Run("waits for a spent allowance to free by default", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitSweepHarness(t)
+		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute)})
+		h.setAllowanceSequence(
+			"coderabbit-allowance: spent until "+time.Now().UTC().Add(time.Second).Format(time.RFC3339)+
+				" (https://example.test/pull/1#c) - request Greptile with @greptileai or run a delegated round",
+			"coderabbit-allowance: free - request CodeRabbit",
+		)
+
 		result := h.run()
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "request-coderabbit-review: PR #42 - labelled review-ready")
+		assertWrites(t, h, "pr edit 42 --add-label review-ready")
+	})
+
+	t.Run("dry-run does not wait out a spent allowance", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitSweepHarness(t)
+		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute)})
+		h.setAllowance(3, "coderabbit-allowance: spent until 2099-01-01T00:00:00Z "+
+			"(https://example.test/pull/1#c) - request Greptile with @greptileai or run a delegated round\n", "")
+
+		result := h.run("--dry-run")
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout,
@@ -407,6 +439,27 @@ func (h *coderabbitSweepHarness) setAllowance(status int, stdout, stderr string)
 		stdout,
 		stderr,
 		status,
+	)
+	if err := os.WriteFile(h.allowancePath, []byte(script), 0o755); err != nil {
+		h.t.Fatalf("write allowance stub: %v", err)
+	}
+}
+
+// setAllowanceSequence makes the stub answer spent on its first call and free
+// on every later call, so a default-mode wait is exercised without a real clock.
+func (h *coderabbitSweepHarness) setAllowanceSequence(spent, free string) {
+	h.t.Helper()
+	marker := filepath.Join(h.workDir, "allowance-called")
+	script := fmt.Sprintf(
+		"#!/usr/bin/env bash\n"+
+			"if [ ! -f %q ]; then\n"+
+			"  : > %q\n"+
+			"  printf '%%s\\n' %q\n"+
+			"  exit 3\n"+
+			"fi\n"+
+			"printf '%%s\\n' %q\n"+
+			"exit 0\n",
+		marker, marker, spent, free,
 	)
 	if err := os.WriteFile(h.allowancePath, []byte(script), 0o755); err != nil {
 		h.t.Fatalf("write allowance stub: %v", err)
