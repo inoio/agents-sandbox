@@ -1630,6 +1630,168 @@ func TestSetUpSandboxSkipsLiveFollowUpWhenPendingOwnershipLost(t *testing.T) {
 			t.Errorf("warnings = %v, want the missing ownership check warning", ui.WarnCalls)
 		}
 	})
+
+	t.Run("env in-place restart lost before restart", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		daemonCalls := &[]msbtest.MockDetachedCall{}
+		sb := &msbtest.MockSandbox{
+			Name_:             "vm",
+			FSValue_:          msbtest.NewTestFS(nil),
+			ExecDetachedCalls: daemonCalls,
+		}
+		ui := termiotest.NewTestMock(t)
+		completions := 0
+		checks := 0
+		pending := LiveModifyPending{
+			Kind:  LiveModifyEnv,
+			Token: "env-token",
+			StillOwner: func() (bool, error) {
+				checks++
+				return checks == 1, nil
+			},
+			Complete: func() error { completions++; return nil },
+		}
+		if _, err := SetUpSandbox(
+			context.Background(), testVMKey(), sb, opencodeResolved(t),
+			withTestReadiness(options.RunOptions{Agent: "opencode2"}), healthyOpencodeDaemon(t),
+			&reprovision.ConfigFiles{}, &ui, true, VMBootConnected,
+			pending, "", mounts.WorkspaceMountPath, nil,
+		); err != nil {
+			t.Fatalf("SetUpSandbox: %v", err)
+		}
+		if len(*daemonCalls) != 0 {
+			t.Errorf("daemon launches = %d, want no restart after losing pending ownership", len(*daemonCalls))
+		}
+		if slices.ContainsFunc(
+			ui.InfoCalls,
+			func(call string) bool { return strings.Contains(call, "serve restarting") },
+		) {
+			t.Errorf("lost pending record still reported a daemon restart: %v", ui.InfoCalls)
+		}
+		if completions != 0 {
+			t.Errorf("pending completion calls = %d, want none after losing ownership", completions)
+		}
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "no longer owned") {
+			t.Errorf("warnings = %v, want the lost-ownership warning", ui.WarnCalls)
+		}
+	})
+
+	t.Run("mount boot setup loses ownership during startup hook", func(t *testing.T) {
+		seams := healthyOpencodeDaemon(t)
+		seams.HookInteractive = func() bool { return false }
+		configpathstest.WithMockConfigPaths(t)
+		daemonCalls := &[]msbtest.MockDetachedCall{}
+		var events []string
+		sb := &msbtest.MockSandbox{
+			Name_:             "vm",
+			FSValue_:          msbtest.NewTestFS(nil),
+			ExecDetachedCalls: daemonCalls,
+			ShellOut: map[string]msb.ShellResult{
+				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+			},
+			ExecStreamFn: func(_ context.Context, command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+				events = append(events, command)
+				return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+			},
+		}
+		ui := termiotest.NewTestMock(t)
+		cfs := &reprovision.ConfigFiles{Hooks: []homeconfig.HookSpec{
+			{Target: "/home/dev/.startup.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseStartup},
+			{Target: "/home/dev/.ready.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseReady},
+		}}
+		completions := 0
+		checks := 0
+		pending := LiveModifyPending{
+			Kind:  LiveModifyMounts,
+			Token: "mount-token",
+			StillOwner: func() (bool, error) {
+				checks++
+				return checks == 1, nil
+			},
+			Complete: func() error { completions++; return nil },
+		}
+		if _, err := SetUpSandbox(
+			context.Background(), testVMKey(), sb, opencodeResolved(t),
+			withTestReadiness(options.RunOptions{Agent: "opencode2"}), seams,
+			cfs, &ui, true, VMBootConnected,
+			pending, "", mounts.WorkspaceMountPath, nil,
+		); err != nil {
+			t.Fatalf("SetUpSandbox: %v", err)
+		}
+		if want := []string{"/home/dev/.startup.sh"}; !slices.Equal(events, want) {
+			t.Errorf("hook commands = %v, want only %v after losing ownership", events, want)
+		}
+		if len(*daemonCalls) != 0 {
+			t.Errorf("daemon launches = %d, want no forced restart after losing pending ownership", len(*daemonCalls))
+		}
+		if slices.ContainsFunc(
+			ui.InfoCalls,
+			func(call string) bool { return strings.Contains(call, "serve restarting") },
+		) {
+			t.Errorf("lost pending record still reported a daemon restart: %v", ui.InfoCalls)
+		}
+		if completions != 0 {
+			t.Errorf("pending completion calls = %d, want none after losing ownership", completions)
+		}
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "no longer owned") {
+			t.Errorf("warnings = %v, want the lost-ownership warning", ui.WarnCalls)
+		}
+	})
+
+	t.Run("mount boot setup loses ownership before ready hooks", func(t *testing.T) {
+		seams := healthyOpencodeDaemon(t)
+		seams.HookInteractive = func() bool { return false }
+		configpathstest.WithMockConfigPaths(t)
+		daemonCalls := &[]msbtest.MockDetachedCall{}
+		var events []string
+		sb := &msbtest.MockSandbox{
+			Name_:             "vm",
+			FSValue_:          msbtest.NewTestFS(nil),
+			ExecDetachedCalls: daemonCalls,
+			ShellOut: map[string]msb.ShellResult{
+				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+			},
+			ExecStreamFn: func(_ context.Context, command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+				events = append(events, command)
+				return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+			},
+		}
+		ui := termiotest.NewTestMock(t)
+		cfs := &reprovision.ConfigFiles{Hooks: []homeconfig.HookSpec{
+			{Target: "/home/dev/.ready.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseReady},
+		}}
+		completions := 0
+		checks := 0
+		pending := LiveModifyPending{
+			Kind:  LiveModifyMounts,
+			Token: "mount-token",
+			StillOwner: func() (bool, error) {
+				checks++
+				return checks <= 2, nil
+			},
+			Complete: func() error { completions++; return nil },
+		}
+		if _, err := SetUpSandbox(
+			context.Background(), testVMKey(), sb, opencodeResolved(t),
+			withTestReadiness(options.RunOptions{Agent: "opencode2"}), seams,
+			cfs, &ui, true, VMBootConnected,
+			pending, "", mounts.WorkspaceMountPath, nil,
+		); err != nil {
+			t.Fatalf("SetUpSandbox: %v", err)
+		}
+		if len(events) != 0 {
+			t.Errorf("hook commands = %v, want no ready hook after losing ownership", events)
+		}
+		if len(*daemonCalls) != 1 {
+			t.Errorf("daemon launches = %d, want one forced restart before ownership was lost", len(*daemonCalls))
+		}
+		if completions != 0 {
+			t.Errorf("pending completion calls = %d, want none after losing ownership", completions)
+		}
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "no longer owned") {
+			t.Errorf("warnings = %v, want the lost-ownership warning", ui.WarnCalls)
+		}
+	})
 }
 
 // bootEventSandbox records the Docker Shell probes in the shared event stream

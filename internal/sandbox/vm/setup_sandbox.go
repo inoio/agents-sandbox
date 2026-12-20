@@ -481,6 +481,9 @@ func finishInPlaceRestart(
 	if !provisioned {
 		return
 	}
+	if pending.Kind != LiveModifyNone && !pendingLiveModifyStillOwned(ui, pending) {
+		return
+	}
 	if restartErr := restartDaemons(
 		ctx, a, sb, opts.ServeOnly, ui, seams, opts.DaemonReadyTimeout,
 	); restartErr != nil {
@@ -534,6 +537,11 @@ func runBootPipeline(
 		}
 	}
 
+	pendingOwned := true
+	if pending.Kind != LiveModifyNone && !pendingLiveModifyStillOwned(ui, pending) {
+		pendingOwned = false
+		restart = false
+	}
 	forceRestart := restart && !boot.Booted() && provisioned
 	if forceRestart {
 		ui.Infof("%s serve restarting…", a.Profile.Name())
@@ -552,11 +560,16 @@ func runBootPipeline(
 	}
 
 	if bootScoped {
-		if runHooksInPhase(ctx, sb, cfs.Hooks, homeconfig.HookPhaseReady, ui, interactive) {
-			return "", &ExitError{Code: interruptedExitCode}
+		if pendingOwned && pending.Kind != LiveModifyNone && !pendingLiveModifyStillOwned(ui, pending) {
+			pendingOwned = false
 		}
-		if provisioned {
-			completeLiveModifyPending(ui, pending)
+		if pendingOwned {
+			if runHooksInPhase(ctx, sb, cfs.Hooks, homeconfig.HookPhaseReady, ui, interactive) {
+				return "", &ExitError{Code: interruptedExitCode}
+			}
+			if provisioned {
+				completeLiveModifyPending(ui, pending)
+			}
 		}
 	}
 
