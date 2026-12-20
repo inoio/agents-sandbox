@@ -168,16 +168,6 @@ func pendingImageLive(pending state.PendingImage, age time.Duration) bool {
 	return time.Since(pending.CreatedAt) < age
 }
 
-// livePendingImage returns the key's pending-image marker when it exists and
-// has not expired.
-func (pruneState PruneState) livePendingImage(key state.Key) (state.PendingImage, bool) {
-	pending := pruneState.PendingImages[key]
-	if !pendingImageLive(pending, pruneState.Age) {
-		return state.PendingImage{}, false
-	}
-	return pending, true
-}
-
 // hasLivePendingImage reports whether any pending-image marker is within the
 // prune age.
 func (pruneState PruneState) hasLivePendingImage() bool {

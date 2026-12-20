@@ -625,26 +625,6 @@ func TestPruneStatePendingImageQueries(t *testing.T) {
 	old := fresh.Add(-2 * time.Hour)
 	pending := state.PendingImage{Status: state.PendingImageStatusBuilding, CreatedAt: fresh}
 
-	t.Run("livePendingImage returns exact marker or zero", func(t *testing.T) {
-		pruneState := PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
-			key:                              pending,
-			{Slug: "old", Agent: "opencode"}: {Status: state.PendingImageStatusBuilding, CreatedAt: old},
-		}}
-		got, ok := pruneState.livePendingImage(key)
-		if !ok || got.Status != pending.Status || !got.CreatedAt.Equal(pending.CreatedAt) {
-			t.Errorf("livePendingImage(live) = (%+v, %v), want the marker and true", got, ok)
-		}
-		if got, ok := pruneState.livePendingImage(
-			state.Key{Slug: "old", Agent: "opencode"},
-		); ok ||
-			got != (state.PendingImage{}) {
-			t.Errorf("livePendingImage(expired) = (%+v, %v), want zero, false", got, ok)
-		}
-		if got, ok := pruneState.livePendingImage(state.Key{Slug: "missing"}); ok || got != (state.PendingImage{}) {
-			t.Errorf("livePendingImage(missing) = (%+v, %v), want zero, false", got, ok)
-		}
-	})
-
 	t.Run("hasLivePendingImage checks every marker", func(t *testing.T) {
 		if (PruneState{Age: time.Hour}).hasLivePendingImage() {
 			t.Error("hasLivePendingImage(empty) = true, want false")
