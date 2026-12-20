@@ -200,7 +200,7 @@ func splitShellCommands(line string, inWordAmpersandEndsCommand bool) ([]shellWo
 			endWord(true)
 		default:
 			inWord = true
-			builder.add(line[index:index+1], !dollarExpands(line[index+1:]))
+			builder.add(line[index:index+1], dollarStaysLiteral(character, line[index+1:]))
 		}
 	}
 	endWord(false)
@@ -237,7 +237,7 @@ func (b *wordBuilder) addQuotedContent(content string, singleQuoted bool) {
 			index++
 			continue
 		}
-		b.add(content[index:index+1], !dollarExpands(content[index+1:]))
+		b.add(content[index:index+1], dollarStaysLiteral(content[index], content[index+1:]))
 	}
 }
 
@@ -250,6 +250,29 @@ const expansionStarts = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_01
 // The result means something only for a '$'.
 func dollarExpands(rest string) bool {
 	return rest != "" && strings.IndexByte(expansionStarts, rest[0]) >= 0
+}
+
+// dollarStaysLiteral is the literal mark of the byte character followed by
+// rest: true only for a '$' that no expansion follows, so a byte that is not a
+// '$' (a backtick before a space included) is never marked.
+func dollarStaysLiteral(character byte, rest string) bool {
+	return character == '$' && !dollarExpands(rest)
+}
+
+// nameHasSeam reports whether a quoted or escaped run starts or ends inside
+// the variable name after the '$' at word.value[dollar] ($KEY"x" names KEYx).
+func (w shellWord) nameHasSeam(dollar int) bool {
+	end := dollar + 1
+	for end < len(w.value) && (w.value[end] == '_' || w.value[end] >= '0' && w.value[end] <= '9' ||
+		w.value[end] >= 'A' && w.value[end] <= 'Z' || w.value[end] >= 'a' && w.value[end] <= 'z') {
+		end++
+	}
+	for _, seam := range w.seams {
+		if seam > dollar && seam < end {
+			return true
+		}
+	}
+	return false
 }
 
 // expansionEnd returns the index of the last byte of the ${…}, $(…) or `…`
