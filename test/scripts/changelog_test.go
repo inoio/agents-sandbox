@@ -361,6 +361,15 @@ func TestChangelog(t *testing.T) {
 		assertContains(t, "output", changelogOutput(result), "not the pull-request number")
 	})
 
+	t.Run("status form rejects a type-changed existing fragment", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t, "1187.fixed.md")
+		result := runChangelog(t, dir, changelogChangedStatus(t, "T\tchangelog.d/1187.fixed.md")...)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result),
+			"changelog.d/1187.fixed.md: modified an existing fragment")
+	})
+
 	t.Run("status form rejects a modified held fragment", func(t *testing.T) {
 		t.Parallel()
 		dir := newChangelogFixture(t, "held/1187.fixed.md")

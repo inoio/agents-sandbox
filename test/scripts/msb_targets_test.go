@@ -156,6 +156,17 @@ func TestMsbTargets(t *testing.T) {
 		}
 	})
 
+	t.Run("TEST preserves anchored alternatives", func(t *testing.T) {
+		t.Setenv("MSB_PARALLEL", "")
+		t.Setenv("TEST", "^TestA$|^TestB$")
+		for _, target := range []string{"test-msb-startup", "test-msb-sdk", "test-msb"} {
+			output := dryRunMake(t, target)
+			if !strings.Contains(output, "-run '^TestA$|^TestB$'") {
+				t.Errorf("%s corrupted TEST regexp:\n%s", target, output)
+			}
+		}
+	})
+
 	t.Run("unset TEST leaves the targets unfiltered", func(t *testing.T) {
 		t.Setenv("MSB_PARALLEL", "")
 		t.Setenv("TEST", "")

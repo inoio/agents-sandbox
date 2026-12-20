@@ -40,7 +40,7 @@ code must do, and a finding that contradicts a spec or leaves one unenforced is 
 
 ### 3. Dispatch one reviewer
 
-Dispatch a single `reviewer-large` subagent. Do not pick a model. Give it the diff command, the
+Dispatch a single `reviewer-senior` subagent. Do not pick a model. Give it the diff command, the
 ruleset path, and this brief:
 
 > Review the change `<diff command>` against the rule families in

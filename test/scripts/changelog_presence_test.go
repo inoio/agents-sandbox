@@ -88,6 +88,38 @@ func TestChangelogPresenceTarget(t *testing.T) {
 		assertStatus(t, result, 0)
 	})
 
+	t.Run("branch mode accepts a branch-added fragment edited later", func(t *testing.T) {
+		t.Parallel()
+		repo := newChangelogPresenceRepo(t)
+		base := repo.Commit("base")
+		repo.SetBranch("feature", base)
+		repo.Checkout("feature")
+		repo.Write("changelog.d/432.added.md", "Entry. (#432)\n")
+		repo.Commit("add fragment")
+		repo.Write("changelog.d/432.added.md", "Refined entry. (#432)\n")
+
+		result := runChangelogPresenceMake(t, repo.Dir(), nil,
+			"MODE=branch", "BASE=main", "PR=432", "changelog-presence")
+
+		assertStatus(t, result, 0)
+	})
+
+	t.Run("local mode ignores a non-matching auto-detected PR slug", func(t *testing.T) {
+		t.Parallel()
+		repo := newChangelogPresenceRepo(t)
+		base := repo.Commit("base")
+		repo.SetBranch("feature", base)
+		repo.Checkout("feature")
+		repo.Write("changelog.d/1288.changed.md", "Entry. (#1288)\n")
+		ghDir := fakePRNumberGh(t, "999")
+
+		result := runChangelogPresenceMake(t, repo.Dir(), map[string]string{
+			"PATH": ghDir + string(os.PathListSeparator) + envOption("PATH"),
+		}, "MODE=local", "changelog-presence")
+
+		assertStatus(t, result, 0)
+	})
+
 	t.Run("local mode allows editing a fragment already at HEAD", func(t *testing.T) {
 		t.Parallel()
 		repo := newChangelogPresenceRepo(t)

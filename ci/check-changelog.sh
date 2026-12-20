@@ -17,7 +17,7 @@
 #   deleted does not count). --changed lists paths as `git diff --name-only`
 #   emits them; --changed-status lists `<status>\t<path>` as
 #   `git diff --name-status` emits them plus `??\t<path>` for untracked files,
-#   and rejects a modified existing fragment (status M): a change adds its own
+#   and rejects a modified existing fragment (status M or T): a change adds its own
 #   fragment instead of editing one already on the base. The code rule mirrors
 #   .github/workflows/ci.yml's `changes` job, except that a test-only changeset
 #   (`*_test.go`) needs none; keep the exempt prefix set in sync with the
@@ -132,7 +132,7 @@ if [[ -n "$CHANGED_FILE" && "$CHANGED_STATUS" -eq 1 ]]; then
   while IFS=$'\t' read -r status path; do
     [[ -n "$path" ]] || continue
     printf '%s\n' "$path" >>"$changed_paths"
-    if [[ "$status" == "M" && "$path" =~ ^changelog\.d/(held/)?([^/]+)$ ]]; then
+    if [[ ( "$status" == "M" || "$status" == "T" ) && "$path" =~ ^changelog\.d/(held/)?([^/]+)$ ]]; then
       base="${BASH_REMATCH[2]}"
       [[ " $IGNORE " == *" $base "* ]] && continue
       [[ "$base" =~ \.md$ ]] || continue

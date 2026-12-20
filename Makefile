@@ -50,7 +50,7 @@ MSB_STARTUP_PACKAGES := ./test/msb/startup/...
 MSB_SDK_PACKAGES := ./internal/sandbox/msb/...
 # Narrow test-msb, test-msb-startup, and test-msb-sdk to tests matching TEST
 # (a Go -run regexp, e.g. TEST='^TestName$'); unset runs the whole suite.
-TEST_RUN = $(if $(TEST),-run '$(TEST)')
+TEST_RUN = $(if $(TEST),-run '$(value TEST)')
 # Every resource-bound recipe runs under this lock, which lives in the
 # checkout's git common directory: a host run and an in-sandbox run of the same
 # checkout name the same file and cannot start VMs, sweep mutants, or build
@@ -708,7 +708,8 @@ check-selected:
 MODE ?= local
 PR ?= $(shell gh pr view --json number --jq .number 2>/dev/null)
 changelog-presence:
-	@changed_file="$$(mktemp)"; trap 'rm -f "$$changed_file"' EXIT; \
+	@pr="$(if $(filter branch,$(MODE)),$(PR))"; \
+	changed_file="$$(mktemp)"; trap 'rm -f "$$changed_file"' EXIT; \
 	status=0; \
 	mode="$(MODE)"; \
 	if [ "$$mode" = branch ]; then \
@@ -724,7 +725,7 @@ changelog-presence:
 	fi; \
 	set -- --changed "$$changed_file"; \
 	if [ "$$mode" = branch ]; then set -- --changed-status "$$changed_file"; fi; \
-	if [ -n "$(PR)" ]; then set -- "$$@" --pr "$(PR)"; fi; \
+	if [ -n "$$pr" ]; then set -- "$$@" --pr "$$pr"; fi; \
 	ci/check-changelog.sh "$$@"
 
 # Test the changed-file enumerator itself (fixtures only: never touches this repo).
