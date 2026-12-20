@@ -1153,6 +1153,10 @@ func TestBuildMergedOverridingReadsTheOverrideInPlaceOfTheFile(t *testing.T) {
 	if !strings.Contains(string(merged.Content), `"a": 9`) || !strings.Contains(string(merged.Content), `"b": 2`) {
 		t.Fatalf("merged = %s; want the override's a and the later snippet's b", merged.Content)
 	}
+	if want := []string{filepath.Join(first, "opencode.jsonc"), filepath.Join(second, "opencode.jsonc")}; !slices.Equal(
+		merged.Sources, want) {
+		t.Fatalf("sources = %v; want each snippet once: %v", merged.Sources, want)
+	}
 }
 
 func TestBuildMergedOverridingMergesAnUnwrittenSnippetWhereItsNameSorts(t *testing.T) {
@@ -1194,8 +1198,8 @@ func TestBuildMergedOverridingIgnoresAnOverrideOutsideTheDirectories(t *testing.
 	merged, err := BuildMergedOverriding("opencode.jsonc", "opencode*.json*", []string{dir}, "",
 		map[string][]byte{filepath.Join(t.TempDir(), "opencode.jsonc"): []byte(`{"y":1}`)})
 
-	if err != nil || merged.HasSnippets {
-		t.Fatalf("merged = %+v, err = %v; want no snippet", merged, err)
+	if err != nil || merged.HasSnippets || len(merged.Skipped) > 0 {
+		t.Fatalf("merged = %+v, err = %v; want no snippet and none skipped", merged, err)
 	}
 }
 
@@ -1207,5 +1211,19 @@ func TestVirtualEntryIsAFileWithoutInfo(t *testing.T) {
 	}
 	if _, err := entry.Info(); err == nil {
 		t.Fatal("Info of an unwritten snippet succeeded")
+	}
+}
+
+func TestBuildMergedOverridingSkipsADirectoryItCannotList(t *testing.T) {
+	dir := t.TempDir()
+	original := readDir
+	t.Cleanup(func() { readDir = original })
+	readDir = func(string) ([]os.DirEntry, error) { return nil, os.ErrPermission }
+
+	merged, err := BuildMergedOverriding("opencode.jsonc", "opencode*.json*", []string{dir}, "",
+		map[string][]byte{filepath.Join(dir, "opencode.jsonc"): []byte(`{"y":1}`)})
+
+	if err != nil || merged.HasSnippets {
+		t.Fatalf("merged = %+v, err = %v; want the unlistable directory skipped, override included", merged, err)
 	}
 }

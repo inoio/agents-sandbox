@@ -669,9 +669,10 @@ func planManagedLayers(managed *analyser.ManagedConfigWrite, opts ApplyOptions) 
 		return nil
 	}
 	//exhaustruct:ignore // the digest reads only the paths, slug, and agent
-	current, ok := analyser.ManagedConfigLayersDigest(
+	// Snippets that cannot be resolved digest to "", which no write carries.
+	current, _ := analyser.ManagedConfigLayersDigest(
 		analyser.ManagedConfigFacts{Paths: opts.Paths, Slug: opts.Slug, Agent: opts.Agent}, managed.Name)
-	if ok && current == managed.Layers {
+	if current == managed.Layers {
 		return nil
 	}
 	return &refusal{

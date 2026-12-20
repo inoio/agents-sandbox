@@ -1124,8 +1124,12 @@ func TestStrictWriteBackRefusesWhenTheProvisionedMergeCannotBeRead(t *testing.T)
 		merged configmerge.MergedConfig
 		err    error
 	}{
-		"a merge error":      {err: errors.New("merge failed")},
-		"a skipped snippet":  {merged: configmerge.MergedConfig{Skipped: []configmerge.SkippedSnippet{{Path: "x"}}}},
+		"a merge error": {
+			merged: configmerge.MergedConfig{Content: []byte(`{"compaction":{"buffer":"2%"}}`)}, err: errors.New("merge failed"),
+		},
+		"a skipped snippet": {merged: configmerge.MergedConfig{
+			Content: []byte(`{"compaction":{"buffer":"2%"}}`), Skipped: []configmerge.SkippedSnippet{{Path: "x"}},
+		}},
 		"a non-object merge": {merged: configmerge.MergedConfig{Content: []byte(`[]`), HasSnippets: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1134,7 +1138,8 @@ func TestStrictWriteBackRefusesWhenTheProvisionedMergeCannotBeRead(t *testing.T)
 			substituteProvisionedMerge(t, tc.merged, tc.err)
 
 			require.Empty(t, managedConfigFindings(t, facts))
-			require.Contains(t, ui.WarnCalls[len(ui.WarnCalls)-1], "a config snippet of the agent cannot be read")
+			require.Len(t, ui.WarnCalls, 1)
+			require.Contains(t, ui.WarnCalls[0], "a config snippet of the agent cannot be read")
 		})
 	}
 }
@@ -1143,6 +1148,35 @@ func TestSameTransferValueNeedsBothValues(t *testing.T) {
 	value := newTransferObject()
 
 	require.True(t, sameTransferValue(value, newTransferObject()))
+	require.False(
+		t,
+		sameTransferValue(value, &configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "x"}),
+	)
+	require.False(t, sameTransferValue(
+		&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "a"},
+		&configdecode.TransferValue{Kind: configdecode.TransferString, Scalar: "b"}))
 	require.False(t, sameTransferValue(value, nil))
 	require.False(t, sameTransferValue(nil, value))
+}
+
+func TestStrictWriteBackSaysNothingAboutAMissingMemberWhenNoProvisionedSettingChanged(t *testing.T) {
+	facts, ui := strictFacts(t, `{"compaction":{"auto":false}}`, `{"compaction":{"auto":false,"buffer":"2%"}}`)
+	facts.BaselineMembers = []string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"}
+	genericSnippet(t, facts, "opencode.jsonc", `{"lsp":false}`)
+
+	content := managedContent(t, managedConfigFindings(t, facts))
+
+	require.JSONEq(t, `{"compaction":{"buffer":"2%"}}`, content)
+	require.Empty(t, ui.WarnCalls)
+}
+
+func TestWholeEffectWriteProposesNothingForAnEffectItCannotEncode(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{}`)
+	//exhaustruct:ignore // only the effect is read
+	result := transfer.WriteBackResult{
+		Effect: &configdecode.TransferDocument{Format: configdecode.FormatTOML, Root: newTransferObject()},
+	}
+
+	require.Nil(t, facts.wholeEffectWrite(result, nil, nil))
+	require.Len(t, ui.WarnCalls, 1)
 }

@@ -69,21 +69,20 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	// baseline does not tell which member held a removed setting, so with
 	// another member a removal alone writes nothing: it may not be the managed
 	// file's.
-	if len(changes) == 0 && (!result.RemovesSettings || len(others) > 0 || len(missing) > 0) {
+	if len(changes) == 0 && (!result.RemovesSettings || len(others) > 0) {
 		return nil, nil
 	}
-	var write strictWrite
-	var ok bool
+	var write *strictWrite
 	if layers.snippets {
 		var err error
-		write, ok, err = f.snippetWrite(layers, result, changes, policy.SpellingPairs())
+		write, err = f.snippetWrite(layers, result, changes, policy.SpellingPairs())
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		write, ok = f.wholeEffectWrite(result, changes, others)
+		write = f.wholeEffectWrite(result, changes, others)
 	}
-	if !ok {
+	if write == nil {
 		return nil, nil
 	}
 	requires, ok := f.requiredSecrets(write.credentials)
@@ -117,38 +116,33 @@ type strictWrite struct {
 	references        []transfer.CredentialReference
 }
 
-func newStrictWrite(result transfer.WriteBackResult, changes [][]string) strictWrite {
-	return strictWrite{
+func newStrictWrite(result transfer.WriteBackResult, changes [][]string) *strictWrite {
+	return &strictWrite{
 		content: "", replaces: ManagedConfigAbsent, changes: changes, written: effectAt(result.Effect, changes),
 		credentials: writtenItems(result.Credentials, credentialPath, changes),
 		references:  writtenItems(result.References, referencePath, changes),
 	}
 }
 
-// snippetWrite patches the changes into the per-slug config, then keeps only
-// the changes whose value survives the merge with the other snippets and
-// patches again without the rest. False after reporting, or without a report
-// when nothing is left to patch; the error is a per-slug config it cannot read.
+// snippetWrite keeps the changes whose value survives the merge with the other
+// snippets and patches them into the per-slug config. Nil after reporting, or
+// without a report when nothing is left to patch; the error is a per-slug config
+// it cannot read.
 func (f ManagedConfigFacts) snippetWrite(
 	layers *snippetLayers, result transfer.WriteBackResult, changes [][]string, spellingPairs [][2]string,
-) (strictWrite, bool, error) {
-	write := newStrictWrite(result, changes)
-	var ok bool
-	var err error
-	write.content, write.replaces, ok, err = f.patchedPerSlugConfig(layers, result.Effect, changes, spellingPairs)
-	if !ok || err != nil {
-		return write, false, err
-	}
-	surviving, ok := f.survivingChanges(layers, write.content, result.Effect, changes)
+) (*strictWrite, error) {
+	patched, _, ok, err := f.patchedPerSlugConfig(layers, result.Effect, changes, spellingPairs)
 	if !ok {
-		return write, false, nil
+		return nil, err
 	}
-	if len(surviving) == len(changes) {
-		return write, true, nil
-	}
-	write = newStrictWrite(result, surviving)
+	surviving := f.survivingChanges(layers, patched, result.Effect, changes)
+	write := newStrictWrite(result, surviving)
 	write.content, write.replaces, ok, err = f.patchedPerSlugConfig(layers, result.Effect, surviving, spellingPairs)
-	return write, ok, err
+	// gomutants:disable-next-line RETURN_ERROR_NIL reason="the second patch reads the file the first one read, so its read error is the first's"
+	if !ok {
+		return nil, err
+	}
+	return write, nil
 }
 
 // wholeEffectWrite writes the whole checked effect: without a snippet the
@@ -156,15 +150,18 @@ func (f ManagedConfigFacts) snippetWrite(
 // the next run. It leaves out the settings the unit's other files hold.
 func (f ManagedConfigFacts) wholeEffectWrite(
 	result transfer.WriteBackResult, changes [][]string, others []memberDocument,
-) (strictWrite, bool) {
+) *strictWrite {
 	effect := withoutMemberSettings(result.Effect, others)
 	content, ok := encodedConfig(f, effect)
-	return strictWrite{
+	if !ok {
+		return nil
+	}
+	return &strictWrite{
 		content: content, replaces: ManagedConfigAbsent, changes: changes,
 		written:     []*configdecode.TransferValue{effect.Root},
 		credentials: outsideMembers(result.Credentials, credentialPath, others),
 		references:  outsideMembers(result.References, referencePath, others),
-	}, ok
+	}
 }
 
 // effectAt returns the effect's value at each changed path.
@@ -568,20 +565,16 @@ var mergeProvisioned = configmerge.BuildMergedOverriding
 // the snippets of every scope merge in order with the patched per-slug config
 // in place, and a later snippet may set a value above, or replace the object
 // holding, a saved setting. A change that does not survive is reported, by
-// path and never by value. False after reporting when the merge cannot be read.
+// path and never by value. None after reporting when the merge cannot be read.
 func (f ManagedConfigFacts) survivingChanges(
 	layers *snippetLayers, content string, effect *configdecode.TransferDocument, changes [][]string,
-) ([][]string, bool) {
+) [][]string {
 	merged, err := mergeProvisioned(layers.managedName, layers.pattern, layers.dirs, "",
 		map[string][]byte{layers.perSlugFile: []byte(content)})
-	if err != nil || len(merged.Skipped) > 0 {
+	provisioned, isObject := jsonObjectWithinCap(merged.Content)
+	if err != nil || len(merged.Skipped) > 0 || !isObject {
 		f.warnf("Did not update the managed config: a config snippet of the agent cannot be read.")
-		return nil, false
-	}
-	provisioned, ok := jsonObjectWithinCap(merged.Content)
-	if !ok {
-		f.warnf("Did not update the managed config: a config snippet of the agent cannot be read.")
-		return nil, false
+		return nil
 	}
 	var surviving, overridden [][]string
 	for _, change := range changes {
@@ -595,7 +588,7 @@ func (f ManagedConfigFacts) survivingChanges(
 		f.warnf("Did not save %d changed setting(s) another config snippet of the agent overrides: %s.",
 			len(overridden), joinedPaths(overridden))
 	}
-	return surviving, true
+	return surviving
 }
 
 // ManagedConfigLayersDigest is the ManagedConfigWrite.Layers of the agent's
@@ -633,6 +626,7 @@ func joinedPaths(paths [][]string) string {
 
 // sameTransferValue reports whether both values are set and encode alike.
 func sameTransferValue(a, b *configdecode.TransferValue) bool {
+	// gomutants:disable-next-line EXPRESSION_REMOVE,INVERT_LOGICAL,BRANCH_IF reason="a missing value encodes to the empty string, which no set value does, so the guard only spares the encoding"
 	if a == nil || b == nil {
 		return false
 	}

@@ -101,9 +101,9 @@ func withOverrides(dir string, entries []os.DirEntry, overrides map[string][]byt
 }
 
 // listSnippetDir lists dir for the merge: its entries, sorted, with the
-// overriding snippets the listing lacks. False when dir cannot be listed; a
+// overriding snippets the listing lacks. None when dir cannot be listed; a
 // directory that does not exist yet still lists the snippets overriding into it.
-func listSnippetDir(dir, pattern string, overrides map[string][]byte) ([]os.DirEntry, bool) {
+func listSnippetDir(dir, pattern string, overrides map[string][]byte) []os.DirEntry {
 	entries, err := readDir(dir)
 	// readDir (os.ReadDir) can return the entries it read before an
 	// error; those partial entries must be discarded, not merged.
@@ -111,16 +111,16 @@ func listSnippetDir(dir, pattern string, overrides map[string][]byte) ([]os.DirE
 		entries = nil
 	}
 	checkSnippetListing(dir, pattern, entries)
-	entries = withOverrides(dir, entries, overrides)
-	if err != nil && (!errors.Is(err, fs.ErrNotExist) || len(entries) == 0) {
-		return nil, false
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
+	entries = withOverrides(dir, entries, overrides)
 	// gomutants:disable-next-line STATEMENT_REMOVE reason="os.ReadDir already returns entries sorted by filename, so the explicit sort is order-preserving"
 	sort.Slice(entries, func(i, j int) bool {
 		// gomutants:disable-next-line CONDITIONALS_BOUNDARY,RETURN_FALSE reason="filenames within a directory are unique and ReadDir already sorted them, so < and <= agree and always-false leaves the order unchanged"
 		return entries[i].Name() < entries[j].Name()
 	})
-	return entries, true
+	return entries
 }
 
 // readSnippet reads the snippet at path: the override held for it, or the file.
@@ -148,11 +148,7 @@ func scanSnippets(
 		if dir == "" {
 			continue
 		}
-		entries, listed := listSnippetDir(dir, pattern, overrides)
-		if !listed {
-			continue
-		}
-		for _, entry := range withoutPath(dir, entries, excluded) {
+		for _, entry := range withoutPath(dir, listSnippetDir(dir, pattern, overrides), excluded) {
 			// gomutants:disable-next-line EXPRESSION_REMOVE reason="a directory that slips past reaches os.ReadFile, which errors and the guard below continues, so IsDir is redundant"
 			if entry.IsDir() || !SnippetNameMatches(pattern, entry.Name()) {
 				continue
