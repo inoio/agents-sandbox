@@ -208,6 +208,9 @@
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
+- `plans/2026-12-20-vm-session-seams-plan.md`
+  - Description: TDD implementation plan for narrowing `vm`/`prepare`/`session` seam requests, structured prepared session state, shared `Run`/`Shell` setup, and unified agent-version precedence.
+  - Read If: Executing #1293 task-by-task; changing `vm.ProjectVMCreation`, `vm.SandboxSetup`, `prepare.Session`, `session.Run`/`Shell` setup, or `previewAgentVersion`/`resolveBuildVersion`.
 
 ### `research/` - Findings on external tools and services
 
