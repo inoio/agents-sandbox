@@ -1137,6 +1137,87 @@ func TestPrepareSandboxPersistsMountFingerprintOnVMCreation(t *testing.T) {
 	}
 }
 
+// TestPrepareSandboxPersistsFingerprintsUnderProjectLockOnCreation pins that
+// fresh-VM fingerprints are written and a stale pending live-modify record is
+// cleared while the exclusive project lock is still held, before ensure-vm
+// returns, so no concurrent launch can install a newer pending record in
+// between.
+func TestPrepareSandboxPersistsFingerprintsUnderProjectLockOnCreation(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(testutil.InitRepo(t))
+	installPrepareSandboxDockerMock(t)
+	installPrepareSandboxMSBMock(t)
+	testutil.WriteFile(t, configpaths.Get().UserConfigDir(), configpaths.EnvFileName, "FOO=bar\n")
+
+	slug := git.MustCheckoutSlug()
+	k := state.Key{Slug: slug, Agent: "opencode2"}
+	opts := sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"})
+	fingerprints := liveFlowFingerprints(t, opts)
+	seeded := state.HomeState{
+		HomeVolume:   "home-vol",
+		ImageDigest:  "sha256:abc123",
+		AgentVersion: "1.0.0",
+		AgentSource:  state.AgentSourceTool,
+		EnvState:     state.EnvState{Hash: "old-env", Entries: []string{"OLD"}},
+		PendingLiveModify: &state.PendingLiveModifyState{
+			Kind: state.PendingLiveModifyMount, Token: "stale-token",
+		},
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+
+	lockHeld := false
+	opts.Seams.ProjectVMLock = func(options.ProjectVMKey) (func(), error) {
+		lockHeld = true
+		return func() { lockHeld = false }, nil
+	}
+	statePath := filepath.Join(state.KeyDir(k), "state.yaml")
+	fingerprintWrites := 0
+	fingerprintWriteUnderLock := false
+	restoreWrites := state.OverrideStateWriteForTest(func(path string, data []byte) error {
+		if filepath.Clean(path) == filepath.Clean(statePath) &&
+			strings.Contains(string(data), fingerprints.Env.Hash) {
+			fingerprintWrites++
+			if lockHeld {
+				fingerprintWriteUnderLock = true
+			}
+		}
+		return atomicwrite.WriteFile(path, data)
+	})
+	defer restoreWrites()
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(context.Background(), opts, false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+
+	if fingerprintWrites == 0 {
+		t.Fatal("persistConfigHashes did not write the fresh fingerprints")
+	}
+	if !fingerprintWriteUnderLock {
+		t.Error("fresh-VM fingerprints were persisted outside the exclusive project lock")
+	}
+	if lockHeld {
+		t.Error("the project lock is still held after PrepareSandbox returned")
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	want := seeded
+	want.EnvState = fingerprints.Env
+	want.SecretState = fingerprints.Secret
+	want.NetworkState = fingerprints.Network
+	want.MountState = fingerprints.Mount
+	want.PendingLiveModify = nil
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("state = %+v, want fresh fingerprints and cleared pending record %+v", *got, want)
+	}
+}
+
 // TestPrepareSandboxRecordsBakedAgentVersion verifies that a run records the
 // release baked into the runner image as this project's upgrade baseline. The
 // image label is the authority: the resolver's own release deliberately differs,

@@ -241,6 +241,114 @@ func TestEnsureProjectVMCreatesAMissingVM(t *testing.T) {
 	assertInfoCall(t, &ui, "created new project VM")
 }
 
+// TestEnsureProjectVMOnVMCreatedRunsUnderLockOnlyOnCreation pins the fresh-VM
+// callback: creation and recreation invoke it while the exclusive project lock
+// is held and before EnsureProjectVM returns, while connecting to or starting an
+// existing VM never invokes it.
+func TestEnsureProjectVMOnVMCreatedRunsUnderLockOnlyOnCreation(t *testing.T) {
+	t.Run("create", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		lock := &lockRecorder{}
+		client := &msbtest.MockMsbClient{}
+		creation := missingVMCreation(t, client, &ui)
+		creation.Seams.ProjectVMLock = lock.acquire
+		callbackRan := false
+		creation.OnVMCreated = func() {
+			callbackRan = true
+			if !lock.held {
+				t.Error("OnVMCreated ran outside the project lock")
+			}
+		}
+
+		sb, boot, err := EnsureProjectVM(context.Background(), creation)
+		if err != nil {
+			t.Fatalf("EnsureProjectVM: %v", err)
+		}
+		if sb == nil || boot != VMBootCreated {
+			t.Errorf("EnsureProjectVM = %v, %v, want a created sandbox", sb, boot)
+		}
+		if !callbackRan {
+			t.Error("OnVMCreated did not run before EnsureProjectVM returned")
+		}
+		if lock.held {
+			t.Error("the project lock is still held after EnsureProjectVM returned")
+		}
+	})
+
+	t.Run("recreate", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		lock := &lockRecorder{}
+		held := &msbtest.MockSandboxHandle{
+			Name_:   existingVMName,
+			Status_: msb.SandboxStatusRunning,
+		}
+		client := &msbtest.MockMsbClient{}
+		creation := missingVMCreation(t, client, &ui)
+		creation.Existing = held
+		creation.Options.Recreate = true
+		creation.Seams.ProjectVMLock = lock.acquire
+		callbackRan := false
+		creation.OnVMCreated = func() {
+			callbackRan = true
+			if !lock.held {
+				t.Error("OnVMCreated ran outside the recreate lock")
+			}
+		}
+
+		sb, boot, err := EnsureProjectVM(context.Background(), creation)
+		if err != nil {
+			t.Fatalf("EnsureProjectVM: %v", err)
+		}
+		if sb == nil || boot != VMBootCreated {
+			t.Errorf("EnsureProjectVM = %v, %v, want a recreated sandbox", sb, boot)
+		}
+		if !callbackRan {
+			t.Error("OnVMCreated did not run before EnsureProjectVM returned")
+		}
+		if lock.held {
+			t.Error("the project lock is still held after EnsureProjectVM returned")
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		status  msb.SandboxStatus
+		connect bool
+	}{
+		{name: "connect", status: msb.SandboxStatusRunning, connect: true},
+		{name: "start", status: msb.SandboxStatusStopped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ui := termiotest.NewTestMock(t)
+			handle := &msbtest.MockSandboxHandle{
+				Name_:   existingVMName,
+				Status_: tc.status,
+			}
+			if tc.connect {
+				handle.ConnectSb = &msbtest.MockSandbox{Name_: existingVMName}
+			} else {
+				handle.StartSb = &msbtest.MockSandbox{Name_: existingVMName}
+			}
+			client := &msbtest.MockMsbClient{}
+			creation := missingVMCreation(t, client, &ui)
+			creation.Existing = handle
+			callbackRan := false
+			creation.OnVMCreated = func() { callbackRan = true }
+
+			sb, _, err := EnsureProjectVM(context.Background(), creation)
+			if err != nil {
+				t.Fatalf("EnsureProjectVM: %v", err)
+			}
+			if sb == nil {
+				t.Fatal("EnsureProjectVM returned no sandbox")
+			}
+			if callbackRan {
+				t.Error("OnVMCreated ran for an existing VM connect/start")
+			}
+		})
+	}
+}
+
 // TestEnsureProjectVMFailsClosedOnATakenName pins that a sandbox appearing
 // under the project VM name after the re-check under the creation lock is
 // neither replaced nor attached to: the create fails and names the sandbox.

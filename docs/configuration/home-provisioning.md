@@ -150,8 +150,9 @@ is no engine to wait for, and `docker` hooks still run after a warning that the 
 engine fails to start, setup aborts and `docker` and `ready` hooks do not run. If the agent daemon fails to start, setup
 aborts and `ready` hooks do not run. A mount-only change stops and starts the existing VM and runs the boot hooks; if
 that boot's setup is interrupted after the VM restarted, a later launch retries the boot hooks and setup even when the
-VM is already running. By contrast, an agent-config or environment-only change on an already-running sandbox restarts
-only the agent daemon: it does not rerun the hooks or Docker.
+VM is already running. By contrast, an agent-config change or a successful environment-only live change on an
+already-running sandbox restarts only the agent daemon: it does not rerun the hooks or Docker. If a live environment
+update fails and no client is attached, the launcher recreates the VM and the boot hooks run again.
 
 It is an ordinary foreground script:
 
@@ -189,7 +190,8 @@ Pressing Ctrl-C while an interactive blocking hook runs cancels that hook, resto
 hooks and later phases, and stops the run with exit code 130. For a `startup` or `docker` hook, the daemon and agent
 session do not start. For a `ready` hook, the daemon is already healthy: the run exits 130, skips the remaining `ready`
 hooks and attach, and leaves the daemon running. In every case the sandbox keeps running,
-so re-running attaches to it and skips the hooks — run `agents-sandbox stop` and start it again to rerun them,
-including an interrupted `ready` hook.
+so re-running attaches to it and skips the hooks except after an interrupted mount-triggered boot, where the pending
+mount record makes a later launch retry the boot hooks and setup — run `agents-sandbox stop` and start it again to
+rerun them explicitly, including an interrupted `ready` hook.
 
 Run `agents-sandbox config home` to list the resolved VM target → host source mappings.

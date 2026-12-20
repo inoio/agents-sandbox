@@ -3,11 +3,13 @@ package vm
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
 func TestBuildEnvModifyOptionsAddsChangesAndRemovesMissingKeys(t *testing.T) {
@@ -394,5 +396,30 @@ func TestLiveModifyKindLabel(t *testing.T) {
 		if got := tc.kind.label(); got != tc.want {
 			t.Errorf("LiveModifyKind(%d).label() = %q, want %q", tc.kind, got, tc.want)
 		}
+	}
+}
+
+// TestBeginLiveModifyWithoutWriterFailsClosed pins that a live action refuses
+// to mutate the VM when no pending-record writer is configured.
+func TestBeginLiveModifyWithoutWriterFailsClosed(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	token, resumed, err := beginLiveModify(ProjectVMCreation{UI: &ui}, LiveModifyEnv)
+	if err == nil || !strings.Contains(err.Error(), "no pending live-modify writer configured") {
+		t.Fatalf("beginLiveModify error = %v, want the missing-writer rejection", err)
+	}
+	if token != "" || resumed {
+		t.Errorf("beginLiveModify = (%q, %v), want zero result on missing writer", token, resumed)
+	}
+}
+
+// TestCompleteLiveModifyWithoutCallbackWarns pins that an immediate completion
+// without a configured callback warns and continues instead of panicking or
+// silently swallowing the missing writer.
+func TestCompleteLiveModifyWithoutCallbackWarns(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	completeLiveModify(ProjectVMCreation{UI: &ui}, LiveModifyEnv, "token")
+	warnings := strings.Join(ui.WarnCalls, "\n")
+	if !strings.Contains(warnings, "no live-modify completion callback configured") {
+		t.Errorf("warnings = %v, want the missing-completion-callback warning", ui.WarnCalls)
 	}
 }

@@ -36,8 +36,9 @@ func persistFingerprints(k state.Key, fingerprints state.Fingerprints) error {
 // beginPendingLiveModify writes the durable pre-mutation record for kind with a
 // fresh ownership token, leaving the fingerprints untouched. It returns the
 // token written and whether a pending record of the same kind was already
-// present. Missing or unreadable state fails closed so no live mutation can
-// start without a durable obligation.
+// present. An unfinished record of the opposite kind is rejected fail-closed
+// without changing state, and missing or unreadable state fails closed so no
+// live mutation can start without a durable obligation.
 func beginPendingLiveModify(k state.Key, kind state.PendingLiveModifyKind) (string, bool, error) {
 	token := newPendingLiveModifyToken()
 	resumed := false
@@ -46,7 +47,14 @@ func beginPendingLiveModify(k state.Key, kind state.PendingLiveModifyKind) (stri
 		if !exists {
 			return false, nil
 		}
-		resumed = cur.PendingLiveModify != nil && cur.PendingLiveModify.Kind == kind
+		if cur.PendingLiveModify != nil && cur.PendingLiveModify.Kind != kind {
+			return false, fmt.Errorf(
+				"pending live %s modify is still unfinished; cannot start live %s modify",
+				cur.PendingLiveModify.Kind,
+				kind,
+			)
+		}
+		resumed = cur.PendingLiveModify != nil
 		cur.PendingLiveModify = &state.PendingLiveModifyState{Kind: kind, Token: token}
 		wrote = true
 		return true, nil
@@ -86,4 +94,17 @@ func completePendingLiveModify(
 		cur.PendingLiveModify = nil
 		return true, nil
 	})
+}
+
+// ownsPendingLiveModify reports whether the persisted pending record still
+// matches kind and token. A missing or unreadable state returns an error so
+// callers fail closed before running a live follow-up.
+func ownsPendingLiveModify(k state.Key, kind state.PendingLiveModifyKind, token string) (bool, error) {
+	cur, err := state.ReadState(k)
+	if err != nil {
+		return false, err
+	}
+	return cur.PendingLiveModify != nil &&
+		cur.PendingLiveModify.Kind == kind &&
+		cur.PendingLiveModify.Token == token, nil
 }

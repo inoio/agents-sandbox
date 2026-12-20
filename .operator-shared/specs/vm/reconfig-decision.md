@@ -70,21 +70,30 @@ config (#339). `PlanReconfig`'s `cfg == nil` early return stays for the genuine 
 failure in `prepare.applyLiveMounts` is deliberately different: it degrades to pre-#223 detection rather than forcing a
 recreate, while a `ConfigMountsStrict()` failure in `vm.applyLiveMounts` follows the live-modify fallback/defer rule.
 
-Fingerprints are written by `persistConfigHashes`, which runs when the VM was created this run (`boot ==
-VMBootCreated`); that transaction writes all desired fingerprints and clears any pending live-modify record because a
-fresh VM boots and runs fresh setup instead of resuming a live mutation. Every other `HomeState` rewrite carries the
-fingerprints forward unchanged.
+Fingerprints are written by `persistConfigHashes` through `vm.ProjectVMCreation.OnVMCreated`, which
+`createOrAttachAfterLock` invokes inside the exclusive project lock immediately after `createProjectVM` succeeds, while
+the lock is still held and before `EnsureProjectVM` returns. It runs only for an actual creation or recreation, never
+for connecting to or starting an existing VM; that transaction writes all desired fingerprints and clears any pending
+live-modify record because a fresh VM boots and runs fresh setup instead of resuming a live mutation. The project lock
+excludes live-modify writers, so the fresh-fingerprint write cannot erase a newer pending record installed by another
+launch. Every other `HomeState` rewrite carries the fingerprints forward unchanged.
 
 A live env or extra-mount modification is an obligation-first flow built on one durable pre-mutation record,
 `HomeState.PendingLiveModify` (`state.PendingLiveModifyState`: `Kind` `env`|`mount` + ownership `Token`):
 
 - **Pre-mutation record.** `prepare.beginPendingLiveModify` writes the record with a fresh ownership token under the
-  home lock before any live `Modify` or owed follow-up runs, leaving fingerprints untouched. A failed (or missing-state)
-  record write aborts before touching the VM through the fallback/defer rule; it never warns and continues. The record
-  is also written for a stale-fingerprint no-op that still owes a daemon restart or boot setup, and a later launch
-  resuming an existing record mints its own fresh token before acting.
+  home lock before any live `Modify` or owed follow-up runs, leaving fingerprints untouched. An unfinished record of
+  the opposite kind is rejected fail-closed by the transaction, leaving the existing record and every fingerprint
+  untouched; the live action then follows the fallback/defer rule without mutating the VM. A failed (or missing-state)
+  record write also aborts before touching the VM through the fallback/defer rule; it never warns and continues. The
+  record is also written for a stale-fingerprint no-op that still owes a daemon restart or boot setup, and a later
+  launch resuming an existing record of the same kind mints its own fresh token before acting.
 - **Fingerprints are the last fully committed state.** The live apply verifies the persisted live config but does not
-  write the new fingerprint. After verification, `vm.SetUpSandbox` runs the follow-up (agent daemon restart for env;
+  write the new fingerprint. After verification, `vm.SetUpSandbox` checks `LiveModifyPending.StillOwner` (wired by
+  `prepare` to `ownsPendingLiveModify`) before the in-place daemon restart or boot-scoped live follow-up: only a
+  persisted `HomeState.PendingLiveModify` matching this launch's kind and token keeps ownership. A replaced/completed
+  record, a read error, or a missing check fails closed and skips the forced restart, boot-scoped live follow-up, and
+  completion/commit. While ownership holds, `vm.SetUpSandbox` runs the follow-up (agent daemon restart for env;
   boot-scoped setup — startup hooks, dockerd, docker hooks, daemon, ready hooks — for mounts) and only after the
   follow-up succeeds and provisioning succeeded does the completion callback commit the matching kind's verified
   fingerprint and clear the record in one token-checked `state.WithHomeState` transaction. Only the matching kind's
@@ -193,7 +202,8 @@ returns to the exclusive recreate block, which re-checks `state.CountActiveClien
 destroying the VM: zero confirmed clients warns `recreating the project VM` and recreates, while any client attached or
 an incomplete count (fail closed) warns and defers without a recreate warning. Because client lease acquisition takes the
 project-VM lock shared, no client can acquire a lease and attach between that count and the destroy. A successful
-recreate writes all desired fingerprints and clears any pending record on `VMBootCreated`. With `FallbackRecreate` false
+recreate writes all desired fingerprints and clears any pending record under the exclusive project lock through
+`OnVMCreated`. With `FallbackRecreate` false
 (an attached env change, whether daemonless or after the user chose Restart server), failure warns, clears the pending
 restart action and this launch's owned obligation through `OnLiveModifyDeferred`, writes no fingerprint, and defers the
 change so the next launch retries; the pre-mutation pending record written before a failed `Modify` stays in state for
@@ -241,7 +251,8 @@ because an absent fingerprint is treated as "changed". `volume.operations.volume
 and `volume.Manager.RecordHomeImage` all preserve them; `volume.Manager.EnsureNewHome` seeds them on a fresh state;
 `prepare.beginPendingLiveModify`/`completePendingLiveModify` update only the selected verified fingerprint and a fresh
 boot's `persistFingerprints` installs all desired fingerprints, each through `state.WithHomeState`; pending-record
-completion also clears the record only while its kind and ownership token match. Dropping the preserved fingerprints
+completion also clears the record only while its kind and ownership token match, and an opposite-kind pending record
+is rejected without rewriting state. Dropping the preserved fingerprints
 makes the next run rebuild the VM and blame a setting (e.g. the network policy) that did not change.
 
 ## Determinism
@@ -276,8 +287,9 @@ forward instead. See `specs/volumes/home-volume-recovery.md`.
 
 The trade-off: the seed write briefly asserts "applied" before the VM exists. If creation then fails the state overstates
 what is baked in, which is harmless because with no VM `PlanReconfig` short-circuits to no recreate. Recreated VMs (a
-genuine config change against an existing home) still refresh fingerprints via `persistConfigHashes` after creation; the
-state is never fingerprint-less on that path, so the change detected there is real.
+genuine config change against an existing home) still refresh fingerprints via `persistConfigHashes` from the
+`OnVMCreated` callback inside the exclusive project lock; the state is never fingerprint-less on that path, so the
+change detected there is real.
 
 The per-`(slug, agent)` creation flock (`ensure-vm.lock`) now also covers a recreate's teardown (#397); the identity
 contract governing that destroy is in [specs/identity/sandbox-identity.md](../identity/sandbox-identity.md).

@@ -47,9 +47,11 @@ obligation:
    - The record may be written for a stale-fingerprint no-op that still owes a
      daemon restart or boot setup, so the obligation is durable before the
      follow-up runs too.
-   - A later launch resuming an existing obligation mints its own fresh token
-     before acting; a clear/commit compares its token and leaves a newer record
-     untouched.
+   - A later launch resuming an existing obligation of the same kind mints its
+     own fresh token before acting; a clear/commit compares its token and leaves
+     a newer record untouched. An unfinished record of the opposite kind is
+     rejected fail-closed (record and fingerprints untouched), so the live
+     action follows the fallback/defer path without mutating the VM.
 
 3. **Fingerprints are the last fully completed state.** Do not write the new env
    or mount fingerprint when `Modify` returns or before the owed follow-up
@@ -60,9 +62,10 @@ obligation:
    transaction only after the follow-up succeeds and provisioning succeeded.
    - A daemonless env change has no daemon follow-up; commit the verified env
      fingerprint and clear the record once verification succeeds.
-   - A fresh VM creation/recreate (`VMBootCreated`) installs the desired
-     fingerprints and clears any pending record, because the new VM boots and
-     runs fresh setup instead of resuming a live mutation.
+   - A fresh VM creation/recreate installs the desired fingerprints and clears
+     any pending record through `ProjectVMCreation.OnVMCreated` while the
+     exclusive project lock is still held, because the new VM boots and runs
+     fresh setup instead of resuming a live mutation.
    - A failed `Modify`, verification failure, follow-up failure, or failed
      provisioning leaves the record and the previous verified fingerprints in
      place for the next launch.
@@ -86,11 +89,15 @@ obligation:
      modify on a stopped VM keeps its persisted-for-next-start behavior.
 
 5. **Consume the record in existing setup paths.**
-   - `SetUpSandbox` takes the pending live record/kind and completion callback
-     (or equivalence): env record with daemon restart uses the in-place restart
-     path; mount record (or a booted/restarted VM) uses the boot pipeline.
-     Completion commits the verified fingerprint and clears the record after
-     provisioning + follow-up succeed; provisioning failure leaves it set.
+   - `SetUpSandbox` takes the pending live record/kind, ownership check, and
+     completion callback: env record with daemon restart uses the in-place
+     restart path; mount record (or a booted/restarted VM) uses the boot
+     pipeline. Before the in-place restart or boot-scoped live follow-up it
+     verifies the persisted record still matches this launch's kind and token;
+     lost ownership or a check error fails closed, skipping the forced restart,
+     boot-scoped live follow-up, and completion. Completion commits the verified
+     fingerprint and clears the record after provisioning + follow-up succeed;
+     provisioning failure leaves it set.
    - The separate `PendingDaemonRestart` retry special-case in
      `resolveReconfigDecision` is deleted. An env record flows through normal
      `ModifyEnv` planning and prompts, which also keeps the attached-client

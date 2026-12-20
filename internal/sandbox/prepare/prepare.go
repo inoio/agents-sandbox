@@ -832,37 +832,10 @@ func ensureVMStage(
 		FallbackRecreate: plan.decision.FallbackRecreate,
 		HasDaemon:        !isDaemonless(opts.ResolvedAgent),
 		BeginLiveModify: func(kind vm.LiveModifyKind) (string, bool, error) {
-			stateKind, kindErr := pendingLiveModifyKind(kind)
-			if kindErr != nil {
-				return "", false, kindErr
-			}
-			token, resumed, beginErr := beginPendingLiveModify(session.key, stateKind)
-			if beginErr != nil {
-				return "", false, beginErr
-			}
-			plan.pendingLiveModify = &vm.LiveModifyPending{
-				Kind:  kind,
-				Token: token,
-				Complete: func() error {
-					return completePendingLiveModify(session.key, stateKind, token, home.fingerprints)
-				},
-			}
-			return token, resumed, nil
+			return plan.beginLiveModify(session.key, home.fingerprints, kind)
 		},
 		CompleteLiveModify: func(kind vm.LiveModifyKind, token string) error {
-			stateKind, kindErr := pendingLiveModifyKind(kind)
-			if kindErr != nil {
-				return kindErr
-			}
-			completeErr := completePendingLiveModify(session.key, stateKind, token, home.fingerprints)
-			// The immediate completion ends this launch's ownership whether or not
-			// the transaction installed: a failure leaves the durable record for
-			// the next launch without making setup treat it as a boot obligation.
-			if plan.pendingLiveModify != nil && plan.pendingLiveModify.Kind == kind &&
-				plan.pendingLiveModify.Token == token {
-				plan.pendingLiveModify = nil
-			}
-			return completeErr
+			return plan.completeLiveModify(session.key, home.fingerprints, kind, token)
 		},
 		OnLiveModifyDeferred: func() {
 			plan.decision.Restart = false
@@ -871,16 +844,71 @@ func ensureVMStage(
 			// or run boot setup against a configuration that was not applied.
 			plan.pendingLiveModify = nil
 		},
+		OnVMCreated: func() {
+			// Runs under the exclusive project lock immediately after creation, so
+			// no live-modify writer can install a newer pending record between this
+			// fresh fingerprint write and its clear.
+			persistConfigHashes(session.key, home.fingerprints, ui)
+			plan.pendingLiveModify = nil
+		},
 	})
 	if err != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="EnsureProjectVM returns vm.VMBootConnected (the vm.VMBoot zero value, the first iota constant) on every error path, so a RETURN_ZERO replacement of boot is the identical constant"
 		return nil, boot, err
 	}
-	if boot == vm.VMBootCreated {
-		persistConfigHashes(session.key, home.fingerprints, ui)
+	return sb, boot, nil
+}
+
+// beginLiveModify persists the pending record for kind and installs this
+// launch's owned pending state with its ownership check and completion
+// callback. An unsupported kind fails before touching state.
+func (plan *reconfigPlan) beginLiveModify(
+	k state.Key,
+	fingerprints state.Fingerprints,
+	kind vm.LiveModifyKind,
+) (string, bool, error) {
+	stateKind, kindErr := pendingLiveModifyKind(kind)
+	if kindErr != nil {
+		return "", false, kindErr
+	}
+	token, resumed, beginErr := beginPendingLiveModify(k, stateKind)
+	if beginErr != nil {
+		return "", false, beginErr
+	}
+	plan.pendingLiveModify = &vm.LiveModifyPending{
+		Kind:  kind,
+		Token: token,
+		StillOwner: func() (bool, error) {
+			return ownsPendingLiveModify(k, stateKind, token)
+		},
+		Complete: func() error {
+			return completePendingLiveModify(k, stateKind, token, fingerprints)
+		},
+	}
+	return token, resumed, nil
+}
+
+// completeLiveModify commits the verified fingerprint for kind and clears this
+// launch's pending state. An unsupported kind is rejected before touching
+// state. The immediate completion ends this launch's ownership whether or not
+// the transaction installed: a failure leaves the durable record for the next
+// launch without making setup treat it as a boot obligation.
+func (plan *reconfigPlan) completeLiveModify(
+	k state.Key,
+	fingerprints state.Fingerprints,
+	kind vm.LiveModifyKind,
+	token string,
+) error {
+	stateKind, kindErr := pendingLiveModifyKind(kind)
+	if kindErr != nil {
+		return kindErr
+	}
+	completeErr := completePendingLiveModify(k, stateKind, token, fingerprints)
+	if plan.pendingLiveModify != nil && plan.pendingLiveModify.Kind == kind &&
+		plan.pendingLiveModify.Token == token {
 		plan.pendingLiveModify = nil
 	}
-	return sb, boot, nil
+	return completeErr
 }
 
 // liveModifyKind maps the resolved decision's live modify actions to the VM

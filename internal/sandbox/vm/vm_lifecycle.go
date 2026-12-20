@@ -132,6 +132,11 @@ type ProjectVMCreation struct {
 	// OnLiveModifyDeferred clears pending live-modify actions when a failed or
 	// deferred live modification keeps the current VM.
 	OnLiveModifyDeferred func()
+	// OnVMCreated runs immediately after createProjectVM succeeds while the
+	// exclusive project lock is still held, and before EnsureProjectVM returns.
+	// It is called only for an actual creation or recreation, never for a
+	// connect or start of an existing VM.
+	OnVMCreated func()
 }
 
 // EnsureProjectVM returns a live *msb.Sandbox for the project VM and how it
@@ -477,6 +482,9 @@ func createOrAttachAfterLock(
 	sb, err := createProjectVM(ctx, creation, name)
 	if err != nil {
 		return nil, VMBootConnected, err
+	}
+	if creation.OnVMCreated != nil {
+		creation.OnVMCreated()
 	}
 	return sb, VMBootCreated, nil
 }

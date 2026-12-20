@@ -167,9 +167,13 @@ afresh. Creation includes the create-only inputs threaded
 from `RunOptions`: the optional `max-lifetime` bound on the VM's uptime since its last start (`RunOptions.MaxLifetime` →
 `msb.SandboxSpec.MaxDuration`) and nested virtualization (`RunOptions.NestedVirt` → `msb.SandboxSpec.NestedVirt`); a
 creation first loads the runner image into msb
-unless it is cached with matching content (`createProjectVM` → `image.EnsureLoaded`), then persists all desired
-fingerprints and clears any pending live-modify record (`persistConfigHashes` → `persistFingerprints`) because the
-fresh VM boots and runs fresh setup instead of resuming a live mutation. Returns the boot kind. A connected VM is held with a `Touch` keeper through reconciliation
+unless it is cached with matching content (`createProjectVM` → `image.EnsureLoaded`), then invokes
+`ProjectVMCreation.OnVMCreated` immediately after `createProjectVM` succeeds, while the exclusive project lock is still
+held and before `EnsureProjectVM` returns (never for connect/start). `prepare.ensureVMStage` installs an `OnVMCreated`
+callback that persists all desired fingerprints and clears any pending live-modify record (`persistConfigHashes` →
+`persistFingerprints`) and the plan's owned pending state, because the fresh VM boots and runs fresh setup instead of
+resuming a live mutation; the held project lock excludes live-modify writers, so it cannot erase a newer pending record.
+Returns the boot kind. A connected VM is held with a `Touch` keeper through reconciliation
 (`specs/vm/startup-keepalive.md`). Skipped under `--dry-run-vm` (no VM, nil sandbox). See
 `specs/vm/reconfig-decision.md`, `specs/identity/sandbox-identity.md`, `specs/vm/idle-timeout.md`.
 A VM that `ensure-vm` creates is created fresh: a warm start spawned from a captured baseline is not
@@ -191,8 +195,11 @@ a pending mount record takes the boot-scoped path (hooks, dockerd, fresh daemon 
 return; when `restart` is also requested on that connected VM the daemon start is forced only when provisioning
 succeeded (`forceRestart := restart && !boot.Booted() && provisioned`), so a provisioning failure does not discard the
 running daemon for config that was never written and leaves the record set. `vm.SetUpSandbox` takes the launch's owned
-pending live-modify record (kind + token + completion callback): an env record with a daemon restart uses the in-place
-restart path; a mount record, or a booted/restarted VM, uses the boot pipeline. The completion callback commits the
+pending live-modify record (kind + token + ownership check + completion callback): an env record with a daemon restart
+uses the in-place restart path; a mount record, or a booted/restarted VM, uses the boot pipeline. Before the in-place
+daemon restart or boot-scoped live follow-up it verifies the persisted record still matches this launch's kind and
+token through `StillOwner`; a replaced/completed record, a check error, or a missing check fails closed, skipping the
+forced restart, boot-scoped live follow-up, and completion. While ownership holds, the completion callback commits the
 matching kind's verified fingerprint and clears the record in one token-checked `HomeState` transaction only after the
 follow-up succeeds and provisioning succeeded; provisioning or setup failure leaves the record set for the next launch,
 and a state transaction failure warns and leaves it set too. Skipped under `--dry-run-vm`. See
@@ -238,13 +245,16 @@ Each value has one writer of record. A reader never re-derives it from a second 
 - **Home volume.** Authority: `HomeState.home_volume`; when state is lost, the live VM's mounted volume. Writer:
   `ensure-home`, changed later only by `plan-reconfig`'s home action. (`specs/volumes/home-volume-recovery.md`,
   `specs/state/state-model.md`)
-- **Fingerprints and pending live-modify record.** Fingerprints are written when a VM is created (`ensure-vm`),
-  seeded into a fresh state by `ensure-home`, and otherwise committed per applied live env/mount change only after the
-  owed follow-up succeeds (`setup-sandbox`). A live env/mount action writes the durable pre-mutation
-  `HomeState.PendingLiveModify` record (`kind` + ownership token) before any `Modify` or follow-up (`ensure-vm`), and
-  the verified fingerprint + record clear commit in one token-checked transaction from the completion callback after
-  provisioning and the daemon restart/boot-scoped setup succeed. Every other state rewrite carries fingerprints
-  forward unchanged; a fresh `VMBootCreated` writes all desired fingerprints and clears any pending record. Read by
+- **Fingerprints and pending live-modify record.** Fingerprints are written when a VM is created (`ensure-vm`,
+  through `OnVMCreated` while the exclusive project lock is still held), seeded into a fresh state by `ensure-home`,
+  and otherwise committed per applied live env/mount change only after the owed follow-up succeeds (`setup-sandbox`).
+  A live env/mount action writes the durable pre-mutation `HomeState.PendingLiveModify` record (`kind` + ownership
+  token) before any `Modify` or follow-up (`ensure-vm`); opposing kind is rejected fail-closed. Before the owed
+  follow-up, `setup-sandbox` verifies the persisted record still matches this launch's kind + token, failing closed
+  without forced restart/boot-scoped setup/completion on a replaced record or check error, and the verified
+  fingerprint + record clear commit in one token-checked transaction from the completion callback after provisioning
+  and the daemon restart/boot-scoped setup succeed. Every other state rewrite carries fingerprints forward unchanged;
+  a fresh creation/recreation writes all desired fingerprints and clears any pending record under the lock. Read by
   `plan-reconfig`, which treats the record's kind as changed independently of the persisted fingerprint.
   (`specs/vm/reconfig-decision.md`, `specs/state/state-model.md`)
 - **Liveness.** Decided once per process by `prune`, under the rule below.

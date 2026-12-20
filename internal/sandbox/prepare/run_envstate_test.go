@@ -145,61 +145,104 @@ func TestPersistFingerprintsFailsOnCorruptState(t *testing.T) {
 
 // TestBeginPendingLiveModifyWritesFreshRecord pins the pre-mutation record:
 // each write carries a fresh ownership token, touches no fingerprint or other
-// field, and reports whether a record of the same kind was already pending.
+// field, and same-kind writes report resumed and replace the token.
 func TestBeginPendingLiveModifyWritesFreshRecord(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "beginproj", Agent: "opencode2"}
-	seeded := state.HomeState{
-		HomeVolume:   "existing-vol",
-		ImageDigest:  "sha256:existing",
-		EnvState:     state.EnvState{Hash: "old-env", Entries: []string{"OLD"}},
-		MountState:   state.MountState{Hash: "old-mount", Entries: []string{"/old ← /host/old"}},
-		SecretState:  state.SecretState{Hash: "secret"},
-		NetworkState: state.NetworkState{Hash: "network"},
-	}
-	if err := seedHomeState(k, seeded); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
+	for _, kind := range []state.PendingLiveModifyKind{state.PendingLiveModifyEnv, state.PendingLiveModifyMount} {
+		t.Run(string(kind), func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "begin-" + string(kind), Agent: "opencode2"}
+			seeded := state.HomeState{
+				HomeVolume:   "existing-vol",
+				ImageDigest:  "sha256:existing",
+				EnvState:     state.EnvState{Hash: "old-env", Entries: []string{"OLD"}},
+				MountState:   state.MountState{Hash: "old-mount", Entries: []string{"/old ← /host/old"}},
+				SecretState:  state.SecretState{Hash: "secret"},
+				NetworkState: state.NetworkState{Hash: "network"},
+			}
+			if err := seedHomeState(k, seeded); err != nil {
+				t.Fatalf("seedHomeState: %v", err)
+			}
 
-	token, resumed, err := beginPendingLiveModify(k, state.PendingLiveModifyEnv)
-	if err != nil {
-		t.Fatalf("beginPendingLiveModify(env): %v", err)
-	}
-	if token == "" || resumed {
-		t.Fatalf("begin env = (%q, resumed=%v), want a fresh token and no prior record", token, resumed)
-	}
-	got, err := state.ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	want := seeded
-	want.PendingLiveModify = &state.PendingLiveModifyState{Kind: state.PendingLiveModifyEnv, Token: token}
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state after begin env = %+v, want %+v", *got, want)
-	}
+			token, resumed, err := beginPendingLiveModify(k, kind)
+			if err != nil {
+				t.Fatalf("beginPendingLiveModify(%s): %v", kind, err)
+			}
+			if token == "" || resumed {
+				t.Fatalf("begin %s = (%q, resumed=%v), want a fresh token and no prior record", kind, token, resumed)
+			}
+			got, err := state.ReadState(k)
+			if err != nil {
+				t.Fatalf("ReadState: %v", err)
+			}
+			want := seeded
+			want.PendingLiveModify = &state.PendingLiveModifyState{Kind: kind, Token: token}
+			if !reflect.DeepEqual(*got, want) {
+				t.Errorf("state after begin %s = %+v, want %+v", kind, *got, want)
+			}
 
-	token2, resumed, err := beginPendingLiveModify(k, state.PendingLiveModifyEnv)
-	if err != nil {
-		t.Fatalf("second beginPendingLiveModify(env): %v", err)
+			token2, resumed, err := beginPendingLiveModify(k, kind)
+			if err != nil {
+				t.Fatalf("second beginPendingLiveModify(%s): %v", kind, err)
+			}
+			if token2 == "" || token2 == token || !resumed {
+				t.Fatalf("second begin %s = (%q, resumed=%v), want a new token and resumed=true", kind, token2, resumed)
+			}
+			got, err = state.ReadState(k)
+			if err != nil {
+				t.Fatalf("ReadState: %v", err)
+			}
+			want.PendingLiveModify = &state.PendingLiveModifyState{Kind: kind, Token: token2}
+			if !reflect.DeepEqual(*got, want) {
+				t.Errorf("state after resumed begin %s = %+v, want %+v", kind, *got, want)
+			}
+		})
 	}
-	if token2 == "" || token2 == token || !resumed {
-		t.Fatalf("second begin env = (%q, resumed=%v), want a new token and resumed=true", token2, resumed)
-	}
+}
 
-	mountToken, resumed, err := beginPendingLiveModify(k, state.PendingLiveModifyMount)
-	if err != nil {
-		t.Fatalf("beginPendingLiveModify(mount): %v", err)
-	}
-	if mountToken == "" || mountToken == token2 || resumed {
-		t.Fatalf("begin mount = (%q, resumed=%v), want a new token and no same-kind resume", mountToken, resumed)
-	}
-	got, err = state.ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	want.PendingLiveModify = &state.PendingLiveModifyState{Kind: state.PendingLiveModifyMount, Token: mountToken}
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state after begin mount = %+v, want %+v", *got, want)
+// TestBeginPendingLiveModifyRejectsOppositeKind pins that an unfinished record
+// of one kind is never overwritten by a live action of the other kind: the
+// transaction fails closed and leaves the record and every fingerprint intact.
+func TestBeginPendingLiveModifyRejectsOppositeKind(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		existing  state.PendingLiveModifyKind
+		requested state.PendingLiveModifyKind
+	}{
+		{name: "env to mount", existing: state.PendingLiveModifyEnv, requested: state.PendingLiveModifyMount},
+		{name: "mount to env", existing: state.PendingLiveModifyMount, requested: state.PendingLiveModifyEnv},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "opposite-" + string(tc.existing) + "-" + string(tc.requested), Agent: "opencode2"}
+			seeded := state.HomeState{
+				HomeVolume:  "existing-vol",
+				ImageDigest: "sha256:existing",
+				EnvState:    state.EnvState{Hash: "old-env", Entries: []string{"OLD"}},
+				MountState:  state.MountState{Hash: "old-mount", Entries: []string{"/old ← /host/old"}},
+				PendingLiveModify: &state.PendingLiveModifyState{
+					Kind: tc.existing, Token: "existing-token",
+				},
+			}
+			if err := seedHomeState(k, seeded); err != nil {
+				t.Fatalf("seedHomeState: %v", err)
+			}
+
+			token, resumed, err := beginPendingLiveModify(k, tc.requested)
+			if err == nil {
+				t.Fatalf("beginPendingLiveModify(%s) succeeded with pending %s, want an error",
+					tc.requested, tc.existing)
+			}
+			if token != "" || resumed {
+				t.Errorf("begin = (%q, resumed=%v), want zero result on rejection", token, resumed)
+			}
+			got, err := state.ReadState(k)
+			if err != nil {
+				t.Fatalf("ReadState: %v", err)
+			}
+			if !reflect.DeepEqual(*got, seeded) {
+				t.Errorf("state = %+v, want rejected begin to leave %+v untouched", *got, seeded)
+			}
+		})
 	}
 }
 
@@ -353,5 +396,78 @@ func TestCompletePendingLiveModifySkipsMissingState(t *testing.T) {
 	}
 	if _, err := state.ReadState(missing); !errors.Is(err, state.ErrStateNotFound) {
 		t.Fatalf("ReadState(missing) error = %v, want ErrStateNotFound", err)
+	}
+}
+
+// TestCompletePendingLiveModifyUnknownKindFailsClosed pins that a matching
+// token whose stored record has an unknown kind is rejected without writing a
+// fingerprint or clearing the record.
+func TestCompletePendingLiveModifyUnknownKindFailsClosed(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "complete-unknown-kind", Agent: "opencode2"}
+	seeded := state.HomeState{
+		HomeVolume:  "vol",
+		ImageDigest: "sha256:existing",
+		PendingLiveModify: &state.PendingLiveModifyState{
+			Kind: state.PendingLiveModifyKind("future"), Token: "owned-token",
+		},
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+
+	err := completePendingLiveModify(
+		k,
+		state.PendingLiveModifyKind("future"),
+		"owned-token",
+		state.Fingerprints{Env: state.EnvState{Hash: "new-env"}},
+	)
+	if err == nil || !strings.Contains(err.Error(), "unknown pending live-modify kind") {
+		t.Fatalf("completePendingLiveModify unknown kind error = %v, want unknown-kind rejection", err)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !reflect.DeepEqual(*got, seeded) {
+		t.Errorf("state = %+v, want unknown-kind completion to leave %+v untouched", *got, seeded)
+	}
+}
+
+// TestOwnsPendingLiveModifyChecksKindAndToken pins the ownership check used
+// before setup's live follow-up: only the persisted record with the same kind
+// and token is owned, and a missing or corrupt state fails closed with an error.
+func TestOwnsPendingLiveModifyChecksKindAndToken(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "owns-pending", Agent: "opencode2"}
+	if err := seedHomeState(k, state.HomeState{
+		HomeVolume: "vol",
+		PendingLiveModify: &state.PendingLiveModifyState{
+			Kind: state.PendingLiveModifyEnv, Token: "token-a",
+		},
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	if owned, err := ownsPendingLiveModify(k, state.PendingLiveModifyEnv, "token-a"); err != nil || !owned {
+		t.Errorf("owns matching record = (%v, %v), want (true, nil)", owned, err)
+	}
+	if owned, err := ownsPendingLiveModify(k, state.PendingLiveModifyEnv, "token-b"); err != nil || owned {
+		t.Errorf("owns stale token = (%v, %v), want (false, nil)", owned, err)
+	}
+	if owned, err := ownsPendingLiveModify(k, state.PendingLiveModifyMount, "token-a"); err != nil || owned {
+		t.Errorf("owns different kind = (%v, %v), want (false, nil)", owned, err)
+	}
+	if err := completePendingLiveModify(k, state.PendingLiveModifyEnv, "token-a", state.Fingerprints{
+		Env: state.EnvState{Hash: "done"},
+	}); err != nil {
+		t.Fatalf("completePendingLiveModify: %v", err)
+	}
+	if owned, err := ownsPendingLiveModify(k, state.PendingLiveModifyEnv, "token-a"); err != nil || owned {
+		t.Errorf("owns cleared record = (%v, %v), want (false, nil)", owned, err)
+	}
+
+	missing := state.Key{Slug: "owns-missing", Agent: "opencode2"}
+	if owned, err := ownsPendingLiveModify(missing, state.PendingLiveModifyEnv, "token"); err == nil || owned {
+		t.Errorf("owns missing state = (%v, %v), want (false, error)", owned, err)
 	}
 }

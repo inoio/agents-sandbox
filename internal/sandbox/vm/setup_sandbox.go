@@ -336,12 +336,16 @@ type ProvisionGuard func(provision func())
 // record after setup's follow-up succeeds. Kind LiveModifyNone means no owned
 // record. Token binds the completion to the record this launch wrote so an
 // earlier launch finishing late cannot clear or overwrite a newer one.
+// StillOwner checks the persisted record before setup performs the live
+// follow-up; a lost ownership or a failed/nil check fails closed and skips the
+// forced restart, boot-scoped live follow-up, and completion.
 //
 //exhaustruct:ignore
 type LiveModifyPending struct {
-	Kind     LiveModifyKind
-	Token    string
-	Complete func() error
+	Kind       LiveModifyKind
+	Token      string
+	StillOwner func() (bool, error)
+	Complete   func() error
 }
 
 // SetUpSandbox provisions a running project VM and returns the attach target.
@@ -392,6 +396,15 @@ func SetUpSandbox(
 		recordImageProvenance(ctx, k, a, sb, imageDigest, ui)
 	}
 
+	// A pending live record belongs to this launch only while the persisted
+	// record still carries its kind and token. A later launch may have replaced
+	// or completed it, so a stale launch must not force-restart the daemon or run
+	// the boot-scoped live follow-up for configuration it no longer owns.
+	if pending.Kind != LiveModifyNone && !pendingLiveModifyStillOwned(ui, pending) {
+		restart = false
+		pending = LiveModifyPending{}
+	}
+
 	// A restart applies to a daemon that is already running on stale provisioned
 	// config. A VM this run booted, or one carrying a pending mount record, owes
 	// the boot path its startup hooks, Docker, and a fresh daemon start that
@@ -426,6 +439,26 @@ func provisionSandbox(
 		guardProvisioning(provisionHome)
 	}
 	return provisioned
+}
+
+// pendingLiveModifyStillOwned checks whether this launch still owns the
+// persisted pending record before a live follow-up. Missing ownership check
+// configuration, a checker error, or a lost record all fail closed.
+func pendingLiveModifyStillOwned(ui termio.Logger, pending LiveModifyPending) bool {
+	if pending.StillOwner == nil {
+		ui.Warnf("live %s update: no ownership check configured; skipping the follow-up", pending.Kind.label())
+		return false
+	}
+	owned, err := pending.StillOwner()
+	if err != nil {
+		ui.Warnf("live %s update ownership check failed: %v; skipping the follow-up", pending.Kind.label(), err)
+		return false
+	}
+	if !owned {
+		ui.Warnf("live %s update is no longer owned by this launch; skipping the follow-up", pending.Kind.label())
+		return false
+	}
+	return true
 }
 
 // finishInPlaceRestart restarts the already-running agent daemon after

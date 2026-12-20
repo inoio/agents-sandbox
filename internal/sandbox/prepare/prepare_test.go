@@ -657,6 +657,308 @@ func TestEnsureVMStageLiveEnvModifyDeferredLeavesRecordAndClearsRestart(t *testi
 	}
 }
 
+// TestEnsureVMStageRejectsOppositeKindPendingRecord pins that a live action
+// whose requested kind differs from the unfinished pending record fails closed
+// in the state transaction: it mutates neither VM nor existing record and
+// follows the existing defer/fallback path without a live Modify or follow-up.
+func TestEnsureVMStageRejectsOppositeKindPendingRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		pending   state.PendingLiveModifyKind
+		decision  reconfigDecision
+		configure func(*testing.T, *options.RunOptions, *preparedHome, *msbtest.MockSandboxHandle)
+	}{
+		{
+			name:     "env pending rejects mount",
+			pending:  state.PendingLiveModifyEnv,
+			decision: reconfigDecision{ModifyMounts: true},
+			configure: func(t *testing.T, opts *options.RunOptions, home *preparedHome, pre *msbtest.MockSandboxHandle) {
+				t.Helper()
+				oldSource := t.TempDir()
+				newSource := t.TempDir()
+				desired := mounts.Mounts{"/data": {Source: newSource}}
+				opts.Mounts = desired
+				home.fingerprints.Mount = state.BuildMountState(desired)
+				pre.Mounts = map[string]msb.MountConfig{
+					"/data": msb.Mount.Bind(oldSource, msb.MountOptions{}),
+				}
+			},
+		},
+		{
+			name:     "mount pending rejects env",
+			pending:  state.PendingLiveModifyMount,
+			decision: reconfigDecision{ModifyEnv: true, Restart: true},
+			configure: func(_ *testing.T, _ *options.RunOptions, home *preparedHome, pre *msbtest.MockSandboxHandle) {
+				home.env = envsecret.EnvSecrets{Vars: map[string]string{"HOST": "new"}}
+				home.fingerprints.Env = state.BuildEnvState(map[string]string{"HOST": "new"})
+				pre.Env = map[string]string{"HOST": "old"}
+			},
+		},
+	} {
+		for _, fallback := range []bool{false, true} {
+			name := tc.name + "/defer"
+			if fallback {
+				name = tc.name + "/fallback"
+			}
+			t.Run(name, func(t *testing.T) {
+				configpathstest.WithMockConfigPaths(t)
+				k := state.Key{
+					Slug: "opposite-" + string(
+						tc.pending,
+					) + map[bool]string{false: "-defer", true: "-fallback"}[fallback],
+					Agent: "opencode2",
+				}
+				seeded := state.HomeState{
+					HomeVolume:   "vol",
+					ImageDigest:  "sha256:existing",
+					EnvState:     state.EnvState{Hash: "old-env", Entries: []string{"OLD"}},
+					MountState:   state.MountState{Hash: "old-mount", Entries: []string{"/old ← /host/old"}},
+					SecretState:  state.SecretState{Hash: "secret", Entries: []string{"PASS"}},
+					NetworkState: state.NetworkState{Hash: "network", Entries: []string{"none"}},
+					PendingLiveModify: &state.PendingLiveModifyState{
+						Kind: tc.pending, Token: "existing-token",
+					},
+				}
+				if err := seedHomeState(k, seeded); err != nil {
+					t.Fatalf("seedHomeState: %v", err)
+				}
+				name := vm.ProjectVMName(k)
+				wantSB := &msbtest.MockSandbox{Name_: name}
+				existing := &msbtest.MockSandboxHandle{
+					Name_:     name,
+					ID_:       "vm-opposite",
+					Status_:   msb.SandboxStatusRunning,
+					ConnectSb: wantSB,
+				}
+				pre := &msbtest.MockSandboxHandle{
+					Name_:   name,
+					ID_:     "vm-opposite",
+					Status_: msb.SandboxStatusRunning,
+				}
+				created := &msbtest.MockSandbox{Name_: name}
+				client := &msbtest.MockMsbClient{
+					GetSandboxFn:   getSandboxSequence(pre),
+					CreatedSandbox: created,
+					ImageInspectFn: func(context.Context, string) (*msb.ImageConfig, error) {
+						return &msb.ImageConfig{Digest: "sha256:img"}, nil
+					},
+				}
+				ui := termiotest.NewTestMock(t)
+				opts := options.RunOptions{Agent: "opencode2"}
+				home := preparedHome{
+					client: client,
+					fingerprints: state.Fingerprints{
+						Secret:  seeded.SecretState,
+						Network: seeded.NetworkState,
+						Mount:   seeded.MountState,
+					},
+				}
+				tc.configure(t, &opts, &home, pre)
+				decision := tc.decision
+				decision.FallbackRecreate = fallback
+				plan := reconfigPlan{
+					existingVM: existing,
+					homeVolume: "vol",
+					decision:   decision,
+				}
+
+				sb, boot, err := ensureVMStage(
+					context.Background(),
+					sessionIdentity{key: k, agent: opencodeResolved(t)},
+					image.ImageInfo{DockerTag: "img:tag", Ref: "img:ref", Digest: "sha256:img"},
+					home,
+					&plan,
+					false,
+					opts,
+					&ui,
+				)
+				if err != nil {
+					t.Fatalf("ensureVMStage: %v", err)
+				}
+				if len(pre.ModifiedOptions) != 0 {
+					t.Errorf("Modify calls = %+v, want none after opposite-kind rejection", pre.ModifiedOptions)
+				}
+				if plan.pendingLiveModify != nil {
+					t.Errorf("plan pending live modify = %+v, want nil after rejection", plan.pendingLiveModify)
+				}
+				warnings := joinStrings(ui.WarnCalls)
+				if !contains(warnings, "pending live") || !contains(warnings, "unfinished") {
+					t.Errorf("warnings = %v, want opposite-kind rejection warning", ui.WarnCalls)
+				}
+				got, err := state.ReadState(k)
+				if err != nil {
+					t.Fatalf("ReadState: %v", err)
+				}
+				if !fallback {
+					if plan.decision.Restart {
+						t.Error("Restart = true after deferred rejection; want cleared")
+					}
+					if sb != wantSB || boot != vm.VMBootConnected {
+						t.Errorf("ensureVMStage = (%v, %v), want the existing VM connected", sb, boot)
+					}
+					if !contains(warnings, "deferring the change") {
+						t.Errorf("warnings = %v, want deferral warning", ui.WarnCalls)
+					}
+					if !reflect.DeepEqual(*got, seeded) {
+						t.Errorf("state = %+v, want rejected defer to preserve %+v", *got, seeded)
+					}
+					return
+				}
+				if sb == nil || boot != vm.VMBootCreated {
+					t.Errorf("ensureVMStage = (%v, %v), want a recreated VM", sb, boot)
+				}
+				if !existing.DidDestroy() || len(client.CreatedSandboxes) != 1 {
+					t.Errorf("destroyed=%v created=%v, want fallback recreate",
+						existing.DidDestroy(), client.CreatedSandboxes)
+				}
+				if !contains(warnings, "recreating the project VM") {
+					t.Errorf("warnings = %v, want recreate fallback warning", ui.WarnCalls)
+				}
+				want := seeded
+				want.EnvState = home.fingerprints.Env
+				want.SecretState = home.fingerprints.Secret
+				want.NetworkState = home.fingerprints.Network
+				want.MountState = home.fingerprints.Mount
+				want.PendingLiveModify = nil
+				if !reflect.DeepEqual(*got, want) {
+					t.Errorf("state after fallback recreate = %+v, want fresh fingerprints %+v", *got, want)
+				}
+			})
+		}
+	}
+}
+
+// TestSetupSandboxStageSkipsLiveFollowUpWhenPendingRecordReplaced pins the
+// ownership check wiring: after ensure-vm records its pending env token, a later
+// launch replacing or completing that record makes this launch's setup skip the
+// forced daemon restart and never complete/commit its stale fingerprint.
+func TestSetupSandboxStageSkipsLiveFollowUpWhenPendingRecordReplaced(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		record *state.PendingLiveModifyState
+	}{
+		{
+			name:   "replaced by newer token",
+			record: &state.PendingLiveModifyState{Kind: state.PendingLiveModifyEnv, Token: "newer-token"},
+		},
+		{name: "completed and cleared", record: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := testVMKey()
+			seeded := state.HomeState{
+				HomeVolume:  "vol",
+				ImageDigest: "sha256:existing",
+				EnvState:    state.EnvState{Hash: "old-env", Entries: []string{"OLD"}},
+			}
+			if err := seedHomeState(k, seeded); err != nil {
+				t.Fatalf("seedHomeState: %v", err)
+			}
+			desiredEnv := map[string]string{"HOST": "new"}
+			wantedEnvState := state.BuildEnvState(desiredEnv)
+			daemonCalls := &[]msbtest.MockDetachedCall{}
+			wantSB := &msbtest.MockSandbox{
+				Name_:             vm.ProjectVMName(k),
+				FSValue_:          msbtest.NewTestFS(nil),
+				ExecDetachedCalls: daemonCalls,
+				ShellOut: map[string]msb.ShellResult{
+					dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+				},
+			}
+			existing := &msbtest.MockSandboxHandle{
+				Name_:     vm.ProjectVMName(k),
+				ID_:       "vm-owner",
+				Status_:   msb.SandboxStatusRunning,
+				ConnectSb: wantSB,
+			}
+			pre := &msbtest.MockSandboxHandle{
+				Name_:   vm.ProjectVMName(k),
+				ID_:     "vm-owner",
+				Status_: msb.SandboxStatusRunning,
+				Env:     map[string]string{"HOST": "old"},
+			}
+			post := &msbtest.MockSandboxHandle{
+				Name_:     vm.ProjectVMName(k),
+				ID_:       "vm-owner",
+				Status_:   msb.SandboxStatusRunning,
+				Env:       desiredEnv,
+				ConnectSb: wantSB,
+			}
+			client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
+			ui := termiotest.NewTestMock(t)
+			opts := options.RunOptions{
+				Agent:         "opencode2",
+				ResolvedAgent: opencodeResolved(t),
+				Seams: options.Seams{
+					DaemonHealth:    daemonHealthSeams(t).DaemonHealth,
+					HookInteractive: func() bool { return false },
+				},
+			}
+			plan := reconfigPlan{
+				configFiles: &reprovision.ConfigFiles{},
+				existingVM:  existing,
+				homeVolume:  "vol",
+				decision: reconfigDecision{
+					ModifyEnv: true,
+					Restart:   true,
+				},
+			}
+			home := preparedHome{
+				client:       client,
+				env:          envsecret.EnvSecrets{Vars: desiredEnv},
+				fingerprints: state.Fingerprints{Env: wantedEnvState},
+			}
+			session := sessionIdentity{key: k, agent: opencodeResolved(t)}
+
+			sb, boot, err := ensureVMStage(
+				context.Background(), session, image.ImageInfo{}, home, &plan, false, opts, &ui,
+			)
+			if err != nil {
+				t.Fatalf("ensureVMStage: %v", err)
+			}
+			if plan.pendingLiveModify == nil {
+				t.Fatal("ensureVMStage did not install the owned pending record")
+			}
+			if err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+				if !exists {
+					t.Fatal("state vanished before simulating the later launch")
+				}
+				cur.PendingLiveModify = tc.record
+				return true, nil
+			}); err != nil {
+				t.Fatalf("simulate later launch: %v", err)
+			}
+
+			if _, _, err := setupSandboxStage(
+				context.Background(), session, sb, boot, plan, image.ImageInfo{}, opts, &ui,
+			); err != nil {
+				t.Fatalf("setupSandboxStage: %v", err)
+			}
+			if len(*daemonCalls) != 0 {
+				t.Errorf(
+					"daemon launches = %d, want no forced restart after losing pending ownership",
+					len(*daemonCalls),
+				)
+			}
+			if contains(joinStrings(ui.InfoCalls), "serve restarting") {
+				t.Errorf("infos = %v, want no daemon restart after losing pending ownership", ui.InfoCalls)
+			}
+			if !contains(joinStrings(ui.WarnCalls), "no longer owned") {
+				t.Errorf("warnings = %v, want the lost-ownership warning", ui.WarnCalls)
+			}
+			got, err := state.ReadState(k)
+			if err != nil {
+				t.Fatalf("ReadState: %v", err)
+			}
+			want := seeded
+			want.PendingLiveModify = tc.record
+			if !reflect.DeepEqual(*got, want) {
+				t.Errorf("state = %+v, want stale EnvState and newer record %+v untouched", *got, want)
+			}
+		})
+	}
+}
+
 // TestLiveModifyKindMapping pins the decision-to-request mapping the ensure-vm
 // stage passes to the VM lifecycle.
 func TestLiveModifyKindMapping(t *testing.T) {
@@ -672,6 +974,29 @@ func TestLiveModifyKindMapping(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := liveModifyKind(tc.decision); got != tc.want {
 				t.Errorf("liveModifyKind = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestLiveModifyCallbacksRejectUnknownKind pins that the plan's live-modify
+// callbacks reject an unsupported kind before touching state.
+func TestLiveModifyCallbacksRejectUnknownKind(t *testing.T) {
+	for _, kind := range []vm.LiveModifyKind{vm.LiveModifyNone, vm.LiveModifyKind(99)} {
+		t.Run(fmt.Sprintf("kind %d", kind), func(t *testing.T) {
+			plan := reconfigPlan{}
+			token, resumed, err := plan.beginLiveModify(testVMKey(), state.Fingerprints{}, kind)
+			if err == nil {
+				t.Errorf("beginLiveModify(%d) succeeded, want an error", kind)
+			}
+			if token != "" || resumed {
+				t.Errorf("beginLiveModify(%d) = (%q, %v), want zero result", kind, token, resumed)
+			}
+			if err := plan.completeLiveModify(testVMKey(), state.Fingerprints{}, kind, "token"); err == nil {
+				t.Errorf("completeLiveModify(%d) succeeded, want an error", kind)
+			}
+			if plan.pendingLiveModify != nil {
+				t.Errorf("plan pending live modify = %+v, want nil after rejected callbacks", plan.pendingLiveModify)
 			}
 		})
 	}
