@@ -156,6 +156,15 @@ func buildRootCmd(ui termio.UI) *cobra.Command {
 		if settingsErr := applyCLISettings(cmd, ui, r); settingsErr != nil {
 			return settingsErr
 		}
+		if setupErr := validateExplicitSetup(
+			cmd,
+			ui,
+			r.Config().LearnModeEnabled(),
+			identity.CheckoutSlug,
+			r.Agent(),
+		); setupErr != nil {
+			return setupErr
+		}
 		if !commandNeedsMSBRuntime(cmd) {
 			return nil
 		}

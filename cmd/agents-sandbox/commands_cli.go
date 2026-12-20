@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/git"
@@ -41,7 +42,7 @@ import (
 
 const (
 	minUsagePadding = 25
-	flagSetup       = "setup"
+	flagSetup       = runoptions.FlagSetup
 )
 
 // autoPrune is the startup-prune seam: a variable so a test can assert the run
@@ -86,7 +87,7 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 		return err
 	}
 	if opts.Setup {
-		facts.ReopenSetup(paths)
+		facts.ReopenSetup(paths, hostHome, opts.ProvisionHostConfig != nil && *opts.ProvisionHostConfig)
 	}
 	outcome, offered := firstrun.Prompt(ui, facts)
 	if !offered {
@@ -97,7 +98,7 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 		if err != nil {
 			ui.Warnf("first-run setup: seeding from your host config was incomplete: %v", err)
 			if opts.Setup {
-				ui.Infof("The learning session will start with the configuration in place after the import attempt.")
+				ui.Warn("The learning session will start with the configuration in place after the import attempt.")
 			}
 			if opts.StrictConfigTransferEnabled && !opts.Setup {
 				ui.Warnf("To try the host import again, run: agents-sandbox run --agent %s --setup", agentName)
@@ -287,14 +288,6 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 		opts.Trace = newLifecycleTrace()
 		opts = withRunSeams(opts)
 		mode := runoptions.ResolveMode(cmd)
-		setup, err := cmd.Flags().GetBool(flagSetup)
-		if err != nil {
-			return err
-		}
-		if err := validateExplicitSetup(ui, opts, mode, setup); err != nil {
-			return err
-		}
-		opts.Setup = setup
 
 		ctx := cmd.Context()
 		if opts.ServeOnly {
@@ -332,19 +325,37 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 	}
 }
 
-func validateExplicitSetup(ui termio.UI, opts options.RunOptions, mode options.Mode, setup bool) error {
+func validateExplicitSetup(cmd *cobra.Command, ui termio.UI, learnEnabled bool, checkoutSlug, agentName string) error {
+	setup, _ := cmd.Flags().GetBool(flagSetup)
 	if !setup {
 		return nil
 	}
+	learnRequested, _ := cmd.Flags().GetBool(flagLearn)
+	serveOnly, _ := cmd.Flags().GetBool(flagServeOnly)
 	switch {
-	case opts.Learn:
+	case learnRequested:
 		return errors.New("--setup opens the setup menu and cannot be combined with --learn")
-	case mode.SkipsVM() || opts.ServeOnly:
+	case runoptions.ResolveMode(cmd).SkipsVM() || serveOnly:
 		return errors.New("--setup requires a run that attaches to the agent")
-	case !opts.LearnModeEnabled:
+	case !learnEnabled:
 		return errors.New(runoptions.LearnGateMessage)
 	case !ui.IsInteractive():
 		return errors.New("--setup requires an interactive terminal")
+	}
+	profile, err := agent.ResolveLifecycleName(agentName)
+	if err != nil {
+		return err
+	}
+	key := state.Key{Slug: checkoutSlug, Agent: profile}
+	homeState, err := state.ReadState(key)
+	if err != nil && !errors.Is(err, state.ErrStateNotFound) {
+		return fmt.Errorf("check for a pending learning session: %w", err)
+	}
+	if err == nil && homeState.Learn != nil && homeState.HomeVolume == homeState.Learn.HomeVolume {
+		return fmt.Errorf(
+			"review the pending learning session before reopening setup: %s",
+			learn.ReviewCommand(profile),
+		)
 	}
 	return nil
 }

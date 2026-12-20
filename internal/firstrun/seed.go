@@ -77,7 +77,8 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		targetDir: targetDir,
 		// The conflicts are computed from the prepared files below.
 		conflicted:    nil,
-		protectedDirs: nil,
+		reopenSetup:   f.reopenSetup,
+		setupSnippets: nil,
 	}
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
 	var decl declarations
@@ -93,7 +94,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	}
 	defer release()
 	if f.reopenSetup {
-		run.protectedDirs, err = setupSeedDirs(f, profile, paths)
+		run.setupSnippets, err = setupSeedSnippets(f, profile, paths)
 		if err != nil {
 			return SeedResult{}, err
 		}
@@ -123,7 +124,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	admitted, unbound := run.admit(prepared)
 	migrated, failed, existing := run.installAdmitted(admitted)
 	unseedable = append(unseedable, failed...)
-	instructions := seedInstructions(profile, hostHome, targetDir, run.protectedDirs)
+	instructions := run.seedInstructions(profile, hostHome)
 	//exhaustruct:ignore // the rest stays empty on this path or comes from addInstructions
 	skips := seedSkips{unseedable: unseedable, unbound: unbound, unmergeable: unmergeable, existing: existing}
 	skips.addInstructions(instructions)
@@ -143,6 +144,15 @@ func (run seedRun) seedStrict(
 	members, refused, unmerged := unitMembers(policy, run.agentName, hostHome, candidates, unmergeable)
 	skips.refused, skips.unmergeable = refused, unmerged
 	unit := run.transferSeedUnit(policy, members, loaded, decl)
+	if len(run.setupSnippets) > 0 && len(unit.installs) > 0 {
+		documents := make([]*configdecode.TransferDocument, 0, len(unit.installs))
+		for _, file := range unit.installs {
+			documents = append(documents, file.result.Installed)
+		}
+		if err := setupSnippetConflict(policy, run.setupSnippets, documents); err != nil {
+			return SeedResult{}, err
+		}
+	}
 	skips.refused = append(skips.refused, unit.refusals...)
 	skips.undeclarable = unit.undeclarable
 	skips.unmergeable = append(skips.unmergeable, unit.checkedOnly...)
@@ -180,10 +190,17 @@ func (run seedRun) seedStrict(
 	}
 	skips.unsavedPatterns = unit.unsaved
 	skips.unconfirmedPatterns = unit.unconfirmed
-	instructions := seedInstructions(profile, hostHome, run.targetDir, run.protectedDirs)
+	instructions := run.seedInstructions(profile, hostHome)
 	skips.addInstructions(instructions)
 	result := SeedResult{Secrets: migrated, InstructionFiles: instructions.copied, InstructionDir: run.targetDir}
 	return result, skips.err()
+}
+
+func (run seedRun) seedInstructions(profile agent.Agent, hostHome string) instructionSeedOutcome {
+	if run.reopenSetup {
+		return instructionSeedOutcome{}
+	}
+	return seedInstructions(profile, hostHome, run.targetDir)
 }
 
 // refreshUnitMembers replaces the transfer-unit members among hostFiles with
@@ -296,7 +313,8 @@ type seedRun struct {
 	scopeDir      string
 	targetDir     string
 	conflicted    map[string]bool
-	protectedDirs []string
+	reopenSetup   bool
+	setupSnippets []string
 }
 
 // SeedResult is what SeedFromHost wrote: the number of static secrets it
@@ -338,7 +356,6 @@ type seedSkips struct {
 	scriptedSkills          []string
 	escapingLinks           []string
 	overCapInstructions     int
-	existingInstructions    []string
 }
 
 // err names what the seed left uncopied: the host files it could not sanitize,
@@ -354,7 +371,6 @@ func (s *seedSkips) addInstructions(instructions instructionSeedOutcome) {
 	s.scriptedSkills = instructions.scriptedSkills
 	s.escapingLinks = instructions.escapingLinks
 	s.overCapInstructions = instructions.overCap
-	s.existingInstructions = instructions.existing
 }
 
 func (s seedSkips) err() error {
@@ -390,7 +406,6 @@ func (s seedSkips) err() error {
 	}
 	addList("skipped %d host file(s) that could not be seeded: %s", s.unseedable)
 	addList("kept %d managed config file(s) that already exist instead of the host copy: %s", s.existing)
-	addList("kept %d existing instruction path(s) instead of the host copy: %s", s.existingInstructions)
 	addList("skipped %d host config file(s) whose secret could not be bound: %s", s.unbound)
 	addList("skipped %d host config file(s) the agent merges no snippet for: %s", s.unmergeable)
 	addList("skipped %d instruction file(s) that look like they hold a secret: %s", s.secretShapedInstruction)

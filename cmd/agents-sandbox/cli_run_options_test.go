@@ -420,7 +420,7 @@ func TestRunSetupRetriesUnchangedHostSeed(t *testing.T) {
 	initTestProjectDir(t)
 	enableLearnMode(t)
 	enableStrictConfigTransfer(t)
-	captureSessionRun(t)
+	captured := captureSessionRun(t)
 	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2")
 	paths := configpaths.Get()
 	hostHome, err := paths.UserHomeDir()
@@ -456,6 +456,11 @@ func TestRunSetupRetriesUnchangedHostSeed(t *testing.T) {
 		"config.yaml",
 		"learn:\n  safe-key-patterns:\n    opencode2: [mcp.srv.**]\n",
 	)
+	independent := filepath.Join(paths.UserConfigDir(), "opencode2")
+	if err := os.MkdirAll(independent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, independent, "opencode-extra.jsonc", `{"snapshot":false}`)
 	root.SetArgs([]string{cmdRun, "--agent", "opencode2", "--setup"})
 	ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
 		if !strings.Contains(question, "existing launcher configuration") {
@@ -465,6 +470,9 @@ func TestRunSetupRetriesUnchangedHostSeed(t *testing.T) {
 	}
 	if err := root.Execute(); err != nil {
 		t.Fatal(err)
+	}
+	if slices.Contains(captured().RelaunchFlags, "--setup") {
+		t.Error("the resume command must not reopen setup")
 	}
 	content, err := os.ReadFile(managed)
 	if err != nil || !strings.Contains(string(content), `"srv"`) {
@@ -514,10 +522,32 @@ func TestRunSetupRequiresAnInteractiveAttach(t *testing.T) {
 			args := append([]string{cmdRun, "--agent", "opencode2", "--setup"}, test.args...)
 			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, args...)
 			ui.IsInteractiveResult = test.tty
+			prepare := prepareMSBRuntime
+			prepareMSBRuntime = func(context.Context, termio.Logger, string) error {
+				t.Fatal("an invalid setup request must not prepare the runtime")
+				return nil
+			}
+			t.Cleanup(func() { prepareMSBRuntime = prepare })
 			if err := root.Execute(); err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("run error = %v, want %q", err, test.want)
 			}
 		})
+	}
+}
+
+func TestRunSetupLeavesPendingLearningForReview(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--setup")
+	ui.IsInteractiveResult = true
+	key := learnTestKey(t)
+	seedLearnState(t, key, state.LearnSession{HomeVolume: "pending-home"})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "config learn --agent "+key.Agent) {
+		t.Fatalf("setup should direct the user to the pending review: %v", err)
+	}
+	saved, err := state.ReadState(key)
+	if err != nil || saved.Learn == nil || saved.Learn.HomeVolume != "pending-home" {
+		t.Fatalf("setup must keep the pending session: %+v, %v", saved, err)
 	}
 }
 

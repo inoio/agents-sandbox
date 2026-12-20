@@ -104,12 +104,15 @@ Choose **Learn from my host setup** to check the current host files again, even 
 
 Opening the menu keeps your existing launcher configuration. If an import would overlap with managed agent config or
 displace a legacy agent config directory, the menu names the conflict and leaves out the host-import choice. A
-conflict detected later also prevents the import. The seed keeps existing instruction paths and uses the same checks
-for secrets as the first-run import. **Learn by using it** offers changes for review after the session.
-**Configure it myself** only copies raw host config into the sandbox for this run if you separately confirm it.
+conflict detected later also prevents the import. A retry imports config files only, so it leaves instruction files in
+the sandbox alone. It uses the same checks for secrets as the first-run import. **Learn by using it** offers changes for
+review after the session. Both learning choices keep your existing
+`provision-host-config` setting. **Configure it myself** asks whether to copy raw host config into the sandbox
+for this run; answering no disables raw provisioning for this run even if you enabled it in your config.
 
 Use `--setup` on a run that attaches to the agent. `--learn` starts a learning session directly and cannot be combined
-with `--setup`.
+with `--setup`. If a learning session is still pending, review it with `agents-sandbox config learn` before reopening
+setup.
 
 ## Learn from a session
 
