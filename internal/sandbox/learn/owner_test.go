@@ -82,6 +82,13 @@ func TestSetupReservationReleasesOwnership(t *testing.T) {
 	release()
 }
 
+func TestVerifySetupReservationAcceptsAnOrdinaryRun(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	if err := VerifySetupReservation(t.Context(), key); err != nil {
+		t.Fatalf("a run without a setup reservation must still be allowed: %v", err)
+	}
+}
+
 func TestReserveSetupRechecksForReviewAndReleasesOnRefusal(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	key := state.Key{Slug: "proj", Agent: "opencode2"}

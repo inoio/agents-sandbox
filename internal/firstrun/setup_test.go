@@ -55,3 +55,13 @@ func TestReadSetupSnippetReportsAProjectGuardRefusal(t *testing.T) {
 	require.ErrorIs(t, err, projectguard.ErrNotApproved)
 	require.Nil(t, document)
 }
+
+func TestSetupSeedDirectorySnippetsPreservesDirectoryReadError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "opencode2")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	snippets, err := setupSeedDirectorySnippets(path, "opencode2", nil, false, true)
+	var cause *fs.PathError
+	require.ErrorAs(t, err, &cause)
+	require.Equal(t, path, cause.Path)
+	require.Empty(t, snippets)
+}

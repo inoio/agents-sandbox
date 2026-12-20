@@ -758,6 +758,10 @@ func TestRunSetupKeepsConfiguredProvisioningAndReleasesItsReservation(t *testing
 				if ctx == nil {
 					t.Fatal("the session did not receive a context")
 				}
+				other := state.Key{Slug: "another-checkout", Agent: key.Agent}
+				if err := learn.VerifySetupReservation(ctx, other); err == nil {
+					t.Fatal("the session context did not carry the reservation for the selected checkout")
+				}
 				if release, err := learn.ClaimSession(key); !errors.Is(err, learn.ErrSessionOwned) {
 					if err == nil {
 						release()
