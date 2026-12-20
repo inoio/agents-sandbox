@@ -266,9 +266,11 @@ daemon and API. If an msb pull ever becomes a real path, rely on the runtime's o
 restarts the agent daemon when the VM stays running, and verifies a fresh handle's `ConfigEnv()` before persisting
 `EnvState`. `ModifyOptions.Mounts`/`MountsRemove` are adopted for extra configured bind mounts with
 `ModificationPolicyRestart`: the launcher stops/restarts the same VM (or persists for its next start), preserves the
-root disk and home volume, verifies the fresh `ConfigMounts()` readback, and reports `VMBootStarted` so boot setup
-reruns. `ConfigEnv`/`ParseConfigEnv` join `ConfigMounts`/`ConfigPorts` on `SandboxConfigReader` over the same
-persisted inspection envelope. Mixed env+mount changes and every creation-time setting still recreate, and a failed
+root disk and home volume, verifies the fresh strict `ConfigMountsStrict()` readback, persists `PendingBootSetup`
+with `MountState` before reconnecting, and reports `VMBootStarted` so boot setup reruns. `ConfigEnv`/`ParseConfigEnv`
+and strict `ConfigMountsStrict`/`ParseConfigMountsStrict` join `ConfigMounts`/`ConfigPorts` on `SandboxConfigReader`
+over the same persisted inspection envelope; lenient `ConfigMounts` keeps its unknown-variant skip for degrade-tolerant
+consumers. Mixed env+mount changes and every creation-time setting still recreate, and a failed
 live modify falls back to recreate (or defers when attached). `Workdir` stays `notModeled` because the launcher's
 workdir is fixed at `/workspace` and has no configurable setting. Published ports and secrets are not part of this
 adoption: both remain recreate paths, with #1276 tracking a restart-backed port assessment and #1277 a live or

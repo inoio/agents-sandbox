@@ -265,6 +265,13 @@ func resolveReconfigDecision(
 		ServePortDeferred: servePortDeferred,
 		ServeHostPort:     serveHostPort,
 	}
+	// A durable pending daemon restart from an earlier applied env change is
+	// retried on a later launch even when the fingerprint is already current
+	// and there is no new change to prompt for. A recreate or daemonless agent
+	// has no running daemon to restart.
+	if hs.PendingDaemonRestart && !decision.Recreate && !isDaemonless(opts.ResolvedAgent) {
+		decision.Restart = true
+	}
 
 	// The home-volume question only matters when we are actually switching to
 	// the new image, so it is asked after the rebuild decision instead of up

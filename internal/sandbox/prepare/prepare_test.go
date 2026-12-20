@@ -455,8 +455,9 @@ func TestEnsureVMStageLiveEnvModifyWritesOnlyEnvFingerprint(t *testing.T) {
 	}
 	want := seeded
 	want.EnvState = wantedEnvState
+	want.PendingDaemonRestart = true
 	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want only EnvState updated to %+v", *got, want)
+		t.Errorf("state = %+v, want only EnvState updated to %+v with PendingDaemonRestart", *got, want)
 	}
 	if !plan.decision.Restart {
 		t.Error("Restart cleared on a successful live env modify")
@@ -560,10 +561,10 @@ func TestLiveModifyKindMapping(t *testing.T) {
 	}
 }
 
-// TestWriteLiveFingerprintPersistsOnlyTheAppliedKind pins that the selected
-// writer updates only the applied kind and ignores the other desired
-// fingerprints.
-func TestWriteLiveFingerprintPersistsOnlyTheAppliedKind(t *testing.T) {
+// TestWriteLiveStatePersistsOnlyTheAppliedKind pins that the selected writer
+// updates only the applied kind's fingerprint and durable pending marker, and
+// ignores the other desired fingerprints.
+func TestWriteLiveStatePersistsOnlyTheAppliedKind(t *testing.T) {
 	seeded := state.HomeState{
 		HomeVolume:  "vol",
 		ImageDigest: "sha256:existing",
@@ -573,16 +574,32 @@ func TestWriteLiveFingerprintPersistsOnlyTheAppliedKind(t *testing.T) {
 	newEnv := state.EnvState{Hash: "new-env", Entries: []string{"FOO"}}
 	newMount := state.MountState{Hash: "new-mount", Entries: []string{"/host ← /"}}
 	for _, tc := range []struct {
-		name         string
-		kind         vm.LiveModifyKind
-		fingerprints state.Fingerprints
-		wantEnv      state.EnvState
-		wantMount    state.MountState
-		wantErr      bool
+		name              string
+		kind              vm.LiveModifyKind
+		pending           vm.LivePending
+		fingerprints      state.Fingerprints
+		wantEnv           state.EnvState
+		wantMount         state.MountState
+		wantDaemonPending bool
+		wantBootPending   bool
+		wantErr           bool
 	}{
 		{
-			name: "env",
-			kind: vm.LiveModifyEnv,
+			name:    "env pending daemon restart",
+			kind:    vm.LiveModifyEnv,
+			pending: vm.LivePendingDaemonRestart,
+			fingerprints: state.Fingerprints{
+				Env:   newEnv,
+				Mount: state.MountState{Hash: "must-not-write"},
+			},
+			wantEnv:           newEnv,
+			wantMount:         seeded.MountState,
+			wantDaemonPending: true,
+		},
+		{
+			name:    "env without pending",
+			kind:    vm.LiveModifyEnv,
+			pending: vm.LivePendingNone,
 			fingerprints: state.Fingerprints{
 				Env:   newEnv,
 				Mount: state.MountState{Hash: "must-not-write"},
@@ -591,8 +608,21 @@ func TestWriteLiveFingerprintPersistsOnlyTheAppliedKind(t *testing.T) {
 			wantMount: seeded.MountState,
 		},
 		{
-			name: "mounts",
-			kind: vm.LiveModifyMounts,
+			name:    "mounts pending boot setup",
+			kind:    vm.LiveModifyMounts,
+			pending: vm.LivePendingBootSetup,
+			fingerprints: state.Fingerprints{
+				Env:   state.EnvState{Hash: "must-not-write"},
+				Mount: newMount,
+			},
+			wantEnv:         seeded.EnvState,
+			wantMount:       newMount,
+			wantBootPending: true,
+		},
+		{
+			name:    "mounts without pending",
+			kind:    vm.LiveModifyMounts,
+			pending: vm.LivePendingNone,
 			fingerprints: state.Fingerprints{
 				Env:   state.EnvState{Hash: "must-not-write"},
 				Mount: newMount,
@@ -601,8 +631,20 @@ func TestWriteLiveFingerprintPersistsOnlyTheAppliedKind(t *testing.T) {
 			wantMount: newMount,
 		},
 		{
-			name: "unknown kind",
-			kind: vm.LiveModifyKind(99),
+			name:    "none",
+			kind:    vm.LiveModifyNone,
+			pending: vm.LivePendingNone,
+			fingerprints: state.Fingerprints{
+				Env:   newEnv,
+				Mount: newMount,
+			},
+			wantEnv:   seeded.EnvState,
+			wantMount: seeded.MountState,
+		},
+		{
+			name:    "unknown kind",
+			kind:    vm.LiveModifyKind(99),
+			pending: vm.LivePendingNone,
 			fingerprints: state.Fingerprints{
 				Env:   newEnv,
 				Mount: newMount,
@@ -614,14 +656,14 @@ func TestWriteLiveFingerprintPersistsOnlyTheAppliedKind(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
-			k := state.Key{Slug: "livewrite-" + tc.name, Agent: "opencode2"}
+			k := state.Key{Slug: "livewrite-" + strings.ReplaceAll(tc.name, " ", "-"), Agent: "opencode2"}
 			if err := seedHomeState(k, seeded); err != nil {
 				t.Fatalf("seedHomeState: %v", err)
 			}
 
-			err := writeLiveFingerprint(k, tc.fingerprints, tc.kind)
+			err := writeLiveState(k, tc.fingerprints, tc.kind, tc.pending)
 			if (err != nil) != tc.wantErr {
-				t.Fatalf("writeLiveFingerprint error = %v, wantErr %v", err, tc.wantErr)
+				t.Fatalf("writeLiveState error = %v, wantErr %v", err, tc.wantErr)
 			}
 
 			got, err := state.ReadState(k)
@@ -631,6 +673,8 @@ func TestWriteLiveFingerprintPersistsOnlyTheAppliedKind(t *testing.T) {
 			want := seeded
 			want.EnvState = tc.wantEnv
 			want.MountState = tc.wantMount
+			want.PendingDaemonRestart = tc.wantDaemonPending
+			want.PendingBootSetup = tc.wantBootPending
 			if !reflect.DeepEqual(*got, want) {
 				t.Errorf("state = %+v, want %+v", *got, want)
 			}

@@ -23,15 +23,29 @@ const (
 	LiveModifyMounts
 )
 
+// LivePending names the durable follow-up a successful live modification still
+// owes: none, an agent daemon restart for new env, or boot-scoped setup after a
+// mount-triggered restart.
+type LivePending uint8
+
+const (
+	// LivePendingNone writes only the applied fingerprint.
+	LivePendingNone LivePending = iota
+	// LivePendingDaemonRestart writes the env fingerprint with the pending
+	// daemon-restart marker.
+	LivePendingDaemonRestart
+	// LivePendingBootSetup writes the mount fingerprint with the pending
+	// boot-setup marker.
+	LivePendingBootSetup
+)
+
 // label returns the kind name used in live-modification warnings.
 func (k LiveModifyKind) label() string {
-	switch k {
-	case LiveModifyEnv:
+	if k == LiveModifyEnv {
 		return "env"
-	case LiveModifyMounts:
+	}
+	if k == LiveModifyMounts {
 		return "mount"
-	case LiveModifyNone:
-		return "none"
 	}
 	return "none"
 }
@@ -44,6 +58,18 @@ const (
 	liveModifyFallback
 )
 
+// liveModifyResult is the outcome of applyLiveModify. failure carries the
+// modify failure for a liveModifyFallback, whose warning and client re-check
+// happen later inside the exclusive recreate block.
+//
+//exhaustruct:ignore
+type liveModifyResult struct {
+	outcome liveModifyOutcome
+	sb      msb.Sandbox
+	boot    VMBoot
+	failure error
+}
+
 // applyLiveModify applies the requested live modification to the existing VM
 // under the exclusive project lock. It releases the lock before returning every
 // outcome because a fallback recreate reacquires the same lock.
@@ -51,10 +77,10 @@ func applyLiveModify(
 	ctx context.Context,
 	creation ProjectVMCreation,
 	name string,
-) (liveModifyOutcome, msb.Sandbox, VMBoot, error) {
+) (liveModifyResult, error) {
 	release, err := projectVMLock(creation.Seams)(creation.Key)
 	if err != nil {
-		return liveModifyFallback, nil, VMBootConnected, fmt.Errorf("acquire project flock: %w", err)
+		return liveModifyResult{}, fmt.Errorf("acquire project flock: %w", err)
 	}
 	defer release()
 
@@ -70,8 +96,14 @@ func applyLiveModify(
 		return applyLiveMounts(ctx, creation, name, fresh)
 	case LiveModifyNone:
 		return liveFailure(ctx, creation, name, fmt.Errorf("no live modification requested"))
+	default:
+		return liveFailure(
+			ctx,
+			creation,
+			name,
+			fmt.Errorf("unsupported live modification kind %d", creation.LiveModify),
+		)
 	}
-	return liveFailure(ctx, creation, name, fmt.Errorf("unknown live modification kind"))
 }
 
 // freshProjectVMHandle looks the named VM up again and rejects a missing or
@@ -134,7 +166,8 @@ func applyLiveEnvModify(
 	creation ProjectVMCreation,
 	name string,
 	fresh msb.SandboxHandle,
-) (liveModifyOutcome, msb.Sandbox, VMBoot, error) {
+) (liveModifyResult, error) {
+	originalStatus := fresh.Status()
 	liveEnv, err := fresh.ConfigEnv()
 	if err != nil {
 		return liveFailure(ctx, creation, name, fmt.Errorf("read live env: %w", err))
@@ -161,10 +194,14 @@ func applyLiveEnvModify(
 	if !maps.Equal(got, desired) {
 		return liveFailure(ctx, creation, name, fmt.Errorf("live env did not match desired state after modify"))
 	}
-	if creation.WriteLiveFingerprint != nil {
-		if writeErr := creation.WriteLiveFingerprint(LiveModifyEnv); writeErr != nil {
+	pending := LivePendingNone
+	if changed && creation.HasDaemon && originalStatus == msb.SandboxStatusRunning {
+		pending = LivePendingDaemonRestart
+	}
+	if creation.WriteLiveState != nil {
+		if writeErr := creation.WriteLiveState(LiveModifyEnv, pending); writeErr != nil {
 			creation.UI.Warnf(
-				"persisting live %s fingerprint: %v (continuing)",
+				"persisting live %s state: %v (continuing)",
 				LiveModifyEnv.label(),
 				writeErr,
 			)
@@ -172,9 +209,9 @@ func applyLiveEnvModify(
 	}
 	sb, boot, err := resolveExistingVM(ctx, verified, creation.Options, name, creation.UI, nil)
 	if err != nil {
-		return 0, nil, VMBootConnected, err
+		return liveModifyResult{}, err
 	}
-	return liveModifyApplied, sb, boot, nil
+	return liveModifyResult{outcome: liveModifyApplied, sb: sb, boot: boot}, nil
 }
 
 // isManagedMountTarget reports whether the target is one of the launcher's
@@ -285,8 +322,8 @@ func applyLiveMounts(
 	creation ProjectVMCreation,
 	name string,
 	fresh msb.SandboxHandle,
-) (liveModifyOutcome, msb.Sandbox, VMBoot, error) {
-	liveMounts, err := fresh.ConfigMounts()
+) (liveModifyResult, error) {
+	liveMounts, err := fresh.ConfigMountsStrict()
 	if err != nil {
 		return liveFailure(ctx, creation, name, fmt.Errorf("read live mounts: %w", err))
 	}
@@ -302,10 +339,14 @@ func applyLiveMounts(
 			return liveFailure(ctx, creation, name, err)
 		}
 	}
-	if creation.WriteLiveFingerprint != nil {
-		if writeErr := creation.WriteLiveFingerprint(LiveModifyMounts); writeErr != nil {
+	pending := LivePendingNone
+	if changed {
+		pending = LivePendingBootSetup
+	}
+	if creation.WriteLiveState != nil {
+		if writeErr := creation.WriteLiveState(LiveModifyMounts, pending); writeErr != nil {
 			creation.UI.Warnf(
-				"persisting live %s fingerprint: %v (continuing)",
+				"persisting live %s state: %v (continuing)",
 				LiveModifyMounts.label(),
 				writeErr,
 			)
@@ -313,12 +354,12 @@ func applyLiveMounts(
 	}
 	sb, boot, err := resolveExistingVM(ctx, verified, creation.Options, name, creation.UI, nil)
 	if err != nil {
-		return 0, nil, VMBootConnected, err
+		return liveModifyResult{}, err
 	}
 	if changed && originalStatus == msb.SandboxStatusRunning && boot == VMBootConnected {
 		boot = VMBootStarted
 	}
-	return liveModifyApplied, sb, boot, nil
+	return liveModifyResult{outcome: liveModifyApplied, sb: sb, boot: boot}, nil
 }
 
 // modifyAndVerifyMounts applies the mount patch, re-resolves the handle, and
@@ -341,7 +382,7 @@ func modifyAndVerifyMounts(
 	if err != nil {
 		return nil, err
 	}
-	postMounts, err := verified.ConfigMounts()
+	postMounts, err := verified.ConfigMountsStrict()
 	if err != nil {
 		return nil, fmt.Errorf("verify live mounts: %w", err)
 	}
@@ -355,24 +396,20 @@ func modifyAndVerifyMounts(
 	return verified, nil
 }
 
-// liveFailure handles a failed live modification: recreate when allowed, or
-// warn, notify the caller, and connect/start the current VM when fallback would
-// disrupt attached clients.
+// liveFailure handles a failed live modification: when fallback is allowed it
+// returns the failure for EnsureProjectVM's exclusive recreate block to warn
+// and re-check attached clients; otherwise it warns, notifies the caller, and
+// connects/starts the current VM.
 func liveFailure(
 	ctx context.Context,
 	creation ProjectVMCreation,
 	name string,
 	cause error,
-) (liveModifyOutcome, msb.Sandbox, VMBoot, error) {
-	kindLabel := creation.LiveModify.label()
+) (liveModifyResult, error) {
 	if creation.FallbackRecreate {
-		creation.UI.Warnf(
-			"live %s update failed: %v; recreating the project VM",
-			kindLabel,
-			cause,
-		)
-		return liveModifyFallback, nil, VMBootConnected, nil
+		return liveModifyResult{outcome: liveModifyFallback, failure: cause}, nil
 	}
+	kindLabel := creation.LiveModify.label()
 	creation.UI.Warnf(
 		"live %s update failed: %v; keeping the current VM and deferring the change",
 		kindLabel,
@@ -383,7 +420,7 @@ func liveFailure(
 	}
 	sb, boot, err := resolveExistingVM(ctx, creation.Existing, creation.Options, name, creation.UI, nil)
 	if err != nil {
-		return 0, nil, VMBootConnected, err
+		return liveModifyResult{}, err
 	}
-	return liveModifyDeferred, sb, boot, nil
+	return liveModifyResult{outcome: liveModifyDeferred, sb: sb, boot: boot}, nil
 }

@@ -108,6 +108,17 @@ type HomeState struct {
 	NetworkState    NetworkState `yaml:"network_state,omitempty"`
 	MountState      MountState   `yaml:"mount_state,omitempty"`
 
+	// PendingDaemonRestart records that a live env modify changed the VM's
+	// persisted env for future execs but the agent daemon has not yet been
+	// restarted (or freshly started) to pick it up. It is written together with
+	// EnvState and cleared only after the restart or fresh start succeeds.
+	PendingDaemonRestart bool `yaml:"pending_daemon_restart,omitempty"`
+	// PendingBootSetup records that a live mount modify restarted or booted the
+	// VM and it still owes boot-scoped setup (startup hooks, dockerd, daemon).
+	// It is written together with MountState and cleared only after that setup
+	// completes.
+	PendingBootSetup bool `yaml:"pending_boot_setup,omitempty"`
+
 	// LoginShell records the guest account's login shell for the runner image.
 	LoginShell *LoginShellState `yaml:"login_shell,omitempty"`
 

@@ -281,6 +281,34 @@ func TestBindMountMatchesNormalizesRuntimeDefaults(t *testing.T) {
 			want:    false,
 		},
 		{
+			name: "equal nonnil owners match",
+			live: msb.Mount.Bind("/host", msb.MountOptions{
+				StatVirtualization: msb.StatVirtualizationStrict,
+				HostPermissions:    msb.HostPermissionsPrivate,
+				Owner:              &msb.MountOwner{UID: 1000, GID: 1000},
+			}),
+			desired: msb.Mount.Bind("/host", msb.MountOptions{
+				StatVirtualization: msb.StatVirtualizationStrict,
+				HostPermissions:    msb.HostPermissionsPrivate,
+				Owner:              &msb.MountOwner{UID: 1000, GID: 1000},
+			}),
+			want: true,
+		},
+		{
+			name: "differing nonnil owners differ",
+			live: msb.Mount.Bind("/host", msb.MountOptions{
+				StatVirtualization: msb.StatVirtualizationStrict,
+				HostPermissions:    msb.HostPermissionsPrivate,
+				Owner:              &msb.MountOwner{UID: 1000, GID: 1000},
+			}),
+			desired: msb.Mount.Bind("/host", msb.MountOptions{
+				StatVirtualization: msb.StatVirtualizationStrict,
+				HostPermissions:    msb.HostPermissionsPrivate,
+				Owner:              &msb.MountOwner{UID: 1001, GID: 1000},
+			}),
+			want: false,
+		},
+		{
 			name: "quota differs",
 			live: msb.Mount.Bind("/host", msb.MountOptions{
 				StatVirtualization: msb.StatVirtualizationStrict,

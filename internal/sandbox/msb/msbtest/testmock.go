@@ -383,21 +383,22 @@ func (m *MockMsbClient) SetGetVolumeErr(err error) *MockMsbClient {
 
 // MockSandboxHandle is a test double for SandboxHandle.
 type MockSandboxHandle struct {
-	UpdatedAt_ time.Time
-	CreatedAt_ time.Time
-	ConnectSb  msb.Sandbox
-	StartSb    msb.Sandbox
-	ConnectErr error
-	StartErr   error
-	StopErr    error
-	KillErr    error
-	RemoveErr  error
-	DestroyErr error
-	ConfigErr  error
-	EnvErr     error
-	MountsErr  error
-	PortsErr   error
-	ModifyErr  error
+	UpdatedAt_      time.Time
+	CreatedAt_      time.Time
+	ConnectSb       msb.Sandbox
+	StartSb         msb.Sandbox
+	ConnectErr      error
+	StartErr        error
+	StopErr         error
+	KillErr         error
+	RemoveErr       error
+	DestroyErr      error
+	ConfigErr       error
+	EnvErr          error
+	MountsErr       error
+	MountsStrictErr error
+	PortsErr        error
+	ModifyErr       error
 	// ModifyWithResizeTrackingResult, ModifyWithResizeTrackingErr, ResizeStatuses
 	// and ResizeWaitErr back the resize-tracking resource-control methods.
 	ModifyWithResizeTrackingResult *msb.SandboxModificationResult
@@ -553,6 +554,15 @@ func (m *MockSandboxHandle) Config() (*msb.SandboxConfig, error) {
 func (m *MockSandboxHandle) ConfigMounts() (map[string]msb.MountConfig, error) {
 	if m.MountsErr != nil {
 		return nil, m.MountsErr
+	}
+	return m.Mounts, nil
+}
+
+// ConfigMountsStrict backs the live-modify readback: its error is independent
+// of the lenient ConfigMounts error.
+func (m *MockSandboxHandle) ConfigMountsStrict() (map[string]msb.MountConfig, error) {
+	if m.MountsStrictErr != nil {
+		return nil, m.MountsStrictErr
 	}
 	return m.Mounts, nil
 }

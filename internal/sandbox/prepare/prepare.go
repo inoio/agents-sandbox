@@ -337,7 +337,7 @@ func PrepareSandbox(
 		}},
 		{ID: lifecycle.SetupSandbox, Run: func() error {
 			var err error
-			sandboxTarget, generation, err = setupSandboxStage(ctx, session, sb, boot, plan, imageInfo, opts, ui)
+			sandboxTarget, generation, err = setupSandboxStage(ctx, session, sb, boot, home, plan, imageInfo, opts, ui)
 			return err
 		}},
 	}
@@ -360,7 +360,7 @@ func ensureVMStageWithKeepAlive(
 	session sessionIdentity,
 	imageInfo image.ImageInfo,
 	home preparedHome,
-	plan reconfigPlan,
+	plan *reconfigPlan,
 	skipVM bool,
 	opts options.RunOptions,
 	ui termio.UI,
@@ -825,8 +825,9 @@ func ensureVMStage(
 		Seams:            opts.Seams,
 		LiveModify:       liveModifyKind(plan.decision),
 		FallbackRecreate: plan.decision.FallbackRecreate,
-		WriteLiveFingerprint: func(kind vm.LiveModifyKind) error {
-			return writeLiveFingerprint(session.key, home.fingerprints, kind)
+		HasDaemon:        !isDaemonless(opts.ResolvedAgent),
+		WriteLiveState: func(kind vm.LiveModifyKind, pending vm.LivePending) error {
+			return writeLiveState(session.key, home.fingerprints, kind, pending)
 		},
 		OnLiveModifyDeferred: func() {
 			plan.decision.Restart = false
@@ -855,18 +856,20 @@ func liveModifyKind(decision reconfigDecision) vm.LiveModifyKind {
 	}
 }
 
-// writeLiveFingerprint records only the fingerprint of the applied live
-// modification, leaving the other fingerprints unchanged.
-func writeLiveFingerprint(
+// writeLiveState records only the fingerprint of the applied live
+// modification plus its durable pending follow-up marker, leaving the other
+// fingerprints and markers unchanged.
+func writeLiveState(
 	k state.Key,
 	fingerprints state.Fingerprints,
 	kind vm.LiveModifyKind,
+	pending vm.LivePending,
 ) error {
 	switch kind {
 	case vm.LiveModifyEnv:
-		return persistEnvState(k, fingerprints.Env)
+		return persistEnvState(k, fingerprints.Env, pending == vm.LivePendingDaemonRestart)
 	case vm.LiveModifyMounts:
-		return persistMountState(k, fingerprints.Mount)
+		return persistMountState(k, fingerprints.Mount, pending == vm.LivePendingBootSetup)
 	case vm.LiveModifyNone:
 		return nil
 	default:
@@ -882,6 +885,7 @@ func setupSandboxStage(
 	session sessionIdentity,
 	sb msb.Sandbox,
 	boot vm.VMBoot,
+	home preparedHome,
 	plan reconfigPlan,
 	imageInfo image.ImageInfo,
 	opts options.RunOptions,
@@ -907,6 +911,7 @@ func setupSandboxStage(
 		ui,
 		plan.decision.Restart,
 		boot,
+		home.homeState.PendingBootSetup,
 		imageInfo.Digest,
 		session.guestCWD,
 		guard,

@@ -44,6 +44,9 @@ type SandboxConfigReader interface {
 	// does not carry them, so it reads them from the persisted spec
 	// (specs/vm/live-mount-readback.md).
 	ConfigMounts() (map[string]MountConfig, error)
+	// ConfigMountsStrict is ConfigMounts for live modification: any
+	// unrecognized mount variant is an error rather than skipped.
+	ConfigMountsStrict() (map[string]MountConfig, error)
 	// ConfigPorts returns the published port bindings the persisted config
 	// records. Config() cannot supply them either: the launcher's read-back
 	// model does not carry them, so it reads them from the persisted spec
@@ -342,6 +345,13 @@ func (w realSandboxHandle) ConfigMounts() (map[string]MountConfig, error) {
 		return nil, w.configErr
 	}
 	return ParseConfigMounts(w.configJSON)
+}
+
+func (w realSandboxHandle) ConfigMountsStrict() (map[string]MountConfig, error) {
+	if w.configErr != nil {
+		return nil, w.configErr
+	}
+	return ParseConfigMountsStrict(w.configJSON)
 }
 
 func (w realSandboxHandle) ConfigPorts() ([]PortBinding, error) {

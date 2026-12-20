@@ -670,6 +670,7 @@ func TestPlanReconfigLiveModificationTiers(t *testing.T) {
 			name:             "mounts with daemon agent config",
 			flags:            ChangeFlags{Mounts: mountDiff, AgentConfig: []string{agentConfigPath}},
 			wantModifyMounts: true,
+			wantRestart:      true,
 			wantLabels:       []string{changeLabelBindMounts},
 		},
 		{
@@ -1341,6 +1342,7 @@ func TestResolveReconfigLiveActions(t *testing.T) {
 	agentConfigChanges := []Change{{Label: changeLabelAgentConfig, Details: []string{agentConfigPath}}}
 
 	mountPlan := &Plan{ModifyMounts: true, Changes: mountChanges}
+	mountRestartPlan := &Plan{ModifyMounts: true, RestartDaemons: true, Changes: mountChanges}
 	envDaemonPlan := &Plan{ModifyEnv: true, RestartDaemons: true, Changes: envChanges}
 	envDaemonlessPlan := &Plan{ModifyEnv: true, Changes: envChanges}
 	restartPlan := &Plan{RestartDaemons: true, Changes: agentConfigChanges}
@@ -1367,10 +1369,25 @@ func TestResolveReconfigLiveActions(t *testing.T) {
 			wantNoPrompt:     true,
 		},
 		{
+			name:             "mounts with agent config alone keeps restart request",
+			plan:             mountRestartPlan,
+			want:             ApplyActions{ModifyMounts: true, Restart: true, FallbackRecreate: true},
+			wantWarnContains: "restarting the project VM",
+			wantNoPrompt:     true,
+		},
+		{
 			name:               "mounts attached keep",
 			plan:               mountPlan,
 			otherClients:       1,
 			selectKey:          keepKey,
+			wantPromptContains: []string{"restarting the VM", changeLabelBindMounts},
+		},
+		{
+			name:               "mounts attached prompt fails",
+			plan:               mountPlan,
+			otherClients:       1,
+			selectKey:          quitKey,
+			selectErr:          errors.New("select failed"),
 			wantPromptContains: []string{"restarting the VM", changeLabelBindMounts},
 		},
 		{

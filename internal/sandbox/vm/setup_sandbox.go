@@ -277,6 +277,7 @@ func SetUpSandbox(
 	ui termio.UI,
 	restart bool,
 	boot VMBoot,
+	pendingBootSetup bool,
 	imageDigest string,
 	guestCWD string,
 	guardProvisioning ProvisionGuard,
@@ -288,18 +289,7 @@ func SetUpSandbox(
 	// daemon is restarted to pick the config up is decided separately (the
 	// restart flag): on a "keep" decision the files are still updated on disk so
 	// the next daemon start sees them, without disturbing the running instance.
-	provisioned := true
-	provisionHome := func() {
-		if provErr := reprovision.Provision(ctx, sb, cfs, ui); provErr != nil {
-			ui.Warnf("provision failed: %v (continuing)", provErr)
-			provisioned = false
-		}
-	}
-	if guardProvisioning == nil {
-		provisionHome()
-	} else {
-		guardProvisioning(provisionHome)
-	}
+	provisioned := provisionSandbox(ctx, sb, cfs, ui, guardProvisioning)
 
 	if boot == VMBootCreated && cfs.SuggestedSnippetDir != "" {
 		ui.Infof(
@@ -316,28 +306,95 @@ func SetUpSandbox(
 	}
 
 	// A restart applies to a daemon that is already running on stale provisioned
-	// config. A VM this run booted has no such daemon: it owes the boot path its
-	// startup hooks, Docker, and a fresh daemon start that reads the config just
-	// provisioned.
-	if restart && !boot.Booted() {
-		if provisioned {
-			restartDaemons(ctx, a, sb, opts.ServeOnly, ui, seams, opts.DaemonReadyTimeout)
-		}
+	// config. A VM this run booted, or one carrying a durable pending boot-setup
+	// marker, owes the boot path its startup hooks, Docker, and a fresh daemon
+	// start that reads the config just provisioned.
+	if restart && !boot.Booted() && !pendingBootSetup {
+		finishInPlaceRestart(ctx, k, a, sb, opts, seams, ui, provisioned)
 		return ResolveTarget(ctx, a, sb, opts.Worktree, guestCWD, ui)
 	}
 
-	if boot.Booted() {
+	bootScoped := boot.Booted() || pendingBootSetup
+	if setupErr := runBootScopedSetup(ctx, k, sb, a, opts, seams, cfs, ui, bootScoped); setupErr != nil {
+		return "", setupErr
+	}
+	return ResolveTarget(ctx, a, sb, opts.Worktree, guestCWD, ui)
+}
+
+// provisionSandbox writes the provisioned files, optionally inside guard, and
+// reports whether provisioning succeeded.
+func provisionSandbox(
+	ctx context.Context,
+	sb msb.Sandbox,
+	cfs *reprovision.ConfigFiles,
+	ui termio.UI,
+	guardProvisioning ProvisionGuard,
+) bool {
+	provisioned := true
+	provisionHome := func() {
+		if provErr := reprovision.Provision(ctx, sb, cfs, ui); provErr != nil {
+			ui.Warnf("provision failed: %v (continuing)", provErr)
+			provisioned = false
+		}
+	}
+	if guardProvisioning == nil {
+		provisionHome()
+	} else {
+		guardProvisioning(provisionHome)
+	}
+	return provisioned
+}
+
+// finishInPlaceRestart restarts the already-running agent daemon after
+// provisioning, clearing the durable pending marker only after the restart
+// succeeds and only when provisioning itself succeeded.
+func finishInPlaceRestart(
+	ctx context.Context,
+	k state.Key,
+	a agent.Resolved,
+	sb msb.Sandbox,
+	opts options.RunOptions,
+	seams options.Seams,
+	ui termio.UI,
+	provisioned bool,
+) {
+	if !provisioned {
+		return
+	}
+	if restartErr := restartDaemons(
+		ctx, a, sb, opts.ServeOnly, ui, seams, opts.DaemonReadyTimeout,
+	); restartErr != nil {
+		return
+	}
+	warnPendingMarkerClear(ui, "daemon restart", clearPendingDaemonRestart(k))
+}
+
+// runBootScopedSetup runs startup hooks (when boot-scoped), starts dockerd,
+// ensures the agent daemon, and clears the pending markers only after all of
+// that succeeds.
+func runBootScopedSetup(
+	ctx context.Context,
+	k state.Key,
+	sb msb.Sandbox,
+	a agent.Resolved,
+	opts options.RunOptions,
+	seams options.Seams,
+	cfs *reprovision.ConfigFiles,
+	ui termio.UI,
+	bootScoped bool,
+) error {
+	if bootScoped {
 		// Serve-only owns stdin with its stop watcher (serveOnlyContext), so a
 		// hook prompt could not reach a reader; every other run may prompt when
 		// the launcher has a terminal.
 		interactive := hookInteractiveFor(seams) && !opts.ServeOnly
 		if runStartupHooks(ctx, sb, cfs.Hooks, ui, interactive) {
-			return "", &ExitError{Code: interruptedExitCode}
+			return &ExitError{Code: interruptedExitCode}
 		}
 	}
 
 	if dockerErr := detached.StartDockerdIfPresent(ctx, sb, ui, opts.DockerReadyTimeout); dockerErr != nil {
-		return "", fmt.Errorf("docker startup: %w", dockerErr)
+		return fmt.Errorf("docker startup: %w", dockerErr)
 	}
 
 	if daemonErr := detached.EnsureDaemon(
@@ -350,10 +407,20 @@ func SetUpSandbox(
 		seams,
 		opts.DaemonReadyTimeout,
 	); daemonErr != nil {
-		return "", daemonErr
+		return daemonErr
 	}
 
-	return ResolveTarget(ctx, a, sb, opts.Worktree, guestCWD, ui)
+	if bootScoped {
+		warnPendingMarkerClear(ui, "daemon restart", clearPendingDaemonRestart(k))
+		warnPendingMarkerClear(ui, "boot setup", clearPendingBootSetup(k))
+	}
+	return nil
+}
+
+func warnPendingMarkerClear(ui termio.Logger, marker string, err error) {
+	if err != nil {
+		ui.Warnf("clearing pending %s marker: %v (continuing)", marker, err)
+	}
 }
 
 // restartDaemons restarts the agent's daemon so an already-provisioned VM picks
@@ -362,10 +429,36 @@ func SetUpSandbox(
 func restartDaemons(
 	ctx context.Context, a agent.Resolved, sb msb.Sandbox, serveOnly bool, ui termio.Logger, seams options.Seams,
 	readyTimeout time.Duration,
-) {
+) error {
 	ui.Infof("%s serve restarting…", a.Profile.Name())
 	// detached.EnsureDaemon no-ops for an agent without a DaemonProvider.
 	if err := detached.EnsureDaemon(ctx, a, serveOnly, true, sb, ui, seams, readyTimeout); err != nil {
 		ui.Warnf("daemon restart failed: %v (using existing)", err)
+		return err
 	}
+	return nil
+}
+
+// clearPendingDaemonRestart clears the durable daemon-restart marker after a
+// successful restart or fresh daemon start, preserving every other field.
+func clearPendingDaemonRestart(k state.Key) error {
+	return state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+		if !exists || !cur.PendingDaemonRestart {
+			return false, nil
+		}
+		cur.PendingDaemonRestart = false
+		return true, nil
+	})
+}
+
+// clearPendingBootSetup clears the durable boot-setup marker after boot-scoped
+// setup completes, preserving every other field.
+func clearPendingBootSetup(k state.Key) error {
+	return state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+		if !exists || !cur.PendingBootSetup {
+			return false, nil
+		}
+		cur.PendingBootSetup = false
+		return true, nil
+	})
 }

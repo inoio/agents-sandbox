@@ -1079,6 +1079,12 @@ func TestRealSandboxHandleConfigErrorIsSurfaced(t *testing.T) {
 	if _, err := h.ConfigMounts(); !errors.Is(err, cause) {
 		t.Errorf("ConfigMounts() error = %v, want the stored config error", err)
 	}
+	if _, err := h.ConfigMountsStrict(); !errors.Is(err, cause) {
+		t.Errorf("ConfigMountsStrict() error = %v, want the stored config error", err)
+	}
+	if _, err := h.ConfigEnv(); !errors.Is(err, cause) {
+		t.Errorf("ConfigEnv() error = %v, want the stored config error", err)
+	}
 	if _, err := h.ConfigPorts(); !errors.Is(err, cause) {
 		t.Errorf("ConfigPorts() error = %v, want the stored config error", err)
 	}
@@ -1290,6 +1296,30 @@ func TestRealSandboxHandleConfigMounts(t *testing.T) {
 	}
 	if workspace := mounts["/workspace"]; workspace.Bind != "/host/proj" {
 		t.Errorf("ConfigMounts()[/workspace] = %+v, want bind /host/proj", workspace)
+	}
+	strict, err := h.ConfigMountsStrict()
+	if err != nil {
+		t.Fatalf("ConfigMountsStrict() error = %v", err)
+	}
+	if existing := strict["/workspace"]; existing.Bind != "/host/proj" {
+		t.Errorf("ConfigMountsStrict()[/workspace] = %+v, want bind /host/proj", existing)
+	}
+}
+
+// TestRealSandboxHandleConfigEnv covers the handle's ConfigEnv adapter over the
+// config-JSON snapshot, so the delegation to ParseConfigEnv is exercised
+// without a live VM.
+func TestRealSandboxHandleConfigEnv(t *testing.T) {
+	h := realSandboxHandle{
+		handle:     &msbSdk.Sandbox{},
+		configJSON: `{"spec":{"env":[{"key":"LIVE_ENV","value":"yes"}]}}`,
+	}
+	env, err := h.ConfigEnv()
+	if err != nil {
+		t.Fatalf("ConfigEnv() error = %v", err)
+	}
+	if env["LIVE_ENV"] != "yes" {
+		t.Errorf("ConfigEnv()[LIVE_ENV] = %q, want yes", env["LIVE_ENV"])
 	}
 }
 

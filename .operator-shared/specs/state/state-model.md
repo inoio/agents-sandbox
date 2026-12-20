@@ -61,6 +61,7 @@ The document schema stays in `state`; each feature section's accessors and polic
 **Retained core.** These are deliberately not feature-owned: they are lifecycle/core facts whose policy already lives outside `state` or is cross-cutting.
 
 - Config fingerprints (`env_state`, `secret_state`, `network_state`, `mount_state`) — reconfig decision core.
+- `pending_daemon_restart` / `pending_boot_setup` — retained-core per-project lifecycle markers for live env/mount modification: written only in the same `WithHomeState` transaction as the applied `env_state`/`mount_state` fingerprint (set-only on persist, never cleared by `prepare`), and cleared only by `vm.SetUpSandbox` through its unexported helpers after a successful daemon restart/fresh daemon start or boot-scoped setup completes. `HomeStateSchema` is 7 after their addition.
 - `agent_version`, `agent_source`, `docker_source` — runner-image provenance, written by `prepare`/`cmd`, read during recovery and upgrade.
 - `offered_versions` (`HomeState.Offered`/`MarkOffered`) — the image-rebuild prompt marker, owned by `prepare`'s upgrade flow.
 - `updates` (`launcher`, `agents`) — update-check state with its own contract in [upgrade-state.md](upgrade-state.md).

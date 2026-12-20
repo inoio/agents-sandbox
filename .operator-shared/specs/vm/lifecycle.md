@@ -177,7 +177,10 @@ adopted (`adr/0003-warm-start-snapshots.md`).
 (`recordImageProvenance`), opens the guest KVM device to the sandbox user when nested virtualization is enabled
 before any restart or hooks (a missing device or a failed `chmod` warns; the command runs in the Linux guest, so it
 applies on Linux and Apple Silicon hosts alike), runs startup hooks, starts dockerd and the agent daemon (or restarts the daemon when the
-plan asked for it and the VM was already running), and resolves the attach target, including `--worktree` (`ResolveTarget`); a worktree resolve gives
+plan asked for it and the VM was already running and not carrying `PendingBootSetup`), and resolves the attach target. A connected
+launch carrying `PendingBootSetup` takes the boot-scoped path (hooks, dockerd, fresh daemon setup) instead of the restart early
+return; `vm.SetUpSandbox` clears `PendingDaemonRestart`/`PendingBootSetup` through `state.WithHomeState` only after the
+corresponding daemon restart/fresh start or boot-scoped setup succeeds, leaving them set on failure., including `--worktree` (`ResolveTarget`); a worktree resolve gives
 a transient daemon answer up to 15 s of its own before reporting it. The dockerd and agent
 daemon readiness waits (`resolvedReadyTimeout`) take `RunOptions.DockerReadyTimeout`/`DaemonReadyTimeout` (the
 `docker-ready-timeout`/`daemon-ready-timeout` config keys) when positive, else the package default
@@ -225,8 +228,11 @@ Each value has one writer of record. A reader never re-derives it from a second 
 - **Home volume.** Authority: `HomeState.home_volume`; when state is lost, the live VM's mounted volume. Writer:
   `ensure-home`, changed later only by `plan-reconfig`'s home action. (`specs/volumes/home-volume-recovery.md`,
   `specs/state/state-model.md`)
-- **Fingerprints.** Written once when a VM is created (`ensure-vm`), seeded into a fresh state by `ensure-home`; every
-  other state rewrite carries them forward unchanged. Read by `plan-reconfig`. (`specs/vm/reconfig-decision.md`)
+- **Fingerprints and pending markers.** Fingerprints are written when a VM is created (`ensure-vm`), seeded into a
+  fresh state by `ensure-home`, and updated per applied live env/mount change (`ensure-vm`) together with its set-only
+  `PendingDaemonRestart`/`PendingBootSetup` marker; every other state rewrite carries them forward unchanged. Read by
+  `plan-reconfig`; the markers are cleared only by `setup-sandbox` after the named restart/setup succeeds.
+  (`specs/vm/reconfig-decision.md`, `specs/state/state-model.md`)
 - **Liveness.** Decided once per process by `prune`, under the rule below.
 
 ## Liveness

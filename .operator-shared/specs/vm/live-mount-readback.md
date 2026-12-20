@@ -75,8 +75,9 @@ launcher sets.
   so it cannot read as "all env removed"; invalid JSON or an empty `config_json` is an error. The map
   carries the persisted env only, separate from `spec.secrets`.
 - Consumers and what they read:
-  - `vm.applyLiveMounts` reads `ConfigMounts()` to compute the extra-bind patch and re-reads it on a
-    fresh handle after `Modify` to verify the desired mounts are present; any read failure follows the
+  - `vm.applyLiveMounts` reads `ConfigMountsStrict()` to compute the extra-bind patch and re-reads it
+    strictly on a fresh handle after `Modify` to verify the desired mounts are present; any read failure
+    or unknown variant rejects the live check before patch/state writes and follows the
     live-modify fallback/defer rule (`specs/vm/reconfig-decision.md`). `vm.applyLiveEnvModify` likewise
     reads `ConfigEnv()` to compute the effective-env patch and verify the post-modify persisted env
     equals the desired effective env (image `ENV` over host env); secret placeholders are not in
@@ -114,6 +115,7 @@ the patch after a fingerprint reports a change; they do not decide whether a set
 The v0.8 inspection exposes mounts, published ports, and env as untyped raw collections (`spec.mounts`,
 `spec.network`, `spec.env`) rather than a typed model, and the launcher's read-back `SandboxConfig` deliberately models
 none of them. The launcher keeps its own decode because it needs a typed `MountConfig` keyed by guest path, it must
-skip an unrecognized mount variant (a newer runtime) instead of failing the read, and it derives the launcher's
+skip an unrecognized mount variant (a newer runtime) on its lenient path, with a strict path that
+rejects unknown variants for live modification, and it derives the launcher's
 mount/volume enums from the persisted spellings. The read-back projection of the inspection's scalars lives in
 `sandboxConfigFrom` (`internal/sandbox/msb/translate.go`).

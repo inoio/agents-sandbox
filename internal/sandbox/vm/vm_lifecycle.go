@@ -117,9 +117,12 @@ type ProjectVMCreation struct {
 	// FallbackRecreate allows a failed live modification to use the existing
 	// recreate path instead of deferring the change.
 	FallbackRecreate bool
-	// WriteLiveFingerprint persists the fingerprint for the applied live
-	// modification kind.
-	WriteLiveFingerprint func(LiveModifyKind) error
+	// HasDaemon reports whether the agent runs a serve daemon that a live env
+	// modification must restart on a running VM.
+	HasDaemon bool
+	// WriteLiveState persists the fingerprint for the applied live modification
+	// kind together with its durable pending follow-up marker.
+	WriteLiveState func(LiveModifyKind, LivePending) error
 	// OnLiveModifyDeferred clears pending restart actions when a failed live
 	// modification defers the change.
 	OnLiveModifyDeferred func()
@@ -156,17 +159,12 @@ func EnsureProjectVM(ctx context.Context, creation ProjectVMCreation) (msb.Sandb
 	// A live modification mutates the VM configuration, so it runs under the
 	// exclusive project lock before the shared-lock fast path. A fallback
 	// continues through the recreate slow path once the live lock is released.
-	if found && !creation.Options.Recreate && creation.LiveModify != LiveModifyNone {
-		outcome, sb, boot, err := applyLiveModify(ctx, creation, name)
-		if err != nil {
-			return nil, VMBootConnected, err
-		}
-		switch outcome {
-		case liveModifyApplied, liveModifyDeferred:
-			return sb, boot, nil
-		case liveModifyFallback:
-			creation.Options.Recreate = true
-		}
+	sb, boot, liveDone, fallbackFailure, err := maybeApplyLiveModify(ctx, &creation, name, found)
+	if err != nil {
+		return nil, VMBootConnected, err
+	}
+	if liveDone {
+		return sb, boot, nil
 	}
 
 	// Non-mutating fast path: attach to, wait for, or start an existing VM
@@ -195,27 +193,113 @@ func EnsureProjectVM(ctx context.Context, creation ProjectVMCreation) (msb.Sandb
 	// half-replaced VM — and the pre-lock handle: per specs/identity/sandbox-identity.md
 	// the launcher never re-looks-up the name to adopt a replacement.
 	if found {
-		alreadyGone, destroyErr := destroyProjectVMHandle(
-			context.Background(),
-			creation.Existing,
-			name,
-			"rerun to reconfigure it",
-		)
-		if destroyErr != nil {
+		outcome, err := recreateHeldVM(ctx, creation, name, fallbackFailure)
+		if err != nil {
 			// gomutants:disable-next-line RETURN_ZERO reason="VMBootConnected is the VMBoot zero value (it is the first iota constant), so a RETURN_ZERO replacement of VMBootConnected is the identical constant"
-			return nil, VMBootConnected, destroyErr
+			return nil, VMBootConnected, err
 		}
-		if alreadyGone {
-			creation.UI.Verbosef("project VM %s was already gone; recreating from new config", name)
-		} else {
-			creation.UI.Verbosef("replaced project VM %s; recreating from new config", name)
+		if outcome.done {
+			return outcome.sb, outcome.boot, nil
 		}
-		// The replaced VM may have carried a legacy name; recreate under the
-		// prefix-free scheme so the rename takes effect.
-		name = ProjectVMName(creation.Key)
+		name = outcome.name
 	}
 
 	return createOrAttachAfterLock(ctx, creation, name)
+}
+
+// maybeApplyLiveModify runs the requested live modification under the
+// exclusive project lock and reports whether the run is done (applied or
+// deferred). A fallback sets Recreate on creation and returns the failure for
+// EnsureProjectVM's exclusive recreate block to warn and re-check clients.
+func maybeApplyLiveModify(
+	ctx context.Context,
+	creation *ProjectVMCreation,
+	name string,
+	found bool,
+) (msb.Sandbox, VMBoot, bool, error, error) {
+	if !found || creation.Options.Recreate || creation.LiveModify == LiveModifyNone {
+		return nil, VMBootConnected, false, nil, nil
+	}
+	result, err := applyLiveModify(ctx, *creation, name)
+	if err != nil {
+		return nil, VMBootConnected, false, nil, err
+	}
+	if result.outcome != liveModifyFallback {
+		return result.sb, result.boot, true, nil, nil
+	}
+	creation.Options.Recreate = true
+	return nil, VMBootConnected, false, result.failure, nil
+}
+
+// recreateOutcome is either a deferred existing VM (done true with sb/boot) or
+// the name a recreate should create under (done false).
+//
+//exhaustruct:ignore
+type recreateOutcome struct {
+	name string
+	sb   msb.Sandbox
+	boot VMBoot
+	done bool
+}
+
+// recreateHeldVM destroys the held VM under the exclusive recreate lock. For a
+// live-modify fallback it first re-checks attached clients immediately before
+// the destroy: any client attached defers without destroying or warning about
+// a recreate, while zero clients emits the recreate warning and proceeds.
+func recreateHeldVM(
+	ctx context.Context,
+	creation ProjectVMCreation,
+	name string,
+	fallbackFailure error,
+) (recreateOutcome, error) {
+	if fallbackFailure != nil && state.CountActiveClients(creation.Key) > 0 {
+		sb, boot, err := deferFallbackLiveModify(ctx, creation, name, fallbackFailure)
+		return recreateOutcome{sb: sb, boot: boot, done: true}, err
+	}
+	if fallbackFailure != nil {
+		creation.UI.Warnf(
+			"live %s update failed: %v; recreating the project VM",
+			creation.LiveModify.label(),
+			fallbackFailure,
+		)
+	}
+	alreadyGone, destroyErr := destroyProjectVMHandle(
+		context.Background(),
+		creation.Existing,
+		name,
+		"rerun to reconfigure it",
+	)
+	if destroyErr != nil {
+		return recreateOutcome{}, destroyErr
+	}
+	if alreadyGone {
+		creation.UI.Verbosef("project VM %s was already gone; recreating from new config", name)
+	} else {
+		creation.UI.Verbosef("replaced project VM %s; recreating from new config", name)
+	}
+	// The replaced VM may have carried a legacy name; recreate under the
+	// prefix-free scheme so the rename takes effect.
+	return recreateOutcome{name: ProjectVMName(creation.Key)}, nil
+}
+
+// deferFallbackLiveModify emits the deferral warning and keeps the existing VM
+// connected/started. It runs under the exclusive recreate lock after the fresh
+// attached-client re-check found a client.
+func deferFallbackLiveModify(
+	ctx context.Context,
+	creation ProjectVMCreation,
+	name string,
+	fallbackFailure error,
+) (msb.Sandbox, VMBoot, error) {
+	creation.UI.Warnf(
+		"live %s update failed: %v; keeping the current VM and deferring the change",
+		creation.LiveModify.label(),
+		fallbackFailure,
+	)
+	if creation.OnLiveModifyDeferred != nil {
+		creation.OnLiveModifyDeferred()
+	}
+	return resolveExistingVM(ctx, creation.Existing, creation.Options, name, creation.UI, nil)
 }
 
 // destroyProjectVMHandle destroys a project VM handle identity-safely and

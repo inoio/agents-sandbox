@@ -3335,3 +3335,89 @@ func TestIsDaemonless(t *testing.T) {
 		t.Error("an unresolved agent was treated as daemonless")
 	}
 }
+
+// TestResolveReconfigDecisionHonorsPendingDaemonRestart pins the durable
+// marker retry: with current fingerprints and no recreate, a persisted
+// PendingDaemonRestart schedules the daemon restart for a daemon agent; a
+// daemonless agent or a recreate never schedules it.
+func TestResolveReconfigDecisionHonorsPendingDaemonRestart(t *testing.T) {
+	policy := network.Policy{Profiles: []network.Profile{network.ProfileNone}}
+	desiredEnv := envsecret.EnvSecrets{Vars: map[string]string{"FOO": "bar"}}
+	recorded := state.HomeState{
+		HomeVolume:           "vol",
+		ImageDigest:          "sha256:samedigest",
+		EnvState:             state.BuildEnvState(desiredEnv.Vars),
+		NetworkState:         state.BuildNetworkState(policy),
+		MountState:           state.BuildMountState(mounts.Mounts{}),
+		PendingDaemonRestart: true,
+	}
+	live := liveProjectVM{
+		handle: &msbtest.MockSandboxHandle{},
+		config: &msb.SandboxConfig{
+			Image: "img:tag", CPUs: 4, MemoryMiB: 4096,
+			Volumes: launcherLiveMounts(1024, 16384, "vol"),
+		},
+	}
+	codex, _ := agent.Lookup("codex")
+	for _, tc := range []struct {
+		name         string
+		opts         options.RunOptions
+		recorded     state.HomeState
+		wantRecreate bool
+		wantRestart  bool
+	}{
+		{
+			name:        "daemon agent retries the pending restart",
+			opts:        options.RunOptions{Agent: "opencode2", ResolvedAgent: opencodeResolved(t), Network: policy},
+			recorded:    recorded,
+			wantRestart: true,
+		},
+		{
+			name: "daemonless agent does not schedule it",
+			opts: options.RunOptions{Agent: "codex", ResolvedAgent: agent.Resolve(codex), Network: policy},
+			recorded: func() state.HomeState {
+				hs := recorded
+				hs.EnvState = state.BuildEnvState(nil)
+				return hs
+			}(),
+		},
+		{
+			name: "recreate wins over the pending restart",
+			opts: options.RunOptions{Agent: "opencode2", ResolvedAgent: opencodeResolved(t), Network: policy},
+			recorded: func() state.HomeState {
+				hs := recorded
+				hs.ImageDigest = "sha256:olddigest"
+				return hs
+			}(),
+			wantRecreate: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			ui := termiotest.NewTestMock(t)
+			decision, err := resolveReconfigDecision(
+				context.Background(),
+				volume.NewManager(docker.Get()),
+				testVMKey(),
+				tc.opts,
+				image.ImageInfo{Ref: "img:tag", Digest: "sha256:samedigest"},
+				"vol",
+				tc.recorded,
+				&reprovision.ConfigFiles{},
+				desiredEnv,
+				live,
+				volume.ImageChangePolicy{Answer: "", Remember: nil},
+				&ui,
+			)
+			if err != nil {
+				t.Fatalf("resolveReconfigDecision: %v", err)
+			}
+			if decision.Recreate != tc.wantRecreate || decision.Restart != tc.wantRestart {
+				t.Errorf(
+					"decision = %+v, want recreate=%v restart=%v",
+					decision, tc.wantRecreate, tc.wantRestart,
+				)
+			}
+		})
+	}
+}

@@ -87,6 +87,19 @@ var errUnknownMountType = errors.New("unknown mount type")
 // changed". A mount variant this launcher does not know (a newer runtime) is
 // skipped, so one new kind cannot disable detection of the mounts we do manage.
 func ParseConfigMounts(configJSON string) (map[string]MountConfig, error) {
+	return parseConfigMounts(configJSON, false)
+}
+
+// ParseConfigMountsStrict decodes the mounts a persisted sandbox config
+// records, keyed by guest path, rejecting any unrecognized mount variant with
+// an error. Live mount modification uses this strict readback so an unknown
+// entry cannot be silently skipped from the comparison or a fingerprint write;
+// ParseConfigMounts keeps its lenient skip for degrade-tolerant consumers.
+func ParseConfigMountsStrict(configJSON string) (map[string]MountConfig, error) {
+	return parseConfigMounts(configJSON, true)
+}
+
+func parseConfigMounts(configJSON string, strict bool) (map[string]MountConfig, error) {
 	var persisted persistedConfigMounts
 	if err := json.Unmarshal([]byte(configJSON), &persisted); err != nil {
 		return nil, fmt.Errorf("parsing persisted sandbox config: %w", err)
@@ -96,6 +109,10 @@ func ParseConfigMounts(configJSON string) (map[string]MountConfig, error) {
 	for _, entry := range persisted.Spec.Mounts {
 		mount, err := entry.mountConfig()
 		if errors.Is(err, errUnknownMountType) {
+			if strict {
+				return nil, fmt.Errorf("parsing persisted sandbox config: %w %q at guest %q",
+					errUnknownMountType, entry.Type, entry.Guest)
+			}
 			continue
 		}
 		if err != nil {

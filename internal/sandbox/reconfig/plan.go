@@ -271,29 +271,52 @@ func (d *Plan) applyChangeTiers(flags ChangeFlags) {
 	if !d.Recreate {
 		d.applySecretRecreate(flags)
 	}
-	if flags.Mounts.Changed {
-		mountChange := settingChange(changeLabelBindMounts, valuesChangedNote, flags.Mounts)
-		if d.Recreate || flags.Env.Changed {
-			d.addRecreate(mountChange)
-		} else {
-			d.ModifyMounts = true
-			d.Changes = append(d.Changes, mountChange)
-		}
+	d.applyMountTier(flags)
+	d.applyEnvTier(flags)
+	d.applyAgentConfigTier(flags)
+}
+
+func (d *Plan) applyMountTier(flags ChangeFlags) {
+	if !flags.Mounts.Changed {
+		return
 	}
-	if !d.Recreate && flags.Env.Changed {
-		d.ModifyEnv = true
-		d.Changes = append(d.Changes, settingChange(changeLabelEnv, valuesChangedNote, flags.Env))
-		if !flags.DaemonlessAgent {
-			d.RestartDaemons = true
-		}
+	mountChange := settingChange(changeLabelBindMounts, valuesChangedNote, flags.Mounts)
+	if d.Recreate || flags.Env.Changed {
+		d.addRecreate(mountChange)
+		return
 	}
-	if !d.Recreate && !d.ModifyMounts && len(flags.AgentConfig) > 0 {
-		if flags.DaemonlessAgent {
+	d.ModifyMounts = true
+	d.Changes = append(d.Changes, mountChange)
+}
+
+func (d *Plan) applyEnvTier(flags ChangeFlags) {
+	if d.Recreate || !flags.Env.Changed {
+		return
+	}
+	d.ModifyEnv = true
+	d.Changes = append(d.Changes, settingChange(changeLabelEnv, valuesChangedNote, flags.Env))
+	if !flags.DaemonlessAgent {
+		d.RestartDaemons = true
+	}
+}
+
+func (d *Plan) applyAgentConfigTier(flags ChangeFlags) {
+	if d.Recreate || len(flags.AgentConfig) == 0 {
+		return
+	}
+	if flags.DaemonlessAgent {
+		if !d.ModifyMounts {
 			d.NewSessionAgentConfig = flags.AgentConfig
-		} else {
-			d.RestartDaemons = true
-			d.Changes = append(d.Changes, Change{Label: changeLabelAgentConfig, Details: flags.AgentConfig})
 		}
+		return
+	}
+	// Preserve the agent-config restart request even alongside a live mount
+	// modify: a mount change that actually restarts the VM runs boot setup and
+	// skips the restart, while an empty mount delta stays connected and still
+	// restarts the daemon for the new config.
+	d.RestartDaemons = true
+	if !d.ModifyMounts {
+		d.Changes = append(d.Changes, Change{Label: changeLabelAgentConfig, Details: flags.AgentConfig})
 	}
 }
 
@@ -513,7 +536,7 @@ func ResolveReconfig(
 		return resolveRecreate(ui, otherClientCount, changes)
 	}
 	if plan.ModifyMounts {
-		return resolveMountModify(ui, otherClientCount, changes)
+		return resolveMountModify(ui, plan, otherClientCount, changes)
 	}
 	if plan.RestartDaemons || plan.ModifyEnv {
 		return resolveDaemonRestartOrEnvModify(ui, plan, otherClientCount, changes)
@@ -553,14 +576,19 @@ func resolveRecreate(ui termio.UI, otherClientCount int, changes []Change) (Appl
 	return ApplyActions{}, nil // keep
 }
 
-func resolveMountModify(ui termio.UI, otherClientCount int, changes []Change) (ApplyActions, error) {
+func resolveMountModify(
+	ui termio.UI,
+	plan *Plan,
+	otherClientCount int,
+	changes []Change,
+) (ApplyActions, error) {
 	if otherClientCount == 0 {
 		warnAloneChange(ui, "restarting the project VM", changes)
 		return ApplyActions{
 			Recreate:         false,
 			ModifyEnv:        false,
 			ModifyMounts:     true,
-			Restart:          false,
+			Restart:          plan.RestartDaemons,
 			FallbackRecreate: true,
 		}, nil
 	}
