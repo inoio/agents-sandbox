@@ -65,11 +65,10 @@ a finding that cannot produce a provisionable spec writes nothing.
 
 ## The agent-config write-back
 
-The [strict automatic-transfer contract](config-transfer.md) is the target replacement for #849. With
-`experimental.strict-config-transfer` on, opencode2's write-back follows its
-[write-back comparison](config-transfer.md#write-back-comparison) instead of what follows; the heuristic
-behavior described below is the default, not evidence that the strict target is implemented. In particular, a declaration's `placeholder:` and host/header scope are not yet checked
-against the config's use; only the declaration's presence is verified.
+With `experimental.strict-config-transfer` on, opencode2's write-back follows the [strict automatic-transfer
+contract](config-transfer.md) and its [write-back comparison](config-transfer.md#write-back-comparison) instead of
+what follows; the heuristic behavior described below is the default. A declaration's `placeholder:` and
+host/header scope are not checked against the config's use; only the declaration's presence is verified.
 
 A learned per-slug secret addition is decided against the user scopes (generic and per-slug) by
 `secretbinding.Decide`, shared with the UC4 seed and run under the per-slug `learn-apply.lock`, when the
@@ -94,8 +93,8 @@ read. Unreadable state refuses. The lock is taken whenever the finding writes a 
 the pre-prompt plan reused it. Only a `config harden` move out of the project scope (C1) or an in-place narrowing (C2) is exempt; its
 inline-config move (C7) adds a binding and is decided like a learned one, except that the project removal of the same
 run exempts it: the entry it copies is removed by that acceptance, so the C1 move is where the binding is decided.
-A follow-up (not #849) adds one confirmation for a changed security-relevant write-back candidate under
-`Save all`; the current accept-all semantics in Applying below remain in force until that lands.
+The per-candidate confirmation for a changed security-relevant write-back candidate under `Save all` is not built;
+the accept-all semantics in Applying below hold.
 
 The after-run copies an agent config file the session authored into the per-slug user scope's agent config
 directory as a managed snippet, so the launcher owns it on the next run. Each **static secret value** in the copied
