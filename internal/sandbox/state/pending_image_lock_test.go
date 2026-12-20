@@ -429,6 +429,66 @@ func TestLivePendingImageJobKeysDoesNotCreateLockFiles(t *testing.T) {
 	}
 }
 
+func TestLivePendingImageJobKeysFreeExistingLockFile(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := Key{Slug: "proj", Agent: "opencode"}
+	release, acquired, err := TryAcquirePendingImageJobLock(key)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	release()
+
+	live, err := LivePendingImageJobKeys([]Key{key})
+	if err != nil {
+		t.Fatalf("LivePendingImageJobKeys: %v", err)
+	}
+	if len(live) != 0 {
+		t.Errorf("live = %v, want released lock reported free", live)
+	}
+}
+
+func TestLivePendingImageJobKeysErrorPaths(t *testing.T) {
+	t.Run("rejects relative state root", func(t *testing.T) {
+		withRelativeStateRoot(t)
+		live, err := LivePendingImageJobKeys([]Key{{Slug: "proj", Agent: "opencode"}})
+		if err == nil || !strings.Contains(err.Error(), "is not absolute") {
+			t.Fatalf("LivePendingImageJobKeys error = %v, want absolute-path rejection", err)
+		}
+		if live != nil {
+			t.Errorf("live = %v, want nil map on probe failure", live)
+		}
+		if _, statErr := os.Stat("state"); !os.IsNotExist(statErr) {
+			t.Errorf("relative state dir was created (stat err = %v), want read-only rejection", statErr)
+		}
+	})
+
+	t.Run("reports non-contention flock failure", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := Key{Slug: "proj", Agent: "opencode"}
+		release, acquired, err := TryAcquirePendingImageJobLock(key)
+		if err != nil || !acquired {
+			t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+		}
+		release()
+
+		flockErr := errors.New("flock boom")
+		orig := flockPendingImageJobLock
+		flockPendingImageJobLock = func(*os.File) error { return flockErr }
+		t.Cleanup(func() { flockPendingImageJobLock = orig })
+
+		live, err := LivePendingImageJobKeys([]Key{key})
+		if !errors.Is(err, flockErr) {
+			t.Fatalf("LivePendingImageJobKeys error = %v, want wrapped %v", err, flockErr)
+		}
+		if !strings.Contains(err.Error(), "flock background job lock") {
+			t.Errorf("LivePendingImageJobKeys error = %v, want flock context", err)
+		}
+		if live != nil {
+			t.Errorf("live = %v, want nil map on probe failure", live)
+		}
+	})
+}
+
 func TestLivePendingImageJobKeys(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	held := Key{Slug: "proj", Agent: "opencode"}

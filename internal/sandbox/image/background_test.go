@@ -792,6 +792,77 @@ func TestMaterializeBackgroundRetiresAbandonedUpgradeMarkerClaim(t *testing.T) {
 	}
 }
 
+func TestRetireAbandonedUpgradeMarkerLeavesOtherMarkers(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cases := []struct {
+		name    string
+		pending state.PendingImage
+	}{
+		{
+			name: "completed upgrade marker",
+			pending: state.PendingImage{
+				Status:       state.PendingImageStatusBuilt,
+				Trigger:      state.PendingImageTriggerUpgrade,
+				AgentVersion: "2.0.0",
+			},
+		},
+		{
+			name: "building stale marker",
+			pending: state.PendingImage{
+				Status:  state.PendingImageStatusBuilding,
+				Trigger: state.PendingImageTriggerStale,
+			},
+		},
+		{
+			name: "loaded stale marker",
+			pending: state.PendingImage{
+				Status:  state.PendingImageStatusLoaded,
+				Trigger: state.PendingImageTriggerStale,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			key := state.Key{Slug: backgroundTestSlug, Agent: "opencode"}
+			if err := state.WritePendingImage(key, tc.pending); err != nil {
+				t.Fatalf("WritePendingImage: %v", err)
+			}
+			if err := retireAbandonedUpgradeMarker(key); err != nil {
+				t.Fatalf("retireAbandonedUpgradeMarker: %v", err)
+			}
+			assertPendingMarker(t, readPendingImage(t, key), tc.pending)
+		})
+	}
+}
+
+func TestMaterializeBackgroundRetireMarkerFailureStopsBeforeWrite(t *testing.T) {
+	_, _, key := backgroundTestTarget(t)
+	if err := os.MkdirAll(state.PendingImagePath(key), 0o700); err != nil {
+		t.Fatalf("mkdir pending marker path: %v", err)
+	}
+
+	outcome, err := MaterializeBackground(
+		context.Background(), nil, &msbtest.MockMsbClient{},
+		BackgroundJob{Key: key}, &termiotest.Mock{},
+	)
+	if err == nil || !strings.Contains(err.Error(), "retire abandoned pending image marker") {
+		t.Fatalf("MaterializeBackground error = %v, want abandoned-marker retire failure", err)
+	}
+	if !errors.Is(err, syscall.EISDIR) {
+		t.Errorf("MaterializeBackground error = %v, want wrapped EISDIR", err)
+	}
+	if !reflect.DeepEqual(outcome, BackgroundOutcome{}) {
+		t.Errorf("outcome = %+v, want zero outcome", outcome)
+	}
+	if info, statErr := os.Stat(state.PendingImagePath(key)); statErr != nil || !info.IsDir() {
+		t.Errorf(
+			"pending marker path = (dir %v, err %v), want untouched unreadable marker",
+			info != nil && info.IsDir(),
+			statErr,
+		)
+	}
+}
+
 func TestMaterializeBackgroundPreLoadCheckNeverRemovesExistingRef(t *testing.T) {
 	t.Run("uses a non-cancelled context for the pre-load check", func(t *testing.T) {
 		a, slug, _ := backgroundTestTarget(t)
