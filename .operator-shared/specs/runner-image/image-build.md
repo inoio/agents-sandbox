@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the runner-image build and its microsandbox cache - which agent version is baked, when the image is (re)built and when Docker''s layer cache is bypassed (`BuildOptions.Force`), the lazy msb load decision over a content-addressed reference (`<slug>:<agent>.<contentid>`, with the Docker tag kept stable), `ParseImageTag`/ownership round-trip, and the build''s side of image retention.'
-read_if: 'Changing image build/caching, the build-time CA bundle (`buildCACertificates`/`buildCACertificatesAsset`, assembled from `build-ca-certificates` and the sandbox-published CAs, delivered as a build-context file, trusted only in the tool stages and kept out of the content identity), `buildDecision`/`buildReasons`/`BuildOptions.Force`/`--rebuild`, `image.EnsureImage`/`Build`/`EnsureLoaded`/`ImageInfo`, `prepare.ResolveAgentVersionForBuild`/`resolveBuildVersion`/`recoverAgentVersion`, a profile''s `LatestVersion`/`NewerThan`, `naming.RunnerImageRef`/`ImageIdentity`/`ParseImageTag`, `state.ImageReferences`, or the volume subcommands'' image handling; or diagnosing an unexpected `loading image … into microsandbox` on a `run`/`shell`; or a build failure''s message or its network/DNS hint, or the proxy settings forwarded to the build.'
+read_if: 'Changing image build/caching, `image.rebuild` deferred rebuilds, `PlanImage`/`BuildImage`, `MaterializeBackground`, the build-time CA bundle (`buildCACertificates`/`buildCACertificatesAsset`, assembled from `build-ca-certificates` and the sandbox-published CAs, delivered as a build-context file, trusted only in the tool stages and kept out of the content identity), `buildDecision`/`buildReasons`/`BuildOptions.Force`/`--rebuild`, `image.EnsureImage`/`Build`/`EnsureLoaded`/`ImageInfo`, `prepare.ResolveAgentVersionForBuild`/`resolveBuildVersion`/`recoverAgentVersion`, a profile''s `LatestVersion`/`NewerThan`, `naming.RunnerImageRef`/`ImageIdentity`/`ParseImageTag`, `state.ImageReferences`, or the volume subcommands'' image handling; or diagnosing an unexpected `loading image … into microsandbox` on a `run`/`shell`; or a build failure''s message or its network/DNS hint, or the proxy settings forwarded to the build.'
 ---
 
 # Runner image build and content addressing
@@ -122,7 +122,8 @@ deferred. The decision uses `image.rebuild` (`now`, `background`, `ask`; unset m
   preliminary assessment, so an accepted raise that makes the plan recreate resolves `now`; no background task is
   registered. Explicit `--rebuild`, a changed explicit `--agent-version` pin, `--dry-run-vm`, and non-interactive `ask`
   resolve `now` without prompting or backgrounding; an explicit `background` still defers non-interactively while
-  eligible; `--no-rebuild` keeps its existing reuse-with-warning path. A configured `now` or `background` answer prints
+  eligible (an intentional divergence from the default eager `now` for #1104, where the user explicitly opted into
+  reconnecting now and rebuilding in the background); `--no-rebuild` keeps its existing reuse-with-warning path. A configured `now` or `background` answer prints
   one info line naming `image.rebuild` and the final outcome once the disposition is settled, so an ineligible
   configured `background` or a registration fallback to `now` reports `now`, not `background`, and an ineligible
   configured `now` still reports configured `now` once.

@@ -1,21 +1,23 @@
 ---
-description: 'Contract for how the launcher persists state - launcher-global state is one root `state.yaml` document (with the `updates:` namespace and silent legacy read-side normalization), every read-modify-write goes through one locked transaction per document (`WithHomeState`/`RecoverHomeState`/`WithRootState`/`RemoveHomeStateIf`), locks live under `<root>/locks/` and are never deleted, and `internal/atomicwrite` makes each write crash-durable with an installed-write error marker.'
-read_if: 'Adding or changing launcher-global persisted state or the root `state.yaml` shape; registering a feature-owned section in the state registry; changing any project/launcher state read-modify-write; the state locking primitives or recovery; `internal/upgrade`''s state seam; the legacy top-level `agents:` normalization; the upgrade window that retires old-state migrations; or `internal/atomicwrite` and the callers that roll back a resource after a failed state write (the volume home actions).'
+description: 'Contract for how the launcher persists state - launcher-global state is one root `state.yaml` document (with the `updates:` namespace and silent legacy read-side normalization), per-project state is `HomeState` `state.yaml` plus the transient keyed `pending-image.yaml` sidecar, every read-modify-write goes through one locked transaction per document (`WithHomeState`/`RecoverHomeState`/`WithRootState`/`RemoveHomeStateIf`), locks live under `<root>/locks/` including image-build, background-job, and pending-image coordination locks and are never deleted, and `internal/atomicwrite` makes each write crash-durable with an installed-write error marker.'
+read_if: 'Adding or changing launcher-global persisted state or the root `state.yaml` shape; registering a feature-owned section in the state registry; changing any project/launcher state read-modify-write; the pending-image sidecar or its mutation APIs; the state locking primitives, image-build/background-job/pending-image locks, or lock ordering; recovery; `internal/upgrade`''s state seam; the legacy top-level `agents:` normalization; the upgrade window that retires old-state migrations; or `internal/atomicwrite` and the callers that roll back a resource after a failed state write (the volume home actions).'
 ---
 
 # State model
 
 ## Documents and scope
 
-Launcher-global state is **one document**, root `state.yaml`. A new launcher-global decision becomes a **key/section inside that document, never a new file**, so the root file count stays fixed as features are added.
+Launcher-global state is **one document**, root `state.yaml`. A new launcher-global decision becomes a **key/section inside that document, never a new file**, so the root file count stays fixed as features are added. Per-project+agent durable state follows the same one-document rule in `HomeState` `state.yaml`; the one deliberate sidecar is the transient `pending-image.yaml` background-image marker.
 
 | Scope | Cardinality | Where |
 |---|---|---|
 | launcher-global | 1 | root `state.yaml` |
 | per-agent | few | `<root>/<agent>/…` |
-| per-project+agent | grows with projects | `<root>/<slug>/<agent>/state.yaml` |
+| per-project+agent | grows with projects | `<root>/<slug>/<agent>/state.yaml`, plus transient `pending-image.yaml` |
 
 The per-project+agent layout and the per-agent `config-migration.yaml` scope (`<root>/<agent>/config-migration.yaml`) are unchanged — `config-migration.yaml` is already scope-based.
+
+**Pending-image sidecar exception.** `<root>/<slug>/<agent>/pending-image.yaml` (`state.PendingImage`) records the transient deferred runner-image reservation/adoption marker. It is a separate versioned envelope (its own schema, unchanged `HomeState` schema) so a background build's `building`/`built`/`loaded` lifecycle never alters `HomeState` and older binaries ignore it. It is keyed per `(slug, agent)`, written and cleared atomically through the locked mutation APIs below, and enumerated by walking the state root. New durable project state still belongs in `HomeState`; only transient image-rebuild markers use this sidecar.
 
 ### Root document shape
 
@@ -57,6 +59,8 @@ The document schema stays in `state`; each feature section's accessors and polic
 | `root.first_runs` | `FirstRunRecord`, `FirstRunChoice` | `internal/firstrun` | `firstrun.ReadFirstRun` (`txn`); unexported `recordFirstRun` (`txn`) |
 
 **Admission rule.** A feature adds a section to a shared document only when its marker is genuinely launcher-global or per-project (never a new file — see [Documents and scope](#documents-and-scope)), and its owner is added to this table in the same change. The section's read/record/mark/clear functions live with that owner, written against the exported document fields through the transaction primitives; `state` gains no accessor.
+
+**Pending-image sidecar APIs.** The per-key marker is mutated only through `state.WritePendingImage` (create or validated replace), `state.UpdatePendingImage` (read-modify-write), `state.ClearPendingImage`, `state.ClearPendingImageReleasingOffered` (also releases a building upgrade marker's offered claim in the same transaction), and `state.ClearExpiredPendingImage` (re-reads and re-checks expiry under the locks). Each mutation takes the shared pending-image coordination lock and then the key's home lock, validates the existing marker before replacing it, and fails closed on unreadable/unsupported markers. `state.ReadPendingImage` reads one key and `state.PendingImages` walks the state root.
 
 **Retained core.** These are deliberately not feature-owned: they are lifecycle/core facts whose policy already lives outside `state` or is cross-cutting.
 
@@ -100,7 +104,8 @@ Correctness is structural, not per-call-site discipline: one locked transaction 
 - The read→decide→write window closes: a writer either reads inside the transaction or guards the final write with a compare-and-set precondition checked inside it.
 - `HomeState` stays one file; field preservation is enforced by the read-modify-write transaction, not by separate per-concern files.
 - Lock granularity is unchanged: root stays one machine-global lock; home stays one lock per `(slug, agent)`. Locks are not reentrant, per-field, or optimistic.
-- Lock acquisition order is fixed: root → per-key (home, then project-VM); no path takes a per-key lock and then the root lock.
+- Lock acquisition order is fixed: root → per-key (home, then project-VM); no path takes a per-key lock and then the root lock. Background image locks nest as per-key `image-rebuild-job.lock` → shared pending-image coordination lock (`locks/pending-image-prune.lock`) → key home lock; a prune takes the pending-image coordination lock exclusively across its marker refresh and sweeps and only probes per-key job locks non-blockingly (never waits on the reverse edge), so the order cannot deadlock. `image-build.lock` may be acquired while `image-rebuild-job.lock` is held, but `image-build.lock` is never held while taking the job, pending-image, or home locks.
+- Lock granularity keeps the home lock one per `(slug, agent)` and the root lock machine-global, and adds per-key `image-build.lock` and `image-rebuild-job.lock` files plus the machine-global `pending-image-prune.lock` coordination lock; these lock files live under the never-deleted `<root>/locks/` tree.
 - No on-disk state schema change (the lock *path* changes; the documents do not), and no user-facing behavior change other than removing spurious/racy writes.
 - `offered_versions` does not survive a total state loss; the accepted cost is at most one extra ordinary upgrade prompt. No second document or `RootState` keyed by `(slug, agent)` is introduced.
 - The primitive is a function that scopes a lock, not a storage abstraction, repository pattern, or event log.
@@ -175,7 +180,16 @@ Recovery is the only wholesale writer, expressed as a `RecoverHomeState` transac
 
 ### Locks are never deleted, and removal is locked
 
-Lock files live in a dedicated `<root>/locks/` directory (`locks/root.lock`, `locks/<slug>/<agent>.lock` — or `locks/<slug>/legacy.lock` for an agent-less legacy key — plus `locks/<slug>/<agent>/ensure-vm.lock` for the project-VM creation lock, composed by `state.ProjectVMLockDir` and `state.ProjectVMLockName`), which `RemoveHomeStateIf`, pruning, and every other path never touch. `RemoveHomeStateIf` removes the key's state directory (the state file and `clients/`) but never the lock; `claims/` is per-slug, outside the key dir, and is untouched.
+Lock files live in a dedicated `<root>/locks/` directory, which `RemoveHomeStateIf`, pruning, and every other path never touch:
+
+- `locks/root.lock` — launcher root state lock.
+- `locks/<slug>/<agent>.lock` — per-key home lock (or `locks/<slug>/legacy.lock` for an agent-less legacy key).
+- `locks/<slug>/<agent>/ensure-vm.lock` — per-key project-VM creation/starter/destroy lock, composed by `state.ProjectVMLockDir` and `state.ProjectVMLockName`.
+- `locks/<slug>/<agent>/image-build.lock` — per-key runner-image build and microsandbox-load serialization (`AcquireImageBuildLock`).
+- `locks/<slug>/<agent>/image-rebuild-job.lock` — per-key background-image job liveness lock, held for the materializer's lifetime (`TryAcquirePendingImageJobLock`/`AcquirePendingImageJobLock`).
+- `locks/pending-image-prune.lock` — machine-global pending-image coordination lock: marker mutations take it shared, and a destructive image prune takes it exclusively across its marker refresh and image sweeps (`AcquirePendingImagePruneLock`).
+
+`RemoveHomeStateIf` removes the key's state directory (the state file, `pending-image.yaml`, and `clients/`) but never a lock; `claims/` is per-slug, outside the key dir, and is untouched. The per-key job lock is probed without creating its directory or file (`LivePendingImageJobKeys` opens read-only and a missing file means no job holds it; `TryAcquirePendingImageJobLock` creates it for real acquisitions). A dry-run prune takes no pending-image lock and probes job locks read-only; a mutating prune takes `pending-image-prune.lock` exclusively across its marker refresh and sweeps, then clears expired markers by acquiring each key's job lock followed by the shared coordination lock and home lock.
 
 The project-VM creation lock that serializes `EnsureProjectVM` also lives under `<root>/locks/`, at `locks/<slug>/<agent>/ensure-vm.lock` — keyed per agent as well as slug, since agents of one project use separate VMs and must not serialize on each other's creation — so a prune cannot unlink the lock a concurrent creation holds. The same file is taken shared while an existing VM is started (`AcquireProjectVMLockShared`) and exclusively by every path that destroys the VM: without waiting by a prune (`TryProjectVMLock`), by the purge's sandbox phase and by `sandbox remove` (both without waiting unless `--force`, which waits — a flock auto-releases when its holder exits, so the wait is bounded), and by `stop`/`kill` (always without waiting; a held lock fails the command with a retry hint). Each destroyer re-reads the VM's status under the lock and destroys through the identity-bound handle it resolved; see `specs/vm/lifecycle.md`, `specs/volumes/runtime-management-commands.md`. For a legacy agent-less VM, prune's key has no agent, so its lock is `locks/<slug>/ensure-vm.lock`; no starter takes that file, because the launcher always resolves a VM with an agent.
 
@@ -194,7 +208,7 @@ The execution mode lives at the session/CLI boundary (`options.Mode`, resolved b
 ### API after this change
 
 - Exported reads (lock-free snapshots, safe): `ReadState`, `ReadRootState`.
-- Exported mutations: `WithHomeState`, `RecoverHomeState`, `WithRootState`, `WithDestroyKeyLocks`, `RemoveHomeStateIf`.
+- Exported mutations: `WithHomeState`, `RecoverHomeState`, `WithRootState`, `WithDestroyKeyLocks`, `RemoveHomeStateIf`, plus the pending-image sidecar APIs `WritePendingImage`, `UpdatePendingImage`, `ClearPendingImage`, `ClearPendingImageReleasingOffered`, and `ClearExpiredPendingImage`.
 - `WithDestroyKeyLocks` is the multi-key transaction primitive: it holds the per-key home and project-VM locks for a set of `(slug, agent)` keys, taken sorted by `(slug, agent)` (home before project-VM within a key) under the root lock, and runs one closure. It is the one point at which two per-key locks are held at once, so a multi-key operation cannot be interleaved by a single-key state writer or VM creation.
 - Unexported: `writeState`, `writeRootState`, lock acquisition primitives.
 - **No exported raw write path.** Test seeding uses the transaction API itself; a deliberately corrupt fixture is written as raw bytes with `os.WriteFile(filepath.Join(state.KeyDir(k), "state.yaml"), …)`.

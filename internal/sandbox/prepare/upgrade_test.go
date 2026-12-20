@@ -2567,10 +2567,12 @@ func TestResolveBuildVersionNonInteractiveSkipsBackgroundProbe(t *testing.T) {
 	withMockAgentLatestVersion(t, "2.0.0")
 	withExistingAgentVersionValue(t, "1.0.0")
 	presentCalls := 0
+	origPresent := runnerImagePresent
 	runnerImagePresent = func(context.Context, docker.Client, string, string) bool {
 		presentCalls++
 		return true
 	}
+	t.Cleanup(func() { runnerImagePresent = origPresent })
 	client := &msbtest.MockMsbClient{
 		GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
 			return &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusRunning}, nil
