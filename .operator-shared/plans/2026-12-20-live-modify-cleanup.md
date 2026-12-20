@@ -1,6 +1,6 @@
 ---
 description: 'Follow-up cleanup after #1280: delete the landed live-modify plans, deduplicate the live-modify flow-test fixtures, and fold the mechanical helpers in vm/live_modify.go.'
-read_if: 'Cleaning up the live env/mount modification change after #1280 merges; reducing live_modify_flow_test.go or prepare_sandbox_flow_test.go boilerplate; simplifying liveFailure, deferLiveModify, modifyEnv, or modifyAndVerifyMounts.'
+read_if: 'Cleaning up the live env/mount modification change; reducing live_modify_flow_test.go or prepare_sandbox_flow_test.go boilerplate; simplifying liveFailure, deferLiveModify, modifyEnv, or modifyAndVerifyMounts.'
 ---
 
 # Live-modify cleanup after #1280
@@ -12,7 +12,7 @@ without weakening coverage or the durable pending-record protocol.
 
 ## Scope
 
-1. **Delete the landed plans after #1280 merges.** Remove the three planning
+1. **Delete the landed plans.** Remove the three planning
    documents and their catalog entries. The durable contracts already live in
    `specs/vm/reconfig-decision.md`, `specs/vm/lifecycle.md`,
    `specs/vm/live-mount-readback.md`, `specs/state/state-model.md`, and the
@@ -31,7 +31,7 @@ without weakening coverage or the durable pending-record protocol.
   semantics, token ownership, fallback/defer decisions, or boot/restart paths.
 - Do not absorb unresolved correctness findings from #1280's review (for
   example pending-ownership rechecks during setup or fresh-VM fingerprint
-  persistence failures); those land on #1280 before this follow-up.
+  persistence failures); those are fixed on the feature branch before this cleanup.
 - Do not replace the parallel `ModifyEnv`/`ModifyMounts`/`Recreate` action
   booleans across `reconfig`, `prepare`, and `vm` with an enum in this cleanup.
 - Do not remove or rewrite scenario coverage in order to hit a line-count target.
@@ -53,7 +53,7 @@ without weakening coverage or the durable pending-record protocol.
 
 ## Tasks
 
-### 1. Delete the landed plans (after #1280 merges)
+### 1. Delete the landed plans
 
 Delete:
 

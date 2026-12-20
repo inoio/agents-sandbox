@@ -12,12 +12,12 @@
 
 ## Global Constraints
 
-- Start only after PR #1280 is merged; this plan is written against the #1280 behavior (PR head `0beb99384` at time of writing) and any behavior fixes that landed with it.
+- This plan was written against the #1280 behavior (PR head `0beb99384` at time of writing) and its review fixes; the combined cleanup PR supersedes #1280.
 - Behavior, warning text, error text, lock ordering, pending-record semantics, token ownership, fallback/defer decisions, and boot/restart paths stay byte-for-byte equivalent.
 - Use `make fmt`/`make lint`; do not use `go fmt` or `go vet`.
 - Tests keep driving `EnsureProjectVM` and `PrepareSandbox`; fixture extraction must not replace flow tests with internal helper-only tests.
 - No arbitrary line-count target; every existing scenario stays covered.
-- Unresolved correctness findings from #1280's review stay on #1280, not this cleanup.
+- Correctness findings from #1280's review are fixed on the feature branch, not in this cleanup.
 
 ## Review Focus
 
@@ -25,11 +25,11 @@
 - **Resolve error propagation** — keeping the current VM after a deferred or failed live action must still return an error when `resolveExistingVM` fails. Tasks 2/3 run the existing resolve-failure tests.
 - **Scenario preservation** — deduplicating fixtures must not silently drop one of the env/mount, fallback/defer, client-guard, or pending-record scenarios. Tasks 4/5 compare the focused test inventory before and after.
 - **Pending/token/state behavior** — cleanup must not alter state writes, ownership checks, completion callbacks, or lock ordering. Task 6 checks the final diff excludes those files/logic.
-- **Plan deletion timing** — the three landed plan files are deleted only after #1280 is merged, with no dangling spec/catalog references. Task 1 checks PR state and runs `make check-docs`.
+- **Plan deletion** — the three landed plan files are deleted with the combined cleanup PR, with no dangling spec/catalog references. Task 1 runs `make check-docs`.
 
 ---
 
-### Task 1: Delete the landed plans after #1280 merges
+### Task 1: Delete the landed plans
 
 **Files:**
 - Delete: `.operator-shared/plans/2026-12-19-live-env-and-mount-modify.md`
@@ -41,10 +41,10 @@
 - Consumes: none.
 - Produces: none.
 
-- [ ] **Step 1: Confirm #1280 is merged**
+- [ ] **Step 1: Confirm the live-modify feature is in the branch**
 
-Run: `gh pr view 1280 --json state --jq .state`
-Expected: `MERGED`. If not, stop and do not delete the plans.
+Run: `git log --oneline -1 -- internal/sandbox/vm/live_modify.go`
+Expected: a commit line for the live env/mount modification code.
 
 - [ ] **Step 2: Delete the three plans and their catalog entries**
 

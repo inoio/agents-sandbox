@@ -208,18 +208,12 @@
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
-- `plans/2026-12-19-live-env-and-mount-modify.md`, `plans/2026-12-19-live-env-and-mount-modify-plan.md`
-  - Description: Design spec and TDD plan for #1109 live env and stop/start mount modification; pending-marker clauses superseded by the 2026-12-20 record.
-  - Read If: #1109; `PlanReconfig` tiers, live env/mount modify, `ConfigEnv`, daemon restart, fingerprints, prompts.
-- `plans/2026-12-20-live-modify-pending-record.md`
-  - Description: Approved simplification for #1109: one pre-mutation pending live-modify record, verified fingerprint committed after follow-up, reconciliation independent of fingerprints.
-  - Read If: `HomeState.PendingLiveModify`, begin/complete live-modify writes, crash or config-revert recovery, PR #1280 review findings.
 - `plans/2026-12-20-live-modify-cleanup.md`
-  - Description: Follow-up cleanup after #1280: delete the landed live-modify plans, deduplicate the live-modify flow-test fixtures, and fold the mechanical helpers in `vm/live_modify.go`.
-  - Read If: Cleaning up live env/mount modification after #1280 merges; reducing `live_modify_flow_test.go` or `prepare_sandbox_flow_test.go` boilerplate; simplifying `liveFailure`, `deferLiveModify`, `modifyEnv`, or `modifyAndVerifyMounts`.
+  - Description: Follow-up cleanup for the live-modify change: delete the landed live-modify plans, deduplicate the live-modify flow-test fixtures, and fold the mechanical helpers in `vm/live_modify.go`.
+  - Read If: Cleaning up live env/mount modification; reducing `live_modify_flow_test.go` or `prepare_sandbox_flow_test.go` boilerplate; simplifying `liveFailure`, `deferLiveModify`, `modifyEnv`, or `modifyAndVerifyMounts`.
 - `plans/2026-12-20-live-modify-cleanup-plan.md`
-  - Description: Task-by-task implementation plan for the post-#1280 live-modify cleanup: plan deletion, flow-test fixture extraction, and `vm/live_modify.go` helper folding.
-  - Read If: Executing the post-#1280 live-modify cleanup task-by-task; extracting `liveFlowFixture` or `prepareLiveFixture`; sharing keep-existing or Modify conflict helpers in `vm/live_modify.go`.
+  - Description: Task-by-task implementation plan for the live-modify cleanup: plan deletion, flow-test fixture extraction, and `vm/live_modify.go` helper folding.
+  - Read If: Executing the live-modify cleanup task-by-task; extracting `liveFlowFixture` or `prepareLiveFixture`; sharing keep-existing or Modify conflict helpers in `vm/live_modify.go`.
 
 ### `research/` - Findings on external tools and services
 
