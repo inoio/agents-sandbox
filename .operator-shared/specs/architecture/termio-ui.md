@@ -126,13 +126,13 @@ and the command builder that forwards to it, so the narrow type reaches the CLI 
 | confirmation-only actions: `termio.ConfirmAction`, `image.RemoveImages`, `buildImageRemoveCmd`, `vm`'s task-sandbox removal, `cmd`'s `confirmPrune` | `termio.Confirmer` |
 | removal entry points reporting each removal: `volume.RemoveVolumes`/`removalUI`/`volumeRemoveUI`, `vm.RemoveUI`/`RemoveSandbox` | `termio.Confirmer` + `termio.Logger` |
 | targeted purge planning/execution (`cmd`'s `purgeUI`) | `termio.Confirmer` + `termio.Output` + `termio.Logger` |
-| build/load/cache and throwaway-sandbox work: `image.LoadUI` (`EnsureLoaded`), `image.BuildUI` (build/ensure), `image.CacheRefreshUI`, `volume.OpsUI` and its throwaway/prefill/copy/state paths, `vm.LifecycleUI` (`ProjectVMCreation.UI`, stop/kill) | `termio.Logger` + `termio.SpinnerFactory` |
-| edit volume operations (`volume.EditUI`) | `termio.Logger` + `termio.SpinnerFactory` + `termio.Prompter` |
-| prompt-and-log domain flows: `runtimemigration.UI` (incl. `options.Seams.RuntimeHomeMigrationOffer`), `resourceproposal.UI`, `reconfig.UI`, `learn.PromptUI`, `prepare`'s `promptUI`/`homeUI`, `session`'s `promptUI` | `termio.Logger` + `termio.Prompter` |
+| build/load/cache and throwaway-sandbox work: `image.LoadUI` (`EnsureLoaded`), `image.BuildUI` (build/ensure), `image.CacheRefreshUI`, `volume.OpsUI` and its throwaway/prefill/copy/state paths, `vm.LifecycleUI` (`ProjectVMCreation.UI`, stop/kill), `prepare`'s `opsUI` | `termio.Logger` + `termio.SpinnerFactory` |
+| edit volume operations (`volume.EditUI`) and prepare's home flow (`prepare`'s `homeUI`) | `termio.Logger` + `termio.SpinnerFactory` + `termio.Prompter` |
+| prompt-and-log domain flows: `runtimemigration.UI` (incl. `options.Seams.RuntimeHomeMigrationOffer`), `resourceproposal.UI`, `reconfig.UI`, `learn.PromptUI`, `prepare`'s `promptUI`, `session`'s `promptUI` | `termio.Logger` + `termio.Prompter` |
 | startup-hook streaming: `vm.SetUpSandbox`/`SetUpUI`, hook runners, `prepare.setupSandboxStage`; cmd's `buildDockerfileCmd`/`dockerfileUI` | `termio.Logger` + `termio.Streams` |
 | attach path (`session.attachUI`) | `termio.Logger` + `termio.Prompter` + `termio.Streams` |
 | session runners (`session.UI`: `Run`/`Shell`), prepare entry point (`prepare.UI`: `PrepareSandbox`) | `termio.Logger` + `termio.Prompter` + `termio.SpinnerFactory` + `termio.Streams` |
-| prune report renderers (`pruning`'s `reportUI`), cmd's `outputLoggerUI` renderer | `termio.Output` + `termio.Logger` |
+| prune report renderers (`pruning`'s `reportUI`), `cliout`'s `PrintList`, cmd's `outputLoggerUI` renderer and `terminalOutputLoggerUI` builders (`buildListCmd`, `buildCopyCmd`, `buildSandboxCompactCmd`, `buildConfigPathsCmd`) | `termio.Output` + `termio.Logger` (+ `termio.TerminalState` for builders resolving output mode) |
 | cmd inspectors and storage (`inspectUI`), `buildDFCmd`, `buildStorageCmd` | `termio.TerminalState` + `termio.Output` (+ `termio.Logger` + `termio.Confirmer` for prune surfaces) |
 | cmd config learn/harden builders and output helpers | `termio.Logger` + `termio.Prompter` (+ `termio.Output` for harden preview and agent config print) |
 | `internal/cliout`'s JSON/report writers, `buildVersionCmd`, `buildStateCmd`, `buildStateRepairCmd` | `termio.Output` |

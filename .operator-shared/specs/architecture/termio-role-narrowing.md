@@ -6,9 +6,9 @@ read_if: 'Narrowing a `termio.UI`/`termio.Prompter` parameter; adding `termio.Co
 # Narrow terminal role surfaces
 
 A domain operation accepts only the terminal methods it actually uses. Full `termio.UI` and full
-`termio.Prompter` are wiring-level unions, not domain parameter defaults. This slice supersedes
-the two-or-more-roles-keep-`UI` rule and the no-`SpinnerFactory`-consumer statement in
-`specs/architecture/termio-ui.md`; when landed, those clauses and the rollout table are updated.
+`termio.Prompter` are wiring-level unions, not domain parameter defaults. The landed role table,
+narrowing rule, and rollout table live in `specs/architecture/termio-ui.md`; this slice replaced
+the earlier two-or-more-roles-keep-`UI` rule and no-`SpinnerFactory`-consumer statement there.
 
 ## Confirmer role
 
@@ -22,16 +22,7 @@ the two-or-more-roles-keep-`UI` rule and the no-`SpinnerFactory`-consumer statem
 
 ## Narrowing rule
 
-- A parameter exposes only the methods the function invokes directly or transitively through its
-  helpers. When one role is used, use that role directly; when several roles are used, compose only
-  those roles in the narrowest interface that names them, placed next to the function or exported
-  when callers outside the package need the contract. Full `termio.UI` stays for CLI wiring roots
-  and genuinely multi-role aggregates that need the union, never for a domain function that uses a
-  subset.
-- Do not redeclare a single-method interface when a `termio` role exists; `Confirm`-only callers use
-  `termio.Confirmer`.
-- Narrow both the domain entry point and command builder that forwards to it, so the narrow type
-  reaches the CLI wiring.
+The normative narrowing rule is stated once in `specs/architecture/termio-ui.md`.
 
 ## Required narrow surfaces
 
