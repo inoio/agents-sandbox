@@ -1,6 +1,6 @@
 ---
 description: 'This repo''s review reference: the accepted review sources, request order and budget, the records that count, the enqueue review gate, the reviewer-round mechanics, and the rules for reviewing a behaviour flip.'
-read_if: 'Obtaining, recording, or checking a review before landing a PR; a PR refused by scripts/pr-review-gate.sh; changing the reviewer setup or requesting a round; reviewing a PR that changes a stated behaviour, which needs the retired wording swept and the case list enumerated from the code.'
+read_if: 'Obtaining, recording, or checking a review before landing a PR; a PR refused by scripts/pr-review-gate.sh; changing the reviewer setup or requesting a round; scheduling or tuning scripts/request-coderabbit-review.sh; reviewing a PR that changes a stated behaviour, which needs the retired wording swept and the case list enumerated from the code.'
 ---
 
 # AI code review
@@ -94,8 +94,38 @@ role; use `reviewer-senior`.
   unavailable, report the PR blocked on a hosted review and the next CodeRabbit window (or a human review)
   instead of spinning.
 - **Never request while a review is running**, and settle the head first: see [Review rounds](#review-rounds).
-- **One trigger path.** The loop requests reviews and posts records; subagents neither request nor
-  record.
+- **One trigger path per decision.** The loop requests reviews and posts records; subagents neither request
+  nor record. `scripts/request-coderabbit-review.sh` is the scheduled top-up below.
+
+### Automated top-up
+
+`scripts/request-coderabbit-review.sh` fills an idle CodeRabbit hourly window with one review on a PR that
+has none at its head. It asks `scripts/coderabbit-allowance.sh` first: when the hour is spent, the default
+mode idles until the reported reset time, re-checks the allowance, and then runs one pass. `--once` returns
+a nothing line immediately instead of idling (use it from cron so ticks cannot pile up sleeping processes).
+It selects at most one open, non-draft PR with no CodeRabbit review at its exact head commit
+(`coderabbitai[bot]` with a non-empty body or `APPROVED`, matching `commit_id`). It mirrors
+`.coderabbit.yaml`'s filters: it skips bot authors, bases outside `main`/`release/*`, `review-churn` PRs,
+trivial changes, heads newer than the settle window (default 900s), pending CodeRabbit checks, and triggers
+newer than max(head, now-3600s); an older trigger stays retryable. Preference is labelled PRs, then oldest
+head, then lowest PR number. It labels an unlabelled PR `review-ready` (keeping the label path's filters),
+comments `@coderabbitai review` on an already-labelled PR, and re-reads the head before writing.
+`--dry-run` previews the action without writing and never waits out a spent allowance;
+`REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS` and `REQUEST_CODERABBIT_REVIEW_ALLOWANCE` tune the settle window
+and allowance script.
+
+Run it from cron as the maintainer's `gh` login (a GitHub Actions token triggers as `github-actions[bot]`
+and does not count against `coderabbit-allowance.sh`'s account), for example:
+
+```cron
+*/10 * * * * cd /path/to/agents-sandbox && scripts/request-coderabbit-review.sh --once
+```
+
+Without `--once` the same script can run as a single background process that sleeps through a spent
+window and fires when it opens.
+
+The loop remains free to request directly while the allowance is free (for example before the next sweep
+tick, or when the label path is excluded); the sweep only spends an allowance that would otherwise go idle.
 
 ## Records
 
