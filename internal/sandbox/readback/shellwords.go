@@ -2,6 +2,7 @@ package readback
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -261,18 +262,15 @@ func dollarStaysLiteral(character byte, rest string) bool {
 
 // nameHasSeam reports whether a quoted or escaped run starts or ends inside
 // the variable name after the '$' at word.value[dollar] ($KEY"x" names KEYx).
+// The seams ascend, so one binary search finds the only one that can lie there.
 func (w shellWord) nameHasSeam(dollar int) bool {
 	end := dollar + 1
 	for end < len(w.value) && (w.value[end] == '_' || w.value[end] >= '0' && w.value[end] <= '9' ||
 		w.value[end] >= 'A' && w.value[end] <= 'Z' || w.value[end] >= 'a' && w.value[end] <= 'z') {
 		end++
 	}
-	for _, seam := range w.seams {
-		if seam > dollar && seam < end {
-			return true
-		}
-	}
-	return false
+	first := sort.SearchInts(w.seams, dollar+1)
+	return first < len(w.seams) && w.seams[first] < end
 }
 
 // expansionEnd returns the index of the last byte of the ${…}, $(…) or `…`
