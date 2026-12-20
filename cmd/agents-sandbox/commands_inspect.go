@@ -13,9 +13,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/view"
 )
 
-// buildInspectCmd builds an `<group> inspect <name>` command. It resolves the
-// shared output mode, inspects the object by its argument, and renders the
-// detail through the shared printInspect path (identifier / JSON / human block).
 // printInspect renders a single-object inspection result: the identifier only
 // under quiet, a structured value under --format json, or the default human
 // key/value block. Callers pass the identifier printed by quiet mode, the
@@ -32,6 +29,9 @@ func printInspect(ui termio.Output, mode cliout.Mode, identifier string, human f
 	return nil
 }
 
+// buildInspectCmd builds an `<group> inspect <name>` command. It resolves the
+// shared output mode, inspects the object by its argument, and renders the
+// detail through the shared printInspect path (identifier / JSON / human block).
 func buildInspectCmd[T any](
 	ui termio.UI,
 	argName, short string,
