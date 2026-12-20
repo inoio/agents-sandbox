@@ -24,18 +24,26 @@ import (
 func (f *Facts) ReopenSetup(paths configpaths.ConfigPaths, hostHome string, rawProvisioning bool) {
 	f.reopenSetup = true
 	f.rawProvisioning = rawProvisioning
+	f.seedConflict = f.checkSetupSeed(paths, hostHome)
+}
+
+func (f Facts) checkSetupSeed(paths configpaths.ConfigPaths, hostHome string) error {
+	if len(f.HostFiles) == 0 {
+		return nil
+	}
 	profile, found := agent.Lookup(f.Agent)
-	if !found || len(f.HostFiles) == 0 {
-		return
+	if !found {
+		return fmt.Errorf("firstrun: unknown agent %q", f.Agent)
 	}
-	snippets, err := setupSeedSnippets(*f, profile, paths)
+	policy, _ := strictTransferPolicy(f.Agent, f.StrictTransfer)
+	snippets, err := setupSeedSnippets(profile, configpaths.ConfigScopes(paths, f.Slug), policy)
 	if err != nil {
-		f.seedConflict = err
-		return
+		return err
 	}
-	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
-	if !strict || len(snippets) == 0 {
-		return
+	// Only the strict seed can coexist with other snippets. Without them
+	// there is no need to read the host candidates again before the seed.
+	if snippets == nil {
+		return nil
 	}
 	var candidates []*configdecode.TransferDocument
 	for _, path := range f.HostFiles {
@@ -46,13 +54,16 @@ func (f *Facts) ReopenSetup(paths configpaths.ConfigPaths, hostHome string, rawP
 			}
 		}
 	}
-	f.seedConflict = setupSnippetConflict(policy, snippets, candidates)
+	return setupSnippetConflict(policy, snippets, candidates)
 }
 
 // setupSeedSnippets checks which existing files a retried seed would join. A
 // new primary directory would displace an active legacy config directory.
-func setupSeedSnippets(f Facts, profile agent.Agent, paths configpaths.ConfigPaths) ([]string, error) {
-	scopes := configpaths.ConfigScopes(paths, f.Slug)
+func setupSeedSnippets(
+	profile agent.Agent,
+	scopes []configpaths.ConfigScope,
+	policy transfer.TransferPolicy,
+) ([]string, error) {
 	if err := setupHomeConflict(profile, scopes); err != nil {
 		return nil, err
 	}
@@ -60,19 +71,21 @@ func setupSeedSnippets(f Facts, profile agent.Agent, paths configpaths.ConfigPat
 	if err != nil {
 		return nil, fmt.Errorf("cannot check the existing agent configuration: %w", err)
 	}
-	userDirs, projectDir := reprovision.SourceDirs(source)
-	dirs := append([]string(nil), userDirs...)
-	if projectDir != "" {
-		dirs = append(dirs, projectDir)
-	}
-	policy, _ := strictTransferPolicy(f.Agent, f.StrictTransfer)
-	target, err := filepath.Abs(filepath.Join(paths.UserSlugConfigDir(f.Slug), profile.ConfigDirName()))
-	if err != nil {
-		return nil, fmt.Errorf("cannot check the host import destination: %w", err)
+	dirName := profile.ConfigDirName()
+	if source.Fallback != "" {
+		dirName = source.Fallback
 	}
 	var snippets []string
-	for _, dir := range dirs {
-		found, snippetErr := setupSeedDirectorySnippets(dir, f.Agent, policy, source.Fallback != "", dir == target)
+	for _, scope := range scopes {
+		destination := scope.Kind == configpaths.ScopePerSlugUser
+		if destination {
+			target := scope.AgentConfigDir(profile.ConfigDirName())
+			if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+				return nil, fmt.Errorf("a host import cannot use the symlinked agent config directory %q", target)
+			}
+		}
+		dir := scope.AgentConfigDir(dirName)
+		found, snippetErr := setupSeedDirectorySnippets(dir, profile.Name(), policy, source.Fallback != "", destination)
 		if snippetErr != nil {
 			return nil, snippetErr
 		}
@@ -86,8 +99,8 @@ func setupHomeConflict(profile agent.Agent, scopes []configpaths.ConfigScope) er
 	if !ok {
 		return nil
 	}
-	layers, present, err := homeconfig.LoadLayers(configpaths.ScopeDirs(scopes))
-	if err != nil || !present {
+	layers, _, err := homeconfig.LoadLayers(configpaths.ScopeDirs(scopes))
+	if err != nil {
 		return err
 	}
 	mappings, err := homeconfig.DescribeLayers(layers, reprovision.VMHomeDir, nil)
@@ -95,10 +108,11 @@ func setupHomeConflict(profile agent.Agent, scopes []configpaths.ConfigScope) er
 		return err
 	}
 	main := merger.VMConfigPath(reprovision.VMHomeDir)
+	configDir := filepath.Dir(main)
+	configNames := append(slices.Clone(merger.ConfigFileNames()), filepath.Base(main))
 	for _, mapping := range mappings {
 		target, source := mapping[0], mapping[1]
-		if target == main || filepath.Dir(target) == filepath.Dir(main) &&
-			slices.Contains(merger.ConfigFileNames(), filepath.Base(target)) {
+		if filepath.Dir(target) == configDir && slices.Contains(configNames, filepath.Base(target)) {
 			return fmt.Errorf("a host import would overlap with the home: mapping for %q from %q", target, source)
 		}
 	}
@@ -110,11 +124,6 @@ func setupSeedDirectorySnippets(
 	policy transfer.TransferPolicy,
 	legacy, destination bool,
 ) ([]string, error) {
-	if destination {
-		if info, err := os.Lstat(dir); err == nil && info.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("a host import cannot use the symlinked agent config directory %q", dir)
-		}
-	}
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -151,7 +160,7 @@ func setupSnippetConflict(
 	snippets []string,
 	candidates []*configdecode.TransferDocument,
 ) error {
-	if len(candidates) == 0 || len(snippets) == 0 {
+	if len(candidates) == 0 {
 		return nil
 	}
 	groups := make(map[string]bool)
@@ -201,7 +210,10 @@ func readSetupSnippet(path string) (*configdecode.TransferDocument, error) {
 	}
 	format, _ := configdecode.FormatFor(path)
 	doc, err := configdecode.ParseTransfer(format, data, readback.MaxHashedBytes)
-	if err != nil || doc.Root.Kind != configdecode.TransferObject {
+	if err != nil {
+		return nil, err
+	}
+	if doc.Root.Kind != configdecode.TransferObject {
 		return nil, fs.ErrInvalid
 	}
 	return doc, nil

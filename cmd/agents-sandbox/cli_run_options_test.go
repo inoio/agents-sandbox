@@ -16,7 +16,9 @@ import (
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/runoptions"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -395,6 +397,7 @@ func TestRunFirstRunMenuSeedsFromHostAndStartsLearning(t *testing.T) {
 		t.Fatalf("create host config dir: %v", err)
 	}
 	testutil.WriteFile(t, hostConfigDir, "config.toml", "model = \"gpt-5\"\n")
+	testutil.WriteFile(t, hostConfigDir, "AGENTS.md", "# Project rules\n")
 
 	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
 
@@ -411,8 +414,39 @@ func TestRunFirstRunMenuSeedsFromHostAndStartsLearning(t *testing.T) {
 	if _, err := os.Stat(seeded); err != nil {
 		t.Errorf("the host-seed choice must write the per-slug managed config %s: %v", seeded, err)
 	}
+	instructionNotice := "first-run setup: copied 1 instruction file(s) into " + filepath.Dir(seeded)
+	if !slices.Contains(ui.InfoCalls, instructionNotice) {
+		t.Errorf("info messages = %q, want %q", ui.InfoCalls, instructionNotice)
+	}
 	if !captured().Learn {
 		t.Error("session.Run did not see opts.Learn for the host-seed choice")
+	}
+}
+
+func TestRunLearningSkipsTheFirstRunMenu(t *testing.T) {
+	for _, learningMode := range []string{"explicit", "continued"} {
+		t.Run(learningMode, func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			args := []string{cmdRun}
+			if learningMode == "explicit" {
+				args = append(args, "--learn")
+			}
+			stubOfferUnfinishedLearn(t, learningMode == "continued")
+			captured := captureSessionRun(t)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, args...)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				t.Fatal("first-run setup must not interrupt a learning run")
+				return "", nil
+			}
+			if err := root.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if !captured().Learn || captured().Setup {
+				t.Fatalf("session should run in %s learning mode without setup", learningMode)
+			}
+		})
 	}
 }
 
@@ -445,6 +479,24 @@ func TestRunSetupRetriesUnchangedHostSeed(t *testing.T) {
 	if _, err := os.Stat(managed); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("initial refusal should leave no config: %v", err)
 	}
+	const retryHint = "agents-sandbox run --agent opencode2 --setup"
+	assertWarnContains(t, ui, retryHint)
+	if strings.Contains(strings.Join(ui.InfoCalls, "\n"), "copied 0 instruction file(s)") {
+		t.Errorf("no instruction files were copied: %q", ui.InfoCalls)
+	}
+	root.SetArgs([]string{cmdRun, "--agent", "opencode2", "--setup"})
+	ui.WarnCalls = nil
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	assertWarnContains(t, ui, "seeding from your host config was incomplete")
+	assertWarnContains(t, ui, "learning session will start with the configuration in place after the import attempt")
+	if strings.Contains(strings.Join(ui.WarnCalls, "\n"), retryHint) {
+		t.Errorf("explicit setup should not tell the user to reopen setup: %q", ui.WarnCalls)
+	}
+	if !captured().Learn {
+		t.Error("an incomplete import should still start learning")
+	}
 	// An independent user setting authorizes the previously refused path without
 	// changing the source or deleting the recorded first-run choice.
 	if err := os.MkdirAll(paths.UserSlugConfigDir(slug), 0o755); err != nil {
@@ -461,7 +513,6 @@ func TestRunSetupRetriesUnchangedHostSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	testutil.WriteFile(t, independent, "opencode-extra.jsonc", `{"snapshot":false}`)
-	root.SetArgs([]string{cmdRun, "--agent", "opencode2", "--setup"})
 	ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
 		if !strings.Contains(question, "existing launcher configuration") {
 			t.Errorf("setup prompt does not explain existing config: %q", question)
@@ -512,9 +563,15 @@ func TestRunSetupRequiresAnInteractiveAttach(t *testing.T) {
 	}{
 		{name: "learn", args: []string{"--learn"}, gate: true, tty: true, want: "cannot be combined with --learn"},
 		{name: "preview", args: []string{"--dry-run"}, gate: true, tty: true, want: "requires a run that attaches"},
+		{name: "skip vm", args: []string{"--dry-run-vm"}, gate: true, tty: true, want: "requires a run that attaches"},
 		{name: "serve only", args: []string{"--serve-only"}, gate: true, tty: true, want: "requires a run that attaches"},
 		{name: "noninteractive", args: nil, gate: true, tty: false, want: "requires an interactive terminal"},
 		{name: "gate off", args: nil, gate: false, tty: true, want: "learn mode is experimental"},
+		{
+			name: "removed agent", args: []string{"--agent", "opencode"},
+			gate: true, tty: true, want: `agent "opencode" was removed`,
+		},
+		{name: "unknown agent", args: []string{"--agent", "no-such-agent"}, gate: true, tty: true, want: `unknown agent "no-such-agent"`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			initTestProjectDir(t)
@@ -542,6 +599,16 @@ func TestRunSetupLeavesPendingLearningForReview(t *testing.T) {
 	ui.IsInteractiveResult = true
 	key := learnTestKey(t)
 	seedLearnState(t, key, state.LearnSession{HomeVolume: "pending-home"})
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("pending review must be reported before the menu opens")
+		return "", nil
+	}
+	prepare := prepareMSBRuntime
+	prepareMSBRuntime = func(context.Context, termio.Logger, string) error {
+		t.Fatal("pending review must be reported before runtime setup")
+		return nil
+	}
+	t.Cleanup(func() { prepareMSBRuntime = prepare })
 	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "config learn --agent "+key.Agent) {
 		t.Fatalf("setup should direct the user to the pending review: %v", err)
 	}
@@ -591,6 +658,113 @@ func TestRunSetupRechecksReviewBeforeImportAndProvisioning(t *testing.T) {
 	if err != nil || saved.Learn == nil || saved.Learn.ArtefactPath != "capture.json" {
 		t.Fatalf("setup must keep the review it found: %+v, %v", saved, err)
 	}
+	assertSetupOwnerAvailable(t, key)
+}
+
+func TestRunSetupKeepsConfiguredProvisioningAndReleasesItsReservation(t *testing.T) {
+	for _, rawProvisioning := range []bool{false, true} {
+		t.Run(strconv.FormatBool(rawProvisioning), func(t *testing.T) {
+			t.Chdir(newOriginClone(t))
+			enableLearnMode(t)
+			t.Setenv("AGENTS_SANDBOX_PROVISION_HOST_CONFIG", strconv.FormatBool(rawProvisioning))
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--setup")
+			key := learnTestKey(t)
+			asked := stubOfferUnfinishedLearn(t, true)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
+				assertSetupOwnerAvailable(t, key)
+				if warns := strings.Contains(
+					question,
+					"Raw host provisioning is already enabled",
+				); warns != rawProvisioning {
+					t.Errorf("setup prompt = %q, want raw provisioning notice: %v", question, rawProvisioning)
+				}
+				return string(firstrun.ChoiceLearnByUsing), nil
+			}
+			sessionErr := errors.New("test session failed")
+			run := sessionRun
+			sessionRun = func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ termio.UI) error {
+				if !opts.Learn || opts.ProvisionHostConfig == nil || *opts.ProvisionHostConfig != rawProvisioning {
+					t.Fatalf("setup should start learning with configured raw provisioning = %v", rawProvisioning)
+				}
+				if ctx == nil {
+					t.Fatal("the session did not receive a context")
+				}
+				if release, err := learn.ClaimSession(key); !errors.Is(err, learn.ErrSessionOwned) {
+					if err == nil {
+						release()
+					}
+					t.Fatalf("setup must still own the session: %v", err)
+				}
+				// With the reservation, capture checks for a review instead of
+				// trying to claim the owner lock held by this same invocation.
+				seedLearnState(t, key, state.LearnSession{HomeVolume: "pending-home"})
+				learning := learn.Passive(network.Policy{})
+				defer learning.Close()
+				if _, err := learning.CaptureBaseline(ctx, key, key.Agent); err == nil ||
+					!strings.Contains(err.Error(), "review the pending learning session") {
+					t.Fatalf("baseline capture did not reuse the setup reservation: %v", err)
+				}
+				return sessionErr
+			}
+			t.Cleanup(func() { sessionRun = run })
+			if err := root.Execute(); !errors.Is(err, sessionErr) {
+				t.Fatalf("run error = %v, want the session failure", err)
+			}
+			if len(*asked) != 0 {
+				t.Errorf("setup offered to continue a learning session: %v", *asked)
+			}
+			assertSetupOwnerAvailable(t, key)
+		})
+	}
+}
+
+func TestRunSetupDoesNotProvisionWithoutARecordedChoice(t *testing.T) {
+	for _, choose := range []bool{false, true} {
+		t.Run(strconv.FormatBool(choose), func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--setup")
+			key := learnTestKey(t)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				if !choose {
+					return "", errors.New("terminal closed")
+				}
+				// Invalidate the decision store after the prompt read it, so
+				// recording the choice fails after setup takes ownership.
+				testutil.WriteFile(t, configpaths.Get().UserStateDir(), "state.yaml", "[")
+				return string(firstrun.ChoiceLearnByUsing), nil
+			}
+			run := sessionRun
+			sessionRun = func(context.Context, options.RunOptions, options.Mode, termio.UI) error {
+				t.Fatal("setup must not provision without a recorded choice")
+				return nil
+			}
+			t.Cleanup(func() { sessionRun = run })
+			err := root.Execute()
+			if choose {
+				if !errors.Is(err, state.ErrStateUnparsable) {
+					t.Fatalf("run error = %v, want an unreadable decision store", err)
+				}
+			} else {
+				if err == nil || !strings.Contains(err.Error(), "setup ended without a choice") {
+					t.Fatalf("run error = %v, want an absent setup choice", err)
+				}
+				assertWarnContains(t, ui, "terminal closed")
+			}
+			assertSetupOwnerAvailable(t, key)
+		})
+	}
+}
+
+func assertSetupOwnerAvailable(t *testing.T, key state.Key) {
+	t.Helper()
+	release, err := learn.ClaimSession(key)
+	if err != nil {
+		t.Fatalf("the setup owner lock should be available: %v", err)
+	}
+	release()
 }
 
 // TestRunFirstRunSeedRunsTheDeclareOfferInteractively drives the production

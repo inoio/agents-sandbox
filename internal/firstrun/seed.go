@@ -94,7 +94,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	}
 	defer release()
 	if f.reopenSetup {
-		run.setupSnippets, err = setupSeedSnippets(f, profile, paths)
+		run.setupSnippets, err = setupSeedSnippets(profile, configpaths.ConfigScopes(paths, f.Slug), policy)
 		if err != nil {
 			return SeedResult{}, err
 		}
@@ -144,14 +144,12 @@ func (run seedRun) seedStrict(
 	members, refused, unmerged := unitMembers(policy, run.agentName, hostHome, candidates, unmergeable)
 	skips.refused, skips.unmergeable = refused, unmerged
 	unit := run.transferSeedUnit(policy, members, loaded, decl)
-	if len(run.setupSnippets) > 0 && len(unit.installs) > 0 {
-		documents := make([]*configdecode.TransferDocument, 0, len(unit.installs))
-		for _, file := range unit.installs {
-			documents = append(documents, file.result.Installed)
-		}
-		if err := setupSnippetConflict(policy, run.setupSnippets, documents); err != nil {
-			return SeedResult{}, err
-		}
+	documents := make([]*configdecode.TransferDocument, 0, len(unit.installs))
+	for _, file := range unit.installs {
+		documents = append(documents, file.result.Installed)
+	}
+	if err := setupSnippetConflict(policy, run.setupSnippets, documents); err != nil {
+		return SeedResult{}, err
 	}
 	skips.refused = append(skips.refused, unit.refusals...)
 	skips.undeclarable = unit.undeclarable

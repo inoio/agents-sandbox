@@ -16,7 +16,6 @@ import (
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
-	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/git"
@@ -45,6 +44,9 @@ const (
 	flagSetup       = runoptions.FlagSetup
 )
 
+// setupStateKey carries the review target from validation to reservation.
+type setupStateKey struct{}
+
 // autoPrune is the startup-prune seam: a variable so a test can assert the run
 // path invokes the prune without consuming the pruning package's process-wide
 // once (which other run tests in this binary may already have used).
@@ -67,16 +69,22 @@ var pruneLearnArtefacts = learn.PruneArtefacts
 // (UC2) is left alone: the menu must not override the user's flag. It applies
 // only to a full `run` attach (see offerFirstRunMenu).
 var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName string) error {
-	return runSetupMenu(ui, opts, slug, agentName, func() error { return nil })
-}
-
-func runSetupMenu(ui termio.UI, opts *options.RunOptions, slug, agentName string, reserve func() error) error {
 	// The gate off means no menu and no first-run work at all: return before
 	// probing the host home or reading facts, so a disabled feature cannot
 	// surface a setup warning.
 	if !opts.LearnModeEnabled || opts.Learn {
 		return nil
 	}
+	return runSetupMenu(ui, opts, slug, agentName, false, func() error { return nil })
+}
+
+func runSetupMenu(
+	ui termio.UI,
+	opts *options.RunOptions,
+	slug, agentName string,
+	rawProvisioning bool,
+	reserve func() error,
+) error {
 	paths := configpaths.Get()
 	hostHome, err := paths.UserHomeDir()
 	if err != nil {
@@ -88,10 +96,13 @@ func runSetupMenu(ui termio.UI, opts *options.RunOptions, slug, agentName string
 		return err
 	}
 	if opts.Setup {
-		facts.ReopenSetup(paths, hostHome, opts.ProvisionHostConfig != nil && *opts.ProvisionHostConfig)
+		facts.ReopenSetup(paths, hostHome, rawProvisioning)
 	}
 	outcome, offered := firstrun.Prompt(ui, facts)
 	if !offered {
+		if opts.Setup {
+			return errors.New("setup ended without a choice")
+		}
 		return nil
 	}
 	if pending := reserve(); pending != nil {
@@ -116,7 +127,7 @@ func seedSetupFromHost(ui termio.UI, facts firstrun.Facts, paths configpaths.Con
 	case seeded.Secrets > 0:
 		ui.Infof("first-run setup: seeded %d secret(s) from your host config", seeded.Secrets)
 	}
-	if seeded.InstructionFiles > 0 {
+	if seeded.InstructionFiles != 0 {
 		ui.Infof(
 			"first-run setup: copied %d instruction file(s) into %s",
 			seeded.InstructionFiles,
@@ -298,7 +309,6 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 		opts.Args = args
 		opts.Trace = newLifecycleTrace()
 		opts = withRunSeams(opts)
-		mode := runoptions.ResolveMode(cmd)
 
 		ctx := cmd.Context()
 		if opts.ServeOnly {
@@ -310,15 +320,24 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 			// gomutants:disable-next-line STATEMENT_REMOVE reason="a CLI-side test cannot read the session package's unexported handoff key; the registration's effect is covered by session's handoff tests, and dropping it only loses the pre-prompt release"
 			ctx = session.WithServeOnlyTerminalHandoff(ctx, release)
 		}
+		mode := runoptions.ResolveMode(cmd)
 		exit, err := runStartupStages(ctx, cmd, mode, opts, ui)
 		if err != nil || exit {
 			return err
 		}
-		ctx, releaseSetup, setupErr := configureRun(ctx, ui, &opts, mode)
-		if setupErr != nil {
-			return setupErr
+		if opts.Setup {
+			// Setup validation has stored the same key used for the pending-review check.
+			key, _ := ctx.Value(setupStateKey{}).(state.Key)
+			reservation, err := reserveRunSetup(ui, &opts, key, r.ProvisionHostConfig())
+			if err != nil {
+				return err
+			}
+			defer reservation.Release()
+			ctx = reservation.Context(ctx)
+		} else {
+			continueUnfinishedLearning(ctx, ui, &opts, mode)
+			offerFirstRunMenu(ui, &opts, mode)
 		}
-		defer releaseSetup()
 		group := maintenance.New(ui)
 		registerStartupMaintenance(group, cmd, mode, opts)
 		opts.StartMaintenance = group.Start
@@ -337,7 +356,7 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 	}
 }
 
-func validateExplicitSetup(cmd *cobra.Command, ui termio.UI, learnEnabled bool, checkoutSlug, agentName string) error {
+func validateExplicitSetup(cmd *cobra.Command, ui termio.UI, checkoutSlug string) error {
 	setup, _ := cmd.Flags().GetBool(flagSetup)
 	if !setup {
 		return nil
@@ -349,50 +368,42 @@ func validateExplicitSetup(cmd *cobra.Command, ui termio.UI, learnEnabled bool, 
 		return errors.New("--setup opens the setup menu and cannot be combined with --learn")
 	case runoptions.ResolveMode(cmd).SkipsVM() || serveOnly:
 		return errors.New("--setup requires a run that attaches to the agent")
-	case !learnEnabled:
+	case !resolverFromContext(cmd.Context()).Config().LearnModeEnabled():
 		return errors.New(runoptions.LearnGateMessage)
 	case !ui.IsInteractive():
 		return errors.New("--setup requires an interactive terminal")
 	}
-	profile, err := agent.ResolveLifecycleName(agentName)
+	profile, err := resolveAgentFlag(cmd)
 	if err != nil {
 		return err
 	}
-	return learn.CheckSetupReview(state.Key{Slug: checkoutSlug, Agent: profile})
+	key := state.Key{Slug: checkoutSlug, Agent: profile.Name()}
+	if err := learn.CheckSetupReview(key); err != nil {
+		return err
+	}
+	cmd.SetContext(context.WithValue(cmd.Context(), setupStateKey{}, key))
+	return nil
 }
 
-func configureRun(
-	ctx context.Context,
+func reserveRunSetup(
 	ui termio.UI,
 	opts *options.RunOptions,
-	mode options.Mode,
-) (context.Context, func(), error) {
-	if !opts.Setup {
-		continueUnfinishedLearning(ctx, ui, opts, mode)
-		offerFirstRunMenu(ui, opts, mode)
-		return ctx, func() {}, nil
-	}
-	identity, err := git.ResolveIdentity(".")
-	if err != nil {
-		return ctx, nil, err
-	}
-	key := state.Key{Slug: identity.CheckoutSlug, Agent: opts.Agent}
+	key state.Key,
+	rawProvisioning bool,
+) (*learn.SetupReservation, error) {
 	var reservation *learn.SetupReservation
 	reserve := func() error {
 		var claimErr error
 		reservation, claimErr = learn.ReserveSetup(key)
 		return claimErr
 	}
-	if setupErr := runSetupMenu(ui, opts, opts.ConfigSlug, opts.Agent, reserve); setupErr != nil {
+	if setupErr := runSetupMenu(ui, opts, opts.ConfigSlug, opts.Agent, rawProvisioning, reserve); setupErr != nil {
 		if reservation != nil {
 			reservation.Release()
 		}
-		return ctx, nil, setupErr
+		return nil, setupErr
 	}
-	if reservation == nil {
-		return ctx, nil, errors.New("setup ended without a choice")
-	}
-	return reservation.Context(ctx), reservation.Release, nil
+	return reservation, nil
 }
 
 // offerUnfinishedLearn is the unfinished-learning-session seam: a variable so
