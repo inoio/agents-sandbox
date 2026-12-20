@@ -221,7 +221,7 @@ func TestAcquirePendingImageJobLockHonorsContextCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond) //testenv:allow cancellation must fire while Acquire retries a held lock
 		cancel()
 	}()
 	release, acquired, err := AcquirePendingImageJobLock(ctx, key)
