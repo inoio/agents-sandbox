@@ -143,7 +143,8 @@ func (h *checkHarness) runStreamed(run checkRun, onLine func(string), targets ..
 		if cmd.Process == nil {
 			return nil
 		}
-		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) //testenv:allow the case kills the group it started
+		if err != nil && !errors.Is(err, syscall.ESRCH) {
 			return err
 		}
 		return nil
