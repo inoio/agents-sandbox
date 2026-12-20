@@ -169,7 +169,9 @@ JSON-family snippets keep their object member order, which matters for opencode'
 key that a later file sets again moves after the earlier file's other keys, and a later file's new keys follow in that
 file's order, so a later file overrides a rule the way opencode 2.x (`opencode2`) does when it layers its own config files.
 Snippet parsing supports JSON, JSONC, JSON5, YAML, and TOML, chosen by file extension (YAML only applies to agents whose
-pattern includes YAML extensions, e.g. a pattern like `pi-*.{json,yaml}`). The merged config is written as TOML when the
+pattern includes YAML extensions, e.g. a pattern like `pi-*.{json,yaml}`). JSON-family snippets decode whole numbers in
+`[-2^63, 2^64-1]` as exact integers; a finite decimal or exponent whole number outside that range decodes as a
+floating-point number, and a hexadecimal number outside it is rejected. The merged config is written as TOML when the
 agent's VM config path ends in `.toml` (codex, kimi-code, grok-build, mistral-vibe), as YAML when it ends in `.yaml`/`.yml` (hermes, oh-my-pi, goose), and as JSON otherwise.
 
 If no snippet files exist, no merged config is produced.

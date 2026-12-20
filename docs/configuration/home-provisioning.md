@@ -90,10 +90,11 @@ Rules:
   it is not auto-restarted if it exits. A quiet job still allows the idle timeout to stop the sandbox; job output resets
   the idle timer. A detached hook never prompts (its stdin is closed), so a password or MFA must come from a provisioned
   file or secret, or from an earlier blocking hook that persists it.
-- `order` is an optional integer, default `0`, valid only with `hook:`. Lower values run first within a phase; ties fall
-  back to the provisioned VM target path, so hooks without `order` keep their target-path order. The effective sort key
-  is phase (`startup` < `docker` < `ready`), then `order`, then VM target path; `order` cannot move a hook across
-  phases.
+- `order` is an optional integer in `[-2^63, 2^63-1]`, default `0`, valid only with `hook:`. JSON-family config decodes
+  exact integers in the shared range `[-2^63, 2^64-1]`; an `order` outside the signed range, fractional, or floating-point
+  value is a parse error. Lower values run first within a phase; ties fall back to the provisioned VM target path, so
+  hooks without `order` keep their target-path order. The effective sort key is phase (`startup` < `docker` < `ready`),
+  then `order`, then VM target path; `order` cannot move a hook across phases.
 - A hook runs only when the sandbox is **started** — freshly created, recreated, or booted from a stopped/crashed state.
   It is **not** re-run when you attach to an already-running sandbox, nor when a config change restarts the agent daemon
   on an already-running sandbox. This applies to every phase and to detached hooks.

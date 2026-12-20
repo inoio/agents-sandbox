@@ -12,8 +12,9 @@ execution contract.
 ## Declaration and ordering
 
 - `hook` is `startup`, `docker`, or `ready`; any other non-empty value is a parse error.
-- `detached` (bool, default false) and `order` (integer, default 0; whole JSON numbers accepted)
-  are valid only with `hook`; otherwise parsing fails. Invalid types fail parsing too.
+- `detached` (bool, default false) and `order` (integer, default 0; JSON-family values decode exact
+  integers in `[-2^63, 2^64-1]`, and `order` must fit the signed `int` range `[-2^63, 2^63-1]`,
+  rejecting floats) are valid only with `hook`; otherwise parsing fails. Invalid types fail parsing too.
 - Effective sort key in `homeconfig.BuildHooks`: `(phase rank startup < docker < ready, order,
   resolved VM target path)`. Ties use the target path, so manifests without `order` keep their
   existing target-path order; `order` never crosses phases. A constructed `HookSpec` with an empty
