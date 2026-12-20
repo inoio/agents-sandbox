@@ -61,6 +61,13 @@ Enumerate every unresolved review thread before dispatching: list every thread i
 
 Per PR, task a subagent with fixing these issues. Shape the task before dispatch: per-PR fixes go to `implementer-senior`, whose scope covers race or concurrency reasoning, a cross-file redesign, and "invent a deterministic test seam", where a small implementer stalls; review rounds go to `reviewer-senior`. A fix round at a new head gets a fresh implementer with a self-contained brief; resume a session only within the same round and only while its context is small (see the operator instruction's budget). If a subagent has no green commit after roughly 30 minutes, or its own reproducer still fails after two attempts, stop it and re-scope (narrow the task, split it, or dispatch the narrowed part again); do not let it keep spinning. If any decision is needed or appropriate, it shall raise that decision, which you then raise to the user for decision. Mutation runs are expensive, therefore mutations shall be handled by reports without running mutation tests. Kill validation is left to CI. Per PR/subagent, review-fix-loop until done (retasking implementer, fresh reviewer subagent every review round), then push — pushing the fixes is part of the requested work, landing is not.
 
+## Pre-push checks
+
+Run these in order before pushing a fix round:
+
+1. Run `scripts/check-base-merge.sh origin/main` (or the PR's base branch). It reports when the base is ahead of HEAD and merges the base into a temporary detached worktree to check conflicts and run `make compile-all` on the merged tree. When the base has moved, merge or rebase it into the branch, resolve any conflict or compile failure, and re-run until the base is fresh; this catches a branch that merges cleanly with `main` but fails compilation.
+2. When production Go code changed, run `make coverage-patch BASE=origin/main` after the base is fresh so the diff aligns. Treat every uncovered added line as a finding under `specs/testing/test-coverage.md`: add tests for reachable lines or delete unreachable branches.
+
 ## Review rounds and the gate
 
 The sources, the request order, the records to post, and the freshness rule are in

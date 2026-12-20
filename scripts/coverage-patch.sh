@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+#
+# coverage-patch.sh - report uncovered added Go lines from a coverage profile.
+#
+# Computes patch coverage for the committed diff BASE...HEAD using a per-package
+# Go coverage profile (no -coverpkg, matching CI). It excludes files matched by
+# the ignore globs in .codecov.yml, omits lines outside statement blocks, and
+# prints each uncovered added line sorted by path and line. Exit status is 1
+# when any coverable added line is uncovered, 0 when clean, 2 on a usage or
+# input error.
+#
+# Run it after bringing the branch up to date with BASE so the local diff
+# matches the tree Codecov evaluates. `make coverage-patch` writes coverage.out
+# and runs this script; the script itself does not run the suite.
+#
+# Usage:
+#   coverage-patch.sh [options]
+#
+# Options:
+#   --profile PATH   Coverage profile to read (default: coverage.out).
+#   --base REF       Base ref for the diff BASE...HEAD (default: origin/main).
+#   --repo DIR       Repository worktree to inspect (default: the CWD).
+#   -h, --help       Show this help.
+
+set -euo pipefail
+
+invocation_dir="$PWD"
+profile="coverage.out"
+base="origin/main"
+repo="$invocation_dir"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --profile)
+      [[ $# -ge 2 ]] || { printf 'coverage-patch: --profile requires a path\n' >&2; exit 2; }
+      profile="$2"
+      shift 2
+      ;;
+    --base)
+      [[ $# -ge 2 ]] || { printf 'coverage-patch: --base requires a ref\n' >&2; exit 2; }
+      base="$2"
+      shift 2
+      ;;
+    --repo)
+      [[ $# -ge 2 ]] || { printf 'coverage-patch: --repo requires a directory\n' >&2; exit 2; }
+      repo="$2"
+      shift 2
+      ;;
+    -h|--help)
+      sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      printf 'coverage-patch: unknown argument: %s\n' "$1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if ! repo="$(cd "$repo" 2>/dev/null && pwd)"; then
+  printf 'coverage-patch: directory not found: %s\n' "$repo" >&2
+  exit 2
+fi
+if ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
+  printf 'coverage-patch: not a git repository: %s\n' "$repo" >&2
+  exit 2
+fi
+
+case "$profile" in
+  /*) ;;
+  *) profile="$invocation_dir/$profile" ;;
+esac
+if [[ ! -r "$profile" ]]; then
+  printf 'coverage-patch: cannot read coverage profile: %s\n' "$profile" >&2
+  exit 2
+fi
+
+work_dir="$(mktemp -d "${TMPDIR:-/tmp}/coverage-patch.XXXXXX")"
+trap 'rm -rf "$work_dir"' EXIT
+diff_file="$work_dir/diff"
+
+if ! git -C "$repo" diff --unified=0 --no-ext-diff "$base...HEAD" >"$diff_file"; then
+  printf 'coverage-patch: git diff %s...HEAD failed\n' "$base" >&2
+  exit 2
+fi
+
+script_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+binary="$work_dir/coverage-patch"
+if ! (cd "$script_root" && go build -o "$binary" ./internal/coveragepatch/cmd/coveragepatch); then
+  printf 'coverage-patch: could not build the coveragepatch helper\n' >&2
+  exit 2
+fi
+
+status=0
+"$binary" --repo "$repo" --profile "$profile" --diff "$diff_file" || status=$?
+exit "$status"

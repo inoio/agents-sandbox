@@ -89,9 +89,23 @@ tests never execute is the failure mode this catches.
 
 ## Verification
 
-`make coverage` runs the suite and prints the total; `make coverage-junit` also writes `junit.xml`. Neither is a gate and
-neither computes patch coverage — the per-PR patch number comes only from Codecov. So there is nothing to run locally
-that reproduces the check exactly; the honest local substitute is reading `go tool cover -func` output for the files a
-change touches and confirming every added line appears. Read the profile `make coverage` writes, never one taken with
-`-coverpkg`: CI measures each package by its own tests only, so a line only another package's tests execute is a
-patch miss.
+`make coverage` runs the suite and prints the total; `make coverage-junit` also writes `junit.xml`. Neither is a gate.
+Use `make coverage-patch BASE=origin/main` to turn the local profile into a deterministic pre-push patch-coverage
+check: it runs the default `make coverage` profile (per-package, never `-coverpkg`), then
+`scripts/coverage-patch.sh --profile coverage.out --base <BASE>` computes the coverage of the production Go lines the
+branch diff `BASE...HEAD` adds. The script also runs directly against an existing `coverage.out`, for example
+`scripts/coverage-patch.sh --profile coverage.out --base origin/main`, without rerunning the suite.
+
+The helper reads the ignore globs from `.codecov.yml` (including the `**` path semantics used by its patterns), ignores
+non-Go files and `_test.go` lines (they never appear in the profile), and omits added lines outside every statement
+block, such as blank lines and comments. An added line is covered when at least one statement block covering it has
+`numStmt > 0` and `count > 0`; it is uncovered when it falls inside at least one statement block with `numStmt > 0`
+and every covering block has `count == 0`. It prints every uncovered added line (path, line number, and source line
+when available) sorted by path and line, then a concise summary. It exits 1 when any uncovered added line exists, 0
+when clean, and 2 on a usage or input error.
+
+The local check uses the branch's own diff against `BASE`, while Codecov anchors its per-line report to the PR head
+merged with its base branch. Bring the branch up to date with its base before running `coverage-patch` so the trees and
+line numbers align; a branch behind its base can still show a spurious `codecov/patch` miss even when the local check
+is clean. Read the profile `make coverage` writes, never one taken with `-coverpkg`: CI measures each package by its
+own tests only, so a line only another package's tests execute is a patch miss.

@@ -284,6 +284,43 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"compile-all", "lint-changed", "test", "validate-fmt", "wait-for-checks-test"},
 		},
 		{
+			"modified coverage-patch script",
+			"scripts/coverage-patch.sh",
+			"# x",
+			[]string{"coverage-patch-test", "shell-portability", "shellcheck"},
+		},
+		{
+			"modified coverage-patch Go harness",
+			"test/scripts/coverage_patch_test.go",
+			"# x",
+			[]string{"compile-all", "coverage-patch-test", "lint-changed", "test", "validate-fmt"},
+		},
+		{
+			"modified coveragepatch package",
+			"internal/coveragepatch/coveragepatch.go",
+			"# x",
+			[]string{
+				"compile-all",
+				"coverage-patch-test",
+				"docs-linkcheck",
+				"lint-changed",
+				"test",
+				"validate-fmt",
+			},
+		},
+		{
+			"modified check-base-merge script",
+			"scripts/check-base-merge.sh",
+			"# x",
+			[]string{"check-base-merge-test", "shell-portability", "shellcheck"},
+		},
+		{
+			"modified check-base-merge Go harness",
+			"test/scripts/check_base_merge_test.go",
+			"# x",
+			[]string{"check-base-merge-test", "compile-all", "lint-changed", "test", "validate-fmt"},
+		},
+		{
 			"modified backport-audit script",
 			"scripts/backport-audit.sh",
 			"# x",

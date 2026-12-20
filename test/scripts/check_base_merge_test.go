@@ -1,0 +1,221 @@
+package scripts
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestCheckBaseMerge(t *testing.T) {
+	t.Parallel()
+
+	t.Run("fresh base exits zero without compiling", func(t *testing.T) {
+		t.Parallel()
+		repo := New(t)
+		repo.Write("base.txt", "base\n")
+		base := repo.Commit("base")
+		repo.SetBranch("feature", base)
+		repo.Checkout("feature")
+		repo.Write("feature.txt", "feature\n")
+		repo.Commit("feature change")
+
+		env, scratch, marker := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t, "printf ran > \"$COMPILE_RECORD\"\nexit 0\n")
+
+		result := runCheckBaseMerge(t, repo.Dir(), env, "main")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "fresh")
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Errorf("compile command ran for a fresh base: stat marker err = %v", err)
+		}
+		assertCleanup(t, repo.Dir(), scratch)
+	})
+
+	t.Run("clean merge compiles the merged tree", func(t *testing.T) {
+		t.Parallel()
+		repo := seedBaseMergeRepo(t)
+
+		env, scratch, marker := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t,
+			"cat main.txt > \"$COMPILE_RECORD\"\nprintf 'fake compile ok\\n'\nexit 0\n")
+
+		result := runCheckBaseMerge(t, repo.Dir(), env, "main")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "fake compile ok")
+		assertContains(t, "stdout", result.Stdout, "passed")
+		recorded, err := os.ReadFile(marker)
+		if err != nil {
+			t.Fatalf("read compile marker: %v", err)
+		}
+		if string(recorded) != "main\n" {
+			t.Errorf("compile ran on tree content %q, want merged main.txt %q", recorded, "main\n")
+		}
+		assertCleanup(t, repo.Dir(), scratch)
+	})
+
+	t.Run("compile failure after a clean merge exits one", func(t *testing.T) {
+		t.Parallel()
+		repo := seedBaseMergeRepo(t)
+
+		env, scratch, marker := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t,
+			"printf ran > \"$COMPILE_RECORD\"\n"+
+				"printf 'internal/foo/foo_test.go:10: undefined: fakeSeam\\n' >&2\n"+
+				"exit 1\n")
+
+		result := runCheckBaseMerge(t, repo.Dir(), env, "main")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "internal/foo/foo_test.go:10: undefined: fakeSeam")
+		assertContains(t, "stderr", result.Stderr, "compile failed")
+		if _, err := os.Stat(marker); err != nil {
+			t.Errorf("compile command did not run: %v", err)
+		}
+		assertCleanup(t, repo.Dir(), scratch)
+	})
+
+	t.Run("textual conflict exits one without compiling", func(t *testing.T) {
+		t.Parallel()
+		repo := seedConflictBaseMergeRepo(t)
+
+		env, scratch, marker := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t, "printf ran > \"$COMPILE_RECORD\"\nexit 0\n")
+
+		result := runCheckBaseMerge(t, repo.Dir(), env, "main")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "conflict")
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Errorf("compile command ran despite a conflict: stat marker err = %v", err)
+		}
+		assertCleanup(t, repo.Dir(), scratch)
+	})
+
+	t.Run("usage and git errors", func(t *testing.T) {
+		t.Parallel()
+		repo := seedBaseMergeRepo(t)
+		env, _, _ := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t, "exit 0\n")
+
+		if result := RunScript(
+			t,
+			repo.Dir(),
+			env,
+			repositoryScript(t, "check-base-merge.sh"),
+			"--help",
+		); result.Status != 0 {
+			t.Errorf("--help status = %d, want 0", result.Status)
+		}
+		if result := RunScript(
+			t,
+			repo.Dir(),
+			env,
+			repositoryScript(t, "check-base-merge.sh"),
+			"--unknown",
+		); result.Status != 2 {
+			t.Errorf("--unknown status = %d, want 2", result.Status)
+		}
+		if result := RunScript(
+			t,
+			repo.Dir(),
+			env,
+			repositoryScript(t, "check-base-merge.sh"),
+			"main",
+			"extra",
+		); result.Status != 2 {
+			t.Errorf("extra argument status = %d, want 2", result.Status)
+		}
+		if result := runCheckBaseMerge(t, repo.Dir(), env, "no-such-base"); result.Status != 1 {
+			t.Errorf("missing base status = %d, want 1", result.Status)
+		}
+		outside := t.TempDir()
+		if result := RunScript(t, outside, env, repositoryScript(t, "check-base-merge.sh")); result.Status != 1 {
+			t.Errorf("non-repository status = %d, want 1", result.Status)
+		}
+	})
+}
+
+func seedBaseMergeRepo(tb testing.TB) *Repo {
+	tb.Helper()
+	repo := New(tb)
+	repo.Write("shared.txt", "base\n")
+	repo.Write("branch.txt", "base\n")
+	base := repo.Commit("base")
+	repo.SetBranch("feature", base)
+	repo.Checkout("feature")
+	repo.Write("branch.txt", "branch\n")
+	repo.Commit("branch change")
+	repo.Checkout("main")
+	repo.Write("main.txt", "main\n")
+	repo.Commit("main change")
+	repo.Checkout("feature")
+	return repo
+}
+
+func seedConflictBaseMergeRepo(tb testing.TB) *Repo {
+	tb.Helper()
+	repo := New(tb)
+	repo.Write("shared.txt", "base\n")
+	base := repo.Commit("base")
+	repo.SetBranch("feature", base)
+	repo.Checkout("feature")
+	repo.Write("shared.txt", "branch\n")
+	repo.Commit("branch change")
+	repo.Checkout("main")
+	repo.Write("shared.txt", "main\n")
+	repo.Commit("main change")
+	repo.Checkout("feature")
+	return repo
+}
+
+func newBaseMergeEnv(tb testing.TB) (map[string]string, string, string) {
+	tb.Helper()
+	scratch := tb.TempDir()
+	marker := filepath.Join(tb.TempDir(), "compile-record")
+	return map[string]string{
+		"TMPDIR":         scratch,
+		"COMPILE_RECORD": marker,
+	}, scratch, marker
+}
+
+func writeCompileStub(tb testing.TB, body string) string {
+	tb.Helper()
+	path := filepath.Join(tb.TempDir(), "fake-compile.sh")
+	if err := os.WriteFile(path, []byte("#!/usr/bin/env bash\nset -euo pipefail\n"+body), 0o755); err != nil {
+		tb.Fatalf("write compile stub: %v", err)
+	}
+	return path
+}
+
+func runCheckBaseMerge(t *testing.T, repoDir string, env map[string]string, args ...string) ScriptResult {
+	t.Helper()
+	return RunScript(t, repoDir, env, repositoryScript(t, "check-base-merge.sh"), args...)
+}
+
+func assertCleanup(t *testing.T, repoDir, scratch string) {
+	t.Helper()
+	list := gitRun(t, repoDir, "worktree", "list", "--porcelain")
+	worktrees := 0
+	for line := range strings.SplitSeq(list, "\n") {
+		if strings.HasPrefix(line, "worktree ") {
+			worktrees++
+		}
+	}
+	if worktrees != 1 {
+		t.Errorf("registered worktrees = %d, want only the main worktree\n%s", worktrees, list)
+	}
+	entries, err := os.ReadDir(scratch)
+	if err != nil {
+		t.Fatalf("read scratch dir: %v", err)
+	}
+	if len(entries) != 0 {
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		t.Errorf("scratch dir not cleaned up: %v", names)
+	}
+}

@@ -273,6 +273,10 @@ An implementer's own review round is authoring, not a gate record. It runs befor
 `requesting-code-review` is the general instruction) and shapes the commit; its findings then change the
 content it reviewed, so it cannot certify the pushed head. Nothing is posted for it.
 
+Before that push, run `scripts/check-base-merge.sh origin/main` (or the PR base) to catch conflicts and a
+merged-tree compile failure, then `make coverage-patch BASE=origin/main` when production Go changed; every
+uncovered added line is a finding under `specs/testing/test-coverage.md`.
+
 The one bridge: when that last pass reviewed exactly the commit that gets pushed, its report may be
 posted as the delegated record. Otherwise the gate asks for a review of the pushed head.
 

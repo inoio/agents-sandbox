@@ -1,0 +1,131 @@
+package scripts
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+func TestCoveragePatchScript(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reports uncovered lines and excludes ignored files", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		writeFixtureFile(t, filepath.Join(repo.Dir(), "coverage.out"),
+			"mode: set\n"+
+				"example.com/fixture/internal/foo/foo.go:5.1,5.10 1 0\n"+
+				"example.com/fixture/internal/foo/foo.go:6.1,6.10 1 1\n"+
+				"example.com/fixture/internal/foo/foo.go:7.1,7.2 1 0\n"+
+				"example.com/fixture/test/scripts/helper.go:1.1,1.5 1 0\n")
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"main",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "internal/foo/foo.go:5: func Added() int {")
+		assertContains(t, "stdout", result.Stdout, "internal/foo/foo.go:7: }")
+		assertNotContains(t, "stdout", result.Stdout, "internal/foo/foo.go:4")
+		assertNotContains(t, "stdout", result.Stdout, "test/scripts/helper.go")
+		assertContains(t, "stdout", result.Stdout, "1/3 coverable added lines covered (33.33%); 2 uncovered")
+	})
+
+	t.Run("clean profile exits zero", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		writeFixtureFile(t, filepath.Join(repo.Dir(), "coverage.out"),
+			"mode: set\n"+
+				"example.com/fixture/internal/foo/foo.go:5.1,5.10 1 1\n"+
+				"example.com/fixture/internal/foo/foo.go:6.1,6.10 1 1\n"+
+				"example.com/fixture/internal/foo/foo.go:7.1,7.2 1 1\n")
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"main",
+		)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "3/3 coverable added lines covered (100.00%)")
+	})
+
+	t.Run("usage and input errors exit two", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+
+		if result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--help",
+		); result.Status != 0 {
+			t.Errorf("--help status = %d, want 0", result.Status)
+		}
+		if result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--unknown",
+		); result.Status != 2 {
+			t.Errorf("--unknown status = %d, want 2", result.Status)
+		}
+		if result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"missing.out",
+		); result.Status != 2 {
+			t.Errorf("missing profile status = %d, want 2", result.Status)
+		}
+		if result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			writeCoverageProfile(t, repo.Dir()),
+			"--base",
+			"no-such-base",
+		); result.Status != 2 {
+			t.Errorf("unknown base status = %d, want 2", result.Status)
+		}
+	})
+}
+
+func seedCoveragePatchRepo(tb testing.TB) *Repo {
+	tb.Helper()
+	repo := New(tb)
+	repo.Write("go.mod", "module example.com/fixture\n\ngo 1.27\n")
+	repo.Write(".codecov.yml", "coverage:\n  ignore:\n    - \"test/**\"\n")
+	repo.Write("internal/foo/foo.go", "package foo\n\nfunc Base() {}\n")
+	base := repo.Commit("base")
+	repo.SetBranch("feature", base)
+	repo.Checkout("feature")
+	repo.Write("internal/foo/foo.go", "package foo\n\nfunc Base() {}\n\nfunc Added() int {\n\treturn 42\n}\n")
+	repo.Write("test/scripts/helper.go", "package scripts\n\nvar helper = true\n")
+	repo.Commit("feature")
+	return repo
+}
+
+func writeCoverageProfile(tb testing.TB, dir string) string {
+	tb.Helper()
+	path := filepath.Join(dir, "coverage.out")
+	writeFixtureFile(tb, path, "mode: set\n")
+	return path
+}
