@@ -454,9 +454,7 @@ coverage:
 # commit changes to Go files, .codecov.yml, and go.mod so the profile, config,
 # and BASE...HEAD diff describe the same tree.
 coverage-patch:
-	@if [ -n "$$(git status --porcelain -- '*.go' '.codecov.yml' 'go.mod')" ]; then \
-		printf 'coverage-patch: uncommitted changes to Go files, .codecov.yml, or go.mod; commit them before running\n' >&2; exit 2; \
-	fi
+	@./scripts/coverage-patch.sh --check-clean
 	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -1
 	./scripts/coverage-patch.sh --profile coverage.out --base $(if $(BASE),$(BASE),origin/main)

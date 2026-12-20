@@ -133,8 +133,9 @@ The migration is complete. Thirty-four harnesses live in the Go `test/scripts` p
 `rebase-status`, `cleanup-merged-branches`, `check-docs`, `journeys-summary`, `coverage-patch`,
 `check-base-merge`, and `with-run-lock` — each
 driving its standalone `scripts/*.sh` or `ci/*.sh` tool through `RunScript` with go-git `gittest` fixtures and
-re-exec fakes; the two porcelain fixtures (`rebase-status`, `cleanup-merged-branches`) drive real git through
-the shared exec-git helper, as does `ci-guards`. The helpers are `GitIsolationEnvironment` in
+re-exec fakes; the exec-git fixtures (`rebase-status`, `cleanup-merged-branches`, `ci-guards`,
+`check-base-merge`, `check-shell-portability`, and `with-run-lock`) drive real git through the shared
+exec-git helper. The helpers are `GitIsolationEnvironment` in
 `internal/testutil`, and `RunScript`, `gittest`, and `fakecmd` as `*_helpers_test.go` in
 `test/scripts`; each migrated Make target runs `go test ./test/scripts/ -run <Tool>`, and
 `scripts/changed-targets.sh` selects it from both the tool path and the

@@ -123,6 +123,45 @@ func TestCheckBaseMerge(t *testing.T) {
 		assertCleanup(t, repo.Dir(), scratch)
 	})
 
+	t.Run("unprefixed base normalizes under origin and fetches", func(t *testing.T) {
+		t.Parallel()
+		repo := New(t)
+		repo.Write("shared.txt", "base\n")
+		base := repo.Commit("base")
+		repo.AddBareOrigin()
+		repo.SetBranch("release/0.8", base)
+		repo.Push(t)
+		repo.SetBranch("feature", base)
+		repo.Checkout("feature")
+		repo.Write("feature.txt", "feature\n")
+		repo.Commit("feature change")
+
+		repo.Checkout("release/0.8")
+		repo.Write("release.txt", "release\n")
+		repo.Commit("release change")
+		repo.Push(t)
+		repo.Checkout("feature")
+		repo.SetBranch("release/0.8", base)
+		repo.SetRemoteRef("origin", "release/0.8", base)
+
+		env, scratch, marker := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t,
+			"cat release.txt > \"$COMPILE_RECORD\"\nexit 0\n")
+
+		result := runCheckBaseMerge(t, repo.Dir(), env, "release/0.8")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "merged base origin/release/0.8")
+		recorded, err := os.ReadFile(marker)
+		if err != nil {
+			t.Fatalf("read compile marker: %v", err)
+		}
+		if string(recorded) != "release\n" {
+			t.Errorf("compile ran on tree content %q, want fetched release.txt %q", recorded, "release\n")
+		}
+		assertCleanup(t, repo.Dir(), scratch)
+	})
+
 	t.Run("compile failure after a clean merge exits one", func(t *testing.T) {
 		t.Parallel()
 		repo := seedBaseMergeRepo(t)

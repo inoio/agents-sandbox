@@ -273,11 +273,12 @@ An implementer's own review round is authoring, not a gate record. It runs befor
 `requesting-code-review` is the general instruction) and shapes the commit; its findings then change the
 content it reviewed, so it cannot certify the pushed head. Nothing is posted for it.
 
-Before that push, resolve the PR's base branch once (for a stacked or release PR it is not `origin/main`: read
-`gh pr view <n> --json baseRefName` and fetch it), then run `scripts/check-base-merge.sh <base>` to catch conflicts
-and a merged-tree compile failure, and `make coverage-patch BASE=<base>` when production Go changed; every
-uncovered added line is a finding under `specs/testing/test-coverage.md`. `coverage-patch` evaluates `BASE...HEAD`
-against the working-tree profile, so commit Go changes first; it rejects uncommitted Go changes.
+Before that push, resolve the PR's base branch once with `gh pr view <n> --json baseRefName --jq .baseRefName` (for
+a stacked or release PR it is not `main`), then run `scripts/check-base-merge.sh <base>` (an unprefixed `<base>` is
+normalized to `origin/<base>` and fetched) to catch conflicts and a merged-tree compile failure, and `make
+coverage-patch BASE=<base>` when production Go changed; every uncovered added line is a finding under
+`specs/testing/test-coverage.md`. `coverage-patch` evaluates `BASE...HEAD` against the working-tree profile and
+config, so commit Go, `.codecov.yml`, and `go.mod` changes first; it rejects uncommitted changes to them.
 
 The one bridge: when that last pass reviewed exactly the commit that gets pushed, its report may be
 posted as the delegated record. Otherwise the gate asks for a review of the pushed head.

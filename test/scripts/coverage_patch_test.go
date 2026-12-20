@@ -126,6 +126,31 @@ func TestCoveragePatchScript(t *testing.T) {
 		})
 	}
 
+	t.Run("check-clean inspects the working tree without a profile", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+
+		clean := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--check-clean",
+		)
+		assertStatus(t, clean, 0)
+
+		repo.Write(".codecov.yml", "ignore:\n  - \"**\"\n")
+		dirty := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--check-clean",
+		)
+		assertStatus(t, dirty, 2)
+		assertContains(t, "stderr", dirty.Stderr, "uncommitted changes to Go files, .codecov.yml, or go.mod")
+	})
+
 	t.Run("clean profile exits zero", func(t *testing.T) {
 		t.Parallel()
 		repo := seedCoveragePatchRepo(t)

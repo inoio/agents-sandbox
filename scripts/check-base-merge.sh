@@ -9,15 +9,18 @@
 # cleanly but fails to compile is caught before pushing. The temporary
 # worktree is always removed.
 #
-# For a base of the form origin/<branch>, origin <branch> is fetched first;
-# set CHECK_BASE_MERGE_SKIP_FETCH=1 to compare against local refs. Override the
+# An unprefixed BASE branch name is resolved as origin/<BASE> when an origin
+# remote exists, and origin/<branch> is fetched first; explicit refs such as
+# origin/<branch>, upstream/<branch>, or refs/... are used as given. Set
+# CHECK_BASE_MERGE_SKIP_FETCH=1 to compare against local refs. Override the
 # compile command with CHECK_BASE_MERGE_COMPILE_CMD (default: make compile-all).
 #
 # Usage:
 #   check-base-merge.sh [options] [BASE]
 #
 # Arguments:
-#   BASE   Base ref to merge and compile against (default: origin/main).
+#   BASE   Base ref or branch name to merge and compile against (default:
+#          origin/main). An unprefixed branch name resolves under origin/.
 #
 # Options:
 #   -h, --help   Show this help.
@@ -51,6 +54,19 @@ repo="$PWD"
 if ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
   printf 'check-base-merge: not a git repository: %s\n' "$repo" >&2
   exit 1
+fi
+
+normalize_origin=false
+if [[ "$base" != refs/* ]] && git -C "$repo" remote get-url origin >/dev/null 2>&1; then
+  normalize_origin=true
+  while IFS= read -r remote; do
+    if [[ -n "$remote" && "$base" == "$remote/"* ]]; then
+      normalize_origin=false
+    fi
+  done < <(git -C "$repo" remote 2>/dev/null)
+fi
+if [[ "$normalize_origin" == true ]]; then
+  base="origin/$base"
 fi
 
 if [[ "${CHECK_BASE_MERGE_SKIP_FETCH:-0}" != 1 && "$base" == origin/* ]]; then

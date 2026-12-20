@@ -22,6 +22,8 @@
 #   --profile PATH   Coverage profile to read (default: coverage.out).
 #   --base REF       Base ref for the diff BASE...HEAD (default: origin/main).
 #   --repo DIR       Repository worktree to inspect (default: the CWD).
+#   --check-clean    Only verify the working tree has no uncommitted Go,
+#                    .codecov.yml, or go.mod changes, then exit 0 or 2.
 #   -h, --help       Show this help.
 
 set -euo pipefail
@@ -30,6 +32,7 @@ invocation_dir="$PWD"
 profile="coverage.out"
 base="origin/main"
 repo="$invocation_dir"
+check_clean=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -47,6 +50,10 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || { printf 'coverage-patch: --repo requires a directory\n' >&2; exit 2; }
       repo="$2"
       shift 2
+      ;;
+    --check-clean)
+      check_clean=true
+      shift
       ;;
     -h|--help)
       sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
@@ -71,6 +78,9 @@ fi
 if [[ -n "$(git -C "$repo" status --porcelain -- '*.go' '.codecov.yml' 'go.mod')" ]]; then
   printf 'coverage-patch: uncommitted changes to Go files, .codecov.yml, or go.mod; commit them before checking patch coverage\n' >&2
   exit 2
+fi
+if [[ "$check_clean" == true ]]; then
+  exit 0
 fi
 
 case "$profile" in

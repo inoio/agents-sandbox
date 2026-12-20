@@ -1,10 +1,10 @@
 package scripts
 
-// Exec-git fixtures for the two porcelain harnesses (rebase-status and
-// cleanup-merged-branches). Their state needs real-git porcelain go-git does
-// not implement — an in-progress rebase, `worktree add`, `clone --bare`,
+// Exec-git fixtures for harnesses whose state needs real-git porcelain go-git
+// does not implement — an in-progress rebase, `worktree add`, `clone --bare`,
 // `cherry-pick`/`merge`, `push --force-with-lease` refs — so the fixtures drive
-// the real git binary. Every command runs through porcelainGit, which applies
+// the real git binary. Users: rebase-status, cleanup-merged-branches, ci-guards,
+// check-base-merge, check-shell-portability, and with-run-lock. Every command runs through porcelainGit, which applies
 // GitIsolationEnvironment: the same chokepoint the go-git harnesses get from
 // RunScript, so the developer's git and ssh configuration can never reach a
 // fixture. This file holds the only sanctioned ambient-git exec in test/scripts.
@@ -25,7 +25,7 @@ func porcelainGit(tb testing.TB, dir string, args ...string) (string, error) {
 	tb.Helper()
 	command := exec.Command(
 		"git",
-		args...) //testenv:allow the two porcelain fixtures need the real git the tools under test drive
+		args...) //testenv:allow the exec-git fixtures need the real git the tools under test drive
 	command.Dir = dir
 	//testenv:allow the porcelain helper builds the child git environment from the caller's, then strips the ambient git settings
 	command.Env = testutil.GitIsolationEnvironment(os.Environ())
