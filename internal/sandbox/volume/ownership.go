@@ -60,16 +60,10 @@ type Owner struct {
 // claim checkout identity as "slug/agent" (or "slug" for a legacy state key),
 // and a malformed marker for un-attributable claims.
 func (o Owner) Label() string {
-	switch o.Kind {
-	case OwnerState:
+	if o.Kind == OwnerState || o.Kind == OwnerAdoptionClaim {
 		return formatOwnerKey(o.Key)
-	case OwnerAdoptionClaim:
-		return formatOwnerKey(o.Key)
-	case OwnerMalformedClaim:
-		return "malformed adoption claim"
-	default:
-		return "malformed adoption claim"
 	}
+	return "malformed adoption claim"
 }
 
 func formatOwnerKey(k state.Key) string {
@@ -106,15 +100,14 @@ func NewVolumeOwnership(references map[string][]state.Key, root *state.RootState
 	var noClaim AdoptionClaim
 	var noKey state.Key
 	for name, keys := range references {
-		if name == "" {
-			continue
-		}
-		for _, key := range keys {
-			ownership.owners[name] = append(ownership.owners[name], Owner{
-				Kind:  OwnerState,
-				Key:   key,
-				Claim: noClaim,
-			})
+		if name != "" {
+			for _, key := range keys {
+				ownership.owners[name] = append(ownership.owners[name], Owner{
+					Kind:  OwnerState,
+					Key:   key,
+					Claim: noClaim,
+				})
+			}
 		}
 	}
 	if root != nil {
@@ -174,10 +167,7 @@ func (o *VolumeOwnership) OwnersOf(volume string) []Owner {
 func (o *VolumeOwnership) AttributionKeys(volume string) []state.Key {
 	var keys []state.Key
 	for _, owner := range o.owners[volume] {
-		if owner.Kind == OwnerMalformedClaim {
-			continue
-		}
-		if !slices.Contains(keys, owner.Key) {
+		if owner.Kind != OwnerMalformedClaim && !slices.Contains(keys, owner.Key) {
 			keys = append(keys, owner.Key)
 		}
 	}

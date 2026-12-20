@@ -187,6 +187,24 @@ func seedRootAdoptionClaim(t *testing.T, key string, claim state.AdoptedHomeVolu
 	}
 }
 
+func TestRefuseOwnedVolumesContinuesAndFormatsLabels(t *testing.T) {
+	key := state.Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+	ownership := NewVolumeOwnership(map[string][]state.Key{
+		"vol-owned": {key},
+	}, nil)
+
+	err := refuseOwnedVolumes([]string{"vol-free", "vol-owned"}, ownership)
+	if err == nil {
+		t.Fatal("refuseOwnedVolumes() = nil, want a refusal for the owned volume after a free one")
+	}
+	if want := "vol-owned (owned by proj-aBc1234D/opencode)"; !strings.Contains(err.Error(), want) {
+		t.Errorf("error %q does not contain exact owner label %q", err.Error(), want)
+	}
+	if strings.Contains(err.Error(), "vol-free") {
+		t.Errorf("error %q names a volume that has no owner", err.Error())
+	}
+}
+
 func TestRemoveVolumesRefusesAdoptionClaim(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	const (
