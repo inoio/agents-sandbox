@@ -25,6 +25,17 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
+// runStartupHooks runs the startup-phase hooks for hook-runner tests.
+func runStartupHooks(
+	ctx context.Context,
+	sb msb.Sandbox,
+	hooks []homeconfig.HookSpec,
+	ui termio.UI,
+	interactive bool,
+) bool {
+	return runHooksInPhase(ctx, sb, hooks, homeconfig.HookPhaseStartup, ui, interactive)
+}
+
 // TestRunStartupHooksExecutesEachHook pins how a hook is run: as the default
 // sandbox user with its home, or as root with /root when it asks for root; a
 // script with a shebang is executed directly so the kernel applies it, one
@@ -900,5 +911,263 @@ func TestRunStartupHooksInteractiveDoesNotResetOnACancelledContext(t *testing.T)
 	}
 	if got := written(); strings.Contains(got, termio.TerminalResetSequence) {
 		t.Errorf("terminal received %q, want no reset for a clean attach under a cancelled context", got)
+	}
+}
+
+// TestRunHooksInPhaseRunsOnlyMatchingPhase pins that each phase executes only
+// its own hooks in slice order, with an empty phase treated as startup.
+func TestRunHooksInPhaseRunsOnlyMatchingPhase(t *testing.T) {
+	hooks := []homeconfig.HookSpec{
+		{Target: "/home/dev/.docker.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseDocker},
+		{Target: "/home/dev/.startup-first.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseStartup},
+		{Target: "/home/dev/.ready.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseReady},
+		{Target: "/home/dev/.empty.sh", Source: "x", HasShebang: true},
+		{Target: "/home/dev/.startup-second.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseStartup},
+	}
+	for _, tc := range []struct {
+		phase homeconfig.HookPhase
+		want  []string
+	}{
+		{
+			phase: homeconfig.HookPhaseStartup,
+			want: []string{
+				"/home/dev/.startup-first.sh",
+				"/home/dev/.empty.sh",
+				"/home/dev/.startup-second.sh",
+			},
+		},
+		{phase: homeconfig.HookPhaseDocker, want: []string{"/home/dev/.docker.sh"}},
+		{phase: homeconfig.HookPhaseReady, want: []string{"/home/dev/.ready.sh"}},
+	} {
+		t.Run(string(tc.phase), func(t *testing.T) {
+			var ran []string
+			sb := &msbtest.MockSandbox{
+				Name_: "vm",
+				ExecStreamFn: func(_ context.Context, command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+					ran = append(ran, command)
+					return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+				},
+			}
+			ui := termiotest.NewTestMock(t)
+
+			if interrupted := runHooksInPhase(context.Background(), sb, hooks, tc.phase, &ui, false); interrupted {
+				t.Fatal("runHooksInPhase() = true, want no interrupt")
+			}
+			if !slices.Equal(ran, tc.want) {
+				t.Errorf("ran hooks = %v, want %v", ran, tc.want)
+			}
+			wantLog := "running " + string(tc.phase) + " hook " + tc.want[0] +
+				" (as dev, via " + tc.want[0] + ")"
+			if !slices.Contains(ui.InfoCalls, wantLog) {
+				t.Errorf("info calls = %v, want %q", ui.InfoCalls, wantLog)
+			}
+		})
+	}
+}
+
+// TestRunHooksInPhaseNormalizesEmptyPhase pins that an empty phase argument is
+// treated as startup, matching how an empty hook phase is normalized.
+func TestRunHooksInPhaseNormalizesEmptyPhase(t *testing.T) {
+	var ran []string
+	sb := &msbtest.MockSandbox{
+		Name_: "vm",
+		ExecStreamFn: func(_ context.Context, command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+			ran = append(ran, command)
+			return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	hooks := []homeconfig.HookSpec{
+		{Target: "/home/dev/.startup.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseStartup},
+		{Target: "/home/dev/.empty.sh", Source: "x", HasShebang: true},
+	}
+
+	if interrupted := runHooksInPhase(context.Background(), sb, hooks, "", &ui, false); interrupted {
+		t.Fatal("runHooksInPhase() = true, want no interrupt")
+	}
+	want := []string{"/home/dev/.startup.sh", "/home/dev/.empty.sh"}
+	if !slices.Equal(ran, want) {
+		t.Errorf("ran hooks = %v, want %v", ran, want)
+	}
+	wantLog := "running startup hook /home/dev/.startup.sh (as dev, via /home/dev/.startup.sh)"
+	if !slices.Contains(ui.InfoCalls, wantLog) {
+		t.Errorf("info calls = %v, want %q", ui.InfoCalls, wantLog)
+	}
+}
+
+// TestWarnDockerHooksWithoutEngineWarnsOnlyDockerHooks pins that the warning
+// loop skips non-docker hooks and keeps scanning after them, warning each
+// docker-phase hook.
+func TestWarnDockerHooksWithoutEngineWarnsOnlyDockerHooks(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	warnDockerHooksWithoutEngine([]homeconfig.HookSpec{
+		{Target: "/home/dev/.startup.sh", Phase: homeconfig.HookPhaseStartup},
+		{Target: "/home/dev/.docker-a.sh", Phase: homeconfig.HookPhaseDocker},
+		{Target: "/home/dev/.ready.sh", Phase: homeconfig.HookPhaseReady},
+		{Target: "/home/dev/.docker-b.sh", Phase: homeconfig.HookPhaseDocker},
+	}, &ui)
+
+	want := []string{
+		"docker hook /home/dev/.docker-a.sh: the runner image has no Docker engine; running it anyway",
+		"docker hook /home/dev/.docker-b.sh: the runner image has no Docker engine; running it anyway",
+	}
+	if !slices.Equal(ui.WarnCalls, want) {
+		t.Errorf("warnings = %v, want %v", ui.WarnCalls, want)
+	}
+}
+
+// TestRunHooksInPhaseLaunchesDetachedHook pins the detached launch shape: the
+// same command, user, and HOME as a blocking hook, stdin closed, no attach or
+// stream, and the returned job handle closed without killing the job.
+func TestRunHooksInPhaseLaunchesDetachedHook(t *testing.T) {
+	cases := []struct {
+		name        string
+		hook        homeconfig.HookSpec
+		interactive bool
+		wantUser    string
+		wantHome    string
+		wantCmd     string
+		wantArgs    []string
+	}{
+		{
+			name: "shebang",
+			hook: homeconfig.HookSpec{
+				Target:     "/home/dev/.vpn/connect.sh",
+				Source:     "x",
+				HasShebang: true,
+				Phase:      homeconfig.HookPhaseStartup,
+				Detached:   true,
+			},
+			wantUser: guest.DefaultUser,
+			wantHome: "/home/dev",
+			wantCmd:  "/home/dev/.vpn/connect.sh",
+		},
+		{
+			name: "no shebang",
+			hook: homeconfig.HookSpec{
+				Target:   "/home/dev/.vpn/connect.sh",
+				Source:   "x",
+				Phase:    homeconfig.HookPhaseDocker,
+				Detached: true,
+			},
+			wantUser: guest.DefaultUser,
+			wantHome: "/home/dev",
+			wantCmd:  "/bin/sh",
+			wantArgs: []string{"/home/dev/.vpn/connect.sh"},
+		},
+		{
+			name: "root ignores interactive",
+			hook: homeconfig.HookSpec{
+				Target:     "/home/dev/.vpn/connect.sh",
+				Source:     "x",
+				Root:       true,
+				HasShebang: true,
+				Phase:      homeconfig.HookPhaseReady,
+				Detached:   true,
+			},
+			interactive: true,
+			wantUser:    guest.RootUser,
+			wantHome:    "/root",
+			wantCmd:     "/home/dev/.vpn/connect.sh",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := &[]msbtest.MockDetachedCall{}
+			job := &msbtest.MockJob{}
+			sb := &msbtest.MockSandbox{Name_: "vm", ExecDetachedCalls: calls, Job_: job}
+			ui := termiotest.NewTestMock(t)
+
+			if interrupted := runHooksInPhase(
+				context.Background(),
+				sb,
+				[]homeconfig.HookSpec{tc.hook},
+				tc.hook.Phase,
+				&ui,
+				tc.interactive,
+			); interrupted {
+				t.Fatal("runHooksInPhase() = true, want no interrupt")
+			}
+			if len(*calls) != 1 {
+				t.Fatalf("detached calls = %+v, want one", *calls)
+			}
+			got := (*calls)[0]
+			if got.Cmd != tc.wantCmd || !slices.Equal(got.Args, tc.wantArgs) {
+				t.Errorf("launched %q %v, want %q %v", got.Cmd, got.Args, tc.wantCmd, tc.wantArgs)
+			}
+			if got.Spec.User != tc.wantUser || got.Spec.Env["HOME"] != tc.wantHome {
+				t.Errorf("spec user/HOME = %q/%q, want %q/%q",
+					got.Spec.User, got.Spec.Env["HOME"], tc.wantUser, tc.wantHome)
+			}
+			if !got.Spec.StdinNull {
+				t.Error("StdinNull = false, want true")
+			}
+			if sb.ExecStreamCmd != "" || sb.AttachCmd != "" {
+				t.Errorf("detached hook used ExecStream %q or Attach %q, want neither", sb.ExecStreamCmd, sb.AttachCmd)
+			}
+			if !job.DidClose || job.DidKill {
+				t.Errorf("job DidClose=%v DidKill=%v, want closed and not killed", job.DidClose, job.DidKill)
+			}
+			wantLog := "starting detached " + string(tc.hook.Phase) + " hook " + tc.hook.Target +
+				" (as " + tc.wantUser + ", via " + tc.wantCmd + ")"
+			if !slices.Contains(ui.InfoCalls, wantLog) {
+				t.Errorf("info calls = %v, want %q", ui.InfoCalls, wantLog)
+			}
+		})
+	}
+}
+
+// TestRunHooksInPhaseDetachedFailureWarnsAndContinues pins that a detached
+// launch error only warns and later hooks still launch, and that a job-handle
+// close error is verbose and non-fatal.
+func TestRunHooksInPhaseDetachedFailureWarnsAndContinues(t *testing.T) {
+	calls := &[]msbtest.MockDetachedCall{}
+	launchErr := errors.New("launch boom")
+	closeErr := errors.New("close boom")
+	secondJob := &msbtest.MockJob{CloseErr: closeErr}
+	attempts := 0
+	sb := &msbtest.MockSandbox{
+		Name_:             "vm",
+		ExecDetachedCalls: calls,
+		ExecDetachedFn: func(context.Context, string, []string, msb.JobSpec) (msb.Job, error) {
+			attempts++
+			if attempts == 1 {
+				return nil, launchErr
+			}
+			return secondJob, nil
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+
+	interrupted := runHooksInPhase(
+		context.Background(),
+		sb,
+		[]homeconfig.HookSpec{
+			{Target: "/home/dev/.first.sh", Source: "x", HasShebang: true, Detached: true},
+			{Target: "/home/dev/.second.sh", Source: "x", HasShebang: true, Detached: true},
+		},
+		homeconfig.HookPhaseStartup,
+		&ui,
+		false,
+	)
+	if interrupted {
+		t.Fatal("runHooksInPhase() = true, want no interrupt")
+	}
+	if len(*calls) != 2 || (*calls)[1].Cmd != "/home/dev/.second.sh" {
+		t.Fatalf("detached calls = %+v, want both hooks attempted", *calls)
+	}
+	if len(ui.WarnCalls) != 1 ||
+		!strings.Contains(ui.WarnCalls[0], "detached startup hook /home/dev/.first.sh failed") ||
+		!strings.Contains(ui.WarnCalls[0], "launch boom") {
+		t.Errorf("warnings = %v, want one naming the failed detached hook and its error", ui.WarnCalls)
+	}
+	if !secondJob.DidClose {
+		t.Error("second job handle was not closed")
+	}
+	if !slices.ContainsFunc(ui.VerboseCalls, func(call string) bool {
+		return strings.Contains(call, "closing detached startup hook /home/dev/.second.sh handle failed") &&
+			strings.Contains(call, "close boom")
+	}) {
+		t.Errorf("verbose calls = %v, want the close-handle failure", ui.VerboseCalls)
 	}
 }

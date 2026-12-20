@@ -844,6 +844,34 @@ func TestBuildMergedAcceptsJSON5Comments(t *testing.T) {
 	}
 }
 
+// TestBuildMergedKeepsASnippetWithAFiniteOutOfRangeWholeNumber pins that a
+// finite whole number outside int64/uint64 range still decodes, so a snippet
+// carrying one is merged with its other settings rather than skipped.
+func TestBuildMergedKeepsASnippetWithAFiniteOutOfRangeWholeNumber(t *testing.T) {
+	dir := t.TempDir()
+	writeSnippet(t, dir, "opencode-large.json", `{"limit": 1e20, "permission": {"deny": ["Read(.env)"]}}`)
+
+	merged, err := BuildMerged("", "opencode*.json*", []string{dir, ""})
+	if err != nil || !merged.HasSnippets {
+		t.Fatalf("BuildMerged: has=%v err=%v", merged.HasSnippets, err)
+	}
+	if len(merged.Skipped) != 0 {
+		t.Fatalf("Skipped = %v, want the snippet merged", merged.Skipped)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(merged.Content, &parsed); err != nil {
+		t.Fatalf("output not valid JSON: %v", err)
+	}
+	if parsed["limit"] != float64(1e20) {
+		t.Errorf("limit = %v (%T), want 1e20", parsed["limit"], parsed["limit"])
+	}
+	permission, _ := parsed["permission"].(map[string]any)
+	deny, _ := permission["deny"].([]any)
+	if len(deny) != 1 || deny[0] != "Read(.env)" {
+		t.Errorf("merged = %s, want the permission restriction kept", merged.Content)
+	}
+}
+
 // TestBuildMergedDecodesUnknownExtensionAsJSON pins the unknown-extension
 // default: a snippet whose extension the format table does not know (a
 // settings.json.bak backup the glob still matches) is best-effort parsed as the

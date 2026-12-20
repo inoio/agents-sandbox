@@ -430,7 +430,8 @@ func TestNewResolverReadsOnlyTheApprovedProjectConfig(t *testing.T) {
 // decoder change — viper's MergeConfig (yaml/v3 + strict JSON) to configdecode's
 // DecodeFile (yaml/v4 + json5) applied through MergeConfigMap — resolves the same
 // viper state. LayerSettings feeds the trust projection's approve-on-change diff,
-// so AllSettings must match too.
+// so AllSettings must match too. configdecode keeps exact JSON integers while
+// the legacy strict JSON path yields float64, so numeric scalars compare by value.
 func TestDecodeMergeConfigMapMatchesMergeConfig(t *testing.T) {
 	fixtures := []struct{ file, content string }{
 		{"config.yaml", "memory: 8G\ncpus: 2\nnetwork:\n  profile: public\n"},
@@ -459,17 +460,51 @@ func TestDecodeMergeConfigMapMatchesMergeConfig(t *testing.T) {
 			}
 
 			for _, key := range []string{"memory", "cpus", "network.profile"} {
-				if legacy.Get(key) != modern.Get(key) {
+				if !reflect.DeepEqual(
+					semanticConfigValue(legacy.Get(key)),
+					semanticConfigValue(modern.Get(key)),
+				) {
 					t.Errorf("%s: legacy %v != modern %v", key, legacy.Get(key), modern.Get(key))
 				}
 				if legacy.InConfig(key) != modern.InConfig(key) {
 					t.Errorf("%s InConfig: legacy %v != modern %v", key, legacy.InConfig(key), modern.InConfig(key))
 				}
 			}
-			if !reflect.DeepEqual(legacy.AllSettings(), modern.AllSettings()) {
+			if !reflect.DeepEqual(
+				semanticConfigValue(legacy.AllSettings()),
+				semanticConfigValue(modern.AllSettings()),
+			) {
 				t.Errorf("AllSettings differ:\n legacy %#v\n modern %#v", legacy.AllSettings(), modern.AllSettings())
 			}
 		})
+	}
+}
+
+// semanticConfigValue normalizes integer scalars to float64 so the legacy
+// float64 JSON path and configdecode's exact integers compare equal without
+// loosening the structural comparison.
+func semanticConfigValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		normalized := make(map[string]any, len(typed))
+		for key, child := range typed {
+			normalized[key] = semanticConfigValue(child)
+		}
+		return normalized
+	case []any:
+		normalized := make([]any, len(typed))
+		for index, child := range typed {
+			normalized[index] = semanticConfigValue(child)
+		}
+		return normalized
+	case int:
+		return float64(typed)
+	case int64:
+		return float64(typed)
+	case uint64:
+		return float64(typed)
+	default:
+		return value
 	}
 }
 
