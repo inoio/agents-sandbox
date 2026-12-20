@@ -949,10 +949,9 @@ func blockedClaimVolumes(
 ) map[string]struct{} {
 	blocked := make(map[string]struct{})
 	for _, plannedClaim := range claims {
-		claim, ok := volume.AdoptedHomeVolume(root, plannedClaim.Slug, plannedClaim.Agent)
-		if !ok || claim.Volume == "" {
-			continue
-		}
+		// A missing or volume-less claim names no volume, and the snapshot
+		// records no owner for an empty volume, so it cannot block anything.
+		claim, _ := volume.AdoptedHomeVolume(root, plannedClaim.Slug, plannedClaim.Agent)
 		if _, elsewhere := ownership.SplitByScope(claim.Volume, scopeView); len(elsewhere) > 0 {
 			blocked[claim.Volume] = struct{}{}
 		}

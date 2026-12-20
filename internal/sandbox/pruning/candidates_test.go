@@ -815,11 +815,14 @@ func TestCandidatesSkipOwnedVolumeWithoutAttributionKeys(t *testing.T) {
 	const (
 		malformedVolume    = "agents-sandbox-home-malformedowner-1mjusbm3wikhb0-20260101T000000"
 		checkoutlessVolume = "agents-sandbox-home-checkoutlessowner-1mjusbm3wikhb0-20260101T000000"
+		orphanSlug         = "orphanowner-1mjusbm3wikhb0"
 	)
+	orphanVolume := naming.HomeVolumeName(orphanSlug, "opencode", "20260101T000000")
 	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
 		Volumes: []msb.VolumeHandle{
 			&msbtest.MockVolumeHandle{Name_: malformedVolume, CreatedAt_: time.Now().Add(-2 * time.Hour)},
 			&msbtest.MockVolumeHandle{Name_: checkoutlessVolume, CreatedAt_: time.Now().Add(-2 * time.Hour)},
+			&msbtest.MockVolumeHandle{Name_: orphanVolume, CreatedAt_: time.Now().Add(-2 * time.Hour)},
 		},
 	})
 	if _, err := state.WithRootState(true, func(txn *state.RootTxn) error {
@@ -835,7 +838,7 @@ func TestCandidatesSkipOwnedVolumeWithoutAttributionKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnumerateCandidates: %v", err)
 	}
-	if len(candidates) != 0 {
-		t.Fatalf("candidates = %+v, want none for owner-only claims", candidates)
+	if len(candidates) != 1 || candidates[0].Slug != orphanSlug {
+		t.Fatalf("candidates = %+v, want only the orphan %q after the owned volumes", candidates, orphanSlug)
 	}
 }

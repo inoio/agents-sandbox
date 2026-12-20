@@ -2832,3 +2832,141 @@ func TestPlanVolumesRefusesOutsideOwnerOfSameVolume(t *testing.T) {
 		t.Errorf("WarnCalls = %v, want outside-owner warning", ui.WarnCalls)
 	}
 }
+
+// TestPlanVolumesNeverAttributesForeignVolumeToEmptySlug pins that a foreign
+// volume name parses to no slug and is never owned, even if the scope happens to
+// contain an empty slug.
+func TestPlanVolumesNeverAttributesForeignVolumeToEmptySlug(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	client := &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "user-data"}},
+	}
+	added := map[state.Key]struct{}{}
+	volumes, err := planVolumes(
+		context.Background(),
+		client,
+		purgeScope{slugs: map[string]struct{}{"": {}}},
+		&state.RootState{},
+		func(k state.Key) { added[k] = struct{}{} },
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("planVolumes: %v", err)
+	}
+	if len(volumes) != 0 {
+		t.Errorf("volumes = %v, want none for a foreign volume name", volumes)
+	}
+	if len(added) != 0 {
+		t.Errorf("added keys = %v, want none for a foreign volume name", added)
+	}
+}
+
+// TestBlockedClaimVolumes pins the execution-time claim guard: a plan claim
+// whose current volume also has an outside owner is blocked, while an absent or
+// volume-less claim blocks nothing.
+func TestBlockedClaimVolumes(t *testing.T) {
+	const blockedVolume = "blocked-volume"
+	root := &state.RootState{
+		AdoptedHomeVolumes: map[string]state.AdoptedHomeVolume{
+			"legacy/opencode": {CheckoutSlug: "checkout", Volume: blockedVolume},
+			"empty/opencode":  {CheckoutSlug: "checkout", Volume: ""},
+		},
+	}
+	ownership := volume.NewVolumeOwnership(map[string][]state.Key{
+		blockedVolume: {{Slug: "other", Agent: "opencode"}},
+	}, root)
+	blocked := blockedClaimVolumes(
+		ownership,
+		volume.Scope{Slugs: map[string]struct{}{"checkout": {}}},
+		[]volume.AdoptionClaim{
+			{Slug: "legacy", Agent: "opencode"},
+			{Slug: "missing", Agent: "opencode"},
+			{Slug: "empty", Agent: "opencode"},
+		},
+		root,
+	)
+	if len(blocked) != 1 {
+		t.Fatalf("blocked = %v, want only %q", blocked, blockedVolume)
+	}
+	if _, ok := blocked[blockedVolume]; !ok {
+		t.Errorf("blocked = %v, want %q", blocked, blockedVolume)
+	}
+}
+
+// TestRemoveUnblockedVolumes pins the volume-removal loop: an externally owned
+// volume is skipped with a warning while later volumes still remove, and a
+// failed removal warns, joins the error, and continues to the next volume.
+func TestRemoveUnblockedVolumes(t *testing.T) {
+	scopeView := volume.Scope{Slugs: map[string]struct{}{"checkout": {}}}
+
+	t.Run("continues after an externally owned volume", func(t *testing.T) {
+		root := &state.RootState{
+			AdoptedHomeVolumes: map[string]state.AdoptedHomeVolume{
+				"legacy/opencode": {CheckoutSlug: "other", Volume: "blocked"},
+			},
+		}
+		ownership := volume.NewVolumeOwnership(nil, root)
+		var attempted []string
+		client := &msbtest.MockMsbClient{
+			RemoveVolumeFn: func(_ context.Context, name string) error {
+				attempted = append(attempted, name)
+				return nil
+			},
+		}
+		ui := &termiotest.Mock{}
+		plan := &RemovalPlan{Volumes: []string{"blocked", "free"}}
+
+		removed, errs := plan.removeUnblockedVolumes(
+			context.Background(), client, ownership, scopeView, ui, nil,
+		)
+		if len(errs) != 0 {
+			t.Fatalf("errs = %v, want none", errs)
+		}
+		if !slices.Equal(attempted, []string{"free"}) {
+			t.Errorf("attempted removals = %v, want only the unblocked volume", attempted)
+		}
+		if _, ok := removed["free"]; !ok || len(removed) != 1 {
+			t.Errorf("removed = %v, want only free", removed)
+		}
+		if !slices.ContainsFunc(ui.WarnCalls, func(s string) bool {
+			return strings.Contains(s, "adopted by another project")
+		}) {
+			t.Errorf("WarnCalls = %v, want the adoption refusal warning", ui.WarnCalls)
+		}
+	})
+
+	t.Run("warns joins failure and continues", func(t *testing.T) {
+		ownership := volume.NewVolumeOwnership(nil, nil)
+		var removedCalls []string
+		client := &msbtest.MockMsbClient{
+			RemoveVolumeFn: func(_ context.Context, name string) error {
+				if name == "bad" {
+					return errBoom
+				}
+				removedCalls = append(removedCalls, name)
+				return nil
+			},
+		}
+		ui := &termiotest.Mock{}
+		plan := &RemovalPlan{Volumes: []string{"bad", "good"}}
+
+		removed, errs := plan.removeUnblockedVolumes(
+			context.Background(), client, ownership, scopeView, ui, nil,
+		)
+		if len(errs) != 1 || !errors.Is(errs[0], errBoom) {
+			t.Fatalf("errs = %v, want the joined removal failure", errs)
+		}
+		if !slices.Equal(removedCalls, []string{"good"}) {
+			t.Errorf("successful removals = %v, want the next volume still removed", removedCalls)
+		}
+		if _, ok := removed["good"]; !ok || len(removed) != 1 {
+			t.Errorf("removed = %v, want only good", removed)
+		}
+		if !slices.ContainsFunc(ui.WarnCalls, func(s string) bool {
+			return strings.Contains(s, "failed to remove home volume bad")
+		}) {
+			t.Errorf("WarnCalls = %v, want the failed-removal warning", ui.WarnCalls)
+		}
+	})
+}
