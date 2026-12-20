@@ -1002,3 +1002,26 @@ func TestClearExpiredPendingImageKeepsLiveJobMarkerAndClaim(t *testing.T) {
 	}
 	releaseJob()
 }
+
+func TestClearExpiredPendingImageLockError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "lock-error", Agent: "opencode"}
+	lockDir := state.ProjectVMLockDir(key)
+	if err := os.MkdirAll(filepath.Dir(lockDir), 0o700); err != nil {
+		t.Fatalf("mkdir lock parent: %v", err)
+	}
+	if err := os.WriteFile(lockDir, []byte("not a dir"), 0o600); err != nil {
+		t.Fatalf("write lock dir file: %v", err)
+	}
+	pending := state.PendingImage{
+		Status: state.PendingImageStatusBuilding, CreatedAt: time.Now().Add(-2 * time.Hour),
+	}
+	pruneState := PruneState{
+		Age:           time.Hour,
+		PendingImages: map[state.Key]state.PendingImage{key: pending},
+	}
+	errs := pruneState.clearExpiredPendingImages()
+	if len(errs) != 1 {
+		t.Fatalf("clearExpiredPendingImages() = %v, want one lock error", errs)
+	}
+}

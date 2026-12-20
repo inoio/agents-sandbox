@@ -3,6 +3,8 @@ package state
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -50,7 +52,7 @@ func TestPendingImagePruneLockHonorsContextCancellation(t *testing.T) {
 	}
 	defer release()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
 	defer cancel()
 	if secondRelease, err := AcquirePendingImagePruneLock(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		if secondRelease != nil {
@@ -58,4 +60,84 @@ func TestPendingImagePruneLockHonorsContextCancellation(t *testing.T) {
 		}
 		t.Fatalf("AcquirePendingImagePruneLock(contended) error = %v, want DeadlineExceeded", err)
 	}
+}
+
+func TestPendingImagePruneLockErrorPaths(t *testing.T) {
+	t.Run("prune lock rejects relative root", func(t *testing.T) {
+		withRelativeStateRoot(t)
+		if _, err := AcquirePendingImagePruneLock(context.Background()); err == nil {
+			t.Fatal("AcquirePendingImagePruneLock(relative root) error = nil, want rejection")
+		}
+	})
+
+	t.Run("prune lock wraps cancellation before acquisition", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := AcquirePendingImagePruneLock(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("AcquirePendingImagePruneLock(canceled) error = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("mutation lock reports directory failure", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		dir := locksDir()
+		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+			t.Fatalf("mkdir locks parent: %v", err)
+		}
+		if err := os.WriteFile(dir, []byte("not a dir"), 0o600); err != nil {
+			t.Fatalf("write locks path file: %v", err)
+		}
+		if err := WritePendingImage(Key{Slug: "proj", Agent: "opencode"}, PendingImage{}); err == nil {
+			t.Fatal("WritePendingImage error = nil, want lock directory failure")
+		}
+	})
+}
+
+func TestPendingImageJobLockErrorPaths(t *testing.T) {
+	t.Run("job lock rejects relative root", func(t *testing.T) {
+		withRelativeStateRoot(t)
+		if _, _, err := TryAcquirePendingImageJobLock(Key{Slug: "proj", Agent: "opencode"}); err == nil {
+			t.Fatal("TryAcquirePendingImageJobLock(relative root) error = nil, want rejection")
+		}
+	})
+
+	t.Run("job lock reports mkdir failure", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "proj", Agent: "opencode"}
+		lockDir := ProjectVMLockDir(k)
+		if err := os.MkdirAll(filepath.Dir(lockDir), 0o700); err != nil {
+			t.Fatalf("mkdir lock parent: %v", err)
+		}
+		if err := os.WriteFile(lockDir, []byte("not a dir"), 0o600); err != nil {
+			t.Fatalf("write lock dir file: %v", err)
+		}
+		if _, _, err := TryAcquirePendingImageJobLock(k); err == nil {
+			t.Fatal("TryAcquirePendingImageJobLock error = nil, want mkdir failure")
+		}
+	})
+
+	t.Run("job lock reports open failure", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "proj", Agent: "opencode"}
+		lockPath := filepath.Join(ProjectVMLockDir(k), pendingImageJobLockName)
+		if err := os.MkdirAll(lockPath, 0o700); err != nil {
+			t.Fatalf("mkdir lock path: %v", err)
+		}
+		if _, _, err := TryAcquirePendingImageJobLock(k); err == nil {
+			t.Fatal("TryAcquirePendingImageJobLock error = nil, want open failure")
+		}
+	})
+
+	t.Run("job lock reports flock failure", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		flockErr := errors.New("flock boom")
+		orig := flockPendingImageJobLock
+		flockPendingImageJobLock = func(*os.File) error { return flockErr }
+		t.Cleanup(func() { flockPendingImageJobLock = orig })
+
+		if _, _, err := TryAcquirePendingImageJobLock(Key{Slug: "proj", Agent: "opencode"}); !errors.Is(err, flockErr) {
+			t.Fatalf("TryAcquirePendingImageJobLock error = %v, want %v", err, flockErr)
+		}
+	})
 }

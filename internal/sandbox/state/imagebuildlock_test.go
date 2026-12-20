@@ -338,3 +338,62 @@ func TestImageBuildLockAcquisitionHonorsContextCancellation(t *testing.T) {
 	}
 	release()
 }
+
+func TestImageBuildLockContextAndErrorPaths(t *testing.T) {
+	t.Run("canceled context returns before acquiring", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if release, err := AcquireImageBuildLock(ctx, testKey()); !errors.Is(err, context.Canceled) {
+			if release != nil {
+				release()
+			}
+			t.Fatalf("AcquireImageBuildLock(canceled) error = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("lock open failure releases registry", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := testKey()
+		wantErr := errors.New("open boom")
+		orig := openImageBuildLock
+		openImageBuildLock = func(string, int, os.FileMode) (*os.File, error) { return nil, wantErr }
+		t.Cleanup(func() { openImageBuildLock = orig })
+
+		if _, err := AcquireImageBuildLock(context.Background(), k); !errors.Is(err, wantErr) {
+			t.Fatalf("AcquireImageBuildLock error = %v, want %v", err, wantErr)
+		}
+		path := filepath.Join(ProjectVMLockDir(k), ImageBuildLockName)
+		if holdErr := holdLockPath(path); holdErr != nil {
+			t.Fatalf("open failure leaked registry entry: %v", holdErr)
+		}
+		releaseLockPath(path)
+	})
+
+	t.Run("polling loop covers waited attempts", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := testKey()
+		dir := ProjectVMLockDir(k)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		holder, err := os.OpenFile(filepath.Join(dir, ImageBuildLockName), os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := hostlock.Exclusive(holder); err != nil {
+			_ = holder.Close()
+			t.Fatalf("hold raw flock: %v", err)
+		}
+		defer func() { _ = holder.Close() }()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		defer cancel()
+		if release, err := AcquireImageBuildLock(ctx, k); !errors.Is(err, context.DeadlineExceeded) {
+			if release != nil {
+				release()
+			}
+			t.Fatalf("AcquireImageBuildLock error = %v, want DeadlineExceeded", err)
+		}
+	})
+}

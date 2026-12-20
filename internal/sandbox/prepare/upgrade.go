@@ -248,19 +248,6 @@ func reconcileStaleBackgroundUpgradeMarker(k state.Key, skipVM bool, ui termio.L
 	if skipVM {
 		return
 	}
-	pending, err := state.ReadPendingImage(k)
-	if err != nil {
-		if errors.Is(err, state.ErrPendingImageNotFound) {
-			return
-		}
-		ui.Warnf("could not read pending image marker: %v (continuing)", err)
-		return
-	}
-	if pending.Status != state.PendingImageStatusBuilding ||
-		pending.Trigger != backgroundTriggerUpgrade ||
-		pending.AgentVersion == "" {
-		return
-	}
 	releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(k)
 	if err != nil {
 		ui.Warnf("could not check background image job liveness: %v (continuing)", err)
@@ -270,10 +257,7 @@ func reconcileStaleBackgroundUpgradeMarker(k state.Key, skipVM bool, ui termio.L
 		return
 	}
 	defer releaseJob()
-	// Re-read under the job lock: the job may have finished between the first
-	// read and acquiring the lock, leaving a built or loaded marker for
-	// adoption rather than a stale building reservation.
-	pending, err = state.ReadPendingImage(k)
+	pending, err := state.ReadPendingImage(k)
 	if err != nil {
 		if errors.Is(err, state.ErrPendingImageNotFound) {
 			return

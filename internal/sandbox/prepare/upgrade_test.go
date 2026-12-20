@@ -2846,3 +2846,89 @@ func TestReconcileStaleBackgroundUpgradeMarkerPreservesLiveJob(t *testing.T) {
 		t.Errorf("ReadPendingImage = %v, want dead job marker cleared", err)
 	}
 }
+
+func TestReconcileStaleBackgroundUpgradeMarkerFailurePaths(t *testing.T) {
+	t.Run("job lock check error warns", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "lock-error", Agent: "opencode2"}
+		lockDir := state.ProjectVMLockDir(key)
+		if err := os.MkdirAll(filepath.Dir(lockDir), 0o700); err != nil {
+			t.Fatalf("mkdir lock parent: %v", err)
+		}
+		if err := os.WriteFile(lockDir, []byte("not a dir"), 0o600); err != nil {
+			t.Fatalf("write lock dir file: %v", err)
+		}
+		ui := termiotest.NewTestMock(t)
+		reconcileStaleBackgroundUpgradeMarker(key, false, &ui)
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not check background image job liveness") {
+			t.Errorf("WarnCalls = %v, want job liveness warning", ui.WarnCalls)
+		}
+	})
+
+	t.Run("missing marker is a clean no-op", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "missing-marker", Agent: "opencode2"}
+		ui := termiotest.NewTestMock(t)
+		reconcileStaleBackgroundUpgradeMarker(key, false, &ui)
+		if len(ui.WarnCalls) != 0 {
+			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+		}
+	})
+
+	t.Run("unreadable marker warns", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "corrupt-marker", Agent: "opencode2"}
+		if err := os.MkdirAll(state.PendingImagePath(key), 0o700); err != nil {
+			t.Fatalf("mkdir marker path: %v", err)
+		}
+		ui := termiotest.NewTestMock(t)
+		reconcileStaleBackgroundUpgradeMarker(key, false, &ui)
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not read pending image marker") {
+			t.Errorf("WarnCalls = %v, want read warning", ui.WarnCalls)
+		}
+	})
+
+	t.Run("non-upgrade marker is ignored", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "built-marker", Agent: "opencode2"}
+		if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
+			hs.OfferedVersions = []string{"2.0.0"}
+			return true, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.WritePendingImage(key, state.PendingImage{
+			Status: state.PendingImageStatusBuilt, Trigger: backgroundTriggerUpgrade,
+			AgentVersion: "2.0.0", CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		ui := termiotest.NewTestMock(t)
+		reconcileStaleBackgroundUpgradeMarker(key, false, &ui)
+		if len(ui.WarnCalls) != 0 {
+			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+		}
+		if _, err := state.ReadPendingImage(key); err != nil {
+			t.Errorf("ReadPendingImage = %v, want built marker preserved", err)
+		}
+	})
+
+	t.Run("clear failure warns", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "clear-fail", Agent: "opencode2"}
+		if err := state.WritePendingImage(key, state.PendingImage{
+			Status: state.PendingImageStatusBuilding, Trigger: backgroundTriggerUpgrade,
+			AgentVersion: "2.0.0", CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		removeErr := errors.New("remove boom")
+		restore := state.OverridePendingImageRemoveForTest(func(string) error { return removeErr })
+		defer restore()
+		ui := termiotest.NewTestMock(t)
+		reconcileStaleBackgroundUpgradeMarker(key, false, &ui)
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not clear stale pending image marker") {
+			t.Errorf("WarnCalls = %v, want clear warning", ui.WarnCalls)
+		}
+	})
+}

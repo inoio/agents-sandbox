@@ -879,3 +879,94 @@ func TestBuildImageHonorsContextCancellationWhileWaitingForLock(t *testing.T) {
 		t.Error("docker build ran after the lock wait was cancelled")
 	}
 }
+
+func TestTagChangedSincePlan(t *testing.T) {
+	tests := []struct {
+		name    string
+		plan    ImagePlan
+		current runnerImageState
+		want    bool
+	}{
+		{
+			name:    "absent current",
+			plan:    ImagePlan{},
+			current: runnerImageState{},
+			want:    false,
+		},
+		{
+			name:    "empty baseline",
+			plan:    ImagePlan{},
+			current: runnerImageState{Present: true, ImageID: "sha256:new"},
+			want:    false,
+		},
+		{
+			name:    "digest baseline mismatch",
+			plan:    ImagePlan{Current: ImageInfo{Digest: "sha256:a"}},
+			current: runnerImageState{Present: true, ImageID: "sha256:new"},
+			want:    true,
+		},
+		{
+			name:    "dockerfile baseline fallback",
+			plan:    ImagePlan{Current: ImageInfo{DockerfileID: "old"}},
+			current: runnerImageState{Present: true, ImageID: "sha256:new"},
+			want:    true,
+		},
+		{
+			name:    "published dockerfile fallback",
+			plan:    ImagePlan{Current: ImageInfo{Digest: "sha256:a"}},
+			current: runnerImageState{Present: true, DockerfileID: "new"},
+			want:    true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tagChangedSincePlan(tt.plan, tt.current); got != tt.want {
+				t.Errorf("tagChangedSincePlan() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestBuildImageInspectionFailureWithoutBuildReturnsError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	a := agentOpencode(t)
+	labels := seededRunnerLabels(t, "debian:trixie-slim@sha256:base")
+	inspectErr := errors.New("inspect boom")
+	inspectCalls := 0
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(
+			_ context.Context, ref string, _ ...client.ImageInspectOption,
+		) (client.ImageInspectResult, error) {
+			if ref == distroBaseRef {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			inspectCalls++
+			if inspectCalls <= 2 {
+				return client.ImageInspectResult{
+					ID: testDockerImageID,
+					Config: &dockerspec.DockerOCIImageConfig{
+						Labels: labels,
+						Env:    []string{"PATH=/usr/bin"},
+					},
+				}, nil
+			}
+			return client.ImageInspectResult{}, inspectErr
+		},
+	})
+
+	plan, err := PlanImage(
+		context.Background(), docker.Get(), a, nil, "proj",
+		BuildOptions{AgentVersion: testAgentVersion, Docker: dockerOff},
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("PlanImage: %v", err)
+	}
+	if plan.NeedsBuild {
+		t.Fatalf("PlanImage NeedsBuild = true (reasons %v), want false", plan.Reasons)
+	}
+	_, err = BuildImage(context.Background(), docker.Get(), plan, &termiotest.Mock{})
+	if !errors.Is(err, inspectErr) || errors.Is(err, errBuiltImageInspectionFailed) {
+		t.Fatalf("BuildImage error = %v, want plain inspect failure %v", err, inspectErr)
+	}
+}

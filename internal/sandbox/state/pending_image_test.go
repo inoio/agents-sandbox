@@ -704,3 +704,59 @@ func TestPendingImagesSkipsMarkerRemovedDuringEnumeration(t *testing.T) {
 		t.Errorf("PendingImages() = %+v, want empty after marker removal", got)
 	}
 }
+
+func TestClearPendingImageReleasingOfferedFailurePaths(t *testing.T) {
+	t.Run("read error fails closed", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+		if err := os.MkdirAll(PendingImagePath(k), 0o700); err != nil {
+			t.Fatalf("mkdir marker path: %v", err)
+		}
+		err := ClearPendingImageReleasingOffered(k)
+		if err == nil || !errors.Is(err, syscall.EISDIR) {
+			t.Fatalf("ClearPendingImageReleasingOffered error = %v, want EISDIR cause", err)
+		}
+	})
+
+	t.Run("offered release failure preserves marker", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+		if err := WithHomeState(k, func(hs *HomeState, _ bool) (bool, error) {
+			hs.OfferedVersions = []string{"2.0.0"}
+			return true, nil
+		}); err != nil {
+			t.Fatalf("seed HomeState: %v", err)
+		}
+		if err := WritePendingImage(k, PendingImage{
+			Status: PendingImageStatusBuilding, Trigger: PendingImageTriggerUpgrade,
+			AgentVersion: "2.0.0", CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatalf("WritePendingImage: %v", err)
+		}
+		writeErr := errors.New("write boom")
+		restore := OverrideStateWriteForTest(func(string, []byte) error { return writeErr })
+		defer restore()
+
+		if err := ClearPendingImageReleasingOffered(k); !errors.Is(err, writeErr) {
+			t.Fatalf("ClearPendingImageReleasingOffered error = %v, want %v", err, writeErr)
+		}
+		if _, err := ReadPendingImage(k); err != nil {
+			t.Errorf("ReadPendingImage error = %v, want marker preserved after failed claim release", err)
+		}
+	})
+}
+
+func TestPendingImagesSymlinkResolutionFailure(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	if err := os.MkdirAll(stateRoot(), 0o700); err != nil {
+		t.Fatalf("mkdir state root: %v", err)
+	}
+	linkErr := errors.New("symlink boom")
+	orig := evalPendingImageSymlink
+	evalPendingImageSymlink = func(string) (string, error) { return "", linkErr }
+	t.Cleanup(func() { evalPendingImageSymlink = orig })
+
+	if _, err := PendingImages(); !errors.Is(err, linkErr) {
+		t.Fatalf("PendingImages error = %v, want %v", err, linkErr)
+	}
+}

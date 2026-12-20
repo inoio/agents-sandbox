@@ -17,11 +17,8 @@ func RemoveOfferedVersion(k Key, version string) error {
 
 // removeOfferedVersionLocked is the body of RemoveOfferedVersion and of the
 // marker transaction that releases an upgrade claim; the caller holds the key's
-// home lock.
+// home lock and passes a non-empty version.
 func removeOfferedVersionLocked(k Key, version string) error {
-	if version == "" {
-		return nil
-	}
 	return homeStateTxn(k, func(hs *HomeState, exists bool) (bool, error) {
 		if !exists || !hs.Offered(version) {
 			return false, nil

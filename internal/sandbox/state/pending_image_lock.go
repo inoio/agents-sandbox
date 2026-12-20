@@ -30,6 +30,10 @@ var ErrPendingImageJobRunning = errors.New("background image rebuild already run
 // gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="the interval only paces polling retries; any positive value retries until the lock is free or ctx ends"
 const pendingImageLockPoll = 50 * time.Millisecond
 
+// flockPendingImageJobLock takes the non-blocking flock for a background-job
+// lock file; tests replace it to exercise the failure path.
+var flockPendingImageJobLock = hostlock.ExclusiveNonBlocking
+
 // AcquirePendingImagePruneLock takes the global pending-image coordination lock
 // exclusively, waiting while ctx lasts. Holding it across a marker refresh and
 // the destructive image sweeps excludes background reservations and marker
@@ -93,7 +97,7 @@ func TryAcquirePendingImageJobLock(k Key) (func(), bool, error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("open background job lock %s: %w", path, err)
 	}
-	if err := hostlock.ExclusiveNonBlocking(f); err != nil {
+	if err := flockPendingImageJobLock(f); err != nil {
 		_ = f.Close()
 		if hostlock.IsContention(err) {
 			return nil, false, nil

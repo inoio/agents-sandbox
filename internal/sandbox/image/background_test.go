@@ -1322,3 +1322,65 @@ func TestMaterializeBackgroundPostBuildInspectionFailurePreservesBuiltMarker(t *
 		t.Errorf("marker = %+v, want completed build reservation fields preserved", marker)
 	}
 }
+
+func TestMaterializeBackgroundJobLockAcquireFailure(t *testing.T) {
+	_, _, key := backgroundTestTarget(t)
+	lockDir := state.ProjectVMLockDir(key)
+	if err := os.MkdirAll(filepath.Dir(lockDir), 0o700); err != nil {
+		t.Fatalf("mkdir lock parent: %v", err)
+	}
+	if err := os.WriteFile(lockDir, []byte("not a dir"), 0o600); err != nil {
+		t.Fatalf("write lock dir file: %v", err)
+	}
+
+	outcome, err := MaterializeBackground(
+		context.Background(), nil, &msbtest.MockMsbClient{},
+		BackgroundJob{Key: key}, &termiotest.Mock{},
+	)
+	if err == nil || !strings.Contains(err.Error(), "acquire background job lock") {
+		t.Fatalf("MaterializeBackground error = %v, want job-lock acquisition failure", err)
+	}
+	if !reflect.DeepEqual(outcome, BackgroundOutcome{}) {
+		t.Errorf("outcome = %+v, want zero outcome", outcome)
+	}
+}
+
+func TestMaterializeBackgroundPostBuildInspectionFailureJoinsMarkerError(t *testing.T) {
+	a, slug, key := backgroundTestTarget(t)
+	tag := runnerTag(slug, a.Name())
+	built := false
+	inspectErr := errors.New("inspect boom")
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(
+			_ context.Context, ref string, _ ...client.ImageInspectOption,
+		) (client.ImageInspectResult, error) {
+			if ref == distroBaseRef {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			if ref != tag || !built {
+				return client.ImageInspectResult{}, errors.New("No such image")
+			}
+			return client.ImageInspectResult{}, inspectErr
+		},
+		ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			built = true
+			if err := os.Remove(state.PendingImagePath(key)); err != nil {
+				return client.ImageBuildResult{}, err
+			}
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+	})
+	plan := backgroundPlan(t, a)
+	outcome, err := MaterializeBackground(
+		context.Background(), docker.Get(), &msbtest.MockMsbClient{},
+		BackgroundJob{Key: key, Plan: plan, Trigger: "upgrade", AgentVersion: testAgentVersion},
+		&termiotest.Mock{},
+	)
+	if !errors.Is(err, inspectErr) || !errors.Is(err, state.ErrPendingImageNotFound) ||
+		!strings.Contains(err.Error(), "mark built pending image") {
+		t.Fatalf("MaterializeBackground error = %v, want joined inspect and marker errors", err)
+	}
+	if !outcome.Built || outcome.Loaded {
+		t.Errorf("outcome Built=%v Loaded=%v, want Built=true Loaded=false", outcome.Built, outcome.Loaded)
+	}
+}

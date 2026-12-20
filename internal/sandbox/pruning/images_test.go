@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -2133,4 +2134,35 @@ func TestPruneImagesRefreshesPendingMarkersUnderLock(t *testing.T) {
 	if dockerListed {
 		t.Error("docker sweep ran despite the late live building marker")
 	}
+}
+
+func TestPruneImagesLockAndMarkerRefreshErrors(t *testing.T) {
+	t.Run("canceled context fails lock acquisition", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := PruneImages(ctx, docker.Get(), PruneState{Age: time.Hour}, false, &termiotest.Mock{})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("PruneImages(canceled) error = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("pending marker refresh error returns", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+		path := state.PendingImagePath(key)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatalf("mkdir marker dir: %v", err)
+		}
+		if err := os.WriteFile(path, []byte("status: [\n"), 0o600); err != nil {
+			t.Fatalf("write corrupt marker: %v", err)
+		}
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+		dockertest.WithNoopDockerMock(t)
+		_, err := PruneImages(context.Background(), docker.Get(), PruneState{Age: time.Hour}, false, &termiotest.Mock{})
+		if err == nil {
+			t.Fatal("PruneImages error = nil, want pending marker refresh error")
+		}
+	})
 }
