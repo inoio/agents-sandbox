@@ -126,12 +126,13 @@ and the command builder that forwards to it, so the narrow type reaches the CLI 
 | Surface | Roles |
 |---------|-------|
 | CLI wiring root (`buildRootCmd`, `buildRunCmd`/`buildShellCmd`, the group builders fanning out to full-UI children: `buildImageCmd`/`buildVolumeCmd`/`buildSandboxCmd`/`buildConfigCmd`) | `termio.UI` |
-| `internal/sandbox/**` leaves, `image`/`vm`/`prepare`/`reprovision`/`envsecret`/`doctor`/`runoptions`, `notify`, the cmd tree/warnings and `buildUpgradeCmd`, and `upgrade.Upgrade` | `termio.Logger` |
+| `internal/sandbox/**` leaves, `image`/`vm`/`prepare`/`reprovision`/`envsecret`/`doctor`/`runoptions`, `notify`, the cmd tree/warnings, `buildUpgradeCmd`, `buildConfigProvisionCmd`, and `upgrade.Upgrade` | `termio.Logger` |
 | confirmation-only actions: `termio.ConfirmAction`, `image.RemoveImages`, `buildImageRemoveCmd`, `vm`'s task-sandbox removal, `cmd`'s `confirmPrune` and `declareUnreviewedPaths` | `termio.Confirmer` |
 | removal and confirmation flows reporting outcomes: `volume.RemoveVolumes`/`rememberHomeAction`/`confirmLoggerUI`/`volumeRemoveUI`, `vm.RemoveUI`/`RemoveSandbox` | `termio.Confirmer` + `termio.Logger` |
 | select-only prompt choices (`reconfig.PromptA`/`PromptB`, `reconfig.SelectUI`; `learnapply.askApply`'s select-only role) | `Select`-only |
 | interactive apply/approval prompts (`learnapply.ApplyUI`: `IsInteractive` + `Select` + `Acknowledge`; `projecttrust.Approve`'s `approvalUI`: `IsInteractive` + `Select`) | `IsInteractive` + `Select` (+ `Acknowledge` for apply) |
 | prompt-only helpers: `resourceproposal.Ask`/`askRaise` (`resourceproposal.AskUI`: `IsInteractive` + `DiscardTypeAhead` + `Select` + `Input`); learn `interactive` (`IsInteractive`-only) and `chosenExit` (`IsInteractive` + `DiscardTypeAhead` + `Select`) | minimal prompt composites |
+| volume prompt composites: `homeActionUI` (`Logger` + `IsInteractive` + `Select` + `Confirm`), `askHomeActionUI` (`Select` + `Warnf`), `editConfirmUI` (`termio.Confirmer` + `DiscardTypeAhead`) | minimal prompt composites |
 | targeted purge planning/execution (`cmd`'s `purgeUI`) | `termio.Confirmer` + `termio.Output` + `termio.Logger` |
 | build/load/cache and throwaway-sandbox work: `image.LoadUI` (`EnsureLoaded`), `image.BuildUI` (build/ensure), `image.CacheRefreshUI`, `volume.OpsUI` and its throwaway/prefill/copy/state paths, `vm.LifecycleUI` (`ProjectVMCreation.UI`, stop/kill), `prepare`'s `opsUI` | `termio.Logger` + `termio.SpinnerFactory` |
 | edit volume operations (`volume.EditUI`) and prepare's home flow (`prepare`'s `homeUI`) | `termio.Logger` + `termio.SpinnerFactory` + `termio.Prompter` |
@@ -142,7 +143,7 @@ and the command builder that forwards to it, so the narrow type reaches the CLI 
 | session runners (`session.UI`: `Run`/`Shell`), prepare entry point (`prepare.UI`: `PrepareSandbox`) | `termio.Logger` + `termio.Prompter` + `termio.SpinnerFactory` + `termio.Streams` |
 | prune report renderers (`pruning`'s `reportUI`), `cliout`'s `PrintList`, cmd's `outputLoggerUI` renderer and `terminalOutputLoggerUI` builders (`buildListCmd`, `buildCopyCmd`, `buildSandboxCompactCmd`, `buildConfigPathsCmd`) | `termio.Output` + `termio.Logger` (+ `termio.TerminalState` for builders resolving output mode) |
 | cmd inspectors and storage (`inspectUI`), `buildDFCmd`, `buildStorageCmd` | `termio.TerminalState` + `termio.Output` (+ `termio.Logger` + `termio.Confirmer` for prune surfaces) |
-| cmd config learn/harden builders: `buildConfigLearnCmd` (`loggerPrompterUI`), `buildConfigHardenCmd` (`configHardenUI`), `buildConfigProvisionCmd` | `termio.Logger` + `termio.Prompter` (+ `termio.Output` for harden) |
+| cmd config learn/harden builders: `buildConfigLearnCmd` (`loggerPrompterUI`), `buildConfigHardenCmd` (`configHardenUI`) | `termio.Logger` + `termio.Prompter` (+ `termio.Output` for harden) |
 | cmd config output/report helpers: `buildConfigAgentCmd`/`printConfigAgent` (`outputLoggerUI`), `printHardenPreview` (`termio.Output`), `printHardenSummary`/`printReview` (`termio.Logger`) | `termio.Output` + `termio.Logger` for agent config; single roles for the others |
 | `internal/cliout`'s JSON/report writers, `buildVersionCmd`, `buildStateCmd`, `buildStateRepairCmd` | `termio.Output` |
 | `applyCLISettings`, `resolvePruneOutputMode` | `termio.TerminalState` |

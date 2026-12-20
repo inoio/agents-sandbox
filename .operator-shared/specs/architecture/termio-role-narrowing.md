@@ -42,6 +42,9 @@ The normative narrowing rule is stated once in `specs/architecture/termio-ui.md`
   `Input`); learn's `interactive` takes an `IsInteractive`-only role and
   `chosenExit` takes its package-local composite (`IsInteractive` +
   `DiscardTypeAhead` + `Select`).
+- Volume prompt composites: `volume.homeActionUI` takes `Logger` + `IsInteractive`
+  + `Select` + `Confirm`; `askHomeAction` takes `askHomeActionUI` (`Select` +
+  `Warnf`); `editConfirmUI` takes `termio.Confirmer` + `DiscardTypeAhead`.
 - Interactive apply and approval: `learnapply.ApplyOptions.UI` takes exported
   `learnapply.ApplyUI` (`IsInteractive` + `Select` + `Acknowledge`);
   `projecttrust.Approve` takes its package-local `approvalUI` (`IsInteractive` + `Select`).
