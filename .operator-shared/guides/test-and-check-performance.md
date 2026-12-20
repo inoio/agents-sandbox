@@ -313,7 +313,7 @@ Inside `make check` that leaves two necessary variants: the unit set (A) and the
 
 `scripts/check.sh` prints wall time and the CPU seconds of the target's process tree. High CPU-seconds relative to wall means the target is compiling, not analysing or testing.
 
-Keep `GOCACHE` and `GOLANGCI_LINT_CACHE` outside the checkout. `test/scripts`'s `TestTrackScriptInputs` walks the repository root, and Go's test cache hashes opened directory entries: a cache directory inside the checkout changes an entry's mtime every run, so `test/scripts` never cache-hits, and the walk also traverses the cache tree. With the cache outside, an unchanged `test/scripts` run is a ~3 s `(cached)` hit; its forced uncached run is ~40 s.
+Keep `GOCACHE` and `GOLANGCI_LINT_CACHE` outside the checkout. `test/scripts`'s `TestTrackScriptInputs` walks the repository root, and Go's test cache hashes opened directory entries: a cache directory inside the checkout changes an entry's mtime every run, so `test/scripts` never cache-hits, and the walk also traverses the cache tree. With the cache outside, an unchanged `test/scripts` run is a cache hit instead of re-running the package.
 
 Before acting on it:
 
