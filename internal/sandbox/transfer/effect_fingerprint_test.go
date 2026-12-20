@@ -209,6 +209,9 @@ func TestHeldPathsListsEveryNodeAPatternCoversAndNothingElse(t *testing.T) {
 	require.Empty(t, HeldPaths(document, nil))
 	require.Empty(t, HeldPaths(nil, patterns(t, "share")))
 	require.Empty(t, HeldPaths(document, patterns(t, "theme")))
+	require.Empty(t, HeldPaths(document, patterns(t, "compaction")), "an exact pattern covers no object")
+	require.Empty(t, HeldPaths(parsedEffect(t, `{"plugin":["a"]}`), patterns(t, "plugin")), "nor a list")
+	require.Len(t, HeldPaths(parsedEffect(t, `{"plugin":["a"]}`), patterns(t, "plugin.**")), 1)
 }
 
 func TestLacksHeldNamesAMissingDigest(t *testing.T) {

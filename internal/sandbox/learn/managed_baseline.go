@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
@@ -279,11 +280,12 @@ func confirmManagedBaseline(
 	reason := ErrHomeNotProvisioned
 	if provisioned {
 		fingerprint, err := fingerprintProvisioned(provisionedUnit(launcherFiles, policy), policy)
-		if err == nil && kept.Effect != nil && maps.Equal(*kept.Effect, fingerprint.fingerprint) {
-			// The paths the user patterns held stay those of the session the
-			// baseline was recorded for.
-			fingerprint.held = kept.Held
-			return writeManagedBaseline(k, generation, fingerprint)
+		if err == nil && maps.Equal(*kept.Effect, fingerprint) {
+			// The paths the user patterns held, and the members, stay those of
+			// the session the baseline was recorded for.
+			return writeManagedBaseline(k, generation, provisionedBaseline{
+				fingerprint: fingerprint, members: kept.Members, held: kept.Held,
+			})
 		}
 		reason = ErrManagedBaselineChanged
 	}
@@ -370,28 +372,42 @@ func provisionBaseline(
 	launcherFiles map[string][]byte, policy transfer.WriteBackPolicy, userPatterns []keypattern.Pattern,
 ) (provisionedBaseline, error) {
 	files := provisionedUnit(launcherFiles, policy)
-	baseline, err := fingerprintProvisioned(files, policy)
+	effect, err := provisionedEffect(files, policy)
 	if err != nil {
 		return provisionedBaseline{}, err
 	}
-	for _, file := range files {
-		baseline.members = append(baseline.members, file.Path)
+	fingerprint, err := transfer.FingerprintEffect(policy, effect)
+	if err != nil {
+		return provisionedBaseline{}, err
 	}
-	effect, _ := transfer.UnitEffect(policy, files) // fingerprintProvisioned parsed it
-	baseline.held = transfer.HeldPaths(effect, userPatterns)
-	return baseline, nil
+	members := make([]string, 0, len(files))
+	for _, file := range files {
+		members = append(members, file.Path)
+	}
+	return provisionedBaseline{
+		fingerprint: fingerprint, members: members, held: transfer.HeldPaths(effect, userPatterns),
+	}, nil
 }
 
-// fingerprintProvisioned parses the provisioned unit as the write-back parses
-// its candidate and fingerprints its effect. Its error names the file and the
-// reason, never a value.
-func fingerprintProvisioned(
+// provisionedEffect parses the provisioned unit as the write-back parses its
+// candidate. Its error names the file and the reason, never a value.
+func provisionedEffect(
 	files []transfer.UnitFile, policy transfer.WriteBackPolicy,
-) (provisionedBaseline, error) {
+) (*configdecode.TransferDocument, error) {
 	effect, refusal := transfer.UnitEffect(policy, files)
 	if refusal != nil {
-		return provisionedBaseline{}, fmt.Errorf("%s: %s", refusal.File, refusal.Refusal.Reason)
+		return nil, fmt.Errorf("%s: %s", refusal.File, refusal.Refusal.Reason)
 	}
-	fingerprint, err := transfer.FingerprintEffect(policy, effect)
-	return provisionedBaseline{fingerprint: fingerprint, members: nil, held: nil}, err
+	return effect, nil
+}
+
+// fingerprintProvisioned fingerprints the provisioned unit's effect.
+func fingerprintProvisioned(
+	files []transfer.UnitFile, policy transfer.WriteBackPolicy,
+) (transfer.EffectFingerprint, error) {
+	effect, err := provisionedEffect(files, policy)
+	if err != nil {
+		return nil, err
+	}
+	return transfer.FingerprintEffect(policy, effect)
 }

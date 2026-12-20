@@ -75,7 +75,7 @@ func comparedPath(policy TransferPolicy, keyPath []string) bool {
 // cover, sorted: the paths the write-back must still find. The fingerprint holds
 // no names, so a leaf removed below a subtree pattern is told only by these.
 func HeldPaths(document *configdecode.TransferDocument, patterns []keypattern.Pattern) []string {
-	if document == nil || document.Root == nil || len(patterns) == 0 {
+	if document == nil {
 		return nil
 	}
 	set := keypattern.NewSet(patterns)

@@ -823,3 +823,24 @@ func TestRecordManagedBaselineRecordsThePathsTheUserPatternsHold(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, sidecar.Held, 3) // compaction, compaction.auto, compaction.buffer
 }
+
+func TestGuardProvisioningKeepsTheMembersAndHeldPathsOfTheRecordedBaseline(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	pattern, err := keypattern.Compile("compaction.**")
+	require.NoError(t, err)
+	require.NoError(t, (&Run{}).RecordManagedBaseline(k, map[string][]byte{
+		provisionedPath: []byte(`{"compaction":{"auto":true}}`),
+	}, true, drawGeneration(t, k), opencode2WriteBack(t), []keypattern.Pattern{pattern}))
+	recorded, err := readManagedBaselineSidecar(k)
+	require.NoError(t, err)
+
+	_, err = GuardProvisioning(k, opencode2WriteBack(t), provisioning(`{"compaction":{"auto":true}}`, true))
+
+	require.NoError(t, err)
+	rebound, err := readManagedBaselineSidecar(k)
+	require.NoError(t, err)
+	require.NotEmpty(t, recorded.Held)
+	require.Equal(t, recorded.Held, rebound.Held)
+	require.Equal(t, recorded.Members, rebound.Members)
+}
