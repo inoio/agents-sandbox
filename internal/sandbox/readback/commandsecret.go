@@ -98,8 +98,8 @@ func commandLeaks(words []shellWord) bool {
 
 // userinfoWordLeaks reports whether a word holds a user:password@host pair
 // whose password is literal. A bare $NAME the shell does not expand
-// (single-quoted, escaped, or in an args list) is masked first, so "$s3cr3t"
-// there is no variable reference; a ${NAME} placeholder stays, since the
+// (single-quoted, escaped, or in an args list) or one a quote or escape cuts
+// ($KEY"x") is masked first, so "$s3cr3t" there is no variable reference; a ${NAME} placeholder stays, since the
 // launcher substitutes it.
 func userinfoWordLeaks(word shellWord) bool {
 	// gomutants:disable-next-line BRANCH_IF reason="only skips work the pattern would do for nothing; it requires the '@'"
@@ -108,7 +108,8 @@ func userinfoWordLeaks(word shellWord) bool {
 	}
 	masked := []byte(word.value)
 	for index, character := range masked {
-		if character == '$' && word.literal[index] && !strings.HasPrefix(word.value[index:], "${") {
+		if character == '$' && (word.literal[index] || word.nameHasSeam(index)) &&
+			!strings.HasPrefix(word.value[index:], "${") {
 			masked[index] = '_'
 		}
 	}
