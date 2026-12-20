@@ -18,8 +18,8 @@
 #   - an already-labelled pull request gets a `@coderabbitai review` comment,
 #     the explicit re-request after a push.
 #
-# Candidates are filtered like .coderabbit.yaml: drafts, dependabot[bot],
-# github-actions[bot], bases outside main or release/*, review-churn PRs,
+# Candidates are filtered like .coderabbit.yaml: drafts, dependabot and
+# github-actions authors (app/ or [bot] login), bases outside main or release/*, review-churn PRs,
 # trivial changes (ci/classify-changes.sh code=false), heads quieter than the
 # settle window (REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS, default 900), a
 # pending CodeRabbit check, and a trigger newer than max(head, now-3600) are
@@ -133,7 +133,7 @@ if ! jq -r '
   def label_names: [.labels[]? | .name];
   .[]
   | select(.isDraft | not)
-  | select(.author.login != "dependabot[bot]" and .author.login != "github-actions[bot]")
+  | select((.author.login // "") | test("^(app/)?(dependabot|github-actions)(\\[bot\\])?$") | not)
   | select(.baseRefName == "main" or (.baseRefName | startswith("release/")))
   | select((label_names | index("review-churn")) | not)
   | [

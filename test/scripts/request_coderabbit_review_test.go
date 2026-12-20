@@ -102,6 +102,8 @@ func TestRequestCoderabbitReview(t *testing.T) {
 			number: 6, head: "head6", changedFiles: []string{"docs/guide.md"}, headDate: old,
 		})
 		h.addPR(coderabbitSweepPR{number: 7, head: "head7", headDate: time.Now().UTC().Add(-5 * time.Minute)})
+		h.addPR(coderabbitSweepPR{number: 8, head: "head8", author: "app/dependabot", headDate: old})
+		h.addPR(coderabbitSweepPR{number: 9, head: "head9", author: "app/github-actions", headDate: old})
 
 		result := h.run()
 
