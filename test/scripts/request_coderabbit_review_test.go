@@ -1,0 +1,618 @@
+package scripts
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestRequestCoderabbitReview drives scripts/request-coderabbit-review.sh
+// through a fake gh and a stubbed allowance script.
+func TestRequestCoderabbitReview(t *testing.T) {
+	t.Parallel()
+
+	t.Run("spent allowance is a no-op", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitSweepHarness(t)
+		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute)})
+		h.setAllowance(3, "coderabbit-allowance: spent until 2026-12-20T13:00:00Z "+
+			"(https://example.test/pull/1#c) - request Greptile with @greptileai or run a delegated round\n", "")
+
+		result := h.run()
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout,
+			"request-coderabbit-review: nothing - coderabbit-allowance: spent until")
+		assertNoWrites(t, h)
+	})
+
+	t.Run("allowance failure exits 1", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitSweepHarness(t)
+		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute)})
+		h.setAllowance(1, "", "coderabbit-allowance: cannot read the issue comments\n")
+
+		result := h.run()
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "request-coderabbit-review: ")
+		assertContains(t, "stderr", result.Stderr, "cannot read the issue comments")
+		assertNoWrites(t, h)
+	})
+
+	t.Run("nothing eligible prints a nothing line", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitSweepHarness(t)
+
+		result := h.run()
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout,
+			"request-coderabbit-review: nothing - no pull request needs a CodeRabbit review")
+		assertNoWrites(t, h)
+	})
+
+	t.Run("skips excluded pull requests", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitSweepHarness(t)
+		old := time.Now().UTC().Add(-30 * time.Minute)
+		h.addPR(coderabbitSweepPR{number: 1, head: "head1", draft: true, headDate: old})
+		h.addPR(coderabbitSweepPR{number: 2, head: "head2", author: "dependabot[bot]", headDate: old})
+		h.addPR(coderabbitSweepPR{number: 3, head: "head3", author: "github-actions[bot]", headDate: old})
+		h.addPR(coderabbitSweepPR{number: 4, head: "head4", base: "feat/x", headDate: old})
+		h.addPR(coderabbitSweepPR{number: 5, head: "head5", labels: []string{"review-churn"}, headDate: old})
+		h.addPR(coderabbitSweepPR{
+			number: 6, head: "head6", changedFiles: []string{"docs/guide.md"}, headDate: old,
+		})
+		h.addPR(coderabbitSweepPR{number: 7, head: "head7", headDate: time.Now().UTC().Add(-5 * time.Minute)})
+
+		result := h.run()
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout,
+			"request-coderabbit-review: nothing - no pull request needs a CodeRabbit review")
+		assertNoWrites(t, h)
+	})
+
+	t.Run("a non-empty or approved CodeRabbit review at head suppresses the trigger", func(t *testing.T) {
+		t.Parallel()
+		for _, review := range []map[string]any{
+			coderabbitSweepReview("findings", "COMMENTED", "head42"),
+			coderabbitSweepReview("", "APPROVED", "head42"),
+		} {
+			h := newCoderabbitSweepHarness(t)
+			h.addPR(coderabbitSweepPR{
+				number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute),
+			})
+			h.setReviews(42, review)
+
+			result := h.run()
+
+			assertStatus(t, result, 0)
+			assertContains(t, "stdout", result.Stdout,
+				"request-coderabbit-review: nothing - no pull request needs a CodeRabbit review")
+			assertNoWrites(t, h)
+		}
+	})
+
+	t.Run("empty commented and older-commit reviews do not count at head", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitSweepHarness(t)
+		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute)})
+		h.setReviews(42,
+			coderabbitSweepReview("", "COMMENTED", "head42"),
+			coderabbitSweepReview("old findings", "COMMENTED", "older"),
+		)
+
+		result := h.run()
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "request-coderabbit-review: PR #42 - labelled review-ready")
+		assertWrites(t, h, "pr edit 42 --add-label review-ready")
+	})
+
+	t.Run("skips a pending CodeRabbit check", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitSweepHarness(t)
+		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute)})
+		h.setChecks(42, map[string]any{
+			"__typename": "CheckRun", "name": "CodeRabbit", "status": "IN_PROGRESS", "conclusion": "",
+		})
+
+		result := h.run()
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout,
+			"request-coderabbit-review: nothing - no pull request needs a CodeRabbit review")
+		assertNoWrites(t, h)
+	})
+
+	t.Run("skips recent requests at or after head", func(t *testing.T) {
+		t.Parallel()
+		now := time.Now().UTC()
+		cases := []struct {
+			name     string
+			headDate time.Time
+			events   []map[string]any
+			comments []map[string]any
+		}{
+			{
+				name:     "label event",
+				headDate: now.Add(-30 * time.Minute),
+				events: []map[string]any{{
+					"event": "labeled", "label": map[string]any{"name": "review-ready"},
+					"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
+				}},
+			},
+			{
+				name:     "review comment",
+				headDate: now.Add(-30 * time.Minute),
+				comments: []map[string]any{{
+					"body":       "@coderabbitai review",
+					"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
+				}},
+			},
+			{
+				name:     "request within the hour",
+				headDate: now.Add(-3 * time.Hour),
+				events: []map[string]any{{
+					"event": "labeled", "label": map[string]any{"name": "review-ready"},
+					"created_at": now.Add(-20 * time.Minute).Format(time.RFC3339),
+				}},
+			},
+		}
+		for _, tc := range cases {
+			h := newCoderabbitSweepHarness(t)
+			h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: tc.headDate})
+			h.setEvents(42, tc.events...)
+			h.setComments(42, tc.comments...)
+
+			result := h.run()
+
+			assertStatus(t, result, 0)
+			assertContains(t, "tc "+tc.name+" stdout", result.Stdout,
+				"request-coderabbit-review: nothing - no pull request needs a CodeRabbit review")
+			assertNoWrites(t, h)
+		}
+	})
+
+	t.Run("retries a request older than an hour", func(t *testing.T) {
+		t.Parallel()
+		now := time.Now().UTC()
+		h := newCoderabbitSweepHarness(t)
+		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: now.Add(-3 * time.Hour)})
+		h.setEvents(42, map[string]any{
+			"event": "labeled", "label": map[string]any{"name": "review-ready"},
+			"created_at": now.Add(-90 * time.Minute).Format(time.RFC3339),
+		})
+
+		result := h.run()
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "request-coderabbit-review: PR #42 - labelled review-ready")
+		assertWrites(t, h, "pr edit 42 --add-label review-ready")
+	})
+
+	t.Run("labels an unlabelled eligible PR", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitSweepHarness(t)
+		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute)})
+
+		result := h.run()
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "request-coderabbit-review: PR #42 - labelled review-ready")
+		assertWrites(t, h, "pr edit 42 --add-label review-ready")
+	})
+
+	t.Run("comments on a labelled eligible PR", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitSweepHarness(t)
+		h.addPR(coderabbitSweepPR{
+			number: 42, head: "head42", labels: []string{"review-ready"},
+			headDate: time.Now().UTC().Add(-30 * time.Minute),
+		})
+
+		result := h.run()
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "request-coderabbit-review: PR #42 - commented @coderabbitai review")
+		assertWrites(t, h, "pr comment 42 --body @coderabbitai review")
+	})
+
+	t.Run("selection prefers labelled, then oldest head, then lowest number", func(t *testing.T) {
+		t.Parallel()
+		now := time.Now().UTC()
+		tests := []struct {
+			name  string
+			prs   []coderabbitSweepPR
+			want  string
+			check string
+		}{
+			{
+				name: "labelled beats older unlabelled",
+				prs: []coderabbitSweepPR{
+					{number: 3, head: "head3", headDate: now.Add(-40 * time.Minute)},
+					{number: 5, head: "head5", labels: []string{"review-ready"}, headDate: now.Add(-20 * time.Minute)},
+				},
+				want:  "pr comment 5 --body @coderabbitai review",
+				check: "PR #5 - commented",
+			},
+			{
+				name: "oldest head wins among unlabelled",
+				prs: []coderabbitSweepPR{
+					{number: 8, head: "head8", headDate: now.Add(-20 * time.Minute)},
+					{number: 4, head: "head4", headDate: now.Add(-40 * time.Minute)},
+				},
+				want:  "pr edit 4 --add-label review-ready",
+				check: "PR #4 - labelled",
+			},
+			{
+				name: "lowest number breaks a head tie",
+				prs: []coderabbitSweepPR{
+					{number: 9, head: "head9", headDate: now.Add(-40 * time.Minute)},
+					{number: 4, head: "head4", headDate: now.Add(-40 * time.Minute)},
+				},
+				want:  "pr edit 4 --add-label review-ready",
+				check: "PR #4 - labelled",
+			},
+		}
+		for _, tc := range tests {
+			h := newCoderabbitSweepHarness(t)
+			for _, pr := range tc.prs {
+				h.addPR(pr)
+			}
+
+			result := h.run()
+
+			assertStatus(t, result, 0)
+			assertContains(t, "tc "+tc.name+" stdout", result.Stdout, tc.check)
+			assertWrites(t, h, tc.want)
+		}
+	})
+
+	t.Run("dry-run previews the action without writing", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name      string
+			labels    []string
+			want      string
+			wantWrite string
+		}{
+			{name: "label", want: "PR #42 - would label review-ready", wantWrite: ""},
+			{
+				name: "comment", labels: []string{"review-ready"},
+				want: "PR #42 - would comment @coderabbitai review", wantWrite: "",
+			},
+		} {
+			h := newCoderabbitSweepHarness(t)
+			h.addPR(coderabbitSweepPR{
+				number: 42, head: "head42", labels: tc.labels,
+				headDate: time.Now().UTC().Add(-30 * time.Minute),
+			})
+
+			result := h.run("--dry-run")
+
+			assertStatus(t, result, 0)
+			assertContains(t, "tc "+tc.name+" stdout", result.Stdout, tc.want)
+			assertNoWrites(t, h)
+		}
+	})
+
+	t.Run("head moved before trigger writes nothing", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitSweepHarness(t)
+		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute)})
+		h.setHeadRead(42, "newhead")
+
+		result := h.run()
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout,
+			"request-coderabbit-review: nothing - PR #42 head moved before trigger")
+		assertNoWrites(t, h)
+	})
+
+	t.Run("usage error exits 2", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitSweepHarness(t)
+
+		result := h.run("--bogus")
+
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "request-coderabbit-review: ")
+	})
+
+	t.Run("refuses a full open list", func(t *testing.T) {
+		t.Parallel()
+		h := newCoderabbitSweepHarness(t)
+		prs := make([]map[string]any, 1000)
+		for index := range prs {
+			prs[index] = map[string]any{
+				"number": index + 1, "isDraft": false, "headRefOid": "head",
+				"baseRefName": "main", "author": map[string]any{"login": "me"},
+				"labels": []any{}, "changedFiles": 1,
+			}
+		}
+		writeJSON(t, filepath.Join(h.dataDir, "prs.json"), prs)
+
+		result := h.run()
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "1000")
+		assertNoWrites(t, h)
+	})
+}
+
+type coderabbitSweepHarness struct {
+	t             *testing.T
+	binDir        string
+	workDir       string
+	dataDir       string
+	argvPath      string
+	allowancePath string
+}
+
+type coderabbitSweepPR struct {
+	number       int
+	head         string
+	draft        bool
+	author       string
+	base         string
+	labels       []string
+	changedFiles []string
+	headDate     time.Time
+}
+
+func newCoderabbitSweepHarness(t *testing.T) *coderabbitSweepHarness {
+	t.Helper()
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	if err := os.MkdirAll(dataDir, 0o750); err != nil {
+		t.Fatalf("create data dir: %v", err)
+	}
+	h := &coderabbitSweepHarness{
+		t:             t,
+		binDir:        BinDir(t, "gh"),
+		workDir:       root,
+		dataDir:       dataDir,
+		argvPath:      filepath.Join(root, "argv.txt"),
+		allowancePath: filepath.Join(root, "allowance.sh"),
+	}
+	h.setAllowance(0, "coderabbit-allowance: free - request CodeRabbit\n", "")
+	writeJSON(t, filepath.Join(dataDir, "prs.json"), []any{})
+	return h
+}
+
+func (h *coderabbitSweepHarness) run(args ...string) ScriptResult {
+	h.t.Helper()
+	_ = os.Remove(h.argvPath)
+	return RunScript(h.t, h.workDir, map[string]string{
+		"GH_ARGV":                             h.argvPath,
+		"REQUEST_CODERABBIT_REVIEW_ALLOWANCE": h.allowancePath,
+		"REQUEST_CODERABBIT_REVIEW_FAKE_GH":   h.dataDir,
+		"PATH":                                h.binDir + string(os.PathListSeparator) + envOption("PATH"),
+	}, repositoryScript(h.t, "request-coderabbit-review.sh"), args...)
+}
+
+func (h *coderabbitSweepHarness) setAllowance(status int, stdout, stderr string) {
+	h.t.Helper()
+	script := fmt.Sprintf(
+		"#!/usr/bin/env bash\ncat <<'ALLOWANCE_EOF'\n%sALLOWANCE_EOF\ncat >&2 <<'ALLOWANCE_ERR'\n%sALLOWANCE_ERR\nexit %d\n",
+		stdout,
+		stderr,
+		status,
+	)
+	if err := os.WriteFile(h.allowancePath, []byte(script), 0o755); err != nil {
+		h.t.Fatalf("write allowance stub: %v", err)
+	}
+}
+
+func (h *coderabbitSweepHarness) addPR(pr coderabbitSweepPR) {
+	h.t.Helper()
+	if pr.author == "" {
+		pr.author = "me"
+	}
+	if pr.base == "" {
+		pr.base = "main"
+	}
+	if pr.changedFiles == nil {
+		pr.changedFiles = []string{"internal/sweep.go"}
+	}
+	if pr.headDate.IsZero() {
+		pr.headDate = time.Now().UTC().Add(-30 * time.Minute)
+	}
+	labels := make([]map[string]any, 0, len(pr.labels))
+	for _, label := range pr.labels {
+		labels = append(labels, map[string]any{"name": label})
+	}
+	summary := map[string]any{
+		"number": pr.number, "isDraft": pr.draft, "headRefOid": pr.head,
+		"baseRefName": pr.base, "author": map[string]any{"login": pr.author},
+		"labels": labels, "changedFiles": len(pr.changedFiles),
+	}
+	existing := readSweepPRs(h.t, filepath.Join(h.dataDir, "prs.json"))
+	existing = append(existing, summary)
+	writeJSON(h.t, filepath.Join(h.dataDir, "prs.json"), existing)
+
+	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("commit-%s.json", pr.head)), map[string]any{
+		"commit": map[string]any{
+			"committer": map[string]any{"date": pr.headDate.Format(time.RFC3339)},
+		},
+	})
+	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("pr-%d-head.json", pr.number)),
+		map[string]any{"headRefOid": pr.head})
+	files := make([]map[string]any, 0, len(pr.changedFiles))
+	for _, path := range pr.changedFiles {
+		files = append(files, map[string]any{"filename": path})
+	}
+	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("pr-%d-files.json", pr.number)),
+		[]any{files})
+	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("pr-%d-reviews.json", pr.number)), []any{})
+	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("pr-%d-checks.json", pr.number)),
+		map[string]any{"statusCheckRollup": []any{}})
+	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("pr-%d-comments.json", pr.number)), []any{})
+	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("pr-%d-events.json", pr.number)), []any{})
+}
+
+func (h *coderabbitSweepHarness) setReviews(number int, reviews ...map[string]any) {
+	h.t.Helper()
+	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("pr-%d-reviews.json", number)), reviews)
+}
+
+func (h *coderabbitSweepHarness) setChecks(number int, checks ...map[string]any) {
+	h.t.Helper()
+	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("pr-%d-checks.json", number)),
+		map[string]any{"statusCheckRollup": checks})
+}
+
+func (h *coderabbitSweepHarness) setComments(number int, comments ...map[string]any) {
+	h.t.Helper()
+	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("pr-%d-comments.json", number)), comments)
+}
+
+func (h *coderabbitSweepHarness) setEvents(number int, events ...map[string]any) {
+	h.t.Helper()
+	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("pr-%d-events.json", number)), events)
+}
+
+func (h *coderabbitSweepHarness) setHeadRead(number int, head string) {
+	h.t.Helper()
+	writeJSON(h.t, filepath.Join(h.dataDir, fmt.Sprintf("pr-%d-head.json", number)),
+		map[string]any{"headRefOid": head})
+}
+
+func (h *coderabbitSweepHarness) writes() []string {
+	h.t.Helper()
+	var writes []string
+	for _, line := range strings.Split(readText(h.t, h.argvPath), "\n") {
+		if strings.HasPrefix(line, "pr edit ") || strings.HasPrefix(line, "pr comment ") {
+			writes = append(writes, line)
+		}
+	}
+	return writes
+}
+
+func assertNoWrites(t *testing.T, h *coderabbitSweepHarness) {
+	t.Helper()
+	if writes := h.writes(); len(writes) != 0 {
+		t.Fatalf("expected no gh writes, got %q", writes)
+	}
+}
+
+func assertWrites(t *testing.T, h *coderabbitSweepHarness, want ...string) {
+	t.Helper()
+	writes := h.writes()
+	if len(writes) != len(want) {
+		t.Fatalf("expected gh writes %q, got %q", want, writes)
+	}
+	for index := range want {
+		if writes[index] != want[index] {
+			t.Fatalf("expected gh writes %q, got %q", want, writes)
+		}
+	}
+}
+
+func coderabbitSweepReview(body, state, commit string) map[string]any {
+	return map[string]any{
+		"user": map[string]any{"login": "coderabbitai[bot]"}, "body": body,
+		"state": state, "commit_id": commit,
+	}
+}
+
+func readSweepPRs(t *testing.T, path string) []map[string]any {
+	t.Helper()
+	content := readText(t, path)
+	var prs []map[string]any
+	if err := json.Unmarshal([]byte(content), &prs); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	return prs
+}
+
+// requestCoderabbitReviewFakeGh serves the sweep script's gh reads and writes
+// from files in REQUEST_CODERABBIT_REVIEW_FAKE_GH. It activates only when that
+// variable is set.
+func requestCoderabbitReviewFakeGh(args []string) (handled bool, stdout, stderr string, status int) {
+	dir := envOption("REQUEST_CODERABBIT_REVIEW_FAKE_GH")
+	if dir == "" {
+		return false, "", "", 0
+	}
+	joined := strings.Join(args, " ")
+	if failures := readTextNoTest(filepath.Join(dir, "fail-reads.txt")); failures != "" {
+		for _, pattern := range strings.Split(strings.TrimSpace(failures), "\n") {
+			if pattern != "" && strings.Contains(joined, pattern) {
+				return true, "", "gh: simulated read failure\n", 1
+			}
+		}
+	}
+	fail := func() (bool, string, string, int) {
+		return true, "", "fake gh: unexpected call: " + joined + "\n", 1
+	}
+	serve := func(name, fallback string) (bool, string, string, int) {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		switch {
+		case err == nil:
+			return true, string(data), "", 0
+		case errors.Is(err, os.ErrNotExist):
+			return true, fallback, "", 0
+		default:
+			return true, "", "fake gh: " + err.Error() + "\n", 1
+		}
+	}
+	if len(args) >= 2 && args[0] == "pr" {
+		switch args[1] {
+		case "list":
+			return serve("prs.json", "[]\n")
+		case "view":
+			if len(args) < 3 {
+				return fail()
+			}
+			switch {
+			case strings.Contains(joined, "--json statusCheckRollup"):
+				return serve(fmt.Sprintf("pr-%s-checks.json", args[2]), "{\"statusCheckRollup\":[]}\n")
+			case strings.Contains(joined, "--json headRefOid"):
+				return serve(fmt.Sprintf("pr-%s-head.json", args[2]), "{\"headRefOid\":\"\"}\n")
+			default:
+				return fail()
+			}
+		case "edit", "comment":
+			return true, "", "", 0
+		default:
+			return fail()
+		}
+	}
+	if len(args) >= 2 && args[0] == "api" {
+		path := args[1]
+		parts := strings.Split(strings.TrimSuffix(path, "/"), "/")
+		if len(parts) >= 5 && parts[0] == "repos" && parts[3] == "pulls" {
+			number := parts[4]
+			if len(parts) == 6 {
+				switch parts[5] {
+				case "reviews":
+					return serve(fmt.Sprintf("pr-%s-reviews.json", number), "[]\n")
+				case "files":
+					return serve(fmt.Sprintf("pr-%s-files.json", number), "[[]]\n")
+				}
+			}
+		}
+		if len(parts) == 6 && parts[0] == "repos" && parts[3] == "issues" {
+			number := parts[4]
+			switch parts[5] {
+			case "comments":
+				return serve(fmt.Sprintf("pr-%s-comments.json", number), "[]\n")
+			case "events":
+				return serve(fmt.Sprintf("pr-%s-events.json", number), "[]\n")
+			}
+		}
+		if len(parts) == 5 && parts[0] == "repos" && parts[3] == "commits" {
+			return serve(fmt.Sprintf("commit-%s.json", parts[4]), "{}\n")
+		}
+	}
+	return fail()
+}

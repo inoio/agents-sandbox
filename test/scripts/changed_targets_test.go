@@ -213,6 +213,18 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"pr-review-gate-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
+			"modified request-coderabbit-review script",
+			"scripts/request-coderabbit-review.sh",
+			"# x",
+			[]string{"request-coderabbit-review-test", "shell-portability", "shellcheck"},
+		},
+		{
+			"modified request-coderabbit-review Go harness",
+			"test/scripts/request_coderabbit_review_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "request-coderabbit-review-test", "test", "validate-fmt"},
+		},
+		{
 			"modified wait-for-review script",
 			"scripts/wait-for-review.sh",
 			"# x",

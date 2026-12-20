@@ -208,6 +208,9 @@
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
+- `plans/2026-12-20-coderabbit-review-sweep-plan.md`
+  - Description: Implementation plan for `scripts/request-coderabbit-review.sh`, a cron-friendly one-trigger-per-free-hour CodeRabbit review sweep.
+  - Read If: Executing the CodeRabbit review sweep task-by-task; changing the sweep script's filters, settle window, selection order, or tests.
 
 ### `research/` - Findings on external tools and services
 
