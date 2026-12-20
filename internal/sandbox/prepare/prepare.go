@@ -848,13 +848,18 @@ func ensureVMStage(
 		WriteLiveState: func(kind vm.LiveModifyKind, pending vm.LivePending) error {
 			token, err := writeLiveState(session.key, home.fingerprints, kind, pending)
 			recordLiveWrite(&plan.followUps, kind, pending, token, err)
-			if err != nil && kind == vm.LiveModifyMounts && pending == vm.LivePendingBootSetup {
-				// The combined mount-state write failed after the VM already
-				// restarted; retry the set-only boot marker so the obligation
-				// survives a failed reconnect even without the new fingerprint.
-				if retryToken, retryErr := persistPendingBootSetup(session.key); retryErr == nil && retryToken != "" {
+			if err != nil && !liveStateWrote(err) && kind == vm.LiveModifyMounts && pending == vm.LivePendingBootSetup {
+				// The combined mount-state write failed before installing after
+				// the VM already restarted; retry the set-only boot marker so the
+				// obligation survives a failed reconnect even without the new
+				// fingerprint.
+				retryToken, retryErr := persistPendingBootSetup(session.key)
+				if liveStateWrote(retryErr) && retryToken != "" {
 					plan.followUps.BootSetup = true
 					plan.followUps.BootSetupToken = retryToken
+				}
+				if retryErr != nil {
+					ui.Warnf("persisting pending boot setup state: %v (continuing)", retryErr)
 				}
 			}
 			return err

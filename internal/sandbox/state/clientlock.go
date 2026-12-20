@@ -31,6 +31,11 @@ var clientLeaseOpened func(f *os.File, path string)
 // a sweep reclaiming the empty dir in that window; production leaves it nil.
 var clientLeaseDirReady func(dir string)
 
+// clientLeaseBeforeLock is a test seam invoked immediately before the shared
+// project-VM lock acquire, so a test can wait until acquisition is in flight
+// before probing contention. Production leaves it nil.
+var clientLeaseBeforeLock func()
+
 // mkdirClientLeaseDir and openClientLeaseFile are seams so a test can pin the
 // lease dir and file modes without depending on the process umask.
 var (
@@ -56,6 +61,9 @@ var (
 // underneath it detects that via sameFile and retries on a fresh name, so a lease
 // is never left locked on an anonymous inode no later count can see.
 func AcquireClientLease(k Key) (func(), error) {
+	if clientLeaseBeforeLock != nil {
+		clientLeaseBeforeLock()
+	}
 	releaseProjectVM, err := AcquireProjectVMLockShared(k)
 	if err != nil {
 		return nil, fmt.Errorf("coordinate client lease with project VM lock: %w", err)

@@ -734,6 +734,11 @@ func TestAcquireClientLeaseWaitsForProjectVMLock(t *testing.T) {
 		}
 	})
 
+	started := make(chan struct{})
+	origBeforeLock := clientLeaseBeforeLock
+	clientLeaseBeforeLock = func() { close(started) }
+	t.Cleanup(func() { clientLeaseBeforeLock = origBeforeLock })
+
 	type acquired struct {
 		release func()
 		err     error
@@ -743,6 +748,11 @@ func TestAcquireClientLeaseWaitsForProjectVMLock(t *testing.T) {
 		release, acquireErr := AcquireClientLease(k)
 		result <- acquired{release: release, err: acquireErr}
 	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("AcquireClientLease did not reach the project-VM lock acquire")
+	}
 
 	select {
 	case got := <-result:

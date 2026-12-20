@@ -176,7 +176,7 @@ conflict, identity mismatch, or post-modify verification mismatch follows the fa
 true (no other clients attached, or the alone-authorized mount path), failure returns to the exclusive recreate
 block, which re-checks `state.CountActiveClientsChecked` immediately before destroying the VM: zero confirmed clients
 warns `recreating the project VM` and recreates, while any client attached or an incomplete count (fail closed) warns
-and defers with fingerprints and markers unchanged and without a recreate warning. Because client lease acquisition
+and defers with no further fingerprint change and no new marker (an early set-only mount boot marker may already be set under the exemption above) and without a recreate warning. Because client lease acquisition
 takes the project-VM lock shared, no client can acquire a lease and attach between that count and the destroy. With
 `FallbackRecreate` false (an attached env change, whether daemonless or after the user chose Restart server), failure
 warns, clears the pending restart action through `OnLiveModifyDeferred`, writes no fingerprint or new marker, and defers

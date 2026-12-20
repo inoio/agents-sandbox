@@ -3,6 +3,7 @@ package prepare
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -4381,5 +4382,120 @@ func TestPrepareSandboxMountStateWriteFailurePreservesBootSetupForNextLaunch(t *
 			got.PendingBootSetup,
 			got.PendingBootSetupToken,
 		)
+	}
+}
+
+// TestPrepareSandboxMountStateWriteRetryDurabilityErrorUsesOwnedToken pins that
+// a retry marker write installed by atomic rename but reporting a durability
+// error still supplies the ownership token to this launch's setup, so boot
+// setup clears the marker instead of leaving it for another launch.
+func TestPrepareSandboxMountStateWriteRetryDurabilityErrorUsesOwnedToken(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(testutil.InitRepo(t))
+	stubPrepareSandboxImage(t)
+
+	oldSource := t.TempDir()
+	newSource := t.TempDir()
+	desired := mounts.Mounts{"/data": {Source: newSource}}
+	previous := mounts.Mounts{"/data": {Source: oldSource}}
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	opts := sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", Mounts: desired})
+	fingerprints := liveFlowFingerprints(t, opts)
+	seeded := state.HomeState{
+		HomeVolume:   "home-vol",
+		ImageDigest:  "sha256:abc123",
+		AgentVersion: "1.5.0",
+		AgentSource:  state.AgentSourceTool,
+		DockerSource: "docker.io/library/alpine:3.20",
+		EnvState:     fingerprints.Env,
+		SecretState:  fingerprints.Secret,
+		NetworkState: fingerprints.Network,
+		MountState:   state.BuildMountState(previous),
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+
+	markerWrites := 0
+	restoreWrites := state.OverrideStateWriteForTest(func(path string, data []byte) error {
+		text := string(data)
+		if strings.Contains(text, newSource) {
+			return errors.New("combined live state write failed")
+		}
+		if strings.Contains(text, "pending_boot_setup: true") {
+			markerWrites++
+			if markerWrites == 2 {
+				if err := atomicwrite.WriteFile(path, data); err != nil {
+					return err
+				}
+				return fmt.Errorf("durability sync failed: %w", atomicwrite.ErrInstalled)
+			}
+		}
+		return atomicwrite.WriteFile(path, data)
+	})
+	defer restoreWrites()
+
+	name := vm.ProjectVMName(k)
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     name,
+		ID_:       "vm-mount-retry-token",
+		Status_:   msb.SandboxStatusRunning,
+		Cfg:       &msb.SandboxConfig{},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil)},
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:   name,
+		ID_:     "vm-mount-retry-token",
+		Status_: msb.SandboxStatusRunning,
+		Mounts:  liveFlowMounts(previous),
+	}
+	daemonCalls := &[]msbtest.MockDetachedCall{}
+	wantSB := &msbtest.MockSandbox{
+		Name_:             "vm",
+		FSValue_:          msbtest.NewTestFS(nil),
+		ExecDetachedCalls: daemonCalls,
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	post := &msbtest.MockSandboxHandle{
+		Name_:     name,
+		ID_:       "vm-mount-retry-token",
+		Status_:   msb.SandboxStatusRunning,
+		Mounts:    liveFlowMounts(desired),
+		ConnectSb: wantSB,
+	}
+	mock := &msbtest.MockMsbClient{
+		ImageGetFn:   func(context.Context, string) error { return nil },
+		GetSandboxFn: getSandboxSequence(existing, existing, pre, post),
+		Volumes:      []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	}
+	msbtest.WithMsbMock(t, mock)
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(context.Background(), opts, false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if markerWrites != 2 {
+		t.Fatalf("pending boot marker writes = %d, want early marker plus retry", markerWrites)
+	}
+	warnings := joinStrings(ui.WarnCalls)
+	if !contains(warnings, "persisting live mount state") || !contains(warnings, "durability sync failed") {
+		t.Errorf("warnings = %v, want combined failure and retry durability warnings", ui.WarnCalls)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if got.PendingBootSetup || got.PendingBootSetupToken != "" {
+		t.Errorf(
+			"state has pending boot setup = %v token %q, want retry-owned marker cleared by same launch",
+			got.PendingBootSetup, got.PendingBootSetupToken,
+		)
+	}
+	if !reflect.DeepEqual(got.MountState, seeded.MountState) {
+		t.Errorf("MountState = %+v, want old %+v after failed combined write", got.MountState, seeded.MountState)
 	}
 }

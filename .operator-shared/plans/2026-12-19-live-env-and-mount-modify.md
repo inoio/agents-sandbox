@@ -285,7 +285,7 @@ lock; client lease acquisition takes the same project-VM lock shared, so once th
 acquire a lease and attach between this count and the destroy. An incomplete count fails closed. If any client is
 attached or the count is incomplete, the fallback does not destroy the VM; under that same recreate lock it warns,
 defers the change, calls `OnLiveModifyDeferred` to clear any pending restart action, connects/starts the existing VM
-as for a server-restart deferral, leaves fingerprints and markers unchanged, and lets the next launch retry.
+as for a server-restart deferral, leaves fingerprints unchanged and writes no new marker (the early set-only boot marker may already be set), and lets the next launch retry.
 
 Fallback recreate is never preceded by a fingerprint write or a new pending marker (except the set-only mount boot
 marker recorded when the VM already rebooted); if the recreate itself fails, the old fingerprints remain and the next
@@ -301,7 +301,7 @@ run detects the change again. Successful recreate records all desired fingerprin
   defers on any attached client or count error. Before a fallback recreate destroys the existing VM, the exclusive
   recreate lock holder re-reads the checked count inside the recreate block, immediately before
   `destroyProjectVMHandle`, and defers under that lock (calling `OnLiveModifyDeferred`) if the count is incomplete or
-  non-zero, leaving fingerprints and markers unchanged. Client lease acquisition takes the same project-VM lock
+  non-zero, leaving fingerprints unchanged and writing no new marker. Client lease acquisition takes the same project-VM lock
   shared, so a new lease cannot appear between either check and its mutation. The earlier live-modify lock is
   released before the recreate lock is acquired, so the re-check lives with the destroy, not the modify attempt; the
   plan-time count is authorization for the prompt only, never for the destroy.
