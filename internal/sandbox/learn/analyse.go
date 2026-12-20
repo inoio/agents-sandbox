@@ -54,6 +54,9 @@ type Analysis struct {
 	// ManagedBaselineMembers are the unit members the launcher provisioned for
 	// ManagedBaseline.
 	ManagedBaselineMembers []string
+	// ManagedBaselineHeld are the path digests the user patterns held in the
+	// provisioned config (transfer.HeldPaths).
+	ManagedBaselineHeld []string
 	// StrictTransfer selects the strict write-back of the agent's config,
 	// compared against the managed baseline recorded for Key.
 	StrictTransfer bool
@@ -85,7 +88,7 @@ func (a Analysis) Findings(logger termio.Logger) ([]analyser.Finding, error) {
 
 		StrictTransfer:  a.StrictTransfer,
 		Baseline:        a.ManagedBaseline,
-		BaselineMembers: a.ManagedBaselineMembers,
+		BaselineMembers: a.ManagedBaselineMembers, BaselineHeld: a.ManagedBaselineHeld,
 	})
 	if err != nil {
 		return nil, err
@@ -117,11 +120,14 @@ func (a Analysis) derivedFindings(ctx context.Context, logger termio.Logger) (An
 	}
 	a.ReadBack = readBackState
 	if strict {
-		baseline, members, baselineErr := readManagedBaselineSidecar(a.Key)
+		sidecar, baselineErr := readManagedBaselineSidecar(a.Key)
 		if baselineErr != nil && !errors.Is(baselineErr, ErrManagedBaselineMissing) {
 			return Analysis{}, nil, baselineErr
 		}
-		a.ManagedBaseline, a.ManagedBaselineMembers = baseline, members
+		if sidecar.Effect != nil {
+			a.ManagedBaseline = *sidecar.Effect
+		}
+		a.ManagedBaselineMembers, a.ManagedBaselineHeld = sidecar.Members, sidecar.Held
 	}
 	findings, err := a.Findings(logger)
 	return a, findings, err

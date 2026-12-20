@@ -243,6 +243,30 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"shell-portability", "shellcheck", "wait-for-checks-test"},
 		},
 		{
+			"modified request-coderabbit script",
+			"scripts/request-coderabbit.sh",
+			"# x",
+			[]string{"request-coderabbit-test", "shell-portability", "shellcheck"},
+		},
+		{
+			"modified request-coderabbit Go harness",
+			"test/scripts/request_coderabbit_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "request-coderabbit-test", "test", "validate-fmt"},
+		},
+		{
+			"modified wait-for-greptile script",
+			"scripts/wait-for-greptile.sh",
+			"# x",
+			[]string{"shell-portability", "shellcheck", "wait-for-greptile-test"},
+		},
+		{
+			"modified wait-for-greptile Go harness",
+			"test/scripts/wait_for_greptile_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "test", "validate-fmt", "wait-for-greptile-test"},
+		},
+		{
 			"modified wait-for-checks Go harness",
 			"test/scripts/wait_for_checks_test.go",
 			"# x",

@@ -40,7 +40,7 @@ read_if: 'Deciding where a release tag or a fix lands, cherry-picking a fix down
 - **Fix branches and the line's fragments.** A down-port carries the PR's `changelog.d/` fragment
   along with the fix (the fragment commit is part of the PR), and the micro's changelog assembly
   consumes it on the branch. The porter then renames the fragment to the backport PR's number — the
-  `changelog` gate requires an added fragment's slug to equal the pull-request number, which the
+  `changelog` gate requires a changed fragment's slug to equal the pull-request number, which the
   source number is not — and appends a line noting the backport. `main` keeps its own copy until its
   next release, so a fix appears in both the micro's notes and the next minor's notes.
 - **Push the branch before the tag.** `tag-guard` admits a tag only when the tagged commit is already

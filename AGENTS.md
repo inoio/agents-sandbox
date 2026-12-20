@@ -52,7 +52,9 @@ overlap or pick another issue. This keeps two people from opening competing PRs 
 Finalizing a feature, issue, or other implementation work defaults to pushing a branch and opening a PR. Ask the user
 how to finalize only when the work is exploratory, or when the finalization would be destructive or is not PR-shaped.
 A non-trivial PR needs a review at its current content before it is enqueued: `scripts/pr-review-gate.sh <n>` names what is
-missing, and `.operator-shared/guides/ai-code-review.md` covers the accepted sources and the record to post.
+missing, and `.operator-shared/guides/ai-code-review.md` covers the accepted sources and the record to post. A
+whole-branch correctness review uses `.agents/skills/correctness-review/SKILL.md`, the third axis beside the
+`code-review` skill's Standards and Spec.
 
 Landing a PR — reviewer rounds, stacked PRs, the merge queue: use `.agents/skills/handle-pr-feedback`; the
 mechanics are in `.operator-shared/guides/github-workflow.md` and the reviewer rounds in
@@ -98,9 +100,11 @@ Common development commands (run from the Go module root):
   only when the edit loop runs after it: skip it when `make check` follows closely (typically the
   finalize step), because it repeats most of the gate. Its one addition over `make check` is the
   changelog presence check
-  (`changelog-presence`, which `make check` does not run): use `make changelog-presence MODE=branch` as
-  soon as the branch holds commits, since the bare form (`MODE=local`) inspects only the uncommitted tree
-  against `HEAD` and passes with nothing uncommitted to look at.
+  (`changelog-presence`, which `make check` does not run): in branch mode it also checks the fragment slug
+  against the branch's PR (auto-detected through `gh`, or `PR=<n>`) and rejects editing a fragment already on
+  the base. Use `make changelog-presence MODE=branch` as soon as the branch holds commits, since the bare form
+  (`MODE=local`) inspects only the uncommitted tree against `HEAD` and passes with nothing uncommitted to look
+  at.
 - `go run ./cmd/agents-sandbox --dry-run` — build and run locally without producing a binary or starting interactively
   (skips launching the agent)
 - `make test`/`go test ./...` — run all tests. `make test` passes `-tags microsandbox_ffi_path`, which keeps the
@@ -116,8 +120,9 @@ Common development commands (run from the Go module root):
 - `make test-msb` — run the `msb`-tagged harness smoke tests and the real-client `msb` tests in a real microsandbox VM.
   They need KVM, a docker daemon, and network (a KVM host, or this VM with `nested-virt`). Put the
   `AGENTS_SANDBOX_MSB_*` tuning in the bare root's `.agents-sandbox/env` before creating a dev VM: the launcher bakes it
-  in at creation, so an existing VM keeps the old values until recreated. The suite matrix, cache, run lock, and tuning
-  are in `.operator-shared/specs/testing/msb/harness-smoke-tests.md`.
+  in at creation, so an existing VM keeps the old values until recreated. `TEST='^TestName$'` narrows `test-msb`,
+  `test-msb-startup`, or `test-msb-sdk` to matching tests. The suite matrix, cache, run lock, and tuning are in
+  `.operator-shared/specs/testing/msb/harness-smoke-tests.md`.
 - `make lint`/`golangci-lint run` — run the linter over the `integration`, `msb`, and `microsandbox_ffi_path`
   build-tagged files too. ALWAYS use! DON'T use `go vet`!
 - `make shellcheck` — lint every tracked shell script (`git ls-files '*.sh'`) with shellcheck

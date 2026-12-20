@@ -23,8 +23,10 @@ func writeBackOfUnit(t *testing.T, baseline string, files []UnitFile, userPatter
 	fingerprint, err := FingerprintEffect(policy, parsedEffect(t, baseline))
 	require.NoError(t, err)
 	declared := map[string][]string{"OPENROUTER_API_KEY": {"openrouter.ai"}}
+	userPatternSet := patterns(t, userPatterns...)
 	return WriteBack(WriteBackRequest{
-		Policy: policy, Baseline: fingerprint, Files: files, UserPatterns: patterns(t, userPatterns...),
+		Policy: policy, Baseline: fingerprint, Held: HeldPaths(parsedEffect(t, baseline), userPatternSet),
+		Files: files, UserPatterns: userPatternSet,
 		DeclaredEnvVars: declared, LiteralPlaceholders: literalPlaceholders(declared),
 	})
 }
@@ -186,6 +188,39 @@ func TestWriteBackRefusesARemovedUserAuthorizedPath(t *testing.T) {
 			result := writeBackOf(t, tc.baseline, tc.candidate, tc.pattern)
 
 			require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+		})
+	}
+}
+
+func TestWriteBackRefusesARemovalBelowASubtreePattern(t *testing.T) {
+	t.Parallel()
+	const baseline = `{"compaction":{"auto":true,"buffer":"1%"}}`
+
+	removed := writeBackOf(t, baseline, `{"compaction":{"auto":true}}`, "compaction.**")
+	kept := writeBackOf(t, baseline, `{"compaction":{"auto":true,"buffer":"1%"}}`, "compaction.**")
+	unpatterned := writeBackOf(t, baseline, `{"compaction":{"auto":true}}`)
+
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(removed))
+	require.Empty(t, kept.Refusals)
+	require.Empty(t, unpatterned.Refusals, "a removal no pattern covers stays a removal")
+}
+
+func TestWriteBackRefusesAChangedProviderList(t *testing.T) {
+	t.Parallel()
+	const baseline = `{"provider":{"openrouter":{},"local":{}},"enabled_providers":["openrouter"]}`
+	for name, candidate := range map[string]string{
+		"an added entry": `{"provider":{"openrouter":{},"local":{}},"enabled_providers":["openrouter","local"]}`,
+		"a removed list": `{"provider":{"openrouter":{},"local":{}}}`,
+		"a disabled list": `{"provider":{"openrouter":{},"local":{}},"enabled_providers":["openrouter"],` +
+			`"disabled_providers":["local"]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(
+				t,
+				[]TransferReason{ReasonWriteBackChanged},
+				refusalReasons(writeBackOf(t, baseline, candidate)),
+			)
 		})
 	}
 }

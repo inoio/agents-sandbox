@@ -1,4 +1,4 @@
-.PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test journeys-summary-jq-compat test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-review-test wait-for-review-test backport-audit-test open-backport-pr-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
+.PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test journeys-summary-jq-compat test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test request-coderabbit-review-test wait-for-review-test wait-for-greptile-test backport-audit-test open-backport-pr-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
 
 VERSION ?= dev
 
@@ -48,6 +48,9 @@ MSB_PARALLEL ?=
 MSB_PARALLEL_ENV = $(if $(MSB_PARALLEL),AGENTS_SANDBOX_MSB_PARALLEL=$(MSB_PARALLEL))
 MSB_STARTUP_PACKAGES := ./test/msb/startup/...
 MSB_SDK_PACKAGES := ./internal/sandbox/msb/...
+# Narrow test-msb, test-msb-startup, and test-msb-sdk to tests matching TEST
+# (a Go -run regexp, e.g. TEST='^TestName$'); unset runs the whole suite.
+TEST_RUN = $(if $(TEST),-run '$(value TEST)')
 # Every resource-bound recipe runs under this lock, which lives in the
 # checkout's git common directory: a host run and an in-sandbox run of the same
 # checkout name the same file and cannot start VMs, sweep mutants, or build
@@ -286,21 +289,21 @@ test-msb-startup: msb-reuse-root
 	AGENTS_SANDBOX_MSB_TEST_HOME=$(MSB_REUSE_ROOT)/msb \
 	AGENTS_SANDBOX_MSB_DISK_BUDGET=$(MSB_DISK_BUDGET) \
 	$(MSB_PARALLEL_ENV) \
-	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES)
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -timeout 60m -count=1 $(TEST_RUN) $(MSB_STARTUP_PACKAGES)
 
 test-msb-sdk: msb-reuse-root
 	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
 	AGENTS_SANDBOX_MSB_TEST_HOME=$(MSB_REUSE_ROOT)/msb \
 	AGENTS_SANDBOX_MSB_DISK_BUDGET=$(MSB_DISK_BUDGET) \
 	$(MSB_PARALLEL_ENV) \
-	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -timeout 60m -count=1 $(MSB_SDK_PACKAGES)
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -timeout 60m -count=1 $(TEST_RUN) $(MSB_SDK_PACKAGES)
 
 test-msb: msb-reuse-root
 	AGENTS_SANDBOX_SMOKE_ROOT=$(MSB_REUSE_ROOT)/smoke \
 	AGENTS_SANDBOX_MSB_TEST_HOME=$(MSB_REUSE_ROOT)/msb \
 	AGENTS_SANDBOX_MSB_DISK_BUDGET=$(MSB_DISK_BUDGET) \
 	$(MSB_PARALLEL_ENV) \
-	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -p 1 -timeout 60m -count=1 $(MSB_STARTUP_PACKAGES) $(MSB_SDK_PACKAGES)
+	CGO_ENABLED=1 $(RUN_LOCK_SCRIPT) go test -tags msb -p 1 -timeout 60m -count=1 $(TEST_RUN) $(MSB_STARTUP_PACKAGES) $(MSB_SDK_PACKAGES)
 
 # Like test-msb, but on a fresh, isolated microsandbox home that caches nothing
 # between runs. It forces the reuse variables unset, so an exported
@@ -582,13 +585,21 @@ pr-review-state-test:
 wait-for-review-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestWaitForReview
 
+# Test the CodeRabbit request preflight and label/comment posting.
+request-coderabbit-test:
+	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestRequestCoderabbit
+
 # Test the cron-friendly CodeRabbit review sweep.
 request-coderabbit-review-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestRequestCoderabbitReview
 
-# Test the bounded wait for a pull request's checks, including the watch retry.
+# Test the bounded wait for a pull request's checks, including retry and backoff.
 wait-for-checks-test:
 	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestWaitForChecks
+
+# Test the Greptile summary waiter and record helper.
+wait-for-greptile-test:
+	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run TestWaitForGreptile
 
 # Structural checks on the Operator brain (.operator-shared/): frontmatter,
 # relative links, catalog coverage, plan citations, Read If style, partition
@@ -699,17 +710,22 @@ check-selected:
 	@MODE="$(MODE)" BASE="$(BASE)" CHECK_HEAVY_TARGETS="$(filter $(TARGETS),$(CHECK_HEAVY_TARGETS))$(if $(filter lint-changed,$(TARGETS)), lint-changed)" JOBS=$(JOBS) $(CHECK_RUNNER) $(TARGETS) changelog-presence
 
 # Changelog presence in the fast loop: a code change with no changelog.d/
-# fragment should fail locally, not only in CI. The changed paths come from
-# scripts/changed-files.sh (the same diff the target map uses). No --pr: the
-# number is unknown locally, so this checks presence only, not the slug. An
-# unresolvable base (branch mode) is skipped, not failed, since an undecidable
-# diff must not block the inner loop. See specs/ci/ci-pipeline.md.
+# fragment should fail locally, not only in CI. The changed list comes from
+# scripts/changed-files.sh (the same diff the target map uses). Branch mode
+# keeps its statuses so a fragment already on the base cannot be silently
+# edited; the slug is checked against PR when set, or the current branch's PR
+# when gh resolves one. An unresolvable base (branch mode) is skipped, not
+# failed, since an undecidable diff must not block the inner loop. See
+# specs/ci/changelog-fragments.md.
 MODE ?= local
+PR ?= $(shell gh pr view --json number --jq .number 2>/dev/null)
 changelog-presence:
-	@changed_file="$$(mktemp)"; trap 'rm -f "$$changed_file"' EXIT; \
+	@pr="$(if $(filter branch,$(MODE)),$(PR))"; \
+	changed_file="$$(mktemp)"; trap 'rm -f "$$changed_file"' EXIT; \
 	status=0; \
-	if [ "$(MODE)" = branch ]; then \
-		./scripts/changed-files.sh $${BASE:+--base $$BASE} branch >"$$changed_file" 2>/dev/null || status=$$?; \
+	mode="$(MODE)"; \
+	if [ "$$mode" = branch ]; then \
+		./scripts/changed-files.sh --status $${BASE:+--base $$BASE} branch >"$$changed_file" 2>/dev/null || status=$$?; \
 	else \
 		./scripts/changed-files.sh local >"$$changed_file" || status=$$?; \
 	fi; \
@@ -719,7 +735,10 @@ changelog-presence:
 	if [ "$$status" -ne 0 ]; then \
 		echo "changelog-presence: scripts/changed-files.sh failed" >&2; exit 1; \
 	fi; \
-	ci/check-changelog.sh --changed "$$changed_file"
+	set -- --changed "$$changed_file"; \
+	if [ "$$mode" = branch ]; then set -- --changed-status "$$changed_file"; fi; \
+	if [ -n "$$pr" ]; then set -- "$$@" --pr "$$pr"; fi; \
+	ci/check-changelog.sh "$$@"
 
 # Test the changed-file enumerator itself (fixtures only: never touches this repo).
 changed-files-test:
@@ -733,7 +752,7 @@ changed-packages-test:
 changed-targets-test:
 	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run ChangedTargets
 
-all: fmt lint shellcheck shell-portability test docs-linkcheck docs-linkcheck-test changelog-check changelog-check-test build cleanup-branches-test changed-files-test upstream-drift-test rebase-status-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-review-test wait-for-review-test wait-for-checks-test backport-audit-test open-backport-pr-test new-changelog-fragment-test
+all: fmt lint shellcheck shell-portability test docs-linkcheck docs-linkcheck-test changelog-check changelog-check-test build cleanup-branches-test changed-files-test upstream-drift-test rebase-status-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test request-coderabbit-review-test wait-for-review-test wait-for-greptile-test wait-for-checks-test backport-audit-test open-backport-pr-test new-changelog-fragment-test
 
 clean:
 	rm -f agents-sandbox

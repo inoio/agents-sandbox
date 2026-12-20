@@ -161,12 +161,14 @@ reachable only after a review of the content was found - and likewise when the P
 prints the gate's output, whose verdict says whether the PR may be enqueued and whose `next:` line, present
 only on a fail, names what remains; 3 when the head moved (the waiting review is void), 4 when CodeRabbit has
 posted a rate-limit notice for this round, 5 when waiting cannot fix the gate (it exited 2, or reported
-`review-read-failed` on three consecutive polls), 1 on timeout, 2 on usage. A notice counts from the later of
+`review-read-failed` on three consecutive polls), 6 when CodeRabbit skipped the round with a `Too many files!`
+notice, 1 on timeout, 2 on usage. A notice counts from the later of
 the head commit's time and the newest event that asked for a round - a comment (`@coderabbitai review` or
 `@coderabbitai full review`) or an addition of the `review-ready` label - compared against the comment's
 latest update (`updated_at`, which equals `created_at` before an edit) so a summary edited in place to carry
 the notice is seen while a notice from an earlier round on the same head is not; it must carry the notice's
-own marker or heading, so a summary that quotes the wording is not one. The head's commit time is retried
+own marker or heading, so a summary that quotes the wording is not one; the `Too many files!` skip is detected
+from its own heading and checked before the rate-limit notice. The head's commit time is retried
 when its read fails. The head is read before the gate and again, with retries, before a review is reported:
 a review whose head cannot be re-read is not reported, and a push during a wait ends the wait instead of
 returning a verdict for a head the caller did not ask about. The timeout is one deadline, set before the

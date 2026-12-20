@@ -11,22 +11,28 @@
 #   rule covers files inside the held/ subdirectory too, since a held fragment is
 #   restored to the top level at a later release; held/ is the only subdirectory
 #   changelog.d/ may carry.
-# - Presence (--changed FILE): when FILE lists one changed path per line (as
-#   `git diff --name-only` emits), a changeset that touches production code must
-#   include a changelog.d/*.md fragment present in the tree (a fragment the
-#   changeset only deleted does not count). The code rule mirrors
+# - Presence (--changed FILE or --changed-status FILE): when FILE lists changed
+#   entries, a changeset that touches production code must include a
+#   changelog.d/*.md fragment present in the tree (a fragment the changeset only
+#   deleted does not count). --changed lists paths as `git diff --name-only`
+#   emits them; --changed-status lists `<status>\t<path>` as
+#   `git diff --name-status` emits them plus `??\t<path>` for untracked files,
+#   and rejects a modified existing fragment (status M or T): a change adds its own
+#   fragment instead of editing one already on the base. The code rule mirrors
 #   .github/workflows/ci.yml's `changes` job, except that a test-only changeset
 #   (`*_test.go`) needs none; keep the exempt prefix set in sync with the
 #   `changes` job. A dependency-bot pull request is exempt because the bot cannot
 #   author a fragment (CI passes its author with --author); the shape rule still
 #   applies to any fragment it adds.
 #
-# Usage: ci/check-changelog.sh [ROOT] [--changed FILE] [--pr NUMBER] [--author LOGIN]
+# Usage: ci/check-changelog.sh [ROOT] [--changed FILE | --changed-status FILE]
+#                              [--pr NUMBER] [--author LOGIN]
 #   ROOT defaults to the repository root; the test harness passes a fixture root.
-#   --pr NUMBER, with --changed, also requires each added fragment's slug to be
-#   the pull-request number (CI passes it for pull_request events).
-#   --author LOGIN, with --changed, exempts a dependency-bot pull request from
-#   the presence rule (CI passes the pull request's author).
+#   --pr NUMBER, with a changed list, also requires each added or modified
+#   fragment's slug to be the pull-request number (CI passes it for pull_request
+#   events).
+#   --author LOGIN, with a changed list, exempts a dependency-bot pull request
+#   from the presence rule (CI passes the pull request's author).
 #
 # Exit status is non-zero when any violation is found.
 
@@ -34,12 +40,19 @@ set -euo pipefail
 
 ROOT=""
 CHANGED_FILE=""
+CHANGED_STATUS=0
 PR_NUMBER=""
 PR_AUTHOR=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --changed)
       CHANGED_FILE="$2"
+      CHANGED_STATUS=0
+      shift 2
+      ;;
+    --changed-status)
+      CHANGED_FILE="$2"
+      CHANGED_STATUS=1
       shift 2
       ;;
     --pr)
@@ -109,6 +122,26 @@ check_shape() {
 
 check_shape
 
+# The changed list is path-only unless --changed-status supplied a
+# `<status>\t<path>` list; status input is normalized to paths for the rules
+# below, and an existing fragment modified from the base is rejected here.
+CHANGED_PATHS="$CHANGED_FILE"
+if [[ -n "$CHANGED_FILE" && "$CHANGED_STATUS" -eq 1 ]]; then
+  changed_paths="$(mktemp "${TMPDIR:-/tmp}/check-changelog.XXXXXX")"
+  trap 'rm -f "$changed_paths"' EXIT
+  while IFS=$'\t' read -r status path; do
+    [[ -n "$path" ]] || continue
+    printf '%s\n' "$path" >>"$changed_paths"
+    if [[ ( "$status" == "M" || "$status" == "T" ) && "$path" =~ ^changelog\.d/(held/)?([^/]+)$ ]]; then
+      base="${BASH_REMATCH[2]}"
+      [[ " $IGNORE " == *" $base "* ]] && continue
+      [[ "$base" =~ \.md$ ]] || continue
+      report "$path: modified an existing fragment; add a new fragment for this change instead"
+    fi
+  done <"$CHANGED_FILE"
+  CHANGED_PATHS="$changed_paths"
+fi
+
 # A dependency bot's pull request bumps manifests and workflow pins; it cannot
 # author the fragment the presence rule asks for. The shape rule still applies to
 # any fragment such a pull request does add.
@@ -147,20 +180,21 @@ check_presence() {
       [[ " $IGNORE " == *" $base "* ]] && continue
       [[ "$base" =~ \.md$ && -f "$CHANGELOG_DIR/$base" ]] && fragment=1
     fi
-  done <"$CHANGED_FILE"
+  done <"$CHANGED_PATHS"
   if [[ "$code" -eq 1 && "$fragment" -eq 0 ]]; then
     report "code changed but no changelog.d/<slug>.<type>.md fragment was added"
   fi
 }
 [[ -n "$CHANGED_FILE" ]] && check_presence
 
-# When the PR number is known (CI passes it for pull_request events), the slug of
-# each fragment this changeset adds must equal it. The fragment is often authored
-# before the PR exists, so its slug is a guess (the next number after the latest
-# PR or issue; both share one number space); this check is what turns that guess
-# into a gate. Only fragments present in the tree count: the release PR deletes
-# every fragment, and a deleted path (which `git diff --name-only` reports) must
-# not be compared to its number.
+# When the PR number is known (CI passes it for pull_request events, the local
+# branch-mode target auto-detects it), the slug of each fragment this changeset
+# adds or modifies must equal it. The fragment is often authored before the PR
+# exists, so its slug is a guess (the next number after the latest PR or issue;
+# both share one number space); this check is what turns that guess into a gate.
+# Only fragments present in the tree count: the release PR deletes every
+# fragment, and a deleted path (which `git diff --name-only` reports) must not be
+# compared to its number.
 check_pr_slug() {
   local line base slug
   [[ -n "$PR_NUMBER" ]] || return 0
@@ -174,7 +208,7 @@ check_pr_slug() {
       [[ "$slug" == "$PR_NUMBER" ]] \
         || report "changelog.d/$base: slug '$slug' is not the pull-request number '$PR_NUMBER'"
     fi
-  done <"$CHANGED_FILE"
+  done <"$CHANGED_PATHS"
 }
 [[ -n "$CHANGED_FILE" ]] && check_pr_slug
 

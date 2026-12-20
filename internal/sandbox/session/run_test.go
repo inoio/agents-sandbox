@@ -660,10 +660,11 @@ func TestRecordManagedBaselineOnlyUnderTheStrictTransferWithAPolicy(t *testing.T
 		"agent without a policy": {agent: "claude", strict: true, want: false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
 			fakeLearn := &fakeLearnRun{}
 			ui := &termiotest.Mock{}
 
-			recordManagedBaseline(fakeLearn, state.Key{Slug: "s", Agent: tc.agent}, &fakePrepared{},
+			recordManagedBaseline(fakeLearn, state.Key{Slug: "s", Agent: tc.agent}, "s", &fakePrepared{},
 				tc.strict, ui)
 
 			if recorded := fakeLearn.recordedBaseline; recorded != tc.want {
@@ -677,10 +678,11 @@ func TestRecordManagedBaselineOnlyUnderTheStrictTransferWithAPolicy(t *testing.T
 }
 
 func TestRecordManagedBaselineWarnsWhenRecordingFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
 	fakeLearn := &fakeLearnRun{managedBaselineErr: errors.New("disk full")}
 	ui := &termiotest.Mock{}
 
-	recordManagedBaseline(fakeLearn, state.Key{Slug: "s", Agent: "opencode2"}, &fakePrepared{}, true, ui)
+	recordManagedBaseline(fakeLearn, state.Key{Slug: "s", Agent: "opencode2"}, "s", &fakePrepared{}, true, ui)
 
 	if !warnContains(ui, "recording the managed config baseline failed: disk full") {
 		t.Errorf("warnings = %v, want the recording failure", ui.WarnCalls)

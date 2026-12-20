@@ -86,10 +86,20 @@ func fakeGhHandler(args []string) (string, string, int) {
 	if handled, stdout, stderr, status := coderabbitAllowanceFakeGh(args); handled {
 		return stdout, stderr, status
 	}
+	// request-coderabbit's fake gh serves the PR metadata read and the label or
+	// comment post; it activates only when its own tests set REQUEST_CODERABBIT_FAKE_GH.
+	if handled, stdout, stderr, status := requestCoderabbitFakeGh(args); handled {
+		return stdout, stderr, status
+	}
 	// request-coderabbit-review's fake gh serves the open PR list, per-PR reads,
 	// and accepts the two writes; it activates only when its own tests set
 	// REQUEST_CODERABBIT_REVIEW_FAKE_GH.
 	if handled, stdout, stderr, status := requestCoderabbitReviewFakeGh(args); handled {
+		return stdout, stderr, status
+	}
+	// wait-for-greptile's fake gh serves the issue-comment read; it activates only
+	// when its own tests set WAIT_FOR_GREPTILE_FAKE_GH.
+	if handled, stdout, stderr, status := waitForGreptileFakeGh(args); handled {
 		return stdout, stderr, status
 	}
 	// The audit derives a PR's commits from the local clone, never the API: fail
