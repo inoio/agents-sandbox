@@ -152,7 +152,6 @@ func applyLiveEnvModify(
 	name string,
 	fresh msb.SandboxHandle,
 ) (liveModifyResult, error) {
-	originalStatus := fresh.Status()
 	liveEnv, err := fresh.ConfigEnv()
 	if err != nil {
 		return liveFailure(ctx, creation, name, fmt.Errorf("read live env: %w", err))
@@ -183,11 +182,11 @@ func applyLiveEnvModify(
 	if err != nil {
 		return liveModifyResult{}, err
 	}
-	// A running daemon VM owes a restart even when the live delta was empty,
-	// and a booted VM runs its boot pipeline; otherwise a daemonless env change
-	// has no follow-up and commits the verified fingerprint now.
-	activeDaemonRestart := creation.HasDaemon && msb.IsSandboxActive(originalStatus)
-	if !boot.Booted() && !activeDaemonRestart {
+	// A daemon VM owes a follow-up daemon restart or boot-scoped setup even when
+	// the live delta was empty or the captured status was unclassified; only a
+	// daemonless env change on an already-connected VM has no follow-up and
+	// commits the verified fingerprint now.
+	if !boot.Booted() && !creation.HasDaemon {
 		completeLiveModify(creation, LiveModifyEnv, token)
 	}
 	return liveModifyResult{outcome: liveModifyApplied, sb: sb, boot: boot}, nil

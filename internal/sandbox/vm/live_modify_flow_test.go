@@ -218,6 +218,26 @@ func TestEnsureProjectVMLiveEnvModifiesStartingVMWritesPendingEnvRecord(t *testi
 	assertSingleLiveModify(t, f.recorder, LiveModifyEnv, false)
 }
 
+// TestEnsureProjectVMLiveEnvUnknownStatusConnectedDefersCompletion pins that a
+// daemon env change whose captured status is unclassified still leaves the
+// pending record for setup's daemon restart when connect-or-start reports an
+// already-running VM.
+func TestEnsureProjectVMLiveEnvUnknownStatusConnectedDefersCompletion(t *testing.T) {
+	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatus("unclassified"), true)
+	f.post.ConnectOrStartFn = func(context.Context) (msb.Sandbox, bool, error) {
+		return f.wantSandbox, false, nil
+	}
+
+	sb, boot, err := EnsureProjectVM(context.Background(), f.creation)
+	if err != nil {
+		t.Fatalf("EnsureProjectVM: %v", err)
+	}
+	if sb != f.wantSandbox || boot != VMBootConnected {
+		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
+	}
+	assertSingleLiveModify(t, f.recorder, LiveModifyEnv, false)
+}
+
 func TestEnsureProjectVMLiveEnvModifiesStoppedVM(t *testing.T) {
 	f := newLiveFlowFixture(t, LiveModifyEnv, msb.SandboxStatusStopped, true)
 	f.connect(f.post)
