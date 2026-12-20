@@ -38,6 +38,15 @@ func (r *SetupReservation) Context(ctx context.Context) context.Context {
 
 func (r *SetupReservation) Release() { r.release() }
 
+// VerifySetupReservation keeps the provisioned checkout and the setup's owner
+// lock on the same key. Ordinary runs have no setup reservation to check.
+func VerifySetupReservation(ctx context.Context, k state.Key) error {
+	if reserved, ok := ctx.Value(setupOwnerKey{}).(*SetupReservation); ok && reserved.key != k {
+		return errors.New("the setup reservation does not match the prepared session")
+	}
+	return nil
+}
+
 // CheckSetupReview reports a pending review against the current home. Setup
 // checks first for a prompt-free refusal, then again with ownership reserved.
 func CheckSetupReview(k state.Key) error {

@@ -393,6 +393,13 @@ func reserveRunSetup(
 ) (*learn.SetupReservation, error) {
 	var reservation *learn.SetupReservation
 	reserve := func() error {
+		identity, err := resolveIdentity(".")
+		if err != nil {
+			return err
+		}
+		if identity.CheckoutSlug != key.Slug || effectiveConfigSlug(identity) != opts.ConfigSlug {
+			return errors.New("the project identity changed while setup was open; run setup again")
+		}
 		var claimErr error
 		reservation, claimErr = learn.ReserveSetup(key)
 		return claimErr

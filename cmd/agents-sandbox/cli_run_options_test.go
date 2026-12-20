@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
+	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/runoptions"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
@@ -615,6 +616,49 @@ func TestRunSetupLeavesPendingLearningForReview(t *testing.T) {
 	saved, err := state.ReadState(key)
 	if err != nil || saved.Learn == nil || saved.Learn.HomeVolume != "pending-home" {
 		t.Fatalf("setup must keep the pending session: %+v, %v", saved, err)
+	}
+}
+
+func TestRunSetupRefusesAnIdentityChangeDuringTheMenu(t *testing.T) {
+	for _, change := range []string{"checkout", "config scope", "unreadable"} {
+		t.Run(change, func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--setup")
+			ui.IsInteractiveResult = true
+			identity := mustIdentity(t, ".")
+			original := resolveIdentity
+			t.Cleanup(func() { resolveIdentity = original })
+			identityErr := errors.New("identity cannot be read")
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				resolveIdentity = func(string) (git.Identity, error) {
+					switch change {
+					case "checkout":
+						identity.CheckoutSlug = "another-checkout"
+					case "config scope":
+						identity.RepoSlug = "another-repository"
+					case "unreadable":
+						return git.Identity{}, identityErr
+					}
+					return identity, nil
+				}
+				return string(firstrun.ChoiceLearnByUsing), nil
+			}
+			run := sessionRun
+			sessionRun = func(context.Context, options.RunOptions, options.Mode, termio.UI) error {
+				t.Fatal("setup must not provision after the identity changes")
+				return nil
+			}
+			t.Cleanup(func() { sessionRun = run })
+			err := root.Execute()
+			if change == "unreadable" {
+				if !errors.Is(err, identityErr) {
+					t.Fatalf("setup should report the identity error: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "project identity changed") {
+				t.Fatalf("setup should refuse the changed identity: %v", err)
+			}
+		})
 	}
 }
 

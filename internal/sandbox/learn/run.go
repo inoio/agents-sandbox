@@ -232,9 +232,9 @@ func (r *Run) Close() {
 // A setup run uses the caller's reservation, which remains held until the
 // caller releases it.
 func (r *Run) CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error) {
-	if reserved, ok := ctx.Value(setupOwnerKey{}).(*SetupReservation); ok {
-		if reserved.key != k {
-			return "", errors.New("the setup reservation does not match the prepared session")
+	if _, ok := ctx.Value(setupOwnerKey{}).(*SetupReservation); ok {
+		if err := VerifySetupReservation(ctx, k); err != nil {
+			return "", err
 		}
 		// Preparing the VM may have changed which home volume is current.
 		if err := CheckSetupReview(k); err != nil {
