@@ -477,8 +477,8 @@ func printHostResumeCommand(a agent.Resolved, relaunchFlags []string, ui termio.
 	ui.Infof("To continue the latest session in the sandbox, run: %s", strings.Join(command, " "))
 }
 
-// beginLearn opens the observation channel, or a passive learn session when it
-// is unavailable.
+// captureRunBaseline records the starting state before attach. Setup requires
+// a baseline; a regular learning run can attach after warning about a failure.
 func captureRunBaseline(
 	ctx context.Context, learning learnSession, ses preparedSandbox, opts options.RunOptions, ui termio.UI,
 ) (string, error) {
@@ -487,10 +487,10 @@ func captureRunBaseline(
 	}
 	key := ses.Key()
 	home, err := learning.CaptureBaseline(ctx, key, key.Agent)
-	if err != nil && opts.Setup {
-		return "", err
-	}
 	if err != nil {
+		if opts.Setup {
+			return "", err
+		}
 		ui.Warnf("learn mode: capturing the session baseline failed: %v", err)
 		return "", nil
 	}
@@ -499,6 +499,8 @@ func captureRunBaseline(
 	return home, nil
 }
 
+// beginLearn opens the observation channel, or a passive learn session when it
+// is unavailable.
 func beginLearn(base network.Policy, ui termio.Logger) learnSession {
 	learnRun, err := learnBegin(base)
 	if err != nil {
