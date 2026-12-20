@@ -343,6 +343,97 @@ func repositoryRoot(tb testing.TB) string {
 	}
 }
 
+// runMakeTarget runs the repository Makefile target inside dir with extraEnv
+// overlaid and MAKEFLAGS cleared so a parent make cannot leak a jobserver into
+// the target.
+func runMakeTarget(t *testing.T, dir string, extraEnv map[string]string, args ...string) ScriptResult {
+	t.Helper()
+	environ := overlayEnvironment(
+		os.Environ(),
+		extraEnv,
+	) //testenv:allow make needs the caller's PATH and toolchain selection
+	filtered := make([]string, 0, len(environ)+1)
+	for _, entry := range environ {
+		if !strings.HasPrefix(entry, "MAKEFLAGS=") {
+			filtered = append(filtered, entry)
+		}
+	}
+	filtered = append(filtered, "MAKEFLAGS=")
+
+	commandArgs := append([]string{
+		"-s", "-C", dir, "-f", filepath.Join(repositoryRoot(t), "Makefile"),
+	}, args...)
+	command := exec.Command("make", commandArgs...)
+	command.Env = filtered
+	var stdout, stderr strings.Builder
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	err := command.Run()
+	result := ScriptResult{Stdout: stdout.String(), Stderr: stderr.String()}
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		result.Status = exitErr.ExitCode()
+		return result
+	}
+	if err != nil {
+		t.Fatalf("run make: %v", err)
+	}
+	return result
+}
+
+// assertMakeTargetPassesBaseAsData runs target with a shell-metacharacter BASE
+// and verifies the Makefile passes the branch name as a literal argument
+// without executing the metacharacters.
+func assertMakeTargetPassesBaseAsData(t *testing.T, target string) {
+	t.Helper()
+	dir := t.TempDir()
+	record := filepath.Join(dir, "args")
+	scriptPath := filepath.Join(dir, "scripts", target+".sh")
+	if err := os.MkdirAll(filepath.Dir(scriptPath), 0o750); err != nil {
+		t.Fatalf("create scripts dir: %v", err)
+	}
+	stub := "#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$*\" >> \"$MAKE_ARGS_RECORD\"\n"
+	if err := os.WriteFile(scriptPath, []byte(stub), 0o755); err != nil {
+		t.Fatalf("write script stub: %v", err)
+	}
+	binDir := t.TempDir()
+	fakeGo := "#!/usr/bin/env bash\n" +
+		"set -euo pipefail\n" +
+		"if [[ \"${1:-}\" == \"env\" ]]; then\n" +
+		"  if [[ \"${2:-}\" == \"GOARCH\" ]]; then printf 'amd64\\n'; else printf 'linux\\n'; fi\n" +
+		"elif [[ \"${1:-}\" == \"tool\" ]]; then\n" +
+		"  printf 'total: (statements) 100.0%%\\n'\n" +
+		"fi\n" +
+		"exit 0\n"
+	if err := os.WriteFile(filepath.Join(binDir, "go"), []byte(fakeGo), 0o755); err != nil {
+		t.Fatalf("write fake go: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".go-version"), []byte("1.27\n"), 0o600); err != nil {
+		t.Fatalf("write .go-version: %v", err)
+	}
+
+	marker := filepath.Join(t.TempDir(), "injected")
+	branch := "main;touch>" + marker
+	if _, err := porcelainGit(t, dir, "check-ref-format", "--branch", branch); err != nil {
+		t.Fatalf("test branch %q is not a valid git branch name: %v", branch, err)
+	}
+	env := map[string]string{
+		"PATH":             binDir + string(os.PathListSeparator) + envOption("PATH"),
+		"MAKE_ARGS_RECORD": record,
+	}
+	result := runMakeTarget(t, dir, env, "BASE="+branch, target)
+
+	assertStatus(t, result, 0)
+	recorded := strings.TrimSpace(readText(t, record))
+	if target == "coverage-patch" {
+		assertContains(t, "recorded args", recorded, "--base "+branch)
+	} else if recorded != branch {
+		t.Errorf("recorded args = %q, want %q", recorded, branch)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("base metacharacters were executed: stat marker err = %v", err)
+	}
+}
+
 // openHarness drives a script with a fake gh on PATH and a per-case argv log.
 type openHarness struct {
 	t        *testing.T

@@ -10,10 +10,11 @@
 # worktree is always removed.
 #
 # An unprefixed BASE branch name is resolved as origin/<BASE> when an origin
-# remote exists, and origin/<branch> is fetched first; explicit refs such as
-# origin/<branch>, upstream/<branch>, or refs/... are used as given. Set
-# CHECK_BASE_MERGE_SKIP_FETCH=1 to compare against local refs. Override the
-# compile command with CHECK_BASE_MERGE_COMPILE_CMD (default: make compile-all).
+# remote exists. Any BASE under origin/ (normalized or explicit) is fetched
+# first; explicit refs such as upstream/<branch> or refs/... are used as given
+# without fetching their remote. Set CHECK_BASE_MERGE_SKIP_FETCH=1 to compare
+# against local refs. Override the compile command with
+# CHECK_BASE_MERGE_COMPILE_CMD (default: make compile-all).
 #
 # Usage:
 #   check-base-merge.sh [options] [BASE]
@@ -29,6 +30,8 @@
 # merge conflict, compile failure, or git/read error, 2 on a usage error.
 
 set -euo pipefail
+
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
 
 base="origin/main"
 
@@ -56,6 +59,27 @@ if ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
   exit 1
 fi
 
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/check-base-merge.XXXXXX")" || {
+  printf 'check-base-merge: could not create a temporary directory\n' >&2
+  exit 1
+}
+worktree="$scratch/tree"
+worktree_created=false
+hooks_dir="$scratch/hooks"
+
+# shellcheck disable=SC2329 # invoked by the EXIT trap
+cleanup() {
+  if [[ "$worktree_created" == true ]]; then
+    git -C "$repo" worktree remove --force "$worktree" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+mkdir -p "$hooks_dir"
+
 normalize_origin=false
 if [[ "$base" != refs/* ]] && git -C "$repo" remote get-url origin >/dev/null 2>&1; then
   normalize_origin=true
@@ -71,7 +95,8 @@ fi
 
 if [[ "${CHECK_BASE_MERGE_SKIP_FETCH:-0}" != 1 && "$base" == origin/* ]]; then
   remote_branch="${base#origin/}"
-  if ! git -C "$repo" fetch --quiet origin "+${remote_branch}:refs/remotes/origin/${remote_branch}"; then
+  if ! git -C "$repo" -c "core.hooksPath=$hooks_dir" \
+    fetch --quiet origin "+${remote_branch}:refs/remotes/origin/${remote_branch}"; then
     printf 'check-base-merge: git fetch origin %s failed (set CHECK_BASE_MERGE_SKIP_FETCH=1 to use local refs)\n' "$remote_branch" >&2
     exit 1
   fi
@@ -96,27 +121,6 @@ if [[ "$merge_base" == "$base_tip" ]]; then
   exit 0
 fi
 
-scratch="$(mktemp -d "${TMPDIR:-/tmp}/check-base-merge.XXXXXX")" || {
-  printf 'check-base-merge: could not create a temporary directory\n' >&2
-  exit 1
-}
-worktree="$scratch/tree"
-worktree_created=false
-
-# shellcheck disable=SC2329 # invoked by the EXIT trap
-cleanup() {
-  if [[ "$worktree_created" == true ]]; then
-    git -C "$repo" worktree remove --force "$worktree" >/dev/null 2>&1 || true
-  fi
-  rm -rf "$scratch"
-  git -C "$repo" worktree prune >/dev/null 2>&1 || true
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
-hooks_dir="$scratch/hooks"
-mkdir -p "$hooks_dir"
 if ! git -C "$repo" -c "core.hooksPath=$hooks_dir" \
   worktree add --quiet --detach "$worktree" "$head_tip"; then
   printf 'check-base-merge: could not create a temporary worktree at HEAD\n' >&2
@@ -131,7 +135,7 @@ merge_output="$(git -C "$worktree" \
   -c user.email="check-base-merge@localhost" \
   -c commit.gpgsign=false \
   -c "core.hooksPath=$hooks_dir" \
-  merge --quiet --no-edit --no-gpg-sign --no-verify "$base_tip" 2>&1)" || merge_status=$?
+  merge --quiet --ff --no-edit --no-gpg-sign --no-verify "$base_tip" 2>&1)" || merge_status=$?
 if [[ "$merge_status" -ne 0 ]]; then
   unmerged=""
   unmerged="$(git -C "$worktree" ls-files -u 2>/dev/null)" || unmerged=""

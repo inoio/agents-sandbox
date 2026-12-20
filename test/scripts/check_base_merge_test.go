@@ -56,6 +56,48 @@ func TestCheckBaseMerge(t *testing.T) {
 		assertCleanup(t, repo.Dir(), scratch)
 	})
 
+	t.Run("clean merge succeeds when merge.ff is only", func(t *testing.T) {
+		t.Parallel()
+		repo := seedBaseMergeRepo(t)
+		gitConfig(t, repo.Dir(), "merge.ff", "only")
+
+		env, scratch, _ := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t, "exit 0\n")
+
+		result := runCheckBaseMerge(t, repo.Dir(), env, "main")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "passed")
+		assertCleanup(t, repo.Dir(), scratch)
+	})
+
+	t.Run("clears inherited git location variables", func(t *testing.T) {
+		t.Parallel()
+		repo := seedBaseMergeRepo(t)
+		decoy := New(t)
+
+		env, scratch, marker := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t,
+			"cat main.txt > \"$COMPILE_RECORD\"\nexit 0\n")
+		env["GIT_DIR"] = filepath.Join(decoy.Dir(), ".git")
+		env["GIT_WORK_TREE"] = decoy.Dir()
+		env["GIT_COMMON_DIR"] = filepath.Join(decoy.Dir(), ".git")
+		env["GIT_INDEX_FILE"] = filepath.Join(decoy.Dir(), ".git", "index")
+
+		result := runCheckBaseMerge(t, repo.Dir(), env, "main")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "passed")
+		recorded, err := os.ReadFile(marker)
+		if err != nil {
+			t.Fatalf("read compile marker: %v", err)
+		}
+		if string(recorded) != "main\n" {
+			t.Errorf("compile ran on tree content %q, want merged main.txt %q", recorded, "main\n")
+		}
+		assertCleanup(t, repo.Dir(), scratch)
+	})
+
 	t.Run("ignores rejecting merge hooks in the temporary worktree", func(t *testing.T) {
 		t.Parallel()
 		repo := seedBaseMergeRepo(t)
@@ -120,6 +162,50 @@ func TestCheckBaseMerge(t *testing.T) {
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "merged base origin/main")
 		assertContains(t, "stdout", result.Stdout, "passed")
+		assertCleanup(t, repo.Dir(), scratch)
+	})
+
+	t.Run("fetch ignores a rejecting reference-transaction hook", func(t *testing.T) {
+		t.Parallel()
+		repo := New(t)
+		repo.Write("shared.txt", "base\n")
+		base := repo.Commit("base")
+		repo.AddBareOrigin()
+		repo.Push(t)
+		repo.SetBranch("feature", base)
+		repo.Checkout("feature")
+		repo.Write("feature.txt", "feature\n")
+		repo.Commit("feature change")
+		repo.Checkout("main")
+		repo.Write("main.txt", "main\n")
+		repo.Commit("main change")
+		repo.Push(t)
+		repo.Checkout("feature")
+		repo.SetRemoteRef("origin", "main", base)
+
+		hookMarker := filepath.Join(t.TempDir(), "hook-ran")
+		hook := filepath.Join(repo.Dir(), ".git", "hooks", "reference-transaction")
+		if err := os.MkdirAll(filepath.Dir(hook), 0o750); err != nil {
+			t.Fatalf("create hooks dir: %v", err)
+		}
+		if err := os.WriteFile(
+			hook,
+			[]byte("#!/bin/sh\nprintf ran > "+shellQuote(hookMarker)+"\nexit 1\n"),
+			0o755,
+		); err != nil {
+			t.Fatalf("write reference-transaction hook: %v", err)
+		}
+
+		env, scratch, _ := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t, "exit 0\n")
+
+		result := runCheckBaseMerge(t, repo.Dir(), env, "origin/main")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "merged base origin/main")
+		if _, err := os.Stat(hookMarker); !os.IsNotExist(err) {
+			t.Errorf("reference-transaction hook ran during fetch: stat err = %v", err)
+		}
 		assertCleanup(t, repo.Dir(), scratch)
 	})
 
@@ -198,6 +284,42 @@ func TestCheckBaseMerge(t *testing.T) {
 			t.Errorf("compile command ran despite a conflict: stat marker err = %v", err)
 		}
 		assertCleanup(t, repo.Dir(), scratch)
+	})
+
+	t.Run("cleanup leaves an unrelated absent worktree registered", func(t *testing.T) {
+		t.Parallel()
+		repo := seedBaseMergeRepo(t)
+		absent := filepath.Join(t.TempDir(), "absent-worktree")
+		gitWorktreeAddDetached(t, repo.Dir(), absent, "main")
+		if err := os.RemoveAll(absent); err != nil {
+			t.Fatalf("remove absent worktree dir: %v", err)
+		}
+
+		env, scratch, _ := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t, "exit 0\n")
+
+		result := runCheckBaseMerge(t, repo.Dir(), env, "main")
+
+		assertStatus(t, result, 0)
+		listed := gitRun(t, repo.Dir(), "worktree", "list", "--porcelain")
+		if !strings.Contains(listed, "worktree "+absent) {
+			t.Errorf("unrelated absent worktree registration was pruned:\n%s", listed)
+		}
+		if strings.Contains(listed, scratch+string(os.PathSeparator)) {
+			t.Errorf("temporary worktree under %s was not removed:\n%s", scratch, listed)
+		}
+		entries, err := os.ReadDir(scratch)
+		if err != nil {
+			t.Fatalf("read scratch dir: %v", err)
+		}
+		if len(entries) != 0 {
+			t.Errorf("scratch dir not cleaned up: %d entries", len(entries))
+		}
+	})
+
+	t.Run("makefile target passes a metacharacter base as data", func(t *testing.T) {
+		t.Parallel()
+		assertMakeTargetPassesBaseAsData(t, "check-base-merge")
 	})
 
 	t.Run("usage and git errors", func(t *testing.T) {

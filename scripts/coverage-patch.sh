@@ -12,9 +12,10 @@
 # clean, 2 on a usage or input error.
 #
 # An unprefixed --base branch name is resolved as origin/<BASE> when an origin
-# remote exists, and origin/<branch> is fetched first; explicit refs such as
-# origin/<branch>, upstream/<branch>, or refs/... are used as given. Set
-# COVERAGE_PATCH_SKIP_FETCH=1 to compare against local refs.
+# remote exists. Any BASE under origin/ (normalized or explicit) is fetched
+# first; explicit refs such as upstream/<branch> or refs/... are used as given
+# without fetching their remote. Set COVERAGE_PATCH_SKIP_FETCH=1 to compare
+# against local refs.
 #
 # Run it after bringing the branch up to date with BASE so the local diff
 # matches the tree Codecov evaluates. `make coverage-patch` writes coverage.out
@@ -82,7 +83,18 @@ if ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
   printf 'coverage-patch: not a git repository: %s\n' "$repo" >&2
   exit 2
 fi
-if [[ -n "$(git -C "$repo" status --porcelain -- '*.go' '.codecov.yml' 'go.mod')" ]]; then
+if ! repo_root="$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)"; then
+  printf 'coverage-patch: not a worktree: %s\n' "$repo" >&2
+  exit 2
+fi
+repo="$repo_root"
+status_error=0
+status_output="$(git -C "$repo" status --porcelain --untracked-files=all -- '*.go' '.codecov.yml' 'go.mod')" || status_error=$?
+if [[ "$status_error" -ne 0 ]]; then
+  printf 'coverage-patch: git status failed\n' >&2
+  exit 2
+fi
+if [[ -n "$status_output" ]]; then
   printf 'coverage-patch: uncommitted changes to Go files, .codecov.yml, or go.mod; commit them before checking patch coverage\n' >&2
   exit 2
 fi
@@ -99,6 +111,12 @@ if [[ ! -r "$profile" ]]; then
   exit 2
 fi
 
+work_dir="$(mktemp -d "${TMPDIR:-/tmp}/coverage-patch.XXXXXX")"
+trap 'rm -rf "$work_dir"' EXIT
+hooks_dir="$work_dir/hooks"
+mkdir -p "$hooks_dir"
+diff_file="$work_dir/diff"
+
 normalize_origin=false
 if [[ "$base" != refs/* ]] && git -C "$repo" remote get-url origin >/dev/null 2>&1; then
   normalize_origin=true
@@ -114,17 +132,14 @@ fi
 
 if [[ "${COVERAGE_PATCH_SKIP_FETCH:-0}" != 1 && "$base" == origin/* ]]; then
   remote_branch="${base#origin/}"
-  if ! git -C "$repo" fetch --quiet origin "+${remote_branch}:refs/remotes/origin/${remote_branch}"; then
+  if ! git -C "$repo" -c "core.hooksPath=$hooks_dir" \
+    fetch --quiet origin "+${remote_branch}:refs/remotes/origin/${remote_branch}"; then
     printf 'coverage-patch: git fetch origin %s failed (set COVERAGE_PATCH_SKIP_FETCH=1 to use local refs)\n' "$remote_branch" >&2
     exit 2
   fi
 fi
 
-work_dir="$(mktemp -d "${TMPDIR:-/tmp}/coverage-patch.XXXXXX")"
-trap 'rm -rf "$work_dir"' EXIT
-diff_file="$work_dir/diff"
-
-if ! git -C "$repo" diff --unified=0 --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ "$base...HEAD" >"$diff_file"; then
+if ! git -C "$repo" diff --unified=0 --no-ext-diff --no-color --no-textconv --src-prefix=a/ --dst-prefix=b/ "$base...HEAD" >"$diff_file"; then
   printf 'coverage-patch: git diff %s...HEAD failed\n' "$base" >&2
   exit 2
 fi

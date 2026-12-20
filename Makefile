@@ -453,11 +453,17 @@ coverage:
 # date with BASE first so the local diff matches Codecov's merged tree, and
 # commit changes to Go files, .codecov.yml, and go.mod so the profile, config,
 # and BASE...HEAD diff describe the same tree.
+#
+# BASE can be any valid Git branch name, including shell metacharacters. Pass
+# it through the environment and quote the shell expansion so it stays data
+# instead of becoming part of the recipe shell text.
+export BASE
+
 coverage-patch:
 	@./scripts/coverage-patch.sh --check-clean
 	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -1
-	./scripts/coverage-patch.sh --profile coverage.out --base $(if $(BASE),$(BASE),origin/main)
+	./scripts/coverage-patch.sh --profile coverage.out --base "$${BASE:-origin/main}"
 
 # Test the patch-coverage helper and its script wrapper (fixtures only).
 coverage-patch-test:
@@ -467,7 +473,7 @@ coverage-patch-test:
 # Verify HEAD merges with BASE (default: origin/main) and the merged tree
 # compiles; catch semantic breaks that merge cleanly.
 check-base-merge:
-	./scripts/check-base-merge.sh $(if $(BASE),$(BASE),origin/main)
+	./scripts/check-base-merge.sh "$${BASE:-origin/main}"
 
 # Test the base-merge preflight itself (fixtures only: never touches this repo).
 check-base-merge-test:

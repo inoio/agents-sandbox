@@ -1,6 +1,7 @@
 package scripts
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -126,6 +127,109 @@ func TestCoveragePatchScript(t *testing.T) {
 		})
 	}
 
+	t.Run("check-clean inspects the whole repository from a subdirectory", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		subdir := filepath.Join(repo.Dir(), "cmd", "app")
+		if err := os.MkdirAll(subdir, 0o750); err != nil {
+			t.Fatalf("create subdirectory: %v", err)
+		}
+		repo.Write("internal/foo/foo.go", "package foo\n\nfunc Base() {}\n\nfunc Dirty() {}\n")
+
+		fromSubdir := RunScript(
+			t,
+			subdir,
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--check-clean",
+		)
+		assertStatus(t, fromSubdir, 2)
+		assertContains(t, "stderr", fromSubdir.Stderr, "uncommitted changes to Go files")
+
+		viaRepoFlag := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--repo",
+			subdir,
+			"--check-clean",
+		)
+		assertStatus(t, viaRepoFlag, 2)
+		assertContains(t, "stderr", viaRepoFlag.Stderr, "uncommitted changes to Go files")
+	})
+
+	t.Run("check-clean detects untracked Go files when showUntrackedFiles is off", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		gitConfig(t, repo.Dir(), "status.showUntrackedFiles", "no")
+		repo.Write("internal/foo/untracked.go", "package foo\n")
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--check-clean",
+		)
+
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "uncommitted changes to Go files")
+	})
+
+	t.Run("git status failure exits two with empty stdout", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		writeFixtureFile(t, filepath.Join(repo.Dir(), ".git", "index"), "corrupt index\n")
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--check-clean",
+		)
+
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "git status failed")
+	})
+
+	t.Run("textconv filter cannot hide a changed line", func(t *testing.T) {
+		t.Parallel()
+		repo := New(t)
+		repo.Write("go.mod", "module example.com/fixture\n\ngo 1.27\n")
+		repo.Write(".codecov.yml", "ignore:\n  - \"test/**\"\n")
+		repo.Write(".gitattributes", "internal/foo/foo.go diff=hide\n")
+		repo.Write("internal/foo/foo.go", "package foo\n\nfunc Base() int { return 1 }\n")
+		base := repo.Commit("base")
+		repo.SetBranch("feature", base)
+		repo.Checkout("feature")
+		repo.Write("internal/foo/foo.go", "package foo\n\nfunc Base() int { return 2 }\n")
+		repo.Commit("feature")
+		writeFixtureFile(t, filepath.Join(repo.Dir(), "coverage.out"),
+			"mode: set\n"+
+				"example.com/fixture/internal/foo/foo.go:3.1,3.20 1 0\n")
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			map[string]string{
+				"GIT_CONFIG_COUNT":   "1",
+				"GIT_CONFIG_KEY_0":   "diff.hide.textconv",
+				"GIT_CONFIG_VALUE_0": "tr -d 0-9",
+			},
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"main",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "internal/foo/foo.go:3:")
+		assertContains(t, "stdout", result.Stdout, "0/1 coverable added lines covered (0.00%); 1 uncovered")
+	})
+
 	t.Run("unprefixed base normalizes under origin and fetches", func(t *testing.T) {
 		t.Parallel()
 		repo := seedCoveragePatchStaleOriginRepo(t, "release/0.8")
@@ -232,6 +336,41 @@ func TestCoveragePatchScript(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "no coverable added lines")
 	})
 
+	t.Run("fetch ignores a rejecting reference-transaction hook", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchStaleOriginRepo(t, "main")
+		writeUncoveredPatchProfile(t, repo.Dir())
+		hookMarker := filepath.Join(t.TempDir(), "hook-ran")
+		hook := filepath.Join(repo.Dir(), ".git", "hooks", "reference-transaction")
+		if err := os.MkdirAll(filepath.Dir(hook), 0o750); err != nil {
+			t.Fatalf("create hooks dir: %v", err)
+		}
+		if err := os.WriteFile(
+			hook,
+			[]byte("#!/bin/sh\nprintf ran > "+shellQuote(hookMarker)+"\nexit 1\n"),
+			0o755,
+		); err != nil {
+			t.Fatalf("write reference-transaction hook: %v", err)
+		}
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"main",
+		)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "no coverable added lines")
+		if _, err := os.Stat(hookMarker); !os.IsNotExist(err) {
+			t.Errorf("reference-transaction hook ran during fetch: stat err = %v", err)
+		}
+	})
+
 	t.Run("fetch failure exits two with the branch named", func(t *testing.T) {
 		t.Parallel()
 		repo := seedCoveragePatchRepo(t)
@@ -300,6 +439,11 @@ func TestCoveragePatchScript(t *testing.T) {
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "3/3 coverable added lines covered (100.00%)")
+	})
+
+	t.Run("makefile target passes a metacharacter base as data", func(t *testing.T) {
+		t.Parallel()
+		assertMakeTargetPassesBaseAsData(t, "coverage-patch")
 	})
 
 	t.Run("usage and input errors exit two", func(t *testing.T) {
