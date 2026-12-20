@@ -86,8 +86,10 @@ launcher sets.
     failure or unknown variant rejects the live check before any patch, pending-record, or fingerprint
     write and follows the live-modify fallback/defer rule (`specs/vm/reconfig-decision.md`). After
     `Modify` it re-reads strictly on a fresh handle to verify the desired mounts are present; a
-    verification-read failure or mismatch occurs after the VM may already have been mutated, follows
-    the same fallback/defer rule, and retains the pre-mutation pending record for the next launch.
+    verification-read failure or mismatch occurs after the VM may already have been mutated and follows
+    the same fallback/defer rule: a defer retains the pre-mutation pending record for the next launch,
+    while a successful fallback recreate clears it when the fresh VM's fingerprints are written
+    (`OnVMCreated`/`persistFingerprints`).
     `vm.applyLiveEnvModify` likewise reads `ConfigEnv()` to compute the effective-env patch and
     verifies the post-modify persisted env equals the desired effective env (image `ENV` over host
     env); secret placeholders are not in `spec.env` (removing a host key shared with a secret removes
