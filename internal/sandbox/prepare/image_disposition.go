@@ -109,7 +109,7 @@ func resolveImageDisposition(req imageDispositionRequest) (imageDisposition, boo
 		return imageDispositionNow, false, nil
 	case imageRebuildBackground:
 		req.UI.Infof(
-			"reconnecting on the current image and rebuilding in background later (%s: %s)",
+			"reconnecting on the current image and rebuilding in the background (%s: %s)",
 			viperconfig.KeyImageRebuild,
 			imageRebuildBackground,
 		)
@@ -162,7 +162,7 @@ func promptImageDisposition(ui termio.UI, reasons []string) (imageDisposition, b
 		{
 			Key:         "2",
 			Label:       "Rebuild in background",
-			Description: "Reconnect on the current image and rebuild after this session for the next start",
+			Description: "Reconnect on the current image and start a background rebuild for the next start (it can finish during the session; Ctrl-C keeps a completed build)",
 		},
 		{
 			Key:         "3",

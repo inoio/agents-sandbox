@@ -101,15 +101,7 @@ func EnsureImageWithClient(
 		return ImageInfo{}, err
 	}
 	if !plan.NeedsBuild {
-		logBuildDecision(
-			ui,
-			plan.Tag,
-			false,
-			plan.Reasons,
-			plan.AgentName,
-			plan.AgentVersion,
-			plan.buildOpts.AgentVersion,
-		)
+		LogReuseDecision(ui, plan)
 		ui.Verbosef("image %s (digest %s)", plan.Tag, plan.Current.Digest)
 		return plan.Current, nil
 	}
@@ -271,6 +263,22 @@ func buildFromPlan(
 			cacheTo:             buildOpts.CacheTo,
 		},
 		rTag, "Ensuring runner image", buildOpts.Force, ui,
+	)
+}
+
+// LogReuseDecision reports a reused runner image and its release version at
+// the same levels logBuildDecision uses, including the Info notice naming the
+// skipped reasons under --no-rebuild. Callers that reuse a planned image
+// without building call it so the notice survives a plan/materialize split.
+func LogReuseDecision(ui termio.Logger, plan ImagePlan) {
+	logBuildDecision(
+		ui,
+		plan.Tag,
+		false,
+		plan.Reasons,
+		plan.AgentName,
+		plan.AgentVersion,
+		plan.buildOpts.AgentVersion,
 	)
 }
 

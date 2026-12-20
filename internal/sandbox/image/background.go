@@ -2,6 +2,8 @@ package image
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -46,7 +48,12 @@ func MaterializeBackground(
 	ui termio.Reporter,
 ) (BackgroundOutcome, error) {
 	progress := termio.BackgroundProgress(ui)
+	owner, err := newPendingImageOwner()
+	if err != nil {
+		return BackgroundOutcome{}, fmt.Errorf("reserve pending image marker: %w", err)
+	}
 	marker := state.PendingImage{
+		Owner:           owner,
 		Status:          state.PendingImageStatusBuilding,
 		SourceSignature: job.Plan.DockerfileID,
 		Trigger:         job.Trigger,
@@ -59,11 +66,11 @@ func MaterializeBackground(
 
 	info, buildErr := BuildImage(ctx, dclient, job.Plan, progress)
 	if buildErr != nil {
-		return clearPendingImageAfterBuildFailure(job.Key, job.Plan.Tag, buildErr)
+		return clearPendingImageAfterBuildFailure(job.Key, owner, job.Plan.Tag, buildErr)
 	}
 
 	if err := updatePendingImageProgress(
-		job.Key, state.PendingImageStatusBuilt, info.Digest, info.Ref,
+		job.Key, owner, state.PendingImageStatusBuilt, info.Digest, info.Ref,
 	); err != nil {
 		return BackgroundOutcome{Built: true, Loaded: false, Info: info},
 			fmt.Errorf("mark built pending image %s: %w", job.Plan.Tag, err)
@@ -76,12 +83,22 @@ func MaterializeBackground(
 	}
 
 	if err := updatePendingImageProgress(
-		job.Key, state.PendingImageStatusLoaded, loaded.Digest, loaded.Ref,
+		job.Key, owner, state.PendingImageStatusLoaded, loaded.Digest, loaded.Ref,
 	); err != nil {
 		return BackgroundOutcome{Built: true, Loaded: true, Info: loaded},
 			fmt.Errorf("mark loaded pending image %s: %w", loaded.Ref, err)
 	}
 	return BackgroundOutcome{Built: true, Loaded: true, Info: loaded}, nil
+}
+
+// newPendingImageOwner mints a unique reservation owner for one background
+// materialization so its marker updates and clears cannot affect a successor.
+func newPendingImageOwner() (string, error) {
+	var token [16]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return "", fmt.Errorf("generate owner: %w", err)
+	}
+	return hex.EncodeToString(token[:]), nil
 }
 
 // loadBackgroundImage checks whether info's target ref existed before loading
@@ -131,24 +148,26 @@ func backgroundLoadRef(info ImageInfo) string {
 }
 
 // clearPendingImageAfterBuildFailure clears the pending marker once a build
-// fails, joining any marker-clear failure onto the build error.
+// fails, but only while owner still holds it, joining any marker-clear failure
+// onto the build error.
 func clearPendingImageAfterBuildFailure(
 	key state.Key,
+	owner string,
 	tag string,
 	buildErr error,
 ) (BackgroundOutcome, error) {
 	err := fmt.Errorf("build background image %s: %w", tag, buildErr)
-	if clearErr := state.ClearPendingImage(key); clearErr != nil {
+	if clearErr := state.ClearPendingImageOwned(key, owner); clearErr != nil {
 		err = errors.Join(err, fmt.Errorf("clear pending image marker: %w", clearErr))
 	}
 	return BackgroundOutcome{}, err
 }
 
 // updatePendingImageProgress advances the key's pending marker to status with
-// the materialized image's digest and reference while preserving its
-// reservation fields.
-func updatePendingImageProgress(key state.Key, status, digest, ref string) error {
-	return state.UpdatePendingImage(key, func(pending *state.PendingImage) error {
+// the materialized image's digest and reference while it still belongs to
+// owner and preserving its reservation fields.
+func updatePendingImageProgress(key state.Key, owner, status, digest, ref string) error {
+	return state.UpdatePendingImageOwned(key, owner, func(pending *state.PendingImage) error {
 		pending.Status = status
 		pending.Digest = digest
 		pending.Ref = ref

@@ -320,7 +320,7 @@ func promptUpgrade(
 			Label: "Rebuild in background",
 			Key:   "b",
 			Description: "Keep " + a.Name() + " " + current +
-				" for this run and build " + latest + " after the session for the next start",
+				" for this run and build " + latest + " in the background for the next start (it can finish during the session; Ctrl-C keeps a completed build)",
 		})
 	}
 	choices = append(

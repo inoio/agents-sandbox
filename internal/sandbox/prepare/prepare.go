@@ -293,9 +293,8 @@ func PrepareSandbox(
 		}},
 		{ID: lifecycle.EnsureHome, Run: func() error {
 			var err error
-			home, err = ensureHomeStage(
-				ctx, client, dclient, session.key, decision.RunInfo,
-				version.offeredVersion, skipVM, opts, ui,
+			home, err = ensureHomeForRun(
+				ctx, client, dclient, session, version, &decision, skipVM, opts, ui,
 			)
 			return err
 		}},
@@ -715,6 +714,10 @@ func materializeImageDecision(
 	if decision.Disposition != imageDispositionNow ||
 		decision.Materialized || !decision.Plan.NeedsBuild {
 		if decision.Disposition == imageDispositionNow && !decision.Materialized &&
+			!decision.Plan.NeedsBuild {
+			image.LogReuseDecision(ui, decision.Plan)
+		}
+		if decision.Disposition == imageDispositionNow && !decision.Materialized &&
 			version.backgroundUpgrade {
 			persistAgentVersion(session.key, decision.RunInfo.AgentVersion, ui)
 			if !skipVM && home.freshState && assessment.live.handle == nil {
@@ -724,23 +727,61 @@ func materializeImageDecision(
 		ui.Verbosef("Using image '%s' (digest=%s)", decision.RunInfo.Ref, decision.RunInfo.Digest)
 		return nil
 	}
-	info, err := image.BuildImage(ctx, dclient, decision.Plan, ui)
+	info, err := buildPlannedImage(ctx, dclient, session, version, decision, ui)
 	if err != nil {
-		if version.shallUpgrade || version.backgroundUpgrade {
-			releaseOfferedVersion(session.key, version.offeredVersion, ui)
-		}
-		return fmt.Errorf("ensuring image failed: %w", err)
+		return err
 	}
-	if version.shallUpgrade || version.backgroundUpgrade {
-		ui.Verbosef("runner image rebuilt with a newer %s version", session.agent.Profile.Name())
-	}
-	decision.RunInfo = info
 	persistAgentVersion(session.key, info.AgentVersion, ui)
 	if !skipVM && home.freshState && assessment.live.handle == nil {
 		alignFreshHomeImage(session.key, info.Digest, home, ui)
 	}
 	ui.Verbosef("Using image '%s' (digest=%s)", decision.RunInfo.Ref, decision.RunInfo.Digest)
 	return nil
+}
+
+// buildPlannedImage builds decision.Plan through BuildImage and updates the
+// decision to the materialized target. The fresh-home path calls it before
+// ensure-home copies the image's /home/dev, so a new volume never prefills
+// from a stale image that this run then replaces.
+func buildPlannedImage(
+	ctx context.Context,
+	dclient docker.Client,
+	session sessionIdentity,
+	version versionDecision,
+	decision *imageDecision,
+	ui termio.UI,
+) (image.ImageInfo, error) {
+	info, err := image.BuildImage(ctx, dclient, decision.Plan, ui)
+	if err != nil {
+		if version.shallUpgrade || version.backgroundUpgrade {
+			releaseOfferedVersion(session.key, version.offeredVersion, ui)
+		}
+		return image.ImageInfo{}, fmt.Errorf("ensuring image failed: %w", err)
+	}
+	if version.shallUpgrade || version.backgroundUpgrade {
+		ui.Verbosef("runner image rebuilt with a newer %s version", session.agent.Profile.Name())
+	}
+	decision.RunInfo = info
+	decision.Materialized = true
+	decision.Plan.Current = info
+	decision.Plan.HasCurrent = true
+	decision.Plan.NeedsBuild = false
+	decision.Plan.Reasons = nil
+	return info, nil
+}
+
+// freshHomeNeedsPrefill reports whether this run will create and prefill a new
+// home volume, whose contents come from the selected runner image.
+func freshHomeNeedsPrefill(
+	ctx context.Context, client msb.Client, k state.Key, ui termio.Logger,
+) (bool, error) {
+	_, create, err := volume.PreviewHomeVolume(
+		ctx, client, k, liveHomeVolume(ctx, client, k, ui),
+	)
+	if err != nil {
+		return false, fmt.Errorf("plan home volume: %w", err)
+	}
+	return create, nil
 }
 
 // alignFreshHomeImage keeps a home state created in this run from recording the
@@ -817,6 +858,38 @@ type preparedHome struct {
 	// freshState reports that this run created or recovered the key's home
 	// state rather than reusing an existing one.
 	freshState bool
+}
+
+// ensureHomeForRun runs the ensure-home stage after materializing a stale
+// selected image when the home would be created fresh: the prefill copies the
+// image's /home/dev, so building only after prefill would mount the old image's
+// home files under the new digest.
+func ensureHomeForRun(
+	ctx context.Context,
+	client msb.Client,
+	dclient docker.Client,
+	session sessionIdentity,
+	version versionDecision,
+	decision *imageDecision,
+	skipVM bool,
+	opts options.RunOptions,
+	ui termio.UI,
+) (preparedHome, error) {
+	if !skipVM && !decision.Materialized && decision.Plan.NeedsBuild {
+		needsPrefill, err := freshHomeNeedsPrefill(ctx, client, session.key, ui)
+		if err != nil {
+			return preparedHome{}, err
+		}
+		if needsPrefill {
+			if _, err := buildPlannedImage(ctx, dclient, session, version, decision, ui); err != nil {
+				return preparedHome{}, err
+			}
+		}
+	}
+	return ensureHomeStage(
+		ctx, client, dclient, session.key, decision.RunInfo,
+		version.offeredVersion, skipVM, opts, ui,
+	)
 }
 
 // ensureHomeStage is the ensure-home stage: it loads the host env/secret files,

@@ -299,11 +299,11 @@ func TestPrepareSandboxFailedUpgradeBuildOnFreshStateReleasesClaim(t *testing.T)
 		t.Fatalf("PrepareSandbox error = %v, want the build failure", err)
 	}
 	hs, err := state.ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	if hs.Offered("2.0.0") {
+	if err == nil && hs.Offered("2.0.0") {
 		t.Errorf("offered versions = %v, want 2.0.0 released after the failed build", hs.OfferedVersions)
+	}
+	if err != nil && !errors.Is(err, state.ErrStateNotFound) {
+		t.Fatalf("ReadState: %v", err)
 	}
 
 	secondUI := termiotest.NewTestMock(t)
@@ -3346,8 +3346,35 @@ func TestPrepareSandboxFreshStateNowRecordsFinalImageDigest(t *testing.T) {
 	if createdVM.Image != newRef {
 		t.Errorf("project VM image = %q, want final target ref %q", createdVM.Image, newRef)
 	}
+	var prefillImages []string
+	for _, call := range mock.CreatedSandboxCalls {
+		if naming.ParseVMName(call.Name).Task {
+			prefillImages = append(prefillImages, call.Spec.Image)
+		}
+	}
+	if len(prefillImages) != 1 || prefillImages[0] != newRef {
+		t.Errorf("home prefill images = %v, want the built target ref %q", prefillImages, newRef)
+	}
 	if got := sess.ImageDigest(); got != newDigest {
 		t.Errorf("session ImageDigest = %q, want %q", got, newDigest)
+	}
+}
+
+func TestPrepareSandboxNoRebuildLogsSkippedBuildReasons(t *testing.T) {
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	opts := options.RunOptions{Agent: "opencode2", NoRebuild: true}
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 under --no-rebuild", *fixture.buildCalls)
+	}
+	info := joinStrings(ui.InfoCalls)
+	if !contains(info, "despite changes (--no-rebuild):") {
+		t.Errorf("InfoCalls = %v, want the --no-rebuild skipped-reasons notice", ui.InfoCalls)
 	}
 }
 

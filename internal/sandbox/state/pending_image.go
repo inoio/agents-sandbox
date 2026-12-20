@@ -19,6 +19,10 @@ import (
 //
 //exhaustruct:ignore
 type PendingImage struct {
+	// Owner identifies the background reservation that wrote this marker.
+	// Progress updates and failure clears are conditional on it so a
+	// superseded job cannot overwrite or remove its successor's marker.
+	Owner           string    `yaml:"owner,omitempty"`
 	Status          string    `yaml:"status"`
 	SourceSignature string    `yaml:"source_signature,omitempty"`
 	Trigger         string    `yaml:"trigger,omitempty"`
@@ -45,6 +49,10 @@ const pendingImageFileName = "pending-image.yaml"
 // ErrPendingImageNotFound is returned when a key has no pending-image marker.
 var ErrPendingImageNotFound = errors.New("pending image marker not found")
 
+// ErrPendingImageOwnerMismatch is returned by owner-conditional marker writes
+// when another reservation currently owns the marker.
+var ErrPendingImageOwnerMismatch = errors.New("pending image marker is owned by another reservation")
+
 var (
 	marshalPendingImage    = yaml.Marshal
 	removePendingImageFile = os.Remove
@@ -57,8 +65,18 @@ func PendingImagePath(k Key) string {
 	return slugPath(k, pendingImageFileName)
 }
 
-// WritePendingImage atomically writes the key's pending-image marker.
+// WritePendingImage atomically writes the key's pending-image marker under
+// the key's home lock, so a reservation and an owner-conditional clear cannot
+// interleave.
 func WritePendingImage(k Key, pending PendingImage) error {
+	return withHomeLock(k, func() error {
+		return writePendingImageLocked(k, pending)
+	})
+}
+
+// writePendingImageLocked writes the marker; the caller holds the key's home
+// lock.
+func writePendingImageLocked(k Key, pending PendingImage) error {
 	path := PendingImagePath(k)
 	if err := requireAbsoluteStatePath(path); err != nil {
 		return err
@@ -102,26 +120,58 @@ func readPendingImagePath(path string) (PendingImage, error) {
 	return pending, nil
 }
 
-// UpdatePendingImage reads, mutates, and atomically rewrites the key's marker
-// while holding the key's home lock. A missing marker returns
-// ErrPendingImageNotFound without creating one; a mutate error leaves the
+// UpdatePendingImageOwned reads, mutates, and atomically rewrites the key's
+// marker while holding the key's home lock, conditional on the marker still
+// carrying owner. A missing marker returns ErrPendingImageNotFound without
+// creating one; another reservation's marker returns
+// ErrPendingImageOwnerMismatch without a write; a mutate error leaves the
 // marker unchanged.
-func UpdatePendingImage(k Key, mutate func(*PendingImage) error) error {
+func UpdatePendingImageOwned(k Key, owner string, mutate func(*PendingImage) error) error {
 	return withHomeLock(k, func() error {
 		pending, err := ReadPendingImage(k)
 		if err != nil {
 			return err
 		}
+		if pending.Owner != owner {
+			return ErrPendingImageOwnerMismatch
+		}
 		if err := mutate(&pending); err != nil {
 			return err
 		}
-		return WritePendingImage(k, pending)
+		return writePendingImageLocked(k, pending)
 	})
 }
 
-// ClearPendingImage removes the key's pending-image marker. A missing marker is
-// a no-op.
+// ClearPendingImage removes the key's pending-image marker under the key's home
+// lock. A missing marker is a no-op.
 func ClearPendingImage(k Key) error {
+	return withHomeLock(k, func() error {
+		return clearPendingImageLocked(k)
+	})
+}
+
+// ClearPendingImageOwned removes the key's pending-image marker only while it
+// still carries owner, under the key's home lock. A missing or other-owner
+// marker is left untouched as a no-op.
+func ClearPendingImageOwned(k Key, owner string) error {
+	return withHomeLock(k, func() error {
+		pending, err := ReadPendingImage(k)
+		if err != nil {
+			if errors.Is(err, ErrPendingImageNotFound) {
+				return nil
+			}
+			return err
+		}
+		if pending.Owner != owner {
+			return nil
+		}
+		return clearPendingImageLocked(k)
+	})
+}
+
+// clearPendingImageLocked removes the marker file; the caller holds the key's
+// home lock.
+func clearPendingImageLocked(k Key) error {
 	path := PendingImagePath(k)
 	if err := requireAbsoluteStatePath(path); err != nil {
 		return err

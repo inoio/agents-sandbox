@@ -134,9 +134,13 @@ current image does not require recreating the VM (a memory or disk raise accepte
 it ineligible). The `image.rebuild` setting controls the choice:
 
 - `now` — rebuild before reconnecting, as before.
-- `background` — reconnect on the current image and rebuild in the background after the session ends. The build and
-  the microsandbox load continue after the agent session exits; the launcher prints a notice that the task is still
-  running and Ctrl-C cancels it, keeping the current image. The rebuilt image is adopted on the next start.
+- `background` — reconnect on the current image and start the rebuild in the background. The background task starts as
+  soon as the session's VM is ready, before the agent attaches, so the Docker build and the microsandbox load can run
+  during the session and may finish before it ends. While the running VM keeps using its current content-addressed
+  image, a completed build moves the stable Docker tag to the rebuilt image. If the task is still running when the
+  session ends, the launcher prints a notice and waits; Ctrl-C cancels the remaining work. Cancelling during the build
+  leaves the old Docker tag unchanged; if the Docker build already completed, cancelling a later load keeps the
+  completed build and its moved tag, and the next start can load it. The rebuilt image is adopted on the next start.
 - `ask` — show one dialog naming the build reasons, offering rebuild now, reconnect now and rebuild in background, or
   reconnect now and skip this rebuild. The skip choice applies to this run only and is never remembered; after the
   other two choices the launcher may remember the answer as `image.rebuild` in your user config.
@@ -623,10 +627,11 @@ rebuild the image (interactive) or prints a notice advising `agents-sandbox buil
 the available release and the version currently baked into this project's image, so you can tell exactly what a rebuild
 would change. When the project's existing runner image is present and its running VM can be kept without a recreate, the
 interactive prompt also offers to rebuild in the background: this session stays on the current image and version, and the
-newer release is built and loaded after the session for the next start to adopt. The background build uses the same
-per-project image build lock and pending-image marker as a deferred stale rebuild. A failed or cancelled background build
-releases the offered-upgrade mark so the next start offers the release again; a successful build keeps it, even when the
-lazy microsandbox load must be retried on the next start. The recorded version is only a cache of that label: whenever the image is present, the launcher reconciles
+newer release is built and loaded in the background, starting once the session's VM is ready and potentially finishing
+during the session, for the next start to adopt. The background build uses the same per-project image build lock and
+pending-image marker as a deferred stale rebuild. A failed or cancelled background build releases the offered-upgrade
+mark so the next start offers the release again; a successful build keeps it, even when the lazy microsandbox load must
+be retried on the next start. The recorded version is only a cache of that label: whenever the image is present, the launcher reconciles
 it with the label before deciding whether to build, so a recorded version never pulls the image backwards and an offline
 check keeps the existing image instead of rebuilding. Only when the image itself is missing (for example after pruning)
 does the recorded version stand on its own, so an unpinned run still sees the version last used and asks before changing

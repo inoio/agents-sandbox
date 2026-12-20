@@ -36,6 +36,7 @@ func TestPendingImageRoundTripsBuildingBuiltLoaded(t *testing.T) {
 		PendingImageStatusLoaded,
 	} {
 		pending := PendingImage{
+			Owner:           fmt.Sprintf("reservation-%d", i),
 			Status:          status,
 			SourceSignature: fmt.Sprintf("sha256:source-%d", i),
 			Trigger:         "agent-version",
@@ -51,7 +52,8 @@ func TestPendingImageRoundTripsBuildingBuiltLoaded(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ReadPendingImage(%s): %v", status, err)
 		}
-		if got.Status != pending.Status ||
+		if got.Owner != pending.Owner ||
+			got.Status != pending.Status ||
 			got.SourceSignature != pending.SourceSignature ||
 			got.Trigger != pending.Trigger ||
 			got.AgentVersion != pending.AgentVersion ||
@@ -180,7 +182,7 @@ func TestPendingImagesListsAllKeysAndFailsClosed(t *testing.T) {
 	})
 }
 
-func TestUpdatePendingImagePreservesFieldsAndRejectsMissing(t *testing.T) {
+func TestUpdatePendingImageOwnedPreservesFieldsAndRejectsMissing(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
@@ -196,13 +198,13 @@ func TestUpdatePendingImagePreservesFieldsAndRejectsMissing(t *testing.T) {
 		t.Fatalf("WritePendingImage: %v", err)
 	}
 
-	if err := UpdatePendingImage(k, func(p *PendingImage) error {
+	if err := UpdatePendingImageOwned(k, original.Owner, func(p *PendingImage) error {
 		p.Status = PendingImageStatusBuilt
 		p.Digest = "sha256:digest"
 		p.Ref = "proj-aBc1234D:opencode.9f2c1a7b4d6e0f31"
 		return nil
 	}); err != nil {
-		t.Fatalf("UpdatePendingImage: %v", err)
+		t.Fatalf("UpdatePendingImageOwned: %v", err)
 	}
 	updated, err := ReadPendingImage(k)
 	if err != nil {
@@ -220,11 +222,11 @@ func TestUpdatePendingImagePreservesFieldsAndRejectsMissing(t *testing.T) {
 	}
 
 	mutateErr := errors.New("mutate boom")
-	if err := UpdatePendingImage(k, func(p *PendingImage) error {
+	if err := UpdatePendingImageOwned(k, original.Owner, func(p *PendingImage) error {
 		p.Status = PendingImageStatusLoaded
 		return mutateErr
 	}); !errors.Is(err, mutateErr) {
-		t.Errorf("UpdatePendingImage error = %v, want %v", err, mutateErr)
+		t.Errorf("UpdatePendingImageOwned error = %v, want %v", err, mutateErr)
 	}
 	afterFailedUpdate, err := ReadPendingImage(k)
 	if err != nil {
@@ -238,26 +240,93 @@ func TestUpdatePendingImagePreservesFieldsAndRejectsMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lockHomeState: %v", err)
 	}
-	lockErr := UpdatePendingImage(k, func(*PendingImage) error { return nil })
+	lockErr := UpdatePendingImageOwned(k, original.Owner, func(*PendingImage) error { return nil })
 	release()
 	if lockErr == nil {
-		t.Error("UpdatePendingImage while home lock held error = nil, want a lock error")
+		t.Error("UpdatePendingImageOwned while home lock held error = nil, want a lock error")
 	}
 	if afterLockErr, readErr := ReadPendingImage(k); readErr != nil ||
 		!pendingImagesEqual(afterLockErr, updated) {
-		t.Errorf("UpdatePendingImage while home lock held changed marker: got %+v, err %v; want %+v",
+		t.Errorf("UpdatePendingImageOwned while home lock held changed marker: got %+v, err %v; want %+v",
 			afterLockErr, readErr, updated)
 	}
 
 	missing := Key{Slug: "missing-aBc1234D", Agent: "opencode"}
-	if err := UpdatePendingImage(missing, func(p *PendingImage) error {
+	if err := UpdatePendingImageOwned(missing, original.Owner, func(p *PendingImage) error {
 		p.Status = PendingImageStatusBuilt
 		return nil
 	}); !errors.Is(err, ErrPendingImageNotFound) {
-		t.Errorf("UpdatePendingImage(missing) error = %v, want ErrPendingImageNotFound", err)
+		t.Errorf("UpdatePendingImageOwned(missing) error = %v, want ErrPendingImageNotFound", err)
 	}
 	if _, err := os.Stat(PendingImagePath(missing)); !os.IsNotExist(err) {
-		t.Errorf("UpdatePendingImage(missing) created marker file: stat err = %v", err)
+		t.Errorf("UpdatePendingImageOwned(missing) created marker file: stat err = %v", err)
+	}
+}
+
+func TestPendingImageOwnerConditionalUpdatesAndClears(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+	original := PendingImage{
+		Owner:     "owner-a",
+		Status:    PendingImageStatusBuilding,
+		Trigger:   "stale",
+		CreatedAt: time.Date(2026, 12, 19, 10, 11, 12, 0, time.UTC),
+	}
+	if err := WritePendingImage(k, original); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+
+	if err := UpdatePendingImageOwned(k, "owner-b", func(p *PendingImage) error {
+		p.Status = PendingImageStatusBuilt
+		return nil
+	}); !errors.Is(err, ErrPendingImageOwnerMismatch) {
+		t.Fatalf("UpdatePendingImageOwned(other) error = %v, want ErrPendingImageOwnerMismatch", err)
+	}
+	if got, err := ReadPendingImage(k); err != nil || !pendingImagesEqual(got, original) {
+		t.Fatalf("wrong-owner update changed marker: got %+v, err %v; want %+v", got, err, original)
+	}
+
+	if err := UpdatePendingImageOwned(k, "owner-a", func(p *PendingImage) error {
+		p.Status = PendingImageStatusBuilt
+		p.Digest = "sha256:digest"
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdatePendingImageOwned(owner): %v", err)
+	}
+	built, err := ReadPendingImage(k)
+	if err != nil {
+		t.Fatalf("ReadPendingImage: %v", err)
+	}
+	if built.Status != PendingImageStatusBuilt || built.Digest != "sha256:digest" || built.Owner != "owner-a" {
+		t.Errorf("updated marker = %+v, want built digest under owner-a", built)
+	}
+
+	if err := ClearPendingImageOwned(k, "owner-b"); err != nil {
+		t.Fatalf("ClearPendingImageOwned(other): %v", err)
+	}
+	if got, err := ReadPendingImage(k); err != nil || !pendingImagesEqual(got, built) {
+		t.Fatalf("wrong-owner clear changed marker: got %+v, err %v; want %+v", got, err, built)
+	}
+	if err := ClearPendingImageOwned(k, "owner-a"); err != nil {
+		t.Fatalf("ClearPendingImageOwned(owner): %v", err)
+	}
+	if _, err := ReadPendingImage(k); !errors.Is(err, ErrPendingImageNotFound) {
+		t.Errorf("ReadPendingImage after owned clear error = %v, want ErrPendingImageNotFound", err)
+	}
+	if err := ClearPendingImageOwned(k, "owner-a"); err != nil {
+		t.Errorf("ClearPendingImageOwned(missing) error = %v, want no-op", err)
+	}
+	missing := Key{Slug: "missing-aBc1234D", Agent: "opencode"}
+	if err := UpdatePendingImageOwned(
+		missing,
+		"owner-a",
+		func(*PendingImage) error { return nil },
+	); !errors.Is(
+		err,
+		ErrPendingImageNotFound,
+	) {
+		t.Errorf("UpdatePendingImageOwned(missing) error = %v, want ErrPendingImageNotFound", err)
 	}
 }
 

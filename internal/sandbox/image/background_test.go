@@ -9,8 +9,10 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
@@ -213,7 +215,11 @@ func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
 	if buildingMarker.CreatedAt.IsZero() {
 		t.Fatal("marker CreatedAt is zero, want the reservation time")
 	}
+	if buildingMarker.Owner == "" {
+		t.Fatal("marker Owner is empty, want a reservation owner")
+	}
 	assertPendingMarker(t, buildingMarker, state.PendingImage{
+		Owner:           buildingMarker.Owner,
 		Status:          state.PendingImageStatusBuilding,
 		SourceSignature: plan.DockerfileID,
 		Trigger:         "stale",
@@ -221,6 +227,7 @@ func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
 		CreatedAt:       buildingMarker.CreatedAt,
 	})
 	assertPendingMarker(t, builtMarker, state.PendingImage{
+		Owner:           buildingMarker.Owner,
 		Status:          state.PendingImageStatusBuilt,
 		SourceSignature: plan.DockerfileID,
 		Trigger:         "stale",
@@ -230,6 +237,7 @@ func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
 		CreatedAt:       buildingMarker.CreatedAt,
 	})
 	assertPendingMarker(t, readPendingImage(t, key), state.PendingImage{
+		Owner:           buildingMarker.Owner,
 		Status:          state.PendingImageStatusLoaded,
 		SourceSignature: plan.DockerfileID,
 		Trigger:         "stale",
@@ -238,6 +246,134 @@ func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
 		Ref:             wantRef,
 		CreatedAt:       buildingMarker.CreatedAt,
 	})
+}
+
+// TestMaterializeBackgroundReservationOwnerIsolatesConcurrentJobs pins that a
+// failed reservation does not clear a successor's marker: a second job that
+// overwrote the marker while the first held image-build.lock still keeps its
+// reservation, and a following materialization builds, updates, and loads its
+// image.
+func TestMaterializeBackgroundReservationOwnerIsolatesConcurrentJobs(t *testing.T) {
+	a, slug, key := backgroundTestTarget(t)
+
+	const digest = "sha256:0123456789abcdef000000000000000000000000000000000000000000000000"
+	rTag := runnerTag(slug, a.Name())
+	labels := map[string]string{agentVersionLabelKey: testAgentVersion}
+	var built atomic.Bool
+	var buildCalls atomic.Int32
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	buildErr := errors.New("first build boom")
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(
+			_ context.Context, ref string, _ ...client.ImageInspectOption,
+		) (client.ImageInspectResult, error) {
+			if ref == distroBaseRef {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			if ref != rTag || !built.Load() {
+				return client.ImageInspectResult{}, errors.New("No such image")
+			}
+			return client.ImageInspectResult{
+				ID: digest,
+				Config: &dockerspec.DockerOCIImageConfig{
+					Labels: labels,
+					Env:    []string{"PATH=/usr/bin"},
+				},
+			}, nil
+		},
+		ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			if buildCalls.Add(1) == 1 {
+				close(firstStarted)
+				<-releaseFirst
+				return client.ImageBuildResult{}, buildErr
+			}
+			built.Store(true)
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+	})
+	plan := backgroundPlan(t, a)
+	wantRef := naming.ContentImageRef(slug, a.Name(), imageContentID(digest))
+	var loadCalls atomic.Int32
+	msbClient := &msbtest.MockMsbClient{
+		ImageGetFn: func(_ context.Context, ref string) error {
+			return imageNotFound(ref)
+		},
+		ImageLoadFn: func(context.Context, string, io.Reader) error {
+			loadCalls.Add(1)
+			return nil
+		},
+	}
+	job := BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion}
+	type outcome struct {
+		result BackgroundOutcome
+		err    error
+	}
+	firstResult := make(chan outcome, 1)
+	go func() {
+		result, err := MaterializeBackground(context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{})
+		firstResult <- outcome{result: result, err: err}
+	}()
+	select {
+	case <-firstStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first background job did not start building")
+	}
+	firstMarker, err := state.ReadPendingImage(key)
+	if err != nil {
+		t.Fatalf("ReadPendingImage during first build: %v", err)
+	}
+	if firstMarker.Owner == "" {
+		t.Fatal("first reservation marker has empty Owner")
+	}
+
+	secondMarker := state.PendingImage{
+		Owner:           "second-reservation-owner",
+		Status:          state.PendingImageStatusBuilding,
+		SourceSignature: plan.DockerfileID,
+		Trigger:         "stale",
+		AgentVersion:    testAgentVersion,
+		CreatedAt:       time.Now(),
+	}
+	if err := state.WritePendingImage(key, secondMarker); err != nil {
+		t.Fatalf("write second reservation: %v", err)
+	}
+
+	close(releaseFirst)
+	var firstOutcome outcome
+	select {
+	case firstOutcome = <-firstResult:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first background job did not return")
+	}
+	if !errors.Is(firstOutcome.err, buildErr) {
+		t.Fatalf("first background job error = %v, want %v", firstOutcome.err, buildErr)
+	}
+	afterFirst := readPendingImage(t, key)
+	if afterFirst.Owner != secondMarker.Owner || afterFirst.Status != state.PendingImageStatusBuilding {
+		t.Errorf("marker after first failure = %+v, want second reservation %+v", afterFirst, secondMarker)
+	}
+
+	secondOutcome, err := MaterializeBackground(context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("second background job error = %v", err)
+	}
+	if !secondOutcome.Built || !secondOutcome.Loaded || secondOutcome.Info.Ref != wantRef {
+		t.Errorf("second outcome = %+v, want built and loaded %q", secondOutcome, wantRef)
+	}
+	if got := buildCalls.Load(); got != 2 {
+		t.Errorf("docker build calls = %d, want 2", got)
+	}
+	if got := loadCalls.Load(); got != 1 {
+		t.Errorf("msb load calls = %d, want 1", got)
+	}
+	finalMarker := readPendingImage(t, key)
+	if finalMarker.Owner == "" || finalMarker.Owner == secondMarker.Owner ||
+		finalMarker.Status != state.PendingImageStatusLoaded ||
+		finalMarker.Digest != digest ||
+		finalMarker.Ref != wantRef {
+		t.Errorf("final marker = %+v, want loaded %q under a new owner", finalMarker, wantRef)
+	}
 }
 
 func TestMaterializeBackgroundBuildFailureClearsMarker(t *testing.T) {

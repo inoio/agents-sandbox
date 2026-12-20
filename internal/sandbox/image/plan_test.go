@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -251,8 +252,8 @@ func TestBuildImageRechecksUnderLockAndSkipsConcurrentBuild(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	a := agentOpencode(t)
 	matchingLabels := seededRunnerLabels(t, "debian:trixie-slim@sha256:base")
-	built := 0
-	concurrentBuilt := false
+	var built atomic.Int32
+	var concurrentBuilt atomic.Bool
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
 		ImageInspectFn: func(
 			_ context.Context, ref string, _ ...client.ImageInspectOption,
@@ -260,7 +261,7 @@ func TestBuildImageRechecksUnderLockAndSkipsConcurrentBuild(t *testing.T) {
 			if ref == distroBaseRef {
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
-			if !concurrentBuilt {
+			if !concurrentBuilt.Load() {
 				return client.ImageInspectResult{
 					ID: "sha256:stale",
 					Config: &dockerspec.DockerOCIImageConfig{
@@ -279,7 +280,7 @@ func TestBuildImageRechecksUnderLockAndSkipsConcurrentBuild(t *testing.T) {
 		ImageBuildFn: func(
 			_ context.Context, _ io.Reader, _ client.ImageBuildOptions,
 		) (client.ImageBuildResult, error) {
-			built++
+			built.Add(1)
 			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
 		},
 	})
@@ -332,7 +333,7 @@ func TestBuildImageRechecksUnderLockAndSkipsConcurrentBuild(t *testing.T) {
 		t.Fatalf("BuildImage returned before the lock was released: info=%+v err=%v", got.info, got.err)
 	case <-time.After(100 * time.Millisecond):
 	}
-	concurrentBuilt = true
+	concurrentBuilt.Store(true)
 	if err := holder.Close(); err != nil {
 		t.Fatalf("close lock holder: %v", err)
 	}
@@ -346,8 +347,8 @@ func TestBuildImageRechecksUnderLockAndSkipsConcurrentBuild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildImage: %v", err)
 	}
-	if built != 0 {
-		t.Errorf("docker build calls = %d, want 0 when the image became current under the lock", built)
+	if got := built.Load(); got != 0 {
+		t.Errorf("docker build calls = %d, want 0 when the image became current under the lock", got)
 	}
 	if info.Digest != testDockerImageID {
 		t.Errorf("Digest = %q, want the current image ID %q", info.Digest, testDockerImageID)
