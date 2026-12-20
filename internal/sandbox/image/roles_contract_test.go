@@ -36,4 +36,11 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 	assertAssignable[func(
 		context.Context, docker.Client, msb.ImageStore, configpaths.ConfigPaths, agent.Agent, string, []byte, BuildOptions, BuildUI,
 	) (ImageInfo, error)](Build)
+	assertAssignable[func(
+		context.Context, docker.Client, configpaths.ConfigPaths, agent.Agent, string, []byte, BuildOptions, BuildUI,
+	) (ImageInfo, error)](EnsureImage)
+	assertAssignable[func(
+		context.Context, docker.Client, agent.Agent, []byte, string, BuildOptions, BuildUI,
+	) (ImageInfo, error)](EnsureImageWithClient)
+	assertAssignable[func(context.Context, CacheRefreshUI) (CacheRefreshReport, error)](EnsureCacheFresh)
 }

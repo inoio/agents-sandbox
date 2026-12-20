@@ -12,7 +12,7 @@ import (
 
 // removalUI is the role set RemoveVolumes needs: confirm the destructive action
 // and report each removed volume. It is narrower than termio.Prompter and UI.
-type removalUI interface {
+type removalUI interface { //nolint:iface // distinct entry-point contract that matches rememberHomeActionUI's role shape
 	termio.Confirmer
 	termio.Logger
 }

@@ -211,7 +211,7 @@ func buildDoctorCmd(ui termio.Logger) *cobra.Command {
 	}
 }
 
-func buildListCmd(ui termio.UI) *cobra.Command {
+func buildListCmd(ui terminalOutputLoggerUI) *cobra.Command {
 	var (
 		labelsStr    []string
 		limit        uint32

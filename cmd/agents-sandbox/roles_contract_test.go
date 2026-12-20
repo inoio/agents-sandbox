@@ -52,13 +52,27 @@ var (
 		termio.Prompter
 		termio.Output
 	}{}
+	_ terminalOutputLoggerUI = struct {
+		termio.TerminalState
+		termio.Output
+		termio.Logger
+	}{}
+	_ outputLoggerUI = struct {
+		termio.Output
+		termio.Logger
+	}{}
 )
 
 // TestCommandBuildersUseNarrowRoles pins each command builder to the narrowest
 // role set it uses: it fails to compile if a builder widens back to termio.UI.
 func TestCommandBuildersUseNarrowRoles(_ *testing.T) {
 	assertAssignable[func(*cobra.Command, termio.Logger) *cobra.Command](buildTreeCmd)
+	assertAssignable[func(*cobra.Command, termio.Output) *cobra.Command](buildVersionCmd)
 	assertAssignable[func(termio.Logger) *cobra.Command](buildUpgradeCmd)
+	assertAssignable[func(termio.Logger) *cobra.Command](buildDoctorCmd)
+	assertAssignable[func(termio.Logger) *cobra.Command](buildConfigProvisionCmd)
+	assertAssignable[func(termio.Output) *cobra.Command](buildStateCmd)
+	assertAssignable[func(termio.Output) *cobra.Command](buildStateRepairCmd)
 	assertAssignable[func(termio.Confirmer) *cobra.Command](buildImageRemoveCmd)
 	assertAssignable[func(volumeRemoveUI) *cobra.Command](buildVolumeRemoveCmd)
 	assertAssignable[func(purgeUI) *cobra.Command](buildSandboxRemoveCmd)
@@ -66,13 +80,18 @@ func TestCommandBuildersUseNarrowRoles(_ *testing.T) {
 	assertAssignable[func(buildUI) *cobra.Command](buildBuildCmd)
 	assertAssignable[func(dockerfileUI) *cobra.Command](buildDockerfileCmd)
 	assertAssignable[func(terminalOutputLoggerUI) *cobra.Command](buildCopyCmd)
+	assertAssignable[func(terminalOutputLoggerUI) *cobra.Command](buildListCmd)
 	assertAssignable[func(sandbox.LifecycleUI) *cobra.Command](buildStopCmd)
 	assertAssignable[func(sandbox.LifecycleUI) *cobra.Command](buildKillCmd)
 	assertAssignable[func(volume.EditUI, volumeOp) *cobra.Command](buildVolumeOpsCmd)
 	assertAssignable[func(pruneUI) *cobra.Command](buildPruneCmd)
 	assertAssignable[func(pruneUI) *cobra.Command](buildImagePruneCmd)
+	assertAssignable[func(pruneUI) *cobra.Command](buildVolumePruneCmd)
+	assertAssignable[func(pruneUI) *cobra.Command](buildSandboxPruneCmd)
 	assertAssignable[func(terminalOutputLoggerUI) *cobra.Command](buildSandboxCompactCmd)
 	assertAssignable[func(inspectUI) *cobra.Command](buildImageInspectCmd)
+	assertAssignable[func(inspectUI) *cobra.Command](buildVolumeInspectCmd)
+	assertAssignable[func(inspectUI) *cobra.Command](buildSandboxInspectCmd)
 	assertAssignable[func(inspectUI) *cobra.Command](buildDFCmd)
 	assertAssignable[func(pruneUI) *cobra.Command](buildStorageCmd)
 	assertAssignable[func(terminalOutputLoggerUI) *cobra.Command](buildConfigPathsCmd)

@@ -17,20 +17,22 @@ import (
 // the explicitly given type parameter.
 func assertAssignable[T any](_ T) {}
 
+type minimalLifecycleUI struct {
+	termio.Logger
+	termio.SpinnerFactory
+}
+
 var (
 	_ RemoveUI = struct {
 		termio.Confirmer
 		termio.Logger
 	}{}
-	_ LifecycleUI = struct {
-		termio.Logger
-		termio.SpinnerFactory
-	}{}
-	_ SetUpUI = struct {
+	_ LifecycleUI = minimalLifecycleUI{}
+	_ SetUpUI     = struct {
 		termio.Logger
 		termio.Streams
 	}{}
-	_ LifecycleUI = (ProjectVMCreation{}).UI
+	_ = ProjectVMCreation{UI: minimalLifecycleUI{}}
 )
 
 // TestNarrowRoleSurfaces pins the vm package's narrowed roles: widening any

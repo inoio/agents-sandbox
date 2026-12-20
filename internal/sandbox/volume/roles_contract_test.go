@@ -41,6 +41,10 @@ var (
 		termio.Confirmer
 		discarder
 	}{}
+	_ rememberHomeActionUI = struct {
+		termio.Confirmer
+		termio.Logger
+	}{}
 )
 
 // TestNarrowRoleSurfaces pins the volume package's narrowed roles: widening any
@@ -50,6 +54,13 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 	assertAssignable[func(
 		context.Context, docker.Client, state.Key, string, image.ImageInfo, bool, bool, OpsUI,
 	) error](CmdMigrate)
+	assertAssignable[func(
+		context.Context, docker.Client, state.Key, string, image.ImageInfo, bool, bool, OpsUI,
+	) error](CmdReset)
+	assertAssignable[func(*Manager, homeActionUI, string, string, ImageChangePolicy) VolumeAction](
+		(*Manager).ResolveHomeAction,
+	)
+	assertAssignable[func(rememberHomeActionUI, VolumeAction, func(string) (string, error))](rememberHomeAction)
 	assertAssignable[func(
 		context.Context, docker.Client, state.Key, string, image.ImageInfo, bool, bool, EditUI,
 	) error](CmdEdit)

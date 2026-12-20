@@ -13,12 +13,14 @@ import (
 // the explicitly given type parameter.
 func assertAssignable[T any](_ T) {}
 
+type minimalPromptUI struct {
+	termio.Logger
+	termio.Prompter
+}
+
 var (
-	_ PromptUI = struct {
-		termio.Logger
-		termio.Prompter
-	}{}
-	_ PromptUI = (FinishInput{}).UI
+	_ PromptUI = minimalPromptUI{}
+	_          = FinishInput{UI: minimalPromptUI{}}
 )
 
 func TestNarrowRoleSurfaces(t *testing.T) {
