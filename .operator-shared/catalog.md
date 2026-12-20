@@ -208,12 +208,6 @@
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
-- `plans/2026-12-20-live-modify-cleanup.md`
-  - Description: Follow-up cleanup for the live-modify change: delete the landed live-modify plans, deduplicate the live-modify flow-test fixtures, and fold the mechanical helpers in `vm/live_modify.go`.
-  - Read If: Cleaning up live env/mount modification; reducing `live_modify_flow_test.go` or `prepare_sandbox_flow_test.go` boilerplate; simplifying `liveFailure`, `deferLiveModify`, `modifyEnv`, or `modifyAndVerifyMounts`.
-- `plans/2026-12-20-live-modify-cleanup-plan.md`
-  - Description: Task-by-task implementation plan for the live-modify cleanup: plan deletion, flow-test fixture extraction, and `vm/live_modify.go` helper folding.
-  - Read If: Executing the live-modify cleanup task-by-task; extracting `liveFlowFixture` or `prepareLiveFixture`; sharing keep-existing or Modify conflict helpers in `vm/live_modify.go`.
 
 ### `research/` - Findings on external tools and services
 
