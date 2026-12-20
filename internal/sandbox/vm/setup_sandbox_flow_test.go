@@ -1798,6 +1798,73 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 		}
 	})
 
+	t.Run("mount boot setup loses ownership during docker hook", func(t *testing.T) {
+		seams := healthyOpencodeDaemon(t)
+		seams.HookInteractive = func() bool { return false }
+		configpathstest.WithMockConfigPaths(t)
+		daemonCalls := &[]msbtest.MockDetachedCall{}
+		var events []string
+		owned := true
+		sb := &msbtest.MockSandbox{
+			Name_:             "vm",
+			FSValue_:          msbtest.NewTestFS(nil),
+			ExecDetachedCalls: daemonCalls,
+			ShellOut: map[string]msb.ShellResult{
+				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+			},
+			ExecStreamFn: func(_ context.Context, command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+				events = append(events, command)
+				if command == "/home/dev/.docker.sh" {
+					owned = false
+				}
+				return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+			},
+		}
+		ui := termiotest.NewTestMock(t)
+		cfs := &reprovision.ConfigFiles{Hooks: []homeconfig.HookSpec{
+			{Target: "/home/dev/.docker.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseDocker},
+			{Target: "/home/dev/.ready.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseReady},
+		}}
+		completions := 0
+		pending := LiveModifyPending{
+			Kind:  LiveModifyMounts,
+			Token: "mount-token",
+			StillOwner: func() (bool, error) {
+				return owned, nil
+			},
+			Complete: func() error { completions++; return nil },
+		}
+		if _, err := SetUpSandbox(
+			context.Background(), testVMKey(), sb, opencodeResolved(t),
+			withTestReadiness(options.RunOptions{Agent: "opencode2"}), seams,
+			cfs, &ui, true, VMBootConnected,
+			pending, "", mounts.WorkspaceMountPath, nil,
+		); err != nil {
+			t.Fatalf("SetUpSandbox: %v", err)
+		}
+		if want := []string{"/home/dev/.docker.sh"}; !slices.Equal(events, want) {
+			t.Errorf("hook commands = %v, want only %v after losing ownership in the docker hook", events, want)
+		}
+		if len(*daemonCalls) != 0 {
+			t.Errorf(
+				"daemon launches = %d, want no forced restart after losing pending ownership in the docker hook",
+				len(*daemonCalls),
+			)
+		}
+		if slices.ContainsFunc(
+			ui.InfoCalls,
+			func(call string) bool { return strings.Contains(call, "serve restarting") },
+		) {
+			t.Errorf("lost pending record still reported a daemon restart: %v", ui.InfoCalls)
+		}
+		if completions != 0 {
+			t.Errorf("pending completion calls = %d, want none after losing ownership", completions)
+		}
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "no longer owned") {
+			t.Errorf("warnings = %v, want the lost-ownership warning", ui.WarnCalls)
+		}
+	})
+
 	t.Run("mount boot setup loses ownership before ready hooks", func(t *testing.T) {
 		seams := healthyOpencodeDaemon(t)
 		seams.HookInteractive = func() bool { return false }
@@ -1827,7 +1894,7 @@ func TestSetUpSandboxRechecksPendingOwnershipDuringSetup(t *testing.T) {
 			Token: "mount-token",
 			StillOwner: func() (bool, error) {
 				checks++
-				return checks <= 2, nil
+				return checks <= 3, nil
 			},
 			Complete: func() error { completions++; return nil },
 		}

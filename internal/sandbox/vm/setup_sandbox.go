@@ -529,10 +529,7 @@ func runBootPipeline(
 		}
 	}
 
-	pendingOwned := pendingLiveModifyOwned(ui, pending)
-	if !pendingOwned {
-		restart = false
-	}
+	pendingOwned, restart := pendingLiveModifyOwnedForPipeline(ui, pending, true, restart)
 
 	dockerPresent, dockerErr := detached.StartDockerdIfPresent(ctx, sb, ui, opts.DockerReadyTimeout)
 	if dockerErr != nil {
@@ -547,6 +544,9 @@ func runBootPipeline(
 			return "", &ExitError{Code: interruptedExitCode}
 		}
 	}
+	// Hooks and Docker startup can outlast the earlier check; recheck ownership
+	// before a forced restart or ready phase acts on the pending record.
+	pendingOwned, restart = pendingLiveModifyOwnedForPipeline(ui, pending, pendingOwned, restart)
 	forceRestart := restart && !boot.Booted() && provisioned
 	if forceRestart {
 		ui.Infof("%s serve restarting…", a.Profile.Name())
@@ -573,6 +573,24 @@ func runBootPipeline(
 	}
 
 	return ResolveTarget(ctx, a, sb, opts.Worktree, guestCWD, ui)
+}
+
+// pendingLiveModifyOwnedForPipeline rechecks a pending live-modify record's
+// ownership and clears the restart request when ownership is lost. With no
+// pending record it leaves both inputs unchanged.
+func pendingLiveModifyOwnedForPipeline(
+	ui termio.Logger,
+	pending LiveModifyPending,
+	owned bool,
+	restart bool,
+) (bool, bool) {
+	if !owned || pending.Kind == LiveModifyNone {
+		return owned, restart
+	}
+	if !pendingLiveModifyOwned(ui, pending) {
+		return false, false
+	}
+	return true, restart
 }
 
 // runReadyPhaseWhenOwned runs the ready hooks and commits the pending record
