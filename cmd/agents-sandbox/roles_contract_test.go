@@ -1,10 +1,16 @@
 package main
 
 import (
+	"context"
 	"testing"
 
 	"github.com/spf13/cobra"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/firstrun"
+	"github.com/inoio/agents-sandbox/internal/git"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
+	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -43,7 +49,7 @@ var (
 		termio.TerminalState
 		termio.Output
 	}{}
-	_ configLearnUI = struct {
+	_ loggerPrompterUI = struct {
 		termio.Logger
 		termio.Prompter
 	}{}
@@ -96,6 +102,17 @@ func TestCommandBuildersUseNarrowRoles(_ *testing.T) {
 	assertAssignable[func(pruneUI) *cobra.Command](buildStorageCmd)
 	assertAssignable[func(terminalOutputLoggerUI) *cobra.Command](buildConfigPathsCmd)
 	assertAssignable[func(outputLoggerUI) *cobra.Command](buildConfigAgentCmd)
-	assertAssignable[func(configLearnUI) *cobra.Command](buildConfigLearnCmd)
+	assertAssignable[func(loggerPrompterUI) *cobra.Command](buildConfigLearnCmd)
 	assertAssignable[func(configHardenUI) *cobra.Command](buildConfigHardenCmd)
+	assertAssignable[func(*cobra.Command, loggerPrompterUI) error](runConfigLearn)
+	assertAssignable[func(loggerPrompterUI, *options.RunOptions, string, string) error](firstRunMenu)
+	assertAssignable[func(loggerPrompterUI, configpaths.ConfigPaths, string, string) firstrun.SeedOptions](seedOptions)
+	assertAssignable[func(termio.Confirmer, firstrun.DeclareOffer) ([]string, bool)](declareUnreviewedPaths)
+	assertAssignable[func(loggerPrompterUI, *options.RunOptions, options.Mode)](offerFirstRunMenu)
+	assertAssignable[func(context.Context, learn.PromptUI, *options.RunOptions, options.Mode)](
+		continueUnfinishedLearning,
+	)
+	assertAssignable[func(
+		*cobra.Command, loggerPrompterUI, git.Identity, func() configpaths.ConfigPaths,
+	) error](gateProjectConfig)
 }

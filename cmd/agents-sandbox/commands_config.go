@@ -83,11 +83,6 @@ func buildConfigCmd(ui termio.UI) *cobra.Command {
 	return cmd
 }
 
-type configLearnUI interface {
-	termio.Logger
-	termio.Prompter
-}
-
 type configHardenUI interface {
 	termio.Logger
 	termio.Prompter
@@ -381,7 +376,7 @@ var (
 // buildConfigLearnCmd returns the config learn subcommand: it replays the last
 // recorded learning session for this checkout and agent, when the owning process
 // is gone.
-func buildConfigLearnCmd(ui configLearnUI) *cobra.Command {
+func buildConfigLearnCmd(ui loggerPrompterUI) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdLearn,
 		Args:  cobra.NoArgs,
@@ -394,7 +389,7 @@ func buildConfigLearnCmd(ui configLearnUI) *cobra.Command {
 	return cmd
 }
 
-func runConfigLearn(cmd *cobra.Command, ui configLearnUI) error {
+func runConfigLearn(cmd *cobra.Command, ui loggerPrompterUI) error {
 	r := resolverFromContext(cmd.Context())
 	if !r.Config().LearnModeEnabled() {
 		return errors.New(runoptions.LearnGateMessage)
@@ -465,7 +460,7 @@ func runConfigLearn(cmd *cobra.Command, ui configLearnUI) error {
 // does not re-prompt.
 func reviewLearnedSession(
 	cmd *cobra.Command,
-	ui configLearnUI,
+	ui loggerPrompterUI,
 	r *viperconfig.Resolver,
 	identity git.Identity,
 	key state.Key,

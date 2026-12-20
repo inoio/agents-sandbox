@@ -186,7 +186,7 @@ func TestFirstRunMenuDoesNotLogAZeroSeed(t *testing.T) {
 // the run without blocking it: offerFirstRunMenu surfaces it as a warning.
 func TestOfferFirstRunMenuWarnsOnMenuError(t *testing.T) {
 	original := firstRunMenu
-	firstRunMenu = func(termio.UI, *options.RunOptions, string, string) error {
+	firstRunMenu = func(loggerPrompterUI, *options.RunOptions, string, string) error {
 		return errors.New("boom")
 	}
 	t.Cleanup(func() { firstRunMenu = original })

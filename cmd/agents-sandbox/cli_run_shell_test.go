@@ -28,7 +28,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
-	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -226,7 +225,7 @@ func TestShellDoesNotOfferFirstRunMenu(t *testing.T) {
 
 	menuCalled := false
 	original := firstRunMenu
-	firstRunMenu = func(termio.UI, *options.RunOptions, string, string) error {
+	firstRunMenu = func(loggerPrompterUI, *options.RunOptions, string, string) error {
 		menuCalled = true
 		return nil
 	}
@@ -251,7 +250,7 @@ func TestRunDryRunVMDoesNotOfferFirstRunMenu(t *testing.T) {
 
 	menuCalled := false
 	original := firstRunMenu
-	firstRunMenu = func(termio.UI, *options.RunOptions, string, string) error {
+	firstRunMenu = func(loggerPrompterUI, *options.RunOptions, string, string) error {
 		menuCalled = true
 		return nil
 	}

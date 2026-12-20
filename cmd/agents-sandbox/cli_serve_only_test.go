@@ -233,7 +233,7 @@ func TestRunServeOnlyDoesNotOfferFirstRunMenu(t *testing.T) {
 
 	menuCalled := false
 	original := firstRunMenu
-	firstRunMenu = func(termio.UI, *options.RunOptions, string, string) error {
+	firstRunMenu = func(loggerPrompterUI, *options.RunOptions, string, string) error {
 		menuCalled = true
 		return nil
 	}

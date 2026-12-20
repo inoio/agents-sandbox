@@ -31,10 +31,16 @@ type Outcome struct {
 	sourceHash string
 }
 
+// PromptUI is the role set Prompt needs: level logging and interactive prompts.
+type PromptUI interface {
+	termio.Logger
+	termio.Prompter
+}
+
 // Prompt asks the first-run question and returns the outcome. offered is false
 // when the run is non-interactive or Offer(f) is false; a non-interactive run
 // warns and returns the zero Outcome (invariant 6: never hang).
-func Prompt(ui termio.UI, f Facts) (Outcome, bool) {
+func Prompt(ui PromptUI, f Facts) (Outcome, bool) {
 	if !Offer(f) {
 		return Outcome{}, false
 	}

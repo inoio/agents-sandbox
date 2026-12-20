@@ -308,7 +308,7 @@ func TestRunNotifySpaceFormInvalidValueRejected(t *testing.T) {
 func stubFirstRunMenu(t *testing.T) {
 	t.Helper()
 	original := firstRunMenu
-	firstRunMenu = func(termio.UI, *options.RunOptions, string, string) error { return nil }
+	firstRunMenu = func(loggerPrompterUI, *options.RunOptions, string, string) error { return nil }
 	t.Cleanup(func() { firstRunMenu = original })
 }
 
@@ -355,7 +355,7 @@ func TestRunFirstRunMenuSetsLearn(t *testing.T) {
 	initTestProjectDir(t)
 
 	original := firstRunMenu
-	firstRunMenu = func(_ termio.UI, opts *options.RunOptions, _, _ string) error {
+	firstRunMenu = func(_ loggerPrompterUI, opts *options.RunOptions, _, _ string) error {
 		opts.Learn = true
 		return nil
 	}
