@@ -1547,7 +1547,7 @@ func TestSetUpSandboxSkipsLiveFollowUpWhenPendingOwnershipLost(t *testing.T) {
 		if _, err := SetUpSandbox(
 			context.Background(), testVMKey(), sb, opencodeResolved(t),
 			withTestReadiness(options.RunOptions{Agent: "opencode2"}), seams,
-			cfs, &ui, true, VMBootConnected,
+			cfs, &ui, true, VMBootStarted,
 			pending, "", mounts.WorkspaceMountPath, nil,
 		); err != nil {
 			t.Fatalf("SetUpSandbox: %v", err)

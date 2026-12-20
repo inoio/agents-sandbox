@@ -402,6 +402,9 @@ func SetUpSandbox(
 	// the boot-scoped live follow-up for configuration it no longer owns.
 	if pending.Kind != LiveModifyNone && !pendingLiveModifyStillOwned(ui, pending) {
 		restart = false
+		if boot == VMBootStarted {
+			boot = VMBootConnected
+		}
 		pending = LiveModifyPending{}
 	}
 
