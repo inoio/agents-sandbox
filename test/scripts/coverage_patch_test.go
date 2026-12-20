@@ -96,6 +96,26 @@ func TestCoveragePatchScript(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "0/1 coverable added lines covered (0.00%); 1 uncovered")
 	})
 
+	t.Run("rejects uncommitted Go changes", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		repo.Write("internal/foo/foo.go", "package foo\n\nfunc Base() {}\n\nfunc Edited() {}\n")
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			writeCoverageProfile(t, repo.Dir()),
+			"--base",
+			"main",
+		)
+
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "uncommitted Go changes")
+	})
+
 	t.Run("clean profile exits zero", func(t *testing.T) {
 		t.Parallel()
 		repo := seedCoveragePatchRepo(t)

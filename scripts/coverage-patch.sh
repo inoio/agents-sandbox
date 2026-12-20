@@ -5,9 +5,10 @@
 # Computes patch coverage for the committed diff BASE...HEAD using a per-package
 # Go coverage profile (no -coverpkg, matching CI). It excludes files matched by
 # the ignore globs in .codecov.yml, omits lines outside statement blocks, and
-# prints each uncovered added line sorted by path and line. Exit status is 1
-# when any coverable added line is uncovered, 0 when clean, 2 on a usage or
-# input error.
+# prints each uncovered added line sorted by path and line. It rejects
+# uncommitted Go changes so the profile and the committed diff describe the
+# same tree. Exit status is 1 when any coverable added line is uncovered, 0 when
+# clean, 2 on a usage or input error.
 #
 # Run it after bringing the branch up to date with BASE so the local diff
 # matches the tree Codecov evaluates. `make coverage-patch` writes coverage.out
@@ -64,6 +65,10 @@ fi
 repo="$resolved_repo"
 if ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
   printf 'coverage-patch: not a git repository: %s\n' "$repo" >&2
+  exit 2
+fi
+if [[ -n "$(git -C "$repo" status --porcelain -- '*.go')" ]]; then
+  printf 'coverage-patch: uncommitted Go changes; commit them before checking patch coverage\n' >&2
   exit 2
 fi
 

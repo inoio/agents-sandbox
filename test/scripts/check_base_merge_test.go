@@ -63,7 +63,7 @@ func TestCheckBaseMerge(t *testing.T) {
 		if err := os.MkdirAll(hooksDir, 0o750); err != nil {
 			t.Fatalf("create hooks dir: %v", err)
 		}
-		for _, name := range []string{"pre-merge-commit", "prepare-commit-msg"} {
+		for _, name := range []string{"post-checkout", "pre-merge-commit", "prepare-commit-msg"} {
 			hook := filepath.Join(hooksDir, name)
 			if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 				t.Fatalf("write rejecting hook %s: %v", name, err)
@@ -76,6 +76,49 @@ func TestCheckBaseMerge(t *testing.T) {
 		result := runCheckBaseMerge(t, repo.Dir(), env, "main")
 
 		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "passed")
+		assertCleanup(t, repo.Dir(), scratch)
+	})
+
+	t.Run("fetch updates a stale origin base in a single-branch clone", func(t *testing.T) {
+		t.Parallel()
+		repo := New(t)
+		repo.Write("shared.txt", "base\n")
+		base := repo.Commit("base")
+		repo.AddBareOrigin()
+		repo.Push(t)
+		repo.SetBranch("feature", base)
+		repo.Checkout("feature")
+		repo.Write("feature.txt", "feature\n")
+		repo.Commit("feature change")
+		gitRun(
+			t,
+			repo.Dir(),
+			"config",
+			"--replace-all",
+			"remote.origin.fetch",
+			"+refs/heads/feature:refs/remotes/origin/feature",
+		)
+		repo.Checkout("main")
+		repo.Write("main.txt", "main\n")
+		repo.Commit("main change")
+		repo.Push(t)
+		repo.Checkout("feature")
+		repo.SetRemoteRef("origin", "main", base)
+
+		env, scratch, _ := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t, "exit 0\n")
+		env["CHECK_BASE_MERGE_SKIP_FETCH"] = "1"
+
+		skipped := runCheckBaseMerge(t, repo.Dir(), env, "origin/main")
+		assertStatus(t, skipped, 0)
+		assertContains(t, "stdout", skipped.Stdout, "fresh")
+
+		delete(env, "CHECK_BASE_MERGE_SKIP_FETCH")
+		result := runCheckBaseMerge(t, repo.Dir(), env, "origin/main")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "merged base origin/main")
 		assertContains(t, "stdout", result.Stdout, "passed")
 		assertCleanup(t, repo.Dir(), scratch)
 	})
@@ -211,7 +254,7 @@ func writeCompileStub(tb testing.TB, body string) string {
 	if err := os.WriteFile(path, []byte("#!/usr/bin/env bash\nset -euo pipefail\n"+body), 0o755); err != nil {
 		tb.Fatalf("write compile stub: %v", err)
 	}
-	return path
+	return shellQuote(path)
 }
 
 func runCheckBaseMerge(t *testing.T, repoDir string, env map[string]string, args ...string) ScriptResult {

@@ -447,6 +447,33 @@ coverage:
 	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -1
 
+# Run the default coverage profile and fail on any uncovered added Go line in
+# the branch diff against BASE (default: origin/main). This mirrors CI's
+# per-package patch coverage and .codecov.yml ignores; bring the branch up to
+# date with BASE first so the local diff matches Codecov's merged tree, and
+# commit Go changes so the profile and BASE...HEAD diff describe the same tree.
+coverage-patch:
+	@if [ -n "$$(git status --porcelain -- '*.go')" ]; then \
+		printf 'coverage-patch: uncommitted Go changes; commit them before running\n' >&2; exit 2; \
+	fi
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
+	go tool cover -func=coverage.out | tail -1
+	./scripts/coverage-patch.sh --profile coverage.out --base $(if $(BASE),$(BASE),origin/main)
+
+# Test the patch-coverage helper and its script wrapper (fixtures only).
+coverage-patch-test:
+	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./internal/coveragepatch/...
+	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CoveragePatch
+
+# Verify HEAD merges with BASE (default: origin/main) and the merged tree
+# compiles; catch semantic breaks that merge cleanly.
+check-base-merge:
+	./scripts/check-base-merge.sh $(if $(BASE),$(BASE),origin/main)
+
+# Test the base-merge preflight itself (fixtures only: never touches this repo).
+check-base-merge-test:
+	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CheckBaseMerge
+
 # Single test run that also emits JUnit XML (junit.xml) for Codecov Test Analytics.
 coverage-junit:
 	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go run gotest.tools/gotestsum@v$(GOTESTSUM_VERSION) --junitfile junit.xml -- -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...

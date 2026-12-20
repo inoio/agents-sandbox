@@ -55,7 +55,7 @@ fi
 
 if [[ "${CHECK_BASE_MERGE_SKIP_FETCH:-0}" != 1 && "$base" == origin/* ]]; then
   remote_branch="${base#origin/}"
-  if ! git -C "$repo" fetch --quiet origin "$remote_branch"; then
+  if ! git -C "$repo" fetch --quiet origin "+${remote_branch}:refs/remotes/origin/${remote_branch}"; then
     printf 'check-base-merge: git fetch origin %s failed (set CHECK_BASE_MERGE_SKIP_FETCH=1 to use local refs)\n' "$remote_branch" >&2
     exit 1
   fi
@@ -99,7 +99,10 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if ! git -C "$repo" worktree add --quiet --detach "$worktree" "$head_tip"; then
+hooks_dir="$scratch/hooks"
+mkdir -p "$hooks_dir"
+if ! git -C "$repo" -c "core.hooksPath=$hooks_dir" \
+  worktree add --quiet --detach "$worktree" "$head_tip"; then
   printf 'check-base-merge: could not create a temporary worktree at HEAD\n' >&2
   exit 1
 fi
@@ -107,8 +110,6 @@ worktree_created=true
 
 merge_output=""
 merge_status=0
-hooks_dir="$scratch/hooks"
-mkdir -p "$hooks_dir"
 merge_output="$(git -C "$worktree" \
   -c user.name="agents-sandbox check-base-merge" \
   -c user.email="check-base-merge@localhost" \
