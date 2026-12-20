@@ -636,7 +636,7 @@ func (p *RemovalPlan) beginProjectVMDestroy(
 			ui.Verbosef("waiting for the project-VM lock on %s", name)
 		}
 		return lockProjectVM(key, name, force)
-	}, func() error {
+	}, func(region *state.DestroyRegion) error {
 		if err := p.refuseUnplannedProjectVMs(ctx, client); err != nil {
 			return err
 		}
@@ -644,7 +644,7 @@ func (p *RemovalPlan) beginProjectVMDestroy(
 		if err != nil {
 			return err
 		}
-		if err := p.sweepStaleState(); err != nil {
+		if err := p.sweepStaleState(region); err != nil {
 			return err
 		}
 		remaining = remainingSandboxes(handles, refs)
@@ -865,11 +865,12 @@ func destroyResolvedVMs(ctx context.Context, destroy []destroyEntry, ui termio.L
 // that records no home volume. An unreadable or unparsable state is returned as
 // an error so the purge fails closed before any deletion.
 //
-// The home-state removal runs under the home locks the destroy phase already
-// holds, not through the self-locking RemoveHomeStateIf: the home lock is not
-// reentrant, and the phase holds every planned key's home lock for its whole
-// span so the per-key home → project-VM order cannot invert.
-func (p *RemovalPlan) sweepStaleState() error {
+// The home-state removal runs through the destroy region, which proves the
+// phase's per-key home locks are already held; the self-locking
+// RemoveHomeStateIf would deadlock on the non-reentrant home lock. The phase
+// holds every planned key's home lock for its whole span so the per-key home →
+// project-VM order cannot invert.
+func (p *RemovalPlan) sweepStaleState(region *state.DestroyRegion) error {
 	for _, slug := range p.Slugs {
 		tokens, err := state.ClaimTokens(slug)
 		if err != nil {
@@ -883,7 +884,7 @@ func (p *RemovalPlan) sweepStaleState() error {
 	}
 	for _, key := range p.Keys {
 		state.SweepClientLeases(key)
-		if err := removeHomeStateIfLocked(key, stateHasNoHomeVolume); err != nil {
+		if err := removeHomeStateInRegion(region, key, stateHasNoHomeVolume); err != nil {
 			return err
 		}
 	}

@@ -675,6 +675,16 @@ func TestExecutePropagatesSandboxResolutionError(t *testing.T) {
 	}
 }
 
+// sweepPlan drives sweepStaleState inside a destroy region covering the plan's
+// keys, the way Execute does.
+func sweepPlan(plan *RemovalPlan) error {
+	return state.WithDestroyKeyLocks(plan.Keys, func(state.Key) (func(), error) {
+		return func() {}, nil
+	}, func(region *state.DestroyRegion) error {
+		return plan.sweepStaleState(region)
+	})
+}
+
 // TestSweepStaleStatePropagatesErrors pins the claim-token read failure and the
 // unheld-claim removal failure in the purge's step 1.
 func TestSweepStaleStatePropagatesErrors(t *testing.T) {
@@ -687,7 +697,7 @@ func TestSweepStaleStatePropagatesErrors(t *testing.T) {
 		}
 		testutil.WritePath(t, filepath.Join(dir, "claims"), "")
 		plan := &RemovalPlan{Slugs: []string{slug}}
-		if err := plan.sweepStaleState(); err == nil {
+		if err := sweepPlan(plan); err == nil {
 			t.Fatal("expected the claim-token read error")
 		}
 	})
@@ -706,7 +716,7 @@ func TestSweepStaleStatePropagatesErrors(t *testing.T) {
 		removeUnheldClaim = func(string, string) (bool, error) { return false, fs.ErrPermission }
 		t.Cleanup(func() { removeUnheldClaim = restore })
 		plan := &RemovalPlan{Slugs: []string{slug}}
-		if err := plan.sweepStaleState(); err == nil {
+		if err := sweepPlan(plan); err == nil {
 			t.Fatal("expected the claim removal error")
 		}
 	})
@@ -751,22 +761,25 @@ func TestPurgeRoutesThroughSweepSeams(t *testing.T) {
 		}
 	})
 
-	t.Run("sweepStaleState routes through removeHomeStateIfLocked", func(t *testing.T) {
+	t.Run("sweepStaleState routes through removeHomeStateInRegion", func(t *testing.T) {
 		key := state.Key{Slug: "seam-sweep", Agent: "opencode"}
 		if err := seedHomeState(key, state.HomeState{}); err != nil {
 			t.Fatalf("seed state: %v", err)
 		}
-		stub := removeHomeStateIfLocked
+		stub := removeHomeStateInRegion
 		var called bool
-		removeHomeStateIfLocked = func(state.Key, func(*state.HomeState) bool) error { called = true; return nil }
-		t.Cleanup(func() { removeHomeStateIfLocked = stub })
+		removeHomeStateInRegion = func(*state.DestroyRegion, state.Key, func(*state.HomeState) bool) error {
+			called = true
+			return nil
+		}
+		t.Cleanup(func() { removeHomeStateInRegion = stub })
 
 		plan := &RemovalPlan{Slugs: []string{key.Slug}, Keys: []state.Key{key}}
-		if err := plan.sweepStaleState(); err != nil {
+		if err := sweepPlan(plan); err != nil {
 			t.Fatalf("sweepStaleState: %v", err)
 		}
 		if !called {
-			t.Error("sweepStaleState did not route through removeHomeStateIfLocked")
+			t.Error("sweepStaleState did not route through removeHomeStateInRegion")
 		}
 	})
 
@@ -2120,16 +2133,16 @@ func TestExecuteSweepFailureAbortsBeforeDestroying(t *testing.T) {
 		Keys:      []state.Key{purgeVMKey},
 		Sandboxes: []string{purgeVMName},
 	}
-	orig := removeHomeStateIfLocked
+	orig := removeHomeStateInRegion
 	calls := 0
-	removeHomeStateIfLocked = func(state.Key, func(*state.HomeState) bool) error {
+	removeHomeStateInRegion = func(*state.DestroyRegion, state.Key, func(*state.HomeState) bool) error {
 		calls++
 		if calls == 1 {
 			return errBoom
 		}
 		return nil
 	}
-	t.Cleanup(func() { removeHomeStateIfLocked = orig })
+	t.Cleanup(func() { removeHomeStateInRegion = orig })
 
 	err := plan.Execute(ctx, false, false, &termiotest.Mock{})
 	if !errors.Is(err, errBoom) {
@@ -2290,14 +2303,14 @@ func TestExecuteDestroyRegionPins(t *testing.T) {
 			Sandboxes: []string{purgeVMName},
 		}
 		var held bool
-		orig := removeHomeStateIfLocked
-		removeHomeStateIfLocked = func(k state.Key, shouldRemove func(*state.HomeState) bool) error {
+		orig := removeHomeStateInRegion
+		removeHomeStateInRegion = func(region *state.DestroyRegion, k state.Key, shouldRemove func(*state.HomeState) bool) error {
 			if k == sweepOnly {
 				held = tryLockHomeFile(t, k)
 			}
-			return orig(k, shouldRemove)
+			return orig(region, k, shouldRemove)
 		}
-		t.Cleanup(func() { removeHomeStateIfLocked = orig })
+		t.Cleanup(func() { removeHomeStateInRegion = orig })
 
 		if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
 			t.Fatalf("Execute: %v", err)
