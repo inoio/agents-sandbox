@@ -100,8 +100,9 @@ A live env or extra-mount modification is an obligation-first flow built on one 
 - **Resuming a matching live config still performs the owed follow-up.** The planner reads live env/mounts during the
   live apply anyway. When the live config already matches desired, an active daemon env action still schedules the
   daemon restart, and a mount action with a pending mount record still chooses boot-scoped setup; both then commit the
-  verified fingerprint and clear the record. A stale-fingerprint no-op without a pending record has no follow-up and
-  commits immediately.
+  verified fingerprint and clear the record. A stale-fingerprint env no-op on an active daemon VM still owes the daemon
+  restart and defers the commit; a connected daemonless env no-op or an already-connected mount no-op with no pending
+  record has no follow-up and commits immediately.
 
 ## Change visibility (#230)
 
@@ -172,7 +173,8 @@ appear between the check and the restart). It then writes the fresh pre-mutation
 or any owed follow-up; a record-write failure follows the fallback rule without mutating the VM. `Modify` uses
 `ModificationPolicyRestart` when the delta is non-empty: on an active VM (`msb.IsSandboxActive`) it stops and starts the
 same VM, and on a stopped VM it persists the mounts for the next start. An empty delta with a stale fingerprint and no
-pending mount record skips `Modify` and commits the repaired fingerprint immediately. The launcher re-resolves the same
+pending mount record skips `Modify`: on an already-connected VM it commits the repaired fingerprint immediately, while
+a stopped VM boots and commits after boot setup. The launcher re-resolves the same
 VM identity and requires a fresh `ConfigMountsStrict()` readback to leave no desired delta; no fingerprint is written
 before the owed boot setup. The mount live action chooses boot-scoped setup when the VM was active and the launch
 changed mounts or a pending mount record exists, while a changed mount modify on a stopped VM keeps its
@@ -237,8 +239,10 @@ that reaches the daemon is the same either way, so the message is intentionally 
 Every path that rewrites a project's `HomeState` must carry the existing env/secret/network/mount fingerprints forward,
 because an absent fingerprint is treated as "changed". `volume.operations.volumeOp`, `volume.Manager.ApplyHomeAction`,
 and `volume.Manager.RecordHomeImage` all preserve them; `volume.Manager.EnsureNewHome` seeds them on a fresh state;
-`prepare.persistEnvState`/`persistMountState` update only the selected fingerprint through `state.WithHomeState`.
-Dropping them makes the next run rebuild the VM and blame a setting (e.g. the network policy) that did not change.
+`prepare.beginPendingLiveModify`/`completePendingLiveModify` update only the selected verified fingerprint and a fresh
+boot's `persistFingerprints` installs all desired fingerprints, each through `state.WithHomeState`; pending-record
+completion also clears the record only while its kind and ownership token match. Dropping the preserved fingerprints
+makes the next run rebuild the VM and blame a setting (e.g. the network policy) that did not change.
 
 ## Determinism
 

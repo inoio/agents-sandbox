@@ -35,9 +35,9 @@ obligation:
 1. **One record.** Replace the five HomeState fields above with a single
    `PendingLiveModify *PendingLiveModifyState` carrying a kind (`env` or `mount`)
    and an ownership `token`. Keep `HomeStateSchema` at 9 — this branch already
-   introduced schema 9; redefine its fields before release rather than keeping
-   the three old markers. No migration from `main` (schema 8) is needed because
-   schema 9 has not shipped.
+   introduced schemas 7–9; redefine schema 9's fields before release rather
+   than keeping the three old markers. No migration from `main` is needed
+   because schemas 7–9 have not shipped.
 
 2. **Write it fail-closed before any mutation or follow-up.** Before any live
    `Modify` (env or mount) or owed follow-up runs, write the record with a fresh
