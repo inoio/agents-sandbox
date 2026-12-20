@@ -137,6 +137,7 @@ func TestRequestCoderabbit(t *testing.T) {
 		result := h.run("42")
 
 		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "request-coderabbit:")
 		assertContains(t, "stderr", result.Stderr, "could not add the review-ready label")
 		assertContains(t, "stderr", result.Stderr, "Validation Failed")
 	})
@@ -150,6 +151,7 @@ func TestRequestCoderabbit(t *testing.T) {
 		result := h.run("42")
 
 		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "request-coderabbit:")
 		assertContains(t, "stderr", result.Stderr, "could not comment on PR #42")
 		assertContains(t, "stderr", result.Stderr, "Internal Server Error")
 	})

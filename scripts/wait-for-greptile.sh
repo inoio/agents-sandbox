@@ -17,8 +17,9 @@
 # --body-file is absent).
 #
 # Comments are re-read every `--poll` seconds (default 20, or
-# WAIT_FOR_GREPTILE_POLL_SECONDS); a failed read is retried on the next poll,
-# and the single deadline TIMEOUT_SECONDS (default 900) bounds reads and sleeps.
+# WAIT_FOR_GREPTILE_POLL_SECONDS); a failed read is retried on the next poll.
+# The single deadline TIMEOUT_SECONDS (default 900) is checked between reads,
+# so one synchronous `gh` read may run past it.
 #
 # The record script is WAIT_FOR_GREPTILE_RECORD (default: the sibling
 # pr-review-record.sh), overridable so a test drives it without GitHub.
@@ -137,9 +138,8 @@ while :; do
 done
 
 score="$(printf '%s\n' "$summary" | jq -Rsr '
-  (try capture("Confidence Score: (?<score>[0-9]+(?:\\.[0-9]+)?/[0-9]+)") catch null) as $m
-  | ($m // {}).score
-  // ((try capture("greptile_confidence_score:(?<score>[0-9]+(?:\\.[0-9]+)?)") catch null) as $n | ($n // {}).score)
+  (try (capture("Confidence Score: (?<score>[0-9]+(?:\\.[0-9]+)?/[0-9]+)") | .score) catch empty)
+  // (try (capture("greptile_confidence_score:(?<score>[0-9]+(?:\\.[0-9]+)?)") | .score) catch empty)
   // "unknown"
 ')"
 if [[ -z "$score" ]]; then
@@ -151,10 +151,18 @@ body="$(printf '%s\n' "$summary" | jq -Rsr --arg sha "$sha" --arg score "$score"
   + sub("^\\s*<!--\\s*greptile_summary\\s*-->\\s*"; "")
 ')"
 
+write_body_file() {
+  local path="$1"
+  if ! printf '%s\n' "$body" >"$path"; then
+    printf 'wait-for-greptile: could not write body file %s\n' "$path" >&2
+    exit 1
+  fi
+}
+
 printf 'wait-for-greptile: PR #%s: Greptile summary for %s (confidence %s)\n' "$pr" "$sha" "$score" >&2
 printf '%s\n' "$body"
 if [[ -n "$body_file" ]]; then
-  printf '%s\n' "$body" >"$body_file"
+  write_body_file "$body_file"
 fi
 
 if (( record == 1 )); then
@@ -165,7 +173,7 @@ if (( record == 1 )); then
       exit 1
     }
     trap 'rm -f "${body_tmp:-}"' EXIT
-    printf '%s\n' "$body" >"$body_tmp"
+    write_body_file "$body_tmp"
     record_body="$body_tmp"
   fi
   if ! record_output="$("$record_script" "$pr" greptile "$sha" --body-file "$record_body" 2>&1)"; then

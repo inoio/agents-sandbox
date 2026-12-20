@@ -124,7 +124,7 @@ See [test isolation](test-isolation.md) for the Go-side seam contract this sits 
 
 ## Current state
 
-The migration is complete. Thirty-one harnesses live in the Go `test/scripts` package —
+The migration is complete. Thirty-two harnesses live in the Go `test/scripts` package —
 `open-backport-pr`, `backport-audit`, `changed-files`, `changed-packages`, `changed-targets`,
 `upstream-drift`, `enqueue-pr`, `pr-review-gate`, `pr-review-state`, `pr-review-record`,
 `pr-review-resolve`, `coderabbit-allowance`, `request-coderabbit`, `wait-for-review`, `wait-for-greptile`,

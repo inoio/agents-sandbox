@@ -1,6 +1,7 @@
 package scripts
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -223,6 +224,37 @@ func TestWaitForChecks(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "checks: all pass at "+head)
 	})
 
+	t.Run("backoff stops growing at WAIT_FOR_CHECKS_MAX_BACKOFF", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.extraEnv = map[string]string{"WAIT_FOR_CHECKS_MAX_BACKOFF": "3"}
+		for attempt := 1; attempt <= 4; attempt++ {
+			h.writeReadFailing(attempt, "HTTP 500: Internal Server Error\n")
+		}
+		h.writeRead(5, `[{"name":"test","bucket":"pass"}]`)
+
+		result := h.runWithFakeSleep("42", head, "--interval", "1")
+
+		assertStatus(t, result, 0)
+		if got := h.fakeSleeps(); !slices.Equal(got, []string{"1", "2", "3", "3"}) {
+			t.Errorf("sleep calls = %v, want backoff capped at 3s", got)
+		}
+	})
+
+	t.Run("invalid WAIT_FOR_CHECKS_MAX_BACKOFF is a usage error", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForChecksHarness(t)
+		h.extraEnv = map[string]string{"WAIT_FOR_CHECKS_MAX_BACKOFF": "0"}
+
+		result := h.run("42", head)
+
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "WAIT_FOR_CHECKS_MAX_BACKOFF must be a positive whole number")
+		if got := h.plainReads(); got != 0 {
+			t.Errorf("plain reads = %d on a usage error, want 0", got)
+		}
+	})
+
 	t.Run("empty, invalid, and unrecognized reads retry", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForChecksHarness(t)
@@ -369,6 +401,7 @@ type waitForChecksHarness struct {
 	dataDir      string
 	argvPath     string
 	sleepLogPath string
+	extraEnv     map[string]string
 }
 
 func newWaitForChecksHarness(t *testing.T) *waitForChecksHarness {
@@ -390,12 +423,14 @@ func newWaitForChecksHarness(t *testing.T) *waitForChecksHarness {
 func (h *waitForChecksHarness) run(args ...string) ScriptResult {
 	h.t.Helper()
 	_ = os.Remove(h.argvPath)
-	return RunScript(h.t, h.workDir, map[string]string{
+	env := map[string]string{
 		"WAIT_FOR_CHECKS_FAKE_GH": "1",
 		"WAIT_FOR_CHECKS_DIR":     h.dataDir,
 		"GH_ARGV":                 h.argvPath,
 		"PATH":                    BinDir(h.t, "gh") + string(os.PathListSeparator) + envOption("PATH"),
-	}, repositoryScript(h.t, "wait-for-checks.sh"), args...)
+	}
+	maps.Copy(env, h.extraEnv)
+	return RunScript(h.t, h.workDir, env, repositoryScript(h.t, "wait-for-checks.sh"), args...)
 }
 
 // runWithFakeSleep runs the poller with a fake sleep on PATH that records its
@@ -405,14 +440,16 @@ func (h *waitForChecksHarness) runWithFakeSleep(args ...string) ScriptResult {
 	h.t.Helper()
 	_ = os.Remove(h.argvPath)
 	_ = os.Remove(h.sleepLogPath)
-	return RunScript(h.t, h.workDir, map[string]string{
+	env := map[string]string{
 		"WAIT_FOR_CHECKS_FAKE_GH":   "1",
 		"WAIT_FOR_CHECKS_DIR":       h.dataDir,
 		"WAIT_FOR_CHECKS_SLEEP_LOG": h.sleepLogPath,
 		"GH_ARGV":                   h.argvPath,
 		"PATH": BinDir(h.t, "gh") + string(os.PathListSeparator) +
 			BinDir(h.t, "sleep") + string(os.PathListSeparator) + envOption("PATH"),
-	}, repositoryScript(h.t, "wait-for-checks.sh"), args...)
+	}
+	maps.Copy(env, h.extraEnv)
+	return RunScript(h.t, h.workDir, env, repositoryScript(h.t, "wait-for-checks.sh"), args...)
 }
 
 func (h *waitForChecksHarness) fakeSleeps() []string {

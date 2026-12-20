@@ -56,6 +56,32 @@ func TestWaitForGreptile(t *testing.T) {
 		assertNotContains(t, "body", body, "<!-- greptile_summary -->")
 	})
 
+	t.Run("falls back to the marker-only confidence score", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForGreptileHarness(t)
+		comment := greptileComment(head, "2026-12-20T13:23:13Z", "Marker-only finding")
+		comment["body"] = "<!-- greptile_summary -->\n\nMarker-only body.\n\n" +
+			"<!-- greptile_confidence_score:4 -->\n\n" +
+			"<sub>Last reviewed commit: [\"fix\"](https://example.test/commit/" + head + ")</sub>"
+		h.writeComments(1, comment)
+
+		result := h.run("42", head)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "Confidence score: 4")
+	})
+
+	t.Run("fails when the body file cannot be written", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForGreptileHarness(t)
+		h.writeComments(1, greptileComment(head, "2026-12-20T13:23:13Z", "Finding"))
+
+		result := h.run("42", head, "--body-file", filepath.Join(h.workDir, "missing", "adoption.md"))
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "could not write body file")
+	})
+
 	t.Run("polls until the existing comment is updated for the head", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForGreptileHarness(t)
