@@ -2,6 +2,7 @@ package state
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 )
 
@@ -26,10 +27,13 @@ func sortedUniqueKeys(keys []Key) []Key {
 // inside a root transaction, never the reverse. See specs/state/state-model.md.
 // A failed acquire releases every lock already taken. An empty or nil key set
 // runs fn with no locks.
+//
+// fn receives the DestroyRegion covering the locked keys, so it can remove a
+// held key's state without re-acquiring the non-reentrant home lock.
 func WithDestroyKeyLocks(
 	keys []Key,
 	acquireVM func(key Key) (func(), error),
-	fn func() error,
+	fn func(region *DestroyRegion) error,
 ) error {
 	var releases []func()
 	releaseAll := func() {
@@ -38,17 +42,38 @@ func WithDestroyKeyLocks(
 		}
 	}
 	defer releaseAll()
+	held := make(map[Key]struct{})
 	for _, k := range sortedUniqueKeys(keys) {
 		releaseHome, _, err := lockHomeState(k, true)
 		if err != nil {
 			return err
 		}
 		releases = append(releases, releaseHome)
+		held[k] = struct{}{}
 		releaseVM, err := acquireVM(k)
 		if err != nil {
 			return err
 		}
 		releases = append(releases, releaseVM)
 	}
-	return fn()
+	return fn(&DestroyRegion{held: held})
+}
+
+// DestroyRegion proves its caller holds the home and project-VM locks for a
+// fixed key set. Its methods operate under those already-held locks and must
+// not take them again.
+type DestroyRegion struct {
+	held map[Key]struct{}
+}
+
+// RemoveHomeStateIf is RemoveHomeStateIf for a key whose home lock this region
+// already holds. k must be one of the region's locked keys; any other key
+// returns an error and removes nothing. The caller must not run the
+// self-locking RemoveHomeStateIf on a key in the region while the region is
+// active, since the home lock is not reentrant.
+func (r *DestroyRegion) RemoveHomeStateIf(k Key, shouldRemove func(cur *HomeState) bool) error {
+	if _, ok := r.held[k]; !ok {
+		return fmt.Errorf("key (slug %s, agent %s) is not held by the destroy region", k.Slug, k.Agent)
+	}
+	return removeHomeStateIfLocked(k, shouldRemove)
 }
