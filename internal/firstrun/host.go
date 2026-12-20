@@ -12,6 +12,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
 // HostFiles resolves the host config files the seed would read for a: it
@@ -137,11 +138,11 @@ const unreadableMemberMarker = "\x00unreadable transfer-unit member"
 // strictTransferPolicy returns the reviewed transfer policy an agent seeds
 // through, or false when the agent seeds through the heuristic: the switch is
 // off or the agent has no policy.
-func strictTransferPolicy(agentName string, strictTransfer bool) (readback.TransferPolicy, bool) {
+func strictTransferPolicy(agentName string, strictTransfer bool) (transfer.TransferPolicy, bool) {
 	if !strictTransfer {
 		return nil, false
 	}
-	return readback.PolicyFor(agentName)
+	return transfer.PolicyFor(agentName)
 }
 
 // transferUnitMember reports whether a host file belongs to the transfer unit

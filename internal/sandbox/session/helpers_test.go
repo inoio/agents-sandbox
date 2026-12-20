@@ -13,8 +13,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
-	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -99,23 +99,31 @@ func (nonAttachAgent) ConfigDirName() string { return "nonattach" }
 func (nonAttachAgent) ImageSpec() agent.ImageSpec { return agent.ImageSpec{} }
 
 type fakePrepared struct {
-	sb                msb.Sandbox
-	target            string
-	serveHostPort     int
-	servePortDeferred bool
-	guestCWD          string
-	key               state.Key
-	homeVolume        string
-	imageDigest       string
-	limits            prepare.AppliedLimits
-	resizer           msb.SandboxResizer
-	bootMaxMemoryMiB  uint32
-	offerBootMaxMiB   uint32
-	launcherFiles     map[string][]byte
-	homeProvisioned   bool
+	sb                      msb.Sandbox
+	target                  string
+	serveHostPort           int
+	servePortDeferred       bool
+	guestCWD                string
+	key                     state.Key
+	homeVolume              string
+	imageDigest             string
+	limits                  prepare.AppliedLimits
+	resizer                 msb.SandboxResizer
+	bootMaxMemoryMiB        uint32
+	offerBootMaxMiB         uint32
+	launcherFiles           map[string][]byte
+	homeProvisioned         bool
+	releaseStartupKeepAlive func() error
 }
 
 func (f *fakePrepared) Cleanup() {}
+
+func (f *fakePrepared) ReleaseStartupKeepAlive() error {
+	if f.releaseStartupKeepAlive != nil {
+		return f.releaseStartupKeepAlive()
+	}
+	return nil
+}
 
 func (f *fakePrepared) Sandbox() msb.Sandbox { return f.sb }
 
@@ -221,7 +229,7 @@ func (f *fakeLearnRun) CaptureBaseline(context.Context, state.Key, string) (stri
 }
 
 func (f *fakeLearnRun) RecordManagedBaseline(
-	_ state.Key, launcherFiles map[string][]byte, _ bool, generation uint64, _ readback.WriteBackPolicy,
+	_ state.Key, launcherFiles map[string][]byte, _ bool, generation uint64, _ transfer.WriteBackPolicy,
 ) error {
 	f.record("managed-baseline")
 	f.recordedBaseline = true

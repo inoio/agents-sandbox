@@ -27,9 +27,9 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pressure"
-	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -52,6 +52,16 @@ type preparedSandbox interface {
 	OfferBootMaxMemoryMiB() uint32
 	LauncherHomeFiles() (map[string][]byte, bool)
 	ProvisioningGeneration() uint64
+	ReleaseStartupKeepAlive() error
+}
+
+// releaseStartupKeeper hands the VM from prepare's startup keeper to the
+// session's own hold (attach, directory-load wait, or serve-only keeper),
+// reporting a keeper whose stop observed a touch failure at Verbose.
+func releaseStartupKeeper(ses preparedSandbox, ui termio.Logger) {
+	if err := ses.ReleaseStartupKeepAlive(); err != nil {
+		ui.Verbosef("vm keepalive touch failed: %v", err)
+	}
 }
 
 // resourceSupervision carries the live-resize driver and the VM's creation-time
@@ -117,7 +127,7 @@ type learnSession interface {
 	CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error)
 	RecordManagedBaseline(
 		k state.Key, launcherFiles map[string][]byte, provisioned bool, generation uint64,
-		policy readback.WriteBackPolicy,
+		policy transfer.WriteBackPolicy,
 	) error
 	Finish(ctx context.Context, in learn.FinishInput) error
 	PreserveForReplay(ui termio.Logger) error
@@ -393,6 +403,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 
 	if opts.ServeOnly {
 		supervision := supervisionFor(ses)
+		releaseStartupKeeper(ses, ui)
 		return runServeOnlySession(
 			ctx,
 			a,
@@ -409,6 +420,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	}
 
 	awaitDirectoryLoaded(ctx, a, sb, ses.Target(), effectiveIdleTimeout(opts.IdleTimeout), ui)
+	releaseStartupKeeper(ses, ui)
 
 	setup := buildAttachCommand(a, ses.Target(), opts.Args)
 	ui.Verbosef("%s", setup)
@@ -643,6 +655,7 @@ func Shell(ctx context.Context, opts options.RunOptions, mode options.Mode, ui t
 	defer stopHostOpener()
 
 	supervision := supervisionFor(ses)
+	releaseStartupKeeper(ses, ui)
 	return runAttach(ctx, ses.Key(), sb, ses.GuestCWD(), ses.ImageDigest(), ui, supervision, opts, "-l")
 }
 
@@ -894,7 +907,7 @@ func recordManagedBaseline(
 	if !strictTransfer {
 		return
 	}
-	policy, hasPolicy := readback.WriteBackPolicyFor(k.Agent)
+	policy, hasPolicy := transfer.WriteBackPolicyFor(k.Agent)
 	if !hasPolicy {
 		return
 	}

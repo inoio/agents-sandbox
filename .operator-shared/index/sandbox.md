@@ -18,9 +18,13 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ## `internal/sandbox` Index
 
-### `analyser/` — The learn-mode findings engine
+### `analyser/` — The learn-mode findings engine (analysis)
 
-- `finding.go` (the finding model: `Scope`/`Kind`/`Evidence`/`Write`/`SecretWrite`/`Finding`/`Outcome`/`ApplyResult`, the evidence hash), `observation.go` (`SessionFacts` and `ObservationFindings`: the observation finder, the network diff that never widens, and the env-var-keyed secret attribution), `managed_config.go` (`ManagedConfigFacts`/`ManagedConfigFindings`: the agent-config write-back finder — one finding per changed, non-credential agent config file, sanitized of static secret values), `apply.go` (`Apply`, the interactive per-finding applier: the decline memory, the shadowing skip, YAML-only config writes, the project trust-gate approval, the `AcceptAll` top-level accept-all) — the findings engine of `specs/onboarding/learn-mode/findings-and-apply.md`, wired by `learn`'s `run --learn` and `config learn`.
+- `finding.go` (the finding model: `Scope`/`Kind`/`Evidence`/`Write`/`SecretWrite`/`Finding`, the evidence hash), `observation.go` (`SessionFacts` and `ObservationFindings`: the observation finder, the network diff that never widens, and the env-var-keyed secret attribution), `config.go` (`ConfigFindings`, the `config harden` audit), `managed_config.go`/`managed_config_strict.go` (`ManagedConfigFacts`/`ManagedConfigFindings`: the agent-config write-back finder — one finding per changed, non-credential agent config file, sanitized of static secret values), `exposed_key.go`, `learned_key_scope.go` — derives findings only and writes nothing; `learnapply` applies them (`specs/onboarding/learn-mode/findings-and-apply.md`).
+
+### `learnapply/` — The learn-mode applier
+
+- `apply.go` (`Apply`/`ApplyOptions`, the interactive per-finding applier: planning under the slug lock, the decline memory, the shadowing skip, YAML-only config writes, the project trust-gate approval, the `AcceptAll` top-level accept-all), `result.go` (`Outcome`/`ApplyResult`), `placeholder_reference.go` (the activation guard), `added_entries.go` (allow-list additions resolved at plan time), `declines.go` (the decline memory in `state.RootState`) — the apply half of `specs/onboarding/learn-mode/findings-and-apply.md`, wired by `learn`'s `run --learn` and `config learn` and by `config harden`.
 
 ### `autogrow/` — Mid-session memory auto-grow policy and supervisor
 
@@ -71,9 +75,13 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 - `render_integration_test.go` — `//go:build integration` docker-build tests for `RenderDockerfile` composition (no Dockerfile / managed base / custom Fedora base, each ± docker). Run via `make test-integration`; wired into CI as a required job on code-affecting PRs, main pushes, release tags, and manual dispatch (the gating contract is `specs/ci/ci-pipeline.md`; the `run-integration` label is retired). The integration builds adopt the production build-CA bundle, assembled from the runtime's published CAs, so the suite runs inside an intercepted agents-sandbox VM as well as on a plain host; the Fedora fixtures install that bundle in the project body because the launcher trusts it only in its tool stages (see `specs/runner-image/image-composition.md`). A user's own Dockerfile that downloads over HTTPS still needs a [CA-trusting base](../../docs/recipes/docker-ca-trust.md).
 - Custom-base requirements (shadow-utils, a POSIX login shell, curl+tar, docker prereqs) and unsupported bases (Alpine/distroless/scratch) are documented in `docs/runner-image.md`.
 
+### `keepalive/` — Shared VM `Touch` keeper
+
+- `keepalive.go` — `KeepAlive` (asynchronous loop) and `Start` (synchronous first touch), the shared keeper holding a VM against the runtime idle timer, used by `vm`'s ensure reconciliation hold, `prepare`'s startup hold, and `session`'s serve-only and directory-load keepers (`specs/vm/startup-keepalive.md`).
+
 ### `learn/` — Learn-mode invocation (`run --learn`, `config learn`, the after-run)
 
-- `run.go` (`Begin`/`Passive`/`Overlay`/`Stop`/`CaptureBaseline`: start the channel before prepare, apply its overlay, take the baseline manifest and record the session in `state.HomeState`), `analyse.go` (`Analysis`/`Findings`/`SecretValue`/`Analyse`/`Summary`: read the home back, derive the findings, apply), `prompt.go` (`Finish`/`FinishInput`, the Review and save / Save all / Not now exit prompt, the summary renderer), `prune.go` (`PruneArtefacts`, the 30-day artefact sweep at startup), `owner.go` (the `learn-owner.lock` flock every actor on a session holds: `ClaimSession`, `ErrSessionOwned`), `unfinished.go` (`OfferUnfinished`: the next-run offer to continue a session a crashed launcher left, `DiscardSession`, the `ReviewCommand`/`RelearnCommand` hints) — the invocation wiring `analyser`/`channel`/`readback` into the run lifecycle (`specs/onboarding/learn-mode/findings-and-apply.md` §After-run ownership).
+- `run.go` (`Begin`/`Passive`/`Overlay`/`Stop`/`CaptureBaseline`: start the channel before prepare, apply its overlay, take the baseline manifest and record the session in `state.HomeState`), `analyse.go` (`Analysis`/`Findings`/`SecretValue`/`Analyse`/`Summary`: read the home back, derive the findings, apply), `prompt.go` (`Finish`/`FinishInput`, the Review and save / Save all / Not now exit prompt, the summary renderer), `prune.go` (`PruneArtefacts`, the 30-day artefact sweep at startup), `owner.go` (the `learn-owner.lock` flock every actor on a session holds: `ClaimSession`, `ErrSessionOwned`), `unfinished.go` (`OfferUnfinished`: the next-run offer to continue a session a crashed launcher left, `DiscardSession`, the `ReviewCommand`/`RelearnCommand` hints) — the invocation wiring `analyser`/`learnapply`/`channel`/`readback` into the run lifecycle (`specs/onboarding/learn-mode/findings-and-apply.md` §After-run ownership).
 - `run_test.go`, `analyse_test.go`, `prompt_test.go`, `prune_test.go`, `owner_test.go`, `unfinished_test.go`, `main_test.go` — unit tests.
 
 ### `lifecycle/` — Run lifecycle vocabulary and trace
@@ -120,7 +128,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `prepare/` — Run preparation: stages resolve-identity through setup-sandbox
 
-- `prepare.go` — `PrepareSandbox`, the ordered `lifecycle.Stage` list of the prepare-owned stages with one `…Stage` step per stage (`resolveIdentityStage` is the single place that resolves the identity and builds the state key), and the returned `Session` (which exposes the sandbox resource surface: `Resizer`, `BootMaxMemoryMiB`, `OfferBootMaxMemoryMiB`)
+- `prepare.go` — `PrepareSandbox`, the ordered `lifecycle.Stage` list of the prepare-owned stages with one `…Stage` step per stage (`resolveIdentityStage` is the single place that resolves the identity and builds the state key), the startup keeper held from `ensure-vm` through `setup-sandbox`, and the returned `Session` (which exposes the sandbox resource surface: `Resizer`, `BootMaxMemoryMiB`, `OfferBootMaxMemoryMiB`, plus `ReleaseStartupKeepAlive`/`Cleanup` for the handoff; `specs/vm/startup-keepalive.md`)
 - `preview.go` — `PreviewSandbox`/`Preview`: the read-only `--dry-run` variant of the same stages
 - `upgrade.go`, `upgrade_state.go` — the resolve-version decision (`resolveBuildVersion`, the upgrade prompt, `ResolveAgentVersionForBuild` shared with `build`)
 - `reconfig.go` — the plan-reconfig decision: `readLiveProjectVM`, `resolveReconfigDecision`, `applyReconfigHomeAction`
@@ -139,6 +147,14 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 ### `readback/` — Host-side home-volume read-back for learn mode
 
 - `readback.go` (`HomeVolumePath`: state → home volume → host path, with `ErrNoHomeVolume` distinct from `state.ErrStateNotFound`), `manifest.go` (`TakeManifest`/`Manifest.Changed`/`MaxHashedBytes`, the baseline change-detection manifest and its per-file content cap), `read.go` (`Read`: config paths, static secrets with their `EnvVar` key — a dotenv key or the derived `<PROVIDER>_API_KEY` for an inline provider key — and provider-endpoint `Hosts`, recorded logins; `IsCredentialStorePath`, the agent-independent credential-store predicate the write-back refuses), `probe_opencode2.go` (bounded read of opencode2's SQLite `credential` table) — the fact source for the after-run analyser of `specs/onboarding/learn-mode/home-read-back.md`; read by `learn`'s after-run and `config learn`.
+
+### `secretshape/` — Secret-shape detection shared by the seed and the transfer
+
+- `secretshape.go` (`LooksLikeSecretValue`, the value-shape patterns and the table/argument rules), `keyshape.go` (secret-shaped key names: `NamesAStoredSecret`, `EntryLeaksValue`, `DecodedHoldsUndeclaredSecretValue`), `commandsecret.go`/`curlauth.go`/`shellwords.go` (the command rule: flags naming a secret, curl basic-auth pairs, userinfo, read as a POSIX shell reads them), `textsecret.go` (`TextLeaksSecret`), `reference.go` (`IsReferenceValue`, `NormalizeToken`) — a leaf imported by `readback`, `transfer`, and `firstrun`.
+
+### `transfer/` — Config-transfer authorization
+
+- `transfer.go` (`Transfer`, `TransferPolicy`/`WriteBackPolicy`, dispositions and the walker), `transfer_credentials.go`/`sanitize.go` (credential identity and placeholder replacement, `SanitizeConfig`), `transfer_refusal.go` (value-free refusal reasons), `opencode2_policy.go`/`opencode2_rows.go` (the opencode2 policy table), `writeback.go`/`unit_effect.go`/`effect_fingerprint.go` (the write-back comparison and effect fingerprints) — imports `readback` for the facts (`Credential`, `LstatInHome`, `MaxHashedBytes`), never the reverse; spec `specs/onboarding/learn-mode/config-transfer.md`.
 
 ### `reconfig/` — Reconfiguration planning
 
@@ -170,7 +186,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `session/` — Session run and reaper
 
-- `run.go`, `reaper.go`, `directory_load.go` (waits until the agent daemon has loaded the attach target), `host_opener.go`, `interrupt_guard.go` (holds back a Ctrl-C until a learn run's exit prompt), `pressure_watch.go`, `run_pressure.go`, `serve_only_handoff.go` (hands the terminal back from the CLI's serve-only stdin watcher before the post-serve prompts) — the run/shell session loop, the idle reaper, the host-opener channel wiring (`internal/opener`), the post-attach resource-pressure probes, and the memory auto-grow supervisor started beside the pressure watcher on both the attach and serve-only paths (`specs/resources/memory-autogrow.md`)
+- `run.go`, `reaper.go`, `directory_load.go` (waits until the agent daemon has loaded the attach target), `host_opener.go`, `interrupt_guard.go` (holds back a Ctrl-C until a learn run's exit prompt), `pressure_watch.go`, `run_pressure.go`, `serve_only_handoff.go` (hands the terminal back from the CLI's serve-only stdin watcher before the post-serve prompts) — the run/shell session loop, the idle reaper, the host-opener channel wiring (`internal/opener`), the post-attach resource-pressure probes, and the memory auto-grow supervisor started beside the pressure watcher on both the attach and serve-only paths (`specs/resources/memory-autogrow.md`); `Run` and `Shell` release prepare's startup keeper at their attach or serve-only handoff (`specs/vm/startup-keepalive.md`)
 
 ### `state/` — State transactions, locking, and project state
 
@@ -192,7 +208,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `vm/` — Project-VM capabilities (largest)
 
-- `exit.go`, `inspect.go`, `list.go`, `remove.go`, `provenance.go`, `setup_sandbox.go`, `vm_control.go`, `vm_env.go`, `vm_lifecycle.go`, `vm_name.go`, `vm_resources.go`, `worktree.go` (`inspect.go` is `InspectSandbox`: the sandbox-inspect detail seam; `vm_lifecycle.go` holds `EnsureProjectVM`, `vm_name.go` `FindProjectVM`/`ProjectVMName`/`ProjectVMHomeVolume`, `setup_sandbox.go` `SetUpSandbox` (config files, startup hooks, dockerd, agent daemon, attach target); `remove.go` holds `RemoveSandbox`)
+- `exit.go`, `inspect.go`, `list.go`, `remove.go`, `provenance.go`, `setup_sandbox.go`, `vm_control.go`, `vm_env.go`, `vm_lifecycle.go`, `vm_name.go`, `vm_resources.go`, `worktree.go` (`inspect.go` is `InspectSandbox`: the sandbox-inspect detail seam; `vm_lifecycle.go` holds `EnsureProjectVM`, including the connect-to-hold keeper retry in `resolveExistingVM` (`specs/vm/startup-keepalive.md`); `vm_name.go` `FindProjectVM`/`ProjectVMName`/`ProjectVMHomeVolume`, `setup_sandbox.go` `SetUpSandbox` (config files, startup hooks, dockerd, agent daemon, attach target); `remove.go` holds `RemoveSandbox`)
 - `vm_lifecycle_test.go`, `setup_sandbox_test.go`, `setup_sandbox_flow_test.go`, `*_test.go` — lifecycle and setup tests plus one test file per unit
 
 ### `volume/` — Volume management

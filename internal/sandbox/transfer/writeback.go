@@ -1,0 +1,406 @@
+package transfer
+
+import (
+	"slices"
+	"strconv"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+)
+
+// WriteBackRequest is a session's config unit to compare with its baseline.
+type WriteBackRequest struct {
+	Policy   WriteBackPolicy
+	Baseline EffectFingerprint
+	// Files is the session home's unit, as ReadUnit read it.
+	Files        []UnitFile
+	UserPatterns []keypattern.Pattern
+	// DeclaredEnvVars maps a declared secret's env-var name to the hosts its
+	// declaration scopes.
+	DeclaredEnvVars map[string][]string
+	// LiteralPlaceholders names the declared secrets whose placeholder is
+	// envsecret.PlaceholderFor(name).
+	LiteralPlaceholders map[string]bool
+}
+
+// WriteBackResult is what the session changed, set only when nothing refused.
+type WriteBackResult struct {
+	// Effect is the session's merged effect with every accepted literal
+	// credential replaced by its placeholder.
+	Effect *configdecode.TransferDocument
+	// Changes are the decoded paths of the values the session added or
+	// changed, in effect order; a new object is reported by its leaves.
+	Changes [][]string
+	// RemovesSettings reports that the session removed a setting the baseline
+	// held; a removal has no path left to list in Changes.
+	RemovesSettings bool
+	// Consents are the individual consents the changes need.
+	Consents    []Consent
+	Credentials []readback.Credential
+	// References are the declared secrets the effect references at a
+	// credential path, as the walk accepted them.
+	References []CredentialReference
+	Refusals   []UnitRefusal
+	// consentPaths are the consents by the path each admits.
+	consentPaths []consentAt
+}
+
+// ConsentsFor returns the consents the given changes need, once per kind and
+// provider: those whose admitted path holds a change or lies inside one.
+func (r WriteBackResult) ConsentsFor(changes [][]string) []Consent {
+	var consents []Consent
+	for _, consentPath := range r.consentPaths {
+		if slices.ContainsFunc(changes, func(change []string) bool {
+			return pathWithin(change, consentPath.path) || pathWithin(consentPath.path, change)
+		}) && !slices.Contains(consents, consentPath.consent) {
+			consents = append(consents, consentPath.consent)
+		}
+	}
+	return consents
+}
+
+// pathWithin reports whether keyPath equals prefix or lies below it.
+func pathWithin(keyPath, prefix []string) bool {
+	return len(prefix) <= len(keyPath) && slices.Equal(keyPath[:len(prefix)], prefix)
+}
+
+// WriteBack walks the session's unit through the strict boundary, merges it,
+// and compares the effect with the baseline. A path the policy compares, or
+// one the user tier authorized, must equal the baseline: an addition, change,
+// removal, or reordering refuses, unless an addition belongs to a new provider
+// or key that takes individual consent.
+func WriteBack(req WriteBackRequest) WriteBackResult {
+	walked, refusals := walkUnit(req)
+	if len(refusals) > 0 {
+		return refusedWriteBack(refusals)
+	}
+	original, refusal := mergeUnit(req.Policy, walked.originals())
+	if refusal != nil {
+		return refusedWriteBack([]UnitRefusal{*refusal})
+	}
+	if refusal := walked.residue(); refusal != nil {
+		return refusedWriteBack([]UnitRefusal{*refusal})
+	}
+	// The installed members have the originals' shape, so their merge holds.
+	installed, _ := mergeUnit(req.Policy, walked.installed())
+	comparison := writeBackComparison{
+		policy: req.Policy, baseline: req.Baseline, effect: original, walked: walked,
+		file: walked.lastFile(), userPatterns: req.UserPatterns, unnamed: 0, consents: nil,
+	}
+	comparison.collectConsents(nil, original.Root, installed)
+	if refusals := comparison.integrity(); len(refusals) > 0 {
+		return refusedWriteBack(refusals)
+	}
+	result := WriteBackResult{
+		Effect: installed, Changes: comparison.changes(nil, original.Root),
+		RemovesSettings: req.Baseline.lacksAny(original), Consents: nil,
+		Credentials: walked.credentials, References: walked.references, Refusals: nil,
+		consentPaths: comparison.consents,
+	}
+	for _, consent := range comparison.consents {
+		if !slices.Contains(result.Consents, consent.consent) {
+			result.Consents = append(result.Consents, consent.consent)
+		}
+	}
+	return result
+}
+
+// refusedWriteBack is a write-back that changes nothing.
+func refusedWriteBack(refusals []UnitRefusal) WriteBackResult {
+	return WriteBackResult{
+		Effect:          nil,
+		Changes:         nil,
+		RemovesSettings: false,
+		Consents:        nil,
+		Credentials:     nil,
+		References:      nil,
+		Refusals:        refusals,
+		consentPaths:    nil,
+	}
+}
+
+// walkedUnit is a unit whose copied members passed the strict boundary.
+type walkedUnit struct {
+	members     []walkedMember
+	credentials []readback.Credential
+	references  []CredentialReference
+	approved    [][]string
+}
+
+type walkedMember struct {
+	file   string
+	result TransferResult
+}
+
+// walkUnit walks every copied member with the other members' documents in
+// view, and checks the uncopied members hold no compared path.
+func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
+	// Each walk sees every copied member that parses, its own included; one
+	// that does not parse refuses on its own walk.
+	var documents []*configdecode.TransferDocument
+	for _, file := range req.Files {
+		if !req.Policy.FileSupported(file.Path) {
+			continue
+		}
+		format, _ := configdecode.FormatFor(file.Path)
+		if document, err := configdecode.ParseTransfer(format, file.Content, readback.MaxHashedBytes); err == nil {
+			documents = append(documents, document)
+		}
+	}
+	var unit walkedUnit
+	var refusals []UnitRefusal
+	for _, file := range req.Files {
+		if !req.Policy.FileSupported(file.Path) {
+			if _, refusal := UnitEffect(req.Policy, []UnitFile{file}); refusal != nil {
+				refusals = append(refusals, *refusal)
+			}
+			continue
+		}
+		result := Transfer(TransferRequest{
+			Path: file.Path, Content: file.Content, Policy: req.Policy, Direction: TransferWriteBack,
+			UserPatterns: req.UserPatterns, DeclaredEnvVars: req.DeclaredEnvVars,
+			LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: documents,
+		})
+		for _, refusal := range result.Refusals {
+			refusals = append(refusals, UnitRefusal{File: file.Path, Refusal: refusal})
+		}
+		unit.members = append(unit.members, walkedMember{file: file.Path, result: result})
+		unit.credentials = append(unit.credentials, result.Credentials...)
+		unit.references = append(unit.references, result.References...)
+		unit.approved = append(unit.approved, result.Approved...)
+	}
+	originals := unit.originals()
+	documents = make([]*configdecode.TransferDocument, 0, len(originals))
+	for _, original := range originals {
+		documents = append(documents, original.document)
+	}
+	if index, split := SplitProviderMember(documents); split {
+		refusals = append(
+			refusals,
+			UnitRefusal{File: originals[index].file, Refusal: FileRefusal(ReasonAmbiguousDocument)},
+		)
+	}
+	return unit, refusals
+}
+
+func (unit walkedUnit) originals() []unitDocument {
+	documents := make([]unitDocument, 0, len(unit.members))
+	for _, member := range unit.members {
+		documents = append(documents, unitDocument{file: member.file, document: member.result.Original})
+	}
+	return documents
+}
+
+func (unit walkedUnit) installed() []unitDocument {
+	documents := make([]unitDocument, 0, len(unit.members))
+	for _, member := range unit.members {
+		documents = append(documents, unitDocument{file: member.file, document: member.result.Installed})
+	}
+	return documents
+}
+
+// lastFile names the unit's last copied member, which a unit-level refusal
+// is reported against.
+func (unit walkedUnit) lastFile() string {
+	if len(unit.members) == 0 {
+		return ""
+	}
+	return unit.members[len(unit.members)-1].file
+}
+
+// residue refuses the unit when a literal one member's walk replaced still
+// appears in another member: each walk checks only its own document.
+func (unit walkedUnit) residue() *UnitRefusal {
+	for _, credential := range unit.credentials {
+		for _, member := range unit.members {
+			if DocumentContains(member.result.Installed, credential.Value) {
+				return &UnitRefusal{File: member.file, Refusal: FileRefusal(ReasonExcludedPath)}
+			}
+		}
+	}
+	return nil
+}
+
+// writeBackComparison compares a candidate effect with the baseline.
+type writeBackComparison struct {
+	policy   WriteBackPolicy
+	baseline EffectFingerprint
+	effect   *configdecode.TransferDocument
+	walked   walkedUnit
+	file     string
+	// userPatterns are the paths the user authorized, which must equal the
+	// baseline like a compared path.
+	userPatterns []keypattern.Pattern
+	// unnamed numbers the keys a refusal location cannot name.
+	unnamed  int
+	consents []consentAt
+}
+
+// consentAt is a consent and the path whose addition it admits, with all
+// below it.
+type consentAt struct {
+	path    []string
+	consent Consent
+}
+
+// collectConsents records each consent the effect's additions need, once per
+// kind and provider.
+func (c *writeBackComparison) collectConsents(
+	keyPath []string, node *configdecode.TransferValue, installed *configdecode.TransferDocument,
+) {
+	context := &PolicyContext{
+		Direction: TransferWriteBack, Document: installed, DeclaredEnvVars: nil, LiteralPlaceholders: nil,
+		UnitDocuments: nil,
+	}
+	for _, member := range node.Members {
+		memberPath := append(slices.Clone(keyPath), member.Key)
+		if consent, ok := c.policy.Consent(
+			memberPath,
+			member.Value,
+			context,
+		); ok &&
+			c.needsConsent(consent, memberPath, member.Value) {
+			c.addConsent(memberPath, consent)
+		}
+		if member.Value.Kind == configdecode.TransferObject {
+			c.collectConsents(memberPath, member.Value, installed)
+		}
+	}
+}
+
+// needsConsent reports whether an addition needs the consent: a key the
+// baseline lacks, or a provider entry or target that changed to a provider
+// the baseline has no entry for.
+func (c *writeBackComparison) needsConsent(consent Consent, keyPath []string, node *configdecode.TransferValue) bool {
+	if consent.Kind == ConsentAPIKey {
+		return !c.baseline.Holds(keyPath)
+	}
+	comparison, _ := c.baseline.Compare(keyPath, node)
+	return comparison != NodeEqual && !c.baseline.Holds(c.policy.ProviderEntry(consent.Provider))
+}
+
+func (c *writeBackComparison) addConsent(keyPath []string, consent Consent) {
+	if consent.Kind == ConsentAPIKey {
+		consent.EnvVar = c.walked.envVarAt(keyPath)
+	}
+	// Each path a consent was asked for admits its own additions; the result
+	// lists each consent once.
+	c.consents = append(c.consents, consentAt{path: keyPath, consent: consent})
+}
+
+// envVarAt is the secret a credential path is bound to.
+func (unit walkedUnit) envVarAt(keyPath []string) string {
+	for _, credential := range unit.credentials {
+		if slices.Equal(credential.Path, keyPath) {
+			return credential.EnvVar
+		}
+	}
+	for _, reference := range unit.references {
+		if slices.Equal(reference.Path, keyPath) {
+			return reference.EnvVar
+		}
+	}
+	return ""
+}
+
+// integrity refuses every compared or user-authorized path the session added
+// without consent, changed, removed, or reordered.
+func (c *writeBackComparison) integrity() []UnitRefusal {
+	refusals := c.comparedPaths(nil, c.effect.Root)
+	for _, approved := range c.walked.approved {
+		comparison, _ := c.baseline.Compare(approved, lookupMember(c.effect, approved...))
+		if comparison != NodeEqual {
+			refusals = append(refusals, c.refusal(approved))
+		}
+	}
+	// A removal leaves no approved path behind, so the path of each user
+	// pattern the baseline holds must still be there. A change below it is the
+	// per-path checks' to judge, since a subtree pattern can cover reviewed
+	// paths too.
+	for _, pattern := range c.userPatterns {
+		authorized := pattern.Path()
+		if c.baseline.Holds(authorized) && lookupMember(c.effect, authorized...) == nil {
+			refusals = append(refusals, c.refusal(authorized))
+		}
+	}
+	present := map[string]bool{}
+	c.indexPaths(nil, c.effect.Root, present)
+	if c.baseline.lacksFixed(present) {
+		// A removed path has no name left to render.
+		refusals = append(refusals, UnitRefusal{File: c.file, Refusal: FileRefusal(ReasonWriteBackChanged)})
+	}
+	return refusals
+}
+
+// comparedPaths compares each path the policy compares as a whole and
+// descends only through paths it does not compare.
+func (c *writeBackComparison) comparedPaths(keyPath []string, node *configdecode.TransferValue) []UnitRefusal {
+	var refusals []UnitRefusal
+	for _, member := range node.Members {
+		memberPath := append(slices.Clone(keyPath), member.Key)
+		if c.policy.Compare(memberPath) == CompareNone {
+			if member.Value.Kind == configdecode.TransferObject {
+				refusals = append(refusals, c.comparedPaths(memberPath, member.Value)...)
+			}
+			continue
+		}
+		comparison, _ := c.baseline.Compare(memberPath, member.Value)
+		if comparison == NodeChanged || (comparison == NodeAbsent && !c.consented(memberPath)) {
+			refusals = append(refusals, c.refusal(memberPath))
+		}
+	}
+	return refusals
+}
+
+// consented reports whether a consent admits an addition at keyPath.
+func (c *writeBackComparison) consented(keyPath []string) bool {
+	return slices.ContainsFunc(c.consents, func(consent consentAt) bool {
+		return len(consent.path) <= len(keyPath) && slices.Equal(consent.path, keyPath[:len(consent.path)])
+	})
+}
+
+func (c *writeBackComparison) indexPaths(keyPath []string, node *configdecode.TransferValue, present map[string]bool) {
+	present[pathDigest(keyPath)] = true
+	for _, member := range node.Members {
+		c.indexPaths(append(slices.Clone(keyPath), member.Key), member.Value, present)
+	}
+}
+
+// refusal is a writeback-changed refusal located at keyPath, naming only the
+// segments the policy names.
+func (c *writeBackComparison) refusal(keyPath []string) UnitRefusal {
+	location := make([]string, 0, len(keyPath))
+	for index, segment := range keyPath {
+		if c.policy.StaticSegment(keyPath[:index+1]) {
+			location = append(location, segment)
+			continue
+		}
+		c.unnamed++
+		location = append(location, "<key "+strconv.Itoa(c.unnamed)+">")
+	}
+	return UnitRefusal{
+		File:    c.file,
+		Refusal: TransferRefusal{Reason: ReasonWriteBackChanged, Location: location, Offset: -1},
+	}
+}
+
+// changes lists the leaves the session added or changed; an object is
+// descended, every other value is one leaf.
+func (c *writeBackComparison) changes(keyPath []string, node *configdecode.TransferValue) [][]string {
+	var changed [][]string
+	for _, member := range node.Members {
+		memberPath := append(slices.Clone(keyPath), member.Key)
+		comparison, _ := c.baseline.Compare(memberPath, member.Value)
+		if comparison == NodeEqual {
+			continue
+		}
+		// Only an object has members.
+		if len(member.Value.Members) > 0 {
+			changed = append(changed, c.changes(memberPath, member.Value)...)
+			continue
+		}
+		changed = append(changed, memberPath)
+	}
+	return changed
+}

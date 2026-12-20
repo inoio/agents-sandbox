@@ -12,6 +12,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learnapply"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
@@ -115,7 +116,7 @@ func TestFinishLeavesASessionAnotherRunOwns(t *testing.T) {
 	stubLearnReadback(t, "/home/vol", readback.Manifest{})
 	stubFinishAnalysis(t)
 	analysed := false
-	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func([]analyser.Finding, learnapply.ApplyOptions) []learnapply.ApplyResult {
 		analysed = true
 		return nil
 	}

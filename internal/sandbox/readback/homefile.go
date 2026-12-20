@@ -72,10 +72,10 @@ func readHomeDirectory(root *os.Root, rel string, limit int) []fs.DirEntry {
 	return entries
 }
 
-// lstatInHome describes the home-relative rel without following it, resolving
+// LstatInHome describes the home-relative rel without following it, resolving
 // its parents inside home only, so a store reached through a symlink that leads
 // out of the home is refused.
-func lstatInHome(home, rel string) (fs.FileInfo, error) {
+func LstatInHome(home, rel string) (fs.FileInfo, error) {
 	root, err := os.OpenRoot(home)
 	if err != nil {
 		return nil, err

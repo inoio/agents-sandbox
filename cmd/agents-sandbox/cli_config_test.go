@@ -20,6 +20,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learnapply"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
@@ -1193,8 +1194,8 @@ func TestConfigLearnWarnsWithAReportedFinding(t *testing.T) {
 	stubLearnHomeVolume(t, "/home/vol")
 	captured := stubLearnAnalyse(t)
 	//exhaustruct:ignore // only the outcome and the rendered text matter
-	captured.summary.Results = []analyser.ApplyResult{{
-		Outcome: analyser.OutcomeNotApplicable,
+	captured.summary.Results = []learnapply.ApplyResult{{
+		Outcome: learnapply.OutcomeNotApplicable,
 		Finding: analyser.Finding{
 			Evidence: analyser.Evidence{Summary: "An API key is stored in plain text in ~/.codex/auth.json."},
 			Writes:   []analyser.Write{{Text: "Keep it on the host."}},
@@ -1314,7 +1315,7 @@ func TestConfigLearnKeepsTheSessionWhenAFindingFails(t *testing.T) {
 	seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1", ArtefactPath: artefactPath})
 	stubLearnHomeVolume(t, "/home/vol")
 	captured := stubLearnAnalyse(t)
-	captured.summary = learn.Summary{Results: []analyser.ApplyResult{{Outcome: analyser.OutcomeFailed}}}
+	captured.summary = learn.Summary{Results: []learnapply.ApplyResult{{Outcome: learnapply.OutcomeFailed}}}
 
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("config learn: %v", err)
@@ -2777,28 +2778,28 @@ func TestAgentConfigDirNamesUnknownAgent(t *testing.T) {
 // why a finding stayed.
 func TestPrintHardenSummaryCountsEveryOutcome(t *testing.T) {
 	ui := &termiotest.Mock{}
-	results := []analyser.ApplyResult{
+	results := []learnapply.ApplyResult{
 		{
 			Finding: analyser.Finding{Evidence: analyser.Evidence{Summary: "applied one"}},
-			Outcome: analyser.OutcomeApplied,
+			Outcome: learnapply.OutcomeApplied,
 		},
 		{
 			Finding: analyser.Finding{Evidence: analyser.Evidence{Summary: "declined one"}},
-			Outcome: analyser.OutcomeDeclined,
+			Outcome: learnapply.OutcomeDeclined,
 		},
 		{
 			Finding: analyser.Finding{Evidence: analyser.Evidence{Summary: "skipped one"}},
-			Outcome: analyser.OutcomeSkipped,
+			Outcome: learnapply.OutcomeSkipped,
 			Note:    "a reason",
 		},
 		{
 			Finding: analyser.Finding{Evidence: analyser.Evidence{Summary: "reported one"}},
-			Outcome: analyser.OutcomeNotApplicable,
+			Outcome: learnapply.OutcomeNotApplicable,
 			Note:    "reported only",
 		},
 		{
 			Finding: analyser.Finding{Evidence: analyser.Evidence{Summary: "failed one"}},
-			Outcome: analyser.OutcomeFailed,
+			Outcome: learnapply.OutcomeFailed,
 			Err:     "boom",
 		},
 	}
@@ -2991,7 +2992,7 @@ func TestConfigLearnSaysWhenThereIsNothingToReview(t *testing.T) {
 	}{
 		{"empty", learn.Summary{}, true},
 		{"undetermined", learn.Summary{Undetermined: []string{"opencode2-sqlite"}}, false},
-		{"finding", learn.Summary{Results: []analyser.ApplyResult{{}}}, false},
+		{"finding", learn.Summary{Results: []learnapply.ApplyResult{{}}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			initTestProjectDir(t)

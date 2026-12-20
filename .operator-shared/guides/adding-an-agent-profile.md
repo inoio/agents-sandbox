@@ -62,11 +62,11 @@ that the provider key reaches only the hosts the docs name for its `env.secret`.
   The opencode `auth.json` copy is the only exception.
 - **Read-back:** declare only files the reader fully classifies (see `specs/onboarding/learn-mode/home-read-back.md`).
   Declare nothing rather than an unclassified file.
-- **Strict transfer policy:** a profile that gets a `readback.TransferPolicy` resolves provider endpoint hosts
+- **Strict transfer policy:** a profile that gets a `transfer.TransferPolicy` resolves provider endpoint hosts
   through `modelsdev` (`ProviderFor`, then `DefaultHost`), never a table of its own. If its SDKs address a provider
   the catalogue lacks, add the provider to the catalogue or refuse its key; re-verify the `sdkDefaultHosts` base URLs
-  against the SDK versions the harness bundles (Task 0 §4 maintenance checklist in
-  `plans/2026-12-03-strict-transfer-task0.md`).
+  against the SDK versions the harness bundles (the maintenance checklist in
+  `specs/onboarding/learn-mode/config-transfer.md` § Parsers and policy maintenance).
 - **Config family:** the launcher reconciles the agent's main config file in the VM on every run and keeps the
   settings the agent wrote there itself (`specs/configuration/main-config-ownership.md`). A login store kept outside
   the family persists on the home volume.

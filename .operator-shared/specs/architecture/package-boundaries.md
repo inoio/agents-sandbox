@@ -1,6 +1,6 @@
 ---
-description: 'Contract for the launcher''s package boundaries - `internal/cliout` stays domain-free (generic rendering only) with the sandbox-shaped renderers and report DTOs in `internal/view`, the run orchestration lives in `internal/sandbox/prepare` with the layering `cmd` → `session` → `prepare` → `vm` and no shared mutable stage `State`, and the detached-service recipe is a leaf in `internal/sandbox/detached`.'
-read_if: 'Moving a Printer, report-JSON DTO, or renderer between `internal/cliout` and `internal/view`, or run-preparation code between `internal/sandbox/prepare` and `internal/sandbox/vm`; moving the detached-job recipe or its adapters, or the guest account constants; deciding where new list/inspect/report rendering or run/shell stages belong; or proposing a shared context/`State` object for the stages.'
+description: 'Contract for the launcher''s package boundaries - `internal/cliout` stays domain-free (generic rendering only) with the sandbox-shaped renderers and report DTOs in `internal/view`, the run orchestration lives in `internal/sandbox/prepare` with the layering `cmd` → `session` → `prepare` → `vm` and no shared mutable stage `State`, the detached-service recipe is a leaf in `internal/sandbox/detached`, the shared VM Touch keeper is a leaf in `internal/sandbox/keepalive`, and learn mode splits analysis (`internal/sandbox/analyser`) from apply (`internal/sandbox/learnapply`) and facts (`readback`) from secret-shape rules (`secretshape`) and transfer authorization (`transfer`).'
+read_if: 'Moving a Printer, report-JSON DTO, or renderer between `internal/cliout` and `internal/view`, or run-preparation code between `internal/sandbox/prepare` and `internal/sandbox/vm`; moving the detached-job recipe or its adapters, the guest account constants, or the shared `keepalive` Touch keeper; deciding where new list/inspect/report rendering or run/shell stages belong; proposing a shared context/`State` object for the stages; or deciding whether learn-mode code belongs to `analyser`, `learnapply`, `readback`, `secretshape`, or `transfer`.'
 ---
 
 # Package boundaries
@@ -31,3 +31,26 @@ The layering is `cmd` → `session` → `prepare` → `vm`.
 ## Detached-service leaf
 
 `internal/sandbox/detached` owns the runtime-owned detached-job recipe (marker identity, stale-instance kill, health-probe readiness) and its two adapters, dockerd and the agent serve daemon. It is a leaf capability, not a VM action: the import direction is `vm` → `detached` → `msb`/`agent`/`options`, and `detached` must not import `vm`. Guest account identity (`guest.DefaultUser`, `guest.RootUser`) lives in the `internal/sandbox/guest` leaf so both packages share it.
+
+## Keepalive leaf
+
+`internal/sandbox/keepalive` owns the SDK `Touch` keeper loop (imports only `msb`) that `vm`, `prepare`, and `session` share to hold a project VM against the idle timer; its contract is `specs/vm/startup-keepalive.md`.
+
+## Learn analysis and apply
+
+`internal/sandbox/analyser` derives findings from a session's or the config's facts and writes nothing: the
+finding model, the finders, and the reads they need (`ReadManagedFile`). `internal/sandbox/learnapply` takes
+those findings and owns everything that changes the machine: planning under the slug lock, the prompts and
+consent, the guards, the writes, and the decline memory. `learnapply` imports `analyser`, never the reverse; a
+test that drives a finding through `Apply` lives in `learnapply`.
+
+## Learn facts, shapes, and transfer authorization
+
+`internal/sandbox/readback` reads facts from the home volume and the host config (config paths, static
+credentials with their `EnvVar` and `Hosts`, logins, the baseline manifest) and decides nothing about what may
+move. `internal/sandbox/secretshape` is the leaf that decides whether a value, a key name, or a command string
+looks like a credential; `readback`, `transfer`, and `firstrun` import it, and it imports none of them.
+`internal/sandbox/transfer` authorizes a config transfer: the policies, the walker, credential replacement, the
+refusals, and the write-back comparison. `transfer` imports `readback` for the facts (`Credential`,
+`DerivedEnvVarName`, `LstatInHome`, `MaxHashedBytes`) and `secretshape` for the shape rules; `readback` never
+imports `transfer`.
