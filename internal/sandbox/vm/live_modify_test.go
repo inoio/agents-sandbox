@@ -1,6 +1,8 @@
 package vm
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -421,5 +423,20 @@ func TestCompleteLiveModifyWithoutCallbackWarns(t *testing.T) {
 	warnings := strings.Join(ui.WarnCalls, "\n")
 	if !strings.Contains(warnings, "no live-modify completion callback configured") {
 		t.Errorf("warnings = %v, want the missing-completion-callback warning", ui.WarnCalls)
+	}
+}
+
+// TestModifyAndCheckConflictsWrapsModifyError pins that a live Modify failure
+// stays unwrap-able for callers classifying the runtime error.
+func TestModifyAndCheckConflictsWrapsModifyError(t *testing.T) {
+	cause := errors.New("modify failed")
+	handle := &msbtest.MockSandboxHandle{Name_: "vm", ModifyErr: cause}
+
+	err := modifyAndCheckConflicts(context.Background(), handle, msb.ModifyOptions{}, "env")
+	if !errors.Is(err, cause) {
+		t.Fatalf("modifyAndCheckConflicts error = %v, want it to wrap %v", err, cause)
+	}
+	if !strings.Contains(err.Error(), "modify env") {
+		t.Errorf("modifyAndCheckConflicts error = %q, want it to name the operation", err)
 	}
 }
