@@ -214,6 +214,7 @@ func TestCoveragePatchScript(t *testing.T) {
 		t.Parallel()
 		repo := seedCoveragePatchRepo(t)
 		repo.AddBareOrigin()
+		gitRun(t, repo.Dir(), "tag", "feature-tag", "feature")
 		writeUncoveredPatchProfile(t, repo.Dir())
 
 		result := RunScript(
@@ -224,7 +225,7 @@ func TestCoveragePatchScript(t *testing.T) {
 			"--profile",
 			"coverage.out",
 			"--base",
-			"refs/heads/feature",
+			"refs/tags/feature-tag",
 		)
 
 		assertStatus(t, result, 0)
