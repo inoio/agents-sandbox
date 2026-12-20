@@ -372,15 +372,11 @@ func provisionBaseline(
 	launcherFiles map[string][]byte, policy transfer.WriteBackPolicy, userPatterns []keypattern.Pattern,
 ) (provisionedBaseline, error) {
 	files := provisionedUnit(launcherFiles, policy)
-	effect, err := provisionedEffect(files, policy)
+	fingerprint, err := fingerprintProvisioned(files, policy)
 	if err != nil {
 		return provisionedBaseline{}, err
 	}
-	fingerprint, err := transfer.FingerprintEffect(policy, effect)
-	// gomutants:disable-next-line BRANCH_IF reason="fingerprinting fails only on a node that cannot be encoded, which a parsed document never holds"
-	if err != nil {
-		return provisionedBaseline{}, err
-	}
+	effect, _ := provisionedEffect(files, policy) // fingerprintProvisioned parsed the same files
 	members := make([]string, 0, len(files))
 	for _, file := range files {
 		members = append(members, file.Path)
