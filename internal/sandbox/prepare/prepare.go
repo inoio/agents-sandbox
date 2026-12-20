@@ -814,6 +814,29 @@ func pendingFollowUpsFromState(hs state.HomeState) vm.PendingFollowUps {
 	return followUps
 }
 
+// refreshPendingFollowUps replaces followUps with the markers persisted under
+// the home lock. The live state callback calls it while the exclusive project VM
+// lock is held, so a no-op live write that preserved an earlier launch's boot or
+// daemon marker also adopts that marker's ownership token for this launch.
+func refreshPendingFollowUps(k state.Key, followUps *vm.PendingFollowUps, ui termio.Logger) {
+	persisted := vm.PendingFollowUps{}
+	found := false
+	err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+		if exists {
+			persisted = pendingFollowUpsFromState(*cur)
+			found = true
+		}
+		return false, nil
+	})
+	if err != nil {
+		ui.Warnf("reading pending live-modify markers: %v (continuing)", err)
+		return
+	}
+	if found {
+		*followUps = persisted
+	}
+}
+
 // ensureVMStage is the ensure-vm stage: it creates, starts, recreates or
 // reconnects the project VM and, on creation, persists the fingerprints.
 func ensureVMStage(
@@ -845,6 +868,9 @@ func ensureVMStage(
 		LiveModify:       liveModifyKind(plan.decision),
 		FallbackRecreate: plan.decision.FallbackRecreate,
 		HasDaemon:        !isDaemonless(opts.ResolvedAgent),
+		MarkPendingEnvReconcile: func() error {
+			return persistPendingEnvReconcile(session.key)
+		},
 		WriteLiveState: func(kind vm.LiveModifyKind, pending vm.LivePending) error {
 			token, err := writeLiveState(session.key, home.fingerprints, kind, pending)
 			recordLiveWrite(&plan.followUps, kind, pending, token, err)
@@ -862,6 +888,7 @@ func ensureVMStage(
 					ui.Warnf("persisting pending boot setup state: %v (continuing)", retryErr)
 				}
 			}
+			refreshPendingFollowUps(session.key, &plan.followUps, ui)
 			return err
 		},
 		MarkPendingBootSetup: func() error {

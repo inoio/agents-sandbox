@@ -124,6 +124,11 @@ type HomeState struct {
 	// written, so a superseded launch cannot clear a newer launch's marker.
 	PendingBootSetup      bool   `yaml:"pending_boot_setup,omitempty"`
 	PendingBootSetupToken string `yaml:"pending_boot_setup_token,omitempty"`
+	// PendingEnvReconcile records that a live env modify started and the VM's
+	// env may differ from EnvState until a verified env state write installs the
+	// applied fingerprint. Planning reconciles env whenever it is set, even if
+	// the persisted fingerprint already matches the desired env.
+	PendingEnvReconcile bool `yaml:"pending_env_reconcile,omitempty"`
 
 	// LoginShell records the guest account's login shell for the runner image.
 	LoginShell *LoginShellState `yaml:"login_shell,omitempty"`

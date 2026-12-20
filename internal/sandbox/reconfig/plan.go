@@ -305,9 +305,7 @@ func (d *Plan) applyAgentConfigTier(flags ChangeFlags) {
 		return
 	}
 	if flags.DaemonlessAgent {
-		if !d.ModifyMounts {
-			d.NewSessionAgentConfig = flags.AgentConfig
-		}
+		d.NewSessionAgentConfig = flags.AgentConfig
 		return
 	}
 	// Preserve the agent-config restart request even alongside a live mount
@@ -584,6 +582,7 @@ func resolveMountModify(
 ) (ApplyActions, error) {
 	if otherClientCount == 0 {
 		warnAloneChange(ui, "restarting the project VM", changes)
+		announceNewSessionAgentConfig(ui, plan)
 		return ApplyActions{
 			Recreate:         false,
 			ModifyEnv:        false,
@@ -599,6 +598,7 @@ func resolveMountModify(
 	if key == quitKey {
 		return ApplyActions{}, errors.New("config apply aborted by user")
 	}
+	announceNewSessionAgentConfig(ui, plan)
 	return ApplyActions{}, nil // keep
 }
 

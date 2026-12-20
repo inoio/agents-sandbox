@@ -28,13 +28,12 @@ func TestRealHandleConfigEnvRoundTrip(t *testing.T) {
 		msbSdk.WithImage("alpine:3.20"),
 		msbSdk.WithReplace(),
 		msbSdk.WithDetached(),
+		msbSdk.WithIdleTimeout(runtime.TestIdleTimeout),
 		msbSdk.WithEnv(map[string]string{"LIVE_ENV_PROBE": "yes"}),
 	); err != nil {
 		t.Fatalf("CreateSandbox: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = msbSdk.RemoveSandbox(context.Background(), name)
-	})
+	t.Cleanup(func() { cleanupRealSandbox(t, name) })
 
 	raw, err := msbSdk.GetSandbox(ctx, name)
 	if err != nil {

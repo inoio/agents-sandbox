@@ -120,6 +120,10 @@ type ProjectVMCreation struct {
 	// HasDaemon reports whether the agent runs a serve daemon that a live env
 	// modification must restart on a running VM.
 	HasDaemon bool
+	// MarkPendingEnvReconcile persists the set-only env-reconciliation marker
+	// before a live env Modify can mutate the VM, so a verification or state
+	// write failure is repaired on the next launch even if fingerprints match.
+	MarkPendingEnvReconcile func() error
 	// WriteLiveState persists the fingerprint for the applied live modification
 	// kind together with its durable pending follow-up marker.
 	WriteLiveState func(LiveModifyKind, LivePending) error

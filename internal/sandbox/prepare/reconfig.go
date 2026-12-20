@@ -194,6 +194,7 @@ func resolveReconfigDecision(
 
 	desired := desiredFingerprints(opts, env)
 	envChanged := state.EnvChanged(hs.EnvState, env.Vars)
+	envReconcile := hs.PendingEnvReconcile
 	secretsChanged := state.SecretsChanged(hs.SecretState, env.Secrets)
 	networkChanged := state.NetworkChanged(hs.NetworkState, opts.Network)
 	mountsChanged := state.MountsChanged(hs.MountState, opts.Mounts)
@@ -203,7 +204,7 @@ func resolveReconfigDecision(
 		opts,
 		reconfig.ChangeFlags{
 			Image:             imageChanged,
-			Env:               settingDiff(envChanged, hs.EnvState, desired.Env),
+			Env:               settingDiff(envChanged || envReconcile, hs.EnvState, desired.Env),
 			Secrets:           settingDiff(secretsChanged, hs.SecretState, desired.Secret),
 			Network:           settingDiff(networkChanged, hs.NetworkState, desired.Network),
 			Mounts:            settingDiff(mountsChanged, hs.MountState, desired.Mount),
@@ -258,11 +259,17 @@ func resolveReconfigDecision(
 		ServeHostPort:     serveHostPort,
 	}
 	// A durable pending daemon restart from an earlier applied env change is
-	// retried only while every fingerprint is still current, so a later launch
-	// with a new change cannot override a keep decision that deferred it. A
-	// recreate or daemonless agent has no running daemon to restart.
-	fingerprintsCurrent := !imageChanged && !envChanged && !secretsChanged && !networkChanged && !mountsChanged
-	if hs.PendingDaemonRestart && fingerprintsCurrent && !decision.Recreate && !isDaemonless(opts.ResolvedAgent) {
+	// retried only while every fingerprint is still current and planning has no
+	// other action that the user kept, so a deferred change cannot be overridden
+	// by an earlier restart obligation. A recreate or daemonless agent has no
+	// running daemon to restart.
+	fingerprintsCurrent := !imageChanged && !envChanged && !envReconcile &&
+		!secretsChanged && !networkChanged && !mountsChanged
+	hasPlannedAction := plan.Recreate || plan.ModifyEnv || plan.ModifyMounts ||
+		plan.RestartDaemons || plan.PortsChanged || len(plan.NewSessionAgentConfig) > 0 ||
+		len(plan.Changes) > 0
+	if hs.PendingDaemonRestart && fingerprintsCurrent && !hasPlannedAction &&
+		!decision.Recreate && !isDaemonless(opts.ResolvedAgent) {
 		decision.Restart = true
 	}
 

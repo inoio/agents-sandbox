@@ -3502,3 +3502,135 @@ func TestResolveReconfigDecisionPendingDaemonRestartDoesNotOverrideKeep(t *testi
 		})
 	}
 }
+
+// TestResolveReconfigDecisionReconcilesPendingEnvIndependentlyOfFingerprint
+// pins that a durable env-reconciliation marker schedules live env
+// reconciliation even when the persisted fingerprint already matches desired.
+func TestResolveReconfigDecisionReconcilesPendingEnvIndependentlyOfFingerprint(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	policy := network.Policy{Profiles: []network.Profile{network.ProfileNone}}
+	desiredEnv := envsecret.EnvSecrets{Vars: map[string]string{"FOO": "bar"}}
+	recorded := state.HomeState{
+		HomeVolume:           "vol",
+		ImageDigest:          "sha256:samedigest",
+		EnvState:             state.BuildEnvState(desiredEnv.Vars),
+		NetworkState:         state.BuildNetworkState(policy),
+		MountState:           state.BuildMountState(mounts.Mounts{}),
+		PendingEnvReconcile:  true,
+		PendingDaemonRestart: false,
+	}
+	live := liveProjectVM{
+		handle: &msbtest.MockSandboxHandle{},
+		config: &msb.SandboxConfig{
+			Image: "img:tag", CPUs: 4, MemoryMiB: 4096,
+			Volumes: launcherLiveMounts(1024, 16384, "vol"),
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	decision, err := resolveReconfigDecision(
+		context.Background(),
+		volume.NewManager(docker.Get()),
+		testVMKey(),
+		options.RunOptions{Agent: "opencode2", ResolvedAgent: opencodeResolved(t), Network: policy},
+		image.ImageInfo{Ref: "img:tag", Digest: "sha256:samedigest"},
+		"vol",
+		recorded,
+		&reprovision.ConfigFiles{},
+		desiredEnv,
+		live,
+		volume.ImageChangePolicy{Answer: "", Remember: nil},
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("resolveReconfigDecision: %v", err)
+	}
+	if !decision.ModifyEnv || decision.Recreate {
+		t.Errorf("decision = %+v, want live env reconciliation", decision)
+	}
+}
+
+// TestResolveReconfigDecisionPendingDaemonRestartDoesNotOverrideDeferredPlan
+// pins that a pending daemon restart never overrides Keep for another planned
+// action: an agent-config change and a non-fingerprinted recreate trigger both
+// keep the marker pending for a later eligible retry.
+func TestResolveReconfigDecisionPendingDaemonRestartDoesNotOverrideDeferredPlan(t *testing.T) {
+	policy := network.Policy{Profiles: []network.Profile{network.ProfileNone}}
+	recorded := state.HomeState{
+		HomeVolume:           "vol",
+		ImageDigest:          "sha256:samedigest",
+		EnvState:             state.BuildEnvState(nil),
+		NetworkState:         state.BuildNetworkState(policy),
+		MountState:           state.BuildMountState(mounts.Mounts{}),
+		PendingDaemonRestart: true,
+	}
+	const mirrorPath = "/home/dev/.config/opencode/AGENTS.md"
+	live := liveProjectVM{
+		handle: &msbtest.MockSandboxHandle{},
+		config: &msb.SandboxConfig{
+			Image: "img:tag", CPUs: 4, MemoryMiB: 4096,
+			Volumes: launcherLiveMounts(1024, 16384, "vol"),
+		},
+	}
+	cases := []struct {
+		name        string
+		opts        options.RunOptions
+		configFiles *reprovision.ConfigFiles
+		live        liveProjectVM
+	}{
+		{
+			name: "agent config change kept",
+			opts: options.RunOptions{Agent: "opencode2", ResolvedAgent: opencodeResolved(t), Network: policy},
+			configFiles: &reprovision.ConfigFiles{
+				Mirror: map[string][]byte{mirrorPath: []byte("new")},
+				Keys:   []string{mirrorPath},
+			},
+			live: func() liveProjectVM {
+				l := live
+				l.agentConfigFiles = map[string][]byte{mirrorPath: []byte("old")}
+				return l
+			}(),
+		},
+		{
+			name: "non-fingerprinted tmp size recreate kept",
+			opts: options.RunOptions{
+				Agent: "opencode2", ResolvedAgent: opencodeResolved(t), Network: policy, TmpSize: "4G",
+			},
+			configFiles: &reprovision.ConfigFiles{},
+			live:        live,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			release, err := state.AcquireClientLease(testVMKey())
+			if err != nil {
+				t.Fatalf("AcquireClientLease: %v", err)
+			}
+			defer release()
+			ui := &termiotest.Mock{
+				IsInteractiveResult: true,
+				SelectFn:            func(string, []termio.Choice, string) (string, error) { return "k", nil },
+			}
+			decision, err := resolveReconfigDecision(
+				context.Background(),
+				volume.NewManager(docker.Get()),
+				testVMKey(),
+				tc.opts,
+				image.ImageInfo{Ref: "img:tag", Digest: "sha256:samedigest"},
+				"vol",
+				recorded,
+				tc.configFiles,
+				envsecret.EnvSecrets{},
+				tc.live,
+				volume.ImageChangePolicy{Answer: "", Remember: nil},
+				ui,
+			)
+			if err != nil {
+				t.Fatalf("resolveReconfigDecision: %v", err)
+			}
+			if decision.Recreate || decision.ModifyEnv || decision.ModifyMounts || decision.Restart {
+				t.Errorf("decision = %+v, want keep to defer the planned action and restart", decision)
+			}
+		})
+	}
+}

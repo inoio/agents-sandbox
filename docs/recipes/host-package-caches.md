@@ -51,8 +51,10 @@ nothing.
 
 Mount only the caches you use. A source must already exist on the host: run the tool once to create
 `~/.m2/repository`, `~/.gradle/caches`, `~/.gradle/wrapper`, or `~/.npm/_cacache` if it is missing. A change to only
-these extra mounts stops and starts the existing project VM with the new mounts, preserving its root disk and home
-volume; a change mixed with env or another creation-time setting still recreates the VM.
+these extra mounts stops and starts the existing project VM with the new mounts, normally preserving its root disk and
+home volume; if the live update fails with no client attached, the launcher recreates the VM instead (with a client
+attached, the change is deferred), and a change mixed with env or another creation-time setting still recreates the
+VM.
 
 The npm token lives in npm's user config file, which is `~/.npmrc` unless `npm config get userconfig` names another path.
 Keep any such file outside `~/.npm/_cacache`, because a custom user config placed inside the mounted cache would reach the

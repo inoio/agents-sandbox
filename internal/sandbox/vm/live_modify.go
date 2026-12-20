@@ -176,12 +176,8 @@ func applyLiveEnvModify(
 	desired := buildProjectVMEnv(creation.Env.Vars, creation.Image.Env)
 	opts, changed := buildEnvModifyOptions(liveEnv, desired)
 	if changed {
-		plan, modifyErr := fresh.Modify(ctx, opts)
-		if modifyErr != nil {
-			return liveFailure(ctx, creation, name, fmt.Errorf("modify env: %w", modifyErr))
-		}
-		if plan != nil && len(plan.Conflicts) > 0 {
-			return liveFailure(ctx, creation, name, fmt.Errorf("modify env conflicts: %+v", plan.Conflicts))
+		if modifyErr := markAndModifyEnv(ctx, creation, fresh, opts); modifyErr != nil {
+			return liveFailure(ctx, creation, name, modifyErr)
 		}
 	}
 	verified, err := freshProjectVMHandle(ctx, creation, name)
@@ -216,6 +212,29 @@ func applyLiveEnvModify(
 		return liveModifyResult{}, err
 	}
 	return liveModifyResult{outcome: liveModifyApplied, sb: sb, boot: boot}, nil
+}
+
+// markAndModifyEnv records the durable env-reconciliation marker before Modify
+// can mutate the VM, then applies the env patch.
+func markAndModifyEnv(
+	ctx context.Context,
+	creation ProjectVMCreation,
+	fresh msb.SandboxHandle,
+	opts msb.ModifyOptions,
+) error {
+	if creation.MarkPendingEnvReconcile != nil {
+		if markErr := creation.MarkPendingEnvReconcile(); markErr != nil {
+			return fmt.Errorf("mark pending env reconcile: %w", markErr)
+		}
+	}
+	plan, modifyErr := fresh.Modify(ctx, opts)
+	if modifyErr != nil {
+		return fmt.Errorf("modify env: %w", modifyErr)
+	}
+	if plan != nil && len(plan.Conflicts) > 0 {
+		return fmt.Errorf("modify env conflicts: %+v", plan.Conflicts)
+	}
+	return nil
 }
 
 // isManagedMountTarget reports whether the target is one of the launcher's

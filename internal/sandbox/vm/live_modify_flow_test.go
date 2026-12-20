@@ -45,6 +45,7 @@ func liveEnvCreation(
 	creation.LiveModify = LiveModifyEnv
 	creation.FallbackRecreate = fallbackRecreate
 	creation.HasDaemon = true
+	creation.MarkPendingEnvReconcile = func() error { return nil }
 	creation.Env = envsecret.EnvSecrets{Vars: map[string]string{
 		"HOST":  "new",
 		"ADDED": "new",
@@ -2222,4 +2223,172 @@ func TestEnsureProjectVMLiveMountsStateWriteFailureKeepsMarkerAndWarns(t *testin
 			t.Errorf("warnings = %v, want the marker-write failure warning", ui.WarnCalls)
 		}
 	})
+}
+
+// TestEnsureProjectVMLiveEnvMarksReconcileBeforeModify pins that the durable
+// env-reconciliation marker is written before Modify can mutate the VM.
+func TestEnsureProjectVMLiveEnvMarksReconcileBeforeModify(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     existingVMName,
+		ID_:       "vm-env-reconcile",
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: wantSB,
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		ID_:     "vm-env-reconcile",
+		Status_: msb.SandboxStatusRunning,
+		Env:     liveEnvOldEnv(),
+	}
+	post := &msbtest.MockSandboxHandle{
+		Name_:     existingVMName,
+		ID_:       "vm-env-reconcile",
+		Status_:   msb.SandboxStatusRunning,
+		Env:       liveEnvDesiredEnv(),
+		ConnectSb: wantSB,
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
+	creation := liveEnvCreation(t, client, &ui, existing, true)
+	marks := 0
+	creation.MarkPendingEnvReconcile = func() error {
+		marks++
+		if len(pre.ModifiedOptions) != 0 {
+			t.Errorf("MarkPendingEnvReconcile ran after Modify: %+v", pre.ModifiedOptions)
+		}
+		return nil
+	}
+	creation.WriteLiveState = func(LiveModifyKind, LivePending) error { return nil }
+
+	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	if err != nil {
+		t.Fatalf("EnsureProjectVM: %v", err)
+	}
+	if sb != wantSB || boot != VMBootConnected {
+		t.Errorf("EnsureProjectVM = %v, %v; want connected VM", sb, boot)
+	}
+	if marks != 1 {
+		t.Errorf("MarkPendingEnvReconcile calls = %d, want 1", marks)
+	}
+	if len(pre.ModifiedOptions) != 1 {
+		t.Errorf("Modify calls = %+v, want one", pre.ModifiedOptions)
+	}
+}
+
+// TestEnsureProjectVMLiveEnvReconcileMarkerFailureSkipsModify pins that a
+// failed durable marker write aborts before mutating the VM.
+func TestEnsureProjectVMLiveEnvReconcileMarkerFailureSkipsModify(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     existingVMName,
+		ID_:       "vm-env-marker-error",
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: wantSB,
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		ID_:     "vm-env-marker-error",
+		Status_: msb.SandboxStatusRunning,
+		Env:     liveEnvOldEnv(),
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
+	creation := liveEnvCreation(t, client, &ui, existing, false)
+	markErr := errors.New("marker write failed")
+	creation.MarkPendingEnvReconcile = func() error { return markErr }
+	creation.WriteLiveState = func(LiveModifyKind, LivePending) error {
+		t.Error("WriteLiveState ran after marker write failed")
+		return nil
+	}
+
+	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	if err != nil {
+		t.Fatalf("EnsureProjectVM: %v", err)
+	}
+	if sb != wantSB || boot != VMBootConnected {
+		t.Errorf("EnsureProjectVM = %v, %v; want existing VM connected", sb, boot)
+	}
+	if len(pre.ModifiedOptions) != 0 {
+		t.Errorf("Modify calls = %+v, want none after marker failure", pre.ModifiedOptions)
+	}
+	if !warnsContaining(&ui, markErr.Error()) || !warnsContaining(&ui, "mark pending env reconcile") {
+		t.Errorf("warnings = %v, want marker failure warning", ui.WarnCalls)
+	}
+}
+
+// TestEnsureProjectVMLiveEnvVerificationFailureKeepsReconcileMarker pins that
+// a verification failure after Modify leaves the marker written and skips the
+// verified state write, so the next launch can reconcile even after the host
+// env is restored.
+func TestEnsureProjectVMLiveEnvVerificationFailureKeepsReconcileMarker(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     existingVMName,
+		ID_:       "vm-env-verify-fail",
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: wantSB,
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		ID_:     "vm-env-verify-fail",
+		Status_: msb.SandboxStatusRunning,
+		Env:     liveEnvOldEnv(),
+	}
+	post := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		ID_:     "vm-env-verify-fail",
+		Status_: msb.SandboxStatusRunning,
+		Env:     liveEnvOldEnv(),
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
+	creation := liveEnvCreation(t, client, &ui, existing, false)
+	marked := false
+	creation.MarkPendingEnvReconcile = func() error {
+		marked = true
+		return nil
+	}
+	creation.WriteLiveState = func(LiveModifyKind, LivePending) error {
+		t.Error("WriteLiveState ran after verification failure")
+		return nil
+	}
+
+	if _, _, err := EnsureProjectVM(context.Background(), creation); err != nil {
+		t.Fatalf("EnsureProjectVM: %v", err)
+	}
+	if !marked {
+		t.Error("MarkPendingEnvReconcile did not run before Modify")
+	}
+	if len(pre.ModifiedOptions) != 1 {
+		t.Errorf("Modify calls = %+v, want one", pre.ModifiedOptions)
+	}
+	if !warnsContaining(&ui, "live env did not match desired state after modify") {
+		t.Errorf("warnings = %v, want verification mismatch warning", ui.WarnCalls)
+	}
+}
+
+func TestDeferLiveModifyResolveFailureReturnsError(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	connectErr := errors.New("connect failed")
+	existing := &msbtest.MockSandboxHandle{
+		Name_:      existingVMName,
+		ID_:        "vm-defer-fail",
+		Status_:    msb.SandboxStatusRunning,
+		ConnectErr: connectErr,
+	}
+	client := &msbtest.MockMsbClient{}
+	creation := liveEnvCreation(t, client, &ui, existing, false)
+
+	if _, err := deferLiveModify(
+		context.Background(),
+		creation,
+		existingVMName,
+		errors.New("boom"),
+	); !errors.Is(
+		err,
+		connectErr,
+	) {
+		t.Fatalf("deferLiveModify error = %v, want connect failure %v", err, connectErr)
+	}
 }

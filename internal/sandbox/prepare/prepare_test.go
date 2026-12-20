@@ -474,6 +474,81 @@ func TestEnsureVMStageLiveEnvModifyWritesOnlyEnvFingerprint(t *testing.T) {
 	}
 }
 
+// TestEnsureVMStageLiveMountNoOpAdoptsPersistedPendingBootSetup pins that a
+// launch whose stale plan has no pending boot marker still adopts the marker
+// persisted under the VM lock when its live mount write is a no-op.
+func TestEnsureVMStageLiveMountNoOpAdoptsPersistedPendingBootSetup(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	source := t.TempDir()
+	desiredMounts := mounts.Mounts{"/data": {Source: source}}
+	wantMountState := state.BuildMountState(desiredMounts)
+	seeded := state.HomeState{
+		HomeVolume:            "vol",
+		ImageDigest:           "sha256:existing",
+		EnvState:              state.EnvState{Hash: "env"},
+		MountState:            wantMountState,
+		PendingBootSetup:      true,
+		PendingBootSetupToken: "persisted-boot-token",
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	wantSB := &msbtest.MockSandbox{Name_: vm.ProjectVMName(k)}
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(k),
+		ID_:       "vm-mount-noop",
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: wantSB,
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(k),
+		ID_:       "vm-mount-noop",
+		Status_:   msb.SandboxStatusRunning,
+		Mounts:    map[string]msb.MountConfig{"/data": msb.Mount.Bind(source, msb.MountOptions{})},
+		ConnectSb: wantSB,
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+		return pre, nil
+	}}
+	ui := termiotest.NewTestMock(t)
+	plan := reconfigPlan{
+		existingVM: existing,
+		homeVolume: "vol",
+		decision:   reconfigDecision{ModifyMounts: true},
+		followUps:  vm.PendingFollowUps{},
+	}
+	home := preparedHome{
+		client:       client,
+		fingerprints: state.Fingerprints{Mount: wantMountState},
+	}
+
+	sb, boot, err := ensureVMStage(
+		context.Background(),
+		sessionIdentity{key: k, agent: opencodeResolved(t)},
+		image.ImageInfo{},
+		home,
+		&plan,
+		false,
+		options.RunOptions{
+			Agent: "opencode2", ResolvedAgent: opencodeResolved(t), Mounts: desiredMounts,
+		},
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("ensureVMStage: %v", err)
+	}
+	if sb != wantSB || boot != vm.VMBootConnected {
+		t.Errorf("ensureVMStage = (%v, %v), want the existing VM connected", sb, boot)
+	}
+	if len(pre.ModifiedOptions) != 0 {
+		t.Errorf("Modify calls = %+v, want none for matching live mounts", pre.ModifiedOptions)
+	}
+	if !plan.followUps.BootSetup || plan.followUps.BootSetupToken != "persisted-boot-token" {
+		t.Errorf("plan followUps = %+v, want the persisted boot setup marker adopted", plan.followUps)
+	}
+}
+
 // TestEnsureVMStageLiveEnvModifyDeferredClearsRestart pins the deferred path:
 // when a live env modify fails without recreate fallback, ensure-vm clears the
 // pending daemon restart and leaves the persisted fingerprints untouched.
@@ -546,8 +621,10 @@ func TestEnsureVMStageLiveEnvModifyDeferredClearsRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
-	if !reflect.DeepEqual(*got, seeded) {
-		t.Errorf("state = %+v, want %+v untouched after a failed live modify", *got, seeded)
+	want := seeded
+	want.PendingEnvReconcile = true
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("state = %+v, want %+v with reconciliation marker after a failed live modify", *got, want)
 	}
 }
 
@@ -2184,5 +2261,36 @@ func TestSessionReleaseStartupKeepAlive(t *testing.T) {
 	failing.Cleanup()
 	if failingStops != 1 {
 		t.Errorf("failing keeper stops = %d, want once", failingStops)
+	}
+}
+
+// TestRefreshPendingFollowUpsWarnsAndKeepsCurrentOnUnreadableState pins the
+// best-effort refresh after a live state write: an unreadable state file warns
+// and leaves the plan's existing follow-up ownership intact.
+func TestRefreshPendingFollowUpsWarnsAndKeepsCurrentOnUnreadableState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	if err := os.MkdirAll(state.KeyDir(k), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, state.KeyDir(k), "state.yaml", "{ corrupted: yaml: [")
+	ui := termiotest.NewTestMock(t)
+	followUps := vm.PendingFollowUps{BootSetup: true, BootSetupToken: "keep-token"}
+
+	refreshPendingFollowUps(k, &followUps, &ui)
+
+	if !reflect.DeepEqual(followUps, vm.PendingFollowUps{BootSetup: true, BootSetupToken: "keep-token"}) {
+		t.Errorf("followUps = %+v, want existing ownership preserved", followUps)
+	}
+	if !strings.Contains(joinStrings(ui.WarnCalls), "reading pending live-modify markers") {
+		t.Errorf("warnings = %v, want unreadable marker warning", ui.WarnCalls)
+	}
+}
+
+func TestRecordLiveWriteIgnoresNone(t *testing.T) {
+	followUps := vm.PendingFollowUps{BootSetup: true, BootSetupToken: "boot-token"}
+	recordLiveWrite(&followUps, vm.LiveModifyNone, vm.LivePendingNone, "ignored", errors.New("ignored"))
+	if !reflect.DeepEqual(followUps, vm.PendingFollowUps{BootSetup: true, BootSetupToken: "boot-token"}) {
+		t.Errorf("followUps = %+v, want unchanged for LiveModifyNone", followUps)
 	}
 }

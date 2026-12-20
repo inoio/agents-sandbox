@@ -95,9 +95,11 @@ Rules:
   value is a parse error. Lower values run first within a phase; ties fall back to the provisioned VM target path, so
   hooks without `order` keep their target-path order. The effective sort key is phase (`startup` < `docker` < `ready`),
   then `order`, then VM target path; `order` cannot move a hook across phases.
-- A hook runs only when the sandbox is **started** — freshly created, recreated, or booted from a stopped/crashed state.
-  It is **not** re-run when you attach to an already-running sandbox, nor when a config change restarts the agent daemon
-  on an already-running sandbox. This applies to every phase and to detached hooks.
+- A hook runs when the sandbox is **started** — freshly created, recreated, or booted from a stopped/crashed state —
+  and when a mount-only change stops and starts the existing VM. If a mount-triggered boot leaves its setup pending, a
+  later launch retries the boot hooks and setup even if the VM is already running. A hook is **not** re-run when you
+  attach to an already-running sandbox, nor when an agent-config or environment-only change restarts only the agent
+  daemon on an already-running sandbox. This applies to every phase and to detached hooks.
 - **Downgrading the launcher:** before you downgrade to a launcher version that predates hook phases, stop the sandbox
   with the newer launcher and restore a manifest the older launcher accepts. Remove `docker` and `ready` hooks, and
   expect `startup` hooks that use `detached` or `order` to lose those semantics. An older launcher rejects unknown
@@ -146,9 +148,10 @@ Docker is off unless the image declares it or `docker` config, `--docker`, or `A
 Compose request implies Docker; see [Runner Image]({% link runner-image.md %}#docker-in-docker)). With Docker off there
 is no engine to wait for, and `docker` hooks still run after a warning that the image has no Docker engine. If the
 engine fails to start, setup aborts and `docker` and `ready` hooks do not run. If the agent daemon fails to start, setup
-aborts and `ready` hooks do not run. A hook does not run when the launcher restarts the agent daemon to pick up an
-agent-config or environment-only change on an already-running sandbox: it restarts that daemon only, never Docker, and
-without re-running the hooks.
+aborts and `ready` hooks do not run. A mount-only change stops and starts the existing VM and runs the boot hooks; if
+that boot's setup is interrupted after the VM restarted, a later launch retries the boot hooks and setup even when the
+VM is already running. By contrast, an agent-config or environment-only change on an already-running sandbox restarts
+only the agent daemon: it does not rerun the hooks or Docker.
 
 It is an ordinary foreground script:
 

@@ -39,8 +39,9 @@ var clientLeaseBeforeLock func()
 // mkdirClientLeaseDir and openClientLeaseFile are seams so a test can pin the
 // lease dir and file modes without depending on the process umask.
 var (
-	mkdirClientLeaseDir = os.MkdirAll
-	openClientLeaseFile = os.OpenFile
+	mkdirClientLeaseDir  = os.MkdirAll
+	openClientLeaseFile  = os.OpenFile
+	probeClientLeaseLock = hostlock.ExclusiveNonBlocking
 )
 
 // AcquireClientLease creates a unique lock file for the current client under the
@@ -181,7 +182,7 @@ func sweepClientLeases(k Key) (int, int, error) {
 			}
 			continue
 		}
-		if err := hostlock.ExclusiveNonBlocking(f); err != nil {
+		if err := probeClientLeaseLock(f); err != nil {
 			_ = f.Close()
 			if !hostlock.IsContention(err) {
 				errs = append(errs, fmt.Errorf("probe client lease %s: %w", path, err))

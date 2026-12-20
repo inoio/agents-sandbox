@@ -26,6 +26,7 @@ func persistFingerprints(k state.Key, fingerprints state.Fingerprints) error {
 			return false, nil
 		}
 		*cur = fingerprints.Apply(*cur)
+		cur.PendingEnvReconcile = false
 		return true, nil
 	})
 }
@@ -47,6 +48,7 @@ func persistEnvState(k state.Key, env state.EnvState, pendingDaemonRestart bool)
 			return false, nil
 		}
 		cur.EnvState = env
+		cur.PendingEnvReconcile = false
 		if pendingDaemonRestart {
 			cur.PendingDaemonRestart = true
 			cur.PendingDaemonRestartToken = token
@@ -88,6 +90,20 @@ func persistMountState(k state.Key, mount state.MountState, pendingBootSetup boo
 		return "", err
 	}
 	return token, err
+}
+
+// persistPendingEnvReconcile records the set-only env-reconciliation marker
+// before a live env modify can mutate the VM, leaving EnvState untouched. A
+// later plan reconciles env whenever it is set; a verified env state write
+// clears it. Missing state is a no-op.
+func persistPendingEnvReconcile(k state.Key) error {
+	return state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+		if !exists {
+			return false, nil
+		}
+		cur.PendingEnvReconcile = true
+		return true, nil
+	})
 }
 
 // persistPendingBootSetup records only the set-only boot-setup marker and its

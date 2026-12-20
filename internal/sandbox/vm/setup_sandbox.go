@@ -400,7 +400,7 @@ func SetUpSandbox(
 		return ResolveTarget(ctx, a, sb, opts.Worktree, guestCWD, ui)
 	}
 
-	return runBootPipeline(ctx, k, sb, a, opts, seams, cfs, ui, boot, pending, provisioned, guestCWD)
+	return runBootPipeline(ctx, k, sb, a, opts, seams, cfs, ui, restart, boot, pending, provisioned, guestCWD)
 }
 
 // provisionSandbox writes the provisioned files, optionally inside guard, and
@@ -465,6 +465,7 @@ func runBootPipeline(
 	seams options.Seams,
 	cfs *reprovision.ConfigFiles,
 	ui termio.UI,
+	restart bool,
 	boot VMBoot,
 	pending PendingFollowUps,
 	provisioned bool,
@@ -496,11 +497,15 @@ func runBootPipeline(
 		}
 	}
 
+	forceRestart := restart && !boot.Booted()
+	if forceRestart {
+		ui.Infof("%s serve restarting…", a.Profile.Name())
+	}
 	if daemonErr := detached.EnsureDaemon(
 		ctx,
 		a,
 		opts.ServeOnly,
-		false,
+		forceRestart,
 		sb,
 		ui,
 		seams,

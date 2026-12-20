@@ -706,6 +706,7 @@ func TestPlanReconfigLiveModificationTiers(t *testing.T) {
 			},
 			wantModifyMounts: true,
 			wantLabels:       []string{changeLabelBindMounts},
+			wantNewSession:   []string{agentConfigPath},
 		},
 		{
 			name: "env with daemonless agent config",
@@ -1916,6 +1917,37 @@ func TestResolveReconfigReportsDaemonlessEnvAndAgentConfigChanges(t *testing.T) 
 			t.Errorf("warnings = %q, want the env change warning", ui.WarnCalls)
 		}
 	})
+}
+
+// TestResolveReconfigReportsDaemonlessConfigAlongsideMountKeep pins that a
+// daemonless agent config change keeps its next-start notice even when a mount
+// change is deferred by Keep.
+func TestResolveReconfigReportsDaemonlessConfigAlongsideMountKeep(t *testing.T) {
+	plan := &Plan{
+		ModifyMounts:          true,
+		NewSessionAgentConfig: []string{agentConfigPath},
+		Changes: []Change{{
+			Label: changeLabelBindMounts, Details: []string{"+ /host ← /"},
+		}},
+	}
+	ui := &termiotest.Mock{
+		IsInteractiveResult: true,
+		SelectFn: func(string, []termio.Choice, string) (string, error) {
+			return keepKey, nil
+		},
+	}
+
+	actions, err := ResolveReconfig(context.Background(), ui, plan, 1, plan.Changes)
+	if err != nil {
+		t.Fatalf("ResolveReconfig: %v", err)
+	}
+	if actions != (ApplyActions{}) {
+		t.Errorf("actions = %+v, want keep to defer the mount change", actions)
+	}
+	info := strings.Join(ui.InfoCalls, "\n")
+	if !strings.Contains(info, agentConfigPath) || !strings.Contains(info, "next start") {
+		t.Errorf("info = %v, want the daemonless next-start notice on mount Keep", ui.InfoCalls)
+	}
 }
 
 func TestResolveReconfigReportsNothingWithoutChanges(t *testing.T) {

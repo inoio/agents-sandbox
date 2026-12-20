@@ -781,3 +781,26 @@ func TestAcquireClientLeaseWaitsForProjectVMLock(t *testing.T) {
 		t.Fatal("AcquireClientLease did not unblock after the project-VM lock was released")
 	}
 }
+
+func TestCountActiveClientsCheckedReportsProbeFailure(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := Key{Slug: "probe-error-proj", Agent: "opencode"}
+	release, err := AcquireClientLease(k)
+	if err != nil {
+		t.Fatalf("AcquireClientLease: %v", err)
+	}
+	defer release()
+
+	probeErr := errors.New("flock probe failed")
+	orig := probeClientLeaseLock
+	probeClientLeaseLock = func(*os.File) error { return probeErr }
+	t.Cleanup(func() { probeClientLeaseLock = orig })
+
+	count, countErr := CountActiveClientsChecked(k)
+	if !errors.Is(countErr, probeErr) {
+		t.Fatalf("CountActiveClientsChecked error = %v, want %v", countErr, probeErr)
+	}
+	if count != 1 {
+		t.Errorf("CountActiveClientsChecked = %d, want the unprobeable lease counted conservatively", count)
+	}
+}

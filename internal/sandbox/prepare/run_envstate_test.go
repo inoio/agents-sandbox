@@ -468,3 +468,86 @@ func TestPersistPendingBootSetupSetsOnlyMarker(t *testing.T) {
 		t.Errorf("state = %+v, want %+v", *got, want)
 	}
 }
+
+// TestPersistPendingEnvReconcileSetsMarkerUntilVerifiedStateClears pins the
+// reconciliation obligation around a live env modify: the set-only marker
+// leaves EnvState untouched, a missing state is a no-op, and a verified
+// persistEnvState or recreate fingerprint write clears it.
+func TestPersistPendingEnvReconcileSetsMarkerUntilVerifiedStateClears(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "envreconcile", Agent: "opencode2"}
+	seeded := state.HomeState{
+		HomeVolume:   "existing-vol",
+		ImageDigest:  "sha256:existing",
+		EnvState:     state.EnvState{Hash: "old-env", Entries: []string{"FOO=old"}},
+		MountState:   state.MountState{Hash: "mount"},
+		SecretState:  state.SecretState{Hash: "secret"},
+		NetworkState: state.NetworkState{Hash: "network"},
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+
+	if err := persistPendingEnvReconcile(k); err != nil {
+		t.Fatalf("persistPendingEnvReconcile: %v", err)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	marked := seeded
+	marked.PendingEnvReconcile = true
+	if !reflect.DeepEqual(*got, marked) {
+		t.Errorf("state after mark = %+v, want %+v", *got, marked)
+	}
+
+	verifiedEnv := state.EnvState{Hash: "new-env", Entries: []string{"FOO=new"}}
+	if _, err := persistEnvState(k, verifiedEnv, false); err != nil {
+		t.Fatalf("persistEnvState: %v", err)
+	}
+	got, err = state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	want := marked
+	want.EnvState = verifiedEnv
+	want.PendingEnvReconcile = false
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("state after verified write = %+v, want %+v", *got, want)
+	}
+
+	if err := persistPendingEnvReconcile(k); err != nil {
+		t.Fatalf("second persistPendingEnvReconcile: %v", err)
+	}
+	if err := persistFingerprints(k, state.Fingerprints{Env: state.EnvState{Hash: "recreated"}}); err != nil {
+		t.Fatalf("persistFingerprints: %v", err)
+	}
+	got, err = state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if got.PendingEnvReconcile {
+		t.Errorf("state after recreate fingerprints = %+v, want PendingEnvReconcile cleared", *got)
+	}
+
+	missing := state.Key{Slug: "missing-reconcile", Agent: "opencode2"}
+	if err := persistPendingEnvReconcile(missing); err != nil {
+		t.Fatalf("persistPendingEnvReconcile(missing) error = %v, want no-op", err)
+	}
+	if _, err := state.ReadState(missing); !errors.Is(err, state.ErrStateNotFound) {
+		t.Errorf("ReadState(missing) error = %v, want ErrStateNotFound", err)
+	}
+}
+
+func TestPersistPendingBootSetupMissingState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "missing-boot-marker", Agent: "opencode2"}
+
+	token, err := persistPendingBootSetup(k)
+	if err != nil || token != "" {
+		t.Fatalf("persistPendingBootSetup(missing) = (%q, %v), want empty token and nil error", token, err)
+	}
+	if _, err := state.ReadState(k); !errors.Is(err, state.ErrStateNotFound) {
+		t.Errorf("ReadState(missing) error = %v, want ErrStateNotFound", err)
+	}
+}

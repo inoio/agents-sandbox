@@ -1328,9 +1328,11 @@ func TestSetUpSandboxBootSetupLeavesNewerPendingBootSetup(t *testing.T) {
 }
 
 func TestSetUpSandboxDaemonRestartClearsPendingDaemonRestart(t *testing.T) {
-	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ guest.HTTPRequest) (string, int, error) {
-		return `{"healthy":true,"version":"x"}`, 0, nil
-	}}
+	seams := options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ guest.HTTPRequest) (string, int, error) {
+			return `{"healthy":true,"version":"x"}`, 0, nil
+		},
+	}
 	configpathstest.WithMockConfigPaths(t)
 	k := testVMKey()
 	seeded := state.HomeState{
@@ -1367,9 +1369,11 @@ func TestSetUpSandboxDaemonRestartClearsPendingDaemonRestart(t *testing.T) {
 }
 
 func TestSetUpSandboxDaemonRestartFailureLeavesPendingDaemonRestart(t *testing.T) {
-	seams := options.Seams{DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ guest.HTTPRequest) (string, int, error) {
-		return "", 1, nil
-	}}
+	seams := options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ guest.HTTPRequest) (string, int, error) {
+			return "", 1, nil
+		},
+	}
 	configpathstest.WithMockConfigPaths(t)
 	k := testVMKey()
 	seeded := state.HomeState{
@@ -1477,7 +1481,9 @@ func TestSetUpSandboxBootProvisionFailureLeavesPendingMarkers(t *testing.T) {
 	if _, err := SetUpSandbox(
 		context.Background(), k, sb, opencodeResolved(t),
 		withTestReadiness(options.RunOptions{Agent: "opencode2"}), healthyOpencodeDaemon(t),
-		cfs, &ui, false, VMBootStarted, PendingFollowUps{}, "", mounts.WorkspaceMountPath, nil,
+		cfs, &ui, false, VMBootStarted,
+		PendingFollowUps{DaemonRestartToken: "daemon-token", BootSetup: true, BootSetupToken: "boot-token"},
+		"", mounts.WorkspaceMountPath, nil,
 	); err != nil {
 		t.Fatalf("SetUpSandbox: %v", err)
 	}
@@ -1546,10 +1552,12 @@ func TestSetUpSandboxPendingBootSetupOnConnectedVMRunsBootSetupAndClears(t *test
 		t.Fatalf("seedHomeState: %v", err)
 	}
 	var shellCalls []string
+	daemonCalls := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{
-		Name_:      "vm",
-		FSValue_:   msbtest.NewTestFS(nil),
-		ShellCalls: &shellCalls,
+		Name_:             "vm",
+		FSValue_:          msbtest.NewTestFS(nil),
+		ShellCalls:        &shellCalls,
+		ExecDetachedCalls: daemonCalls,
 		ShellOut: map[string]msb.ShellResult{
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
@@ -1573,8 +1581,14 @@ func TestSetUpSandboxPendingBootSetupOnConnectedVMRunsBootSetupAndClears(t *test
 	if !slices.Contains(shellCalls, dockerdBinaryCheckCmd) {
 		t.Errorf("dockerd was not checked for pending boot setup (shell calls %v)", shellCalls)
 	}
-	if slices.ContainsFunc(ui.InfoCalls, func(call string) bool { return strings.Contains(call, "serve restarting") }) {
-		t.Errorf("restart early-return path ran instead of boot setup: %v", ui.InfoCalls)
+	if !slices.ContainsFunc(
+		ui.InfoCalls,
+		func(call string) bool { return strings.Contains(call, "serve restarting") },
+	) {
+		t.Errorf("requested daemon restart was not applied during pending boot setup: %v", ui.InfoCalls)
+	}
+	if len(*daemonCalls) != 1 {
+		t.Errorf("daemon launches = %d, want one forced restart during pending boot setup", len(*daemonCalls))
 	}
 	got, err := state.ReadState(k)
 	if err != nil {

@@ -3227,8 +3227,10 @@ func TestPrepareSandboxAttachedLiveEnvFailureDefersWithoutRestart(t *testing.T) 
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
-	if !reflect.DeepEqual(*got, seeded) {
-		t.Errorf("state = %+v, want unchanged %+v", *got, seeded)
+	want := seeded
+	want.PendingEnvReconcile = true
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("state = %+v, want reconciliation marker set in %+v", *got, want)
 	}
 }
 
@@ -4047,9 +4049,13 @@ func TestPrepareSandboxStaleEnvNoOpKeepsDaemonRestartAfterFailedStateWrite(t *te
 	name := vm.ProjectVMName(k)
 	daemonErr := errors.New("daemon launch failed")
 
-	// Launch A: Modify succeeds, the state write fails, and the daemon restart
-	// fails. The old EnvState fingerprint remains with no pending marker.
-	restoreWrites := state.OverrideStateWriteForTest(func(string, []byte) error {
+	// Launch A: the durable reconciliation marker is written before Modify, the
+	// verified EnvState write fails after Modify, and the old fingerprint stays
+	// with the reconciliation marker set.
+	restoreWrites := state.OverrideStateWriteForTest(func(path string, data []byte) error {
+		if strings.Contains(string(data), "pending_env_reconcile: true") {
+			return atomicwrite.WriteFile(path, data)
+		}
 		return errors.New("state write failed")
 	})
 	existingA := &msbtest.MockSandboxHandle{
@@ -4106,8 +4112,10 @@ func TestPrepareSandboxStaleEnvNoOpKeepsDaemonRestartAfterFailedStateWrite(t *te
 	if err != nil {
 		t.Fatalf("ReadState after launch A: %v", err)
 	}
-	if !reflect.DeepEqual(*got, seeded) {
-		t.Errorf("state after launch A = %+v, want unchanged %+v", *got, seeded)
+	wantA := seeded
+	wantA.PendingEnvReconcile = true
+	if !reflect.DeepEqual(*got, wantA) {
+		t.Errorf("state after launch A = %+v, want %+v", *got, wantA)
 	}
 
 	// Launch B: live env already matches, so no Modify runs; the stale no-op
@@ -4162,8 +4170,11 @@ func TestPrepareSandboxStaleEnvNoOpKeepsDaemonRestartAfterFailedStateWrite(t *te
 	if err != nil {
 		t.Fatalf("ReadState after launch B: %v", err)
 	}
-	if !reflect.DeepEqual(got.EnvState, fingerprints.Env) || !got.PendingDaemonRestart {
-		t.Errorf("state after launch B = %+v, want current EnvState with PendingDaemonRestart", *got)
+	if !reflect.DeepEqual(got.EnvState, fingerprints.Env) || !got.PendingDaemonRestart || got.PendingEnvReconcile {
+		t.Errorf(
+			"state after launch B = %+v, want current EnvState with PendingDaemonRestart and reconcile cleared",
+			*got,
+		)
 	}
 	if got.PendingDaemonRestartToken == "" {
 		t.Error("state after launch B has empty PendingDaemonRestartToken, want an ownership token")
