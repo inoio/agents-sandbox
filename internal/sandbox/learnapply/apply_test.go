@@ -4967,3 +4967,9 @@ func TestApplyFailsAHomeFileItCannotWrite(t *testing.T) {
 	require.Equal(t, OutcomeFailed, results[0].Outcome)
 	require.Contains(t, results[0].Err, "write home file home/codex-auth.json")
 }
+
+func TestSortedUniqueOfNoValuesIsNil(t *testing.T) {
+	require.Nil(t, sortedUnique(nil))
+	require.Nil(t, sortedUnique([]string{}))
+	require.Equal(t, []string{"a", "b"}, sortedUnique([]string{"b", "a", "b"}))
+}

@@ -303,7 +303,7 @@ func providerNamedByEntry(entry map[string]any, entryKey string) (string, bool) 
 		}
 		return provider, true
 	}
-	if entryKey != "" && secretshape.NormalizeToken(entryKey) != "" {
+	if secretshape.NormalizeToken(entryKey) != "" {
 		return entryKey, true
 	}
 	return "", false
