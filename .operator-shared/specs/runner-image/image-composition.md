@@ -190,9 +190,10 @@ The helper is the single guest-side HTTP surface for the launcher. It is one mul
 `agents-sandbox-guest <verb> [flags] [arguments...]` by absolute path through `msb.Exec`/`msb.ExecStream`, never through a
 shell or `PATH`. It never invokes `sh`, expands globs or variables, or resolves another executable by `PATH`; request
 bodies arrive on stdin. It runs as the invoking user (`dev` normally; root only for verbs that require it). Missing or
-unknown verbs exit `2` with the usage line on stderr; bad flags and malformed requests exit `2` with a flag error or
-`invalid request` on stderr (no usage line). Stdout carries only the verb's response bytes/output; stderr carries only a
-short diagnostic (no verbose logging or request/response dumps).
+unknown verbs exit `2` with the usage line on stderr; `--help` prints the verb's flag usage on stderr; bad flags exit
+`2` with the flag error, the verb's flag usage, and `invalid request` on stderr; malformed requests exit `2` with only
+`invalid request` on stderr. Stdout carries only the verb's response bytes/output; stderr carries only a short
+diagnostic or flag usage (no verbose logging or request/response dumps).
 
 **Pre-helper retained images.** A VM retained across an upgrade (or booted from a `--no-rebuild` pre-upgrade image)
 keeps an image without the helper. Every image built before the helper verified `curl` in its final stage, so the host
@@ -207,10 +208,11 @@ accept a 3xx). The SSE fallback passes `--include` and wraps the stream so it re
 (skipping interim 1xx response blocks other than 101 Switching Protocols, and bounding buffered headers to 10 MiB)
 before forwarding any body, rejecting every non-2xx with `ErrHTTPStatus` just as the helper's `sse` verb does. Curl exit codes
 map to the same sentinel errors (6/7 connect, 28 timeout, 22 HTTP status). No curl stderr or status marker is exposed in
-errors, so URLs and credentials stay out. The filesystem check runs only after a helper start failure (never on the
-success path, and a check error does not trigger fallback), so current images never invoke `curl`; `OpenStream` swaps to
-`curl` when the helper stream reports a failed start (`ExecEventFailed`, or a nonzero `ExecEvent` exit such as 127) and
-the helper file is absent.
+errors, so URLs and credentials stay out. The filesystem check runs only after a helper error — a `Do` exec error or exit
+127, or an `OpenStream` start error, `ExecEventFailed`, or any nonzero stream exit — never on the success path, and a
+check error does not trigger fallback; fallback runs only when the check confirms the helper file is absent, so current
+images never invoke `curl`. `OpenStream` swaps to `curl` when the helper stream reports a failed start
+(`ExecEventFailed`, or any nonzero `ExecEvent` exit such as 127) and the helper file is absent.
 
 **Source boundary.** The helper is a standalone stdlib-only `package main` under
 `internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch, `http.go`, `sse.go`); a boundary test fails
@@ -268,7 +270,8 @@ or `ErrFailed` (1, 2, and unknown codes), wrapping only the trimmed helper stder
 base needs no `curl` for opencode2, notifications, or host-opener callback replay; `tar` (and the POSIX shell/shadow-utils base contract) is
 still required. Integration coverage builds opencode2 on `FROM debian:trixie-slim` and runs the helper in the final image
 (`TestRenderDockerfileBuildsOpencode2WithoutCurl`); the `msb` journeys rerun the opencode2 `worktree-session` and
-`notify` flows on a curl-less `debian:trixie-slim` fixture and assert no `curl: command not found` output.
+`notify` flows on a curl-less `debian:trixie-slim` fixture and assert no shell missing-curl diagnostic (`curl: command
+not found` or `curl: not found`) appears in the output.
 
 ## Node dependency
 

@@ -11,8 +11,12 @@ import (
 const (
 	curlLessWorktreeJourneyName = "curl-less-worktree-session"
 	curlLessNotifyJourneyName   = "curl-less-notify"
-	missingCurlOutputMarker     = "curl: command not found"
 )
+
+var missingCurlOutputMarkers = []string{
+	"curl: command not found",
+	"curl: not found",
+}
 
 // curlLessWorktreeJourney reruns the worktree-session flow on the curl-less
 // custom base: it selects its own project, prebuilds the curl-less runner
@@ -57,7 +61,7 @@ func StepAssertOutputOmitsMissingCurl() Step {
 				outputs = append(outputs, string(session.Output()))
 			}
 			if index := firstOutputWithMissingCurl(outputs); index != 0 {
-				return fmt.Errorf("launcher session %d output contains %q", index, missingCurlOutputMarker)
+				return fmt.Errorf("launcher session %d output reports a missing curl command", index)
 			}
 			return nil
 		},
@@ -68,9 +72,18 @@ func StepAssertOutputOmitsMissingCurl() Step {
 // carrying the missing-curl diagnostic, or zero when none does.
 func firstOutputWithMissingCurl(outputs []string) int {
 	for index, output := range outputs {
-		if strings.Contains(output, missingCurlOutputMarker) {
+		if containsMissingCurlMarker(output) {
 			return index + 1
 		}
 	}
 	return 0
+}
+
+func containsMissingCurlMarker(output string) bool {
+	for _, marker := range missingCurlOutputMarkers {
+		if strings.Contains(output, marker) {
+			return true
+		}
+	}
+	return false
 }

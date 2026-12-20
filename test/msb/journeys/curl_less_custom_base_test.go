@@ -77,11 +77,22 @@ func TestCurlLessCustomBaseJourneysAreInTheTable(t *testing.T) {
 }
 
 func TestFirstOutputWithMissingCurl(t *testing.T) {
+	diagnostics := []struct {
+		name   string
+		output string
+	}{
+		{name: "bash", output: "sh: 1: curl: command not found\n"},
+		{name: "dash", output: "/bin/sh: 1: curl: not found\n"},
+	}
+	for _, tc := range diagnostics {
+		t.Run(tc.name, func(t *testing.T) {
+			outputs := []string{"all good", tc.output}
+			if got := firstOutputWithMissingCurl(outputs); got != 2 {
+				t.Errorf("missing-curl output index = %d, want 2", got)
+			}
+		})
+	}
 	if got := firstOutputWithMissingCurl([]string{"all good", "clean"}); got != 0 {
 		t.Errorf("clean outputs index = %d, want 0", got)
-	}
-	outputs := []string{"all good", "sh: 1: curl: command not found\n"}
-	if got := firstOutputWithMissingCurl(outputs); got != 2 {
-		t.Errorf("missing-curl output index = %d, want 2", got)
 	}
 }

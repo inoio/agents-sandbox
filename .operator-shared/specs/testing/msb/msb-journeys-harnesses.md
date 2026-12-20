@@ -353,7 +353,8 @@ builds `FROM debian:trixie-slim` with git from `trixie-backports` (for relative 
 label, installing no `curl`; the steps select their own projects and prebuild those images through
 `Context.ProjectDockerfile`, so the managed-base journeys stay unchanged. Both append
 `StepAssertOutputOmitsMissingCurl`, which fails when any launcher client output contains
-`curl: command not found`: the guest helper's HTTP and SSE paths must work without a base `curl`. The
+a missing-curl shell diagnostic (`curl: command not found` or `curl: not found`): the guest helper's HTTP and SSE paths
+must work without a base `curl`. The
 owned contract is `specs/runner-image/image-composition.md`'s guest-helper section.
 
 ## Production-closure gate
