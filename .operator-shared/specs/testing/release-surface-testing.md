@@ -429,7 +429,7 @@ Shapes: `docs/sandboxes.md#pruning`, `docs/commands.md`.
 - [ ] **Step 4: Non-TTY.** `printf '' | asb prune 2>&1; echo "exit=$?"`. Expected: fails fast (or with `--yes`
   proceeds), no hang; declining returns `termio.ErrCancelled`-style clean exit (#529) (Review focus 1).
 - [ ] **Step 5: Sub-prunes and volumes.** `image prune`, `volume prune`, `sandbox prune`; `volume list/inspect`;
-  `volume remove` refuses a referenced volume, `--force` overrides; `volume migrate/reset/edit --dry-run` name the plan;
+  `volume remove` refuses an owned volume (state reference or adoption claim), `--force` overrides; `volume migrate/reset/edit --dry-run` name the plan;
   `sandbox compact --dry-run` reports layer counts (#593).
 - [ ] **Step 6: `state repair`.** Corrupt `state.yaml` (isolated), run, confirm the quarantine rename and the fresh-start
   behaviour; a newer-version file is refused.
