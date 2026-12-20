@@ -484,7 +484,7 @@ func printHostResumeCommand(a agent.Resolved, relaunchFlags []string, ui termio.
 // beginLearn opens the observation channel, or a passive learn session when it
 // is unavailable.
 func captureRunBaseline(
-	ctx context.Context, learning learnSession, ses *prepare.Session, opts options.RunOptions, ui termio.Logger,
+	ctx context.Context, learning learnSession, ses preparedSandbox, opts options.RunOptions, ui termio.UI,
 ) (string, error) {
 	if learning == nil {
 		return "", nil
