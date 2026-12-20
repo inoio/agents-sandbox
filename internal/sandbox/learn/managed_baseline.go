@@ -377,6 +377,7 @@ func provisionBaseline(
 		return provisionedBaseline{}, err
 	}
 	fingerprint, err := transfer.FingerprintEffect(policy, effect)
+	// gomutants:disable-next-line BRANCH_IF reason="fingerprinting fails only on a node that cannot be encoded, which a parsed document never holds"
 	if err != nil {
 		return provisionedBaseline{}, err
 	}
