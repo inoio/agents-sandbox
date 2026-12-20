@@ -3,6 +3,7 @@
 package guesthelper
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -37,7 +38,10 @@ const (
 	curlExitHTTPError       = 22
 	curlExitTimeout         = 28
 	curlStatusMarker        = "agents-sandbox-http-status:"
-	curlStatusWriteOut      = "%{stderr}" + curlStatusMarker + "%{http_code}"
+	// curlStatusWriteOut captures the final HTTP status on stderr alongside the
+	// body on stdout. curlDo fails closed when the marker is absent, such as on
+	// a curl older than 7.63 without the %{stderr} write-out destination.
+	curlStatusWriteOut = "%{stderr}" + curlStatusMarker + "%{http_code}"
 )
 
 // Do runs an HTTP request through the guest helper and returns its response
@@ -66,7 +70,7 @@ func OpenStream(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) (msb
 	handle, err := sb.ExecStream(ctx, guest.HelperPath, buildSSEArgs(req), msb.ExecRequest{})
 	if err != nil {
 		if guestHelperMissing(ctx, sb) {
-			return sb.ExecStream(ctx, legacyCurlBinary, curlSSEArgs(req), msb.ExecRequest{})
+			return curlOpenStream(ctx, sb, req)
 		}
 		return nil, err
 	}
@@ -107,7 +111,7 @@ func (h *fallbackStreamHandle) Recv(ctx context.Context) (msb.StreamEvent, error
 	}
 	_ = h.helper.Close()
 	h.helper = nil
-	stream, openErr := h.sandbox.ExecStream(ctx, legacyCurlBinary, curlSSEArgs(h.request), msb.ExecRequest{})
+	stream, openErr := curlOpenStream(ctx, h.sandbox, h.request)
 	if openErr != nil {
 		return msb.StreamEvent{}, openErr
 	}
@@ -132,6 +136,73 @@ func (h *fallbackStreamHandle) Close() error {
 	return nil
 }
 
+func curlOpenStream(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) (msb.StreamHandle, error) {
+	stream, err := sb.ExecStream(ctx, legacyCurlBinary, curlSSEArgs(req), msb.ExecRequest{})
+	if err != nil {
+		return nil, err
+	}
+	return &curlStreamHandle{stream: stream, header: nil, headerRead: false, terminalErr: nil}, nil
+}
+
+// curlStreamHandle strips the HTTP response header curl emits with --include
+// and rejects any non-2xx status before forwarding a body, matching the guest
+// helper's sse verb.
+type curlStreamHandle struct {
+	stream      msb.StreamHandle
+	header      []byte
+	headerRead  bool
+	terminalErr error
+}
+
+func (h *curlStreamHandle) Recv(ctx context.Context) (msb.StreamEvent, error) {
+	for {
+		if h.terminalErr != nil {
+			return msb.StreamEvent{}, h.terminalErr
+		}
+		event, err := h.stream.Recv(ctx)
+		if err != nil {
+			return event, err
+		}
+		if event.Kind != msb.StreamEventStdout || h.headerRead {
+			return event, nil
+		}
+		h.header = append(h.header, event.Data...)
+		headerBlock, body, found := bytes.Cut(h.header, []byte("\r\n\r\n"))
+		if !found {
+			continue
+		}
+		h.headerRead = true
+		h.header = nil
+		status, ok := curlResponseStatus(headerBlock)
+		if !ok {
+			h.terminalErr = fmt.Errorf("%w (curl response missing status line)", ErrHTTPStatus)
+			return msb.StreamEvent{}, h.terminalErr
+		}
+		if status < http.StatusOK || status >= http.StatusMultipleChoices {
+			h.terminalErr = fmt.Errorf("%w (curl HTTP status %d)", ErrHTTPStatus, status)
+			return msb.StreamEvent{}, h.terminalErr
+		}
+		if len(body) > 0 {
+			return msb.StreamEvent{Kind: msb.StreamEventStdout, Data: append([]byte(nil), body...)}, nil
+		}
+	}
+}
+
+func (h *curlStreamHandle) Close() error { return h.stream.Close() }
+
+func curlResponseStatus(headerBlock []byte) (int, bool) {
+	statusLine, _, _ := bytes.Cut(headerBlock, []byte("\r\n"))
+	fields := strings.Fields(string(statusLine))
+	if len(fields) < 2 || !strings.HasPrefix(fields[0], "HTTP/") {
+		return 0, false
+	}
+	status, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, false
+	}
+	return status, true
+}
+
 func curlDo(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) ([]byte, error) {
 	result, err := sb.Exec(ctx, legacyCurlBinary, curlHTTPArgs(req), msb.ExecRequest{StdinBytes: req.Body})
 	if err != nil {
@@ -141,8 +212,11 @@ func curlDo(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) ([]byte,
 		return nil, curlExitError(exitCode)
 	}
 	if req.FailOnStatus {
-		if status, ok := curlHTTPStatus(result.Stderr()); ok &&
-			(status < http.StatusOK || status >= http.StatusMultipleChoices) {
+		status, ok := curlHTTPStatus(result.Stderr())
+		if !ok {
+			return nil, fmt.Errorf("%w (curl response status unavailable)", ErrFailed)
+		}
+		if status < http.StatusOK || status >= http.StatusMultipleChoices {
 			return nil, fmt.Errorf("%w (curl HTTP status %d)", ErrHTTPStatus, status)
 		}
 	}
@@ -222,10 +296,11 @@ func curlHTTPArgs(req guest.HTTPRequest) []string {
 	return append(args, "--", req.URL)
 }
 
-// curlSSEArgs mirrors the helper's sse verb: GET only, buffered output
-// disabled, non-2xx responses rejected without streaming their body.
+// curlSSEArgs mirrors the helper's sse verb: GET only, unbuffered output, and
+// --include so curlStreamHandle can reject any non-2xx response from its status
+// line before forwarding a body.
 func curlSSEArgs(req guest.HTTPRequest) []string {
-	args := []string{"--silent", "--globoff", "--noproxy", "*", "--no-buffer", "--fail"}
+	args := []string{"--silent", "--globoff", "--noproxy", "*", "--no-buffer", "--include"}
 	args = appendHeaderArgs(args, req.Header)
 	if req.Timeout > 0 {
 		args = append(args, "--max-time", formatCurlTimeout(req.Timeout.Seconds()))

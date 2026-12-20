@@ -200,13 +200,16 @@ seam keeps those VMs working: `guesthelper.Do`/`OpenStream` try the helper first
 `FS().Exists(guest.HelperPath)` reports it absent, they run the equivalent direct-argv `curl` request through
 `sb.Exec`/`sb.ExecStream`. The fallback preserves the request method (explicitly emitting `--request` with GET as the
 default so a body never changes an empty method to POST), sorted headers, stdin body, timeout, include/raw framing,
-streaming buffering, and literal URLs (`--globoff`); fail-on-status rejects every non-2xx response by also capturing
-`curl`'s final status with `--write-out` (curl `--fail` alone stops at >=400), and curl exit codes map to the same
-sentinel errors (6/7 connect, 28 timeout, 22 HTTP status). It returns no curl stderr or status marker, so URLs and
-credentials stay out of errors. The filesystem check runs only after a helper start failure (never on the success path,
-and a check error does not trigger fallback), so current images never invoke `curl`; `OpenStream` swaps to `curl` when
-the helper stream reports a failed start (`ExecEventFailed`, or a nonzero `ExecEvent` exit such as 127) and the helper
-file is absent.
+unbuffered streaming, and literal URLs (`--globoff`); fail-on-status rejects every non-2xx response by also capturing
+`curl`'s final status with `--write-out` (curl `--fail` alone stops at >=400), and fails closed as `ErrFailed` when the
+status marker is missing (the `%{stderr}` write-out destination requires curl 7.63+, so an older curl cannot silently
+accept a 3xx). The SSE fallback passes `--include` and wraps the stream so it reads the HTTP status line before
+forwarding any body, rejecting every non-2xx with `ErrHTTPStatus` just as the helper's `sse` verb does. Curl exit codes
+map to the same sentinel errors (6/7 connect, 28 timeout, 22 HTTP status). No curl stderr or status marker is exposed in
+errors, so URLs and credentials stay out. The filesystem check runs only after a helper start failure (never on the
+success path, and a check error does not trigger fallback), so current images never invoke `curl`; `OpenStream` swaps to
+`curl` when the helper stream reports a failed start (`ExecEventFailed`, or a nonzero `ExecEvent` exit such as 127) and
+the helper file is absent.
 
 **Source boundary.** The helper is a standalone stdlib-only `package main` under
 `internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch, `http.go`, `sse.go`); a boundary test fails
