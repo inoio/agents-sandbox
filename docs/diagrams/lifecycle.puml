@@ -58,20 +58,27 @@ elseif (extra mounts only?) then (yes: live mount modify)
     if (other clients attached?) then (yes)
         :Prompt: restart VM?\nKeep current VM / Quit;
     else (no)
-        :Write/keep PendingLiveModify (mount)\nModify mounts if delta: stop/start same VM\nverify; failure recreates or defers;
+        :Write PendingLiveModify (mount)\nif delta: Modify mounts (stop/start same VM)\nverify; failure recreates or defers;\nif no delta: connected with no prior record\ncommits repaired fingerprint now;
     endif
 elseif (env only?) then (yes: live env modify)
     if (daemon agent and other clients attached?) then (yes)
         :Prompt: restart server?\nKeep / Quit / Restart;
+        if (Restart chosen?) then (yes)
+            :Write/keep PendingLiveModify (env)\nModify env if delta (no restart)\nverify; failure defers without fallback;\ndaemonless connected commits now;\ndaemon agent or booted/started VM\nleaves record for setup follow-up;
+        else (Keep / Quit)
+            :Keep current VM (defer env change);
+        endif
     else (no)
-        :Write/keep PendingLiveModify (env)\nModify env if delta (no restart)\nverify; daemonless commits now;\nfailure recreates or defers;
+        :Write/keep PendingLiveModify (env)\nModify env if delta (no restart)\nverify; failure recreates or defers;\ndaemonless connected commits now;\ndaemon agent or booted/started VM\nleaves record for setup follow-up;
     endif
-elseif (agent config changed?) then (yes: daemon restart)
+elseif (daemon agent config changed?) then (yes: daemon restart)
     if (other clients attached?) then (yes)
         :Prompt: restart daemon?\nKeep / Restart / Quit;
     else (no)
         :Restart daemon (no other client attached);
     endif
+elseif (daemonless agent config changed?) then (yes: next start)
+    :Record NewSessionAgentConfig\n(announce; no daemon restart);
 else (no)
 endif
 
@@ -100,7 +107,7 @@ if (boot-scoped?\nfresh boot or pending mount record?) then (yes)
 endif
 if (daemon restart needed?) then (yes)
     if (boot-scoped?) then (yes)
-        :Ensure agent daemon\n(forced when requested and provisioned);
+        :Ensure agent daemon\n(force restart only on connected VM\nwith restart requested and provisioned;\notherwise normal start);
     else (no)
         :Restart agent daemon in place\ncommit verified fingerprint and\nclear PendingLiveModify after success;
     endif
