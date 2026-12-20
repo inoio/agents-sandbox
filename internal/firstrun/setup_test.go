@@ -2,6 +2,7 @@ package firstrun
 
 import (
 	"io/fs"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/projectguard"
 )
 
 func TestSetupGroupFoldsAlternativeSpellings(t *testing.T) {
@@ -40,4 +42,16 @@ func TestSetupHomeConflictSkipsProfilesWithoutAMerger(t *testing.T) {
 	paths := configpaths.Get()
 	writeHostFile(t, paths.UserConfigDir(), "config.yaml", "home: invalid\n")
 	require.NoError(t, setupHomeConflict(setupAgentWithoutMerger{}, configpaths.ConfigScopes(paths, "")))
+}
+
+func TestReadSetupSnippetReportsAProjectGuardRefusal(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "opencode.jsonc")
+	require.NoError(t, os.WriteFile(path, []byte(`{"share":"disabled"}`), 0o600))
+	restore := projectguard.Install([]string{dir}, nil)
+	defer restore()
+
+	document, err := readSetupSnippet(path)
+	require.ErrorIs(t, err, projectguard.ErrNotApproved)
+	require.Nil(t, document)
 }
