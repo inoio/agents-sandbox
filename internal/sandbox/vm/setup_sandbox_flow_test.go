@@ -1426,6 +1426,54 @@ func TestSetUpSandboxProvisionFailureLeavesPendingDaemonRestart(t *testing.T) {
 	}
 }
 
+// TestSetUpSandboxBootProvisionFailureLeavesPendingMarkers pins that boot-scoped
+// setup leaves both durable pending markers set when provisioning failed, even
+// though it continues to run hooks, Docker, and daemon setup.
+func TestSetUpSandboxBootProvisionFailureLeavesPendingMarkers(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	seeded := state.HomeState{
+		HomeVolume:                "vol",
+		ImageDigest:               "sha256:existing",
+		EnvState:                  state.EnvState{Hash: "env"},
+		MountState:                state.MountState{Hash: "mount"},
+		PendingDaemonRestart:      true,
+		PendingDaemonRestartToken: "daemon-token",
+		PendingBootSetup:          true,
+		PendingBootSetupToken:     "boot-token",
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	fs := msbtest.NewTestFS(nil)
+	fs.WriteErr = errors.New("write denied")
+	sb := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: fs,
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{
+		HasSnippets: true, Merged: []byte(`{"model":"x"}`), MergedPath: opencodeMergedConfigPath,
+	}
+	if _, err := SetUpSandbox(
+		context.Background(), k, sb, opencodeResolved(t),
+		withTestReadiness(options.RunOptions{Agent: "opencode2"}), healthyOpencodeDaemon(t),
+		cfs, &ui, false, VMBootStarted, PendingFollowUps{}, "", mounts.WorkspaceMountPath, nil,
+	); err != nil {
+		t.Fatalf("SetUpSandbox: %v", err)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !reflect.DeepEqual(*got, seeded) {
+		t.Errorf("state = %+v, want pending markers preserved after provisioning failure", *got)
+	}
+}
+
 func TestSetUpSandboxFreshBootClearsStalePendingMarkers(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := testVMKey()

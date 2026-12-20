@@ -187,8 +187,9 @@ daemon readiness waits (`resolvedReadyTimeout`) take `RunOptions.DockerReadyTime
 setup until the session handoff (`specs/vm/startup-keepalive.md`). A connected launch carrying
 `PendingBootSetup` takes the boot-scoped path (hooks, dockerd, fresh daemon setup) instead of the restart early return;
 `vm.SetUpSandbox` clears `PendingDaemonRestart`/`PendingBootSetup` through `state.WithHomeState` only after the
-corresponding daemon restart/fresh start or boot-scoped setup succeeds, leaving them set on failure; each clear compares
-the ownership token this launch applied, so a launch that finishes late leaves a newer marker set. Skipped under
+corresponding daemon restart/fresh start or boot-scoped setup succeeds (and provisioning succeeded), leaving them set on
+failure; each clear compares the ownership token this launch applied, so a launch that finishes late leaves a newer
+marker set. Skipped under
 `--dry-run-vm`. See `specs/vm/startup-hooks.md`, `specs/vm/detached-jobs.md`, `../agents/opencode2.md`.
 
 **`attach`.** Waits, best effort and holding the VM, until the daemon of an agent with a `DirectoryLoader`
@@ -355,8 +356,9 @@ A change to any stage must keep all of these. Each names the spec that owns the 
 - The msb image ref is a pure function of `(slug, agent, docker image ID)` (`specs/runner-image/image-build.md`).
 - A state rewrite preserves the fields it does not own, through the locked transaction API, and never holds a state lock
   across msb I/O (`specs/state/state-model.md`).
-- Reconfig and every other state rewrite carry the fingerprints forward; only VM creation writes them
-  (`specs/vm/reconfig-decision.md`).
+- Reconfig and every other state rewrite carry the fingerprints forward; only VM creation writes the full
+  fingerprint set, while an applied live env/mount modification writes only its applied fingerprint plus pending
+  marker (`specs/vm/reconfig-decision.md`).
 - Pre-split legacy state is not migrated; every artifact is keyed by the checkout slug (`specs/identity/checkout-identity.md`).
 - A lost state recovers the live VM's home volume before minting a new one (`specs/volumes/home-volume-recovery.md`).
 - A connected project VM stays held from `ensure-vm` through setup until attach or serve-only ownership takes over

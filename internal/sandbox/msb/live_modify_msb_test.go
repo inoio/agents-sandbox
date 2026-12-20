@@ -146,6 +146,113 @@ func TestLiveEnvModifyUpdatesFutureExec(t *testing.T) {
 	}
 }
 
+// TestLiveEnvModifyRemovesHostKeyKeepingSecretPlaceholder proves the real
+// runtime contract for an env key shared between host env and a secret: a live
+// removal drops the host value from persisted spec.env while future execs keep
+// the secret placeholder (and never the real secret value).
+func TestLiveEnvModifyRemovesHostKeyKeepingSecretPlaceholder(t *testing.T) {
+	runtime.EnsureIsolatedRuntime(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	name := "agents-sandbox-msb-test-live-env-secret-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+
+	if _, err := msbSdk.CreateSandbox(
+		ctx,
+		name,
+		msbSdk.WithImage("alpine:3.20"),
+		msbSdk.WithReplace(),
+		msbSdk.WithDetached(),
+		msbSdk.WithIdleTimeout(runtime.TestIdleTimeout),
+		msbSdk.WithEnv(map[string]string{
+			"TOKEN": "host-value",
+			"KEEP":  "1",
+		}),
+		msbSdk.WithSecrets(msbSdk.Secret.Env("TOKEN", "secret-value", msbSdk.SecretEnvOptions{
+			Allow:               []string{"api.example.com"},
+			AllowPlaceholderFor: []string{"*"},
+			Placeholder:         "$CUSTOM_TOKEN_PLACEHOLDER",
+		})),
+	); err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	t.Cleanup(func() { cleanupRealSandbox(t, name) })
+
+	raw, err := msbSdk.GetSandbox(ctx, name)
+	if err != nil {
+		t.Fatalf("GetSandbox: %v", err)
+	}
+	handle, err := sandboxHandleFrom(ctx, raw)
+	if err != nil {
+		t.Fatalf("resolve handle: %v", err)
+	}
+	plan, err := handle.Modify(ctx, ModifyOptions{
+		EnvRemove: []string{"TOKEN"},
+		Policy:    ModificationPolicyNoRestart,
+	})
+	if err != nil {
+		t.Fatalf("Modify: %v", err)
+	}
+	if plan != nil && len(plan.Conflicts) != 0 {
+		t.Fatalf("Modify conflicts = %+v, want none", plan.Conflicts)
+	}
+
+	freshRaw, err := msbSdk.GetSandbox(ctx, name)
+	if err != nil {
+		t.Fatalf("GetSandbox after modify: %v", err)
+	}
+	freshHandle, err := sandboxHandleFrom(ctx, freshRaw)
+	if err != nil {
+		t.Fatalf("resolve handle after modify: %v", err)
+	}
+	after, err := freshHandle.ConfigEnv()
+	if err != nil {
+		t.Fatalf("ConfigEnv after modify: %v", err)
+	}
+	if _, ok := after["TOKEN"]; ok {
+		t.Errorf(
+			"ConfigEnv after modify still contains TOKEN = %q, want the host key removed from spec.env",
+			after["TOKEN"],
+		)
+	}
+	if after["KEEP"] != "1" {
+		t.Errorf("ConfigEnv after modify [KEEP] = %q, want 1", after["KEEP"])
+	}
+
+	sb, err := freshHandle.Connect(ctx)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() { _ = sb.Detach(context.Background()) }()
+	result, err := sb.Shell(
+		ctx,
+		`printf '%s\n%s' "$TOKEN" "$KEEP"`,
+		ExecRequest{},
+	)
+	if err != nil {
+		t.Fatalf("Shell: %v", err)
+	}
+	if !result.Success() {
+		t.Fatalf(
+			"Shell exited %d (stderr=%q), want success",
+			result.ExitCode(),
+			result.Stderr(),
+		)
+	}
+	fields := strings.Split(result.Stdout(), "\n")
+	if len(fields) != 2 {
+		t.Fatalf("Shell output = %q, want 2 fields (placeholder, KEEP)", result.Stdout())
+	}
+	if fields[0] != "$CUSTOM_TOKEN_PLACEHOLDER" {
+		t.Errorf("Shell TOKEN = %q, want the secret placeholder", fields[0])
+	}
+	if strings.Contains(fields[0], "secret-value") {
+		t.Error("Shell TOKEN leaked the real secret value")
+	}
+	if fields[1] != "1" {
+		t.Errorf("Shell KEEP = %q, want 1", fields[1])
+	}
+}
+
 // TestRestartMountModifyPreservesSandboxAndRootDisk proves the real runtime
 // contract behind the mount live path: a Restart Modify replaces/adds/removes
 // mounts on the same sandbox (same ID), and the root disk survives the
@@ -321,6 +428,73 @@ func TestRestartMountModifyPreservesSandboxAndRootDisk(t *testing.T) {
 			homeSurvived.ExitCode(),
 			homeSurvived.Stderr(),
 		)
+	}
+}
+
+// TestLiveModifyRefusalLeavesSandboxUnchanged proves the real runtime refusal
+// path the launcher's recreate/defer fallback handles: an invalid modification
+// comes back as an error or plan conflict before mutation, and the sandbox's
+// persisted env and future exec environment stay unchanged.
+func TestLiveModifyRefusalLeavesSandboxUnchanged(t *testing.T) {
+	runtime.EnsureIsolatedRuntime(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	name := "agents-sandbox-msb-test-live-refusal-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+
+	if _, err := msbSdk.CreateSandbox(
+		ctx,
+		name,
+		msbSdk.WithImage("alpine:3.20"),
+		msbSdk.WithReplace(),
+		msbSdk.WithDetached(),
+		msbSdk.WithIdleTimeout(runtime.TestIdleTimeout),
+		msbSdk.WithEnv(map[string]string{"PROBE": "keep"}),
+	); err != nil {
+		t.Fatalf("CreateSandbox: %v", err)
+	}
+	t.Cleanup(func() { cleanupRealSandbox(t, name) })
+
+	raw, err := msbSdk.GetSandbox(ctx, name)
+	if err != nil {
+		t.Fatalf("GetSandbox: %v", err)
+	}
+	handle, err := sandboxHandleFrom(ctx, raw)
+	if err != nil {
+		t.Fatalf("resolve handle: %v", err)
+	}
+	plan, err := handle.Modify(ctx, ModifyOptions{
+		MountsRemove: []string{"/home/dev"},
+		Policy:       ModificationPolicyRestart,
+	})
+	if err == nil && (plan == nil || len(plan.Conflicts) == 0) {
+		t.Fatalf(
+			"Modify removing the sandbox-owned home mount was accepted (plan=%+v), want an error or conflict",
+			plan,
+		)
+	}
+
+	freshRaw, err := msbSdk.GetSandbox(ctx, name)
+	if err != nil {
+		t.Fatalf("GetSandbox after refusal: %v", err)
+	}
+	freshHandle, err := sandboxHandleFrom(ctx, freshRaw)
+	if err != nil {
+		t.Fatalf("resolve handle after refusal: %v", err)
+	}
+	after, err := freshHandle.ConfigEnv()
+	if err != nil {
+		t.Fatalf("ConfigEnv after refusal: %v", err)
+	}
+	if after["PROBE"] != "keep" {
+		t.Errorf("ConfigEnv after refusal [PROBE] = %q, want keep", after["PROBE"])
+	}
+	sb, err := freshHandle.Connect(ctx)
+	if err != nil {
+		t.Fatalf("Connect after refusal: %v", err)
+	}
+	defer func() { _ = sb.Detach(context.Background()) }()
+	if got := shellOutput(t, ctx, sb, `printf '%s' "$PROBE"`); got != "keep" {
+		t.Errorf("Shell PROBE after refusal = %q, want keep", got)
 	}
 }
 

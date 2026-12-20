@@ -3421,3 +3421,84 @@ func TestResolveReconfigDecisionHonorsPendingDaemonRestart(t *testing.T) {
 		})
 	}
 }
+
+// TestResolveReconfigDecisionPendingDaemonRestartDoesNotOverrideKeep pins that
+// a pending daemon-restart marker from an earlier change is only honored while
+// fingerprints are current: a new env or mount change that the user defers with
+// "keep" at the attached-client prompt must not restart the daemon anyway.
+func TestResolveReconfigDecisionPendingDaemonRestartDoesNotOverrideKeep(t *testing.T) {
+	policy := network.Policy{Profiles: []network.Profile{network.ProfileNone}}
+	desiredMounts := mounts.Mounts{"/host": {Source: "/"}}
+	live := liveProjectVM{
+		handle: &msbtest.MockSandboxHandle{},
+		config: &msb.SandboxConfig{
+			Image: "img:tag", CPUs: 4, MemoryMiB: 4096,
+			Volumes: launcherLiveMounts(1024, 16384, "vol"),
+		},
+	}
+	for _, tc := range []struct {
+		name     string
+		recorded state.HomeState
+		opts     options.RunOptions
+		env      envsecret.EnvSecrets
+	}{
+		{
+			name: "keep-defers env change",
+			recorded: state.HomeState{
+				HomeVolume:           "vol",
+				ImageDigest:          "sha256:samedigest",
+				EnvState:             state.BuildEnvState(map[string]string{"FOO": "old"}),
+				NetworkState:         state.BuildNetworkState(policy),
+				MountState:           state.BuildMountState(mounts.Mounts{}),
+				PendingDaemonRestart: true,
+			},
+			opts: options.RunOptions{Agent: "opencode2", ResolvedAgent: opencodeResolved(t), Network: policy},
+			env:  envsecret.EnvSecrets{Vars: map[string]string{"FOO": "new"}},
+		},
+		{
+			name: "keep-defers mount change",
+			recorded: state.HomeState{
+				HomeVolume:           "vol",
+				ImageDigest:          "sha256:samedigest",
+				EnvState:             state.BuildEnvState(nil),
+				NetworkState:         state.BuildNetworkState(policy),
+				MountState:           state.BuildMountState(mounts.Mounts{}),
+				PendingDaemonRestart: true,
+			},
+			opts: options.RunOptions{Agent: "opencode2", ResolvedAgent: opencodeResolved(t), Network: policy, Mounts: desiredMounts},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			release, err := state.AcquireClientLease(testVMKey())
+			if err != nil {
+				t.Fatalf("AcquireClientLease: %v", err)
+			}
+			defer release()
+			ui := &termiotest.Mock{
+				IsInteractiveResult: true,
+				SelectFn:            func(string, []termio.Choice, string) (string, error) { return "k", nil },
+			}
+			decision, err := resolveReconfigDecision(
+				context.Background(),
+				volume.NewManager(docker.Get()),
+				testVMKey(),
+				tc.opts,
+				image.ImageInfo{Ref: "img:tag", Digest: "sha256:samedigest"},
+				"vol",
+				tc.recorded,
+				&reprovision.ConfigFiles{},
+				tc.env,
+				live,
+				volume.ImageChangePolicy{Answer: "", Remember: nil},
+				ui,
+			)
+			if err != nil {
+				t.Fatalf("resolveReconfigDecision: %v", err)
+			}
+			if decision.Recreate || decision.ModifyEnv || decision.ModifyMounts || decision.Restart {
+				t.Errorf("decision = %+v, want keep to defer every change and restart", decision)
+			}
+		})
+	}
+}

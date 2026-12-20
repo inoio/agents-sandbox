@@ -26,7 +26,8 @@ inside `/workspace` or `/tmp` is rejected because it would hide managed content;
 and is the common case. A change to only the extra mounts stops and starts the existing project VM with the new mounts
 instead of recreating it: the root disk and home volume are preserved, and startup hooks, Docker, and the agent daemon
 rerun against the new mounts. On a stopped VM the mounts are saved for its next start. A mount change mixed with an
-environment change or a creation-time setting, or one whose live update fails, still recreates the VM. Writable mounts
+environment change or a creation-time setting still recreates the VM. A failed live update falls back to recreating
+the VM when no client has attached; if a client attached before the recreate, the change is deferred instead. Writable mounts
 let sandbox processes modify host files directly, so only mount directories whose contents may be changed by sandboxed tools.
 
 The `/workspace` bind mount mirrors ordinary `rwx` permission bits set inside the VM onto the real host files (ownership

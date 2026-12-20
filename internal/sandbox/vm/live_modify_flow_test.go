@@ -162,6 +162,103 @@ func TestEnsureProjectVMLiveEnvModifiesRunningVM(t *testing.T) {
 	}
 }
 
+// TestEnsureProjectVMLiveEnvModifiesStartingVMWritesPendingRestart pins that a
+// VM already in the active starting state owes a daemon restart after a live
+// env change, just like a running VM, because its fresh start may use old env.
+// TestEnsureProjectVMLiveEnvRemovesHostKeySharedWithSecret pins that removing a
+// host env key that also names a secret still patches EnvRemove and verifies
+// against the desired effective env (secret placeholders are not in spec.env).
+func TestEnsureProjectVMLiveEnvRemovesHostKeySharedWithSecret(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
+	existing := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		ID_:     "vm-secret-placeholder",
+		Status_: msb.SandboxStatusRunning,
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		ID_:     "vm-secret-placeholder",
+		Status_: msb.SandboxStatusRunning,
+		Env:     liveEnvOldEnv(),
+	}
+	post := &msbtest.MockSandboxHandle{
+		Name_:     existingVMName,
+		ID_:       "vm-secret-placeholder",
+		Status_:   msb.SandboxStatusRunning,
+		Env:       liveEnvDesiredEnv(),
+		ConnectSb: wantSB,
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
+	creation := liveEnvCreation(t, client, &ui, existing, true)
+	creation.Env.Secrets = []msb.SecretEntry{
+		{EnvVar: "GONE", Value: "secret-value", Placeholder: "$CUSTOM_PLACEHOLDER"},
+	}
+	var writes []liveStateWrite
+	creation.WriteLiveState = func(kind LiveModifyKind, pending LivePending) error {
+		writes = append(writes, liveStateWrite{kind: kind, pending: pending})
+		return nil
+	}
+
+	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	if err != nil {
+		t.Fatalf("EnsureProjectVM: %v", err)
+	}
+	if sb != wantSB || boot != VMBootConnected {
+		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
+	}
+	if len(pre.ModifiedOptions) != 1 {
+		t.Fatalf("Modify calls = %+v, want one", pre.ModifiedOptions)
+	}
+	if want := []string{"GONE"}; !slices.Equal(pre.ModifiedOptions[0].EnvRemove, want) {
+		t.Errorf("Modify EnvRemove = %v, want %v", pre.ModifiedOptions[0].EnvRemove, want)
+	}
+	if !reflect.DeepEqual(writes, []liveStateWrite{{kind: LiveModifyEnv, pending: LivePendingDaemonRestart}}) {
+		t.Errorf("live state writes = %+v, want Env with PendingDaemonRestart", writes)
+	}
+}
+
+func TestEnsureProjectVMLiveEnvModifiesStartingVMWritesPendingRestart(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
+	existing := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		ID_:     "vm-starting",
+		Status_: msb.SandboxStatusStarting,
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		ID_:     "vm-starting",
+		Status_: msb.SandboxStatusStarting,
+		Env:     liveEnvOldEnv(),
+	}
+	post := &msbtest.MockSandboxHandle{
+		Name_:     existingVMName,
+		ID_:       "vm-starting",
+		Status_:   msb.SandboxStatusStarting,
+		Env:       liveEnvDesiredEnv(),
+		ConnectSb: wantSB,
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
+	creation := liveEnvCreation(t, client, &ui, existing, true)
+	var writes []liveStateWrite
+	creation.WriteLiveState = func(kind LiveModifyKind, pending LivePending) error {
+		writes = append(writes, liveStateWrite{kind: kind, pending: pending})
+		return nil
+	}
+
+	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	if err != nil {
+		t.Fatalf("EnsureProjectVM: %v", err)
+	}
+	if sb != wantSB || boot != VMBootConnected {
+		t.Errorf("EnsureProjectVM = %v, %v; want the existing VM connected", sb, boot)
+	}
+	if !reflect.DeepEqual(writes, []liveStateWrite{{kind: LiveModifyEnv, pending: LivePendingDaemonRestart}}) {
+		t.Errorf("live state writes = %+v, want Env with PendingDaemonRestart", writes)
+	}
+}
+
 func TestEnsureProjectVMLiveEnvModifiesStoppedVM(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
@@ -825,6 +922,58 @@ func TestEnsureProjectVMLiveMountsModifiesStoppedVM(t *testing.T) {
 	}
 	if pre.ModifiedOptions[0].Policy != msb.ModificationPolicyRestart {
 		t.Errorf("Modify policy = %q, want %q", pre.ModifiedOptions[0].Policy, msb.ModificationPolicyRestart)
+	}
+	if !reflect.DeepEqual(writes, []liveStateWrite{{kind: LiveModifyMounts, pending: LivePendingBootSetup}}) {
+		t.Errorf("live state writes = %+v, want Mounts with PendingBootSetup", writes)
+	}
+}
+
+// TestEnsureProjectVMLiveMountsModifiesStartingVMForcesBootStarted pins that a
+// mount modify on an actively starting VM marks the boot obligation and reports
+// VMBootStarted so boot-scoped setup runs after the restart.
+func TestEnsureProjectVMLiveMountsModifiesStartingVMForcesBootStarted(t *testing.T) {
+	ui := termiotest.NewTestMock(t)
+	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
+	existing := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		ID_:     "vm-mount-starting",
+		Status_: msb.SandboxStatusStarting,
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:   existingVMName,
+		ID_:     "vm-mount-starting",
+		Status_: msb.SandboxStatusStarting,
+		Mounts:  liveMountOldMounts(),
+	}
+	post := &msbtest.MockSandboxHandle{
+		Name_:     existingVMName,
+		ID_:       "vm-mount-starting",
+		Status_:   msb.SandboxStatusStarting,
+		Mounts:    liveMountDesiredConfigs(),
+		ConnectSb: wantSB,
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
+	creation := liveMountCreation(t, client, &ui, existing, true, liveMountDesiredMounts())
+	marks := 0
+	creation.MarkPendingBootSetup = func() error {
+		marks++
+		return nil
+	}
+	var writes []liveStateWrite
+	creation.WriteLiveState = func(kind LiveModifyKind, pending LivePending) error {
+		writes = append(writes, liveStateWrite{kind: kind, pending: pending})
+		return nil
+	}
+
+	sb, boot, err := EnsureProjectVM(context.Background(), creation)
+	if err != nil {
+		t.Fatalf("EnsureProjectVM: %v", err)
+	}
+	if sb != wantSB || boot != VMBootStarted {
+		t.Errorf("EnsureProjectVM = %v, %v; want the restarted VM started", sb, boot)
+	}
+	if marks != 1 {
+		t.Errorf("MarkPendingBootSetup calls = %d, want 1", marks)
 	}
 	if !reflect.DeepEqual(writes, []liveStateWrite{{kind: LiveModifyMounts, pending: LivePendingBootSetup}}) {
 		t.Errorf("live state writes = %+v, want Mounts with PendingBootSetup", writes)
@@ -1914,6 +2063,7 @@ func TestEnsureProjectVMLiveMountsMarksPendingBootSetupBeforeVerification(t *tes
 		wantBoot  VMBoot
 	}{
 		{name: "running VM", status: msb.SandboxStatusRunning, wantMarks: 1, wantBoot: VMBootConnected},
+		{name: "starting VM", status: msb.SandboxStatusStarting, wantMarks: 1, wantBoot: VMBootConnected},
 		{name: "stopped VM", status: msb.SandboxStatusStopped, wantMarks: 0, wantBoot: VMBootStarted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

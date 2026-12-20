@@ -193,28 +193,20 @@ func resolveReconfigDecision(
 	}
 
 	desired := desiredFingerprints(opts, env)
+	envChanged := state.EnvChanged(hs.EnvState, env.Vars)
+	secretsChanged := state.SecretsChanged(hs.SecretState, env.Secrets)
+	networkChanged := state.NetworkChanged(hs.NetworkState, opts.Network)
+	mountsChanged := state.MountsChanged(hs.MountState, opts.Mounts)
 	plan := reconfig.PlanReconfig(
 		live.config,
 		imageInfo.Identity,
 		opts,
 		reconfig.ChangeFlags{
-			Image: imageChanged,
-			Env:   settingDiff(state.EnvChanged(hs.EnvState, env.Vars), hs.EnvState, desired.Env),
-			Secrets: settingDiff(
-				state.SecretsChanged(hs.SecretState, env.Secrets),
-				hs.SecretState,
-				desired.Secret,
-			),
-			Network: settingDiff(
-				state.NetworkChanged(hs.NetworkState, opts.Network),
-				hs.NetworkState,
-				desired.Network,
-			),
-			Mounts: settingDiff(
-				state.MountsChanged(hs.MountState, opts.Mounts),
-				hs.MountState,
-				desired.Mount,
-			),
+			Image:             imageChanged,
+			Env:               settingDiff(envChanged, hs.EnvState, desired.Env),
+			Secrets:           settingDiff(secretsChanged, hs.SecretState, desired.Secret),
+			Network:           settingDiff(networkChanged, hs.NetworkState, desired.Network),
+			Mounts:            settingDiff(mountsChanged, hs.MountState, desired.Mount),
 			AgentConfig:       changedAgentConfig,
 			DaemonlessAgent:   isDaemonless(opts.ResolvedAgent),
 			BootMaxMemoryGrew: bootMaxMemoryGrew(live),
@@ -266,10 +258,11 @@ func resolveReconfigDecision(
 		ServeHostPort:     serveHostPort,
 	}
 	// A durable pending daemon restart from an earlier applied env change is
-	// retried on a later launch even when the fingerprint is already current
-	// and there is no new change to prompt for. A recreate or daemonless agent
-	// has no running daemon to restart.
-	if hs.PendingDaemonRestart && !decision.Recreate && !isDaemonless(opts.ResolvedAgent) {
+	// retried only while every fingerprint is still current, so a later launch
+	// with a new change cannot override a keep decision that deferred it. A
+	// recreate or daemonless agent has no running daemon to restart.
+	fingerprintsCurrent := !imageChanged && !envChanged && !secretsChanged && !networkChanged && !mountsChanged
+	if hs.PendingDaemonRestart && fingerprintsCurrent && !decision.Recreate && !isDaemonless(opts.ResolvedAgent) {
 		decision.Restart = true
 	}
 

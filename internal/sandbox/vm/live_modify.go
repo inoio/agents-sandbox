@@ -199,7 +199,7 @@ func applyLiveEnvModify(
 	// live env may already match after a modify whose state write failed, so the
 	// launch that records the fingerprint must also record the daemon obligation.
 	pending := LivePendingNone
-	if creation.HasDaemon && originalStatus == msb.SandboxStatusRunning {
+	if creation.HasDaemon && msb.IsSandboxActive(originalStatus) {
 		pending = LivePendingDaemonRestart
 	}
 	if creation.WriteLiveState != nil {
@@ -363,7 +363,7 @@ func applyLiveMounts(
 	if err != nil {
 		return liveModifyResult{}, err
 	}
-	if changed && originalStatus == msb.SandboxStatusRunning && boot == VMBootConnected {
+	if changed && msb.IsSandboxActive(originalStatus) && boot == VMBootConnected {
 		boot = VMBootStarted
 	}
 	return liveModifyResult{outcome: liveModifyApplied, sb: sb, boot: boot}, nil
@@ -420,7 +420,7 @@ func modifyAndVerifyMounts(
 	if plan != nil && len(plan.Conflicts) > 0 {
 		return nil, fmt.Errorf("modify mounts conflicts: %+v", plan.Conflicts)
 	}
-	if originalStatus == msb.SandboxStatusRunning && creation.MarkPendingBootSetup != nil {
+	if msb.IsSandboxActive(originalStatus) && creation.MarkPendingBootSetup != nil {
 		if markErr := creation.MarkPendingBootSetup(); markErr != nil {
 			creation.UI.Warnf("persisting pending boot setup state: %v (continuing)", markErr)
 		}

@@ -85,8 +85,9 @@ repo with the module bumped fails exactly with:
 unclassified microsandbox.ModifyOptions fields (add to projected or notModeled): [Mounts MountsRemove]
 ```
 
-Adding both to `modifyNotModeled` (mount changes are applied by a recreate, not live) makes the package tests and
-`go build ./...` pass. I verified the bump and that fix in a copy at `/tmp/asb-bump`: the `msb`, `runtime`, `doctor`,
+At the time of this review, adding both to `modifyNotModeled` (mount changes were applied by a recreate, not live)
+made the package tests and `go build ./...` pass; #1280 now projects both and applies env and extra-mount changes
+live. I verified the bump and that fix in a copy at `/tmp/asb-bump`: the `msb`, `runtime`, `doctor`,
 `image`, `vm`, and `session` packages all pass, and there are no other compile breaks.
 
 **The secret-store default is the real decision.** Since #2300, a local create with a literal `SecretEntry.Value`

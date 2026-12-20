@@ -88,7 +88,9 @@ launcher sets.
     live-modify fallback/defer rule (`specs/vm/reconfig-decision.md`). `vm.applyLiveEnvModify` likewise
     reads `ConfigEnv()` to compute the effective-env patch and verify the post-modify persisted env
     equals the desired effective env (image `ENV` over host env); secret placeholders are not in
-    `spec.env`, and image-defined keys stay because they are part of the effective env.
+    `spec.env` (removing a host key shared with a secret removes it from `spec.env` while future execs
+    keep the placeholder, pinned by the real-runtime test), and image-defined keys stay because they
+    are part of the effective env.
   - `reconfig.PlanReconfig` via `resolveReconfigDecision` — `tmpSizeChange` (`size_mib` at `/tmp`), `workspaceQuotaChange`
     (`quota_mib` at `/workspace`), `homeVolumeChange` (the `name` of the `Named` mount at `/home/dev`). It degrades,
     never fails: a parse/lookup failure is logged and the run proceeds with no mounts.

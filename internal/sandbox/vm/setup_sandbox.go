@@ -400,7 +400,7 @@ func SetUpSandbox(
 		return ResolveTarget(ctx, a, sb, opts.Worktree, guestCWD, ui)
 	}
 
-	return runBootPipeline(ctx, k, sb, a, opts, seams, cfs, ui, boot, pending, guestCWD)
+	return runBootPipeline(ctx, k, sb, a, opts, seams, cfs, ui, boot, pending, provisioned, guestCWD)
 }
 
 // provisionSandbox writes the provisioned files, optionally inside guard, and
@@ -467,6 +467,7 @@ func runBootPipeline(
 	ui termio.UI,
 	boot VMBoot,
 	pending PendingFollowUps,
+	provisioned bool,
 	guestCWD string,
 ) (string, error) {
 	bootScoped := boot.Booted() || pending.BootSetup
@@ -512,8 +513,10 @@ func runBootPipeline(
 		if runHooksInPhase(ctx, sb, cfs.Hooks, homeconfig.HookPhaseReady, ui, interactive) {
 			return "", &ExitError{Code: interruptedExitCode}
 		}
-		warnPendingMarkerClear(ui, "daemon restart", clearPendingDaemonRestart(k, pending.DaemonRestartToken))
-		warnPendingMarkerClear(ui, "boot setup", clearPendingBootSetup(k, pending.BootSetupToken))
+		if provisioned {
+			warnPendingMarkerClear(ui, "daemon restart", clearPendingDaemonRestart(k, pending.DaemonRestartToken))
+			warnPendingMarkerClear(ui, "boot setup", clearPendingBootSetup(k, pending.BootSetupToken))
+		}
 	}
 
 	return ResolveTarget(ctx, a, sb, opts.Worktree, guestCWD, ui)
