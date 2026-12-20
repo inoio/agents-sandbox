@@ -760,8 +760,8 @@ func TestOpenStreamFallsBackToCurlWhenHelperMissing(t *testing.T) {
 	})
 }
 
-func openCurlFallbackSSEStream(
-	t *testing.T, target string, chunks []string,
+func openCurlFallbackSSERequest(
+	t *testing.T, request guest.HTTPRequest, curlStream func() msb.StreamHandle,
 ) (msb.StreamHandle, *recordingSandbox) {
 	t.Helper()
 	sandbox := newRecordingSandbox()
@@ -770,21 +770,32 @@ func openCurlFallbackSSEStream(
 		if command == guest.HelperPath {
 			return nil, errors.New("spawn helper: no such file")
 		}
-		events := make([]msb.StreamEvent, 0, len(chunks)+1)
-		for _, chunk := range chunks {
-			events = append(events, msb.StreamEvent{Kind: msb.StreamEventStdout, Data: []byte(chunk)})
-		}
-		events = append(events, msb.StreamEvent{Kind: msb.StreamEventExited, ExitCode: 0})
-		return msbtest.NewScriptedStreamHandle(events...), nil
+		return curlStream(), nil
 	}
-	stream, err := guesthelper.OpenStream(
-		context.Background(), sandbox, guest.HTTPRequest{URL: target},
-	)
+	stream, err := guesthelper.OpenStream(context.Background(), sandbox, request)
 	if err != nil {
 		t.Fatalf("OpenStream() error = %v", err)
 	}
 	t.Cleanup(func() { _ = stream.Close() })
 	return stream, sandbox
+}
+
+func openCurlFallbackSSEStream(
+	t *testing.T, target string, chunks []string,
+) (msb.StreamHandle, *recordingSandbox) {
+	t.Helper()
+	return openCurlFallbackSSERequest(
+		t,
+		guest.HTTPRequest{URL: target},
+		func() msb.StreamHandle {
+			events := make([]msb.StreamEvent, 0, len(chunks)+1)
+			for _, chunk := range chunks {
+				events = append(events, msb.StreamEvent{Kind: msb.StreamEventStdout, Data: []byte(chunk)})
+			}
+			events = append(events, msb.StreamEvent{Kind: msb.StreamEventExited, ExitCode: 0})
+			return msbtest.NewScriptedStreamHandle(events...)
+		},
+	)
 }
 
 func TestOpenStreamCurlFallbackSkipsInterimOneXXHeaders(t *testing.T) {
@@ -925,22 +936,117 @@ func TestOpenStreamCurlFallbackRejectsNon2xxStatus(t *testing.T) {
 }
 
 func TestOpenStreamCurlFallbackRejectsOversizedHeaders(t *testing.T) {
-	const secret = "SECRET"
-	stream, _ := openCurlFallbackSSEStream(
+	const (
+		target       = "http://127.0.0.1:4096/event?token=SECRET-URL"
+		secretHeader = "SECRET-HEADER"
+		secret       = "SECRET"
+	)
+	stream, _ := openCurlFallbackSSERequest(
 		t,
-		"http://127.0.0.1:4096/event",
-		[]string{
-			"HTTP/1.1 103 Early Hints\r\nX-Fill: " + strings.Repeat("a", 6<<20),
-			strings.Repeat("b", 4<<20) + strings.Repeat("c", 1024) + secret +
-				"\r\n\r\nHTTP/1.1 200 OK\r\n\r\nbody",
+		guest.HTTPRequest{
+			URL:    target,
+			Header: http.Header{"X-Secret-Header": {"Bearer " + secretHeader}},
+		},
+		func() msb.StreamHandle {
+			return msbtest.NewScriptedStreamHandle(
+				msb.StreamEvent{
+					Kind: msb.StreamEventStdout,
+					Data: []byte("HTTP/1.1 103 Early Hints\r\nX-Fill: " + strings.Repeat("a", 6<<20)),
+				},
+				msb.StreamEvent{
+					Kind: msb.StreamEventStdout,
+					Data: []byte(strings.Repeat("b", 4<<20) + strings.Repeat("c", 1024) + secret +
+						"\r\n\r\nHTTP/1.1 200 OK\r\n\r\nbody"),
+				},
+				msb.StreamEvent{Kind: msb.StreamEventExited, ExitCode: 0},
+			)
 		},
 	)
-	event, err := stream.Recv(context.Background())
-	if !errors.Is(err, guesthelper.ErrFailed) {
-		t.Fatalf("Recv() = (%+v, %v), want errors.Is %v", event, err, guesthelper.ErrFailed)
+	for attempt := 1; attempt <= 2; attempt++ {
+		event, err := stream.Recv(context.Background())
+		if !errors.Is(err, guesthelper.ErrFailed) {
+			t.Fatalf("Recv %d = (%+v, %v), want errors.Is %v", attempt, event, err, guesthelper.ErrFailed)
+		}
+		if len(event.Data) != 0 {
+			t.Fatalf("Recv %d forwarded body %q on an oversized header", attempt, event.Data)
+		}
+		for _, leaked := range []string{
+			target, "SECRET-URL", "X-Secret-Header", secretHeader, "SECRET",
+		} {
+			if strings.Contains(err.Error(), leaked) {
+				t.Fatalf("Recv %d error = %q, must not contain %q", attempt, err, leaked)
+			}
+		}
 	}
-	if len(event.Data) != 0 || strings.Contains(err.Error(), secret) {
-		t.Fatalf("oversized header result = (%q, %v), want no forwarded body or header leak", event.Data, err)
+}
+
+func TestOpenStreamCurlFallbackAcceptsLargeBodyAfterSmallHeaders(t *testing.T) {
+	const largeBodySize = (10 << 20) + 1
+	makeBody := func(fill byte) []byte {
+		body := make([]byte, largeBodySize)
+		for index := range body {
+			body[index] = fill
+		}
+		return body
+	}
+	cases := []struct {
+		name   string
+		events func() []msb.StreamEvent
+		fill   byte
+	}{
+		{
+			name: "header and body in one event",
+			events: func() []msb.StreamEvent {
+				header := []byte("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+				chunk := make([]byte, 0, len(header)+largeBodySize)
+				chunk = append(chunk, header...)
+				chunk = append(chunk, makeBody('x')...)
+				return []msb.StreamEvent{
+					{Kind: msb.StreamEventStdout, Data: chunk},
+					{Kind: msb.StreamEventExited, ExitCode: 0},
+				}
+			},
+			fill: 'x',
+		},
+		{
+			name: "incomplete header then body suffix in next event",
+			events: func() []msb.StreamEvent {
+				prefix := []byte("HTTP/1.1 200 OK\r\n")
+				rest := make([]byte, 0, 2+largeBodySize)
+				rest = append(rest, "\r\n"...)
+				rest = append(rest, makeBody('y')...)
+				return []msb.StreamEvent{
+					{Kind: msb.StreamEventStdout, Data: prefix},
+					{Kind: msb.StreamEventStdout, Data: rest},
+					{Kind: msb.StreamEventExited, ExitCode: 0},
+				}
+			},
+			fill: 'y',
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stream, _ := openCurlFallbackSSERequest(
+				t,
+				guest.HTTPRequest{URL: "http://127.0.0.1:4096/event"},
+				func() msb.StreamHandle {
+					return msbtest.NewScriptedStreamHandle(tc.events()...)
+				},
+			)
+			event, err := stream.Recv(context.Background())
+			if err != nil || event.Kind != msb.StreamEventStdout || len(event.Data) != largeBodySize {
+				t.Fatalf("Recv() = (kind %d, len %d, err %v), want %d body bytes",
+					event.Kind, len(event.Data), err, largeBodySize)
+			}
+			if event.Data[0] != tc.fill || event.Data[len(event.Data)-1] != tc.fill {
+				t.Fatalf("body ends = (%q, %q), want fill %q",
+					event.Data[0], event.Data[len(event.Data)-1], tc.fill)
+			}
+			event, err = stream.Recv(context.Background())
+			if err != nil || event.Kind != msb.StreamEventExited || event.ExitCode != 0 {
+				t.Fatalf("Recv() = (%+v, %v), want the curl clean exit", event, err)
+			}
+		})
 	}
 }
 

@@ -167,16 +167,7 @@ func (h *curlStreamHandle) Recv(ctx context.Context) (msb.StreamEvent, error) {
 		if event.Kind != msb.StreamEventStdout || h.headerRead {
 			return event, nil
 		}
-		if len(h.header)+len(event.Data) > curlMaxHeaderBytes {
-			h.terminalErr = fmt.Errorf(
-				"%w (curl response headers exceed %d bytes)",
-				ErrFailed,
-				curlMaxHeaderBytes,
-			)
-			return msb.StreamEvent{}, h.terminalErr
-		}
-		h.header = append(h.header, event.Data...)
-		body, done, headerErr := h.consumeResponseHeaders()
+		body, done, headerErr := h.feedHeaderData(event.Data)
 		if headerErr != nil {
 			h.terminalErr = headerErr
 			return msb.StreamEvent{}, headerErr
@@ -190,16 +181,26 @@ func (h *curlStreamHandle) Recv(ctx context.Context) (msb.StreamEvent, error) {
 	}
 }
 
-// consumeResponseHeaders consumes buffered complete header blocks until the
-// final response status is known, discarding interim 1xx blocks. It returns
-// any bytes after the final header block as body once the status is 2xx.
-func (h *curlStreamHandle) consumeResponseHeaders() ([]byte, bool, error) {
+// feedHeaderData consumes complete header blocks from h.header plus data until
+// the final response status is known, discarding interim 1xx blocks. Only the
+// unconsumed header bytes are capped; once the final header is found, the rest
+// of data is body and is never subject to the header cap.
+func (h *curlStreamHandle) feedHeaderData(data []byte) ([]byte, bool, error) {
 	for {
-		headerBlock, rest, found := bytes.Cut(h.header, []byte("\r\n\r\n"))
+		headerBlock, rest, found, tooLarge := splitHeader(h.header, data)
+		if tooLarge {
+			h.header = nil
+			return nil, false, fmt.Errorf(
+				"%w (curl response headers exceed %d bytes)",
+				ErrFailed,
+				curlMaxHeaderBytes,
+			)
+		}
 		if !found {
+			h.header = append(h.header, data...)
 			return nil, false, nil
 		}
-		h.header = rest
+		h.header = nil
 		status, ok := curlResponseStatus(headerBlock)
 		if !ok {
 			return nil, false, fmt.Errorf("%w (curl response missing status line)", ErrHTTPStatus)
@@ -208,15 +209,55 @@ func (h *curlStreamHandle) consumeResponseHeaders() ([]byte, bool, error) {
 		// block followed by a final response.
 		if status >= http.StatusContinue && status < http.StatusOK &&
 			status != http.StatusSwitchingProtocols {
+			data = rest
+			if len(data) == 0 {
+				return nil, false, nil
+			}
 			continue
 		}
 		h.headerRead = true
-		h.header = nil
 		if status < http.StatusOK || status >= http.StatusMultipleChoices {
 			return nil, false, fmt.Errorf("%w (curl HTTP status %d)", ErrHTTPStatus, status)
 		}
 		return rest, true, nil
 	}
+}
+
+// splitHeader finds the next HTTP header terminator in prefix+data without
+// joining a body suffix to the header buffer. It returns the header block,
+// the body remainder, and whether the terminator was found. tooLarge is set
+// only when the terminator cannot be reached within curlMaxHeaderBytes.
+func splitHeader(prefix, data []byte) ([]byte, []byte, bool, bool) {
+	const headerEnd = "\r\n\r\n"
+	if len(prefix) > 0 && len(data) > 0 {
+		tailLen := min(len(prefix), len(headerEnd)-1)
+		headLen := min(len(data), len(headerEnd)-1)
+		boundary := make([]byte, 0, tailLen+headLen)
+		boundary = append(boundary, prefix[len(prefix)-tailLen:]...)
+		boundary = append(boundary, data[:headLen]...)
+		if pos := bytes.Index(boundary, []byte(headerEnd)); pos >= 0 {
+			bytesInPrefix := tailLen - pos
+			headerLen := len(prefix) - bytesInPrefix
+			if headerLen > curlMaxHeaderBytes {
+				return nil, nil, false, true
+			}
+			block := append([]byte(nil), prefix[:headerLen]...)
+			return block, data[len(headerEnd)-bytesInPrefix:], true, false
+		}
+	}
+	if index := bytes.Index(data, []byte(headerEnd)); index >= 0 {
+		if len(prefix)+index > curlMaxHeaderBytes {
+			return nil, nil, false, true
+		}
+		block := make([]byte, 0, len(prefix)+index)
+		block = append(block, prefix...)
+		block = append(block, data[:index]...)
+		return block, data[index+len(headerEnd):], true, false
+	}
+	if len(prefix)+len(data) > curlMaxHeaderBytes {
+		return nil, nil, false, true
+	}
+	return nil, nil, false, false
 }
 
 func (h *curlStreamHandle) Close() error { return h.stream.Close() }
