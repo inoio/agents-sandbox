@@ -2835,3 +2835,86 @@ func TestSessionReleaseStartupKeepAlive(t *testing.T) {
 		t.Errorf("failing keeper stops = %d, want once", failingStops)
 	}
 }
+
+// TestEnsureHomeForRunFailurePaths pins the fresh-home blockers and
+// home-resolution errors surfaced before a provisional fresh home is returned.
+func TestEnsureHomeForRunFailurePaths(t *testing.T) {
+	noopMigration := options.Seams{
+		RuntimeHomeMigrationOffer: func(context.Context, msb.Client, termio.UI) error { return nil },
+	}
+
+	t.Run("unparseable secret file fails before home resolution", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		secretFile := configpaths.ConfigScopes(configpaths.Get(), "")[0].EnvSecretYAMLFile()
+		testutil.WritePath(t, secretFile, "API_KEY: [\n")
+		ui := termiotest.NewTestMock(t)
+
+		_, err := ensureHomeForRun(
+			context.Background(), nil, nil,
+			sessionIdentity{key: state.Key{Slug: "slug", Agent: "opencode2"}},
+			versionDecision{}, &imageDecision{}, false,
+			options.RunOptions{Seams: noopMigration}, &ui,
+		)
+		if err == nil || !strings.Contains(err.Error(), secretFile) {
+			t.Fatalf("ensureHomeForRun error = %v, want one naming %s", err, secretFile)
+		}
+	})
+
+	t.Run("preview lookup error wraps plan context", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "previewerr", Agent: "opencode2"}
+		if err := seedHomeState(key, state.HomeState{HomeVolume: "vol-home"}); err != nil {
+			t.Fatalf("seedHomeState: %v", err)
+		}
+		cause := errors.New("daemon unavailable")
+		client := &msbtest.MockMsbClient{
+			GetVolumeFn: func(context.Context, string) (msb.VolumeHandle, error) {
+				return nil, cause
+			},
+		}
+		ui := termiotest.NewTestMock(t)
+
+		_, err := ensureHomeForRun(
+			context.Background(), client, docker.Get(),
+			sessionIdentity{key: key}, versionDecision{},
+			&imageDecision{RunInfo: image.ImageInfo{Digest: "sha256:target"}}, false,
+			options.RunOptions{Seams: noopMigration}, &ui,
+		)
+		if err == nil || !errors.Is(err, cause) || !strings.Contains(err.Error(), "plan home volume") {
+			t.Fatalf("ensureHomeForRun error = %v, want wrapped plan home volume error %v", err, cause)
+		}
+	})
+
+	t.Run("resolve error after successful preview", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "resolveerr", Agent: "opencode2"}
+		if err := seedHomeState(key, state.HomeState{HomeVolume: "vol-home"}); err != nil {
+			t.Fatalf("seedHomeState: %v", err)
+		}
+		cause := errors.New("volume lookup raced")
+		calls := 0
+		client := &msbtest.MockMsbClient{
+			GetVolumeFn: func(_ context.Context, name string) (msb.VolumeHandle, error) {
+				calls++
+				if calls == 1 {
+					return &msbtest.MockVolumeHandle{Name_: name}, nil
+				}
+				return nil, cause
+			},
+		}
+		ui := termiotest.NewTestMock(t)
+
+		_, err := ensureHomeForRun(
+			context.Background(), client, docker.Get(),
+			sessionIdentity{key: key}, versionDecision{},
+			&imageDecision{RunInfo: image.ImageInfo{Digest: "sha256:target"}}, false,
+			options.RunOptions{Seams: noopMigration}, &ui,
+		)
+		if err == nil || !errors.Is(err, cause) || !strings.Contains(err.Error(), "volume setup failed") {
+			t.Fatalf("ensureHomeForRun error = %v, want wrapped volume setup error %v", err, cause)
+		}
+		if calls != 2 {
+			t.Errorf("GetVolume calls = %d, want 2 (preview then resolve)", calls)
+		}
+	})
+}

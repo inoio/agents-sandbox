@@ -91,11 +91,15 @@ func MaterializeBackground(
 	return BackgroundOutcome{Built: true, Loaded: true, Info: loaded}, nil
 }
 
+// readPendingImageOwner fills the reservation owner token; tests replace it to
+// exercise the entropy-failure path.
+var readPendingImageOwner = rand.Read
+
 // newPendingImageOwner mints a unique reservation owner for one background
 // materialization so its marker updates and clears cannot affect a successor.
 func newPendingImageOwner() (string, error) {
 	var token [16]byte
-	if _, err := rand.Read(token[:]); err != nil {
+	if _, err := readPendingImageOwner(token[:]); err != nil {
 		return "", fmt.Errorf("generate owner: %w", err)
 	}
 	return hex.EncodeToString(token[:]), nil

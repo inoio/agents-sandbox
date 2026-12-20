@@ -418,6 +418,12 @@ func TestPendingImageWriteAndClearFailurePaths(t *testing.T) {
 			t.Error("WritePendingImage with relative root = nil, want rejection")
 		}
 	})
+	t.Run("locked write rejects relative state root", func(t *testing.T) {
+		withRelativeStateRoot(t)
+		if err := writePendingImageLocked(testKey(), PendingImage{}); err == nil {
+			t.Error("writePendingImageLocked with relative root = nil, want rejection")
+		}
+	})
 	t.Run("write wraps marshal failure", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		marshalErr := errors.New("marshal boom")
@@ -445,6 +451,23 @@ func TestPendingImageWriteAndClearFailurePaths(t *testing.T) {
 		withRelativeStateRoot(t)
 		if err := ClearPendingImageOwned(testKey(), ""); err == nil {
 			t.Error("ClearPendingImageOwned with relative root = nil, want rejection")
+		}
+	})
+	t.Run("locked clear rejects relative state root", func(t *testing.T) {
+		withRelativeStateRoot(t)
+		if err := clearPendingImageLocked(testKey()); err == nil {
+			t.Error("clearPendingImageLocked with relative root = nil, want rejection")
+		}
+	})
+	t.Run("clear propagates unreadable marker", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "unreadable-aBc1234D", Agent: "opencode"}
+		if err := os.MkdirAll(PendingImagePath(k), 0o700); err != nil {
+			t.Fatalf("mkdir marker path: %v", err)
+		}
+		err := ClearPendingImageOwned(k, "")
+		if err == nil || !errors.Is(err, syscall.EISDIR) {
+			t.Fatalf("ClearPendingImageOwned error = %v, want EISDIR cause", err)
 		}
 	})
 	t.Run("clear wraps non-not-found removal failure", func(t *testing.T) {

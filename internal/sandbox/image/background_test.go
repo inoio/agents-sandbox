@@ -253,6 +253,44 @@ func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
 // overwrote the marker while the first held image-build.lock still keeps its
 // reservation, and a following materialization builds, updates, and loads its
 // image.
+// TestMaterializeBackgroundReservationOwnerRandomFailureLeavesNoMarker pins
+// that an entropy failure while minting the reservation owner aborts before a
+// marker is written or any image work starts.
+func TestMaterializeBackgroundReservationOwnerRandomFailureLeavesNoMarker(t *testing.T) {
+	a, slug, key := backgroundTestTarget(t)
+	built := false
+	buildCalls := 0
+	mock := builtRunnerDockerMock(t, runnerTag(slug, a.Name()), backgroundTestDigest, &built, &buildCalls)
+	mock.ImageBuildFn = func(
+		context.Context, io.Reader, client.ImageBuildOptions,
+	) (client.ImageBuildResult, error) {
+		t.Fatal("ImageBuild must not run when owner generation fails")
+		return client.ImageBuildResult{}, nil
+	}
+	dockertest.WithDockerMock(t, mock)
+	plan := backgroundPlan(t, a)
+
+	randErr := errors.New("entropy unavailable")
+	original := readPendingImageOwner
+	readPendingImageOwner = func([]byte) (int, error) { return 0, randErr }
+	t.Cleanup(func() { readPendingImageOwner = original })
+
+	outcome, err := MaterializeBackground(
+		context.Background(), docker.Get(), &msbtest.MockMsbClient{},
+		BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion},
+		&termiotest.Mock{},
+	)
+	if !errors.Is(err, randErr) || !strings.Contains(err.Error(), "reserve pending image marker") {
+		t.Fatalf("MaterializeBackground error = %v, want wrapped reservation error %v", err, randErr)
+	}
+	if !reflect.DeepEqual(outcome, BackgroundOutcome{}) {
+		t.Errorf("outcome = %+v, want zero outcome", outcome)
+	}
+	if _, readErr := state.ReadPendingImage(key); !errors.Is(readErr, state.ErrPendingImageNotFound) {
+		t.Errorf("ReadPendingImage = %v, want no marker written", readErr)
+	}
+}
+
 func TestMaterializeBackgroundReservationOwnerIsolatesConcurrentJobs(t *testing.T) {
 	a, slug, key := backgroundTestTarget(t)
 
