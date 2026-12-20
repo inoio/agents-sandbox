@@ -1364,14 +1364,14 @@ func TestSandboxSetupMapsSetupInputs(t *testing.T) {
 }
 
 func TestSessionServeHostPort(t *testing.T) {
-	s := &Session{serveHostPort: 4096, servePortDeferred: true}
-	if got := s.ServeHostPort(); got != 4096 {
+	s := &Session{ServeHostPort: 4096, ServePortDeferred: true}
+	if got := s.ServeHostPort; got != 4096 {
 		t.Errorf("ServeHostPort() = %d, want 4096", got)
 	}
-	if !s.ServePortDeferred() {
+	if !s.ServePortDeferred {
 		t.Error("ServePortDeferred() = false, want true")
 	}
-	if (&Session{}).ServePortDeferred() {
+	if (&Session{}).ServePortDeferred {
 		t.Error("ServePortDeferred() on a session without deferral = true, want false")
 	}
 }
@@ -1384,14 +1384,14 @@ func TestSessionAccessors(t *testing.T) {
 		detached = true
 		return nil
 	}}
-	s := &Session{sb: sb, name: "vm-name", target: "/tmp/target", cwd: "/workspace", homeVolume: "home-vol"}
-	if got := s.HomeVolume(); got != "home-vol" {
+	s := &Session{Sandbox: sb, Target: "/tmp/target", HomeVolume: "home-vol"}
+	if got := s.HomeVolume; got != "home-vol" {
 		t.Errorf("HomeVolume() = %q, want home-vol", got)
 	}
-	if got := s.Sandbox(); got != sb {
+	if got := s.Sandbox; got != sb {
 		t.Errorf("Sandbox() = %v, want the stored sandbox", got)
 	}
-	if got := s.Target(); got != "/tmp/target" {
+	if got := s.Target; got != "/tmp/target" {
 		t.Errorf("Target() = %q, want /tmp/target", got)
 	}
 	s.Cleanup()
@@ -1400,7 +1400,7 @@ func TestSessionAccessors(t *testing.T) {
 	}
 
 	nilSession := &Session{}
-	if got := nilSession.Sandbox(); got != nil {
+	if got := nilSession.Sandbox; got != nil {
 		t.Errorf("Sandbox() on nil VM = %v, want nil", got)
 	}
 	nilSession.Cleanup()
@@ -1426,15 +1426,15 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootConnected,
 	)
-	if kept.Resizer() == nil {
+	if kept.Resizer == nil {
 		t.Error("Resizer() = nil, want the sandbox as a msb.SandboxResizer")
 	}
-	if got := kept.BootMaxMemoryMiB(); got != 8192 {
+	if got := kept.BootMaxMemoryMiB; got != 8192 {
 		t.Errorf("BootMaxMemoryMiB() = %d, want the plan's 8192", got)
 	}
 	// A kept VM offers up to the current host figure so a host RAM increase can
 	// still suggest a raise the next launch's recreate honours.
-	if got, want := kept.OfferBootMaxMemoryMiB(), uint32(32*1024); got != want {
+	if got, want := kept.OfferBootMaxMemoryMiB, uint32(32*1024); got != want {
 		t.Errorf("OfferBootMaxMemoryMiB() = %d, want the host figure %d", got, want)
 	}
 
@@ -1449,10 +1449,10 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootCreated,
 	)
-	if got, want := recreated.BootMaxMemoryMiB(), uint32(32*1024); got != want {
+	if got, want := recreated.BootMaxMemoryMiB, uint32(32*1024); got != want {
 		t.Errorf("BootMaxMemoryMiB(recreated) = %d, want the created VM's %d", got, want)
 	}
-	if got, want := recreated.OfferBootMaxMemoryMiB(), uint32(32*1024); got != want {
+	if got, want := recreated.OfferBootMaxMemoryMiB, uint32(32*1024); got != want {
 		t.Errorf("OfferBootMaxMemoryMiB(recreated) = %d, want the created VM's %d", got, want)
 	}
 
@@ -1465,7 +1465,7 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		reconfigPlan{},
 		vm.VMBootConnected,
 	)
-	if got, want := fallback.BootMaxMemoryMiB(), uint32(32*1024); got != want {
+	if got, want := fallback.BootMaxMemoryMiB, uint32(32*1024); got != want {
 		t.Errorf("BootMaxMemoryMiB() = %d, want the host fallback %d", got, want)
 	}
 
@@ -1478,7 +1478,7 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		reconfigPlan{},
 		vm.VMBootConnected,
 	)
-	if got := plain.Resizer(); got != nil {
+	if got := plain.Resizer; got != nil {
 		t.Errorf("Resizer() = %v for a sandbox without live resize, want nil", got)
 	}
 }
@@ -1495,22 +1495,27 @@ func TestNewSessionExposesTheLauncherHomeFiles(t *testing.T) {
 		MergedPath: "/home/dev/.config/opencode/opencode.jsonc", Merged: []byte(`{"share":"manual"}`),
 		HasSnippets: true,
 	}
-	if _, provisioned := newWith(configFiles).LauncherHomeFiles(); provisioned {
-		t.Error("LauncherHomeFiles() reports a home no provisioning wrote")
+	if provisioned := newWith(configFiles).HomeProvisioned; provisioned {
+		t.Error("HomeProvisioned reports a home no provisioning wrote")
 	}
 	sb := &msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(nil), ShellCalls: &[]string{}, ExecCalls: &[]string{}}
 	if err := reprovision.Provision(context.Background(), sb, configFiles, &termiotest.Mock{}); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 
-	files, provisioned := newWith(configFiles).LauncherHomeFiles()
+	provisionedSession := newWith(configFiles)
+	files, provisioned := provisionedSession.LauncherHomeFiles, provisionedSession.HomeProvisioned
 
 	want := map[string][]byte{"/home/dev/.config/opencode/opencode.jsonc": []byte(`{"share":"manual"}`)}
 	if !provisioned || !reflect.DeepEqual(files, want) {
-		t.Errorf("LauncherHomeFiles() = %q, %v; want %q, true", files, provisioned, want)
+		t.Errorf("LauncherHomeFiles = %q, %v; want %q, true", files, provisioned, want)
 	}
-	if got, provisioned := newWith(nil).LauncherHomeFiles(); got != nil || provisioned {
-		t.Errorf("LauncherHomeFiles() = %q, %v without config files, want none", got, provisioned)
+	if empty := newWith(nil); empty.LauncherHomeFiles != nil || empty.HomeProvisioned {
+		t.Errorf(
+			"LauncherHomeFiles = %q, %v without config files, want none",
+			empty.LauncherHomeFiles,
+			empty.HomeProvisioned,
+		)
 	}
 }
 
@@ -1530,7 +1535,7 @@ func TestNewSessionKeepsThePlanBootMaxWhenTheCreatedVMFigureIsUnknown(t *testing
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootCreated,
 	)
-	if got := session.BootMaxMemoryMiB(); got != 8192 {
+	if got := session.BootMaxMemoryMiB; got != 8192 {
 		t.Errorf("BootMaxMemoryMiB() = %d; want the plan's 8192 when the created figure is unknown", got)
 	}
 }
@@ -1554,8 +1559,8 @@ func (s *resizeTrackingSandbox) WaitForResizeOperations(
 }
 
 func TestSessionGuestCWD(t *testing.T) {
-	s := &Session{guestCWD: "/workspace/sub"}
-	if got := s.GuestCWD(); got != "/workspace/sub" {
+	s := &Session{GuestCWD: "/workspace/sub"}
+	if got := s.GuestCWD; got != "/workspace/sub" {
 		t.Errorf("GuestCWD() = %q, want %q", got, "/workspace/sub")
 	}
 }
@@ -1588,10 +1593,10 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 	want := AppliedLimits{
 		Memory: "12G", DiskSize: "4G", WorkspaceQuota: "16G", TmpSize: "2G", AutogrowEnabled: true,
 	}
-	if got := s.AppliedLimits(); got != want {
+	if got := s.AppliedLimits; got != want {
 		t.Errorf("AppliedLimits() = %+v, want the plan's %+v, not the configured values", got, want)
 	}
-	if got := s.ImageDigest(); got != "sha256:runner" {
+	if got := s.ImageDigest; got != "sha256:runner" {
 		t.Errorf("ImageDigest() = %q, want the runner image digest", got)
 	}
 }
@@ -1978,7 +1983,7 @@ func TestGuardWriteBackBaselineOnlyProvisionsForAnAgentWithoutAPolicy(t *testing
 // fallback that does not call the stop a second time.
 func TestSessionReleaseStartupKeepAlive(t *testing.T) {
 	stops := 0
-	s := &Session{startupKeepAlive: func() error {
+	s := &Session{StartupKeepAlive: func() error {
 		stops++
 		return nil
 	}}
@@ -1995,7 +2000,7 @@ func TestSessionReleaseStartupKeepAlive(t *testing.T) {
 
 	boom := errors.New("keepalive stop failed")
 	failingStops := 0
-	failing := &Session{startupKeepAlive: func() error {
+	failing := &Session{StartupKeepAlive: func() error {
 		failingStops++
 		return boom
 	}}

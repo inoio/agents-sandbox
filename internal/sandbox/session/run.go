@@ -36,31 +36,10 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
-// preparedSandbox is the subset of a prepared session that Run and Shell use.
-// It is satisfied by *prepare.Session and by the fake used in tests.
-type preparedSandbox interface {
-	Cleanup()
-	Sandbox() msb.Sandbox
-	Target() string
-	ServeHostPort() int
-	ServePortDeferred() bool
-	GuestCWD() string
-	Key() state.Key
-	HomeVolume() string
-	ImageDigest() string
-	AppliedLimits() prepare.AppliedLimits
-	Resizer() msb.SandboxResizer
-	BootMaxMemoryMiB() uint32
-	OfferBootMaxMemoryMiB() uint32
-	LauncherHomeFiles() (map[string][]byte, bool)
-	ProvisioningGeneration() uint64
-	ReleaseStartupKeepAlive() error
-}
-
 // releaseStartupKeeper hands the VM from prepare's startup keeper to the
 // session's own hold (attach, directory-load wait, or serve-only keeper),
 // reporting a keeper whose stop observed a touch failure at Verbose.
-func releaseStartupKeeper(ses preparedSandbox, ui termio.Logger) {
+func releaseStartupKeeper(ses *prepare.Session, ui termio.Logger) {
 	if err := ses.ReleaseStartupKeepAlive(); err != nil {
 		ui.Verbosef("vm keepalive touch failed: %v", err)
 	}
@@ -86,26 +65,24 @@ func (s resourceSupervision) offerBootMaxMiB() uint32 {
 
 // supervisionFor reads the live-resize driver and the two memory ceilings off
 // the prepared session.
-func supervisionFor(ses preparedSandbox) resourceSupervision {
+func supervisionFor(ses *prepare.Session) resourceSupervision {
 	return resourceSupervision{
-		Resizer:         ses.Resizer(),
-		BootMaxMiB:      ses.BootMaxMemoryMiB(),
-		OfferBootMaxMiB: ses.OfferBootMaxMemoryMiB(),
+		Resizer:         ses.Resizer,
+		BootMaxMiB:      ses.BootMaxMemoryMiB,
+		OfferBootMaxMiB: ses.OfferBootMaxMemoryMiB,
 	}
 }
 
 // prepareSandbox is a test seam swapped in tests to avoid real VM setup.
-var prepareSandbox = func(ctx context.Context, opts options.RunOptions, skipVM bool, ui termio.UI) (preparedSandbox, error) {
-	return prepare.PrepareSandbox(ctx, opts, skipVM, ui)
-}
+var prepareSandbox = prepare.PrepareSandbox
 
 // applyAppliedLimits replaces the run's configured resource limits with the ones
 // prepare applied, including raises accepted while planning. The post-attach
 // offers must build on the applied values: the CLI-resolved ones a same-run raise
 // superseded would let an offer persist a value below the live limit
 // (specs/resources/resource-limit-proposal.md).
-func applyAppliedLimits(ses preparedSandbox, opts options.RunOptions) options.RunOptions {
-	applied := ses.AppliedLimits()
+func applyAppliedLimits(ses *prepare.Session, opts options.RunOptions) options.RunOptions {
+	applied := ses.AppliedLimits
 	opts.Memory = applied.Memory
 	opts.DiskSize = applied.DiskSize
 	opts.WorkspaceQuota = applied.WorkspaceQuota
@@ -367,7 +344,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	}
 	defer ses.Cleanup()
 	startDeferredMaintenance(ctx, opts)
-	sb := ses.Sandbox()
+	sb := ses.Sandbox
 
 	// A skip-VM prepare leaves sb nil (PrepareSandbox's skipVM contract), so
 	// this mode check alone decides the dry-run-vm path. Keeping only
@@ -382,7 +359,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	}
 
 	opts.Trace.Record(lifecycle.Attach)
-	k := ses.Key()
+	k := ses.Key
 	opts = applyAppliedLimits(ses, opts)
 
 	learnHome := ""
@@ -412,19 +389,19 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 			k,
 			sb,
 			ui,
-			ses.ServeHostPort(),
+			ses.ServeHostPort,
 			effectiveIdleTimeout(opts.IdleTimeout),
-			ses.ServePortDeferred(),
+			ses.ServePortDeferred,
 			opts.ServeOnlyStdinWatched,
 			opts,
 			supervision,
 		)
 	}
 
-	awaitDirectoryLoaded(ctx, a, sb, ses.Target(), effectiveIdleTimeout(opts.IdleTimeout), ui)
+	awaitDirectoryLoaded(ctx, a, sb, ses.Target, effectiveIdleTimeout(opts.IdleTimeout), ui)
 	releaseStartupKeeper(ses, ui)
 
-	setup := buildAttachCommand(a, ses.Target(), opts.Args)
+	setup := buildAttachCommand(a, ses.Target, opts.Args)
 	ui.Verbosef("%s", setup)
 	// Run through the resolved guest login shell so /etc/profile and
 	// ~/.profile are sourced, putting tools installed under /usr/local/go/bin
@@ -435,7 +412,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	defer guard.close()
 	supervision := supervisionFor(ses)
 	attachErr := runGuardedAttach(
-		ctx, guard, k, sb, ses.GuestCWD(), ses.ImageDigest(), ui, supervision, opts, "-l", "-c", setup,
+		ctx, guard, k, sb, ses.GuestCWD, ses.ImageDigest, ui, supervision, opts, "-l", "-c", setup,
 	)
 
 	if learnRun != nil {
@@ -639,7 +616,7 @@ func Shell(ctx context.Context, opts options.RunOptions, mode options.Mode, ui t
 	}
 	defer ses.Cleanup()
 	startDeferredMaintenance(ctx, opts)
-	sb := ses.Sandbox()
+	sb := ses.Sandbox
 
 	// See Run: the skip-VM mode alone decides this path because a skip-VM
 	// prepare leaves sb nil.
@@ -658,7 +635,7 @@ func Shell(ctx context.Context, opts options.RunOptions, mode options.Mode, ui t
 
 	supervision := supervisionFor(ses)
 	releaseStartupKeeper(ses, ui)
-	return runAttach(ctx, ses.Key(), sb, ses.GuestCWD(), ses.ImageDigest(), ui, supervision, opts, "-l")
+	return runAttach(ctx, ses.Key, sb, ses.GuestCWD, ses.ImageDigest, ui, supervision, opts, "-l")
 }
 
 func finalizeRun(attachErr error, exitCode int) error {
@@ -892,19 +869,12 @@ func reportTakenOverSession(learnRun learnSession, agentName string, ui termio.U
 		agentName, learn.StartedLabel(startedAt))
 }
 
-// launcherHomeFiles is the part of the prepared session the write-back
-// baseline reads.
-type launcherHomeFiles interface {
-	LauncherHomeFiles() (map[string][]byte, bool)
-	ProvisioningGeneration() uint64
-}
-
 // recordManagedBaseline records the config the run provisioned as the strict
 // write-back's baseline, when the strict transfer is on and the agent has a
 // reviewed write-back policy. A failure leaves no baseline, so the after-run
 // refuses the write-back instead of comparing against an earlier session's.
 func recordManagedBaseline(
-	learnRun learnSession, k state.Key, configSlug string, provisioned launcherHomeFiles, strictTransfer bool,
+	learnRun learnSession, k state.Key, configSlug string, provisioned *prepare.Session, strictTransfer bool,
 	ui termio.Logger,
 ) {
 	if !strictTransfer {
@@ -914,12 +884,11 @@ func recordManagedBaseline(
 	if !hasPolicy {
 		return
 	}
-	files, complete := provisioned.LauncherHomeFiles()
 	if err := learnRun.RecordManagedBaseline(
 		k,
-		files,
-		complete,
-		provisioned.ProvisioningGeneration(),
+		provisioned.LauncherHomeFiles,
+		provisioned.HomeProvisioned,
+		provisioned.ProvisioningGeneration,
 		policy,
 		learnpatterns.Load(configpaths.Get(), configSlug, k.Agent).Patterns,
 	); err != nil {

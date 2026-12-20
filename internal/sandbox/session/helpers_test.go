@@ -13,7 +13,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
-	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -98,68 +97,6 @@ func (nonAttachAgent) Experimental() bool { return false }
 func (nonAttachAgent) ConfigDirName() string { return "nonattach" }
 
 func (nonAttachAgent) ImageSpec() agent.ImageSpec { return agent.ImageSpec{} }
-
-type fakePrepared struct {
-	sb                      msb.Sandbox
-	target                  string
-	serveHostPort           int
-	servePortDeferred       bool
-	guestCWD                string
-	key                     state.Key
-	homeVolume              string
-	imageDigest             string
-	limits                  prepare.AppliedLimits
-	resizer                 msb.SandboxResizer
-	bootMaxMemoryMiB        uint32
-	offerBootMaxMiB         uint32
-	launcherFiles           map[string][]byte
-	homeProvisioned         bool
-	releaseStartupKeepAlive func() error
-}
-
-func (f *fakePrepared) Cleanup() {}
-
-func (f *fakePrepared) ReleaseStartupKeepAlive() error {
-	if f.releaseStartupKeepAlive != nil {
-		return f.releaseStartupKeepAlive()
-	}
-	return nil
-}
-
-func (f *fakePrepared) Sandbox() msb.Sandbox { return f.sb }
-
-func (f *fakePrepared) Target() string { return f.target }
-
-func (f *fakePrepared) ServeHostPort() int { return f.serveHostPort }
-
-func (f *fakePrepared) ServePortDeferred() bool { return f.servePortDeferred }
-
-func (f *fakePrepared) GuestCWD() string { return f.guestCWD }
-
-func (f *fakePrepared) Key() state.Key { return f.key }
-
-func (f *fakePrepared) HomeVolume() string { return f.homeVolume }
-
-func (f *fakePrepared) ImageDigest() string { return f.imageDigest }
-
-func (f *fakePrepared) AppliedLimits() prepare.AppliedLimits { return f.limits }
-
-func (f *fakePrepared) Resizer() msb.SandboxResizer { return f.resizer }
-
-func (f *fakePrepared) BootMaxMemoryMiB() uint32 { return f.bootMaxMemoryMiB }
-
-func (f *fakePrepared) LauncherHomeFiles() (map[string][]byte, bool) {
-	return f.launcherFiles, f.homeProvisioned
-}
-
-func (f *fakePrepared) ProvisioningGeneration() uint64 { return 7 }
-
-func (f *fakePrepared) OfferBootMaxMemoryMiB() uint32 {
-	if f.offerBootMaxMiB != 0 {
-		return f.offerBootMaxMiB
-	}
-	return f.bootMaxMemoryMiB
-}
 
 // fakeLearnRun is a learnSession double that records each lifecycle call's name,
 // so a test can assert the order session.Run drives it in without a real

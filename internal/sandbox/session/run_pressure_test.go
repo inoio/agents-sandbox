@@ -475,8 +475,13 @@ func TestRunOffersFromTheAppliedMemoryLimit(t *testing.T) {
 		MetricsErr: errors.New("sandbox 199 has no verified live metrics slot"),
 	}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: sb, target: "/workspace", key: k, limits: prepare.AppliedLimits{Memory: "12G"}}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (*prepare.Session, error) {
+		return &prepare.Session{
+			Sandbox:       sb,
+			Target:        "/workspace",
+			Key:           k,
+			AppliedLimits: prepare.AppliedLimits{Memory: "12G"},
+		}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
@@ -516,8 +521,13 @@ func TestShellOffersFromTheAppliedMemoryLimit(t *testing.T) {
 		MetricsErr: errors.New("sandbox 199 has no verified live metrics slot"),
 	}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: sb, target: "/workspace", key: k, limits: prepare.AppliedLimits{Memory: "12G"}}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (*prepare.Session, error) {
+		return &prepare.Session{
+			Sandbox:       sb,
+			Target:        "/workspace",
+			Key:           k,
+			AppliedLimits: prepare.AppliedLimits{Memory: "12G"},
+		}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
@@ -535,7 +545,7 @@ func TestShellOffersFromTheAppliedMemoryLimit(t *testing.T) {
 // the memory offer and the disk offer's bases, and an enable accepted while
 // planning turns on this run's supervisor; the other options are kept.
 func TestApplyAppliedLimitsReplacesEveryLimit(t *testing.T) {
-	ses := &fakePrepared{limits: prepare.AppliedLimits{
+	ses := &prepare.Session{AppliedLimits: prepare.AppliedLimits{
 		Memory: "12G", DiskSize: "4G", WorkspaceQuota: "16G", TmpSize: "2G",
 		AutogrowEnabled: true, AutogrowMax: "18G",
 	}}
@@ -960,18 +970,18 @@ func runAutogrowAttachWith(
 		}
 	}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
-		return &fakePrepared{
-			sb:     sb,
-			target: "/workspace",
-			key:    k,
-			limits: prepare.AppliedLimits{
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (*prepare.Session, error) {
+		return &prepare.Session{
+			Sandbox: sb,
+			Target:  "/workspace",
+			Key:     k,
+			AppliedLimits: prepare.AppliedLimits{
 				Memory:          "4G",
 				AutogrowEnabled: enabled || setup.appliedAutogrowEnabled,
 				AutogrowMax:     setup.autogrowMax,
 			},
-			resizer:          resizer,
-			bootMaxMemoryMiB: setup.bootMaxMiB,
+			Resizer:          resizer,
+			BootMaxMemoryMiB: setup.bootMaxMiB,
 		}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = orig })
