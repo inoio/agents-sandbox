@@ -451,10 +451,11 @@ coverage:
 # the branch diff against BASE (default: origin/main). This mirrors CI's
 # per-package patch coverage and .codecov.yml ignores; bring the branch up to
 # date with BASE first so the local diff matches Codecov's merged tree, and
-# commit Go changes so the profile and BASE...HEAD diff describe the same tree.
+# commit changes to Go files, .codecov.yml, and go.mod so the profile, config,
+# and BASE...HEAD diff describe the same tree.
 coverage-patch:
-	@if [ -n "$$(git status --porcelain -- '*.go')" ]; then \
-		printf 'coverage-patch: uncommitted Go changes; commit them before running\n' >&2; exit 2; \
+	@if [ -n "$$(git status --porcelain -- '*.go' '.codecov.yml' 'go.mod')" ]; then \
+		printf 'coverage-patch: uncommitted changes to Go files, .codecov.yml, or go.mod; commit them before running\n' >&2; exit 2; \
 	fi
 	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -timeout $(TEST_TIMEOUT) -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -1

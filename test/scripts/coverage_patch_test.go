@@ -96,25 +96,35 @@ func TestCoveragePatchScript(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "0/1 coverable added lines covered (0.00%); 1 uncovered")
 	})
 
-	t.Run("rejects uncommitted Go changes", func(t *testing.T) {
-		t.Parallel()
-		repo := seedCoveragePatchRepo(t)
-		repo.Write("internal/foo/foo.go", "package foo\n\nfunc Base() {}\n\nfunc Edited() {}\n")
+	for _, dirtyPath := range []struct {
+		name    string
+		path    string
+		content string
+	}{
+		{"Go source", "internal/foo/foo.go", "package foo\n\nfunc Base() {}\n\nfunc Edited() {}\n"},
+		{"codecov config", ".codecov.yml", "ignore:\n  - \"**\"\n"},
+		{"go.mod", "go.mod", "module example.com/other\n\ngo 1.27\n"},
+	} {
+		t.Run("rejects uncommitted "+dirtyPath.name, func(t *testing.T) {
+			t.Parallel()
+			repo := seedCoveragePatchRepo(t)
+			repo.Write(dirtyPath.path, dirtyPath.content)
 
-		result := RunScript(
-			t,
-			repo.Dir(),
-			nil,
-			repositoryScript(t, "coverage-patch.sh"),
-			"--profile",
-			writeCoverageProfile(t, repo.Dir()),
-			"--base",
-			"main",
-		)
+			result := RunScript(
+				t,
+				repo.Dir(),
+				nil,
+				repositoryScript(t, "coverage-patch.sh"),
+				"--profile",
+				writeCoverageProfile(t, repo.Dir()),
+				"--base",
+				"main",
+			)
 
-		assertStatus(t, result, 2)
-		assertContains(t, "stderr", result.Stderr, "uncommitted Go changes")
-	})
+			assertStatus(t, result, 2)
+			assertContains(t, "stderr", result.Stderr, "uncommitted changes to Go files, .codecov.yml, or go.mod")
+		})
+	}
 
 	t.Run("clean profile exits zero", func(t *testing.T) {
 		t.Parallel()
