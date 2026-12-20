@@ -309,6 +309,15 @@ func TestResolveStaticAgentVersionPrecedence(t *testing.T) {
 			wantRecovered: true,
 		},
 		{
+			name:          "image label matching recorded cache is not a recovery",
+			version:       "1.0.0",
+			source:        state.AgentSourceTool,
+			hasChecker:    true,
+			imageVersion:  func(t *testing.T) (string, bool) { return "1.0.0", true },
+			wantVersion:   "1.0.0",
+			wantRecovered: false,
+		},
+		{
 			name:         "recorded cache fallback",
 			version:      "1.0.0",
 			source:       state.AgentSourceTool,

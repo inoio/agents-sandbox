@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/opener"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -114,6 +115,51 @@ func TestSetupCommandPreviewSkipsBeforePrepare(t *testing.T) {
 	}
 	if !done || setup != nil {
 		t.Errorf("setupCommand preview = (%v, done=%v), want (nil, true)", setup, done)
+	}
+}
+
+func TestSetupCommandSkipVMMarksSetupNotDone(t *testing.T) {
+	origPrepare := prepareSandbox
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (*prepare.Session, error) {
+		return &prepare.Session{
+			Key:        state.Key{Slug: "s", Agent: "opencode2"},
+			HomeVolume: "home-vol",
+		}, nil
+	}
+	t.Cleanup(func() { prepareSandbox = origPrepare })
+
+	ui := &termiotest.Mock{}
+	setup, done, err := setupCommand(
+		context.Background(),
+		resolvedRunOptions(t, options.RunOptions{MaxLifetime: time.Minute}),
+		options.ModeSkipVM,
+		ui,
+		false,
+		"dry-run: Would start agent session in VM",
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("setupCommand: %v", err)
+	}
+	if done {
+		t.Fatal("setupCommand done = true for skip-VM, want false so callers defer Close")
+	}
+	if setup == nil {
+		t.Fatal("setupCommand setup = nil for skip-VM, want a setup")
+	}
+	defer setup.Close()
+	if !setup.SkipVM {
+		t.Error("setup.SkipVM = false for skip-VM, want true")
+	}
+	if setup.Sandbox != nil {
+		t.Errorf("setup.Sandbox = %v for skip-VM, want nil", setup.Sandbox)
+	}
+	if !slices.Contains(ui.InfoCalls, "dry-run: Would start agent session in VM") {
+		t.Errorf("skip messages = %v, want the skip message", ui.InfoCalls)
+	}
+	if !slices.Contains(ui.InfoCalls, "dry-run: max lifetime 1m0s") {
+		t.Errorf("skip messages = %v, want the max lifetime message", ui.InfoCalls)
 	}
 }
 
