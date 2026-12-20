@@ -217,8 +217,6 @@ func (f *fakeLearnRun) ReplacedSavedSession() (time.Time, bool) {
 	return f.replacedSaved, !f.replacedSaved.IsZero()
 }
 
-func (f *fakeLearnRun) RequireFreshBaseline() {}
-
 func (f *fakeLearnRun) Close() {
 	f.Stop()
 	f.closed = true

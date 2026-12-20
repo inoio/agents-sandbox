@@ -50,7 +50,6 @@ type Run struct {
 	record          state.LearnSession
 	sessionRecorded bool
 	startedAt       time.Time
-	freshBaseline   bool
 	// releaseOwnership releases the key's learn owner lock; nil until
 	// CaptureBaseline claims it.
 	releaseOwnership func()
@@ -232,6 +231,15 @@ func (r *Run) Close() {
 // A run that fails to record its session gives the session up at once, so it
 // does not hold off a review or another learning run for the whole attach.
 func (r *Run) CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error) {
+	if reserved, ok := ctx.Value(setupOwnerKey{}).(*SetupReservation); ok {
+		if reserved.key != k {
+			return "", errors.New("the setup reservation does not match the prepared session")
+		}
+		if err := CheckSetupReview(k); err != nil {
+			return "", err
+		}
+		return r.captureOwnedBaseline(ctx, k, agentName)
+	}
 	release, err := claimSessionPatiently(k)
 	if err != nil {
 		r.ownedElsewhere = errors.Is(err, ErrSessionOwned)
@@ -260,16 +268,6 @@ func (r *Run) ReplacedSavedSession() (time.Time, bool) {
 	return r.replacedSaved, !r.replacedSaved.IsZero()
 }
 
-// RequireFreshBaseline prevents setup from taking over another session that
-// became pending while its menu was open.
-func (r *Run) RequireFreshBaseline() {
-	r.freshBaseline = true
-}
-
-// ErrPendingReview is returned when a fresh baseline would replace a session
-// against the same home volume that is still available for review.
-var ErrPendingReview = errors.New("a learning session is pending review")
-
 // captureOwnedBaseline takes the baseline and records the session; the caller
 // owns the key's session.
 func (r *Run) captureOwnedBaseline(ctx context.Context, k state.Key, agentName string) (string, error) {
@@ -280,9 +278,6 @@ func (r *Run) captureOwnedBaseline(ctx context.Context, k state.Key, agentName s
 	homeState, err := state.ReadState(k)
 	if err != nil {
 		return "", fmt.Errorf("read state for %s/%s: %w", k.Slug, k.Agent, err)
-	}
-	if r.freshBaseline && homeState.Learn != nil && homeState.Learn.HomeVolume == homeState.HomeVolume {
-		return "", fmt.Errorf("%w; run %s before reopening setup", ErrPendingReview, ReviewCommand(agentName))
 	}
 	manifest, err := takeManifest(home, agentName)
 	if err != nil {

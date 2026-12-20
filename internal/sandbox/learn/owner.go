@@ -1,6 +1,7 @@
 package learn
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -21,6 +22,53 @@ const ownerLockName = "learn-owner.lock"
 // ErrSessionOwned reports that another running launcher owns the key's
 // learning session.
 var ErrSessionOwned = errors.New("another running launcher owns this checkout's learning session for this agent")
+
+type setupOwnerKey struct{}
+
+// SetupReservation owns the learning-session lock before setup changes the
+// configuration and until the run has finished.
+type SetupReservation struct {
+	key     state.Key
+	release func()
+}
+
+func (r *SetupReservation) Context(ctx context.Context) context.Context {
+	return context.WithValue(ctx, setupOwnerKey{}, r)
+}
+
+func (r *SetupReservation) Release() { r.release() }
+
+// CheckSetupReview reports a pending review against the current home. Setup
+// checks first for a prompt-free refusal, then again with ownership reserved.
+func CheckSetupReview(k state.Key) error {
+	homeState, err := state.ReadState(k)
+	if errors.Is(err, state.ErrStateNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check for a pending learning session: %w", err)
+	}
+	if homeState.Learn != nil && homeState.Learn.HomeVolume == homeState.HomeVolume {
+		return fmt.Errorf("review the pending learning session before reopening setup: %s", ReviewCommand(k.Agent))
+	}
+	return nil
+}
+
+// ReserveSetup holds the session lock from the setup choice through the run,
+// so neither host import nor VM provisioning can invalidate a pending review.
+// The caller releases the reservation after the run. Baseline capture reuses
+// that ownership instead of taking the lock a second time.
+func ReserveSetup(k state.Key) (*SetupReservation, error) {
+	release, err := ClaimSession(k)
+	if err != nil {
+		return nil, err
+	}
+	if pending := CheckSetupReview(k); pending != nil {
+		release()
+		return nil, pending
+	}
+	return &SetupReservation{key: k, release: release}, nil
+}
 
 // ownerClaimPatience is how long a learning run waits for the owner lock, so
 // a launcher that holds it briefly to read or discard the session does not

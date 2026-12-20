@@ -66,8 +66,9 @@ one provisioned by `home:`, or displace the active legacy config directory. In t
 groups from other snippets may coexist; a shared group, including alternative spellings, requires a manual merge.
 The seed rechecks its actual output against the snippets under the per-slug lock. A retry does not seed instruction files, which could replace
 instructions created in the sandbox. Other launcher settings, and a previously refused import of unchanged source
-files, do not disable the explicit menu. A pending session against the current home is reviewed before reopening setup;
-baseline capture checks this again under the session owner lock, so it cannot take over a review that appeared meanwhile.
+files, do not disable the explicit menu. A pending session against the current home is reviewed before reopening setup.
+After the user chooses, setup claims the session owner lock and checks again before importing or provisioning. The run
+reuses that reservation through the after-run so it cannot invalidate a review that appeared while the menu was open.
 
 **The menu (`Prompt`, on `termio.Prompter.Select`).** One consent sentence, then the choices:
 

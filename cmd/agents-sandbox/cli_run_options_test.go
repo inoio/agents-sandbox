@@ -551,6 +551,48 @@ func TestRunSetupLeavesPendingLearningForReview(t *testing.T) {
 	}
 }
 
+func TestRunSetupRechecksReviewBeforeImportAndProvisioning(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	enableStrictConfigTransfer(t)
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--setup")
+	ui.IsInteractiveResult = true
+	paths := configpaths.Get()
+	identity := mustIdentity(t, ".")
+	slug := effectiveConfigSlugForTest(t, identity)
+	hostHome, err := paths.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
+	if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", `{"share":"disabled"}`)
+	key := learnTestKey(t)
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		seedLearnState(t, key, state.LearnSession{HomeVolume: "pending-home", ArtefactPath: "capture.json"})
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+	run := sessionRun
+	sessionRun = func(context.Context, options.RunOptions, options.Mode, termio.UI) error {
+		t.Fatal("setup must not provision over a pending review")
+		return nil
+	}
+	t.Cleanup(func() { sessionRun = run })
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "config learn --agent "+key.Agent) {
+		t.Fatalf("setup should direct the user to the pending review: %v", err)
+	}
+	managed := filepath.Join(paths.UserSlugConfigDir(slug), "opencode2", "opencode.jsonc")
+	if _, err := os.Stat(managed); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("setup must not seed before reserving ownership: %v", err)
+	}
+	saved, err := state.ReadState(key)
+	if err != nil || saved.Learn == nil || saved.Learn.ArtefactPath != "capture.json" {
+		t.Fatalf("setup must keep the review it found: %+v, %v", saved, err)
+	}
+}
+
 // TestRunFirstRunSeedRunsTheDeclareOfferInteractively drives the production
 // seed for opencode2 with a host config holding a local MCP server, an
 // unreviewed path: the interactive run offers it once, and accepting writes the

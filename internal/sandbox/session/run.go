@@ -126,7 +126,6 @@ type learnSession interface {
 	Close()
 	ContinuedFrom() (time.Time, bool)
 	ReplacedSavedSession() (time.Time, bool)
-	RequireFreshBaseline()
 	CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error)
 	RecordManagedBaseline(
 		k state.Key, launcherFiles map[string][]byte, provisioned bool, generation uint64,
@@ -358,9 +357,6 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	if opts.Learn {
 		learnRun = beginLearn(base, ui)
 		defer learnRun.Close()
-		if opts.Setup {
-			learnRun.RequireFreshBaseline()
-		}
 		opts.Network = learnRun.Overlay()
 		opts.SecretsLoaded = learnRun.SetCredentials
 	}
@@ -491,7 +487,7 @@ func captureRunBaseline(
 	}
 	key := ses.Key()
 	home, err := learning.CaptureBaseline(ctx, key, key.Agent)
-	if errors.Is(err, learn.ErrPendingReview) {
+	if err != nil && opts.Setup {
 		return "", err
 	}
 	if err != nil {

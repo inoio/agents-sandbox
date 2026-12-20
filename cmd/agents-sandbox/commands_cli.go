@@ -67,13 +67,14 @@ var pruneLearnArtefacts = learn.PruneArtefacts
 // (UC2) is left alone: the menu must not override the user's flag. It applies
 // only to a full `run` attach (see offerFirstRunMenu).
 var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName string) error {
+	return runSetupMenu(ui, opts, slug, agentName, func() error { return nil })
+}
+
+func runSetupMenu(ui termio.UI, opts *options.RunOptions, slug, agentName string, reserve func() error) error {
 	// The gate off means no menu and no first-run work at all: return before
 	// probing the host home or reading facts, so a disabled feature cannot
 	// surface a setup warning.
-	if !opts.LearnModeEnabled {
-		return nil
-	}
-	if opts.Learn {
+	if !opts.LearnModeEnabled || opts.Learn {
 		return nil
 	}
 	paths := configpaths.Get()
@@ -93,25 +94,35 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 	if !offered {
 		return nil
 	}
+	if pending := reserve(); pending != nil {
+		return pending
+	}
 	if outcome.Choice == firstrun.ChoiceLearnFromHost {
-		seeded, err := firstrun.SeedFromHost(facts, paths, hostHome, seedOptions(ui, paths, slug, agentName))
-		if err != nil {
-			ui.Warnf("first-run setup: seeding from your host config was incomplete: %v", err)
-			if opts.Setup {
-				ui.Warn("The learning session will start with the configuration in place after the import attempt.")
-			}
-			if opts.StrictConfigTransferEnabled && !opts.Setup {
-				ui.Warnf("To try the host import again, run: agents-sandbox run --agent %s --setup", agentName)
-			}
-		} else if seeded.Secrets > 0 {
-			ui.Infof("first-run setup: seeded %d secret(s) from your host config", seeded.Secrets)
-		}
-		if seeded.InstructionFiles > 0 {
-			ui.Infof("first-run setup: copied %d instruction file(s) into %s",
-				seeded.InstructionFiles, seeded.InstructionDir)
-		}
+		seedSetupFromHost(ui, facts, paths, hostHome, opts.Setup)
 	}
 	return outcome.Apply(opts, slug, agentName)
+}
+
+func seedSetupFromHost(ui termio.UI, facts firstrun.Facts, paths configpaths.ConfigPaths, hostHome string, setup bool) {
+	seeded, err := firstrun.SeedFromHost(facts, paths, hostHome, seedOptions(ui, paths, facts.Slug, facts.Agent))
+	switch {
+	case err != nil:
+		ui.Warnf("first-run setup: seeding from your host config was incomplete: %v", err)
+		if setup {
+			ui.Warn("The learning session will start with the configuration in place after the import attempt.")
+		} else if facts.StrictTransfer {
+			ui.Warnf("To try the host import again, run: agents-sandbox run --agent %s --setup", facts.Agent)
+		}
+	case seeded.Secrets > 0:
+		ui.Infof("first-run setup: seeded %d secret(s) from your host config", seeded.Secrets)
+	}
+	if seeded.InstructionFiles > 0 {
+		ui.Infof(
+			"first-run setup: copied %d instruction file(s) into %s",
+			seeded.InstructionFiles,
+			seeded.InstructionDir,
+		)
+	}
 }
 
 // seedOptions loads the user path tier the first-run seed applies and, on an
@@ -303,10 +314,11 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 		if err != nil || exit {
 			return err
 		}
-		if !opts.Setup {
-			continueUnfinishedLearning(ctx, ui, &opts, mode)
+		ctx, releaseSetup, setupErr := configureRun(ctx, ui, &opts, mode)
+		if setupErr != nil {
+			return setupErr
 		}
-		offerFirstRunMenu(ui, &opts, mode)
+		defer releaseSetup()
 		group := maintenance.New(ui)
 		registerStartupMaintenance(group, cmd, mode, opts)
 		opts.StartMaintenance = group.Start
@@ -346,18 +358,41 @@ func validateExplicitSetup(cmd *cobra.Command, ui termio.UI, learnEnabled bool, 
 	if err != nil {
 		return err
 	}
-	key := state.Key{Slug: checkoutSlug, Agent: profile}
-	homeState, err := state.ReadState(key)
-	if err != nil && !errors.Is(err, state.ErrStateNotFound) {
-		return fmt.Errorf("check for a pending learning session: %w", err)
+	return learn.CheckSetupReview(state.Key{Slug: checkoutSlug, Agent: profile})
+}
+
+func configureRun(
+	ctx context.Context,
+	ui termio.UI,
+	opts *options.RunOptions,
+	mode options.Mode,
+) (context.Context, func(), error) {
+	if !opts.Setup {
+		continueUnfinishedLearning(ctx, ui, opts, mode)
+		offerFirstRunMenu(ui, opts, mode)
+		return ctx, func() {}, nil
 	}
-	if err == nil && homeState.Learn != nil && homeState.HomeVolume == homeState.Learn.HomeVolume {
-		return fmt.Errorf(
-			"review the pending learning session before reopening setup: %s",
-			learn.ReviewCommand(profile),
-		)
+	identity, err := git.ResolveIdentity(".")
+	if err != nil {
+		return ctx, nil, err
 	}
-	return nil
+	key := state.Key{Slug: identity.CheckoutSlug, Agent: opts.Agent}
+	var reservation *learn.SetupReservation
+	reserve := func() error {
+		var claimErr error
+		reservation, claimErr = learn.ReserveSetup(key)
+		return claimErr
+	}
+	if setupErr := runSetupMenu(ui, opts, opts.ConfigSlug, opts.Agent, reserve); setupErr != nil {
+		if reservation != nil {
+			reservation.Release()
+		}
+		return ctx, nil, setupErr
+	}
+	if reservation == nil {
+		return ctx, nil, errors.New("setup ended without a choice")
+	}
+	return reservation.Context(ctx), reservation.Release, nil
 }
 
 // offerUnfinishedLearn is the unfinished-learning-session seam: a variable so
