@@ -12,8 +12,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
@@ -648,6 +650,27 @@ func TestAnalyseFailsTheStrictAnalysisWithoutTheBaselineLock(t *testing.T) {
 	require.ErrorContains(t, err, "lock the managed config baseline")
 	var cause syscall.Errno
 	require.ErrorAs(t, err, &cause)
+}
+
+func TestDerivedFindingsCarryTheBaselineMembersAndHeldPaths(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	pattern, err := keypattern.Compile("compaction.**")
+	require.NoError(t, err)
+	require.NoError(t, (&Run{}).RecordManagedBaseline(key, map[string][]byte{
+		provisionedPath: []byte(`{"compaction":{"auto":true}}`),
+	}, true, drawGeneration(t, key), opencode2WriteBack(t), []keypattern.Pattern{pattern}))
+	origRead, origApply := readBack, applyFindings
+	t.Cleanup(func() { readBack, applyFindings = origRead, origApply })
+	readBack = func(string, string, readback.Manifest) (readback.ReadBack, error) { return readback.ReadBack{}, nil }
+
+	//exhaustruct:ignore // only the key, agent, and strict transfer matter
+	analysis, _, err := Analysis{Key: key, Agent: "opencode2", Paths: configpaths.Get(), StrictTransfer: true}.
+		derivedFindings(context.Background(), &termiotest.Mock{})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{".config/opencode/opencode.jsonc"}, analysis.ManagedBaselineMembers)
+	require.Len(t, analysis.ManagedBaselineHeld, 2)
 }
 
 func TestAnalyseWithoutTheStrictTransferDoesNotWaitForTheBaselineLock(t *testing.T) {

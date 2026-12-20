@@ -3,6 +3,7 @@ package transfer
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -193,4 +194,29 @@ func TestFingerprintOfADocumentWithoutARootHoldsNothing(t *testing.T) {
 func TestPathDigestSpellsTheRootOnce(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, pathDigest([]string{}), pathDigest(nil))
+}
+
+func TestHeldPathsListsEveryNodeAPatternCoversAndNothingElse(t *testing.T) {
+	t.Parallel()
+	document := parsedEffect(t, `{"compaction":{"auto":true,"buffer":"1%"},"share":"manual"}`)
+
+	subtree := HeldPaths(document, patterns(t, "compaction.**"))
+	exact := HeldPaths(document, patterns(t, "share"))
+
+	require.Len(t, subtree, 3, "the object and each leaf below it")
+	require.Len(t, exact, 1)
+	require.True(t, slices.IsSorted(subtree))
+	require.Empty(t, HeldPaths(document, nil))
+	require.Empty(t, HeldPaths(nil, patterns(t, "share")))
+	require.Empty(t, HeldPaths(document, patterns(t, "theme")))
+	require.Empty(t, HeldPaths(document, patterns(t, "compaction")), "an exact pattern covers no object")
+	require.Empty(t, HeldPaths(parsedEffect(t, `{"plugin":["a"]}`), patterns(t, "plugin")), "nor a list")
+	require.Len(t, HeldPaths(parsedEffect(t, `{"plugin":["a"]}`), patterns(t, "plugin.**")), 1)
+}
+
+func TestLacksHeldNamesAMissingDigest(t *testing.T) {
+	t.Parallel()
+	require.True(t, lacksHeld([]string{"a", "b"}, map[string]bool{"a": true}))
+	require.False(t, lacksHeld([]string{"a"}, map[string]bool{"a": true, "b": true}))
+	require.False(t, lacksHeld(nil, nil))
 }

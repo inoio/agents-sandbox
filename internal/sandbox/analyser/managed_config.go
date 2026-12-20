@@ -47,6 +47,9 @@ type ManagedConfigFacts struct {
 	// BaselineMembers are the unit members the launcher provisioned for
 	// Baseline, by home-relative path; none when the baseline records none.
 	BaselineMembers []string
+	// BaselineHeld are the path digests the user patterns held in the
+	// provisioned config; the session may not remove one.
+	BaselineHeld []string
 }
 
 // ManagedConfigFindings returns one finding per changed, non-credential agent

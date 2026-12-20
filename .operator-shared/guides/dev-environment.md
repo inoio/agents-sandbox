@@ -37,7 +37,7 @@ Prefer these installed CLI tools over other tools or custom solutions:
 | Drive a child VM's TUI or script a prompt  | `tmux`, `python3-pexpect`                       |
 | Go: navigate, find references, rename      | `gopls` (`definition`, `references`, `rename`)  |
 | Go: add/remove imports after a move        | `goimports`                                     |
-| Wait for PR checks to finish               | `scripts/wait-for-checks.sh <n> <sha>` (binds the head; required-check verdict; retries a dropped watch) |
+| Wait for PR checks to finish               | `scripts/wait-for-checks.sh <n> <sha>` (binds the head; required-check verdict; retries transport failures with backoff) |
 | Wait for a CI run to finish                | `gh run watch --compact -i 30` |
 
 `~/go/bin` (GOBIN) is on `PATH`, so a `go install`ed tool is runnable in a later

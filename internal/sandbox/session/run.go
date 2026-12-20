@@ -13,6 +13,8 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/learnpatterns"
 	"github.com/inoio/agents-sandbox/internal/notify"
 	"github.com/inoio/agents-sandbox/internal/sandbox/autogrow"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
@@ -127,7 +129,7 @@ type learnSession interface {
 	CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error)
 	RecordManagedBaseline(
 		k state.Key, launcherFiles map[string][]byte, provisioned bool, generation uint64,
-		policy transfer.WriteBackPolicy,
+		policy transfer.WriteBackPolicy, userPatterns []keypattern.Pattern,
 	) error
 	Finish(ctx context.Context, in learn.FinishInput) error
 	PreserveForReplay(ui termio.Logger) error
@@ -391,7 +393,7 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 		} else {
 			learnHome = home
 			reportTakenOverSession(learnRun, k.Agent, ui)
-			recordManagedBaseline(learnRun, k, ses, opts.StrictConfigTransferEnabled, ui)
+			recordManagedBaseline(learnRun, k, opts.ConfigSlug, ses, opts.StrictConfigTransferEnabled, ui)
 		}
 	}
 
@@ -902,7 +904,8 @@ type launcherHomeFiles interface {
 // reviewed write-back policy. A failure leaves no baseline, so the after-run
 // refuses the write-back instead of comparing against an earlier session's.
 func recordManagedBaseline(
-	learnRun learnSession, k state.Key, provisioned launcherHomeFiles, strictTransfer bool, ui termio.Logger,
+	learnRun learnSession, k state.Key, configSlug string, provisioned launcherHomeFiles, strictTransfer bool,
+	ui termio.Logger,
 ) {
 	if !strictTransfer {
 		return
@@ -918,6 +921,7 @@ func recordManagedBaseline(
 		complete,
 		provisioned.ProvisioningGeneration(),
 		policy,
+		learnpatterns.Load(configpaths.Get(), configSlug, k.Agent).Patterns,
 	); err != nil {
 		ui.Warnf("learn mode: recording the managed config baseline failed: %v", err)
 	}

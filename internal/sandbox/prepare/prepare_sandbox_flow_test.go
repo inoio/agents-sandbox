@@ -2495,7 +2495,7 @@ func seedWriteBackBaseline(t *testing.T, k state.Key) uint64 {
 	run := &learn.Run{}
 	files := map[string][]byte{"/home/dev/.config/opencode/opencode.jsonc": []byte(`{"share":"manual"}`)}
 	generation, _ := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) { return files, true })
-	if err := run.RecordManagedBaseline(k, files, true, generation, policy); err != nil {
+	if err := run.RecordManagedBaseline(k, files, true, generation, policy, nil); err != nil {
 		t.Fatalf("RecordManagedBaseline: %v", err)
 	}
 	return generation
