@@ -70,9 +70,31 @@ func TestBuildPruneState(t *testing.T) {
 	}
 	msbtest.WithMsbMock(t, client)
 
+	pendingKey := state.Key{Slug: "pending-1mjusbm3wikhb0", Agent: "opencode"}
+	pending := state.PendingImage{
+		Status:          state.PendingImageStatusBuilding,
+		SourceSignature: "sha256:pending",
+		CreatedAt:       recent,
+	}
+	if err := state.WritePendingImage(pendingKey, pending); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+	releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(pendingKey)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	defer releaseJob()
+
 	pruneState, err := buildPruneState(context.Background(), 7*24*time.Hour)
 	if err != nil {
 		t.Fatalf("buildPruneState: %v", err)
+	}
+	if got, ok := pruneState.PendingImages[pendingKey]; !ok ||
+		got.Status != pending.Status || got.SourceSignature != pending.SourceSignature {
+		t.Errorf("PendingImages = %+v, want marker %+v", pruneState.PendingImages, pending)
+	}
+	if _, ok := pruneState.LiveJobKeys[pendingKey]; !ok {
+		t.Errorf("LiveJobKeys = %v, want %+v recorded as live", pruneState.LiveJobKeys, pendingKey)
 	}
 	if _, ok := pruneState.ToPrune[state.Key{Slug: "proj1-1mjusbm3wikhb0", Agent: ""}]; ok {
 		t.Error("running VM must not be prunable")
@@ -819,6 +841,15 @@ func TestClearExpiredPendingImagesCollectsAllErrorsAndSkipsLive(t *testing.T) {
 		if _, err := state.ReadPendingImage(liveKey); err != nil {
 			t.Errorf("live marker was cleared: %v", err)
 		}
+		for _, key := range oldKeys {
+			release, acquired, err := state.TryAcquirePendingImageJobLock(key)
+			if err != nil || !acquired {
+				t.Errorf("TryAcquirePendingImageJobLock(%+v) after clear = (acquired %v, %v), want released lock",
+					key, acquired, err)
+				continue
+			}
+			release()
+		}
 	})
 
 	t.Run("leaves a live background job marker untouched", func(t *testing.T) {
@@ -877,6 +908,70 @@ func TestClearExpiredPendingImagesCollectsAllErrorsAndSkipsLive(t *testing.T) {
 			if !errors.Is(err, removeErr) {
 				t.Errorf("error = %v, want %v", err, removeErr)
 			}
+		}
+	})
+}
+
+func TestClearExpiredPendingImagesSkipsLiveProbeAndContinuesAfterLockError(t *testing.T) {
+	t.Run("live marker skips job lock probe", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "live-broken", Agent: "opencode"}
+		if err := state.WritePendingImage(key, state.PendingImage{
+			Status: state.PendingImageStatusBuilt, CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatalf("WritePendingImage: %v", err)
+		}
+		lockDir := state.ProjectVMLockDir(key)
+		if err := os.MkdirAll(filepath.Dir(lockDir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(lockDir, []byte("not a dir"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pruneState := PruneState{
+			Age: time.Hour,
+			PendingImages: map[state.Key]state.PendingImage{
+				key: {Status: state.PendingImageStatusBuilt, CreatedAt: time.Now()},
+			},
+		}
+		if errs := pruneState.clearExpiredPendingImages(); len(errs) != 0 {
+			t.Fatalf("clearExpiredPendingImages() = %v, want the live marker skipped before any lock probe", errs)
+		}
+		if _, err := state.ReadPendingImage(key); err != nil {
+			t.Errorf("live marker was cleared: %v", err)
+		}
+	})
+
+	t.Run("lock error on one key still clears remaining expired markers", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		bad := state.Key{Slug: "a-bad", Agent: "opencode"}
+		good := state.Key{Slug: "z-good", Agent: "opencode"}
+		old := time.Now().Add(-2 * time.Hour)
+		if err := state.WritePendingImage(good, state.PendingImage{
+			Status: state.PendingImageStatusBuilt, CreatedAt: old,
+		}); err != nil {
+			t.Fatalf("WritePendingImage(good): %v", err)
+		}
+		lockDir := state.ProjectVMLockDir(bad)
+		if err := os.MkdirAll(filepath.Dir(lockDir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(lockDir, []byte("not a dir"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pruneState := PruneState{
+			Age: time.Hour,
+			PendingImages: map[state.Key]state.PendingImage{
+				bad:  {Status: state.PendingImageStatusBuilt, CreatedAt: old},
+				good: {Status: state.PendingImageStatusBuilt, CreatedAt: old},
+			},
+		}
+		errs := pruneState.clearExpiredPendingImages()
+		if len(errs) != 1 {
+			t.Fatalf("clearExpiredPendingImages() = %v, want one lock error", errs)
+		}
+		if _, err := state.ReadPendingImage(good); !errors.Is(err, state.ErrPendingImageNotFound) {
+			t.Errorf("ReadPendingImage(good) = %v, want cleared after earlier key's lock error", err)
 		}
 	})
 }

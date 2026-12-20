@@ -19,8 +19,8 @@ func RemoveOfferedVersion(k Key, version string) error {
 // marker transaction that releases an upgrade claim; the caller holds the key's
 // home lock and passes a non-empty version.
 func removeOfferedVersionLocked(k Key, version string) error {
-	return homeStateTxn(k, func(hs *HomeState, exists bool) (bool, error) {
-		if !exists || !hs.Offered(version) {
+	return homeStateTxn(k, func(hs *HomeState, _ bool) (bool, error) {
+		if !hs.Offered(version) {
 			return false, nil
 		}
 		hs.OfferedVersions = slices.DeleteFunc(hs.OfferedVersions, func(v string) bool {

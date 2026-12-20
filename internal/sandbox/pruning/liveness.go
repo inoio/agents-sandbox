@@ -221,8 +221,7 @@ func comparePendingImageKeys(a, b state.Key) int {
 // live pending-image marker: a building marker retains every runner ref of its
 // key, while a built or loaded marker retains its pending ref.
 func (pruneState PruneState) keepsPendingImage(ref string, key state.Key) bool {
-	if pending, ok := pruneState.PendingImages[key]; ok &&
-		pending.Status == state.PendingImageStatusBuilding &&
+	if pending := pruneState.PendingImages[key]; pending.Status == state.PendingImageStatusBuilding &&
 		pruneState.pendingImageLiveForKey(key, pending) {
 		return true
 	}

@@ -92,6 +92,9 @@ func writePendingImageLocked(k Key, pending PendingImage) error {
 	if err := requireAbsoluteStatePath(path); err != nil {
 		return err
 	}
+	if _, err := readPendingImagePath(path); err != nil && !errors.Is(err, ErrPendingImageNotFound) {
+		return err
+	}
 	data, err := marshalPendingImage(versionedDocument[PendingImage]{
 		Schema:   pendingImageSchema,
 		Document: pending,
@@ -264,12 +267,13 @@ func PendingImages() (map[Key]PendingImage, error) {
 func pendingImageKeyForPath(root, path string) (Key, error) {
 	relative, err := filepath.Rel(root, path)
 	if err != nil {
+		// gomutants:disable-next-line ERRORF_WRAP reason="the filepath.Rel error has no sentinel or type for callers to match; only its message is preserved either way"
 		return Key{}, fmt.Errorf("locate pending image marker %s under %s: %w", path, root, err)
 	}
 	parts := strings.Split(filepath.Dir(relative), string(filepath.Separator))
 	switch len(parts) {
 	case 1:
-		if parts[0] == "" || parts[0] == "." {
+		if parts[0] == "." {
 			return Key{}, fmt.Errorf("pending image marker %s has no project key", path)
 		}
 		return Key{Slug: parts[0], Agent: ""}, nil

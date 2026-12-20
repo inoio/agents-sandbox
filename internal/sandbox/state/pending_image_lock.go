@@ -34,8 +34,10 @@ var (
 	// pendingImageJobLockRetryWindow bounds how long background job acquisition
 	// retries a contended job lock so a transient liveness probe does not look
 	// like a live background job.
+	// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="the retry window is a tuning bound; mutating its positive constant only changes how long contention is retried"
 	pendingImageJobLockRetryWindow = 100 * time.Millisecond
 	// pendingImageJobLockRetryInterval paces those retries.
+	// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="the retry interval is a tuning bound; mutating its positive constant only changes retry pacing"
 	pendingImageJobLockRetryInterval = 10 * time.Millisecond
 )
 
@@ -103,6 +105,32 @@ func TryAcquirePendingImageJobLock(k Key) (func(), bool, error) {
 	return func() { _ = f.Close() }, true, nil
 }
 
+// probePendingImageJobLock reports whether another holder has key's
+// background-job lock without creating the lock directory or file. A missing
+// lock file means no job holds it. The probe opens read-only so a read-only
+// preview or prune dry-run never writes to the state root.
+func probePendingImageJobLock(k Key) (bool, error) {
+	path := filepath.Join(ProjectVMLockDir(k), pendingImageJobLockName)
+	if err := requireAbsoluteStatePath(path); err != nil {
+		return false, err
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY, 0)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("open background job lock %s: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := flockPendingImageJobLock(f); err != nil {
+		if hostlock.IsContention(err) {
+			return true, nil
+		}
+		return false, fmt.Errorf("flock background job lock %s: %w", path, err)
+	}
+	return false, nil
+}
+
 // AcquirePendingImageJobLock attempts to take the key's background-job lock,
 // retrying briefly while it is contended so a transient probe by prune or
 // recovery does not make a legitimate background job look like a duplicate.
@@ -112,7 +140,7 @@ func TryAcquirePendingImageJobLock(k Key) (func(), bool, error) {
 func AcquirePendingImageJobLock(ctx context.Context, k Key) (func(), bool, error) {
 	pollCtx, cancel := context.WithTimeout(ctx, pendingImageJobLockRetryWindow)
 	defer cancel()
-	release, acquired, err := hostlock.PollAcquire(
+	release, _, err := hostlock.PollAcquire(
 		pollCtx,
 		pendingImageJobLockRetryInterval,
 		func() (func(), bool, error) {
@@ -120,16 +148,13 @@ func AcquirePendingImageJobLock(ctx context.Context, k Key) (func(), bool, error
 		},
 	)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+		if ctxErr := ctx.Err(); errors.Is(err, ctxErr) {
 			return nil, false, ctxErr
 		}
 		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
 			return nil, false, nil
 		}
 		return nil, false, err
-	}
-	if !acquired {
-		return nil, false, nil
 	}
 	return release, true, nil
 }
@@ -141,15 +166,13 @@ func AcquirePendingImageJobLock(ctx context.Context, k Key) (func(), bool, error
 func LivePendingImageJobKeys(keys []Key) (map[Key]struct{}, error) {
 	live := map[Key]struct{}{}
 	for _, k := range keys {
-		release, acquired, err := TryAcquirePendingImageJobLock(k)
+		held, err := probePendingImageJobLock(k)
 		if err != nil {
 			return nil, fmt.Errorf("check background image job lock for %s/%s: %w", k.Slug, k.Agent, err)
 		}
-		if acquired {
-			release()
-			continue
+		if held {
+			live[k] = struct{}{}
 		}
-		live[k] = struct{}{}
 	}
 	return live, nil
 }

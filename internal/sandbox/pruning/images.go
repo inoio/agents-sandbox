@@ -96,23 +96,29 @@ func pruneImagesUnderLock(
 	ui termio.Reporter,
 ) (ImageReport, PruneState, error) {
 	var report ImageReport
-	release, lockErr := state.AcquirePendingImagePruneLock(ctx)
-	if lockErr != nil {
-		return report, pruneState, lockErr
+	if !dryRun {
+		release, lockErr := state.AcquirePendingImagePruneLock(ctx)
+		if lockErr != nil {
+			// gomutants:disable-next-line RETURN_ZERO reason="PruneImages discards the locked state and returns the still-zero report on error"
+			return report, pruneState, lockErr
+		}
+		defer release()
 	}
-	defer release()
 	pendingImages, pendingErr := state.PendingImages()
 	if pendingErr != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="PruneImages discards the locked state and returns the still-zero report on error"
 		return report, pruneState, pendingErr
 	}
 	pruneState.PendingImages = pendingImages
 	liveJobKeys, liveErr := state.LivePendingImageJobKeys(sortedPendingImageKeys(pendingImages))
 	if liveErr != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="PruneImages discards the locked state and returns the still-zero report on error"
 		return report, pruneState, liveErr
 	}
 	pruneState.LiveJobKeys = liveJobKeys
 	handles, listErr := client.ImageList(ctx)
 	if listErr != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="PruneImages discards the locked state and returns the still-zero report on error"
 		return report, pruneState, listErr
 	}
 	keptImageRefs := referencedImages(pruneState.ToKeep)

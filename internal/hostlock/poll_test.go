@@ -97,3 +97,19 @@ func TestPollAcquireDoesNotCallTryAfterCancel(t *testing.T) {
 		t.Errorf("attempts = %d, want 0 after cancellation", attempts)
 	}
 }
+
+func TestPollAcquireNanosecondIntervalIsNotRaised(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	attempts := 0
+	_, acquired, err := PollAcquire(ctx, time.Nanosecond, func() (func(), bool, error) {
+		attempts++
+		return nil, false, nil
+	})
+	if acquired || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("PollAcquire = (acquired=%v, err=%v), want context.DeadlineExceeded", acquired, err)
+	}
+	if attempts < 100 {
+		t.Errorf("attempts = %d, want a 1ns interval to retry far more often than a 1ms fallback", attempts)
+	}
+}

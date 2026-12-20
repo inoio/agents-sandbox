@@ -334,6 +334,94 @@ func TestClearPendingImageReleasingOfferedKeepsClaimForCompletedBuild(t *testing
 	}
 }
 
+func TestPendingImageWriteValidatesExistingMarker(t *testing.T) {
+	t.Run("unsupported schema marker is not replaced", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+		original := []byte("schema: 2\nstatus: building\n")
+		seedFile(t, PendingImagePath(k), original)
+		err := WritePendingImage(k, PendingImage{Status: PendingImageStatusBuilt})
+		if !errors.Is(err, ErrStateSchemaUnsupported) {
+			t.Fatalf("WritePendingImage error = %v, want ErrStateSchemaUnsupported", err)
+		}
+		got, readErr := os.ReadFile(PendingImagePath(k))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if string(got) != string(original) {
+			t.Errorf("marker = %q, want the unsupported marker preserved", got)
+		}
+	})
+
+	t.Run("unparsable marker is not replaced", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+		original := []byte("schema: 1\nstatus: [\n")
+		seedFile(t, PendingImagePath(k), original)
+		err := WritePendingImage(k, PendingImage{Status: PendingImageStatusBuilt})
+		if !errors.Is(err, ErrStateUnparsable) {
+			t.Fatalf("WritePendingImage error = %v, want ErrStateUnparsable", err)
+		}
+		got, readErr := os.ReadFile(PendingImagePath(k))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if string(got) != string(original) {
+			t.Errorf("marker = %q, want the unparsable marker preserved", got)
+		}
+	})
+}
+
+func TestClearPendingImageReleasingOfferedSkipsNonUpgradeAndEmptyVersion(t *testing.T) {
+	t.Run("building stale marker keeps offered claim", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+		if err := WithHomeState(k, func(hs *HomeState, _ bool) (bool, error) {
+			hs.OfferedVersions = []string{"2.0.0"}
+			return true, nil
+		}); err != nil {
+			t.Fatalf("seed HomeState: %v", err)
+		}
+		if err := WritePendingImage(k, PendingImage{
+			Status: PendingImageStatusBuilding, Trigger: PendingImageTriggerStale,
+			AgentVersion: "2.0.0", CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatalf("WritePendingImage: %v", err)
+		}
+		if err := ClearPendingImageReleasingOffered(k); err != nil {
+			t.Fatalf("ClearPendingImageReleasingOffered: %v", err)
+		}
+		hs, err := ReadState(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hs.Offered("2.0.0") {
+			t.Errorf("OfferedVersions = %v, want stale marker to leave the claim untouched", hs.OfferedVersions)
+		}
+		if _, err := ReadPendingImage(k); !errors.Is(err, ErrPendingImageNotFound) {
+			t.Errorf("ReadPendingImage = %v, want marker cleared", err)
+		}
+	})
+
+	t.Run("building upgrade marker without version clears without reading state", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+		seedFile(t, stateFile(k), []byte("schema: 1\nhome_volume: [\n"))
+		if err := WritePendingImage(k, PendingImage{
+			Status: PendingImageStatusBuilding, Trigger: PendingImageTriggerUpgrade,
+			CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatalf("WritePendingImage: %v", err)
+		}
+		if err := ClearPendingImageReleasingOffered(k); err != nil {
+			t.Fatalf("ClearPendingImageReleasingOffered: %v, want marker cleared without touching state", err)
+		}
+		if _, err := ReadPendingImage(k); !errors.Is(err, ErrPendingImageNotFound) {
+			t.Errorf("ReadPendingImage = %v, want marker cleared", err)
+		}
+	})
+}
+
 func TestPendingImageDoesNotChangeHomeStateSchema(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
@@ -473,6 +561,12 @@ func TestPendingImageWriteAndClearFailurePaths(t *testing.T) {
 			t.Fatalf("ClearPendingImage error = %v, want EISDIR cause", err)
 		}
 	})
+	t.Run("locked clear tolerates missing marker", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		if err := clearPendingImageLocked(testKey()); err != nil {
+			t.Fatalf("clearPendingImageLocked(missing) error = %v, want no-op", err)
+		}
+	})
 	t.Run("clear wraps non-not-found removal failure", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		if err := WritePendingImage(testKey(), PendingImage{}); err != nil {
@@ -526,6 +620,9 @@ func TestReadPendingImageFailurePaths(t *testing.T) {
 		_, err := ReadPendingImage(k)
 		if err == nil || !errors.Is(err, ErrStateUnparsable) {
 			t.Fatalf("ReadPendingImage error = %v, want ErrStateUnparsable from field decode", err)
+		}
+		if _, ok := errors.AsType[*yaml.LoadErrors](err); !ok {
+			t.Errorf("ReadPendingImage error = %v, want it to wrap the yaml decode error for errors.AsType", err)
 		}
 	})
 }

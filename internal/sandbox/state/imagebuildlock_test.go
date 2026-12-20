@@ -65,6 +65,24 @@ func TestImageBuildLockRejectsARelativeStateRoot(t *testing.T) {
 	}
 }
 
+func TestImageBuildLockReleaseUnlocksAndUnregisters(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testKey()
+	release, err := AcquireImageBuildLock(context.Background(), k)
+	if err != nil {
+		t.Fatalf("AcquireImageBuildLock: %v", err)
+	}
+	release()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	reacquired, err := AcquireImageBuildLock(ctx, k)
+	if err != nil {
+		t.Fatalf("AcquireImageBuildLock after release: %v, want the release to drop flock and registry", err)
+	}
+	reacquired()
+}
+
 func TestImageBuildLockUsesNeverDeletedLocksTree(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := Key{Slug: "myproj", Agent: "opencode"}

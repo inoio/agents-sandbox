@@ -14,6 +14,7 @@ import (
 	imagetypes "github.com/moby/moby/api/types/image"
 	mobyclient "github.com/moby/moby/client"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
@@ -2133,6 +2134,71 @@ func TestPruneImagesRefreshesPendingMarkersUnderLock(t *testing.T) {
 	}
 	if dockerListed {
 		t.Error("docker sweep ran despite the late live building marker")
+	}
+}
+
+func TestPruneImagesRefreshesLiveJobKeysUnderLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const slug = "proj-1mjusbm3wikhb0"
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	old := time.Now().Add(-48 * time.Hour)
+	ref := slug + ":opencode.9f2c1a7b4d6e0f31"
+	seedPendingImage(t, key, state.PendingImage{
+		Status: state.PendingImageStatusBuilding, CreatedAt: old,
+	})
+	release, acquired, err := state.TryAcquirePendingImageJobLock(key)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	defer release()
+	client := &msbtest.MockMsbClient{
+		Images: []msb.ImageHandle{
+			&msbtest.MockImageHandle{Reference_: ref, CreatedAt_: old},
+		},
+	}
+	msbtest.WithMsbMock(t, client)
+	dockertest.WithNoopDockerMock(t)
+
+	// Pass a stale snapshot with no live-job keys: the under-lock refresh must
+	// observe the held job lock itself and retain the expired building marker.
+	r, err := PruneImages(
+		context.Background(), docker.Get(), PruneState{Age: 24 * time.Hour}, false, &termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("PruneImages: %v", err)
+	}
+	if r.MSBImagesPruned != 0 || len(client.RemovedImages) != 0 {
+		t.Errorf("pruned %d images %v, want the under-lock live job to retain refs",
+			r.MSBImagesPruned, client.RemovedImages)
+	}
+}
+
+func TestPruneImagesDryRunWritesNoLocks(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+	seedPendingImage(t, key, state.PendingImage{
+		Status: state.PendingImageStatusBuilt, CreatedAt: time.Now(),
+	})
+	jobLockPath := filepath.Join(state.ProjectVMLockDir(key), "image-rebuild-job.lock")
+	if err := os.RemoveAll(filepath.Dir(jobLockPath)); err != nil {
+		t.Fatalf("clear job lock dir: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(configpaths.Get().UserStateDir(), "locks")); err != nil {
+		t.Fatalf("clear locks dir: %v", err)
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	dockertest.WithNoopDockerMock(t)
+
+	if _, err := PruneImages(
+		context.Background(), docker.Get(), PruneState{Age: time.Hour}, true, &termiotest.Mock{},
+	); err != nil {
+		t.Fatalf("PruneImages dry run: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(configpaths.Get().UserStateDir(), "locks")); !os.IsNotExist(err) {
+		t.Errorf("dry run created locks dir (stat err = %v), want no lock writes", err)
+	}
+	if _, err := os.Stat(jobLockPath); !os.IsNotExist(err) {
+		t.Errorf("dry run created job lock file (stat err = %v), want no probe writes", err)
 	}
 }
 

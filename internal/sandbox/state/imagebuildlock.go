@@ -41,6 +41,7 @@ const imageBuildLockPoll = 50 * time.Millisecond
 // second blocking acquire of the same path in this process fails fast.
 func AcquireImageBuildLock(ctx context.Context, k Key) (func(), error) {
 	dir := ProjectVMLockDir(k)
+	// gomutants:disable-next-line BRANCH_IF reason="lockImageBuild repeats the absolute-path check and the error path unregisters the held path, so skipping this early return yields the same error and registry state"
 	if err := requireAbsoluteStatePath(dir); err != nil {
 		return nil, err
 	}
