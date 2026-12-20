@@ -13,6 +13,7 @@ func ParseAddedLines(diff []byte) map[string][]int {
 	added := map[string][]int{}
 	currentFile := ""
 	inHunk := false
+	oldRemaining, newRemaining := 0, 0
 	var newLine int
 	text := strings.ReplaceAll(string(diff), "\r\n", "\n")
 
@@ -24,16 +25,29 @@ func ParseAddedLines(diff []byte) map[string][]int {
 		case !inHunk && strings.HasPrefix(line, "+++ "):
 			currentFile = diffPath(strings.TrimPrefix(line, "+++ "))
 		case strings.HasPrefix(line, "@@ "):
-			start, ok := hunkNewStart(line)
+			start, oldCount, newCount, ok := hunkNewRange(line)
 			inHunk = ok
 			newLine = start
-		case inHunk && strings.HasPrefix(line, "+"):
-			if strings.HasSuffix(currentFile, ".go") {
-				added[currentFile] = append(added[currentFile], newLine)
+			oldRemaining = oldCount
+			newRemaining = newCount
+		case inHunk:
+			switch {
+			case strings.HasPrefix(line, "+"):
+				if strings.HasSuffix(currentFile, ".go") {
+					added[currentFile] = append(added[currentFile], newLine)
+				}
+				newLine++
+				newRemaining--
+			case strings.HasPrefix(line, "-"):
+				oldRemaining--
+			case strings.HasPrefix(line, " "):
+				newLine++
+				oldRemaining--
+				newRemaining--
 			}
-			newLine++
-		case strings.HasPrefix(line, " "):
-			newLine++
+			if oldRemaining <= 0 && newRemaining <= 0 {
+				inHunk = false
+			}
 		}
 	}
 
@@ -47,6 +61,9 @@ func ParseAddedLines(diff []byte) map[string][]int {
 // diffPath returns the new-side path from a "+++ " header, or "" for /dev/null.
 func diffPath(header string) string {
 	path := strings.TrimSuffix(header, "\r")
+	if index := strings.IndexByte(path, '\t'); index >= 0 {
+		path = path[:index]
+	}
 	if strings.HasPrefix(path, "\"") {
 		if unquoted, err := strconv.Unquote(path); err == nil {
 			path = unquoted
@@ -60,16 +77,39 @@ func diffPath(header string) string {
 	return strings.TrimPrefix(path, "b/")
 }
 
-// hunkNewStart extracts the new-side start line from an @@ hunk header.
-func hunkNewStart(line string) (int, bool) {
+// hunkNewRange extracts the new-side start line and the old and new line counts
+// from an @@ hunk header.
+func hunkNewRange(line string) (int, int, int, bool) {
 	fields := strings.Fields(line)
-	if len(fields) < 3 || fields[0] != "@@" || !strings.HasPrefix(fields[2], "+") {
-		return 0, false
+	if len(fields) < 3 || fields[0] != "@@" ||
+		!strings.HasPrefix(fields[1], "-") || !strings.HasPrefix(fields[2], "+") {
+		return 0, 0, 0, false
 	}
-	rangePart, _, _ := strings.Cut(strings.TrimPrefix(fields[2], "+"), ",")
+	_, oldCount, ok := hunkRange(strings.TrimPrefix(fields[1], "-"))
+	if !ok {
+		return 0, 0, 0, false
+	}
+	newStart, newCount, ok := hunkRange(strings.TrimPrefix(fields[2], "+"))
+	if !ok {
+		return 0, 0, 0, false
+	}
+	return newStart, oldCount, newCount, true
+}
+
+// hunkRange parses one side of a hunk header, defaulting the count to one when
+// the comma is omitted.
+func hunkRange(token string) (int, int, bool) {
+	rangePart, countPart, hasCount := strings.Cut(token, ",")
 	start, err := strconv.Atoi(rangePart)
 	if err != nil {
-		return 0, false
+		return 0, 0, false
 	}
-	return start, true
+	if !hasCount {
+		return start, 1, true
+	}
+	count, err := strconv.Atoi(countPart)
+	if err != nil {
+		return 0, 0, false
+	}
+	return start, count, true
 }

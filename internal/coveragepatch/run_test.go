@@ -433,15 +433,46 @@ diff --git a/short.go b/short.go
 func TestParseModulePath(t *testing.T) {
 	t.Parallel()
 
-	module, err := parseModulePath([]byte("// comment\n\ngo 1.27\nmodule \"example.com/quoted\"\n"))
-	if err != nil {
-		t.Fatalf("parseModulePath: %v", err)
+	cases := []struct {
+		name  string
+		goMod string
+		want  string
+	}{
+		{
+			name:  "quoted path",
+			goMod: "// comment\n\ngo 1.27\nmodule \"example.com/quoted\"\n",
+			want:  "example.com/quoted",
+		},
+		{
+			name:  "tab after module",
+			goMod: "module\texample.com/tabbed\n\ngo 1.27\n",
+			want:  "example.com/tabbed",
+		},
+		{
+			name:  "quoted escape sequence",
+			goMod: "module \"example.com/\\x66ixture\"\n\ngo 1.27\n",
+			want:  "example.com/fixture",
+		},
+		{
+			name:  "raw quoted path",
+			goMod: "module `example.com/raw`\n\ngo 1.27\n",
+			want:  "example.com/raw",
+		},
 	}
-	if module != "example.com/quoted" {
-		t.Errorf("module = %q, want example.com/quoted", module)
+	for _, c := range cases {
+		module, err := parseModulePath([]byte(c.goMod))
+		if err != nil {
+			t.Fatalf("parseModulePath(%s): %v", c.name, err)
+		}
+		if module != c.want {
+			t.Errorf("parseModulePath(%s) = %q, want %q", c.name, module, c.want)
+		}
 	}
 	if _, err := parseModulePath([]byte("go 1.27\n")); err == nil {
 		t.Error("parseModulePath accepted a go.mod without a module directive")
+	}
+	if _, err := parseModulePath([]byte("module \"example.com/bad\\q\"\n")); err == nil {
+		t.Error("parseModulePath accepted a malformed quoted module path")
 	}
 }
 

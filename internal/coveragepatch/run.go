@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -115,12 +116,19 @@ func readDiff(path string, stdin io.Reader) ([]byte, error) {
 
 func parseModulePath(goMod []byte) (string, error) {
 	for line := range strings.SplitSeq(string(goMod), "\n") {
-		rest, found := strings.CutPrefix(strings.TrimSpace(line), "module ")
-		if !found {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "module" {
 			continue
 		}
-		fields := strings.Fields(rest)
-		return strings.Trim(fields[0], `"'`), nil
+		module := fields[1]
+		if strings.HasPrefix(module, `"`) || strings.HasPrefix(module, "`") {
+			unquoted, err := strconv.Unquote(module)
+			if err != nil {
+				return "", fmt.Errorf("invalid module directive: %w", err)
+			}
+			return unquoted, nil
+		}
+		return module, nil
 	}
 	return "", errors.New("go.mod has no module directive")
 }
