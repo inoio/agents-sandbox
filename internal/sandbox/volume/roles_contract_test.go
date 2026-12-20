@@ -19,6 +19,19 @@ type discarder interface {
 	DiscardTypeAhead()
 }
 
+type interactiveSelectorConfirmer interface {
+	IsInteractive() bool
+	Select(prompt string, choices []termio.Choice, defaultKey string) (string, error)
+	Confirm(prompt string, defaultYes bool) (bool, error)
+}
+
+type minimalAskHomeActionUI struct{}
+
+func (minimalAskHomeActionUI) Select(string, []termio.Choice, string) (string, error) {
+	return "", nil
+}
+func (minimalAskHomeActionUI) Warnf(string, ...any) {}
+
 var (
 	_ confirmLoggerUI = struct {
 		termio.Confirmer
@@ -35,9 +48,10 @@ var (
 	}{}
 	_ homeActionUI = struct {
 		termio.Logger
-		termio.Prompter
+		interactiveSelectorConfirmer
 	}{}
-	_ editConfirmUI = struct {
+	_ askHomeActionUI = minimalAskHomeActionUI{}
+	_ editConfirmUI   = struct {
 		termio.Confirmer
 		discarder
 	}{}
@@ -76,7 +90,7 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 		*Manager, context.Context, msb.Client, state.Key, string, string, image.ImageInfo, OpsUI,
 	) error]((*Manager).CopyVolume)
 	assertAssignable[func(editConfirmUI, string, string, bool) error](confirmEditTransfer)
-	assertAssignable[func(homeActionUI) (VolumeAction, bool)](askHomeAction)
+	assertAssignable[func(askHomeActionUI) (VolumeAction, bool)](askHomeAction)
 	assertAssignable[func(
 		context.Context, docker.Client, msb.Client, state.Key, image.ImageInfo, OpsUI,
 	) (string, error)](checkLoginShell)
