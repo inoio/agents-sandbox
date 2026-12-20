@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 )
@@ -21,11 +22,11 @@ type MountDetail struct {
 type SandboxDetail struct {
 	Name         string
 	ID           string
-	Status       string
+	Status       msb.SandboxStatus
 	Image        string
 	Backend      string
-	CreatedAt    string
-	UpdatedAt    string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 	Labels       map[string]string
 	Mounts       []MountDetail
 	MemoryMiB    uint32
@@ -61,11 +62,11 @@ func InspectSandbox(ctx context.Context, name string) (SandboxDetail, error) {
 	return SandboxDetail{
 		Name:         handle.Name(),
 		ID:           handle.ID(),
-		Status:       string(handle.Status()),
+		Status:       handle.Status(),
 		Image:        handle.Image(),
 		Backend:      string(handle.BackendKind()),
-		CreatedAt:    FormatTime(handle.CreatedAt()),
-		UpdatedAt:    FormatTime(handle.UpdatedAt()),
+		CreatedAt:    handle.CreatedAt(),
+		UpdatedAt:    handle.UpdatedAt(),
 		Labels:       labels,
 		Mounts:       mountDetails(liveMounts),
 		MemoryMiB:    memoryMiB,

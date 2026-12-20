@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/inoio/agents-sandbox/internal/humanize"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 )
@@ -16,16 +15,7 @@ type VolumeInfo struct {
 	Kind          string
 	QuotaMiB      *uint32
 	CapacityBytes *uint64
-	CreatedAt     string
-}
-
-// FormatVolumeTime renders a timestamp as YYYY-MM-DD HH:MM:SS in the time's own
-// location, or "-" for the zero time. Matches msb volume list output.
-func FormatVolumeTime(t time.Time) string {
-	if t.IsZero() {
-		return "-"
-	}
-	return humanize.FormatTimestamp(t)
+	CreatedAt     time.Time
 }
 
 // ListVolumes returns a list of home volumes managed by agents-sandbox.
@@ -45,7 +35,7 @@ func ListVolumes(ctx context.Context) ([]VolumeInfo, error) {
 			Kind:          string(h.Kind()),
 			QuotaMiB:      h.QuotaMiB(),
 			CapacityBytes: h.CapacityBytes(),
-			CreatedAt:     FormatVolumeTime(h.CreatedAt()),
+			CreatedAt:     h.CreatedAt(),
 		})
 	}
 	return result, nil

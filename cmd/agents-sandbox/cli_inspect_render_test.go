@@ -118,14 +118,16 @@ func TestPrintImageInspectLayerSection(t *testing.T) {
 		}
 	})
 	t.Run("one layer", func(t *testing.T) {
+		compressed := int64(2 * 1024 * 1024)
+		erofs := int64(1024 * 1024)
 		ui := &termiotest.Mock{}
 		printImageInspect(ui, image.ImageDetail{Reference: "img", Layers: []image.LayerInfo{{
-			Position:       1,
-			DiffID:         "sha256:diff",
-			BlobDigest:     "sha256:blob",
-			CompressedSize: "2 MiB",
-			ErofsSize:      "1 MiB",
-			MediaType:      "application/vnd.oci.image.layer.v1.tar",
+			Position:            1,
+			DiffID:              "sha256:diff",
+			BlobDigest:          "sha256:blob",
+			CompressedSizeBytes: &compressed,
+			ErofsSizeBytes:      &erofs,
+			MediaType:           "application/vnd.oci.image.layer.v1.tar",
 		}}})
 		joined := strings.Join(ui.OutCalls, "\n")
 		if !strings.Contains(joined, "layers (1):") {
