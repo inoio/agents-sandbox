@@ -27,9 +27,9 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pressure"
-	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -127,7 +127,7 @@ type learnSession interface {
 	CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error)
 	RecordManagedBaseline(
 		k state.Key, launcherFiles map[string][]byte, provisioned bool, generation uint64,
-		policy readback.WriteBackPolicy,
+		policy transfer.WriteBackPolicy,
 	) error
 	Finish(ctx context.Context, in learn.FinishInput) error
 	PreserveForReplay(ui termio.Logger) error
@@ -907,7 +907,7 @@ func recordManagedBaseline(
 	if !strictTransfer {
 		return
 	}
-	policy, hasPolicy := readback.WriteBackPolicyFor(k.Agent)
+	policy, hasPolicy := transfer.WriteBackPolicyFor(k.Agent)
 	if !hasPolicy {
 		return
 	}

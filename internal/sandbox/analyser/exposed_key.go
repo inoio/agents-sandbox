@@ -51,7 +51,7 @@ func exposedKeyFinding(key readback.ExposedKey) Finding {
 	evidence := Evidence{
 		Summary:      "An API key is stored in plain text in ~/" + key.Source + " on the home volume.",
 		Destinations: key.Hosts,
-		Channel:      evidenceChannelReadback,
+		Channel:      EvidenceChannelReadback,
 	}
 	secret := Write{
 		Scope: ScopePerSlugUser,
