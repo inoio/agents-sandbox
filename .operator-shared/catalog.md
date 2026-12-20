@@ -208,6 +208,12 @@
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
+- `plans/2026-12-20-simplify-deferred-image-rebuild.md`
+  - Description: Ordered cleanup spec for PR #1278's deferred runner-image rebuild: upgrade-claim ownership, marker/lock helpers, fresh-home deferral, and test fixtures.
+  - Read If: Executing post-#1278 cleanup of `PrepareSandbox` disposition, upgrade claims, pending-image state/pruning locks, or prepare flow test fixtures.
+- `plans/2026-12-20-simplify-deferred-image-rebuild-plan.md`
+  - Description: TDD plan for the deferred runner-image rebuild cleanup: state/pruning helpers, upgrade claim owner, prepare bookkeeping, explicit pending home, shared lock polling, test fixtures.
+  - Read If: Executing the deferred image rebuild cleanup task-by-task; changing `upgradeClaim`, `PendingImage.LiveAt`, `HomeVolumePending`, `PollAcquire`, or prepare flow fixtures.
 
 ### `research/` - Findings on external tools and services
 
