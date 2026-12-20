@@ -12,6 +12,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -42,7 +43,7 @@ type ManagedConfigFacts struct {
 	StrictTransfer bool
 	// Baseline is the session's recorded managed baseline the strict
 	// write-back compares against; nil when none could be read.
-	Baseline readback.EffectFingerprint
+	Baseline transfer.EffectFingerprint
 }
 
 // ManagedConfigFindings returns one finding per changed, non-credential agent
@@ -57,7 +58,7 @@ type ManagedConfigFacts struct {
 // substitution is reported through Logger and yields no finding. Its error is
 // the strict write-back's: a per-slug managed config it cannot read.
 func ManagedConfigFindings(f ManagedConfigFacts) ([]Finding, error) {
-	if policy, strict := readback.WriteBackPolicyFor(f.Agent); strict && f.StrictTransfer {
+	if policy, strict := transfer.WriteBackPolicyFor(f.Agent); strict && f.StrictTransfer {
 		return strictManagedConfigFindings(f, policy)
 	}
 	credentialsBySource := staticCredentialsBySource(f.ReadBack.Static)
@@ -165,7 +166,7 @@ func (f ManagedConfigFacts) sanitize(
 		)
 		return "", false
 	}
-	sanitized, ok := readback.SanitizeConfig(content, readback.SanitizeParams{
+	sanitized, ok := transfer.SanitizeConfig(content, transfer.SanitizeParams{
 		Path:                       configPath,
 		Credentials:                credentials,
 		AllCredentials:             allStatic,
@@ -244,7 +245,7 @@ func conflictedCredentialName(credentials []readback.Credential, conflicted map[
 // staticCredentialsBySource indexes the static credentials by the file they came
 // from. A credential with no value is not a secret and contributes nothing; a
 // credential with no env-var name cannot be substituted and is kept in the map
-// so readback.SanitizeConfig refuses its file rather than emitting the value.
+// so transfer.SanitizeConfig refuses its file rather than emitting the value.
 func staticCredentialsBySource(static []readback.Credential) map[string][]readback.Credential {
 	bySource := make(map[string][]readback.Credential)
 	for _, credential := range static {

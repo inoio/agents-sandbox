@@ -160,7 +160,7 @@ func perProviderKeys(home, source string) []ExposedKey {
 		if !ok || !plainProviderID.MatchString(provider) {
 			continue
 		}
-		envVar := derivedEnvVarName(provider)
+		envVar := DerivedEnvVarName(provider)
 		//exhaustruct:ignore // the session learns the hosts, and nothing is provisioned in the store's place
 		exposed = append(exposed, ExposedKey{
 			Source:   source,

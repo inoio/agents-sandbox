@@ -856,7 +856,7 @@ func inlineKeyCredentials(
 				Kind:     CredentialStatic,
 				Source:   source,
 				Provider: normalizedProvider,
-				EnvVar:   derivedEnvVarName(provider),
+				EnvVar:   DerivedEnvVarName(provider),
 				Hosts:    hosts,
 				Value:    value,
 				Path:     appendPathSegment(path, key),
@@ -878,10 +878,10 @@ func inlineCredentialValue(raw any) (string, bool) {
 	return value, true
 }
 
-// derivedEnvVarName returns the env-var name an inline credential is scoped by
+// DerivedEnvVarName returns the env-var name an inline credential is scoped by
 // when its entry names none: <PROVIDER>_API_KEY, uppercased with
 // non-alphanumerics folded to '_'.
-func derivedEnvVarName(provider string) string {
+func DerivedEnvVarName(provider string) string {
 	var name strings.Builder
 	for _, r := range strings.ToUpper(provider) {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {

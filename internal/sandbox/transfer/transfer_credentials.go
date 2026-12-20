@@ -1,4 +1,4 @@
-package readback
+package transfer
 
 import (
 	"slices"
@@ -6,6 +6,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
@@ -67,8 +68,8 @@ func bindingOf(decision Decision) CredentialBinding {
 // refuses the candidate.
 func replaceStaticCredentials(
 	document *configdecode.TransferDocument, source string, statics []staticLocation,
-) ([]Credential, TransferRefusal, bool) {
-	credentials := make([]Credential, 0, len(statics))
+) ([]readback.Credential, TransferRefusal, bool) {
+	credentials := make([]readback.Credential, 0, len(statics))
 	for _, static := range statics {
 		placeholder := envsecret.PlaceholderFor(static.binding.EnvVar)
 		if static.binding.EnvVar == "" || !replaceTransferNode(document, static.path, placeholder) {
@@ -85,10 +86,10 @@ func replaceStaticCredentials(
 }
 
 // credentialForNode returns the credential a replaced literal names.
-func credentialForNode(static staticLocation, source string) Credential {
+func credentialForNode(static staticLocation, source string) readback.Credential {
 	//exhaustruct:ignore // a config literal names no header field
-	return Credential{
-		Kind:     CredentialStatic,
+	return readback.Credential{
+		Kind:     readback.CredentialStatic,
 		Source:   source,
 		Provider: secretshape.NormalizeToken(static.binding.Provider),
 		EnvVar:   static.binding.EnvVar,

@@ -33,9 +33,9 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
-	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -2492,7 +2492,7 @@ func TestPrepareSandboxStopsBeforeTheVMOnAnUnapprovedRead(t *testing.T) {
 // It returns the generation of the provisioning the baseline describes.
 func seedWriteBackBaseline(t *testing.T, k state.Key) uint64 {
 	t.Helper()
-	policy, ok := readback.WriteBackPolicyFor(k.Agent)
+	policy, ok := transfer.WriteBackPolicyFor(k.Agent)
 	if !ok {
 		t.Fatalf("agent %q has no write-back policy", k.Agent)
 	}

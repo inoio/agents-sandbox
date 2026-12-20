@@ -1,4 +1,4 @@
-package readback
+package transfer
 
 import (
 	"strings"
@@ -7,13 +7,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 // TestRetainsCredentialValueUnknownFormat pins the fallback for a path whose
 // extension configdecode does not know: only the literal check runs, so a
 // value-free file is reported as retaining nothing.
 func TestRetainsCredentialValueUnknownFormat(t *testing.T) {
-	credentials := []Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-x"}}
+	credentials := []readback.Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-x"}}
 
 	require.False(t, retainsCredentialValue(".config/opencode/notes.txt", "no secret here\n", credentials))
 }
@@ -23,7 +24,7 @@ func TestRetainsCredentialValueUnknownFormat(t *testing.T) {
 func TestRewriteNativeAssignmentsIgnoresAnEmptyValue(t *testing.T) {
 	const content = "api_key = \"\"\n"
 
-	got := rewriteNativeAssignments(content, Credential{EnvVar: "MOONSHOT_API_KEY"}, "api_key_env")
+	got := rewriteNativeAssignments(content, readback.Credential{EnvVar: "MOONSHOT_API_KEY"}, "api_key_env")
 
 	require.Equal(t, content, got)
 }
@@ -147,7 +148,7 @@ func TestUnquotedKey(t *testing.T) {
 // directly: a value held as a document key is found, and one absent from every
 // key and leaf is not.
 func TestDecodedHoldsCredentialValueFindsAKey(t *testing.T) {
-	credentials := []Credential{{Value: `sk-a"b`}}
+	credentials := []readback.Credential{{Value: `sk-a"b`}}
 	document := map[string]any{`sk-a"b`: "x"}
 
 	require.True(t, decodedHoldsCredentialValue(document, credentials))
@@ -158,7 +159,7 @@ func TestDecodedHoldsCredentialValueFindsAKey(t *testing.T) {
 // a string key holding the value is found, a non-string key is not a value, and
 // a map without the value is not reported (so the fix does not over-refuse).
 func TestDecodedHoldsCredentialValueWalksAnyMap(t *testing.T) {
-	credentials := []Credential{{Value: "sk-x"}}
+	credentials := []readback.Credential{{Value: "sk-x"}}
 
 	require.True(t, decodedHoldsCredentialValue(map[any]any{"sk-x": "y"}, credentials))
 	require.False(t, decodedHoldsCredentialValue(map[any]any{1: "y", "other": "z"}, credentials))
@@ -170,7 +171,7 @@ func TestDecodedHoldsCredentialValueWalksAnyMap(t *testing.T) {
 // neither value survives.
 func TestSubstituteCredentialValuesRewritesEveryCredential(t *testing.T) {
 	const content = "one = \"sk-one\"\ntwo = \"sk-two\"\n"
-	credentials := []Credential{
+	credentials := []readback.Credential{
 		{EnvVar: "ONE_KEY", Value: "sk-one"},
 		{EnvVar: "TWO_KEY", Value: "sk-two"},
 	}
@@ -195,7 +196,7 @@ func TestSanitizeConfigSubstitutesAndAllows(t *testing.T) {
 		[]byte("model:\n  api_key: sk-inline\n"),
 		SanitizeParams{
 			Path:        ".hermes/config.yaml",
-			Credentials: []Credential{{EnvVar: "MOONSHOT_API_KEY", Value: "sk-inline", Hosts: []string{"h"}}},
+			Credentials: []readback.Credential{{EnvVar: "MOONSHOT_API_KEY", Value: "sk-inline", Hosts: []string{"h"}}},
 		},
 	)
 
@@ -211,8 +212,8 @@ func TestSanitizeConfigRefusesASurvivingValue(t *testing.T) {
 		[]byte("sk-survives\n"),
 		SanitizeParams{
 			Path:           ".hermes/config.yaml",
-			Credentials:    []Credential{{EnvVar: "MOONSHOT_API_KEY", Value: "sk-other"}},
-			AllCredentials: []Credential{{EnvVar: "MOONSHOT_API_KEY", Value: "sk-survives"}},
+			Credentials:    []readback.Credential{{EnvVar: "MOONSHOT_API_KEY", Value: "sk-other"}},
+			AllCredentials: []readback.Credential{{EnvVar: "MOONSHOT_API_KEY", Value: "sk-survives"}},
 		},
 	)
 
@@ -385,7 +386,7 @@ func TestSanitizeConfigGuardIsOffByDefault(t *testing.T) {
 func TestSanitizeConfigRefusesACredentialNotAllowed(t *testing.T) {
 	_, ok := SanitizeConfig([]byte("model:\n  api_key: sk-x\n"), SanitizeParams{
 		Path:           ".hermes/config.yaml",
-		Credentials:    []Credential{{EnvVar: "MOONSHOT_API_KEY", Value: "sk-x", Hosts: []string{"h"}}},
+		Credentials:    []readback.Credential{{EnvVar: "MOONSHOT_API_KEY", Value: "sk-x", Hosts: []string{"h"}}},
 		AllowedEnvVars: map[string]bool{},
 	})
 
@@ -452,7 +453,7 @@ func TestRetainsCredentialValueUndecodableIsARetention(t *testing.T) {
 	require.True(t, retainsCredentialValue(
 		"opencode.jsonc",
 		"not json",
-		[]Credential{{Value: "sk-x"}},
+		[]readback.Credential{{Value: "sk-x"}},
 	))
 }
 
@@ -461,7 +462,7 @@ func TestRetainsCredentialValueUndecodableIsARetention(t *testing.T) {
 func TestDecodedHoldsCredentialValueWalksArrays(t *testing.T) {
 	require.True(t, decodedHoldsCredentialValue(
 		[]any{"other", "sk-x"},
-		[]Credential{{Value: "sk-x"}},
+		[]readback.Credential{{Value: "sk-x"}},
 	))
 }
 
@@ -470,7 +471,7 @@ func TestDecodedHoldsCredentialValueWalksArrays(t *testing.T) {
 func TestAnyMapHoldsCredentialValueWalksNonStringKeyChildren(t *testing.T) {
 	require.True(t, anyMapHoldsCredentialValue(
 		map[any]any{1: "sk-x"},
-		[]Credential{{Value: "sk-x"}},
+		[]readback.Credential{{Value: "sk-x"}},
 	))
 }
 
@@ -480,7 +481,11 @@ func TestAnyMapHoldsCredentialValueWalksNonStringKeyChildren(t *testing.T) {
 func TestRewriteNativeAssignmentsLeavesAnUnkeyedOccurrence(t *testing.T) {
 	const content = "+ sk-x\n"
 
-	got := rewriteNativeAssignments(content, Credential{EnvVar: "MOONSHOT_API_KEY", Value: "sk-x"}, "api_key_env")
+	got := rewriteNativeAssignments(
+		content,
+		readback.Credential{EnvVar: "MOONSHOT_API_KEY", Value: "sk-x"},
+		"api_key_env",
+	)
 
 	require.Equal(t, content, got)
 }
@@ -493,7 +498,11 @@ func TestRewriteNativeAssignmentsLeavesAnUnkeyedOccurrence(t *testing.T) {
 func TestRewriteNativeAssignmentsRewritesPastAValueAtTheStart(t *testing.T) {
 	const content = "sk-x\napi_key = \"sk-x\"\n"
 
-	got := rewriteNativeAssignments(content, Credential{EnvVar: "MOONSHOT_API_KEY", Value: "sk-x"}, "api_key_env")
+	got := rewriteNativeAssignments(
+		content,
+		readback.Credential{EnvVar: "MOONSHOT_API_KEY", Value: "sk-x"},
+		"api_key_env",
+	)
 
 	require.Equal(t, "sk-x\napi_key_env = \"MOONSHOT_API_KEY\"\n", got)
 }
@@ -504,7 +513,7 @@ func TestRewriteNativeAssignmentsRewritesPastAValueAtTheStart(t *testing.T) {
 func TestRewriteNativeAssignmentsKeepsAnEnvTableKey(t *testing.T) {
 	const content = "KIMI_API_KEY = \"sk-x\"\n"
 
-	got := rewriteNativeAssignments(content, Credential{EnvVar: "KIMI_API_KEY", Value: "sk-x"}, "api_key_env")
+	got := rewriteNativeAssignments(content, readback.Credential{EnvVar: "KIMI_API_KEY", Value: "sk-x"}, "api_key_env")
 
 	require.Contains(t, got, "${KIMI_API_KEY}")
 	require.NotContains(t, got, "sk-x")
@@ -526,7 +535,7 @@ func TestHoldsUndeclaredSecretValueUnknownFormatIgnoresSecretShapedContent(t *te
 func TestSubstituteCredentialValuesRewritesTheNativeAssignment(t *testing.T) {
 	got, ok := substituteCredentialValues(
 		"model.api_key = \"sk-inline\"\n",
-		[]Credential{{EnvVar: "MOONSHOT_API_KEY", Value: "sk-inline"}},
+		[]readback.Credential{{EnvVar: "MOONSHOT_API_KEY", Value: "sk-inline"}},
 		"api_key_env",
 		nil,
 	)
@@ -541,7 +550,7 @@ func TestSubstituteCredentialValuesRewritesTheNativeAssignment(t *testing.T) {
 func TestSubstituteCredentialValuesKeepsAnEnvTableKey(t *testing.T) {
 	got, ok := substituteCredentialValues(
 		"KIMI_API_KEY = \"sk-x\"\n",
-		[]Credential{{EnvVar: "KIMI_API_KEY", Value: "sk-x"}},
+		[]readback.Credential{{EnvVar: "KIMI_API_KEY", Value: "sk-x"}},
 		"api_key_env",
 		nil,
 	)
@@ -554,7 +563,7 @@ func TestSubstituteCredentialValuesKeepsAnEnvTableKey(t *testing.T) {
 // when one value is a prefix of another, the longer must be substituted first,
 // or the shorter leaves a placeholder plus a stray suffix.
 func TestSubstituteCredentialValuesReplacesTheLongestValueFirst(t *testing.T) {
-	credentials := []Credential{
+	credentials := []readback.Credential{
 		{EnvVar: "SHORT_KEY", Value: "sk-abc"},
 		{EnvVar: "LONG_KEY", Value: "sk-abcdef"},
 	}
@@ -571,7 +580,7 @@ func TestSubstituteCredentialValuesReplacesTheLongestValueFirst(t *testing.T) {
 func TestSubstituteCredentialValuesRejectsAnEmptyEnvVar(t *testing.T) {
 	_, ok := substituteCredentialValues(
 		"api_key = \"sk-x\"\n",
-		[]Credential{{Value: "sk-x"}},
+		[]readback.Credential{{Value: "sk-x"}},
 		"",
 		nil,
 	)
@@ -586,7 +595,7 @@ func TestRetainsCredentialValueFindsALiteralInAComment(t *testing.T) {
 	require.True(t, retainsCredentialValue(
 		".hermes/config.yaml",
 		"# sk-x\nmodel: y\n",
-		[]Credential{{Value: "sk-x"}},
+		[]readback.Credential{{Value: "sk-x"}},
 	))
 }
 
@@ -597,7 +606,7 @@ func TestRetainsCredentialValueFindsAnEscapedDecodedValue(t *testing.T) {
 	require.True(t, retainsCredentialValue(
 		"opencode.jsonc",
 		`{"note":"sk-\"x"}`,
-		[]Credential{{Value: `sk-"x`}},
+		[]readback.Credential{{Value: `sk-"x`}},
 	))
 }
 
@@ -606,14 +615,14 @@ func TestRetainsCredentialValueFindsAnEscapedDecodedValue(t *testing.T) {
 func TestDecodedHoldsCredentialValueWalksNestedChildren(t *testing.T) {
 	require.True(t, decodedHoldsCredentialValue(
 		map[string]any{"outer": map[string]any{"inner": "sk-x"}},
-		[]Credential{{Value: "sk-x"}},
+		[]readback.Credential{{Value: "sk-x"}},
 	))
 }
 
 // TestContainsCredentialValueIgnoresAnEmptyValue pins the guard against the
 // empty string: an empty value would otherwise match every text.
 func TestContainsCredentialValueIgnoresAnEmptyValue(t *testing.T) {
-	require.False(t, containsCredentialValue("anything", []Credential{{Value: ""}}))
+	require.False(t, containsCredentialValue("anything", []readback.Credential{{Value: ""}}))
 }
 
 // TestSanitizeConfigRefusesUnmarkedSecretShapes pins the host-seed guard against
@@ -1195,7 +1204,7 @@ func TestSanitizeConfigRefusesACommentCredentialSpelling(t *testing.T) {
 // even when the last member would substitute cleanly. The escaped spelling
 // decodes to the same member name, so it is refused too.
 func TestSanitizeConfigRefusesADuplicateApiKey(t *testing.T) {
-	credentials := []Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-live-x"}}
+	credentials := []readback.Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-live-x"}}
 
 	for name, content := range map[string]string{
 		"raw duplicate":     `{"apiKey":"sk-live-x","apiKey":"${OPENAI_API_KEY}"}`,
@@ -1219,7 +1228,7 @@ func TestSanitizeConfigRefusesADuplicateApiKey(t *testing.T) {
 func TestSanitizeConfigRefusesADuplicateYAMLKey(t *testing.T) {
 	_, ok := SanitizeConfig([]byte("apiKey: sk-live-x\napiKey: ${OPENAI_API_KEY}\n"), SanitizeParams{
 		Path:                       "config.yaml",
-		Credentials:                []Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-live-x"}},
+		Credentials:                []readback.Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-live-x"}},
 		RefuseUndeclaredSecretKeys: true,
 	})
 
@@ -1254,7 +1263,7 @@ func TestSanitizeConfigAcceptsUnambiguousDocuments(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			sanitized, ok := SanitizeConfig([]byte(test.content), SanitizeParams{
 				Path:                       test.path,
-				Credentials:                []Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-live-x"}},
+				Credentials:                []readback.Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-live-x"}},
 				RefuseUndeclaredSecretKeys: true,
 			})
 
@@ -1304,7 +1313,7 @@ func TestSanitizeConfigReplacesTheClassifiedNodeInPlace(t *testing.T) {
 
 	sanitized, ok := SanitizeConfig([]byte(content), SanitizeParams{
 		Path: "opencode.jsonc",
-		Credentials: []Credential{{
+		Credentials: []readback.Credential{{
 			EnvVar: "X_API_KEY",
 			Value:  "sk-live-x",
 			Path:   []string{"provider", "x", "options", "apiKey"},
@@ -1324,7 +1333,7 @@ func TestSanitizeConfigReplacesTheClassifiedNodeInPlace(t *testing.T) {
 func TestSanitizeConfigCoalescesAnIdenticalCredentialPath(t *testing.T) {
 	const content = `{"provider":{"openai":{"options":{"provider":"openai","apiKey":"sk-x","baseURL":"https://api.openai.com"}}}}`
 
-	credentials := InlineCredentialsIn("opencode.jsonc", []byte(content))
+	credentials := readback.InlineCredentialsIn("opencode.jsonc", []byte(content))
 	require.Len(t, credentials, 2, "the options object is classified as a second entry")
 
 	sanitized, ok := SanitizeConfig([]byte(content), SanitizeParams{
@@ -1344,7 +1353,7 @@ func TestSanitizeConfigRefusesConflictingCredentialPaths(t *testing.T) {
 	const path = "opencode.jsonc"
 	sanitized, ok := SanitizeConfig([]byte(`{"provider":{"x":{"options":{"apiKey":"sk-x"}}}}`), SanitizeParams{
 		Path: path,
-		Credentials: []Credential{
+		Credentials: []readback.Credential{
 			{EnvVar: "X_API_KEY", Value: "sk-x", Path: []string{"provider", "x", "options", "apiKey"}},
 			{EnvVar: "Y_API_KEY", Value: "sk-x", Path: []string{"provider", "x", "options", "apiKey"}},
 		},
@@ -1362,7 +1371,7 @@ func TestSanitizeConfigPreservesYAMLNumericTags(t *testing.T) {
 
 	sanitized, ok := SanitizeConfig([]byte(content), SanitizeParams{
 		Path:        "config.yaml",
-		Credentials: []Credential{{EnvVar: "API_KEY", Value: "sk-x", Path: []string{"apiKey"}}},
+		Credentials: []readback.Credential{{EnvVar: "API_KEY", Value: "sk-x", Path: []string{"apiKey"}}},
 	})
 	require.True(t, ok)
 	require.NotContains(t, sanitized, "sk-x")
@@ -1381,12 +1390,12 @@ func TestSanitizeConfigReplacesOnlyTheClassifiedNode(t *testing.T) {
 
 	_, ok := SanitizeConfig([]byte(content), SanitizeParams{
 		Path: "opencode.jsonc",
-		Credentials: []Credential{{
+		Credentials: []readback.Credential{{
 			EnvVar: "X_API_KEY",
 			Value:  "sk-live-x",
 			Path:   []string{"provider", "x", "options", "apiKey"},
 		}},
-		AllCredentials: []Credential{{EnvVar: "X_API_KEY", Value: "sk-live-x"}},
+		AllCredentials: []readback.Credential{{EnvVar: "X_API_KEY", Value: "sk-live-x"}},
 	})
 
 	require.False(t, ok)
@@ -1399,7 +1408,7 @@ func TestSanitizeConfigKeepsMemberOrderAfterReplacement(t *testing.T) {
 
 	sanitized, ok := SanitizeConfig([]byte(content), SanitizeParams{
 		Path: "opencode.jsonc",
-		Credentials: []Credential{{
+		Credentials: []readback.Credential{{
 			EnvVar: "X_API_KEY",
 			Value:  "sk-live-x",
 			Path:   []string{"provider", "x", "options", "apiKey"},
@@ -1421,7 +1430,7 @@ func TestSanitizeConfigKeepsMemberOrderAfterReplacement(t *testing.T) {
 func TestSanitizeConfigFallsBackToTextWithoutAPath(t *testing.T) {
 	sanitized, ok := SanitizeConfig([]byte(`{"apiKey":"sk-live-x"}`), SanitizeParams{
 		Path:        "opencode.jsonc",
-		Credentials: []Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-live-x"}},
+		Credentials: []readback.Credential{{EnvVar: "OPENAI_API_KEY", Value: "sk-live-x"}},
 	})
 
 	require.True(t, ok)
@@ -1435,7 +1444,7 @@ func TestSanitizeConfigFallsBackToTextWithoutAPath(t *testing.T) {
 func TestSanitizeConfigFallsBackToNativeIndirection(t *testing.T) {
 	sanitized, ok := SanitizeConfig([]byte(`{"apiKey":"sk-live-x"}`), SanitizeParams{
 		Path: "opencode.jsonc",
-		Credentials: []Credential{{
+		Credentials: []readback.Credential{{
 			EnvVar: "X_API_KEY",
 			Value:  "sk-live-x",
 			Path:   []string{"apiKey"},
@@ -1453,8 +1462,8 @@ func TestSanitizeConfigFallsBackToNativeIndirection(t *testing.T) {
 // the text fallback: no credentials, native indirection, an unknown or
 // non-JSON/YAML format, and a credential with no decoded path.
 func TestCanReplaceCredentialPaths(t *testing.T) {
-	withPath := Credential{EnvVar: "X_API_KEY", Value: "sk-x", Path: []string{"apiKey"}}
-	withoutPath := Credential{EnvVar: "X_API_KEY", Value: "sk-x"}
+	withPath := readback.Credential{EnvVar: "X_API_KEY", Value: "sk-x", Path: []string{"apiKey"}}
+	withoutPath := readback.Credential{EnvVar: "X_API_KEY", Value: "sk-x"}
 
 	for _, test := range []struct {
 		name   string
@@ -1462,12 +1471,12 @@ func TestCanReplaceCredentialPaths(t *testing.T) {
 		want   bool
 	}{
 		{"no credentials", SanitizeParams{Path: "opencode.jsonc"}, false},
-		{"native indirection", SanitizeParams{Path: "opencode.jsonc", Credentials: []Credential{withPath}, IndirectionKey: "apiKeyEnv"}, false},
-		{"unknown format", SanitizeParams{Path: "notes.txt", Credentials: []Credential{withPath}}, false},
-		{"toml", SanitizeParams{Path: "config.toml", Credentials: []Credential{withPath}}, false},
-		{"empty path", SanitizeParams{Path: "opencode.jsonc", Credentials: []Credential{withoutPath}}, false},
-		{"json", SanitizeParams{Path: "opencode.jsonc", Credentials: []Credential{withPath}}, true},
-		{"yaml", SanitizeParams{Path: "config.yaml", Credentials: []Credential{withPath}}, true},
+		{"native indirection", SanitizeParams{Path: "opencode.jsonc", Credentials: []readback.Credential{withPath}, IndirectionKey: "apiKeyEnv"}, false},
+		{"unknown format", SanitizeParams{Path: "notes.txt", Credentials: []readback.Credential{withPath}}, false},
+		{"toml", SanitizeParams{Path: "config.toml", Credentials: []readback.Credential{withPath}}, false},
+		{"empty path", SanitizeParams{Path: "opencode.jsonc", Credentials: []readback.Credential{withoutPath}}, false},
+		{"json", SanitizeParams{Path: "opencode.jsonc", Credentials: []readback.Credential{withPath}}, true},
+		{"yaml", SanitizeParams{Path: "config.yaml", Credentials: []readback.Credential{withPath}}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			require.Equal(t, test.want, canReplaceCredentialPaths(test.params))
@@ -1479,28 +1488,28 @@ func TestCanReplaceCredentialPaths(t *testing.T) {
 // branches before the parse: an unparseable document, a missing path, a
 // credential with no env-var name, and a name the caller does not allow.
 func TestSanitizeConfigPathReplacementRefusesUnusableCredentials(t *testing.T) {
-	credential := Credential{EnvVar: "X_API_KEY", Value: "sk-x", Path: []string{"apiKey"}}
+	credential := readback.Credential{EnvVar: "X_API_KEY", Value: "sk-x", Path: []string{"apiKey"}}
 	for name, test := range map[string]struct {
 		content string
 		params  SanitizeParams
 	}{
 		"unparseable document": {
 			content: `{"apiKey":`,
-			params:  SanitizeParams{Path: "opencode.jsonc", Credentials: []Credential{credential}},
+			params:  SanitizeParams{Path: "opencode.jsonc", Credentials: []readback.Credential{credential}},
 		},
 		"missing path": {
 			content: `{"apiKey":"sk-x"}`,
-			params: SanitizeParams{Path: "opencode.jsonc", Credentials: []Credential{{
+			params: SanitizeParams{Path: "opencode.jsonc", Credentials: []readback.Credential{{
 				EnvVar: "X_API_KEY", Value: "sk-x", Path: []string{"nested", "apiKey"},
 			}}},
 		},
 		"mismatched value": {
 			content: `{"apiKey":"other"}`,
-			params:  SanitizeParams{Path: "opencode.jsonc", Credentials: []Credential{credential}},
+			params:  SanitizeParams{Path: "opencode.jsonc", Credentials: []readback.Credential{credential}},
 		},
 		"no env var": {
 			content: `{"apiKey":"sk-x"}`,
-			params: SanitizeParams{Path: "opencode.jsonc", Credentials: []Credential{{
+			params: SanitizeParams{Path: "opencode.jsonc", Credentials: []readback.Credential{{
 				Value: "sk-x", Path: []string{"apiKey"},
 			}}},
 		},
@@ -1508,7 +1517,7 @@ func TestSanitizeConfigPathReplacementRefusesUnusableCredentials(t *testing.T) {
 			content: `{"apiKey":"sk-x"}`,
 			params: SanitizeParams{
 				Path:           "opencode.jsonc",
-				Credentials:    []Credential{credential},
+				Credentials:    []readback.Credential{credential},
 				AllowedEnvVars: map[string]bool{"OTHER_API_KEY": true},
 			},
 		},
@@ -1533,13 +1542,13 @@ func TestYAMLStreamIsEmptyReportsContent(t *testing.T) {
 // refuses the file.
 func TestSanitizeConfigReplacesACredentialInsideAnArray(t *testing.T) {
 	const content = `{"list":[{"apiKey":"sk-x"}]}`
-	credential := func(index string) Credential {
-		return Credential{EnvVar: "X_API_KEY", Value: "sk-x", Path: []string{"list", index, "apiKey"}}
+	credential := func(index string) readback.Credential {
+		return readback.Credential{EnvVar: "X_API_KEY", Value: "sk-x", Path: []string{"list", index, "apiKey"}}
 	}
 
 	sanitized, ok := SanitizeConfig([]byte(content), SanitizeParams{
 		Path:        "opencode.jsonc",
-		Credentials: []Credential{credential("0")},
+		Credentials: []readback.Credential{credential("0")},
 	})
 	require.True(t, ok)
 	require.Equal(t, 1, strings.Count(sanitized, "${X_API_KEY}"))
@@ -1547,7 +1556,7 @@ func TestSanitizeConfigReplacesACredentialInsideAnArray(t *testing.T) {
 	for _, index := range []string{"x", "5", "-1"} {
 		refused, ok := SanitizeConfig([]byte(content), SanitizeParams{
 			Path:        "opencode.jsonc",
-			Credentials: []Credential{credential(index)},
+			Credentials: []readback.Credential{credential(index)},
 		})
 		require.False(t, ok, "index %q", index)
 		require.Empty(t, refused)
@@ -1559,7 +1568,7 @@ func TestSanitizeConfigReplacesACredentialInsideAnArray(t *testing.T) {
 func TestSanitizeConfigRefusesAPathBelowAScalar(t *testing.T) {
 	_, ok := SanitizeConfig([]byte(`{"apiKey":"sk-x"}`), SanitizeParams{
 		Path: "opencode.jsonc",
-		Credentials: []Credential{{
+		Credentials: []readback.Credential{{
 			EnvVar: "X_API_KEY", Value: "sk-x", Path: []string{"apiKey", "child"},
 		}},
 	})

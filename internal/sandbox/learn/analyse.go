@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -49,7 +50,7 @@ type Analysis struct {
 	ReadBack readback.ReadBack
 	// ManagedBaseline is the strict write-back's baseline for Key, read with
 	// ReadBack; Analyse fills it, and the write-back refuses without it.
-	ManagedBaseline readback.EffectFingerprint
+	ManagedBaseline transfer.EffectFingerprint
 	// StrictTransfer selects the strict write-back of the agent's config,
 	// compared against the managed baseline recorded for Key.
 	StrictTransfer bool
@@ -97,7 +98,7 @@ func (a Analysis) Findings(logger termio.Logger) ([]analyser.Finding, error) {
 // replayed session keeps it for a retry. The returned analysis carries the
 // read-back and the baseline.
 func (a Analysis) derivedFindings(ctx context.Context, logger termio.Logger) (Analysis, []analyser.Finding, error) {
-	_, hasPolicy := readback.WriteBackPolicyFor(a.Agent)
+	_, hasPolicy := transfer.WriteBackPolicyFor(a.Agent)
 	strict := a.StrictTransfer && hasPolicy
 	if strict {
 		release, err := acquireManagedBaselineLock(ctx, a.Key)

@@ -1,4 +1,4 @@
-package readback
+package transfer
 
 import (
 	"encoding/json"
@@ -9,11 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 func parsedEffect(t *testing.T, content string) *configdecode.TransferDocument {
 	t.Helper()
-	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), MaxHashedBytes)
+	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), readback.MaxHashedBytes)
 	require.NoError(t, err)
 	return document
 }

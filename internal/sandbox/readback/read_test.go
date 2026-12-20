@@ -955,9 +955,9 @@ func TestReadLoginCredentialHasNoEnvVar(t *testing.T) {
 // when its entry names none: the provider id uppercased, non-alphanumerics
 // folded to '_', with an _API_KEY suffix.
 func TestDerivedEnvVarName(t *testing.T) {
-	require.Equal(t, "MOONSHOT_API_KEY", derivedEnvVarName("moonshot"))
-	require.Equal(t, "KIMI_API_KEY", derivedEnvVarName("kimi"))
-	require.Equal(t, "OH_MY_PI_API_KEY", derivedEnvVarName("oh-my-pi"))
+	require.Equal(t, "MOONSHOT_API_KEY", DerivedEnvVarName("moonshot"))
+	require.Equal(t, "KIMI_API_KEY", DerivedEnvVarName("kimi"))
+	require.Equal(t, "OH_MY_PI_API_KEY", DerivedEnvVarName("oh-my-pi"))
 }
 
 // TestReadClassifiesInlineConfigSecret: a credential key inline in a provider

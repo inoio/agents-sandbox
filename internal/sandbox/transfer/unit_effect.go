@@ -1,4 +1,4 @@
-package readback
+package transfer
 
 import (
 	"errors"
@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 // UnitFile is one member of a harness's config unit as read from a home: its
@@ -37,7 +38,7 @@ func UnitEffect(policy TransferPolicy, files []UnitFile) (*configdecode.Transfer
 		if !known {
 			return nil, &UnitRefusal{File: file.Path, Refusal: FileRefusal(ReasonUnsupportedFile)}
 		}
-		document, err := configdecode.ParseTransfer(format, file.Content, MaxHashedBytes)
+		document, err := configdecode.ParseTransfer(format, file.Content, readback.MaxHashedBytes)
 		if err != nil {
 			return nil, &UnitRefusal{File: file.Path, Refusal: parseRefusal(err)}
 		}
@@ -128,14 +129,14 @@ func holdsComparedPath(policy TransferPolicy, node *configdecode.TransferValue, 
 func ReadUnit(home string, policy WriteBackPolicy) ([]UnitFile, *UnitRefusal) {
 	var files []UnitFile
 	for _, rel := range policy.UnitFiles() {
-		info, err := lstatInHome(home, rel)
+		info, err := readback.LstatInHome(home, rel)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil || !info.Mode().IsRegular() {
 			return nil, &UnitRefusal{File: rel, Refusal: FileRefusal(ReasonUnsupportedFile)}
 		}
-		content, ok := ReadHomeFile(home, rel, MaxHashedBytes)
+		content, ok := readback.ReadHomeFile(home, rel, readback.MaxHashedBytes)
 		if !ok {
 			return nil, &UnitRefusal{File: rel, Refusal: FileRefusal(ReasonLimitExceeded)}
 		}

@@ -18,6 +18,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
 // strictManagedConfigFindings is the strict write-back: the session's config
@@ -28,20 +29,20 @@ import (
 // secret is reported, by file and location and never by value, and yields no
 // finding. A per-slug managed config it cannot read is an error, which a
 // replayed session keeps for a retry.
-func strictManagedConfigFindings(f ManagedConfigFacts, policy readback.WriteBackPolicy) ([]Finding, error) {
+func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBackPolicy) ([]Finding, error) {
 	if f.Baseline == nil {
 		if f.unitChanged(policy) {
-			f.warnf("%s", readback.RenderBaseline(f.Agent, readback.ReasonBaselineMissing))
+			f.warnf("%s", transfer.RenderBaseline(f.Agent, transfer.ReasonBaselineMissing))
 		}
 		return nil, nil
 	}
-	files, refusal := readback.ReadUnit(f.Home, policy)
+	files, refusal := transfer.ReadUnit(f.Home, policy)
 	if refusal != nil {
-		f.warnUnitRefusals([]readback.UnitRefusal{*refusal})
+		f.warnUnitRefusals([]transfer.UnitRefusal{*refusal})
 		return nil, nil
 	}
 	declared := envsecret.DeclaredForTransfer(f.Paths, f.Slug)
-	result := readback.WriteBack(readback.WriteBackRequest{
+	result := transfer.WriteBack(transfer.WriteBackRequest{
 		Policy: policy, Baseline: f.Baseline, Files: files,
 		UserPatterns: learnpatterns.Load(f.Paths, f.Slug, f.Agent).Patterns, DeclaredEnvVars: declared.Hosts,
 		LiteralPlaceholders: declared.LiteralPlaceholders,
@@ -125,7 +126,7 @@ func effectAt(effect *configdecode.TransferDocument, changes [][]string) []*conf
 func referencedNames(written []*configdecode.TransferValue) []string {
 	var names []string
 	for _, value := range written {
-		names = append(names, readback.ReferenceNames(value)...)
+		names = append(names, transfer.ReferenceNames(value)...)
 	}
 	return names
 }
@@ -134,13 +135,13 @@ func referencedNames(written []*configdecode.TransferValue) []string {
 // session; only then is a missing baseline worth reporting. The comparison
 // itself runs on every session, so an edit an earlier session left in the
 // home is still proposed.
-func (f ManagedConfigFacts) unitChanged(policy readback.WriteBackPolicy) bool {
+func (f ManagedConfigFacts) unitChanged(policy transfer.WriteBackPolicy) bool {
 	return slices.ContainsFunc(policy.UnitFiles(), f.changed)
 }
 
 // warnUnitRefusals reports each refused member once, by its highest refusal.
-func (f ManagedConfigFacts) warnUnitRefusals(refusals []readback.UnitRefusal) {
-	byFile := map[string][]readback.TransferRefusal{}
+func (f ManagedConfigFacts) warnUnitRefusals(refusals []transfer.UnitRefusal) {
+	byFile := map[string][]transfer.TransferRefusal{}
 	var files []string
 	for _, refusal := range refusals {
 		if _, seen := byFile[refusal.File]; !seen {
@@ -149,7 +150,7 @@ func (f ManagedConfigFacts) warnUnitRefusals(refusals []readback.UnitRefusal) {
 		byFile[refusal.File] = append(byFile[refusal.File], refusal.Refusal)
 	}
 	for _, file := range files {
-		f.warnf("%s", readback.Render(file, f.Agent, readback.TransferWriteBack, byFile[file]))
+		f.warnf("%s", transfer.Render(file, f.Agent, transfer.TransferWriteBack, byFile[file]))
 	}
 }
 
@@ -167,7 +168,7 @@ func writtenItems[T any](items []T, pathOf func(T) []string, changes [][]string)
 
 func credentialPath(credential readback.Credential) []string { return credential.Path }
 
-func referencePath(reference readback.CredentialReference) []string { return reference.Path }
+func referencePath(reference transfer.CredentialReference) []string { return reference.Path }
 
 // pathWritten reports whether a change holds keyPath.
 func pathWritten(keyPath []string, changes [][]string) bool {
@@ -236,7 +237,7 @@ type memberDocument struct {
 
 // otherMembers parses the unit's copied members other than the managed file.
 // The write-back's own walk parsed each of them, so none fails here.
-func otherMembers(policy readback.WriteBackPolicy, files []readback.UnitFile) []memberDocument {
+func otherMembers(policy transfer.WriteBackPolicy, files []transfer.UnitFile) []memberDocument {
 	var members []memberDocument
 	for _, file := range files {
 		if file.Path == policy.ManagedFile() || !policy.FileSupported(file.Path) {
@@ -557,11 +558,11 @@ func jsonObjectWithinCap(content []byte) (*configdecode.TransferDocument, bool) 
 
 // describeConsents names each provider or key a write-back adds, with the host
 // it reaches.
-func describeConsents(consents []readback.Consent) string {
+func describeConsents(consents []transfer.Consent) string {
 	described := make([]string, 0, len(consents))
 	for _, consent := range consents {
 		what := "the provider " + consent.Provider
-		if consent.Kind == readback.ConsentAPIKey {
+		if consent.Kind == transfer.ConsentAPIKey {
 			what = "an API key for " + consent.Provider
 			if consent.EnvVar != "" {
 				what += " (secret " + consent.EnvVar + ")"

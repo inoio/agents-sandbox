@@ -16,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
@@ -36,13 +37,13 @@ func strictFacts(t *testing.T, baseline, candidate string) (ManagedConfigFacts, 
 	}, ui
 }
 
-func strictBaseline(t *testing.T, content string) readback.EffectFingerprint {
+func strictBaseline(t *testing.T, content string) transfer.EffectFingerprint {
 	t.Helper()
-	policy, ok := readback.WriteBackPolicyFor("opencode2")
+	policy, ok := transfer.WriteBackPolicyFor("opencode2")
 	require.True(t, ok)
 	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), readback.MaxHashedBytes)
 	require.NoError(t, err)
-	fingerprint, err := readback.FingerprintEffect(policy, document)
+	fingerprint, err := transfer.FingerprintEffect(policy, document)
 	require.NoError(t, err)
 	return fingerprint
 }
@@ -115,7 +116,7 @@ func TestStrictWriteBackRefusesWithoutABaseline(t *testing.T) {
 	facts.Baseline = nil
 
 	require.Empty(t, managedConfigFindings(t, facts))
-	require.Equal(t, []string{readback.RenderBaseline("opencode2", readback.ReasonBaselineMissing)}, ui.WarnCalls)
+	require.Equal(t, []string{transfer.RenderBaseline("opencode2", transfer.ReasonBaselineMissing)}, ui.WarnCalls)
 }
 
 func TestStrictWriteBackRefusesAChangedFixedSettingByLocation(t *testing.T) {
@@ -364,10 +365,10 @@ func TestStrictWriteBackRequiresTheSecretAWrittenReferenceNames(t *testing.T) {
 	require.Len(t, findings, 1)
 	managed := findings[0].Writes[0].ManagedConfig()
 	require.Equal(t, []string{"ANTHROPIC_API_KEY"}, managed.RequiresEnvVars)
-	require.Equal(t, []readback.CredentialReference{{
+	require.Equal(t, []transfer.CredentialReference{{
 		Path: []string{"provider", "anthropic", "options", "apiKey"}, Provider: "anthropic",
 		EnvVar: "ANTHROPIC_API_KEY", Hosts: []string{"api.anthropic.com"}, Host: "api.anthropic.com",
-		Form: readback.ReferenceEnv,
+		Form: transfer.ReferenceEnv,
 	}}, managed.References)
 }
 
@@ -772,10 +773,10 @@ func TestRequiredSecretsNamesEachProposedSecretOnce(t *testing.T) {
 func TestDescribeConsentsNamesEachConsent(t *testing.T) {
 	require.Equal(t,
 		"the provider custom, an API key for anthropic (secret ANTHROPIC_API_KEY) reaching api.anthropic.com",
-		describeConsents([]readback.Consent{
-			{Kind: readback.ConsentProvider, Provider: "custom"},
+		describeConsents([]transfer.Consent{
+			{Kind: transfer.ConsentProvider, Provider: "custom"},
 			{
-				Kind:     readback.ConsentAPIKey,
+				Kind:     transfer.ConsentAPIKey,
 				Provider: "anthropic",
 				Host:     "api.anthropic.com",
 				EnvVar:   "ANTHROPIC_API_KEY",

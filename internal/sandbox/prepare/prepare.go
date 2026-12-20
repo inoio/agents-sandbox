@@ -28,10 +28,10 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
-	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -887,7 +887,7 @@ func setupSandboxStage(
 func guardWriteBackBaseline(
 	k state.Key, configFiles *reprovision.ConfigFiles, provision func(), ui termio.Logger,
 ) uint64 {
-	policy, hasPolicy := readback.WriteBackPolicyFor(k.Agent)
+	policy, hasPolicy := transfer.WriteBackPolicyFor(k.Agent)
 	if !hasPolicy {
 		provision()
 		return 0

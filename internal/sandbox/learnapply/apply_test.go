@@ -27,6 +27,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -4529,12 +4530,12 @@ func TestLockApplyDestinationSaysWhyItWaits(t *testing.T) {
 
 // referencingFinding is a managed config referencing ANTHROPIC_API_KEY by the
 // given form, as the strict write-back checked it against api.anthropic.com.
-func referencingFinding(form readback.ReferenceForm) analyser.Finding {
+func referencingFinding(form transfer.ReferenceForm) analyser.Finding {
 	finding := managedConfigFinding("opencode.jsonc",
 		`{"provider":{"anthropic":{"options":{"apiKey":"{env:ANTHROPIC_API_KEY}"}}}}`)
 	managed := finding.Writes[0].ManagedConfig()
 	managed.RequiresEnvVars = []string{"ANTHROPIC_API_KEY"}
-	managed.References = []readback.CredentialReference{{
+	managed.References = []transfer.CredentialReference{{
 		Path: []string{"provider", "anthropic", "options", "apiKey"}, Provider: "anthropic",
 		EnvVar: "ANTHROPIC_API_KEY", Hosts: []string{"api.anthropic.com"}, Host: "api.anthropic.com", Form: form,
 	}}
@@ -4543,28 +4544,28 @@ func referencingFinding(form readback.ReferenceForm) analyser.Finding {
 
 func TestApplyRechecksTheBindingOfAReferencedSecret(t *testing.T) {
 	for name, test := range map[string]struct {
-		form    readback.ReferenceForm
+		form    transfer.ReferenceForm
 		spec    envsecret.SecretSpec
 		applied bool
 	}{
 		"a declaration still covering the host": {
-			readback.ReferenceEnv, envsecret.SecretSpec{Value: "v", Hosts: []string{"api.anthropic.com"}}, true,
+			transfer.ReferenceEnv, envsecret.SecretSpec{Value: "v", Hosts: []string{"api.anthropic.com"}}, true,
 		},
 		"a declaration moved to another host": {
-			readback.ReferenceEnv, envsecret.SecretSpec{Value: "v", Hosts: []string{"other.example"}}, false,
+			transfer.ReferenceEnv, envsecret.SecretSpec{Value: "v", Hosts: []string{"other.example"}}, false,
 		},
 		"a declaration allowing any host": {
-			readback.ReferenceEnv,
+			transfer.ReferenceEnv,
 			envsecret.SecretSpec{Value: "v", Hosts: []string{"api.anthropic.com"}, AllowAnyHostDangerous: true},
 			false,
 		},
 		"a declaration limited to header fields": {
-			readback.ReferenceEnv,
+			transfer.ReferenceEnv,
 			envsecret.SecretSpec{Value: "v", Hosts: []string{"api.anthropic.com"}, HeaderFields: []string{"x-api-key"}},
 			false,
 		},
 		"a dollar reference whose placeholder is no longer literal": {
-			readback.ReferenceDollar,
+			transfer.ReferenceDollar,
 			envsecret.SecretSpec{Value: "v", Hosts: []string{"api.anthropic.com"}, Placeholder: "$MSB_custom"},
 			false,
 		},
@@ -4603,7 +4604,7 @@ func TestApplyRefusesAReferenceWhoseDeclarationChangedDuringThePrompt(t *testing
 		return applyFindingKey, nil
 	}
 
-	results := Apply([]analyser.Finding{referencingFinding(readback.ReferenceEnv)},
+	results := Apply([]analyser.Finding{referencingFinding(transfer.ReferenceEnv)},
 		ApplyOptions{Paths: cp, Slug: testSlug, Agent: testManagedConfigAgent, UI: ui, Mode: options.ModeRun})
 
 	require.Equal(t, OutcomeSkipped, results[0].Outcome, "%+v", results[0])
@@ -4630,8 +4631,8 @@ func TestApplyChecksAProposedReferenceAgainstTheProposal(t *testing.T) {
 	finding := managedConfigFinding("opencode.jsonc", `{"a":"{env:OPENAI_API_KEY}"}`)
 	managed := finding.Writes[0].ManagedConfig()
 	managed.RequiresEnvVars = []string{"OPENAI_API_KEY"}
-	managed.References = []readback.CredentialReference{
-		{EnvVar: "OPENAI_API_KEY", Host: "other.example", Form: readback.ReferenceEnv},
+	managed.References = []transfer.CredentialReference{
+		{EnvVar: "OPENAI_API_KEY", Host: "other.example", Form: transfer.ReferenceEnv},
 	}
 
 	results := Apply(
@@ -4664,9 +4665,9 @@ func TestApplyChecksEveryReferenceAfterAProposedOne(t *testing.T) {
 	finding := managedConfigFinding("opencode.jsonc", `{"a":"{env:OPENAI_API_KEY}","b":"{env:ANTHROPIC_API_KEY}"}`)
 	managed := finding.Writes[0].ManagedConfig()
 	managed.RequiresEnvVars = []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY"}
-	managed.References = []readback.CredentialReference{
-		{EnvVar: "OPENAI_API_KEY", Host: "api.openai.example", Form: readback.ReferenceEnv},
-		{EnvVar: "ANTHROPIC_API_KEY", Host: "api.anthropic.com", Form: readback.ReferenceEnv},
+	managed.References = []transfer.CredentialReference{
+		{EnvVar: "OPENAI_API_KEY", Host: "api.openai.example", Form: transfer.ReferenceEnv},
+		{EnvVar: "ANTHROPIC_API_KEY", Host: "api.anthropic.com", Form: transfer.ReferenceEnv},
 	}
 
 	results := Apply(

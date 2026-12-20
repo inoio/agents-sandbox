@@ -1,4 +1,4 @@
-package readback
+package transfer
 
 import (
 	"errors"
@@ -10,6 +10,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
@@ -253,7 +254,7 @@ type TransferResult struct {
 	Installed *configdecode.TransferDocument
 	// Credentials holds the literal replacements; References the declared
 	// references the walker accepted.
-	Credentials  []Credential
+	Credentials  []readback.Credential
 	References   []CredentialReference
 	Dependencies []string
 	Refusals     []TransferRefusal
@@ -339,7 +340,7 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 		walk.refusals = []TransferRefusal{FileRefusal(ReasonUnsupportedFile)}
 		return walk
 	}
-	document, err := configdecode.ParseTransfer(format, req.Content, MaxHashedBytes)
+	document, err := configdecode.ParseTransfer(format, req.Content, readback.MaxHashedBytes)
 	if err != nil {
 		walk.refusals = []TransferRefusal{parseRefusal(err)}
 		return walk

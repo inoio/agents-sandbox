@@ -11,7 +11,7 @@ import (
 	"io/fs"
 	"sort"
 
-	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
 // Scope is the config layer one write targets.
@@ -207,7 +207,7 @@ type ManagedConfigWrite struct {
 	// applier checks them again, so a declaration changed meanwhile (another
 	// host, header-field scoping, or a placeholder no longer ${NAME}) does not
 	// leave a reference its provider cannot use.
-	References []readback.CredentialReference
+	References []transfer.CredentialReference
 	// Replaces is the digest of the destination file Content was derived from,
 	// ManagedConfigAbsent when it was derived from no file, or empty when
 	// Content replaces whatever is there. The applier refuses a destination

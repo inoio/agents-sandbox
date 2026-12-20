@@ -1,4 +1,4 @@
-package readback
+package transfer
 
 import (
 	"strconv"
@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 const opencode2ConfigPath = ".config/opencode/opencode.jsonc"
@@ -24,7 +25,7 @@ func opencode2DecideIn(
 	t *testing.T, direction Direction, document string, declared map[string][]string, keyPath ...string,
 ) Decision {
 	t.Helper()
-	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), MaxHashedBytes)
+	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), readback.MaxHashedBytes)
 	require.NoError(t, err)
 	node := lookupMember(parsed, keyPath...)
 	require.NotNil(t, node, "no node at %v", keyPath)
@@ -68,7 +69,7 @@ func opencode2Seed(t *testing.T, document string, userPatterns ...string) Transf
 // below it through the user tier.
 func everyTopLevelKey(t *testing.T, document string) []string {
 	t.Helper()
-	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), MaxHashedBytes)
+	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), readback.MaxHashedBytes)
 	require.NoError(t, err)
 	keys := make([]string, 0, len(parsed.Root.Members))
 	for _, member := range parsed.Root.Members {
@@ -191,7 +192,7 @@ func TestOpencode2BaseURLDomain(t *testing.T) {
 func TestOpencode2ResolvesANameAnotherUnitMemberDeclares(t *testing.T) {
 	t.Parallel()
 	member, err := configdecode.ParseTransfer(configdecode.FormatJSON,
-		[]byte(`{"provider":{"local":{"models":{"m1":{}}}}}`), MaxHashedBytes)
+		[]byte(`{"provider":{"local":{"models":{"m1":{}}}}}`), readback.MaxHashedBytes)
 	require.NoError(t, err)
 	selecting := func(model string, unit ...*configdecode.TransferDocument) TransferResult {
 		return Transfer(TransferRequest{
@@ -505,7 +506,7 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 	const document = `{"provider":{"local":{"options":{"baseURL":"https://models.example.com/v1","apiKey":"sk"}}},` +
 		`"model":"openrouter/aion-labs/aion-2.0","small_model":"local/m","websearch":{"provider":"openrouter"}}`
 	consent := func(keyPath ...string) (Consent, bool) {
-		parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), MaxHashedBytes)
+		parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), readback.MaxHashedBytes)
 		require.NoError(t, err)
 		ctx := &PolicyContext{Direction: TransferWriteBack, Document: parsed, DeclaredEnvVars: nil}
 		return opencode2WriteBackPolicy(t).Consent(keyPath, lookupMember(parsed, keyPath...), ctx)
@@ -528,7 +529,7 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 		parsed, err := configdecode.ParseTransfer(
 			configdecode.FormatJSON,
 			[]byte(`{"websearch":{"provider":`+raw+`}}`),
-			MaxHashedBytes,
+			readback.MaxHashedBytes,
 		)
 		require.NoError(t, err)
 		_, ok := opencode2WriteBackPolicy(
@@ -860,7 +861,7 @@ func TestOpencode2CompareNamesOnlyTheFixedGroups(t *testing.T) {
 func TestOpencode2ConsentNamesOnlyAProviderTarget(t *testing.T) {
 	t.Parallel()
 	consent := func(document, path string) bool {
-		parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), MaxHashedBytes)
+		parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), readback.MaxHashedBytes)
 		require.NoError(t, err)
 		keyPath := strings.Split(path, ".")
 		_, ok := opencode2WriteBackPolicy(t).Consent(keyPath, lookupMember(parsed, keyPath...),
@@ -880,7 +881,7 @@ func TestOpencode2ConsentNamesOnlyAProviderTarget(t *testing.T) {
 func TestOpencode2DocumentLookups(t *testing.T) {
 	t.Parallel()
 	parse := func(document string) *configdecode.TransferDocument {
-		parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), MaxHashedBytes)
+		parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), readback.MaxHashedBytes)
 		require.NoError(t, err)
 		return parsed
 	}
@@ -964,7 +965,7 @@ func TestOpencode2EndpointHostFallsBackPastAnUnusableBaseURL(t *testing.T) {
 	t.Parallel()
 	host := func(baseURL string) string {
 		parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON,
-			[]byte(`{"provider":{"openai":{"options":{"baseURL":`+baseURL+`}}}}`), MaxHashedBytes)
+			[]byte(`{"provider":{"openai":{"options":{"baseURL":`+baseURL+`}}}}`), readback.MaxHashedBytes)
 		require.NoError(t, err)
 		found, _ := hostsForProvider(parsed, "openai", opencode2TransferPolicy().(opencode2Policy).catalogue)
 		return found
@@ -1114,7 +1115,7 @@ func TestOpencode2ApprovesOnlyTheUserAuthorizedContainer(t *testing.T) {
 func TestOpencode2DollarReferenceNeedsTheLiteralPlaceholder(t *testing.T) {
 	t.Parallel()
 	const document = `{"provider":{"p":{"options":{"baseURL":"https://h.example/v1","apiKey":"${KEY}"}}}}`
-	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), MaxHashedBytes)
+	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), readback.MaxHashedBytes)
 	require.NoError(t, err)
 	keyPath := []string{"provider", "p", "options", "apiKey"}
 	decide := func(value string, literalPlaceholders map[string]bool) Decision {
@@ -1137,7 +1138,7 @@ func TestOpencode2DecidesAPluginSelectorOnItsOwn(t *testing.T) {
 	parsed, err := configdecode.ParseTransfer(
 		configdecode.FormatJSON,
 		[]byte(`{"plugin":["./local","pkg"]}`),
-		MaxHashedBytes,
+		readback.MaxHashedBytes,
 	)
 	require.NoError(t, err)
 	ctx := &PolicyContext{Direction: TransferSeed, Document: parsed}
@@ -1150,7 +1151,7 @@ func TestOpencode2DecidesAPluginSelectorOnItsOwn(t *testing.T) {
 func TestHTTPSHostGatewayRejectsAnUnparsableBaseURL(t *testing.T) {
 	t.Parallel()
 	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON,
-		[]byte(`{"provider":{"p":{"options":{"baseURL":"https://%zz"}}}}`), MaxHashedBytes)
+		[]byte(`{"provider":{"p":{"options":{"baseURL":"https://%zz"}}}}`), readback.MaxHashedBytes)
 	require.NoError(t, err)
 
 	require.False(t, httpsHostGateway(parsed, "p"))
@@ -1167,7 +1168,7 @@ func opencode2WriteBackPolicy(t *testing.T) WriteBackPolicy {
 func TestSplitProviderMemberNamesTheSecondDeclaration(t *testing.T) {
 	t.Parallel()
 	parse := func(content string) *configdecode.TransferDocument {
-		document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), MaxHashedBytes)
+		document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), readback.MaxHashedBytes)
 		require.NoError(t, err)
 		return document
 	}

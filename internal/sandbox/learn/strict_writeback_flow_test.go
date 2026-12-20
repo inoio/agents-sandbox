@@ -17,6 +17,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -172,7 +173,7 @@ func TestAnalyseRevokesTheStrictComparisonOfABaselineRemovedOrUnlockable(t *test
 		},
 		"a replaced baseline": func(t *testing.T, key state.Key) {
 			t.Helper()
-			require.NoError(t, recordBaseline(key, readback.EffectFingerprint{}))
+			require.NoError(t, recordBaseline(key, transfer.EffectFingerprint{}))
 		},
 		"a lock it cannot take": func(t *testing.T, key state.Key) {
 			t.Helper()
@@ -213,7 +214,7 @@ func TestAnalyseReportsABaselineLockItCannotTakeAtCommit(t *testing.T) {
 	key := state.Key{Slug: "proj", Agent: "opencode2"}
 	blockPath(t, filepath.Join(state.ProjectVMLockDir(key), managedBaselineLockName))
 	//exhaustruct:ignore // only the key and the compared baseline matter
-	analysis := Analysis{Key: key, ManagedBaseline: readback.EffectFingerprint{}}
+	analysis := Analysis{Key: key, ManagedBaseline: transfer.EffectFingerprint{}}
 
 	_, err := analysis.holdComparison(context.Background())
 
@@ -229,7 +230,7 @@ func TestAnalyseRevokesTheComparisonOfAnEmptyBaselineRemovedMeanwhile(t *testing
 	configpathstest.WithMockConfigPaths(t)
 	key := state.Key{Slug: "proj", Agent: "opencode2"}
 	//exhaustruct:ignore // only the key and the compared baseline matter
-	analysis := Analysis{Key: key, ManagedBaseline: readback.EffectFingerprint{}}
+	analysis := Analysis{Key: key, ManagedBaseline: transfer.EffectFingerprint{}}
 
 	_, err := analysis.holdComparison(context.Background())
 
@@ -351,7 +352,7 @@ func TestAnalyseStopsTheStrictAnalysisOnACancelledContext(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 
 	//exhaustruct:ignore // only the key and the compared baseline matter
-	analysis := Analysis{Key: key, ManagedBaseline: readback.EffectFingerprint{}}
+	analysis := Analysis{Key: key, ManagedBaseline: transfer.EffectFingerprint{}}
 	release, err := analysis.holdComparison(cancelled)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, release)

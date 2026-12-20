@@ -1,4 +1,4 @@
-package readback
+package transfer
 
 import (
 	"os"
@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 const (
@@ -127,7 +128,7 @@ func TestReadUnitRefusesAMemberItCannotRead(t *testing.T) {
 		}, want: ReasonUnsupportedFile},
 		"over the cap": {setup: func(t *testing.T, home string) {
 			t.Helper()
-			writeHome(t, home, unitJSON, `{"a":"`+strings.Repeat("x", MaxHashedBytes)+`"}`)
+			writeHome(t, home, unitJSON, `{"a":"`+strings.Repeat("x", readback.MaxHashedBytes)+`"}`)
 		}, want: ReasonLimitExceeded},
 	} {
 		t.Run(name, func(t *testing.T) {

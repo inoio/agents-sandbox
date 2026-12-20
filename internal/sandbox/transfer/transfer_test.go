@@ -1,4 +1,4 @@
-package readback
+package transfer
 
 import (
 	"errors"
@@ -13,6 +13,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 // fixtureAgent is the harness name the fixture policy reports.
@@ -423,13 +424,13 @@ func TestTransferRefusesAFileItCannotWalk(t *testing.T) {
 	broken := Transfer(request(".config/other/settings.json", `{"a":`))
 	require.Len(t, broken.Refusals, 1)
 	require.Equal(t, ReasonInvalidSyntax, broken.Refusals[0].Reason)
-	_, parseErr := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{"a":`), MaxHashedBytes)
+	_, parseErr := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{"a":`), readback.MaxHashedBytes)
 	transferErr, ok := errors.AsType[*configdecode.TransferError](parseErr)
 	require.True(t, ok)
 	require.NotEqual(t, -1, transferErr.Offset)
 	require.Equal(t, transferErr.Offset, broken.Refusals[0].Offset, "a parse refusal reports where the parse failed")
 	array := Transfer(request(".config/other/settings.json", ` [1]`))
-	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(` [1]`), MaxHashedBytes)
+	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(` [1]`), readback.MaxHashedBytes)
 	require.NoError(t, err)
 	require.Equal(t, []TransferRefusal{{Reason: ReasonValueOutsideDomain, Location: nil, Offset: parsed.Root.Offset}},
 		array.Refusals, "a non-object root refuses at the root")
@@ -473,7 +474,7 @@ func TestTransferRefusesAnArrayThatPassesACredential(t *testing.T) {
 func TestReferenceNamesCollectsEveryClosedEnvReference(t *testing.T) {
 	t.Parallel()
 	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON,
-		[]byte(`{"b":["${B}",{"c":"{env:C}"}],"a":"${A} ${A} ${} {env:open","n":1}`), MaxHashedBytes)
+		[]byte(`{"b":["${B}",{"c":"{env:C}"}],"a":"${A} ${A} ${} {env:open","n":1}`), readback.MaxHashedBytes)
 	require.NoError(t, err)
 
 	require.Equal(t, []string{"A", "B", "C"}, ReferenceNames(parsed.Root))
@@ -484,7 +485,7 @@ func TestReferenceNamesCollectsEveryClosedEnvReference(t *testing.T) {
 func TestTransferToAnyDecodesEachKind(t *testing.T) {
 	t.Parallel()
 	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON,
-		[]byte(`{"o":{"k":"v"},"a":["x",2],"s":"t","n":1.5,"y":true,"f":false,"z":null}`), MaxHashedBytes)
+		[]byte(`{"o":{"k":"v"},"a":["x",2],"s":"t","n":1.5,"y":true,"f":false,"z":null}`), readback.MaxHashedBytes)
 	require.NoError(t, err)
 
 	require.Equal(t, map[string]any{
@@ -1076,7 +1077,7 @@ func transferMatrixOutcome(t *testing.T, path, content string) (TransferReason, 
 	}
 	require.NotNil(t, result.Content, "an accepted cell installs content")
 	format, _ := configdecode.FormatFor(path)
-	installed, err := configdecode.ParseTransfer(format, result.Content, MaxHashedBytes)
+	installed, err := configdecode.ParseTransfer(format, result.Content, readback.MaxHashedBytes)
 	require.NoError(t, err, "the installed content parses")
 	want, err := configdecode.Encode(result.Original)
 	require.NoError(t, err)

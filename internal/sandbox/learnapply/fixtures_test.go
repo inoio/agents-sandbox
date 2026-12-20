@@ -14,6 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
@@ -118,13 +119,13 @@ func configFacts(t *testing.T, cfg *viperconfig.Config) analyser.ConfigFacts {
 	}
 }
 
-func strictBaseline(t *testing.T, content string) readback.EffectFingerprint {
+func strictBaseline(t *testing.T, content string) transfer.EffectFingerprint {
 	t.Helper()
-	policy, ok := readback.WriteBackPolicyFor("opencode2")
+	policy, ok := transfer.WriteBackPolicyFor("opencode2")
 	require.True(t, ok)
 	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), readback.MaxHashedBytes)
 	require.NoError(t, err)
-	fingerprint, err := readback.FingerprintEffect(policy, document)
+	fingerprint, err := transfer.FingerprintEffect(policy, document)
 	require.NoError(t, err)
 	return fingerprint
 }

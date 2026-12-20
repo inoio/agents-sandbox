@@ -1,4 +1,4 @@
-package readback
+package transfer
 
 import (
 	"regexp"
@@ -8,6 +8,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
@@ -16,11 +17,11 @@ type SanitizeParams struct {
 	// Path names the document, so its format is chosen for the decoded checks.
 	Path string
 	// Credentials are the static credentials whose values are replaced.
-	Credentials []Credential
+	Credentials []readback.Credential
 	// AllCredentials is every credential whose value must be absent from the
 	// result — the caller's whole static set, when a value classified from
 	// another file could appear verbatim here. It may be empty.
-	AllCredentials []Credential
+	AllCredentials []readback.Credential
 	// AllowedEnvVars gates substitution: a credential whose env-var name is not
 	// in the set is refused, so no placeholder is emitted without a matching
 	// secret. A nil set allows every name.
@@ -135,8 +136,8 @@ func replaceCredentialPaths(content []byte, params SanitizeParams) (string, bool
 // path is kept; a second record for the same path is accepted only when its
 // value and binding match, so repeated classification of one node replaces it
 // once. A path with conflicting records reports false, and the caller refuses.
-func coalesceCredentialsByPath(credentials []Credential) ([]Credential, bool) {
-	coalesced := make([]Credential, 0, len(credentials))
+func coalesceCredentialsByPath(credentials []readback.Credential) ([]readback.Credential, bool) {
+	coalesced := make([]readback.Credential, 0, len(credentials))
 	indexByPath := make(map[string]int, len(credentials))
 	for _, credential := range credentials {
 		key := credentialPathKey(credential.Path)
@@ -168,7 +169,7 @@ func credentialPathKey(path []string) string {
 // sameCredentialBinding reports whether two records at one path name the same
 // replacement: the value it holds, the env-var name, and the hosts and header
 // field the credential is scoped by.
-func sameCredentialBinding(a, b Credential) bool {
+func sameCredentialBinding(a, b readback.Credential) bool {
 	return a.Value == b.Value &&
 		a.EnvVar == b.EnvVar &&
 		a.Field == b.Field &&
@@ -323,7 +324,7 @@ func yamlStreamIsEmpty(content string) bool {
 // first, so a value that is a prefix of another does not corrupt the longer one.
 func substituteCredentialValues(
 	content string,
-	credentials []Credential,
+	credentials []readback.Credential,
 	indirectionKey string,
 	allowedEnvVars map[string]bool,
 ) (string, bool) {
@@ -344,9 +345,9 @@ func substituteCredentialValues(
 // longestValueFirst orders credentials so a longer value is substituted before a
 // shorter one that is its prefix: replacing "sk-abc" first would corrupt a
 // sibling "sk-abcdef" into the placeholder for "sk-abc" followed by "def".
-func longestValueFirst(credentials []Credential) []Credential {
+func longestValueFirst(credentials []readback.Credential) []readback.Credential {
 	ordered := slices.Clone(credentials)
-	slices.SortStableFunc(ordered, func(a, b Credential) int {
+	slices.SortStableFunc(ordered, func(a, b readback.Credential) int {
 		return len(b.Value) - len(a.Value)
 	})
 	return ordered
@@ -360,7 +361,7 @@ func longestValueFirst(credentials []Credential) []Credential {
 // is deliberately kept as well, so a value left in a comment is still caught. A
 // known format that does not parse is reported as retaining a value: the decoded
 // walk cannot run, so an escaped form cannot be ruled out.
-func retainsCredentialValue(path, content string, credentials []Credential) bool {
+func retainsCredentialValue(path, content string, credentials []readback.Credential) bool {
 	if containsCredentialValue(content, credentials) {
 		return true
 	}
@@ -379,7 +380,7 @@ func retainsCredentialValue(path, content string, credentials []Credential) bool
 // holds — a key or a leaf value — contains one of the credentials' values. A
 // YAML mapping with a non-string key decodes to map[any]any rather than
 // map[string]any, so both shapes are walked; a non-string key is not a value.
-func decodedHoldsCredentialValue(node any, credentials []Credential) bool {
+func decodedHoldsCredentialValue(node any, credentials []readback.Credential) bool {
 	switch typed := node.(type) {
 	case map[string]any:
 		for key, child := range typed {
@@ -403,7 +404,7 @@ func decodedHoldsCredentialValue(node any, credentials []Credential) bool {
 
 // anyMapHoldsCredentialValue walks a mapping that decoded to map[any]any (a YAML
 // mapping with a non-string key): a string key or any descendant holds a value.
-func anyMapHoldsCredentialValue(document map[any]any, credentials []Credential) bool {
+func anyMapHoldsCredentialValue(document map[any]any, credentials []readback.Credential) bool {
 	for key, child := range document {
 		if keyString, ok := key.(string); ok {
 			if containsCredentialValue(keyString, credentials) {
@@ -419,7 +420,7 @@ func anyMapHoldsCredentialValue(document map[any]any, credentials []Credential) 
 
 // containsCredentialValue reports whether any of the credentials' values appears
 // in text.
-func containsCredentialValue(text string, credentials []Credential) bool {
+func containsCredentialValue(text string, credentials []readback.Credential) bool {
 	for _, credential := range credentials {
 		if credential.Value != "" && strings.Contains(text, credential.Value) {
 			return true
@@ -437,7 +438,7 @@ func containsCredentialValue(text string, credentials []Credential) bool {
 // An occurrence with no recognizable assignment key before it is left untouched,
 // so the caller's value-remains check refuses the file rather than emitting the
 // value.
-func rewriteNativeAssignments(content string, credential Credential, indirectionKey string) string {
+func rewriteNativeAssignments(content string, credential readback.Credential, indirectionKey string) string {
 	value := credential.Value
 	if value == "" {
 		return content

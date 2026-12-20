@@ -1,4 +1,4 @@
-package readback
+package transfer
 
 import (
 	"strings"
@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 const tokenShapedKey = "sk-live-abcdefghijklmnopqrstuvwxyz0123456789"
@@ -34,8 +35,8 @@ func TestTransferReplacesAStaticKeyAtItsLocation(t *testing.T) {
 	result := seedDeclared(t, document, nil)
 
 	require.Empty(t, result.Refusals)
-	require.Equal(t, []Credential{{
-		Kind: CredentialStatic, Source: opencode2ConfigPath, Provider: "x", EnvVar: "X_API_KEY",
+	require.Equal(t, []readback.Credential{{
+		Kind: readback.CredentialStatic, Source: opencode2ConfigPath, Provider: "x", EnvVar: "X_API_KEY",
 		Hosts: []string{"api.x.example"}, Value: tokenShapedKey, Path: []string{"provider", "x", "options", "apiKey"},
 	}}, result.Credentials)
 	content := string(result.Content)
@@ -199,7 +200,11 @@ func TestTransferRefusesALiteralKeyThatRecursAsABoolean(t *testing.T) {
 
 func TestDocumentContainsReadsBooleanAndNullScalars(t *testing.T) {
 	t.Parallel()
-	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(`{"a":[false,null]}`), MaxHashedBytes)
+	parsed, err := configdecode.ParseTransfer(
+		configdecode.FormatJSON,
+		[]byte(`{"a":[false,null]}`),
+		readback.MaxHashedBytes,
+	)
 	require.NoError(t, err)
 
 	require.True(t, DocumentContains(parsed, "false"))
@@ -221,7 +226,7 @@ func TestTransferRefusesALiteralThePolicyBindsToNoSecret(t *testing.T) {
 func TestTransferTreeContainsSearchesKeysAndElements(t *testing.T) {
 	t.Parallel()
 	parse := func(document string) *configdecode.TransferValue {
-		parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), MaxHashedBytes)
+		parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(document), readback.MaxHashedBytes)
 		require.NoError(t, err)
 		return parsed.Root
 	}
@@ -235,7 +240,7 @@ func TestTransferTreeContainsSearchesKeysAndElements(t *testing.T) {
 func TestCloneTransferDocumentCopiesEveryLevel(t *testing.T) {
 	t.Parallel()
 	parsed, err := configdecode.ParseTransfer(configdecode.FormatJSON,
-		[]byte(`{"a":[{"b":"c"},"d"],"e":"f"}`), MaxHashedBytes)
+		[]byte(`{"a":[{"b":"c"},"d"],"e":"f"}`), readback.MaxHashedBytes)
 	require.NoError(t, err)
 	before, err := configdecode.Encode(parsed)
 	require.NoError(t, err)

@@ -17,8 +17,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
-	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
 // managedBaselineFile is the sidecar beside the key's session record that holds
@@ -40,7 +40,7 @@ var ErrManagedBaselineMissing = errors.New("no managed config baseline was recor
 type managedBaselineSidecar struct {
 	Version    int                         `json:"version"`
 	Generation uint64                      `json:"generation"`
-	Effect     *readback.EffectFingerprint `json:"effect"`
+	Effect     *transfer.EffectFingerprint `json:"effect"`
 }
 
 // managedBaselineLockName is the flock every writer and remover of the key's
@@ -59,7 +59,7 @@ func withManagedBaselineLock(k state.Key, change func() error) error {
 	return change()
 }
 
-func writeManagedBaseline(k state.Key, generation uint64, fingerprint readback.EffectFingerprint) error {
+func writeManagedBaseline(k state.Key, generation uint64, fingerprint transfer.EffectFingerprint) error {
 	// A map of plain string fields always encodes.
 	data, _ := json.Marshal(managedBaselineSidecar{
 		Version: managedBaselineVersion, Generation: generation, Effect: &fingerprint,
@@ -77,7 +77,7 @@ func writeManagedBaseline(k state.Key, generation uint64, fingerprint readback.E
 // the home's current provisioning, an error wrapping ErrManagedBaselineMissing
 // when there is none to use, or the error of a sidecar or generation that
 // exists but cannot be read.
-func ReadManagedBaseline(k state.Key) (readback.EffectFingerprint, error) {
+func ReadManagedBaseline(k state.Key) (transfer.EffectFingerprint, error) {
 	data, err := os.ReadFile(managedBaselinePath(k))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read the managed config baseline: %w", err)
@@ -167,7 +167,7 @@ func managedBaselinePath(k state.Key) string {
 // keeps that session's baseline, which its provisioning confirmed.
 func (r *Run) RecordManagedBaseline(
 	k state.Key, launcherFiles map[string][]byte, provisioned bool, generation uint64,
-	policy readback.WriteBackPolicy,
+	policy transfer.WriteBackPolicy,
 ) error {
 	if !r.continuedFrom.IsZero() {
 		return nil
@@ -215,7 +215,7 @@ const provisioningGenerationFile = "managed-baseline.generation"
 // lock it still draws a generation and removes the baseline, unlocked, before
 // it provisions.
 func GuardProvisioning(
-	k state.Key, policy readback.WriteBackPolicy, provision func() (map[string][]byte, bool),
+	k state.Key, policy transfer.WriteBackPolicy, provision func() (map[string][]byte, bool),
 ) (uint64, error) {
 	release, lockErr := hostlock.AcquireExclusive(state.ProjectVMLockDir(k), managedBaselineLockName)
 	if lockErr != nil {
@@ -247,8 +247,8 @@ func GuardProvisioning(
 // while launcherFiles match it, under the baseline lock the caller holds, and
 // removes it otherwise.
 func confirmManagedBaseline(
-	k state.Key, kept readback.EffectFingerprint, generation uint64,
-	launcherFiles map[string][]byte, provisioned bool, policy readback.WriteBackPolicy,
+	k state.Key, kept transfer.EffectFingerprint, generation uint64,
+	launcherFiles map[string][]byte, provisioned bool, policy transfer.WriteBackPolicy,
 ) error {
 	reason := ErrHomeNotProvisioned
 	if provisioned {
@@ -325,11 +325,11 @@ var ErrHomeNotProvisioned = errors.New("the launcher did not provision the agent
 
 // provisionedUnit selects the unit's members, in the policy's order, from the
 // files the launcher wrote into the home.
-func provisionedUnit(launcherFiles map[string][]byte, policy readback.WriteBackPolicy) []readback.UnitFile {
-	var files []readback.UnitFile
+func provisionedUnit(launcherFiles map[string][]byte, policy transfer.WriteBackPolicy) []transfer.UnitFile {
+	var files []transfer.UnitFile
 	for _, member := range policy.UnitFiles() {
 		if content, ok := launcherFiles[path.Join(mounts.VMHomeDir, member)]; ok {
-			files = append(files, readback.UnitFile{Path: member, Content: content})
+			files = append(files, transfer.UnitFile{Path: member, Content: content})
 		}
 	}
 	return files
@@ -339,11 +339,11 @@ func provisionedUnit(launcherFiles map[string][]byte, policy readback.WriteBackP
 // its candidate and fingerprints its effect. Its error names the file and the
 // reason, never a value.
 func fingerprintProvisioned(
-	files []readback.UnitFile, policy readback.WriteBackPolicy,
-) (readback.EffectFingerprint, error) {
-	effect, refusal := readback.UnitEffect(policy, files)
+	files []transfer.UnitFile, policy transfer.WriteBackPolicy,
+) (transfer.EffectFingerprint, error) {
+	effect, refusal := transfer.UnitEffect(policy, files)
 	if refusal != nil {
 		return nil, fmt.Errorf("%s: %s", refusal.File, refusal.Refusal.Reason)
 	}
-	return readback.FingerprintEffect(policy, effect)
+	return transfer.FingerprintEffect(policy, effect)
 }

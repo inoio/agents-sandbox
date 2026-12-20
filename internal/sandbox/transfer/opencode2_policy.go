@@ -1,4 +1,4 @@
-package readback
+package transfer
 
 // gomutants:disable-regexp ^\s*return\s(allow\(\)|CompareNone)$ RETURN_ZERO reason="allow() is the zero Decision and CompareNone the zero CompareMode, so RETURN_ZERO compiles to the identical value"
 
@@ -19,6 +19,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/modelsdev"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 // opencode2ReviewedVersion is the opencode2 release the policy rows were
@@ -222,7 +223,7 @@ func (p opencode2Policy) providerIDOK(
 	if !opencode2ProviderID.MatchString(id) {
 		return refuse(ReasonValueOutsideDomain)
 	}
-	if p.derivedNameCount(ctx, derivedEnvVarName(id)) > 1 {
+	if p.derivedNameCount(ctx, readback.DerivedEnvVarName(id)) > 1 {
 		return refuse(ReasonCredentialConflict)
 	}
 	return objectOnly(node)
@@ -243,7 +244,7 @@ func (p opencode2Policy) providerIndexFor(ctx *PolicyContext) *providerIndex {
 		index.unitIDs = map[string]bool{}
 		index.counts = map[string]int{}
 		for _, id := range documentProviderIDs(ctx.Document) {
-			index.counts[derivedEnvVarName(id)]++
+			index.counts[readback.DerivedEnvVarName(id)]++
 		}
 		for _, document := range append([]*configdecode.TransferDocument{ctx.Document}, ctx.UnitDocuments...) {
 			for _, id := range documentProviderIDs(document) {
@@ -341,7 +342,7 @@ func (p opencode2Policy) apiKeyDecision(
 		return refuse(ReasonCredentialUnclassified)
 	case !isReference:
 		return Decision{Disposition: StaticCredential, Reason: "", Binding: &CredentialBinding{
-			Provider: keyPath[1], EnvVar: derivedEnvVarName(keyPath[1]), Hosts: []string{host}, Host: host,
+			Provider: keyPath[1], EnvVar: readback.DerivedEnvVarName(keyPath[1]), Hosts: []string{host}, Host: host,
 		}}
 	}
 	scopes, declared := ctx.DeclaredEnvVars[name]

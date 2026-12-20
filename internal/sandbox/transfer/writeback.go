@@ -1,4 +1,4 @@
-package readback
+package transfer
 
 import (
 	"slices"
@@ -6,6 +6,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
 // WriteBackRequest is a session's config unit to compare with its baseline.
@@ -36,7 +37,7 @@ type WriteBackResult struct {
 	RemovesSettings bool
 	// Consents are the individual consents the changes need.
 	Consents    []Consent
-	Credentials []Credential
+	Credentials []readback.Credential
 	// References are the declared secrets the effect references at a
 	// credential path, as the walk accepted them.
 	References []CredentialReference
@@ -122,7 +123,7 @@ func refusedWriteBack(refusals []UnitRefusal) WriteBackResult {
 // walkedUnit is a unit whose copied members passed the strict boundary.
 type walkedUnit struct {
 	members     []walkedMember
-	credentials []Credential
+	credentials []readback.Credential
 	references  []CredentialReference
 	approved    [][]string
 }
@@ -143,7 +144,7 @@ func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
 			continue
 		}
 		format, _ := configdecode.FormatFor(file.Path)
-		if document, err := configdecode.ParseTransfer(format, file.Content, MaxHashedBytes); err == nil {
+		if document, err := configdecode.ParseTransfer(format, file.Content, readback.MaxHashedBytes); err == nil {
 			documents = append(documents, document)
 		}
 	}
