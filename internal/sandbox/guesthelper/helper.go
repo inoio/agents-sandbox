@@ -36,6 +36,8 @@ const (
 	curlExitCouldNotConnect = 7
 	curlExitHTTPError       = 22
 	curlExitTimeout         = 28
+	curlStatusMarker        = "agents-sandbox-http-status:"
+	curlStatusWriteOut      = "%{stderr}" + curlStatusMarker + "%{http_code}"
 )
 
 // Do runs an HTTP request through the guest helper and returns its response
@@ -83,7 +85,8 @@ func guestHelperMissing(ctx context.Context, sb msb.Sandbox) bool {
 // fallbackStreamHandle reads from the guest helper stream and, when the helper
 // cannot start because the VM keeps a pre-upgrade image, reopens the same SSE
 // request through curl. The swap happens on the first Recv because some runtimes
-// report a missing command asynchronously as an ExecEventFailed event.
+// report a missing command asynchronously as an ExecEventFailed event while
+// others report a nonzero exit (such as 127) without starting it.
 type fallbackStreamHandle struct {
 	sandbox msb.Sandbox
 	request guest.HTTPRequest
@@ -99,7 +102,7 @@ func (h *fallbackStreamHandle) Recv(ctx context.Context) (msb.StreamEvent, error
 		return msb.StreamEvent{}, errors.New("stream closed")
 	}
 	event, err := h.helper.Recv(ctx)
-	if err != nil || event.Kind != msb.StreamEventFailed || !guestHelperMissing(ctx, h.sandbox) {
+	if err != nil || !streamStartFailed(event) || !guestHelperMissing(ctx, h.sandbox) {
 		return event, err
 	}
 	_ = h.helper.Close()
@@ -110,6 +113,13 @@ func (h *fallbackStreamHandle) Recv(ctx context.Context) (msb.StreamEvent, error
 	}
 	h.stream = stream
 	return h.stream.Recv(ctx)
+}
+
+func streamStartFailed(event msb.StreamEvent) bool {
+	if event.Kind == msb.StreamEventFailed {
+		return true
+	}
+	return event.Kind == msb.StreamEventExited && event.ExitCode != 0
 }
 
 func (h *fallbackStreamHandle) Close() error {
@@ -130,7 +140,29 @@ func curlDo(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) ([]byte,
 	if exitCode := result.ExitCode(); exitCode != 0 {
 		return nil, curlExitError(exitCode)
 	}
+	if req.FailOnStatus {
+		if status, ok := curlHTTPStatus(result.Stderr()); ok &&
+			(status < http.StatusOK || status >= http.StatusMultipleChoices) {
+			return nil, fmt.Errorf("%w (curl HTTP status %d)", ErrHTTPStatus, status)
+		}
+	}
 	return result.StdoutBytes(), nil
+}
+
+func curlHTTPStatus(stderr string) (int, bool) {
+	_, rest, found := strings.CutLast(stderr, curlStatusMarker)
+	if !found {
+		return 0, false
+	}
+	fields := strings.Fields(rest)
+	if len(fields) == 0 {
+		return 0, false
+	}
+	status, err := strconv.Atoi(fields[0])
+	if err != nil {
+		return 0, false
+	}
+	return status, true
 }
 
 // HTTPArgs returns the direct helper argv for req, starting with the http verb
@@ -169,16 +201,17 @@ func buildSSEArgs(req guest.HTTPRequest) []string {
 // with --include so a chunked response keeps its framing matching its headers
 // for the host's single HTTP decode, as the pre-helper opener required.
 func curlHTTPArgs(req guest.HTTPRequest) []string {
-	args := []string{"--silent", "--noproxy", "*"}
-	if req.Method != "" {
-		args = append(args, "--request", req.Method)
+	method := req.Method
+	if method == "" {
+		method = http.MethodGet
 	}
+	args := []string{"--silent", "--globoff", "--noproxy", "*", "--request", method}
 	args = appendHeaderArgs(args, req.Header)
 	if req.Timeout > 0 {
 		args = append(args, "--max-time", formatCurlTimeout(req.Timeout.Seconds()))
 	}
 	if req.FailOnStatus {
-		args = append(args, "--fail")
+		args = append(args, "--fail", "--write-out", curlStatusWriteOut)
 	}
 	if req.Include {
 		args = append(args, "--include", "--raw")
@@ -192,7 +225,7 @@ func curlHTTPArgs(req guest.HTTPRequest) []string {
 // curlSSEArgs mirrors the helper's sse verb: GET only, buffered output
 // disabled, non-2xx responses rejected without streaming their body.
 func curlSSEArgs(req guest.HTTPRequest) []string {
-	args := []string{"--silent", "--noproxy", "*", "--no-buffer", "--fail"}
+	args := []string{"--silent", "--globoff", "--noproxy", "*", "--no-buffer", "--fail"}
 	args = appendHeaderArgs(args, req.Header)
 	if req.Timeout > 0 {
 		args = append(args, "--max-time", formatCurlTimeout(req.Timeout.Seconds()))

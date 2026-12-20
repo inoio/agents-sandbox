@@ -685,7 +685,7 @@ func TestEnsureDaemonKeepsHealthyDaemonOnLegacyImageWithoutHelper(t *testing.T) 
 		"/opt/agents-sandbox/bin/agents-sandbox-guest http --method GET " +
 			"--header Authorization: Basic b3BlbmNvZGU6b3BlbmNvZGU= --timeout 2s " +
 			"http://127.0.0.1:4096/api/info",
-		"curl --silent --noproxy * --request GET " +
+		"curl --silent --globoff --noproxy * --request GET " +
 			"--header Authorization: Basic b3BlbmNvZGU6b3BlbmNvZGU= --max-time 2 -- " +
 			"http://127.0.0.1:4096/api/info",
 	}

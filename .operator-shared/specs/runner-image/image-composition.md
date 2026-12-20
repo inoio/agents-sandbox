@@ -198,11 +198,15 @@ short diagnostic (no verbose logging or request/response dumps).
 keeps an image without the helper. Every image built before the helper verified `curl` in its final stage, so the host
 seam keeps those VMs working: `guesthelper.Do`/`OpenStream` try the helper first, and when the helper fails to start and
 `FS().Exists(guest.HelperPath)` reports it absent, they run the equivalent direct-argv `curl` request through
-`sb.Exec`/`sb.ExecStream`. The fallback preserves method, sorted headers, stdin body, timeout, include/raw framing,
-fail-on-status and streaming buffering, maps curl exit codes to the same sentinel errors (6/7 connect, 28 timeout, 22
-HTTP status), and returns no curl stderr so URLs and credentials stay out of errors. The filesystem check runs only
-after a helper start failure (never on the success path, and a check error does not trigger fallback), so current
-images never invoke `curl`; `OpenStream` swaps to `curl` if the helper reports an asynchronous `ExecEventFailed`.
+`sb.Exec`/`sb.ExecStream`. The fallback preserves the request method (explicitly emitting `--request` with GET as the
+default so a body never changes an empty method to POST), sorted headers, stdin body, timeout, include/raw framing,
+streaming buffering, and literal URLs (`--globoff`); fail-on-status rejects every non-2xx response by also capturing
+`curl`'s final status with `--write-out` (curl `--fail` alone stops at >=400), and curl exit codes map to the same
+sentinel errors (6/7 connect, 28 timeout, 22 HTTP status). It returns no curl stderr or status marker, so URLs and
+credentials stay out of errors. The filesystem check runs only after a helper start failure (never on the success path,
+and a check error does not trigger fallback), so current images never invoke `curl`; `OpenStream` swaps to `curl` when
+the helper stream reports a failed start (`ExecEventFailed`, or a nonzero `ExecEvent` exit such as 127) and the helper
+file is absent.
 
 **Source boundary.** The helper is a standalone stdlib-only `package main` under
 `internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch, `http.go`, `sse.go`); a boundary test fails
