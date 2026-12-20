@@ -191,6 +191,12 @@ func TestIsWholeExpansion(t *testing.T) {
 	require.False(t, isWholeExpansion(wordsOf("'$PASS'")[0]))
 	require.False(t, isWholeExpansion(wordsOf(`$KEY\hunter2`)[0]))
 	require.False(t, isWholeExpansion(wordsOf(`$KEY'x'`)[0]))
+	require.False(t, isWholeExpansion(wordsOf(`$KEY"x"`)[0]))
+	require.False(t, isWholeExpansion(wordsOf(`$KEY""x`)[0]))
+	require.False(t, isWholeExpansion(wordsOf(`"$KEY"x`)[0]))
+	require.True(t, isWholeExpansion(wordsOf(`$KEY""`)[0]))
+	require.True(t, isWholeExpansion(wordsOf(`""$KEY`)[0]))
+	require.True(t, isWholeExpansion(wordsOf(`"$KEY"`)[0]))
 	require.True(t, isWholeExpansion(wordsOf("`pass show api`")[0]))
 	require.True(t, isWholeExpansion(wordsOf("$$")[0]))
 }
