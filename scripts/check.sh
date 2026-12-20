@@ -5,10 +5,12 @@
 # Each target runs as its own `make` invocation with stdout+stderr captured to a
 # per-target log. One `PASS|FAIL <target> <n>s (cpu <m>s) [heavy|light]` line is
 # printed as each target finishes, followed by a `check: <n> targets in <t>s`
-# total; the captured log of every failing target is dumped last, so failures
-# land at the end by construction. After a failure it stops launching pending
-# targets; already-running targets finish, and pending ones are reported as
-# `SKIP <target>`. The CPU-heavy targets run one at a time; the rest run in a pool.
+# total (singular `target` for one; `check: <done> of <total> targets in <t>s`
+# when skipped pending targets leave some undone); the captured log of every
+# failing target is dumped last, so failures land at the end by construction.
+# After a failure it stops launching pending targets; already-running targets
+# finish, and pending ones are reported as `SKIP <target>`. The CPU-heavy
+# targets run one at a time; the rest run in a pool.
 # A single writer (this shell) owns all output, so on an interactive terminal it
 # keeps a live status line on the last row naming the running targets, grouped
 # as `heavy`/`light`. See
