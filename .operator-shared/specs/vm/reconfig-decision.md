@@ -66,9 +66,9 @@ a non-not-found lookup error is returned (the run aborts) rather than treated as
 surfaced as a warning and forces a recreate through the normal `ResolveReconfig` path (a `unreadable VM config` change
 label, so an attached client still gets the keep/quit prompt). Without this, `PlanReconfig` sees `cfg == nil`, returns
 an empty plan, and every image/env/secret/network/mount trigger is silently skipped — leaving the VM running stale
-config (#339). `PlanReconfig`'s `cfg == nil` early return stays for the genuine no-VM case only. A `ConfigMountsStrict()`
-failure in `applyLiveMounts` is deliberately different: it degrades to pre-#223 detection rather than forcing a
-recreate.
+config (#339). `PlanReconfig`'s `cfg == nil` early return stays for the genuine no-VM case only. A `ConfigMounts()`
+failure in `prepare.applyLiveMounts` is deliberately different: it degrades to pre-#223 detection rather than forcing a
+recreate, while a `ConfigMountsStrict()` failure in `vm.applyLiveMounts` follows the live-modify fallback/defer rule.
 
 Fingerprints are written by `persistConfigHashes`, which runs when the VM was created this run (`boot ==
 VMBootCreated`). A verified live env or extra-mount modify writes only the applied kind's fingerprint through

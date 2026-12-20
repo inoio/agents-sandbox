@@ -23,10 +23,12 @@ func sortedUniqueKeys(keys []Key) []Key {
 // order. That matches the live-modify path, which holds the project-VM lock
 // while persisting its applied state under the home lock, so a destroyer waiting
 // for the project-VM lock cannot deadlock against it by holding the home lock
-// first. The order extends the global root -> per-key rule: callers take
-// per-key locks only inside a root transaction, never the reverse. See
-// specs/state/state-model.md. A failed acquire releases every lock already
-// taken. An empty or nil key set runs fn with no locks.
+// first. It takes no root lock itself; its purge caller takes these per-key
+// locks outside the root lock and releases them before the root-locked volume
+// phase. When a caller also holds the root lock, the global root -> per-key
+// ordering still applies. See specs/state/state-model.md. A failed acquire
+// releases every lock already taken. An empty or nil key set runs fn with no
+// locks.
 func WithDestroyKeyLocks(
 	keys []Key,
 	acquireVM func(key Key) (func(), error),
