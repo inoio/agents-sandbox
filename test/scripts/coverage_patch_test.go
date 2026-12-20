@@ -128,20 +128,8 @@ func TestCoveragePatchScript(t *testing.T) {
 
 	t.Run("unprefixed base normalizes under origin and fetches", func(t *testing.T) {
 		t.Parallel()
-		repo := seedCoveragePatchRepo(t)
-		base := repo.BranchHash("main")
-		feature := repo.BranchHash("feature")
-		repo.AddBareOrigin()
-		repo.SetBranch("release/0.8", base)
-		repo.Push(t)
-		repo.SetBranch("release/0.8", feature)
-		repo.Push(t)
-		repo.SetBranch("release/0.8", base)
-		repo.SetRemoteRef("origin", "release/0.8", base)
-
-		writeFixtureFile(t, filepath.Join(repo.Dir(), "coverage.out"),
-			"mode: set\n"+
-				"example.com/fixture/internal/foo/foo.go:5.1,5.10 1 0\n")
+		repo := seedCoveragePatchStaleOriginRepo(t, "release/0.8")
+		writeUncoveredPatchProfile(t, repo.Dir())
 
 		result := RunScript(
 			t,
@@ -156,6 +144,112 @@ func TestCoveragePatchScript(t *testing.T) {
 
 		assertStatus(t, result, 0)
 		assertContains(t, "stdout", result.Stdout, "no coverable added lines")
+	})
+
+	t.Run("skip-fetch uses the stale origin ref", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchStaleOriginRepo(t, "release/0.8")
+		writeUncoveredPatchProfile(t, repo.Dir())
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			map[string]string{"COVERAGE_PATCH_SKIP_FETCH": "1"},
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"release/0.8",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "internal/foo/foo.go:5:")
+	})
+
+	t.Run("explicit origin base fetches the stale origin ref", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchStaleOriginRepo(t, "main")
+		writeUncoveredPatchProfile(t, repo.Dir())
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"origin/main",
+		)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "no coverable added lines")
+	})
+
+	t.Run("explicit other remote base is not normalized under origin", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		feature := repo.BranchHash("feature")
+		origin := repo.AddBareOrigin()
+		gitRun(t, repo.Dir(), "remote", "add", "upstream", origin)
+		repo.SetRemoteRef("upstream", "main", feature)
+		writeUncoveredPatchProfile(t, repo.Dir())
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"upstream/main",
+		)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "no coverable added lines")
+	})
+
+	t.Run("explicit refs base is not normalized under origin", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		repo.AddBareOrigin()
+		writeUncoveredPatchProfile(t, repo.Dir())
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"refs/heads/feature",
+		)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "no coverable added lines")
+	})
+
+	t.Run("fetch failure exits two with the branch named", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		repo.AddBareOrigin()
+		writeUncoveredPatchProfile(t, repo.Dir())
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"no-such-base",
+		)
+
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "git fetch origin no-such-base failed")
 	})
 
 	t.Run("check-clean inspects the working tree without a profile", func(t *testing.T) {
@@ -279,6 +373,28 @@ func seedCoveragePatchRepo(tb testing.TB) *Repo {
 	repo.Write("b/pkg/bar.go", "package pkg\n\nfunc Added() int {\n\treturn 1\n}\n")
 	repo.Commit("feature")
 	return repo
+}
+
+func seedCoveragePatchStaleOriginRepo(tb testing.TB, branch string) *Repo {
+	tb.Helper()
+	repo := seedCoveragePatchRepo(tb)
+	base := repo.BranchHash("main")
+	feature := repo.BranchHash("feature")
+	repo.AddBareOrigin()
+	repo.SetBranch(branch, base)
+	repo.Push(tb)
+	repo.SetBranch(branch, feature)
+	repo.Push(tb)
+	repo.SetBranch(branch, base)
+	repo.SetRemoteRef("origin", branch, base)
+	return repo
+}
+
+func writeUncoveredPatchProfile(tb testing.TB, dir string) {
+	tb.Helper()
+	writeFixtureFile(tb, filepath.Join(dir, "coverage.out"),
+		"mode: set\n"+
+			"example.com/fixture/internal/foo/foo.go:5.1,5.10 1 0\n")
 }
 
 func writeCoverageProfile(tb testing.TB, dir string) string {
