@@ -98,7 +98,9 @@ branch diff `BASE...HEAD` adds. The script also runs directly against an existin
 
 The helper reads the ignore globs from `.codecov.yml` (including the `**` path semantics used by its patterns), ignores
 non-Go files and `_test.go` lines (they never appear in the profile), and omits added lines outside every statement
-block, such as blank lines and comments. An added line is covered when at least one statement block covering it has
+block, such as blank lines and comments. A production `.go` file absent from the profile has no statement blocks and
+therefore contributes no coverable added lines; keep the profile fresh relative to the diff (the `make coverage-patch`
+target regenerates it). An added line is covered when at least one statement block covering it has
 `numStmt > 0` and `count > 0`; it is uncovered when it falls inside at least one statement block with `numStmt > 0`
 and every covering block has `count == 0`. It prints every uncovered added line (path, line number, and source line
 when available) sorted by path and line, then a concise summary. It exits 1 when any uncovered added line exists, 0

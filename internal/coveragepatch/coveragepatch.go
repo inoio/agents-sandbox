@@ -21,7 +21,8 @@ type Result struct {
 
 // Evaluate intersects the added lines in diff with the statement blocks in
 // profile, excluding files matching the .codecov.yml ignore patterns. Added
-// lines outside every statement block are not counted.
+// lines outside every statement block are not counted, and a file absent from
+// the profile has no blocks (keep the profile fresh relative to the diff).
 func Evaluate(diff, profile, codecovConfig []byte, modulePath string) (Result, error) {
 	var result Result
 	patterns, err := ParseCodecovIgnore(codecovConfig)

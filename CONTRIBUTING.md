@@ -79,6 +79,8 @@ Run these from the module root:
 | `make build`         | Build the `agents-sandbox` binary                        |
 | `make coverage`      | Run tests and print the coverage total                     |
 | `make coverage-junit`| Run tests, write coverage + JUnit XML (`junit.xml`)        |
+| `make coverage-patch` | Run tests and report uncovered added Go lines vs `BASE` (see `.operator-shared/specs/testing/test-coverage.md`) |
+| `make check-base-merge` | Merge `BASE` into a temporary copy of HEAD, report conflicts, and compile the merged tree |
 | `go mod tidy`        | Sync `go.mod` / `go.sum` after changing imports            |
 
 ## Writing code
@@ -187,7 +189,7 @@ If you change a CLI command or flag, update the relevant docs in the same PR.
 2. Create a focused branch with a descriptive name.
 3. Make your changes, following the testing and formatting rules above.
 4. Add a `changelog.d/` fragment for any change that touches production code (see [Changelog & versioning](#changelog--versioning)).
-5. Run `make check` and make sure it passes.
+5. Run `make check` and make sure it passes. Before pushing a fix round, run `make check-base-merge BASE=origin/main` and, when production Go changed, `make coverage-patch BASE=origin/main`; see `.operator-shared/specs/testing/test-coverage.md`.
 6. Commit the fragment, then run `make changelog-presence MODE=branch` (with `BASE=<ref>` for a base other than `origin/main`) so a production-code change without a committed fragment, a fragment with the wrong slug, or an edit to an existing fragment fails here rather than in CI; the slug is checked against the branch's PR (auto-detected, or `PR=<n>`). An untracked `changelog.d/` file satisfies the local check but not CI. A "base ref unresolvable" message means nothing was checked — fetch and resolve the base, then rerun.
 7. Open a pull request and fill out the template.
 8. Address review feedback; keep the commit history clean.
@@ -234,9 +236,7 @@ rather than in the queue; the podman suite is not in the queue either.
   production-code changes; a docs-only or test-only change needs none, and a Dependabot pull request is
   exempt because the bot cannot author one (the check still validates the naming of any fragment it adds). To catch a missing fragment
   before you push, commit it and run `make changelog-presence MODE=branch` (with `BASE=<ref>` when the
-  branch is based on something other than `origin/main`, such as a stacked PR). Branch mode also checks
-  the fragment slug against the branch's PR (`PR=<n>` overrides the `gh` lookup) and rejects editing a
-  fragment already on the base. Only committed files
+  branch is based on something other than `origin/main`, such as a stacked PR). Only committed files
   reach CI, so an untracked fragment passes locally and fails there, and an unresolvable base makes the
   check skip rather than fail — resolve it and rerun. `CHANGELOG.md` is assembled from the fragments at
   release time, so no two pull requests touch it. See `changelog.d/README.md`.

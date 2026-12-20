@@ -56,6 +56,28 @@ func TestCheckBaseMerge(t *testing.T) {
 		assertCleanup(t, repo.Dir(), scratch)
 	})
 
+	t.Run("ignores rejecting merge hooks in the temporary worktree", func(t *testing.T) {
+		t.Parallel()
+		repo := seedBaseMergeRepo(t)
+		hooksDir := filepath.Join(repo.Dir(), ".git", "hooks")
+		if err := os.MkdirAll(hooksDir, 0o750); err != nil {
+			t.Fatalf("create hooks dir: %v", err)
+		}
+		hook := filepath.Join(hooksDir, "pre-merge-commit")
+		if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatalf("write rejecting hook: %v", err)
+		}
+
+		env, scratch, _ := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t, "exit 0\n")
+
+		result := runCheckBaseMerge(t, repo.Dir(), env, "main")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "passed")
+		assertCleanup(t, repo.Dir(), scratch)
+	})
+
 	t.Run("compile failure after a clean merge exits one", func(t *testing.T) {
 		t.Parallel()
 		repo := seedBaseMergeRepo(t)

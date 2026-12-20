@@ -91,8 +91,8 @@ worktree_created=false
 cleanup() {
   if [[ "$worktree_created" == true ]]; then
     git -C "$repo" worktree remove --force "$worktree" >/dev/null 2>&1 || true
-    git -C "$repo" worktree prune >/dev/null 2>&1 || true
   fi
+  git -C "$repo" worktree prune >/dev/null 2>&1 || true
   rm -rf "$scratch"
 }
 trap cleanup EXIT
@@ -111,10 +111,17 @@ merge_output="$(git -C "$worktree" \
   -c user.name="agents-sandbox check-base-merge" \
   -c user.email="check-base-merge@localhost" \
   -c commit.gpgsign=false \
-  merge --quiet --no-edit --no-gpg-sign "$base_tip" 2>&1)" || merge_status=$?
+  merge --quiet --no-edit --no-gpg-sign --no-verify "$base_tip" 2>&1)" || merge_status=$?
 if [[ "$merge_status" -ne 0 ]]; then
-  printf 'check-base-merge: merge conflict between HEAD (%s) and %s (%s):\n' \
-    "${head_tip:0:12}" "$base" "${base_tip:0:12}" >&2
+  unmerged=""
+  unmerged="$(git -C "$worktree" ls-files -u 2>/dev/null)" || unmerged=""
+  if [[ -n "$unmerged" ]]; then
+    printf 'check-base-merge: merge conflict between HEAD (%s) and %s (%s):\n' \
+      "${head_tip:0:12}" "$base" "${base_tip:0:12}" >&2
+  else
+    printf 'check-base-merge: merge failed between HEAD (%s) and %s (%s):\n' \
+      "${head_tip:0:12}" "$base" "${base_tip:0:12}" >&2
+  fi
   if [[ -n "$merge_output" ]]; then
     printf '%s\n' "$merge_output" | sed 's/^/  /' >&2
   fi

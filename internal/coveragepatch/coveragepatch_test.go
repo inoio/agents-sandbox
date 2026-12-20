@@ -303,6 +303,26 @@ func TestEvaluateNoCoverableLines(t *testing.T) {
 	}
 }
 
+func TestEvaluateAbsentProfileFileHasNoCoverableLines(t *testing.T) {
+	t.Parallel()
+
+	profile := "mode: set\nexample.com/fixture/covered.go:1.1,1.3 1 1\n"
+	diff := `diff --git a/internal/added/added.go b/internal/added/added.go
+--- /dev/null
++++ b/internal/added/added.go
+@@ -0,0 +1,2 @@
++package added
++func Added() {}
+`
+	result, err := Evaluate([]byte(diff), []byte(profile), []byte(codecovIgnoreConfig), "example.com/fixture")
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if result.Total != 0 || result.Covered != 0 || len(result.Uncovered) != 0 {
+		t.Errorf("result = %+v, want no coverable lines for a file absent from the profile", result)
+	}
+}
+
 func TestEvaluateRejectsMalformedProfile(t *testing.T) {
 	t.Parallel()
 

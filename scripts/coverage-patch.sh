@@ -57,10 +57,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if ! repo="$(cd "$repo" 2>/dev/null && pwd)"; then
+if ! resolved_repo="$(cd "$repo" 2>/dev/null && pwd)"; then
   printf 'coverage-patch: directory not found: %s\n' "$repo" >&2
   exit 2
 fi
+repo="$resolved_repo"
 if ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
   printf 'coverage-patch: not a git repository: %s\n' "$repo" >&2
   exit 2

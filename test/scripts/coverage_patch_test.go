@@ -105,6 +105,17 @@ func TestCoveragePatchScript(t *testing.T) {
 		); result.Status != 2 {
 			t.Errorf("unknown base status = %d, want 2", result.Status)
 		}
+		missingRepo := filepath.Join(t.TempDir(), "missing-repo")
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--repo",
+			missingRepo,
+		)
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "directory not found: "+missingRepo)
 	})
 }
 
