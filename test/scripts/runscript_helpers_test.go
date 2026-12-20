@@ -50,6 +50,20 @@ func RunScript(tb testing.TB, dir string, extraEnv map[string]string, script str
 // harness that must hold the process - starting it, signaling it - runs it under
 // the same isolation.
 func scriptCommand(tb testing.TB, dir string, extraEnv map[string]string, script string, args ...string) *exec.Cmd {
+	return scriptCommandContext(context.Background(), tb, dir, extraEnv, script, args...)
+}
+
+// scriptCommandContext is scriptCommand bound to ctx, so cancelling ctx kills
+// the script. A caller that also needs its children killed sets SysProcAttr and
+// Cancel before Start.
+func scriptCommandContext(
+	ctx context.Context,
+	tb testing.TB,
+	dir string,
+	extraEnv map[string]string,
+	script string,
+	args ...string,
+) *exec.Cmd {
 	tb.Helper() // gomutants:disable STATEMENT_REMOVE reason="t.Helper only adjusts reported stack frames"
 	// Read the script so cmd/go records it as a test-cache input: the child bash
 	// opens it, which the test process cannot see, so without this a changed
@@ -57,7 +71,7 @@ func scriptCommand(tb testing.TB, dir string, extraEnv map[string]string, script
 	if _, err := os.ReadFile(script); err != nil {
 		tb.Fatalf("read script %s: %v", script, err)
 	}
-	cmd := exec.CommandContext(context.Background(), "bash", append([]string{script}, args...)...)
+	cmd := exec.CommandContext(ctx, "bash", append([]string{script}, args...)...)
 	cmd.Dir = dir
 	// RunScript roots the child in the caller's environment, then strips every
 	// ambient git setting, so reading os.Environ here is the point of the helper.
