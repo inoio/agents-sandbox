@@ -8,6 +8,7 @@ package configmerge
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -77,7 +78,68 @@ func checkSnippetListing(dir, pattern string, entries []os.DirEntry) {
 	})
 }
 
-func scanSnippets(dirs []string, pattern, excluded string) (*object, []string, []SkippedSnippet) {
+// virtualEntry lists a snippet that is not on disk yet.
+type virtualEntry string
+
+func (e virtualEntry) Name() string             { return string(e) }
+func (virtualEntry) IsDir() bool                { return false }
+func (virtualEntry) Type() fs.FileMode          { return 0 }
+func (virtualEntry) Info() (fs.FileInfo, error) { return nil, fs.ErrNotExist }
+
+// withOverrides adds the overriding snippets of dir that the listing lacks, so
+// a snippet not written yet takes its place in the merge order.
+func withOverrides(dir string, entries []os.DirEntry, overrides map[string][]byte) []os.DirEntry {
+	for path := range overrides {
+		name := filepath.Base(path)
+		if filepath.Dir(path) == dir && !slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+			return entry.Name() == name
+		}) {
+			entries = append(entries, virtualEntry(name))
+		}
+	}
+	return entries
+}
+
+// listSnippetDir lists dir for the merge: its entries, sorted, with the
+// overriding snippets the listing lacks. None when dir cannot be listed; a
+// directory that does not exist yet still lists the snippets overriding into it.
+func listSnippetDir(dir, pattern string, overrides map[string][]byte) []os.DirEntry {
+	entries, err := readDir(dir)
+	// readDir (os.ReadDir) can return the entries it read before an
+	// error; those partial entries must be discarded, not merged.
+	if err != nil {
+		entries = nil
+	}
+	checkSnippetListing(dir, pattern, entries)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	entries = withOverrides(dir, entries, overrides)
+	// gomutants:disable-next-line STATEMENT_REMOVE reason="os.ReadDir already returns entries sorted by filename, so the explicit sort is order-preserving"
+	sort.Slice(entries, func(i, j int) bool {
+		// gomutants:disable-next-line CONDITIONALS_BOUNDARY,RETURN_FALSE reason="filenames within a directory are unique and ReadDir already sorted them, so < and <= agree and always-false leaves the order unchanged"
+		return entries[i].Name() < entries[j].Name()
+	})
+	return entries
+}
+
+// readSnippet reads the snippet at path: the override held for it, or the file.
+func readSnippet(path string, overrides map[string][]byte) ([]byte, error) {
+	if data, overridden := overrides[path]; overridden {
+		return data, nil
+	}
+	return projectguard.ReadFile(path, configread.ReadFile)
+}
+
+// scanSnippets reads every file whose basename matches pattern across dirs and
+// returns a single deep-merged map plus the ordered list of source files that
+// produced it. Directory order is user first then project; within a directory
+// files are merged in alphabetical order, so later files override earlier ones.
+// The source list is in the same merge order. The snippets at the keys of
+// overrides are taken from the map instead of from disk.
+func scanSnippets(
+	dirs []string, pattern, excluded string, overrides map[string][]byte,
+) (*object, []string, []SkippedSnippet) {
 	var merged *object
 	var sources []string
 	var skipped []SkippedSnippet
@@ -86,28 +148,13 @@ func scanSnippets(dirs []string, pattern, excluded string) (*object, []string, [
 		if dir == "" {
 			continue
 		}
-		entries, err := readDir(dir)
-		// readDir (os.ReadDir) can return the entries it read before an
-		// error; those partial entries must be discarded, not merged.
-		if err != nil {
-			entries = nil
-		}
-		checkSnippetListing(dir, pattern, entries)
-		if err != nil {
-			continue
-		}
-		// gomutants:disable-next-line STATEMENT_REMOVE reason="os.ReadDir already returns entries sorted by filename, so the explicit sort is order-preserving"
-		sort.Slice(entries, func(i, j int) bool {
-			// gomutants:disable-next-line CONDITIONALS_BOUNDARY,RETURN_FALSE reason="filenames within a directory are unique and ReadDir already sorted them, so < and <= agree and always-false leaves the order unchanged"
-			return entries[i].Name() < entries[j].Name()
-		})
-		for _, entry := range withoutPath(dir, entries, excluded) {
+		for _, entry := range withoutPath(dir, listSnippetDir(dir, pattern, overrides), excluded) {
 			// gomutants:disable-next-line EXPRESSION_REMOVE reason="a directory that slips past reaches os.ReadFile, which errors and the guard below continues, so IsDir is redundant"
 			if entry.IsDir() || !SnippetNameMatches(pattern, entry.Name()) {
 				continue
 			}
 			snippetPath := filepath.Join(dir, entry.Name())
-			data, err := projectguard.ReadFile(snippetPath, configread.ReadFile)
+			data, err := readSnippet(snippetPath, overrides)
 			if err != nil {
 				skipped = append(skipped, SkippedSnippet{Path: snippetPath, Err: err})
 				continue
@@ -164,7 +211,17 @@ func BuildMerged(configPath, pattern string, dirs []string) (MergedConfig, error
 // BuildMergedWithout merges like BuildMerged but leaves the snippet at the
 // path excluded out, so a caller can see what the other snippets set.
 func BuildMergedWithout(configPath, pattern string, dirs []string, excluded string) (MergedConfig, error) {
-	merged, sources, skipped := scanSnippets(dirs, pattern, excluded)
+	return BuildMergedOverriding(configPath, pattern, dirs, excluded, nil)
+}
+
+// BuildMergedOverriding merges like BuildMergedWithout, reading the snippets at
+// the keys of overrides (absolute paths) from the map instead of from disk. An
+// overriding snippet that is not on disk yet merges where its name sorts, so a
+// caller sees the config provisioning would produce once the file is written.
+func BuildMergedOverriding(
+	configPath, pattern string, dirs []string, excluded string, overrides map[string][]byte,
+) (MergedConfig, error) {
+	merged, sources, skipped := scanSnippets(dirs, pattern, excluded, overrides)
 	if len(sources) == 0 {
 		// No snippet merged: still report the matching files that could not be
 		// read or parsed.
