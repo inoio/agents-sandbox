@@ -61,6 +61,32 @@ func TestListImagesIncludesBothSchemes(t *testing.T) {
 	}
 }
 
+// TestListImagesPreservesRawSizes pins that nil, negative, and zero size
+// pointers pass through unchanged.
+func TestListImagesPreservesRawSizes(t *testing.T) {
+	mockClient := &msbtest.MockMsbClient{
+		Images: []msb.ImageHandle{
+			msbtest.MockImageHandle{Reference_: "nil-1mjusbm3wikhb0:latest", SizeBytes_: nil},
+			msbtest.MockImageHandle{Reference_: "negative-1mjusbm3wikhb0:latest", SizeBytes_: int64Ptr(-1)},
+			msbtest.MockImageHandle{Reference_: "zero-1mjusbm3wikhb0:latest", SizeBytes_: int64Ptr(0)},
+		},
+	}
+	msbtest.WithMsbMock(t, mockClient)
+
+	result, err := ListImages(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []Info{
+		{Reference: "nil-1mjusbm3wikhb0:latest", SizeBytes: nil},
+		{Reference: "negative-1mjusbm3wikhb0:latest", SizeBytes: int64Ptr(-1)},
+		{Reference: "zero-1mjusbm3wikhb0:latest", SizeBytes: int64Ptr(0)},
+	}
+	if !reflect.DeepEqual(result, want) {
+		t.Errorf("ListImages() = %+v, want raw sizes preserved %+v", result, want)
+	}
+}
+
 func TestListImagesExcludesRepositoryRefs(t *testing.T) {
 	mockClient := &msbtest.MockMsbClient{
 		Images: []msb.ImageHandle{

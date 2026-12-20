@@ -69,6 +69,9 @@ func mibString(mib uint32) string {
 	return humanize.FormatBytes(uint64(mib) * 1024 * 1024)
 }
 
+// The formatting helpers below mirror internal/view/format.go until
+// specs/architecture/presentation-inspect.md moves inspect rendering into view.
+
 const unknownImageSize = "unknown"
 
 // formatImageSize renders image and layer sizes, or "unknown" when absent.

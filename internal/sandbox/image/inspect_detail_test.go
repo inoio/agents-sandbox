@@ -92,6 +92,53 @@ func TestInspectImageUnknownLayerSize(t *testing.T) {
 	}
 }
 
+// TestInspectImagePreservesRawBytePointers pins that nil, negative, and zero
+// size pointers pass through unchanged on the detail and its layers.
+func TestInspectImagePreservesRawBytePointers(t *testing.T) {
+	tests := []struct {
+		name string
+		size *int64
+	}{
+		{"nil", nil},
+		{"negative", int64Ptr(-1)},
+		{"zero", int64Ptr(0)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := &msbtest.MockMsbClient{
+				ImageInspectDetailFn: func(_ context.Context, _ string) (*msb.ImageDetail, error) {
+					return &msb.ImageDetail{
+						Reference: "agents-sandbox/runner-x",
+						SizeBytes: tt.size,
+						Layers: []msb.ImageLayer{{
+							Position:            0,
+							DiffID:              "sha256:l",
+							CompressedSizeBytes: tt.size,
+							ErofsSizeBytes:      tt.size,
+						}},
+					}, nil
+				},
+			}
+			msbtest.WithMsbMock(t, mock)
+
+			got, err := InspectImage(context.Background(), "agents-sandbox/runner-x")
+			if err != nil {
+				t.Fatalf("InspectImage() error = %v", err)
+			}
+			layer := got.Layers[0]
+			for name, value := range map[string]*int64{
+				"size":            got.SizeBytes,
+				"compressed size": layer.CompressedSizeBytes,
+				"erofs size":      layer.ErofsSizeBytes,
+			} {
+				if (value == nil) != (tt.size == nil) || (value != nil && *value != *tt.size) {
+					t.Errorf("InspectImage() %s = %v, want raw size %v", name, value, tt.size)
+				}
+			}
+		})
+	}
+}
+
 func TestInspectImageMissing(t *testing.T) {
 	msbtest.WithMsbMock(
 		t,
