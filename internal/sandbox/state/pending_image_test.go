@@ -761,6 +761,46 @@ func TestPendingImagesSymlinkResolutionFailure(t *testing.T) {
 	}
 }
 
+func TestPendingImageLiveAt(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name    string
+		pending PendingImage
+		age     time.Duration
+		want    bool
+	}{
+		{name: "zero age is expired", pending: PendingImage{CreatedAt: now}, age: 0, want: false},
+		{name: "negative age is expired", pending: PendingImage{CreatedAt: now}, age: -time.Second, want: false},
+		{
+			name:    "zero age with future timestamp is expired",
+			pending: PendingImage{CreatedAt: now.Add(time.Hour)},
+			age:     0,
+			want:    false,
+		},
+		{
+			name:    "one unit age with future timestamp is live",
+			pending: PendingImage{CreatedAt: now.Add(time.Hour)},
+			age:     time.Nanosecond,
+			want:    true,
+		},
+		{name: "zero timestamp is expired", pending: PendingImage{}, age: time.Hour, want: false},
+		{name: "fresh timestamp is live", pending: PendingImage{CreatedAt: now}, age: time.Hour, want: true},
+		{
+			name:    "old timestamp is expired",
+			pending: PendingImage{CreatedAt: now.Add(-2 * time.Hour)},
+			age:     time.Hour,
+			want:    false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.pending.LiveAt(now, tc.age); got != tc.want {
+				t.Errorf("LiveAt(%+v, %v, %v) = %v, want %v", tc.pending, now, tc.age, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestClearExpiredPendingImage(t *testing.T) {
 	t.Run("clears expired marker and preserves fresh replacement", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)

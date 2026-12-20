@@ -164,22 +164,10 @@ func (pruneState PruneState) keepsVolume(key state.Key) bool {
 	return retained
 }
 
-// pendingImageLive reports whether a pending-image marker was created within
-// the prune age. A zero age is never live, and a marker left by a killed process
-// expires and can be reclaimed; a zero creation timestamp is centuries old, so
-// time.Since exceeds any prune age.
-func pendingImageLive(pending state.PendingImage, age time.Duration) bool {
-	if age <= 0 {
-		return false
-	}
-	// gomutants:disable-next-line CONDITIONALS_BOUNDARY reason="the boundary is an exact nanosecond equality between time.Since and the age, with no injectable clock to hit it; < and <= agree on every reachable input"
-	return time.Since(pending.CreatedAt) < age
-}
-
 // pendingImageLiveForKey reports whether key's marker is live: either created
 // within the prune age or backed by a live background job holding its lock.
 func (pruneState PruneState) pendingImageLiveForKey(key state.Key, pending state.PendingImage) bool {
-	if pendingImageLive(pending, pruneState.Age) {
+	if pending.LiveAt(time.Now(), pruneState.Age) {
 		return true
 	}
 	_, liveJob := pruneState.LiveJobKeys[key]
@@ -193,7 +181,7 @@ func (pruneState PruneState) hasLivePendingImage() bool {
 		return true
 	}
 	for _, pending := range pruneState.PendingImages {
-		if pendingImageLive(pending, pruneState.Age) {
+		if pending.LiveAt(time.Now(), pruneState.Age) {
 			return true
 		}
 	}

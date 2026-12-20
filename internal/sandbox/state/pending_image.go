@@ -28,6 +28,15 @@ type PendingImage struct {
 	CreatedAt       time.Time `yaml:"created_at"`
 }
 
+// LiveAt reports whether p was created within age as of now. A non-positive
+// age treats every marker as expired.
+func (p PendingImage) LiveAt(now time.Time, age time.Duration) bool {
+	if age <= 0 {
+		return false
+	}
+	return now.Sub(p.CreatedAt) < age
+}
+
 // Pending-image marker statuses: building is the reservation taken before the
 // background task starts, built records a completed Docker build with its
 // target identity, and loaded records the content ref cached in microsandbox.
@@ -281,7 +290,7 @@ func ClearExpiredPendingImage(k Key, now time.Time, age time.Duration) error {
 				}
 				return err
 			}
-			if pendingImageLiveAt(pending, now, age) {
+			if pending.LiveAt(now, age) {
 				return nil
 			}
 			if pending.Status == PendingImageStatusBuilding &&
@@ -294,13 +303,4 @@ func ClearExpiredPendingImage(k Key, now time.Time, age time.Duration) error {
 			return clearPendingImageLocked(k)
 		})
 	})
-}
-
-// pendingImageLiveAt reports whether pending was created within age as of now.
-// A non-positive age treats every marker as expired.
-func pendingImageLiveAt(pending PendingImage, now time.Time, age time.Duration) bool {
-	if age <= 0 {
-		return false
-	}
-	return now.Sub(pending.CreatedAt) < age
 }

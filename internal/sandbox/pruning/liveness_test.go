@@ -581,46 +581,6 @@ func TestPruneStateWithoutVMRetirement(t *testing.T) {
 	}
 }
 
-func TestPendingImageLiveBoundaries(t *testing.T) {
-	now := time.Now()
-	cases := []struct {
-		name    string
-		pending state.PendingImage
-		age     time.Duration
-		want    bool
-	}{
-		{name: "zero age is expired", pending: state.PendingImage{CreatedAt: now}, age: 0, want: false},
-		{name: "negative age is expired", pending: state.PendingImage{CreatedAt: now}, age: -time.Second, want: false},
-		{
-			name:    "zero age with future timestamp is expired",
-			pending: state.PendingImage{CreatedAt: now.Add(time.Hour)},
-			age:     0,
-			want:    false,
-		},
-		{
-			name:    "one unit age with future timestamp is live",
-			pending: state.PendingImage{CreatedAt: now.Add(time.Hour)},
-			age:     time.Nanosecond,
-			want:    true,
-		},
-		{name: "zero timestamp is expired", pending: state.PendingImage{}, age: time.Hour, want: false},
-		{name: "fresh timestamp is live", pending: state.PendingImage{CreatedAt: now}, age: time.Hour, want: true},
-		{
-			name:    "old timestamp is expired",
-			pending: state.PendingImage{CreatedAt: now.Add(-2 * time.Hour)},
-			age:     time.Hour,
-			want:    false,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := pendingImageLive(tc.pending, tc.age); got != tc.want {
-				t.Errorf("pendingImageLive(%+v, %v) = %v, want %v", tc.pending, tc.age, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestPruneStatePendingImageQueries(t *testing.T) {
 	key := state.Key{Slug: "proj", Agent: "opencode"}
 	fresh := time.Now()
