@@ -148,6 +148,14 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 - `readback.go` (`HomeVolumePath`: state → home volume → host path, with `ErrNoHomeVolume` distinct from `state.ErrStateNotFound`), `manifest.go` (`TakeManifest`/`Manifest.Changed`/`MaxHashedBytes`, the baseline change-detection manifest and its per-file content cap), `read.go` (`Read`: config paths, static secrets with their `EnvVar` key — a dotenv key or the derived `<PROVIDER>_API_KEY` for an inline provider key — and provider-endpoint `Hosts`, recorded logins; `IsCredentialStorePath`, the agent-independent credential-store predicate the write-back refuses), `probe_opencode2.go` (bounded read of opencode2's SQLite `credential` table) — the fact source for the after-run analyser of `specs/onboarding/learn-mode/home-read-back.md`; read by `learn`'s after-run and `config learn`.
 
+### `secretshape/` — Secret-shape detection shared by the seed and the transfer
+
+- `secretshape.go` (`LooksLikeSecretValue`, the value-shape patterns and the table/argument rules), `keyshape.go` (secret-shaped key names: `NamesAStoredSecret`, `EntryLeaksValue`, `DecodedHoldsUndeclaredSecretValue`), `commandsecret.go`/`curlauth.go`/`shellwords.go` (the command rule: flags naming a secret, curl basic-auth pairs, userinfo, read as a POSIX shell reads them), `textsecret.go` (`TextLeaksSecret`), `reference.go` (`IsReferenceValue`, `NormalizeToken`) — a leaf imported by `readback`, `transfer`, and `firstrun`.
+
+### `transfer/` — Config-transfer authorization
+
+- `transfer.go` (`Transfer`, `TransferPolicy`/`WriteBackPolicy`, dispositions and the walker), `transfer_credentials.go`/`sanitize.go` (credential identity and placeholder replacement, `SanitizeConfig`), `transfer_refusal.go` (value-free refusal reasons), `opencode2_policy.go`/`opencode2_rows.go` (the opencode2 policy table), `writeback.go`/`unit_effect.go`/`effect_fingerprint.go` (the write-back comparison and effect fingerprints) — imports `readback` for the facts (`Credential`, `LstatInHome`, `MaxHashedBytes`), never the reverse; spec `specs/onboarding/learn-mode/config-transfer.md`.
+
 ### `reconfig/` — Reconfiguration planning
 
 - `plan.go`, `prompts.go` — plans and resolves a project VM's reconfiguration (fingerprint diff → recreate vs restart) and its prompt

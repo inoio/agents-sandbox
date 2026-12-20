@@ -125,7 +125,7 @@ dotenv, a login store, a command string, a native-indirection harness, and TOML.
 its recorded path, two conflicting records for one path, a refused document, or a failed encode refuses the candidate
 rather than substituting elsewhere.
 
-**The no-raw-sibling rule holds on both paths.** The shared sanitizer (`readback.SanitizeConfig`) takes a
+**The no-raw-sibling rule holds on both paths.** The shared sanitizer (`transfer.SanitizeConfig`) takes a
 `RefuseUndeclaredSecretKeys` flag, and both the UC4 host seed and the after-run write-back
 (`analyser.ManagedConfigFindings`) set it. With it, a file is refused whole when, after substitution, it still holds:
 

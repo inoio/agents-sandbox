@@ -11,13 +11,9 @@ flow and journey tests pass apart from moves.
 
 ## 2. Package seams
 
-One PR, one commit per seam. `analyser` splits into analysis (findings) and apply (`learnapply`: planning, locks,
-writes, consent) — done. Transfer authorization (`Transfer`, the policies, the walker, credential replacement,
-refusals, the write-back comparison) moves out of `readback` into `internal/sandbox/transfer`; `readback` keeps
-reading facts, including the opencode2 credential probe. Secret-shape detection (`secretshape.go`, `textsecret.go`,
-the command rule and the shape helpers now in `sanitize.go`) moves into its own `internal/sandbox/secretshape`,
-which both import, rather than `readback` exporting its internals to `transfer`. This commit waits for #1248, which
-changes those shape files.
+Landed together: `analyser` splits into analysis and `learnapply`; secret-shape detection moves into
+`internal/sandbox/secretshape`; transfer authorization moves out of `readback` into `internal/sandbox/transfer`
+(contract in `specs/architecture/package-boundaries.md`). The step needs no further work once its PR merges.
 
 ## 3. Docs
 
