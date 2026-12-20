@@ -2669,6 +2669,68 @@ type registeredBackgroundTask struct {
 	run  func(context.Context, termio.Reporter) error
 }
 
+type runningProjectVMFixture struct {
+	existing     *msbtest.MockSandboxHandle
+	created      *msbtest.MockSandbox
+	connectCalls *int
+}
+
+// installRunningProjectVM installs a running project VM handle and its created
+// sandbox double sharing the shell-out map that keeps dockerd from starting.
+func installRunningProjectVM(t *testing.T, key state.Key, imageRef string) runningProjectVMFixture {
+	t.Helper()
+	shellOut := map[string]msb.ShellResult{
+		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+	}
+	connectCalls := 0
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(key),
+		Status_:   msb.SandboxStatusRunning,
+		Cfg:       &msb.SandboxConfig{Image: imageRef},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut},
+	}
+	existing.ConnectOrStartFn = func(context.Context) (msb.Sandbox, bool, error) {
+		connectCalls++
+		return existing.ConnectSb, false, nil
+	}
+	created := &msbtest.MockSandbox{
+		Name_:    vm.ProjectVMName(key),
+		FSValue_: msbtest.NewTestFS(nil),
+		ShellOut: shellOut,
+	}
+	return runningProjectVMFixture{
+		existing:     existing,
+		created:      created,
+		connectCalls: &connectCalls,
+	}
+}
+
+// seedRunnerImageHomeState seeds a matching home state for a runner image,
+// including the env, secret, network, and mount fingerprints of baseOpts.
+func seedRunnerImageHomeState(
+	t *testing.T,
+	key state.Key,
+	homeVol, imageDigest, agentVersion string,
+	baseOpts options.RunOptions,
+) {
+	t.Helper()
+	seedUI := termiotest.NewTestMock(t)
+	_, fingerprints, err := loadEnvFingerprints(baseOpts, &seedUI)
+	require.NoError(t, err)
+	if err := seedHomeState(key, state.HomeState{
+		HomeVolume:   homeVol,
+		ImageDigest:  imageDigest,
+		AgentVersion: agentVersion,
+		AgentSource:  state.AgentSourceTool,
+		EnvState:     fingerprints.Env,
+		SecretState:  fingerprints.Secret,
+		NetworkState: fingerprints.Network,
+		MountState:   fingerprints.Mount,
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+}
+
 func installBackgroundImageFixture(t *testing.T, baseOpts options.RunOptions) *backgroundImageFixture {
 	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
@@ -2722,25 +2784,7 @@ func installBackgroundImageFixture(t *testing.T, baseOpts options.RunOptions) *b
 	}
 	dockertest.WithDockerMock(t, dockerMock)
 
-	shellOut := map[string]msb.ShellResult{
-		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-	}
-	connectCalls := 0
-	existing := &msbtest.MockSandboxHandle{
-		Name_:     vm.ProjectVMName(key),
-		Status_:   msb.SandboxStatusRunning,
-		Cfg:       &msb.SandboxConfig{Image: oldRef},
-		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut},
-	}
-	existing.ConnectOrStartFn = func(context.Context) (msb.Sandbox, bool, error) {
-		connectCalls++
-		return existing.ConnectSb, false, nil
-	}
-	created := &msbtest.MockSandbox{
-		Name_:    vm.ProjectVMName(key),
-		FSValue_: msbtest.NewTestFS(nil),
-		ShellOut: shellOut,
-	}
+	running := installRunningProjectVM(t, key, oldRef)
 	loadedRefs := map[string]bool{}
 	msbMock := &msbtest.MockMsbClient{
 		ImageGetFn: func(_ context.Context, ref string) error {
@@ -2753,32 +2797,18 @@ func installBackgroundImageFixture(t *testing.T, baseOpts options.RunOptions) *b
 			loadedRefs[ref] = true
 			return nil
 		},
-		CreatedSandbox: created,
+		CreatedSandbox: running.created,
 		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
 	}
 	msbMock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
-		if existing.DidDestroy() {
+		if running.existing.DidDestroy() {
 			return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: vm.ProjectVMName(key)}
 		}
-		return existing, nil
+		return running.existing, nil
 	}
 	msbtest.WithMsbMock(t, msbMock)
 
-	seedUI := termiotest.NewTestMock(t)
-	_, fingerprints, err := loadEnvFingerprints(baseOpts, &seedUI)
-	require.NoError(t, err)
-	if err := seedHomeState(key, state.HomeState{
-		HomeVolume:   "home-vol",
-		ImageDigest:  oldDigest,
-		AgentVersion: "1.0.0",
-		AgentSource:  state.AgentSourceTool,
-		EnvState:     fingerprints.Env,
-		SecretState:  fingerprints.Secret,
-		NetworkState: fingerprints.Network,
-		MountState:   fingerprints.Mount,
-	}); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
+	seedRunnerImageHomeState(t, key, "home-vol", oldDigest, "1.0.0", baseOpts)
 
 	return &backgroundImageFixture{
 		key:          key,
@@ -2787,9 +2817,9 @@ func installBackgroundImageFixture(t *testing.T, baseOpts options.RunOptions) *b
 		newRef:       newRef,
 		dockerMock:   dockerMock,
 		msbMock:      msbMock,
-		existing:     existing,
+		existing:     running.existing,
 		buildCalls:   &buildCalls,
-		connectCalls: &connectCalls,
+		connectCalls: running.connectCalls,
 	}
 }
 
@@ -2883,29 +2913,13 @@ func installFreshHomeStaleImageFixture(t *testing.T, latest string) *freshHomeSt
 	}
 	dockertest.WithDockerMock(t, dockerMock)
 
-	shellOut := map[string]msb.ShellResult{
-		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-	}
-	existing := &msbtest.MockSandboxHandle{
-		Name_:     vm.ProjectVMName(key),
-		Status_:   msb.SandboxStatusRunning,
-		Cfg:       &msb.SandboxConfig{Image: oldRef},
-		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut},
-	}
-	existing.ConnectOrStartFn = func(context.Context) (msb.Sandbox, bool, error) {
-		return existing.ConnectSb, false, nil
-	}
-	created := &msbtest.MockSandbox{
-		Name_:    vm.ProjectVMName(key),
-		FSValue_: msbtest.NewTestFS(nil),
-		ShellOut: shellOut,
-	}
-	msbMock := &msbtest.MockMsbClient{CreatedSandbox: created}
+	running := installRunningProjectVM(t, key, oldRef)
+	msbMock := &msbtest.MockMsbClient{CreatedSandbox: running.created}
 	msbMock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
-		if existing.DidDestroy() {
+		if running.existing.DidDestroy() {
 			return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: vm.ProjectVMName(key)}
 		}
-		return existing, nil
+		return running.existing, nil
 	}
 	msbtest.WithMsbMock(t, msbMock)
 
@@ -2920,7 +2934,7 @@ func installFreshHomeStaleImageFixture(t *testing.T, latest string) *freshHomeSt
 		upgradeRef:    upgradeRef,
 		dockerMock:    dockerMock,
 		msbMock:       msbMock,
-		existing:      existing,
+		existing:      running.existing,
 		buildCalls:    &buildCalls,
 		builtVersion:  &builtVersion,
 	}
@@ -2946,14 +2960,21 @@ func captureBackgroundTasks(
 	}
 }
 
+// withBackgroundTaskCapture wires opts' maintenance registrar to capture the
+// background tasks registered during a run and returns the captured slice.
+func withBackgroundTaskCapture(opts *options.RunOptions) *[]registeredBackgroundTask {
+	var tasks *[]registeredBackgroundTask
+	opts.RegisterMaintenance = captureBackgroundTasks(&tasks)
+	return tasks
+}
+
 func TestPrepareSandboxPlanReconnectUsesCurrentImageWithoutBuilding(t *testing.T) {
 	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		ImageRebuild:        "background",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent:        "opencode2",
+		ImageRebuild: "background",
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
@@ -2996,12 +3017,11 @@ func TestPrepareSandboxPlanReconnectUsesCurrentImageWithoutBuilding(t *testing.T
 
 func TestPrepareSandboxBackgroundTaskAdoptsOnNextStart(t *testing.T) {
 	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		ImageRebuild:        "background",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent:        "opencode2",
+		ImageRebuild: "background",
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	ui := termiotest.NewTestMock(t)
 	if _, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui); err != nil {
 		t.Fatalf("first PrepareSandbox: %v", err)
@@ -3073,12 +3093,11 @@ func TestPrepareSandboxBackgroundTaskAdoptsOnNextStart(t *testing.T) {
 
 func TestPrepareSandboxKeepSkipsBuildAndDoesNotRegisterTask(t *testing.T) {
 	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		ImageRebuild:        "ask",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent:        "opencode2",
+		ImageRebuild: "ask",
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	selects := 0
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
@@ -3161,13 +3180,12 @@ func TestPrepareSandboxEligibilityFallsBackToNowWhenRaiseRequiresRecreate(t *tes
 	fixture.existing.Cfg.MaxMemoryMiB = 4096
 	fixture.existing.LogsResult = []msb.LogEntry{memoryRaiseLogEntry(time.Now().Add(-time.Hour))}
 
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		Memory:              "4G",
-		ImageRebuild:        "background",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent:        "opencode2",
+		Memory:       "4G",
+		ImageRebuild: "background",
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	var prompts []string
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
@@ -3287,12 +3305,11 @@ func TestPreviewRemainsReadOnlyWithImageRebuildSet(t *testing.T) {
 
 func TestPrepareSandboxDryRunVMBackgroundPolicyBuildsNowWithoutRegistration(t *testing.T) {
 	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		ImageRebuild:        "background",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent:        "opencode2",
+		ImageRebuild: "background",
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
@@ -3384,12 +3401,11 @@ func TestPrepareSandboxIneligibleRecreateBuildsNowWithoutPrompt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
 	}
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		ImageRebuild:        "background",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent:        "opencode2",
+		ImageRebuild: "background",
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
@@ -3420,12 +3436,11 @@ func TestPrepareSandboxConfiguredImageRebuildReportsFinalOutcomeOnce(t *testing.
 
 	t.Run("configured background eligible reports background", func(t *testing.T) {
 		fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
-		var tasks *[]registeredBackgroundTask
 		opts := options.RunOptions{
-			Agent:               "opencode2",
-			ImageRebuild:        "background",
-			RegisterMaintenance: captureBackgroundTasks(&tasks),
+			Agent:        "opencode2",
+			ImageRebuild: "background",
 		}
+		tasks := withBackgroundTaskCapture(&opts)
 		ui := termiotest.NewTestMock(t)
 		ui.IsInteractiveResult = true
 		ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
@@ -3481,12 +3496,11 @@ func TestPrepareSandboxConfiguredImageRebuildReportsFinalOutcomeOnce(t *testing.
 			}); err != nil {
 				t.Fatalf("seedHomeState: %v", err)
 			}
-			var tasks *[]registeredBackgroundTask
 			opts := options.RunOptions{
-				Agent:               "opencode2",
-				ImageRebuild:        answer,
-				RegisterMaintenance: captureBackgroundTasks(&tasks),
+				Agent:        "opencode2",
+				ImageRebuild: answer,
 			}
+			tasks := withBackgroundTaskCapture(&opts)
 			ui := termiotest.NewTestMock(t)
 			ui.IsInteractiveResult = true
 			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
@@ -3673,12 +3687,11 @@ func TestPrepareSandboxFreshHomeBackgroundUpgradeFallbackBuildsUpgradeTarget(t *
 
 func TestPrepareSandboxFreshHomeHonorsBackgroundDisposition(t *testing.T) {
 	fixture := installFreshHomeStaleImageFixture(t, "1.0.0")
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		ImageRebuild:        "background",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent:        "opencode2",
+		ImageRebuild: "background",
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
@@ -3883,25 +3896,7 @@ func installUpgradeBackgroundFixture(t *testing.T) *upgradeBackgroundFixture {
 	runnerImagePresent = func(context.Context, docker.Client, string, string) bool { return true }
 	t.Cleanup(func() { runnerImagePresent = origPresent })
 
-	shellOut := map[string]msb.ShellResult{
-		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-	}
-	connectCalls := 0
-	existing := &msbtest.MockSandboxHandle{
-		Name_:     vm.ProjectVMName(key),
-		Status_:   msb.SandboxStatusRunning,
-		Cfg:       &msb.SandboxConfig{Image: oldRef},
-		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut},
-	}
-	existing.ConnectOrStartFn = func(context.Context) (msb.Sandbox, bool, error) {
-		connectCalls++
-		return existing.ConnectSb, false, nil
-	}
-	created := &msbtest.MockSandbox{
-		Name_:    vm.ProjectVMName(key),
-		FSValue_: msbtest.NewTestFS(nil),
-		ShellOut: shellOut,
-	}
+	running := installRunningProjectVM(t, key, oldRef)
 	loadedRefs := map[string]bool{}
 	msbMock := &msbtest.MockMsbClient{
 		ImageGetFn: func(_ context.Context, ref string) error {
@@ -3914,32 +3909,18 @@ func installUpgradeBackgroundFixture(t *testing.T) *upgradeBackgroundFixture {
 			loadedRefs[ref] = true
 			return nil
 		},
-		CreatedSandbox: created,
+		CreatedSandbox: running.created,
 		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
 	}
 	msbMock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
-		if existing.DidDestroy() {
+		if running.existing.DidDestroy() {
 			return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: vm.ProjectVMName(key)}
 		}
-		return existing, nil
+		return running.existing, nil
 	}
 	msbtest.WithMsbMock(t, msbMock)
 
-	seedUI := termiotest.NewTestMock(t)
-	_, fingerprints, err := loadEnvFingerprints(options.RunOptions{Agent: "opencode2"}, &seedUI)
-	require.NoError(t, err)
-	if err := seedHomeState(key, state.HomeState{
-		HomeVolume:   "home-vol",
-		ImageDigest:  oldDigest,
-		AgentVersion: "1.0.0",
-		AgentSource:  state.AgentSourceTool,
-		EnvState:     fingerprints.Env,
-		SecretState:  fingerprints.Secret,
-		NetworkState: fingerprints.Network,
-		MountState:   fingerprints.Mount,
-	}); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
+	seedRunnerImageHomeState(t, key, "home-vol", oldDigest, "1.0.0", options.RunOptions{Agent: "opencode2"})
 
 	return &upgradeBackgroundFixture{
 		key:          key,
@@ -3948,19 +3929,18 @@ func installUpgradeBackgroundFixture(t *testing.T) *upgradeBackgroundFixture {
 		newRef:       newRef,
 		dockerMock:   dockerMock,
 		msbMock:      msbMock,
-		existing:     existing,
+		existing:     running.existing,
 		buildCalls:   &buildCalls,
-		connectCalls: &connectCalls,
+		connectCalls: running.connectCalls,
 	}
 }
 
 func TestPrepareSandboxUpgradeBackgroundChoice(t *testing.T) {
 	fixture := installUpgradeBackgroundFixture(t)
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent: "opencode2",
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	var promptChoices []termio.Choice
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
@@ -4069,11 +4049,10 @@ func TestPrepareSandboxUpgradeBackgroundPrepareFailureReleasesClaim(t *testing.T
 	fixture.existing.ConnectOrStartFn = func(context.Context) (msb.Sandbox, bool, error) {
 		return nil, false, errors.New("connect boom")
 	}
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent: "opencode2",
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
 	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
@@ -4202,12 +4181,11 @@ func upgradeBackgroundRaiseFallbackCase(t *testing.T) {
 	fixture.existing.Cfg.MaxMemoryMiB = 4096
 	fixture.existing.LogsResult = []msb.LogEntry{memoryRaiseLogEntry(time.Now().Add(-time.Hour))}
 
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		Memory:              "4G",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent:  "opencode2",
+		Memory: "4G",
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	var upgradeChoices []termio.Choice
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
@@ -4299,11 +4277,10 @@ func upgradeBackgroundStoppedVMCase(t *testing.T) {
 	fixture := installUpgradeBackgroundFixture(t)
 	fixture.existing.Status_ = msb.SandboxStatusStopped
 	fixture.existing.StartSb = fixture.existing.ConnectSb
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent: "opencode2",
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	var upgradeChoices []termio.Choice
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
@@ -4337,12 +4314,11 @@ func upgradeBackgroundStoppedVMCase(t *testing.T) {
 func upgradeBackgroundNoRebuildCase(t *testing.T) {
 	t.Helper()
 	fixture := installUpgradeBackgroundFixture(t)
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		NoRebuild:           true,
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent:     "opencode2",
+		NoRebuild: true,
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
@@ -4385,11 +4361,10 @@ func upgradeBackgroundVMGoneFallbackCase(t *testing.T) {
 		}
 		return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: name}
 	}
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent: "opencode2",
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
 	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
@@ -4481,15 +4456,14 @@ func TestPrepareSandboxUpgradeBackgroundFailureAfterEnsureHomeReleasesClaim(t *t
 	fixture := installUpgradeBackgroundFixture(t)
 	testutil.WriteFile(t, configpaths.Get().ProjectConfigDir(), configpaths.EnvSecretFileName,
 		"TOKEN=value@user.example.com\n")
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent: "opencode2",
 		Network: network.Policy{
 			Profiles:     []network.Profile{network.ProfileNone},
 			InterceptTLS: network.InterceptOff,
 		},
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
 	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
@@ -4556,12 +4530,11 @@ func TestPrepareSandboxRecoversUnparsableStateAsFreshForImageAlignment(t *testin
 
 func TestPrepareSandboxRememberImageChoiceWritesUserConfig(t *testing.T) {
 	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		ImageRebuild:        "ask",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent:        "opencode2",
+		ImageRebuild: "ask",
 	}
+	withBackgroundTaskCapture(&opts)
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
 	ui.ConfirmResult = true
@@ -4584,12 +4557,11 @@ func TestPrepareSandboxRememberImageChoiceWritesUserConfig(t *testing.T) {
 
 func TestPrepareSandboxImagePromptFailureAborts(t *testing.T) {
 	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		ImageRebuild:        "ask",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent:        "opencode2",
+		ImageRebuild: "ask",
 	}
+	withBackgroundTaskCapture(&opts)
 	promptErr := errors.New("prompt boom")
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
@@ -4606,11 +4578,10 @@ func TestPrepareSandboxImagePromptFailureAborts(t *testing.T) {
 func upgradeBackgroundStoppedAtDispositionFallbackCase(t *testing.T) {
 	t.Helper()
 	fixture := installUpgradeBackgroundFixture(t)
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent: "opencode2",
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
 	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
@@ -4873,11 +4844,10 @@ func TestBackgroundUpgradeFailureReleasesOfferedClaim(t *testing.T) {
 func runBackgroundUpgradeFailureCase(t *testing.T, cancel bool) {
 	t.Helper()
 	fixture := installUpgradeBackgroundFixture(t)
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent: "opencode2",
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
 		if !strings.Contains(prompt, "Rebuild the runner image with") {
@@ -4971,11 +4941,10 @@ func runBackgroundUpgradeLoadFailureCase(t *testing.T) {
 	fixture.msbMock.ImageLoadFn = func(context.Context, string, io.Reader) error {
 		return errors.New("load failed")
 	}
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent: "opencode2",
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
 		if !strings.Contains(prompt, "Rebuild the runner image with") {
@@ -5016,11 +4985,10 @@ func runBackgroundUpgradeLoadFailureCase(t *testing.T) {
 
 func TestBackgroundUpgradeFailureReleaseWarningUsesTaskReporter(t *testing.T) {
 	installUpgradeBackgroundFixture(t)
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent: "opencode2",
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	prepareUI := &termiotest.Mock{IsInteractiveResult: true}
 	prepareUI.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
 		if !strings.Contains(prompt, "Rebuild the runner image with") {
@@ -5052,11 +5020,10 @@ func TestBackgroundUpgradeFailureReleaseWarningUsesTaskReporter(t *testing.T) {
 
 func TestBackgroundUpgradeSuccessKeepsClaimAndAdopts(t *testing.T) {
 	fixture := installUpgradeBackgroundFixture(t)
-	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
-		Agent:               "opencode2",
-		RegisterMaintenance: captureBackgroundTasks(&tasks),
+		Agent: "opencode2",
 	}
+	tasks := withBackgroundTaskCapture(&opts)
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
 		if !strings.Contains(prompt, "Rebuild the runner image with") {
