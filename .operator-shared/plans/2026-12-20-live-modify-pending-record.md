@@ -76,8 +76,9 @@ obligation:
      config already matches desired while a pending record exists, it still
      performs the owed follow-up (daemon restart for env when an active daemon
      exists; boot-scoped setup for a pending mount record or a booted/restarted
-     VM), then commits the fingerprint and clears the record. A connected no-op
-     with no pending record has no follow-up and commits immediately.
+     VM), then commits the fingerprint and clears the record. A connected
+     daemonless env no-op or an already-connected mount no-op with no pending
+     record has no follow-up and commits immediately.
    - Env live action schedules the daemon restart whenever an active daemon VM
      is modified or resumed, not only when the live delta was non-empty.
    - Mount live action chooses boot-scoped setup when the VM was active and the
