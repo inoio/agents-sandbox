@@ -261,6 +261,102 @@ func TestResolveBuildVersionWithoutUpgradeCheckerIgnoresImageLabel(t *testing.T)
 	}
 }
 
+func TestResolveStaticAgentVersionPrecedence(t *testing.T) {
+	notCalled := func(t *testing.T) func() (string, bool) {
+		t.Helper()
+		return func() (string, bool) {
+			t.Error("image label lookup must not run in this case")
+			return "", false
+		}
+	}
+	cases := []struct {
+		name          string
+		version       string
+		source        string
+		requested     string
+		hasChecker    bool
+		imageVersion  func(t *testing.T) (string, bool)
+		wantVersion   string
+		wantUser      bool
+		wantRecovered bool
+	}{
+		{
+			name:         "user-provided ignores pin and label",
+			version:      "1.0.0",
+			source:       state.AgentSourceUser,
+			requested:    "9.9.9",
+			hasChecker:   true,
+			imageVersion: func(t *testing.T) (string, bool) { return "", false },
+			wantVersion:  "1.0.0",
+			wantUser:     true,
+		},
+		{
+			name:         "explicit pin wins",
+			version:      "1.0.0",
+			source:       state.AgentSourceTool,
+			requested:    "2.0.0",
+			hasChecker:   true,
+			imageVersion: func(t *testing.T) (string, bool) { return "", false },
+			wantVersion:  "2.0.0",
+		},
+		{
+			name:          "image label overrides recorded cache",
+			version:       "1.0.0",
+			source:        state.AgentSourceTool,
+			hasChecker:    true,
+			imageVersion:  func(t *testing.T) (string, bool) { return "2.0.0", true },
+			wantVersion:   "2.0.0",
+			wantRecovered: true,
+		},
+		{
+			name:         "recorded cache fallback",
+			version:      "1.0.0",
+			source:       state.AgentSourceTool,
+			hasChecker:   true,
+			imageVersion: func(t *testing.T) (string, bool) { return "", false },
+			wantVersion:  "1.0.0",
+		},
+		{
+			name:         "empty recorded and absent label",
+			source:       state.AgentSourceTool,
+			hasChecker:   true,
+			imageVersion: func(t *testing.T) (string, bool) { return "", false },
+		},
+		{
+			name:         "no upgrade checker keeps recorded",
+			version:      "1.5.0",
+			source:       state.AgentSourceTool,
+			hasChecker:   false,
+			imageVersion: func(t *testing.T) (string, bool) { return "", false },
+			wantVersion:  "1.5.0",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "proj", Agent: "opencode2"}
+			seedAgentState(t, k, tc.version, tc.source)
+			imageVersion := func() (string, bool) {
+				if tc.name == "user-provided ignores pin and label" ||
+					tc.name == "explicit pin wins" ||
+					tc.name == "no upgrade checker keeps recorded" {
+					return notCalled(t)()
+				}
+				return tc.imageVersion(t)
+			}
+			got, userProvided, recovered := resolveStaticAgentVersion(
+				k, tc.requested, tc.hasChecker, imageVersion,
+			)
+			if got != tc.wantVersion || userProvided != tc.wantUser || recovered != tc.wantRecovered {
+				t.Errorf(
+					"resolveStaticAgentVersion = (%q, user=%v, recovered=%v), want (%q, user=%v, recovered=%v)",
+					got, userProvided, recovered, tc.wantVersion, tc.wantUser, tc.wantRecovered,
+				)
+			}
+		})
+	}
+}
+
 func TestResolveBuildVersionSkipsCheckForUserAgentSource(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}

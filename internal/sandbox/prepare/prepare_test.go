@@ -963,21 +963,26 @@ func TestHomeWritersPreserveUnrelatedFields(t *testing.T) {
 			},
 		},
 		{
-			name: "recoverAgentVersion",
+			name: "resolveBuildVersion",
 			run: func(t *testing.T, k state.Key) {
 				t.Helper()
 				orig := existingAgentVersion
 				existingAgentVersion = func(context.Context, docker.Client, string, string) (string, bool) { return "1.2.3", true }
 				t.Cleanup(func() { existingAgentVersion = orig })
 				// The recorded baseline disagrees, so the image label wins.
-				if got := recoverAgentVersion(
+				got, _, _, err := resolveBuildVersion(
 					context.Background(),
 					docker.Get(),
 					k,
-					"0.0.0",
+					opencodeResolved(t),
 					&termiotest.Mock{},
-				); got != "1.2.3" {
-					t.Fatalf("recoverAgentVersion = %q, want 1.2.3", got)
+					options.RunOptions{NoRebuild: true},
+				)
+				if err != nil {
+					t.Fatalf("resolveBuildVersion: %v", err)
+				}
+				if got != "1.2.3" {
+					t.Fatalf("resolveBuildVersion = %q, want 1.2.3", got)
 				}
 			},
 			want: func() state.HomeState {

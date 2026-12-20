@@ -222,6 +222,39 @@ func TestPreviewSandboxRecoversVersionFromImageLabelReadOnly(t *testing.T) {
 	}
 }
 
+func TestPreviewSandboxWithoutUpgradeCheckerKeepsRecordedVersion(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	absentImageDockerMock(t)
+	noVolumeCreateMock(t)
+	k := previewKey()
+	seedAgentState(t, k, "1.5.0", state.AgentSourceTool)
+	statePath := filepath.Join(state.KeyDir(k), "state.yaml")
+	before, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	withExistingAgentVersionValue(t, "2.0.0")
+
+	opts := resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"})
+	opts.ResolvedAgent = opencodeResolved(t)
+	opts.ResolvedAgent.Upgrade = nil
+	ui := termiotest.NewTestMock(t)
+	p, err := PreviewSandbox(context.Background(), opts, &ui)
+	if err != nil {
+		t.Fatalf("PreviewSandbox() error = %v", err)
+	}
+	if p.AgentVersion != "1.5.0" {
+		t.Errorf("AgentVersion = %q, want recorded %q for a checkerless agent", p.AgentVersion, "1.5.0")
+	}
+	after, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("ReadFile after preview: %v", err)
+	}
+	if !bytes.Equal(after, before) {
+		t.Errorf("preview changed state: got %q, want %q", after, before)
+	}
+}
+
 func TestPreviewSandboxPinnedVersionWinsAndNeverChecksNetwork(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	absentImageDockerMock(t)
