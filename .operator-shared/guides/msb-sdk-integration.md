@@ -267,8 +267,9 @@ daemon and API. If an msb pull ever becomes a real path, rely on the runtime's o
 restarts the agent daemon when the VM stays running, and verifies a fresh handle's `ConfigEnv()` before persisting
 `EnvState`. `ModifyOptions.Mounts`/`MountsRemove` are adopted for extra configured bind mounts with
 `ModificationPolicyRestart`: the launcher stops/restarts the same VM (or persists for its next start), preserves the
-root disk and home volume, verifies the fresh strict `ConfigMountsStrict()` readback, persists `PendingBootSetup`
-with `MountState` before reconnecting, and reports `VMBootStarted` so boot setup reruns. `ConfigEnv`/`ParseConfigEnv`
+root disk and home volume, verifies the fresh strict `ConfigMountsStrict()` readback, records the durable pre-mutation
+`PendingLiveModify` record before `Modify`, and commits `MountState` + clears the record only after boot-scoped setup
+succeeds (reporting `VMBootStarted` so boot setup reruns). `ConfigEnv`/`ParseConfigEnv`
 and strict `ConfigMountsStrict`/`ParseConfigMountsStrict` join `ConfigMounts`/`ConfigPorts` on `SandboxConfigReader`
 over the same persisted inspection envelope; lenient `ConfigMounts` keeps its unknown-variant skip for degrade-tolerant
 consumers. Mixed env+mount changes and every creation-time setting still recreate, and a failed

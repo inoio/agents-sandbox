@@ -209,11 +209,11 @@
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
 - `plans/2026-12-19-live-env-and-mount-modify.md`, `plans/2026-12-19-live-env-and-mount-modify-plan.md`
-  - Description: Design spec and TDD plan for #1109: live env and stop/start mount modification.
+  - Description: Design spec and TDD plan for #1109 live env and stop/start mount modification; pending-marker clauses superseded by the 2026-12-20 record.
   - Read If: #1109; `PlanReconfig` tiers, live env/mount modify, `ConfigEnv`, daemon restart, fingerprints, prompts.
 - `plans/2026-12-20-live-modify-pending-record.md`
   - Description: Approved simplification for #1109: one pre-mutation pending live-modify record, verified fingerprint committed after follow-up, reconciliation independent of fingerprints.
-  - Read If: Implementing or reviewing PR #1280 pending-state simplification; `HomeState.PendingLiveModify`, begin/complete live-modify writes, crash/revert recovery.
+  - Read If: `HomeState.PendingLiveModify`, begin/complete live-modify writes, crash or config-revert recovery, PR #1280 review findings.
 
 ### `research/` - Findings on external tools and services
 

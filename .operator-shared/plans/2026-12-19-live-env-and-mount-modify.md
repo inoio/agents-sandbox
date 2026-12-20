@@ -6,7 +6,11 @@ read_if: 'Working on #1109 or reconfig.PlanReconfig/ResolveReconfig live env or 
 # Live env and next-start mount modification (#1109)
 
 Date: 2026-12-19
-Status: proposed design — not implemented.
+Status: proposed design — not implemented. **Superseded in part (2026-12-20):** the per-path pending-marker
+fields (`PendingDaemonRestart`/`PendingBootSetup`/their tokens) and their write/clear ordering below are replaced by
+the single pre-mutation `HomeState.PendingLiveModify` record in
+[2026-12-20-live-modify-pending-record.md](2026-12-20-live-modify-pending-record.md); the live env/mount decision and
+apply design otherwise stands.
 
 ## Intent
 

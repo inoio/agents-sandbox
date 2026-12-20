@@ -1,5 +1,11 @@
 # Live Env and Mount Modification Implementation Plan
 
+> **Superseded in part (2026-12-20):** the pending-marker fields (`PendingDaemonRestart`/`PendingBootSetup`/their tokens),
+> their writers/retry branches, and the ordering clauses below are replaced by the single pre-mutation
+> `HomeState.PendingLiveModify` record in
+> [2026-12-20-live-modify-pending-record.md](2026-12-20-live-modify-pending-record.md). Follow that record and the owning
+> `specs/` files for the pending-state contract; this plan remains for the live env/mount modify design and tests.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Apply env-only changes live and extra-host-mount-only changes through a stop/start Modify of the existing project VM instead of recreating it, with recreate fallback and correct fingerprints.
