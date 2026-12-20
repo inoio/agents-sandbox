@@ -4441,6 +4441,15 @@ func TestPrepareSandboxRecoversUnparsableStateAsFreshForImageAlignment(t *testin
 	if hs.ImageDigest != fixture.newDigest {
 		t.Errorf("ImageDigest = %q, want fresh-state alignment to final target %q", hs.ImageDigest, fixture.newDigest)
 	}
+	warns := strings.Join(ui.WarnCalls, "\n")
+	for _, unexpected := range []string{
+		"could not update the home image digest",
+		"could not persist the agent version",
+	} {
+		if strings.Contains(warns, unexpected) {
+			t.Errorf("WarnCalls = %v, want no deferred fresh-home alignment warning %q", ui.WarnCalls, unexpected)
+		}
+	}
 }
 
 func TestPrepareSandboxRememberImageChoiceWritesUserConfig(t *testing.T) {

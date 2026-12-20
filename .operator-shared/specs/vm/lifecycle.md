@@ -31,9 +31,9 @@ reverse.
 | 4 | `resolve-identity` | `prepare.resolveIdentityStage`                         | cwd, agent, legacy artifacts → project key, adopted legacy state  |
 | 5 | `resolve-version`  | `prepare.resolveVersionStage` → `resolveBuildVersion`  | pin, image label, `agent_version`, upgrade prompt, stale upgrade marker → build version, background upgrade target |
 | 6 | `plan-image`       | `prepare.planImageStage` → `image.PlanImage`/`BuildImage` | build plan, Docker → `ImagePlan`, current image info, reasons (absent target materialized) |
-| 7 | `ensure-home`      | `prepare.ensureHomeStage` → `volume.ResolveHomeVolume` | state, live VM mounts → home volume, `HomeState`, agent version   |
+| 7 | `ensure-home`      | `prepare.ensureHomeForRun` → `prepare.loadHomeInputs`, `volume.PreviewHomeVolume` / `volume.Manager.ResolveHomeVolume` | env/secrets, migration offer, state, live VM mounts → existing/recovered home volume, `HomeState`, agent version; provisional fresh-home state deferred to `ensure-image` |
 | 8 | `resolve-image-disposition` | `prepare.assessReconfig`, `resolveImageDisposition` | reconfig facts, live VM, raise offers, policy/flags → `imageDisposition`; background task registered |
-| 9 | `ensure-image`     | `prepare.materializeImageDecision` → `image.BuildImage` | disposition, plan → materialized target when `now`, final image info |
+| 9 | `ensure-image`     | `prepare.ensureImageForRun` → `prepare.materializeImageDecision`/`image.BuildImage` and `commitPendingFreshHome`/`volume.Manager.ResolveHomeVolume` | disposition, plan, provisional fresh-home state → materialized target when `now`, final image info, deferred fresh home volume/`HomeState`, agent version/offered mark |
 | 10 | `plan-reconfig`   | `prepare.planReconfigFromAssessment`                   | assessed fingerprints, live VM config → recreate/restart, home action |
 | 11 | `ensure-vm`       | `prepare.ensureVMStage` → `vm.EnsureProjectVM`         | decision, image, home volume, optional `max-lifetime` → image loaded in msb, VM up |
 | 12 | `setup-sandbox`   | `prepare.setupSandboxStage` → `vm.SetUpSandbox`        | config files, boot kind → provisioned config, daemons, target     |
@@ -151,21 +151,23 @@ a pending-image marker whose source signature was superseded by the desired sour
 for the resolve-version claim reconciliation), and does nothing on `--dry-run-vm`. See
 `specs/runner-image/image-build.md`, `specs/runner-image/image-composition.md`.
 
-**`ensure-home`.** Loads the host env/secrets and offers the opt-in legacy runtime-home copy before any image work. It
-then resolves the project's home volume when one exists: recorded state, else the live VM's mounted volume, else an
-existing volume recoverable from it (`volume.Manager.ResolveHomeVolume`). When the home would be created fresh it does
-not create or prefill it yet: it returns a provisional fingerprint-seeded state naming a placeholder volume and the
-current image digest, so assessment and `resolve-image-disposition` still see the current image and can decide whether
-that image is kept or rebuilt. `ensure-image` commits and prefills the fresh volume from the final run image (the built
-target when the disposition is `now`, or the kept current image for `background`/`keep`). Prefilling loads the runner
-image into msb for a throwaway task sandbox. For a committed home it records the deferred offered-upgrade mark and
-copies the run image's baked agent version from `ImageInfo` into the `agent_version` cache as the writer of record
-(`persistOfferedVersion`, `persistAgentVersion`), independent of whether the profile can report its version in the VM.
-Guarantees a `HomeState` that names the volume the VM will mount once `ensure-image` commits a deferred fresh home.
-Under `--dry-run-vm` a project without a home creates no volume and writes no state: it carries the would-be name and
-an in-memory, fingerprint-seeded state, so the first run with a VM creates and prefills the volume (#429). A concurrent
-first run that loses the state commit adopts the winner's volume and removes its own (#431). See
-`specs/volumes/home-volume-recovery.md`, `specs/state/state-model.md`,
+**`ensure-home`.** Loads the host env/secrets and offers the opt-in legacy runtime-home copy before resolving the home
+volume or materializing an image for it (an absent target may already have been materialized by `plan-image`). It then
+resolves the project's home volume when one exists: recorded state, else the live VM's mounted
+volume, else an existing volume recoverable from it (`volume.Manager.ResolveHomeVolume`). When the home would be
+created fresh it does not create or prefill it yet: it returns a provisional fingerprint-seeded state naming a
+placeholder volume and the current image digest, so assessment and `resolve-image-disposition` still see the current
+image and can decide whether that image is kept or rebuilt. `ensure-image` commits and prefills the fresh volume from
+the final run image (the built target when the disposition is `now`, or the kept current image for
+`background`/`keep`). Prefilling loads the runner image into msb for a throwaway task sandbox. For an existing or
+recovered home it records the deferred offered-upgrade mark and copies the run image's baked agent version from
+`ImageInfo` into the `agent_version` cache as the writer of record (`persistOfferedVersion`, `persistAgentVersion`),
+independent of whether the profile can report its version in the VM; a deferred fresh home gets those writes from
+`commitPendingFreshHome` in `ensure-image`. Guarantees a `HomeState` that names the volume the VM will mount once
+`ensure-image` commits a deferred fresh home. Under `--dry-run-vm` a project without a home creates no volume and writes
+no state: it carries the would-be name and an in-memory, fingerprint-seeded state, so the first run with a VM creates
+and prefills the volume (#429). A concurrent first run that loses the state commit adopts the winner's volume and
+removes its own (#431). See `specs/volumes/home-volume-recovery.md`, `specs/state/state-model.md`,
 `specs/volumes/runtime-home-decoupling.md`, `specs/volumes/legacy-runtime-migration.md`.
 
 **`resolve-image-disposition`.** Loads the merged agent config once, reads the live VM once (`readLiveProjectVM`:
@@ -264,24 +266,27 @@ Each value has one writer of record. A reader never re-derives it from a second 
   effective slug before any artifact is touched. `prune`'s pre-resolved retain keys are a best-effort projection of it,
   not a second authority. (`specs/identity/checkout-identity.md`)
 - **Agent version.** Authority: the runner image's `agent-version` label. `HomeState.agent_version` is a cache that
-  follows it. Writer of record: the image-ensuring path — `ensure-image` surfaces `ImageInfo.AgentVersion` and
-  `ensure-home` persists it once state exists; `build` writes it through `image.Build`. `resolve-version`'s
-  reconciliation copies the label into the cache and is never the only writer. Boot provenance in `setup-sandbox` is a
-  separate source, not label recovery: on a fresh boot `recordImageProvenance` records the agent and docker sources and,
-  for a tool-provided agent, detects the running agent's version via its `VersionCmd()` and writes that detected value
-  to the cache. Every registered profile, `hermes` included, has the same three sources and none has a distinct one: an
-  `UpgradeChecker` resolves the release, `ImageSpec.VersionArg` bakes it into the label, and a `VersionProvider`
-  reports it in the VM at boot. `internal/agent/version_sources_test.go` fails for a profile that lacks one.
+  follows it. Writer of record: the image-ensuring path — `ensure-image` surfaces `ImageInfo.AgentVersion`; `ensure-home`
+  persists it for an existing or recovered home, and `ensure-image`'s `commitPendingFreshHome` persists it for a
+  deferred fresh home; `build` writes it through `image.Build`. `resolve-version`'s reconciliation copies the label into
+  the cache and is never the only writer. Boot provenance in `setup-sandbox` is a separate source, not label recovery:
+  on a fresh boot `recordImageProvenance` records the agent and docker sources and, for a tool-provided agent, detects
+  the running agent's version via its `VersionCmd()` and writes that detected value to the cache. Every registered
+  profile, `hermes` included, has the same three sources and none has a distinct one: an `UpgradeChecker` resolves the
+  release, `ImageSpec.VersionArg` bakes it into the label, and a `VersionProvider` reports it in the VM at boot.
+  `internal/agent/version_sources_test.go` fails for a profile that lacks one.
   (`specs/state/upgrade-state.md`)
 - **Runner image ref.** Content-addressed; the authority is the Docker image ID, which equals the msb config digest.
   Writer: `plan-image` for the mandatory absent-image build, `ensure-image` for a `now` materialization; later stages
   read the resulting `ImageInfo`. The Docker tag is a stable name, never an identity.
   (`specs/runner-image/image-build.md`)
 - **Home volume.** Authority: `HomeState.home_volume`; when state is lost, the live VM's mounted volume. Writer:
-  `ensure-home`, changed later only by `plan-reconfig`'s home action. (`specs/volumes/home-volume-recovery.md`,
+  `ensure-home` for an existing or recovered home and `ensure-image`'s `commitPendingFreshHome` for a deferred fresh
+  home, changed later only by `plan-reconfig`'s home action. (`specs/volumes/home-volume-recovery.md`,
   `specs/state/state-model.md`)
-- **Fingerprints.** Written once when a VM is created (`ensure-vm`), seeded into a fresh state by `ensure-home`; every
-  other state rewrite carries them forward unchanged. Read by `plan-reconfig`. (`specs/vm/reconfig-decision.md`)
+- **Fingerprints.** Written once when a VM is created (`ensure-vm`), seeded into a fresh state by the home writer
+  (`ensure-home`, or `ensure-image`'s `commitPendingFreshHome` for a deferred fresh home); every other state rewrite
+  carries them forward unchanged. Read by `plan-reconfig`. (`specs/vm/reconfig-decision.md`)
 - **Liveness.** Decided once per process by `prune`, under the rule below.
 
 ## Liveness
@@ -377,7 +382,7 @@ stale, keeps the built image and does not reimport it, and fails when the run pa
 | `plan-image`       | yes                  | read-only build decision      | yes (materializes an absent target)   | as `run`          |
 | `ensure-home`      | yes                  | read-only probe               | recover/reuse only; no new home       | as `run`          |
 | `resolve-image-disposition` | yes         | —                             | yes (resolves `now`, no prompt/task)  | as `run`          |
-| `ensure-image`     | yes (materializes when `now`) | build decision only  | yes (materializes `now`)              | as `run`          |
+| `ensure-image`     | yes (materializes when `now`, commits deferred fresh home) | build decision only | yes (materializes `now`; no new home) | as `run`          |
 | `plan-reconfig`    | yes                  | —                             | yes, home action uncommitted          | as `run`          |
 | `ensure-vm`        | yes                  | —                             | skipped                               | as `run`          |
 | `setup-sandbox`    | yes                  | —                             | skipped                               | as `run`          |

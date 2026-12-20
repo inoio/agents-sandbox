@@ -743,7 +743,7 @@ func materializeImageDecision(
 			image.LogReuseDecision(ui, decision.Plan)
 		}
 		if decision.Disposition == imageDispositionNow && !decision.Materialized &&
-			version.backgroundUpgrade {
+			version.backgroundUpgrade && !home.pendingHomeCreate {
 			persistAgentVersion(session.key, decision.RunInfo.AgentVersion, ui)
 			if !skipVM && home.freshState && assessment.live.handle == nil {
 				alignFreshHomeImage(session.key, decision.RunInfo.Digest, home, ui)
@@ -756,9 +756,11 @@ func materializeImageDecision(
 	if err != nil {
 		return err
 	}
-	persistAgentVersion(session.key, info.AgentVersion, ui)
-	if !skipVM && home.freshState && assessment.live.handle == nil {
-		alignFreshHomeImage(session.key, info.Digest, home, ui)
+	if !home.pendingHomeCreate {
+		persistAgentVersion(session.key, info.AgentVersion, ui)
+		if !skipVM && home.freshState && assessment.live.handle == nil {
+			alignFreshHomeImage(session.key, info.Digest, home, ui)
+		}
 	}
 	ui.Verbosef("Using image '%s' (digest=%s)", decision.RunInfo.Ref, decision.RunInfo.Digest)
 	return nil

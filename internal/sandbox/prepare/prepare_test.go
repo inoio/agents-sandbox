@@ -2017,6 +2017,42 @@ func TestMaterializeImageDecisionEarlyBranchSkipsBackgroundUpgradePersistence(t 
 	}
 }
 
+func TestMaterializeImageDecisionSkipsFreshHomeWritesWhilePendingCreate(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	statePath := filepath.Join(state.KeyDir(k), "state.yaml")
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, []byte("schema: 1\n{ corrupted: [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	decision := imageDecision{
+		Plan:        image.ImagePlan{Tag: "runner:tag", NeedsBuild: false},
+		RunInfo:     image.ImageInfo{Digest: "sha256:new", Ref: "new-ref", AgentVersion: "2.0.0"},
+		Disposition: imageDispositionNow,
+	}
+	home := preparedHome{freshState: true, pendingHomeCreate: true}
+	ui := termiotest.NewTestMock(t)
+	err := materializeImageDecision(
+		context.Background(), docker.Get(), sessionIdentity{key: k, agent: opencodeResolved(t)},
+		versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0", offeredVersion: "2.0.0"},
+		&decision, reconfigAssessment{}, &home, false, &ui,
+	)
+	if err != nil {
+		t.Fatalf("materializeImageDecision: %v", err)
+	}
+	warns := strings.Join(ui.WarnCalls, "\n")
+	for _, unexpected := range []string{
+		"could not update the home image digest",
+		"could not persist the agent version",
+	} {
+		if strings.Contains(warns, unexpected) {
+			t.Errorf("WarnCalls = %v, want no pre-commit warning %q", ui.WarnCalls, unexpected)
+		}
+	}
+}
+
 func TestMaterializeImageDecisionBuildFailureReleasesBackgroundUpgradeClaim(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
