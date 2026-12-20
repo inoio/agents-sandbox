@@ -236,3 +236,14 @@ func TestDecodedHoldsUndeclaredSecretValueFlagsAnAssignmentElement(t *testing.T)
 	require.True(t, DecodedHoldsUndeclaredSecretValue([]any{"DB_PASSWORD=abc"}))
 	require.False(t, DecodedHoldsUndeclaredSecretValue([]any{"DB_HOST=db.internal"}))
 }
+
+// TestLooksLikeSecretShapedKeyMatchesAnApiKeyThatSegmentsApart pins the
+// whole-key match on the normalized form: a spelling whose camelCase or
+// separator segmentation splits apikey apart is still an API key.
+func TestLooksLikeSecretShapedKeyMatchesAnApiKeyThatSegmentsApart(t *testing.T) {
+	for _, key := range []string{"apiKeY", "a-p-i-k-e-y", "a_p_i_k_e_y_s", "API-KEY"} {
+		require.Truef(t, looksLikeSecretShapedKey(key), "%q is secret-shaped", key)
+	}
+	require.True(t, EntryLeaksValue("apiKeY", "hunter2hunter"))
+	require.True(t, EntryLeaksValue("a-p-i-k-e-y", "hunter2hunter"))
+}

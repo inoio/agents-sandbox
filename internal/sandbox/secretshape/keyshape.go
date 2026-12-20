@@ -78,9 +78,14 @@ func leafSecretKeyLeaksValue(key string, value any) bool {
 // looksLikeSecretShapedKey reports whether key names a secret, matching the
 // markers against the key's camelCase- and separator-aware segments: accessToken
 // matches TOKEN, apiKey matches KEY, and apiKeys matches the plural KEYS. A key
-// with no marker segment, such as maxSize, is not secret-shaped. A run-together
-// apikey is itself a marker segment.
+// with no marker segment, such as maxSize, is not secret-shaped. A key whose
+// segmentation splits apikey apart (apiKeY, a-p-i-k-e-y) is matched as a whole
+// once normalized.
 func looksLikeSecretShapedKey(key string) bool {
+	switch NormalizeToken(key) {
+	case "apikey", "apikeys":
+		return true
+	}
 	return slices.ContainsFunc(keySegments(key), isSecretShapedSegment)
 }
 
