@@ -91,6 +91,14 @@ func (stubStreamHandle) Recv(context.Context) (msb.StreamEvent, error) {
 
 func (stubStreamHandle) Close() error { return nil }
 
+type failingStreamHandle struct{ err error }
+
+func (h failingStreamHandle) Recv(context.Context) (msb.StreamEvent, error) {
+	return msb.StreamEvent{}, h.err
+}
+
+func (failingStreamHandle) Close() error { return nil }
+
 func TestDoBuildsDirectHelperArgvAndPassesStdin(t *testing.T) {
 	var shellCalls []string
 	sandbox := newRecordingSandbox()
@@ -332,6 +340,27 @@ func TestDoReturnsExecError(t *testing.T) {
 	}
 	if len(sandbox.execCalls) != 1 {
 		t.Fatalf("Exec calls = %d, want only the helper attempt", len(sandbox.execCalls))
+	}
+}
+
+func TestDoCurlFallbackReturnsExecError(t *testing.T) {
+	helperErr := errors.New("helper missing")
+	curlErr := errors.New("curl exec failed")
+	sandbox := newRecordingSandbox()
+	sandbox.FSValue_ = msbtest.NewTestFS(nil)
+	sandbox.execFn = func(command string, _ []string, _ msb.ExecRequest) (msb.ShellResult, error) {
+		if command == guest.HelperPath {
+			return nil, helperErr
+		}
+		return nil, curlErr
+	}
+
+	_, err := guesthelper.Do(context.Background(), sandbox, guest.HTTPRequest{URL: "http://127.0.0.1:1/"})
+	if !errors.Is(err, curlErr) {
+		t.Fatalf("Do() error = %v, want %v", err, curlErr)
+	}
+	if len(sandbox.execCalls) != 2 || sandbox.execCalls[1].command != "curl" {
+		t.Fatalf("Exec calls = %+v, want helper then curl", sandbox.execCalls)
 	}
 }
 
@@ -646,6 +675,46 @@ func TestDoCurlFallbackFailsClosedWithoutStatusMarker(t *testing.T) {
 	}
 }
 
+func TestDoCurlFallbackFailsClosedOnMalformedStatusMarker(t *testing.T) {
+	const (
+		target = "http://127.0.0.1:4096/redirect?code=SECRET"
+		body   = "redirect body SECRET"
+	)
+	cases := []struct {
+		name   string
+		stderr string
+	}{
+		{name: "missing status digits", stderr: "agents-sandbox-http-status:"},
+		{name: "non-numeric status", stderr: "agents-sandbox-http-status: two-hundred"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sandbox := newRecordingSandbox()
+			sandbox.FSValue_ = msbtest.NewTestFS(nil)
+			sandbox.execFn = func(command string, _ []string, _ msb.ExecRequest) (msb.ShellResult, error) {
+				if command == guest.HelperPath {
+					return nil, errors.New("helper missing")
+				}
+				return msbtest.NewTestResult(true, 0, body, tc.stderr, nil), nil
+			}
+
+			_, err := guesthelper.Do(context.Background(), sandbox, guest.HTTPRequest{
+				Method:       http.MethodGet,
+				URL:          target,
+				FailOnStatus: true,
+			})
+			if !errors.Is(err, guesthelper.ErrFailed) {
+				t.Fatalf("Do() error = %v, want errors.Is %v", err, guesthelper.ErrFailed)
+			}
+			for _, leaked := range []string{target, "SECRET", body, "two-hundred"} {
+				if strings.Contains(err.Error(), leaked) {
+					t.Fatalf("Do() error = %q, must not contain %q", err, leaked)
+				}
+			}
+		})
+	}
+}
+
 func TestOpenStreamFallsBackToCurlWhenHelperMissing(t *testing.T) {
 	const sseBody = "data: {}\n\n"
 	target := "http://127.0.0.1:4096/event"
@@ -758,6 +827,57 @@ func TestOpenStreamFallsBackToCurlWhenHelperMissing(t *testing.T) {
 			t.Fatalf("curl SSE args = %#v, want %#v", sandbox.streamCalls[1].args, wantCurlArgs)
 		}
 	})
+}
+
+func TestOpenStreamFallbackCurlStartFailureLeavesClosedHandle(t *testing.T) {
+	curlErr := errors.New("curl start failed")
+	sandbox := newRecordingSandbox()
+	sandbox.FSValue_ = msbtest.NewTestFS(nil)
+	sandbox.streamFn = func(command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+		if command == guest.HelperPath {
+			return msbtest.NewScriptedStreamHandle(
+				msb.StreamEvent{Kind: msb.StreamEventFailed, Failure: "spawn helper: no such file"},
+			), nil
+		}
+		return nil, curlErr
+	}
+
+	stream, err := guesthelper.OpenStream(
+		context.Background(), sandbox, guest.HTTPRequest{URL: "http://127.0.0.1:4096/event"},
+	)
+	if err != nil {
+		t.Fatalf("OpenStream() error = %v", err)
+	}
+	event, err := stream.Recv(context.Background())
+	if !errors.Is(err, curlErr) || len(event.Data) != 0 {
+		t.Fatalf("Recv() = (%+v, %v), want the curl start error", event, err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatalf("Close() error = %v, want nil for an unconnected fallback handle", err)
+	}
+	event, err = stream.Recv(context.Background())
+	if err == nil || err.Error() != "stream closed" || len(event.Data) != 0 {
+		t.Fatalf("Recv() after failed fallback = (%+v, %v), want stream closed", event, err)
+	}
+	if len(sandbox.streamCalls) != 2 || sandbox.streamCalls[1].command != "curl" {
+		t.Fatalf("ExecStream calls = %+v, want helper then curl", sandbox.streamCalls)
+	}
+}
+
+func TestOpenStreamCurlFallbackPropagatesStreamRecvError(t *testing.T) {
+	recvErr := errors.New("curl stream broken")
+	stream, _ := openCurlFallbackSSERequest(
+		t,
+		guest.HTTPRequest{URL: "http://127.0.0.1:4096/event"},
+		func() msb.StreamHandle {
+			return failingStreamHandle{err: recvErr}
+		},
+	)
+
+	event, err := stream.Recv(context.Background())
+	if !errors.Is(err, recvErr) || len(event.Data) != 0 {
+		t.Fatalf("Recv() = (%+v, %v), want %v", event, err, recvErr)
+	}
 }
 
 func openCurlFallbackSSERequest(
@@ -906,6 +1026,24 @@ func TestOpenStreamCurlFallbackRejectsNon2xxStatus(t *testing.T) {
 				"HTTP/1.1 503 Service Unavailable\r\nLocation: /SECRET\r\n\r\n" + secretBody,
 			},
 		},
+		{
+			name: "missing status line",
+			chunks: []string{
+				"NOTHTTP/1.1 200 OK\r\nLocation: /SECRET\r\n\r\n" + secretBody,
+			},
+		},
+		{
+			name: "short status line",
+			chunks: []string{
+				"HTTP/1.1\r\nLocation: /SECRET\r\n\r\n" + secretBody,
+			},
+		},
+		{
+			name: "non-numeric status",
+			chunks: []string{
+				"HTTP/1.1 twohundred OK\r\nLocation: /SECRET\r\n\r\n" + secretBody,
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -977,6 +1115,25 @@ func TestOpenStreamCurlFallbackRejectsOversizedHeaders(t *testing.T) {
 				t.Fatalf("Recv %d error = %q, must not contain %q", attempt, err, leaked)
 			}
 		}
+	}
+}
+
+func TestOpenStreamCurlFallbackRejectsUnterminatedOversizedHeaders(t *testing.T) {
+	const target = "http://127.0.0.1:4096/event?token=SECRET"
+	stream, _ := openCurlFallbackSSEStream(
+		t, target,
+		[]string{"HTTP/1.1 200 OK\r\nX-Fill: " + strings.Repeat("a", (10<<20)+1)},
+	)
+
+	event, err := stream.Recv(context.Background())
+	if !errors.Is(err, guesthelper.ErrFailed) {
+		t.Fatalf("Recv() = (%+v, %v), want errors.Is %v", event, err, guesthelper.ErrFailed)
+	}
+	if len(event.Data) != 0 {
+		t.Fatalf("Recv() forwarded body %q on an oversized header", event.Data)
+	}
+	if strings.Contains(err.Error(), target) || strings.Contains(err.Error(), "SECRET") {
+		t.Fatalf("Recv() error = %q, must not contain the request URL", err)
 	}
 }
 
