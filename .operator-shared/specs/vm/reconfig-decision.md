@@ -90,17 +90,19 @@ A live env or extra-mount modification is an obligation-first flow built on one 
   launch resuming an existing record of the same kind mints its own fresh token before acting.
 - **Fingerprints are the last fully committed state.** The live apply verifies the persisted live config but does not
   write the new fingerprint. After verification, `vm.SetUpSandbox` checks `LiveModifyPending.StillOwner` (wired by
-  `prepare` to `ownsPendingLiveModify`) before the in-place daemon restart or boot-scoped live follow-up: only a
-  persisted `HomeState.PendingLiveModify` matching this launch's kind and token keeps ownership. A replaced/completed
-  record, a read error, or a missing check fails closed and skips the forced restart, boot-scoped live follow-up, and
-  completion/commit. While ownership holds, `vm.SetUpSandbox` runs the follow-up (agent daemon restart for env;
+  `prepare` to `ownsPendingLiveModify`) at setup entry and again before the Docker/ready hook phases and each in-place
+  or forced daemon restart: only a persisted `HomeState.PendingLiveModify` matching this launch's kind and token keeps
+  ownership. A replaced/completed record, a read error, or a missing check fails closed and skips the gated restart,
+  later boot-scoped follow-up phases, and completion/commit. Startup-phase hooks run after the entry check and before
+  the mid-pipeline recheck. While ownership holds, `vm.SetUpSandbox` runs the follow-up (agent daemon restart for env;
   boot-scoped setup — startup hooks, dockerd, docker hooks, daemon, ready hooks — for mounts) and only after the
-  follow-up succeeds and provisioning succeeded does the completion callback commit the matching kind's verified
-  fingerprint and clear the record in one token-checked `state.WithHomeState` transaction. Only the matching kind's
-  fingerprint is written; a stale token or mismatched kind changes nothing, so a superseded launch cannot clear a newer
-  record or overwrite its fingerprint. A daemonless env change on a connected VM has no daemon follow-up and commits once
-  verification succeeds. A failed `Modify`, verification failure, follow-up failure, or failed provisioning leaves the
-  record and the previous verified fingerprints in place for the next launch.
+  follow-up succeeds, provisioning succeeded, and the parent context remained active (a canceled ready hook returns
+  `ctx.Err()`) does the completion callback commit the matching kind's verified fingerprint and clear the record in one
+  token-checked `state.WithHomeState` transaction. Only the matching kind's fingerprint is written; a stale token or
+  mismatched kind changes nothing, so a superseded launch cannot clear a newer record or overwrite its fingerprint. A
+  daemonless env change on a connected VM has no daemon follow-up and commits once verification succeeds. A failed
+  `Modify`, verification failure, follow-up failure, or failed provisioning leaves the record and the previous
+  verified fingerprints in place for the next launch.
 - **Planning honors the record independent of fingerprint equality.** `resolveReconfigDecision` treats
   `PendingLiveModify.Kind == env` (or `mount`) as an env (or mount) change even when the persisted fingerprint already
   matches desired, covering a reverted host config after a failed state save and crash resumption. An env record flows
@@ -109,7 +111,7 @@ A live env or extra-mount modification is an obligation-first flow built on one 
 - **Resuming a matching live config still performs the owed follow-up.** The planner reads live env/mounts during the
   live apply anyway. When the live config already matches desired, an active daemon env action still schedules the
   daemon restart, and a mount action with a pending mount record still chooses boot-scoped setup; both then commit the
-  verified fingerprint and clear the record. A stale-fingerprint env no-op on an active daemon VM still owes the daemon
+  verified fingerprint and clear the record. A stale-fingerprint env no-op on a daemon VM still owes the daemon
   restart and defers the commit; a connected daemonless env no-op or an already-connected mount no-op with no pending
   record has no follow-up and commits immediately.
 
@@ -161,11 +163,11 @@ and the runtime also protects a removal targeting a placeholder. It writes the f
 `Modify` or owed follow-up; a record-write failure follows the fallback rule without mutating the VM. It calls `Modify`
 with `ModificationPolicyNoRestart` when the live delta is non-empty, treats any error or non-empty plan conflicts as
 failure, re-resolves the same VM identity, and requires `ConfigEnv()` equal to the desired effective env via
-`maps.Equal`. The live action schedules the daemon restart whenever an active daemon VM is modified or resumed, not only
-when the live delta was non-empty. A connected daemonless env change commits the verified fingerprint and clears the
-record immediately; an active daemon VM or a booted/restarted VM leaves the record for `SetUpSandbox` to complete after
-the daemon restart or boot pipeline succeeds and provisioning succeeded (a provisioning failure leaves the record and
-old fingerprint set). Running processes, startup hooks, dockerd, and existing detached jobs keep their old environment.
+`maps.Equal`. The env action schedules a daemon restart for a daemon agent whether or not the live delta was non-empty.
+Only a connected daemonless env change commits the verified fingerprint and clears the record immediately; a daemon VM
+(regardless of its captured status) or a booted/restarted VM leaves the record for `SetUpSandbox` to complete after the
+daemon restart or boot pipeline succeeds and provisioning succeeded (a provisioning failure leaves the record and old
+fingerprint set). Running processes, startup hooks, dockerd, and existing detached jobs keep their old environment.
 `Workdir` stays `notModeled` at the fixed `/workspace` because the launcher has no setting that changes it.
 
 **Mount apply.** `vm.applyLiveMounts` reads live mounts through the strict `ConfigMountsStrict()` and ignores the

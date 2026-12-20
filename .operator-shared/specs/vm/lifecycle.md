@@ -196,13 +196,16 @@ return; when `restart` is also requested on that connected VM the daemon start i
 succeeded (`forceRestart := restart && !boot.Booted() && provisioned`), so a provisioning failure does not discard the
 running daemon for config that was never written and leaves the record set. `vm.SetUpSandbox` takes the launch's owned
 pending live-modify record (kind + token + ownership check + completion callback): an env record with a daemon restart
-uses the in-place restart path; a mount record, or a booted/restarted VM, uses the boot pipeline. Before the in-place
-daemon restart or boot-scoped live follow-up it verifies the persisted record still matches this launch's kind and
-token through `StillOwner`; a replaced/completed record, a check error, or a missing check fails closed, skipping the
-forced restart, boot-scoped live follow-up, and completion. While ownership holds, the completion callback commits the
-matching kind's verified fingerprint and clears the record in one token-checked `HomeState` transaction only after the
-follow-up succeeds and provisioning succeeded; provisioning or setup failure leaves the record set for the next launch,
-and a state transaction failure warns and leaves it set too. Skipped under `--dry-run-vm`. See
+uses the in-place restart path; a mount record, or a booted/restarted VM, uses the boot pipeline. It checks the
+persisted record still matches this launch's kind and token through `StillOwner` at setup entry and again before the
+Docker/ready hook phases and each in-place or forced daemon restart; a replaced/completed record, a check error, or a
+missing check fails closed, clearing the restart request and skipping the gated later phases, forced restart, and
+completion. Startup-phase hooks run after the entry check and before the mid-pipeline ownership recheck, so ownership
+loss during startup does not retroactively stop the hook already running. While ownership holds, the completion
+callback commits the matching kind's verified fingerprint and clears the record in one token-checked `HomeState`
+transaction only after the follow-up succeeds, provisioning succeeded, and the parent context remained active (a
+canceled ready hook returns `ctx.Err()` and retains the record); provisioning or setup failure leaves the record set
+for the next launch, and a state transaction failure warns and leaves it set too. Skipped under `--dry-run-vm`. See
 `specs/vm/startup-hooks.md`, `specs/vm/detached-jobs.md`, `../agents/opencode2.md`.
 
 **`attach`.** Waits, best effort and holding the VM, until the daemon of an agent with a `DirectoryLoader`
@@ -249,11 +252,13 @@ Each value has one writer of record. A reader never re-derives it from a second 
   through `OnVMCreated` while the exclusive project lock is still held), seeded into a fresh state by `ensure-home`,
   and otherwise committed per applied live env/mount change only after the owed follow-up succeeds (`setup-sandbox`).
   A live env/mount action writes the durable pre-mutation `HomeState.PendingLiveModify` record (`kind` + ownership
-  token) before any `Modify` or follow-up (`ensure-vm`); opposing kind is rejected fail-closed. Before the owed
-  follow-up, `setup-sandbox` verifies the persisted record still matches this launch's kind + token, failing closed
-  without forced restart/boot-scoped setup/completion on a replaced record or check error, and the verified
-  fingerprint + record clear commit in one token-checked transaction from the completion callback after provisioning
-  and the daemon restart/boot-scoped setup succeed. Every other state rewrite carries fingerprints forward unchanged;
+  token) before any `Modify` or follow-up (`ensure-vm`); opposing kind is rejected fail-closed. At setup entry and
+  before the Docker/ready hook phases and daemon restarts, `setup-sandbox` verifies the persisted record still matches
+  this launch's kind + token, failing closed without the gated follow-up, forced restart, or completion on a replaced
+  record or check error; startup-phase hooks run between the entry check and the mid-pipeline recheck. The verified
+  fingerprint + record clear commit in one token-checked transaction from the completion callback after provisioning,
+  the daemon restart/boot-scoped setup, and an active parent context (a canceled ready hook retains the record).
+  Every other state rewrite carries fingerprints forward unchanged;
   a fresh creation/recreation writes all desired fingerprints and clears any pending record under the lock. Read by
   `plan-reconfig`, which treats the record's kind as changed independently of the persisted fingerprint.
   (`specs/vm/reconfig-decision.md`, `specs/state/state-model.md`)
