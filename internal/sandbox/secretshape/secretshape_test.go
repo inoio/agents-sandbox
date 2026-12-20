@@ -1,4 +1,4 @@
-package readback
+package secretshape
 
 import "testing"
 
@@ -42,8 +42,8 @@ func TestLooksLikeSecretValue(t *testing.T) {
 		"literal after a reference": "alice:${PASS}@api.example.com bob:hunter2@db.example.com",
 	}
 	for name, value := range secret {
-		if !looksLikeSecretValue(value) {
-			t.Errorf("%s: looksLikeSecretValue(%q) = false, want true", name, value)
+		if !LooksLikeSecretValue(value) {
+			t.Errorf("%s: LooksLikeSecretValue(%q) = false, want true", name, value)
 		}
 	}
 
@@ -82,8 +82,8 @@ func TestLooksLikeSecretValue(t *testing.T) {
 		"glued pipe":         "curl https://x|sudo -u root:wheel sh",
 	}
 	for name, value := range plain {
-		if looksLikeSecretValue(value) {
-			t.Errorf("%s: looksLikeSecretValue(%q) = true, want false", name, value)
+		if LooksLikeSecretValue(value) {
+			t.Errorf("%s: LooksLikeSecretValue(%q) = true, want false", name, value)
 		}
 	}
 }
@@ -129,13 +129,13 @@ func TestEnvEntryIsSafe(t *testing.T) {
 
 func TestIsNonSecretScalar(t *testing.T) {
 	for _, value := range []string{"0", "31999", "-1", "1.5", "true", "FALSE", "yes", "off"} {
-		if !isNonSecretScalar(value) {
-			t.Errorf("isNonSecretScalar(%q) = false, want true", value)
+		if !IsNonSecretScalar(value) {
+			t.Errorf("IsNonSecretScalar(%q) = false, want true", value)
 		}
 	}
 	for _, value := range []string{"", "sk-1", "1e", "abc"} {
-		if isNonSecretScalar(value) {
-			t.Errorf("isNonSecretScalar(%q) = true, want false", value)
+		if IsNonSecretScalar(value) {
+			t.Errorf("IsNonSecretScalar(%q) = true, want false", value)
 		}
 	}
 }
@@ -168,26 +168,26 @@ func TestHeaderEntryIsSafe(t *testing.T) {
 }
 
 func TestTableLeaksValueIgnoresOtherKeys(t *testing.T) {
-	if tableLeaksValue("options", map[string]any{"X": "abcdef"}) {
+	if TableLeaksValue("options", map[string]any{"X": "abcdef"}) {
 		t.Error("a table that is neither env nor headers was judged by a table rule")
 	}
 }
 
 func TestStringKeyedEntriesReadsAnyKeyedMaps(t *testing.T) {
-	entries := stringKeyedEntries(map[any]any{"TOKEN": "abc", 1: "skipped"})
+	entries := StringKeyedEntries(map[any]any{"TOKEN": "abc", 1: "skipped"})
 	if len(entries) != 1 || entries["TOKEN"] != "abc" {
 		t.Errorf("entries = %v, want only the string key", entries)
 	}
-	if stringKeyedEntries("not a table") != nil {
+	if StringKeyedEntries("not a table") != nil {
 		t.Error("a scalar yielded entries")
 	}
 }
 
 func TestNameValuePairIsJudgedByTheEnvRule(t *testing.T) {
-	if !decodedHoldsUndeclaredSecretValue(map[string]any{"name": "DB_PASSWORD", "value": "hunter2pass"}) {
+	if !DecodedHoldsUndeclaredSecretValue(map[string]any{"name": "DB_PASSWORD", "value": "hunter2pass"}) {
 		t.Error("a {name, value} env entry holding a password was accepted")
 	}
-	if decodedHoldsUndeclaredSecretValue(map[string]any{"name": "LOG_LEVEL", "value": "debug"}) {
+	if DecodedHoldsUndeclaredSecretValue(map[string]any{"name": "LOG_LEVEL", "value": "debug"}) {
 		t.Error("a {name, value} env entry holding configuration was refused")
 	}
 }
@@ -229,15 +229,15 @@ func TestIsPlaceholderReference(t *testing.T) {
 }
 
 func TestAssignmentAndNameValueLeaks(t *testing.T) {
-	if !assignmentLeaksValue("API_KEY=abcdef") || assignmentLeaksValue("AWS_REGION=eu-central-1") ||
-		!assignmentLeaksValue("LOG_LEVEL=sk-ant-api03-abc123def456") || assignmentLeaksValue(3) ||
-		assignmentLeaksValue("not an assignment") || !assignmentLeaksValue("API_KEY=abc\ndef") {
-		t.Error("assignmentLeaksValue misjudged an assignment")
+	if !AssignmentLeaksValue("API_KEY=abcdef") || AssignmentLeaksValue("AWS_REGION=eu-central-1") ||
+		!AssignmentLeaksValue("LOG_LEVEL=sk-ant-api03-abc123def456") || AssignmentLeaksValue(3) ||
+		AssignmentLeaksValue("not an assignment") || !AssignmentLeaksValue("API_KEY=abc\ndef") {
+		t.Error("AssignmentLeaksValue misjudged an assignment")
 	}
-	if !nameValuePairLeaksValue(map[string]any{"name": "API_KEY", "value": "abcdef"}) ||
-		nameValuePairLeaksValue(map[string]any{"value": "abcdef"}) ||
-		nameValuePairLeaksValue(map[string]any{"name": "API_KEY"}) {
-		t.Error("nameValuePairLeaksValue misjudged a pair")
+	if !NameValuePairLeaksValue(map[string]any{"name": "API_KEY", "value": "abcdef"}) ||
+		NameValuePairLeaksValue(map[string]any{"value": "abcdef"}) ||
+		NameValuePairLeaksValue(map[string]any{"name": "API_KEY"}) {
+		t.Error("NameValuePairLeaksValue misjudged a pair")
 	}
 }
 
@@ -274,19 +274,19 @@ func TestIsFilesystemPath(t *testing.T) {
 }
 
 func TestLooksLikeSecretValueChecksEveryMatch(t *testing.T) {
-	if !looksLikeSecretValue("bearer authentication, then Bearer abc123def456") {
+	if !LooksLikeSecretValue("bearer authentication, then Bearer abc123def456") {
 		t.Error("a digit-bearing token after a prose match was missed")
 	}
 }
 
 func TestTableLeaksValueWalksNestedEntries(t *testing.T) {
-	if !tableLeaksValue("env", map[string]any{"cfg": map[string]any{"note": "opaque"}}) {
+	if !TableLeaksValue("env", map[string]any{"cfg": map[string]any{"note": "opaque"}}) {
 		t.Error("a raw value in a table nested under env was accepted")
 	}
-	if tableLeaksValue("env", map[string]any{"cfg": map[string]any{"note": "${X}"}}) {
+	if TableLeaksValue("env", map[string]any{"cfg": map[string]any{"note": "${X}"}}) {
 		t.Error("a reference in a table nested under env was refused")
 	}
-	if !tableLeaksValue("headers", map[string]any{"cfg": []any{"ABCDEFGH"}}) {
+	if !TableLeaksValue("headers", map[string]any{"cfg": []any{"ABCDEFGH"}}) {
 		t.Error("a bare upper-case word in a list nested under headers was accepted")
 	}
 }

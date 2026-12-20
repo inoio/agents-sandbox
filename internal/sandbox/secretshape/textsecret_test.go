@@ -1,9 +1,9 @@
-package readback_test
+package secretshape_test
 
 import (
 	"testing"
 
-	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
 func TestTextLeaksSecretRefusesALiteralSecretAssignment(t *testing.T) {
@@ -20,7 +20,7 @@ func TestTextLeaksSecretRefusesALiteralSecretAssignment(t *testing.T) {
 		"second assignment":         "MODE=fast API_KEY=abcd1234efgh",
 	}
 	for name, text := range leaking {
-		if !readback.TextLeaksSecret([]byte(text)) {
+		if !secretshape.TextLeaksSecret([]byte(text)) {
 			t.Errorf("%s: TextLeaksSecret(%q) = false, want true", name, text)
 		}
 	}
@@ -44,53 +44,55 @@ func TestTextLeaksSecretAcceptsInstructionProse(t *testing.T) {
 		"ellipsis":              "export OPENAI_API_KEY=abc...\n",
 	}
 	for name, text := range plain {
-		if readback.TextLeaksSecret([]byte(text)) {
+		if secretshape.TextLeaksSecret([]byte(text)) {
 			t.Errorf("%s: TextLeaksSecret(%q) = true, want false", name, text)
 		}
 	}
 }
 
 func TestTextLeaksSecretRefusesAStoredSecretNumber(t *testing.T) {
-	if !readback.TextLeaksSecret([]byte("PIN=12345678\n")) {
+	if !secretshape.TextLeaksSecret([]byte("PIN=12345678\n")) {
 		t.Error("a numeric value under a stored-secret name (PIN) must be refused")
 	}
 }
 
 func TestTextLeaksSecretJoinsAContinuedCommand(t *testing.T) {
-	if !readback.TextLeaksSecret([]byte("Fetch it:\n\n    curl \\\n      -u alice:hunter2 https://api.example.com\n")) {
+	if !secretshape.TextLeaksSecret(
+		[]byte("Fetch it:\n\n    curl \\\n      -u alice:hunter2 https://api.example.com\n"),
+	) {
 		t.Error("a curl password on a continued line was not refused")
 	}
-	if readback.TextLeaksSecret([]byte("Fetch it:\n\n    curl \\\n      https://api.example.com\n")) {
+	if secretshape.TextLeaksSecret([]byte("Fetch it:\n\n    curl \\\n      https://api.example.com\n")) {
 		t.Error("a continued curl command without a password was refused")
 	}
 }
 
 func TestTextLeaksSecretReadsALineBeforeJoiningIt(t *testing.T) {
-	if !readback.TextLeaksSecret([]byte("prefix\\\nghp_abcdefghijklmnopqrstuvwxyz0123\n")) {
+	if !secretshape.TextLeaksSecret([]byte("prefix\\\nghp_abcdefghijklmnopqrstuvwxyz0123\n")) {
 		t.Error("a token on the line after a continuation was not refused")
 	}
 }
 
 func TestTextLeaksSecretReadsAQuotedPasswordAcrossLines(t *testing.T) {
-	if !readback.TextLeaksSecret([]byte("curl -u 'alice:\nhunter2' https://api.example.com\n")) {
+	if !secretshape.TextLeaksSecret([]byte("curl -u 'alice:\nhunter2' https://api.example.com\n")) {
 		t.Error("a quoted curl password spanning lines was not refused")
 	}
 }
 
 func TestTextLeaksSecretReadsAContinuedAssignment(t *testing.T) {
-	if !readback.TextLeaksSecret([]byte("export DB_PASSWORD=\\\nhunter2secret\n")) {
+	if !secretshape.TextLeaksSecret([]byte("export DB_PASSWORD=\\\nhunter2secret\n")) {
 		t.Error("a secret assignment continued on the next line was not refused")
 	}
 }
 
 func TestTextLeaksSecretReadsQuotesInsideASubstitution(t *testing.T) {
-	if !readback.TextLeaksSecret([]byte(`curl -u "$(printf "a;b")":hunter2 https://x.example.com` + "\n")) {
+	if !secretshape.TextLeaksSecret([]byte(`curl -u "$(printf "a;b")":hunter2 https://x.example.com` + "\n")) {
 		t.Error("a password after a quoted substitution with inner quotes was not refused")
 	}
 }
 
 func TestTextLeaksSecretRefusesALiteralDefault(t *testing.T) {
-	if !readback.TextLeaksSecret([]byte(`curl -u "alice:${PASS:-s3cret}" https://x.example.com` + "\n")) {
+	if !secretshape.TextLeaksSecret([]byte(`curl -u "alice:${PASS:-s3cret}" https://x.example.com` + "\n")) {
 		t.Error("a literal password default was not refused")
 	}
 }

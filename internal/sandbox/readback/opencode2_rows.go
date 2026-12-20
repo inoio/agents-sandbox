@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
 // segment matches one segment of a row's key path: a member name the row
@@ -136,12 +137,12 @@ var opencode2Rows = func() []policyRow {
 		row(opencode2Policy.apiKeyDecision, under(options, named(keyAPIKey))...),
 		row(boolRow, under(options, named("setCacheKey"))...),
 		row(excluded, under(options, named(keyHeaders))...),
-		row(excluded, under(options, matching(namesAStoredSecret))...),
+		row(excluded, under(options, matching(secretshape.NamesAStoredSecret))...),
 		row(objectRow, provider, anyKey, named(keyModels)),
 		row(pathRow(modelIDDecision), model...),
 		rowAndBelow(excluded, under(model, named(keyHeaders))...),
 		row(objectRow, under(model, named(keyOptions))...),
-		rowAndBelow(excluded, under(model, named(keyOptions), matching(namesAStoredSecret))...),
+		rowAndBelow(excluded, under(model, named(keyOptions), matching(secretshape.NamesAStoredSecret))...),
 		row(pathRow(displayNameAllowed), under(model, named(keyName))...),
 		row(boolRow, under(model, named("attachment", keyReasoning, "tool_call"))...),
 		row(objectRow, under(model, named(keyCost, keyLimit, keyModalities))...),

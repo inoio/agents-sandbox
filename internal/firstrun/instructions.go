@@ -8,6 +8,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
 // The seed copies at most this many instruction files and bytes, so a large
@@ -89,7 +90,7 @@ type instructionSeedOutcome struct {
 // the same root-relative paths under targetDir, the managed config dir the
 // mirror copies into the VM's config dir. Each unit is admitted or refused
 // whole, in sorted order: it is refused when a file is unreadable or any line
-// looks like a literal credential (readback.TextLeaksSecret), and skipped when
+// looks like a literal credential (secretshape.TextLeaksSecret), and skipped when
 // it would take the copy past maxSeedInstructionFiles or
 // maxSeedInstructionBytes, while a later smaller unit may still fit.
 func seedInstructions(a agent.Agent, hostHome, targetDir string) instructionSeedOutcome {
@@ -143,7 +144,7 @@ func readInstructionUnit(unit instructionUnit) ([][]byte, []string, []string) {
 		switch {
 		case !ok:
 			unreadable = append(unreadable, source.hostPath)
-		case readback.TextLeaksSecret(content):
+		case secretshape.TextLeaksSecret(content):
 			secretShaped = append(secretShaped, source.hostPath)
 		}
 		contents = append(contents, content)

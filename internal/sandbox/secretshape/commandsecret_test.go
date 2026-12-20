@@ -1,4 +1,4 @@
-package readback
+package secretshape
 
 import (
 	"strings"
@@ -67,8 +67,8 @@ func TestArgumentsLeakValue(t *testing.T) {
 		"dollar password in argv": {[]any{"curl", "-u", "alice:$hunter2", "https://x.example"}, true},
 	}
 	for name, tc := range cases {
-		if got := argumentsLeakValue(tc.arguments); got != tc.want {
-			t.Errorf("%s: argumentsLeakValue(%v) = %v, want %v", name, tc.arguments, got, tc.want)
+		if got := ArgumentsLeakValue(tc.arguments); got != tc.want {
+			t.Errorf("%s: ArgumentsLeakValue(%v) = %v, want %v", name, tc.arguments, got, tc.want)
 		}
 	}
 }

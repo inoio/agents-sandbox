@@ -1,12 +1,12 @@
-package readback
+package secretshape
 
 import "strings"
 
-// argumentsLeakValue reports whether a list of command arguments passes a
+// ArgumentsLeakValue reports whether a list of command arguments passes a
 // literal credential, by the same rule as a command string (commandLeaks). A
 // number following a secret-named flag is judged on its raw form, so a native
 // numeric token or password is not cleared by the string rule.
-func argumentsLeakValue(arguments []any) bool {
+func ArgumentsLeakValue(arguments []any) bool {
 	words := make([]shellWord, len(arguments))
 	for index, argument := range arguments {
 		text, isString := argument.(string)
@@ -134,7 +134,7 @@ func flagWordLeaks(flag shellWord, following []shellWord) bool {
 	case flagNamesASecret(name):
 		return literalCredential(assigned)
 	case isEnvironmentFlag(name):
-		return assignmentLeaksValue(assigned)
+		return AssignmentLeaksValue(assigned)
 	}
 	return false
 }

@@ -1,4 +1,4 @@
-package readback
+package secretshape
 
 import (
 	"regexp"
@@ -35,7 +35,7 @@ func TextLeaksSecret(content []byte) bool {
 // linesLeakSecret applies TextLeaksSecret's rules to each line of text.
 func linesLeakSecret(text string) bool {
 	for line := range strings.Lines(text) {
-		if looksLikeSecretValue(line) {
+		if LooksLikeSecretValue(line) {
 			return true
 		}
 		// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="any negative limit means all matches"
@@ -57,7 +57,7 @@ func assignsLiteralSecret(name, value string) bool {
 	if !flagNamesASecret(name) || !literalTokenValue.MatchString(value) {
 		return false
 	}
-	if isNonSecretScalar(value) && !namesAStoredSecret(name) {
+	if IsNonSecretScalar(value) && !NamesAStoredSecret(name) {
 		return false
 	}
 	return strings.ContainsAny(value, "0123456789") || len(value) >= literalSecretLength

@@ -6,6 +6,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
 // The openings of the three reference forms.
@@ -89,7 +90,7 @@ func credentialForNode(static staticLocation, source string) Credential {
 	return Credential{
 		Kind:     CredentialStatic,
 		Source:   source,
-		Provider: normalizeToken(static.binding.Provider),
+		Provider: secretshape.NormalizeToken(static.binding.Provider),
 		EnvVar:   static.binding.EnvVar,
 		Hosts:    slices.Clone(static.binding.Hosts),
 		Value:    static.value,

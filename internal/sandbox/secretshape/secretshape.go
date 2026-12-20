@@ -1,4 +1,4 @@
-package readback
+package secretshape
 
 import (
 	"regexp"
@@ -60,11 +60,11 @@ var digitTokenPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\bsk-([A-Za-z0-9_-]{8,})`),
 }
 
-// looksLikeSecretValue reports whether value has the shape of a credential
+// LooksLikeSecretValue reports whether value has the shape of a credential
 // regardless of the key it sits under. A placeholder or reference matches none
 // of the shapes, so it needs no separate test (and a bare upper-case token such
 // as an AWS key id would otherwise pass as an env-var reference).
-func looksLikeSecretValue(value string) bool {
+func LooksLikeSecretValue(value string) bool {
 	for _, pattern := range secretValuePatterns {
 		if pattern.MatchString(value) {
 			return true
@@ -120,10 +120,10 @@ func literalCredential(value string) bool {
 // assignmentPattern matches an environment assignment NAME=value.
 var assignmentPattern = regexp.MustCompile(`(?s)^([A-Za-z_][A-Za-z0-9_]*)=(.*)$`)
 
-// assignmentLeaksValue reports whether node is a NAME=value string (an env
+// AssignmentLeaksValue reports whether node is a NAME=value string (an env
 // array entry, a docker "-e" argument) whose value the env-table rule does not
 // clear.
-func assignmentLeaksValue(node any) bool {
+func AssignmentLeaksValue(node any) bool {
 	text, _ := node.(string)
 	match := assignmentPattern.FindStringSubmatch(text)
 	return match != nil && !envEntryIsSafe(match[1], match[2])
@@ -134,7 +134,7 @@ func assignmentLeaksValue(node any) bool {
 // is "e" or "env". The assignment may be a following token ("-e API_KEY=abc")
 // or joined ("--env=API_KEY=abc").
 func isEnvironmentFlag(name string) bool {
-	return name == "e" || name == envTableKey
+	return name == "e" || name == EnvTableKey
 }
 
 // schemelessUserinfo matches a user:password@host pair outside a URL scheme
@@ -194,12 +194,12 @@ func schemelessUserinfoLeaks(value string) bool {
 // bareVariable is a whole $NAME reference.
 var bareVariable = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
 
-// nameValuePairLeaksValue reports whether a mapping is a {name, value} env
+// NameValuePairLeaksValue reports whether a mapping is a {name, value} env
 // entry (the Kubernetes-style list form) whose value the env-table rule does
 // not clear. The value is judged on its raw form: a number decoded as a
 // float64 is a stored secret under a secret-named key, so the string rule alone
 // would clear it.
-func nameValuePairLeaksValue(entry map[string]any) bool {
+func NameValuePairLeaksValue(entry map[string]any) bool {
 	name, hasName := entry["name"].(string)
 	if !hasName {
 		return false
@@ -207,7 +207,7 @@ func nameValuePairLeaksValue(entry map[string]any) bool {
 	if value, isString := entry["value"].(string); isString {
 		return !envEntryIsSafe(name, value)
 	}
-	return holdsRawSecretString(entry["value"], !namesAStoredSecret(name))
+	return holdsRawSecretString(entry["value"], !NamesAStoredSecret(name))
 }
 
 // isPlaceholderReference reports whether value is, as a whole, an explicit
@@ -232,15 +232,15 @@ var wholePlaceholder = regexp.MustCompile(`^` + placeholderForm + `["'\\,;)\]}]*
 // for a value already parsed out of its text, such as a shell word.
 var exactPlaceholder = regexp.MustCompile(`^` + placeholderForm + `$`)
 
-// envTableKey is the config key whose table sets environment variables for the
+// EnvTableKey is the config key whose table sets environment variables for the
 // agent or a server it starts (Claude Code's and Qwen Code's top-level table, an
 // MCP server's nested one).
-const envTableKey = "env"
+const EnvTableKey = "env"
 
 // envTableKeys are the keys whose table sets environment variables for the
 // agent or a server it starts. Such a table is the usual place for a key,
 // under names no rule can enumerate, so its entries are secret by default.
-var envTableKeys = []string{envTableKey, "environment"}
+var envTableKeys = []string{EnvTableKey, "environment"}
 
 // headerTableKeys are the keys whose table sets HTTP headers (an MCP server's
 // "headers", codex's "http_headers"). A header can carry a credential under
@@ -287,13 +287,13 @@ var (
 // a value under a key known to carry configuration. A secret-shaped value is
 // never safe, and neither is any other value under a secret-named key.
 func envEntryIsSafe(key, value string) bool {
-	if looksLikeSecretValue(value) {
+	if LooksLikeSecretValue(value) {
 		return false
 	}
 	if strings.TrimSpace(value) == "" || isFilesystemPath(value) || onlyPlaceholdersCarrySecrets(value) {
 		return true
 	}
-	if isNonSecretScalar(value) && !namesAStoredSecret(key) {
+	if IsNonSecretScalar(value) && !NamesAStoredSecret(key) {
 		return true
 	}
 	if looksLikeSecretShapedKey(key) {
@@ -333,7 +333,7 @@ func queryEntryIsSafe(name, value string) bool {
 // safe: no secret-shaped value, and an empty value, one whose secrets are all
 // placeholders, or a name the table knows to carry configuration.
 func namedEntryIsSafe(name, value string, safeNames []string) bool {
-	if looksLikeSecretValue(value) {
+	if LooksLikeSecretValue(value) {
 		return false
 	}
 	if strings.TrimSpace(value) == "" || onlyPlaceholdersCarrySecrets(value) {
@@ -370,11 +370,11 @@ func onlyPlaceholdersCarrySecrets(value string) bool {
 	return true
 }
 
-// isSecretTable reports whether key names an env, header, or query table holding
+// IsSecretTable reports whether key names an env, header, or query table holding
 // a mapping, which its own rule judges.
-func isSecretTable(key string, value any) bool {
+func IsSecretTable(key string, value any) bool {
 	return (keyIsOneOf(key, envTableKeys) || keyIsOneOf(key, headerTableKeys) || keyIsOneOf(key, queryTableKeys)) &&
-		stringKeyedEntries(value) != nil
+		StringKeyedEntries(value) != nil
 }
 
 // isFilesystemPath reports whether value is an absolute or home-relative path:
@@ -391,9 +391,9 @@ func isFilesystemPath(value string) bool {
 
 var filesystemPathChars = regexp.MustCompile(`^[A-Za-z0-9._~/-]+$`)
 
-// isNonSecretScalar reports whether value is a number or a boolean word, which
+// IsNonSecretScalar reports whether value is a number or a boolean word, which
 // config files hold as strings (Claude Code requires env values to be strings).
-func isNonSecretScalar(value string) bool {
+func IsNonSecretScalar(value string) bool {
 	trimmed := strings.TrimSpace(value)
 	// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="the bit size only bounds precision; any number parses at both sizes"
 	if _, err := strconv.ParseFloat(trimmed, 64); err == nil {
@@ -406,10 +406,10 @@ func isNonSecretScalar(value string) bool {
 	return false
 }
 
-// tableLeaksValue reports whether key names an env, header, or query table that holds
+// TableLeaksValue reports whether key names an env, header, or query table that holds
 // an entry its rule does not clear. A nested table or list under it holds no
 // configuration names, so any raw value inside it is a credential.
-func tableLeaksValue(key string, value any) bool {
+func TableLeaksValue(key string, value any) bool {
 	var entryIsSafe func(name, value string) bool
 	switch {
 	case keyIsOneOf(key, envTableKeys):
@@ -421,7 +421,7 @@ func tableLeaksValue(key string, value any) bool {
 	default:
 		return false
 	}
-	for entryKey, entryValue := range stringKeyedEntries(value) {
+	for entryKey, entryValue := range StringKeyedEntries(value) {
 		switch typed := entryValue.(type) {
 		case string:
 			if !entryIsSafe(entryKey, typed) {
@@ -439,9 +439,9 @@ func tableLeaksValue(key string, value any) bool {
 	return false
 }
 
-// stringKeyedEntries returns a decoded table's entries with string keys, for
+// StringKeyedEntries returns a decoded table's entries with string keys, for
 // both decoded mapping shapes; anything else has none.
-func stringKeyedEntries(node any) map[string]any {
+func StringKeyedEntries(node any) map[string]any {
 	switch typed := node.(type) {
 	case map[string]any:
 		return typed

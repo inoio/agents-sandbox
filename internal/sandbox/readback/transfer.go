@@ -10,6 +10,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
 // Direction is which way a config transfer moves: the first-run seed copies a
@@ -482,9 +483,9 @@ func (v *transferVisitor) refusesMemberKey(name memberName, rendered []string, t
 	switch {
 	case holdsReference(name.key):
 		v.refuse(ReasonUnauthorizedReference, rendered, name.offset)
-	case looksLikeSecretValue(name.key):
+	case secretshape.LooksLikeSecretValue(name.key):
 		v.refuse(ReasonExcludedPath, rendered, name.offset)
-	case tier && namesAStoredSecret(name.key):
+	case tier && secretshape.NamesAStoredSecret(name.key):
 		v.refuse(ReasonExcludedPath, rendered, name.offset)
 	default:
 		return false
@@ -622,7 +623,7 @@ func (v *transferVisitor) admitsLeaf(rendered []string, node *configdecode.Trans
 	switch {
 	case holdsReference(node.Scalar):
 		v.refuse(ReasonUnauthorizedReference, rendered, node.Offset)
-	case entryLeaksValue(key, transferToAny(node)):
+	case secretshape.EntryLeaksValue(key, transferToAny(node)):
 		v.refuse(ReasonExcludedPath, rendered, node.Offset)
 	default:
 		return true
@@ -638,8 +639,8 @@ func (v *transferVisitor) admitsContainer(rendered []string, node *configdecode.
 	converted := transferToAny(node)
 	elements, _ := converted.([]any)
 	record, _ := converted.(map[string]any)
-	if argumentsLeakValue(elements) || slices.ContainsFunc(elements, assignmentLeaksValue) ||
-		nameValuePairLeaksValue(record) || tableLeaksValue(key, record) {
+	if secretshape.ArgumentsLeakValue(elements) || slices.ContainsFunc(elements, secretshape.AssignmentLeaksValue) ||
+		secretshape.NameValuePairLeaksValue(record) || secretshape.TableLeaksValue(key, record) {
 		v.refuse(ReasonExcludedPath, rendered, node.Offset)
 		return false
 	}
