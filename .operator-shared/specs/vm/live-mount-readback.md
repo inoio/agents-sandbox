@@ -82,15 +82,17 @@ launcher sets.
   so it cannot read as "all env removed"; invalid JSON or an empty `config_json` is an error. The map
   carries the persisted env only, separate from `spec.secrets`.
 - Consumers and what they read:
-  - `vm.applyLiveMounts` reads `ConfigMountsStrict()` to compute the extra-bind patch and re-reads it
-    strictly on a fresh handle after `Modify` to verify the desired mounts are present; any read failure
-    or unknown variant rejects the live check before patch/state writes and follows the
-    live-modify fallback/defer rule (`specs/vm/reconfig-decision.md`). `vm.applyLiveEnvModify` likewise
-    reads `ConfigEnv()` to compute the effective-env patch and verify the post-modify persisted env
-    equals the desired effective env (image `ENV` over host env); secret placeholders are not in
-    `spec.env` (removing a host key shared with a secret removes it from `spec.env` while future execs
-    keep the placeholder, pinned by the real-runtime test), and image-defined keys stay because they
-    are part of the effective env.
+  - `vm.applyLiveMounts` reads `ConfigMountsStrict()` to compute the extra-bind patch; an initial read
+    failure or unknown variant rejects the live check before any patch, pending-record, or fingerprint
+    write and follows the live-modify fallback/defer rule (`specs/vm/reconfig-decision.md`). After
+    `Modify` it re-reads strictly on a fresh handle to verify the desired mounts are present; a
+    verification-read failure or mismatch occurs after the VM may already have been mutated, follows
+    the same fallback/defer rule, and retains the pre-mutation pending record for the next launch.
+    `vm.applyLiveEnvModify` likewise reads `ConfigEnv()` to compute the effective-env patch and
+    verifies the post-modify persisted env equals the desired effective env (image `ENV` over host
+    env); secret placeholders are not in `spec.env` (removing a host key shared with a secret removes
+    it from `spec.env` while future execs keep the placeholder, pinned by the real-runtime test), and
+    image-defined keys stay because they are part of the effective env.
   - `reconfig.PlanReconfig` via `resolveReconfigDecision` — `tmpSizeChange` (`size_mib` at `/tmp`), `workspaceQuotaChange`
     (`quota_mib` at `/workspace`), `homeVolumeChange` (the `name` of the `Named` mount at `/home/dev`). It degrades,
     never fails: a parse/lookup failure is logged and the run proceeds with no mounts.
