@@ -2702,6 +2702,31 @@ func TestPlanImageStageMaterializesMissingImageAndBackgroundFallback(t *testing.
 	})
 }
 
+func TestRecordImageUsePersistsVersionAndAlignsFreshHome(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	if err := seedHomeState(k, state.HomeState{
+		HomeVolume: "home-vol", ImageDigest: "sha256:old", AgentVersion: "1.0.0",
+		AgentSource: state.AgentSourceTool,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	home := preparedHome{
+		homeState:  state.HomeState{HomeVolume: "home-vol", ImageDigest: "sha256:old"},
+		freshState: true,
+	}
+	assessment := reconfigAssessment{}
+	ui := termiotest.NewTestMock(t)
+	recordImageUse(k, image.ImageInfo{Digest: "sha256:new", AgentVersion: "2.0.0"}, &home, assessment, false, &ui)
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hs.AgentVersion != "2.0.0" || hs.ImageDigest != "sha256:new" {
+		t.Errorf("HomeState version/digest = (%q, %q), want (2.0.0, sha256:new)", hs.AgentVersion, hs.ImageDigest)
+	}
+}
+
 func TestAlignFreshHomeImageSameDigestDoesNotWrite(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "freshproj", Agent: "opencode2"}

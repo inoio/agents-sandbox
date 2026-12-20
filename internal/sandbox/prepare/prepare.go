@@ -684,15 +684,8 @@ func planImageStage(
 		}
 		decision.Plan = plan
 	}
-	info, err := image.BuildImage(ctx, dclient, plan, ui)
-	if err != nil {
-		return fail(err)
-	}
-	decision.RunInfo = info
-	decision.Materialized = true
-	if version.accepted != nil {
-		version.commitAcceptedUpgrade()
-		ui.Verbosef("runner image rebuilt with a newer %s version", session.agent.Profile.Name())
+	if _, err := buildPlannedImage(ctx, dclient, session, version, &decision, ui); err != nil {
+		return imageDecision{}, err
 	}
 	return decision, nil
 }
@@ -752,10 +745,7 @@ func materializeImageDecision(
 		return err
 	}
 	if !home.pendingHomeCreate {
-		persistAgentVersion(session.key, info.AgentVersion, ui)
-		if !skipVM && home.freshState && assessment.live.handle == nil {
-			alignFreshHomeImage(session.key, info.Digest, home, ui)
-		}
+		recordImageUse(session.key, info, home, assessment, skipVM, ui)
 	}
 	ui.Verbosef("Using image '%s' (digest=%s)", decision.RunInfo.Ref, decision.RunInfo.Digest)
 	return nil
@@ -782,10 +772,7 @@ func finishNoBuildImageDecision(
 	}
 	if decision.Disposition == imageDispositionNow && !decision.Materialized &&
 		version.accepted != nil && version.accepted.background && !home.pendingHomeCreate {
-		persistAgentVersion(session.key, decision.RunInfo.AgentVersion, ui)
-		if !skipVM && home.freshState && assessment.live.handle == nil {
-			alignFreshHomeImage(session.key, decision.RunInfo.Digest, home, ui)
-		}
+		recordImageUse(session.key, decision.RunInfo, home, assessment, skipVM, ui)
 	}
 }
 
@@ -817,6 +804,22 @@ func buildPlannedImage(
 	decision.Plan.NeedsBuild = false
 	decision.Plan.Reasons = nil
 	return info, nil
+}
+
+// recordImageUse records the agent version of the image this run uses and
+// aligns a fresh home state's digest to it when no live VM owns that home.
+func recordImageUse(
+	k state.Key,
+	info image.ImageInfo,
+	home *preparedHome,
+	assessment reconfigAssessment,
+	skipVM bool,
+	ui termio.Logger,
+) {
+	persistAgentVersion(k, info.AgentVersion, ui)
+	if !skipVM && home.freshState && assessment.live.handle == nil {
+		alignFreshHomeImage(k, info.Digest, home, ui)
+	}
 }
 
 // alignFreshHomeImage keeps a home state created in this run from recording the
@@ -1274,7 +1277,7 @@ func resolveBackgroundUpgradeDisposition(
 	skipVM bool,
 	ui termio.UI,
 ) error {
-	if !decision.Plan.HasCurrent {
+	if decision.Materialized || !decision.Plan.HasCurrent {
 		// plan-image already materialized the fallback target because the
 		// current image was absent.
 		decision.Disposition = imageDispositionNow
