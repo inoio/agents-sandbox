@@ -106,3 +106,23 @@ func TryAcquirePendingImageJobLock(k Key) (func(), bool, error) {
 	}
 	return func() { _ = f.Close() }, true, nil
 }
+
+// LivePendingImageJobKeys probes each key's background-job lock without waiting
+// and returns the keys whose lock is held by a live job. A free lock is released
+// immediately. A lock-check error fails the whole probe so callers can fail
+// closed instead of treating a live job as dead.
+func LivePendingImageJobKeys(keys []Key) (map[Key]struct{}, error) {
+	live := map[Key]struct{}{}
+	for _, k := range keys {
+		release, acquired, err := TryAcquirePendingImageJobLock(k)
+		if err != nil {
+			return nil, fmt.Errorf("check background image job lock for %s/%s: %w", k.Slug, k.Agent, err)
+		}
+		if acquired {
+			release()
+			continue
+		}
+		live[k] = struct{}{}
+	}
+	return live, nil
+}

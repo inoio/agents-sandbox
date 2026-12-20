@@ -666,6 +666,49 @@ func TestPruneStatePendingImageQueries(t *testing.T) {
 	})
 }
 
+func TestPruneStateTreatsHeldJobLockAsLive(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	old := time.Now().Add(-2 * time.Hour)
+	building := state.PendingImage{Status: state.PendingImageStatusBuilding, CreatedAt: old}
+	built := state.PendingImage{Status: state.PendingImageStatusBuilt, Ref: "pending-ref", CreatedAt: old}
+
+	withLiveJob := PruneState{
+		Age:           time.Hour,
+		PendingImages: map[state.Key]state.PendingImage{key: building},
+		LiveJobKeys:   map[state.Key]struct{}{key: {}},
+	}
+	if !withLiveJob.hasLivePendingImage() {
+		t.Error("hasLivePendingImage = false, want true while a job lock is held")
+	}
+	if !withLiveJob.hasLiveBuildingPendingImage() {
+		t.Error("hasLiveBuildingPendingImage = false, want true for an expired building marker with a live job")
+	}
+	if !withLiveJob.keepsPendingImage("any-ref", key) {
+		t.Error("keepsPendingImage = false, want true for an expired building marker with a live job")
+	}
+	if withLiveJob.allowsNativeImagePrune() {
+		t.Error("allowsNativeImagePrune = true, want false while a job lock is held")
+	}
+
+	builtWithLiveJob := PruneState{
+		Age:           time.Hour,
+		PendingImages: map[state.Key]state.PendingImage{key: built},
+		LiveJobKeys:   map[state.Key]struct{}{key: {}},
+	}
+	if !builtWithLiveJob.hasLivePendingImage() {
+		t.Error("hasLivePendingImage = false, want true for an expired built marker with a live job")
+	}
+	if builtWithLiveJob.hasLiveBuildingPendingImage() {
+		t.Error("hasLiveBuildingPendingImage = true, want false for a built marker")
+	}
+	if !builtWithLiveJob.keepsPendingImage("pending-ref", key) {
+		t.Error("keepsPendingImage = false, want true for an expired built marker with a live job")
+	}
+	if builtWithLiveJob.allowsNativeImagePrune() {
+		t.Error("allowsNativeImagePrune = true, want false for an expired built marker with a live job")
+	}
+}
+
 func TestKeepsPendingImageTable(t *testing.T) {
 	live := time.Now()
 	old := live.Add(-2 * time.Hour)
@@ -878,6 +921,33 @@ func TestClearExpiredPendingImagesCollectsAllErrorsAndSkipsLive(t *testing.T) {
 	})
 }
 
+func TestClearExpiredPendingImagesPreservesFreshReplacement(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "replaced", Agent: "opencode"}
+	now := time.Now()
+	if err := state.WritePendingImage(key, state.PendingImage{
+		Status: state.PendingImageStatusBuilt, Ref: "fresh-ref", CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("WritePendingImage replacement: %v", err)
+	}
+	pruneState := PruneState{
+		Age: time.Hour,
+		PendingImages: map[state.Key]state.PendingImage{
+			key: {Status: state.PendingImageStatusBuilt, Ref: "old-ref", CreatedAt: now.Add(-2 * time.Hour)},
+		},
+	}
+	if errs := pruneState.clearExpiredPendingImages(); len(errs) != 0 {
+		t.Fatalf("clearExpiredPendingImages() = %v, want no errors", errs)
+	}
+	got, err := state.ReadPendingImage(key)
+	if err != nil {
+		t.Fatalf("ReadPendingImage: %v, want fresh replacement preserved", err)
+	}
+	if got.Ref != "fresh-ref" {
+		t.Errorf("marker Ref = %q, want fresh-ref preserved", got.Ref)
+	}
+}
+
 func TestSortedPendingImageKeysOrdersSameSlugByAgent(t *testing.T) {
 	keys := sortedPendingImageKeys(map[state.Key]state.PendingImage{
 		{Slug: "proj", Agent: "pi"}:    {},
@@ -1023,5 +1093,27 @@ func TestClearExpiredPendingImageLockError(t *testing.T) {
 	errs := pruneState.clearExpiredPendingImages()
 	if len(errs) != 1 {
 		t.Fatalf("clearExpiredPendingImages() = %v, want one lock error", errs)
+	}
+}
+
+func TestBuildPruneStatePropagatesPendingImageJobLockError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+	if err := state.WritePendingImage(key, state.PendingImage{
+		Status: state.PendingImageStatusBuilt, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+	lockDir := state.ProjectVMLockDir(key)
+	if err := os.MkdirAll(filepath.Dir(lockDir), 0o700); err != nil {
+		t.Fatalf("mkdir lock parent: %v", err)
+	}
+	if err := os.WriteFile(lockDir, []byte("not a dir"), 0o600); err != nil {
+		t.Fatalf("write lock dir file: %v", err)
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+
+	if _, err := buildPruneState(context.Background(), 24*time.Hour); err == nil {
+		t.Fatal("buildPruneState error = nil, want pending-image job lock error")
 	}
 }

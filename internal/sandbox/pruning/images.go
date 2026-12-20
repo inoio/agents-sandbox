@@ -106,6 +106,11 @@ func pruneImagesUnderLock(
 		return report, pruneState, pendingErr
 	}
 	pruneState.PendingImages = pendingImages
+	liveJobKeys, liveErr := state.LivePendingImageJobKeys(sortedPendingImageKeys(pendingImages))
+	if liveErr != nil {
+		return report, pruneState, liveErr
+	}
+	pruneState.LiveJobKeys = liveJobKeys
 	handles, listErr := client.ImageList(ctx)
 	if listErr != nil {
 		return report, pruneState, listErr

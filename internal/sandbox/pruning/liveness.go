@@ -45,6 +45,7 @@ type PruneState struct {
 	RetainKeys    map[state.Key]struct{}
 	Tasks         []msb.SandboxHandle
 	PendingImages map[state.Key]state.PendingImage
+	LiveJobKeys   map[state.Key]struct{}
 }
 
 // buildPruneState snapshots the project VMs, task sandboxes, and pending-image
@@ -58,6 +59,7 @@ func buildPruneState(ctx context.Context, age time.Duration, retain ...state.Key
 		RetainKeys:    keySet(retain),
 		Tasks:         nil,
 		PendingImages: nil,
+		LiveJobKeys:   nil,
 	}
 	handles, err := msb.Get().ListSandboxes(ctx, nil)
 	if err != nil {
@@ -70,6 +72,12 @@ func buildPruneState(ctx context.Context, age time.Duration, retain ...state.Key
 		return result, err
 	}
 	result.PendingImages = pendingImages
+	liveJobKeys, liveErr := state.LivePendingImageJobKeys(sortedPendingImageKeys(pendingImages))
+	if liveErr != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="every caller returns immediately on this error, discarding the PruneState, so its zero versus initialized maps are unobservable"
+		return result, liveErr
+	}
+	result.LiveJobKeys = liveJobKeys
 	for _, h := range handles {
 		identity := noteIdentity(h)
 		if identity.Slug == "" {
@@ -168,9 +176,22 @@ func pendingImageLive(pending state.PendingImage, age time.Duration) bool {
 	return time.Since(pending.CreatedAt) < age
 }
 
+// pendingImageLiveForKey reports whether key's marker is live: either created
+// within the prune age or backed by a live background job holding its lock.
+func (pruneState PruneState) pendingImageLiveForKey(key state.Key, pending state.PendingImage) bool {
+	if pendingImageLive(pending, pruneState.Age) {
+		return true
+	}
+	_, liveJob := pruneState.LiveJobKeys[key]
+	return liveJob
+}
+
 // hasLivePendingImage reports whether any pending-image marker is within the
-// prune age.
+// prune age or held by a live background job.
 func (pruneState PruneState) hasLivePendingImage() bool {
+	if len(pruneState.LiveJobKeys) > 0 {
+		return true
+	}
 	for _, pending := range pruneState.PendingImages {
 		if pendingImageLive(pending, pruneState.Age) {
 			return true
@@ -183,9 +204,9 @@ func (pruneState PruneState) hasLivePendingImage() bool {
 // marker. A Docker build may still be producing or referencing dangling layers,
 // so the Docker sweep must stand down for the pass.
 func (pruneState PruneState) hasLiveBuildingPendingImage() bool {
-	for _, pending := range pruneState.PendingImages {
+	for key, pending := range pruneState.PendingImages {
 		if pending.Status == state.PendingImageStatusBuilding &&
-			pendingImageLive(pending, pruneState.Age) {
+			pruneState.pendingImageLiveForKey(key, pending) {
 			return true
 		}
 	}
@@ -212,13 +233,14 @@ func comparePendingImageKeys(a, b state.Key) int {
 // live pending-image marker: a building marker retains every runner ref of its
 // key, while a built or loaded marker retains its pending ref.
 func (pruneState PruneState) keepsPendingImage(ref string, key state.Key) bool {
-	if pending := pruneState.PendingImages[key]; pendingImageLive(pending, pruneState.Age) &&
-		pending.Status == state.PendingImageStatusBuilding {
+	if pending, ok := pruneState.PendingImages[key]; ok &&
+		pending.Status == state.PendingImageStatusBuilding &&
+		pruneState.pendingImageLiveForKey(key, pending) {
 		return true
 	}
 	for _, key := range sortedPendingImageKeys(pruneState.PendingImages) {
 		pending := pruneState.PendingImages[key]
-		if !pendingImageLive(pending, pruneState.Age) {
+		if !pruneState.pendingImageLiveForKey(key, pending) {
 			continue
 		}
 		if pending.Status != state.PendingImageStatusBuilt &&
@@ -234,15 +256,17 @@ func (pruneState PruneState) keepsPendingImage(ref string, key state.Key) bool {
 
 // clearExpiredPendingImages removes markers older than the prune age from the
 // state root. Only a mutating prune calls it; expired markers are ignored for
-// retention even on a dry run. A marker whose per-key background job still
-// holds its job-liveness lock is left intact. An expired building upgrade
-// marker releases its offered claim before the marker is cleared, so cache
-// expiry cannot strand an upgrade the user accepted but that never published.
+// retention even on a dry run. The marker is re-read and re-checked for expiry
+// under the state locks while the key's background-job lock is held, so a fresh
+// replacement written after the snapshot is preserved and a live job's marker is
+// left intact. An expired building upgrade marker releases its offered claim
+// before the marker is cleared, so cache expiry cannot strand an upgrade the
+// user accepted but that never published.
 func (pruneState PruneState) clearExpiredPendingImages() []error {
 	var errs []error
 	for _, key := range sortedPendingImageKeys(pruneState.PendingImages) {
 		pending := pruneState.PendingImages[key]
-		if pendingImageLive(pending, pruneState.Age) {
+		if pruneState.pendingImageLiveForKey(key, pending) {
 			continue
 		}
 		releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(key)
@@ -253,7 +277,7 @@ func (pruneState PruneState) clearExpiredPendingImages() []error {
 		if !acquired {
 			continue
 		}
-		if err := state.ClearPendingImageReleasingOffered(key); err != nil {
+		if err := state.ClearExpiredPendingImage(key, time.Now(), pruneState.Age); err != nil {
 			errs = append(errs, err)
 		}
 		releaseJob()

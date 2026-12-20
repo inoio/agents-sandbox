@@ -760,3 +760,85 @@ func TestPendingImagesSymlinkResolutionFailure(t *testing.T) {
 		t.Fatalf("PendingImages error = %v, want %v", err, linkErr)
 	}
 }
+
+func TestClearExpiredPendingImage(t *testing.T) {
+	t.Run("clears expired marker and preserves fresh replacement", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+		now := time.Now()
+		if err := WritePendingImage(k, PendingImage{
+			Status: PendingImageStatusBuilt, CreatedAt: now.Add(-2 * time.Hour),
+		}); err != nil {
+			t.Fatalf("WritePendingImage: %v", err)
+		}
+		if err := ClearExpiredPendingImage(k, now, time.Hour); err != nil {
+			t.Fatalf("ClearExpiredPendingImage: %v", err)
+		}
+		if _, err := ReadPendingImage(k); !errors.Is(err, ErrPendingImageNotFound) {
+			t.Errorf("ReadPendingImage = %v, want expired marker cleared", err)
+		}
+
+		replacement := PendingImage{Status: PendingImageStatusBuilt, Ref: "fresh-ref", CreatedAt: now}
+		if err := WritePendingImage(k, replacement); err != nil {
+			t.Fatalf("WritePendingImage replacement: %v", err)
+		}
+		if err := ClearExpiredPendingImage(k, now, time.Hour); err != nil {
+			t.Fatalf("ClearExpiredPendingImage(replacement): %v", err)
+		}
+		got, err := ReadPendingImage(k)
+		if err != nil || got.Status != replacement.Status || got.Ref != replacement.Ref ||
+			!got.CreatedAt.Equal(replacement.CreatedAt) {
+			t.Errorf("ReadPendingImage = (%+v, %v), want fresh replacement preserved", got, err)
+		}
+	})
+
+	t.Run("expired building upgrade releases only its own claim", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+		now := time.Now()
+		if err := WithHomeState(k, func(hs *HomeState, _ bool) (bool, error) {
+			hs.OfferedVersions = []string{"1.5.0", "2.0.0"}
+			return true, nil
+		}); err != nil {
+			t.Fatalf("seed HomeState: %v", err)
+		}
+		if err := WritePendingImage(k, PendingImage{
+			Status: PendingImageStatusBuilding, Trigger: PendingImageTriggerUpgrade,
+			AgentVersion: "2.0.0", CreatedAt: now.Add(-2 * time.Hour),
+		}); err != nil {
+			t.Fatalf("WritePendingImage: %v", err)
+		}
+		if err := ClearExpiredPendingImage(k, now, time.Hour); err != nil {
+			t.Fatalf("ClearExpiredPendingImage: %v", err)
+		}
+		hs, err := ReadState(k)
+		if err != nil {
+			t.Fatalf("ReadState: %v", err)
+		}
+		if hs.Offered("2.0.0") || !hs.Offered("1.5.0") {
+			t.Errorf("OfferedVersions = %v, want 2.0.0 released and 1.5.0 kept", hs.OfferedVersions)
+		}
+		if _, err := ReadPendingImage(k); !errors.Is(err, ErrPendingImageNotFound) {
+			t.Errorf("ReadPendingImage = %v, want marker cleared", err)
+		}
+	})
+
+	t.Run("missing marker and non-positive age are no-ops", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+		if err := ClearExpiredPendingImage(k, time.Now(), time.Hour); err != nil {
+			t.Fatalf("ClearExpiredPendingImage(missing): %v", err)
+		}
+		if err := WritePendingImage(k, PendingImage{
+			Status: PendingImageStatusBuilt, CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatalf("WritePendingImage: %v", err)
+		}
+		if err := ClearExpiredPendingImage(k, time.Now(), 0); err != nil {
+			t.Fatalf("ClearExpiredPendingImage(zero age): %v", err)
+		}
+		if _, err := ReadPendingImage(k); !errors.Is(err, ErrPendingImageNotFound) {
+			t.Errorf("ReadPendingImage = %v, want zero-age marker cleared", err)
+		}
+	})
+}

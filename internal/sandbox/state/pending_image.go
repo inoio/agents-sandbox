@@ -263,3 +263,44 @@ func pendingImageKeyForPath(root, path string) (Key, error) {
 		return Key{}, fmt.Errorf("pending image marker %s is not under a key directory", path)
 	}
 }
+
+// ClearExpiredPendingImage removes the key's pending-image marker only when it
+// is expired at now for age, re-reading the marker under the pending-image
+// mutation and home locks so a replacement written after the caller's snapshot
+// is preserved. An expired building upgrade reservation's offered version is
+// released in the same locked transaction. A missing or unexpired marker is a
+// no-op. Callers hold the key's background-job lock so a live job's marker is
+// never retired.
+func ClearExpiredPendingImage(k Key, now time.Time, age time.Duration) error {
+	return withPendingImageMutationLock(func() error {
+		return withHomeLock(k, func() error {
+			pending, err := ReadPendingImage(k)
+			if err != nil {
+				if errors.Is(err, ErrPendingImageNotFound) {
+					return nil
+				}
+				return err
+			}
+			if pendingImageLiveAt(pending, now, age) {
+				return nil
+			}
+			if pending.Status == PendingImageStatusBuilding &&
+				pending.Trigger == PendingImageTriggerUpgrade &&
+				pending.AgentVersion != "" {
+				if err := removeOfferedVersionLocked(k, pending.AgentVersion); err != nil {
+					return err
+				}
+			}
+			return clearPendingImageLocked(k)
+		})
+	})
+}
+
+// pendingImageLiveAt reports whether pending was created within age as of now.
+// A non-positive age treats every marker as expired.
+func pendingImageLiveAt(pending PendingImage, now time.Time, age time.Duration) bool {
+	if age <= 0 {
+		return false
+	}
+	return now.Sub(pending.CreatedAt) < age
+}

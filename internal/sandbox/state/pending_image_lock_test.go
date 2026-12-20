@@ -141,3 +141,36 @@ func TestPendingImageJobLockErrorPaths(t *testing.T) {
 		}
 	})
 }
+
+func TestLivePendingImageJobKeys(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	held := Key{Slug: "proj", Agent: "opencode"}
+	free := Key{Slug: "proj", Agent: "pi"}
+	release, acquired, err := TryAcquirePendingImageJobLock(held)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	defer release()
+
+	live, err := LivePendingImageJobKeys([]Key{held, free})
+	if err != nil {
+		t.Fatalf("LivePendingImageJobKeys: %v", err)
+	}
+	if _, ok := live[held]; !ok {
+		t.Errorf("live keys = %v, want %v reported held", live, held)
+	}
+	if _, ok := live[free]; ok {
+		t.Errorf("live keys = %v, want %v reported free", live, free)
+	}
+
+	lockDir := ProjectVMLockDir(Key{Slug: "broken", Agent: "opencode"})
+	if err := os.MkdirAll(filepath.Dir(lockDir), 0o700); err != nil {
+		t.Fatalf("mkdir lock parent: %v", err)
+	}
+	if err := os.WriteFile(lockDir, []byte("not a dir"), 0o600); err != nil {
+		t.Fatalf("write lock dir file: %v", err)
+	}
+	if _, err := LivePendingImageJobKeys([]Key{{Slug: "broken", Agent: "opencode"}}); err == nil {
+		t.Fatal("LivePendingImageJobKeys error = nil, want propagated lock error")
+	}
+}
