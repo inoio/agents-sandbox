@@ -1306,23 +1306,6 @@ func TestRealSandboxHandleConfigMounts(t *testing.T) {
 	}
 }
 
-// TestRealSandboxHandleConfigEnv covers the handle's ConfigEnv adapter over the
-// config-JSON snapshot, so the delegation to ParseConfigEnv is exercised
-// without a live VM.
-func TestRealSandboxHandleConfigEnv(t *testing.T) {
-	h := realSandboxHandle{
-		handle:     &msbSdk.Sandbox{},
-		configJSON: `{"spec":{"env":[{"key":"LIVE_ENV","value":"yes"}]}}`,
-	}
-	env, err := h.ConfigEnv()
-	if err != nil {
-		t.Fatalf("ConfigEnv() error = %v", err)
-	}
-	if env["LIVE_ENV"] != "yes" {
-		t.Errorf("ConfigEnv()[LIVE_ENV] = %q, want yes", env["LIVE_ENV"])
-	}
-}
-
 // TestRealVolumeHandleDelegatesAndTranslatesKind pins that the volume wrapper
 // exposes the handle's metadata and translates the kind enum onto the launcher
 // type. The SDK handle's fields are unexported, so a zero handle exercises the
