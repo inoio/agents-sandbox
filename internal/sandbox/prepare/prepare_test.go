@@ -21,6 +21,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -1300,6 +1301,65 @@ func TestProjectVMCreationMapsVMInputs(t *testing.T) {
 	if lockKey != (options.ProjectVMKey{Slug: "lock", Agent: "a"}) ||
 		startLockKey != (options.ProjectVMKey{Slug: "start", Agent: "a"}) {
 		t.Errorf("seam callbacks mapped to wrong fields: lock=%+v start=%+v", lockKey, startLockKey)
+	}
+}
+
+func TestSandboxSetupMapsSetupInputs(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	sb := &msbtest.MockSandbox{Name_: "vm"}
+	resolved := opencodeResolved(t)
+	cfs := &reprovision.ConfigFiles{Keys: []string{"/home/dev/.config/opencode/opencode.jsonc"}}
+	ui := &termiotest.Mock{}
+	identity := sessionIdentity{key: key, agent: resolved, guestCWD: "/workspace/sub"}
+	plan := reconfigPlan{configFiles: cfs, decision: reconfigDecision{Restart: true}}
+	imageInfo := image.ImageInfo{Digest: "sha256:runner"}
+	var healthCalls int
+	health := func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
+		healthCalls++
+		return "ok", 0, nil
+	}
+	opts := options.RunOptions{
+		ServeOnly:          true,
+		Worktree:           options.WorktreeSpec{Name: "wt", Base: "main"},
+		DockerReadyTimeout: 7 * time.Second,
+		DaemonReadyTimeout: 11 * time.Second,
+		Seams: options.Seams{
+			HookInteractive: func() bool { return true },
+			DaemonHealth:    health,
+		},
+	}
+	guardCalled := false
+	guard := vm.ProvisionGuard(func(provision func()) {
+		guardCalled = true
+		provision()
+	})
+
+	setup := sandboxSetupFor(identity, sb, vm.VMBootStarted, plan, imageInfo, opts, ui, guard)
+
+	if setup.Key != key || setup.Sandbox != sb || setup.Agent.Profile != resolved.Profile ||
+		setup.ConfigFiles != cfs || setup.UI != ui || !setup.Restart ||
+		setup.Boot != vm.VMBootStarted || setup.ImageDigest != "sha256:runner" ||
+		setup.GuestCWD != "/workspace/sub" || !setup.ServeOnly ||
+		setup.Worktree != opts.Worktree || setup.DockerReadyTimeout != 7*time.Second ||
+		setup.DaemonReadyTimeout != 11*time.Second {
+		t.Errorf("SandboxSetup fields not mapped: %+v", setup)
+	}
+	if setup.GuardProvisioning == nil {
+		t.Fatal("GuardProvisioning is nil")
+	}
+	setup.GuardProvisioning(func() {})
+	if !guardCalled {
+		t.Error("GuardProvisioning did not call the stage guard")
+	}
+	if setup.Seams.HookInteractive == nil || !setup.Seams.HookInteractive() {
+		t.Error("HookInteractive seam not mapped")
+	}
+	if setup.Seams.DaemonHealth == nil {
+		t.Fatal("DaemonHealth seam not mapped")
+	}
+	if out, code, err := setup.Seams.DaemonHealth(context.Background(), sb, guest.HTTPRequest{}); err != nil ||
+		out != "ok" || code != 0 || healthCalls != 1 {
+		t.Errorf("DaemonHealth seam = (%q, %d, %v), calls %d; want (ok, 0, nil), calls 1", out, code, err, healthCalls)
 	}
 }
 

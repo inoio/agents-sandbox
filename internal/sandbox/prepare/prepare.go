@@ -869,6 +869,40 @@ func projectVMCreationFor(
 	}
 }
 
+// sandboxSetupFor maps the run stages' outputs into the narrow sandbox setup
+// request.
+func sandboxSetupFor(
+	session sessionIdentity,
+	sb msb.Sandbox,
+	boot vm.VMBoot,
+	plan reconfigPlan,
+	imageInfo image.ImageInfo,
+	opts options.RunOptions,
+	ui termio.UI,
+	guard vm.ProvisionGuard,
+) vm.SandboxSetup {
+	return vm.SandboxSetup{
+		Key:                session.key,
+		Sandbox:            sb,
+		Agent:              session.agent,
+		ConfigFiles:        plan.configFiles,
+		UI:                 ui,
+		Restart:            plan.decision.Restart,
+		Boot:               boot,
+		ImageDigest:        imageInfo.Digest,
+		GuestCWD:           session.guestCWD,
+		GuardProvisioning:  guard,
+		ServeOnly:          opts.ServeOnly,
+		Worktree:           opts.Worktree,
+		DockerReadyTimeout: opts.DockerReadyTimeout,
+		DaemonReadyTimeout: opts.DaemonReadyTimeout,
+		Seams: vm.SetupSeams{
+			HookInteractive: opts.Seams.HookInteractive,
+			DaemonHealth:    opts.Seams.DaemonHealth,
+		},
+	}
+}
+
 // setupSandboxStage is the setup-sandbox stage: it provisions the VM and
 // resolves the attach target. Without a VM (--dry-run-vm) the target is the
 // guest start directory.
@@ -893,18 +927,7 @@ func setupSandboxStage(
 	}
 	sandboxTarget, err := vm.SetUpSandbox(
 		ctx,
-		session.key,
-		sb,
-		session.agent,
-		opts,
-		opts.Seams,
-		plan.configFiles,
-		ui,
-		plan.decision.Restart,
-		boot,
-		imageInfo.Digest,
-		session.guestCWD,
-		guard,
+		sandboxSetupFor(session, sb, boot, plan, imageInfo, opts, ui, guard),
 	)
 	if err != nil {
 		return "", 0, err // gomutants:disable INTEGER_INCREMENT reason="a failed stage's results are discarded"
