@@ -20,7 +20,7 @@ type discarder interface {
 }
 
 var (
-	_ removalUI = struct {
+	_ confirmLoggerUI = struct {
 		termio.Confirmer
 		termio.Logger
 	}{}
@@ -41,16 +41,12 @@ var (
 		termio.Confirmer
 		discarder
 	}{}
-	_ rememberHomeActionUI = struct {
-		termio.Confirmer
-		termio.Logger
-	}{}
 )
 
 // TestNarrowRoleSurfaces pins the volume package's narrowed roles: widening any
 // surface back to termio.UI or termio.Prompter breaks compilation.
 func TestNarrowRoleSurfaces(t *testing.T) {
-	assertAssignable[func(context.Context, []string, bool, removalUI) error](RemoveVolumes)
+	assertAssignable[func(context.Context, []string, bool, confirmLoggerUI) error](RemoveVolumes)
 	assertAssignable[func(
 		context.Context, docker.Client, state.Key, string, image.ImageInfo, bool, bool, OpsUI,
 	) error](CmdMigrate)
@@ -60,7 +56,7 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 	assertAssignable[func(*Manager, homeActionUI, string, string, ImageChangePolicy) VolumeAction](
 		(*Manager).ResolveHomeAction,
 	)
-	assertAssignable[func(rememberHomeActionUI, VolumeAction, func(string) (string, error))](rememberHomeAction)
+	assertAssignable[func(confirmLoggerUI, VolumeAction, func(string) (string, error))](rememberHomeAction)
 	assertAssignable[func(
 		context.Context, docker.Client, state.Key, string, image.ImageInfo, bool, bool, EditUI,
 	) error](CmdEdit)

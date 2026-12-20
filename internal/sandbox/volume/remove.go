@@ -10,9 +10,9 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
-// removalUI is the role set RemoveVolumes needs: confirm the destructive action
-// and report each removed volume. It is narrower than termio.Prompter and UI.
-type removalUI interface { //nolint:iface // distinct entry-point contract that matches rememberHomeActionUI's role shape
+// confirmLoggerUI is the role set confirmation prompts that report their
+// outcome need: confirm the action and report the result.
+type confirmLoggerUI interface {
 	termio.Confirmer
 	termio.Logger
 }
@@ -22,7 +22,7 @@ type removalUI interface { //nolint:iface // distinct entry-point contract that 
 // referencing projects, so a project's recorded home is never silently orphaned.
 // It prompts for confirmation after the reference guard passes and confirms each
 // removed volume on the UI.
-func RemoveVolumes(ctx context.Context, names []string, force bool, ui removalUI) error {
+func RemoveVolumes(ctx context.Context, names []string, force bool, ui confirmLoggerUI) error {
 	if !force {
 		references, err := state.HomeVolumeReferences()
 		if err != nil {

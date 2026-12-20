@@ -124,17 +124,9 @@ func askHomeAction(ui homeActionUI) (VolumeAction, bool) {
 	return action, true
 }
 
-// rememberHomeActionUI is the role set rememberHomeAction needs: ask whether to
-// remember the answer and report whether saving it succeeded. It is named for
-// this helper rather than sharing removalUI so the two role sets can diverge.
-type rememberHomeActionUI interface { //nolint:iface // distinct helper contract that happens to match removalUI's role shape
-	termio.Confirmer
-	termio.Logger
-}
-
 // rememberHomeAction offers to make action the configured answer and writes it
 // when the user agrees.
-func rememberHomeAction(ui rememberHomeActionUI, action VolumeAction, remember func(string) (string, error)) {
+func rememberHomeAction(ui confirmLoggerUI, action VolumeAction, remember func(string) (string, error)) {
 	label := actionLabel(action)
 	agreed, err := ui.Confirm(fmt.Sprintf(
 		"Use %s on every image change from now on, without asking? This sets %s: %s.",
