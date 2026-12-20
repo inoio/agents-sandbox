@@ -307,3 +307,9 @@ func TestCommandTextLeaksReadsQuotedCommandsToTheGivenDepth(t *testing.T) {
 		require.Equal(t, leaks, commandStringLeaksValue(value), value)
 	}
 }
+
+func TestCommandStringLeaksValueScalesWithManyReferences(t *testing.T) {
+	t.Parallel()
+	command := "curl alice:" + strings.Repeat(`$X""`, 40000) + "@example.com"
+	require.NotPanics(t, func() { _ = commandStringLeaksValue(command) })
+}
