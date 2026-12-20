@@ -178,6 +178,11 @@ func enumerateVolumeCandidates(
 		name := handle.Name()
 		keys := ownership.AttributionKeys(name)
 		if len(keys) == 0 {
+			if len(ownership.OwnersOf(name)) > 0 {
+				// Owned, but by a malformed or checkout-less claim with no
+				// attributable key: it credits no candidate.
+				continue
+			}
 			artifact := naming.ParseHomeVolumeName(name)
 			if artifact.Slug == "" {
 				continue

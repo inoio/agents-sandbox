@@ -1970,15 +1970,21 @@ func TestRecoverHomeStatePreservesEveryUnownedField(t *testing.T) {
 		t.Fatalf("sentinel setup failed: LoginShell=%v ResourcePressure=%v DiskPressure=%v Learn=%v",
 			got.LoginShell, got.ResourcePressure, got.DiskPressure, got.Learn)
 	}
-	for _, field := range []string{
-		"AgentVersion", "AgentSource", "DockerSource", "OfferedVersions",
-		"EnvState", "SecretState", "NetworkState", "MountState",
-		"LoginShell", "ResourcePressure", "DiskPressure", "Learn",
-	} {
-		want := reflect.ValueOf(before).FieldByName(field).Interface()
-		have := reflect.ValueOf(got).FieldByName(field).Interface()
+	ownedFields := map[string]bool{
+		"HomeVolume": true, "ImageDigest": true, "RecoveredHomeVolume": true,
+	}
+	homeType := reflect.TypeFor[state.HomeState]()
+	beforeValue := reflect.ValueOf(before)
+	gotValue := reflect.ValueOf(got)
+	for i := range homeType.NumField() {
+		field := homeType.Field(i)
+		if ownedFields[field.Name] {
+			continue
+		}
+		want := beforeValue.Field(i).Interface()
+		have := gotValue.Field(i).Interface()
 		if !reflect.DeepEqual(have, want) {
-			t.Errorf("%s = %#v, want preserved %#v", field, have, want)
+			t.Errorf("%s = %#v, want preserved %#v", field.Name, have, want)
 		}
 	}
 }

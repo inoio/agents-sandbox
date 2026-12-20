@@ -805,3 +805,37 @@ func TestEnumerateSandboxOnlyCandidateRecordsKeyActivityAndKept(t *testing.T) {
 		t.Error("a kept sandbox must block retirement")
 	}
 }
+
+// TestCandidatesSkipOwnedVolumeWithoutAttributionKeys pins that the orphan
+// fallback applies only to a volume with no recorded owner: a volume named only
+// by a malformed or checkout-less claim still has owners, so it must not
+// resurface as a candidate under its name-parsed legacy slug.
+func TestCandidatesSkipOwnedVolumeWithoutAttributionKeys(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const (
+		malformedVolume    = "agents-sandbox-home-malformedowner-1mjusbm3wikhb0-20260101T000000"
+		checkoutlessVolume = "agents-sandbox-home-checkoutlessowner-1mjusbm3wikhb0-20260101T000000"
+	)
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{
+			&msbtest.MockVolumeHandle{Name_: malformedVolume, CreatedAt_: time.Now().Add(-2 * time.Hour)},
+			&msbtest.MockVolumeHandle{Name_: checkoutlessVolume, CreatedAt_: time.Now().Add(-2 * time.Hour)},
+		},
+	})
+	if _, err := state.WithRootState(true, func(txn *state.RootTxn) error {
+		txn.State().AdoptedHomeVolumes = map[string]state.AdoptedHomeVolume{
+			"no-separator":    {CheckoutSlug: "checkout", Volume: malformedVolume},
+			"legacy/opencode": {CheckoutSlug: "", Volume: checkoutlessVolume},
+		}
+		return txn.Commit()
+	}); err != nil {
+		t.Fatalf("seed claims: %v", err)
+	}
+	candidates, err := EnumerateCandidates(context.Background(), 24*time.Hour)
+	if err != nil {
+		t.Fatalf("EnumerateCandidates: %v", err)
+	}
+	if len(candidates) != 0 {
+		t.Fatalf("candidates = %+v, want none for owner-only claims", candidates)
+	}
+}
