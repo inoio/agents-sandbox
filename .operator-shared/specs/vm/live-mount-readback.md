@@ -47,16 +47,20 @@ launcher sets.
 
 ## Contract
 
-- The single source of truth for a live VM's mounts is `msb.SandboxHandle.ConfigMounts()`, backed by
-  `msb.ParseConfigMounts` over the handle's captured persisted-inspection JSON (the
+- The single source of truth for a live VM's mounts is `msb.SandboxHandle.ConfigMounts()` (with the strict
+  `msb.SandboxHandle.ConfigMountsStrict()` variant for live mount modification), backed by
+  `msb.ParseConfigMounts`/`msb.ParseConfigMountsStrict` over the handle's captured persisted-inspection JSON (the
   `realSandboxHandleConfigJSON` seam); for its published ports it is `msb.SandboxHandle.ConfigPorts()`,
   backed by `msb.ParseConfigPorts` over the same JSON; and for its persisted environment it is
   `msb.SandboxHandle.ConfigEnv()`, backed by `msb.ParseConfigEnv`. `cfg.Volumes`, `cfg.PortBindings`, and
   env values must not be treated as populated on a read-back; a consumer that needs them applies
-  `ConfigMounts()`/`ConfigPorts()`/`ConfigEnv()` first (this is the one place the read-back model is worked
-  around). In `prepare`, `readLiveProjectVM` applies the first two (`applyLiveMounts`/`applyLivePorts`)
-  before any detector sees the config. A config lookup or decode that failed when the handle was resolved
-  is retained on the handle and reported by the config accessors, so the degrade paths below still work.
+  `ConfigMounts()`/`ConfigMountsStrict()`/`ConfigPorts()`/`ConfigEnv()` first (this is the one place the read-back
+  model is worked around). In `prepare`, `readLiveProjectVM` applies the first two (`applyLiveMounts`/`applyLivePorts`)
+  before any detector sees the config. `vm.applyLiveMounts` reads and verifies through the strict
+  `ConfigMountsStrict()` so an unknown mount variant errors before any patch or state write, while degrade-tolerant
+  consumers keep the lenient `ConfigMounts()` that skips unknown variants. A config lookup or decode that failed when
+  the handle was resolved is retained on the handle and reported by the config accessors, so the degrade paths below
+  still work.
 - `ParseConfigMounts` keys by guest path and maps the five upstream variants onto the launcher's
   `MountConfig` directly: `Bind` → `quota_mib`, `Tmpfs` → `size_mib`, `Named` → `name`, `Owned` and
   `DiskImage` for completeness. Every variant keeps the nested `options` flags (`readonly`/`noexec`/
@@ -66,8 +70,11 @@ launcher sets.
   upstream spells the directory kind `"directory"`, not `"dir"`; `DiskImage`'s `format` is lowercased,
   because upstream serializes `DiskImageFormat` as the bare variant name — `"Raw"` — while the
   launcher's `Format` is the lowercase hint. An entry whose `type` is unrecognized (a newer runtime)
-  is skipped rather than failing the whole read; a `guest`-less entry, invalid JSON, or an empty
-  `config_json` is an error. A duplicated `guest` path resolves deterministically — the last entry
+  is skipped by lenient `ParseConfigMounts`/`ConfigMounts` for degrade-tolerant consumers, while strict
+  `ParseConfigMountsStrict`/`ConfigMountsStrict` (used by live mount modification) returns an error naming
+  the unknown variant and guest path so it cannot be silently dropped from the comparison or a fingerprint
+  write; a `guest`-less entry, invalid JSON, or an empty
+  `config_json` is an error in both modes. A duplicated `guest` path resolves deterministically — the last entry
   wins — so a repeated mount cannot make the decision output order-dependent (see
   `specs/vm/reconfig-decision.md`).
 - `ParseConfigEnv` decodes the persisted `spec.env` `{key, value}` array into a `map[string]string`,

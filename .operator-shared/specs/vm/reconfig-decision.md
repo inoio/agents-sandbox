@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the per-startup project-VM reconfiguration decision: fingerprint-backed change detection, the recreate, daemon-restart, live-env, and extra-mount tiers, change visibility and attached-client prompts, selected fingerprint and durable pending-marker writes, the fingerprint-preservation invariant, and the per-project creation lock.'
-read_if: 'Changing readLiveProjectVM/resolveReconfigDecision/applyReconfigHomeAction/PlanReconfig/ResolveReconfig, live env or extra-mount modification (vm.applyLiveModify, ConfigEnv, ConfigMounts, prompts/warnings), the env/secret/network/mount fingerprints or their display entries, nested-virt or size/quota/home recreate triggers, the ensure-vm.lock scope, or diagnosing a spurious VM rebuild, "network policy changed" prompt, or missing startup hooks/dockerd after a daemon-restart plan.'
+read_if: 'Changing readLiveProjectVM/resolveReconfigDecision/applyReconfigHomeAction/PlanReconfig/ResolveReconfig, live env or extra-mount modification (vm.applyLiveModify, ConfigEnv, ConfigMountsStrict, prompts/warnings), the env/secret/network/mount fingerprints or their display entries, nested-virt or size/quota/home recreate triggers, the ensure-vm.lock scope, or diagnosing a spurious VM rebuild, "network policy changed" prompt, or missing startup hooks/dockerd after a daemon-restart plan.'
 ---
 
 # Project-VM reconfiguration decision
@@ -66,7 +66,7 @@ a non-not-found lookup error is returned (the run aborts) rather than treated as
 surfaced as a warning and forces a recreate through the normal `ResolveReconfig` path (a `unreadable VM config` change
 label, so an attached client still gets the keep/quit prompt). Without this, `PlanReconfig` sees `cfg == nil`, returns
 an empty plan, and every image/env/secret/network/mount trigger is silently skipped — leaving the VM running stale
-config (#339). `PlanReconfig`'s `cfg == nil` early return stays for the genuine no-VM case only. A `ConfigMounts()`
+config (#339). `PlanReconfig`'s `cfg == nil` early return stays for the genuine no-VM case only. A `ConfigMountsStrict()`
 failure in `applyLiveMounts` is deliberately different: it degrades to pre-#223 detection rather than forcing a
 recreate.
 
@@ -250,7 +250,7 @@ those from the persisted config JSON through `msb.SandboxHandle.ConfigMounts()` 
 because the SDK's `Config()` leaves `cfg.Volumes` empty on every read-back. `readLiveProjectVM` applies that read before
 `resolveReconfigDecision` calls `PlanReconfig`, so the three detectors see the VM's real `/tmp` (`size_mib`),
 `/workspace` (`quota_mib`), and `/home/dev` (`Named.name`) mounts. The live extra-mount apply reads and verifies
-through the same accessor. `rootDiskChange` reads `cfg.RootDisk`, which does round-trip, and is unaffected.
+through the strict `ConfigMountsStrict()` accessor. `rootDiskChange` reads `cfg.RootDisk`, which does round-trip, and is unaffected.
 
 `nestedVirtChange` reads the live `nested_virt` flag from the persisted config (`SandboxConfig.NestedVirt`, projected
 by `sandboxConfigFrom` from `Spec.Resources.NestedVirt`). A provider that leaves the field unavailable projects it as

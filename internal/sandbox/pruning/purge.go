@@ -180,10 +180,9 @@ func (p *RemovalPlan) HasRunningSandbox() bool {
 // Execute performs the purge. The order is binding because it must never orphan
 // a home volume or drop the last pointer to one:
 //
-//  1. every planned key's home lock and every planned project VM's
-//     project-VM lock — home before project-VM per key, keys in their stable
-//     order — and under them each VM looked up again — a refusal here deletes
-//     nothing;
+//  1. every planned key's project-VM lock and home lock — project-VM before
+//     home per key, keys in their stable order — and under them each VM looked
+//     up again — a refusal here deletes nothing;
 //  2. stale state, unheld claims and stale client leases for the keys — an
 //     unreadable or corrupt state aborts here, before anything is deleted;
 //  3. the project VMs, each destroyed under its key's project-VM lock — a
@@ -593,9 +592,9 @@ func refuseRunningSandbox(handles []msb.SandboxHandle) error {
 // Every planned key is locked, not only those with a listed sandbox: a creation
 // loads the key's runner image and home volume before its VM exists, and a
 // recreation removes the old VM before it creates the new one. The locks go in
-// the state package's fixed order, home before project-VM, over the keys in
-// their stable (slug, agent) order, so the purge cannot deadlock against an
-// adoption that holds a home lock while it waits for the same key's project-VM
+// the state package's fixed order, project-VM before home, over the keys in
+// their stable (slug, agent) order, so the purge cannot deadlock against a live
+// modify that holds the project-VM lock while it persists state under the home
 // lock.
 //
 // Every lock is taken before anything is re-read or deleted, so a refusal
@@ -867,8 +866,8 @@ func destroyResolvedVMs(ctx context.Context, destroy []destroyEntry, ui termio.L
 //
 // The home-state removal runs under the home locks the destroy phase already
 // holds, not through the self-locking RemoveHomeStateIf: the home lock is not
-// reentrant, and the phase holds every planned key's home lock for its whole
-// span so the per-key home → project-VM order cannot invert.
+// reentrant, and the phase holds every planned key's project-VM and home locks
+// for its whole span so the per-key project-VM → home order cannot invert.
 func (p *RemovalPlan) sweepStaleState() error {
 	for _, slug := range p.Slugs {
 		tokens, err := state.ClaimTokens(slug)

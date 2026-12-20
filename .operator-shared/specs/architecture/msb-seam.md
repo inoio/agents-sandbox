@@ -295,5 +295,5 @@ files.
   (`modifyProjected`); `Workdir` stays `notModeled` because the launcher's workdir is fixed at
   `/workspace`. `SandboxConfigReader` gained `ConfigEnv`, backed by `ParseConfigEnv` over the
   persisted inspection envelope; `MockSandboxHandle` carries seeded `Env`/`EnvErr` and records
-  `ModifiedOptions`. Live apply re-resolves the handle and reads `ConfigEnv`/`ConfigMounts` again to
+  `ModifiedOptions`. Live apply re-resolves the handle and reads `ConfigEnv`/`ConfigMountsStrict` again to
   verify the modification rather than trusting the captured observation.

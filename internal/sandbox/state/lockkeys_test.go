@@ -88,22 +88,63 @@ func TestWithDestroyKeyLocksHoldsHomeAndProjectVMLocks(t *testing.T) {
 	releaseVM()
 }
 
+// TestWithDestroyKeyLocksAcquiresProjectVMBeforeHome pins the lock order: the
+// project-VM lock is held before the home lock is taken, matching live modify
+// (project-VM -> home) so a forced purge cannot invert and deadlock it.
+func TestWithDestroyKeyLocksAcquiresProjectVMBeforeHome(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testKey()
+	if err := WithDestroyKeyLocks([]Key{k}, func(key Key) (func(), error) {
+		releaseHome, ok, err := lockHomeState(key, false)
+		if err != nil {
+			t.Fatalf("probe home lock: %v", err)
+		}
+		if !ok {
+			t.Error("home lock was already held before the project-VM acquire")
+		} else {
+			releaseHome()
+		}
+		return LockProjectVMForDestroy(key, key.Slug, true, true)
+	}, func() error {
+		if _, ok, err := lockHomeState(k, false); err != nil || ok {
+			t.Errorf("home lock not held during fn: ok=%v err=%v", ok, err)
+		}
+		if _, ok, err := lockProjectVM(k, false); err != nil || ok {
+			t.Errorf("project-VM lock not held during fn: ok=%v err=%v", ok, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithDestroyKeyLocks: %v", err)
+	}
+}
+
 func TestWithDestroyKeyLocksReleasesOnHomeAcquireFailure(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	k := testKey()
 	wantErr := errors.New("mkdir boom")
 	orig := mkdirHomeLock
 	mkdirHomeLock = func(string, os.FileMode) error { return wantErr }
 	t.Cleanup(func() { mkdirHomeLock = orig })
 
-	if err := WithDestroyKeyLocks([]Key{testKey()}, func(Key) (func(), error) {
-		t.Fatal("acquireVM must not run when the home acquire fails")
-		return func() {}, nil
+	acquiredVM := false
+	if err := WithDestroyKeyLocks([]Key{k}, func(key Key) (func(), error) {
+		acquiredVM = true
+		return LockProjectVMForDestroy(key, key.Slug, true, true)
 	}, func() error {
 		t.Fatal("fn must not run when an acquire fails")
 		return nil
 	}); !errors.Is(err, wantErr) {
 		t.Fatalf("WithDestroyKeyLocks() = %v, want %v", err, wantErr)
 	}
+	if !acquiredVM {
+		t.Error("acquireVM must run before the home acquire")
+	}
+	mkdirHomeLock = orig
+	releaseVM, ok, err := lockProjectVM(k, false)
+	if err != nil || !ok {
+		t.Fatalf("project-VM lock leaked after home acquire failure: ok=%v err=%v", ok, err)
+	}
+	releaseVM()
 }
 
 // TestWithDestroyKeyLocksReleasesHeldKeysOnLaterHomeFailure pins the release of
@@ -149,6 +190,11 @@ func TestWithDestroyKeyLocksReleasesHeldKeysOnLaterHomeFailure(t *testing.T) {
 		t.Fatalf("second key's home lock leaked: %v", err)
 	}
 	releaseHome()
+	releaseVM, _, err = lockProjectVM(second, false)
+	if err != nil {
+		t.Fatalf("second key's project-VM lock leaked: %v", err)
+	}
+	releaseVM()
 }
 
 func TestWithDestroyKeyLocksReleasesEarlierKeysOnLaterFailure(t *testing.T) {

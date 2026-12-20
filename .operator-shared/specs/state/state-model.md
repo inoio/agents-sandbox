@@ -101,7 +101,7 @@ Correctness is structural, not per-call-site discipline: one locked transaction 
 - The read→decide→write window closes: a writer either reads inside the transaction or guards the final write with a compare-and-set precondition checked inside it.
 - `HomeState` stays one file; field preservation is enforced by the read-modify-write transaction, not by separate per-concern files.
 - Lock granularity is unchanged: root stays one machine-global lock; home stays one lock per `(slug, agent)`. Locks are not reentrant, per-field, or optimistic.
-- Lock acquisition order is fixed: root → per-key (home, then project-VM); no path takes a per-key lock and then the root lock.
+- Lock acquisition order is fixed: root → per-key (project-VM, then home when both are held; a standalone home transaction takes home alone); no path takes a per-key lock and then the root lock.
 - No on-disk state schema change (the lock *path* changes; the documents do not), and no user-facing behavior change other than removing spurious/racy writes.
 - `offered_versions` does not survive a total state loss; the accepted cost is at most one extra ordinary upgrade prompt. No second document or `RootState` keyed by `(slug, agent)` is introduced.
 - The primitive is a function that scopes a lock, not a storage abstraction, repository pattern, or event log.
@@ -196,7 +196,7 @@ The execution mode lives at the session/CLI boundary (`options.Mode`, resolved b
 
 - Exported reads (lock-free snapshots, safe): `ReadState`, `ReadRootState`.
 - Exported mutations: `WithHomeState`, `RecoverHomeState`, `WithRootState`, `WithDestroyKeyLocks`, `RemoveHomeStateIf`.
-- `WithDestroyKeyLocks` is the multi-key transaction primitive: it holds the per-key home and project-VM locks for a set of `(slug, agent)` keys, taken sorted by `(slug, agent)` (home before project-VM within a key) under the root lock, and runs one closure. It is the one point at which two per-key locks are held at once, so a multi-key operation cannot be interleaved by a single-key state writer or VM creation.
+- `WithDestroyKeyLocks` is the multi-key transaction primitive: it holds the per-key project-VM and home locks for a set of `(slug, agent)` keys, taken sorted by `(slug, agent)` (project-VM before home within a key) under the root lock, and runs one closure. Every path holding both locks (a live modify persisting state, and this destroy primitive) takes the project-VM lock before the home lock, so neither can deadlock against the other; a multi-key operation cannot be interleaved by a single-key state writer or VM creation.
 - Unexported: `writeState`, `writeRootState`, lock acquisition primitives.
 - **No exported raw write path.** Test seeding uses the transaction API itself; a deliberately corrupt fixture is written as raw bytes with `os.WriteFile(filepath.Join(state.KeyDir(k), "state.yaml"), …)`.
 

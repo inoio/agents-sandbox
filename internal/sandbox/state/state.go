@@ -304,8 +304,8 @@ func RemoveHomeStateIf(k Key, shouldRemove func(cur *HomeState) bool) error {
 
 // RemoveHomeStateIfUnderHomeLock is RemoveHomeStateIf for a caller that
 // already holds k's home lock — the purge's destroy phase, which holds every
-// planned key's home lock across its sweep so the fixed per-key home →
-// project-VM lock order cannot invert. The read, the decision, and the removal
+// planned key's project-VM and home locks across its sweep so the fixed
+// per-key project-VM → home lock order cannot invert. The read, the decision, and the removal
 // run under the caller's lock; the caller must not run the self-locking
 // RemoveHomeStateIf on this key while it holds the lock, since the home lock
 // is not reentrant.
