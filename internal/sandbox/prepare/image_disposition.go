@@ -301,6 +301,11 @@ func releaseAbortedBackgroundUpgrade(
 	releaseOfferedVersion(k, backgroundVersion, ui)
 }
 
+// tryAcquirePendingImageJobLock probes the per-key background-job lock; tests
+// replace it to interleave a marker change between the pre-lock check and the
+// under-lock recheck.
+var tryAcquirePendingImageJobLock = state.TryAcquirePendingImageJobLock
+
 // reconcileSupersededPendingImage clears a pending-image marker whose source
 // signature differs from this run's desired source, because it can no longer
 // describe the image the next start will adopt. A marker left building by a
@@ -316,7 +321,7 @@ func reconcileSupersededPendingImage(
 	if !isSupersededPendingImage(k, desiredSource, ui) {
 		return
 	}
-	releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(k)
+	releaseJob, acquired, err := tryAcquirePendingImageJobLock(k)
 	if err != nil {
 		ui.Warnf("could not check background image job liveness: %v (continuing)", err)
 		return
@@ -368,7 +373,7 @@ func clearAdoptedPendingImage(
 	if !isAdoptedPendingImage(k, info, ui) {
 		return
 	}
-	releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(k)
+	releaseJob, acquired, err := tryAcquirePendingImageJobLock(k)
 	if err != nil {
 		ui.Warnf("could not check background image job liveness: %v (continuing)", err)
 		return

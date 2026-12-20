@@ -201,6 +201,44 @@ func TestAcquirePendingImageJobLockRejectsPersistentContention(t *testing.T) {
 	}
 }
 
+func TestAcquirePendingImageJobLockHonorsContextCancellation(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	originalWindow, originalInterval := pendingImageJobLockRetryWindow, pendingImageJobLockRetryInterval
+	restore := OverridePendingImageJobLockRetryForTest(time.Second, time.Millisecond)
+	t.Cleanup(restore)
+	if pendingImageJobLockRetryWindow != time.Second || pendingImageJobLockRetryInterval != time.Millisecond {
+		t.Fatalf("retry override = (%s, %s), want (1s, 1ms)",
+			pendingImageJobLockRetryWindow, pendingImageJobLockRetryInterval)
+	}
+
+	key := Key{Slug: "proj", Agent: "opencode"}
+	holderRelease, acquired, err := TryAcquirePendingImageJobLock(key)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	defer holderRelease()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		time.Sleep(5 * time.Millisecond)
+		cancel()
+	}()
+	release, acquired, err := AcquirePendingImageJobLock(ctx, key)
+	if release != nil {
+		release()
+	}
+	if acquired || !errors.Is(err, context.Canceled) {
+		t.Fatalf("AcquirePendingImageJobLock = (acquired %v, %v), want (false, context.Canceled)", acquired, err)
+	}
+
+	restore()
+	if pendingImageJobLockRetryWindow != originalWindow || pendingImageJobLockRetryInterval != originalInterval {
+		t.Errorf("restored retry = (%s, %s), want (%s, %s)",
+			pendingImageJobLockRetryWindow, pendingImageJobLockRetryInterval, originalWindow, originalInterval)
+	}
+}
+
 func TestLivePendingImageJobKeys(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	held := Key{Slug: "proj", Agent: "opencode"}

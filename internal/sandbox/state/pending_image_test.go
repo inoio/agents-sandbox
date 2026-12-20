@@ -823,6 +823,46 @@ func TestClearExpiredPendingImage(t *testing.T) {
 		}
 	})
 
+	t.Run("unreadable marker fails closed", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+		if err := os.MkdirAll(PendingImagePath(k), 0o700); err != nil {
+			t.Fatalf("mkdir marker path: %v", err)
+		}
+		err := ClearExpiredPendingImage(k, time.Now(), time.Hour)
+		if err == nil || !errors.Is(err, syscall.EISDIR) {
+			t.Fatalf("ClearExpiredPendingImage error = %v, want EISDIR cause", err)
+		}
+	})
+
+	t.Run("offered release failure preserves expired marker", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+		now := time.Now()
+		if err := WithHomeState(k, func(hs *HomeState, _ bool) (bool, error) {
+			hs.OfferedVersions = []string{"2.0.0"}
+			return true, nil
+		}); err != nil {
+			t.Fatalf("seed HomeState: %v", err)
+		}
+		if err := WritePendingImage(k, PendingImage{
+			Status: PendingImageStatusBuilding, Trigger: PendingImageTriggerUpgrade,
+			AgentVersion: "2.0.0", CreatedAt: now.Add(-2 * time.Hour),
+		}); err != nil {
+			t.Fatalf("WritePendingImage: %v", err)
+		}
+		writeErr := errors.New("write boom")
+		restore := OverrideStateWriteForTest(func(string, []byte) error { return writeErr })
+		defer restore()
+
+		if err := ClearExpiredPendingImage(k, now, time.Hour); !errors.Is(err, writeErr) {
+			t.Fatalf("ClearExpiredPendingImage error = %v, want %v", err, writeErr)
+		}
+		if _, err := ReadPendingImage(k); err != nil {
+			t.Errorf("ReadPendingImage error = %v, want marker preserved after failed claim release", err)
+		}
+	})
+
 	t.Run("missing marker and non-positive age are no-ops", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}

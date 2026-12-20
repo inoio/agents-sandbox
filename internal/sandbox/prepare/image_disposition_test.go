@@ -212,6 +212,24 @@ func TestResolveImageDispositionPolicyNowBackgroundAsk(t *testing.T) {
 		}
 	})
 
+	t.Run("unknown policy falls back to now without prompting", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		ui := termiotest.NewTestMock(t)
+		ui.IsInteractiveResult = true
+		ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+			t.Fatal("an unknown image.rebuild value must not prompt")
+			return "", nil
+		}
+		got, remember, err := resolveImageDisposition(dispositionRequest(
+			staleDispositionPlan(),
+			options.RunOptions{ImageRebuild: "unexpected"},
+			&ui,
+		))
+		if err != nil || got != imageDispositionNow || remember {
+			t.Errorf("resolveImageDisposition = (%v, %v, %v), want (now, false, nil)", got, remember, err)
+		}
+	})
+
 	for answer, want := range map[string]imageDisposition{
 		"1": imageDispositionNow,
 		"2": imageDispositionBackground,
@@ -314,6 +332,20 @@ func TestReportConfiguredImageRebuild(t *testing.T) {
 			plan:        staleDispositionPlan(),
 			disposition: imageDispositionBackground,
 			want:        viperconfig.KeyImageRebuild + ": background",
+		},
+		{
+			name:        "configured now with kept disposition reports nothing",
+			opts:        options.RunOptions{ImageRebuild: "now"},
+			plan:        staleDispositionPlan(),
+			disposition: imageDispositionKeep,
+			want:        "",
+		},
+		{
+			name:        "configured background with kept disposition reports nothing",
+			opts:        options.RunOptions{ImageRebuild: "background"},
+			plan:        staleDispositionPlan(),
+			disposition: imageDispositionKeep,
+			want:        "",
 		},
 		{
 			name:        "unset default reports nothing",
@@ -1101,6 +1133,47 @@ func TestReconcileSupersededPendingImagePreservesLiveJob(t *testing.T) {
 	}
 }
 
+func TestReconcileSupersededPendingImageRecheckPreservesReplacedMarker(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "widget-abc", Agent: "opencode2"}
+	if err := state.WritePendingImage(key, state.PendingImage{
+		Status: state.PendingImageStatusBuilt, SourceSignature: "old", CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+	replacement := state.PendingImage{
+		Status: state.PendingImageStatusBuilt, SourceSignature: "new", CreatedAt: time.Now(),
+	}
+	originalAcquire := tryAcquirePendingImageJobLock
+	var replaceErr error
+	tryAcquirePendingImageJobLock = func(k state.Key) (func(), bool, error) {
+		release, acquired, err := originalAcquire(k)
+		if err == nil && acquired {
+			replaceErr = state.WritePendingImage(k, replacement)
+		}
+		return release, acquired, err
+	}
+	t.Cleanup(func() { tryAcquirePendingImageJobLock = originalAcquire })
+
+	ui := termiotest.NewTestMock(t)
+	reconcileSupersededPendingImage(key, "new", false, &ui)
+	if replaceErr != nil {
+		t.Fatalf("replace marker under lock: %v", replaceErr)
+	}
+	if len(ui.WarnCalls) != 0 {
+		t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+	}
+	got, err := state.ReadPendingImage(key)
+	if err != nil || !pendingImagesEqualForPrepare(got, replacement) {
+		t.Errorf("ReadPendingImage = (%+v, %v), want replaced marker preserved %+v", got, err, replacement)
+	}
+	release, acquired, err := state.TryAcquirePendingImageJobLock(key)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock after reconcile = (acquired %v, %v), want released", acquired, err)
+	}
+	release()
+}
+
 func TestReconcileSupersededPendingImageJobLockErrorWarns(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	key := state.Key{Slug: "widget-abc", Agent: "opencode2"}
@@ -1245,6 +1318,49 @@ func TestClearAdoptedPendingImagePreservesLiveJobAndBuilding(t *testing.T) {
 			t.Errorf("ReadPendingImage = %v, want marker preserved on lock error", err)
 		}
 	})
+}
+
+func TestClearAdoptedPendingImageRecheckPreservesReplacedMarker(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "widget-abc", Agent: "opencode2"}
+	info := image.ImageInfo{Digest: "sha256:target", Ref: "slug:agent.target"}
+	if err := state.WritePendingImage(key, state.PendingImage{
+		Status: state.PendingImageStatusLoaded, Digest: info.Digest, Ref: info.Ref, CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+	replacement := state.PendingImage{
+		Status: state.PendingImageStatusLoaded, Digest: "sha256:other", Ref: "slug:agent.other",
+		CreatedAt: time.Now(),
+	}
+	originalAcquire := tryAcquirePendingImageJobLock
+	var replaceErr error
+	tryAcquirePendingImageJobLock = func(k state.Key) (func(), bool, error) {
+		release, acquired, err := originalAcquire(k)
+		if err == nil && acquired {
+			replaceErr = state.WritePendingImage(k, replacement)
+		}
+		return release, acquired, err
+	}
+	t.Cleanup(func() { tryAcquirePendingImageJobLock = originalAcquire })
+
+	ui := termiotest.NewTestMock(t)
+	clearAdoptedPendingImage(key, info, vm.VMBootCreated, false, &ui)
+	if replaceErr != nil {
+		t.Fatalf("replace marker under lock: %v", replaceErr)
+	}
+	if len(ui.WarnCalls) != 0 {
+		t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+	}
+	got, err := state.ReadPendingImage(key)
+	if err != nil || !pendingImagesEqualForPrepare(got, replacement) {
+		t.Errorf("ReadPendingImage = (%+v, %v), want replaced marker preserved %+v", got, err, replacement)
+	}
+	release, acquired, err := state.TryAcquirePendingImageJobLock(key)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock after clear = (acquired %v, %v), want released", acquired, err)
+	}
+	release()
 }
 
 func TestReleaseAbortedBackgroundUpgradeBranches(t *testing.T) {
