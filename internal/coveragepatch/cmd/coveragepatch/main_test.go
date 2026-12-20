@@ -4,7 +4,13 @@ import (
 	"io"
 	"os"
 	"testing"
+
+	mocks "github.com/inoio/agents-sandbox/internal/testutil/mocks"
 )
+
+func TestMain(m *testing.M) {
+	mocks.InitFailFastMocks(m)
+}
 
 func TestMainUsesRunAndExitStatus(t *testing.T) {
 	originalRun, originalExit := run, exit
