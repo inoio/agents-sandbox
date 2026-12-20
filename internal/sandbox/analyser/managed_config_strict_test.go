@@ -1075,6 +1075,7 @@ func TestManagedConfigLayersDigestIsNotKnownForAnUnknownAgent(t *testing.T) {
 func TestStrictWriteBackLeavesOutAProvisionedSettingWhoseMemberTheSessionDeleted(t *testing.T) {
 	facts, ui := strictFacts(t, `{"compaction":{"auto":false}}`, `{"compaction":{"auto":true,"buffer":"2%"}}`)
 	facts.BaselineMembers = []string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"}
+	genericSnippet(t, facts, "opencode.jsonc", `{"lsp":false}`)
 
 	content := managedContent(t, managedConfigFindings(t, facts))
 
@@ -1084,8 +1085,19 @@ func TestStrictWriteBackLeavesOutAProvisionedSettingWhoseMemberTheSessionDeleted
 	require.Contains(t, ui.WarnCalls[0], "`compaction.auto`")
 }
 
+func TestStrictWriteBackWritesNothingWithoutASnippetWhenAProvisionedMemberIsMissing(t *testing.T) {
+	facts, ui := strictFacts(t, `{"compaction":{"auto":false}}`, `{"compaction":{"auto":true,"buffer":"2%"}}`)
+	facts.BaselineMembers = []string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"}
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], ".config/opencode/opencode.json")
+	require.Contains(t, ui.WarnCalls[0], "start a new learning session")
+}
+
 func TestStrictWriteBackSavesNoRemovalAloneWhenAProvisionedMemberIsMissing(t *testing.T) {
 	facts, _ := strictFacts(t, `{"share":"manual","compaction":{"auto":false}}`, `{"compaction":{"auto":false}}`)
+	genericSnippet(t, facts, "opencode.jsonc", `{"lsp":false}`)
 	facts.BaselineMembers = []string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"}
 
 	require.Empty(t, managedConfigFindings(t, facts))

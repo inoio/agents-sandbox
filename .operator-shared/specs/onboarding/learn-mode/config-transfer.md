@@ -142,7 +142,8 @@ structural and secrecy checks.
   provisioning order with the patched file in place, and a change whose value does not survive that merge (a later
   snippet replaces the object holding it, or sets it) is reported by path and left out. A provisioned member the
   session deleted leaves out each change at a setting the baseline holds, since the baseline does not say which
-  member held it and the member's next provisioning would set it again; a removal alone writes nothing then. The
+  member held it and the member's next provisioning would set it again; a removal alone writes nothing then, and
+  without a snippet nothing is written at all, since the whole effect would set them again. The
   finding carries a digest of the other snippets, and the write is refused at the commit when they no longer match
   it. With a snippet, a removed uncompared setting is not written back: the digest baseline cannot
   name it. A

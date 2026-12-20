@@ -60,7 +60,13 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	changes := withoutLayerOwned(f, layers.project, result.Changes)
 	changes = withoutOtherMembers(f, managedName, others, changes)
 	missing := missingMembers(f.BaselineMembers, files)
-	changes, undetermined := withoutMissingMemberSettings(f, missing, changes)
+	if len(missing) > 0 && !layers.snippets {
+		f.warnf("Did not update the managed config: the session deleted %s, which the launcher provisions and "+
+			"which may set settings the whole config written here would set again. Restore it, then start a new "+
+			"learning session.", strings.Join(missing, ", "))
+		return nil, nil
+	}
+	changes = withoutMissingMemberSettings(f, missing, changes)
 	// Without a snippet the whole effect is written, so a removal alone is a
 	// write too; a snippet is patched leaf by leaf and keeps what it holds. The
 	// baseline does not tell which member held a removed setting, so with
@@ -78,7 +84,7 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 			return nil, err
 		}
 	} else {
-		write, ok = f.wholeEffectWrite(result, changes, others, undetermined)
+		write, ok = f.wholeEffectWrite(result, changes, others)
 	}
 	if !ok {
 		return nil, nil
@@ -152,22 +158,17 @@ func (f ManagedConfigFacts) snippetWrite(
 
 // wholeEffectWrite writes the whole checked effect: without a snippet the
 // launcher provisioned the drop-in copy, which the written snippet replaces on
-// the next run. It leaves out the settings the unit's other files hold, and the
-// ones a deleted provisioned member may set again.
+// the next run. It leaves out the settings the unit's other files hold.
 func (f ManagedConfigFacts) wholeEffectWrite(
-	result transfer.WriteBackResult, changes [][]string, others []memberDocument, undetermined [][]string,
+	result transfer.WriteBackResult, changes [][]string, others []memberDocument,
 ) (strictWrite, bool) {
-	held := others
-	if len(undetermined) > 0 {
-		held = append(slices.Clone(others), settingsMember(result.Effect, undetermined))
-	}
-	effect := withoutMemberSettings(result.Effect, held)
+	effect := withoutMemberSettings(result.Effect, others)
 	content, ok := encodedConfig(f, effect)
 	return strictWrite{
 		content: content, replaces: ManagedConfigAbsent, changes: changes,
 		written:     []*configdecode.TransferValue{effect.Root},
-		credentials: outsideMembers(result.Credentials, credentialPath, held),
-		references:  outsideMembers(result.References, referencePath, held),
+		credentials: outsideMembers(result.Credentials, credentialPath, others),
+		references:  outsideMembers(result.References, referencePath, others),
 	}, ok
 }
 
@@ -326,9 +327,9 @@ func missingMembers(provisioned []string, files []transfer.UnitFile) []string {
 // provisioning did not set is kept.
 func withoutMissingMemberSettings(
 	f ManagedConfigFacts, missing []string, changes [][]string,
-) ([][]string, [][]string) {
+) [][]string {
 	if len(missing) == 0 {
-		return changes, nil
+		return changes
 	}
 	var kept, dropped [][]string
 	for _, change := range changes {
@@ -342,17 +343,7 @@ func withoutMissingMemberSettings(
 		f.warnf("Did not save %d changed setting(s) the launcher provisions: the session deleted %s, which may set "+
 			"them again at the next start: %s.", len(dropped), strings.Join(missing, ", "), joinedPaths(dropped))
 	}
-	return kept, dropped
-}
-
-// settingsMember is a pseudo member holding the effect's value at each path,
-// so the settings are left out of a config written whole like a member's.
-func settingsMember(effect *configdecode.TransferDocument, paths [][]string) memberDocument {
-	root := newTransferObject()
-	for _, keyPath := range paths {
-		setTransferPath(root, keyPath, lookupTransferPath(effect, keyPath))
-	}
-	return memberDocument{file: "", document: &configdecode.TransferDocument{Format: effect.Format, Root: root}}
+	return kept
 }
 
 // withoutOtherMembers drops, after reporting it per file, each change another
