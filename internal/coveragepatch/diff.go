@@ -13,7 +13,7 @@ func ParseAddedLines(diff []byte) map[string][]int {
 	added := map[string][]int{}
 	currentFile := ""
 	inHunk := false
-	newLine := 0
+	var newLine int
 	text := strings.ReplaceAll(string(diff), "\r\n", "\n")
 
 	for line := range strings.SplitSeq(text, "\n") {
@@ -28,11 +28,11 @@ func ParseAddedLines(diff []byte) map[string][]int {
 			inHunk = ok
 			newLine = start
 		case inHunk && strings.HasPrefix(line, "+"):
-			if currentFile != "" && strings.HasSuffix(currentFile, ".go") {
+			if strings.HasSuffix(currentFile, ".go") {
 				added[currentFile] = append(added[currentFile], newLine)
 			}
 			newLine++
-		case inHunk && strings.HasPrefix(line, " "):
+		case strings.HasPrefix(line, " "):
 			newLine++
 		}
 	}
@@ -48,11 +48,11 @@ func ParseAddedLines(diff []byte) map[string][]int {
 func diffPath(header string) string {
 	path := strings.TrimSuffix(header, "\r")
 	if strings.HasPrefix(path, "\"") {
-		unquoted, err := strconv.Unquote(path)
-		if err != nil {
+		if unquoted, err := strconv.Unquote(path); err == nil {
+			path = unquoted
+		} else {
 			return ""
 		}
-		path = unquoted
 	}
 	if path == "/dev/null" {
 		return ""

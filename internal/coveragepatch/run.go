@@ -33,21 +33,21 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	codecovConfig, err := os.ReadFile(filepath.Join(options.repo, ".codecov.yml"))
+	codecovConfig, err := readInputFile(filepath.Join(options.repo, ".codecov.yml"), ".codecov.yml")
 	if err != nil {
-		return fail(stderr, fmt.Errorf("read .codecov.yml: %w", err))
+		return fail(stderr, err)
 	}
-	goMod, err := os.ReadFile(filepath.Join(options.repo, "go.mod"))
+	goMod, err := readInputFile(filepath.Join(options.repo, "go.mod"), "go.mod")
 	if err != nil {
-		return fail(stderr, fmt.Errorf("read go.mod: %w", err))
+		return fail(stderr, err)
 	}
 	modulePath, err := parseModulePath(goMod)
 	if err != nil {
 		return fail(stderr, err)
 	}
-	profile, err := os.ReadFile(options.profilePath)
+	profile, err := readInputFile(options.profilePath, "coverage profile")
 	if err != nil {
-		return fail(stderr, fmt.Errorf("read coverage profile: %w", err))
+		return fail(stderr, err)
 	}
 
 	result, err := Evaluate(diff, profile, codecovConfig, modulePath)
@@ -79,15 +79,23 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, int, bool) {
 	flags.StringVar(&options.diffPath, "diff", "-", "unified diff path")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return options, 0, true
+			return cliOptions{}, 0, true
 		}
-		return options, 2, true
+		return cliOptions{}, 2, true
 	}
 	if flags.NArg() != 0 {
 		fmt.Fprintf(stderr, "coverage-patch: unexpected argument: %s\n", flags.Arg(0))
-		return options, 2, true
+		return cliOptions{}, 2, true
 	}
 	return options, 0, false
+}
+
+func readInputFile(path, label string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", label, err)
+	}
+	return data, nil
 }
 
 func readDiff(path string, stdin io.Reader) ([]byte, error) {
@@ -152,11 +160,10 @@ func report(stdout io.Writer, repo string, result Result) {
 }
 
 func sourceLine(repo, path string, line int) string {
-	data, err := os.ReadFile(filepath.Join(repo, path))
-	if err != nil {
-		return ""
+	var lines []string
+	if data, err := os.ReadFile(filepath.Join(repo, path)); err == nil {
+		lines = strings.Split(string(data), "\n")
 	}
-	lines := strings.Split(string(data), "\n")
 	if line < 1 || line > len(lines) {
 		return ""
 	}

@@ -23,7 +23,7 @@ type block struct {
 // paths to repository-relative ones.
 func ParseProfile(data []byte, modulePath string) (map[string][]block, error) {
 	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
-	if len(lines) == 0 || !strings.HasPrefix(lines[0], "mode: ") ||
+	if !strings.HasPrefix(lines[0], "mode: ") ||
 		strings.TrimSpace(strings.TrimPrefix(lines[0], "mode: ")) == "" {
 		return nil, fmt.Errorf("coverage profile is missing a mode line")
 	}
@@ -48,16 +48,15 @@ type parsedProfileLine struct {
 }
 
 func parseProfileLine(line, modulePath string) (parsedProfileLine, error) {
-	var parsed parsedProfileLine
 	match := profileLinePattern.FindStringSubmatch(line)
 	if match == nil {
-		return parsed, fmt.Errorf("malformed block %q", line)
+		return parsedProfileLine{}, fmt.Errorf("malformed block %q", line)
 	}
-	numbers := make([]int, 0, 6)
+	var numbers []int
 	for _, field := range match[2:] {
 		value, err := strconv.Atoi(field)
 		if err != nil {
-			return parsed, fmt.Errorf("invalid number %q: %w", field, err)
+			return parsedProfileLine{}, fmt.Errorf("invalid number %q: %w", field, err)
 		}
 		numbers = append(numbers, value)
 	}

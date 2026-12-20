@@ -3,7 +3,8 @@
 package coveragepatch
 
 import (
-	"sort"
+	"maps"
+	"slices"
 )
 
 // Location is one added line in a repository-relative file.
@@ -24,25 +25,19 @@ type Result struct {
 // lines outside every statement block are not counted, and a file absent from
 // the profile has no blocks (keep the profile fresh relative to the diff).
 func Evaluate(diff, profile, codecovConfig []byte, modulePath string) (Result, error) {
-	var result Result
 	patterns, err := ParseCodecovIgnore(codecovConfig)
 	if err != nil {
-		return result, err
+		return Result{}, err
 	}
 	ignored := newIgnorer(patterns)
 	blocks, err := ParseProfile(profile, modulePath)
 	if err != nil {
-		return result, err
+		return Result{}, err
 	}
 
 	added := ParseAddedLines(diff)
-	paths := make([]string, 0, len(added))
-	for path := range added {
-		paths = append(paths, path)
-	}
-	sort.Strings(paths)
-
-	for _, path := range paths {
+	var result Result
+	for _, path := range slices.Sorted(maps.Keys(added)) {
 		if ignored.Matches(path) {
 			continue
 		}
@@ -59,12 +54,6 @@ func Evaluate(diff, profile, codecovConfig []byte, modulePath string) (Result, e
 			result.Uncovered = append(result.Uncovered, Location{Path: path, Line: line})
 		}
 	}
-	sort.Slice(result.Uncovered, func(left, right int) bool {
-		if result.Uncovered[left].Path != result.Uncovered[right].Path {
-			return result.Uncovered[left].Path < result.Uncovered[right].Path
-		}
-		return result.Uncovered[left].Line < result.Uncovered[right].Line
-	})
 	return result, nil
 }
 
