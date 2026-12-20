@@ -274,8 +274,8 @@ An implementer's own review round is authoring, not a gate record. It runs befor
 content it reviewed, so it cannot certify the pushed head. Nothing is posted for it.
 
 Before that push, resolve the PR's base branch once with `gh pr view <n> --json baseRefName --jq .baseRefName` (for
-a stacked or release PR it is not `main`), then run `scripts/check-base-merge.sh <base>` (an unprefixed `<base>` is
-normalized to `origin/<base>` and fetched) to catch conflicts and a merged-tree compile failure, and `make
+a stacked or release PR it is not `main`), then run `scripts/check-base-merge.sh <base>` (both it and `coverage-patch` normalize an unprefixed `<base>` to
+`origin/<base>` and fetch it) to catch conflicts and a merged-tree compile failure, and `make
 coverage-patch BASE=<base>` when production Go changed; every uncovered added line is a finding under
 `specs/testing/test-coverage.md`. `coverage-patch` evaluates `BASE...HEAD` against the working-tree profile and
 config, so commit Go, `.codecov.yml`, and `go.mod` changes first; it rejects uncommitted changes to them.

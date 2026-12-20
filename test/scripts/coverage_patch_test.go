@@ -126,6 +126,38 @@ func TestCoveragePatchScript(t *testing.T) {
 		})
 	}
 
+	t.Run("unprefixed base normalizes under origin and fetches", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		base := repo.BranchHash("main")
+		feature := repo.BranchHash("feature")
+		repo.AddBareOrigin()
+		repo.SetBranch("release/0.8", base)
+		repo.Push(t)
+		repo.SetBranch("release/0.8", feature)
+		repo.Push(t)
+		repo.SetBranch("release/0.8", base)
+		repo.SetRemoteRef("origin", "release/0.8", base)
+
+		writeFixtureFile(t, filepath.Join(repo.Dir(), "coverage.out"),
+			"mode: set\n"+
+				"example.com/fixture/internal/foo/foo.go:5.1,5.10 1 0\n")
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"release/0.8",
+		)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "no coverable added lines")
+	})
+
 	t.Run("check-clean inspects the working tree without a profile", func(t *testing.T) {
 		t.Parallel()
 		repo := seedCoveragePatchRepo(t)

@@ -11,6 +11,11 @@
 # tree. Exit status is 1 when any coverable added line is uncovered, 0 when
 # clean, 2 on a usage or input error.
 #
+# An unprefixed --base branch name is resolved as origin/<BASE> when an origin
+# remote exists, and origin/<branch> is fetched first; explicit refs such as
+# origin/<branch>, upstream/<branch>, or refs/... are used as given. Set
+# COVERAGE_PATCH_SKIP_FETCH=1 to compare against local refs.
+#
 # Run it after bringing the branch up to date with BASE so the local diff
 # matches the tree Codecov evaluates. `make coverage-patch` writes coverage.out
 # and runs this script; the script itself does not run the suite.
@@ -20,7 +25,9 @@
 #
 # Options:
 #   --profile PATH   Coverage profile to read (default: coverage.out).
-#   --base REF       Base ref for the diff BASE...HEAD (default: origin/main).
+#   --base REF       Base ref or branch name for the diff BASE...HEAD (default:
+#                    origin/main). An unprefixed branch name resolves under
+#                    origin/.
 #   --repo DIR       Repository worktree to inspect (default: the CWD).
 #   --check-clean    Only verify the working tree has no uncommitted Go,
 #                    .codecov.yml, or go.mod changes, then exit 0 or 2.
@@ -90,6 +97,27 @@ esac
 if [[ ! -r "$profile" ]]; then
   printf 'coverage-patch: cannot read coverage profile: %s\n' "$profile" >&2
   exit 2
+fi
+
+normalize_origin=false
+if [[ "$base" != refs/* ]] && git -C "$repo" remote get-url origin >/dev/null 2>&1; then
+  normalize_origin=true
+  while IFS= read -r remote; do
+    if [[ -n "$remote" && "$base" == "$remote/"* ]]; then
+      normalize_origin=false
+    fi
+  done < <(git -C "$repo" remote 2>/dev/null)
+fi
+if [[ "$normalize_origin" == true ]]; then
+  base="origin/$base"
+fi
+
+if [[ "${COVERAGE_PATCH_SKIP_FETCH:-0}" != 1 && "$base" == origin/* ]]; then
+  remote_branch="${base#origin/}"
+  if ! git -C "$repo" fetch --quiet origin "+${remote_branch}:refs/remotes/origin/${remote_branch}"; then
+    printf 'coverage-patch: git fetch origin %s failed (set COVERAGE_PATCH_SKIP_FETCH=1 to use local refs)\n' "$remote_branch" >&2
+    exit 2
+  fi
 fi
 
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/coverage-patch.XXXXXX")"
