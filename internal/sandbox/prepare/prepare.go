@@ -103,8 +103,8 @@ func (s *Session) ReleaseStartupKeepAlive() error {
 	return stop()
 }
 
-// Cleanup releases the startup keeper and detaches the sandbox handle. It is
-// safe to call on a nil session.
+// Cleanup releases the startup keeper and detaches the sandbox handle. It is a
+// no-op when the session has no keeper or sandbox.
 func (s *Session) Cleanup() {
 	_ = s.ReleaseStartupKeepAlive()
 	if s.Sandbox != nil {

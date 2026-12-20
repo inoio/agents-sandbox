@@ -222,7 +222,11 @@ func TestPreviewSandboxRecoversVersionFromImageLabelReadOnly(t *testing.T) {
 	}
 }
 
-func TestPreviewSandboxWithoutUpgradeCheckerKeepsRecordedVersion(t *testing.T) {
+// TestPreviewSandboxWithoutUpgradeCheckerReadsImageLabel pins preview parity
+// with every other agent: the no-checker guard lives only in
+// resolveBuildVersion, so the preview still lets the existing image label win
+// over the recorded cache and never writes state.
+func TestPreviewSandboxWithoutUpgradeCheckerReadsImageLabel(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	absentImageDockerMock(t)
 	noVolumeCreateMock(t)
@@ -243,8 +247,11 @@ func TestPreviewSandboxWithoutUpgradeCheckerKeepsRecordedVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PreviewSandbox() error = %v", err)
 	}
-	if p.AgentVersion != "1.5.0" {
-		t.Errorf("AgentVersion = %q, want recorded %q for a checkerless agent", p.AgentVersion, "1.5.0")
+	if p.AgentVersion != "2.0.0" {
+		t.Errorf("AgentVersion = %q, want image label %q for a checkerless agent", p.AgentVersion, "2.0.0")
+	}
+	if !p.UpgradeCheckSkipped {
+		t.Error("UpgradeCheckSkipped = false, want true for a known image-label version")
 	}
 	after, err := os.ReadFile(statePath)
 	if err != nil {

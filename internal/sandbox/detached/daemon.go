@@ -17,8 +17,8 @@ var daemonReadyTimeout = 60 * time.Second
 
 var daemonPollInterval = 2 * time.Second
 
-// daemonHealthFunc is the production daemon health probe, the default a test
-// overrides through options.Seams.DaemonHealth. Only the health probe goes
+// daemonHealthFunc is the production daemon health probe, the default a caller
+// overrides through vm.SetupSeams.DaemonHealth. Only the health probe goes
 // through it: the daemon itself is started and stopped as a runtime-owned job,
 // not by a shell command.
 var daemonHealthFunc = func(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) (string, int, error) {

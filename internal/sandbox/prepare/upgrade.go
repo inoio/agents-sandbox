@@ -70,12 +70,11 @@ func agentVersionResolverFor(seams options.Seams) image.AgentVersionResolver {
 // resolveStaticAgentVersion owns the static agent-version precedence shared by
 // the preview and real resolution: a user-provided agent keeps its recorded
 // version and ignores the pin, an explicit pin wins, an existing image label
-// overrides the recorded cache when an upgrade checker exists, and the recorded
-// cache is the fallback. It performs no network request, prompt, or state write.
+// overrides the recorded cache, and the recorded cache is the fallback. It
+// performs no network request, prompt, or state write.
 func resolveStaticAgentVersion(
 	k state.Key,
 	requestedVersion string,
-	hasUpgradeChecker bool,
 	imageVersion func() (string, bool),
 ) (string, bool, bool) {
 	if version, userProvided := ResolveAgentVersionForBuild(k, requestedVersion); userProvided {
@@ -83,9 +82,6 @@ func resolveStaticAgentVersion(
 	}
 	if requestedVersion != "" {
 		return requestedVersion, false, false
-	}
-	if !hasUpgradeChecker {
-		return currentAgentVersion(k), false, false
 	}
 	recorded := currentAgentVersion(k)
 	if imageVersion != nil {
@@ -129,6 +125,13 @@ func resolveBuildVersion(
 	ui termio.UI,
 	opts options.RunOptions,
 ) (string, bool, string, error) {
+	// Without an upgrade checker there is nothing to check against; reuse the
+	// recorded version so the image identity stays stable. An explicit pin still
+	// wins, so only take this shortcut when none was requested.
+	if a.Upgrade == nil && opts.AgentVersion == "" {
+		return currentAgentVersion(k), false, "", nil
+	}
+
 	// A user-provided agent is not owned by the tool: a rebuild would not
 	// change its version, so never check or offer an upgrade, and ignore any pin.
 	// If no version was recorded, leave it empty so the image build can resolve a
@@ -136,7 +139,6 @@ func resolveBuildVersion(
 	version, userProvided, recoveredLabel := resolveStaticAgentVersion(
 		k,
 		opts.AgentVersion,
-		a.Upgrade != nil,
 		func() (string, bool) {
 			return existingAgentVersion(ctx, dclient, k.Slug, k.Agent)
 		},
@@ -147,12 +149,6 @@ func resolveBuildVersion(
 
 	// An explicitly pinned version is authoritative: never prompt for an upgrade.
 	if opts.AgentVersion != "" {
-		return version, false, "", nil
-	}
-
-	// Without an upgrade checker there is nothing to check against; reuse the
-	// recorded version so the image identity stays stable.
-	if a.Upgrade == nil {
 		return version, false, "", nil
 	}
 	if recoveredLabel {

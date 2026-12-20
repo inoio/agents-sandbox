@@ -112,7 +112,7 @@ func TestLifecycleSpinnerIsFinishedOnPreLockResolution(t *testing.T) {
 }
 
 // TestProjectVMLockSeamResolution pins the seam contract: a nil
-// options.Seams.ProjectVMLock uses the production default (acquireProjectVMLock),
+// CreationSeams.ProjectVMLock uses the production default (acquireProjectVMLock),
 // while a set field is called with the state.Key mapped to options.ProjectVMKey.
 func TestProjectVMLockSeamResolution(t *testing.T) {
 	orig := acquireProjectVMLock
@@ -1718,7 +1718,7 @@ func TestBootMemoryMiBKeepsTheConfiguredMemoryOnAnUnknownHost(t *testing.T) {
 }
 
 // TestProjectVMStartLockSeamResolution pins the start lock's seam contract: a
-// nil options.Seams.ProjectVMStartLock uses the production shared lock
+// nil CreationSeams.ProjectVMStartLock uses the production shared lock
 // (acquireProjectVMStartLock), while a set field is called with the mapped key.
 func TestProjectVMStartLockSeamResolution(t *testing.T) {
 	orig := acquireProjectVMStartLock

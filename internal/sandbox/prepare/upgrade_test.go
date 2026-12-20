@@ -274,7 +274,6 @@ func TestResolveStaticAgentVersionPrecedence(t *testing.T) {
 		version       string
 		source        string
 		requested     string
-		hasChecker    bool
 		imageVersion  func(t *testing.T) (string, bool)
 		wantVersion   string
 		wantUser      bool
@@ -285,7 +284,6 @@ func TestResolveStaticAgentVersionPrecedence(t *testing.T) {
 			version:      "1.0.0",
 			source:       state.AgentSourceUser,
 			requested:    "9.9.9",
-			hasChecker:   true,
 			imageVersion: func(t *testing.T) (string, bool) { return "", false },
 			wantVersion:  "1.0.0",
 			wantUser:     true,
@@ -295,7 +293,6 @@ func TestResolveStaticAgentVersionPrecedence(t *testing.T) {
 			version:      "1.0.0",
 			source:       state.AgentSourceTool,
 			requested:    "2.0.0",
-			hasChecker:   true,
 			imageVersion: func(t *testing.T) (string, bool) { return "", false },
 			wantVersion:  "2.0.0",
 		},
@@ -303,7 +300,6 @@ func TestResolveStaticAgentVersionPrecedence(t *testing.T) {
 			name:          "image label overrides recorded cache",
 			version:       "1.0.0",
 			source:        state.AgentSourceTool,
-			hasChecker:    true,
 			imageVersion:  func(t *testing.T) (string, bool) { return "2.0.0", true },
 			wantVersion:   "2.0.0",
 			wantRecovered: true,
@@ -312,7 +308,6 @@ func TestResolveStaticAgentVersionPrecedence(t *testing.T) {
 			name:          "image label matching recorded cache is not a recovery",
 			version:       "1.0.0",
 			source:        state.AgentSourceTool,
-			hasChecker:    true,
 			imageVersion:  func(t *testing.T) (string, bool) { return "1.0.0", true },
 			wantVersion:   "1.0.0",
 			wantRecovered: false,
@@ -321,23 +316,13 @@ func TestResolveStaticAgentVersionPrecedence(t *testing.T) {
 			name:         "recorded cache fallback",
 			version:      "1.0.0",
 			source:       state.AgentSourceTool,
-			hasChecker:   true,
 			imageVersion: func(t *testing.T) (string, bool) { return "", false },
 			wantVersion:  "1.0.0",
 		},
 		{
 			name:         "empty recorded and absent label",
 			source:       state.AgentSourceTool,
-			hasChecker:   true,
 			imageVersion: func(t *testing.T) (string, bool) { return "", false },
-		},
-		{
-			name:         "no upgrade checker keeps recorded",
-			version:      "1.5.0",
-			source:       state.AgentSourceTool,
-			hasChecker:   false,
-			imageVersion: func(t *testing.T) (string, bool) { return "", false },
-			wantVersion:  "1.5.0",
 		},
 	}
 	for _, tc := range cases {
@@ -347,14 +332,13 @@ func TestResolveStaticAgentVersionPrecedence(t *testing.T) {
 			seedAgentState(t, k, tc.version, tc.source)
 			imageVersion := func() (string, bool) {
 				if tc.name == "user-provided ignores pin and label" ||
-					tc.name == "explicit pin wins" ||
-					tc.name == "no upgrade checker keeps recorded" {
+					tc.name == "explicit pin wins" {
 					return notCalled(t)()
 				}
 				return tc.imageVersion(t)
 			}
 			got, userProvided, recovered := resolveStaticAgentVersion(
-				k, tc.requested, tc.hasChecker, imageVersion,
+				k, tc.requested, imageVersion,
 			)
 			if got != tc.wantVersion || userProvided != tc.wantUser || recovered != tc.wantRecovered {
 				t.Errorf(

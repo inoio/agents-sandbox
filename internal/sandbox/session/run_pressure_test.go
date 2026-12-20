@@ -980,8 +980,9 @@ func runAutogrowAttachWith(
 				AutogrowEnabled: enabled || setup.appliedAutogrowEnabled,
 				AutogrowMax:     setup.autogrowMax,
 			},
-			Resizer:          resizer,
-			BootMaxMemoryMiB: setup.bootMaxMiB,
+			Resizer:               resizer,
+			BootMaxMemoryMiB:      setup.bootMaxMiB,
+			OfferBootMaxMemoryMiB: setup.bootMaxMiB,
 		}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = orig })

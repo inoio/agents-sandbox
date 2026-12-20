@@ -415,14 +415,13 @@ func TestSetUpSandboxStartsDaemonInsteadOfRestartingOnStartedVM(t *testing.T) {
 	if _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
-			Key:         testVMKey(),
-			Sandbox:     sb,
-			Agent:       opencodeResolved(t),
-			ConfigFiles: cfs,
-			UI:          &ui,
-			Restart:     true,
-			Boot:// the plan asked for a daemon restart
-			VMBootStarted,
+			Key:                testVMKey(),
+			Sandbox:            sb,
+			Agent:              opencodeResolved(t),
+			ConfigFiles:        cfs,
+			UI:                 &ui,
+			Restart:            true,
+			Boot:               VMBootStarted, // the plan asked for a daemon restart
 			ImageDigest:        "",
 			GuestCWD:           mounts.WorkspaceMountPath,
 			DockerReadyTimeout: testReadinessTimeout,
@@ -621,14 +620,13 @@ func TestSetUpSandboxBootsWhenProvisionFailsDespiteRestartPlan(t *testing.T) {
 	if _, err := SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
-			Key:         testVMKey(),
-			Sandbox:     sb,
-			Agent:       opencodeResolved(t),
-			ConfigFiles: cfs,
-			UI:          &ui,
-			Restart:     true,
-			Boot:// the plan asked for a daemon restart
-			VMBootStarted,
+			Key:                testVMKey(),
+			Sandbox:            sb,
+			Agent:              opencodeResolved(t),
+			ConfigFiles:        cfs,
+			UI:                 &ui,
+			Restart:            true,
+			Boot:               VMBootStarted, // the plan asked for a daemon restart
 			ImageDigest:        "",
 			GuestCWD:           mounts.WorkspaceMountPath,
 			DockerReadyTimeout: testReadinessTimeout,
@@ -695,14 +693,13 @@ func TestSetUpSandboxProvisionsUpdatedConfigOnKeep(t *testing.T) {
 	_, err = SetUpSandbox(
 		context.Background(),
 		SandboxSetup{
-			Key:         testVMKey(),
-			Sandbox:     sb,
-			Agent:       opencodeResolved(t),
-			ConfigFiles: cfs,
-			UI:          ui,
-			Restart:     false,
-			Boot:// restart=false (user chose "keep")
-			VMBootStarted,
+			Key:                testVMKey(),
+			Sandbox:            sb,
+			Agent:              opencodeResolved(t),
+			ConfigFiles:        cfs,
+			UI:                 ui,
+			Restart:            false,
+			Boot:               VMBootStarted, // restart=false (user chose "keep")
 			ImageDigest:        "",
 			GuestCWD:           mounts.WorkspaceMountPath,
 			DockerReadyTimeout: testReadinessTimeout,

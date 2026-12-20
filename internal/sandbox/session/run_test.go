@@ -1334,7 +1334,8 @@ func TestRunDryRunVM(t *testing.T) {
 	}
 	defer func() { prepareSandbox = orig }()
 
-	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{}), options.ModeSkipVM, ui)
+	trace := &lifecycle.Trace{}
+	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{Trace: trace}), options.ModeSkipVM, ui)
 	if err != nil {
 		t.Fatalf("Run dry-run-vm: %v", err)
 	}
@@ -1343,6 +1344,9 @@ func TestRunDryRunVM(t *testing.T) {
 	}
 	if len(ui.InfoCalls) == 0 || ui.InfoCalls[0] != "dry-run: Would start agent session in VM" {
 		t.Errorf("info = %v, want dry-run-vm message", ui.InfoCalls)
+	}
+	if got := trace.Stages(); len(got) != 0 {
+		t.Errorf("trace = %v, want no Attach stage on a skip-VM run", got)
 	}
 }
 
@@ -2323,7 +2327,13 @@ func TestShellDryRunVM(t *testing.T) {
 	}
 	defer func() { prepareSandbox = orig }()
 
-	err := Shell(context.Background(), resolvedRunOptions(t, options.RunOptions{}), options.ModeSkipVM, ui)
+	trace := &lifecycle.Trace{}
+	err := Shell(
+		context.Background(),
+		resolvedRunOptions(t, options.RunOptions{Trace: trace}),
+		options.ModeSkipVM,
+		ui,
+	)
 	if err != nil {
 		t.Fatalf("Shell dry-run-vm: %v", err)
 	}
@@ -2332,6 +2342,9 @@ func TestShellDryRunVM(t *testing.T) {
 	}
 	if len(ui.InfoCalls) == 0 || ui.InfoCalls[0] != "dry-run: Would start interactive shell session" {
 		t.Errorf("info = %v, want dry-run shell message", ui.InfoCalls)
+	}
+	if got := trace.Stages(); len(got) != 0 {
+		t.Errorf("trace = %v, want no Attach stage on a skip-VM shell", got)
 	}
 }
 

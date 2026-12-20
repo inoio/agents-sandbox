@@ -20,6 +20,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
@@ -1204,6 +1205,7 @@ func TestProvisionHostConfig(t *testing.T) {
 func TestProjectVMCreationMapsVMInputs(t *testing.T) {
 	key := state.Key{Slug: "proj", Agent: "opencode2"}
 	client := &msbtest.MockMsbClient{}
+	dclient := &dockertest.MockDockerClient{}
 	existing := &msbtest.MockSandboxHandle{Name_: "existing"}
 	env := envsecret.EnvSecrets{Vars: map[string]string{"K": "V"}}
 	ui := &termiotest.Mock{}
@@ -1257,10 +1259,10 @@ func TestProjectVMCreationMapsVMInputs(t *testing.T) {
 	}
 
 	got := projectVMCreationFor(
-		identity, imageInfo, preparedHome{client: client, env: env}, plan, true, opts, ui,
+		identity, imageInfo, preparedHome{client: client, dclient: dclient, env: env}, plan, true, opts, ui,
 	)
 
-	if got.Client != client || got.DockerClient != nil || !reflect.DeepEqual(got.Image, imageInfo) ||
+	if got.Client != client || got.DockerClient != dclient || !reflect.DeepEqual(got.Image, imageInfo) ||
 		got.HomeVolume != "home-vol" || got.RepoPath != "/repo" || got.Key != key ||
 		got.Existing != existing || got.RepoSlug != "repo-slug" || !got.SkipVM ||
 		!reflect.DeepEqual(got.Env, env) || got.UI != ui {

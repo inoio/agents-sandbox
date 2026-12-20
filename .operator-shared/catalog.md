@@ -105,7 +105,7 @@
 
 - `specs/architecture/`
   - Description: Package seams: client injection, dry-run preview, msb seam, package boundaries, termio UI/roles, presentation boundaries, and VM/session run seams.
-  - Read If: Changing `docker.Get()`/`configpaths.Get()` sites; `--dry-run`; msb roles/drift register or `ExecRequest.StdinBytes`; moving Printer/inspect DTOs, formatting, or `StyleStatus` between domain packages, `internal/view`, and `internal/cliout`; narrowing `termio.UI`/`Prompter` roles; `vm.SetUpSandbox`/`ProjectVMCreation` or `session.Run`/`Shell` setup; an SDK upgrade.
+  - Read If: Changing `docker.Get()`/`configpaths.Get()` sites; `--dry-run`; msb roles/drift register or `ExecRequest.StdinBytes`; moving Printer/inspect DTOs, formatting, or `StyleStatus` between domain packages, `internal/view`, and `internal/cliout`; narrowing `termio.UI`/`Prompter` roles; VM/session run seams; an SDK upgrade.
 
 #### `specs/ci/` - CI pipeline and quality gates
 

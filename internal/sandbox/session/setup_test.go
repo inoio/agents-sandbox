@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/opener"
+	"github.com/inoio/agents-sandbox/internal/sandbox/lifecycle"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -129,9 +130,10 @@ func TestSetupCommandSkipVMMarksSetupNotDone(t *testing.T) {
 	t.Cleanup(func() { prepareSandbox = origPrepare })
 
 	ui := &termiotest.Mock{}
+	trace := &lifecycle.Trace{}
 	setup, done, err := setupCommand(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{MaxLifetime: time.Minute}),
+		resolvedRunOptions(t, options.RunOptions{MaxLifetime: time.Minute, Trace: trace}),
 		options.ModeSkipVM,
 		ui,
 		false,
@@ -160,6 +162,9 @@ func TestSetupCommandSkipVMMarksSetupNotDone(t *testing.T) {
 	}
 	if !slices.Contains(ui.InfoCalls, "dry-run: max lifetime 1m0s") {
 		t.Errorf("skip messages = %v, want the max lifetime message", ui.InfoCalls)
+	}
+	if got := trace.Stages(); len(got) != 0 {
+		t.Errorf("trace = %v, want no Attach stage on skip-VM", got)
 	}
 }
 

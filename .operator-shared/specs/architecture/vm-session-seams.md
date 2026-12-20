@@ -1,6 +1,6 @@
 ---
 description: 'Typed vm/prepare/session seam requests, structured prepared state, shared Run/Shell setup, and one agent-version precedence.'
-read_if: 'Changing `vm.SetUpSandbox`, `vm.ProjectVMCreation`, `prepare.Session`/`preparedSandbox`, `session.Run`/`session.Shell` setup, `previewAgentVersion`, or `resolveBuildVersion`; removing positional parameters, getter-mirror interfaces, or duplicated orchestration.'
+read_if: 'Changing `vm.SetUpSandbox`, `vm.ProjectVMCreation`, `vm.CreationSeams`/`vm.SetupSeams`, `prepare.Session`, `session.Run`/`session.Shell` setup, `PreviewSandbox`, `resolveStaticAgentVersion`, or `resolveBuildVersion`; removing positional parameters, getter-mirror interfaces, or duplicated orchestration.'
 ---
 
 # VM and session run seams
@@ -30,8 +30,8 @@ duplicate the run's seam bag. Stage order, stage owners, and observable behavior
 ## Prepared session result
 
 - `prepare` returns structured prepared state that `session` consumes directly. `session` does not
-  define a `preparedSandbox` interface mirroring `prepare.Session` accessors method-for-method, and
-  `prepare` does not expose a getter per field solely for that mirror.
+  define an interface mirroring `prepare.Session` accessors method-for-method, and `prepare` does
+  not expose a getter per field solely for that mirror.
 - The result carries the state session uses: sandbox handle, state key, attach target, guest CWD,
   home volume, image digest, serve host port and deferred flag, applied limits, resizer and boot /
   offer memory ceilings, launcher home files and provisioning generation, plus lifecycle controls
@@ -48,11 +48,11 @@ duplicate the run's seam bag. Stage order, stage owners, and observable behavior
 - `session.Run` and `session.Shell` share one prepare-and-attach setup helper for the sequence that
   is identical: preview dispatch, `prepareSandbox`, deferred `Cleanup`, deferred maintenance start,
   skip-VM early return, `Trace.Record(lifecycle.Attach)`, `applyAppliedLimits`, supervision
-  extraction, host-opener start, and startup-keeper release.
+  extraction, and host-opener start.
 - Command-specific behavior stays explicit in each command: `Run` owns learn start before prepare,
   baseline capture, notify watcher, the serve-only branch, directory-load wait, guarded attach, and
-  the after-run; `Shell` owns its direct attach without learn, notify, or serve-only. Skip-VM
-  messages stay command-specific.
+  the after-run; `Shell` owns its direct attach without learn, notify, or serve-only. Both release
+  the startup keeper themselves at their handoff point. Skip-VM messages stay command-specific.
 - Teardown order is preserved: host-opener stop runs before prepared `Cleanup`, and `Run`'s learn
   session closes after prepared cleanup. `Attach` is recorded only after the skip-VM early return.
 
@@ -66,9 +66,11 @@ One pure precedence implementation in `prepare` owns the static version choice, 
 3. The existing runner image's label wins over the recorded cache.
 4. The recorded cache is the fallback.
 
-`PreviewSandbox` and `resolveBuildVersion` both call this implementation. Preview stays read-only:
-recovering the image label's version never writes state there. `resolveBuildVersion` layers the
-resolution-only decisions on top: agents without an upgrade checker keep the recorded version,
+`PreviewSandbox` and `resolveBuildVersion` both call this implementation, which is
+checker-agnostic, so preview always reports the label-before-cache static choice. Preview stays
+read-only: recovering the image label's version never writes state there. `resolveBuildVersion`
+layers the resolution-only decisions on top: agents without an upgrade checker keep the recorded
+version,
 recovery persists the label-derived version through state, an empty baseline defers resolution to
 build time, `NoRebuild` keeps the current version, and the pending-upgrade check and prompt may
 raise it to the latest release. Preview never runs the upgrade check and keeps its existing

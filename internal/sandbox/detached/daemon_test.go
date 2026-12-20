@@ -18,7 +18,7 @@ import (
 )
 
 // TestDaemonHealthSeamResolution pins the seam contract: a nil
-// options.Seams.DaemonHealth uses the production default (daemonHealthFunc),
+// vm.SetupSeams.DaemonHealth uses the production default (daemonHealthFunc),
 // while a set field is used as-is.
 func TestDaemonHealthSeamResolution(t *testing.T) {
 	orig := daemonHealthFunc

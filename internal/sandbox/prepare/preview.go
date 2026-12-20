@@ -69,7 +69,6 @@ func PreviewSandbox(ctx context.Context, opts options.RunOptions, ui termio.Logg
 	version, userProvided, _ := resolveStaticAgentVersion(
 		k,
 		opts.AgentVersion,
-		opts.ResolvedAgent.Upgrade != nil,
 		func() (string, bool) {
 			return existingAgentVersion(ctx, dclient, k.Slug, k.Agent)
 		},
