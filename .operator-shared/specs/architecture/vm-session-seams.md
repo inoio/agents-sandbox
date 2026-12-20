@@ -15,9 +15,10 @@ duplicate the run's seam bag. Stage order, stage owners, and observable behavior
 - `vm.EnsureProjectVM` accepts `vm.ProjectVMCreation` carrying only the VM lifecycle inputs it reads:
   clients, image, home volume, repository path/slug, key, existing handle, environment secrets, UI,
   skip flag, and the creation decisions (recreate, network policy, resource sizes, CPUs, nested
-  virtualization, idle/max lifetime, ports, mounts). It does not carry `options.RunOptions`, and it
-  does not duplicate `Seams`: the seam functions the lifecycle consumes (`ProjectVMLock`,
-  `ProjectVMStartLock`) are supplied once inside the request or a VM-owned seam record.
+  virtualization, idle/max lifetime, ports, mounts, serve-only, and serve host port — the latter two
+  expanded through `ports.PublishBindings`). It does not carry `options.RunOptions`, and it does
+  not duplicate `Seams`: the seam functions the lifecycle consumes (`ProjectVMLock`,
+  `ProjectVMStartLock`) are supplied once inside `vm.CreationSeams` on the request.
 - `vm.SetUpSandbox` accepts one typed setup request instead of positional parameters. The request
   carries the key, sandbox, resolved agent, config files, UI, restart flag, boot kind, image digest,
   guest CWD, provisioning guard, setup decisions (serve-only, worktree spec, docker/daemon readiness
@@ -66,15 +67,16 @@ One pure precedence implementation in `prepare` owns the static version choice, 
 3. The existing runner image's label wins over the recorded cache.
 4. The recorded cache is the fallback.
 
-`PreviewSandbox` and `resolveBuildVersion` both call this implementation, which is
-checker-agnostic, so preview always reports the label-before-cache static choice. Preview stays
-read-only: recovering the image label's version never writes state there. `resolveBuildVersion`
-layers the resolution-only decisions on top: agents without an upgrade checker keep the recorded
-version,
-recovery persists the label-derived version through state, an empty baseline defers resolution to
-build time, `NoRebuild` keeps the current version, and the pending-upgrade check and prompt may
-raise it to the latest release. Preview never runs the upgrade check and keeps its existing
-`UpgradeCheckSkipped` reporting.
+`PreviewSandbox` calls this checker-agnostic implementation directly, so preview always reports
+the label-before-cache static choice. Preview stays read-only: recovering the image label's version
+never writes state there. `resolveBuildVersion` also calls it, but caller guards short-circuit
+first: an unpinned agent without an upgrade checker keeps the recorded version before reaching the
+helper (an explicit pin still wins, and a user-provided agent keeps its recorded version). After the
+static choice, `resolveBuildVersion` layers the resolution-only decisions on top: recovery persists
+the label-derived version through state, an empty baseline defers resolution to build time,
+`NoRebuild` keeps the current version, and the pending-upgrade check and prompt may raise it to the
+latest release. Preview never runs the upgrade check and keeps its existing `UpgradeCheckSkipped`
+reporting.
 
 Tests cover pin, user-provided, image-label, recorded-cache, and upgrade/no-upgrade cases, and pin
 preview/real-run parity.
