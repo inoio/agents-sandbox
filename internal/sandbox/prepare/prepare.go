@@ -810,16 +810,10 @@ type preparedHome struct {
 	freshState bool
 	// pendingHomeCreate reports that this run will create and prefill a fresh
 	// home volume after ensure-image settles the final run image, so the prefill
-	// copies that image's /home/dev. homeVolume and homeState hold a provisional
-	// snapshot used by assessment and disposition until then.
+	// copies that image's /home/dev. Until then homeVolume is empty and
+	// homeState is a provisional snapshot used by assessment and disposition.
 	pendingHomeCreate bool
 }
-
-// freshHomeSentinelHomeVolume stands in for the not-yet-created fresh home
-// volume while the image disposition is resolved. Any live VM whose home mount
-// differs from it needs a recreate, keeping deferral ineligible as the real
-// fresh volume will.
-const freshHomeSentinelHomeVolume = "pending-fresh-home-volume"
 
 // ensureHomeForRun runs the ensure-home stage. For an existing or recovered home
 // it resolves and commits the volume as before. For a fresh home it runs the
@@ -860,7 +854,7 @@ func ensureHomeForRun(
 	}
 	if create {
 		homeState := fingerprints.Apply(
-			state.NewHomeState(freshHomeSentinelHomeVolume, decision.RunInfo.Digest),
+			state.NewHomeState("", decision.RunInfo.Digest),
 		)
 		return preparedHome{
 			env:               env,
@@ -868,7 +862,7 @@ func ensureHomeForRun(
 			client:            client,
 			dclient:           dclient,
 			volumes:           volume.NewManager(dclient),
-			homeVolume:        freshHomeSentinelHomeVolume,
+			homeVolume:        "",
 			homeState:         homeState,
 			freshState:        freshState,
 			pendingHomeCreate: true,
@@ -1249,6 +1243,7 @@ func imageDeferralEligible(
 		assessment.opts,
 		current,
 		home.homeVolume,
+		home.pendingHomeCreate,
 		home.homeState,
 		assessment.configFiles,
 		home.env,
@@ -1302,8 +1297,8 @@ func planReconfigFromAssessment(
 ) (reconfigPlan, error) {
 	opts := assessment.opts
 	decision, err := resolveReconfigDecision(
-		ctx, home.volumes, session.key, opts, imageInfo, home.homeVolume, home.homeState,
-		assessment.configFiles, home.env, assessment.live,
+		ctx, home.volumes, session.key, opts, imageInfo, home.homeVolume, home.pendingHomeCreate,
+		home.homeState, assessment.configFiles, home.env, assessment.live,
 		homeVolumePolicy(paths, opts, session.key, skipVM), ui,
 	)
 	if err != nil {

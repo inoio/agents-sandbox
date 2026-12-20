@@ -156,7 +156,7 @@ func readAgentConfigFiles(
 // eligibility check and the final decision share one computation.
 func buildReconfigPlan(
 	opts options.RunOptions,
-	imageInfo image.ImageInfo, homeVol string, hs state.HomeState,
+	imageInfo image.ImageInfo, homeVol string, homeVolumePending bool, hs state.HomeState,
 	cfs *reprovision.ConfigFiles,
 	env envsecret.EnvSecrets,
 	live liveProjectVM,
@@ -192,6 +192,7 @@ func buildReconfigPlan(
 				desired.Mount,
 			),
 			AgentConfig:       changedAgentConfig,
+			HomeVolumePending: homeVolumePending,
 			DaemonlessAgent:   isDaemonless(opts.ResolvedAgent),
 			BootMaxMemoryGrew: bootMaxMemoryGrew(live),
 		},
@@ -224,7 +225,7 @@ func resolveReconfigDecision(
 	volumes *volume.Manager,
 	k state.Key,
 	opts options.RunOptions,
-	imageInfo image.ImageInfo, homeVol string, hs state.HomeState,
+	imageInfo image.ImageInfo, homeVol string, homeVolumePending bool, hs state.HomeState,
 	cfs *reprovision.ConfigFiles,
 	env envsecret.EnvSecrets,
 	live liveProjectVM,
@@ -234,7 +235,7 @@ func resolveReconfigDecision(
 	// Detect whether the project's image digest changed since the last run. The
 	// home-volume prompt is deferred until the rebuild decision below confirms
 	// we are actually switching to the new image.
-	plan, imageChanged := buildReconfigPlan(opts, imageInfo, homeVol, hs, cfs, env, live)
+	plan, imageChanged := buildReconfigPlan(opts, imageInfo, homeVol, homeVolumePending, hs, cfs, env, live)
 	if imageChanged {
 		ui.Verbosef("image digest changed: %s -> %s", hs.ImageDigest, imageInfo.Digest)
 	}

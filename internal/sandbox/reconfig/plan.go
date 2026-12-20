@@ -184,6 +184,9 @@ type ChangeFlags struct {
 	// AgentConfig lists the guest paths of agent config files that differ from
 	// the running VM; empty means unchanged.
 	AgentConfig []string
+	// HomeVolumePending reports that the run will create a fresh home volume
+	// later; any live VM already mounting a home volume must be recreated.
+	HomeVolumePending bool
 	// DaemonlessAgent reports that the agent runs no server, so an agent-config
 	// change has nothing to restart.
 	DaemonlessAgent bool
@@ -221,8 +224,8 @@ func PlanReconfig(
 	if change, ok := workspaceQuotaChange(cfg, opts); ok {
 		d.addRecreate(change)
 	}
-	if homeVolumeChange(cfg, homeVol) {
-		d.addRecreate(Change{Label: changeLabelHomeVolume, Old: cfg.Volumes[mounts.VMHomeDir].Named, New: homeVol})
+	if change, ok := homeVolumeRecreateChange(cfg, homeVol, flags.HomeVolumePending); ok {
+		d.addRecreate(change)
 	}
 	if flags.Mounts.Changed {
 		d.addRecreate(settingChange(changeLabelBindMounts, valuesChangedNote, flags.Mounts))
@@ -379,6 +382,27 @@ func workspaceQuotaChange(cfg *msb.SandboxConfig, opts options.RunOptions) (Chan
 		FormatSizeSpec(ws.QuotaMiB, ""),
 		opts.WorkspaceQuota,
 	), true
+}
+
+// homeVolumeRecreateChange returns the home-volume recreate change for a live
+// VM: a pending fresh home conflicts with any home mount, while an explicit
+// desired home volume differs from the mounted one.
+func homeVolumeRecreateChange(cfg *msb.SandboxConfig, homeVol string, pending bool) (Change, bool) {
+	if pending {
+		home, ok := cfg.Volumes[mounts.VMHomeDir]
+		if !ok {
+			return Change{}, false
+		}
+		return Change{Label: changeLabelHomeVolume, Old: home.Named}, true
+	}
+	if !homeVolumeChange(cfg, homeVol) {
+		return Change{}, false
+	}
+	return Change{
+		Label: changeLabelHomeVolume,
+		Old:   cfg.Volumes[mounts.VMHomeDir].Named,
+		New:   homeVol,
+	}, true
 }
 
 // homeVolumeChange reports whether the requested home volume differs from the

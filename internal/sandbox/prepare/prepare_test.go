@@ -2238,6 +2238,43 @@ func TestImageDeferralEligibleEarlyRejections(t *testing.T) {
 	}
 }
 
+func TestImageDeferralEligiblePendingFreshHome(t *testing.T) {
+	running := &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusRunning}
+	opts := options.RunOptions{}
+	homeState := desiredFingerprints(opts, envsecret.EnvSecrets{}).Apply(state.NewHomeState("", ""))
+	cases := []struct {
+		name   string
+		config *msb.SandboxConfig
+		want   bool
+	}{
+		{
+			name: "pending fresh home with mounted home",
+			config: &msb.SandboxConfig{Volumes: map[string]msb.MountConfig{
+				mounts.VMHomeDir: {Named: "agents-sandbox-home-proj-old"},
+			}},
+			want: false,
+		},
+		{
+			name:   "pending fresh home without home mount",
+			config: &msb.SandboxConfig{},
+			want:   true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := imageDeferralEligible(
+				reconfigAssessment{opts: opts, live: liveProjectVM{handle: running, config: tc.config}},
+				image.ImageInfo{},
+				preparedHome{homeVolume: "", homeState: homeState, pendingHomeCreate: true},
+				false,
+			)
+			if got != tc.want {
+				t.Errorf("imageDeferralEligible = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestResolveBackgroundUpgradeDispositionBranches(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	a := opencodeResolved(t)

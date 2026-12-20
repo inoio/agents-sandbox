@@ -159,9 +159,10 @@ does nothing on `--dry-run-vm`. See `specs/runner-image/image-build.md`, `specs/
 volume or materializing an image for it (an absent target may already have been materialized by `plan-image`). It then
 resolves the project's home volume when one exists: recorded state, else the live VM's mounted
 volume, else an existing volume recoverable from it (`volume.Manager.ResolveHomeVolume`). When the home would be
-created fresh it does not create or prefill it yet: it returns a provisional fingerprint-seeded state naming a
-placeholder volume and the current image digest, so assessment and `resolve-image-disposition` still see the current
-image and can decide whether that image is kept or rebuilt. `ensure-image` commits and prefills the fresh volume from
+created fresh it does not create or prefill it yet: it returns an empty volume name with a pending-create flag and a
+provisional fingerprint-seeded state carrying the current image digest, so assessment and `resolve-image-disposition`
+still see the current image and a live VM mounting any home volume still requires a recreate, letting them decide
+whether that image is kept or rebuilt. `ensure-image` commits and prefills the fresh volume from
 the final run image (the built target when the disposition is `now`, or the kept current image for
 `background`/`keep`). Prefilling loads the runner image into msb for a throwaway task sandbox. For an existing or
 recovered home it records the deferred offered-upgrade mark and copies the run image's baked agent version from
