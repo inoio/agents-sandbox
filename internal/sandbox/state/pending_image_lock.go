@@ -52,14 +52,11 @@ func AcquirePendingImagePruneLock(ctx context.Context) (func(), error) {
 	if err := requireAbsoluteStatePath(dir); err != nil {
 		return nil, err
 	}
-	release, acquired, err := hostlock.PollAcquire(ctx, pendingImageLockPoll, func() (func(), bool, error) {
+	release, _, err := hostlock.PollAcquire(ctx, pendingImageLockPoll, func() (func(), bool, error) {
 		return hostlock.TryAcquireExclusive(dir, pendingImagePruneLockName)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("acquire pending image lock: %w", err)
-	}
-	if !acquired {
-		return nil, errors.New("acquire pending image lock: not acquired")
 	}
 	return release, nil
 }

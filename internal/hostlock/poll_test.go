@@ -66,6 +66,22 @@ func TestPollAcquireCancellationAfterContentionReturnsContextError(t *testing.T)
 	}
 }
 
+func TestPollAcquireNonPositiveIntervalDoesNotSpin(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	attempts := 0
+	_, acquired, err := PollAcquire(ctx, 0, func() (func(), bool, error) {
+		attempts++
+		return nil, false, nil
+	})
+	if acquired || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("PollAcquire = (acquired=%v, err=%v), want context.DeadlineExceeded", acquired, err)
+	}
+	if attempts > 100 {
+		t.Errorf("attempts = %d, want a non-positive interval to wait instead of spinning", attempts)
+	}
+}
+
 func TestPollAcquireDoesNotCallTryAfterCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

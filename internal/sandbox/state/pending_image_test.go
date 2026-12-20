@@ -786,6 +786,12 @@ func TestPendingImageLiveAt(t *testing.T) {
 		{name: "zero timestamp is expired", pending: PendingImage{}, age: time.Hour, want: false},
 		{name: "fresh timestamp is live", pending: PendingImage{CreatedAt: now}, age: time.Hour, want: true},
 		{
+			name:    "timestamp exactly at age is expired",
+			pending: PendingImage{CreatedAt: now.Add(-time.Hour)},
+			age:     time.Hour,
+			want:    false,
+		},
+		{
 			name:    "old timestamp is expired",
 			pending: PendingImage{CreatedAt: now.Add(-2 * time.Hour)},
 			age:     time.Hour,

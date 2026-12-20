@@ -696,9 +696,7 @@ func materializeImageDecision(
 	if err != nil {
 		return err
 	}
-	if !home.pendingHomeCreate {
-		recordImageUse(session.key, info, home, assessment, skipVM, ui)
-	}
+	recordImageUse(session.key, info, home, assessment, skipVM, ui)
 	ui.Verbosef("Using image '%s' (digest=%s)", decision.RunInfo.Ref, decision.RunInfo.Digest)
 	return nil
 }
@@ -723,7 +721,7 @@ func finishNoBuildImageDecision(
 		}
 	}
 	if decision.Disposition == imageDispositionNow && !decision.Materialized &&
-		version.accepted != nil && version.accepted.background && !home.pendingHomeCreate {
+		version.accepted != nil && version.accepted.background {
 		recordImageUse(session.key, decision.RunInfo, home, assessment, skipVM, ui)
 	}
 }
@@ -759,7 +757,10 @@ func buildPlannedImage(
 }
 
 // recordImageUse records the agent version of the image this run uses and
-// aligns a fresh home state's digest to it when no live VM owns that home.
+// aligns a fresh home state's digest to it when no live VM owns that home. A
+// deferred fresh home (pendingHomeCreate) is skipped: commitPendingFreshHome
+// writes its volume and agent version once the volume is prefilled from the
+// final run image.
 func recordImageUse(
 	k state.Key,
 	info image.ImageInfo,
@@ -768,6 +769,9 @@ func recordImageUse(
 	skipVM bool,
 	ui termio.Logger,
 ) {
+	if home.pendingHomeCreate {
+		return
+	}
 	persistAgentVersion(k, info.AgentVersion, ui)
 	if !skipVM && home.freshState && assessment.live.handle == nil {
 		alignFreshHomeImage(k, info.Digest, home, ui)
@@ -1170,7 +1174,8 @@ func resolveImageDispositionStage(
 // revalidates eligibility against the final assessed configuration. Only an
 // eligible job is registered; otherwise the accepted upgrade falls back to
 // materializing now rather than being dropped. The current run keeps its image
-// when the job is registered.
+// when the job is registered. The caller guarantees version.accepted is
+// non-nil with background set.
 func resolveBackgroundUpgradeDisposition(
 	ctx context.Context,
 	paths configpaths.ConfigPaths,

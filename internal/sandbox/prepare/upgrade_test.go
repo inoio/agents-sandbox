@@ -137,6 +137,7 @@ func TestResolveBuildVersionNoRebuildSkipsUpgradeCheck(t *testing.T) {
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	withExistingAgentVersion(t)
 
+	ui := termiotest.NewTestMock(t)
 	result, err := resolveBuildVersion(
 		context.Background(),
 		nil,
@@ -144,7 +145,7 @@ func TestResolveBuildVersionNoRebuildSkipsUpgradeCheck(t *testing.T) {
 		k,
 		opencodeResolved(t),
 		false,
-		&termiotest.Mock{},
+		&ui,
 		options.RunOptions{Agent: "opencode2", NoRebuild: true},
 	)
 	got, upgraded, offered := result.version, result.accepted != nil &&

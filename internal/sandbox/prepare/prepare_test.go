@@ -21,6 +21,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
@@ -433,6 +434,49 @@ func TestBuildOptionsCarriesTheProjectBindRoot(t *testing.T) {
 	got := buildOptions(options.RunOptions{}, "1.0.0", false, false, "/checkout")
 	if got.ProjectRoot != "/checkout" {
 		t.Errorf("ProjectRoot = %q, want the bind root", got.ProjectRoot)
+	}
+}
+
+// TestPlanImageStagePassesTheSessionBindRootToBuildCAValidation pins that the
+// plan-image stage forwards the session identity's bind root to the image
+// build, not an empty or unrelated directory: a configured build CA inside that
+// root must hit the containment rejection naming the root.
+func TestPlanImageStagePassesTheSessionBindRootToBuildCAValidation(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	bindRoot := t.TempDir()
+	realBindRoot, err := filepath.EvalSymlinks(bindRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPath := filepath.Join(bindRoot, "corp.pem")
+	if err := os.WriteFile(caPath, []byte("certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == "docker.io/library/debian:trixie-slim" {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			return client.ImageInspectResult{}, errors.New("No such image")
+		},
+	})
+	session := sessionIdentity{
+		key:      testVMKey(),
+		agent:    opencodeResolved(t),
+		identity: git.Identity{BindRoot: bindRoot},
+	}
+	ui := termiotest.NewTestMock(t)
+	_, err = planImageStage(
+		context.Background(), docker.Get(), configpaths.Get(), session,
+		versionDecision{buildVersion: "1.0.0"},
+		options.RunOptions{Agent: "opencode2", BuildCACertificates: []string{caPath}},
+		&ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), "inside the /workspace bind root "+realBindRoot) {
+		t.Fatalf("planImageStage error = %v, want a containment rejection naming bind root %s", err, realBindRoot)
+	}
+	if !strings.Contains(err.Error(), caPath) {
+		t.Errorf("planImageStage error = %v, want it to name configured CA %s", err, caPath)
 	}
 }
 
@@ -2699,27 +2743,72 @@ func TestPlanImageStageMaterializesMissingImageAndBackgroundFallback(t *testing.
 }
 
 func TestRecordImageUsePersistsVersionAndAlignsFreshHome(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	k := testVMKey()
-	if err := seedHomeState(k, state.HomeState{
-		HomeVolume: "home-vol", ImageDigest: "sha256:old", AgentVersion: "1.0.0",
-		AgentSource: state.AgentSourceTool,
-	}); err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name              string
+		skipVM            bool
+		freshState        bool
+		live              bool
+		pendingHomeCreate bool
+		wantAgentVersion  string
+		wantImageDigest   string
+	}{
+		{
+			name:       "fresh vmless run aligns",
+			freshState: true, wantAgentVersion: "2.0.0", wantImageDigest: "sha256:new",
+		},
+		{
+			name:   "skipVM persists version without aligning",
+			skipVM: true, freshState: true, wantAgentVersion: "2.0.0", wantImageDigest: "sha256:old",
+		},
+		{
+			name:       "existing state persists version without aligning",
+			freshState: false, wantAgentVersion: "2.0.0", wantImageDigest: "sha256:old",
+		},
+		{
+			name:       "live handle persists version without aligning",
+			freshState: true, live: true, wantAgentVersion: "2.0.0", wantImageDigest: "sha256:old",
+		},
+		{
+			name:       "pending fresh home skips writes",
+			freshState: true, pendingHomeCreate: true,
+			wantAgentVersion: "1.0.0", wantImageDigest: "sha256:old",
+		},
 	}
-	home := preparedHome{
-		homeState:  state.HomeState{HomeVolume: "home-vol", ImageDigest: "sha256:old"},
-		freshState: true,
-	}
-	assessment := reconfigAssessment{}
-	ui := termiotest.NewTestMock(t)
-	recordImageUse(k, image.ImageInfo{Digest: "sha256:new", AgentVersion: "2.0.0"}, &home, assessment, false, &ui)
-	hs, err := state.ReadState(k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if hs.AgentVersion != "2.0.0" || hs.ImageDigest != "sha256:new" {
-		t.Errorf("HomeState version/digest = (%q, %q), want (2.0.0, sha256:new)", hs.AgentVersion, hs.ImageDigest)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := testVMKey()
+			if err := seedHomeState(k, state.HomeState{
+				HomeVolume: "home-vol", ImageDigest: "sha256:old", AgentVersion: "1.0.0",
+				AgentSource: state.AgentSourceTool,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			home := preparedHome{
+				homeState:         state.HomeState{HomeVolume: "home-vol", ImageDigest: "sha256:old"},
+				freshState:        tc.freshState,
+				pendingHomeCreate: tc.pendingHomeCreate,
+			}
+			assessment := reconfigAssessment{}
+			if tc.live {
+				assessment.live.handle = &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusRunning}
+			}
+			ui := termiotest.NewTestMock(t)
+			recordImageUse(
+				k, image.ImageInfo{Digest: "sha256:new", AgentVersion: "2.0.0"},
+				&home, assessment, tc.skipVM, &ui,
+			)
+			hs, err := state.ReadState(k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hs.AgentVersion != tc.wantAgentVersion || hs.ImageDigest != tc.wantImageDigest {
+				t.Errorf(
+					"HomeState version/digest = (%q, %q), want (%q, %q)",
+					hs.AgentVersion, hs.ImageDigest, tc.wantAgentVersion, tc.wantImageDigest,
+				)
+			}
+		})
 	}
 }
 

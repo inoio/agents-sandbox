@@ -2961,7 +2961,8 @@ func captureBackgroundTasks(
 }
 
 // withBackgroundTaskCapture wires opts' maintenance registrar to capture the
-// background tasks registered during a run and returns the captured slice.
+// background tasks registered during a run. It returns a pointer to the slice
+// that the registrar populates as tasks are registered.
 func withBackgroundTaskCapture(opts *options.RunOptions) *[]registeredBackgroundTask {
 	var tasks *[]registeredBackgroundTask
 	opts.RegisterMaintenance = captureBackgroundTasks(&tasks)

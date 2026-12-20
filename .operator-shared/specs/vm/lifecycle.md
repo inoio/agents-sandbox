@@ -159,17 +159,17 @@ does nothing on `--dry-run-vm`. See `specs/runner-image/image-build.md`, `specs/
 volume or materializing an image for it (an absent target may already have been materialized by `plan-image`). It then
 resolves the project's home volume when one exists: recorded state, else the live VM's mounted
 volume, else an existing volume recoverable from it (`volume.Manager.ResolveHomeVolume`). When the home would be
-created fresh it does not create or prefill it yet: it returns an empty volume name with a pending-create flag and a
-provisional fingerprint-seeded state carrying the current image digest, so assessment and `resolve-image-disposition`
-still see the current image and a live VM mounting any home volume still requires a recreate, letting them decide
-whether that image is kept or rebuilt. `ensure-image` commits and prefills the fresh volume from
+created fresh, `ensure-home` defers it: it returns an empty volume name, a pending-create flag, and a provisional
+fingerprint-seeded `HomeState` carrying the current image digest. Assessment and `resolve-image-disposition` still
+see the current image, while a live VM mounting any home volume still requires a recreate, so they decide whether
+that image is kept or rebuilt. `ensure-image` commits and prefills the fresh volume from
 the final run image (the built target when the disposition is `now`, or the kept current image for
 `background`/`keep`). Prefilling loads the runner image into msb for a throwaway task sandbox. For an existing or
 recovered home it records the deferred offered-upgrade mark and copies the run image's baked agent version from
 `ImageInfo` into the `agent_version` cache as the writer of record (`persistOfferedVersion`, `persistAgentVersion`),
 independent of whether the profile can report its version in the VM; a deferred fresh home gets those writes from
-`commitPendingFreshHome` in `ensure-image`. Guarantees a `HomeState` that names the volume the VM will mount once
-`ensure-image` commits a deferred fresh home. Under `--dry-run-vm` a project without a home creates no volume and writes
+`commitPendingFreshHome` in `ensure-image`. By the time `ensure-image` commits a deferred fresh home, `HomeState`
+names the volume the VM will mount. Under `--dry-run-vm` a project without a home creates no volume and writes
 no state: it carries the would-be name and an in-memory, fingerprint-seeded state, so the first run with a VM creates
 and prefills the volume (#429). A concurrent first run that loses the state commit adopts the winner's volume and
 removes its own (#431). See `specs/volumes/home-volume-recovery.md`, `specs/state/state-model.md`,

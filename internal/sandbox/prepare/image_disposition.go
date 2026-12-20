@@ -286,6 +286,9 @@ func registerBackgroundBuild(
 // under-lock recheck.
 var tryAcquirePendingImageJobLock = state.TryAcquirePendingImageJobLock
 
+// pendingImageMatches reads the key's pending-image marker and reports whether
+// matches accepts it. A missing marker reports false silently; an unreadable
+// marker warns and reports false.
 func pendingImageMatches(k state.Key, matches func(state.PendingImage) bool, ui termio.Logger) bool {
 	pending, err := state.ReadPendingImage(k)
 	if err != nil {
@@ -298,6 +301,11 @@ func pendingImageMatches(k state.Key, matches func(state.PendingImage) bool, ui 
 	return matches(pending)
 }
 
+// clearPendingImageWhenJobIdle clears the key's pending-image marker when
+// matches accepts it and the per-key background-job lock is free, re-reading
+// the marker under the lock so a live job's progress update or a replacement
+// marker is not raced. It returns silently while another job holds the lock
+// and warns on read, lock-check, or clear failures.
 func clearPendingImageWhenJobIdle(
 	k state.Key,
 	matches func(state.PendingImage) bool,
@@ -345,8 +353,8 @@ func reconcileSupersededPendingImage(
 }
 
 // pendingImageSuperseded reports whether pending is a superseded marker that
-// should be cleared. A missing, matching-source, or preserved building-upgrade
-// marker reports false.
+// should be cleared. A matching-source or preserved building-upgrade marker
+// reports false.
 func pendingImageSuperseded(pending state.PendingImage, desiredSource string) bool {
 	if pending.SourceSignature == "" || pending.SourceSignature == desiredSource {
 		return false

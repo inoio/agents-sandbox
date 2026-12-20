@@ -1363,7 +1363,7 @@ func TestClearAdoptedPendingImageRecheckPreservesReplacedMarker(t *testing.T) {
 	release()
 }
 
-func TestReleaseAbortedBackgroundUpgradeBranches(t *testing.T) {
+func TestReleaseOfferedVersionBranches(t *testing.T) {
 	key := state.Key{Slug: "widget-abc", Agent: "opencode2"}
 
 	t.Run("missing marker still releases offered claim", func(t *testing.T) {

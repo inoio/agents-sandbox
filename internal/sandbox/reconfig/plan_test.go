@@ -590,15 +590,21 @@ func TestPlanReconfigPendingHomeVolumeRecreatesOnlyWhenHomeMounted(t *testing.T)
 	if !plan.Recreate {
 		t.Fatal("expected Recreate for a pending fresh home when the live VM has a home mount")
 	}
-	found := false
-	for _, c := range plan.Changes {
-		if c.Label == "home volume" {
-			found = true
+	var homeChange *Change
+	for i := range plan.Changes {
+		if plan.Changes[i].Label == changeLabelHomeVolume {
+			homeChange = &plan.Changes[i]
 			break
 		}
 	}
-	if !found {
-		t.Errorf("expected a 'home volume' change label, got %+v", plan.Changes)
+	if homeChange == nil {
+		t.Fatalf("expected a %q change, got %+v", changeLabelHomeVolume, plan.Changes)
+	}
+	if homeChange.Old != "agents-sandbox-home-proj-old" || homeChange.New != "" {
+		t.Errorf(
+			"home volume change = %+v, want Old %q and empty New",
+			*homeChange, "agents-sandbox-home-proj-old",
+		)
 	}
 
 	unmounted := &msb.SandboxConfig{Image: naming.RunnerImageRef(planSlug, "opencode")}

@@ -2,7 +2,6 @@ package state
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -49,15 +48,12 @@ func AcquireImageBuildLock(ctx context.Context, k Key) (func(), error) {
 	if err := holdLockPath(path); err != nil {
 		return nil, err
 	}
-	release, acquired, err := hostlock.PollAcquire(ctx, imageBuildLockPoll, func() (func(), bool, error) {
+	release, _, err := hostlock.PollAcquire(ctx, imageBuildLockPoll, func() (func(), bool, error) {
 		return lockImageBuild(k, false)
 	})
-	if err != nil || !acquired {
+	if err != nil {
 		releaseLockPath(path)
-		if err != nil {
-			return nil, err
-		}
-		return nil, fmt.Errorf("acquire image build lock: not acquired")
+		return nil, err
 	}
 	return func() {
 		release()
