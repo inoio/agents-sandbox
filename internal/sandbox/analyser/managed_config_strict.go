@@ -60,10 +60,7 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	changes := withoutLayerOwned(f, layers.project, result.Changes)
 	changes = withoutOtherMembers(f, managedName, others, changes)
 	missing := missingMembers(f.BaselineMembers, files)
-	if len(missing) > 0 && !layers.snippets {
-		f.warnf("Did not update the managed config: the session deleted %s, which the launcher provisions and "+
-			"which may set settings the whole config written here would set again. Restore it, then start a new "+
-			"learning session.", strings.Join(missing, ", "))
+	if f.refusesMissingMembers(missing, layers) {
 		return nil, nil
 	}
 	changes = withoutMissingMemberSettings(f, missing, changes)
@@ -89,22 +86,20 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	if !ok {
 		return nil, nil
 	}
-	changes, content, replaces := write.changes, write.content, write.replaces
-	written, credentials, references := write.written, write.credentials, write.references
-	requires, ok := f.requiredSecrets(credentials)
+	requires, ok := f.requiredSecrets(write.credentials)
 	if !ok {
 		return nil, nil
 	}
-	requires = sortedUnique(append(requires, referencedNames(written)...))
-	finding := newManagedConfigFinding(policy.ManagedFile(), content, requires)
-	finding.Writes[0].ManagedConfig().Replaces = replaces
+	requires = sortedUnique(append(requires, referencedNames(write.written)...))
+	finding := newManagedConfigFinding(policy.ManagedFile(), write.content, requires)
+	finding.Writes[0].ManagedConfig().Replaces = write.replaces
 	finding.Writes[0].ManagedConfig().Layers = layersDigest(layers)
-	finding.Writes[0].ManagedConfig().References = references
+	finding.Writes[0].ManagedConfig().References = write.references
 	// Every strict write-back of the agent shares the summary, so the decline
 	// memory is keyed by the content it writes, which holds only placeholders.
-	contentDigest := sha256.Sum256([]byte(content))
+	contentDigest := sha256.Sum256([]byte(write.content))
 	finding.Evidence.Digest = hex.EncodeToString(contentDigest[:])
-	if consents := result.ConsentsFor(changes); len(consents) > 0 {
+	if consents := result.ConsentsFor(write.changes); len(consents) > 0 {
 		finding.Evidence.Summary += "; it adds " + describeConsents(consents)
 		finding.AlwaysAsk = true
 	}
@@ -317,6 +312,19 @@ func missingMembers(provisioned []string, files []transfer.UnitFile) []string {
 	return slices.DeleteFunc(slices.Clone(provisioned), func(member string) bool {
 		return slices.ContainsFunc(files, func(file transfer.UnitFile) bool { return file.Path == member })
 	})
+}
+
+// refusesMissingMembers reports, after saying why, that the write-back must not
+// write whole: without a snippet the config written here replaces the drop-in
+// and would set again what a deleted provisioned member holds.
+func (f ManagedConfigFacts) refusesMissingMembers(missing []string, layers *snippetLayers) bool {
+	if len(missing) == 0 || layers.snippets {
+		return false
+	}
+	f.warnf("Did not update the managed config: the session deleted %s, which the launcher provisions and "+
+		"which may set settings the whole config written here would set again. Restore it, then start a new "+
+		"learning session.", strings.Join(missing, ", "))
+	return true
 }
 
 // withoutMissingMemberSettings drops, after reporting it, each change at a
