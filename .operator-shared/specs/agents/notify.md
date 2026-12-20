@@ -88,7 +88,7 @@ The tracker sets `Notification.DoneReasons` to the present reasons and always em
 
 A fresh stream has no replay, so in-flight subtree state from before a gap is unreliable. Each (re)connect therefore calls `tracker.ResetTransient()` before seeding: it clears the state of every child session and every running shell. Top-level session states persist across a reconnect. The bounded cost is a single plain done if a child was already live at reconnect — **never** a permanently silent done; `/api/session`'s `outcome` cannot substitute for a live signal (it is the *last* execution's outcome, and a running session reports `succeeded`).
 
-The list's JSON shape lives in the agent (`SessionListSpec.parse`), like the event decoder: opencode2's `/api/session` wraps sessions under `data`, and the parser keeps every session (child links come from `parentID`). Both the stream and the seed request are typed `guest.HTTPRequest`s run by the bundled `agents-sandbox-guest` helper, so neither `curl` nor `jq` is required in a custom base.
+The list's JSON shape lives in the agent (`SessionListSpec.parse`), like the event decoder: opencode2's `/api/session` wraps sessions under `data`, and the parser keeps every session (child links come from `parentID`). Both the stream and the seed request are typed `guest.HTTPRequest`s run by the bundled `agents-sandbox-guest` helper, so neither `curl` nor `jq` is required in a custom base on current images; a retained pre-upgrade image without the helper falls back to its `curl`.
 
 ## Profile event lists
 

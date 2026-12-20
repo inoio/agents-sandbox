@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
@@ -24,13 +25,32 @@ var (
 	ErrFailed     = errors.New("guest helper failed")
 )
 
+const (
+	// legacyCurlBinary is the pre-upgrade image's HTTP client. Every runner
+	// image built before the guest helper existed verified curl in its final
+	// stage, so a retained VM whose helper is absent can still run requests
+	// through curl.
+	legacyCurlBinary        = "curl"
+	helperNotFoundExitCode  = 127
+	curlExitCouldNotResolve = 6
+	curlExitCouldNotConnect = 7
+	curlExitHTTPError       = 22
+	curlExitTimeout         = 28
+)
+
 // Do runs an HTTP request through the guest helper and returns its response
 // body. Error text carries only the helper's sanitized stderr, never the URL,
 // request headers, or request body.
 func Do(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) ([]byte, error) {
 	result, err := sb.Exec(ctx, guest.HelperPath, HTTPArgs(req), msb.ExecRequest{StdinBytes: req.Body})
 	if err != nil {
+		if guestHelperMissing(ctx, sb) {
+			return curlDo(ctx, sb, req)
+		}
 		return nil, err
+	}
+	if result.ExitCode() == helperNotFoundExitCode && guestHelperMissing(ctx, sb) {
+		return curlDo(ctx, sb, req)
 	}
 	if exitCode := result.ExitCode(); exitCode != guest.ExitOK {
 		return nil, helperExitError(exitCode, result.Stderr())
@@ -41,7 +61,76 @@ func Do(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) ([]byte, err
 // OpenStream starts an SSE GET through the guest helper and returns the live
 // stream handle.
 func OpenStream(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) (msb.StreamHandle, error) {
-	return sb.ExecStream(ctx, guest.HelperPath, buildSSEArgs(req), msb.ExecRequest{})
+	handle, err := sb.ExecStream(ctx, guest.HelperPath, buildSSEArgs(req), msb.ExecRequest{})
+	if err != nil {
+		if guestHelperMissing(ctx, sb) {
+			return sb.ExecStream(ctx, legacyCurlBinary, curlSSEArgs(req), msb.ExecRequest{})
+		}
+		return nil, err
+	}
+	return &fallbackStreamHandle{sandbox: sb, request: req, helper: handle, stream: nil}, nil
+}
+
+// guestHelperMissing reports whether the sandbox's image predates the guest
+// helper. The helper binary's absence is checked through the sandbox filesystem
+// only after the helper itself fails to start, so current images pay no extra
+// round trip and an availability-check failure never masks the original error.
+func guestHelperMissing(ctx context.Context, sb msb.Sandbox) bool {
+	exists, err := sb.FS().Exists(ctx, guest.HelperPath)
+	return err == nil && !exists
+}
+
+// fallbackStreamHandle reads from the guest helper stream and, when the helper
+// cannot start because the VM keeps a pre-upgrade image, reopens the same SSE
+// request through curl. The swap happens on the first Recv because some runtimes
+// report a missing command asynchronously as an ExecEventFailed event.
+type fallbackStreamHandle struct {
+	sandbox msb.Sandbox
+	request guest.HTTPRequest
+	helper  msb.StreamHandle
+	stream  msb.StreamHandle
+}
+
+func (h *fallbackStreamHandle) Recv(ctx context.Context) (msb.StreamEvent, error) {
+	if h.stream != nil {
+		return h.stream.Recv(ctx)
+	}
+	if h.helper == nil {
+		return msb.StreamEvent{}, errors.New("stream closed")
+	}
+	event, err := h.helper.Recv(ctx)
+	if err != nil || event.Kind != msb.StreamEventFailed || !guestHelperMissing(ctx, h.sandbox) {
+		return event, err
+	}
+	_ = h.helper.Close()
+	h.helper = nil
+	stream, openErr := h.sandbox.ExecStream(ctx, legacyCurlBinary, curlSSEArgs(h.request), msb.ExecRequest{})
+	if openErr != nil {
+		return msb.StreamEvent{}, openErr
+	}
+	h.stream = stream
+	return h.stream.Recv(ctx)
+}
+
+func (h *fallbackStreamHandle) Close() error {
+	if h.stream != nil {
+		return h.stream.Close()
+	}
+	if h.helper != nil {
+		return h.helper.Close()
+	}
+	return nil
+}
+
+func curlDo(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) ([]byte, error) {
+	result, err := sb.Exec(ctx, legacyCurlBinary, curlHTTPArgs(req), msb.ExecRequest{StdinBytes: req.Body})
+	if err != nil {
+		return nil, err
+	}
+	if exitCode := result.ExitCode(); exitCode != 0 {
+		return nil, curlExitError(exitCode)
+	}
+	return result.StdoutBytes(), nil
 }
 
 // HTTPArgs returns the direct helper argv for req, starting with the http verb
@@ -76,18 +165,61 @@ func buildSSEArgs(req guest.HTTPRequest) []string {
 	return append(args, req.URL)
 }
 
-func appendHeaderArgs(args []string, header http.Header) []string {
-	names := make([]string, 0, len(header))
-	for name := range header {
-		names = append(names, name)
+// curlHTTPArgs mirrors the helper's http verb with direct curl argv. --raw pairs
+// with --include so a chunked response keeps its framing matching its headers
+// for the host's single HTTP decode, as the pre-helper opener required.
+func curlHTTPArgs(req guest.HTTPRequest) []string {
+	args := []string{"--silent", "--noproxy", "*"}
+	if req.Method != "" {
+		args = append(args, "--request", req.Method)
 	}
-	sort.Strings(names)
-	for _, name := range names {
+	args = appendHeaderArgs(args, req.Header)
+	if req.Timeout > 0 {
+		args = append(args, "--max-time", formatCurlTimeout(req.Timeout.Seconds()))
+	}
+	if req.FailOnStatus {
+		args = append(args, "--fail")
+	}
+	if req.Include {
+		args = append(args, "--include", "--raw")
+	}
+	if req.Body != nil {
+		args = append(args, "--data-binary", "@-")
+	}
+	return append(args, "--", req.URL)
+}
+
+// curlSSEArgs mirrors the helper's sse verb: GET only, buffered output
+// disabled, non-2xx responses rejected without streaming their body.
+func curlSSEArgs(req guest.HTTPRequest) []string {
+	args := []string{"--silent", "--noproxy", "*", "--no-buffer", "--fail"}
+	args = appendHeaderArgs(args, req.Header)
+	if req.Timeout > 0 {
+		args = append(args, "--max-time", formatCurlTimeout(req.Timeout.Seconds()))
+	}
+	return append(args, "--", req.URL)
+}
+
+func formatCurlTimeout(seconds float64) string {
+	return strconv.FormatFloat(seconds, 'f', -1, 64)
+}
+
+func appendHeaderArgs(args []string, header http.Header) []string {
+	for _, name := range sortedHeaderNames(header) {
 		for _, value := range header[name] {
 			args = append(args, "--header", name+": "+value)
 		}
 	}
 	return args
+}
+
+func sortedHeaderNames(header http.Header) []string {
+	names := make([]string, 0, len(header))
+	for name := range header {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func helperExitError(exitCode int, stderr string) error {
@@ -99,6 +231,10 @@ func helperExitError(exitCode int, stderr string) error {
 	return fmt.Errorf("%w (exit code %d): %s", sentinel, exitCode, reason)
 }
 
+func curlExitError(exitCode int) error {
+	return fmt.Errorf("%w (curl exit code %d)", sentinelForCurlExitCode(exitCode), exitCode)
+}
+
 func sentinelForExitCode(exitCode int) error {
 	switch exitCode {
 	case guest.ExitConnect:
@@ -106,6 +242,19 @@ func sentinelForExitCode(exitCode int) error {
 	case guest.ExitTimeout:
 		return ErrTimeout
 	case guest.ExitHTTPStatus:
+		return ErrHTTPStatus
+	default:
+		return ErrFailed
+	}
+}
+
+func sentinelForCurlExitCode(exitCode int) error {
+	switch exitCode {
+	case curlExitCouldNotResolve, curlExitCouldNotConnect:
+		return ErrConnect
+	case curlExitTimeout:
+		return ErrTimeout
+	case curlExitHTTPError:
 		return ErrHTTPStatus
 	default:
 		return ErrFailed

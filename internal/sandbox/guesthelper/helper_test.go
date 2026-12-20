@@ -30,8 +30,10 @@ type recordingSandbox struct {
 	streamCalls  []recordedExec
 	execResult   msb.ShellResult
 	execErr      error
+	execFn       func(command string, args []string, req msb.ExecRequest) (msb.ShellResult, error)
 	streamHandle msb.StreamHandle
 	streamErr    error
+	streamFn     func(command string, args []string, req msb.ExecRequest) (msb.StreamHandle, error)
 }
 
 func newRecordingSandbox() *recordingSandbox {
@@ -49,6 +51,9 @@ func (s *recordingSandbox) Exec(
 		args:    append([]string(nil), args...),
 		req:     req,
 	})
+	if s.execFn != nil {
+		return s.execFn(command, args, req)
+	}
 	if s.execErr != nil {
 		return nil, s.execErr
 	}
@@ -69,6 +74,9 @@ func (s *recordingSandbox) ExecStream(
 		args:    append([]string(nil), args...),
 		req:     req,
 	})
+	if s.streamFn != nil {
+		return s.streamFn(command, args, req)
+	}
 	if s.streamErr != nil {
 		return nil, s.streamErr
 	}
@@ -237,8 +245,11 @@ func TestOpenStreamBuildsSSEArgv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenStream() error = %v", err)
 	}
-	if got != handle {
-		t.Fatalf("OpenStream() handle = %v, want %v", got, handle)
+	if got == nil {
+		t.Fatal("OpenStream() handle = nil")
+	}
+	if _, recvErr := got.Recv(context.Background()); !errors.Is(recvErr, io.EOF) {
+		t.Fatalf("OpenStream() Recv error = %v, want io.EOF from the helper handle", recvErr)
 	}
 	if len(sandbox.streamCalls) != 1 {
 		t.Fatalf("ExecStream calls = %d, want 1", len(sandbox.streamCalls))
@@ -312,11 +323,294 @@ func TestDoIsDeterministicForHeaderMaps(t *testing.T) {
 func TestDoReturnsExecError(t *testing.T) {
 	execErr := errors.New("exec failed")
 	sandbox := newRecordingSandbox()
+	sandbox.FSValue_ = msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")})
 	sandbox.execErr = execErr
 
 	_, err := guesthelper.Do(context.Background(), sandbox, guest.HTTPRequest{URL: "http://127.0.0.1:1/"})
 	if !errors.Is(err, execErr) {
 		t.Fatalf("Do() error = %v, want %v", err, execErr)
+	}
+	if len(sandbox.execCalls) != 1 {
+		t.Fatalf("Exec calls = %d, want only the helper attempt", len(sandbox.execCalls))
+	}
+}
+
+func TestDoFallsBackToCurlWhenHelperMissing(t *testing.T) {
+	helperErr := errors.New("exec failed: spawn helper: no such file or directory")
+	body := []byte(`{"title":"hello"}`)
+	target := "http://127.0.0.1:4096/session"
+	request := guest.HTTPRequest{
+		Method: http.MethodPost,
+		URL:    target,
+		Header: http.Header{
+			"Content-Type":  {"application/json"},
+			"Authorization": {"Basic dXNlcjpwYXNz"},
+		},
+		Body:         body,
+		Timeout:      30 * time.Second,
+		FailOnStatus: true,
+		Include:      true,
+	}
+	wantCurlArgs := []string{
+		"--silent", "--noproxy", "*",
+		"--request", "POST",
+		"--header", "Authorization: Basic dXNlcjpwYXNz",
+		"--header", "Content-Type: application/json",
+		"--max-time", "30",
+		"--fail",
+		"--include", "--raw",
+		"--data-binary", "@-",
+		"--", target,
+	}
+	for _, tc := range []struct {
+		name  string
+		reply func(string) (msb.ShellResult, error)
+	}{
+		{
+			name: "helper exec fails",
+			reply: func(command string) (msb.ShellResult, error) {
+				if command == guest.HelperPath {
+					return nil, helperErr
+				}
+				return msbtest.NewTestResult(true, 0, "response body", "", nil), nil
+			},
+		},
+		{
+			name: "helper exits not found",
+			reply: func(command string) (msb.ShellResult, error) {
+				if command == guest.HelperPath {
+					return msbtest.NewTestResult(false, 127, "", "not found", nil), nil
+				}
+				return msbtest.NewTestResult(true, 0, "response body", "", nil), nil
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var shellCalls []string
+			sandbox := newRecordingSandbox()
+			sandbox.FSValue_ = msbtest.NewTestFS(nil)
+			sandbox.ShellCalls = &shellCalls
+			sandbox.execFn = func(command string, _ []string, _ msb.ExecRequest) (msb.ShellResult, error) {
+				return tc.reply(command)
+			}
+
+			got, err := guesthelper.Do(context.Background(), sandbox, request)
+			if err != nil {
+				t.Fatalf("Do() error = %v", err)
+			}
+			if string(got) != "response body" {
+				t.Fatalf("Do() = %q, want %q", got, "response body")
+			}
+			if len(sandbox.execCalls) != 2 {
+				t.Fatalf("Exec calls = %d, want helper then curl", len(sandbox.execCalls))
+			}
+			first, second := sandbox.execCalls[0], sandbox.execCalls[1]
+			if first.command != guest.HelperPath {
+				t.Fatalf("first Exec command = %q, want %q", first.command, guest.HelperPath)
+			}
+			if second.command != "curl" {
+				t.Fatalf("second Exec command = %q, want curl", second.command)
+			}
+			if !equalStrings(second.args, wantCurlArgs) {
+				t.Fatalf("curl args = %#v, want %#v", second.args, wantCurlArgs)
+			}
+			if !bytes.Equal(second.req.StdinBytes, body) || second.req.StdinPipe {
+				t.Fatalf(
+					"curl stdin = %q pipe=%v, want body on StdinBytes",
+					second.req.StdinBytes,
+					second.req.StdinPipe,
+				)
+			}
+			if len(shellCalls) != 0 {
+				t.Fatalf("Shell calls = %#v, want none", shellCalls)
+			}
+		})
+	}
+}
+
+func TestDoCurlFallbackMapsExitCodesToSentinels(t *testing.T) {
+	cases := []struct {
+		name     string
+		exitCode int
+		want     error
+	}{
+		{name: "could not resolve", exitCode: 6, want: guesthelper.ErrConnect},
+		{name: "could not connect", exitCode: 7, want: guesthelper.ErrConnect},
+		{name: "timed out", exitCode: 28, want: guesthelper.ErrTimeout},
+		{name: "http status", exitCode: 22, want: guesthelper.ErrHTTPStatus},
+		{name: "other failure", exitCode: 1, want: guesthelper.ErrFailed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			const (
+				secretURL   = "http://127.0.0.1:4096/callback?code=SECRET-CODE"
+				secretToken = "SECRET-HEADER"
+			)
+			sandbox := newRecordingSandbox()
+			sandbox.FSValue_ = msbtest.NewTestFS(nil)
+			sandbox.execFn = func(command string, _ []string, _ msb.ExecRequest) (msb.ShellResult, error) {
+				if command == guest.HelperPath {
+					return nil, errors.New("helper missing")
+				}
+				return msbtest.NewTestResult(
+					false,
+					tc.exitCode,
+					"",
+					"curl failed for "+secretURL,
+					nil,
+				), nil
+			}
+
+			_, err := guesthelper.Do(context.Background(), sandbox, guest.HTTPRequest{
+				Method: http.MethodGet,
+				URL:    secretURL,
+				Header: http.Header{"Authorization": {"Bearer " + secretToken}},
+			})
+			if err == nil || !errors.Is(err, tc.want) {
+				t.Fatalf("Do() error = %v, want errors.Is %v", err, tc.want)
+			}
+			for _, leaked := range []string{secretURL, "SECRET-CODE", secretToken, "Authorization"} {
+				if strings.Contains(err.Error(), leaked) {
+					t.Fatalf("Do() error = %q, must not contain %q", err, leaked)
+				}
+			}
+		})
+	}
+}
+
+type existsErrorFS struct {
+	*msbtest.TestFS
+
+	err error
+}
+
+func (f existsErrorFS) Exists(context.Context, string) (bool, error) {
+	return false, f.err
+}
+
+func TestDoDoesNotFallBackWhenAvailabilityCheckFails(t *testing.T) {
+	execErr := errors.New("exec failed")
+	sandbox := newRecordingSandbox()
+	sandbox.FSValue_ = existsErrorFS{TestFS: msbtest.NewTestFS(nil), err: errors.New("fs probe failed")}
+	sandbox.execErr = execErr
+
+	_, err := guesthelper.Do(context.Background(), sandbox, guest.HTTPRequest{URL: "http://127.0.0.1:1/"})
+	if !errors.Is(err, execErr) {
+		t.Fatalf("Do() error = %v, want %v", err, execErr)
+	}
+	if len(sandbox.execCalls) != 1 {
+		t.Fatalf("Exec calls = %d, want only the helper attempt", len(sandbox.execCalls))
+	}
+}
+
+func TestOpenStreamFallsBackToCurlWhenHelperMissing(t *testing.T) {
+	target := "http://127.0.0.1:4096/event"
+	request := guest.HTTPRequest{
+		Method:  http.MethodGet,
+		URL:     target,
+		Header:  http.Header{"Authorization": {"Bearer token"}},
+		Timeout: 5 * time.Second,
+	}
+	wantCurlArgs := []string{
+		"--silent", "--noproxy", "*", "--no-buffer", "--fail",
+		"--header", "Authorization: Bearer token",
+		"--max-time", "5",
+		"--", target,
+	}
+	events := []msb.StreamEvent{
+		{Kind: msb.StreamEventStdout, Data: []byte("data: {}\n\n")},
+		{Kind: msb.StreamEventExited, ExitCode: 0},
+	}
+	t.Run("helper stream reports failed spawn", func(t *testing.T) {
+		sandbox := newRecordingSandbox()
+		sandbox.FSValue_ = msbtest.NewTestFS(nil)
+		sandbox.streamFn = func(command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+			if command == guest.HelperPath {
+				return msbtest.NewScriptedStreamHandle(
+					msb.StreamEvent{Kind: msb.StreamEventFailed, Failure: "spawn helper: no such file"},
+				), nil
+			}
+			return msbtest.NewScriptedStreamHandle(events...), nil
+		}
+
+		stream, err := guesthelper.OpenStream(context.Background(), sandbox, request)
+		if err != nil {
+			t.Fatalf("OpenStream() error = %v", err)
+		}
+		defer stream.Close()
+		for index, want := range events {
+			event, err := stream.Recv(context.Background())
+			if err != nil {
+				t.Fatalf("Recv %d error = %v", index, err)
+			}
+			if event.Kind != want.Kind || !bytes.Equal(event.Data, want.Data) || event.ExitCode != want.ExitCode {
+				t.Fatalf("Recv %d = %+v, want %+v", index, event, want)
+			}
+		}
+		if len(sandbox.streamCalls) != 2 {
+			t.Fatalf("ExecStream calls = %d, want helper then curl", len(sandbox.streamCalls))
+		}
+		if sandbox.streamCalls[0].command != guest.HelperPath || sandbox.streamCalls[1].command != "curl" {
+			t.Fatalf("ExecStream commands = %q, %q; want helper then curl",
+				sandbox.streamCalls[0].command, sandbox.streamCalls[1].command)
+		}
+		if !equalStrings(sandbox.streamCalls[1].args, wantCurlArgs) {
+			t.Fatalf("curl SSE args = %#v, want %#v", sandbox.streamCalls[1].args, wantCurlArgs)
+		}
+	})
+
+	t.Run("helper stream start fails", func(t *testing.T) {
+		sandbox := newRecordingSandbox()
+		sandbox.FSValue_ = msbtest.NewTestFS(nil)
+		sandbox.streamFn = func(command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+			if command == guest.HelperPath {
+				return nil, errors.New("spawn helper: no such file")
+			}
+			return msbtest.NewScriptedStreamHandle(events...), nil
+		}
+
+		stream, err := guesthelper.OpenStream(context.Background(), sandbox, request)
+		if err != nil {
+			t.Fatalf("OpenStream() error = %v", err)
+		}
+		defer stream.Close()
+		event, err := stream.Recv(context.Background())
+		if err != nil || event.Kind != msb.StreamEventStdout || string(event.Data) != "data: {}\n\n" {
+			t.Fatalf("Recv() = (%+v, %v), want the curl stdout event", event, err)
+		}
+		if len(sandbox.streamCalls) != 2 || sandbox.streamCalls[1].command != "curl" {
+			t.Fatalf("ExecStream calls = %+v, want helper failure then curl", sandbox.streamCalls)
+		}
+	})
+}
+
+func TestOpenStreamDoesNotFallBackWhenHelperPresent(t *testing.T) {
+	sandbox := newRecordingSandbox()
+	sandbox.FSValue_ = msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")})
+	sandbox.streamFn = func(command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+		if command != guest.HelperPath {
+			t.Fatalf("unexpected fallback command %q", command)
+		}
+		return msbtest.NewScriptedStreamHandle(
+			msb.StreamEvent{Kind: msb.StreamEventFailed, Failure: "permission denied"},
+		), nil
+	}
+	request := guest.HTTPRequest{URL: "http://127.0.0.1:4096/event"}
+
+	stream, err := guesthelper.OpenStream(context.Background(), sandbox, request)
+	if err != nil {
+		t.Fatalf("OpenStream() error = %v", err)
+	}
+	defer stream.Close()
+	event, err := stream.Recv(context.Background())
+	if err != nil {
+		t.Fatalf("Recv() error = %v", err)
+	}
+	if event.Kind != msb.StreamEventFailed || event.Failure != "permission denied" {
+		t.Fatalf("Recv() = %+v, want the helper's failure event", event)
+	}
+	if len(sandbox.streamCalls) != 1 {
+		t.Fatalf("ExecStream calls = %d, want only the helper", len(sandbox.streamCalls))
 	}
 }
 

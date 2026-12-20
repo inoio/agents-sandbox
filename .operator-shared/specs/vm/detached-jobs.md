@@ -95,9 +95,11 @@ read_if: 'Working on the VM''s dockerd/agent-serve startup, readiness, or restar
   a log path. The health request has no fail-on-status flag, so `DaemonHealthParse` still receives the response body on
   an HTTP error status; the readiness loop, timeout, and verbose diagnostics are unchanged. Serve-only binds
   `0.0.0.0` (loopback `127.0.0.1` otherwise) so the host's published-port forwarder reaches the guest.
-- **Guest tools.** The daemon agents declare no in-VM runtime tools: health, directory-load, worktree, and notify
-  requests run through the bundled `agents-sandbox-guest` helper, and `nohup`/`pkill` are no longer daemon runtime
-  prerequisites, since the job owns start/stop.
+- **Guest tools.** The daemon agents declare no in-VM runtime tools on current images: health, directory-load, worktree,
+  and notify requests run through the bundled `agents-sandbox-guest` helper, and `nohup`/`pkill` are no longer daemon
+  runtime prerequisites, since the job owns start/stop. On a retained pre-upgrade VM (including `--no-rebuild` images)
+  whose image predates the helper, `guesthelper` falls back to the legacy direct-argv `curl` path (curl was verified in
+  every pre-helper runner image), so the health pre-check keeps a healthy daemon running instead of killing it.
 - `restartDaemons` (config change) forces a restart via `detached.EnsureDaemon(…, force=true)` even when the current daemon is
   healthy, because a config change must be picked up by a fresh process. `SetUpSandbox` reaches it only for a VM that was
   already running when the reconfiguration decision was read; a VM this run booted takes the boot path instead

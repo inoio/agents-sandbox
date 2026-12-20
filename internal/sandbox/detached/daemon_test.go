@@ -610,9 +610,87 @@ func TestDaemonHealthFunc(t *testing.T) {
 	}
 
 	execErr := errors.New("exec failed")
-	stdout, code, err = daemonHealthFunc(context.Background(), &msbtest.MockSandbox{ExecErr: execErr}, req)
+	stdout, code, err = daemonHealthFunc(
+		context.Background(),
+		&msbtest.MockSandbox{
+			FSValue_: msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")}),
+			ExecErr:  execErr,
+		},
+		req,
+	)
 	if !errors.Is(err, execErr) || stdout != "" || code != -1 {
 		t.Errorf("daemonHealthFunc on a failed exec = (%q, %d, %v), want (\"\", -1, %v)", stdout, code, err, execErr)
+	}
+}
+
+// legacyHealthSandbox models a retained pre-upgrade VM: its image has no guest
+// helper binary, while its curl (verified by every pre-helper runner image)
+// probes the healthy daemon.
+type legacyHealthSandbox struct {
+	*msbtest.MockSandbox
+
+	execCalls *[]string
+}
+
+func (s *legacyHealthSandbox) Exec(
+	ctx context.Context, command string, args []string, req msb.ExecRequest,
+) (msb.ShellResult, error) {
+	*s.execCalls = append(*s.execCalls, command+" "+strings.Join(args, " "))
+	if command == guest.HelperPath {
+		return nil, errors.New(
+			`exec failed: spawn "/opt/agents-sandbox/bin/agents-sandbox-guest": no such file or directory`,
+		)
+	}
+	if command == "curl" {
+		return msbtest.NewTestResult(true, guest.ExitOK, `{"version":"2.0.0"}`, "", nil), nil
+	}
+	return s.MockSandbox.Exec(ctx, command, args, req)
+}
+
+// TestEnsureDaemonKeepsHealthyDaemonOnLegacyImageWithoutHelper pins the
+// retained-VM compatibility path: a pre-upgrade image lacks the guest helper,
+// so the health probe falls back to curl instead of reporting the working
+// daemon unhealthy and killing it.
+func TestEnsureDaemonKeepsHealthyDaemonOnLegacyImageWithoutHelper(t *testing.T) {
+	testUI := termiotest.NewTestMock(t)
+	execCalls := &[]string{}
+	detachedCalls := &[]msbtest.MockDetachedCall{}
+	sb := &legacyHealthSandbox{
+		MockSandbox: &msbtest.MockSandbox{
+			FSValue_:          msbtest.NewTestFS(nil),
+			ExecDetachedCalls: detachedCalls,
+		},
+		execCalls: execCalls,
+	}
+
+	if err := EnsureDaemon(
+		context.Background(),
+		opencodeResolved(t),
+		false,
+		false,
+		sb,
+		&testUI,
+		options.Seams{},
+		0,
+	); err != nil {
+		t.Fatalf("EnsureDaemon: %v", err)
+	}
+	if len(*detachedCalls) != 0 {
+		t.Fatalf("detached calls = %+v, want none for a healthy daemon", *detachedCalls)
+	}
+	if !slices.Contains(testUI.VerboseCalls, "opencode2 daemon already healthy") {
+		t.Fatalf("verbose calls = %q, want an already-healthy note", testUI.VerboseCalls)
+	}
+	want := []string{
+		"/opt/agents-sandbox/bin/agents-sandbox-guest http --method GET " +
+			"--header Authorization: Basic b3BlbmNvZGU6b3BlbmNvZGU= --timeout 2s " +
+			"http://127.0.0.1:4096/api/info",
+		"curl --silent --noproxy * --request GET " +
+			"--header Authorization: Basic b3BlbmNvZGU6b3BlbmNvZGU= --max-time 2 -- " +
+			"http://127.0.0.1:4096/api/info",
+	}
+	if !slices.Equal(*execCalls, want) {
+		t.Errorf("Exec calls = %v, want %v", *execCalls, want)
 	}
 }
 

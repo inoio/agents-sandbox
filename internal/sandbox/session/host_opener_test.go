@@ -115,7 +115,10 @@ func TestGuestFetcherErrorsNeverContainTheCallbackURL(t *testing.T) {
 		},
 		{
 			name: "exec error",
-			sb:   &msbtest.MockSandbox{ExecErr: errors.New("exec failed for " + url)},
+			sb: &msbtest.MockSandbox{
+				FSValue_: msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")}),
+				ExecErr:  errors.New("exec failed for " + url),
+			},
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {

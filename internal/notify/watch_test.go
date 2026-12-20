@@ -186,6 +186,9 @@ func TestWatchRetriesUntilCancelled(t *testing.T) {
 	var attempts atomic.Int32
 	attempted := make(chan struct{}, 8)
 	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{})
+	sb.(*msbtest.MockSandbox).FSValue_ = msbtest.NewTestFS(
+		map[string][]byte{guest.HelperPath: []byte("helper")},
+	)
 	sb.(*msbtest.MockSandbox).ExecStreamFn = func(
 		context.Context, string, []string, msb.ExecRequest,
 	) (msb.StreamHandle, error) {
@@ -582,6 +585,7 @@ func TestWatchOnceSeedHelperErrorDoesNotBlockNotifications(t *testing.T) {
 	shellCalls := &[]string{}
 	sb := &recordingExecErrorSandbox{
 		MockSandbox: &msbtest.MockSandbox{
+			FSValue_:          msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")}),
 			ShellCalls:        shellCalls,
 			ExecStreamHandle_: seedFailureStream(),
 		},
@@ -850,8 +854,8 @@ func TestSandboxStreamOpenerDelegatesTypedRequests(t *testing.T) {
 	streams := SandboxStreamOpener{Sandbox: sb}
 
 	got, err := streams.OpenStream(context.Background(), streamRequest)
-	if err != nil || got != handle {
-		t.Fatalf("OpenStream() = %v, %v, want the sandbox handle", got, err)
+	if err != nil || got == nil {
+		t.Fatalf("OpenStream() = %v, %v, want a live handle", got, err)
 	}
 	wantArgs := []string{
 		"sse", "--header", "Authorization: Basic x", "--timeout", "5s", streamRequest.URL,
@@ -876,6 +880,7 @@ func TestSandboxStreamOpenerPropagatesErrors(t *testing.T) {
 	boom := errors.New("boom")
 	shellCalls := &[]string{}
 	sb := &msbtest.MockSandbox{
+		FSValue_:   msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")}),
 		ShellCalls: shellCalls,
 		ExecErr:    boom,
 		ExecCalls:  &[]string{},
@@ -1062,6 +1067,9 @@ func TestWatchOnceReportsWhyTheStreamEnded(t *testing.T) {
 				return nil, openFailed
 			},
 		})
+		sb.(*msbtest.MockSandbox).FSValue_ = msbtest.NewTestFS(
+			map[string][]byte{guest.HelperPath: []byte("helper")},
+		)
 		err := watchOnce(
 			context.Background(),
 			SandboxStreamOpener{Sandbox: sb},

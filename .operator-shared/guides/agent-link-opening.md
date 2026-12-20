@@ -125,9 +125,10 @@ login's nearly expired deadline. Reuse also hands ownership of the listener to t
 earlier callback still being answered in the guest does not close the listener when it returns, so
 it cannot cut off the browser callback the new login is still waiting for.
 
-The replay runs through the static `agents-sandbox-guest` helper (`http --include`) every runner
-image ships at `/opt/agents-sandbox/bin/agents-sandbox-guest`; the helper uses `net/http`
+The replay runs through the static `agents-sandbox-guest` helper (`http --include`) every current
+runner image ships at `/opt/agents-sandbox/bin/agents-sandbox-guest`; the helper uses `net/http`
 directly, so a custom base needs no `curl` and a connect failure retries the callback on `::1`. It
 is invoked by absolute path through `guesthelper.Do`, never through a shell, and its error text
-never includes the callback URL. Documented in `docs/runner-image.md` (base image contract) and
+never includes the callback URL. A retained pre-upgrade image without the helper falls back to its
+`curl` through `guesthelper.Do` with the same error hygiene. Documented in `docs/runner-image.md` (base image contract) and
 `docs/configuration/opening-links.md`.

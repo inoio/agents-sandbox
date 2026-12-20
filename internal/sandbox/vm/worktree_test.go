@@ -248,7 +248,11 @@ func TestResolveTargetStopsAtTheFailingStep(t *testing.T) {
 				outputs[guesthelpertest.ExecKey(recordingRequestFor(step))] = result
 			}
 			calls := &[]string{}
-			mock := &msbtest.MockSandbox{ExecOut: outputs, ExecCalls: calls}
+			mock := &msbtest.MockSandbox{
+				ExecOut:   outputs,
+				ExecCalls: calls,
+				FSValue_:  msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")}),
+			}
 			original := resolveWorktreeBase
 			t.Cleanup(func() { resolveWorktreeBase = original })
 			resolveWorktreeBase = func(string) error { return tc.baseErr }
@@ -1167,7 +1171,7 @@ func TestResolveCancellationError(t *testing.T) {
 // then blocks on its attempt context, returning its error once the context is
 // done, the way a hung request behaves.
 type blockingResolveSandbox struct {
-	msb.Sandbox
+	*msbtest.MockSandbox
 
 	first msb.ShellResult
 	calls int
@@ -1197,6 +1201,9 @@ func TestResolveWorktreeProjectCancelsAHungAttempt(t *testing.T) {
 	t.Cleanup(func() { worktreeResolveRetryDelay = retryDelay })
 	provider := opencode2Provider(t)
 	sb := &blockingResolveSandbox{
+		MockSandbox: &msbtest.MockSandbox{
+			FSValue_: msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")}),
+		},
 		first: msbtest.NewTestResult(false, guest.ExitHTTPStatus, "", "HTTP status 503", nil),
 	}
 

@@ -48,7 +48,13 @@ type directoryLoadSandbox struct {
 }
 
 func newDirectoryLoadSandbox(responses ...directoryLoadResponse) *directoryLoadSandbox {
-	return &directoryLoadSandbox{MockSandbox: &msbtest.MockSandbox{Name_: "test-vm"}, responses: responses}
+	return &directoryLoadSandbox{
+		MockSandbox: &msbtest.MockSandbox{
+			Name_:    "test-vm",
+			FSValue_: msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")}),
+		},
+		responses: responses,
+	}
 }
 
 func (s *directoryLoadSandbox) record(call string) int {

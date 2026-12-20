@@ -194,6 +194,16 @@ unknown verbs exit `2` with the usage line on stderr; bad flags and malformed re
 `invalid request` on stderr (no usage line). Stdout carries only the verb's response bytes/output; stderr carries only a
 short diagnostic (no verbose logging or request/response dumps).
 
+**Pre-helper retained images.** A VM retained across an upgrade (or booted from a `--no-rebuild` pre-upgrade image)
+keeps an image without the helper. Every image built before the helper verified `curl` in its final stage, so the host
+seam keeps those VMs working: `guesthelper.Do`/`OpenStream` try the helper first, and when the helper fails to start and
+`FS().Exists(guest.HelperPath)` reports it absent, they run the equivalent direct-argv `curl` request through
+`sb.Exec`/`sb.ExecStream`. The fallback preserves method, sorted headers, stdin body, timeout, include/raw framing,
+fail-on-status and streaming buffering, maps curl exit codes to the same sentinel errors (6/7 connect, 28 timeout, 22
+HTTP status), and returns no curl stderr so URLs and credentials stay out of errors. The filesystem check runs only
+after a helper start failure (never on the success path, and a check error does not trigger fallback), so current
+images never invoke `curl`; `OpenStream` swaps to `curl` if the helper reports an asynchronous `ExecEventFailed`.
+
 **Source boundary.** The helper is a standalone stdlib-only `package main` under
 `internal/sandbox/image/guestcmd` (split by responsibility: `main.go` dispatch, `http.go`, `sse.go`); a boundary test fails
 if it gains a repo or third-party import. No prebuilt helper binary is generated or checked in. Phase 1 ships only the
@@ -246,8 +256,8 @@ or `ErrFailed` (1, 2, and unknown codes), wrapping only the trimmed helper stder
 `msbSdk.WithExecStdinBytes`; `StdinPipe` and `StdinBytes` are mutually exclusive, and `execOptions` emits only
 `WithExecStdinBytes` when `StdinBytes` is non-nil (otherwise the `StdinPipe` option).
 
-**Curl-less custom base.** Because every launcher guest HTTP/SSE path uses this helper, a custom base needs no `curl`
-for opencode2, notifications, or host-opener callback replay; `tar` (and the POSIX shell/shadow-utils base contract) is
+**Curl-less custom base.** Because every launcher guest HTTP/SSE path uses this helper on newly built images, a custom
+base needs no `curl` for opencode2, notifications, or host-opener callback replay; `tar` (and the POSIX shell/shadow-utils base contract) is
 still required. Integration coverage builds opencode2 on `FROM debian:trixie-slim` and runs the helper in the final image
 (`TestRenderDockerfileBuildsOpencode2WithoutCurl`); the `msb` journeys rerun the opencode2 `worktree-session` and
 `notify` flows on a curl-less `debian:trixie-slim` fixture and assert no `curl: command not found` output.

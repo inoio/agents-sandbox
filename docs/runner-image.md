@@ -223,7 +223,8 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
 - **`agents-sandbox-guest`** — compiles the static `agents-sandbox-guest` helper from embedded Go source on the tool
   base, for the launcher's in-VM HTTP and SSE calls (opencode2 daemon requests, notifications, and host-opener callback
   replay). The runner copies the binary to `/opt/agents-sandbox/bin/agents-sandbox-guest`; the launcher invokes it by
-  absolute path, so a custom base needs no `curl` for those features.
+  absolute path, so a custom base needs no `curl` for those features. A VM retained from a pre-helper image (including
+  under `--no-rebuild`) falls back to its legacy `curl` path, which those images already required.
 - **`agents-sandbox-runner`** — `FROM agents-sandbox-base`, creates the `dev` user, runs your Dockerfile body **without**
   the tool trees available, then `COPY`s the tool trees in and links the bundled Docker plugins from their stable
   `/opt/agents-sandbox/staged-plugins` paths into Docker's plugin directory only when no working plugin is already
