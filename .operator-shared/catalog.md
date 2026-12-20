@@ -211,6 +211,9 @@
 - `plans/2026-12-19-live-env-and-mount-modify.md`, `plans/2026-12-19-live-env-and-mount-modify-plan.md`
   - Description: Design spec and TDD plan for #1109: live env and stop/start mount modification.
   - Read If: #1109; `PlanReconfig` tiers, live env/mount modify, `ConfigEnv`, daemon restart, fingerprints, prompts.
+- `plans/2026-12-20-live-modify-pending-record.md`
+  - Description: Approved simplification for #1109: one pre-mutation pending live-modify record, verified fingerprint committed after follow-up, reconciliation independent of fingerprints.
+  - Read If: Implementing or reviewing PR #1280 pending-state simplification; `HomeState.PendingLiveModify`, begin/complete live-modify writes, crash/revert recovery.
 
 ### `research/` - Findings on external tools and services
 
