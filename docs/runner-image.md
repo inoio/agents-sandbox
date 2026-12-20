@@ -644,9 +644,7 @@ is lost it falls back to building the upgrade now before starting the session. T
 per-project image build lock and pending-image marker as a deferred stale rebuild. A background upgrade build that
 fails or is cancelled before Docker build success releases the offered-upgrade mark so a later start offers the release
 again; a completed build keeps it, even when its lazy microsandbox load fails or is cancelled and must be retried on a
-later start. A failed or cancelled background build releases the offered-upgrade
-mark so a later start offers the release again; a successful build keeps it, even when the lazy microsandbox load must
-be retried on a later start. The recorded version is only a cache of that label: whenever the image is present, the launcher reconciles
+later start. The recorded version is only a cache of that label: whenever the image is present, the launcher reconciles
 it with the label before deciding whether to build, so a recorded version never pulls the image backwards and an offline
 check keeps the existing image instead of rebuilding. Only when the image itself is missing (for example after pruning)
 does the recorded version stand on its own, so an unpinned run still sees the version last used and asks before changing

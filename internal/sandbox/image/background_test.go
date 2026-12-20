@@ -248,6 +248,8 @@ func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
 // touching the first job's marker, and the first job completes normally.
 func TestMaterializeBackgroundRejectsConcurrentJobForSameKey(t *testing.T) {
 	a, slug, key := backgroundTestTarget(t)
+	restoreRetry := state.OverridePendingImageJobLockRetryForTest(80*time.Millisecond, 5*time.Millisecond)
+	defer restoreRetry()
 
 	const digest = "sha256:0123456789abcdef000000000000000000000000000000000000000000000000"
 	rTag := runnerTag(slug, a.Name())
@@ -820,6 +822,49 @@ func TestMaterializeBackgroundPreLoadCheckNeverRemovesExistingRef(t *testing.T) 
 	})
 }
 
+func TestMaterializeBackgroundRetriesPastTransientJobLockContention(t *testing.T) {
+	a, slug, key := backgroundTestTarget(t)
+	restoreRetry := state.OverridePendingImageJobLockRetryForTest(5*time.Second, time.Millisecond)
+	defer restoreRetry()
+
+	releaseHolder, acquired, err := state.TryAcquirePendingImageJobLock(key)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	holderReleased := make(chan struct{})
+	go func() {
+		defer close(holderReleased)
+		//testenv:allow the short holder stands in for a prune liveness probe
+		time.Sleep(10 * time.Millisecond)
+		releaseHolder()
+	}()
+
+	built := false
+	buildCalls := 0
+	dockertest.WithDockerMock(t, builtRunnerDockerMock(
+		t, runnerTag(slug, a.Name()), backgroundTestDigest, &built, &buildCalls,
+	))
+	plan := backgroundPlan(t, a)
+	msbClient := &msbtest.MockMsbClient{
+		ImageGetFn: func(_ context.Context, ref string) error { return imageNotFound(ref) },
+		ImageLoadFn: func(context.Context, string, io.Reader) error {
+			return nil
+		},
+	}
+	outcome, err := MaterializeBackground(
+		context.Background(), docker.Get(), msbClient,
+		BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion},
+		&termiotest.Mock{},
+	)
+	<-holderReleased
+	if err != nil {
+		t.Fatalf("MaterializeBackground after transient contention: %v", err)
+	}
+	if !outcome.Built || !outcome.Loaded {
+		t.Errorf("outcome Built=%v Loaded=%v, want both true", outcome.Built, outcome.Loaded)
+	}
+}
+
 func TestMaterializeBackgroundAlreadyCurrentSkipsBuild(t *testing.T) {
 	a, slug, key := backgroundTestTarget(t)
 
@@ -1349,6 +1394,63 @@ func TestMaterializeBackgroundJobLockAcquireFailure(t *testing.T) {
 	}
 	if !reflect.DeepEqual(outcome, BackgroundOutcome{}) {
 		t.Errorf("outcome = %+v, want zero outcome", outcome)
+	}
+}
+
+func TestMaterializeBackgroundCancelledPostBuildInspectionKeepsCompletedBuild(t *testing.T) {
+	a, slug, key := backgroundTestTarget(t)
+	tag := runnerTag(slug, a.Name())
+	built := false
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(
+			_ context.Context, ref string, _ ...client.ImageInspectOption,
+		) (client.ImageInspectResult, error) {
+			if ref == distroBaseRef {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			if ref != tag || !built {
+				return client.ImageInspectResult{}, errors.New("No such image")
+			}
+			cancel()
+			return client.ImageInspectResult{}, ctx.Err()
+		},
+		ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			built = true
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+	})
+	plan := backgroundPlan(t, a)
+	msbClient := &msbtest.MockMsbClient{
+		ImageLoadFn: func(context.Context, string, io.Reader) error {
+			t.Error("ImageLoad must not run after a cancelled post-build inspection")
+			return nil
+		},
+	}
+	outcome, err := MaterializeBackground(
+		ctx, docker.Get(), msbClient,
+		BackgroundJob{Key: key, Plan: plan, Trigger: "upgrade", AgentVersion: testAgentVersion},
+		&termiotest.Mock{},
+	)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("MaterializeBackground error = %v, want wrapped context.Canceled", err)
+	}
+	var kept *BackgroundBuildKeptError
+	if !errors.As(err, &kept) {
+		t.Fatalf("MaterializeBackground error = %T (%v), want *BackgroundBuildKeptError", err, err)
+	}
+	if kept.CancellationOutcome() != "kept completed build for next start" {
+		t.Errorf("CancellationOutcome = %q, want kept completed build for next start", kept.CancellationOutcome())
+	}
+	if !errors.Is(err, errBuiltImageInspectionFailed) {
+		t.Errorf("MaterializeBackground error = %v, want it to wrap errBuiltImageInspectionFailed", err)
+	}
+	if !outcome.Built || outcome.Loaded {
+		t.Errorf("outcome Built=%v Loaded=%v, want Built=true Loaded=false", outcome.Built, outcome.Loaded)
+	}
+	if marker := readPendingImage(t, key); marker.Status != state.PendingImageStatusBuilt {
+		t.Errorf("marker status = %q, want %q", marker.Status, state.PendingImageStatusBuilt)
 	}
 }
 

@@ -740,6 +740,52 @@ func TestGroupReportsBoundedTimeoutOnlyForContextErrors(t *testing.T) {
 	})
 }
 
+func TestGroupDrainOutlivingStillRunningDoesNotReadTaskError(t *testing.T) {
+	originalGrace := cancelGrace
+	cancelGrace = 10 * time.Millisecond
+	t.Cleanup(func() { cancelGrace = originalGrace })
+
+	ui := &recordingReporter{}
+	group := New(ui)
+	group.started = true
+	stuck := &task{
+		name:      "stuck",
+		recorder:  &recorder{},
+		done:      make(chan struct{}),
+		cancel:    func() {},
+		outliving: true,
+	}
+	group.tasks = []*task{stuck}
+
+	writeErrStop := make(chan struct{})
+	writerStarted := make(chan struct{})
+	writerDone := make(chan struct{})
+	go func() {
+		close(writerStarted)
+		defer close(writerDone)
+		for {
+			select {
+			case <-writeErrStop:
+				return
+			default:
+				stuck.err = context.Canceled
+			}
+		}
+	}()
+	<-writerStarted
+	drainCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	group.Drain(drainCtx)
+	close(writeErrStop)
+	<-writerDone
+	close(stuck.done)
+
+	output := strings.Join(ui.snapshot(), "\n")
+	if !strings.Contains(output, "maintenance: stuck cancelled; kept current image") {
+		t.Errorf("output = %v, want the cancelled warning for a still-running task", ui.snapshot())
+	}
+}
+
 func TestGroupDrainOutlivingStillRunningAfterCancelGrace(t *testing.T) {
 	originalGrace := cancelGrace
 	cancelGrace = 10 * time.Millisecond

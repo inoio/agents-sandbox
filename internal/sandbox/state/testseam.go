@@ -1,6 +1,10 @@
 package state
 
-import "github.com/inoio/agents-sandbox/internal/atomicwrite"
+import (
+	"time"
+
+	"github.com/inoio/agents-sandbox/internal/atomicwrite"
+)
 
 // writeStateFile is the durable writer the state funnels (per-key state, the
 // launcher-global root state, and pending-image markers) use. Tests substitute
@@ -29,4 +33,18 @@ func OverridePendingImageRemoveForTest(remove func(path string) error) func() {
 	previous := removePendingImageFile
 	removePendingImageFile = remove
 	return func() { removePendingImageFile = previous }
+}
+
+// OverridePendingImageJobLockRetryForTest replaces the background-job lock
+// retry window and interval and returns a restore function, so tests can
+// exercise transient and persistent contention without waiting the production
+// window.
+//
+//deadcode:ignore reason="test seam: only tests set it"
+func OverridePendingImageJobLockRetryForTest(window, interval time.Duration) func() {
+	previousWindow, previousInterval := pendingImageJobLockRetryWindow, pendingImageJobLockRetryInterval
+	pendingImageJobLockRetryWindow, pendingImageJobLockRetryInterval = window, interval
+	return func() {
+		pendingImageJobLockRetryWindow, pendingImageJobLockRetryInterval = previousWindow, previousInterval
+	}
 }

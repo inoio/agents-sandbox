@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -140,6 +141,64 @@ func TestPendingImageJobLockErrorPaths(t *testing.T) {
 			t.Fatalf("TryAcquirePendingImageJobLock error = %v, want %v", err, flockErr)
 		}
 	})
+}
+
+func TestAcquirePendingImageJobLockRetriesContention(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	originalWindow, originalInterval := pendingImageJobLockRetryWindow, pendingImageJobLockRetryInterval
+	pendingImageJobLockRetryWindow, pendingImageJobLockRetryInterval = time.Second, time.Millisecond
+	t.Cleanup(func() {
+		pendingImageJobLockRetryWindow, pendingImageJobLockRetryInterval = originalWindow, originalInterval
+	})
+	originalFlock := flockPendingImageJobLock
+	attempts := 0
+	flockPendingImageJobLock = func(f *os.File) error {
+		attempts++
+		if attempts <= 2 {
+			return syscall.EWOULDBLOCK
+		}
+		return originalFlock(f)
+	}
+	t.Cleanup(func() { flockPendingImageJobLock = originalFlock })
+
+	release, acquired, err := AcquirePendingImageJobLock(
+		context.Background(), Key{Slug: "proj", Agent: "opencode"},
+	)
+	if err != nil || !acquired {
+		t.Fatalf("AcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	release()
+	if attempts != 3 {
+		t.Errorf("flock attempts = %d, want 3 after two transient contentions", attempts)
+	}
+}
+
+func TestAcquirePendingImageJobLockRejectsPersistentContention(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	originalWindow, originalInterval := pendingImageJobLockRetryWindow, pendingImageJobLockRetryInterval
+	pendingImageJobLockRetryWindow, pendingImageJobLockRetryInterval = 40*time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() {
+		pendingImageJobLockRetryWindow, pendingImageJobLockRetryInterval = originalWindow, originalInterval
+	})
+	key := Key{Slug: "proj", Agent: "opencode"}
+	holderRelease, acquired, err := TryAcquirePendingImageJobLock(key)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	defer holderRelease()
+
+	start := time.Now()
+	release, acquired, err := AcquirePendingImageJobLock(context.Background(), key)
+	if err != nil {
+		t.Fatalf("AcquirePendingImageJobLock error = %v, want nil contention result", err)
+	}
+	if acquired {
+		release()
+		t.Fatal("AcquirePendingImageJobLock acquired a persistently held lock")
+	}
+	if elapsed := time.Since(start); elapsed < pendingImageJobLockRetryWindow/2 {
+		t.Errorf("AcquirePendingImageJobLock returned after %s, want the retry window to elapse", elapsed)
+	}
 }
 
 func TestLivePendingImageJobKeys(t *testing.T) {

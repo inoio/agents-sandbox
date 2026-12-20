@@ -30,6 +30,15 @@ var ErrPendingImageJobRunning = errors.New("background image rebuild already run
 // gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="the interval only paces polling retries; any positive value retries until the lock is free or ctx ends"
 const pendingImageLockPoll = 50 * time.Millisecond
 
+var (
+	// pendingImageJobLockRetryWindow bounds how long background job acquisition
+	// retries a contended job lock so a transient liveness probe does not look
+	// like a live background job.
+	pendingImageJobLockRetryWindow = 100 * time.Millisecond
+	// pendingImageJobLockRetryInterval paces those retries.
+	pendingImageJobLockRetryInterval = 10 * time.Millisecond
+)
+
 // flockPendingImageJobLock takes the non-blocking flock for a background-job
 // lock file; tests replace it to exercise the failure path.
 var flockPendingImageJobLock = hostlock.ExclusiveNonBlocking
@@ -105,6 +114,32 @@ func TryAcquirePendingImageJobLock(k Key) (func(), bool, error) {
 		return nil, false, fmt.Errorf("flock background job lock %s: %w", path, err)
 	}
 	return func() { _ = f.Close() }, true, nil
+}
+
+// AcquirePendingImageJobLock attempts to take the key's background-job lock,
+// retrying briefly while it is contended so a transient probe by prune or
+// recovery does not make a legitimate background job look like a duplicate.
+// acquired=false with a nil error means the lock stayed held for the whole retry
+// window. A non-contention lock error or context cancellation ends the retry
+// immediately.
+func AcquirePendingImageJobLock(ctx context.Context, k Key) (func(), bool, error) {
+	deadline := time.Now().Add(pendingImageJobLockRetryWindow)
+	for {
+		release, acquired, err := TryAcquirePendingImageJobLock(k)
+		if err != nil || acquired {
+			return release, acquired, err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, false, nil
+		}
+		wait := min(pendingImageJobLockRetryInterval, remaining)
+		select {
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		case <-time.After(wait):
+		}
+	}
 }
 
 // LivePendingImageJobKeys probes each key's background-job lock without waiting

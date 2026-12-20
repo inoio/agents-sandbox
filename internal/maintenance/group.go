@@ -132,7 +132,7 @@ func (g *Group) Drain(ctx context.Context) {
 			}
 		default:
 			if t.outliving {
-				g.ui.Warnf("maintenance: %s cancelled; %s", t.name, cancellationOutcome(t.err))
+				g.ui.Warnf("maintenance: %s cancelled; kept current image", t.name)
 				continue
 			}
 			g.ui.Warnf("maintenance: %s did not finish within %s", t.name, drainTimeout)

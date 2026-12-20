@@ -48,7 +48,7 @@ func MaterializeBackground(
 	ui termio.Reporter,
 ) (BackgroundOutcome, error) {
 	progress := termio.BackgroundProgress(ui)
-	releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(job.Key)
+	releaseJob, acquired, err := state.AcquirePendingImageJobLock(ctx, job.Key)
 	if err != nil {
 		return BackgroundOutcome{}, fmt.Errorf("acquire background job lock: %w", err)
 	}
@@ -88,7 +88,11 @@ func MaterializeBackground(
 	loaded, loadErr := loadBackgroundImage(ctx, dclient, mclient, info, progress)
 	if loadErr != nil {
 		return BackgroundOutcome{Built: true, Loaded: false, Info: info},
-			&BackgroundBuildKeptError{Ref: backgroundLoadRef(info), Err: loadErr}
+			&BackgroundBuildKeptError{
+				Operation: "load",
+				Target:    backgroundLoadRef(info),
+				Err:       loadErr,
+			}
 	}
 
 	if err := updatePendingImageProgress(
@@ -100,17 +104,19 @@ func MaterializeBackground(
 	return BackgroundOutcome{Built: true, Loaded: true, Info: loaded}, nil
 }
 
-// BackgroundBuildKeptError reports a load failure after the Docker build
-// completed and moved the stable tag. The completed build remains valid and
-// adoptable by a later start. It unwraps to the load error, preserving
-// errors.Is(err, context.Canceled).
+// BackgroundBuildKeptError reports an inspection or load failure after the
+// Docker build completed and moved the stable tag. The completed build remains
+// valid and adoptable by a later start. It unwraps to the underlying failure
+// (including any joined marker-update error), preserving errors.Is for context
+// cancellation.
 type BackgroundBuildKeptError struct {
-	Ref string
-	Err error
+	Operation string
+	Target    string
+	Err       error
 }
 
 func (e *BackgroundBuildKeptError) Error() string {
-	return fmt.Sprintf("load background image %s: %v", e.Ref, e.Err)
+	return fmt.Sprintf("%s background image %s: %v", e.Operation, e.Target, e.Err)
 }
 
 func (e *BackgroundBuildKeptError) Unwrap() error { return e.Err }
@@ -190,11 +196,15 @@ func preserveCompletedBuildAfterInspectionFailure(
 	tag string,
 	inspectErr error,
 ) (BackgroundOutcome, error) {
-	err := fmt.Errorf("inspect background image %s: %w", tag, inspectErr)
+	err := &BackgroundBuildKeptError{
+		Operation: "inspect",
+		Target:    tag,
+		Err:       inspectErr,
+	}
 	if markErr := updatePendingImageProgress(
 		key, state.PendingImageStatusBuilt, "", "",
 	); markErr != nil {
-		err = errors.Join(err, fmt.Errorf("mark built pending image %s: %w", tag, markErr))
+		err.Err = errors.Join(inspectErr, fmt.Errorf("mark built pending image %s: %w", tag, markErr))
 	}
 	//exhaustruct:ignore // the completed build produced no inspected image info
 	return BackgroundOutcome{Built: true, Loaded: false}, err
