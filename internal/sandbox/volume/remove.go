@@ -18,15 +18,15 @@ type removalUI interface {
 
 // RemoveVolumes removes the named private home volumes. Unless force is set, it
 // refuses when any name is still owned by a project state reference or an
-// adoption claim (including a malformed claim), listing the owners, so a
-// project's recorded home is never silently orphaned. It prompts for
-// confirmation after the ownership guard passes and confirms each removed
+// adoption claim (including a malformed/checkout-less claim), listing the
+// owners, so a project's recorded home is never silently orphaned. It prompts
+// for confirmation after the ownership guard passes and confirms each removed
 // volume on the UI.
 func RemoveVolumes(ctx context.Context, names []string, force bool, ui removalUI) error {
 	if !force {
 		ownership, err := LoadVolumeOwnership()
 		if err != nil {
-			return fmt.Errorf("check volume references: %w", err)
+			return fmt.Errorf("check volume ownership: %w", err)
 		}
 		if err := refuseOwnedVolumes(names, ownership); err != nil {
 			return err
@@ -45,8 +45,8 @@ func RemoveVolumes(ctx context.Context, names []string, force bool, ui removalUI
 }
 
 // refuseOwnedVolumes returns an error naming every requested volume that a
-// project state file or adoption claim still owns, so the caller can decide to
-// force the removal explicitly.
+// project state file or adoption claim (including a malformed/checkout-less
+// claim) still owns, so the caller can decide to force the removal explicitly.
 func refuseOwnedVolumes(names []string, ownership *VolumeOwnership) error {
 	var refused []string
 	for _, name := range names {

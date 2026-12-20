@@ -376,9 +376,10 @@ agents-sandbox image prune --format json        # machine-readable report on std
 
 ### volume prune
 
-Prune orphaned home volumes — volumes no project state file references and no adoption claim names — once the volume
-itself is older than `--older-than`, even when its slug has no VM. A volume still named by a project's state or an
-adoption claim is never removed here — a project's stated volume is deleted only by
+Prune orphaned home volumes — volumes no project state file references and no adoption claim (including a
+malformed/checkout-less claim) names — once the volume itself is older than `--older-than`, even when its slug has no
+VM. A volume still owned by a project state reference or an adoption claim (including malformed/checkout-less) is never
+removed here — a project's stated volume is deleted only by
 [`prune --purge`](#prune---purge) (or `volume remove`). When a project's last home volume is removed, its state file is
 removed too.
 

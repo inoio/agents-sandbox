@@ -117,8 +117,8 @@ func TestRemoveVolumesFailsClosedOnReferenceScanError(t *testing.T) {
 	ui := &termiotest.Mock{}
 	ui.SetAssumeYes(true)
 	err := RemoveVolumes(context.Background(), []string{"agents-sandbox-home-a-20260812T123456"}, false, ui)
-	if err == nil || !strings.Contains(err.Error(), "check volume references") || errors.Unwrap(err) == nil {
-		t.Fatalf("RemoveVolumes() error = %v, want the fail-closed reference scan error", err)
+	if err == nil || !strings.Contains(err.Error(), "check volume ownership") || errors.Unwrap(err) == nil {
+		t.Fatalf("RemoveVolumes() error = %v, want the fail-closed ownership scan error", err)
 	}
 	if len(client.RemovedVolumes) != 0 {
 		t.Errorf("RemovedVolumes = %v, want none removed", client.RemovedVolumes)

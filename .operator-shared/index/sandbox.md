@@ -218,4 +218,4 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `volume/` — Volume management
 
-- `commit.go`, `inspect.go`, `list.go`, `operations.go`, `preview.go`, `prompt.go`, `remove.go`, `state.go`, `throwaway.go`, `volume.go` (`inspect.go` is `InspectVolume`: the volume-inspect detail seam; `state.go` holds `ResolveHomeVolume`/`EnsureNewHome`, including recovery of the live VM's mounted volume when the state file is lost)
+- `commit.go`, `inspect.go`, `list.go`, `operations.go`, `ownership.go`, `preview.go`, `prompt.go`, `remove.go`, `state.go`, `throwaway.go`, `volume.go` (`ownership.go` is the shared `VolumeOwnership` snapshot — `LoadVolumeOwnership`/`NewVolumeOwnership`, `OwnersOf`/`AttributionKeys`/`SplitByScope` — used by candidates, `volume prune`, purge, and `volume remove`; `inspect.go` is `InspectVolume`: the volume-inspect detail seam; `state.go` holds `ResolveHomeVolume`/`EnsureNewHome`, including recovery of the live VM's mounted volume when the state file is lost)
