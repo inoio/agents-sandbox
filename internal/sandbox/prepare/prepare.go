@@ -722,9 +722,10 @@ func ensureImageForRun(
 
 // materializeImageDecision is the ensure-image stage: it materializes the
 // planned target when the disposition is now (the absent-image case was already
-// materialized by plan-image), records the final image's agent version and
-// offered mark, and otherwise keeps the current image. It logs the image the
-// run uses.
+// materialized by plan-image), records the final image's agent version for an
+// existing or recovered home, and otherwise keeps the current image. For a
+// deferred fresh home, commitPendingFreshHome records the volume, agent version,
+// and offered mark. It logs the image the run uses.
 func materializeImageDecision(
 	ctx context.Context,
 	dclient docker.Client,
@@ -767,9 +768,9 @@ func materializeImageDecision(
 }
 
 // buildPlannedImage builds decision.Plan through BuildImage and updates the
-// decision to the materialized target. The fresh-home path calls it before
-// ensure-home copies the image's /home/dev, so a new volume never prefills
-// from a stale image that this run then replaces.
+// decision to the materialized target. The fresh-home path calls it from
+// ensure-image before commitPendingFreshHome copies the image's /home/dev, so a
+// new volume never prefills from a stale image that this run then replaces.
 func buildPlannedImage(
 	ctx context.Context,
 	dclient docker.Client,

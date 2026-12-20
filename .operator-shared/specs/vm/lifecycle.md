@@ -31,7 +31,7 @@ reverse.
 | 4 | `resolve-identity` | `prepare.resolveIdentityStage`                         | cwd, agent, legacy artifacts → project key, adopted legacy state  |
 | 5 | `resolve-version`  | `prepare.resolveVersionStage` → `resolveBuildVersion`  | pin, image label, `agent_version`, upgrade prompt, stale upgrade marker → build version, background upgrade target |
 | 6 | `plan-image`       | `prepare.planImageStage` → `image.PlanImage`/`BuildImage` | build plan, Docker → `ImagePlan`, current image info, reasons (absent target materialized) |
-| 7 | `ensure-home`      | `prepare.ensureHomeForRun` → `prepare.loadHomeInputs`, `volume.PreviewHomeVolume` / `volume.Manager.ResolveHomeVolume` | env/secrets, migration offer, state, live VM mounts → existing/recovered home volume, `HomeState`, agent version; provisional fresh-home state deferred to `ensure-image` |
+| 7 | `ensure-home`      | `prepare.ensureHomeForRun` → `prepare.loadHomeInputs`, `volume.PreviewHomeVolume` / `volume.Manager.ResolveHomeVolume` | env/secrets, migration offer, state, live VM mounts → existing/recovered home volume, `HomeState`, agent version/offered mark; provisional fresh-home state deferred to `ensure-image` |
 | 8 | `resolve-image-disposition` | `prepare.assessReconfig`, `resolveImageDisposition` | reconfig facts, live VM, raise offers, policy/flags → `imageDisposition`; background task registered |
 | 9 | `ensure-image`     | `prepare.ensureImageForRun` → `prepare.materializeImageDecision`/`image.BuildImage` and `commitPendingFreshHome`/`volume.Manager.ResolveHomeVolume` | disposition, plan, provisional fresh-home state → materialized target when `now`, final image info, deferred fresh home volume/`HomeState`, agent version/offered mark |
 | 10 | `plan-reconfig`   | `prepare.planReconfigFromAssessment`                   | assessed fingerprints, live VM config → recreate/restart, home action |
@@ -191,7 +191,7 @@ already materialized by `plan-image`, and `background`/`keep` keep the current i
 volume deferred by `ensure-home`, creating and prefilling it from the final run image before `plan-reconfig`/`ensure-vm`
 so the new volume's `/home/dev` files always match the image the VM mounts. Returns the final `ImageInfo` carrying the
 Docker tag, the content-addressed msb ref, the digest and the baked agent version. `ensure-home` records the offered
-mark and agent version for an existing home; for a deferred fresh home, `ensure-image` records them after committing it.
+mark and agent version for an existing or recovered home; for a deferred fresh home, `ensure-image` records them after committing it.
 A previously non-deferred fresh-state build still aligns its digest when there is no running VM to recreate. The build
 stamps the resolved release as the image's `agent-version` label,
 the version authority. It does not load the image into msb: the stage that first needs it there loads it under that ref
