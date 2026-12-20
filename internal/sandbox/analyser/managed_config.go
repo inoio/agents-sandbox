@@ -1,12 +1,18 @@
 package analyser
 
 import (
+	"errors"
+	"io"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -37,7 +43,7 @@ type ManagedConfigFacts struct {
 	StrictTransfer bool
 	// Baseline is the session's recorded managed baseline the strict
 	// write-back compares against; nil when none could be read.
-	Baseline readback.EffectFingerprint
+	Baseline transfer.EffectFingerprint
 }
 
 // ManagedConfigFindings returns one finding per changed, non-credential agent
@@ -52,7 +58,7 @@ type ManagedConfigFacts struct {
 // substitution is reported through Logger and yields no finding. Its error is
 // the strict write-back's: a per-slug managed config it cannot read.
 func ManagedConfigFindings(f ManagedConfigFacts) ([]Finding, error) {
-	if policy, strict := readback.WriteBackPolicyFor(f.Agent); strict && f.StrictTransfer {
+	if policy, strict := transfer.WriteBackPolicyFor(f.Agent); strict && f.StrictTransfer {
 		return strictManagedConfigFindings(f, policy)
 	}
 	credentialsBySource := staticCredentialsBySource(f.ReadBack.Static)
@@ -160,7 +166,7 @@ func (f ManagedConfigFacts) sanitize(
 		)
 		return "", false
 	}
-	sanitized, ok := readback.SanitizeConfig(content, readback.SanitizeParams{
+	sanitized, ok := transfer.SanitizeConfig(content, transfer.SanitizeParams{
 		Path:                       configPath,
 		Credentials:                credentials,
 		AllCredentials:             allStatic,
@@ -191,7 +197,7 @@ func newManagedConfigFinding(configPath, content string, requiresEnvVars []strin
 	//exhaustruct:ignore // a managed-config finding carries no destinations or header names
 	evidence := Evidence{
 		Summary: "the session authored " + configPath,
-		Channel: evidenceChannelReadback,
+		Channel: EvidenceChannelReadback,
 	}
 	write := Write{
 		Scope: ScopePerSlugUser,
@@ -239,7 +245,7 @@ func conflictedCredentialName(credentials []readback.Credential, conflicted map[
 // staticCredentialsBySource indexes the static credentials by the file they came
 // from. A credential with no value is not a secret and contributes nothing; a
 // credential with no env-var name cannot be substituted and is kept in the map
-// so readback.SanitizeConfig refuses its file rather than emitting the value.
+// so transfer.SanitizeConfig refuses its file rather than emitting the value.
 func staticCredentialsBySource(static []readback.Credential) map[string][]readback.Credential {
 	bySource := make(map[string][]readback.Credential)
 	for _, credential := range static {
@@ -264,4 +270,40 @@ func nativeEnvIndirectionKey(agentName string) string {
 		return ""
 	}
 	return describer.EnvIndirectionKey()
+}
+
+// readManagedContent reads an opened managed config. A seam: a regular file
+// the open just checked fails to read only on an I/O fault, which a test
+// substitutes.
+var readManagedContent = io.ReadAll
+
+// ReadManagedFile reads path for the managed-config write-back. ok is false
+// for an entry it reads no content from (none, a special file, or a dangling
+// symlink); a file beyond the read cap is read one byte past it, so its digest
+// matches no write derived within the cap and its parse fails the cap. The open
+// does not block, so a FIFO is refused rather than waited on. Its error is one
+// that a retry of a replayed session can get past, and ok is false with it.
+func ReadManagedFile(path string) ([]byte, bool, error) {
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="the permission applies only to a created file, and a read-only open creates none"
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		// gomutants:disable-next-line RETURN_TRUE reason="no caller reads ok beside an error"
+		return nil, false, err
+	}
+	defer func() { _ = file.Close() }()
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="fstat of a descriptor the open just returned does not fail, so only the regular-file operand decides"
+	if info, statErr := file.Stat(); statErr != nil || !info.Mode().IsRegular() {
+		// gomutants:disable-next-line RETURN_ERROR_NIL reason="fstat of a descriptor the open just returned does not fail"
+		return nil, false, statErr
+	}
+	// gomutants:disable-next-line INTEGER_INCREMENT reason="reading two bytes past the cap is refused by the same digest and parse checks as one"
+	content, err := readManagedContent(io.LimitReader(file, readback.MaxHashedBytes+1))
+	if err != nil {
+		// gomutants:disable-next-line RETURN_TRUE reason="no caller reads ok beside an error"
+		return nil, false, err
+	}
+	return content, true, nil
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/keepalive"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
@@ -68,6 +69,10 @@ func projectVMLock(seams options.Seams) func(state.Key) (func(), error) {
 // existing VM is connected to or started. It is the production default a test
 // overrides through ProjectVMCreation.Seams.ProjectVMStartLock.
 var acquireProjectVMStartLock = state.AcquireProjectVMLockShared
+
+// startKeepAlive holds a connected VM against its idle timer; a seam so tests
+// can observe and fail the startup hold.
+var startKeepAlive = keepalive.Start
 
 // projectVMStartLock returns the start lock for this ensure: the injected seam
 // when a test set one, else the shared host flock.
@@ -292,10 +297,31 @@ func resolveExistingVM(
 	ui termio.Logger,
 	spin termio.Spinner,
 ) (msb.Sandbox, VMBoot, error) {
-	sb, booted, err := handle.ConnectOrStart(ctx)
-	if err != nil {
-		stopSpinnerError(spin, err)
-		return nil, VMBootConnected, fmt.Errorf("connect or start sandbox %q: %w", name, err)
+	const maxKeepAliveAttempts = 2
+	var (
+		sb            msb.Sandbox
+		booted        bool
+		stopKeepAlive func() error
+	)
+	for attempt := 0; ; attempt++ {
+		var err error
+		sb, booted, err = handle.ConnectOrStart(ctx)
+		if err != nil {
+			stopSpinnerError(spin, err)
+			return nil, VMBootConnected, fmt.Errorf("connect or start sandbox %q: %w", name, err)
+		}
+		stopKeepAlive, err = startKeepAlive(ctx, sb, opts.IdleTimeout)
+		if err == nil {
+			break
+		}
+		// The VM can hit its idle timeout between connect-or-start resolving it
+		// and the keeper's first touch. Retry once so a stopped VM is booted and
+		// reported as started instead of continuing with stale boot metadata.
+		if booted || attempt+1 >= maxKeepAliveAttempts || ctx.Err() != nil {
+			err = fmt.Errorf("hold project VM %q alive: %w", name, err)
+			stopSpinnerError(spin, err)
+			return nil, VMBootConnected, err
+		}
 	}
 	stopSpinner(spin)
 	boot := VMBootConnected
@@ -306,6 +332,9 @@ func resolveExistingVM(
 		ui.Infof("connected to existing project VM: %s", name)
 	}
 	reconcileResources(ctx, handle, opts, ui)
+	if err := stopKeepAlive(); err != nil {
+		ui.Verbosef("vm keepalive touch failed: %v", err)
+	}
 	return sb, boot, nil
 }
 

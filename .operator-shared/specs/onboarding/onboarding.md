@@ -114,7 +114,7 @@ Each top-level directory of a skills tree is one unit, copied whole or not at al
 is skipped and reported (the drop-in is the path for it). The copy admits whole units in sorted order up to 200 files
 and 2 MiB. Free text is outside the structured credential walk, so a file is refused, never copied, when any line looks
 like a literal credential: a secret-shaped value or a literal assigned to a secret-named variable
-(`readback.TextLeaksSecret`). Refused, unreadable, and over-cap files are reported in the seed's error like any other
+(`secretshape.TextLeaksSecret`). Refused, unreadable, and over-cap files are reported in the seed's error like any other
 skipped file, which names at most 10 paths per reason.
 
 The seed is a one-time copy: later host edits do not follow. The managed copy is mirrored and so takes precedence over a

@@ -16,6 +16,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
@@ -36,13 +37,13 @@ func strictFacts(t *testing.T, baseline, candidate string) (ManagedConfigFacts, 
 	}, ui
 }
 
-func strictBaseline(t *testing.T, content string) readback.EffectFingerprint {
+func strictBaseline(t *testing.T, content string) transfer.EffectFingerprint {
 	t.Helper()
-	policy, ok := readback.WriteBackPolicyFor("opencode2")
+	policy, ok := transfer.WriteBackPolicyFor("opencode2")
 	require.True(t, ok)
 	document, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(content), readback.MaxHashedBytes)
 	require.NoError(t, err)
-	fingerprint, err := readback.FingerprintEffect(policy, document)
+	fingerprint, err := transfer.FingerprintEffect(policy, document)
 	require.NoError(t, err)
 	return fingerprint
 }
@@ -115,7 +116,7 @@ func TestStrictWriteBackRefusesWithoutABaseline(t *testing.T) {
 	facts.Baseline = nil
 
 	require.Empty(t, managedConfigFindings(t, facts))
-	require.Equal(t, []string{readback.RenderBaseline("opencode2", readback.ReasonBaselineMissing)}, ui.WarnCalls)
+	require.Equal(t, []string{transfer.RenderBaseline("opencode2", transfer.ReasonBaselineMissing)}, ui.WarnCalls)
 }
 
 func TestStrictWriteBackRefusesAChangedFixedSettingByLocation(t *testing.T) {
@@ -174,38 +175,6 @@ func TestStrictWriteBackRefusesAPerSlugConfigItCannotUpdate(t *testing.T) {
 	require.Empty(t, managedConfigFindings(t, facts))
 	require.Len(t, ui.WarnCalls, 1)
 	require.Contains(t, ui.WarnCalls[0], "is not a JSON object")
-}
-
-// TestStrictWriteBackFailsOnAPerSlugConfigItCannotRead pins that a per-slug
-// managed config the analysis cannot read is an error, which keeps a replayed
-// session for a retry, rather than a refusal.
-func TestStrictWriteBackFailsOnAPerSlugConfigItCannotRead(t *testing.T) {
-	for name, tc := range map[string]struct {
-		block func(t *testing.T, path string)
-		cause error
-	}{
-		"a symlink loop": {cause: syscall.ELOOP, block: func(t *testing.T, path string) {
-			t.Helper()
-			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-			require.NoError(t, os.Symlink("opencode.jsonc", path))
-		}},
-		"a read that fails": {cause: errManagedContentRead, block: func(t *testing.T, path string) {
-			t.Helper()
-			writeAt(`{}`)(t, path)
-			failManagedContentReads(t)
-		}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			facts, _ := strictFacts(t, `{}`, `{"compaction":{"buffer":"2%"}}`)
-			tc.block(t, filepath.Join(perSlugAgentDir(facts.Paths), "opencode.jsonc"))
-
-			findings, err := ManagedConfigFindings(facts)
-
-			require.ErrorContains(t, err, "read the managed agent config")
-			require.ErrorIs(t, err, tc.cause)
-			require.Empty(t, findings)
-		})
-	}
 }
 
 // errManagedContentRead is the read failure failManagedContentReads injects.
@@ -396,10 +365,10 @@ func TestStrictWriteBackRequiresTheSecretAWrittenReferenceNames(t *testing.T) {
 	require.Len(t, findings, 1)
 	managed := findings[0].Writes[0].ManagedConfig()
 	require.Equal(t, []string{"ANTHROPIC_API_KEY"}, managed.RequiresEnvVars)
-	require.Equal(t, []readback.CredentialReference{{
+	require.Equal(t, []transfer.CredentialReference{{
 		Path: []string{"provider", "anthropic", "options", "apiKey"}, Provider: "anthropic",
 		EnvVar: "ANTHROPIC_API_KEY", Hosts: []string{"api.anthropic.com"}, Host: "api.anthropic.com",
-		Form: readback.ReferenceEnv,
+		Form: transfer.ReferenceEnv,
 	}}, managed.References)
 }
 
@@ -623,7 +592,7 @@ func TestStrictWriteBackRecordsTheFileItPatched(t *testing.T) {
 	require.Len(t, newFile, 1)
 	require.Equal(t, ManagedConfigAbsent, newFile[0].Writes[0].ManagedConfig().Replaces)
 	require.Len(t, patched, 1)
-	require.Equal(t, managedConfigDigest([]byte(existing)), patched[0].Writes[0].ManagedConfig().Replaces)
+	require.Equal(t, ManagedConfigDigest([]byte(existing)), patched[0].Writes[0].ManagedConfig().Replaces)
 }
 
 func TestStrictWriteBackReplacesAPerSlugValueTheSessionChanged(t *testing.T) {
@@ -804,10 +773,10 @@ func TestRequiredSecretsNamesEachProposedSecretOnce(t *testing.T) {
 func TestDescribeConsentsNamesEachConsent(t *testing.T) {
 	require.Equal(t,
 		"the provider custom, an API key for anthropic (secret ANTHROPIC_API_KEY) reaching api.anthropic.com",
-		describeConsents([]readback.Consent{
-			{Kind: readback.ConsentProvider, Provider: "custom"},
+		describeConsents([]transfer.Consent{
+			{Kind: transfer.ConsentProvider, Provider: "custom"},
 			{
-				Kind:     readback.ConsentAPIKey,
+				Kind:     transfer.ConsentAPIKey,
 				Provider: "anthropic",
 				Host:     "api.anthropic.com",
 				EnvVar:   "ANTHROPIC_API_KEY",
@@ -974,4 +943,49 @@ func TestStrictWriteBackSeesTheSpellingASnippetOverTheReadCapSets(t *testing.T) 
 	require.Empty(t, managedConfigFindings(t, facts))
 	require.Len(t, ui.WarnCalls, 1)
 	require.Contains(t, ui.WarnCalls[0], "which another config snippet of the agent still sets")
+}
+
+// TestStrictWriteBackFailsOnAPerSlugConfigItCannotRead pins that a per-slug
+// managed config the analysis cannot read is an error, which keeps a replayed
+// session for a retry, rather than a refusal.
+func TestStrictWriteBackFailsOnAPerSlugConfigItCannotRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		block func(t *testing.T, path string)
+		cause error
+	}{
+		"a symlink loop": {cause: syscall.ELOOP, block: func(t *testing.T, path string) {
+			t.Helper()
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			require.NoError(t, os.Symlink("opencode.jsonc", path))
+		}},
+		"a read that fails": {cause: errManagedContentRead, block: func(t *testing.T, path string) {
+			t.Helper()
+			writeAt(`{}`)(t, path)
+			failManagedContentReads(t)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, _ := strictFacts(t, `{}`, `{"compaction":{"buffer":"2%"}}`)
+			tc.block(t, filepath.Join(perSlugAgentDir(facts.Paths), "opencode.jsonc"))
+
+			findings, err := ManagedConfigFindings(facts)
+
+			require.ErrorContains(t, err, "read the managed agent config")
+			require.ErrorIs(t, err, tc.cause)
+			require.Empty(t, findings)
+		})
+	}
+}
+
+// writeAt writes content at the path a test is given, creating its directory.
+func writeAt(content string) func(t *testing.T, path string) {
+	return func(t *testing.T, path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

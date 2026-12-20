@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
-	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
 func TestLearnSessionRoundTrips(t *testing.T) {
@@ -153,7 +153,7 @@ func TestClearSessionRetiresTheBaselineOnlyWithTheRecord(t *testing.T) {
 	t.Run("a record it cannot clear", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		k := state.Key{Slug: "proj", Agent: "opencode2"}
-		require.NoError(t, recordBaseline(k, readback.EffectFingerprint{}))
+		require.NoError(t, recordBaseline(k, transfer.EffectFingerprint{}))
 		require.NoError(t, os.WriteFile(filepath.Join(state.KeyDir(k), "state.yaml"), []byte("learn: [\n"), 0o600))
 
 		require.Error(t, ClearSession(k))
