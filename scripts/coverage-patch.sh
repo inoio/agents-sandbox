@@ -80,7 +80,7 @@ work_dir="$(mktemp -d "${TMPDIR:-/tmp}/coverage-patch.XXXXXX")"
 trap 'rm -rf "$work_dir"' EXIT
 diff_file="$work_dir/diff"
 
-if ! git -C "$repo" diff --unified=0 --no-ext-diff --no-color "$base...HEAD" >"$diff_file"; then
+if ! git -C "$repo" diff --unified=0 --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ "$base...HEAD" >"$diff_file"; then
   printf 'coverage-patch: git diff %s...HEAD failed\n' "$base" >&2
   exit 2
 fi

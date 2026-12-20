@@ -69,6 +69,33 @@ func TestCoveragePatchScript(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "1/3 coverable added lines covered (33.33%); 2 uncovered")
 	})
 
+	t.Run("reports b-prefixed path with diff noprefix forced", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		writeFixtureFile(t, filepath.Join(repo.Dir(), "coverage.out"),
+			"mode: set\n"+
+				"example.com/fixture/b/pkg/bar.go:3.1,3.10 1 0\n")
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			map[string]string{
+				"GIT_CONFIG_COUNT":   "1",
+				"GIT_CONFIG_KEY_0":   "diff.noprefix",
+				"GIT_CONFIG_VALUE_0": "true",
+			},
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"main",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "b/pkg/bar.go:3: func Added() int {")
+		assertContains(t, "stdout", result.Stdout, "0/1 coverable added lines covered (0.00%); 1 uncovered")
+	})
+
 	t.Run("clean profile exits zero", func(t *testing.T) {
 		t.Parallel()
 		repo := seedCoveragePatchRepo(t)
@@ -162,6 +189,7 @@ func seedCoveragePatchRepo(tb testing.TB) *Repo {
 	repo.Checkout("feature")
 	repo.Write("internal/foo/foo.go", "package foo\n\nfunc Base() {}\n\nfunc Added() int {\n\treturn 42\n}\n")
 	repo.Write("test/scripts/helper.go", "package scripts\n\nvar helper = true\n")
+	repo.Write("b/pkg/bar.go", "package pkg\n\nfunc Added() int {\n\treturn 1\n}\n")
 	repo.Commit("feature")
 	return repo
 }

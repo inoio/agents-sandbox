@@ -472,6 +472,7 @@ func TestChangedTargets(t *testing.T) {
 			"# x",
 			[]string{"compile-all", "lint", "shell-portability", "shellcheck", "test", "validate-fmt"},
 		},
+		{"modified codecov config", ".codecov.yml", "# x", []string{"coverage-patch-test"}},
 		{"nested markdown selects nothing", ".github/PULL_REQUEST_TEMPLATE.md", "# x", nil},
 		{"dev-VM dockerfile selects nothing", ".agents-sandbox/Dockerfile", "FROM x", nil},
 		{"opencode config selects nothing", "opencode.jsonc", "{}", nil},
