@@ -190,8 +190,8 @@ func (vm *Manager) commitHomeVolumePlan(
 	callbackRan := false
 	if err := state.RecoverHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
 		callbackRan = true
-		recoveredState = recoveredHomeState(plan.volume, info, priorOrNil(cur, exists), fingerprints)
-		*cur = recoveredState
+		rebuild := !exists || cur.RecoveredHomeVolume != ""
+		recoveredState = applyRecoveredHomeState(cur, plan.volume, info.Digest, rebuild, fingerprints)
 		return true, nil
 	}); err != nil {
 		ui.Warnf("failed to recover state file: %v", err)
@@ -204,7 +204,7 @@ func (vm *Manager) commitHomeVolumePlan(
 		// The transaction failed before it could run the callback (lock or read
 		// failure): still return a usable state rebuilt from the recovered
 		// volume alone, without prior carry-forward.
-		recoveredState = recoveredHomeState(plan.volume, info, nil, fingerprints)
+		recoveredState = applyRecoveredHomeState(new(state.HomeState), plan.volume, info.Digest, true, fingerprints)
 	}
 	return plan.volume, recoveredState, nil
 }
@@ -219,19 +219,6 @@ func clearAdoptionClaim(k state.Key, volume string, ui termio.Logger) {
 	if err := clearAdoptedHomeVolume(k.Slug, volume); err != nil {
 		ui.Warnf("failed to clear the adoption claim for volume %q: %v", volume, err)
 	}
-}
-
-// priorOrNil returns the readable prior document for carry-forward, or nil when
-// recovery is rebuilding from scratch. An identity-adoption marker
-// (RecoveredHomeVolume set) is not a real prior: it holds no fingerprints
-// or upgrade fields, so treating it as one would copy empty fingerprints forward.
-// Discarding it also seeds the desired fingerprints, as for a state whose
-// contents were effectively lost.
-func priorOrNil(cur *state.HomeState, exists bool) *state.HomeState {
-	if !exists || cur.RecoveredHomeVolume != "" {
-		return nil
-	}
-	return cur
 }
 
 // confirmedRecoveredVolume returns the candidate volume when it is non-empty and
@@ -253,29 +240,29 @@ func confirmedRecoveredVolume(ctx context.Context, client msb.Client, candidate 
 	return candidate, true, nil
 }
 
-// recoveredHomeState builds the state for a recovered volume. It carries forward
-// the fingerprints of a still-readable prior state (they describe the live VM),
-// or seeds the desired fingerprints when the state was lost entirely, so
-// recovery never leaves a fingerprint-less state beside a live VM.
-func recoveredHomeState(
-	recoveredVolume string,
-	info image.ImageInfo,
-	prior *state.HomeState,
+// applyRecoveredHomeState updates cur in place with the recovered volume and
+// digest and returns the resulting document. Recovery owns exactly three
+// fields: HomeVolume, ImageDigest, and clearing RecoveredHomeVolume; every
+// other field of a usable prior survives by default, including fields added
+// to HomeState later. With rebuild set (no usable prior: missing, unparsable,
+// or carrying only the identity-adoption marker), cur is reset to a fresh
+// fingerprinted state so recovery never leaves a fingerprint-less state beside
+// a live VM.
+func applyRecoveredHomeState(
+	cur *state.HomeState,
+	recoveredVolume, digest string,
+	rebuild bool,
 	fingerprints state.Fingerprints,
 ) state.HomeState {
-	hs := state.NewHomeState(recoveredVolume, info.Digest)
-	if prior != nil {
-		hs.EnvState = prior.EnvState
-		hs.SecretState = prior.SecretState
-		hs.NetworkState = prior.NetworkState
-		hs.MountState = prior.MountState
-		hs.AgentVersion = prior.AgentVersion
-		hs.AgentSource = prior.AgentSource
-		hs.DockerSource = prior.DockerSource
-		hs.OfferedVersions = prior.OfferedVersions
-		return hs
+	if rebuild {
+		*cur = state.NewHomeState(recoveredVolume, digest)
+		*cur = fingerprints.Apply(*cur)
+		return *cur
 	}
-	return fingerprints.Apply(hs)
+	cur.HomeVolume = recoveredVolume
+	cur.ImageDigest = digest
+	cur.RecoveredHomeVolume = ""
+	return *cur
 }
 
 // recoverHomeState is the wholesale state transaction a fresh home volume's
