@@ -195,12 +195,23 @@ func applyLiveEnvModify(
 
 // modifyEnv applies the env patch after the durable pending record was written.
 func modifyEnv(ctx context.Context, fresh msb.SandboxHandle, opts msb.ModifyOptions) error {
+	return modifyAndCheckConflicts(ctx, fresh, opts, "env")
+}
+
+// modifyAndCheckConflicts applies a live Modify and rejects any reported
+// conflicts, naming the operation in the returned error.
+func modifyAndCheckConflicts(
+	ctx context.Context,
+	fresh msb.SandboxHandle,
+	opts msb.ModifyOptions,
+	operation string,
+) error {
 	plan, modifyErr := fresh.Modify(ctx, opts)
 	if modifyErr != nil {
-		return fmt.Errorf("modify env: %w", modifyErr)
+		return fmt.Errorf("modify %s: %w", operation, modifyErr)
 	}
 	if plan != nil && len(plan.Conflicts) > 0 {
-		return fmt.Errorf("modify env conflicts: %+v", plan.Conflicts)
+		return fmt.Errorf("modify %s conflicts: %+v", operation, plan.Conflicts)
 	}
 	return nil
 }
@@ -423,12 +434,8 @@ func modifyAndVerifyMounts(
 	fresh msb.SandboxHandle,
 	opts msb.ModifyOptions,
 ) (msb.SandboxHandle, error) {
-	plan, err := fresh.Modify(ctx, opts)
-	if err != nil {
-		return nil, fmt.Errorf("modify mounts: %w", err)
-	}
-	if plan != nil && len(plan.Conflicts) > 0 {
-		return nil, fmt.Errorf("modify mounts conflicts: %+v", plan.Conflicts)
+	if err := modifyAndCheckConflicts(ctx, fresh, opts, "mounts"); err != nil {
+		return nil, err
 	}
 	verified, err := freshProjectVMHandle(ctx, creation, name)
 	if err != nil {
