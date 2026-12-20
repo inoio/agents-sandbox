@@ -1,11 +1,12 @@
 ---
-description: 'The home-hook contract: startup/docker/ready boot phases, per-phase order and target sorting, boot-only execution, blocking hook attach/stream rules, detached runtime-owned hook jobs, and the HookInteractive seam.'
+description: 'The home-hook contract: startup/docker/ready boot phases, per-phase order and target sorting, boot-scoped execution including pending-mount retry, blocking hook attach/stream rules, detached runtime-owned hook jobs, and the HookInteractive seam.'
 read_if: 'Changing runHooksInPhase / runBootPipeline / SetUpSandbox hook handling, hook phases or ordering, detached hook launch, the HookInteractive seam, or the home-provisioning docs; or diagnosing a hook that did not run, ordering, a Docker-dependent hook, or a prompting hook that failed without a terminal.'
 ---
 
 # Home hooks
 
-`home:` entries with a `hook:` run once per VM boot (`specs/vm/lifecycle.md`). They are declared and
+`home:` entries with a `hook:` run on VM boot and when a connected VM carrying a pending live-mount
+record reruns boot-scoped setup to discharge that record (`specs/vm/lifecycle.md`). They are declared and
 provisioned through the home-provisioning path; home files themselves are provisioned on every launch,
 even one that runs no hooks, and a provisioning failure warns and continues rather than aborting the
 hook pipeline (`docs/configuration/home-provisioning.md`, `specs/vm/lifecycle.md`). This spec covers
@@ -34,6 +35,8 @@ After the startup phase, the pipeline rechecks pending-record ownership before D
 the `docker` phase: a lost, replaced, or unreadable record (or missing check) clears the restart
 request and skips the `docker` and `ready` hook phases and completion;
 `pending.Kind == LiveModifyNone` has no ownership requirement and runs the phase unchanged.
+After the hooks and Docker startup, it rechecks ownership again before a forced daemon restart or
+the `ready` phase.
 
 1. `startup` hooks run before `detached.StartDockerdIfPresent`.
 2. `detached.StartDockerdIfPresent` returns whether the image contains `dockerd` plus any startup
@@ -83,10 +86,13 @@ that path; it runs the boot pipeline even when a restart was planned.
   runner; `SetUpSandbox` returns `ExitError{Code: 130}` (128+SIGINT), skipping the rest of that
   phase, later phases, and attach. Daemon start is skipped only when the interrupt happens in
   `startup` or `docker`; interrupting a `ready` hook leaves the already-started daemon running and
-  skips the remaining `ready` hooks and attach. Re-running connects to the running VM without
-  rerunning hooks; the operator stops and starts the VM to rerun them, including an interrupted
-  `ready` hook. A non-interactive run installs no handler and dies on the signal (a wrapping shell
-  reports 130 too). A plain cancelled run context is not reported as a user interrupt.
+  skips the remaining `ready` hooks and attach. An interrupted hook of a pending-mount boot retains
+  its pending record, so the next launch reruns the boot-scoped setup — including hooks — even on
+  the already-running VM; otherwise re-running an ordinary connect runs no hooks and the operator
+  stops and starts the VM to rerun them explicitly. A non-interactive run installs no handler and
+  dies on the signal (a wrapping shell reports 130 too). A plain cancelled run context is not
+  reported as a user interrupt; when it cancels a pending-mount ready hook, the phase returns
+  `ctx.Err()` and retains the record for the next launch's boot-scoped retry.
 
 ## Detached hooks
 

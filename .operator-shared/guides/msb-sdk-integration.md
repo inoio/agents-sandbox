@@ -221,7 +221,6 @@ command surface and host listener, not SDK-client adoption, and is left as its o
 
 ### 1.9 Image-load materialization and registry credentials — surveyed
 
-
 **`--materialize` on `msb load` is unreachable from the Go SDK, and unnecessary here.** The flag
 exists only from msb v0.8.4: the pinned v0.8.3 CLI accepts no materialization option and loads
 through `microsandbox_image::load_archive_with`, while v0.8.4's

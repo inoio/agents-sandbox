@@ -100,9 +100,12 @@ read_if: 'Working on the VM''s dockerd/agent-serve startup, readiness, or restar
   runtime prerequisites, since the job owns start/stop. On a retained pre-upgrade VM (including `--no-rebuild` images)
   whose image predates the helper, `guesthelper` falls back to the legacy direct-argv `curl` path (curl was verified in
   every pre-helper runner image), so the health pre-check keeps a healthy daemon running instead of killing it.
-- `restartDaemons` (config change) forces a restart via `detached.EnsureDaemon(…, force=true)` even when the current daemon is
-  healthy, because a config change must be picked up by a fresh process. `SetUpSandbox` reaches it only for a VM that was
-  already running when the reconfiguration decision was read; a VM this run booted takes the boot path instead
+- `restartDaemons` backs the in-place daemon restart for config changes and live env updates (`finishInPlaceRestart`),
+  forcing a restart via `detached.EnsureDaemon(…, force=true)` even when the current daemon is healthy because the change
+  must be picked up by a fresh process. `SetUpSandbox` reaches it only for a VM that was already running when the
+  reconfiguration decision was read (or a connected VM whose pending env record owes the restart); a VM this run booted
+  takes the boot path instead. The boot pipeline's own forced restart — for example a connected VM carrying a pending
+  mount record with `restart` requested, once provisioning succeeded — calls `EnsureDaemon(…, force=true)` directly
   (`specs/vm/reconfig-decision.md`).
 
 ## Idle timeout (why re-landing is safe)

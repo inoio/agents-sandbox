@@ -154,10 +154,13 @@ home-volume action (keep/migrate/reset) separately (`applyReconfigHomeAction`). 
 home volume is final, and the VM handle the decision was read from (`reconfigPlan.existingVM`). Under `--dry-run-vm` a
 migrate or reset action is left uncommitted. See `specs/vm/reconfig-decision.md`.
 
-**`ensure-vm`.** Creates, starts, recreates or reconnects the project VM, using the handle `plan-reconfig` read instead
-of looking the VM up again. Creation and recreation take the per-project `ensure-vm.lock` exclusively; starting or
-reconnecting to an existing VM takes it shared for the connect-or-start (`resolveExistingVMUnderStartLock`), so
-concurrent starters never wait on each other but a prune cannot destroy a VM mid-start. The post-lock re-check already
+**`ensure-vm`.** Creates, starts, recreates or reconnects the project VM, starting from the handle `plan-reconfig` read
+instead of looking the VM up again on the ordinary path. A live env/mount apply runs first under the exclusive
+per-project `ensure-vm.lock`; it re-resolves the named VM and verifies the same identity (ID when available, else name)
+before `Modify`, and a fallback releases that lock before the exclusive recreate reacquires it. Creation and recreation
+take the same lock exclusively; starting or reconnecting to an existing VM without a live modify takes it shared for
+the connect-or-start (`resolveExistingVMUnderStartLock`), so concurrent starters never wait on each other but a prune
+cannot destroy a VM mid-start. The post-lock re-check already
 holds the lock exclusively and must not take it shared again: a second flock on another file description would wait on
 itself. The shared acquire waits, without honoring cancellation, while another process creates or recreates the same
 key's VM, including that creation's image load; this is the accepted cost of excluding a prune. A VM gone or replaced by the time
@@ -183,7 +186,7 @@ adopted (`adr/0003-warm-start-snapshots.md`).
 (`recordImageProvenance`). On a booted VM, or a connected VM carrying a pending live mount record, it runs the boot
 pipeline: startup hooks, starts dockerd (reporting whether the image has `dockerd`; a startup failure aborts), docker
 hooks (warning when Docker is off), the agent daemon, and ready hooks, then resolves the attach target, including
-`--worktree` (`ResolveTarget`). Hooks run only on a booted or pending-mount-record VM, never on connect or the
+`--worktree` (`ResolveTarget`). Hooks run only on a booted or pending-mount-record VM, never on an ordinary connect or the
 config-restart path; a restart on an already-running VM restarts only the daemon. A nested-virt sandbox gets guest `/dev/kvm` permissions from
 the microsandbox runtime at creation (`NestedVirt`); `SetUpSandbox` has no guest KVM device step. A worktree resolve
 gives a transient daemon answer up to 15 s of its own before reporting it. The dockerd and agent
