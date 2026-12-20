@@ -198,8 +198,10 @@ include `authorization`.
 > leaves the host — but it is still a working credential to the registry, since the proxy substitutes it on the way
 > out. Running `docker login` with the real credential stores the real credential in the sandbox.
 
-Startup hooks run before the sandbox's Docker daemon, so a hook that pulls, pushes, or builds images must wait for the
-daemon; see [Services start after the hooks]({% link configuration/home-provisioning.md %}#services-start-after-the-hooks).
+Startup hooks run before the sandbox's Docker daemon. Use a `hook: docker` entry for a hook that pulls, pushes, or
+builds images; when Docker is enabled it runs after the daemon is ready. Without Docker, the launcher warns and still
+runs `docker` hooks with no engine, so enable Docker before relying on a Docker-dependent hook. See
+[Hooks that need Docker]({% link configuration/home-provisioning.md %}#hooks-that-need-docker).
 
 ## Trusting the CA in applications
 
@@ -241,7 +243,7 @@ OpenCode 2 (`opencode2`) keeps its credentials in its SQLite database (`~/.local
 `~/.local/share/opencode/auth.json`. Its launcher config dir is `~/.config/agents-sandbox/opencode2/` (see the fallback
 note in [Agent configuration]({% link configuration/agent.md %})). API-key providers configured in `opencode.jsonc`
 continue to work with `{env:...}` placeholders from `env.secret`; for a login-store credential such as GitHub Copilot,
-register the placeholder with the daemon from a startup hook in the GitHub Copilot section.
+register the placeholder with the daemon from a `hook: ready` hook in the GitHub Copilot section.
 
 ### GitHub Copilot with opencode2
 
@@ -250,10 +252,13 @@ imports `auth.json` only when it upgrades a database an earlier version created;
 sandbox home volume starts with, ignores the file. A provisioned `auth.json` therefore leaves GitHub Copilot without a
 connection in every new project, while API-key providers configured in `opencode.jsonc` keep working.
 
-Register the placeholder with the `opencode2` daemon instead, from a startup hook. Once the daemon is up, the hook stores
-the value of `$GH_COPILOT_REFRESH_TOKEN` (the placeholder, not your token) as the Copilot credential. It does nothing
-when a Copilot credential already exists or the sandbox runs another agent. `opencode2` sends that token to the Copilot
-endpoint for your account: `copilot-api.<domain>` on GitHub Enterprise, or `api.githubcopilot.com` on github.com.
+Register the placeholder with the `opencode2` daemon instead, from a `hook: ready` hook. A `ready` hook runs after the
+daemon is healthy, so the hook stores the value of `$GH_COPILOT_REFRESH_TOKEN` (the placeholder, not your token) as the
+Copilot credential without waiting for the server to start. It exits without changes when a Copilot credential already
+exists, `opencode2` is absent, or the token is unset. It does not check which agent the sandbox runs: on a custom image
+that includes `opencode2` while running a daemonless agent, remove or guard the hook because it will warn when no
+`opencode2` daemon answers. `opencode2` sends that token to the Copilot endpoint for your account:
+`copilot-api.<domain>` on GitHub Enterprise, or `api.githubcopilot.com` on github.com.
 `GH_COPILOT_REFRESH_TOKEN` must list that endpoint in its `hosts`; with a GitHub Enterprise domain, also allow that
 domain in the network policy. The script is written for GitHub Enterprise (GHE.com); set `ENTERPRISE_DOMAIN` to your
 domain, or leave it empty for github.com.
@@ -275,41 +280,34 @@ AUTH="opencode:${OPENCODE_SERVER_PASSWORD:-opencode}"
 command -v opencode2 >/dev/null 2>&1 || exit 0
 [ -n "$GH_COPILOT_REFRESH_TOKEN" ] || exit 0
 
-register() {
-	attempts=0
-	until status=$(curl -sS -m 5 -u "$AUTH" -o /tmp/opencode2-credentials.json -w '%{http_code}' \
-		"$SERVER/api/credential") && [ "$status" = 200 ]; do
-		if [ "$status" = 401 ]; then
-			echo "error: the opencode2 daemon rejected the password" >&2
-			return 1
-		fi
-		attempts=$((attempts + 1))
-		if [ "$attempts" -ge 120 ]; then
-			echo "error: the opencode2 daemon did not answer at $SERVER (last status: ${status:-none})" >&2
-			return 1
-		fi
-		sleep 2
-	done
-	if jq -e '.data[] | select(.integrationID == "github-copilot")' /tmp/opencode2-credentials.json >/dev/null; then
-		return 0
+attempts=0
+while :; do
+	status=$(curl -sS -m 5 -u "$AUTH" -o /tmp/opencode2-credentials.json -w '%{http_code}' \
+		"$SERVER/api/credential") || status=none
+	if [ "$status" = 200 ]; then
+		break
 	fi
-	jq -n --arg domain "$ENTERPRISE_DOMAIN" '{
-		integrationID: "github-copilot", label: "msb secret", activate: true,
-		value: ({type: "oauth", methodID: "device",
-			refresh: env.GH_COPILOT_REFRESH_TOKEN, access: env.GH_COPILOT_REFRESH_TOKEN, expires: 0}
-			+ (if $domain != "" then {metadata: {enterpriseUrl: $domain}} else {} end))
-	}' | curl -fsS -m 30 -u "$AUTH" -H "Content-Type: application/json" \
-		-X POST --data @- "$SERVER/api/credential" >/dev/null
-}
-
-if [ "$1" = "--foreground" ]; then
-	register
-	exit $?
+	if [ "$status" = 401 ]; then
+		echo "error: the opencode2 daemon rejected the password" >&2
+		exit 1
+	fi
+	attempts=$((attempts + 1))
+	if [ "$attempts" -ge 120 ]; then
+		echo "error: the opencode2 daemon did not answer at $SERVER (last status: $status)" >&2
+		exit 1
+	fi
+	sleep 2
+done
+if jq -e '.data[] | select(.integrationID == "github-copilot")' /tmp/opencode2-credentials.json >/dev/null; then
+	exit 0
 fi
-# The daemon starts after the hooks, so wait for it in a new session. Don't
-# add `setsid -w`: it waits for the detached copy to exit, and that copy waits
-# for the daemon this hook's return starts.
-setsid -f "$0" --foreground </dev/null >/tmp/opencode2-copilot-credential.log 2>&1
+jq -n --arg domain "$ENTERPRISE_DOMAIN" '{
+	integrationID: "github-copilot", label: "msb secret", activate: true,
+	value: ({type: "oauth", methodID: "device",
+		refresh: env.GH_COPILOT_REFRESH_TOKEN, access: env.GH_COPILOT_REFRESH_TOKEN, expires: 0}
+		+ (if $domain != "" then {metadata: {enterpriseUrl: $domain}} else {} end))
+}' | curl -fsS -m 30 -u "$AUTH" -H "Content-Type: application/json" \
+	-X POST --data @- "$SERVER/api/credential" >/dev/null
 ```
 
 ```yaml
@@ -317,7 +315,7 @@ setsid -f "$0" --foreground </dev/null >/tmp/opencode2-copilot-credential.log 2>
 home:
   .local/bin/opencode2-copilot-credential.sh:
     source: opencode2-copilot-credential.sh
-    hook: startup
+    hook: ready
 ```
 
 For GitHub Enterprise (GHE.com), define the token with both hosts `opencode2` calls for the domain `example.ghe.com`,
@@ -342,10 +340,12 @@ network:
 For github.com, list `api.githubcopilot.com` in `hosts` instead and leave `ENTERPRISE_DOMAIN` empty. The default
 `public` network profile allows `api.githubcopilot.com`; a `profile: none` setup needs it in `egress-allow`.
 
-The hook needs `curl`, `jq`, and `setsid` in the runner image. The managed base provides all three; a custom base must
-install them (`setsid` is part of util-linux). Startup hooks run only when the sandbox boots, so after adding the hook,
-stop the sandbox with `agents-sandbox stop` and start it again. If Copilot still has no connection, the hook's output
-is in `/tmp/opencode2-copilot-credential.log` inside the sandbox. The credential is kept in the home volume's database,
+The hook needs `curl` and `jq` in the runner image. The managed base provides both; a custom base must install them. It
+does not need `setsid`: as a `hook: ready` entry it runs in the foreground after the `opencode2` daemon is already
+healthy, and the launcher streams its output and warns if it fails. The hook retries a non-401 credential request for a
+bounded time and exits immediately if the daemon rejects the password. Hooks run only when the sandbox boots, so after
+adding or changing the hook, stop the sandbox with `agents-sandbox stop` and start it again. If Copilot still has no
+connection, check the hook's warning and output in the session. The credential is kept in the home volume's database,
 so a **reset** home volume gets it again from the hook on its next start.
 
 When the hook registers the placeholder, the credential holds the placeholder like a provisioned `auth.json` does; the

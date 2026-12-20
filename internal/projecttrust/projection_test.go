@@ -799,3 +799,25 @@ func TestManifestEntriesRenderKeepLoginOnlyWhenSet(t *testing.T) {
 		t.Errorf("manifestEntries = %q, want %q", got, want)
 	}
 }
+
+// TestManifestEntriesRenderDetachedAndOrderOnlyWhenSet pins that detached and
+// order reach the approval projection, so enabling either needs approval, while
+// an entry without them renders exactly as before and keeps its approval.
+func TestManifestEntriesRenderDetachedAndOrderOnlyWhenSet(t *testing.T) {
+	got := manifestEntries(homeconfig.Manifest{
+		".unchanged": {Source: "unchanged.sh", Hook: homeconfig.HookPhaseDocker, Root: true},
+		".detached":  {Source: "vpn.sh", Hook: homeconfig.HookPhaseStartup, Detached: true},
+		".ordered":   {Source: "preload.sh", Hook: homeconfig.HookPhaseDocker, Order: 10},
+		".both":      {Source: "both.sh", Hook: homeconfig.HookPhaseReady, Detached: true, Order: -3},
+	})
+
+	want := []string{
+		`.both ← "both.sh" hook="ready" root=false detached order=-3`,
+		`.detached ← "vpn.sh" hook="startup" root=false detached`,
+		`.ordered ← "preload.sh" hook="docker" root=false order=10`,
+		`.unchanged ← "unchanged.sh" hook="docker" root=true`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("manifestEntries = %q, want %q", got, want)
+	}
+}

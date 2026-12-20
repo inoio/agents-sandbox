@@ -177,7 +177,7 @@ section is settled as declined:
   `/.msb/scripts/`, but it is a create option: content is fixed at VM creation (`ModifyOptions` has no `Scripts`).
   Today `reprovision.Provision` rewrites home-provisioned hooks on every run, so editing a hook takes effect on the
   next boot of the same VM; a named-script hook would need a recreate, and it would move hook bytes into the runtime's
-  persisted sandbox config instead of the home volume. The launcher's runner (`runStartupHooks`) is delivery-agnostic,
+  persisted sandbox config instead of the home volume. The launcher's runner (`runHooksInPhase`) is delivery-agnostic,
   so the switch buys nothing it does not cost.
 - **Published-port connection limits — decline.** `TCPAcceptQueueSize`/`MaxInboundTCPConnections`/`MaxTCPConnections`/
   `MaxUDPConnections` on `NetworkConfig` would bound a published port's inbound load; no launcher surface needs it, and
@@ -210,7 +210,8 @@ section is settled as declined:
 - **Raw agent client — decline.** `ConnectAgentSandbox`/`AgentClient` speak microsandbox's `agentd`
   CBOR frames — the layer beneath the SDK's typed `Shell`/`Exec`/`ShellStream`/`Attach`/`FS`
   wrappers the launcher already uses — and offer no capability those lack. They do not touch the
-  notify seam, which reads the harness's own SSE stream over an in-guest `curl`, not `agentd`.
+  notify seam, which reads the harness's own SSE stream through the bundled in-guest guest helper's
+  `sse` verb, not `agentd`.
 - **`Service`** stays out: cloud-only.
 
 The one separable angle — making a launcher-managed VM reachable by standard tooling

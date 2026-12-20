@@ -614,8 +614,10 @@ check-test:
 
 # The gates' targets are independent and read-only. `check`/`verify` delegate to
 # scripts/check.sh, which captures each target, prints one line per target, and
-# dumps the failing targets' logs last. The CPU-heavy targets
-# (CHECK_HEAVY_TARGETS) run one at a time; the rest run in a pool of JOBS.
+# dumps the failing targets' logs last. After a failure it stops launching
+# pending targets (already-running targets finish; `KEEP_GOING=1` runs all).
+# The CPU-heavy targets (CHECK_HEAVY_TARGETS) run one at a time; the rest run in
+# a pool of JOBS.
 #
 # The `go test ./test/scripts -run X` harness targets (`*-test`) are NOT in
 # CHECK_TARGETS: `test` already runs that whole package, so listing them would

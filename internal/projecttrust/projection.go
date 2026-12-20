@@ -498,7 +498,8 @@ func joinKey(prefix, key string) string {
 }
 
 // manifestEntries renders the parsed home: manifest, one sorted entry per
-// target with the source, hook, root, and keep-login flags provisioning acts on.
+// target with the source, hook, root, and keep-login flags provisioning acts on,
+// plus detached and order when set.
 func manifestEntries(manifest homeconfig.Manifest) []string {
 	var entries []string
 	for _, target := range slices.Sorted(maps.Keys(manifest)) {
@@ -508,6 +509,13 @@ func manifestEntries(manifest homeconfig.Manifest) []string {
 		// manifest without it stays valid.
 		if entry.KeepLogin {
 			rendered += " keep-login"
+		}
+		// detached and order are appended only when set, for the same reason.
+		if entry.Detached {
+			rendered += " detached"
+		}
+		if entry.Order != 0 {
+			rendered += fmt.Sprintf(" order=%d", entry.Order)
 		}
 		entries = append(entries, rendered)
 	}

@@ -439,10 +439,10 @@ func configuredMemoryMiB(paths configpaths.ConfigPaths, slug string) (uint32, bo
 }
 
 // configSizeMiB parses a config value a size setting can decode to: a size spec
-// string, or an integer MiB count from YAML (int/int64/uint64) or the JSON
-// family (float64). A non-integral or out-of-range number reports
-// not-configured, so the anti-downgrade guard never reads it as an absent
-// value.
+// string, an integer MiB count from YAML or JSON (int/int64/uint64), or a float
+// from a JSON decimal/exponent literal. A non-integral or out-of-range number
+// reports not-configured, so the anti-downgrade guard never reads it as an
+// absent value.
 func configSizeMiB(value any) (uint32, bool) {
 	switch sized := value.(type) {
 	case string:
@@ -471,8 +471,7 @@ func integerMiB(count int64) (uint32, bool) {
 	return uint32(count), true
 }
 
-// floatMiB converts an integral, non-negative JSON-family number that fits
-// uint32 MiB.
+// floatMiB converts an integral, non-negative float that fits uint32 MiB.
 func floatMiB(count float64) (uint32, bool) {
 	if count != math.Trunc(count) || count < 0 || count > float64(^uint32(0)) {
 		return 0, false

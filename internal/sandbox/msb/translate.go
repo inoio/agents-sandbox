@@ -19,12 +19,13 @@ import (
 //nolint:goconst // The repeated strings are SDK field names the registers pin verbatim, not extractable constants.
 var (
 	execProjected = map[string]struct{}{
-		"Cwd":       {},
-		"Timeout":   {},
-		"StdinPipe": {},
-		"TTY":       {},
-		"User":      {},
-		"Env":       {},
+		"Cwd":        {},
+		"Timeout":    {},
+		"StdinPipe":  {},
+		"StdinBytes": {},
+		"TTY":        {},
+		"User":       {},
+		"Env":        {},
 	}
 
 	attachProjected = map[string]struct{}{
@@ -51,8 +52,7 @@ var (
 	// execNotModeled names msbSdk.ExecConfig fields the launcher deliberately
 	// drops.
 	execNotModeled = map[string]string{
-		"StdinBytes": "the launcher streams stdin through a pipe rather than supplying fixed bytes",
-		"Rlimits":    "the launcher sets no per-command resource limits",
+		"Rlimits": "the launcher sets no per-command resource limits",
 	}
 
 	// attachNotModeled names msbSdk.AttachConfig fields the launcher
@@ -356,6 +356,8 @@ var (
 
 // execOptions translates an ExecRequest into the SDK exec options. Options
 // equal to the SDK defaults are omitted so a zero request yields no options.
+// StdinBytes and StdinPipe are mutually exclusive: StdinBytes wins structurally
+// and no stdin-option order or last-option-wins behaviour is relied on.
 func execOptions(r ExecRequest) []msbSdk.ExecOption {
 	var opts []msbSdk.ExecOption
 	if r.User != "" {
@@ -373,7 +375,9 @@ func execOptions(r ExecRequest) []msbSdk.ExecOption {
 	if r.Timeout != 0 {
 		opts = append(opts, msbSdk.WithExecTimeout(r.Timeout))
 	}
-	if r.StdinPipe {
+	if r.StdinBytes != nil {
+		opts = append(opts, msbSdk.WithExecStdinBytes(r.StdinBytes))
+	} else if r.StdinPipe {
 		opts = append(opts, msbSdk.WithExecStdinPipe())
 	}
 	return opts
@@ -400,22 +404,16 @@ func attachOptions(r AttachRequest) []msbSdk.AttachOption {
 
 // jobExecOptions translates a JobSpec into the SDK detached-job exec options.
 // A job spec is an exec request, so the exec options are reused; the SDK's
-// ExecOption implements JobExecOption.
-//
-// StdinPipe is asymmetric with a plain exec: ExecDetached defaults it to true
-// (retained stdin pipes) while Exec defaults it to false. A zero JobSpec
-// therefore keeps stdin piped, StdinPipe: true is redundant, and
-// StdinPipe: false is not expressible (it would need WithExecStdinNull, which
-// would overwrite the retained-pipe default no caller wants changed). See the
-// JobSpec doc comment.
+// ExecOption implements JobExecOption. StdinNull is appended last so it closes
+// the SDK's retained stdin pipe even when StdinPipe was also requested.
 func jobExecOptions(s JobSpec) []msbSdk.JobExecOption {
 	execOpts := execOptions(s.ExecRequest)
-	if len(execOpts) == 0 {
-		return nil
-	}
-	jobOpts := make([]msbSdk.JobExecOption, 0, len(execOpts))
+	var jobOpts []msbSdk.JobExecOption
 	for _, opt := range execOpts {
 		jobOpts = append(jobOpts, opt)
+	}
+	if s.StdinNull {
+		jobOpts = append(jobOpts, msbSdk.WithExecStdinNull())
 	}
 	return jobOpts
 }

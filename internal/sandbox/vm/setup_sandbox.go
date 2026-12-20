@@ -22,15 +22,15 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
-// defaultHookInterpreter is the interpreter used for a startup hook that does
-// not declare a shebang.
+// defaultHookInterpreter is the interpreter used for a hook that does not
+// declare a shebang.
 const defaultHookInterpreter = "/bin/sh"
 
-// hookFDIsTerminal is the terminal probe behind the production hook
+// hookFDIsTerminal is the terminal probe behind the production blocking-hook
 // interactivity default; a variable so a test can pin the two-fd requirement.
 var hookFDIsTerminal = term.IsTerminal
 
-// hookInteractiveDefault reports whether a startup hook may run interactively:
+// hookInteractiveDefault reports whether a blocking hook may run interactively:
 // both the launcher's stdin and stdout are terminals. Requiring stdout keeps a
 // redirected or piped run (agents-sandbox | tee log) on the non-interactive
 // path, so a prompting hook fails visibly instead of blocking on a prompt the
@@ -48,50 +48,124 @@ func hookInteractiveFor(seams options.Seams) bool {
 	return hookInteractiveDefault()
 }
 
-// runStartupHooks runs each configured startup hook inside the VM. When the
-// launcher has a terminal (interactive) each hook runs through the interactive
-// PTY attach, so a hook may prompt for a password or MFA; otherwise it runs
-// through a non-interactive streaming exec with stdin closed, so a run without a
-// TTY still runs the hooks. A hook with a shebang is executed directly so the VM
-// kernel resolves the interpreter; one without falls back to /bin/sh. Hook
-// scripts are marked executable during provisioning, so no +x bit is required on
-// the host source. The hook's HOME is set so scripts can rely on it. The
-// non-interactive arm's output is written verbatim to the session's
-// stdout/stderr as the hook produces it; the interactive arm's output goes to
-// the terminal through the PTY. The agent waits for the hook to finish and a
-// hook that must outlive it is responsible for daemonizing itself. A hook that
-// cannot start, or that exits non-zero, is reported with its target and the
-// reason. Failures are logged, not fatal.
+// hookPhaseOf normalizes an empty hook phase to startup.
+func hookPhaseOf(phase homeconfig.HookPhase) homeconfig.HookPhase {
+	if phase == "" {
+		return homeconfig.HookPhaseStartup
+	}
+	return phase
+}
+
+// hookLaunch is the launch shape of one hook: the provisioned target, the
+// command and arguments the VM executes, and the user and HOME it runs with.
+type hookLaunch struct {
+	target  string
+	command string
+	args    []string
+	user    string
+	home    string
+}
+
+func newHookLaunch(h homeconfig.HookSpec) hookLaunch {
+	user := guest.DefaultUser
+	home := "/home/dev"
+	if h.Root {
+		user = guest.RootUser
+		home = "/root"
+	}
+	command := h.Target
+	var args []string
+	if !h.HasShebang {
+		command = defaultHookInterpreter
+		args = []string{h.Target}
+	}
+	return hookLaunch{target: h.Target, command: command, args: args, user: user, home: home}
+}
+
+// hookEnvironment returns the environment a hook runs with: its HOME.
+func hookEnvironment(home string) map[string]string {
+	return map[string]string{"HOME": home}
+}
+
+// runHooksInPhase runs the hooks whose normalized phase matches phase, in
+// slice order. A blocking hook runs through the interactive PTY attach when the
+// launcher has a terminal (interactive), so it may prompt for a password or
+// MFA; otherwise it runs through a non-interactive streaming exec with stdin
+// closed, so a run without a TTY still runs the hooks. A detached hook launches
+// as a runtime-owned job regardless of interactivity. A hook with a shebang is
+// executed directly so the VM kernel resolves the interpreter; one without
+// falls back to /bin/sh. Hook scripts are marked executable during
+// provisioning, so no +x bit is required on the host source. The hook's HOME is
+// set so scripts can rely on it. A hook that cannot start, or that exits
+// non-zero, is reported with its phase and target and the reason. Failures are
+// logged, not fatal.
 //
-// It returns true when the user interrupted an interactive hook (Ctrl-C): the
-// remaining hooks are skipped, because a hook the user stopped is usually a
-// prerequisite a later one depends on, and the caller aborts the run.
-func runStartupHooks(
+// It returns true when the user interrupted an interactive blocking hook
+// (Ctrl-C): the remaining hooks are skipped, because a hook the user stopped is
+// usually a prerequisite a later one depends on, and the caller aborts the run.
+func runHooksInPhase(
 	ctx context.Context,
 	sb msb.Sandbox,
 	hooks []homeconfig.HookSpec,
+	phase homeconfig.HookPhase,
 	ui termio.UI,
 	interactive bool,
 ) bool {
+	phase = hookPhaseOf(phase)
 	for _, h := range hooks {
-		user := guest.DefaultUser
-		home := "/home/dev"
-		if h.Root {
-			user = guest.RootUser
-			home = "/root"
+		if hookPhaseOf(h.Phase) != phase {
+			continue
 		}
-		command := h.Target
-		var args []string
-		if !h.HasShebang {
-			command = defaultHookInterpreter
-			args = []string{h.Target}
+		launch := newHookLaunch(h)
+		if h.Detached {
+			runDetachedHook(
+				ctx,
+				sb,
+				phase,
+				launch.target,
+				launch.command,
+				launch.args,
+				launch.user,
+				launch.home,
+				ui,
+			)
+			continue
 		}
-		ui.Infof("running startup hook %s (as %s, via %s)", h.Target, user, command)
-		if runStartupHook(ctx, sb, h.Target, command, args, user, home, interactive, ui) {
+		ui.Infof("running %s hook %s (as %s, via %s)", phase, launch.target, launch.user, launch.command)
+		if runBlockingHook(ctx, sb, phase, launch, interactive, ui) {
 			return true
 		}
 	}
 	return false
+}
+
+// runDetachedHook launches one detached hook as a runtime-owned job and returns
+// once the launch has been acknowledged. The returned job handle is closed
+// after a successful launch; the process keeps running, and the launcher never
+// waits for it, restarts it, or kills it. A launch error warns and later hooks
+// continue. Its stdin is closed so the job cannot block waiting for input.
+func runDetachedHook(
+	ctx context.Context,
+	sb msb.Sandbox,
+	phase homeconfig.HookPhase,
+	target, command string,
+	args []string,
+	user, home string,
+	ui termio.UI,
+) {
+	ui.Infof("starting detached %s hook %s (as %s, via %s)", phase, target, user, command)
+	job, err := sb.ExecDetached(ctx, command, args, msb.JobSpec{
+		User:      user,
+		Env:       hookEnvironment(home),
+		StdinNull: true,
+	})
+	if err != nil {
+		ui.Warnf("detached %s hook %s failed: %v", phase, target, err)
+		return
+	}
+	if closeErr := job.Close(); closeErr != nil {
+		ui.Verbosef("closing detached %s hook %s handle failed: %v", phase, target, closeErr)
+	}
 }
 
 // stderrTailBytes is the cap on stderr retained for a hook's failure warning.
@@ -120,37 +194,36 @@ func (t *stderrTail) Write(p []byte) {
 // String returns the retained tail with surrounding whitespace trimmed.
 func (t *stderrTail) String() string { return strings.TrimSpace(string(t.buf)) }
 
-// runStartupHook runs one hook through the interactive PTY attach when the
-// launcher has a terminal, or through the streaming exec seam otherwise. The
-// interactive path streams the hook's output to the terminal itself; the
-// streaming path is required, not the collected Exec: the collected response
-// buffer is capped at ~1 MiB, so a hook that emits more would be cut off and
-// misreported as failed even though it exited 0. A chunk is an arbitrary byte
-// range, not a line, so the bytes go to the raw streams rather than through a
-// line logger, which would add a newline per chunk and split lines that straddle
-// chunks. The exit code is surfaced by the exited event; a hook that never
-// starts, or a stream error, is logged as a warning, not fatal. It returns true
-// only when the user interrupted the interactive hook.
-func runStartupHook(
+// runBlockingHook runs one blocking hook through the interactive PTY attach
+// when the launcher has a terminal, or through the streaming exec seam
+// otherwise. The interactive path streams the hook's output to the terminal
+// itself; the streaming path is required, not the collected Exec: the collected
+// response buffer is capped at ~1 MiB, so a hook that emits more would be cut
+// off and misreported as failed even though it exited 0. A chunk is an
+// arbitrary byte range, not a line, so the bytes go to the raw streams rather
+// than through a line logger, which would add a newline per chunk and split
+// lines that straddle chunks. The exit code is surfaced by the exited event; a
+// hook that never starts, or a stream error, is logged as a warning, not fatal.
+// It returns true only when the user interrupted the interactive hook.
+func runBlockingHook(
 	ctx context.Context,
 	sb msb.Sandbox,
-	target, command string,
-	args []string,
-	user, home string,
+	phase homeconfig.HookPhase,
+	launch hookLaunch,
 	interactive bool,
 	ui termio.UI,
 ) bool {
 	if interactive {
-		return runStartupHookInteractive(ctx, sb, target, command, args, user, home, ui)
+		return runBlockingHookInteractive(ctx, sb, phase, launch, ui)
 	}
 	handle, err := sb.ExecStream(
 		ctx,
-		command,
-		args,
-		msb.ExecRequest{User: user, Env: map[string]string{"HOME": home}},
+		launch.command,
+		launch.args,
+		msb.ExecRequest{User: launch.user, Env: hookEnvironment(launch.home)},
 	)
 	if err != nil {
-		ui.Warnf("startup hook %s failed: %v", target, err)
+		ui.Warnf("%s hook %s failed: %v", phase, launch.target, err)
 		return false
 	}
 	defer handle.Close()
@@ -162,7 +235,7 @@ func runStartupHook(
 			if ctx.Err() != nil {
 				return false
 			}
-			ui.Warnf("startup hook %s failed: %v", target, err)
+			ui.Warnf("%s hook %s failed: %v", phase, launch.target, err)
 			return false
 		}
 		switch event.Kind {
@@ -173,41 +246,40 @@ func runStartupHook(
 			_, _ = ui.StdErr().Write(event.Data)
 		case msb.StreamEventExited:
 			if event.ExitCode != 0 {
-				ui.Warnf("startup hook %s failed: %s", target, exitReason(event.ExitCode, stderr.String()))
+				ui.Warnf("%s hook %s failed: %s", phase, launch.target, exitReason(event.ExitCode, stderr.String()))
 			}
 			return false
 		case msb.StreamEventFailed:
 			if event.Failure != "" {
-				ui.Warnf("startup hook %s failed: %s", target, event.Failure)
+				ui.Warnf("%s hook %s failed: %s", phase, launch.target, event.Failure)
 			} else {
-				ui.Warnf("startup hook %s failed: could not start", target)
+				ui.Warnf("%s hook %s failed: could not start", phase, launch.target)
 			}
 			return false
 		}
 	}
 }
 
-// runStartupHookInteractive runs one hook through the interactive PTY attach, so
-// a hook that prompts for a password or MFA can read it from the launcher's
-// terminal. The attach streams the hook's output itself and returns only an exit
-// code, so the failure warning names the code without a stderr tail. It runs
-// under SIGINT/SIGTERM cancellation like the agent attach, so Ctrl-C ends the
-// hook and its terminal is restored instead of killing the launcher mid-attach,
-// and it clears any guest-TUI emulator modes after an abnormal end (a signal
-// death or an attach error) before the next launcher message. A failure is
-// logged, not fatal; a failed attach is not retried through the streaming exec,
-// because re-running a hook whose side effects may have started is worse than
-// skipping it.
+// runBlockingHookInteractive runs one blocking hook through the interactive
+// PTY attach, so a hook that prompts for a password or MFA can read it from the
+// launcher's terminal. The attach streams the hook's output itself and returns
+// only an exit code, so the failure warning names the code without a stderr
+// tail. It runs under SIGINT/SIGTERM cancellation like the agent attach, so
+// Ctrl-C ends the hook and its terminal is restored instead of killing the
+// launcher mid-attach, and it clears any guest-TUI emulator modes after an
+// abnormal end (a signal death or an attach error) before the next launcher
+// message. A failure is logged, not fatal; a failed attach is not retried
+// through the streaming exec, because re-running a hook whose side effects may
+// have started is worse than skipping it.
 //
 // It returns true when the user interrupted the hook (Ctrl-C or SIGTERM): the
 // terminal is restored and the caller aborts the run, matching the agent attach,
 // which also ends the run on a signal.
-func runStartupHookInteractive(
+func runBlockingHookInteractive(
 	ctx context.Context,
 	sb msb.Sandbox,
-	target, command string,
-	args []string,
-	user, home string,
+	phase homeconfig.HookPhase,
+	launch hookLaunch,
 	ui termio.UI,
 ) bool {
 	attachCtx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
@@ -215,9 +287,9 @@ func runStartupHookInteractive(
 
 	code, err := sb.AttachWith(
 		attachCtx,
-		command,
-		args,
-		msb.AttachRequest{User: user, Env: map[string]string{"HOME": home}},
+		launch.command,
+		launch.args,
+		msb.AttachRequest{User: launch.user, Env: hookEnvironment(launch.home)},
 	)
 	interrupted := attachCtx.Err() != nil && ctx.Err() == nil
 	if msb.AttachEndedAbnormally(err, code) || interrupted {
@@ -227,21 +299,21 @@ func runStartupHookInteractive(
 		return false
 	}
 	if interrupted {
-		ui.Warnf("startup hook %s interrupted", target)
+		ui.Warnf("%s hook %s interrupted", phase, launch.target)
 		return true
 	}
 	if err != nil {
-		ui.Warnf("startup hook %s failed: %v", target, err)
+		ui.Warnf("%s hook %s failed: %v", phase, launch.target, err)
 		return false
 	}
 	if code != 0 {
-		ui.Warnf("startup hook %s failed: exit %d", target, code)
+		ui.Warnf("%s hook %s failed: exit %d", phase, launch.target, code)
 	}
 	return false
 }
 
 // exitReason describes a hook's non-zero exit for its failure warning: the exit
-// code plus the retained stderr tail, which runStartupHook bounds.
+// code plus the retained stderr tail, which runBlockingHook bounds.
 func exitReason(exitCode int, tail string) string {
 	if tail == "" {
 		return fmt.Sprintf("exit %d", exitCode)
@@ -250,7 +322,7 @@ func exitReason(exitCode int, tail string) string {
 }
 
 // interruptedExitCode is how the launcher exits after the user interrupts an
-// interactive startup hook. 128+2 is the shell's convention for a process ended
+// interactive hook. 128+2 is the shell's convention for a process ended
 // by SIGINT, so an interactive abort and a plain non-interactive run that dies
 // on the signal both report 130 to a wrapping script.
 const interruptedExitCode = 130
@@ -262,10 +334,11 @@ type ProvisionGuard func(provision func())
 // SetUpSandbox provisions a running project VM and returns the attach target.
 // It writes the agent config files, records image provenance on a fresh boot,
 // and then either restarts the agent daemon (restart, for a config change a VM
-// that was already running must pick up) or, on a VM this run booted, runs the
-// startup hooks, starts dockerd and ensures the agent daemon. It consumes the
-// run's already-resolved agent capabilities (a) rather than re-looking-up the
-// agent. The target is resolved from guestCWD and opts.Worktree.
+// that was already running must pick up) or runs the boot pipeline: startup
+// hooks, dockerd, docker hooks, the agent daemon, and ready hooks. Hooks run
+// only on a VM this run booted. It consumes the run's already-resolved agent
+// capabilities (a) rather than re-looking-up the agent. The target is resolved
+// from guestCWD and opts.Worktree.
 func SetUpSandbox(
 	ctx context.Context,
 	k state.Key,
@@ -326,18 +399,45 @@ func SetUpSandbox(
 		return ResolveTarget(ctx, a, sb, opts.Worktree, guestCWD, ui)
 	}
 
+	return runBootPipeline(ctx, sb, a, opts, seams, cfs, ui, boot, guestCWD)
+}
+
+// runBootPipeline interleaves the boot-only hook phases with Docker and agent
+// daemon startup, then resolves the attach target.
+func runBootPipeline(
+	ctx context.Context,
+	sb msb.Sandbox,
+	a agent.Resolved,
+	opts options.RunOptions,
+	seams options.Seams,
+	cfs *reprovision.ConfigFiles,
+	ui termio.UI,
+	boot VMBoot,
+	guestCWD string,
+) (string, error) {
+	interactive := false
 	if boot.Booted() {
 		// Serve-only owns stdin with its stop watcher (serveOnlyContext), so a
 		// hook prompt could not reach a reader; every other run may prompt when
 		// the launcher has a terminal.
-		interactive := hookInteractiveFor(seams) && !opts.ServeOnly
-		if runStartupHooks(ctx, sb, cfs.Hooks, ui, interactive) {
+		interactive = hookInteractiveFor(seams) && !opts.ServeOnly
+		if runHooksInPhase(ctx, sb, cfs.Hooks, homeconfig.HookPhaseStartup, ui, interactive) {
 			return "", &ExitError{Code: interruptedExitCode}
 		}
 	}
 
-	if dockerErr := detached.StartDockerdIfPresent(ctx, sb, ui, opts.DockerReadyTimeout); dockerErr != nil {
+	dockerPresent, dockerErr := detached.StartDockerdIfPresent(ctx, sb, ui, opts.DockerReadyTimeout)
+	if dockerErr != nil {
 		return "", fmt.Errorf("docker startup: %w", dockerErr)
+	}
+
+	if boot.Booted() {
+		if !dockerPresent {
+			warnDockerHooksWithoutEngine(cfs.Hooks, ui)
+		}
+		if runHooksInPhase(ctx, sb, cfs.Hooks, homeconfig.HookPhaseDocker, ui, interactive) {
+			return "", &ExitError{Code: interruptedExitCode}
+		}
 	}
 
 	if daemonErr := detached.EnsureDaemon(
@@ -353,7 +453,24 @@ func SetUpSandbox(
 		return "", daemonErr
 	}
 
+	if boot.Booted() {
+		if runHooksInPhase(ctx, sb, cfs.Hooks, homeconfig.HookPhaseReady, ui, interactive) {
+			return "", &ExitError{Code: interruptedExitCode}
+		}
+	}
+
 	return ResolveTarget(ctx, a, sb, opts.Worktree, guestCWD, ui)
+}
+
+// warnDockerHooksWithoutEngine warns for each docker-phase hook that the runner
+// image has no Docker engine; the phase still runs those hooks.
+func warnDockerHooksWithoutEngine(hooks []homeconfig.HookSpec, ui termio.UI) {
+	for _, h := range hooks {
+		if hookPhaseOf(h.Phase) != homeconfig.HookPhaseDocker {
+			continue
+		}
+		ui.Warnf("docker hook %s: the runner image has no Docker engine; running it anyway", h.Target)
+	}
 }
 
 // restartDaemons restarts the agent's daemon so an already-provisioned

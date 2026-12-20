@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 )
@@ -81,13 +82,13 @@ type mockShellResp struct {
 // fakeDaemonProvider is a minimal DaemonProvider driving the health probe
 // helper directly.
 type fakeDaemonProvider struct {
-	healthCmd string
+	healthReq guest.HTTPRequest
 	parse     func(string) (bool, error)
 }
 
 func (fakeDaemonProvider) DaemonCommand(bool) agent.DaemonCommand { return agent.DaemonCommand{} }
 
-func (f fakeDaemonProvider) DaemonHealthCmd() string { return f.healthCmd }
+func (f fakeDaemonProvider) DaemonHealthRequest() guest.HTTPRequest { return f.healthReq }
 
 func (f fakeDaemonProvider) DaemonHealthParse(stdout string) (bool, error) {
 	return f.parse(stdout)
@@ -249,7 +250,7 @@ func opencodeResolved(t *testing.T) agent.Resolved {
 }
 
 // opencodeProvider returns the opencode profile's DaemonProvider so tests can
-// build the exact commands the production path shells out with.
+// build the exact typed requests the production path sends through the helper.
 func opencodeProvider(t *testing.T) agent.DaemonProvider {
 	t.Helper()
 	p, ok := agent.AsDaemonProvider(opencodeAgent(t))

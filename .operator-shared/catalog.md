@@ -99,13 +99,13 @@
 
 - `specs/agents/`
   - Description: Agent-profile contracts: `hermes-agent.md`, `notify.md`, `opencode2.md`.
-  - Read If: Adding/changing a profile (hermes install, opencode2 config fork/`ConfigDirAliaser`/`OPENCODE_SERVER_PASSWORD`/`DaemonHealthCmd`); the notify decode seam; an opencode2 session or dead daemon.
+  - Read If: Changing a profile (hermes install, opencode2 config fork/`ConfigDirAliaser`/`OPENCODE_SERVER_PASSWORD`/`DaemonHealthRequest`); the notify decode seam; an opencode2 session or dead daemon.
 
 #### `specs/architecture/` - Cross-cutting package seams and run orchestration
 
 - `specs/architecture/`
   - Description: Package seams: `client-injection.md`, `dry-run-preview.md`, `msb-seam.md`, `package-boundaries.md`, `termio-ui.md`.
-  - Read If: Changing `docker.Get()`/`configpaths.Get()` sites; `--dry-run`; msb roles/drift register; moving Printer/report DTOs; termio UI/prompts; an SDK upgrade.
+  - Read If: Changing `docker.Get()`/`configpaths.Get()` sites; `--dry-run`; msb roles/drift register or `ExecRequest.StdinBytes`; moving Printer/report DTOs; termio UI/prompts; an SDK upgrade.
 
 #### `specs/ci/` - CI pipeline and quality gates
 
@@ -165,7 +165,7 @@
 
 - `specs/runner-image/`
   - Description: Runner image: `buildkit-build.md`, `image-build.md`, `image-cache-refresh.md`, `image-composition.md`, `docker-engine.md`, `ca-trust-helper.md`, `login-shell-path.md`.
-  - Read If: Builder choice/fallback, image caching/`--rebuild`, the post-msb cache refresh, Dockerfile stage composition, the in-VM engine, final-stage guest-tool/library checks, CA trust/interception, or PATH/login-shell.
+  - Read If: Builder choice/fallback, image caching/`--rebuild`, the post-msb cache refresh, Dockerfile stage composition, `agents-sandbox-guest` stage/verbs/exits/`guesthelper`, the in-VM engine, final-stage library checks, CA trust/interception, or PATH/login-shell.
 
 #### `specs/state/` - Persisted state model and upgrade/provenance state
 

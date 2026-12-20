@@ -35,6 +35,7 @@ func isEnvVarIdentifier(value string) bool {
 	if c := value[0]; c < 'A' || c > 'Z' {
 		return false
 	}
+	// gomutants:disable-next-line INTEGER_DECREMENT reason="the first character was already checked, so starting at it again changes nothing"
 	for i := 1; i < len(value); i++ {
 		c := value[i]
 		switch {

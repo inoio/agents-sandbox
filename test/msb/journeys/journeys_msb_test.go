@@ -195,15 +195,16 @@ func journeyContext(t *testing.T, root, binary string, rootReused bool, journey 
 		t.Fatalf("journey %q names harness %q with no journey adapter", journey.Name, harness)
 	}
 	return &Context{
-		TB:               t,
-		Root:             root,
-		RootReused:       rootReused,
-		Binary:           binary,
-		Spec:             journeySpec(spec, journey, adapter),
-		Agent:            harness,
-		Harness:          adapter,
-		Home:             t.TempDir(),
-		cleanupRegistrar: t.Cleanup,
+		TB:                t,
+		Root:              root,
+		RootReused:        rootReused,
+		Binary:            binary,
+		Spec:              journeySpec(spec, journey, adapter),
+		Agent:             harness,
+		ProjectDockerfile: journey.ProjectDockerfile,
+		Harness:           adapter,
+		Home:              t.TempDir(),
+		cleanupRegistrar:  t.Cleanup,
 	}
 }
 

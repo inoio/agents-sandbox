@@ -676,3 +676,35 @@ func TestAnalyseWithoutTheStrictTransferDoesNotWaitForTheBaselineLock(t *testing
 		t.Fatal("a heuristic review waits for the baseline lock")
 	}
 }
+
+func TestAppliedSecretCountCountsOnlyAppliedStaticSecretWrites(t *testing.T) {
+	secretFinding := func(remove bool) analyser.Finding {
+		//exhaustruct:ignore // only the writes are read
+		return analyser.Finding{Writes: []analyser.Write{
+			{
+				Action: &analyser.SecretWrite{EnvVar: "A_KEY", Remove: remove},
+			}, //exhaustruct:ignore // only the action is read
+			{Action: &analyser.ConfigKeyWrite{}}, //exhaustruct:ignore // not a secret
+		}}
+	}
+	results := []learnapply.ApplyResult{
+		{
+			Finding: secretFinding(false),
+			Outcome: learnapply.OutcomeApplied,
+		}, //exhaustruct:ignore // outcome and finding only
+		{
+			Finding: secretFinding(false),
+			Outcome: learnapply.OutcomeDeclined,
+		}, //exhaustruct:ignore // outcome and finding only
+		{
+			Finding: secretFinding(false),
+			Outcome: learnapply.OutcomeFailed,
+		}, //exhaustruct:ignore // outcome and finding only
+		{
+			Finding: secretFinding(true),
+			Outcome: learnapply.OutcomeApplied,
+		}, //exhaustruct:ignore // a removal is not a saved secret
+	}
+
+	require.Equal(t, 1, appliedSecretCount(results))
+}

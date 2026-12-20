@@ -30,3 +30,22 @@ func TestIsReferenceValue(t *testing.T) {
 		require.False(t, IsReferenceValue(value), "%q is a literal", value)
 	}
 }
+
+// TestIsReferenceValueCharacterBounds pins each end of the identifier alphabet:
+// A, Z, 0, 9 and _ are accepted after the first letter, and the characters just
+// outside each range are not.
+func TestIsReferenceValueCharacterBounds(t *testing.T) {
+	for _, value := range []string{"AAAA", "ZZZZ", "BAAA", "BZZZ", "B000", "B999", "B_AZ", "A_09"} {
+		require.True(t, IsReferenceValue(value), "%q is a reference", value)
+	}
+	for _, value := range []string{"B@AA", "B[AA", "B/00", "B:00", "Baaa", "BZzz", "@AAA", "[AAA", "0AAA", "_AAA", "aAAA"} {
+		require.False(t, IsReferenceValue(value), "%q is a literal", value)
+	}
+}
+
+// TestNormalizeToken pins the comparison form: lowercase, trimmed, and without
+// '_' or '-'.
+func TestNormalizeToken(t *testing.T) {
+	require.Equal(t, "openaiapikey", NormalizeToken("  OpenAI_API-Key "))
+	require.Equal(t, "baseurl", NormalizeToken("base_url"))
+}

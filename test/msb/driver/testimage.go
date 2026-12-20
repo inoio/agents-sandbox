@@ -33,12 +33,18 @@ var testProjectDockerfile = []byte(
 )
 
 // writeTestProjectDockerfile writes the suite's marker Dockerfile into
-// projectDir. A complete fixture left by an earlier run is accepted and reused;
-// any other file at the path (a truncated one included) is refused by name and
-// left untouched, so an operator can delete it and rerun. Every operation goes
+// projectDir.
+func writeTestProjectDockerfile(projectDir string) error {
+	return writeProjectDockerfile(projectDir, testProjectDockerfile)
+}
+
+// writeProjectDockerfile writes content as projectDir's project Dockerfile. A
+// complete fixture left by an earlier run is accepted and reused; any other
+// file at the path (a truncated one included) is refused by name and left
+// untouched, so an operator can delete it and rerun. Every operation goes
 // through an os.Root on projectDir, so a .agents-sandbox or Dockerfile link
 // cannot redirect the write outside the project.
-func writeTestProjectDockerfile(projectDir string) error {
+func writeProjectDockerfile(projectDir string, content []byte) error {
 	projectRoot, err := os.OpenRoot(projectDir)
 	if err != nil {
 		return fmt.Errorf("open test project %s: %w", projectDir, err)
@@ -51,29 +57,31 @@ func writeTestProjectDockerfile(projectDir string) error {
 	fixturePath := filepath.Join(configpaths.ProjectConfigDir, configpaths.DockerFileName)
 	fixture, err := projectRoot.OpenFile(fixturePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, os.ErrExist) {
-		return acceptExistingTestProjectDockerfile(projectRoot, fixturePath, filepath.Join(projectDir, fixturePath))
+		return acceptExistingProjectDockerfile(
+			projectRoot, fixturePath, filepath.Join(projectDir, fixturePath), content,
+		)
 	}
 	if err != nil {
 		return fmt.Errorf("create test project Dockerfile: %w", err)
 	}
 	defer func() { _ = fixture.Close() }()
 	// gomutants:disable-next-line BRANCH_IF reason="a regular file this call just created in the project's own config dir cannot fail a 60-byte write except on a full or failing disk, which no fixture reproduces"
-	if _, err := fixture.Write(testProjectDockerfile); err != nil {
+	if _, err := fixture.Write(content); err != nil {
 		return fmt.Errorf("write test project Dockerfile: %w", err)
 	}
 	return nil
 }
 
-// acceptExistingTestProjectDockerfile accepts a fixture a crashed run left
-// behind only when it still holds exactly the fixture content. Any other file at
-// the path — including a link an os.Root refuses to resolve outside the project —
-// is an error naming it, never a file to overwrite.
-func acceptExistingTestProjectDockerfile(projectRoot *os.Root, fixturePath, absolutePath string) error {
+// acceptExistingProjectDockerfile accepts a fixture a crashed run left
+// behind only when it still holds exactly content. Any other file at the path —
+// including a link an os.Root refuses to resolve outside the project — is an
+// error naming it, never a file to overwrite.
+func acceptExistingProjectDockerfile(projectRoot *os.Root, fixturePath, absolutePath string, content []byte) error {
 	existing, err := projectRoot.ReadFile(fixturePath)
 	if err != nil {
 		return fmt.Errorf("read existing test project Dockerfile %s: %w", absolutePath, err)
 	}
-	if !bytes.Equal(existing, testProjectDockerfile) {
+	if !bytes.Equal(existing, content) {
 		return fmt.Errorf("test project Dockerfile %s already exists with different content", absolutePath)
 	}
 	return nil

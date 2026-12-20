@@ -18,7 +18,7 @@ import (
 )
 
 // defaultSandboxUser is the runtime user inside the project VM that the agent and
-// startup hooks run as. Provisioned files are chowned to this user because the
+// home hooks run as. Provisioned files are chowned to this user because the
 // microsandbox SDK's file writes create files owned by root.
 const defaultSandboxUser = "dev"
 
@@ -32,7 +32,7 @@ const rootUser = "root"
 // sandbox. For that it creates parent directories as
 // needed, removes the marked stale paths, then chowns every written path and
 // created directory to the runtime user so the files are readable by the agent
-// and startup hooks. The SDK's file writes create root-owned files and
+// and home hooks. The SDK's file writes create root-owned files and
 // directories. ui reports each stale path as it is removed, so a deletion is
 // never silent.
 func Provision(ctx context.Context, sb msb.SandboxExecutor, cf *ConfigFiles, ui termio.Logger) (retErr error) {

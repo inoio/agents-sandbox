@@ -221,9 +221,12 @@ func TestStartDockerdTreatsAMissingProbeResultAsNotReady(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sb := &nilResultDockerd{Sandbox: msbtest.NewMockSandbox(msbtest.SandboxOpts{})}
 
-	err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
 	if err == nil || !strings.Contains(err.Error(), "did not become ready") {
 		t.Fatalf("error = %v, want dockerd reported as not ready", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
 	}
 }
 
@@ -231,8 +234,12 @@ func TestStartDockerdUsesConfigDrivenArgsWhenDaemonJSONSetsVFS(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sb, detached := newDockerdStartSandbox(`{"storage-driver":"vfs"}`)
 
-	if err := StartDockerdIfPresent(context.Background(), sb, &ui, 0); err != nil {
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	if err != nil {
 		t.Fatalf("StartDockerdIfPresent: %v", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
 	}
 	if len(*detached) != 1 {
 		t.Fatalf("ExecDetached calls = %+v, want one dockerd launch", *detached)
@@ -248,9 +255,12 @@ func TestStartDockerdFailsOnOtherStorageDriver(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sb, detached := newDockerdStartSandbox(`{"storage-driver":"overlay2"}`)
 
-	err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
 	if err == nil {
 		t.Fatal("expected StartDockerdIfPresent to fail for a non-vfs driver")
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
 	}
 	if !strings.Contains(err.Error(), "overlay2") {
 		t.Errorf("error should name the offending driver, got: %v", err)
@@ -274,8 +284,12 @@ func TestStartDockerdStopsWhenCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if err := StartDockerdIfPresent(ctx, sb, &ui, 0); !errors.Is(err, context.Canceled) {
+	present, err := StartDockerdIfPresent(ctx, sb, &ui, 0)
+	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want the cancellation", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
 	}
 }
 
@@ -287,9 +301,12 @@ func TestStartDockerdIfPresentBinaryCheckErrorWrapsCause(t *testing.T) {
 	sentinel := errors.New("shell boom")
 	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{ShellErr: sentinel})
 
-	err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
 	if err == nil {
 		t.Fatal("expected a binary-check Shell failure to abort")
+	}
+	if present {
+		t.Error("present = true, want false when the binary check fails")
 	}
 	if !errors.Is(err, sentinel) {
 		t.Errorf("error = %v, want it to wrap the Shell cause", err)
@@ -304,8 +321,12 @@ func TestStartDockerdIfPresentNoDockerdBinary(t *testing.T) {
 		},
 	})
 
-	if err := StartDockerdIfPresent(context.Background(), sb, &ui, 0); err != nil {
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	if err != nil {
 		t.Fatalf("expected no-op when dockerd absent, got: %v", err)
+	}
+	if present {
+		t.Error("present = true, want false when dockerd is absent")
 	}
 	if !slices.Contains(ui.VerboseCalls, "/usr/bin/dockerd not present, skipping Docker startup") {
 		t.Errorf("expected the absent-dockerd verbose note, got %v", ui.VerboseCalls)
@@ -316,8 +337,12 @@ func TestStartDockerdIfPresentAlreadyRunning(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sb := newCountingSandbox(0)
 
-	if err := StartDockerdIfPresent(context.Background(), sb, &ui, 0); err != nil {
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	if err != nil {
 		t.Fatalf("StartDockerdIfPresent (already running): %v", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
 	}
 	if sb.execCalls != 0 {
 		t.Errorf("expected no detach when already running, got %d", sb.execCalls)
@@ -331,8 +356,12 @@ func TestStartDockerdIfPresentStartsAndBecomesReady(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sb := newCountingSandbox(1)
 
-	if err := StartDockerdIfPresent(context.Background(), sb, &ui, 0); err != nil {
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	if err != nil {
 		t.Fatalf("StartDockerdIfPresent should detach and become ready, got: %v", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
 	}
 	if sb.execCalls != 1 {
 		t.Errorf("expected one detach attempt, got %d", sb.execCalls)
@@ -355,9 +384,12 @@ func TestStartDockerdIfPresentExecError(t *testing.T) {
 	wantErr := errors.New("connection lost")
 	sb.execErr = wantErr
 
-	err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
 	if err == nil {
 		t.Fatal("expected error when ExecDetached fails")
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
 	}
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("StartDockerdIfPresent() = %v, want it to wrap %v", err, wantErr)
@@ -381,9 +413,12 @@ func TestStartDockerdIfPresentNeverReady(t *testing.T) {
 	dockerdReadyTimeout = 100 * time.Millisecond
 	dockerdPollInterval = time.Millisecond
 
-	err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
 	if err == nil || !strings.Contains(err.Error(), "did not become ready") {
 		t.Fatalf("error = %v, want dockerd reported as not ready", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
 	}
 	if sb.execCalls != 1 {
 		t.Errorf("expected 1 detach attempt before timeout, got %d", sb.execCalls)
@@ -402,9 +437,12 @@ func TestStartDockerdIfPresentUsesReadyTimeoutOverride(t *testing.T) {
 	t.Cleanup(func() { dockerdPollInterval = origInterval })
 	dockerdPollInterval = time.Millisecond
 
-	err := StartDockerdIfPresent(context.Background(), sb, &ui, 50*time.Millisecond)
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 50*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "50ms") {
 		t.Fatalf("error = %v, want it to name the 50ms override", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
 	}
 }
 
@@ -424,8 +462,12 @@ func TestStartDockerdIfPresentProbesBeforeWaiting(t *testing.T) {
 	dockerdPollInterval = time.Second
 
 	start := time.Now()
-	if err := StartDockerdIfPresent(context.Background(), sb, &ui, 0); err != nil {
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	if err != nil {
 		t.Fatalf("StartDockerdIfPresent: %v", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
 	}
 	if elapsed := time.Since(start); elapsed >= 500*time.Millisecond {
 		t.Fatalf("StartDockerdIfPresent waited %v before its first readiness probe, want immediate", elapsed)
@@ -447,8 +489,12 @@ func TestStartDockerdIfPresentKillsStaleJobWithChangedArgs(t *testing.T) {
 	sb.GetJobFn = func(context.Context, string) (msb.Job, error) { return stale, nil }
 	sb.Job_ = running
 
-	if err := StartDockerdIfPresent(context.Background(), sb, &ui, 0); err != nil {
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	if err != nil {
 		t.Fatalf("StartDockerdIfPresent: %v", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
 	}
 	if !stale.DidKill {
 		t.Error("stale dockerd job was not killed before restart")
@@ -465,8 +511,12 @@ func TestStartDockerdIfPresentLaunchesDirectly(t *testing.T) {
 	calls := &[]msbtest.MockDetachedCall{}
 	sb.ExecDetachedCalls = calls
 
-	if err := StartDockerdIfPresent(context.Background(), sb, &ui, 0); err != nil {
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	if err != nil {
 		t.Fatalf("StartDockerdIfPresent: %v", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
 	}
 	assertDetachedHelperLaunch(t, *calls, "dockerd-rootless.sh")
 	// The engine runs rootless as dev, never as root: the launch carries dev
@@ -494,7 +544,7 @@ func TestStartDockerdPreparesTheRootlessRuntimeAsRoot(t *testing.T) {
 	t.Cleanup(func() { dockerdReadyTimeout, dockerdPollInterval = origTimeout, origInterval })
 	dockerdReadyTimeout, dockerdPollInterval = time.Millisecond, time.Millisecond
 
-	_ = StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	_, _ = StartDockerdIfPresent(context.Background(), sb, &ui, 0)
 
 	prepareAt := slices.Index(sb.commands, dockerdRootlessPrepareCmd)
 	probeAt := slices.Index(sb.commands, fuseOverlayfsProbeCmd)
@@ -545,9 +595,12 @@ func TestStartDockerdFailsWhenThePrepareStepFails(t *testing.T) {
 		},
 	}
 
-	err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
 	if err == nil || !strings.Contains(err.Error(), "/dev/net/tun") {
 		t.Fatalf("error = %v, want the prepare failure with its output", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
 	}
 	if len(*detached) != 0 {
 		t.Errorf("the engine must not launch after a failed prepare, got %+v", *detached)
@@ -575,9 +628,12 @@ func TestStartDockerdWrapsARootlessSetupTransportError(t *testing.T) {
 				err:     sentinel,
 			}
 
-			err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+			present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
 			if !errors.Is(err, sentinel) {
 				t.Fatalf("error = %v, want it to wrap the transport cause", err)
+			}
+			if !present {
+				t.Error("present = false, want true for an image with dockerd")
 			}
 			if len(*detached) != 0 {
 				t.Errorf("the engine must not launch after a setup failure, got %+v", *detached)
@@ -600,10 +656,13 @@ func TestStartDockerdRequiresTheRootlessEntrypoint(t *testing.T) {
 		},
 	}
 
-	err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
 	if err == nil || !strings.Contains(err.Error(), "dockerd-rootless.sh") ||
 		!strings.Contains(err.Error(), "--rebuild") {
 		t.Fatalf("error = %v, want the missing entrypoint named with a --rebuild hint", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
 	}
 	if len(*detached) != 0 {
 		t.Errorf("no engine may start without the rootless entrypoint, got %+v", *detached)
@@ -618,8 +677,12 @@ func TestStartDockerdIfPresentContinuesAfterCleanupError(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	sb := newCountingSandbox(1)
 
-	if err := StartDockerdIfPresent(context.Background(), sb, &ui, 0); err != nil {
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	if err != nil {
 		t.Fatalf("residue cleanup failure must be non-fatal, got: %v", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
 	}
 	if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "residue cleanup failed") {
 		t.Errorf("expected a verbose cleanup failure, got %v", ui.VerboseCalls)
@@ -631,8 +694,12 @@ func TestStartDockerdIfPresentReportsCloseFailure(t *testing.T) {
 	sb := newCountingSandbox(1)
 	sb.Job_ = &msbtest.MockJob{CloseErr: errors.New("close boom")}
 
-	if err := StartDockerdIfPresent(context.Background(), sb, &ui, 0); err != nil {
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	if err != nil {
 		t.Fatalf("StartDockerdIfPresent: %v", err)
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
 	}
 	if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "closing dockerd job handle") {
 		t.Errorf("expected a verbose close failure, got %v", ui.VerboseCalls)
@@ -655,9 +722,12 @@ func TestTimeoutErrorIncludesJobLog(t *testing.T) {
 	}
 	ui := termiotest.NewTestMock(t)
 
-	err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
+	present, err := StartDockerdIfPresent(context.Background(), sb, &ui, 0)
 	if err == nil {
 		t.Fatal("expected error when dockerd never becomes ready")
+	}
+	if !present {
+		t.Error("present = false, want true for an image with dockerd")
 	}
 	if !strings.Contains(err.Error(), sentinel) {
 		t.Errorf("timeout error should embed the job log, got: %v", err)

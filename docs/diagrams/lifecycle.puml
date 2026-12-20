@@ -77,9 +77,14 @@ endif
 if (fresh boot?) then (yes)
     :Run startup hooks;
     :Start dockerd (if present)\nno-op when already running;
+    :Run docker hooks;
 else (no)
 endif
 :Verify / start agent serve daemon;
+if (fresh boot?) then (yes)
+    :Run ready hooks;
+else (no)
+endif
 
 if (--worktree?) then (yes)
     :Resolve or create VM-internal worktree;

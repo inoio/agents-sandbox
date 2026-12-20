@@ -1,11 +1,13 @@
 package notify
 
 import (
+	"net/http"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 )
 
 // reason-events are the opencode2 event kinds the subtree-aware done tests
@@ -244,7 +246,10 @@ func TestTrackerTopLevelSessionUpdatedStillBusy(t *testing.T) {
 
 func TestTrackerHonorsCustomSpec(t *testing.T) {
 	spec := agent.EventStreamSpec{
-		StreamCommand: "curl -N -s http://127.0.0.1:9999/events",
+		StreamRequest: guest.HTTPRequest{
+			Method: http.MethodGet,
+			URL:    "http://127.0.0.1:9999/events",
+		},
 		BusyEvents:    []string{"busy.evt"},
 		AwaitingInput: []string{"ask.evt"},
 		IdleEvents:    []string{"idle.evt"},

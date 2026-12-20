@@ -12,15 +12,15 @@ agents-sandbox builds a Docker image for each sandbox. The image contains the se
 CLI tools.
 Projects can extend the image with their own tooling.
 
-The image is built to rebuild fast and stay lean. Its tools — the base CLI tools, Node, the selected agent, and, when
-enabled, the Docker engine, its buildx plugin, and the optional Compose plugin — live in separate build stages whose
-layers are reused unchanged, so editing your project's Dockerfile body does not re-run the tool installs, and the same
-tool layers are shared across every project on the machine. Node
+The image is built to rebuild fast and stay lean. Its tools — the base CLI tools, Node, the selected agent, the static
+guest helper, and, when enabled, the Docker engine, its buildx plugin, and the optional Compose plugin — live in
+separate build stages whose layers are reused unchanged, so editing your project's Dockerfile body does not re-run the
+tool installs, and the same tool layers are shared across every project on the machine. Node
 is present only for the agent that needs it, and the image build's downloads need no `curl` or `tar` from your base — they
 run on the tool base. The tool stages also trust the CA a TLS-intercepting environment publishes (the sandbox's
 interception CA, or the host CA bundle a sandbox ships) plus any files listed in `build-ca-certificates`, so the agent
-and Node downloads succeed without adding the CA to your project Dockerfile, as do the Docker, buildx, and Compose
-downloads; that trust and its CA-only environment
+and Node downloads succeed without adding the CA to your project Dockerfile, as do the Docker, buildx, Compose, and
+guest-helper Go downloads; that trust and its CA-only environment
 never reach the final image. The bundle is one of the synthetic build context's files, so a project body that broadly
 copies the context (`COPY . …`) copies the public certificate too, without installing or trusting it. A project
 Dockerfile body that fetches over HTTPS still needs the CA — see
@@ -89,14 +89,16 @@ reference, silently migrating the project.
 
 The Docker build is skipped when the baked `org.agents-sandbox.dockerfile-id` label matches the current content. This
 label is a hash of the rendered Dockerfile, the build-context files it installs (the `/etc/profile.d` `PATH` merge
-script and the CA-trust helper), and the agent version, so an image already built from the exact same inputs is reused
-instead of being rebuilt.
+script, the CA-trust helper and its license, the `xdg-open` shim, and the embedded `guestcmd` guest helper sources), and
+the agent version, so an image already built from the exact same inputs is reused instead of being rebuilt.
 
 Each tool stage pins its version as an `ARG` default in the rendered Dockerfile (`NODE_VERSION`, the agent's
-`<AGENT>_VERSION`, `DOCKER_VERSION`, `BUILDX_VERSION`, `COMPOSE_VERSION`). The version is therefore part of the build
+`<AGENT>_VERSION`, `DOCKER_VERSION`, `BUILDX_VERSION`, `COMPOSE_VERSION`, `GUEST_HELPER_GO_VERSION`). The version is
+therefore part of the build
 content, so bumping it changes the build identity and invalidates that stage's install layer — the agent layer re-runs
-on an agent upgrade while the node and Docker layers stay cached, and a Docker version bump, a buildx bump, and a
-Compose toggle each invalidate only their own stage — regardless of how the builder tracks version build arguments.
+on an agent upgrade while the node and Docker layers stay cached, and a Docker version bump, a buildx bump, a Compose
+toggle, and a guest-helper Go version bump each invalidate only their own stage — regardless of how the builder tracks
+version build arguments.
 
 With `--log-level verbose`, the launcher reports why a build happens on every rebuild path. Before building, each image
 also records its individual inputs as `org.agents-sandbox.identity.*` labels (project Dockerfile hash, agent version,
@@ -231,9 +233,11 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   (`FROM` image) for a custom base. For a managed base (`FROM .../runner-base...`), the final stage's `FROM` is replaced
   **in place** with the embedded tools block; for a custom base, any earlier build stages in your project Dockerfile are
   preserved before it — so multi-stage project Dockerfiles are supported.
-- **`agents-sandbox-toolbase`** — the internal stage the node, agent, and docker stages build on: a pinned
-  `debian:trixie-slim` plus `curl`, `ca-certificates`, and `tar`. It is **not** part of the runner's lineage, so your base
-  needs none of those binaries and the tool layers cache across bases.
+- **`agents-sandbox-toolbase`** — the internal stage the tool stages (node, agent, docker, buildx, compose, guest) build
+  on: a pinned `debian:trixie-slim` plus `curl`, `ca-certificates`, and `tar`. It is **not** part of the runner's lineage,
+  so the tool-layer downloads need neither `curl` nor `tar` from your base and the tool layers cache across bases. The
+  final image still requires `tar` from the base for creating and migrating the home volume (see
+  [The base image contract](#the-base-image-contract)).
 - **`agents-sandbox-node`** *(only for agents that need node)* — installs Node.js into `/opt/agents-sandbox`. It is emitted
   only when the selected agent requires node (today only `pi`, an npm-installed node bundle); every other agent installs
   native binaries or provisions its own runtime, and its image carries no tool-installed node.
@@ -248,6 +252,11 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
 - **`agents-sandbox-compose`** *(only when Compose is enabled)* — installs the pinned Docker Compose plugin (`v5.8.1`)
   at its stable path `/opt/agents-sandbox/staged-plugins/docker-compose`. Compose is opt-in; see
   [Buildx and Compose plugins](#buildx-and-compose-plugins).
+- **`agents-sandbox-guest`** — compiles the static `agents-sandbox-guest` helper from embedded Go source on the tool
+  base, for the launcher's in-VM HTTP and SSE calls (opencode2 daemon requests, notifications, and host-opener callback
+  replay). The runner copies the binary to `/opt/agents-sandbox/bin/agents-sandbox-guest`; the launcher invokes it by
+  absolute path, so a custom base needs no `curl` for those features. A VM retained from a pre-helper image (including
+  under `--no-rebuild`) falls back to its legacy `curl` path, which those images already required.
 - **`agents-sandbox-runner`** — `FROM agents-sandbox-base`, creates the `dev` user, runs your Dockerfile body **without**
   the tool trees available, then `COPY`s the tool trees in and links the bundled Docker plugins from their stable
   `/opt/agents-sandbox/staged-plugins` paths into Docker's plugin directory only when no working plugin is already
@@ -287,9 +296,9 @@ By default the base tools block starts from `debian:trixie-slim` and installs th
 open a repository with relative worktrees (see [Bare checkout with worktrees]({% link recipes/bare-worktrees.md %})).
 
 A project Dockerfile whose `FROM` is any other image is treated as a **custom base**: your final `FROM` becomes the base
-stage the runner builds on, while the node, agent, and optional docker stages build on the tool base, independent of your
-image. For a custom base, the earlier build stages in your project Dockerfile are kept before the base stage. The custom
-base must meet these requirements:
+stage the runner builds on, while the node, agent, docker, buildx, compose, and guest stages build on the tool base,
+independent of your image. For a custom base, the earlier build stages in your project Dockerfile are kept before the
+base stage. The custom base must meet these requirements:
 
 - **shadow-utils** providing `groupadd` and `useradd` (used to create the `dev` user).
 - **A POSIX shell** — the `dev` user's login shell is set to the first of `bash`, `zsh`, `sh` found, falling back to
@@ -319,17 +328,6 @@ base must meet these requirements:
   working means the runtime user `dev` can execute it, since the plugin probes run as `dev`. A plugin only in
   `/home/dev/.docker/cli-plugins` does not count: the probes ignore the home plugin directory, because a retained home
   volume would hide that base file at runtime.
-  stage. If one is missing, the build fails and names the missing package. The engine download itself runs on the tool
-  base, so docker adds no `curl` or `tar` requirement of its own.
-- **For the daemon agent (`opencode2`)**: the in-VM tool the launcher uses — `curl`. It reaches the daemon
-  (the health probe, session and worktree calls, and notifications); the daemon is launched and stopped as a
-  runtime-owned job, so no process-control tool is needed. `curl` is checked after your Dockerfile body runs, so it may
-  be installed in the body or an earlier stage; if it is missing, the build fails and names the tool. Every other agent
-  runs no daemon and needs none.
-- **For the host opener**: `curl`. The launcher replays a browser-login callback inside the VM with it, so every custom
-  base needs `curl` even when the agent runs no daemon (the daemon agents' `curl` requirement covers the same tool). It
-  is checked after your Dockerfile body runs, and a missing `curl` fails the build naming the tool. See
-  [Opening links]({% link configuration/opening-links.md %}#logging-in-to-an-agent).
 - **For creating and migrating the home volume**: `tar`. A fresh volume is prefilled from the image, and when the image
   changes and you choose **migrate**, the launcher copies your old home volume onto the new one, both with `tar` inside
   the VM, so every custom base needs it. It is checked after your Dockerfile body runs, and a missing `tar` fails the
@@ -518,12 +516,12 @@ stage where the block should be injected:
 ```dockerfile
 FROM ubuntu:24.04
 
-# The Docker runtime prerequisites are checked after this body runs, and every
-# runner image must also provide the launcher runtime tools curl and tar. Install
-# them here. The engine and plugin downloads run on the tool base, so curl and
-# tar are not needed for those downloads, but they remain required in the
-# finished image.
-RUN apt-get update && apt-get install -y iptables git procps xz-utils uidmap slirp4netns iproute2 curl tar && \
+# The Docker runtime prerequisites are checked after this body runs, and the
+# launcher requires tar from the base in the final runner image. Install them
+# here. The engine and plugin downloads run on the tool stages, so those
+# downloads need neither curl nor tar from the base, and the bundled guest
+# helper replaces any in-VM curl use.
+RUN apt-get update && apt-get install -y iptables git procps xz-utils uidmap slirp4netns iproute2 tar && \
     rm -rf /var/lib/apt/lists/*
 
 # agents-sandbox:docker-compose

@@ -16,6 +16,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/maintenance"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	sandboxmsb "github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
@@ -135,10 +136,12 @@ func setupRunMocksWithUI(
 		&msb.Error{Kind: msb.ErrSandboxNotFound, Message: "not found"},
 	))
 	origSeams := runSeams
-	runSeams.DaemonHealth = func(ctx context.Context, sb sandboxmsb.Sandbox, command string) (string, int, error) {
+	runSeams.DaemonHealth = func(ctx context.Context, sb sandboxmsb.Sandbox, req guest.HTTPRequest) (string, int, error) {
 		_ = ctx
 		_ = sb
-		_ = command
+		_ = req
+		// A body both daemon parsers accept: v1 reads `healthy`, v2 reads a
+		// version from its ServerInfo.
 		return `{"healthy":true,"version":"0.0.0-test"}`, 0, nil
 	}
 	t.Cleanup(func() { runSeams = origSeams })

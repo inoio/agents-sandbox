@@ -38,6 +38,11 @@ the [XDG base directory spec](https://specifications.freedesktop.org/basedir-spe
 Supported configuration formats/filenames: YAML (`config.yaml`, `config.yml`), JSON(`config.json`, `config.jsonc`, `config.json5`). The
 first one found is used. All three JSON extensions are parsed as JSON5, so they also accept comments and trailing commas.
 
+JSON-family config values — in launcher configuration, agent config snippets, and `home:` entries including hook `order` —
+decode whole numbers in the range `[-2^63, 2^64-1]` as exact integers. A finite decimal or exponent whole number outside
+that range decodes as a floating-point number when it fits a finite `float64`; one that overflows `float64` is rejected,
+as is a hexadecimal number outside the range. Hook `order` accepts only exact integers from `-2^63` through `2^63-1`.
+
 ## Project-level configuration
 
 Place files under `.agents-sandbox/` in your project directory. These override user-level defaults.
@@ -110,12 +115,12 @@ Your user config (`~/.config/agents-sandbox/`), environment variables, and flags
 
 ### Custom base images
 
-A `.agents-sandbox/Dockerfile` whose `FROM` is a specific image is treated as a **custom base** and the node, agent (and
-optional docker) stages are layered on top of it. See [Runner Image]({% link runner-image.md %}) for the contract: the base
-must provide the selected agent's in-VM runtime tool (`curl` for the daemon agents), a POSIX login shell for the `dev`
-user (the launcher runs that shell for attach and volume-edit sessions), the docker prerequisites when docker runs, and
-idempotency for an existing docker/node/agent. The build checks the runtime tools, so a missing one fails early with its
-name.
+A `.agents-sandbox/Dockerfile` whose `FROM` is a specific image is treated as a **custom base**: only the final runner
+stage builds on it, while the node, agent, docker, buildx, compose, and guest stages build on the internal tool base,
+independent of your image. See [Runner Image]({% link runner-image.md %}) for the contract: the base
+must provide a POSIX login shell for the `dev` user (the launcher runs that shell for attach and volume-edit sessions),
+`tar` for home-volume creation and migration, the docker prerequisites when docker runs, and idempotency for an existing
+docker/node/agent. The build checks its runtime prerequisites, so a missing one fails early with its name.
 
 ## Precedence
 
