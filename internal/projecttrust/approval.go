@@ -26,11 +26,18 @@ const (
 	declineKey = "q"
 )
 
+// approvalUI is the role set Approve needs: check terminal interactivity and
+// ask the approve/quit choice.
+type approvalUI interface {
+	IsInteractive() bool
+	Select(prompt string, choices []termio.Choice, defaultKey string) (string, error)
+}
+
 // Approve asks the user to approve a changed project config layer and records
 // the approval. Only an interactive answer approves: without a terminal it
 // returns ErrApprovalRequired, and it asks through Select, which assume-yes
 // does not answer. A declined prompt returns ErrDeclined.
-func Approve(ui termio.Prompter, checkoutSlug string, decision Decision) error {
+func Approve(ui approvalUI, checkoutSlug string, decision Decision) error {
 	if decision.Approved {
 		return nil
 	}
