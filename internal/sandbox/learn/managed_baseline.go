@@ -41,6 +41,9 @@ type managedBaselineSidecar struct {
 	Version    int                         `json:"version"`
 	Generation uint64                      `json:"generation"`
 	Effect     *transfer.EffectFingerprint `json:"effect"`
+	// Members are the unit members the launcher provisioned, by home-relative
+	// path. A sidecar without them records none.
+	Members []string `json:"members,omitempty"`
 }
 
 // managedBaselineLockName is the flock every writer and remover of the key's
@@ -59,10 +62,12 @@ func withManagedBaselineLock(k state.Key, change func() error) error {
 	return change()
 }
 
-func writeManagedBaseline(k state.Key, generation uint64, fingerprint transfer.EffectFingerprint) error {
+func writeManagedBaseline(
+	k state.Key, generation uint64, fingerprint transfer.EffectFingerprint, members []string,
+) error {
 	// A map of plain string fields always encodes.
 	data, _ := json.Marshal(managedBaselineSidecar{
-		Version: managedBaselineVersion, Generation: generation, Effect: &fingerprint,
+		Version: managedBaselineVersion, Generation: generation, Effect: &fingerprint, Members: members,
 	})
 	if err := os.MkdirAll(state.KeyDir(k), 0o700); err != nil {
 		return fmt.Errorf("create the state directory for the managed config baseline: %w", err)
@@ -78,22 +83,35 @@ func writeManagedBaseline(k state.Key, generation uint64, fingerprint transfer.E
 // when there is none to use, or the error of a sidecar or generation that
 // exists but cannot be read.
 func ReadManagedBaseline(k state.Key) (transfer.EffectFingerprint, error) {
+	baseline, _, err := readManagedBaselineSidecar(k)
+	return baseline, err
+}
+
+// ReadManagedBaselineMembers returns the unit members the launcher provisioned
+// for the key's baseline, under the same conditions as ReadManagedBaseline. A
+// baseline recorded without them yields none.
+func ReadManagedBaselineMembers(k state.Key) ([]string, error) {
+	_, members, err := readManagedBaselineSidecar(k)
+	return members, err
+}
+
+func readManagedBaselineSidecar(k state.Key) (transfer.EffectFingerprint, []string, error) {
 	data, err := os.ReadFile(managedBaselinePath(k))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read the managed config baseline: %w", err)
+		return nil, nil, fmt.Errorf("read the managed config baseline: %w", err)
 	}
 	var sidecar managedBaselineSidecar
 	if json.Unmarshal(data, &sidecar) != nil || sidecar.Version != managedBaselineVersion || sidecar.Effect == nil {
-		return nil, ErrManagedBaselineMissing
+		return nil, nil, ErrManagedBaselineMissing
 	}
 	current, err := provisioningGeneration(k)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if sidecar.Generation == 0 || sidecar.Generation != current {
-		return nil, ErrManagedBaselineMissing
+		return nil, nil, ErrManagedBaselineMissing
 	}
-	return *sidecar.Effect, nil
+	return *sidecar.Effect, sidecar.Members, nil
 }
 
 // retireManagedBaseline is the best-effort removal of a baseline no session
@@ -187,7 +205,7 @@ func (r *Run) RecordManagedBaseline(
 		if generation == 0 || current != generation {
 			return ErrManagedBaselineChanged
 		}
-		return writeManagedBaseline(k, generation, fingerprint)
+		return writeManagedBaseline(k, generation, fingerprint, provisionedMemberPaths(launcherFiles, policy))
 	})
 }
 
@@ -254,7 +272,7 @@ func confirmManagedBaseline(
 	if provisioned {
 		fingerprint, err := fingerprintProvisioned(provisionedUnit(launcherFiles, policy), policy)
 		if err == nil && maps.Equal(kept, fingerprint) {
-			return writeManagedBaseline(k, generation, kept)
+			return writeManagedBaseline(k, generation, kept, provisionedMemberPaths(launcherFiles, policy))
 		}
 		reason = ErrManagedBaselineChanged
 	}
@@ -333,6 +351,16 @@ func provisionedUnit(launcherFiles map[string][]byte, policy transfer.WriteBackP
 		}
 	}
 	return files
+}
+
+// provisionedMemberPaths names the unit's members the launcher wrote into the
+// home, in the policy's order.
+func provisionedMemberPaths(launcherFiles map[string][]byte, policy transfer.WriteBackPolicy) []string {
+	var paths []string
+	for _, file := range provisionedUnit(launcherFiles, policy) {
+		paths = append(paths, file.Path)
+	}
+	return paths
 }
 
 // fingerprintProvisioned parses the provisioned unit as the write-back parses

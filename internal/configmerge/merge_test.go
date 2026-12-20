@@ -557,7 +557,7 @@ func TestBuildMergedScansDirectoryAfterMissingDirectory(t *testing.T) {
 }
 
 func TestScanSnippetsReturnsNonNilEmptyMap(t *testing.T) {
-	merged, sources, _ := scanSnippets([]string{t.TempDir()}, "opencode*.json*", "")
+	merged, sources, _ := scanSnippets([]string{t.TempDir()}, "opencode*.json*", "", nil)
 	if len(sources) != 0 {
 		t.Errorf("sources = %v, want none", sources)
 	}
@@ -585,7 +585,7 @@ func TestScanSnippetsSkipsDirectoryOnPartialReadError(t *testing.T) {
 	}
 	t.Cleanup(func() { readDir = restore })
 
-	merged, sources, _ := scanSnippets([]string{dir}, "opencode*.json*", "")
+	merged, sources, _ := scanSnippets([]string{dir}, "opencode*.json*", "", nil)
 	if len(sources) != 0 {
 		t.Errorf("sources = %v, want none", sources)
 	}
@@ -817,7 +817,7 @@ func TestScanSnippetsSkipsASnippetChangedSinceItsApproval(t *testing.T) {
 		path: projectguard.ApprovalOf([]byte(`{"a": 1}`)),
 	}))
 	writeSnippet(t, dir, "opencode-a.json", `{"a": 2}`)
-	if merged, _, _ := scanSnippets([]string{dir}, "opencode*.json*", ""); merged.len() != 0 {
+	if merged, _, _ := scanSnippets([]string{dir}, "opencode*.json*", "", nil); merged.len() != 0 {
 		t.Errorf("merged = %v, want the changed snippet skipped", merged)
 	}
 	if !errors.Is(projectguard.Violation(), projectguard.ErrNotApproved) {
@@ -930,7 +930,7 @@ func TestScanSnippetsRefusesAnApprovedSnippetThatIsGone(t *testing.T) {
 			if err := gone(dir); err != nil {
 				t.Fatal(err)
 			}
-			scanSnippets([]string{dir}, "opencode*.json*", "")
+			scanSnippets([]string{dir}, "opencode*.json*", "", nil)
 			if !errors.Is(projectguard.Violation(), projectguard.ErrNotApproved) {
 				t.Errorf("Violation() = %v, want the gone snippet recorded", projectguard.Violation())
 			}
@@ -952,7 +952,7 @@ func TestScanSnippetsAcceptsACompleteListing(t *testing.T) {
 		filepath.Join(dir, "notes.md"):                projectguard.ApprovalOf([]byte(`x`)),
 	})
 	defer restore()
-	if merged, _, _ := scanSnippets([]string{dir}, "opencode*.json*", ""); merged.len() != 2 {
+	if merged, _, _ := scanSnippets([]string{dir}, "opencode*.json*", "", nil); merged.len() != 2 {
 		t.Errorf("merged = %v, want both approved snippets", merged)
 	}
 	if projectguard.Violation() != nil {
@@ -976,7 +976,7 @@ func TestScanSnippetsRefusesAfterAFailedListing(t *testing.T) {
 		filepath.Join(dir, "opencode-a.json"): projectguard.ApprovalOf([]byte(`{"a": 1}`)),
 	})
 	defer restore()
-	scanSnippets([]string{dir}, "opencode*.json*", "")
+	scanSnippets([]string{dir}, "opencode*.json*", "", nil)
 	if !errors.Is(projectguard.Violation(), projectguard.ErrNotApproved) {
 		t.Errorf("Violation() = %v, want the unlisted snippet refused", projectguard.Violation())
 	}
@@ -1137,5 +1137,64 @@ func TestDocumentsEqualTreatsTwoNullDocumentsAsEqual(t *testing.T) {
 	}
 	if DocumentsEqual("x.json", []byte("null"), []byte(`{"a":1}`)) {
 		t.Error("DocumentsEqual(null, {a:1}) = true, want false")
+	}
+}
+
+func TestBuildMergedOverridingReadsTheOverrideInPlaceOfTheFile(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	writeSnippet(t, first, "opencode.jsonc", `{"a":1,"b":1}`)
+	writeSnippet(t, second, "opencode.jsonc", `{"b":2}`)
+
+	merged, err := BuildMergedOverriding("opencode.jsonc", "opencode*.json*", []string{first, second}, "",
+		map[string][]byte{filepath.Join(first, "opencode.jsonc"): []byte(`{"a":9}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(merged.Content), `"a": 9`) || !strings.Contains(string(merged.Content), `"b": 2`) {
+		t.Fatalf("merged = %s; want the override's a and the later snippet's b", merged.Content)
+	}
+}
+
+func TestBuildMergedOverridingMergesAnUnwrittenSnippetWhereItsNameSorts(t *testing.T) {
+	dir := t.TempDir()
+	writeSnippet(t, dir, "opencode-a.jsonc", `{"x":"a"}`)
+	writeSnippet(t, dir, "opencode-c.jsonc", `{"x":"c"}`)
+
+	merged, err := BuildMergedOverriding("opencode.jsonc", "opencode*.json*", []string{dir}, "",
+		map[string][]byte{filepath.Join(dir, "opencode-b.jsonc"): []byte(`{"x":"b","y":1}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		filepath.Join(dir, "opencode-a.jsonc"), filepath.Join(dir, "opencode-b.jsonc"),
+		filepath.Join(dir, "opencode-c.jsonc"),
+	}
+	if !slices.Equal(merged.Sources, want) {
+		t.Fatalf("sources = %v; want %v", merged.Sources, want)
+	}
+	if !strings.Contains(string(merged.Content), `"x": "c"`) || !strings.Contains(string(merged.Content), `"y": 1`) {
+		t.Fatalf("merged = %s; want c over b, with b's y", merged.Content)
+	}
+}
+
+func TestBuildMergedOverridingMergesAnUnwrittenSnippetOfAMissingDirectory(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "agent")
+
+	merged, err := BuildMergedOverriding("opencode.jsonc", "opencode*.json*", []string{missing}, "",
+		map[string][]byte{filepath.Join(missing, "opencode.jsonc"): []byte(`{"y":1}`)})
+
+	if err != nil || !merged.HasSnippets {
+		t.Fatalf("merged = %+v, err = %v; want the unwritten snippet merged", merged, err)
+	}
+}
+
+func TestBuildMergedOverridingIgnoresAnOverrideOutsideTheDirectories(t *testing.T) {
+	dir := t.TempDir()
+
+	merged, err := BuildMergedOverriding("opencode.jsonc", "opencode*.json*", []string{dir}, "",
+		map[string][]byte{filepath.Join(t.TempDir(), "opencode.jsonc"): []byte(`{"y":1}`)})
+
+	if err != nil || merged.HasSnippets {
+		t.Fatalf("merged = %+v, err = %v; want no snippet", merged, err)
 	}
 }

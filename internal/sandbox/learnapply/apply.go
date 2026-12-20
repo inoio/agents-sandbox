@@ -523,6 +523,9 @@ func planManagedConfigWrite(
 	if refusal, err := planManagedDestination(managed, dir); refusal != nil || err != nil {
 		return "", refusal, err
 	}
+	if refusal := planManagedLayers(managed, opts); refusal != nil {
+		return "", refusal, nil
+	}
 	return dir, planManagedConfig(managed, dir, opts, batch), nil
 }
 
@@ -656,6 +659,26 @@ func planManagedDestination(managed *analyser.ManagedConfigWrite, dir string) (*
 			"Start a new learning session to save the change.", managed.Name),
 		err: "",
 	}, nil
+}
+
+// planManagedLayers refuses managed when the agent's other config snippets are
+// no longer the ones its content was checked against: a snippet added or
+// changed while the proposal was open may override a saved setting.
+func planManagedLayers(managed *analyser.ManagedConfigWrite, opts ApplyOptions) *refusal {
+	if managed.Layers == "" {
+		return nil
+	}
+	//exhaustruct:ignore // the digest reads only the paths, slug, and agent
+	current, ok := analyser.ManagedConfigLayersDigest(
+		analyser.ManagedConfigFacts{Paths: opts.Paths, Slug: opts.Slug, Agent: opts.Agent}, managed.Name)
+	if ok && current == managed.Layers {
+		return nil
+	}
+	return &refusal{
+		note: fmt.Sprintf("the agent's other config snippets changed since managed agent config %s was checked "+
+			"against them; it is not written. Start a new learning session to save the change.", managed.Name),
+		err: "",
+	}
 }
 
 // destinationDigest is the ManagedConfigWrite.Replaces of path as it is now:

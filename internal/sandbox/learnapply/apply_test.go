@@ -4973,3 +4973,44 @@ func TestSortedUniqueOfNoValuesIsNil(t *testing.T) {
 	require.Nil(t, sortedUnique([]string{}))
 	require.Equal(t, []string{"a", "b"}, sortedUnique([]string{"b", "a", "b"}))
 }
+
+func TestPlanManagedLayersRefusesChangedSnippets(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	opts := ApplyOptions{Paths: cp, Slug: testSlug, Agent: "opencode2"}
+	managed := &analyser.ManagedConfigWrite{
+		Name: "opencode.jsonc",
+	} //exhaustruct:ignore // only the name and layers are read
+
+	require.Nil(t, planManagedLayers(managed, opts), "a write checked against no snippets")
+
+	managed.Layers = "none"
+	require.Nil(t, planManagedLayers(managed, opts), "no snippets still")
+
+	dir := configpaths.ConfigScope{
+		Kind: configpaths.ScopeGenericUser,
+		Dir:  cp.UserConfigDir(),
+	}.AgentConfigDir(
+		"opencode2",
+	)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "opencode.jsonc"), []byte(`{"share":"manual"}`), 0o600))
+	refused := planManagedLayers(managed, opts)
+	require.NotNil(t, refused, "a snippet was added meanwhile")
+	require.Contains(t, refused.note, "other config snippets changed")
+
+	digest, ok := analyser.ManagedConfigLayersDigest(
+		analyser.ManagedConfigFacts{
+			Paths: cp,
+			Slug:  testSlug,
+			Agent: "opencode2",
+		},
+		"opencode.jsonc",
+	) //exhaustruct:ignore // digest inputs only
+	require.True(t, ok)
+	managed.Layers = digest
+	require.Nil(t, planManagedLayers(managed, opts))
+
+	opts.Agent = "no-such-agent"
+	require.NotNil(t, planManagedLayers(managed, opts), "snippets that cannot be resolved are a change")
+}
