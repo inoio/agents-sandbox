@@ -13,9 +13,11 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learnapply"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -48,7 +50,7 @@ func TestAnalyseUsesTheStrictWriteBack(t *testing.T) {
 	}
 	analyseWrites := func() ([]analyser.Write, *termiotest.Mock) {
 		var writes []analyser.Write
-		applyFindings = func(findings []analyser.Finding, _ analyser.ApplyOptions) []analyser.ApplyResult {
+		applyFindings = func(findings []analyser.Finding, _ learnapply.ApplyOptions) []learnapply.ApplyResult {
 			if info, err := os.Stat(lockPath); err == nil && info.Mode().IsRegular() {
 				lockFile, err := os.Open(lockPath)
 				require.NoError(t, err)
@@ -129,7 +131,7 @@ func TestAnalyseHoldsTheStrictComparisonUntilTheWrite(t *testing.T) {
 	key, home := strictSession(t)
 	lockPath := filepath.Join(state.ProjectVMLockDir(key), managedBaselineLockName)
 	var hold func() (func(), error)
-	applyFindings = func(findings []analyser.Finding, opts analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func(findings []analyser.Finding, opts learnapply.ApplyOptions) []learnapply.ApplyResult {
 		require.Len(t, managedConfigWrites(findings), 1)
 		hold = opts.HoldComparison
 		return nil
@@ -160,7 +162,7 @@ func TestAnalyseHoldsTheStrictComparisonUntilTheWrite(t *testing.T) {
 	_, err = GuardProvisioning(key, opencode2WriteBack(t), provisioning(`{"share":"auto"}`, true))
 	require.ErrorIs(t, err, ErrManagedBaselineChanged)
 	_, err = hold()
-	require.ErrorIs(t, err, analyser.ErrComparisonChanged, "a provisioning that dropped the baseline revokes it")
+	require.ErrorIs(t, err, learnapply.ErrComparisonChanged, "a provisioning that dropped the baseline revokes it")
 }
 
 func TestAnalyseRevokesTheStrictComparisonOfABaselineRemovedOrUnlockable(t *testing.T) {
@@ -171,7 +173,7 @@ func TestAnalyseRevokesTheStrictComparisonOfABaselineRemovedOrUnlockable(t *test
 		},
 		"a replaced baseline": func(t *testing.T, key state.Key) {
 			t.Helper()
-			require.NoError(t, recordBaseline(key, readback.EffectFingerprint{}))
+			require.NoError(t, recordBaseline(key, transfer.EffectFingerprint{}))
 		},
 		"a lock it cannot take": func(t *testing.T, key state.Key) {
 			t.Helper()
@@ -183,7 +185,7 @@ func TestAnalyseRevokesTheStrictComparisonOfABaselineRemovedOrUnlockable(t *test
 		t.Run(name, func(t *testing.T) {
 			key, home := strictSession(t)
 			var hold func() (func(), error)
-			applyFindings = func(_ []analyser.Finding, opts analyser.ApplyOptions) []analyser.ApplyResult {
+			applyFindings = func(_ []analyser.Finding, opts learnapply.ApplyOptions) []learnapply.ApplyResult {
 				hold = opts.HoldComparison
 				return nil
 			}
@@ -212,12 +214,12 @@ func TestAnalyseReportsABaselineLockItCannotTakeAtCommit(t *testing.T) {
 	key := state.Key{Slug: "proj", Agent: "opencode2"}
 	blockPath(t, filepath.Join(state.ProjectVMLockDir(key), managedBaselineLockName))
 	//exhaustruct:ignore // only the key and the compared baseline matter
-	analysis := Analysis{Key: key, ManagedBaseline: readback.EffectFingerprint{}}
+	analysis := Analysis{Key: key, ManagedBaseline: transfer.EffectFingerprint{}}
 
 	_, err := analysis.holdComparison(context.Background())
 
 	require.ErrorContains(t, err, "lock the managed config baseline")
-	require.NotErrorIs(t, err, analyser.ErrComparisonChanged)
+	require.NotErrorIs(t, err, learnapply.ErrComparisonChanged)
 	var cause syscall.Errno
 	require.ErrorAs(t, err, &cause)
 }
@@ -228,11 +230,11 @@ func TestAnalyseRevokesTheComparisonOfAnEmptyBaselineRemovedMeanwhile(t *testing
 	configpathstest.WithMockConfigPaths(t)
 	key := state.Key{Slug: "proj", Agent: "opencode2"}
 	//exhaustruct:ignore // only the key and the compared baseline matter
-	analysis := Analysis{Key: key, ManagedBaseline: readback.EffectFingerprint{}}
+	analysis := Analysis{Key: key, ManagedBaseline: transfer.EffectFingerprint{}}
 
 	_, err := analysis.holdComparison(context.Background())
 
-	require.ErrorIs(t, err, analyser.ErrComparisonChanged)
+	require.ErrorIs(t, err, learnapply.ErrComparisonChanged)
 }
 
 // TestAnalyseKeepsASessionWhoseBaselineCannotBeRead pins that a baseline that
@@ -242,7 +244,7 @@ func TestAnalyseKeepsASessionWhoseBaselineCannotBeRead(t *testing.T) {
 	key, home := strictSession(t)
 	require.NoError(t, os.Remove(managedBaselinePath(key)))
 	blockPath(t, managedBaselinePath(key))
-	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func([]analyser.Finding, learnapply.ApplyOptions) []learnapply.ApplyResult {
 		t.Fatal("nothing is applied")
 		return nil
 	}
@@ -262,7 +264,7 @@ func TestAnalyseKeepsASessionWhoseBaselineCannotBeRead(t *testing.T) {
 func TestAnalyseReportsABaselineItCannotReadAtCommit(t *testing.T) {
 	key, home := strictSession(t)
 	var hold func() (func(), error)
-	applyFindings = func(_ []analyser.Finding, opts analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func(_ []analyser.Finding, opts learnapply.ApplyOptions) []learnapply.ApplyResult {
 		hold = opts.HoldComparison
 		return nil
 	}
@@ -276,7 +278,7 @@ func TestAnalyseReportsABaselineItCannotReadAtCommit(t *testing.T) {
 	release, err := hold()
 
 	require.ErrorContains(t, err, "read the provisioning generation")
-	require.NotErrorIs(t, err, analyser.ErrComparisonChanged)
+	require.NotErrorIs(t, err, learnapply.ErrComparisonChanged)
 	require.Nil(t, release)
 	lockFile, err := os.Open(filepath.Join(state.ProjectVMLockDir(key), managedBaselineLockName))
 	require.NoError(t, err)
@@ -296,7 +298,7 @@ func TestAnalyseFailsOnAPerSlugConfigItCannotRead(t *testing.T) {
 	dir := scope.AgentConfigDir("opencode2")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	require.NoError(t, os.Symlink("opencode.jsonc", filepath.Join(dir, "opencode.jsonc")))
-	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func([]analyser.Finding, learnapply.ApplyOptions) []learnapply.ApplyResult {
 		t.Fatal("nothing is applied")
 		return nil
 	}
@@ -322,7 +324,7 @@ func TestAnalyseTakesNoBaselineLockForAnAgentWithoutAWriteBackPolicy(t *testing.
 	readBack = func(string, string, readback.Manifest) (readback.ReadBack, error) {
 		return readback.ReadBack{}, nil
 	}
-	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult { return nil }
+	applyFindings = func([]analyser.Finding, learnapply.ApplyOptions) []learnapply.ApplyResult { return nil }
 
 	//exhaustruct:ignore // only the agent and the switch matter
 	_, err := Analyse(context.Background(), Analysis{
@@ -338,7 +340,7 @@ func TestAnalyseStopsTheStrictAnalysisOnACancelledContext(t *testing.T) {
 	key, home := strictSession(t)
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	applyFindings = func([]analyser.Finding, analyser.ApplyOptions) []analyser.ApplyResult {
+	applyFindings = func([]analyser.Finding, learnapply.ApplyOptions) []learnapply.ApplyResult {
 		t.Fatal("nothing is applied")
 		return nil
 	}
@@ -350,7 +352,7 @@ func TestAnalyseStopsTheStrictAnalysisOnACancelledContext(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 
 	//exhaustruct:ignore // only the key and the compared baseline matter
-	analysis := Analysis{Key: key, ManagedBaseline: readback.EffectFingerprint{}}
+	analysis := Analysis{Key: key, ManagedBaseline: transfer.EffectFingerprint{}}
 	release, err := analysis.holdComparison(cancelled)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, release)

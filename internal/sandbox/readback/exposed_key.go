@@ -10,6 +10,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
 // ExposedKey is an API key a harness's own login stored in plain text in the
@@ -159,7 +160,7 @@ func perProviderKeys(home, source string) []ExposedKey {
 		if !ok || !plainProviderID.MatchString(provider) {
 			continue
 		}
-		envVar := derivedEnvVarName(provider)
+		envVar := DerivedEnvVarName(provider)
 		//exhaustruct:ignore // the session learns the hosts, and nothing is provisioned in the store's place
 		exposed = append(exposed, ExposedKey{
 			Source:   source,
@@ -210,7 +211,7 @@ func providerAPIKey(entry any) (string, bool) {
 		return "", false
 	}
 	value, ok := plainTextKey(fields, "key")
-	if !ok || isReferenceValue(value) {
+	if !ok || secretshape.IsReferenceValue(value) {
 		return "", false
 	}
 	return value, true
@@ -266,5 +267,6 @@ func plainTextKey(document map[string]any, field string) (string, bool) {
 // rather than the key: microsandbox's default placeholder, or an explicit
 // reference such as the ${ENVVAR} placeholder a managed config carries.
 func isSecretPlaceholder(value string) bool {
-	return strings.HasPrefix(strings.TrimSpace(value), envsecret.DefaultPlaceholderPrefix) || isExplicitReference(value)
+	return strings.HasPrefix(strings.TrimSpace(value), envsecret.DefaultPlaceholderPrefix) ||
+		secretshape.IsExplicitReference(value)
 }

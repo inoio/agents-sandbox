@@ -11,9 +11,9 @@ flow and journey tests pass apart from moves.
 
 ## 2. Package seams
 
-Transfer authorization (`Transfer`, the policies, the walker, credential replacement, refusals, the write-back
-comparison) moves out of `readback`, which keeps reading facts. `analyser` splits into analysis (findings) and apply
-(planning, locks, writes, consent).
+Landed together: `analyser` splits into analysis and `learnapply`; secret-shape detection moves into
+`internal/sandbox/secretshape`; transfer authorization moves out of `readback` into `internal/sandbox/transfer`
+(contract in `specs/architecture/package-boundaries.md`). The step needs no further work once its PR merges.
 
 ## 3. Docs
 

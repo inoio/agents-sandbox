@@ -1,0 +1,159 @@
+package transfer
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
+)
+
+// The openings of the three reference forms.
+const (
+	referenceOpenDollar = "${"
+	referenceOpenEnv    = "{env:"
+	referenceOpenFile   = "{file:"
+)
+
+// ReferenceForm is the lexical form of a config reference.
+type ReferenceForm int
+
+const (
+	// ReferenceDollar is ${NAME}, the launcher's placeholder form.
+	ReferenceDollar ReferenceForm = iota
+	// ReferenceEnv is opencode's {env:NAME}.
+	ReferenceEnv
+	// ReferenceFile is opencode's {file:PATH}.
+	ReferenceFile
+	// ReferenceUnterminated is an opening of one of the forms without its
+	// closing brace.
+	ReferenceUnterminated
+)
+
+// referenceName lexes a whole value as one of the three reference forms or an
+// unterminated opening; every other string is a literal (ok false). name is
+// the env-var name or file path inside a terminated form.
+func referenceName(value string) (ReferenceForm, string, bool) {
+	for opening, form := range map[string]ReferenceForm{
+		referenceOpenDollar: ReferenceDollar, referenceOpenEnv: ReferenceEnv, referenceOpenFile: ReferenceFile,
+	} {
+		inner, opened := strings.CutPrefix(value, opening)
+		if !opened {
+			continue
+		}
+		name, closed := strings.CutSuffix(inner, "}")
+		if !closed || strings.Contains(name, "}") {
+			return ReferenceUnterminated, "", true
+		}
+		return form, name, true
+	}
+	return 0, "", false
+}
+
+// bindingOf returns a credential decision's binding, empty when the policy
+// left it unset.
+func bindingOf(decision Decision) CredentialBinding {
+	if decision.Binding == nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="the literal is the zero CredentialBinding"
+		return CredentialBinding{Provider: "", EnvVar: "", Hosts: nil, Host: ""}
+	}
+	return *decision.Binding
+}
+
+// replaceStaticCredentials replaces each accepted literal with its secret's
+// placeholder and returns the credentials. A literal that still appears
+// anywhere else in the document after the replacement would leak there, so it
+// refuses the candidate.
+func replaceStaticCredentials(
+	document *configdecode.TransferDocument, source string, statics []staticLocation,
+) ([]readback.Credential, TransferRefusal, bool) {
+	credentials := make([]readback.Credential, 0, len(statics))
+	for _, static := range statics {
+		placeholder := envsecret.PlaceholderFor(static.binding.EnvVar)
+		if static.binding.EnvVar == "" || !replaceTransferNode(document, static.path, placeholder) {
+			return nil, FileRefusal(ReasonCredentialUnclassified), false
+		}
+		credentials = append(credentials, credentialForNode(static, source))
+	}
+	for _, static := range statics {
+		if transferTreeContains(document.Root, static.value) {
+			return nil, FileRefusal(ReasonExcludedPath), false
+		}
+	}
+	return credentials, TransferRefusal{}, true
+}
+
+// credentialForNode returns the credential a replaced literal names.
+func credentialForNode(static staticLocation, source string) readback.Credential {
+	//exhaustruct:ignore // a config literal names no header field
+	return readback.Credential{
+		Kind:     readback.CredentialStatic,
+		Source:   source,
+		Provider: secretshape.NormalizeToken(static.binding.Provider),
+		EnvVar:   static.binding.EnvVar,
+		Hosts:    slices.Clone(static.binding.Hosts),
+		Value:    static.value,
+		Path:     slices.Clone(static.path),
+	}
+}
+
+// replaceTransferNode sets the string at keyPath, following object members
+// from the root, to placeholder; false when keyPath does not name a string.
+func replaceTransferNode(document *configdecode.TransferDocument, keyPath []string, placeholder string) bool {
+	node := lookupMember(document, keyPath...)
+	if node == nil || node.Kind != configdecode.TransferString {
+		return false
+	}
+	node.Scalar = placeholder
+	return true
+}
+
+// DocumentContains reports whether any decoded scalar or member name in
+// document contains value; false for a nil document.
+func DocumentContains(document *configdecode.TransferDocument, value string) bool {
+	return document != nil && transferTreeContains(document.Root, value)
+}
+
+// transferTreeContains reports whether any scalar or member name in the tree
+// contains value. Every scalar keeps its source text in the output, so a
+// number, boolean, or null can carry a literal key too.
+func transferTreeContains(node *configdecode.TransferValue, value string) bool {
+	// Every kind but the two containers is a scalar.
+	//exhaustive:ignore
+	switch node.Kind {
+	case configdecode.TransferObject:
+		return slices.ContainsFunc(node.Members, func(member configdecode.TransferMember) bool {
+			return strings.Contains(member.Key, value) || transferTreeContains(member.Value, value)
+		})
+	case configdecode.TransferArray:
+		return slices.ContainsFunc(node.Elements, func(element *configdecode.TransferValue) bool {
+			return transferTreeContains(element, value)
+		})
+	default:
+		return strings.Contains(node.Scalar, value)
+	}
+}
+
+// cloneTransferDocument deep-copies a document so the replacement leaves the
+// original intact.
+func cloneTransferDocument(document *configdecode.TransferDocument) *configdecode.TransferDocument {
+	clone := *document
+	clone.Root = cloneTransferValue(document.Root)
+	return &clone
+}
+
+func cloneTransferValue(node *configdecode.TransferValue) *configdecode.TransferValue {
+	clone := *node
+	clone.Members = nil
+	clone.Elements = nil
+	for _, member := range node.Members {
+		member.Value = cloneTransferValue(member.Value)
+		clone.Members = append(clone.Members, member)
+	}
+	for _, element := range node.Elements {
+		clone.Elements = append(clone.Elements, cloneTransferValue(element))
+	}
+	return &clone
+}

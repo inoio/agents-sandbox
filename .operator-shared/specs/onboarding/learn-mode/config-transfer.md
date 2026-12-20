@@ -466,7 +466,7 @@ recorded refusal later remains follow-up.
 #849 states five acceptance criteria. This target meets or amends them as follows, so closure is auditable
 rather than asserted:
 
-- **AC1 (table-driven matrix test in `internal/sandbox/readback`).** Met by Task 7; the matrix asserts the
+- **AC1 (table-driven matrix test in `internal/sandbox/transfer`).** Met by Task 7; the matrix asserts the
   fail-closed outcome per cell and marks unsupported cells explicitly. Where the strict walker replaces the
   old deciders, the matrix targets the new boundary rather than the removed heuristics.
 - **AC2 (no unprovable string leaf in output).** Met as a bounded supported-schema claim, not proof about

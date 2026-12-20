@@ -17,6 +17,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
 // managedConfigMode is the mode of a seeded managed config file: it holds
@@ -128,7 +129,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 // is checked but not installed, and every other config file is reported as
 // not transferred.
 func (run seedRun) seedStrict(
-	policy readback.TransferPolicy, profile agent.Agent, hostHome string,
+	policy transfer.TransferPolicy, profile agent.Agent, hostHome string,
 	candidates []seedCandidate, unmergeable []string, loaded []keypattern.Pattern, decl declarations,
 ) (SeedResult, error) {
 	var skips seedSkips
@@ -199,7 +200,7 @@ func refreshUnitMembers(hostFiles []string, profile agent.Agent, hostHome string
 // members, the refusal text of each config file outside the unit, and the
 // unmergeable files outside it.
 func unitMembers(
-	policy readback.TransferPolicy, agentName, hostHome string, candidates []seedCandidate, unmergeable []string,
+	policy transfer.TransferPolicy, agentName, hostHome string, candidates []seedCandidate, unmergeable []string,
 ) ([]seedCandidate, []string, []string) {
 	var members []seedCandidate
 	var refused, unmerged []string
@@ -207,8 +208,8 @@ func unitMembers(
 		if policy.UnitMember(candidate.path) {
 			members = append(members, candidate)
 		} else {
-			refused = append(refused, readback.Render(candidate.hostPath, agentName, readback.TransferSeed,
-				[]readback.TransferRefusal{readback.FileRefusal(readback.ReasonUnsupportedFile)}))
+			refused = append(refused, transfer.Render(candidate.hostPath, agentName, transfer.TransferSeed,
+				[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonUnsupportedFile)}))
 		}
 	}
 	for _, hostPath := range unmergeable {
@@ -613,7 +614,7 @@ func placeholderStaticValues(
 			return "", false
 		}
 	}
-	return readback.SanitizeConfig(content, readback.SanitizeParams{
+	return transfer.SanitizeConfig(content, transfer.SanitizeParams{
 		Path:                       path,
 		Credentials:                credentials,
 		AllCredentials:             credentials,

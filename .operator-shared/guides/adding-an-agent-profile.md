@@ -62,7 +62,7 @@ that the provider key reaches only the hosts the docs name for its `env.secret`.
   The opencode `auth.json` copy is the only exception.
 - **Read-back:** declare only files the reader fully classifies (see `specs/onboarding/learn-mode/home-read-back.md`).
   Declare nothing rather than an unclassified file.
-- **Strict transfer policy:** a profile that gets a `readback.TransferPolicy` resolves provider endpoint hosts
+- **Strict transfer policy:** a profile that gets a `transfer.TransferPolicy` resolves provider endpoint hosts
   through `modelsdev` (`ProviderFor`, then `DefaultHost`), never a table of its own. If its SDKs address a provider
   the catalogue lacks, add the provider to the catalogue or refuse its key; re-verify the `sdkDefaultHosts` base URLs
   against the SDK versions the harness bundles (Task 0 §4 maintenance checklist in

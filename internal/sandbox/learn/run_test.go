@@ -20,6 +20,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
@@ -332,7 +333,7 @@ func TestCaptureBaselineRemovesAnEarlierWriteBackBaseline(t *testing.T) {
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedHomeVolume(t, k, "vol-1")
 	stubLearnReadback(t, "/home/vol", readback.Manifest{Entries: nil})
-	if err := recordBaseline(k, readback.EffectFingerprint{}); err != nil {
+	if err := recordBaseline(k, transfer.EffectFingerprint{}); err != nil {
 		t.Fatalf("RecordManagedBaseline: %v", err)
 	}
 
@@ -377,7 +378,7 @@ func TestCaptureBaselineKeepsTheEarlierBaselineWhenItCannotRecordTheSession(t *t
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedHomeVolume(t, k, "vol-1")
 	stubLearnReadback(t, "/home/vol", readback.Manifest{Entries: nil})
-	if err := recordBaseline(k, readback.EffectFingerprint{}); err != nil {
+	if err := recordBaseline(k, transfer.EffectFingerprint{}); err != nil {
 		t.Fatal(err)
 	}
 	origRecord := recordLearnSession

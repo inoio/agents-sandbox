@@ -15,15 +15,15 @@ import (
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
-// egressAllowKey is the config key of the network allow list the lock writes.
-const egressAllowKey = "network.egress-allow"
+// EgressAllowKey is the config key of the network allow list the lock writes.
+const EgressAllowKey = "network.egress-allow"
 
-// evidenceChannelProxy and evidenceChannelReadback name where a finding's
+// EvidenceChannelProxy and EvidenceChannelReadback name where a finding's
 // evidence came from: the terminating proxy's observation, or the home
 // read-back.
 const (
-	evidenceChannelProxy    = "proxy"
-	evidenceChannelReadback = "readback"
+	EvidenceChannelProxy    = "proxy"
+	EvidenceChannelReadback = "readback"
 )
 
 // SessionFacts is everything the after-run analysis needs from one finished
@@ -130,7 +130,7 @@ func networkFinding(
 		Denied:       deniedHosts(destinations),
 		Count:        usedRequestCount(destinations),
 		Succeeded:    len(used) > 0,
-		Channel:      evidenceChannelProxy,
+		Channel:      EvidenceChannelProxy,
 	}
 	// The allow list is written before the profile narrows to none: a lock
 	// that fails between the two leaves a wider allow list under the old
@@ -194,12 +194,12 @@ func (s SessionFacts) loginHosts(current network.Policy, used, denied []string) 
 		}
 		for _, host := range hosts {
 			switch {
-			case egressEntriesCover(current.EgressDeny, host):
+			case EgressEntriesCover(current.EgressDeny, host):
 				result.denyBlocked = append(result.denyBlocked, host)
 			case containsHost(denied, host):
 				result.unadmitted = append(result.unadmitted, host)
 			case containsHost(used, host):
-			case egressEntriesCover(current.EgressAllow, host):
+			case EgressEntriesCover(current.EgressAllow, host):
 				result.bypassBlocked = append(result.bypassBlocked, bypassedHosts([]string{host}, current.TLSBypass)...)
 			case slices.Contains(current.Profiles, network.ProfilePublic):
 				result.kept = append(result.kept, host)
@@ -260,7 +260,7 @@ func (l sessionLoginHosts) noticeFinding(proposesLock bool) (Finding, bool) {
 	evidence := Evidence{
 		Summary:      "the agent's login may not renew its token under the network policy.",
 		Destinations: slices.Concat(l.unadmitted, l.denyBlocked, l.bypassBlocked),
-		Channel:      evidenceChannelReadback,
+		Channel:      EvidenceChannelReadback,
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ObservationFindings
 	return Finding{Evidence: evidence, Writes: []Write{write}, Kind: KindObservation}, true
@@ -289,11 +289,11 @@ func containsHost(hosts []string, host string) bool {
 	return slices.ContainsFunc(hosts, func(candidate string) bool { return strings.EqualFold(candidate, host) })
 }
 
-// egressEntriesCover reports whether an egress-allow or egress-deny entry
+// EgressEntriesCover reports whether an egress-allow or egress-deny entry
 // covers host, compared without regard to case: a wildcard entry covering
 // every host, an exact host, or a `.suffix` covering the domain itself and
 // every name under it. Any other IP or CIDR entry covers no hostname.
-func egressEntriesCover(entries []string, host string) bool {
+func EgressEntriesCover(entries []string, host string) bool {
 	host = strings.ToLower(host)
 	return slices.ContainsFunc(entries, func(entry string) bool {
 		if slices.Contains(wildcardEgressEntries, entry) {
@@ -334,7 +334,7 @@ func interceptionFinding(current network.Policy, used []string, agentName string
 		Summary: "turn on TLS interception" + forAgent(agentName) +
 			" so the none profile's hostname rules admit connections",
 		Destinations: used,
-		Channel:      evidenceChannelProxy,
+		Channel:      EvidenceChannelProxy,
 	}
 	//exhaustruct:ignore // EvidenceHash is stamped by ObservationFindings
 	return Finding{Evidence: evidence, Writes: []Write{write}, Kind: KindObservation}
@@ -367,25 +367,25 @@ func forAgent(agentName string) string {
 	return " for " + agentName
 }
 
-// sharedNetworkKey returns the shared network key an agent's
+// SharedNetworkKey returns the shared network key an agent's
 // agents.<agent>.network setting stands in for, or key itself.
-func sharedNetworkKey(key string) string {
+func SharedNetworkKey(key string) string {
 	if _, shared, ok := viperconfig.ParseAgentNetworkKey(key); ok {
 		return shared
 	}
 	return key
 }
 
-// shadowingKeys returns the keys whose higher-layer value would keep a
+// ShadowingKeys returns the keys whose higher-layer value would keep a
 // per-slug write of key from taking effect: key itself, and for an agent's
 // setting the shared network key a higher layer or the environment sets over
 // it. An agent's egress-allow entries add up across the layers, so only the
 // shared list shadows them.
-func shadowingKeys(key string) []string {
-	switch shared := sharedNetworkKey(key); shared {
+func ShadowingKeys(key string) []string {
+	switch shared := SharedNetworkKey(key); shared {
 	case key:
 		return []string{key}
-	case egressAllowKey:
+	case EgressAllowKey:
 		return []string{shared}
 	default:
 		return []string{key, shared}
@@ -689,7 +689,7 @@ func conflictingSecretFinding(envVar string) Finding {
 	evidence := Evidence{
 		Summary: "static credential " + envVar +
 			" is set by more than one source with a different value, host, or header scope; it is not migrated",
-		Channel: evidenceChannelReadback,
+		Channel: EvidenceChannelReadback,
 	}
 	//exhaustruct:ignore // a conflict finding proposes no write
 	return Finding{Evidence: evidence, Kind: KindObservation}
@@ -752,10 +752,10 @@ func credentialHosts(
 // secretFinding builds the per-slug secret write and its evidence. The evidence
 // carries the header NAMES only, never a value.
 func secretFinding(envVar, provider string, hosts, headerNames []string, attributed bool) Finding {
-	channel := evidenceChannelReadback
+	channel := EvidenceChannelReadback
 	verb := "configured for"
 	if attributed {
-		channel = evidenceChannelProxy
+		channel = EvidenceChannelProxy
 		verb = "used at"
 	}
 	//exhaustruct:ignore // a secret finding reports no denials and no request count

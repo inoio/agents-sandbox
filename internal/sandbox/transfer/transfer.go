@@ -1,0 +1,750 @@
+package transfer
+
+import (
+	"errors"
+	"fmt"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
+)
+
+// Direction is which way a config transfer moves: the first-run seed copies a
+// host file into the sandbox's managed config, the write-back copies the
+// session's managed config back to the host scope.
+type Direction int
+
+const (
+	TransferSeed Direction = iota
+	TransferWriteBack
+)
+
+// TransferReason is the value-free class of a transfer refusal.
+type TransferReason string
+
+const (
+	ReasonHarnessUnsupported TransferReason = "harness-unsupported"
+	ReasonUnsupportedFormat  TransferReason = "unsupported-format"
+	ReasonInvalidSyntax      TransferReason = "invalid-syntax"
+	ReasonAmbiguousDocument  TransferReason = "ambiguous-document"
+	ReasonUnsupportedFile    TransferReason = "unsupported-file"
+	ReasonUnsupportedPath    TransferReason = "unsupported-path"
+	ReasonExcludedPath       TransferReason = "excluded-path"
+	ReasonValueOutsideDomain TransferReason = "value-outside-domain"
+	//nolint:gosec // G101: a reason code, not a credential
+	ReasonCredentialUnclassified TransferReason = "credential-unclassified"
+	//nolint:gosec // G101: a reason code, not a credential
+	ReasonCredentialConflict    TransferReason = "credential-conflict"
+	ReasonDependencyMissing     TransferReason = "dependency-missing"
+	ReasonUnauthorizedReference TransferReason = "unauthorized-reference"
+	ReasonWriteBackChanged      TransferReason = "writeback-changed"
+	ReasonBaselineMissing       TransferReason = "baseline-missing"
+	ReasonLimitExceeded         TransferReason = "limit-exceeded"
+)
+
+// Disposition is what a policy decides for one entry.
+type Disposition int
+
+const (
+	// Allow admits the entry; its value is still shape-checked.
+	Allow Disposition = iota
+	// Refuse refuses the entry with the decision's reason.
+	Refuse
+	// Unreviewed leaves the entry to the user path tier.
+	Unreviewed
+	// StaticCredential marks a literal credential the transfer replaces with
+	// its secret placeholder.
+	StaticCredential
+	// AuthorizedReference marks a declared, host-scope-checked reference.
+	AuthorizedReference
+)
+
+// Decision is a policy's answer for one entry.
+type Decision struct {
+	Disposition Disposition
+	Reason      TransferReason
+	// Binding names the credential a StaticCredential or AuthorizedReference
+	// decision binds; nil for every other disposition.
+	Binding *CredentialBinding
+}
+
+// CredentialBinding is what a credential path binds: the provider, the
+// env-var name of its secret, the hosts the secret is scoped to, and the
+// provider endpoint host those scopes cover.
+type CredentialBinding struct {
+	Provider string
+	EnvVar   string
+	Hosts    []string
+	Host     string
+}
+
+// PolicyContext is what a policy may consult beyond the entry itself.
+type PolicyContext struct {
+	Direction Direction
+	Document  *configdecode.TransferDocument
+	// DeclaredEnvVars maps a declared secret's env-var name to the hosts its
+	// declaration scopes.
+	DeclaredEnvVars map[string][]string
+	// LiteralPlaceholders names the declared secrets whose placeholder is
+	// envsecret.PlaceholderFor(name). A ${NAME} reference reaches only those:
+	// the harness sends it verbatim, and the runtime substitutes only a
+	// declaration's placeholder.
+	LiteralPlaceholders map[string]bool
+	// UnitDocuments are the other documents the harness merges with Document.
+	UnitDocuments []*configdecode.TransferDocument
+}
+
+// CompareMode is how the write-back compares a path with the baseline.
+type CompareMode int
+
+const (
+	CompareNone CompareMode = iota
+	// CompareExact requires the value to equal the baseline's.
+	CompareExact
+	// CompareOrderedGroup requires the ordered group to equal the baseline's.
+	CompareOrderedGroup
+)
+
+// ConsentKind is what a write-back addition needs individual consent for.
+type ConsentKind int
+
+const (
+	ConsentProvider ConsentKind = iota
+	ConsentAPIKey
+)
+
+// Consent is one individual consent a write-back addition needs.
+type Consent struct {
+	Kind     ConsentKind
+	Provider string
+	Host     string
+	// EnvVar is the env-var name a ConsentAPIKey grants, so the apply step can
+	// write that secret declaration. A ConsentProvider leaves it empty.
+	EnvVar string
+}
+
+// TransferPolicy is a harness's reviewed transfer policy: which files it
+// transfers and, per decoded key path, what it admits.
+type TransferPolicy interface {
+	Name() string
+	HarnessVersion() string
+	FileSupported(path string) bool
+	// UnitMember reports whether a host file belongs to the harness's transfer
+	// unit: the files the harness reads together, all of which must pass for
+	// any to install, including one the transfer never copies.
+	UnitMember(path string) bool
+	// SpellingPairs names each pair of spellings the harness normalizes to one
+	// setting, as dotted key paths, v1 first; a unit carrying both refuses.
+	SpellingPairs() [][2]string
+	// StaticSegment reports whether the last segment of path is a member name
+	// the policy names statically, so a refusal location may show it. Every
+	// other segment renders as "<key N>".
+	StaticSegment(path []string) bool
+	DecidesContainer(path []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision
+	Decides(path []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision
+	Compare(path []string) CompareMode
+}
+
+// WriteBackPolicy is the part of a policy only the after-run write-back needs;
+// a policy that implements it supports the write-back, and the seed never
+// depends on it.
+type WriteBackPolicy interface {
+	TransferPolicy
+	// Consent reports the individual consent a write-back addition at path
+	// needs; a model target names its provider in the value.
+	Consent(path []string, node *configdecode.TransferValue, ctx *PolicyContext) (Consent, bool)
+	// UnitFiles lists the home-relative paths of the files the harness reads
+	// its config from, the unit the write-back reads.
+	UnitFiles() []string
+	// ManagedFile is the unit member the launcher reconciles its managed
+	// config into, keeping the settings the agent writes there.
+	ManagedFile() string
+	// ProviderEntry is the path of a provider's entry, which a model target
+	// naming the provider needs no consent for once the baseline holds it.
+	ProviderEntry(provider string) []string
+}
+
+// WriteBackPolicyFor returns the harness's reviewed policy when it supports
+// the write-back.
+func WriteBackPolicyFor(agentName string) (WriteBackPolicy, bool) {
+	// An unknown harness has a nil policy, which is no write-back policy.
+	policy, _ := PolicyFor(agentName)
+	writeBack, ok := policy.(WriteBackPolicy)
+	return writeBack, ok
+}
+
+// transferPolicies registers each reviewed policy by harness name.
+var transferPolicies = map[string]func() TransferPolicy{"opencode2": opencode2TransferPolicy}
+
+// PolicyFor returns the reviewed transfer policy for a harness.
+func PolicyFor(agentName string) (TransferPolicy, bool) {
+	newPolicy, ok := transferPolicies[agentName]
+	if !ok {
+		return nil, false
+	}
+	return newPolicy(), true
+}
+
+// TransferRequest is one file to transfer.
+type TransferRequest struct {
+	Path    string
+	Content []byte
+	// Policy is the harness's reviewed policy, resolved by the caller; nil
+	// walks tier-only, so only user-declared paths can be authorized.
+	Policy       TransferPolicy
+	Direction    Direction
+	UserPatterns []keypattern.Pattern
+	// DeclaredEnvVars maps a declared secret's env-var name to the hosts its
+	// declaration scopes.
+	DeclaredEnvVars map[string][]string
+	// LiteralPlaceholders names the declared secrets whose placeholder is
+	// envsecret.PlaceholderFor(name). A ${NAME} reference reaches only those:
+	// the harness sends it verbatim, and the runtime substitutes only a
+	// declaration's placeholder.
+	LiteralPlaceholders map[string]bool
+	// UnitDocuments are the parsed documents of the other files the harness
+	// merges with this one: a name one of them declares resolves here too.
+	UnitDocuments []*configdecode.TransferDocument
+}
+
+// TransferRefusal is one value-free refusal.
+type TransferRefusal struct {
+	Reason TransferReason
+	// Location is rendered for display: a statically named policy segment or
+	// "<key N>". It never holds a decoded key or a value.
+	Location []string
+	// Offset is the byte offset in the input, -1 when the refusal has none.
+	Offset int
+}
+
+// CredentialReference is a declared, host-scope-checked reference the walker
+// accepted at a credential path. Host is the provider endpoint the declaration
+// had to cover, and Form the reference's spelling, which for ${NAME} needs the
+// declaration's placeholder to be that literal.
+type CredentialReference struct {
+	Path     []string
+	Provider string
+	EnvVar   string
+	Hosts    []string
+	Host     string
+	Form     ReferenceForm
+}
+
+// BoundBy reports whether the declarations still bind the reference the way the
+// walker accepted it: hosts maps each usable declaration to its host scopes and
+// literal names those whose placeholder is ${NAME}, as
+// envsecret.DeclaredForTransfer reports them.
+func (r CredentialReference) BoundBy(hosts map[string][]string, literal map[string]bool) bool {
+	// An undeclared name has no scopes, so none covers the host.
+	return (r.Form != ReferenceDollar || literal[r.EnvVar]) && len(coveringScopes(hosts[r.EnvVar], r.Host)) > 0
+}
+
+// TransferResult is what a transfer produced. Content is set only when nothing
+// refused.
+type TransferResult struct {
+	Content []byte
+	// Original is the parsed document before any credential replacement;
+	// Installed is the replaced document Content encodes, set with Content.
+	Original  *configdecode.TransferDocument
+	Installed *configdecode.TransferDocument
+	// Credentials holds the literal replacements; References the declared
+	// references the walker accepted.
+	Credentials  []readback.Credential
+	References   []CredentialReference
+	Dependencies []string
+	Refusals     []TransferRefusal
+	// Declarable holds the decoded path of each unsupported-path refusal, in
+	// refusal order: what the user tier could authorize.
+	Declarable []DeclarablePath
+	Approved   [][]string
+	// Automatic is false when the harness has no reviewed policy: the walk ran
+	// tier-only, so only user-declared paths could be authorized.
+	Automatic bool
+}
+
+// DeclarablePath is an unreviewed path the walk refused: its decoded key path,
+// and whether it holds a container, whose descendants a pattern must name too.
+type DeclarablePath struct {
+	Path      []string
+	Container bool
+}
+
+// staticLocation is a literal credential the walk accepted, with its value in
+// memory, for the replacement.
+type staticLocation struct {
+	path    []string
+	value   string
+	binding CredentialBinding
+}
+
+// transferWalk is what the walk collected.
+type transferWalk struct {
+	document   *configdecode.TransferDocument
+	automatic  bool
+	refusals   []TransferRefusal
+	statics    []staticLocation
+	references []CredentialReference
+	approved   [][]string
+	// approvedSeen indexes approved by approvedKey, so recording stays linear.
+	approvedSeen map[string]bool
+	declarable   []DeclarablePath
+}
+
+// Transfer walks one file through its harness's policy and the user path tier
+// and, when nothing refuses, returns the content to install.
+func Transfer(req TransferRequest) TransferResult {
+	policy, automatic := req.Policy, req.Policy != nil
+	if !automatic {
+		policy = tierOnlyPolicy{}
+	}
+	walk := walkTransfer(policy, automatic, req)
+	//exhaustruct:ignore // Content, credentials, and dependencies are set once nothing refused
+	result := TransferResult{
+		Original:   walk.document,
+		Refusals:   walk.refusals,
+		Approved:   walk.approved,
+		Declarable: walk.declarable,
+		Automatic:  walk.automatic,
+	}
+	if len(walk.refusals) > 0 {
+		return result
+	}
+	result.Original = cloneTransferDocument(walk.document)
+	credentials, refusal, replaced := replaceStaticCredentials(walk.document, req.Path, walk.statics)
+	if !replaced {
+		result.Refusals = []TransferRefusal{refusal}
+		return result
+	}
+	result.Credentials = credentials
+	result.References = walk.references
+	// Encode fails only for a nil or a TOML document, and the walk parsed this
+	// one as JSON or YAML.
+	result.Content, _ = configdecode.Encode(walk.document)
+	result.Installed = walk.document
+	result.Dependencies = ReferenceNames(walk.document.Root)
+	return result
+}
+
+// walkTransfer parses the file and walks it in document order, collecting
+// every refusal.
+func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) transferWalk {
+	//exhaustruct:ignore // the walk fills the rest
+	walk := transferWalk{automatic: automatic}
+	format, known := configdecode.FormatFor(path.Base(req.Path))
+	if !known || !policy.FileSupported(req.Path) {
+		walk.refusals = []TransferRefusal{FileRefusal(ReasonUnsupportedFile)}
+		return walk
+	}
+	document, err := configdecode.ParseTransfer(format, req.Content, readback.MaxHashedBytes)
+	if err != nil {
+		walk.refusals = []TransferRefusal{parseRefusal(err)}
+		return walk
+	}
+	walk.document = document
+	if document.Root.Kind != configdecode.TransferObject {
+		// A non-object root holds no path a pattern could authorize.
+		walk.refusals = []TransferRefusal{
+			{Reason: ReasonValueOutsideDomain, Location: nil, Offset: document.Root.Offset},
+		}
+		return walk
+	}
+	//exhaustruct:ignore // the root needs only the shape rules
+	if !(&transferVisitor{walk: &walk}).admitsShape(nil, document.Root, true, "") {
+		return walk
+	}
+	visitor := transferVisitor{
+		policy:   policy,
+		patterns: keypattern.NewSet(req.UserPatterns),
+		context: &PolicyContext{
+			Direction: req.Direction, Document: document, DeclaredEnvVars: req.DeclaredEnvVars,
+			LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: req.UnitDocuments,
+		},
+		walk:             &walk,
+		unnamed:          0,
+		assumeAuthorized: false,
+	}
+	// gomutants:disable-next-line INVERT_NEGATIVES,INTEGER_DECREMENT,INTEGER_INCREMENT reason="the root is named, so no refusal ever reports its key offset"
+	visitor.visitContainer(nil, nil, document.Root, memberName{key: "", named: true, offset: -1, own: false})
+	return walk
+}
+
+// parseRefusal maps a parse error to its refusal.
+func parseRefusal(err error) TransferRefusal {
+	// ParseTransfer reports every failure as a TransferError; anything else
+	// would refuse as invalid syntax without an offset.
+	refusal := FileRefusal(ReasonInvalidSyntax)
+	if transferErr, ok := errors.AsType[*configdecode.TransferError](err); ok {
+		refusal.Offset = transferErr.Offset
+		switch transferErr.Reason {
+		case configdecode.TransferInvalidSyntax:
+		case configdecode.TransferAmbiguousDocument:
+			refusal.Reason = ReasonAmbiguousDocument
+		case configdecode.TransferLimitExceeded:
+			refusal.Reason = ReasonLimitExceeded
+		case configdecode.TransferUnsupportedFormat:
+			refusal.Reason = ReasonUnsupportedFormat
+		}
+	}
+	return refusal
+}
+
+// tierOnlyPolicy stands in for a harness with no reviewed policy: every known
+// format is supported, every path is unreviewed, and no segment is named.
+type tierOnlyPolicy struct{}
+
+func (tierOnlyPolicy) Name() string                 { return "" }
+func (tierOnlyPolicy) HarnessVersion() string       { return "" }
+func (tierOnlyPolicy) FileSupported(string) bool    { return true }
+func (tierOnlyPolicy) UnitMember(string) bool       { return false }
+func (tierOnlyPolicy) SpellingPairs() [][2]string   { return nil }
+func (tierOnlyPolicy) StaticSegment([]string) bool  { return false }
+func (tierOnlyPolicy) Compare([]string) CompareMode { return CompareNone }
+
+func (tierOnlyPolicy) DecidesContainer([]string, *configdecode.TransferValue, *PolicyContext) Decision {
+	return Decision{Disposition: Unreviewed, Reason: ReasonUnsupportedPath, Binding: nil}
+}
+
+func (tierOnlyPolicy) Decides([]string, *configdecode.TransferValue, *PolicyContext) Decision {
+	return Decision{Disposition: Unreviewed, Reason: ReasonUnsupportedPath, Binding: nil}
+}
+
+// transferVisitor walks one document.
+type transferVisitor struct {
+	policy   TransferPolicy
+	patterns keypattern.Set
+	context  *PolicyContext
+	walk     *transferWalk
+	// unnamed numbers the keys no policy names, per document, in order.
+	unnamed int
+	// assumeAuthorized treats every path as user-authorized: a trial walk
+	// below an offered container sets it to see what accepting the offer leaves.
+	assumeAuthorized bool
+}
+
+// memberName is the member name a node sits under: its decoded key, whether
+// the policy names it statically, and whether this node is the member's own
+// value (an array element shares its array's member name but not its key).
+type memberName struct {
+	key    string
+	named  bool
+	offset int
+	own    bool
+}
+
+// visitContainer walks a container's members or elements.
+func (v *transferVisitor) visitContainer(
+	decoded, rendered []string, node *configdecode.TransferValue, name memberName,
+) {
+	// Only a container reaches the walk.
+	//exhaustive:ignore
+	switch node.Kind {
+	case configdecode.TransferObject:
+		for _, member := range node.Members {
+			childDecoded := append(slices.Clone(decoded), member.Key)
+			named := v.policy.StaticSegment(childDecoded)
+			childRendered := append(slices.Clone(rendered), v.renderSegment(member.Key, named))
+			v.visit(childDecoded, childRendered, member.Value,
+				memberName{key: member.Key, named: named, offset: member.KeyOffset, own: true})
+		}
+	case configdecode.TransferArray:
+		element := name
+		// gomutants:disable-next-line STATEMENT_REMOVE reason="a key that refuses does so at its member's own visit, which returns before descending, and no reviewed array row is allowed while its elements are unreviewed, so the re-check refuses nothing new"
+		element.own = false
+		for _, child := range node.Elements {
+			v.visit(decoded, rendered, child, element)
+		}
+	}
+}
+
+// renderSegment returns a segment as a refusal location shows it: the member
+// name when the policy names it, else the next "<key N>".
+func (v *transferVisitor) renderSegment(name string, named bool) string {
+	if named {
+		return name
+	}
+	v.unnamed++
+	return "<key " + strconv.Itoa(v.unnamed) + ">"
+}
+
+// refusesMemberKey records a refusal for a member name no policy names when it
+// carries a reference or a secret-shaped value, or, on a path the user tier
+// admits, when it names a stored secret. A dynamic key under a reviewed path
+// (a provider id, a permission pattern) is the policy's to judge by name, so
+// a deny rule for "*secret*" is not refused for its wording.
+func (v *transferVisitor) refusesMemberKey(name memberName, rendered []string, tier bool) bool {
+	// gomutants:disable-next-line EXPRESSION_REMOVE,INVERT_LOGICAL,BRANCH_IF reason="no reviewed opencode2 row names a key that holds a reference or a secret, and an element re-check refuses nothing its member did not (see visitContainer)"
+	if name.named || !name.own {
+		return false
+	}
+	switch {
+	case holdsReference(name.key):
+		v.refuse(ReasonUnauthorizedReference, rendered, name.offset)
+	case secretshape.LooksLikeSecretValue(name.key):
+		v.refuse(ReasonExcludedPath, rendered, name.offset)
+	case tier && secretshape.NamesAStoredSecret(name.key):
+		v.refuse(ReasonExcludedPath, rendered, name.offset)
+	default:
+		return false
+	}
+	return true
+}
+
+// shapeKey is the key the shape rules judge a leaf under: the member name when
+// the policy names it or the user tier admits it, else none, so a reviewed
+// dynamic key lends its wording to no value.
+func shapeKey(name memberName, tier bool) string {
+	// gomutants:disable-next-line EXPRESSION_REMOVE reason="no reviewed row allows a plain value under a key the shape rules read as a secret, so a named key's wording never changes a decision yet"
+	if name.named || tier {
+		return name.key
+	}
+	return ""
+}
+
+// visit decides one node and walks into an admitted container.
+func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.TransferValue, name memberName) {
+	container := node.Kind == configdecode.TransferObject || node.Kind == configdecode.TransferArray
+	var decision Decision
+	if container {
+		decision = v.policy.DecidesContainer(decoded, node, v.context)
+	} else {
+		decision = v.policy.Decides(decoded, node, v.context)
+	}
+	tier := decision.Disposition == Unreviewed
+	if decision.Disposition == Refuse {
+		v.refuse(decision.Reason, rendered, node.Offset)
+		return
+	}
+	// A key that refuses on its own wording is never offered as declarable.
+	if v.refusesMemberKey(name, rendered, tier) {
+		return
+	}
+	key := shapeKey(name, tier)
+	if container && !name.own {
+		// An array element is no table of its own: a list of name/value
+		// records is judged per record.
+		key = ""
+	}
+	if tier && !v.userAuthorized(decoded, container) {
+		// A path whose own shape refuses, or a container a descendant of
+		// which would still refuse, is never offered: authorizing it could
+		// not clear the refusal.
+		if !v.admitsShape(rendered, node, container, key) {
+			return
+		}
+		if v.descendantsRefuse(decoded, rendered, node, name) {
+			return
+		}
+		v.refuse(ReasonUnsupportedPath, rendered, node.Offset)
+		v.walk.declarable = append(v.walk.declarable, DeclarablePath{Path: slices.Clone(decoded), Container: container})
+		return
+	}
+	switch decision.Disposition {
+	case StaticCredential:
+		v.walk.statics = append(v.walk.statics, staticLocation{
+			path: slices.Clone(decoded), value: node.Scalar, binding: bindingOf(decision),
+		})
+		return
+	case AuthorizedReference:
+		binding := bindingOf(decision)
+		form, _, _ := referenceName(node.Scalar)
+		v.walk.references = append(v.walk.references, CredentialReference{
+			Path: slices.Clone(decoded), Provider: binding.Provider, EnvVar: binding.EnvVar, Hosts: binding.Hosts,
+			Host: binding.Host, Form: form,
+		})
+		return
+	case Refuse, Allow, Unreviewed:
+	}
+	if !v.admitsShape(rendered, node, container, key) {
+		return
+	}
+	v.approve(decoded, tier)
+	if container {
+		v.visitContainer(decoded, rendered, node, name)
+	}
+}
+
+// descendantsRefuse walks an offered container's members as if its offer were
+// accepted and, when any of them would still refuse, records those refusals in
+// place of the offer and reports true. A leaf has no members to refuse.
+func (v *transferVisitor) descendantsRefuse(
+	decoded, rendered []string, node *configdecode.TransferValue, name memberName,
+) bool {
+	//exhaustruct:ignore // a trial walk only collects refusals
+	trial := transferWalk{document: v.walk.document, automatic: v.walk.automatic}
+	trialVisitor := *v
+	trialVisitor.walk = &trial
+	trialVisitor.assumeAuthorized = true
+	trialVisitor.visitContainer(decoded, rendered, node, name)
+	if len(trial.refusals) == 0 {
+		return false
+	}
+	v.walk.refusals = append(v.walk.refusals, trial.refusals...)
+	v.unnamed = trialVisitor.unnamed
+	return true
+}
+
+// admitsShape applies the shape rules to a node under key, refusing it when
+// they find a credential.
+func (v *transferVisitor) admitsShape(
+	rendered []string, node *configdecode.TransferValue, container bool, key string,
+) bool {
+	if container {
+		return v.admitsContainer(rendered, node, key)
+	}
+	return v.admitsLeaf(rendered, node, key)
+}
+
+// approve records a path the user tier admitted, once: an array's elements
+// share its path. A container is recorded too, so an empty one a pattern
+// reaches is visible to the caller's containment check.
+func (v *transferVisitor) approve(decoded []string, tier bool) {
+	key := approvedKey(decoded)
+	if !tier || v.walk.approvedSeen[key] {
+		return
+	}
+	if v.walk.approvedSeen == nil {
+		v.walk.approvedSeen = map[string]bool{}
+	}
+	v.walk.approvedSeen[key] = true
+	v.walk.approved = append(v.walk.approved, slices.Clone(decoded))
+}
+
+// approvedKey spells a decoded path unambiguously: each segment is quoted.
+func approvedKey(decoded []string) string {
+	return fmt.Sprintf("%q", decoded)
+}
+
+// admitsLeaf applies the reference and shape rules to an admitted value leaf.
+func (v *transferVisitor) admitsLeaf(rendered []string, node *configdecode.TransferValue, key string) bool {
+	switch {
+	case holdsReference(node.Scalar):
+		v.refuse(ReasonUnauthorizedReference, rendered, node.Offset)
+	case secretshape.EntryLeaksValue(key, transferToAny(node)):
+		v.refuse(ReasonExcludedPath, rendered, node.Offset)
+	default:
+		return true
+	}
+	return false
+}
+
+// admitsContainer applies the shape rules a container carries as a whole: a
+// command's flag and its credential argument, a name/value record whose name
+// marks its value as a secret, or an env, header, or query table under key
+// holding an entry its table rule does not clear.
+func (v *transferVisitor) admitsContainer(rendered []string, node *configdecode.TransferValue, key string) bool {
+	converted := transferToAny(node)
+	elements, _ := converted.([]any)
+	record, _ := converted.(map[string]any)
+	if secretshape.ArgumentsLeakValue(elements) || slices.ContainsFunc(elements, secretshape.AssignmentLeaksValue) ||
+		secretshape.NameValuePairLeaksValue(record) || secretshape.TableLeaksValue(key, record) {
+		v.refuse(ReasonExcludedPath, rendered, node.Offset)
+		return false
+	}
+	return true
+}
+
+// userAuthorized reports whether a user pattern authorizes the node at the
+// decoded path, or the walk assumes its offer accepted.
+func (v *transferVisitor) userAuthorized(decoded []string, container bool) bool {
+	if v.assumeAuthorized {
+		return true
+	}
+	return v.patterns.Match(decoded, container)
+}
+
+func (v *transferVisitor) refuse(reason TransferReason, rendered []string, offset int) {
+	v.walk.refusals = append(v.walk.refusals, TransferRefusal{
+		Reason: reason, Location: slices.Clone(rendered), Offset: offset,
+	})
+}
+
+// holdsReference reports whether text carries a reference form, or the
+// unterminated opening of one.
+func holdsReference(text string) bool {
+	return strings.Contains(text, referenceOpenDollar) || strings.Contains(text, referenceOpenEnv) ||
+		strings.Contains(text, referenceOpenFile)
+}
+
+// ReferenceNames returns the env-var names every ${NAME} and {env:NAME}
+// reference in the tree names, sorted and unique.
+func ReferenceNames(node *configdecode.TransferValue) []string {
+	var names []string
+	var visit func(*configdecode.TransferValue)
+	visit = func(value *configdecode.TransferValue) {
+		switch value.Kind {
+		case configdecode.TransferObject:
+			for _, member := range value.Members {
+				visit(member.Value)
+			}
+		case configdecode.TransferArray:
+			for _, element := range value.Elements {
+				visit(element)
+			}
+		case configdecode.TransferString:
+			names = append(names, namesIn(value.Scalar)...)
+		case configdecode.TransferNumber, configdecode.TransferBool, configdecode.TransferNull:
+		}
+	}
+	visit(node)
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// namesIn returns the names of the closed ${NAME} and {env:NAME} references in
+// text.
+func namesIn(text string) []string {
+	var names []string
+	for _, opening := range []string{referenceOpenDollar, referenceOpenEnv} {
+		rest := text
+		for {
+			// A missing opening leaves nothing to close, so one check ends both.
+			_, after, _ := strings.Cut(rest, opening)
+			name, tail, closed := strings.Cut(after, "}")
+			if !closed {
+				break
+			}
+			if name != "" {
+				names = append(names, name)
+			}
+			rest = tail
+		}
+	}
+	return names
+}
+
+// transferToAny converts a transfer node to the decoded shape the shape rules
+// read.
+func transferToAny(node *configdecode.TransferValue) any {
+	switch node.Kind {
+	case configdecode.TransferObject:
+		object := make(map[string]any, len(node.Members))
+		for _, member := range node.Members {
+			object[member.Key] = transferToAny(member.Value)
+		}
+		return object
+	case configdecode.TransferArray:
+		elements := make([]any, 0, len(node.Elements))
+		for _, element := range node.Elements {
+			elements = append(elements, transferToAny(element))
+		}
+		return elements
+	case configdecode.TransferString:
+		return node.Scalar
+	case configdecode.TransferNumber:
+		// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="ParseFloat treats every bit size but 32 as 64"
+		number, err := strconv.ParseFloat(node.Scalar, 64)
+		if err != nil {
+			return node.Scalar
+		}
+		return number
+	case configdecode.TransferBool:
+		return node.Scalar == jsonTrue
+	case configdecode.TransferNull:
+	}
+	return nil
+}
