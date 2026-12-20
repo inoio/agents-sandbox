@@ -24,4 +24,10 @@ func TestDFFormatJSONPreservesNotesAndReasons(t *testing.T) {
 	if len(got.Images.Notes) != 1 || got.Images.Notes[0] != "pinned" {
 		t.Errorf("images notes = %v, want [pinned]", got.Images.Notes)
 	}
+	if len(got.Images.Items) != 1 {
+		t.Fatalf("images items = %v, want one item", got.Images.Items)
+	}
+	if reasons := got.Images.Items[0].Reasons; len(reasons) != 1 || reasons[0] != "tagged" {
+		t.Errorf("images item reasons = %v, want [tagged]", reasons)
+	}
 }

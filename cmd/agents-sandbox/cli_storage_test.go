@@ -404,11 +404,12 @@ type storageJSONCategory struct {
 	AllocatedBytes          *uint64 `json:"allocated_bytes"`
 	ReclaimableLogicalBytes *uint64 `json:"reclaimable_logical_bytes"`
 	Items                   []struct {
-		Name           string  `json:"name"`
-		Path           string  `json:"path"`
-		LogicalBytes   *uint64 `json:"logical_bytes"`
-		AllocatedBytes *uint64 `json:"allocated_bytes"`
-		InUse          *bool   `json:"in_use"`
+		Name           string   `json:"name"`
+		Path           string   `json:"path"`
+		LogicalBytes   *uint64  `json:"logical_bytes"`
+		AllocatedBytes *uint64  `json:"allocated_bytes"`
+		InUse          *bool    `json:"in_use"`
+		Reasons        []string `json:"reasons"`
 	} `json:"items"`
 	Notes []string `json:"notes"`
 }

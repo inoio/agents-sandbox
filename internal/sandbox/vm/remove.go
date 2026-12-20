@@ -65,8 +65,8 @@ func removeVMKey(name string, labels map[string]string) (state.Key, bool) {
 	return state.Key{Slug: identity.Slug, Agent: identity.Agent}, true
 }
 
-// RemoveUI is the surface RemoveSandbox needs: the confirmation prompter and
-// the logger for the verbose destroy notes.
+// RemoveUI is the surface RemoveSandbox needs: a termio.Confirmer and the
+// logger for the verbose destroy notes.
 type RemoveUI interface {
 	termio.Confirmer
 	termio.Logger

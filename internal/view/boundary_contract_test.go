@@ -80,7 +80,7 @@ func TestViewIsImportedOnlyFromCommand(t *testing.T) {
 			if _, ok := errors.AsType[*build.NoGoError](err); ok {
 				return nil
 			}
-			return nil
+			return err
 		}
 		rel, err := filepath.Rel(root, path)
 		if err != nil {

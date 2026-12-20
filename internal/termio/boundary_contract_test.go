@@ -1,6 +1,8 @@
 package termio
 
 import (
+	"errors"
+	"fmt"
 	"go/ast"
 	"go/build"
 	"go/parser"
@@ -19,15 +21,18 @@ func TestTermioDoesNotReachSandboxDomain(t *testing.T) {
 	ctx := build.Default
 	ctx.UseAllFiles = true
 	visited := make(map[string]bool)
-	var visit func(dir, path string)
-	visit = func(dir, importPath string) {
+	var visit func(dir, path string) error
+	visit = func(dir, importPath string) error {
 		if visited[importPath] {
-			return
+			return nil
 		}
 		visited[importPath] = true
 		pkg, err := ctx.ImportDir(dir, build.ImportComment)
 		if err != nil {
-			return
+			if _, ok := errors.AsType[*build.NoGoError](err); ok {
+				return nil
+			}
+			return fmt.Errorf("import dir %s: %w", dir, err)
 		}
 		for _, imported := range pkg.Imports {
 			if imported == modulePath+"/internal/sandbox" ||
@@ -43,10 +48,15 @@ func TestTermioDoesNotReachSandboxDomain(t *testing.T) {
 			if info, statErr := os.Stat(targetDir); statErr != nil || !info.IsDir() {
 				continue
 			}
-			visit(targetDir, imported)
+			if err := visit(targetDir, imported); err != nil {
+				return err
+			}
 		}
+		return nil
 	}
-	visit(".", modulePath+"/internal/termio")
+	if err := visit(".", modulePath+"/internal/termio"); err != nil {
+		t.Fatalf("visit termio imports: %v", err)
+	}
 }
 
 func moduleRoot(t *testing.T) string {
