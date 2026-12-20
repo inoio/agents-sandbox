@@ -366,7 +366,7 @@ func releaseFailedBackgroundUpgrade(
 	}
 	if version.backgroundUpgrade {
 		if decision.backgroundUpgradeRegistered || !decision.upgradeBuilt {
-			releaseAbortedBackgroundUpgrade(k, version.backgroundVersion, ui)
+			releaseOfferedVersion(k, version.backgroundVersion, ui)
 		}
 		return
 	}

@@ -1376,7 +1376,7 @@ func TestReleaseAbortedBackgroundUpgradeBranches(t *testing.T) {
 			t.Fatal(err)
 		}
 		ui := termiotest.NewTestMock(t)
-		releaseAbortedBackgroundUpgrade(key, "2.0.0", &ui)
+		releaseOfferedVersion(key, "2.0.0", &ui)
 		if len(ui.WarnCalls) != 0 {
 			t.Errorf("WarnCalls = %v, want none for missing marker", ui.WarnCalls)
 		}
@@ -1398,7 +1398,7 @@ func TestReleaseAbortedBackgroundUpgradeBranches(t *testing.T) {
 		if err := state.WritePendingImage(key, pending); err != nil {
 			t.Fatal(err)
 		}
-		releaseAbortedBackgroundUpgrade(key, "2.0.0", &termiotest.Mock{})
+		releaseOfferedVersion(key, "2.0.0", &termiotest.Mock{})
 		got, err := state.ReadPendingImage(key)
 		if err != nil || !pendingImagesEqualForPrepare(got, pending) {
 			t.Errorf("ReadPendingImage = (%+v, %v), want preserved %+v", got, err, pending)
@@ -1420,7 +1420,7 @@ func TestReleaseAbortedBackgroundUpgradeBranches(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		releaseAbortedBackgroundUpgrade(key, "2.0.0", &termiotest.Mock{})
+		releaseOfferedVersion(key, "2.0.0", &termiotest.Mock{})
 		if _, err := state.ReadPendingImage(key); err != nil {
 			t.Errorf("ReadPendingImage = %v, want marker preserved", err)
 		}

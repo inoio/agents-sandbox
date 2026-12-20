@@ -167,6 +167,17 @@ func ClearPendingImage(k Key) error {
 	})
 }
 
+// releasePendingImageOfferedLocked releases the offered upgrade claim of a
+// building upgrade reservation. The caller holds the key's home lock.
+func releasePendingImageOfferedLocked(k Key, pending PendingImage) error {
+	if pending.Status != PendingImageStatusBuilding ||
+		pending.Trigger != PendingImageTriggerUpgrade ||
+		pending.AgentVersion == "" {
+		return nil
+	}
+	return removeOfferedVersionLocked(k, pending.AgentVersion)
+}
+
 // ClearPendingImageReleasingOffered removes the key's pending-image marker and,
 // when the marker is a building upgrade reservation, releases its offered
 // version in the same locked transaction. A missing marker is a no-op.
@@ -180,12 +191,8 @@ func ClearPendingImageReleasingOffered(k Key) error {
 				}
 				return err
 			}
-			if pending.Status == PendingImageStatusBuilding &&
-				pending.Trigger == PendingImageTriggerUpgrade &&
-				pending.AgentVersion != "" {
-				if err := removeOfferedVersionLocked(k, pending.AgentVersion); err != nil {
-					return err
-				}
+			if err := releasePendingImageOfferedLocked(k, pending); err != nil {
+				return err
 			}
 			return clearPendingImageLocked(k)
 		})
@@ -293,12 +300,8 @@ func ClearExpiredPendingImage(k Key, now time.Time, age time.Duration) error {
 			if pending.LiveAt(now, age) {
 				return nil
 			}
-			if pending.Status == PendingImageStatusBuilding &&
-				pending.Trigger == PendingImageTriggerUpgrade &&
-				pending.AgentVersion != "" {
-				if err := removeOfferedVersionLocked(k, pending.AgentVersion); err != nil {
-					return err
-				}
+			if err := releasePendingImageOfferedLocked(k, pending); err != nil {
+				return err
 			}
 			return clearPendingImageLocked(k)
 		})

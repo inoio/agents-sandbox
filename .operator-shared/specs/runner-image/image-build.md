@@ -176,7 +176,7 @@ differs from the newer desired source is cleared best-effort under the same job-
 whose job is dead is retired at startup recovery for both `stale` and `upgrade` triggers. Only a building `upgrade`
 marker releases its offered claim; a stale-trigger marker leaves every offered version untouched, and a building
 upgrade marker without an agent version clears its marker without releasing a claim. Superseded-marker cleanup
-preserves a `building` upgrade marker (`isSupersededPendingImage`); startup recovery in resolve-version proves no job
+preserves a `building` upgrade marker (`pendingImageSuperseded`); startup recovery in resolve-version proves no job
 is active via the per-key job lock before releasing its offered claim and clearing the marker. Preparation
 failure before the accepted target was built releases the upgrade's offered claim (the background task never started
 itself or the synchronous target never built); a target built successfully keeps the claim even if a later prepare

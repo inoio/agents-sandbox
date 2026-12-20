@@ -291,20 +291,48 @@ func registerBackgroundBuild(
 	return true
 }
 
-// releaseAbortedBackgroundUpgrade releases the offered claim of a
-// background-upgrade job that was registered but never started because a later
-// prepare stage failed. It leaves any pending marker alone: this task never
-// started and wrote none, so a marker present belongs to another task.
-func releaseAbortedBackgroundUpgrade(
-	k state.Key, backgroundVersion string, ui termio.Logger,
-) {
-	releaseOfferedVersion(k, backgroundVersion, ui)
-}
-
 // tryAcquirePendingImageJobLock probes the per-key background-job lock; tests
 // replace it to interleave a marker change between the pre-lock check and the
 // under-lock recheck.
 var tryAcquirePendingImageJobLock = state.TryAcquirePendingImageJobLock
+
+func pendingImageMatches(k state.Key, matches func(state.PendingImage) bool, ui termio.Logger) bool {
+	pending, err := state.ReadPendingImage(k)
+	if err != nil {
+		if errors.Is(err, state.ErrPendingImageNotFound) {
+			return false
+		}
+		ui.Warnf("could not read pending image marker: %v (continuing)", err)
+		return false
+	}
+	return matches(pending)
+}
+
+func clearPendingImageWhenJobIdle(
+	k state.Key,
+	matches func(state.PendingImage) bool,
+	clearErrorMessage string,
+	ui termio.Logger,
+) {
+	if !pendingImageMatches(k, matches, ui) {
+		return
+	}
+	releaseJob, acquired, err := tryAcquirePendingImageJobLock(k)
+	if err != nil {
+		ui.Warnf("could not check background image job liveness: %v (continuing)", err)
+		return
+	}
+	if !acquired {
+		return
+	}
+	defer releaseJob()
+	if !pendingImageMatches(k, matches, ui) {
+		return
+	}
+	if err := state.ClearPendingImage(k); err != nil {
+		ui.Warnf("%s: %v (continuing)", clearErrorMessage, err)
+	}
+}
 
 // reconcileSupersededPendingImage clears a pending-image marker whose source
 // signature differs from this run's desired source, because it can no longer
@@ -318,38 +346,18 @@ func reconcileSupersededPendingImage(
 	if skipVM || desiredSource == "" {
 		return
 	}
-	if !isSupersededPendingImage(k, desiredSource, ui) {
-		return
-	}
-	releaseJob, acquired, err := tryAcquirePendingImageJobLock(k)
-	if err != nil {
-		ui.Warnf("could not check background image job liveness: %v (continuing)", err)
-		return
-	}
-	if !acquired {
-		return
-	}
-	defer releaseJob()
-	if !isSupersededPendingImage(k, desiredSource, ui) {
-		return
-	}
-	if err := state.ClearPendingImage(k); err != nil {
-		ui.Warnf("could not clear stale pending image marker: %v (continuing)", err)
-	}
+	clearPendingImageWhenJobIdle(
+		k,
+		func(pending state.PendingImage) bool { return pendingImageSuperseded(pending, desiredSource) },
+		"could not clear stale pending image marker",
+		ui,
+	)
 }
 
-// isSupersededPendingImage reads k's marker and reports whether it is a
-// superseded marker that should be cleared. A missing, matching-source, or
-// preserved building-upgrade marker reports false.
-func isSupersededPendingImage(k state.Key, desiredSource string, ui termio.Logger) bool {
-	pending, err := state.ReadPendingImage(k)
-	if err != nil {
-		if errors.Is(err, state.ErrPendingImageNotFound) {
-			return false
-		}
-		ui.Warnf("could not read pending image marker: %v (continuing)", err)
-		return false
-	}
+// pendingImageSuperseded reports whether pending is a superseded marker that
+// should be cleared. A missing, matching-source, or preserved building-upgrade
+// marker reports false.
+func pendingImageSuperseded(pending state.PendingImage, desiredSource string) bool {
 	if pending.SourceSignature == "" || pending.SourceSignature == desiredSource {
 		return false
 	}
@@ -360,48 +368,22 @@ func isSupersededPendingImage(k state.Key, desiredSource string, ui termio.Logge
 }
 
 // clearAdoptedPendingImage clears the pending-image marker once a VM is
-// actually created or recreated on the pending target image. It takes the
-// per-key background-job lock before clearing and re-reads the marker under it,
-// so a live job's progress update cannot race with a cleared marker and a fresh
-// replacement marker is matched before removal.
+// actually created or recreated on the pending target image. The clear is
+// coordinated with the per-key background-job lock so a live job's progress
+// update cannot race with a cleared marker and a fresh replacement marker is
+// matched before removal.
 func clearAdoptedPendingImage(
 	k state.Key, info image.ImageInfo, boot vm.VMBoot, skipVM bool, ui termio.Logger,
 ) {
 	if skipVM || boot != vm.VMBootCreated {
 		return
 	}
-	if !isAdoptedPendingImage(k, info, ui) {
-		return
-	}
-	releaseJob, acquired, err := tryAcquirePendingImageJobLock(k)
-	if err != nil {
-		ui.Warnf("could not check background image job liveness: %v (continuing)", err)
-		return
-	}
-	if !acquired {
-		return
-	}
-	defer releaseJob()
-	if !isAdoptedPendingImage(k, info, ui) {
-		return
-	}
-	if err := state.ClearPendingImage(k); err != nil {
-		ui.Warnf("could not clear pending image marker: %v (continuing)", err)
-	}
-}
-
-// isAdoptedPendingImage reads k's marker and reports whether it is a
-// non-building marker that matches the image the created VM runs.
-func isAdoptedPendingImage(k state.Key, info image.ImageInfo, ui termio.Logger) bool {
-	pending, err := state.ReadPendingImage(k)
-	if err != nil {
-		if errors.Is(err, state.ErrPendingImageNotFound) {
-			return false
-		}
-		ui.Warnf("could not read pending image marker: %v (continuing)", err)
-		return false
-	}
-	return pendingImageMatchesRun(pending, info)
+	clearPendingImageWhenJobIdle(
+		k,
+		func(pending state.PendingImage) bool { return pendingImageMatchesRun(pending, info) },
+		"could not clear pending image marker",
+		ui,
+	)
 }
 
 // pendingImageMatchesRun reports whether the marker describes the image the
