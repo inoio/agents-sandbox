@@ -161,17 +161,17 @@ git commit -m "feat(maintenance): support post-session outliving tasks with canc
 **Interfaces:**
 - Consumes: `state.KeyDir(k)`, `atomicwrite.WriteFile`, `state.Key`, `PruneState`, `keepImage`, `PruneImages`, `nativePruneSpares`, `pruneDockerImages`, `buildPruneState`.
 - Produces:
-  - `state.PendingImage` fields `Status`, `SourceSignature`, `Trigger`, `AgentVersion`, `Digest`, `Ref`, `CreatedAt`; constants `PendingImageStatusBuilding = "building"`, `PendingImageStatusBuilt = "built"`, `PendingImageStatusLoaded = "loaded"`; `ErrPendingImageNotFound`.
-  - `state.PendingImagePath(k Key) string` (`KeyDir(k)/pending-image.yaml`), `state.WritePendingImage(k Key, p PendingImage) error`, `state.ReadPendingImage(k Key) (PendingImage, error)`, `state.UpdatePendingImageOwned(k Key, owner string, mutate func(*PendingImage) error) error` (takes the key's home lock, rejects a missing marker with `ErrPendingImageNotFound` or another reservation's owner with `ErrPendingImageOwnerMismatch`, writes atomically), `state.ClearPendingImage(k Key) error` (missing is a no-op), `state.ClearPendingImageOwned(k Key, owner string) error` (removes only the owned marker), `state.PendingImages() (map[Key]PendingImage, error)` (walk the state root for `pending-image.yaml`, fail on unreadable/unparsable files). Background materializations stamp a unique `Owner` on their reservation and update/clear conditionally on it.
+  - `state.PendingImage` fields `Owner`, `Status`, `SourceSignature`, `Trigger`, `AgentVersion`, `Digest`, `Ref`, `CreatedAt`; constants `PendingImageStatusBuilding = "building"`, `PendingImageStatusBuilt = "built"`, `PendingImageStatusLoaded = "loaded"`; `ErrPendingImageNotFound`, `ErrPendingImageOwnerMismatch`.
+  - `state.PendingImagePath(k Key) string` (`KeyDir(k)/pending-image.yaml`), `state.WritePendingImage(k Key, p PendingImage) error`, `state.ReadPendingImage(k Key) (PendingImage, error)`, `state.UpdatePendingImageOwned(k Key, owner string, mutate func(*PendingImage) error) error` (takes the key's home lock, rejects a missing marker with `ErrPendingImageNotFound` or another reservation's owner with `ErrPendingImageOwnerMismatch`, writes atomically), `state.ClearPendingImageOwned(k Key, owner string) error` (removes only the owned marker; missing or another owner is a no-op), `state.PendingImages() (map[Key]PendingImage, error)` (walk the state root for `pending-image.yaml`, fail on unreadable/unparsable files). Background materializations stamp a unique `Owner` on their reservation and update/clear conditionally on it; prepare/prune read-then-clear paths pass the inspected owner.
   - `pruning.PruneState` adds `PendingImages map[state.Key]state.PendingImage`; `buildPruneState` loads `state.PendingImages()` (error propagates). A pending marker is live while `Age > 0` and `CreatedAt` is non-zero and within `Age`; expired markers are ignored for retention and cleared by non-dry-run prune.
   - `PruneImages` retains all runner refs of a key with a `building` pending marker (and skips `pruneDockerImages` for that pass when any live `building` marker exists); retains the pending `Ref` for `built`/`loaded`; disables the native msb image prune while any live pending marker exists. Dry-run reports/counts without clearing markers or mutating images.
 
 - [ ] **Step 1: Write failing marker and prune tests**
 
 In `state/pending_image_test.go`:
-- `TestPendingImageRoundTripsBuildingBuiltLoaded`: write/read each status, assert fields and `PendingImagePath` under `KeyDir`; `ClearPendingImage` twice is a no-op.
+- `TestPendingImageRoundTripsBuildingBuiltLoaded`: write/read each status, assert fields and `PendingImagePath` under `KeyDir`; `ClearPendingImageOwned` twice is a no-op.
 - `TestPendingImagesListsAllKeysAndFailsClosed`: seed two keys/deleted state dir; list returns both; corrupt YAML returns an error; a missing root returns an empty map.
-- `TestUpdatePendingImagePreservesFieldsAndRejectsMissing`: update one field through the home lock; other fields survive; updating a missing marker returns `ErrPendingImageNotFound` and creates no file.
+- `TestUpdatePendingImageOwnedPreservesFieldsAndRejectsMissing`: update one field through the home lock under the marker's owner; other fields survive; updating a missing marker returns `ErrPendingImageNotFound` and creates no file, and a different owner returns `ErrPendingImageOwnerMismatch` without a write.
 - `TestPendingImageDoesNotChangeHomeStateSchema`: write a marker, write/read a `HomeState`, assert schema remains `HomeStateSchema` and fields survive.
 
 In `pruning/images_test.go`:
@@ -210,7 +210,7 @@ git commit -m "feat(state): retain pending runner-image builds across prune"
 - Create: `internal/sandbox/image/background_test.go`
 
 **Interfaces:**
-- Consumes: `ImagePlan`, `BuildImage`, `EnsureLoaded`, `state.WritePendingImage/ReadPendingImage/UpdatePendingImage/ClearPendingImage`, `termio.BackgroundProgress`, `docker.Client`, `msb.ImageStore`.
+- Consumes: `ImagePlan`, `BuildImage`, `EnsureLoaded`, `state.WritePendingImage/ReadPendingImage/UpdatePendingImageOwned/ClearPendingImageOwned`, `termio.BackgroundProgress`, `docker.Client`, `msb.ImageStore`.
 - Produces:
   - `type BackgroundJob struct { Key state.Key; Plan ImagePlan; Trigger string; AgentVersion string }` (`Trigger` is `"stale"` or `"upgrade"`).
   - `type BackgroundOutcome struct { Built bool; Loaded bool; Info ImageInfo }`

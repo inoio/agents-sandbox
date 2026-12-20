@@ -261,7 +261,7 @@ func reconcileStaleBackgroundUpgradeMarker(k state.Key, skipVM bool, ui termio.L
 		return
 	}
 	releaseOfferedVersion(k, pending.AgentVersion, ui)
-	if err := state.ClearPendingImage(k); err != nil {
+	if err := state.ClearPendingImageOwned(k, pending.Owner); err != nil {
 		ui.Warnf("could not clear stale pending image marker: %v (continuing)", err)
 	}
 }

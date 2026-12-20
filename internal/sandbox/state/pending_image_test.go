@@ -67,11 +67,11 @@ func TestPendingImageRoundTripsBuildingBuiltLoaded(t *testing.T) {
 		}
 	}
 
-	if err := ClearPendingImage(k); err != nil {
-		t.Fatalf("ClearPendingImage: %v", err)
+	if err := ClearPendingImageOwned(k, "reservation-2"); err != nil {
+		t.Fatalf("ClearPendingImageOwned: %v", err)
 	}
-	if err := ClearPendingImage(k); err != nil {
-		t.Fatalf("second ClearPendingImage: %v", err)
+	if err := ClearPendingImageOwned(k, "reservation-2"); err != nil {
+		t.Fatalf("second ClearPendingImageOwned: %v", err)
 	}
 	if _, err := ReadPendingImage(k); !errors.Is(err, ErrPendingImageNotFound) {
 		t.Errorf("ReadPendingImage after clear error = %v, want ErrPendingImageNotFound", err)
@@ -218,7 +218,7 @@ func TestUpdatePendingImageOwnedPreservesFieldsAndRejectsMissing(t *testing.T) {
 		updated.Trigger != original.Trigger ||
 		updated.AgentVersion != original.AgentVersion ||
 		!updated.CreatedAt.Equal(original.CreatedAt) {
-		t.Errorf("UpdatePendingImage dropped fields: got %+v, want preserved %+v", updated, original)
+		t.Errorf("UpdatePendingImageOwned dropped fields: got %+v, want preserved %+v", updated, original)
 	}
 
 	mutateErr := errors.New("mutate boom")
@@ -377,7 +377,8 @@ func TestPendingImageDoesNotChangeHomeStateSchema(t *testing.T) {
 }
 
 func pendingImagesEqual(a, b PendingImage) bool {
-	return a.Status == b.Status &&
+	return a.Owner == b.Owner &&
+		a.Status == b.Status &&
 		a.SourceSignature == b.SourceSignature &&
 		a.Trigger == b.Trigger &&
 		a.AgentVersion == b.AgentVersion &&
@@ -442,19 +443,22 @@ func TestPendingImageWriteAndClearFailurePaths(t *testing.T) {
 	})
 	t.Run("clear rejects relative state root", func(t *testing.T) {
 		withRelativeStateRoot(t)
-		if err := ClearPendingImage(testKey()); err == nil {
-			t.Error("ClearPendingImage with relative root = nil, want rejection")
+		if err := ClearPendingImageOwned(testKey(), ""); err == nil {
+			t.Error("ClearPendingImageOwned with relative root = nil, want rejection")
 		}
 	})
 	t.Run("clear wraps non-not-found removal failure", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
+		if err := WritePendingImage(testKey(), PendingImage{}); err != nil {
+			t.Fatalf("WritePendingImage: %v", err)
+		}
 		removeErr := errors.New("remove boom")
 		restore := OverridePendingImageRemoveForTest(func(string) error { return removeErr })
 		defer restore()
 
-		err := ClearPendingImage(testKey())
+		err := ClearPendingImageOwned(testKey(), "")
 		if !errors.Is(err, removeErr) {
-			t.Fatalf("ClearPendingImage error = %v, want %v", err, removeErr)
+			t.Fatalf("ClearPendingImageOwned error = %v, want %v", err, removeErr)
 		}
 	})
 }

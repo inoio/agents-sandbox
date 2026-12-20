@@ -151,19 +151,22 @@ a pending-image marker whose source signature was superseded by the desired sour
 for the resolve-version claim reconciliation), and does nothing on `--dry-run-vm`. See
 `specs/runner-image/image-build.md`, `specs/runner-image/image-composition.md`.
 
-**`ensure-home`.** Offers the opt-in legacy runtime-home copy, then resolves the project's home volume: state, else the
-live VM's mounted volume, else a freshly created and prefilled one with a fingerprint-seeded state
-(`volume.Manager.ResolveHomeVolume`); prefilling a fresh volume loads the runner image into msb for a throwaway task
-sandbox. The run image is the current image when a current one exists (even if stale, so a kept VM is not recreated),
-or the target when `plan-image` had to materialize it. Once state exists it records the deferred offered-upgrade mark
-and copies the run image's baked agent version from `ImageInfo` into the `agent_version` cache as the writer of record
+**`ensure-home`.** Loads the host env/secrets and offers the opt-in legacy runtime-home copy before any image work. It
+then resolves the project's home volume when one exists: recorded state, else the live VM's mounted volume, else an
+existing volume recoverable from it (`volume.Manager.ResolveHomeVolume`). When the home would be created fresh it does
+not create or prefill it yet: it returns a provisional fingerprint-seeded state naming a placeholder volume and the
+current image digest, so assessment and `resolve-image-disposition` still see the current image and can decide whether
+that image is kept or rebuilt. `ensure-image` commits and prefills the fresh volume from the final run image (the built
+target when the disposition is `now`, or the kept current image for `background`/`keep`). Prefilling loads the runner
+image into msb for a throwaway task sandbox. For a committed home it records the deferred offered-upgrade mark and
+copies the run image's baked agent version from `ImageInfo` into the `agent_version` cache as the writer of record
 (`persistOfferedVersion`, `persistAgentVersion`), independent of whether the profile can report its version in the VM.
-Guarantees a `HomeState` that names the volume the VM will mount. Under `--dry-run-vm` a project without a home creates
-no volume and writes no state: it carries the would-be name and an in-memory, fingerprint-seeded state, so the first
-run with a VM creates and prefills the volume (#429). A concurrent first run that loses the state commit adopts the
-winner's volume and removes its own (#431). See `specs/volumes/home-volume-recovery.md`,
-`specs/state/state-model.md`, `specs/volumes/runtime-home-decoupling.md`,
-`specs/volumes/legacy-runtime-migration.md`.
+Guarantees a `HomeState` that names the volume the VM will mount once `ensure-image` commits a deferred fresh home.
+Under `--dry-run-vm` a project without a home creates no volume and writes no state: it carries the would-be name and
+an in-memory, fingerprint-seeded state, so the first run with a VM creates and prefills the volume (#429). A concurrent
+first run that loses the state commit adopts the winner's volume and removes its own (#431). See
+`specs/volumes/home-volume-recovery.md`, `specs/state/state-model.md`,
+`specs/volumes/runtime-home-decoupling.md`, `specs/volumes/legacy-runtime-migration.md`.
 
 **`resolve-image-disposition`.** Loads the merged agent config once, reads the live VM once (`readLiveProjectVM`:
 lookup, persisted config, agent config files), and offers the recorded memory/disk raises once through
@@ -182,14 +185,17 @@ falling back to `now` when no registrar is available or eligibility was lost. `k
 
 **`ensure-image`.** Materializes the planned target (`image.BuildImage`, which rechecks the decision under the
 per-key build lock) only when the disposition is `now` and the plan still needs a build; the absent-image target was
-already materialized by `plan-image`, and `background`/`keep` keep the current image. Returns the final `ImageInfo`
-carrying the Docker tag, the content-addressed msb ref, the digest and the baked agent version. On a `now` build it
-records the final image's offered mark and agent version before `plan-reconfig`/`ensure-vm`, and aligns a fresh home
-state's digest when there is no running VM to recreate. The build stamps the resolved release as the image's
-`agent-version` label, the version authority. It does not load the image into msb: the stage that first needs it there
-loads it under that ref (`image.EnsureLoaded`), skipping the load when the cached content already matches. Guarantees a
-Docker image whose content every later stage refers to by the same ref. See
-`specs/runner-image/image-build.md`, `specs/runner-image/image-composition.md`.
+already materialized by `plan-image`, and `background`/`keep` keep the current image. It then commits a fresh home
+volume deferred by `ensure-home`, creating and prefilling it from the final run image before `plan-reconfig`/`ensure-vm`
+so the new volume's `/home/dev` files always match the image the VM mounts. Returns the final `ImageInfo` carrying the
+Docker tag, the content-addressed msb ref, the digest and the baked agent version. `ensure-home` records the offered
+mark and agent version for an existing home; for a deferred fresh home, `ensure-image` records them after committing it.
+A previously non-deferred fresh-state build still aligns its digest when there is no running VM to recreate. The build
+stamps the resolved release as the image's `agent-version` label,
+the version authority. It does not load the image into msb: the stage that first needs it there loads it under that ref
+(`image.EnsureLoaded`), skipping the load when the cached content already matches. Guarantees a Docker image whose
+content every later stage refers to by the same ref. See `specs/runner-image/image-build.md`,
+`specs/runner-image/image-composition.md`.
 
 **`plan-reconfig`.** Uses the assessment's already-read live VM (`liveProjectVM`), config files, and effective options
 to decide recreate vs daemon restart vs nothing against the final run image (`resolveReconfigDecision`), then applies the

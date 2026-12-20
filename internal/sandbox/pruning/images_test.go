@@ -2004,8 +2004,8 @@ func TestPruneImagesDefersNativePruneWhilePendingMarkerLive(t *testing.T) {
 			Status:    state.PendingImageStatusBuilding,
 			CreatedAt: time.Now(),
 		})
-		if err := state.ClearPendingImage(key); err != nil {
-			t.Fatalf("ClearPendingImage: %v", err)
+		if err := state.ClearPendingImageOwned(key, ""); err != nil {
+			t.Fatalf("ClearPendingImageOwned: %v", err)
 		}
 		nativeCalls := 0
 		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{

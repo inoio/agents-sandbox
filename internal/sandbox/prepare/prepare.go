@@ -306,8 +306,8 @@ func PrepareSandbox(
 			return err
 		}},
 		{ID: lifecycle.EnsureImage, Run: func() error {
-			return materializeImageDecision(
-				ctx, dclient, session, version, &decision, assessment, &home, skipVM, ui,
+			return ensureImageForRun(
+				ctx, client, dclient, session, version, &decision, assessment, &home, skipVM, ui,
 			)
 		}},
 		{ID: lifecycle.PlanReconfig, Run: func() error {
@@ -695,6 +695,31 @@ func planImageStage(
 	return decision, nil
 }
 
+// ensureImageForRun runs the ensure-image stage: it materializes the planned
+// image when the disposition is now, then commits any deferred fresh home from
+// the final run image.
+func ensureImageForRun(
+	ctx context.Context,
+	client msb.Client,
+	dclient docker.Client,
+	session sessionIdentity,
+	version versionDecision,
+	decision *imageDecision,
+	assessment reconfigAssessment,
+	home *preparedHome,
+	skipVM bool,
+	ui termio.UI,
+) error {
+	if err := materializeImageDecision(
+		ctx, dclient, session, version, decision, assessment, home, skipVM, ui,
+	); err != nil {
+		return err
+	}
+	return commitPendingFreshHome(
+		ctx, client, session.key, decision.RunInfo, version.offeredVersion, home, ui,
+	)
+}
+
 // materializeImageDecision is the ensure-image stage: it materializes the
 // planned target when the disposition is now (the absent-image case was already
 // materialized by plan-image), records the final image's agent version and
@@ -768,20 +793,6 @@ func buildPlannedImage(
 	decision.Plan.NeedsBuild = false
 	decision.Plan.Reasons = nil
 	return info, nil
-}
-
-// freshHomeNeedsPrefill reports whether this run will create and prefill a new
-// home volume, whose contents come from the selected runner image.
-func freshHomeNeedsPrefill(
-	ctx context.Context, client msb.Client, k state.Key, ui termio.Logger,
-) (bool, error) {
-	_, create, err := volume.PreviewHomeVolume(
-		ctx, client, k, liveHomeVolume(ctx, client, k, ui),
-	)
-	if err != nil {
-		return false, fmt.Errorf("plan home volume: %w", err)
-	}
-	return create, nil
 }
 
 // alignFreshHomeImage keeps a home state created in this run from recording the
@@ -858,12 +869,25 @@ type preparedHome struct {
 	// freshState reports that this run created or recovered the key's home
 	// state rather than reusing an existing one.
 	freshState bool
+	// pendingHomeCreate reports that this run will create and prefill a fresh
+	// home volume after ensure-image settles the final run image, so the prefill
+	// copies that image's /home/dev. homeVolume and homeState hold a provisional
+	// snapshot used by assessment and disposition until then.
+	pendingHomeCreate bool
 }
 
-// ensureHomeForRun runs the ensure-home stage after materializing a stale
-// selected image when the home would be created fresh: the prefill copies the
-// image's /home/dev, so building only after prefill would mount the old image's
-// home files under the new digest.
+// freshHomeSentinelHomeVolume stands in for the not-yet-created fresh home
+// volume while the image disposition is resolved. Any live VM whose home mount
+// differs from it needs a recreate, keeping deferral ineligible as the real
+// fresh volume will.
+const freshHomeSentinelHomeVolume = "pending-fresh-home-volume"
+
+// ensureHomeForRun runs the ensure-home stage. For an existing or recovered home
+// it resolves and commits the volume as before. For a fresh home it runs the
+// blockers first and returns a provisional fingerprint-seeded state; the volume
+// is created and prefilled in ensure-image from the final run image, after the
+// disposition decides whether that image is built now or kept for a background
+// rebuild.
 func ensureHomeForRun(
 	ctx context.Context,
 	client msb.Client,
@@ -875,21 +899,92 @@ func ensureHomeForRun(
 	opts options.RunOptions,
 	ui termio.UI,
 ) (preparedHome, error) {
-	if !skipVM && !decision.Materialized && decision.Plan.NeedsBuild {
-		needsPrefill, err := freshHomeNeedsPrefill(ctx, client, session.key, ui)
-		if err != nil {
-			return preparedHome{}, err
-		}
-		if needsPrefill {
-			if _, err := buildPlannedImage(ctx, dclient, session, version, decision, ui); err != nil {
-				return preparedHome{}, err
-			}
-		}
+	if skipVM {
+		return ensureHomeStage(
+			ctx, client, dclient, session.key, decision.RunInfo,
+			version.offeredVersion, skipVM, opts, ui,
+		)
 	}
-	return ensureHomeStage(
-		ctx, client, dclient, session.key, decision.RunInfo,
-		version.offeredVersion, skipVM, opts, ui,
+	env, fingerprints, freshState, err := loadHomeInputs(session.key, opts, ui)
+	if err != nil {
+		return preparedHome{}, err
+	}
+	if err = runRuntimeHomeMigrationOffer(
+		ctx, client, ui, runtimeHomeMigrationOffer(opts.Seams),
+	); err != nil {
+		return preparedHome{}, err
+	}
+	recovered := liveHomeVolume(ctx, client, session.key, ui)
+	_, create, err := volume.PreviewHomeVolume(ctx, client, session.key, recovered)
+	if err != nil {
+		return preparedHome{}, fmt.Errorf("plan home volume: %w", err)
+	}
+	if create {
+		homeState := fingerprints.Apply(
+			state.NewHomeState(freshHomeSentinelHomeVolume, decision.RunInfo.Digest),
+		)
+		return preparedHome{
+			env:               env,
+			fingerprints:      fingerprints,
+			client:            client,
+			dclient:           dclient,
+			volumes:           volume.NewManager(dclient),
+			homeVolume:        freshHomeSentinelHomeVolume,
+			homeState:         homeState,
+			freshState:        freshState,
+			pendingHomeCreate: true,
+		}, nil
+	}
+	volumes, homeVolume, homeState, err := resolveHomeVolume(
+		ctx, client, dclient, session.key, decision.RunInfo, false, fingerprints, recovered, ui,
 	)
+	if err != nil {
+		return preparedHome{}, err
+	}
+	persistOfferedVersion(session.key, version.offeredVersion, ui)
+	persistAgentVersion(session.key, decision.RunInfo.AgentVersion, ui)
+	return preparedHome{
+		env:               env,
+		fingerprints:      fingerprints,
+		client:            client,
+		dclient:           dclient,
+		volumes:           volumes,
+		homeVolume:        homeVolume,
+		homeState:         homeState,
+		freshState:        freshState,
+		pendingHomeCreate: false,
+	}, nil
+}
+
+// commitPendingFreshHome creates and prefills a fresh home volume from the
+// final run image after ensure-image has settled it. For reused/recovered homes
+// it is a no-op.
+func commitPendingFreshHome(
+	ctx context.Context,
+	client msb.Client,
+	k state.Key,
+	imageInfo image.ImageInfo,
+	offeredVersion string,
+	home *preparedHome,
+	ui termio.UI,
+) error {
+	if !home.pendingHomeCreate {
+		return nil
+	}
+	recovered := liveHomeVolume(ctx, client, k, ui)
+	volumes, homeVolume, homeState, err := resolveHomeVolume(
+		ctx, client, home.dclient, k, imageInfo, false, home.fingerprints, recovered, ui,
+	)
+	if err != nil {
+		return err
+	}
+	home.volumes = volumes
+	home.homeVolume = homeVolume
+	home.homeState = homeState
+	home.pendingHomeCreate = false
+	persistOfferedVersion(k, offeredVersion, ui)
+	persistAgentVersion(k, imageInfo.AgentVersion, ui)
+	return nil
 }
 
 // ensureHomeStage is the ensure-home stage: it loads the host env/secret files,
@@ -906,16 +1001,10 @@ func ensureHomeStage(
 	opts options.RunOptions,
 	ui termio.UI,
 ) (preparedHome, error) {
-	env, fingerprints, err := loadEnvFingerprints(opts, ui)
+	env, fingerprints, freshState, err := loadHomeInputs(k, opts, ui)
 	if err != nil {
 		return preparedHome{}, err
 	}
-	if opts.SecretsLoaded != nil {
-		opts.SecretsLoaded(env.Secrets)
-	}
-	_, stateReadErr := state.ReadState(k)
-	freshState := errors.Is(stateReadErr, state.ErrStateNotFound) ||
-		errors.Is(stateReadErr, state.ErrStateUnparsable)
 	volumes, homeVolume, homeState, err := prepareHomeVolume(
 		ctx,
 		client,
@@ -933,15 +1022,34 @@ func ensureHomeStage(
 	persistOfferedVersion(k, offeredVersion, ui)
 	persistAgentVersion(k, imageInfo.AgentVersion, ui)
 	return preparedHome{
-		env:          env,
-		fingerprints: fingerprints,
-		client:       client,
-		dclient:      dclient,
-		volumes:      volumes,
-		homeVolume:   homeVolume,
-		homeState:    homeState,
-		freshState:   freshState,
+		env:               env,
+		fingerprints:      fingerprints,
+		client:            client,
+		dclient:           dclient,
+		volumes:           volumes,
+		homeVolume:        homeVolume,
+		homeState:         homeState,
+		freshState:        freshState,
+		pendingHomeCreate: false,
 	}, nil
+}
+
+// loadHomeInputs loads the host env/secret files once and reports whether the
+// key's home state is absent or unreadable for this run.
+func loadHomeInputs(
+	k state.Key, opts options.RunOptions, ui termio.UI,
+) (envsecret.EnvSecrets, state.Fingerprints, bool, error) {
+	env, fingerprints, err := loadEnvFingerprints(opts, ui)
+	if err != nil {
+		return envsecret.EnvSecrets{}, state.Fingerprints{}, false, err
+	}
+	if opts.SecretsLoaded != nil {
+		opts.SecretsLoaded(env.Secrets)
+	}
+	_, stateReadErr := state.ReadState(k)
+	freshState := errors.Is(stateReadErr, state.ErrStateNotFound) ||
+		errors.Is(stateReadErr, state.ErrStateUnparsable)
+	return env, fingerprints, freshState, nil
 }
 
 // reconfigPlan is what plan-reconfig hands to the later stages: the merged
@@ -1178,6 +1286,7 @@ func resolveBackgroundUpgradeDisposition(
 		}
 	}
 	decision.Plan = upgradePlan
+	decision.Materialized = false
 	if !upgradePlan.NeedsBuild {
 		decision.RunInfo = upgradePlan.Current
 	}
@@ -1542,19 +1651,47 @@ func prepareHomeVolume(
 	ui termio.UI,
 	offerMigration func(context.Context, msb.Client, termio.UI) error,
 ) (*volume.Manager, string, state.HomeState, error) {
-	if err := offerMigration(ctx, client, ui); err != nil {
-		// A pending migration is a deliberate block, not an offer failure:
-		// return it as-is so the user sees the guidance, not a wrapper.
-		if errors.Is(err, runtimemigration.ErrMigrationPending) {
-			return nil, "", state.HomeState{}, err
-		}
-		return nil, "", state.HomeState{}, fmt.Errorf("runtime home migration offer failed: %w", err)
+	if err := runRuntimeHomeMigrationOffer(ctx, client, ui, offerMigration); err != nil {
+		return nil, "", state.HomeState{}, err
 	}
-
-	volumes := volume.NewManager(dclient)
 	recovered := liveHomeVolume(ctx, client, k, ui)
+	return resolveHomeVolume(ctx, client, dclient, k, imageInfo, skipVM, fingerprints, recovered, ui)
+}
+
+// runRuntimeHomeMigrationOffer offers the opt-in legacy home-volume copy. A
+// pending migration is a deliberate block, not an offer failure, so it is
+// returned unwrapped.
+func runRuntimeHomeMigrationOffer(
+	ctx context.Context,
+	client msb.Client,
+	ui termio.UI,
+	offerMigration func(context.Context, msb.Client, termio.UI) error,
+) error {
+	if err := offerMigration(ctx, client, ui); err != nil {
+		if errors.Is(err, runtimemigration.ErrMigrationPending) {
+			return err
+		}
+		return fmt.Errorf("runtime home migration offer failed: %w", err)
+	}
+	return nil
+}
+
+// resolveHomeVolume resolves the home volume and its state from the already
+// observed live-VM volume, prefilling a fresh one with imageInfo when needed.
+func resolveHomeVolume(
+	ctx context.Context,
+	client msb.Client,
+	dclient docker.Client,
+	k state.Key,
+	imageInfo image.ImageInfo,
+	skipVM bool,
+	fingerprints state.Fingerprints,
+	recoveredVolume string,
+	ui termio.UI,
+) (*volume.Manager, string, state.HomeState, error) {
+	volumes := volume.NewManager(dclient)
 	homeVol, vs, err := volumes.ResolveHomeVolume(
-		ctx, client, k, imageInfo, skipVM, fingerprints, recovered, ui,
+		ctx, client, k, imageInfo, skipVM, fingerprints, recoveredVolume, ui,
 	)
 	if err != nil {
 		return nil, "", state.HomeState{}, fmt.Errorf("volume setup failed: %w", err)

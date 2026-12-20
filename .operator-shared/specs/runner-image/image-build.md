@@ -118,9 +118,9 @@ deferred. The decision uses `image.rebuild` (`now`, `background`, `ask`; empty m
   preliminary assessment, so an accepted raise that makes the plan recreate resolves `now`; no background task is
   registered. Explicit `--rebuild`, a changed explicit `--agent-version` pin, `--dry-run-vm`, and non-interactive `ask`
   resolve `now` without prompting or backgrounding; `--no-rebuild` keeps its existing reuse-with-warning path.
-- **`now`** materializes the plan through `BuildImage` in `ensure-image`, updates the run image info, and persists the
-  final image's agent version/offered mark before `plan-reconfig`/`ensure-vm`. `plan-reconfig` remains the only
-  home-action owner and sees the final image.
+- **`now`** materializes the plan through `BuildImage` in `ensure-image`, updates the run image info, commits and
+  prefills any deferred fresh home from that final image, and persists the final image's agent version/offered mark
+  before `plan-reconfig`/`ensure-vm`. `plan-reconfig` remains the only home-action owner and sees the final image.
 - **`background`** keeps the current image for this run and registers an outliving maintenance task named
   `image rebuild` via `RunOptions.RegisterMaintenance` (`group.RegisterOutliving`) after the final eligibility check.
   If no registrar/background image store is available the disposition falls back to `now`. The task runs
@@ -138,13 +138,17 @@ deferred. The decision uses `image.rebuild` (`now`, `background`, `ask`; empty m
 
 A background job records a keyed pending-image marker (`state.PendingImage`, a sidecar under `KeyDir`, not a
 `HomeState` field) as `building` before the build, `built` with digest/ref after the Docker build, and `loaded` after
-the msb load. A failed/cancelled build clears it; a failed load keeps `built`. Prune retains the key's images and the
-pending ref while the marker is live, and defers native image-data prune; the marker expires with the prune age. The
-marker is cleared only once a VM is actually created/recreated on the target digest/ref (not when a plan merely reads the
-new tag); a stale marker whose source signature differs from the newer desired source is cleared best-effort. A marker
-left `building` with trigger `upgrade` is preserved for background-upgrade claim reconciliation. The wrapper invokes
-`onBuildFailure` when `outcome.Built` is false (used to release an offered upgrade claim). `--dry-run` remains
-read-only: no build, prompt, marker write, or maintenance registration.
+the msb load. Each reservation stamps a unique `Owner`; progress updates and clears are conditional on that owner, so
+a superseded job cannot overwrite or erase its successor's marker. A failed/cancelled build clears it; a failed load
+keeps `built`. Prune retains the key's images and the pending ref while the marker is live, and defers native
+image-data prune; the marker expires with the prune age. The marker is cleared only once a VM is actually
+created/recreated on the target digest/ref (not when a plan merely reads the new tag); a stale marker whose source
+signature differs from the newer desired source is cleared best-effort. Prepare and prune read-then-clear paths pass
+the inspected marker's owner to the conditional clear, so a legacy empty-owner marker still clears while a successor
+reservation with a non-empty owner is left intact. A marker left `building` with trigger `upgrade` is preserved for
+background-upgrade claim reconciliation. The wrapper invokes `onBuildFailure` when `outcome.Built` is false (used to
+release an offered upgrade claim). `--dry-run` remains read-only: no build, prompt, marker write, or maintenance
+registration.
 
 ## Callers
 

@@ -274,7 +274,7 @@ func releaseAbortedBackgroundUpgrade(
 	if pending.Trigger != backgroundTriggerUpgrade || pending.AgentVersion != backgroundVersion {
 		return
 	}
-	if err := state.ClearPendingImage(k); err != nil {
+	if err := state.ClearPendingImageOwned(k, pending.Owner); err != nil {
 		ui.Warnf("could not clear pending image marker: %v (continuing)", err)
 	}
 }
@@ -303,7 +303,7 @@ func reconcileSupersededPendingImage(
 	if pending.Status == state.PendingImageStatusBuilding && pending.Trigger == backgroundTriggerUpgrade {
 		return
 	}
-	if err := state.ClearPendingImage(k); err != nil {
+	if err := state.ClearPendingImageOwned(k, pending.Owner); err != nil {
 		ui.Warnf("could not clear stale pending image marker: %v (continuing)", err)
 	}
 }
@@ -327,7 +327,7 @@ func clearAdoptedPendingImage(
 	if !pendingImageMatchesRun(pending, info) {
 		return
 	}
-	if err := state.ClearPendingImage(k); err != nil {
+	if err := state.ClearPendingImageOwned(k, pending.Owner); err != nil {
 		ui.Warnf("could not clear pending image marker: %v (continuing)", err)
 	}
 }

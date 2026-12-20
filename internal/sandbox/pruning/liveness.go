@@ -242,7 +242,7 @@ func (pruneState PruneState) clearExpiredPendingImages() []error {
 		if pendingImageLive(pending, pruneState.Age) {
 			continue
 		}
-		if err := state.ClearPendingImage(key); err != nil {
+		if err := state.ClearPendingImageOwned(key, pending.Owner); err != nil {
 			errs = append(errs, err)
 		}
 	}

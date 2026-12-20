@@ -142,14 +142,6 @@ func UpdatePendingImageOwned(k Key, owner string, mutate func(*PendingImage) err
 	})
 }
 
-// ClearPendingImage removes the key's pending-image marker under the key's home
-// lock. A missing marker is a no-op.
-func ClearPendingImage(k Key) error {
-	return withHomeLock(k, func() error {
-		return clearPendingImageLocked(k)
-	})
-}
-
 // ClearPendingImageOwned removes the key's pending-image marker only while it
 // still carries owner, under the key's home lock. A missing or other-owner
 // marker is left untouched as a no-op.

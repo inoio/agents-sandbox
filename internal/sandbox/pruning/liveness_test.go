@@ -816,6 +816,31 @@ func TestClearExpiredPendingImagesCollectsAllErrorsAndSkipsLive(t *testing.T) {
 		}
 	})
 
+	t.Run("leaves a successor reservation untouched", func(t *testing.T) {
+		pruneState := setup(t)
+		successor := state.PendingImage{
+			Owner:     "successor-owner",
+			Status:    state.PendingImageStatusBuilding,
+			CreatedAt: live,
+		}
+		if err := state.WritePendingImage(oldKeys[0], successor); err != nil {
+			t.Fatalf("WritePendingImage(successor): %v", err)
+		}
+		if errs := pruneState.clearExpiredPendingImages(); len(errs) != 0 {
+			t.Fatalf("clearExpiredPendingImages() = %v, want no errors", errs)
+		}
+		got, err := state.ReadPendingImage(oldKeys[0])
+		if err != nil {
+			t.Fatalf("ReadPendingImage(successor): %v", err)
+		}
+		if got.Owner != successor.Owner || got.Status != successor.Status {
+			t.Errorf("successor marker = %+v, want %+v left intact", got, successor)
+		}
+		if _, err := state.ReadPendingImage(oldKeys[1]); !errors.Is(err, state.ErrPendingImageNotFound) {
+			t.Errorf("expired marker without successor still present: %v", err)
+		}
+	})
+
 	t.Run("collects every clear error", func(t *testing.T) {
 		pruneState := setup(t)
 		removeErr := errors.New("remove boom")
