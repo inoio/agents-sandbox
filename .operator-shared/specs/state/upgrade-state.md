@@ -7,7 +7,7 @@ read_if: 'Changing the agent upgrade prompt, `pendingUpgrade`/`resolveBuildVersi
 
 ## Scope split
 
-Two documents, split by application:
+Two durable documents, split by application (plus the transient per-key `<slug>/<agent>/pending-image.yaml` background-rebuild marker sidecar documented in `state-model.md`):
 
 **Machine-global `<root>/state.yaml` (`state.RootState`)** — launcher-wide, network-facing:
 
@@ -116,7 +116,7 @@ It must not be the only writer for any profile: every built-in profile implement
 
 ## Non-goals
 
-- No new project-level (cross-agent) state file. "Project-only" state means the existing per-agent `<slug>/<agent>/state.yaml`.
+- No new project-level (cross-agent) state file. "Project-only" state means the existing durable per-agent `<slug>/<agent>/state.yaml`, plus the transient per-key `<slug>/<agent>/pending-image.yaml` background-rebuild marker sidecar documented in `state-model.md`.
 - No project identity data (origin URL, workspace path, recency) is introduced.
 - No prompt-order change; the prompt still fires before the image is built.
 - No new network probe (reconciliation reads a local image label). Correcting the `volume` subcommands' image path (they resolve the latest release rather than the recorded baseline) is a separate concern; this contract only requires that whatever they bake is recorded. Not moving the baseline back to a machine-global document.
