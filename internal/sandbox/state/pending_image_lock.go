@@ -52,24 +52,14 @@ func AcquirePendingImagePruneLock(ctx context.Context) (func(), error) {
 	if err := requireAbsoluteStatePath(dir); err != nil {
 		return nil, err
 	}
-	release, err := hostlock.AcquireWith(dir, pendingImagePruneLockName, func(f *os.File) error {
-		for {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return ctxErr
-			}
-			if lockErr := hostlock.ExclusiveNonBlocking(f); !hostlock.IsContention(lockErr) {
-				// gomutants:disable-next-line RETURN_ERROR_NIL reason="flock of a freshly opened lock file fails only by contention, which loops"
-				return lockErr
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(pendingImageLockPoll):
-			}
-		}
+	release, acquired, err := hostlock.PollAcquire(ctx, pendingImageLockPoll, func() (func(), bool, error) {
+		return hostlock.TryAcquireExclusive(dir, pendingImagePruneLockName)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("acquire pending image lock: %w", err)
+	}
+	if !acquired {
+		return nil, errors.New("acquire pending image lock: not acquired")
 	}
 	return release, nil
 }
@@ -123,23 +113,28 @@ func TryAcquirePendingImageJobLock(k Key) (func(), bool, error) {
 // window. A non-contention lock error or context cancellation ends the retry
 // immediately.
 func AcquirePendingImageJobLock(ctx context.Context, k Key) (func(), bool, error) {
-	deadline := time.Now().Add(pendingImageJobLockRetryWindow)
-	for {
-		release, acquired, err := TryAcquirePendingImageJobLock(k)
-		if err != nil || acquired {
-			return release, acquired, err
+	pollCtx, cancel := context.WithTimeout(ctx, pendingImageJobLockRetryWindow)
+	defer cancel()
+	release, acquired, err := hostlock.PollAcquire(
+		pollCtx,
+		pendingImageJobLockRetryInterval,
+		func() (func(), bool, error) {
+			return TryAcquirePendingImageJobLock(k)
+		},
+	)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, false, ctxErr
 		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
+		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, false, nil
 		}
-		wait := min(pendingImageJobLockRetryInterval, remaining)
-		select {
-		case <-ctx.Done():
-			return nil, false, ctx.Err()
-		case <-time.After(wait):
-		}
+		return nil, false, err
 	}
+	if !acquired {
+		return nil, false, nil
+	}
+	return release, true, nil
 }
 
 // LivePendingImageJobKeys probes each key's background-job lock without waiting

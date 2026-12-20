@@ -186,6 +186,77 @@ func trySharedLock(t *testing.T, path string) error {
 	return flock(int(openFile(t, path).Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
 }
 
+func TestTryAcquireExclusiveCreatesPrivateDirAndFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "nested", "locks")
+
+	release, acquired, err := TryAcquireExclusive(dir, "test.lock")
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquireExclusive = (acquired %v, %v), want acquired", acquired, err)
+	}
+	defer release()
+
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dirInfo.Mode().Perm(); got != 0o700 {
+		t.Errorf("dir mode = %o, want 700", got)
+	}
+	fileInfo, err := os.Stat(filepath.Join(dir, "test.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fileInfo.Mode().Perm(); got != 0o600 {
+		t.Errorf("file mode = %o, want 600", got)
+	}
+}
+
+func TestTryAcquireExclusiveReportsContentionWithoutError(t *testing.T) {
+	dir := t.TempDir()
+	release, acquired, err := TryAcquireExclusive(dir, "test.lock")
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquireExclusive = (acquired %v, %v), want acquired", acquired, err)
+	}
+
+	if secondRelease, acquired, err := TryAcquireExclusive(
+		dir,
+		"test.lock",
+	); err != nil || acquired ||
+		secondRelease != nil {
+		t.Fatalf(
+			"second TryAcquireExclusive = (release set=%v, acquired %v, %v), want contention",
+			secondRelease != nil,
+			acquired,
+			err,
+		)
+	}
+
+	release()
+	secondRelease, acquired, err := TryAcquireExclusive(dir, "test.lock")
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquireExclusive after release = (acquired %v, %v), want acquired", acquired, err)
+	}
+	secondRelease()
+}
+
+func TestTryAcquireExclusiveFlockError(t *testing.T) {
+	wantErr := errors.New("flock failed")
+	original := flock
+	flock = func(int, int) error { return wantErr }
+	t.Cleanup(func() { flock = original })
+
+	release, acquired, err := TryAcquireExclusive(t.TempDir(), "test.lock")
+	if acquired || release != nil || !errors.Is(err, wantErr) {
+		t.Fatalf(
+			"TryAcquireExclusive = (release set=%v, acquired %v, %v), want false, false, %v",
+			release != nil,
+			acquired,
+			err,
+			wantErr,
+		)
+	}
+}
+
 func TestAcquireWithTakesTheLockItIsGiven(t *testing.T) {
 	dir := t.TempDir()
 	release, err := AcquireExclusive(dir, "test.lock")

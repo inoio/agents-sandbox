@@ -35,6 +35,20 @@ func AcquireWith(dir, name string, lock func(*os.File) error) (func(), error) {
 	return acquire(dir, name, lock)
 }
 
+// TryAcquireExclusive attempts an exclusive flock on dir/name without waiting.
+// Contention returns acquired=false with a nil error; any other failure returns
+// a wrapped error. On success the returned function releases the lock.
+func TryAcquireExclusive(dir, name string) (func(), bool, error) {
+	release, err := AcquireWith(dir, name, ExclusiveNonBlocking)
+	if err != nil {
+		if IsContention(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return release, true, nil
+}
+
 func acquire(dir, name string, lock func(*os.File) error) (func(), error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create lock dir: %w", err)
