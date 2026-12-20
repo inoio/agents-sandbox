@@ -24,22 +24,6 @@ const (
 	LiveModifyMounts
 )
 
-// LivePending names the durable follow-up a successful live modification still
-// owes: none, an agent daemon restart for new env, or boot-scoped setup after a
-// mount-triggered restart.
-type LivePending uint8
-
-const (
-	// LivePendingNone writes only the applied fingerprint.
-	LivePendingNone LivePending = iota
-	// LivePendingDaemonRestart writes the env fingerprint with the pending
-	// daemon-restart marker.
-	LivePendingDaemonRestart
-	// LivePendingBootSetup writes the mount fingerprint with the pending
-	// boot-setup marker.
-	LivePendingBootSetup
-)
-
 // label returns the kind name used in live-modification warnings.
 func (k LiveModifyKind) label() string {
 	if k == LiveModifyEnv {
@@ -175,8 +159,12 @@ func applyLiveEnvModify(
 	}
 	desired := buildProjectVMEnv(creation.Env.Vars, creation.Image.Env)
 	opts, changed := buildEnvModifyOptions(liveEnv, desired)
+	token, _, err := beginLiveModify(creation, LiveModifyEnv)
+	if err != nil {
+		return liveFailure(ctx, creation, name, fmt.Errorf("record pending live env modify: %w", err))
+	}
 	if changed {
-		if modifyErr := markAndModifyEnv(ctx, creation, fresh, opts); modifyErr != nil {
+		if modifyErr := modifyEnv(ctx, fresh, opts); modifyErr != nil {
 			return liveFailure(ctx, creation, name, modifyErr)
 		}
 	}
@@ -191,42 +179,22 @@ func applyLiveEnvModify(
 	if !maps.Equal(got, desired) {
 		return liveFailure(ctx, creation, name, fmt.Errorf("live env did not match desired state after modify"))
 	}
-	// A running daemon VM owes a restart even on a stale-fingerprint no-op: the
-	// live env may already match after a modify whose state write failed, so the
-	// launch that records the fingerprint must also record the daemon obligation.
-	pending := LivePendingNone
-	if creation.HasDaemon && msb.IsSandboxActive(originalStatus) {
-		pending = LivePendingDaemonRestart
-	}
-	if creation.WriteLiveState != nil {
-		if writeErr := creation.WriteLiveState(LiveModifyEnv, pending); writeErr != nil {
-			creation.UI.Warnf(
-				"persisting live %s state: %v (continuing)",
-				LiveModifyEnv.label(),
-				writeErr,
-			)
-		}
-	}
 	sb, boot, err := resolveExistingVM(ctx, verified, creation.Options, name, creation.UI, nil)
 	if err != nil {
 		return liveModifyResult{}, err
 	}
+	// A running daemon VM owes a restart even when the live delta was empty,
+	// and a booted VM runs its boot pipeline; otherwise a daemonless env change
+	// has no follow-up and commits the verified fingerprint now.
+	activeDaemonRestart := creation.HasDaemon && msb.IsSandboxActive(originalStatus)
+	if !boot.Booted() && !activeDaemonRestart {
+		completeLiveModify(creation, LiveModifyEnv, token)
+	}
 	return liveModifyResult{outcome: liveModifyApplied, sb: sb, boot: boot}, nil
 }
 
-// markAndModifyEnv records the durable env-reconciliation marker before Modify
-// can mutate the VM, then applies the env patch.
-func markAndModifyEnv(
-	ctx context.Context,
-	creation ProjectVMCreation,
-	fresh msb.SandboxHandle,
-	opts msb.ModifyOptions,
-) error {
-	if creation.MarkPendingEnvReconcile != nil {
-		if markErr := creation.MarkPendingEnvReconcile(); markErr != nil {
-			return fmt.Errorf("mark pending env reconcile: %w", markErr)
-		}
-	}
+// modifyEnv applies the env patch after the durable pending record was written.
+func modifyEnv(ctx context.Context, fresh msb.SandboxHandle, opts msb.ModifyOptions) error {
 	plan, modifyErr := fresh.Modify(ctx, opts)
 	if modifyErr != nil {
 		return fmt.Errorf("modify env: %w", modifyErr)
@@ -235,6 +203,32 @@ func markAndModifyEnv(
 		return fmt.Errorf("modify env conflicts: %+v", plan.Conflicts)
 	}
 	return nil
+}
+
+// beginLiveModify persists the durable pre-mutation pending record and returns
+// its ownership token plus whether a record of the same kind was already
+// pending. A missing writer or failed write fails closed before mutation.
+func beginLiveModify(creation ProjectVMCreation, kind LiveModifyKind) (string, bool, error) {
+	if creation.BeginLiveModify == nil {
+		return "", false, fmt.Errorf("no pending live-modify writer configured")
+	}
+	return creation.BeginLiveModify(kind)
+}
+
+// completeLiveModify runs the immediate token-checked fingerprint commit for a
+// live action with no setup follow-up, warning and leaving the record set when
+// the state write fails.
+func completeLiveModify(creation ProjectVMCreation, kind LiveModifyKind, token string) {
+	if creation.CompleteLiveModify == nil {
+		creation.UI.Warnf(
+			"persisting live %s state: no live-modify completion callback configured (continuing)",
+			kind.label(),
+		)
+		return
+	}
+	if err := creation.CompleteLiveModify(kind, token); err != nil {
+		creation.UI.Warnf("persisting live %s state: %v (continuing)", kind.label(), err)
+	}
 }
 
 // isManagedMountTarget reports whether the target is one of the launcher's
@@ -355,27 +349,20 @@ func applyLiveMounts(
 	if err != nil {
 		return liveFailure(ctx, creation, name, fmt.Errorf("plan live mounts: %w", err))
 	}
-	verified := fresh
 	if changed {
 		if guardResult, deferred, guardErr := guardMountRestartClients(ctx, creation, name); deferred {
 			return guardResult, guardErr
 		}
-		verified, err = modifyAndVerifyMounts(ctx, creation, name, fresh, opts, originalStatus)
+	}
+	token, resumed, err := beginLiveModify(creation, LiveModifyMounts)
+	if err != nil {
+		return liveFailure(ctx, creation, name, fmt.Errorf("record pending live mount modify: %w", err))
+	}
+	verified := fresh
+	if changed {
+		verified, err = modifyAndVerifyMounts(ctx, creation, name, fresh, opts)
 		if err != nil {
 			return liveFailure(ctx, creation, name, err)
-		}
-	}
-	pending := LivePendingNone
-	if changed {
-		pending = LivePendingBootSetup
-	}
-	if creation.WriteLiveState != nil {
-		if writeErr := creation.WriteLiveState(LiveModifyMounts, pending); writeErr != nil {
-			creation.UI.Warnf(
-				"persisting live %s state: %v (continuing)",
-				LiveModifyMounts.label(),
-				writeErr,
-			)
 		}
 	}
 	sb, boot, err := resolveExistingVM(ctx, verified, creation.Options, name, creation.UI, nil)
@@ -384,6 +371,12 @@ func applyLiveMounts(
 	}
 	if changed && msb.IsSandboxActive(originalStatus) && boot == VMBootConnected {
 		boot = VMBootStarted
+	}
+	// A booted/restarted VM or a resumed pending mount record runs boot-scoped
+	// setup and commits after it; a stale-fingerprint no-op with neither has no
+	// follow-up and commits the verified fingerprint now.
+	if !boot.Booted() && !resumed {
+		completeLiveModify(creation, LiveModifyMounts, token)
 	}
 	return liveModifyResult{outcome: liveModifyApplied, sb: sb, boot: boot}, nil
 }
@@ -420,17 +413,15 @@ func guardMountRestartClients(
 	return liveModifyResult{}, false, nil
 }
 
-// modifyAndVerifyMounts applies the mount patch, records the set-only
-// boot-setup marker as soon as a running VM has been restarted (before
-// verification), re-resolves the handle, and confirms the persisted mounts
-// match the desired configured mounts.
+// modifyAndVerifyMounts applies the mount patch, re-resolves the handle, and
+// confirms the persisted mounts match the desired configured mounts. The pending
+// record written before the call already makes the boot obligation durable.
 func modifyAndVerifyMounts(
 	ctx context.Context,
 	creation ProjectVMCreation,
 	name string,
 	fresh msb.SandboxHandle,
 	opts msb.ModifyOptions,
-	originalStatus msb.SandboxStatus,
 ) (msb.SandboxHandle, error) {
 	plan, err := fresh.Modify(ctx, opts)
 	if err != nil {
@@ -438,11 +429,6 @@ func modifyAndVerifyMounts(
 	}
 	if plan != nil && len(plan.Conflicts) > 0 {
 		return nil, fmt.Errorf("modify mounts conflicts: %+v", plan.Conflicts)
-	}
-	if msb.IsSandboxActive(originalStatus) && creation.MarkPendingBootSetup != nil {
-		if markErr := creation.MarkPendingBootSetup(); markErr != nil {
-			creation.UI.Warnf("persisting pending boot setup state: %v (continuing)", markErr)
-		}
 	}
 	verified, err := freshProjectVMHandle(ctx, creation, name)
 	if err != nil {

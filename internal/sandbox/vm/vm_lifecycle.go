@@ -120,17 +120,15 @@ type ProjectVMCreation struct {
 	// HasDaemon reports whether the agent runs a serve daemon that a live env
 	// modification must restart on a running VM.
 	HasDaemon bool
-	// MarkPendingEnvReconcile persists the set-only env-reconciliation marker
-	// before a live env Modify can mutate the VM, so a verification or state
-	// write failure is repaired on the next launch even if fingerprints match.
-	MarkPendingEnvReconcile func() error
-	// WriteLiveState persists the fingerprint for the applied live modification
-	// kind together with its durable pending follow-up marker.
-	WriteLiveState func(LiveModifyKind, LivePending) error
-	// MarkPendingBootSetup persists the set-only pending boot-setup marker
-	// (leaving the mount fingerprint untouched) as soon as a mount modify has
-	// restarted a running VM, before post-modify verification.
-	MarkPendingBootSetup func() error
+	// BeginLiveModify persists the durable pending live-modify record for kind
+	// with a fresh ownership token before a live Modify or owed follow-up runs.
+	// resumed reports whether a record of the same kind was already present
+	// before this write. A failed write aborts the live action fail-closed.
+	BeginLiveModify func(LiveModifyKind) (token string, resumed bool, err error)
+	// CompleteLiveModify commits the verified fingerprint for kind and clears
+	// the pending record in one token-checked transaction. It is used when no
+	// setup follow-up is owed (a daemonless env change on a connected VM).
+	CompleteLiveModify func(LiveModifyKind, string) error
 	// OnLiveModifyDeferred clears pending restart actions when a failed or
 	// deferred live modification keeps the current VM.
 	OnLiveModifyDeferred func()

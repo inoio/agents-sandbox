@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -51,7 +50,7 @@ func TestSetUpSandboxUsesTheThreadedResolvedAgent(t *testing.T) {
 		&reprovision.ConfigFiles{},
 		&ui,
 		false,
-		VMBootConnected, PendingFollowUps{},
+		VMBootConnected, LiveModifyPending{},
 		"",
 		mounts.WorkspaceMountPath, nil,
 	); err != nil {
@@ -97,7 +96,7 @@ func TestSetUpSandboxContinuesWhenProvisioningFails(t *testing.T) {
 		cfs,
 		&ui,
 		false,
-		VMBootStarted, PendingFollowUps{},
+		VMBootStarted, LiveModifyPending{},
 		"",
 		mounts.WorkspaceMountPath, nil,
 	); err != nil {
@@ -143,7 +142,7 @@ func TestSetUpSandboxReportsADaemonThatCannotStart(t *testing.T) {
 		cfs,
 		&ui,
 		false,
-		VMBootConnected, PendingFollowUps{},
+		VMBootConnected, LiveModifyPending{},
 		"",
 		mounts.WorkspaceMountPath, nil,
 	)
@@ -226,7 +225,7 @@ func TestSetUpSandboxProvisionsThroughTheGuard(t *testing.T) {
 		},
 		&ui,
 		false,
-		VMBootConnected, PendingFollowUps{},
+		VMBootConnected, LiveModifyPending{},
 		"",
 		mounts.WorkspaceMountPath,
 		guard,
@@ -331,7 +330,7 @@ func TestSetUpSandboxReportsWhatItDoes(t *testing.T) {
 		cfs,
 		&ui,
 		true,
-		VMBootConnected, PendingFollowUps{},
+		VMBootConnected, LiveModifyPending{},
 		"",
 		mounts.WorkspaceMountPath, nil,
 	); err != nil {
@@ -415,7 +414,7 @@ func TestSetUpSandboxStartsDaemonInsteadOfRestartingOnStartedVM(t *testing.T) {
 		cfs,
 		&ui,
 		true, // the plan asked for a daemon restart
-		VMBootStarted, PendingFollowUps{},
+		VMBootStarted, LiveModifyPending{},
 		"",
 		mounts.WorkspaceMountPath, nil,
 	); err != nil {
@@ -487,7 +486,7 @@ func TestSetUpSandboxRestartsDaemonsOnReuseDecision(t *testing.T) {
 		cfs,
 		&ui,
 		true,
-		VMBootConnected, PendingFollowUps{},
+		VMBootConnected, LiveModifyPending{},
 		"",
 		mounts.WorkspaceMountPath, nil,
 	)
@@ -545,7 +544,7 @@ func TestSetUpSandboxSkipsRestartOnProvisionError(t *testing.T) {
 		cfs,
 		&ui,
 		true,
-		VMBootConnected, PendingFollowUps{},
+		VMBootConnected, LiveModifyPending{},
 		"",
 		mounts.WorkspaceMountPath, nil,
 	)
@@ -611,7 +610,7 @@ func TestSetUpSandboxBootsWhenProvisionFailsDespiteRestartPlan(t *testing.T) {
 		cfs,
 		&ui,
 		true, // the plan asked for a daemon restart
-		VMBootStarted, PendingFollowUps{},
+		VMBootStarted, LiveModifyPending{},
 		"",
 		mounts.WorkspaceMountPath, nil,
 	); err != nil {
@@ -681,7 +680,7 @@ func TestSetUpSandboxProvisionsUpdatedConfigOnKeep(t *testing.T) {
 		cfs,
 		ui,
 		false, // restart=false (user chose "keep")
-		VMBootStarted, PendingFollowUps{},
+		VMBootStarted, LiveModifyPending{},
 		"",
 		mounts.WorkspaceMountPath, nil,
 	)
@@ -734,7 +733,7 @@ func TestSetUpSandboxRunsHooksOnlyOnBoot(t *testing.T) {
 				cfs,
 				ui,
 				false,
-				tc.boot, PendingFollowUps{},
+				tc.boot, LiveModifyPending{},
 				"",
 				mounts.WorkspaceMountPath, nil,
 			)
@@ -779,7 +778,7 @@ func TestSetUpSandboxRunsHooksNonInteractivelyUnderServeOnly(t *testing.T) {
 		cfs,
 		ui,
 		false,
-		VMBootStarted, PendingFollowUps{},
+		VMBootStarted, LiveModifyPending{},
 		"",
 		mounts.WorkspaceMountPath, nil,
 	); err != nil {
@@ -840,7 +839,7 @@ func TestSetUpSandboxAbortsTheRunOnInterruptedHook(t *testing.T) {
 		cfs,
 		ui,
 		false,
-		VMBootStarted, PendingFollowUps{},
+		VMBootStarted, LiveModifyPending{},
 		"",
 		mounts.WorkspaceMountPath, nil,
 	)
@@ -984,7 +983,7 @@ func TestSetUpSandboxReturnsGuestCWD(t *testing.T) {
 		cfs,
 		ui,
 		false,
-		VMBootStarted, PendingFollowUps{},
+		VMBootStarted, LiveModifyPending{},
 		"",
 		"/workspace/sub", nil,
 	)
@@ -1029,7 +1028,7 @@ func setUpOpencodeSandbox(
 		cfs,
 		ui,
 		false,
-		boot, PendingFollowUps{},
+		boot, LiveModifyPending{},
 		"",
 		mounts.WorkspaceMountPath, nil,
 	)
@@ -1079,7 +1078,7 @@ func setUpSandboxProvisionsConfig(t *testing.T) {
 		cfs,
 		ui,
 		false,
-		VMBootStarted, PendingFollowUps{},
+		VMBootStarted, LiveModifyPending{},
 		"",
 		mounts.WorkspaceMountPath, nil,
 	)
@@ -1120,7 +1119,7 @@ func TestSetUpSandboxShowsTheSnippetTipOnlyOnANewProjectVM(t *testing.T) {
 			&ui,
 			false,
 			boot,
-			PendingFollowUps{},
+			LiveModifyPending{},
 			"",
 			mounts.WorkspaceMountPath,
 			nil,
@@ -1152,7 +1151,7 @@ func TestSetUpSandboxShowsNoSnippetTipOnceAConfigDirExists(t *testing.T) {
 		&reprovision.ConfigFiles{},
 		&ui,
 		false,
-		VMBootCreated, PendingFollowUps{},
+		VMBootCreated, LiveModifyPending{},
 		"",
 		mounts.WorkspaceMountPath, nil,
 	); err != nil {
@@ -1164,393 +1163,112 @@ func TestSetUpSandboxShowsNoSnippetTipOnceAConfigDirExists(t *testing.T) {
 	}
 }
 
-// TestPendingMarkerHelpersClearOnlyTheirOwnMarker pins that the vm clear
-// helpers flip only their own durable marker and preserve everything else.
-func TestPendingMarkerHelpersClearOnlyTheirOwnMarker(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	k := testVMKey()
-	seeded := state.HomeState{
-		HomeVolume:                "vol",
-		ImageDigest:               "sha256:existing",
-		EnvState:                  state.EnvState{Hash: "env"},
-		MountState:                state.MountState{Hash: "mount"},
-		PendingDaemonRestart:      true,
-		PendingDaemonRestartToken: "daemon-token",
-		PendingBootSetup:          true,
-		PendingBootSetupToken:     "boot-token",
-	}
-	if err := seedHomeState(k, seeded); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
-	if err := clearPendingDaemonRestart(k, "daemon-token"); err != nil {
-		t.Fatalf("clearPendingDaemonRestart: %v", err)
-	}
-	got, err := state.ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	want := seeded
-	want.PendingDaemonRestart = false
-	want.PendingDaemonRestartToken = ""
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want %+v", *got, want)
-	}
+// TestSetUpSandboxInPlaceRestartCompletesPendingEnvOnlyOnSuccess pins the
+// in-place env restart path: the completion callback commits and clears the
+// pending record only after provisioning and the daemon restart succeed.
+func TestSetUpSandboxInPlaceRestartCompletesPendingEnvOnlyOnSuccess(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		k := testVMKey()
+		sb := &msbtest.MockSandbox{
+			Name_:             "vm",
+			FSValue_:          msbtest.NewTestFS(nil),
+			ExecDetachedCalls: &[]msbtest.MockDetachedCall{},
+		}
+		ui := termiotest.NewTestMock(t)
+		completions := 0
+		pending := LiveModifyPending{
+			Kind:  LiveModifyEnv,
+			Token: "env-token",
+			Complete: func() error {
+				completions++
+				return nil
+			},
+		}
+		if _, err := SetUpSandbox(
+			context.Background(), k, sb, opencodeResolved(t),
+			withTestReadiness(options.RunOptions{Agent: "opencode2"}), healthyOpencodeDaemon(t),
+			&reprovision.ConfigFiles{}, &ui, true, VMBootConnected,
+			pending, "", mounts.WorkspaceMountPath, nil,
+		); err != nil {
+			t.Fatalf("SetUpSandbox: %v", err)
+		}
+		if completions != 1 {
+			t.Errorf("pending completion calls = %d, want 1 after successful restart", completions)
+		}
+	})
 
-	if err := seedHomeState(k, seeded); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
-	if err := clearPendingBootSetup(k, "boot-token"); err != nil {
-		t.Fatalf("clearPendingBootSetup: %v", err)
-	}
-	got, err = state.ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	want = seeded
-	want.PendingBootSetup = false
-	want.PendingBootSetupToken = ""
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want %+v", *got, want)
-	}
+	t.Run("daemon restart failure", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		seams := options.Seams{
+			DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ guest.HTTPRequest) (string, int, error) {
+				return "", 1, nil
+			},
+		}
+		sb := &msbtest.MockSandbox{
+			Name_:    "vm",
+			FSValue_: msbtest.NewTestFS(nil),
+			ExecDetachedFn: func(context.Context, string, []string, msb.JobSpec) (msb.Job, error) {
+				return nil, errors.New("launch failed")
+			},
+		}
+		ui := termiotest.NewTestMock(t)
+		completions := 0
+		pending := LiveModifyPending{
+			Kind:     LiveModifyEnv,
+			Token:    "env-token",
+			Complete: func() error { completions++; return nil },
+		}
+		if _, err := SetUpSandbox(
+			context.Background(), testVMKey(), sb, opencodeResolved(t),
+			withTestReadiness(options.RunOptions{Agent: "opencode2"}), seams,
+			&reprovision.ConfigFiles{}, &ui, true, VMBootConnected,
+			pending, "", mounts.WorkspaceMountPath, nil,
+		); err != nil {
+			t.Fatalf("SetUpSandbox: %v", err)
+		}
+		if completions != 0 {
+			t.Errorf("pending completion calls = %d, want none after a failed restart", completions)
+		}
+	})
+
+	t.Run("provisioning failure", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		fs := msbtest.NewTestFS(nil)
+		fs.WriteErr = errors.New("write denied")
+		sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: fs}
+		ui := termiotest.NewTestMock(t)
+		completions := 0
+		pending := LiveModifyPending{
+			Kind:     LiveModifyEnv,
+			Token:    "env-token",
+			Complete: func() error { completions++; return nil },
+		}
+		cfs := &reprovision.ConfigFiles{
+			HasSnippets: true, Merged: []byte(`{"model":"x"}`), MergedPath: opencodeMergedConfigPath,
+		}
+		if _, err := SetUpSandbox(
+			context.Background(), testVMKey(), sb, opencodeResolved(t),
+			withTestReadiness(options.RunOptions{Agent: "opencode2"}), healthyOpencodeDaemon(t),
+			cfs, &ui, true, VMBootConnected,
+			pending, "", mounts.WorkspaceMountPath, nil,
+		); err != nil {
+			t.Fatalf("SetUpSandbox: %v", err)
+		}
+		if completions != 0 {
+			t.Errorf("pending completion calls = %d, want none after provisioning failed", completions)
+		}
+	})
 }
 
-// TestPendingMarkerHelpersLeaveNewerOwnedMarker pins marker ownership: a launch
-// clearing with its own older token must not erase a marker a newer launch
-// already replaced it with.
-func TestPendingMarkerHelpersLeaveNewerOwnedMarker(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	k := testVMKey()
-	seeded := state.HomeState{
-		HomeVolume:                "vol",
-		ImageDigest:               "sha256:existing",
-		PendingDaemonRestart:      true,
-		PendingDaemonRestartToken: "newer-daemon-token",
-		PendingBootSetup:          true,
-		PendingBootSetupToken:     "newer-boot-token",
-	}
-	if err := seedHomeState(k, seeded); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
-	if err := clearPendingDaemonRestart(k, "older-daemon-token"); err != nil {
-		t.Fatalf("clearPendingDaemonRestart: %v", err)
-	}
-	if err := clearPendingBootSetup(k, "older-boot-token"); err != nil {
-		t.Fatalf("clearPendingBootSetup: %v", err)
-	}
-	got, err := state.ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	if !reflect.DeepEqual(*got, seeded) {
-		t.Errorf("state = %+v, want newer-owned markers untouched %+v", *got, seeded)
-	}
-}
-
-// TestSetUpSandboxSuccessfulRestartLeavesNewerPendingDaemonRestart pins that a
-// late setup from an older launch cannot clear a newer launch's daemon-restart
-// marker after replacing it with its own obligation.
-func TestSetUpSandboxSuccessfulRestartLeavesNewerPendingDaemonRestart(t *testing.T) {
-	seams := healthyOpencodeDaemon(t)
-	configpathstest.WithMockConfigPaths(t)
-	k := testVMKey()
-	seeded := state.HomeState{
-		HomeVolume:                "vol",
-		ImageDigest:               "sha256:existing",
-		PendingDaemonRestart:      true,
-		PendingDaemonRestartToken: "newer-token",
-	}
-	if err := seedHomeState(k, seeded); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
-	sb := &msbtest.MockSandbox{
-		Name_:             "vm",
-		FSValue_:          msbtest.NewTestFS(nil),
-		ExecDetachedCalls: &[]msbtest.MockDetachedCall{},
-	}
-	ui := termiotest.NewTestMock(t)
-	if _, err := SetUpSandbox(
-		context.Background(), k, sb, opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode2"}), seams,
-		&reprovision.ConfigFiles{}, &ui, true, VMBootConnected,
-		PendingFollowUps{DaemonRestartToken: "older-token"}, "", mounts.WorkspaceMountPath, nil,
-	); err != nil {
-		t.Fatalf("SetUpSandbox: %v", err)
-	}
-	got, err := state.ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	if !reflect.DeepEqual(*got, seeded) {
-		t.Errorf("state = %+v, want newer-owned PendingDaemonRestart untouched %+v", *got, seeded)
-	}
-}
-
-// TestSetUpSandboxBootSetupLeavesNewerPendingBootSetup pins that a late
-// boot-scoped setup from an older launch cannot clear a newer launch's
-// boot-setup marker.
-func TestSetUpSandboxBootSetupLeavesNewerPendingBootSetup(t *testing.T) {
-	seams := healthyOpencodeDaemon(t)
-	configpathstest.WithMockConfigPaths(t)
-	k := testVMKey()
-	seeded := state.HomeState{
-		HomeVolume:            "vol",
-		ImageDigest:           "sha256:existing",
-		PendingBootSetup:      true,
-		PendingBootSetupToken: "newer-boot-token",
-	}
-	if err := seedHomeState(k, seeded); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
-	sb := &msbtest.MockSandbox{
-		Name_:    "vm",
-		FSValue_: msbtest.NewTestFS(nil),
-		ShellOut: map[string]msb.ShellResult{
-			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-		},
-	}
-	ui := termiotest.NewTestMock(t)
-	if _, err := SetUpSandbox(
-		context.Background(), k, sb, opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode2"}), seams,
-		&reprovision.ConfigFiles{}, &ui, false, VMBootConnected,
-		PendingFollowUps{BootSetup: true, BootSetupToken: "older-boot-token"},
-		"", mounts.WorkspaceMountPath, nil,
-	); err != nil {
-		t.Fatalf("SetUpSandbox: %v", err)
-	}
-	got, err := state.ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	if !reflect.DeepEqual(*got, seeded) {
-		t.Errorf("state = %+v, want newer-owned PendingBootSetup untouched %+v", *got, seeded)
-	}
-}
-
-func TestSetUpSandboxDaemonRestartClearsPendingDaemonRestart(t *testing.T) {
-	seams := options.Seams{
-		DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ guest.HTTPRequest) (string, int, error) {
-			return `{"healthy":true,"version":"x"}`, 0, nil
-		},
-	}
-	configpathstest.WithMockConfigPaths(t)
-	k := testVMKey()
-	seeded := state.HomeState{
-		HomeVolume:           "vol",
-		ImageDigest:          "sha256:existing",
-		EnvState:             state.EnvState{Hash: "env"},
-		PendingDaemonRestart: true,
-	}
-	if err := seedHomeState(k, seeded); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
-	sb := &msbtest.MockSandbox{
-		Name_:             "vm",
-		FSValue_:          msbtest.NewTestFS(nil),
-		ExecDetachedCalls: &[]msbtest.MockDetachedCall{},
-	}
-	ui := termiotest.NewTestMock(t)
-	if _, err := SetUpSandbox(
-		context.Background(), k, sb, opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode2"}), seams,
-		&reprovision.ConfigFiles{}, &ui, true, VMBootConnected, PendingFollowUps{}, "", mounts.WorkspaceMountPath, nil,
-	); err != nil {
-		t.Fatalf("SetUpSandbox: %v", err)
-	}
-	got, err := state.ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	want := seeded
-	want.PendingDaemonRestart = false
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want %+v after a successful daemon restart", *got, want)
-	}
-}
-
-func TestSetUpSandboxDaemonRestartFailureLeavesPendingDaemonRestart(t *testing.T) {
-	seams := options.Seams{
-		DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ guest.HTTPRequest) (string, int, error) {
-			return "", 1, nil
-		},
-	}
-	configpathstest.WithMockConfigPaths(t)
-	k := testVMKey()
-	seeded := state.HomeState{
-		HomeVolume:           "vol",
-		ImageDigest:          "sha256:existing",
-		PendingDaemonRestart: true,
-	}
-	if err := seedHomeState(k, seeded); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
-	sb := &msbtest.MockSandbox{
-		Name_:    "vm",
-		FSValue_: msbtest.NewTestFS(nil),
-		ExecDetachedFn: func(context.Context, string, []string, msb.JobSpec) (msb.Job, error) {
-			return nil, errors.New("launch failed")
-		},
-	}
-	ui := termiotest.NewTestMock(t)
-	if _, err := SetUpSandbox(
-		context.Background(), k, sb, opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode2"}), seams,
-		&reprovision.ConfigFiles{}, &ui, true, VMBootConnected, PendingFollowUps{}, "", mounts.WorkspaceMountPath, nil,
-	); err != nil {
-		t.Fatalf("SetUpSandbox: %v", err)
-	}
-	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "daemon restart failed") {
-		t.Errorf("warnings = %v, want the daemon restart failure warning", ui.WarnCalls)
-	}
-	got, err := state.ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	if !got.PendingDaemonRestart {
-		t.Error("PendingDaemonRestart cleared after a failed daemon restart; want it kept")
-	}
-}
-
-func TestSetUpSandboxProvisionFailureLeavesPendingDaemonRestart(t *testing.T) {
-	seams := healthyOpencodeDaemon(t)
-	configpathstest.WithMockConfigPaths(t)
-	k := testVMKey()
-	seeded := state.HomeState{
-		HomeVolume:           "vol",
-		ImageDigest:          "sha256:existing",
-		PendingDaemonRestart: true,
-	}
-	if err := seedHomeState(k, seeded); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
-	fs := msbtest.NewTestFS(nil)
-	fs.WriteErr = errors.New("write denied")
-	sb := &msbtest.MockSandbox{Name_: "vm", FSValue_: fs}
-	ui := termiotest.NewTestMock(t)
-	cfs := &reprovision.ConfigFiles{
-		HasSnippets: true, Merged: []byte(`{"model":"x"}`), MergedPath: opencodeMergedConfigPath,
-	}
-	if _, err := SetUpSandbox(
-		context.Background(), k, sb, opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode2"}), seams,
-		cfs, &ui, true, VMBootConnected, PendingFollowUps{}, "", mounts.WorkspaceMountPath, nil,
-	); err != nil {
-		t.Fatalf("SetUpSandbox: %v", err)
-	}
-	got, err := state.ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	if !got.PendingDaemonRestart {
-		t.Error("PendingDaemonRestart cleared despite provisioning failure; want it kept")
-	}
-}
-
-// TestSetUpSandboxBootProvisionFailureLeavesPendingMarkers pins that boot-scoped
-// setup leaves both durable pending markers set when provisioning failed, even
-// though it continues to run hooks, Docker, and daemon setup.
-func TestSetUpSandboxBootProvisionFailureLeavesPendingMarkers(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	k := testVMKey()
-	seeded := state.HomeState{
-		HomeVolume:                "vol",
-		ImageDigest:               "sha256:existing",
-		EnvState:                  state.EnvState{Hash: "env"},
-		MountState:                state.MountState{Hash: "mount"},
-		PendingDaemonRestart:      true,
-		PendingDaemonRestartToken: "daemon-token",
-		PendingBootSetup:          true,
-		PendingBootSetupToken:     "boot-token",
-	}
-	if err := seedHomeState(k, seeded); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
-	fs := msbtest.NewTestFS(nil)
-	fs.WriteErr = errors.New("write denied")
-	sb := &msbtest.MockSandbox{
-		Name_:    "vm",
-		FSValue_: fs,
-		ShellOut: map[string]msb.ShellResult{
-			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-		},
-	}
-	ui := termiotest.NewTestMock(t)
-	cfs := &reprovision.ConfigFiles{
-		HasSnippets: true, Merged: []byte(`{"model":"x"}`), MergedPath: opencodeMergedConfigPath,
-	}
-	if _, err := SetUpSandbox(
-		context.Background(), k, sb, opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode2"}), healthyOpencodeDaemon(t),
-		cfs, &ui, false, VMBootStarted,
-		PendingFollowUps{DaemonRestartToken: "daemon-token", BootSetup: true, BootSetupToken: "boot-token"},
-		"", mounts.WorkspaceMountPath, nil,
-	); err != nil {
-		t.Fatalf("SetUpSandbox: %v", err)
-	}
-	got, err := state.ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	if !reflect.DeepEqual(*got, seeded) {
-		t.Errorf("state = %+v, want pending markers preserved after provisioning failure", *got)
-	}
-}
-
-func TestSetUpSandboxFreshBootClearsStalePendingMarkers(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	k := testVMKey()
-	seeded := state.HomeState{
-		HomeVolume:           "vol",
-		ImageDigest:          "sha256:existing",
-		EnvState:             state.EnvState{Hash: "env"},
-		MountState:           state.MountState{Hash: "mount"},
-		PendingDaemonRestart: true,
-		PendingBootSetup:     true,
-	}
-	if err := seedHomeState(k, seeded); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
-	sb := &msbtest.MockSandbox{
-		Name_:    "vm",
-		FSValue_: msbtest.NewTestFS(nil),
-		ShellOut: map[string]msb.ShellResult{
-			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-		},
-	}
-	ui := termiotest.NewTestMock(t)
-	if _, err := SetUpSandbox(
-		context.Background(), k, sb, opencodeResolved(t),
-		withTestReadiness(options.RunOptions{Agent: "opencode2"}), healthyOpencodeDaemon(t),
-		&reprovision.ConfigFiles{}, &ui, false, VMBootStarted, PendingFollowUps{}, "", mounts.WorkspaceMountPath, nil,
-	); err != nil {
-		t.Fatalf("SetUpSandbox: %v", err)
-	}
-	got, err := state.ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	want := seeded
-	want.PendingDaemonRestart = false
-	want.PendingBootSetup = false
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want %+v after fresh boot cleared stale markers", *got, want)
-	}
-}
-
-func TestSetUpSandboxPendingBootSetupOnConnectedVMRunsBootSetupAndClears(t *testing.T) {
+// TestSetUpSandboxPendingMountRecordOnConnectedVMRunsBootSetupAndCompletes
+// pins that a connected launch carrying a pending mount record runs the
+// boot-scoped setup (startup hooks, dockerd, daemon) and commits only after it
+// succeeds, even when restart was also requested.
+func TestSetUpSandboxPendingMountRecordOnConnectedVMRunsBootSetupAndCompletes(t *testing.T) {
 	seams := healthyOpencodeDaemon(t)
 	seams.HookInteractive = func() bool { return false }
 	configpathstest.WithMockConfigPaths(t)
-	k := testVMKey()
-	seeded := state.HomeState{
-		HomeVolume:       "vol",
-		ImageDigest:      "sha256:existing",
-		MountState:       state.MountState{Hash: "mount"},
-		PendingBootSetup: true,
-	}
-	if err := seedHomeState(k, seeded); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
 	var shellCalls []string
 	daemonCalls := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{
@@ -1566,52 +1284,136 @@ func TestSetUpSandboxPendingBootSetupOnConnectedVMRunsBootSetupAndClears(t *test
 	cfs := &reprovision.ConfigFiles{
 		Hooks: []homeconfig.HookSpec{{Target: "/home/dev/.hello.sh", Source: "x", HasShebang: true}},
 	}
-	// restart is true to prove pendingBootSetup takes precedence over the
-	// restart early-return branch.
+	completions := 0
+	pending := LiveModifyPending{
+		Kind:  LiveModifyMounts,
+		Token: "mount-token",
+		Complete: func() error {
+			completions++
+			return nil
+		},
+	}
 	if _, err := SetUpSandbox(
-		context.Background(), k, sb, opencodeResolved(t),
+		context.Background(), testVMKey(), sb, opencodeResolved(t),
 		withTestReadiness(options.RunOptions{Agent: "opencode2"}), seams,
-		cfs, &ui, true, VMBootConnected, PendingFollowUps{BootSetup: true}, "", mounts.WorkspaceMountPath, nil,
+		cfs, &ui, true, VMBootConnected,
+		pending, "", mounts.WorkspaceMountPath, nil,
 	); err != nil {
 		t.Fatalf("SetUpSandbox: %v", err)
 	}
 	if sb.ExecStreamCmd == "" {
-		t.Error("startup hook did not run for a connected VM with pending boot setup")
+		t.Error("startup hook did not run for a connected VM with a pending mount record")
 	}
 	if !slices.Contains(shellCalls, dockerdBinaryCheckCmd) {
-		t.Errorf("dockerd was not checked for pending boot setup (shell calls %v)", shellCalls)
+		t.Errorf("dockerd was not checked for a pending mount record (shell calls %v)", shellCalls)
 	}
 	if !slices.ContainsFunc(
 		ui.InfoCalls,
 		func(call string) bool { return strings.Contains(call, "serve restarting") },
 	) {
-		t.Errorf("requested daemon restart was not applied during pending boot setup: %v", ui.InfoCalls)
+		t.Errorf("requested daemon restart was not applied during boot-scoped setup: %v", ui.InfoCalls)
 	}
 	if len(*daemonCalls) != 1 {
-		t.Errorf("daemon launches = %d, want one forced restart during pending boot setup", len(*daemonCalls))
+		t.Errorf("daemon launches = %d, want one forced restart", len(*daemonCalls))
+	}
+	if completions != 1 {
+		t.Errorf("pending completion calls = %d, want 1 after boot setup succeeded", completions)
+	}
+}
+
+// TestSetUpSandboxPendingMountProvisionFailureDoesNotForceDaemonRestart pins the
+// hidden provisioning invariant: on a connected VM with a pending mount record
+// and restart requested, a failed provisioning must not force a daemon restart
+// (which would discard the healthy daemon for config that was never written) and
+// must leave the pending record set.
+func TestSetUpSandboxPendingMountProvisionFailureDoesNotForceDaemonRestart(t *testing.T) {
+	healthProbes := 0
+	seams := options.Seams{
+		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+			if agenttest.IsOpencode2DaemonHealthRequest(req) {
+				healthProbes++
+				return `{"healthy":true,"version":"x"}`, 0, nil
+			}
+			return "", 0, nil
+		},
+	}
+	seams.HookInteractive = func() bool { return false }
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	if err := seedHomeState(k, state.HomeState{
+		HomeVolume:  "vol",
+		ImageDigest: "sha256:existing",
+		PendingLiveModify: &state.PendingLiveModifyState{
+			Kind: state.PendingLiveModifyMount, Token: "mount-token",
+		},
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	fs := msbtest.NewTestFS(nil)
+	fs.WriteErr = errors.New("write denied")
+	sb := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: fs,
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	cfs := &reprovision.ConfigFiles{
+		HasSnippets: true, Merged: []byte(`{"model":"x"}`), MergedPath: opencodeMergedConfigPath,
+	}
+	completions := 0
+	pending := LiveModifyPending{
+		Kind:  LiveModifyMounts,
+		Token: "mount-token",
+		Complete: func() error {
+			completions++
+			return state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+				if !exists || cur.PendingLiveModify == nil || cur.PendingLiveModify.Token != "mount-token" {
+					return false, nil
+				}
+				cur.PendingLiveModify = nil
+				return true, nil
+			})
+		},
+	}
+	if _, err := SetUpSandbox(
+		context.Background(), k, sb, opencodeResolved(t),
+		withTestReadiness(options.RunOptions{Agent: "opencode2"}), seams,
+		cfs, &ui, true, VMBootConnected,
+		pending, "", mounts.WorkspaceMountPath, nil,
+	); err != nil {
+		t.Fatalf("SetUpSandbox: %v", err)
+	}
+	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "provision failed") {
+		t.Errorf("warnings = %v, want a provisioning-failure warning", ui.WarnCalls)
+	}
+	if slices.ContainsFunc(ui.InfoCalls, func(call string) bool { return strings.Contains(call, "serve restarting") }) {
+		t.Errorf("provisioning failure still forced a daemon restart: %v", ui.InfoCalls)
+	}
+	if healthProbes == 0 {
+		t.Error("daemon health was not pre-checked; the daemon start was forced instead of non-forced")
+	}
+	if completions != 0 {
+		t.Errorf("pending completion calls = %d, want none after provisioning failed", completions)
 	}
 	got, err := state.ReadState(k)
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
-	want := seeded
-	want.PendingBootSetup = false
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want %+v after boot setup completed", *got, want)
+	if got.PendingLiveModify == nil || got.PendingLiveModify.Kind != state.PendingLiveModifyMount ||
+		got.PendingLiveModify.Token != "mount-token" {
+		t.Errorf(
+			"state pending record = %+v, want the mount record still set after provisioning failed",
+			got.PendingLiveModify,
+		)
 	}
 }
 
-func TestSetUpSandboxBootSetupFailureLeavesPendingBootSetup(t *testing.T) {
+// TestSetUpSandboxBootSetupFailureLeavesPendingRecord pins that a boot-scoped
+// setup failure leaves the pending record uncompleted.
+func TestSetUpSandboxBootSetupFailureLeavesPendingRecord(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := testVMKey()
-	seeded := state.HomeState{
-		HomeVolume:       "vol",
-		ImageDigest:      "sha256:existing",
-		PendingBootSetup: true,
-	}
-	if err := seedHomeState(k, seeded); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
 	shellErr := errors.New("dockerd check failed")
 	sb := &msbtest.MockSandbox{
 		Name_:    "vm",
@@ -1619,9 +1421,15 @@ func TestSetUpSandboxBootSetupFailureLeavesPendingBootSetup(t *testing.T) {
 		ShellErr: shellErr,
 	}
 	ui := termiotest.NewTestMock(t)
+	completions := 0
+	pending := LiveModifyPending{
+		Kind:     LiveModifyMounts,
+		Token:    "mount-token",
+		Complete: func() error { completions++; return nil },
+	}
 	_, err := SetUpSandbox(
 		context.Background(),
-		k,
+		testVMKey(),
 		sb,
 		opencodeResolved(t),
 		withTestReadiness(options.RunOptions{Agent: "opencode2"}),
@@ -1630,7 +1438,7 @@ func TestSetUpSandboxBootSetupFailureLeavesPendingBootSetup(t *testing.T) {
 		&ui,
 		false,
 		VMBootConnected,
-		PendingFollowUps{BootSetup: true},
+		pending,
 		"",
 		mounts.WorkspaceMountPath,
 		nil,
@@ -1638,44 +1446,38 @@ func TestSetUpSandboxBootSetupFailureLeavesPendingBootSetup(t *testing.T) {
 	if !errors.Is(err, shellErr) {
 		t.Fatalf("SetUpSandbox error = %v, want docker failure %v", err, shellErr)
 	}
-	got, readErr := state.ReadState(k)
-	if readErr != nil {
-		t.Fatalf("ReadState: %v", readErr)
-	}
-	if !got.PendingBootSetup {
-		t.Error("PendingBootSetup cleared after failed boot setup; want it kept")
+	if completions != 0 {
+		t.Errorf("pending completion calls = %d, want none after failed boot setup", completions)
 	}
 }
 
-// TestSetUpSandboxClearPendingMarkerFailureWarns pins that a state transaction
-// failure while clearing a pending marker warns and continues rather than
-// failing a setup that otherwise succeeded.
-func TestSetUpSandboxClearPendingMarkerFailureWarns(t *testing.T) {
+// TestSetUpSandboxPendingCompletionFailureWarns pins that a state transaction
+// failure while committing a pending record warns and continues rather than
+// failing an otherwise successful setup.
+func TestSetUpSandboxPendingCompletionFailureWarns(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	k := testVMKey()
-	if err := os.MkdirAll(state.KeyDir(k), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	testutil.WriteFile(t, state.KeyDir(k), "state.yaml", "{ corrupted: yaml: [")
 	sb := &msbtest.MockSandbox{
-		Name_:    "vm",
-		FSValue_: msbtest.NewTestFS(nil),
-		ShellOut: map[string]msb.ShellResult{
-			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-		},
+		Name_:             "vm",
+		FSValue_:          msbtest.NewTestFS(nil),
+		ExecDetachedCalls: &[]msbtest.MockDetachedCall{},
 	}
 	ui := termiotest.NewTestMock(t)
+	pending := LiveModifyPending{
+		Kind:     LiveModifyEnv,
+		Token:    "env-token",
+		Complete: func() error { return errors.New("state write failed") },
+	}
 	if _, err := SetUpSandbox(
-		context.Background(), k, sb, opencodeResolved(t),
+		context.Background(), testVMKey(), sb, opencodeResolved(t),
 		withTestReadiness(options.RunOptions{Agent: "opencode2"}), healthyOpencodeDaemon(t),
-		&reprovision.ConfigFiles{}, &ui, false, VMBootStarted, PendingFollowUps{}, "", mounts.WorkspaceMountPath, nil,
+		&reprovision.ConfigFiles{}, &ui, true, VMBootConnected,
+		pending, "", mounts.WorkspaceMountPath, nil,
 	); err != nil {
 		t.Fatalf("SetUpSandbox: %v", err)
 	}
 	warnings := strings.Join(ui.WarnCalls, "\n")
-	if !strings.Contains(warnings, "clearing pending daemon restart marker") ||
-		!strings.Contains(warnings, "clearing pending boot setup marker") {
-		t.Errorf("warnings = %v, want both pending-marker clear warnings", ui.WarnCalls)
+	if !strings.Contains(warnings, "persisting live env state") || !strings.Contains(warnings, "state write failed") {
+		t.Errorf("warnings = %v, want the pending-record completion failure warning", ui.WarnCalls)
 	}
 }
 
@@ -1958,7 +1760,7 @@ func TestSetUpSandboxLaunchesDetachedHookAndContinues(t *testing.T) {
 		&ui,
 		false,
 		VMBootStarted,
-		PendingFollowUps{},
+		LiveModifyPending{},
 		"",
 		mounts.WorkspaceMountPath, nil,
 	)

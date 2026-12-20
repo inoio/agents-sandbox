@@ -93,6 +93,25 @@ type LoginShellState struct {
 	Shell       string `yaml:"shell"`
 }
 
+// PendingLiveModifyKind identifies the live modification a pending record
+// covers.
+type PendingLiveModifyKind string
+
+const (
+	// PendingLiveModifyEnv records a pending live env modification.
+	PendingLiveModifyEnv PendingLiveModifyKind = "env"
+	// PendingLiveModifyMount records a pending live extra-mount modification.
+	PendingLiveModifyMount PendingLiveModifyKind = "mount"
+)
+
+// PendingLiveModifyState is the durable pending live-modify record: the kind of
+// modification that started and the ownership token of the launch that last
+// wrote it. A completion compares its token and leaves a newer record untouched.
+type PendingLiveModifyState struct {
+	Kind  PendingLiveModifyKind `yaml:"kind"`
+	Token string                `yaml:"token"`
+}
+
 // HomeState represents the per-project state file contents.
 //
 //exhaustruct:ignore
@@ -108,27 +127,13 @@ type HomeState struct {
 	NetworkState    NetworkState `yaml:"network_state,omitempty"`
 	MountState      MountState   `yaml:"mount_state,omitempty"`
 
-	// PendingDaemonRestart records that a live env modify changed the VM's
-	// persisted env for future execs but the agent daemon has not yet been
-	// restarted (or freshly started) to pick it up. It is written together with
-	// EnvState and cleared only after the restart or fresh start succeeds.
-	// PendingDaemonRestartToken is the ownership token of the obligation last
-	// written, so a superseded launch cannot clear a newer launch's marker.
-	PendingDaemonRestart      bool   `yaml:"pending_daemon_restart,omitempty"`
-	PendingDaemonRestartToken string `yaml:"pending_daemon_restart_token,omitempty"`
-	// PendingBootSetup records that a live mount modify restarted or booted the
-	// VM and it still owes boot-scoped setup (startup hooks, dockerd, daemon).
-	// It is written with MountState (or set-only before post-modify
-	// verification) and cleared only after that setup completes.
-	// PendingBootSetupToken is the ownership token of the obligation last
-	// written, so a superseded launch cannot clear a newer launch's marker.
-	PendingBootSetup      bool   `yaml:"pending_boot_setup,omitempty"`
-	PendingBootSetupToken string `yaml:"pending_boot_setup_token,omitempty"`
-	// PendingEnvReconcile records that a live env modify started and the VM's
-	// env may differ from EnvState until a verified env state write installs the
-	// applied fingerprint. Planning reconciles env whenever it is set, even if
-	// the persisted fingerprint already matches the desired env.
-	PendingEnvReconcile bool `yaml:"pending_env_reconcile,omitempty"`
+	// PendingLiveModify is the durable pre-mutation record for a live env or
+	// mount modification. It is written with a fresh ownership token before any
+	// live Modify or owed follow-up runs, and cleared together with the verified
+	// fingerprint only after the follow-up succeeds. While it is present,
+	// planning treats its kind as changed independently of the persisted
+	// fingerprints.
+	PendingLiveModify *PendingLiveModifyState `yaml:"pending_live_modify,omitempty"`
 
 	// LoginShell records the guest account's login shell for the runner image.
 	LoginShell *LoginShellState `yaml:"login_shell,omitempty"`

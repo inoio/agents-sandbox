@@ -359,10 +359,11 @@ func TestEnsureVMStageFailureSkipsFingerprints(t *testing.T) {
 	}
 }
 
-// TestEnsureVMStageLiveEnvModifyWritesOnlyEnvFingerprint pins the live env
-// wiring: ensure-vm asks the VM lifecycle for a live env modify with recreate
-// fallback and a writer that persists only the env fingerprint.
-func TestEnsureVMStageLiveEnvModifyWritesOnlyEnvFingerprint(t *testing.T) {
+// TestEnsureVMStageLiveEnvModifyRecordsPendingRecord pins the live env wiring:
+// ensure-vm writes the durable pre-mutation record before Modify, leaves the
+// persisted EnvState at its last verified value, and hands the owned record to
+// setup for completion after the daemon restart succeeds.
+func TestEnsureVMStageLiveEnvModifyRecordsPendingRecord(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := testVMKey()
 	seeded := state.HomeState{
@@ -453,43 +454,44 @@ func TestEnsureVMStageLiveEnvModifyWritesOnlyEnvFingerprint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
-	want := seeded
-	want.EnvState = wantedEnvState
-	want.PendingDaemonRestart = true
-	if got.PendingDaemonRestartToken == "" {
-		t.Error("PendingDaemonRestartToken is empty, want an ownership token")
+	if got.PendingLiveModify == nil || got.PendingLiveModify.Kind != state.PendingLiveModifyEnv ||
+		got.PendingLiveModify.Token == "" {
+		t.Fatalf("state pending record = %+v, want a fresh env record", got.PendingLiveModify)
 	}
-	want.PendingDaemonRestartToken = got.PendingDaemonRestartToken
-	if plan.followUps.DaemonRestartToken != got.PendingDaemonRestartToken {
+	if !reflect.DeepEqual(got.EnvState, seeded.EnvState) {
+		t.Errorf("EnvState = %+v, want the last verified %+v before setup completes", got.EnvState, seeded.EnvState)
+	}
+	if plan.pendingLiveModify == nil || plan.pendingLiveModify.Kind != vm.LiveModifyEnv ||
+		plan.pendingLiveModify.Token != got.PendingLiveModify.Token {
 		t.Errorf(
-			"plan owned daemon token = %q, want persisted %q",
-			plan.followUps.DaemonRestartToken, got.PendingDaemonRestartToken,
+			"plan pending live modify = %+v, want the persisted env record %+v",
+			plan.pendingLiveModify,
+			got.PendingLiveModify,
 		)
-	}
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want only EnvState updated to %+v with PendingDaemonRestart", *got, want)
 	}
 	if !plan.decision.Restart {
 		t.Error("Restart cleared on a successful live env modify")
 	}
 }
 
-// TestEnsureVMStageLiveMountNoOpAdoptsPersistedPendingBootSetup pins that a
-// launch whose stale plan has no pending boot marker still adopts the marker
-// persisted under the VM lock when its live mount write is a no-op.
-func TestEnsureVMStageLiveMountNoOpAdoptsPersistedPendingBootSetup(t *testing.T) {
+// TestEnsureVMStageLiveMountNoOpRefreshesPendingMountRecord pins that a launch
+// resuming a pending mount record with already-matching live mounts mints its
+// own fresh token, leaves the mount fingerprint untouched, and hands the new
+// record to setup so boot-scoped setup still runs.
+func TestEnsureVMStageLiveMountNoOpRefreshesPendingMountRecord(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := testVMKey()
 	source := t.TempDir()
 	desiredMounts := mounts.Mounts{"/data": {Source: source}}
 	wantMountState := state.BuildMountState(desiredMounts)
 	seeded := state.HomeState{
-		HomeVolume:            "vol",
-		ImageDigest:           "sha256:existing",
-		EnvState:              state.EnvState{Hash: "env"},
-		MountState:            wantMountState,
-		PendingBootSetup:      true,
-		PendingBootSetupToken: "persisted-boot-token",
+		HomeVolume:  "vol",
+		ImageDigest: "sha256:existing",
+		EnvState:    state.EnvState{Hash: "env"},
+		MountState:  wantMountState,
+		PendingLiveModify: &state.PendingLiveModifyState{
+			Kind: state.PendingLiveModifyMount, Token: "persisted-boot-token",
+		},
 	}
 	if err := seedHomeState(k, seeded); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
@@ -516,7 +518,6 @@ func TestEnsureVMStageLiveMountNoOpAdoptsPersistedPendingBootSetup(t *testing.T)
 		existingVM: existing,
 		homeVolume: "vol",
 		decision:   reconfigDecision{ModifyMounts: true},
-		followUps:  vm.PendingFollowUps{},
 	}
 	home := preparedHome{
 		client:       client,
@@ -544,15 +545,33 @@ func TestEnsureVMStageLiveMountNoOpAdoptsPersistedPendingBootSetup(t *testing.T)
 	if len(pre.ModifiedOptions) != 0 {
 		t.Errorf("Modify calls = %+v, want none for matching live mounts", pre.ModifiedOptions)
 	}
-	if !plan.followUps.BootSetup || plan.followUps.BootSetupToken != "persisted-boot-token" {
-		t.Errorf("plan followUps = %+v, want the persisted boot setup marker adopted", plan.followUps)
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if got.PendingLiveModify == nil || got.PendingLiveModify.Kind != state.PendingLiveModifyMount ||
+		got.PendingLiveModify.Token == "" || got.PendingLiveModify.Token == "persisted-boot-token" {
+		t.Fatalf("state pending record = %+v, want a fresh mount token replacing the old one", got.PendingLiveModify)
+	}
+	if !reflect.DeepEqual(got.MountState, wantMountState) {
+		t.Errorf("MountState = %+v, want untouched %+v", got.MountState, wantMountState)
+	}
+	if plan.pendingLiveModify == nil || plan.pendingLiveModify.Kind != vm.LiveModifyMounts ||
+		plan.pendingLiveModify.Token != got.PendingLiveModify.Token {
+		t.Errorf(
+			"plan pending live modify = %+v, want the persisted mount record %+v",
+			plan.pendingLiveModify,
+			got.PendingLiveModify,
+		)
 	}
 }
 
-// TestEnsureVMStageLiveEnvModifyDeferredClearsRestart pins the deferred path:
-// when a live env modify fails without recreate fallback, ensure-vm clears the
-// pending daemon restart and leaves the persisted fingerprints untouched.
-func TestEnsureVMStageLiveEnvModifyDeferredClearsRestart(t *testing.T) {
+// TestEnsureVMStageLiveEnvModifyDeferredLeavesRecordAndClearsRestart pins the
+// deferred path: when a live env modify fails without recreate fallback, the
+// pre-mutation pending record stays durable for the next launch, the old
+// fingerprint is untouched, the restart action is cleared, and this launch does
+// not hand setup an obligation to complete it.
+func TestEnsureVMStageLiveEnvModifyDeferredLeavesRecordAndClearsRestart(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := testVMKey()
 	seeded := state.HomeState{
@@ -614,6 +633,9 @@ func TestEnsureVMStageLiveEnvModifyDeferredClearsRestart(t *testing.T) {
 	if plan.decision.Restart {
 		t.Error("Restart = true after a deferred live env modify; want cleared")
 	}
+	if plan.pendingLiveModify != nil {
+		t.Errorf("plan pending live modify = %+v, want nil after a deferred live action", plan.pendingLiveModify)
+	}
 	if !strings.Contains(joinStrings(ui.WarnCalls), "deferring the change") {
 		t.Errorf("warnings = %v, want the live modify deferral warning", ui.WarnCalls)
 	}
@@ -621,10 +643,17 @@ func TestEnsureVMStageLiveEnvModifyDeferredClearsRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
+	if got.PendingLiveModify == nil || got.PendingLiveModify.Kind != state.PendingLiveModifyEnv ||
+		got.PendingLiveModify.Token == "" {
+		t.Errorf(
+			"state pending record = %+v, want a durable env record after failed live modify",
+			got.PendingLiveModify,
+		)
+	}
 	want := seeded
-	want.PendingEnvReconcile = true
+	want.PendingLiveModify = got.PendingLiveModify
 	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want %+v with reconciliation marker after a failed live modify", *got, want)
+		t.Errorf("state = %+v, want %+v (old fingerprint and durable env record)", *got, want)
 	}
 }
 
@@ -648,136 +677,19 @@ func TestLiveModifyKindMapping(t *testing.T) {
 	}
 }
 
-// TestWriteLiveStatePersistsOnlyTheAppliedKind pins that the selected writer
-// updates only the applied kind's fingerprint and durable pending marker, and
-// ignores the other desired fingerprints.
-func TestWriteLiveStatePersistsOnlyTheAppliedKind(t *testing.T) {
-	seeded := state.HomeState{
-		HomeVolume:  "vol",
-		ImageDigest: "sha256:existing",
-		EnvState:    state.EnvState{Hash: "seed-env", Entries: []string{"SEED"}},
-		MountState:  state.MountState{Hash: "seed-mount", Entries: []string{"/seed ← /host/seed"}},
+// TestPendingLiveModifyKindMapping pins the persisted-kind mapping and that
+// unsupported live kinds are rejected.
+func TestPendingLiveModifyKindMapping(t *testing.T) {
+	if got, err := pendingLiveModifyKind(vm.LiveModifyEnv); err != nil || got != state.PendingLiveModifyEnv {
+		t.Errorf("pendingLiveModifyKind(env) = (%q, %v), want env", got, err)
 	}
-	newEnv := state.EnvState{Hash: "new-env", Entries: []string{"FOO"}}
-	newMount := state.MountState{Hash: "new-mount", Entries: []string{"/host ← /"}}
-	for _, tc := range []struct {
-		name              string
-		kind              vm.LiveModifyKind
-		pending           vm.LivePending
-		fingerprints      state.Fingerprints
-		wantEnv           state.EnvState
-		wantMount         state.MountState
-		wantDaemonPending bool
-		wantBootPending   bool
-		wantErr           bool
-	}{
-		{
-			name:    "env pending daemon restart",
-			kind:    vm.LiveModifyEnv,
-			pending: vm.LivePendingDaemonRestart,
-			fingerprints: state.Fingerprints{
-				Env:   newEnv,
-				Mount: state.MountState{Hash: "must-not-write"},
-			},
-			wantEnv:           newEnv,
-			wantMount:         seeded.MountState,
-			wantDaemonPending: true,
-		},
-		{
-			name:    "env without pending",
-			kind:    vm.LiveModifyEnv,
-			pending: vm.LivePendingNone,
-			fingerprints: state.Fingerprints{
-				Env:   newEnv,
-				Mount: state.MountState{Hash: "must-not-write"},
-			},
-			wantEnv:   newEnv,
-			wantMount: seeded.MountState,
-		},
-		{
-			name:    "mounts pending boot setup",
-			kind:    vm.LiveModifyMounts,
-			pending: vm.LivePendingBootSetup,
-			fingerprints: state.Fingerprints{
-				Env:   state.EnvState{Hash: "must-not-write"},
-				Mount: newMount,
-			},
-			wantEnv:         seeded.EnvState,
-			wantMount:       newMount,
-			wantBootPending: true,
-		},
-		{
-			name:    "mounts without pending",
-			kind:    vm.LiveModifyMounts,
-			pending: vm.LivePendingNone,
-			fingerprints: state.Fingerprints{
-				Env:   state.EnvState{Hash: "must-not-write"},
-				Mount: newMount,
-			},
-			wantEnv:   seeded.EnvState,
-			wantMount: newMount,
-		},
-		{
-			name:    "none",
-			kind:    vm.LiveModifyNone,
-			pending: vm.LivePendingNone,
-			fingerprints: state.Fingerprints{
-				Env:   newEnv,
-				Mount: newMount,
-			},
-			wantEnv:   seeded.EnvState,
-			wantMount: seeded.MountState,
-		},
-		{
-			name:    "unknown kind",
-			kind:    vm.LiveModifyKind(99),
-			pending: vm.LivePendingNone,
-			fingerprints: state.Fingerprints{
-				Env:   newEnv,
-				Mount: newMount,
-			},
-			wantEnv:   seeded.EnvState,
-			wantMount: seeded.MountState,
-			wantErr:   true,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			configpathstest.WithMockConfigPaths(t)
-			k := state.Key{Slug: "livewrite-" + strings.ReplaceAll(tc.name, " ", "-"), Agent: "opencode2"}
-			if err := seedHomeState(k, seeded); err != nil {
-				t.Fatalf("seedHomeState: %v", err)
-			}
-
-			token, err := writeLiveState(k, tc.fingerprints, tc.kind, tc.pending)
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("writeLiveState error = %v, wantErr %v", err, tc.wantErr)
-			}
-
-			got, err := state.ReadState(k)
-			if err != nil {
-				t.Fatalf("ReadState: %v", err)
-			}
-			want := seeded
-			want.EnvState = tc.wantEnv
-			want.MountState = tc.wantMount
-			want.PendingDaemonRestart = tc.wantDaemonPending
-			want.PendingBootSetup = tc.wantBootPending
-			if tc.wantDaemonPending {
-				if token == "" {
-					t.Error("writeLiveState daemon pending token is empty")
-				}
-				want.PendingDaemonRestartToken = token
-			}
-			if tc.wantBootPending {
-				if token == "" {
-					t.Error("writeLiveState boot pending token is empty")
-				}
-				want.PendingBootSetupToken = token
-			}
-			if !reflect.DeepEqual(*got, want) {
-				t.Errorf("state = %+v, want %+v", *got, want)
-			}
-		})
+	if got, err := pendingLiveModifyKind(vm.LiveModifyMounts); err != nil || got != state.PendingLiveModifyMount {
+		t.Errorf("pendingLiveModifyKind(mounts) = (%q, %v), want mount", got, err)
+	}
+	for _, kind := range []vm.LiveModifyKind{vm.LiveModifyNone, vm.LiveModifyKind(99)} {
+		if _, err := pendingLiveModifyKind(kind); err == nil {
+			t.Errorf("pendingLiveModifyKind(%v) succeeded, want an error", kind)
+		}
 	}
 }
 
@@ -2261,36 +2173,5 @@ func TestSessionReleaseStartupKeepAlive(t *testing.T) {
 	failing.Cleanup()
 	if failingStops != 1 {
 		t.Errorf("failing keeper stops = %d, want once", failingStops)
-	}
-}
-
-// TestRefreshPendingFollowUpsWarnsAndKeepsCurrentOnUnreadableState pins the
-// best-effort refresh after a live state write: an unreadable state file warns
-// and leaves the plan's existing follow-up ownership intact.
-func TestRefreshPendingFollowUpsWarnsAndKeepsCurrentOnUnreadableState(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	k := testVMKey()
-	if err := os.MkdirAll(state.KeyDir(k), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	testutil.WriteFile(t, state.KeyDir(k), "state.yaml", "{ corrupted: yaml: [")
-	ui := termiotest.NewTestMock(t)
-	followUps := vm.PendingFollowUps{BootSetup: true, BootSetupToken: "keep-token"}
-
-	refreshPendingFollowUps(k, &followUps, &ui)
-
-	if !reflect.DeepEqual(followUps, vm.PendingFollowUps{BootSetup: true, BootSetupToken: "keep-token"}) {
-		t.Errorf("followUps = %+v, want existing ownership preserved", followUps)
-	}
-	if !strings.Contains(joinStrings(ui.WarnCalls), "reading pending live-modify markers") {
-		t.Errorf("warnings = %v, want unreadable marker warning", ui.WarnCalls)
-	}
-}
-
-func TestRecordLiveWriteIgnoresNone(t *testing.T) {
-	followUps := vm.PendingFollowUps{BootSetup: true, BootSetupToken: "boot-token"}
-	recordLiveWrite(&followUps, vm.LiveModifyNone, vm.LivePendingNone, "ignored", errors.New("ignored"))
-	if !reflect.DeepEqual(followUps, vm.PendingFollowUps{BootSetup: true, BootSetupToken: "boot-token"}) {
-		t.Errorf("followUps = %+v, want unchanged for LiveModifyNone", followUps)
 	}
 }

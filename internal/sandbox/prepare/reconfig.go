@@ -194,20 +194,21 @@ func resolveReconfigDecision(
 
 	desired := desiredFingerprints(opts, env)
 	envChanged := state.EnvChanged(hs.EnvState, env.Vars)
-	envReconcile := hs.PendingEnvReconcile
 	secretsChanged := state.SecretsChanged(hs.SecretState, env.Secrets)
 	networkChanged := state.NetworkChanged(hs.NetworkState, opts.Network)
 	mountsChanged := state.MountsChanged(hs.MountState, opts.Mounts)
+	pendingEnv := hs.PendingLiveModify != nil && hs.PendingLiveModify.Kind == state.PendingLiveModifyEnv
+	pendingMount := hs.PendingLiveModify != nil && hs.PendingLiveModify.Kind == state.PendingLiveModifyMount
 	plan := reconfig.PlanReconfig(
 		live.config,
 		imageInfo.Identity,
 		opts,
 		reconfig.ChangeFlags{
 			Image:             imageChanged,
-			Env:               settingDiff(envChanged || envReconcile, hs.EnvState, desired.Env),
+			Env:               settingDiff(envChanged || pendingEnv, hs.EnvState, desired.Env),
 			Secrets:           settingDiff(secretsChanged, hs.SecretState, desired.Secret),
 			Network:           settingDiff(networkChanged, hs.NetworkState, desired.Network),
-			Mounts:            settingDiff(mountsChanged, hs.MountState, desired.Mount),
+			Mounts:            settingDiff(mountsChanged || pendingMount, hs.MountState, desired.Mount),
 			AgentConfig:       changedAgentConfig,
 			DaemonlessAgent:   isDaemonless(opts.ResolvedAgent),
 			BootMaxMemoryGrew: bootMaxMemoryGrew(live),
@@ -258,21 +259,6 @@ func resolveReconfigDecision(
 		ServePortDeferred: servePortDeferred,
 		ServeHostPort:     serveHostPort,
 	}
-	// A durable pending daemon restart from an earlier applied env change is
-	// retried only while every fingerprint is still current and planning has no
-	// other action that the user kept, so a deferred change cannot be overridden
-	// by an earlier restart obligation. A recreate or daemonless agent has no
-	// running daemon to restart.
-	fingerprintsCurrent := !imageChanged && !envChanged && !envReconcile &&
-		!secretsChanged && !networkChanged && !mountsChanged
-	hasPlannedAction := plan.Recreate || plan.ModifyEnv || plan.ModifyMounts ||
-		plan.RestartDaemons || plan.PortsChanged || len(plan.NewSessionAgentConfig) > 0 ||
-		len(plan.Changes) > 0
-	if hs.PendingDaemonRestart && fingerprintsCurrent && !hasPlannedAction &&
-		!decision.Recreate && !isDaemonless(opts.ResolvedAgent) {
-		decision.Restart = true
-	}
-
 	// The home-volume question only matters when we are actually switching to
 	// the new image, so it is asked after the rebuild decision instead of up
 	// front. When the rebuild is deferred (keep current VM) or no state exists

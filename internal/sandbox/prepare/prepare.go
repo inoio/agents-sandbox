@@ -675,10 +675,10 @@ type reconfigPlan struct {
 	// bootMaxMemoryMiB is the live VM's creation-time memory ceiling (0 when the
 	// plan stage could not read it).
 	bootMaxMemoryMiB uint32
-	// followUps are the durable pending markers this launch owns for clearing
-	// after setup: loaded from state at planning and updated when a live
-	// modification writes a newer marker with its own ownership token.
-	followUps vm.PendingFollowUps
+	// pendingLiveModify is the durable pre-mutation record this launch owns
+	// from its live apply, with the callback that commits the verified
+	// fingerprint and clears it after setup's follow-up succeeds.
+	pendingLiveModify *vm.LiveModifyPending
 }
 
 // plannedLimits are the resource-limit settings a run applies.
@@ -796,45 +796,8 @@ func planReconfigStage(
 		homeVolume:        homeVolume,
 		limits:            plannedLimitsOf(opts),
 		bootMaxMemoryMiB:  bootMaxMemoryMiB(live),
-		followUps:         pendingFollowUpsFromState(home.homeState),
+		pendingLiveModify: nil,
 	}, nil
-}
-
-// pendingFollowUpsFromState returns the pending markers a fresh launch owns from
-// the state it read at planning, keeping each marker's ownership token.
-func pendingFollowUpsFromState(hs state.HomeState) vm.PendingFollowUps {
-	followUps := vm.PendingFollowUps{}
-	if hs.PendingDaemonRestart {
-		followUps.DaemonRestartToken = hs.PendingDaemonRestartToken
-	}
-	if hs.PendingBootSetup {
-		followUps.BootSetup = true
-		followUps.BootSetupToken = hs.PendingBootSetupToken
-	}
-	return followUps
-}
-
-// refreshPendingFollowUps replaces followUps with the markers persisted under
-// the home lock. The live state callback calls it while the exclusive project VM
-// lock is held, so a no-op live write that preserved an earlier launch's boot or
-// daemon marker also adopts that marker's ownership token for this launch.
-func refreshPendingFollowUps(k state.Key, followUps *vm.PendingFollowUps, ui termio.Logger) {
-	persisted := vm.PendingFollowUps{}
-	found := false
-	err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
-		if exists {
-			persisted = pendingFollowUpsFromState(*cur)
-			found = true
-		}
-		return false, nil
-	})
-	if err != nil {
-		ui.Warnf("reading pending live-modify markers: %v (continuing)", err)
-		return
-	}
-	if found {
-		*followUps = persisted
-	}
 }
 
 // ensureVMStage is the ensure-vm stage: it creates, starts, recreates or
@@ -868,39 +831,45 @@ func ensureVMStage(
 		LiveModify:       liveModifyKind(plan.decision),
 		FallbackRecreate: plan.decision.FallbackRecreate,
 		HasDaemon:        !isDaemonless(opts.ResolvedAgent),
-		MarkPendingEnvReconcile: func() error {
-			return persistPendingEnvReconcile(session.key)
-		},
-		WriteLiveState: func(kind vm.LiveModifyKind, pending vm.LivePending) error {
-			token, err := writeLiveState(session.key, home.fingerprints, kind, pending)
-			recordLiveWrite(&plan.followUps, kind, pending, token, err)
-			if err != nil && !liveStateWrote(err) && kind == vm.LiveModifyMounts && pending == vm.LivePendingBootSetup {
-				// The combined mount-state write failed before installing after
-				// the VM already restarted; retry the set-only boot marker so the
-				// obligation survives a failed reconnect even without the new
-				// fingerprint.
-				retryToken, retryErr := persistPendingBootSetup(session.key)
-				if liveStateWrote(retryErr) && retryToken != "" {
-					plan.followUps.BootSetup = true
-					plan.followUps.BootSetupToken = retryToken
-				}
-				if retryErr != nil {
-					ui.Warnf("persisting pending boot setup state: %v (continuing)", retryErr)
-				}
+		BeginLiveModify: func(kind vm.LiveModifyKind) (string, bool, error) {
+			stateKind, kindErr := pendingLiveModifyKind(kind)
+			if kindErr != nil {
+				return "", false, kindErr
 			}
-			refreshPendingFollowUps(session.key, &plan.followUps, ui)
-			return err
-		},
-		MarkPendingBootSetup: func() error {
-			token, err := persistPendingBootSetup(session.key)
-			plan.followUps.BootSetup = true
-			if liveStateWrote(err) && token != "" {
-				plan.followUps.BootSetupToken = token
+			token, resumed, beginErr := beginPendingLiveModify(session.key, stateKind)
+			if beginErr != nil {
+				return "", false, beginErr
 			}
-			return err
+			plan.pendingLiveModify = &vm.LiveModifyPending{
+				Kind:  kind,
+				Token: token,
+				Complete: func() error {
+					return completePendingLiveModify(session.key, stateKind, token, home.fingerprints)
+				},
+			}
+			return token, resumed, nil
+		},
+		CompleteLiveModify: func(kind vm.LiveModifyKind, token string) error {
+			stateKind, kindErr := pendingLiveModifyKind(kind)
+			if kindErr != nil {
+				return kindErr
+			}
+			completeErr := completePendingLiveModify(session.key, stateKind, token, home.fingerprints)
+			// The immediate completion ends this launch's ownership whether or not
+			// the transaction installed: a failure leaves the durable record for
+			// the next launch without making setup treat it as a boot obligation.
+			if plan.pendingLiveModify != nil && plan.pendingLiveModify.Kind == kind &&
+				plan.pendingLiveModify.Token == token {
+				plan.pendingLiveModify = nil
+			}
+			return completeErr
 		},
 		OnLiveModifyDeferred: func() {
 			plan.decision.Restart = false
+			// A failed or deferred live action leaves its durable record for the
+			// next launch but must not hand this launch an obligation to complete
+			// or run boot setup against a configuration that was not applied.
+			plan.pendingLiveModify = nil
 		},
 	})
 	if err != nil {
@@ -909,6 +878,7 @@ func ensureVMStage(
 	}
 	if boot == vm.VMBootCreated {
 		persistConfigHashes(session.key, home.fingerprints, ui)
+		plan.pendingLiveModify = nil
 	}
 	return sb, boot, nil
 }
@@ -926,58 +896,18 @@ func liveModifyKind(decision reconfigDecision) vm.LiveModifyKind {
 	}
 }
 
-// writeLiveState records only the fingerprint of the applied live
-// modification plus its durable pending follow-up marker, leaving the other
-// fingerprints and markers unchanged. It returns the ownership token of the
-// marker it wrote (empty when no marker was written).
-func writeLiveState(
-	k state.Key,
-	fingerprints state.Fingerprints,
-	kind vm.LiveModifyKind,
-	pending vm.LivePending,
-) (string, error) {
+// pendingLiveModifyKind maps the VM lifecycle's live modification kind to the
+// persisted pending-record kind.
+func pendingLiveModifyKind(kind vm.LiveModifyKind) (state.PendingLiveModifyKind, error) {
 	switch kind {
 	case vm.LiveModifyEnv:
-		return persistEnvState(k, fingerprints.Env, pending == vm.LivePendingDaemonRestart)
+		return state.PendingLiveModifyEnv, nil
 	case vm.LiveModifyMounts:
-		return persistMountState(k, fingerprints.Mount, pending == vm.LivePendingBootSetup)
+		return state.PendingLiveModifyMount, nil
 	case vm.LiveModifyNone:
-		return "", nil
+		return "", fmt.Errorf("no live modification kind")
 	default:
 		return "", fmt.Errorf("unknown live modification kind %d", kind)
-	}
-}
-
-// liveStateWrote reports whether a state write installed its new document,
-// including the durability-only failure after the atomic rename installed it.
-func liveStateWrote(err error) bool {
-	return err == nil || state.WriteInstalled(err)
-}
-
-// recordLiveWrite updates the follow-up ownership this launch holds after a
-// live state write. A marker write that did not install keeps the previous
-// token (for example the set-only boot marker written before verification)
-// while still marking the boot obligation owed for this launch's setup.
-func recordLiveWrite(
-	followUps *vm.PendingFollowUps,
-	kind vm.LiveModifyKind,
-	pending vm.LivePending,
-	token string,
-	err error,
-) {
-	switch kind {
-	case vm.LiveModifyEnv:
-		if pending == vm.LivePendingDaemonRestart && liveStateWrote(err) && token != "" {
-			followUps.DaemonRestartToken = token
-		}
-	case vm.LiveModifyMounts:
-		if pending == vm.LivePendingBootSetup {
-			followUps.BootSetup = true
-			if liveStateWrote(err) && token != "" {
-				followUps.BootSetupToken = token
-			}
-		}
-	case vm.LiveModifyNone:
 	}
 }
 
@@ -1003,6 +933,10 @@ func setupSandboxStage(
 	guard := func(provision func()) {
 		generation = guardWriteBackBaseline(session.key, plan.configFiles, provision, ui)
 	}
+	var pending vm.LiveModifyPending
+	if plan.pendingLiveModify != nil {
+		pending = *plan.pendingLiveModify
+	}
 	sandboxTarget, err := vm.SetUpSandbox(
 		ctx,
 		session.key,
@@ -1014,7 +948,7 @@ func setupSandboxStage(
 		ui,
 		plan.decision.Restart,
 		boot,
-		plan.followUps,
+		pending,
 		imageInfo.Digest,
 		session.guestCWD,
 		guard,

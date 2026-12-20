@@ -331,17 +331,17 @@ const interruptedExitCode = 130
 // stay ordered with it; nil provisions unguarded.
 type ProvisionGuard func(provision func())
 
-// PendingFollowUps names the durable follow-up markers a launch owns. Tokens
-// bind each clear to the modification this launch applied: a launch clears a
-// marker only while its token is still the persisted one, so an earlier launch
-// finishing late cannot erase an obligation a newer launch wrote. An empty token
-// matches only an unversioned marker.
+// LiveModifyPending is the pending live-modify record a launch owns and the
+// completion callback that commits its verified fingerprint and clears the
+// record after setup's follow-up succeeds. Kind LiveModifyNone means no owned
+// record. Token binds the completion to the record this launch wrote so an
+// earlier launch finishing late cannot clear or overwrite a newer one.
 //
 //exhaustruct:ignore
-type PendingFollowUps struct {
-	DaemonRestartToken string
-	BootSetup          bool
-	BootSetupToken     string
+type LiveModifyPending struct {
+	Kind     LiveModifyKind
+	Token    string
+	Complete func() error
 }
 
 // SetUpSandbox provisions a running project VM and returns the attach target.
@@ -363,7 +363,7 @@ func SetUpSandbox(
 	ui termio.UI,
 	restart bool,
 	boot VMBoot,
-	pending PendingFollowUps,
+	pending LiveModifyPending,
 	imageDigest string,
 	guestCWD string,
 	guardProvisioning ProvisionGuard,
@@ -392,15 +392,15 @@ func SetUpSandbox(
 	}
 
 	// A restart applies to a daemon that is already running on stale provisioned
-	// config. A VM this run booted, or one carrying a durable pending boot-setup
-	// marker, owes the boot path its startup hooks, Docker, and a fresh daemon
-	// start that reads the config just provisioned.
-	if restart && !boot.Booted() && !pending.BootSetup {
-		finishInPlaceRestart(ctx, k, a, sb, opts, seams, ui, provisioned, pending.DaemonRestartToken)
+	// config. A VM this run booted, or one carrying a pending mount record, owes
+	// the boot path its startup hooks, Docker, and a fresh daemon start that
+	// reads the config just provisioned.
+	if restart && !boot.Booted() && pending.Kind != LiveModifyMounts {
+		finishInPlaceRestart(ctx, a, sb, opts, seams, ui, provisioned, pending)
 		return ResolveTarget(ctx, a, sb, opts.Worktree, guestCWD, ui)
 	}
 
-	return runBootPipeline(ctx, k, sb, a, opts, seams, cfs, ui, restart, boot, pending, provisioned, guestCWD)
+	return runBootPipeline(ctx, sb, a, opts, seams, cfs, ui, restart, boot, pending, provisioned, guestCWD)
 }
 
 // provisionSandbox writes the provisioned files, optionally inside guard, and
@@ -428,18 +428,18 @@ func provisionSandbox(
 }
 
 // finishInPlaceRestart restarts the already-running agent daemon after
-// provisioning, clearing the durable pending marker only after the restart
-// succeeds and only when provisioning itself succeeded.
+// provisioning, committing the pending live-modify record's verified
+// fingerprint and clearing it only after the restart succeeds and provisioning
+// itself succeeded.
 func finishInPlaceRestart(
 	ctx context.Context,
-	k state.Key,
 	a agent.Resolved,
 	sb msb.Sandbox,
 	opts options.RunOptions,
 	seams options.Seams,
 	ui termio.UI,
 	provisioned bool,
-	daemonRestartToken string,
+	pending LiveModifyPending,
 ) {
 	if !provisioned {
 		return
@@ -449,16 +449,16 @@ func finishInPlaceRestart(
 	); restartErr != nil {
 		return
 	}
-	warnPendingMarkerClear(ui, "daemon restart", clearPendingDaemonRestart(k, daemonRestartToken))
+	completeLiveModifyPending(ui, pending)
 }
 
 // runBootPipeline interleaves the boot-only hook phases with Docker and agent
 // daemon startup, then resolves the attach target. A connected VM carrying a
-// durable pending boot-setup marker takes the same boot-scoped path, and both
-// pending markers clear only after the whole setup succeeds.
+// pending mount record takes the same boot-scoped path, and the pending
+// live-modify record commits only after provisioning and the whole setup
+// succeed.
 func runBootPipeline(
 	ctx context.Context,
-	k state.Key,
 	sb msb.Sandbox,
 	a agent.Resolved,
 	opts options.RunOptions,
@@ -467,11 +467,11 @@ func runBootPipeline(
 	ui termio.UI,
 	restart bool,
 	boot VMBoot,
-	pending PendingFollowUps,
+	pending LiveModifyPending,
 	provisioned bool,
 	guestCWD string,
 ) (string, error) {
-	bootScoped := boot.Booted() || pending.BootSetup
+	bootScoped := boot.Booted() || pending.Kind == LiveModifyMounts
 	interactive := false
 	if bootScoped {
 		// Serve-only owns stdin with its stop watcher (serveOnlyContext), so a
@@ -497,7 +497,7 @@ func runBootPipeline(
 		}
 	}
 
-	forceRestart := restart && !boot.Booted()
+	forceRestart := restart && !boot.Booted() && provisioned
 	if forceRestart {
 		ui.Infof("%s serve restarting…", a.Profile.Name())
 	}
@@ -519,17 +519,22 @@ func runBootPipeline(
 			return "", &ExitError{Code: interruptedExitCode}
 		}
 		if provisioned {
-			warnPendingMarkerClear(ui, "daemon restart", clearPendingDaemonRestart(k, pending.DaemonRestartToken))
-			warnPendingMarkerClear(ui, "boot setup", clearPendingBootSetup(k, pending.BootSetupToken))
+			completeLiveModifyPending(ui, pending)
 		}
 	}
 
 	return ResolveTarget(ctx, a, sb, opts.Worktree, guestCWD, ui)
 }
 
-func warnPendingMarkerClear(ui termio.Logger, marker string, err error) {
-	if err != nil {
-		ui.Warnf("clearing pending %s marker: %v (continuing)", marker, err)
+// completeLiveModifyPending runs the pending record's completion callback,
+// warning and continuing when the state transaction fails so the record stays
+// for the next launch.
+func completeLiveModifyPending(ui termio.Logger, pending LiveModifyPending) {
+	if pending.Complete == nil {
+		return
+	}
+	if err := pending.Complete(); err != nil {
+		ui.Warnf("persisting live %s state: %v (continuing)", pending.Kind.label(), err)
 	}
 }
 
@@ -558,32 +563,4 @@ func restartDaemons(
 		return err
 	}
 	return nil
-}
-
-// clearPendingDaemonRestart clears the durable daemon-restart marker after a
-// successful restart or fresh daemon start, but only when token still owns the
-// persisted marker, preserving every other field and any newer obligation.
-func clearPendingDaemonRestart(k state.Key, token string) error {
-	return state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
-		if !exists || !cur.PendingDaemonRestart || cur.PendingDaemonRestartToken != token {
-			return false, nil
-		}
-		cur.PendingDaemonRestart = false
-		cur.PendingDaemonRestartToken = ""
-		return true, nil
-	})
-}
-
-// clearPendingBootSetup clears the durable boot-setup marker after boot-scoped
-// setup completes, but only when token still owns the persisted marker,
-// preserving every other field and any newer obligation.
-func clearPendingBootSetup(k state.Key, token string) error {
-	return state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
-		if !exists || !cur.PendingBootSetup || cur.PendingBootSetupToken != token {
-			return false, nil
-		}
-		cur.PendingBootSetup = false
-		cur.PendingBootSetupToken = ""
-		return true, nil
-	})
 }
