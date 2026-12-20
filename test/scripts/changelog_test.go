@@ -321,6 +321,91 @@ func TestChangelog(t *testing.T) {
 		result := runChangelog(t, dir, append(changelogChangedPath(t, "internal/foo/foo_test.go"), "--pr", "432")...)
 		assertStatus(t, result, 0)
 	})
+
+	t.Run("status form requires a fragment for code", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t)
+		result := runChangelog(t, dir, changelogChangedStatus(t, "M\tinternal/foo/foo.go")...)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result), "no changelog.d")
+	})
+
+	t.Run("status form counts an added fragment", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t, "432.added.md")
+		result := runChangelog(t, dir, changelogChangedStatus(
+			t,
+			"A\tchangelog.d/432.added.md",
+			"M\tinternal/foo/foo.go",
+		)...)
+		assertStatus(t, result, 0)
+	})
+
+	t.Run("status form counts an untracked fragment", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t, "432.added.md")
+		result := runChangelog(t, dir, changelogChangedStatus(t, "??\tchangelog.d/432.added.md")...)
+		assertStatus(t, result, 0)
+	})
+
+	t.Run("status form rejects a modified existing fragment", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t, "1187.fixed.md")
+		result := runChangelog(
+			t,
+			dir,
+			append(changelogChangedStatus(t, "M\tchangelog.d/1187.fixed.md"), "--pr", "1288")...)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result),
+			"changelog.d/1187.fixed.md: modified an existing fragment")
+		assertContains(t, "output", changelogOutput(result), "not the pull-request number")
+	})
+
+	t.Run("status form rejects a type-changed existing fragment", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t, "1187.fixed.md")
+		result := runChangelog(t, dir, changelogChangedStatus(t, "T\tchangelog.d/1187.fixed.md")...)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result),
+			"changelog.d/1187.fixed.md: modified an existing fragment")
+	})
+
+	t.Run("status form rejects a modified held fragment", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t, "held/1187.fixed.md")
+		result := runChangelog(t, dir, changelogChangedStatus(t, "M\tchangelog.d/held/1187.fixed.md")...)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result),
+			"changelog.d/held/1187.fixed.md: modified an existing fragment")
+	})
+
+	t.Run("status form ignores a modified non-fragment file", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t, "README.md")
+		result := runChangelog(t, dir, changelogChangedStatus(t, "M\tchangelog.d/README.md")...)
+		assertStatus(t, result, 0)
+	})
+
+	t.Run("status form checks an added fragment slug", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t, "431.added.md")
+		result := runChangelog(
+			t,
+			dir,
+			append(changelogChangedStatus(t, "A\tchangelog.d/431.added.md"), "--pr", "432")...)
+		assertStatus(t, result, 1)
+		assertContains(t, "output", changelogOutput(result), "not the pull-request number")
+	})
+
+	t.Run("status form skips a deleted fragment", func(t *testing.T) {
+		t.Parallel()
+		dir := newChangelogFixture(t)
+		result := runChangelog(
+			t,
+			dir,
+			append(changelogChangedStatus(t, "D\tchangelog.d/432.added.md"), "--pr", "432")...)
+		assertStatus(t, result, 0)
+	})
 }
 
 // runChangelog runs ci/check-changelog.sh against a fixture root, with any
@@ -377,4 +462,14 @@ func changelogChangedPath(tb testing.TB, paths ...string) []string {
 	file := filepath.Join(tb.TempDir(), "changed.txt")
 	writeDoc(tb, file, strings.Join(paths, "\n")+"\n")
 	return []string{"--changed", file}
+}
+
+// changelogChangedStatus writes the listed `<status>\t<path>` entries, as
+// `scripts/changed-files.sh --status` emits them, to a temp file and returns
+// the `--changed-status <file>` argument pair.
+func changelogChangedStatus(tb testing.TB, entries ...string) []string {
+	tb.Helper()
+	file := filepath.Join(tb.TempDir(), "changed-status.txt")
+	writeDoc(tb, file, strings.Join(entries, "\n")+"\n")
+	return []string{"--changed-status", file}
 }

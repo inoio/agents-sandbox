@@ -50,12 +50,44 @@ func TestChangedFiles(t *testing.T) {
 		assertFileList(t, result, "docs/guide.md", "internal/guide.md")
 	})
 
+	t.Run("status prefixes modified, deleted, and untracked files", func(t *testing.T) {
+		t.Parallel()
+		repo := newChangedFilesRepo(t)
+		repo.Write("internal/foo/foo.go", "package foo // x\n")
+		repo.Remove("docs/guide.md")
+		repo.Write("internal/new.go", "package new\n")
+		result := runChangedFiles(t, repo.Dir(), "local", "", "--status")
+		assertStatus(t, result, 0)
+		assertFileList(t, result,
+			"M\tinternal/foo/foo.go",
+			"D\tdocs/guide.md",
+			"??\tinternal/new.go",
+		)
+	})
+
+	t.Run("status rename lists both endpoints", func(t *testing.T) {
+		t.Parallel()
+		repo := newChangedFilesRepo(t)
+		repo.Rename("docs/guide.md", "internal/guide.md")
+		result := runChangedFiles(t, repo.Dir(), "local", "", "--status")
+		assertStatus(t, result, 0)
+		assertFileList(t, result, "D\tdocs/guide.md", "A\tinternal/guide.md")
+	})
+
 	t.Run("branch uses the merge base", func(t *testing.T) {
 		t.Parallel()
 		repo := newDivergedRepo(t)
 		result := runChangedFiles(t, repo.Dir(), "branch", "main")
 		assertStatus(t, result, 0)
 		assertFileList(t, result, "internal/foo/foo.go", "internal/extra.go")
+	})
+
+	t.Run("branch status uses the merge base", func(t *testing.T) {
+		t.Parallel()
+		repo := newDivergedRepo(t)
+		result := runChangedFiles(t, repo.Dir(), "branch", "main", "--status")
+		assertStatus(t, result, 0)
+		assertFileList(t, result, "M\tinternal/foo/foo.go", "A\tinternal/extra.go")
 	})
 
 	t.Run("branch includes untracked", func(t *testing.T) {
@@ -145,12 +177,13 @@ func newDivergedRepo(tb testing.TB) *Repo {
 }
 
 // runChangedFiles runs scripts/changed-files.sh in repoDir.
-func runChangedFiles(t *testing.T, repoDir, mode, base string) ScriptResult {
+func runChangedFiles(t *testing.T, repoDir, mode, base string, extra ...string) ScriptResult {
 	t.Helper()
 	args := []string{"--repo", repoDir}
 	if base != "" {
 		args = append(args, "--base", base)
 	}
+	args = append(args, extra...)
 	args = append(args, mode)
 	return RunScript(t, repoDir, nil, repositoryScript(t, "changed-files.sh"), args...)
 }
