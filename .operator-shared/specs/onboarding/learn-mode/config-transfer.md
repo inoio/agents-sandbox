@@ -240,11 +240,22 @@ in this contract still applies to what it authorizes.
   of strings) authorizes nothing in its scope and is reported by key, never by value; saving an accepted
   offer into such a file is refused and leaves it unchanged. A key left empty (YAML null) reads as absent.
 - **Shape rules first.** A recognizable credential is refused even under a user-authorized path: a
-  secret-shaped key, a credential header, URL userinfo or a query secret, a `NAME=value` env or `-e`
-  argument, a credential flag, a vendor-prefixed token (`sk-`/`sk_live_`, `ghp_`/`github_pat_`, `xox?-`,
-  `AKIA`/`ASIA`, `glpat-`, `AIza`, `xai-`, `hf_`, `gsk_`, `npm_`, `pypi-`), a JWT, or a PEM private key.
+  secret-shaped key, a credential header, URL userinfo or a query secret, `user:pass@host` without a scheme
+  (the host a dotted domain with a letters-only TLD, an IPv4 address, or `localhost`, each with an optional
+  port, or a single label with a port; a bare single label and an IPv6 host are not matched, so a digest or
+  a package version reads as no host), a `NAME=value` env or `-e` argument, a credential flag, a literal
+  `user:pass` to curl's `-u`/`--user`/`-U`/`--proxy-user` (curl named in the same command string or
+  argument list: a separate `command: curl` field is not read with its `args`), a vendor-prefixed token
+  (`sk-`/`sk_live_`, `ghp_`/`github_pat_`, `xox?-`, `AKIA`/`ASIA`, `glpat-`, `AIza`, `xai-`, `hf_`, `gsk_`,
+  `npm_`, `pypi-`), a JWT, or a PEM private key.
   The user can therefore authorize only a value that already defeated every shape rule; the residual class
-  is opaque, shape-free secrets. This mitigation bounds the regression to strictly less than the pre-#820
+  is opaque, shape-free secrets. The curl rule reads a command as a POSIX shell reads an ordinary script
+  (quotes, escapes, continuations, `$(…)` and backticks, comments, redirections, `sh -c "…"`), following commands nested
+  up to four levels deep. It catches a credential written plainly, not shell written to hide one: a value
+  split by a redirection, computed (`$(echo … | base64 -d)`), or nested
+  deeper is out of scope, since no text rule follows every expansion. A password counts as a reference only when it is one whole expansion or placeholder with no
+  literal operand (`${PASS:-s3cret}` is refused) and nothing glued to it by a quote or escape
+  (`$KEY"x"`, `$KEY""x`, `$KEY\x` are refused). This mitigation bounds the regression to strictly less than the pre-#820
   behavior.
 - **Structural proofs are not global.** A reference/placeholder, a filesystem path, a typed scalar, an empty
   string, a boolean, or null clears nothing on its own; a leaf is accepted only where a reviewed policy or a

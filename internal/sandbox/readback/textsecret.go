@@ -21,10 +21,20 @@ var literalTokenValue = regexp.MustCompile(`^` + tokenChars + `{8,}$`)
 // carries a literal credential on any line: a value shaped like one, or an
 // assignment of a secret-named variable to a literal token (export
 // OPENAI_API_KEY=..., TOKEN=..., password: ...). The structured config walk
-// never sees free text, so this is the guard for a file copied verbatim; it errs
+// never sees free text, so this is the guard for a file copied verbatim. The
+// lines are read as written and, where a backslash continues a shell command,
+// joined as the shell joins them, so neither form hides a credential; curl
+// commands are also read across lines, as a quoted password may span them. It errs
 // toward refusing, since a refused file is only left uncopied.
 func TextLeaksSecret(content []byte) bool {
-	for line := range strings.Lines(string(content)) {
+	text := string(content)
+	joined := joinContinuedLines(text)
+	return linesLeakSecret(text) || linesLeakSecret(joined) || commandTextLeaks(joined, quotedCommandDepth)
+}
+
+// linesLeakSecret applies TextLeaksSecret's rules to each line of text.
+func linesLeakSecret(text string) bool {
+	for line := range strings.Lines(text) {
 		if looksLikeSecretValue(line) {
 			return true
 		}

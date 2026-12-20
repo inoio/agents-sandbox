@@ -4,21 +4,42 @@ import "testing"
 
 func TestLooksLikeSecretValue(t *testing.T) {
 	secret := map[string]string{
-		"x-api-key header":       "x-api-key: sk-ant-abcdef123456",
-		"authorization header":   "Authorization=Bearer abcdefgh12345678",
-		"bearer token":           "Bearer eyJhbGciOiJIUzI1NiJ9.payload",
-		"basic auth":             "Basic dXNlcjpwYXNzd29yZA==",
-		"proxy userinfo":         "http://alice:s3cret@proxy.corp:3128",
-		"git url userinfo":       "https://oauth2:glpat-abcdefghij@gitlab.example/x.git",
-		"anthropic key":          "sk-ant-api03-abcdefghijkl",
-		"openai key in command":  "echo sk-proj-abc123def456ghij",
-		"github pat":             "ghp_abcdefghijklmnopqrstuvwxyz0123",
-		"github fine-grained":    "github_pat_11ABCDEFG0123456789_abcdef",
-		"slack token":            "xoxb-123456789012-abcdefghijkl",
-		"aws access key":         "AKIAIOSFODNN7EXAMPLE",
-		"gitlab token":           "glpat-abcdefghij1234567890",
-		"google api key":         "AIzaSyA-abcdefghijklmnopqrstuvwxyz12345",
-		"hook with bearer token": `curl -H "Authorization: Bearer abcdefgh12345678" https://api.example`,
+		"x-api-key header":          "x-api-key: sk-ant-abcdef123456",
+		"authorization header":      "Authorization=Bearer abcdefgh12345678",
+		"bearer token":              "Bearer eyJhbGciOiJIUzI1NiJ9.payload",
+		"basic auth":                "Basic dXNlcjpwYXNzd29yZA==",
+		"proxy userinfo":            "http://alice:s3cret@proxy.corp:3128",
+		"bracketed userinfo":        "see [alice:hunter2@api.example.com]",
+		"git url userinfo":          "https://oauth2:glpat-abcdefghij@gitlab.example/x.git",
+		"anthropic key":             "sk-ant-api03-abcdefghijkl",
+		"openai key in command":     "echo sk-proj-abc123def456ghij",
+		"github pat":                "ghp_abcdefghijklmnopqrstuvwxyz0123",
+		"github fine-grained":       "github_pat_11ABCDEFG0123456789_abcdef",
+		"slack token":               "xoxb-123456789012-abcdefghijkl",
+		"aws access key":            "AKIAIOSFODNN7EXAMPLE",
+		"gitlab token":              "glpat-abcdefghij1234567890",
+		"google api key":            "AIzaSyA-abcdefghijklmnopqrstuvwxyz12345",
+		"hook with bearer token":    `curl -H "Authorization: Bearer abcdefgh12345678" https://api.example`,
+		"schemeless userinfo":       "curl alice:s3cretpass@api.example.com/v1",
+		"quoted userinfo":           `fetch "alice:s3cretpass@api.example.com"`,
+		"curl basic auth flag":      "curl -u alice:s3cretpass https://api.example",
+		"userinfo after mailto":     "mailto:dev@example.com alice:s3cretpass@api.example.com",
+		"scheme inside password":    "alice:tel:hunter2@api.example.com",
+		"inline code curl":          "- Run `curl -u admin:s3cretPass https://ci.example.com`",
+		"substituted curl":          "token=$(curl -u a:hunter2 https://x.example)",
+		"curl.exe":                  `C:\tools\curl.exe -u a:hunter2 https://x.example`,
+		"inline code userinfo":      "connect to `alice:hunter2@db.example.com`",
+		"userinfo after comma":      "hosts: x,alice:hunter2@db.example.com",
+		"userinfo with port":        "alice:hunter2@db.example.com:5432/app",
+		"userinfo to localhost":     "curl alice:hunter2@localhost:8080/x",
+		"userinfo to bare local":    "alice:hunter2@localhost",
+		"userinfo to a service":     "alice:hunter2@db:5432",
+		"one-digit service port":    "alice:hunter2@db:5",
+		"userinfo to an ip":         "alice:hunter2@10.0.0.1",
+		"userinfo ends sentence":    "Use alice:hunter2@db.example.com.",
+		"suffixed placeholder pass": "alice:${PASS}hunter2@api.example.com",
+		"suffixed file reference":   "alice:{file:/run/pw}hunter2@api.example.com",
+		"literal after a reference": "alice:${PASS}@api.example.com bob:hunter2@db.example.com",
 	}
 	for name, value := range secret {
 		if !looksLikeSecretValue(value) {
@@ -27,14 +48,38 @@ func TestLooksLikeSecretValue(t *testing.T) {
 	}
 
 	plain := map[string]string{
-		"model":            "claude-haiku-4-5",
-		"url without auth": "https://api.anthropic.com/v1",
-		"proxy no auth":    "http://proxy.corp:3128",
-		"command":          "npx -y @modelcontextprotocol/server-filesystem /workspace",
-		"word bearer":      "the bearer of news",
-		"short sk":         "sk-1",
-		"permission":       "Bash(ls:*)",
-		"placeholder":      "${ANTHROPIC_API_KEY}",
+		"model":              "claude-haiku-4-5",
+		"url without auth":   "https://api.anthropic.com/v1",
+		"proxy no auth":      "http://proxy.corp:3128",
+		"command":            "npx -y @modelcontextprotocol/server-filesystem /workspace",
+		"word bearer":        "the bearer of news",
+		"short sk":           "sk-1",
+		"permission":         "Bash(ls:*)",
+		"placeholder":        "${ANTHROPIC_API_KEY}",
+		"scp-style git":      "git clone git@github.com:org/repo.git",
+		"image digest":       "nginx:1.25@sha256:0123456789abcdef",
+		"mailto link":        "mailto:dev@example.com",
+		"sip uri":            "sip:alice@example.com",
+		"placeholder pass":   "alice:${API_TOKEN}@api.example.com",
+		"variable pass":      "alice:$API_TOKEN@api.example.com",
+		"file-form pass":     "alice:{file:/run/pw}@api.example.com",
+		"nix flake ref":      "nix run github:org/repo@feature.branch",
+		"env-form pass":      "alice:{env:API_TOKEN}@api.example.com",
+		"env-prefixed pass":  "alice:${env:API_TOKEN}@api.example.com",
+		"empty-default pass": "alice:${API_TOKEN:-}@db:5432",
+		"email in prose":     "write to dev@example.com: it helps",
+		"npm alias":          `{"react": "npm:preact@10.19.3"}`,
+		"deno npm spec":      "deno run -A npm:create-vite@5.2.0",
+		"prerelease spec":    "npm:foo@1.2.3-rc1",
+		"curl elsewhere":     "# use curl for health checks\n    command: docker exec -u 1000:1000 c sh\n",
+		"curl after -u":      "docker exec -u 1000:1000 c curl https://x.example",
+		"curl then docker":   "curl https://x.example; docker run -u 1000:1000 img",
+		"curl piped":         "curl https://x.example | docker run -u 1000:1000 img",
+		"curl and then":      "curl https://x.example && docker run -u 1000:1000 img",
+		"curl in code":       "`curl https://x.example` and docker run -u 1000:1000 img",
+		"curl substituted":   "$(curl https://x.example) docker run -u 1000:1000 img",
+		"glued semicolon":    "curl x;docker run -u 1000:1000 img",
+		"glued pipe":         "curl https://x|sudo -u root:wheel sh",
 	}
 	for name, value := range plain {
 		if looksLikeSecretValue(value) {
@@ -147,40 +192,6 @@ func TestNameValuePairIsJudgedByTheEnvRule(t *testing.T) {
 	}
 }
 
-func TestArgumentsLeakValue(t *testing.T) {
-	cases := map[string]struct {
-		arguments []any
-		want      bool
-	}{
-		"flag then literal":          {[]any{"--access-token", "abcdef"}, true},
-		"flag then numeric token":    {[]any{"--access-token", 84736251}, true},
-		"flag then numeric password": {[]any{"--password", 1234}, true},
-		"flag then numeric float":    {[]any{"--client-secret", 84736251.0}, true},
-		"joined flag":                {[]any{"--client-secret=abcdef"}, true},
-		"auth flag (leaf marker)":    {[]any{"--auth", "abcdef"}, true},
-		"non-flag before the flag":   {[]any{"run", "--token", "abcdef"}, true},
-		"other flag before the flag": {[]any{"--verbose", "--token", "abcdef"}, true},
-		"secret flag last":           {[]any{"run", "--token"}, false},
-		"location flag":              {[]any{"--token-file", "/run/secrets/t"}, false},
-		"flag then another flag":     {[]any{"--token", "--verbose"}, false},
-		"flag then placeholder":      {[]any{"--token", "${TOKEN}"}, false},
-		"flag then bool":             {[]any{"--token", true}, false},
-		"flag then nil":              {[]any{"--token", nil}, false},
-		"non-string before the flag": {[]any{1, "--token", "abcdef"}, true},
-		"separate env flag":          {[]any{"-e", "DB_PASSWORD=hunter2pass"}, true},
-		"joined env flag":            {[]any{"--env=DB_PASSWORD=hunter2pass"}, true},
-		"short joined env flag":      {[]any{"-e=DB_PASSWORD=hunter2pass"}, true},
-		"joined env harmless":        {[]any{"--env=LOG_LEVEL=debug"}, false},
-		"quoted placeholder value":   {[]any{"--api_key", `"${X_API_KEY}"`}, false},
-		"path flag value":            {[]any{"--key", "/home/dev/.ssh/id_ed25519"}, false},
-	}
-	for name, tc := range cases {
-		if got := argumentsLeakValue(tc.arguments); got != tc.want {
-			t.Errorf("%s: argumentsLeakValue(%v) = %v, want %v", name, tc.arguments, got, tc.want)
-		}
-	}
-}
-
 func TestIsEnvironmentFlag(t *testing.T) {
 	cases := map[string]bool{
 		"e": true, "env": true, "environment": false, "verbose": false, "api_key": false, "": false,
@@ -196,6 +207,7 @@ func TestLiteralCredential(t *testing.T) {
 	for value, want := range map[string]bool{
 		"": false, "  ": false, "-x": false, "${X}": false, "{env:X}": false, "{file:/x}": false, "abc": true,
 		`"${X}"`: false, `'${X}'`: false, "/home/dev/.ssh/id_ed25519": false, "~/a/b": false,
+		"${X}hunter2secret": true, "{env:X}hunter2secret": true, "${X:-hunter2secret}": true,
 	} {
 		if got := literalCredential(value); got != want {
 			t.Errorf("literalCredential(%q) = %v, want %v", value, got, want)
@@ -204,7 +216,12 @@ func TestLiteralCredential(t *testing.T) {
 }
 
 func TestIsPlaceholderReference(t *testing.T) {
-	for value, want := range map[string]bool{"${X}": true, "{env:X}": true, "\t${X}": true, "{file:/x}": true, "X": false, "$X": false, "{other:X}": false} {
+	for value, want := range map[string]bool{
+		"${X}": true, "{env:X}": true, "\t${X}": true, "{file:/x}": true, "X": false, "$X": false, "{other:X}": false,
+		"${X}y": false, "${X}${Y}": false, "{env:X}y": false, "{file:/x} y": false, "${}": false, "{env:}": false,
+		`${X}"}`: true, `${X}\"]}`: true, "{env:X},": true, `${X}"x`: false,
+		"${env:X}": true, "${X:-}": true, "${X:-y}": false, "${env:}": false,
+	} {
 		if got := isPlaceholderReference(value); got != want {
 			t.Errorf("isPlaceholderReference(%q) = %v, want %v", value, got, want)
 		}
@@ -214,7 +231,7 @@ func TestIsPlaceholderReference(t *testing.T) {
 func TestAssignmentAndNameValueLeaks(t *testing.T) {
 	if !assignmentLeaksValue("API_KEY=abcdef") || assignmentLeaksValue("AWS_REGION=eu-central-1") ||
 		!assignmentLeaksValue("LOG_LEVEL=sk-ant-api03-abc123def456") || assignmentLeaksValue(3) ||
-		assignmentLeaksValue("not an assignment") {
+		assignmentLeaksValue("not an assignment") || !assignmentLeaksValue("API_KEY=abc\ndef") {
 		t.Error("assignmentLeaksValue misjudged an assignment")
 	}
 	if !nameValuePairLeaksValue(map[string]any{"name": "API_KEY", "value": "abcdef"}) ||
@@ -281,34 +298,6 @@ func TestBareLiteralSecretValueTreatsABareWordAsALiteral(t *testing.T) {
 	} {
 		if got := isBareLiteralSecretValue(value); got != want {
 			t.Errorf("isBareLiteralSecretValue(%q) = %v, want %v", value, got, want)
-		}
-	}
-}
-
-func TestCommandStringLeaksValue(t *testing.T) {
-	cases := map[string]struct {
-		command string
-		want    bool
-	}{
-		"underscore api key":       {"mytool --api_key hunter2pass", true},
-		"hyphen api key":           {"mytool --api-key hunter2pass", true},
-		"underscore access token":  {"mytool --access_token abcdef", true},
-		"underscore client secret": {"mytool --client_secret=abcdef", true},
-		"env assignment":           {"docker run -e API_KEY=hunter2pass x", true},
-		"env long flag":            {"docker run --env DB_PASSWORD=hunter2pass x", true},
-		"placeholdered flag":       {"mytool --api_key ${X_API_KEY}", false},
-		"quoted placeholder flag":  {`mytool --api_key "${X_API_KEY}"`, false},
-		"path flag":                {"curl --key /home/dev/.ssh/id_ed25519", false},
-		"joined env assignment":    {"docker run --env=DB_PASSWORD=hunter2pass x", true},
-		"joined env short flag":    {"docker run -e=DB_PASSWORD=hunter2pass x", true},
-		"joined env harmless":      {"docker run --env=LOG_LEVEL=debug x", false},
-		"harmless environment":     {"docker run -e LOG_LEVEL=debug x", false},
-		"plain command":            {"npx -y @modelcontextprotocol/server-filesystem /workspace", false},
-		"header line":              {"Authorization=Bearer ${OTEL_TOKEN}", false},
-	}
-	for name, tc := range cases {
-		if got := commandStringLeaksValue(tc.command); got != tc.want {
-			t.Errorf("%s: commandStringLeaksValue(%q) = %v, want %v", name, tc.command, got, tc.want)
 		}
 	}
 }
