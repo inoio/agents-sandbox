@@ -444,7 +444,7 @@ func TestGroupBoundedTaskTimeoutDoesNotCancelOutlivingTask(t *testing.T) {
 
 	select {
 	case <-boundedCancelled:
-	default:
+	case <-time.After(time.Second):
 		t.Fatal("bounded task context was not cancelled after the bounded drain timeout")
 	}
 	select {
@@ -463,6 +463,52 @@ func TestGroupBoundedTaskTimeoutDoesNotCancelOutlivingTask(t *testing.T) {
 	case <-outlivingCancelled:
 	case <-time.After(time.Second):
 		t.Fatal("cancelling the drain context did not cancel the outliving task")
+	}
+}
+
+func TestGroupDrainCancelsOutlivingTaskWhileBoundedTasksDrain(t *testing.T) {
+	originalTimeout, originalGrace := drainTimeout, cancelGrace
+	drainTimeout, cancelGrace = 2*time.Second, 20*time.Millisecond
+	t.Cleanup(func() { drainTimeout, cancelGrace = originalTimeout, originalGrace })
+
+	ui := &recordingReporter{}
+	group := New(ui)
+	releaseBounded := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseBounded) }) }
+	defer release()
+	group.Register("bounded", func(context.Context, termio.Reporter) error {
+		<-releaseBounded
+		return nil
+	})
+	outlivingCancelled := make(chan struct{})
+	group.RegisterOutliving("image rebuild", func(ctx context.Context, _ termio.Reporter) error {
+		<-ctx.Done()
+		close(outlivingCancelled)
+		return ctx.Err()
+	})
+	group.Start(context.Background())
+
+	drainCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	drained := make(chan struct{})
+	go func() {
+		group.Drain(drainCtx)
+		close(drained)
+	}()
+	ui.waitFor(t, "background maintenance still running: image rebuild")
+	cancel()
+
+	select {
+	case <-outlivingCancelled:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("outliving task was not cancelled while the bounded drain was still waiting")
+	}
+	release()
+	select {
+	case <-drained:
+	case <-time.After(time.Second):
+		t.Fatal("Drain did not return after the bounded task finished")
 	}
 }
 
@@ -557,12 +603,13 @@ func TestDrainOutlivingReturnValues(t *testing.T) {
 	t.Run("natural finish before cancellation is not cancelled", func(t *testing.T) {
 		ui := &recordingReporter{}
 		eventualTask := &task{name: "eventually", done: make(chan struct{}), cancel: func() {}, outliving: true}
+		cancelled := make(chan bool, 1)
 		go func() {
-			//testenv:allow the channel close cannot be synchronized through Drain's select
-			time.Sleep(20 * time.Millisecond)
-			close(eventualTask.done)
+			cancelled <- drainOutliving(context.Background(), ui, []*task{eventualTask})
 		}()
-		if drainOutliving(context.Background(), ui, []*task{eventualTask}) {
+		ui.waitFor(t, "background maintenance still running: eventually")
+		close(eventualTask.done)
+		if <-cancelled {
 			t.Error("drainOutliving(natural finish) = true, want false")
 		}
 		if len(ui.snapshot()) != 1 {

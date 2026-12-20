@@ -238,11 +238,12 @@ func upgradeBackgroundAvailable(
 }
 
 // reconcileStaleBackgroundUpgradeMarker releases the offered claim left by a
-// background upgrade that stopped while still building (a crashed or killed
-// process) and clears its marker best-effort, so the next run can offer the
-// release again. Built and loaded markers represent a successful background
-// image waiting for adoption and are left for adoption to clear; skipVM leaves
-// both the marker and its claim untouched.
+// background upgrade that stopped while still building and clears that marker
+// best-effort, so the next run can offer the release again. It proves no job is
+// active through the key's background-job lock and leaves a live job's marker
+// and claim untouched. Built and loaded markers represent a successful
+// background image waiting for adoption and are left for adoption to clear;
+// skipVM leaves both the marker and its claim untouched.
 func reconcileStaleBackgroundUpgradeMarker(k state.Key, skipVM bool, ui termio.Logger) {
 	if skipVM {
 		return
@@ -260,8 +261,32 @@ func reconcileStaleBackgroundUpgradeMarker(k state.Key, skipVM bool, ui termio.L
 		pending.AgentVersion == "" {
 		return
 	}
-	releaseOfferedVersion(k, pending.AgentVersion, ui)
-	if err := state.ClearPendingImageOwned(k, pending.Owner); err != nil {
+	releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(k)
+	if err != nil {
+		ui.Warnf("could not check background image job liveness: %v (continuing)", err)
+		return
+	}
+	if !acquired {
+		return
+	}
+	defer releaseJob()
+	// Re-read under the job lock: the job may have finished between the first
+	// read and acquiring the lock, leaving a built or loaded marker for
+	// adoption rather than a stale building reservation.
+	pending, err = state.ReadPendingImage(k)
+	if err != nil {
+		if errors.Is(err, state.ErrPendingImageNotFound) {
+			return
+		}
+		ui.Warnf("could not read pending image marker: %v (continuing)", err)
+		return
+	}
+	if pending.Status != state.PendingImageStatusBuilding ||
+		pending.Trigger != backgroundTriggerUpgrade ||
+		pending.AgentVersion == "" {
+		return
+	}
+	if err := state.ClearPendingImageReleasingOffered(k); err != nil {
 		ui.Warnf("could not clear stale pending image marker: %v (continuing)", err)
 	}
 }

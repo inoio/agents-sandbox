@@ -113,9 +113,10 @@ and `cmd` drains it after `session.Run`/`session.Shell`. `prepare` registers a d
 terminal while the attach owns it. `Drain` waits up to 5 s for natural completion of bounded tasks, then cancels them
 and waits another 2 s; a task that outlives that bound is reported as `did not finish` — the drain stops waiting but
 cannot terminate it, so a task must honor cancellation to actually stop — and its drain-induced cancellation is not
-reported as a failure. An outliving task that is still running after the bounded drain prints one notice naming it and
-that Ctrl-C cancels it, then waits for completion; SIGINT/SIGTERM cancels it and reports a non-fatal `cancelled; kept
-current image` warning. If it already finished during the attach, no notice or wait happens. Replay is in registration
+reported as a failure. Outliving task draining runs concurrently with bounded draining: an outliving task that is
+still running prints one notice naming it and that Ctrl-C cancels it, then waits for completion, and SIGINT/SIGTERM
+cancels it immediately (even while bounded tasks are still draining) and reports a non-fatal `cancelled; kept current
+image` warning. Post-session work stays in the launcher process; there is no detached child process or job file. If it already finished during the attach, no notice or wait happens. Replay is in registration
 order after the session, through the real UI, so `--quiet` and the log level still apply; a task error or panic is a
 warned `maintenance:` line and never changes the session's exit status. Background image work never touches the
 running VM and never writes `HomeState`, except that a failed or cancelled background agent upgrade releases its own
@@ -134,8 +135,9 @@ while keeping the current version for this run (the background choice is offered
 running project VM allow it). A user-provided agent is the one exception: the tool does not own it, so
 `resolveBuildVersion` returns its recorded version before the pin, skipping label recovery and the upgrade prompt
 (empty when nothing is recorded, leaving resolution to the build). A stale `building` pending marker from an
-interrupted background upgrade releases its offered claim and is cleared here (not under `--dry-run-vm`); built or
-loaded markers are left for adoption. The `--dry-run` preview (`previewAgentVersion`) follows the same precedence.
+interrupted background upgrade releases its offered claim and is cleared here (not under `--dry-run-vm`) only after
+the key's background-job lock proves the job inactive; a live job's marker and claim are preserved. Built or loaded
+markers are left for adoption. The `--dry-run` preview (`previewAgentVersion`) follows the same precedence.
 Folds legacy updater state. Its `HomeState` writes copy the authority into the cache (a stale or empty `agent_version`
 is rewritten from the label), mark an offered upgrade when state already exists, and release an interrupted background
 upgrade's claim.
@@ -191,12 +193,16 @@ already materialized by `plan-image`, and `background`/`keep` keep the current i
 volume deferred by `ensure-home`, creating and prefilling it from the final run image before `plan-reconfig`/`ensure-vm`
 so the new volume's `/home/dev` files always match the image the VM mounts. Returns the final `ImageInfo` carrying the
 Docker tag, the content-addressed msb ref, the digest and the baked agent version. `ensure-home` records the offered
-mark and agent version for an existing or recovered home; for a deferred fresh home, `ensure-image` records them after committing it.
-A previously non-deferred fresh-state build still aligns its digest when there is no running VM to recreate. The build
-stamps the resolved release as the image's `agent-version` label,
-the version authority. It does not load the image into msb: the stage that first needs it there loads it under that ref
-(`image.EnsureLoaded`), skipping the load when the cached content already matches. Guarantees a Docker image whose
-content every later stage refers to by the same ref. See `specs/runner-image/image-build.md`,
+mark and the initial current-image agent version for an existing or recovered home; for a deferred fresh home,
+`ensure-image` records them after committing it. After a `now` build changes the image version,
+`materializeImageDecision` records the final image's agent version again (for an existing or recovered home; the fresh
+home write is `commitPendingFreshHome`). A previously non-deferred fresh-state build still aligns its digest when there
+is no running VM to recreate. The build stamps the resolved release as the image's `agent-version` label,
+the version authority. The stage itself does not load the image into msb: the stage that first needs it there loads it
+under that ref (`image.EnsureLoaded`), skipping the load when the cached content already matches — except that
+committing a deferred fresh home volume (`commitPendingFreshHome`) creates and prefills it from the final image, whose
+prefill imports the image and calls `image.EnsureLoaded` before its throwaway task sandbox. Guarantees a Docker image
+whose content every later stage refers to by the same ref. See `specs/runner-image/image-build.md`,
 `specs/runner-image/image-composition.md`.
 
 **`plan-reconfig`.** Uses the assessment's already-read live VM (`liveProjectVM`), config files, and effective options
@@ -269,8 +275,9 @@ Each value has one writer of record. A reader never re-derives it from a second 
   not a second authority. (`specs/identity/checkout-identity.md`)
 - **Agent version.** Authority: the runner image's `agent-version` label. `HomeState.agent_version` is a cache that
   follows it. Writer of record: the image-ensuring path — `ensure-image` surfaces `ImageInfo.AgentVersion`; `ensure-home`
-  persists it for an existing or recovered home, and `ensure-image`'s `commitPendingFreshHome` persists it for a
-  deferred fresh home; `build` writes it through `image.Build`. `resolve-version`'s reconciliation copies the label into
+  persists the initial current-image version for an existing or recovered home, and after a `now` build changes it
+  `materializeImageDecision` persists the final version (for a deferred fresh home, `ensure-image`'s
+  `commitPendingFreshHome` persists it); `build` writes it through `image.Build`. `resolve-version`'s reconciliation copies the label into
   the cache and is never the only writer. Boot provenance in `setup-sandbox` is a separate source, not label recovery:
   on a fresh boot `recordImageProvenance` records the agent and docker sources and, for a tool-provided agent, detects
   the running agent's version via its `VersionCmd()` and writes that detected value to the cache. Every registered
@@ -322,8 +329,12 @@ the principle as follows:
 A key's live pending-image marker (a `state.PendingImage` sidecar younger than the prune age) retains every runner
 image of its key while building, retains the pending content reference when built/loaded, skips the Docker-image pass
 while a build is still `building`, and defers the native image-data prune; an expired marker is cleared by a mutating
-prune and no longer retains anything. Adoption clears it only after a VM is created/recreated on the target digest/ref;
-a marker superseded by a newer desired source clears best-effort.
+prune and no longer retains anything. Marker mutations take the shared pending-image coordination lock, and the image
+phase takes it exclusively across refreshing the marker snapshot and the destructive sweeps, so a reservation or
+loaded ref published after an earlier snapshot cannot be reclaimed. Expiring a `building` upgrade marker releases its
+offered claim before clearing it unless the key's background-job lock is held by a live job. Adoption clears it only
+after a VM is created/recreated on the target digest/ref (or its source signature when a post-build inspection failure
+left digest/ref empty); a marker superseded by a newer desired source clears best-effort.
 
 `keepImage` decides in this order, first match wins: a kept VM's config holds the ref (keep) → its key's kept VM exposes
 no ref, so the one it boots from is unknown (keep) → its key is in `RetainKeys` (keep) → a live pending-image marker

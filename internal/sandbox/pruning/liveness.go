@@ -234,7 +234,10 @@ func (pruneState PruneState) keepsPendingImage(ref string, key state.Key) bool {
 
 // clearExpiredPendingImages removes markers older than the prune age from the
 // state root. Only a mutating prune calls it; expired markers are ignored for
-// retention even on a dry run.
+// retention even on a dry run. A marker whose per-key background job still
+// holds its job-liveness lock is left intact. An expired building upgrade
+// marker releases its offered claim before the marker is cleared, so cache
+// expiry cannot strand an upgrade the user accepted but that never published.
 func (pruneState PruneState) clearExpiredPendingImages() []error {
 	var errs []error
 	for _, key := range sortedPendingImageKeys(pruneState.PendingImages) {
@@ -242,9 +245,18 @@ func (pruneState PruneState) clearExpiredPendingImages() []error {
 		if pendingImageLive(pending, pruneState.Age) {
 			continue
 		}
-		if err := state.ClearPendingImageOwned(key, pending.Owner); err != nil {
+		releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(key)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !acquired {
+			continue
+		}
+		if err := state.ClearPendingImageReleasingOffered(key); err != nil {
 			errs = append(errs, err)
 		}
+		releaseJob()
 	}
 	return errs
 }

@@ -2,8 +2,6 @@ package image
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -33,10 +31,12 @@ type BackgroundOutcome struct {
 // MaterializeBackground builds job.Plan's runner image and loads it into the
 // microsandbox cache, recording the key's pending-image marker as it advances:
 // building before the build starts, built with the built image identity, and
-// loaded with the cached reference. A failed or cancelled build clears the
-// marker because the stable Docker tag still holds the previous image; a
-// failed or cancelled load keeps the built marker because the Docker image is
-// valid and the next start can load it lazily. On a load failure the target
+// loaded with the cached reference. A failed or cancelled build before Docker
+// build success clears the marker because the stable Docker tag still holds the
+// previous image; a post-build inspection failure, failed load, or cancelled
+// load keeps the completed build in the built marker because the Docker image
+// and moved tag are valid and a later start can adopt or load it. On a load
+// failure the target
 // content ref is removed best-effort only when it did not exist before the
 // load, so an existing candidate or VM ref is never removed. It performs no VM
 // operations and no HomeState writes.
@@ -48,12 +48,16 @@ func MaterializeBackground(
 	ui termio.Reporter,
 ) (BackgroundOutcome, error) {
 	progress := termio.BackgroundProgress(ui)
-	owner, err := newPendingImageOwner()
+	releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(job.Key)
 	if err != nil {
-		return BackgroundOutcome{}, fmt.Errorf("reserve pending image marker: %w", err)
+		return BackgroundOutcome{}, fmt.Errorf("acquire background job lock: %w", err)
 	}
+	if !acquired {
+		return BackgroundOutcome{}, fmt.Errorf("background image rebuild for %s/%s: %w",
+			job.Key.Slug, job.Key.Agent, state.ErrPendingImageJobRunning)
+	}
+	defer releaseJob()
 	marker := state.PendingImage{
-		Owner:           owner,
 		Status:          state.PendingImageStatusBuilding,
 		SourceSignature: job.Plan.DockerfileID,
 		Trigger:         job.Trigger,
@@ -64,13 +68,18 @@ func MaterializeBackground(
 		return BackgroundOutcome{}, fmt.Errorf("write pending image marker: %w", err)
 	}
 
-	info, buildErr := BuildImage(ctx, dclient, job.Plan, progress)
+	plan := job.Plan
+	plan.deferred = true
+	info, buildErr := BuildImage(ctx, dclient, plan, progress)
 	if buildErr != nil {
-		return clearPendingImageAfterBuildFailure(job.Key, owner, job.Plan.Tag, buildErr)
+		if errors.Is(buildErr, errBuiltImageInspectionFailed) {
+			return preserveCompletedBuildAfterInspectionFailure(job.Key, job.Plan.Tag, buildErr)
+		}
+		return clearPendingImageAfterBuildFailure(job.Key, job.Plan.Tag, buildErr)
 	}
 
 	if err := updatePendingImageProgress(
-		job.Key, owner, state.PendingImageStatusBuilt, info.Digest, info.Ref,
+		job.Key, state.PendingImageStatusBuilt, info.Digest, info.Ref,
 	); err != nil {
 		return BackgroundOutcome{Built: true, Loaded: false, Info: info},
 			fmt.Errorf("mark built pending image %s: %w", job.Plan.Tag, err)
@@ -83,26 +92,12 @@ func MaterializeBackground(
 	}
 
 	if err := updatePendingImageProgress(
-		job.Key, owner, state.PendingImageStatusLoaded, loaded.Digest, loaded.Ref,
+		job.Key, state.PendingImageStatusLoaded, loaded.Digest, loaded.Ref,
 	); err != nil {
 		return BackgroundOutcome{Built: true, Loaded: true, Info: loaded},
 			fmt.Errorf("mark loaded pending image %s: %w", loaded.Ref, err)
 	}
 	return BackgroundOutcome{Built: true, Loaded: true, Info: loaded}, nil
-}
-
-// readPendingImageOwner fills the reservation owner token; tests replace it to
-// exercise the entropy-failure path.
-var readPendingImageOwner = rand.Read
-
-// newPendingImageOwner mints a unique reservation owner for one background
-// materialization so its marker updates and clears cannot affect a successor.
-func newPendingImageOwner() (string, error) {
-	var token [16]byte
-	if _, err := readPendingImageOwner(token[:]); err != nil {
-		return "", fmt.Errorf("generate owner: %w", err)
-	}
-	return hex.EncodeToString(token[:]), nil
 }
 
 // loadBackgroundImage checks whether info's target ref existed before loading
@@ -120,7 +115,7 @@ func loadBackgroundImage(
 	info ImageInfo,
 	ui termio.Progress,
 ) (ImageInfo, error) {
-	release, lockErr := acquireImageLoadLock(info)
+	release, lockErr := acquireImageLoadLock(ctx, info)
 	if lockErr != nil {
 		return ImageInfo{}, fmt.Errorf("acquire image build lock: %w", lockErr)
 	}
@@ -152,26 +147,43 @@ func backgroundLoadRef(info ImageInfo) string {
 }
 
 // clearPendingImageAfterBuildFailure clears the pending marker once a build
-// fails, but only while owner still holds it, joining any marker-clear failure
-// onto the build error.
+// fails, joining any marker-clear failure onto the build error.
 func clearPendingImageAfterBuildFailure(
 	key state.Key,
-	owner string,
 	tag string,
 	buildErr error,
 ) (BackgroundOutcome, error) {
 	err := fmt.Errorf("build background image %s: %w", tag, buildErr)
-	if clearErr := state.ClearPendingImageOwned(key, owner); clearErr != nil {
+	if clearErr := state.ClearPendingImage(key); clearErr != nil {
 		err = errors.Join(err, fmt.Errorf("clear pending image marker: %w", clearErr))
 	}
 	return BackgroundOutcome{}, err
 }
 
+// preserveCompletedBuildAfterInspectionFailure advances the marker to built
+// after the Docker build succeeded and moved the stable tag but inspecting the
+// result failed. The completed build is valid and stays adoptable even though
+// its digest/ref could not be recorded yet.
+func preserveCompletedBuildAfterInspectionFailure(
+	key state.Key,
+	tag string,
+	inspectErr error,
+) (BackgroundOutcome, error) {
+	err := fmt.Errorf("inspect background image %s: %w", tag, inspectErr)
+	if markErr := updatePendingImageProgress(
+		key, state.PendingImageStatusBuilt, "", "",
+	); markErr != nil {
+		err = errors.Join(err, fmt.Errorf("mark built pending image %s: %w", tag, markErr))
+	}
+	//exhaustruct:ignore // the completed build produced no inspected image info
+	return BackgroundOutcome{Built: true, Loaded: false}, err
+}
+
 // updatePendingImageProgress advances the key's pending marker to status with
-// the materialized image's digest and reference while it still belongs to
-// owner and preserving its reservation fields.
-func updatePendingImageProgress(key state.Key, owner, status, digest, ref string) error {
-	return state.UpdatePendingImageOwned(key, owner, func(pending *state.PendingImage) error {
+// the materialized image's digest and reference while preserving its
+// reservation fields.
+func updatePendingImageProgress(key state.Key, status, digest, ref string) error {
+	return state.UpdatePendingImage(key, func(pending *state.PendingImage) error {
 		pending.Status = status
 		pending.Digest = digest
 		pending.Ref = ref

@@ -1033,8 +1033,8 @@ func TestReleaseAbortedBackgroundUpgradeBranches(t *testing.T) {
 	t.Run("unrelated marker stays", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		pending := state.PendingImage{
-			Status: state.PendingImageStatusBuilding, Trigger: backgroundTriggerStale,
-			AgentVersion: "2.0.0", CreatedAt: time.Now(),
+			Status:  state.PendingImageStatusBuilding,
+			Trigger: backgroundTriggerStale, AgentVersion: "2.0.0", CreatedAt: time.Now(),
 		}
 		if err := state.WritePendingImage(key, pending); err != nil {
 			t.Fatal(err)
@@ -1046,47 +1046,31 @@ func TestReleaseAbortedBackgroundUpgradeBranches(t *testing.T) {
 		}
 	})
 
-	t.Run("matching marker clears", func(t *testing.T) {
+	t.Run("matching marker is preserved while its own claim releases", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
-		if err := state.WritePendingImage(key, state.PendingImage{
-			Status: state.PendingImageStatusBuilding, Trigger: backgroundTriggerUpgrade,
-			AgentVersion: "2.0.0", CreatedAt: time.Now(),
+		pending := state.PendingImage{
+			Status:  state.PendingImageStatusBuilding,
+			Trigger: backgroundTriggerUpgrade, AgentVersion: "2.0.0", CreatedAt: time.Now(),
+		}
+		if err := state.WritePendingImage(key, pending); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
+			hs.OfferedVersions = []string{"2.0.0"}
+			return true, nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 		releaseAbortedBackgroundUpgrade(key, "2.0.0", &termiotest.Mock{})
-		if _, err := state.ReadPendingImage(key); !errors.Is(err, state.ErrPendingImageNotFound) {
-			t.Errorf("ReadPendingImage = %v, want cleared", err)
+		if _, err := state.ReadPendingImage(key); err != nil {
+			t.Errorf("ReadPendingImage = %v, want marker preserved", err)
 		}
-	})
-
-	t.Run("corrupt marker warns", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		if err := os.MkdirAll(state.PendingImagePath(key), 0o700); err != nil {
+		hs, err := state.ReadState(key)
+		if err != nil {
 			t.Fatal(err)
 		}
-		ui := termiotest.NewTestMock(t)
-		releaseAbortedBackgroundUpgrade(key, "2.0.0", &ui)
-		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not read pending image marker") {
-			t.Errorf("WarnCalls = %v, want read warning", ui.WarnCalls)
-		}
-	})
-
-	t.Run("clear failure warns", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		if err := state.WritePendingImage(key, state.PendingImage{
-			Status: state.PendingImageStatusBuilding, Trigger: backgroundTriggerUpgrade,
-			AgentVersion: "2.0.0", CreatedAt: time.Now(),
-		}); err != nil {
-			t.Fatal(err)
-		}
-		removeErr := errors.New("clear boom")
-		restore := state.OverridePendingImageRemoveForTest(func(string) error { return removeErr })
-		defer restore()
-		ui := termiotest.NewTestMock(t)
-		releaseAbortedBackgroundUpgrade(key, "2.0.0", &ui)
-		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not clear pending image marker") {
-			t.Errorf("WarnCalls = %v, want clear warning", ui.WarnCalls)
+		if hs.Offered("2.0.0") {
+			t.Errorf("OfferedVersions = %v, want own claim released", hs.OfferedVersions)
 		}
 	})
 }
@@ -1108,5 +1092,17 @@ func TestImageDispositionString(t *testing.T) {
 		if got := disposition.String(); got != want {
 			t.Errorf("imageDisposition(%d).String() = %q, want %q", disposition, got, want)
 		}
+	}
+}
+
+func TestPendingImageMatchesRunSourceFallback(t *testing.T) {
+	pending := state.PendingImage{SourceSignature: "source-id"}
+	want := image.ImageInfo{DockerfileID: "source-id"}
+	if !pendingImageMatchesRun(pending, want) {
+		t.Error("pendingImageMatchesRun without digest/ref = false, want source signature match")
+	}
+	other := image.ImageInfo{DockerfileID: "other-id"}
+	if pendingImageMatchesRun(pending, other) {
+		t.Error("pendingImageMatchesRun matched a different source signature")
 	}
 }

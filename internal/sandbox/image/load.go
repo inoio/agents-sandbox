@@ -50,7 +50,7 @@ func EnsureLoaded(
 	info ImageInfo,
 	ui termio.Progress,
 ) (ImageInfo, error) {
-	release, err := acquireImageLoadLock(info)
+	release, err := acquireImageLoadLock(ctx, info)
 	if err != nil {
 		return ImageInfo{}, fmt.Errorf("acquire image build lock: %w", err)
 	}
@@ -60,11 +60,11 @@ func EnsureLoaded(
 
 // acquireImageLoadLock takes the per-key image build lock when info carries a
 // complete structured identity; an ImageInfo without one has no key to lock.
-func acquireImageLoadLock(info ImageInfo) (func(), error) {
+func acquireImageLoadLock(ctx context.Context, info ImageInfo) (func(), error) {
 	if info.Identity.Slug == "" || info.Identity.Agent == "" {
 		return func() {}, nil
 	}
-	return state.AcquireImageBuildLock(state.Key{
+	return state.AcquireImageBuildLock(ctx, state.Key{
 		Slug:  info.Identity.Slug,
 		Agent: info.Identity.Agent,
 	})

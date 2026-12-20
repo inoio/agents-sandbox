@@ -181,3 +181,53 @@ func assertSharedGitDirMountWired(t *testing.T, identity git.Identity, volumes m
 			identity.RecordedSharedGitDir, got, identity.SharedGitDir)
 	}
 }
+
+func TestResolveIdentityAndMountsAddsSharedGitDirMount(t *testing.T) {
+	repo := testutil.InitRepo(t)
+	outside := filepath.Join(t.TempDir(), "wt")
+	testutil.RunGit(
+		t,
+		repo,
+		"worktree",
+		"add",
+		outside,
+	) //testenv:allow fixture creates a real worktree for identity resolution
+
+	// Move the recorded shared git dir path outside the managed /tmp guest
+	// mount so the resolver accepts it as a mount target.
+	//nolint:usetesting // t.TempDir lies under the managed /tmp guest mount on Linux
+	linkDir, err := os.MkdirTemp("/var/tmp", "agents-sandbox-test-")
+	if err != nil {
+		t.Skipf("no writable /var/tmp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(linkDir) })
+	link := filepath.Join(linkDir, "repo")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Fatalf("symlink %q: %v", link, err)
+	}
+	gitdir := filepath.Join(link, ".git", "worktrees", filepath.Base(outside))
+	if err := os.WriteFile(filepath.Join(outside, ".git"), []byte("gitdir: "+gitdir+"\n"), 0o644); err != nil {
+		t.Fatalf("rewrite .git: %v", err)
+	}
+	t.Chdir(outside)
+
+	opts := resolvedRunOptions(t, options.RunOptions{Agent: "opencode2"})
+	ui := termiotest.NewTestMock(t)
+	session, err := resolveIdentityAndMounts(&opts, &ui)
+	if err != nil {
+		t.Fatalf("resolveIdentityAndMounts: %v", err)
+	}
+	if !session.identity.OutsideWorktree {
+		t.Fatal("identity.OutsideWorktree = false, want true")
+	}
+	mount, ok := opts.Mounts[session.identity.RecordedSharedGitDir]
+	if !ok {
+		t.Fatalf("opts.Mounts = %+v, want a mount at %q", opts.Mounts, session.identity.RecordedSharedGitDir)
+	}
+	if mount.Source != session.identity.SharedGitDir {
+		t.Errorf("shared git dir mount source = %q, want %q", mount.Source, session.identity.SharedGitDir)
+	}
+	if mount.Readonly {
+		t.Error("shared git dir mount is read-only, want read-write")
+	}
+}

@@ -338,7 +338,7 @@ func PrepareSandbox(
 		}},
 	}
 	if err := lifecycle.Run(opts.Trace, stages); err != nil {
-		releaseFailedBackgroundUpgrade(session.key, version, decision.backgroundUpgradeRegistered, ui)
+		releaseFailedBackgroundUpgrade(session.key, version, decision, ui)
 		return nil, err
 	}
 
@@ -352,17 +352,27 @@ func PrepareSandbox(
 	return prepared, nil
 }
 
-// releaseFailedBackgroundUpgrade releases the offered claim of a background
-// upgrade whose prepare failed, clearing its pending marker when the background
-// task had already been registered but never started.
+// releaseFailedBackgroundUpgrade releases an accepted upgrade's offered claim
+// when prepare fails before its target was built. A registered background task
+// never started and releases its background target; a synchronous upgrade that
+// failed or never reached its build releases its offered version. A target that
+// was built successfully keeps its claim, and a build-failure path that already
+// released skips the repeat release.
 func releaseFailedBackgroundUpgrade(
-	k state.Key, version versionDecision, registered bool, ui termio.Logger,
+	k state.Key, version versionDecision, decision imageDecision, ui termio.Logger,
 ) {
-	if registered {
-		releaseAbortedBackgroundUpgrade(k, version.backgroundVersion, ui)
+	if decision.upgradeClaimReleased {
 		return
 	}
-	releaseOfferedVersion(k, version.backgroundVersion, ui)
+	if version.backgroundUpgrade {
+		if decision.backgroundUpgradeRegistered || !decision.upgradeBuilt {
+			releaseAbortedBackgroundUpgrade(k, version.backgroundVersion, ui)
+		}
+		return
+	}
+	if version.shallUpgrade && !decision.upgradeBuilt {
+		releaseOfferedVersion(k, version.offeredVersion, ui)
+	}
 }
 
 // ensureVMStageWithKeepAlive runs ensure-vm, clears an adopted pending-image
@@ -606,7 +616,9 @@ func planImageAndReconcile(
 ) (imageDecision, error) {
 	decision, err := planImageStage(ctx, dclient, paths, session, version, opts, ui)
 	if err != nil {
-		return imageDecision{}, err
+		// Preserve the decision's upgrade-claim release marker so PrepareSandbox
+		// does not release the same claim a second time.
+		return decision, err
 	}
 	reconcileSupersededPendingImage(session.key, decision.Plan.DockerfileID, skipVM, ui)
 	return decision, nil
@@ -651,10 +663,23 @@ func planImageStage(
 ) (imageDecision, error) {
 	image.WarnIgnoredProjectConfig(paths, ui)
 	fail := func(err error) (imageDecision, error) {
+		released := false
 		if version.shallUpgrade || version.backgroundUpgrade {
 			releaseOfferedVersion(session.key, version.offeredVersion, ui)
+			released = true
 		}
-		return imageDecision{}, fmt.Errorf("ensuring image failed: %w", err)
+		var zeroPlan image.ImagePlan
+		var zeroInfo image.ImageInfo
+		//exhaustruct:ignore // only the release flag is meaningful on an error return
+		return imageDecision{
+			Plan:                        zeroPlan,
+			RunInfo:                     zeroInfo,
+			Materialized:                false,
+			Disposition:                 imageDispositionNow,
+			backgroundUpgradeRegistered: false,
+			upgradeBuilt:                false,
+			upgradeClaimReleased:        released,
+		}, fmt.Errorf("ensuring image failed: %w", err)
 	}
 	plan, err := planRunnerImage(
 		ctx, dclient, paths, session, opts, version.buildVersion, version.userProvided, ui,
@@ -668,6 +693,8 @@ func planImageStage(
 		Materialized:                false,
 		Disposition:                 imageDispositionNow,
 		backgroundUpgradeRegistered: false,
+		upgradeBuilt:                false,
+		upgradeClaimReleased:        false,
 	}
 	if plan.HasCurrent {
 		return decision, nil
@@ -690,6 +717,7 @@ func planImageStage(
 	decision.RunInfo = info
 	decision.Materialized = true
 	if version.shallUpgrade || version.backgroundUpgrade {
+		decision.upgradeBuilt = true
 		ui.Verbosef("runner image rebuilt with a newer %s version", session.agent.Profile.Name())
 	}
 	return decision, nil
@@ -739,17 +767,9 @@ func materializeImageDecision(
 ) error {
 	if decision.Disposition != imageDispositionNow ||
 		decision.Materialized || !decision.Plan.NeedsBuild {
-		if decision.Disposition == imageDispositionNow && !decision.Materialized &&
-			!decision.Plan.NeedsBuild {
-			image.LogReuseDecision(ui, decision.Plan)
-		}
-		if decision.Disposition == imageDispositionNow && !decision.Materialized &&
-			version.backgroundUpgrade && !home.pendingHomeCreate {
-			persistAgentVersion(session.key, decision.RunInfo.AgentVersion, ui)
-			if !skipVM && home.freshState && assessment.live.handle == nil {
-				alignFreshHomeImage(session.key, decision.RunInfo.Digest, home, ui)
-			}
-		}
+		finishNoBuildImageDecision(
+			session, version, decision, assessment, home, skipVM, ui,
+		)
 		ui.Verbosef("Using image '%s' (digest=%s)", decision.RunInfo.Ref, decision.RunInfo.Digest)
 		return nil
 	}
@@ -765,6 +785,34 @@ func materializeImageDecision(
 	}
 	ui.Verbosef("Using image '%s' (digest=%s)", decision.RunInfo.Ref, decision.RunInfo.Digest)
 	return nil
+}
+
+// finishNoBuildImageDecision records the reuse/alignment writes for the
+// early-return branch of materializeImageDecision.
+func finishNoBuildImageDecision(
+	session sessionIdentity,
+	version versionDecision,
+	decision *imageDecision,
+	assessment reconfigAssessment,
+	home *preparedHome,
+	skipVM bool,
+	ui termio.UI,
+) {
+	reusedCurrent := decision.Disposition == imageDispositionNow &&
+		!decision.Materialized && !decision.Plan.NeedsBuild
+	if reusedCurrent {
+		image.LogReuseDecision(ui, decision.Plan)
+		if version.shallUpgrade || version.backgroundUpgrade {
+			decision.upgradeBuilt = true
+		}
+	}
+	if decision.Disposition == imageDispositionNow && !decision.Materialized &&
+		version.backgroundUpgrade && !home.pendingHomeCreate {
+		persistAgentVersion(session.key, decision.RunInfo.AgentVersion, ui)
+		if !skipVM && home.freshState && assessment.live.handle == nil {
+			alignFreshHomeImage(session.key, decision.RunInfo.Digest, home, ui)
+		}
+	}
 }
 
 // buildPlannedImage builds decision.Plan through BuildImage and updates the
@@ -783,10 +831,12 @@ func buildPlannedImage(
 	if err != nil {
 		if version.shallUpgrade || version.backgroundUpgrade {
 			releaseOfferedVersion(session.key, version.offeredVersion, ui)
+			decision.upgradeClaimReleased = true
 		}
 		return image.ImageInfo{}, fmt.Errorf("ensuring image failed: %w", err)
 	}
 	if version.shallUpgrade || version.backgroundUpgrade {
+		decision.upgradeBuilt = true
 		ui.Verbosef("runner image rebuilt with a newer %s version", session.agent.Profile.Name())
 	}
 	decision.RunInfo = info

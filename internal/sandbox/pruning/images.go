@@ -11,6 +11,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -68,17 +69,76 @@ func PruneImages(
 	dryRun bool,
 	ui termio.Reporter,
 ) (ImageReport, error) {
-	var report ImageReport
 	client := msb.Get()
-	handles, err := client.ImageList(ctx)
+	report, lockedState, err := pruneImagesUnderLock(
+		ctx, dclient, client, pruneState, dryRun, ui,
+	)
 	if err != nil {
-		// gomutants:disable-next-line RETURN_ZERO reason="report is still its zero value at this point, so returning a fresh zero ImageReport is identical"
+		// gomutants:disable-next-line RETURN_ZERO reason="report is still its zero value on the only error paths, so returning it is identical to a fresh zero ImageReport"
 		return report, err
 	}
 	if !dryRun {
-		warnPendingImageClearErrors(ctx, ui, pruneState.clearExpiredPendingImages())
+		warnPendingImageClearErrors(ctx, ui, lockedState.clearExpiredPendingImages())
+	}
+	return report, nil
+}
+
+// pruneImagesUnderLock takes the exclusive pending-image coordination lock,
+// refreshes the marker snapshot, and runs the destructive image sweeps while
+// holding it, so no reservation or pending-ref publication can interleave after
+// the refresh.
+func pruneImagesUnderLock(
+	ctx context.Context,
+	dclient docker.Client,
+	client msb.Client,
+	pruneState PruneState,
+	dryRun bool,
+	ui termio.Reporter,
+) (ImageReport, PruneState, error) {
+	var report ImageReport
+	release, lockErr := state.AcquirePendingImagePruneLock(ctx)
+	if lockErr != nil {
+		return report, pruneState, lockErr
+	}
+	defer release()
+	pendingImages, pendingErr := state.PendingImages()
+	if pendingErr != nil {
+		return report, pruneState, pendingErr
+	}
+	pruneState.PendingImages = pendingImages
+	handles, listErr := client.ImageList(ctx)
+	if listErr != nil {
+		return report, pruneState, listErr
 	}
 	keptImageRefs := referencedImages(pruneState.ToKeep)
+	report, retained := pruneMSBImages(ctx, client, pruneState, handles, keptImageRefs, dryRun, ui)
+	pruneNativeImages(
+		ctx, client, pruneState, dryRun, retained, keptImageRefs, &report, ui,
+	)
+	if !pruneState.hasLiveBuildingPendingImage() {
+		// A docker failure is warned inside pruneDockerImages and must not fail the
+		// prune; the count and details fall back to zero and empty.
+		dockerPruned, dockerDetails, _ := pruneDockerImages(
+			ctx, dclient, pruneState.Age, dryRun, ui,
+		)
+		report.DockerImagesPruned = dockerPruned
+		report.Details = append(report.Details, dockerDetails...)
+	}
+	return report, pruneState, nil
+}
+
+// pruneMSBImages removes the unreferenced runner refs from handles and returns
+// the report plus the handles it retained.
+func pruneMSBImages(
+	ctx context.Context,
+	client msb.Client,
+	pruneState PruneState,
+	handles []msb.ImageHandle,
+	keptImageRefs map[string]struct{},
+	dryRun bool,
+	ui termio.Reporter,
+) (ImageReport, []msb.ImageHandle) {
+	var report ImageReport
 	var retained []msb.ImageHandle
 	for _, imageHandle := range handles {
 		ref := imageHandle.Reference()
@@ -111,23 +171,32 @@ func PruneImages(
 			Digest:   digest,
 		})
 	}
-	if !dryRun && pruneState.allowsNativeImagePrune() && nativePruneSpares(retained, keptImageRefs) {
-		nativeReport, err := client.ImagePrune(ctx)
-		if err != nil {
-			warnPhaseFailuref(ctx, ui, "failed to prune unused msb image data: %v", err)
-		} else {
-			report.SkippedInUse = nativeReport.SkippedInUse
-			report.BytesReclaimed = nativeReport.BytesReclaimed
-		}
+	return report, retained
+}
+
+// pruneNativeImages runs the runtime's image-data prune when the pending-image
+// gates and retained-ref spares allow it, recording the runtime report.
+func pruneNativeImages(
+	ctx context.Context,
+	client msb.Client,
+	pruneState PruneState,
+	dryRun bool,
+	retained []msb.ImageHandle,
+	keptImageRefs map[string]struct{},
+	report *ImageReport,
+	ui termio.Reporter,
+) {
+	if dryRun || !pruneState.allowsNativeImagePrune() ||
+		!nativePruneSpares(retained, keptImageRefs) {
+		return
 	}
-	if !pruneState.hasLiveBuildingPendingImage() {
-		// A docker failure is warned inside pruneDockerImages and must not fail the
-		// prune; the count and details fall back to zero and empty.
-		dockerPruned, dockerDetails, _ := pruneDockerImages(ctx, dclient, pruneState.Age, dryRun, ui)
-		report.DockerImagesPruned = dockerPruned
-		report.Details = append(report.Details, dockerDetails...)
+	nativeReport, err := client.ImagePrune(ctx)
+	if err != nil {
+		warnPhaseFailuref(ctx, ui, "failed to prune unused msb image data: %v", err)
+		return
 	}
-	return report, nil
+	report.SkippedInUse = nativeReport.SkippedInUse
+	report.BytesReclaimed = nativeReport.BytesReclaimed
 }
 
 // nativePruneSpares reports whether the runtime's image-data prune would leave

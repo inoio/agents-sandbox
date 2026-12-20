@@ -106,8 +106,16 @@ func (g *Group) Drain(ctx context.Context) {
 	g.drained = true
 
 	boundedTasks, outlivingTasks := g.partitionTasks()
-	boundedTimedOut := drainBounded(boundedTasks)
-	outlivingCancelled := drainOutliving(ctx, g.ui, outlivingTasks)
+	boundedTimedOutCh := make(chan bool, 1)
+	outlivingCancelledCh := make(chan bool, 1)
+	go func() {
+		boundedTimedOutCh <- drainBounded(boundedTasks)
+	}()
+	go func() {
+		outlivingCancelledCh <- drainOutliving(ctx, g.ui, outlivingTasks)
+	}()
+	boundedTimedOut := <-boundedTimedOutCh
+	outlivingCancelled := <-outlivingCancelledCh
 
 	for _, t := range g.tasks {
 		t.recorder.replay(g.ui)

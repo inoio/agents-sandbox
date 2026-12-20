@@ -20,7 +20,7 @@ func OverrideStateWriteForTest(write func(path string, data []byte) error) func(
 }
 
 // OverridePendingImageRemoveForTest replaces the remover used by
-// ClearPendingImageOwned and returns a restore function, so tests can force a
+// ClearPendingImage and returns a restore function, so tests can force a
 // clear failure without relying on permission bits that an effective uid of 0
 // bypasses.
 //

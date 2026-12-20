@@ -3,6 +3,8 @@ package pruning
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -816,28 +818,39 @@ func TestClearExpiredPendingImagesCollectsAllErrorsAndSkipsLive(t *testing.T) {
 		}
 	})
 
-	t.Run("leaves a successor reservation untouched", func(t *testing.T) {
+	t.Run("leaves a live background job marker untouched", func(t *testing.T) {
 		pruneState := setup(t)
-		successor := state.PendingImage{
-			Owner:     "successor-owner",
+		liveJob := state.PendingImage{
 			Status:    state.PendingImageStatusBuilding,
 			CreatedAt: live,
 		}
-		if err := state.WritePendingImage(oldKeys[0], successor); err != nil {
-			t.Fatalf("WritePendingImage(successor): %v", err)
+		if err := state.WritePendingImage(oldKeys[0], liveJob); err != nil {
+			t.Fatalf("WritePendingImage(liveJob): %v", err)
+		}
+		release, acquired, err := state.TryAcquirePendingImageJobLock(oldKeys[0])
+		if err != nil || !acquired {
+			t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
 		}
 		if errs := pruneState.clearExpiredPendingImages(); len(errs) != 0 {
 			t.Fatalf("clearExpiredPendingImages() = %v, want no errors", errs)
 		}
 		got, err := state.ReadPendingImage(oldKeys[0])
 		if err != nil {
-			t.Fatalf("ReadPendingImage(successor): %v", err)
+			t.Fatalf("ReadPendingImage(liveJob): %v", err)
 		}
-		if got.Owner != successor.Owner || got.Status != successor.Status {
-			t.Errorf("successor marker = %+v, want %+v left intact", got, successor)
+		if got.Status != liveJob.Status {
+			t.Errorf("live job marker = %+v, want %+v left intact", got, liveJob)
 		}
 		if _, err := state.ReadPendingImage(oldKeys[1]); !errors.Is(err, state.ErrPendingImageNotFound) {
-			t.Errorf("expired marker without successor still present: %v", err)
+			t.Errorf("expired marker without live job still present: %v", err)
+		}
+		release()
+		pruneState = setup(t)
+		if errs := pruneState.clearExpiredPendingImages(); len(errs) != 0 {
+			t.Fatalf("clearExpiredPendingImages(after release) = %v, want no errors", errs)
+		}
+		if _, err := state.ReadPendingImage(oldKeys[0]); !errors.Is(err, state.ErrPendingImageNotFound) {
+			t.Errorf("marker after job release = %v, want cleared", err)
 		}
 	})
 
@@ -896,4 +909,96 @@ func TestSortedPendingImageKeysOrdersSameSlugByAgent(t *testing.T) {
 	); got >= 0 {
 		t.Errorf("comparePendingImageKeys(codex, pi) = %d, want negative by agent", got)
 	}
+}
+
+func TestBuildPruneStatePropagatesPendingImageError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode"}
+	path := state.PendingImagePath(key)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("mkdir marker dir: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("status: [\n"), 0o600); err != nil {
+		t.Fatalf("write corrupt marker: %v", err)
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+
+	if _, err := buildPruneState(context.Background(), 24*time.Hour); err == nil {
+		t.Fatal("buildPruneState error = nil, want pending-image load error")
+	}
+}
+
+func TestClearExpiredPendingImageRetiresUpgradeClaim(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "upgrade-expired", Agent: "opencode"}
+	if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
+		hs.OfferedVersions = []string{"1.5.0", "2.0.0"}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("seed HomeState: %v", err)
+	}
+	pending := state.PendingImage{
+		Status: state.PendingImageStatusBuilding, Trigger: "upgrade",
+		AgentVersion: "2.0.0", CreatedAt: time.Now().Add(-2 * time.Hour),
+	}
+	if err := state.WritePendingImage(key, pending); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+	pruneState := PruneState{
+		Age:           time.Hour,
+		PendingImages: map[state.Key]state.PendingImage{key: pending},
+	}
+	if errs := pruneState.clearExpiredPendingImages(); len(errs) != 0 {
+		t.Fatalf("clearExpiredPendingImages() = %v, want no errors", errs)
+	}
+	hs, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v, want expired upgrade claim released", hs.OfferedVersions)
+	}
+	if !hs.Offered("1.5.0") {
+		t.Errorf("OfferedVersions = %v, want unrelated 1.5.0 preserved", hs.OfferedVersions)
+	}
+	if _, err := state.ReadPendingImage(key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("ReadPendingImage = %v, want expired marker cleared", err)
+	}
+}
+
+func TestClearExpiredPendingImageKeepsLiveJobMarkerAndClaim(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "upgrade-live", Agent: "opencode"}
+	if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
+		hs.OfferedVersions = []string{"2.0.0"}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("seed HomeState: %v", err)
+	}
+	releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(key)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	pending := state.PendingImage{
+		Status: state.PendingImageStatusBuilding, Trigger: "upgrade",
+		AgentVersion: "2.0.0", CreatedAt: time.Now().Add(-2 * time.Hour),
+	}
+	if err := state.WritePendingImage(key, pending); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+	pruneState := PruneState{
+		Age:           time.Hour,
+		PendingImages: map[state.Key]state.PendingImage{key: pending},
+	}
+	if errs := pruneState.clearExpiredPendingImages(); len(errs) != 0 {
+		t.Fatalf("clearExpiredPendingImages() = %v, want no errors", errs)
+	}
+	if got, err := state.ReadPendingImage(key); err != nil || got.Status != pending.Status {
+		t.Errorf("ReadPendingImage = (%+v, %v), want live job's marker preserved", got, err)
+	}
+	hs, err := state.ReadState(key)
+	if err != nil || !hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v (err %v), want live job's claim preserved", hs.OfferedVersions, err)
+	}
+	releaseJob()
 }

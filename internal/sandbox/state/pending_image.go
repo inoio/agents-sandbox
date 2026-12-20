@@ -19,10 +19,6 @@ import (
 //
 //exhaustruct:ignore
 type PendingImage struct {
-	// Owner identifies the background reservation that wrote this marker.
-	// Progress updates and failure clears are conditional on it so a
-	// superseded job cannot overwrite or remove its successor's marker.
-	Owner           string    `yaml:"owner,omitempty"`
 	Status          string    `yaml:"status"`
 	SourceSignature string    `yaml:"source_signature,omitempty"`
 	Trigger         string    `yaml:"trigger,omitempty"`
@@ -41,6 +37,13 @@ const (
 	PendingImageStatusLoaded   = "loaded"
 )
 
+// Pending-image marker trigger values: stale records a deferred stale-image
+// rebuild, and upgrade records an accepted background agent-upgrade rebuild.
+const (
+	PendingImageTriggerStale   = "stale"
+	PendingImageTriggerUpgrade = "upgrade"
+)
+
 // pendingImageSchema versions the marker envelope independently of HomeState.
 const pendingImageSchema = 1
 
@@ -49,15 +52,12 @@ const pendingImageFileName = "pending-image.yaml"
 // ErrPendingImageNotFound is returned when a key has no pending-image marker.
 var ErrPendingImageNotFound = errors.New("pending image marker not found")
 
-// ErrPendingImageOwnerMismatch is returned by owner-conditional marker writes
-// when another reservation currently owns the marker.
-var ErrPendingImageOwnerMismatch = errors.New("pending image marker is owned by another reservation")
-
 var (
-	marshalPendingImage    = yaml.Marshal
-	removePendingImageFile = os.Remove
-	statPendingImageRoot   = os.Stat
-	walkPendingImageRoot   = filepath.WalkDir
+	marshalPendingImage     = yaml.Marshal
+	removePendingImageFile  = os.Remove
+	statPendingImageRoot    = os.Stat
+	evalPendingImageSymlink = filepath.EvalSymlinks
+	walkPendingImageRoot    = filepath.WalkDir
 )
 
 // PendingImagePath returns the path of the key's pending-image sidecar.
@@ -66,11 +66,13 @@ func PendingImagePath(k Key) string {
 }
 
 // WritePendingImage atomically writes the key's pending-image marker under
-// the key's home lock, so a reservation and an owner-conditional clear cannot
+// the key's home lock, so concurrent marker reads, updates, and clears cannot
 // interleave.
 func WritePendingImage(k Key, pending PendingImage) error {
-	return withHomeLock(k, func() error {
-		return writePendingImageLocked(k, pending)
+	return withPendingImageMutationLock(func() error {
+		return withHomeLock(k, func() error {
+			return writePendingImageLocked(k, pending)
+		})
 	})
 }
 
@@ -120,44 +122,64 @@ func readPendingImagePath(path string) (PendingImage, error) {
 	return pending, nil
 }
 
-// UpdatePendingImageOwned reads, mutates, and atomically rewrites the key's
-// marker while holding the key's home lock, conditional on the marker still
-// carrying owner. A missing marker returns ErrPendingImageNotFound without
-// creating one; another reservation's marker returns
-// ErrPendingImageOwnerMismatch without a write; a mutate error leaves the
+// UpdatePendingImage reads, mutates, and atomically rewrites the key's marker
+// while holding the key's home lock. A missing marker returns
+// ErrPendingImageNotFound without creating one; a mutate error leaves the
 // marker unchanged.
-func UpdatePendingImageOwned(k Key, owner string, mutate func(*PendingImage) error) error {
-	return withHomeLock(k, func() error {
-		pending, err := ReadPendingImage(k)
-		if err != nil {
-			return err
-		}
-		if pending.Owner != owner {
-			return ErrPendingImageOwnerMismatch
-		}
-		if err := mutate(&pending); err != nil {
-			return err
-		}
-		return writePendingImageLocked(k, pending)
+func UpdatePendingImage(k Key, mutate func(*PendingImage) error) error {
+	return withPendingImageMutationLock(func() error {
+		return withHomeLock(k, func() error {
+			pending, err := ReadPendingImage(k)
+			if err != nil {
+				return err
+			}
+			if err := mutate(&pending); err != nil {
+				return err
+			}
+			return writePendingImageLocked(k, pending)
+		})
 	})
 }
 
-// ClearPendingImageOwned removes the key's pending-image marker only while it
-// still carries owner, under the key's home lock. A missing or other-owner
-// marker is left untouched as a no-op.
-func ClearPendingImageOwned(k Key, owner string) error {
-	return withHomeLock(k, func() error {
-		pending, err := ReadPendingImage(k)
-		if err != nil {
-			if errors.Is(err, ErrPendingImageNotFound) {
-				return nil
+// ClearPendingImage removes the key's pending-image marker under the key's home
+// lock. A missing marker is a no-op; an unreadable or unparsable marker fails
+// closed without being removed.
+func ClearPendingImage(k Key) error {
+	return withPendingImageMutationLock(func() error {
+		return withHomeLock(k, func() error {
+			if _, err := ReadPendingImage(k); err != nil {
+				if errors.Is(err, ErrPendingImageNotFound) {
+					return nil
+				}
+				return err
 			}
-			return err
-		}
-		if pending.Owner != owner {
-			return nil
-		}
-		return clearPendingImageLocked(k)
+			return clearPendingImageLocked(k)
+		})
+	})
+}
+
+// ClearPendingImageReleasingOffered removes the key's pending-image marker and,
+// when the marker is a building upgrade reservation, releases its offered
+// version in the same locked transaction. A missing marker is a no-op.
+func ClearPendingImageReleasingOffered(k Key) error {
+	return withPendingImageMutationLock(func() error {
+		return withHomeLock(k, func() error {
+			pending, err := ReadPendingImage(k)
+			if err != nil {
+				if errors.Is(err, ErrPendingImageNotFound) {
+					return nil
+				}
+				return err
+			}
+			if pending.Status == PendingImageStatusBuilding &&
+				pending.Trigger == PendingImageTriggerUpgrade &&
+				pending.AgentVersion != "" {
+				if err := removeOfferedVersionLocked(k, pending.AgentVersion); err != nil {
+					return err
+				}
+			}
+			return clearPendingImageLocked(k)
+		})
 	})
 }
 
@@ -189,6 +211,11 @@ func PendingImages() (map[Key]PendingImage, error) {
 		}
 		return nil, fmt.Errorf("stat state root %s: %w", root, err)
 	}
+	resolvedRoot, err := evalPendingImageSymlink(root)
+	if err != nil {
+		return nil, fmt.Errorf("resolve state root %s: %w", root, err)
+	}
+	root = resolvedRoot
 	if err := walkPendingImageRoot(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -202,6 +229,9 @@ func PendingImages() (map[Key]PendingImage, error) {
 		}
 		pending, err := readPendingImagePath(path)
 		if err != nil {
+			if errors.Is(err, ErrPendingImageNotFound) {
+				return nil
+			}
 			return err
 		}
 		markers[key] = pending

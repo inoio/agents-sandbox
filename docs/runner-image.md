@@ -55,7 +55,7 @@ agents-sandbox image list
 The image name includes the checkout slug and Docker image hash, so changes to the Dockerfile automatically trigger a
 rebuild. When the resulting image digest differs from the image the existing project VM was booted from, the VM is
 recreated on the next run so it uses the new image (the home volume is preserved). A stale rebuild may instead be
-deferred into the background after a reconnect and adopted on the next start; see
+deferred into the background after a reconnect and adopted when a later start recreates the VM; see
 [Deferring a stale rebuild](#deferring-a-stale-rebuild).
 
 Runner images are tagged **per agent**. The `-latest` tag is namespaced by the agent, so each agent's image can be
@@ -142,7 +142,8 @@ it ineligible). The `image.rebuild` setting controls the choice:
   image, a completed build moves the stable Docker tag to the rebuilt image. If the task is still running when the
   session ends, the launcher prints a notice and waits; Ctrl-C cancels the remaining work. Cancelling during the build
   leaves the old Docker tag unchanged; if the Docker build already completed, cancelling a later load keeps the
-  completed build and its moved tag, and the next start can load it. The rebuilt image is adopted on the next start.
+  completed build and its moved tag, and a later start can load it. The rebuilt image is adopted when a later start
+  recreates the VM; another attached client can keep the existing VM and defer that recreate.
 - `ask` — show one dialog naming the build reasons, offering rebuild now, reconnect now and rebuild in background, or
   reconnect now and skip this rebuild. The skip choice applies to this run only and is never remembered; after the
   other two choices the launcher may remember the answer as `image.rebuild` in your user config.
@@ -150,9 +151,10 @@ it ineligible). The `image.rebuild` setting controls the choice:
 The default is `ask` on an eligible interactive reconnect and `now` non-interactively or when the path is ineligible.
 `--rebuild`, a changed explicit `--agent-version` pin, and `--dry-run-vm` always build now; `--no-rebuild` keeps the
 reuse-with-warning behavior described under [Reuse a stale image](#reuse-a-stale-image). `--dry-run` stays read-only. A background build uses the same per-project image build
-lock, and a built-but-not-yet-adopted image and its pending marker survive image pruning until the next start adopts
-them or the marker expires. A background job never changes the running VM's home state; the next start recreates the VM
-on the new image and applies the normal home-volume policy and agent-version update. The one state exception is a
+lock, and a built-but-not-yet-adopted image and its pending marker survive image pruning until a start recreates the VM on
+them or the marker expires. A background job never changes the running VM's home state; a start that recreates the VM
+applies the new image and the normal home-volume policy and agent-version update (another attached client can keep the
+existing VM and defer the recreate). The one state exception is a
 failed or cancelled background agent upgrade, which releases its offered-upgrade mark so the newer release is offered
 again; a successful build keeps it.
 
@@ -194,9 +196,11 @@ That sweep takes no age term or keep list, so it runs only when every runner-ima
 project VM holds, or points at the same image as one that does. A held reference reloaded under the same name after
 its VM was created is the exception: the sweep can still remove that reference, while the image the VM pinned stays. A `run`/`shell`'s startup auto-prune passes its own
 key and always defers it, keeping the image it is about to load, as does a batch `prune` that leaves a stale VM in
-place. An in-progress or built-but-not-adopted background rebuild is protected by its pending-image marker: prune
-retains its key's images and the pending content reference and defers the native image-data prune until the next start
-adopts it, a newer desired source supersedes it, or the marker ages out with the prune age. See [Commands]({% link commands.md %})
+place. A background rebuild is protected by its pending-image marker: a `building` marker retains every image reference
+of its key and defers both the native image-data prune and the Docker dangling-image sweep, while a `built` or `loaded`
+marker retains only its pending content reference (so an aged-out unused variant can still be removed) and defers the
+native image-data prune. Retention lasts until a VM is recreated on the target, a newer desired source supersedes it, or
+the marker ages out with the prune age. See [Commands]({% link commands.md %})
 for details on the prune command.
 
 agents-sandbox also auto-prunes, behind `run` and `shell` and reporting after the session closes, the resources that
@@ -626,10 +630,13 @@ the available release and the version currently baked into this project's image,
 would change. When the project's existing runner image is present and its running VM can be kept without a recreate, the
 interactive prompt also offers to rebuild in the background: this session stays on the current image and version, and the
 newer release is built and loaded in the background, starting once the session's VM is ready and potentially finishing
-during the session, for the next start to adopt. The background build uses the same per-project image build lock and
-pending-image marker as a deferred stale rebuild. A failed or cancelled background build releases the offered-upgrade
-mark so the next start offers the release again; a successful build keeps it, even when the lazy microsandbox load must
-be retried on the next start. The recorded version is only a cache of that label: whenever the image is present, the launcher reconciles
+during the session, for adoption when a later start recreates the VM (another attached client can keep the existing VM
+and defer that recreate). The background build uses the same per-project image build lock and pending-image marker as a
+deferred stale rebuild. Selecting background does not guarantee a background build: if the launcher cannot keep the
+existing VM at the final eligibility check (for example when its configuration is unreadable), it recreates the VM and
+builds the upgrade before starting the session. A failed or cancelled background build releases the offered-upgrade
+mark so a later start offers the release again; a successful build keeps it, even when the lazy microsandbox load must
+be retried on a later start. The recorded version is only a cache of that label: whenever the image is present, the launcher reconciles
 it with the label before deciding whether to build, so a recorded version never pulls the image backwards and an offline
 check keeps the existing image instead of rebuilding. Only when the image itself is missing (for example after pruning)
 does the recorded version stand on its own, so an unpinned run still sees the version last used and asks before changing

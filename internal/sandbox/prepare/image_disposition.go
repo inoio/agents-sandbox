@@ -49,8 +49,8 @@ const (
 
 // Background image rebuild triggers recorded in the pending-image marker.
 const (
-	backgroundTriggerStale   = "stale"
-	backgroundTriggerUpgrade = "upgrade"
+	backgroundTriggerStale   = state.PendingImageTriggerStale
+	backgroundTriggerUpgrade = state.PendingImageTriggerUpgrade
 )
 
 // imageDecision is what the plan-image and ensure-image stages hand to the
@@ -67,6 +67,12 @@ type imageDecision struct {
 	// outliving background-upgrade task and claimed its release; a later
 	// prepare failure must release the claim again before returning.
 	backgroundUpgradeRegistered bool
+	// upgradeBuilt reports that an accepted upgrade target was materialized
+	// successfully, so a later prepare failure keeps its offered claim.
+	upgradeBuilt bool
+	// upgradeClaimReleased reports that a build failure already released the
+	// accepted upgrade's offered claim, so prepare cleanup must not release again.
+	upgradeClaimReleased bool
 }
 
 // imageDispositionRequest is the input to resolveImageDisposition: the stale
@@ -256,27 +262,14 @@ func registerBackgroundBuild(
 	return true
 }
 
-// releaseAbortedBackgroundUpgrade releases the offered claim and clears any
-// pending marker left by a background-upgrade job that was registered but
-// never started because a later prepare stage failed.
+// releaseAbortedBackgroundUpgrade releases the offered claim of a
+// background-upgrade job that was registered but never started because a later
+// prepare stage failed. It leaves any pending marker alone: this task never
+// started and wrote none, so a marker present belongs to another task.
 func releaseAbortedBackgroundUpgrade(
 	k state.Key, backgroundVersion string, ui termio.Logger,
 ) {
 	releaseOfferedVersion(k, backgroundVersion, ui)
-	pending, err := state.ReadPendingImage(k)
-	if err != nil {
-		if errors.Is(err, state.ErrPendingImageNotFound) {
-			return
-		}
-		ui.Warnf("could not read pending image marker: %v (continuing)", err)
-		return
-	}
-	if pending.Trigger != backgroundTriggerUpgrade || pending.AgentVersion != backgroundVersion {
-		return
-	}
-	if err := state.ClearPendingImageOwned(k, pending.Owner); err != nil {
-		ui.Warnf("could not clear pending image marker: %v (continuing)", err)
-	}
 }
 
 // reconcileSupersededPendingImage clears a pending-image marker whose source
@@ -303,7 +296,7 @@ func reconcileSupersededPendingImage(
 	if pending.Status == state.PendingImageStatusBuilding && pending.Trigger == backgroundTriggerUpgrade {
 		return
 	}
-	if err := state.ClearPendingImageOwned(k, pending.Owner); err != nil {
+	if err := state.ClearPendingImage(k); err != nil {
 		ui.Warnf("could not clear stale pending image marker: %v (continuing)", err)
 	}
 }
@@ -327,7 +320,7 @@ func clearAdoptedPendingImage(
 	if !pendingImageMatchesRun(pending, info) {
 		return
 	}
-	if err := state.ClearPendingImageOwned(k, pending.Owner); err != nil {
+	if err := state.ClearPendingImage(k); err != nil {
 		ui.Warnf("could not clear pending image marker: %v (continuing)", err)
 	}
 }
@@ -338,8 +331,11 @@ func pendingImageMatchesRun(pending state.PendingImage, info image.ImageInfo) bo
 	if pending.Digest != "" && pending.Digest == info.Digest {
 		return true
 	}
-	if info.Ref == "" {
-		return false
+	if pending.Ref != "" && info.Ref != "" {
+		if pending.Ref == info.Ref || image.MatchesContentID(pending.Ref, info.Digest) {
+			return true
+		}
 	}
-	return pending.Ref == info.Ref || image.MatchesContentID(pending.Ref, info.Digest)
+	return pending.Digest == "" && pending.Ref == "" && pending.SourceSignature != "" &&
+		pending.SourceSignature == info.DockerfileID
 }

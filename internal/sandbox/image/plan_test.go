@@ -750,3 +750,132 @@ func TestCloneBuildOptionsCopiesSlices(t *testing.T) {
 		t.Errorf("cloneBuildOptions = %+v, want original slice values preserved", cloned)
 	}
 }
+
+func TestBuildImageRefreshesBaseProvenanceUnderLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	a := agentOpencode(t)
+	const staleDigest = "sha256:stale-current"
+	baseID := "sha256:old"
+	runnerReady := false
+	buildCalls := 0
+	var capturedDockerfile []byte
+	tag := runnerTag("proj", a.Name())
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(
+			_ context.Context, ref string, _ ...client.ImageInspectOption,
+		) (client.ImageInspectResult, error) {
+			if ref == distroBaseRef {
+				return client.ImageInspectResult{ID: baseID}, nil
+			}
+			if ref != tag {
+				return client.ImageInspectResult{}, errors.New("No such image")
+			}
+			if !runnerReady {
+				return client.ImageInspectResult{
+					ID: staleDigest,
+					Config: &dockerspec.DockerOCIImageConfig{
+						Labels: map[string]string{dockerfileIDLabelKey: "stale-id"},
+					},
+				}, nil
+			}
+			return client.ImageInspectResult{
+				ID: testDockerImageID,
+				Config: &dockerspec.DockerOCIImageConfig{
+					Labels: seededRunnerLabels(t, "debian:trixie-slim@sha256:old"),
+					Env:    []string{"PATH=/usr/bin"},
+				},
+			}, nil
+		},
+		ImageBuildFn: func(
+			_ context.Context, r io.Reader, _ client.ImageBuildOptions,
+		) (client.ImageBuildResult, error) {
+			buildCalls++
+			capturedDockerfile = captureBuildContextDockerfile(t, r)
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+	})
+
+	plan, err := PlanImage(
+		context.Background(), docker.Get(), a, nil, "proj",
+		BuildOptions{AgentVersion: testAgentVersion, Docker: dockerOff},
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("PlanImage: %v", err)
+	}
+	if !plan.NeedsBuild {
+		t.Fatalf("NeedsBuild = false (reasons %v), want true for the stale image", plan.Reasons)
+	}
+
+	// Another builder installs the planned recipe from old base, then a forced
+	// build refreshes the shared local base before this build takes its lock.
+	runnerReady = true
+	baseID = "sha256:new"
+	ui := &termiotest.Mock{}
+	if _, err := BuildImage(context.Background(), docker.Get(), plan, ui); err != nil {
+		t.Fatalf("BuildImage: %v", err)
+	}
+	if buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1 after the local base advanced", buildCalls)
+	}
+	if !bytes.Equal(capturedDockerfile, plan.buildPlan.rendered) {
+		t.Errorf("built Dockerfile = %q, want the approved rendered %q",
+			capturedDockerfile, plan.buildPlan.rendered)
+	}
+	if !verboseContains(ui, "base image updated") {
+		t.Errorf("VerboseCalls = %v, want the refreshed base-image reason", ui.VerboseCalls)
+	}
+}
+
+func TestBuildImageHonorsContextCancellationWhileWaitingForLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	a := agentOpencode(t)
+	built := false
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(
+			_ context.Context, ref string, _ ...client.ImageInspectOption,
+		) (client.ImageInspectResult, error) {
+			if ref == distroBaseRef {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			return client.ImageInspectResult{}, errors.New("No such image")
+		},
+		ImageBuildFn: func(
+			context.Context, io.Reader, client.ImageBuildOptions,
+		) (client.ImageBuildResult, error) {
+			built = true
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+	})
+	plan, err := PlanImage(
+		context.Background(), docker.Get(), a, nil, "proj",
+		BuildOptions{AgentVersion: testAgentVersion, Docker: dockerOff},
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("PlanImage: %v", err)
+	}
+	key := state.Key{Slug: "proj", Agent: a.Name()}
+	lockDir := state.ProjectVMLockDir(key)
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := os.OpenFile(filepath.Join(lockDir, state.ImageBuildLockName), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hostlock.Exclusive(holder); err != nil {
+		_ = holder.Close()
+		t.Fatalf("hold raw flock: %v", err)
+	}
+	defer func() { _ = holder.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := BuildImage(ctx, docker.Get(), plan, &termiotest.Mock{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("BuildImage(cancelled lock wait) error = %v, want DeadlineExceeded", err)
+	}
+	if built {
+		t.Error("docker build ran after the lock wait was cancelled")
+	}
+}

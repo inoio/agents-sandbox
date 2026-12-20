@@ -1,7 +1,10 @@
 package state
 
 import (
+	"context"
 	"os"
+	"path/filepath"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/hostlock"
 )
@@ -24,17 +27,51 @@ var flockImageBuildLock = func(f *os.File, blocking bool) error {
 	return hostlock.ExclusiveNonBlocking(f)
 }
 
-// AcquireImageBuildLock takes the blocking per-(slug, agent) runner-image build
-// lock and returns the function that releases it. It serializes runner-image
-// builds and microsandbox image loads for one key across processes, so a
-// foreground build waits for an in-progress background build and then rechecks
-// instead of building twice. The lock lives in ProjectVMLockDir beside the
-// project-VM lock, under the never-deleted locks tree, and the flock
-// auto-releases on process exit. It is not reentrant within one call path: flock
-// locks a file description per open.
-func AcquireImageBuildLock(k Key) (func(), error) {
-	release, _, err := lockImageBuild(k, true)
-	return release, err
+// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="the interval only paces retries; any positive value retries until the lock is free or ctx ends"
+const imageBuildLockPoll = 50 * time.Millisecond
+
+// AcquireImageBuildLock takes the per-(slug, agent) runner-image build lock,
+// waiting for its holder only while ctx lasts, and returns the function that
+// releases it. It serializes runner-image builds and microsandbox image loads
+// for one key across processes, so a foreground build waits for an in-progress
+// background build and then rechecks instead of building twice. A cancelled ctx
+// settles the wait so the caller's failure cleanup can run. The lock lives in
+// ProjectVMLockDir beside the project-VM lock, under the never-deleted locks
+// tree, and the flock auto-releases on process exit. It is not reentrant: a
+// second blocking acquire of the same path in this process fails fast.
+func AcquireImageBuildLock(ctx context.Context, k Key) (func(), error) {
+	dir := ProjectVMLockDir(k)
+	if err := requireAbsoluteStatePath(dir); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, ImageBuildLockName)
+	if err := holdLockPath(path); err != nil {
+		return nil, err
+	}
+	releaseRegistry := func() { releaseLockPath(path) }
+	for {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			releaseRegistry()
+			return nil, ctxErr
+		}
+		release, ok, err := lockImageBuild(k, false)
+		if err != nil {
+			releaseRegistry()
+			return nil, err
+		}
+		if ok {
+			return func() {
+				release()
+				releaseRegistry()
+			}, nil
+		}
+		select {
+		case <-ctx.Done():
+			releaseRegistry()
+			return nil, ctx.Err()
+		case <-time.After(imageBuildLockPoll):
+		}
+	}
 }
 
 // lockImageBuild takes the runner-image build lock, non-blocking when blocking

@@ -2,6 +2,7 @@ package image
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -11,6 +12,16 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
+
+// ErrBackgroundImageSuperseded reports that a deferred background materializer
+// declined to publish its captured plan because the stable Docker tag changed
+// to another image after the plan was made.
+var ErrBackgroundImageSuperseded = errors.New("background image target superseded by a newer published image")
+
+// errBuiltImageInspectionFailed marks a failure after the Docker build itself
+// completed and moved the stable tag: the completed build must be preserved for
+// adoption rather than treated as a failed build.
+var errBuiltImageInspectionFailed = errors.New("built image inspection failed")
 
 // ImagePlan is the snapshot of one runner-image plan: the desired tag, agent
 // version, and source signature, the local build decision, and the current
@@ -31,6 +42,9 @@ type ImagePlan struct {
 	buildOpts   BuildOptions
 	agent       agent.Agent
 	projectSlug string
+	// deferred marks a background materializer plan, whose publication must not
+	// overwrite a tag another builder changed after this plan was captured.
+	deferred bool
 }
 
 // PlanImage resolves or defer-resolves the target agent version, renders the
@@ -109,6 +123,7 @@ func PlanImage(
 		buildOpts:    cloneBuildOptions(buildOpts),
 		agent:        a,
 		projectSlug:  projectSlug,
+		deferred:     false,
 	}, nil
 }
 
@@ -118,13 +133,19 @@ func PlanImage(
 // reused instead of built again; otherwise it builds the snapshot and returns
 // the inspected ImageInfo.
 func BuildImage(ctx context.Context, dclient docker.Client, plan ImagePlan, ui termio.Progress) (ImageInfo, error) {
-	release, err := state.AcquireImageBuildLock(state.Key{Slug: plan.projectSlug, Agent: plan.AgentName})
+	release, err := state.AcquireImageBuildLock(ctx, state.Key{Slug: plan.projectSlug, Agent: plan.AgentName})
 	if err != nil {
 		return ImageInfo{}, fmt.Errorf("acquire image build lock: %w", err)
 	}
 	defer release()
 
-	needsBuild, reasons, _ := buildDecision(
+	// Refresh base provenance under the lock so the recheck sees the current
+	// local base rather than the one captured when the plan was made. The
+	// approved rendered Dockerfile stays unchanged.
+	plan.buildPlan.identity.BaseImage = localBaseImage(
+		ctx, dclient, baseImageRef(plan.buildPlan.rendered),
+	)
+	needsBuild, reasons, current := buildDecision(
 		ctx,
 		dclient,
 		plan.Tag,
@@ -132,6 +153,9 @@ func BuildImage(ctx context.Context, dclient docker.Client, plan ImagePlan, ui t
 		plan.buildPlan.dockerfileID,
 		plan.buildPlan.identity,
 	)
+	if needsBuild && plan.deferred && tagChangedSincePlan(plan, current) {
+		return ImageInfo{}, fmt.Errorf("build background image %s: %w", plan.Tag, ErrBackgroundImageSuperseded)
+	}
 	logBuildDecision(ui, plan.Tag, needsBuild, reasons, plan.AgentName, plan.AgentVersion, plan.buildOpts.AgentVersion)
 	if needsBuild {
 		if buildErr := buildFromPlan(
@@ -140,7 +164,37 @@ func BuildImage(ctx context.Context, dclient docker.Client, plan ImagePlan, ui t
 			return ImageInfo{}, buildErr
 		}
 	}
-	return inspectBuiltImage(ctx, dclient, plan.Tag, plan.projectSlug, plan.AgentName, plan.DockerfileID, ui)
+	info, inspectErr := inspectBuiltImage(
+		ctx, dclient, plan.Tag, plan.projectSlug, plan.AgentName, plan.DockerfileID, ui,
+	)
+	if inspectErr != nil {
+		if needsBuild {
+			return ImageInfo{}, fmt.Errorf("%w: %w", errBuiltImageInspectionFailed, inspectErr)
+		}
+		return ImageInfo{}, inspectErr
+	}
+	return info, nil
+}
+
+// tagChangedSincePlan reports whether the local tag now holds an image other
+// than the one the deferred plan recorded as current. A concurrent build moved
+// the tag, so publishing this older plan would overwrite that newer target.
+func tagChangedSincePlan(plan ImagePlan, current runnerImageState) bool {
+	if !current.Present {
+		return false
+	}
+	baseline := plan.Current.Digest
+	if baseline == "" {
+		baseline = plan.Current.DockerfileID
+	}
+	if baseline == "" {
+		return false
+	}
+	published := current.ImageID
+	if published == "" {
+		published = current.DockerfileID
+	}
+	return published != "" && published != baseline
 }
 
 // inspectBuiltImage inspects the materialized runner image and builds its

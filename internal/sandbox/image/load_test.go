@@ -11,16 +11,19 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/client"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
@@ -1021,7 +1024,7 @@ func TestAcquireImageLoadLockRequiresCompleteIdentity(t *testing.T) {
 		{Slug: "proj", Agent: ""},
 		{Slug: "", Agent: ""},
 	} {
-		release, err := acquireImageLoadLock(ImageInfo{Identity: identity})
+		release, err := acquireImageLoadLock(context.Background(), ImageInfo{Identity: identity})
 		if err != nil {
 			t.Errorf("acquireImageLoadLock(%+v) error = %v, want no-op", identity, err)
 		}
@@ -1032,7 +1035,7 @@ func TestAcquireImageLoadLockRequiresCompleteIdentity(t *testing.T) {
 		release()
 	}
 
-	if _, err := acquireImageLoadLock(ImageInfo{Identity: naming.ImageIdentity{
+	if _, err := acquireImageLoadLock(context.Background(), ImageInfo{Identity: naming.ImageIdentity{
 		Slug: "proj", Agent: "opencode",
 	}}); err == nil {
 		t.Error("acquireImageLoadLock(complete identity) error = nil, want lock failure")
@@ -1060,5 +1063,36 @@ func TestEnsureLoadedLockErrorWrapsCause(t *testing.T) {
 	}
 	if !errors.Is(err, syscall.ENOTDIR) {
 		t.Errorf("EnsureLoaded error = %v, want ENOTDIR cause preserved", err)
+	}
+}
+
+func TestEnsureLoadedHonorsContextCancellationWhileWaitingForLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	info := ImageInfo{
+		Identity:  naming.ImageIdentity{Slug: "proj", Agent: "opencode"},
+		DockerTag: "runner:tag",
+		Ref:       "proj:opencode.latest",
+	}
+	lockDir := state.ProjectVMLockDir(state.Key{Slug: "proj", Agent: "opencode"})
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := os.OpenFile(
+		filepath.Join(lockDir, state.ImageBuildLockName), os.O_CREATE|os.O_RDWR, 0o600,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hostlock.Exclusive(holder); err != nil {
+		_ = holder.Close()
+		t.Fatalf("hold raw flock: %v", err)
+	}
+	defer func() { _ = holder.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	_, err = EnsureLoaded(ctx, docker.Get(), &msbtest.MockMsbClient{}, info, &termiotest.Mock{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("EnsureLoaded(cancelled lock wait) error = %v, want DeadlineExceeded", err)
 	}
 }

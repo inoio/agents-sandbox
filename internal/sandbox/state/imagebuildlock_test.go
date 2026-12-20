@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -17,7 +18,7 @@ func TestImageBuildLockSerializesSameKeyAndAllowsOtherKeys(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := Key{Slug: "proj", Agent: "opencode"}
 
-	release, err := AcquireImageBuildLock(k)
+	release, err := AcquireImageBuildLock(context.Background(), k)
 	if err != nil {
 		t.Fatalf("AcquireImageBuildLock: %v", err)
 	}
@@ -42,7 +43,7 @@ func TestImageBuildLockSerializesSameKeyAndAllowsOtherKeys(t *testing.T) {
 	releaseOtherSlug()
 
 	if secondRelease, secondErr := AcquireImageBuildLock(
-		k,
+		context.Background(), k,
 	); secondErr == nil ||
 		!strings.Contains(secondErr.Error(), "already held") {
 		if secondRelease != nil {
@@ -55,7 +56,7 @@ func TestImageBuildLockSerializesSameKeyAndAllowsOtherKeys(t *testing.T) {
 func TestImageBuildLockRejectsARelativeStateRoot(t *testing.T) {
 	withRelativeStateRoot(t)
 
-	if release, err := AcquireImageBuildLock(testKey()); err == nil {
+	if release, err := AcquireImageBuildLock(context.Background(), testKey()); err == nil {
 		release()
 		t.Error("AcquireImageBuildLock with a relative state root = nil error, want a rejection")
 	}
@@ -76,7 +77,7 @@ func TestImageBuildLockUsesNeverDeletedLocksTree(t *testing.T) {
 		t.Fatalf("writeState: %v", err)
 	}
 
-	release, err := AcquireImageBuildLock(k)
+	release, err := AcquireImageBuildLock(context.Background(), k)
 	if err != nil {
 		t.Fatalf("AcquireImageBuildLock: %v", err)
 	}
@@ -301,4 +302,39 @@ func TestImageBuildLockUsesPrivateModes(t *testing.T) {
 	if fileMode != 0o600 {
 		t.Errorf("lock file mode = %o, want 600", fileMode)
 	}
+}
+
+func TestImageBuildLockAcquisitionHonorsContextCancellation(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := Key{Slug: "proj", Agent: "opencode"}
+	dir := ProjectVMLockDir(k)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := os.OpenFile(filepath.Join(dir, ImageBuildLockName), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hostlock.Exclusive(holder); err != nil {
+		_ = holder.Close()
+		t.Fatalf("hold raw flock: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if release, err := AcquireImageBuildLock(ctx, k); !errors.Is(err, context.DeadlineExceeded) {
+		if release != nil {
+			release()
+		}
+		t.Fatalf("AcquireImageBuildLock(cancelled wait) error = %v, want DeadlineExceeded", err)
+	}
+
+	if err := holder.Close(); err != nil {
+		t.Fatalf("close holder: %v", err)
+	}
+	release, err := AcquireImageBuildLock(context.Background(), k)
+	if err != nil {
+		t.Fatalf("AcquireImageBuildLock after release: %v", err)
+	}
+	release()
 }

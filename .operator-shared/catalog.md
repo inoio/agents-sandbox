@@ -208,12 +208,6 @@
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
-- `plans/2026-12-19-deferred-image-rebuild.md`
-  - Description: Deferred image rebuild design (#187/#1104).
-  - Read If: PlanImage/BuildImage, image.rebuild, maintenance.Group tasks, pending retention, adoption.
-- `plans/2026-12-19-deferred-image-rebuild-plan.md`
-  - Description: TDD plan for deferred-image rebuilds.
-  - Read If: Executing #187/#1104.
 
 ### `research/` - Findings on external tools and services
 

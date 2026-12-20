@@ -15,10 +15,14 @@ AgentVersion, DockerfileID, NeedsBuild, Reasons, Current, HasCurrent}`. A presen
 even when stale. The unexported snapshot fields hold the approved build inputs (rendered Dockerfile, build options,
 agent, project slug) so `BuildImage` materializes that snapshot rather than re-reading caller inputs.
 
-`BuildImage` takes the per-key image-build lock, re-runs the build decision against the snapshot, skips the build when a
-concurrent builder already made the desired image current, and otherwise builds and inspects the tag, returning the new
-`ImageInfo`. `EnsureImageWithClient` (and `image.EnsureImage`/`image.Build` for the eager callers: `build`, volume
-operations, previews) composes the two: plan, then return `Current` when `NeedsBuild` is false, else build.
+`BuildImage` takes the per-key image-build lock (waiting cancellably under the caller's context, so a cancelled drain
+settles lock acquisition and lets failure cleanup run), refreshes the snapshot identity's local base provenance under
+the lock, re-runs the build decision against the snapshot, skips the build when a concurrent builder already made the
+desired image current, and otherwise builds the approved rendered Dockerfile and inspects the tag, returning the new
+`ImageInfo`. A deferred background plan also declines to publish if the stable Docker tag changed to another image after
+the plan was captured: publishing an older captured target over a newer concurrent build would otherwise move the
+next-start tag backwards. `EnsureImageWithClient` (and `image.EnsureImage`/`image.Build` for the eager callers: `build`,
+volume operations, previews) composes the two: plan, then return `Current` when `NeedsBuild` is false, else build.
 
 ## Build decision vs cache bypass
 
@@ -125,9 +129,12 @@ deferred. The decision uses `image.rebuild` (`now`, `background`, `ask`; empty m
   `image rebuild` via `RunOptions.RegisterMaintenance` (`group.RegisterOutliving`) after the final eligibility check.
   If no registrar/background image store is available the disposition falls back to `now`. The task runs
   `image.MaterializeBackground` (build the snapshot under the build lock, then `EnsureLoaded` under the target content
-  ref) and never touches the VM or `HomeState`; a build/cancel leaves the stable Docker tag on the old image. On the
-  next start `PlanImage` sees the new tag, `plan-reconfig` recreates the VM for the new digest, and `ensure-home`/
-  plan-reconfig run the normal agent-version and home-volume policy.
+  ref) and never touches the VM or `HomeState`. A failed or cancelled build before Docker build success leaves the
+  stable Docker tag on the old image and clears its reservation; a post-build inspection failure, failed load, or
+  cancelled load keeps the completed build and its moved tag in a `built` marker, because the Docker image is valid and
+  a later start can adopt or lazily load it. When a later start recreates the VM (another attached client can keep the
+  existing VM and defer that recreate), `PlanImage` sees the new tag, `plan-reconfig` recreates the VM for the new
+  digest, and `ensure-home`/plan-reconfig run the normal agent-version and home-volume policy.
 - **`keep`** is a per-run skip only: it reconnects on the current image, writes no marker, registers no task, is not an
   `image.rebuild` value, and is never remembered; the next run evaluates the stale image again.
 - **`ask`** (the default) shows one interactive dialog naming `plan.Reasons` with the choices rebuild now, reconnect
@@ -137,18 +144,29 @@ deferred. The decision uses `image.rebuild` (`now`, `background`, `ask`; empty m
   registration is unavailable is not offered for remembering as `background`.
 
 A background job records a keyed pending-image marker (`state.PendingImage`, a sidecar under `KeyDir`, not a
-`HomeState` field) as `building` before the build, `built` with digest/ref after the Docker build, and `loaded` after
-the msb load. Each reservation stamps a unique `Owner`; progress updates and clears are conditional on that owner, so
-a superseded job cannot overwrite or erase its successor's marker. A failed/cancelled build clears it; a failed load
-keeps `built`. Prune retains the key's images and the pending ref while the marker is live, and defers native
-image-data prune; the marker expires with the prune age. The marker is cleared only once a VM is actually
-created/recreated on the target digest/ref (not when a plan merely reads the new tag); a stale marker whose source
-signature differs from the newer desired source is cleared best-effort. Prepare and prune read-then-clear paths pass
-the inspected marker's owner to the conditional clear, so a legacy empty-owner marker still clears while a successor
-reservation with a non-empty owner is left intact. A marker left `building` with trigger `upgrade` is preserved for
-background-upgrade claim reconciliation. The wrapper invokes `onBuildFailure` when `outcome.Built` is false (used to
-release an offered upgrade claim). `--dry-run` remains read-only: no build, prompt, marker write, or maintenance
-registration.
+`HomeState` field) as `building` before the build, `built` with digest/ref after the Docker build (or with empty
+digest/ref when the build succeeded but inspecting the result failed), and `loaded` after the msb load. One background
+job runs per key at a time: the materializer holds a per-key background-job lock under the key's lock directory for its
+whole lifetime, and a second concurrent job for the same key is rejected with `ErrPendingImageJobRunning` without
+touching the marker. A free job lock proves no job is active, so startup recovery and prune can retire a stale marker
+or offered claim without revoking a live job. Marker mutations take the shared pending-image coordination lock, and a
+destructive image prune takes it exclusively across its marker refresh and image sweeps, so neither a reservation nor a
+loaded target ref can slip in after the snapshot. A failed/cancelled build before Docker build success clears the
+marker; a post-build inspection failure or failed/cancelled load keeps `built`. Prune retains all image refs of a
+`building` key and defers both the Docker sweep and native image-data prune, while a `built`/`loaded` marker retains
+only its pending ref and defers native image-data prune; the marker expires with the prune age. An expired `building`
+upgrade marker releases its offered claim before clearing it, and a marker whose per-key background job still holds
+its job-liveness lock is left intact, so cache expiry never strands an accepted upgrade or a live job. The marker is
+cleared only once a VM is actually created/recreated on the target digest/ref (or when a build succeeded without a
+recorded digest/ref and the created VM's image source signature matches; not when a plan merely reads the new tag); a
+stale marker whose source signature differs from the newer desired source is cleared best-effort. A marker left
+`building` with trigger `upgrade` is preserved for background-upgrade claim reconciliation, which proves no job is
+active via the per-key job lock before releasing its claim and clearing the marker. Preparation failure before the
+accepted target was built releases the upgrade's offered claim (the background task never started itself or the
+synchronous target never built); a target built successfully keeps the claim even if a later prepare stage fails, and
+preparation-failure cleanup never clears a pending marker it did not create. The wrapper invokes `onBuildFailure` when
+`outcome.Built` is false (used to release an offered upgrade claim). `--dry-run` remains read-only: no build, prompt,
+marker write, or maintenance registration.
 
 ## Callers
 

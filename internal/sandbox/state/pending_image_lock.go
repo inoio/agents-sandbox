@@ -1,0 +1,104 @@
+package state
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/inoio/agents-sandbox/internal/hostlock"
+)
+
+// pendingImagePruneLockName is the global lock coordinating background marker
+// publication/reservation with destructive image pruning. Marker mutations take
+// it shared; a prune sweep takes it exclusively across its marker refresh and
+// destructive image removals.
+const pendingImagePruneLockName = "pending-image-prune.lock"
+
+// pendingImageJobLockName is the per-key background-job lock under the key's
+// lock directory. A background materialization holds it for its whole lifetime,
+// so a second concurrent job for the key is rejected and recovery/prune can
+// prove no job is active before retiring its marker or offered claim.
+const pendingImageJobLockName = "image-rebuild-job.lock"
+
+// ErrPendingImageJobRunning reports that a background image job already holds
+// the key's background-job lock.
+var ErrPendingImageJobRunning = errors.New("background image rebuild already running")
+
+// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="the interval only paces polling retries; any positive value retries until the lock is free or ctx ends"
+const pendingImageLockPoll = 50 * time.Millisecond
+
+// AcquirePendingImagePruneLock takes the global pending-image coordination lock
+// exclusively, waiting while ctx lasts. Holding it across a marker refresh and
+// the destructive image sweeps excludes background reservations and marker
+// updates, so a prune cannot act on a stale marker snapshot.
+func AcquirePendingImagePruneLock(ctx context.Context) (func(), error) {
+	dir := locksDir()
+	if err := requireAbsoluteStatePath(dir); err != nil {
+		return nil, err
+	}
+	release, err := hostlock.AcquireWith(dir, pendingImagePruneLockName, func(f *os.File) error {
+		for {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			if lockErr := hostlock.ExclusiveNonBlocking(f); !hostlock.IsContention(lockErr) {
+				// gomutants:disable-next-line RETURN_ERROR_NIL reason="flock of a freshly opened lock file fails only by contention, which loops"
+				return lockErr
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(pendingImageLockPoll):
+			}
+		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("acquire pending image lock: %w", err)
+	}
+	return release, nil
+}
+
+// withPendingImageMutationLock runs a marker mutation under the shared
+// pending-image coordination lock, excluding destructive prune sweeps while the
+// marker is written or cleared.
+func withPendingImageMutationLock(fn func() error) error {
+	dir := locksDir()
+	if err := requireAbsoluteStatePath(dir); err != nil {
+		return err
+	}
+	release, err := hostlock.AcquireWith(dir, pendingImagePruneLockName, hostlock.Shared)
+	if err != nil {
+		return fmt.Errorf("acquire pending image lock: %w", err)
+	}
+	defer release()
+	return fn()
+}
+
+// TryAcquirePendingImageJobLock attempts to take the key's background-job lock
+// without waiting. acquired=false with a nil error means another background job
+// is live for the key. The lock file is never removed on release; closing the
+// descriptor drops the flock.
+func TryAcquirePendingImageJobLock(k Key) (func(), bool, error) {
+	path := filepath.Join(ProjectVMLockDir(k), pendingImageJobLockName)
+	if err := requireAbsoluteStatePath(path); err != nil {
+		return nil, false, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, false, fmt.Errorf("create background job lock dir: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, false, fmt.Errorf("open background job lock %s: %w", path, err)
+	}
+	if err := hostlock.ExclusiveNonBlocking(f); err != nil {
+		_ = f.Close()
+		if hostlock.IsContention(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("flock background job lock %s: %w", path, err)
+	}
+	return func() { _ = f.Close() }, true, nil
+}

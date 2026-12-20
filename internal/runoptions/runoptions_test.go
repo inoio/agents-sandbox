@@ -2616,6 +2616,7 @@ func TestBuildReadyTimeouts(t *testing.T) {
 }
 
 func TestBuildCarriesImageRebuildFromConfig(t *testing.T) {
+	isolateLauncherEnv(t)
 	r := viperconfig.NewResolverWithConfig(viperconfig.Config{
 		Image: viperconfig.ImageConfig{Rebuild: "background"},
 	})
