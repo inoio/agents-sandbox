@@ -147,11 +147,12 @@ rejects its slug on the upper PR; `scripts/enqueue-pr.sh` retargets but does not
 the lower merges, retarget the upper PR and `gh pr update-branch` it so its checks run against the
 narrower diff.
 
-`scripts/wait-for-checks.sh <n> <sha>` waits for a PR's checks in one call, suppressing the watch's repeated
-status table and binding a required-check verdict to the pushed head; it retries a watch that dies
-mid-flight, still waits for advisory checks by default and names any advisory failure, and takes
-`--required` to scope itself to the required set. `gh pr checks <n> --required --watch` and `gh run watch`
-are the bare one-call waits — prefer any of them over a `sleep`/`gh pr checks` poll loop.
+`scripts/wait-for-checks.sh <n> <sha>` waits for a PR's checks in one call, binding a required-check
+verdict to the pushed head; it polls `gh pr checks` and retries transport failures with exponential
+backoff until the timeout, still waits for advisory checks by default and names any advisory failure, and
+takes `--required` to scope itself to the required set (use it while the advisory mutation sweep runs).
+`gh pr checks <n> --required --watch` and `gh run watch` are the bare one-call waits — prefer any of them
+over a `sleep`/`gh pr checks` poll loop.
 
 **Iterating on a stack.** Finish the bottom PR's reviewer rounds before pushing the PR above it. Rewriting
 the lower branch (amend, force-push) makes the upper branch's commits sit on a parent that no longer
