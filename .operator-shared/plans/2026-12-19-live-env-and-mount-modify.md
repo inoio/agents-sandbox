@@ -82,12 +82,13 @@ the existing recreate path for everything creation-time, every mixed change, and
   applied fingerprint and cleared only after the corresponding step succeeds. Each is honored on later launches even
   when the fingerprint is current, so a failed provisioning/restart or setup/reconnect retries instead of silently
   leaving the daemon on old env or the VM without its boot setup.
-- **Boot semantics.** `SetUpSandbox` runs startup hooks only when `boot.Booted()`, always starts/probes dockerd, and
-  always ensures the agent daemon. The daemon-restart branch runs only when `restart && !boot.Booted()`. A VM
-  restarted by a mount modification must therefore report `VMBootStarted`, not `VMBootConnected`. A durable
-  `PendingBootSetup` flag makes a later connected launch run that same boot-scoped setup (startup hooks, dockerd,
-  daemon) even though the VM is already running and its fingerprint is current; `SetUpSandbox` clears it only after
-  setup completes.
+- **Boot semantics.** `SetUpSandbox` runs startup hooks when `boot.Booted()` or `PendingBootSetup`, always
+  starts/probes dockerd, and always ensures the agent daemon. The daemon-restart branch runs only when
+  `restart && !boot.Booted() && !PendingBootSetup`; a durable `PendingBootSetup` takes precedence over the restart
+  early return so a later connected launch runs the boot-scoped setup (startup hooks, dockerd, fresh daemon start)
+  even though the VM is already running and its fingerprint is current. A VM restarted by a mount modification must
+  therefore report `VMBootStarted`, not `VMBootConnected`. `SetUpSandbox` clears `PendingBootSetup` only after setup
+  completes.
 - **Readback.** Live env comes from a new `ConfigEnv()` reader over the persisted-config JSON envelope. Live mounts
   for the modify decision come from a strict `ConfigMountsStrict()` readback: the existing `ConfigMounts()`
   deliberately skips an unrecognized mount variant, so using it here could miss an unknown extra mount and then
@@ -251,7 +252,8 @@ when the plan was authorized only for a server restart (env path with other clie
 Restart server) the failed modify defers with a warning and leaves fingerprints unchanged, so the next launch
 detects and retries the change. With no other client attached, or under a plan already resolved through the
 recreate/keep-quit prompt (mount path only applies alone), the fallback runs the normal recreate flow after the
-fresh-client re-check below.
+fresh-client re-check below; the "recreating the project VM" warning is emitted only after that re-check finds zero
+clients, immediately before destruction, so a deferred fallback never shows a recreate warning.
 
 Attached clients are re-checked under the exclusive project-VM lock that actually guards the fallback destroy,
 including the alone-path fallback: after a failed live modify returns its fallback outcome, `EnsureProjectVM` releases
