@@ -146,7 +146,7 @@ func TestPrepareSandboxUpgradeRebuildsImage(t *testing.T) {
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.9.6", nil }
 	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
 
-	// The upgrade prompt accepts the rebuild, so shallUpgrade is true.
+	// The upgrade prompt accepts the rebuild, so a synchronous upgrade is accepted.
 	ui := &termiotest.Mock{
 		IsInteractiveResult: true,
 		SelectFn: func(_ string, _ []termio.Choice, _ string) (string, error) {
@@ -4960,7 +4960,7 @@ func runBackgroundUpgradeFailureCase(t *testing.T, cancel bool) {
 		t.Errorf("second resolveBuildVersion = %+v (prompted=%v), want 2.0.0 offered again",
 			again, promptShown)
 	}
-	if again.version != "1.0.0" || again.backgroundUpgrade || again.shallUpgrade {
+	if again.version != "1.0.0" || again.accepted != nil {
 		t.Errorf("second resolveBuildVersion = %+v, want current version kept", again)
 	}
 }

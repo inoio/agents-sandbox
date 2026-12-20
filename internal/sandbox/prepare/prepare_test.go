@@ -1997,7 +1997,14 @@ func TestMaterializeImageDecisionEarlyBranchSkipsBackgroundUpgradePersistence(t 
 			err := materializeImageDecision(
 				context.Background(), docker.Get(),
 				sessionIdentity{key: k, agent: opencodeResolved(t)},
-				versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0", offeredVersion: "2.0.0"},
+				versionDecision{
+					offeredVersion: "2.0.0",
+					accepted: &acceptedUpgrade{
+						targetVersion: "2.0.0",
+						background:    true,
+						claim:         newUpgradeClaim(k, "2.0.0"),
+					},
+				},
 				&tc.decision, reconfigAssessment{}, &home, false, &ui,
 			)
 			if err != nil {
@@ -2036,7 +2043,14 @@ func TestMaterializeImageDecisionSkipsFreshHomeWritesWhilePendingCreate(t *testi
 	ui := termiotest.NewTestMock(t)
 	err := materializeImageDecision(
 		context.Background(), docker.Get(), sessionIdentity{key: k, agent: opencodeResolved(t)},
-		versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0", offeredVersion: "2.0.0"},
+		versionDecision{
+			offeredVersion: "2.0.0",
+			accepted: &acceptedUpgrade{
+				targetVersion: "2.0.0",
+				background:    true,
+				claim:         newUpgradeClaim(k, "2.0.0"),
+			},
+		},
 		&decision, reconfigAssessment{}, &home, false, &ui,
 	)
 	if err != nil {
@@ -2055,12 +2069,11 @@ func TestMaterializeImageDecisionSkipsFreshHomeWritesWhilePendingCreate(t *testi
 
 func TestMaterializeImageDecisionBuildFailureReleasesBackgroundUpgradeClaim(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		shallUpgrade bool
-		backgroundUp bool
+		name       string
+		background bool
 	}{
-		{name: "synchronous accepted upgrade", shallUpgrade: true},
-		{name: "background upgrade fallback", backgroundUp: true},
+		{name: "synchronous accepted upgrade"},
+		{name: "background upgrade fallback", background: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
@@ -2090,9 +2103,12 @@ func TestMaterializeImageDecisionBuildFailureReleasesBackgroundUpgradeClaim(t *t
 				Disposition: imageDispositionNow,
 			}
 			version := versionDecision{
-				shallUpgrade:      tc.shallUpgrade,
-				backgroundUpgrade: tc.backgroundUp,
-				offeredVersion:    "2.0.0",
+				offeredVersion: "2.0.0",
+				accepted: &acceptedUpgrade{
+					targetVersion: "2.0.0",
+					background:    tc.background,
+					claim:         newUpgradeClaim(k, "2.0.0"),
+				},
 			}
 			ui := termiotest.NewTestMock(t)
 			home := preparedHome{}
@@ -2141,7 +2157,14 @@ func TestMaterializeImageDecisionAdoptedBackgroundUpgradePersistsAgentVersion(t 
 	ui := termiotest.NewTestMock(t)
 	err := materializeImageDecision(
 		context.Background(), docker.Get(), sessionIdentity{key: k, agent: opencodeResolved(t)},
-		versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0", offeredVersion: "2.0.0"},
+		versionDecision{
+			offeredVersion: "2.0.0",
+			accepted: &acceptedUpgrade{
+				targetVersion: "2.0.0",
+				background:    true,
+				claim:         newUpgradeClaim(k, "2.0.0"),
+			},
+		},
 		&decision, assessment, &home, false, &ui,
 	)
 	if err != nil {
@@ -2198,7 +2221,14 @@ func TestMaterializeImageDecisionFreshHomeAlignmentConditions(t *testing.T) {
 			ui := termiotest.NewTestMock(t)
 			err := materializeImageDecision(
 				context.Background(), docker.Get(), sessionIdentity{key: k, agent: opencodeResolved(t)},
-				versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0", offeredVersion: "2.0.0"},
+				versionDecision{
+					offeredVersion: "2.0.0",
+					accepted: &acceptedUpgrade{
+						targetVersion: "2.0.0",
+						background:    true,
+						claim:         newUpgradeClaim(k, "2.0.0"),
+					},
+				},
 				&decision, assessment, &home, tc.skipVM, &ui,
 			)
 			if err != nil {
@@ -2260,7 +2290,13 @@ func TestResolveBackgroundUpgradeDispositionBranches(t *testing.T) {
 
 	t.Run("missing current image already materialized waits for ensure-image", func(t *testing.T) {
 		decision := imageDecision{Plan: image.ImagePlan{HasCurrent: false, NeedsBuild: true}}
-		version := versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0"}
+		version := versionDecision{
+			accepted: &acceptedUpgrade{
+				targetVersion: "2.0.0",
+				background:    true,
+				claim:         newUpgradeClaim(session.key, "2.0.0"),
+			},
+		}
 		ui := termiotest.NewTestMock(t)
 		err := resolveBackgroundUpgradeDisposition(
 			context.Background(), paths, nil, session, version, &decision,
@@ -2296,7 +2332,13 @@ func TestResolveBackgroundUpgradeDispositionBranches(t *testing.T) {
 			RunInfo:     image.ImageInfo{Digest: "sha256:old", Ref: "old-ref"},
 			Disposition: imageDispositionNow,
 		}
-		version := versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0"}
+		version := versionDecision{
+			accepted: &acceptedUpgrade{
+				targetVersion: "2.0.0",
+				background:    true,
+				claim:         newUpgradeClaim(session.key, "2.0.0"),
+			},
+		}
 		ui := termiotest.NewTestMock(t)
 		err := resolveBackgroundUpgradeDisposition(
 			context.Background(), paths, docker.Get(), session, version, &decision,
@@ -2347,7 +2389,13 @@ func TestResolveBackgroundUpgradeDispositionBranches(t *testing.T) {
 			RunInfo:     image.ImageInfo{Digest: "sha256:old", Ref: "old-ref"},
 			Disposition: imageDispositionNow,
 		}
-		version := versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0"}
+		version := versionDecision{
+			accepted: &acceptedUpgrade{
+				targetVersion: "2.0.0",
+				background:    true,
+				claim:         newUpgradeClaim(session.key, "2.0.0"),
+			},
+		}
 		ui := termiotest.NewTestMock(t)
 		err = resolveBackgroundUpgradeDisposition(
 			context.Background(), paths, docker.Get(), session, version, &decision,
@@ -2380,7 +2428,13 @@ func TestResolveBackgroundUpgradeDispositionBranches(t *testing.T) {
 			RunInfo:     image.ImageInfo{Digest: "sha256:old", Ref: "old-ref"},
 			Disposition: imageDispositionNow,
 		}
-		version := versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0"}
+		version := versionDecision{
+			accepted: &acceptedUpgrade{
+				targetVersion: "2.0.0",
+				background:    true,
+				claim:         newUpgradeClaim(session.key, "2.0.0"),
+			},
+		}
 		ui := termiotest.NewTestMock(t)
 		err := resolveBackgroundUpgradeDisposition(
 			context.Background(), paths, docker.Get(), session, version, &decision,
@@ -2521,8 +2575,13 @@ func TestPlanImageStageMaterializesMissingImageAndBackgroundFallback(t *testing.
 		decision, err := planImageStage(
 			context.Background(), docker.Get(), configpaths.Get(), session,
 			versionDecision{
-				buildVersion: "1.0.0", backgroundUpgrade: true,
-				backgroundVersion: "2.0.0", offeredVersion: "2.0.0",
+				buildVersion:   "1.0.0",
+				offeredVersion: "2.0.0",
+				accepted: &acceptedUpgrade{
+					targetVersion: "2.0.0",
+					background:    true,
+					claim:         newUpgradeClaim(session.key, "2.0.0"),
+				},
 			},
 			options.RunOptions{Agent: "opencode2"}, &ui,
 		)
@@ -2567,7 +2626,15 @@ func TestPlanImageStageMaterializesMissingImageAndBackgroundFallback(t *testing.
 		ui := termiotest.NewTestMock(t)
 		_, err := planImageStage(
 			context.Background(), docker.Get(), configpaths.Get(), session,
-			versionDecision{buildVersion: "2.0.0", shallUpgrade: true, offeredVersion: "2.0.0"},
+			versionDecision{
+				buildVersion:   "2.0.0",
+				offeredVersion: "2.0.0",
+				accepted: &acceptedUpgrade{
+					targetVersion: "2.0.0",
+					background:    false,
+					claim:         newUpgradeClaim(k, "2.0.0"),
+				},
+			},
 			options.RunOptions{Agent: "opencode2"}, &ui,
 		)
 		if !errors.Is(err, buildErr) {
@@ -2612,8 +2679,13 @@ func TestPlanImageStageMaterializesMissingImageAndBackgroundFallback(t *testing.
 		_, err := planImageStage(
 			context.Background(), docker.Get(), configpaths.Get(), session,
 			versionDecision{
-				buildVersion: "1.0.0", backgroundUpgrade: true,
-				backgroundVersion: "2.0.0", offeredVersion: "2.0.0",
+				buildVersion:   "1.0.0",
+				offeredVersion: "2.0.0",
+				accepted: &acceptedUpgrade{
+					targetVersion: "2.0.0",
+					background:    true,
+					claim:         newUpgradeClaim(session.key, "2.0.0"),
+				},
 			},
 			options.RunOptions{Agent: "opencode2"}, &ui,
 		)
@@ -2721,7 +2793,14 @@ func TestMaterializeImageDecisionBuildPathAlignmentConditions(t *testing.T) {
 			ui := termiotest.NewTestMock(t)
 			err = materializeImageDecision(
 				context.Background(), docker.Get(), session,
-				versionDecision{backgroundUpgrade: true, backgroundVersion: "2.0.0", offeredVersion: "2.0.0"},
+				versionDecision{
+					offeredVersion: "2.0.0",
+					accepted: &acceptedUpgrade{
+						targetVersion: "2.0.0",
+						background:    true,
+						claim:         newUpgradeClaim(k, "2.0.0"),
+					},
+				},
 				&decision, assessment, &home, tc.skipVM, &ui,
 			)
 			if err != nil {

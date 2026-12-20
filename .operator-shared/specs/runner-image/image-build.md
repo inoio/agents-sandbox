@@ -189,7 +189,8 @@ read-only: no build, prompt, marker write, or maintenance registration.
 - `build` / `image build` → `image.Build` → `Force = -r/--rebuild`.
 - `run` / `shell` → `PrepareSandbox` → `plan-image` (`PlanImage`, mandatory `BuildImage` when absent) then
   `resolve-image-disposition`/`ensure-image` (`BuildImage` when `now`; background task for `background`) →
-  `Force = opts.Rebuild` (`-r/--rebuild`). An accepted upgrade (`shallUpgrade`) is **not** a force; it resolves `now`
+  `Force = opts.Rebuild` (`-r/--rebuild`). An accepted synchronous upgrade (`version.accepted != nil &&
+  !version.accepted.background`) is **not** a force; it resolves `now`
   and triggers the build via the changed version identity.
 - `volume migrate` / `volume reset` / `volume edit` → `image.EnsureImage` → `Force = false`. The former `--rebuild` no-op was removed; it now fails as an unknown flag. For a clean rebuild, run `agents-sandbox build --agent <name> --rebuild` with the same agent the volume operation uses (for example `build --agent pi --rebuild` for `volume edit --agent pi`). The volume operations resolve the latest release rather than the recorded baseline, so if an older version was recorded, the operation may still rebuild once with `Force=false` after the clean rebuild.
 

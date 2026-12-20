@@ -147,7 +147,8 @@ func TestResolveBuildVersionNoRebuildSkipsUpgradeCheck(t *testing.T) {
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2", NoRebuild: true},
 	)
-	got, upgraded, offered := result.version, result.shallUpgrade, result.offeredVersion
+	got, upgraded, offered := result.version, result.accepted != nil &&
+		!result.accepted.background, result.offeredVersion
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -199,7 +200,7 @@ func TestResolveBuildVersionAppliesTheUpgradePromptAnswer(t *testing.T) {
 				ui,
 				options.RunOptions{Agent: "opencode2"},
 			)
-			got, upgraded := result.version, result.shallUpgrade
+			got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
@@ -234,7 +235,7 @@ func TestResolveBuildVersionWithoutUpgradeChecker(t *testing.T) {
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2"},
 	)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -268,7 +269,7 @@ func TestResolveBuildVersionWithoutUpgradeCheckerIgnoresImageLabel(t *testing.T)
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2"},
 	)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -306,7 +307,7 @@ func TestResolveBuildVersionSkipsCheckForUserAgentSource(t *testing.T) {
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2"},
 	)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -344,7 +345,7 @@ func TestResolveBuildVersionUserAgentEmptyVersionLeavesResolutionToImageBuild(t 
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2"},
 	)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -374,7 +375,7 @@ func TestResolveBuildVersionPinnedSkipsUpdateCheck(t *testing.T) {
 	ui := &termiotest.Mock{}
 
 	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -405,7 +406,7 @@ func TestResolveBuildVersionRebuildStillChecksUpdate(t *testing.T) {
 	ui := &termiotest.Mock{}
 
 	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -436,7 +437,7 @@ func TestResolveBuildVersionUserProvidedWinsOverPin(t *testing.T) {
 	ui := &termiotest.Mock{}
 
 	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -466,7 +467,7 @@ func TestResolveBuildVersionNoBaseline(t *testing.T) {
 	ui := &termiotest.Mock{}
 
 	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -514,7 +515,8 @@ func TestResolveBuildVersionRecoversBaselineFromExistingImage(t *testing.T) {
 		ui,
 		options.RunOptions{Agent: "opencode2"},
 	)
-	got, upgraded, offered := result.version, result.shallUpgrade, result.offeredVersion
+	got, upgraded, offered := result.version, result.accepted != nil &&
+		!result.accepted.background, result.offeredVersion
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -564,7 +566,7 @@ func TestResolveBuildVersionRecoveryDoesNotCreatePartialState(t *testing.T) {
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2"},
 	)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -600,7 +602,7 @@ func TestResolveBuildVersionRecoveredBaselineReusedOffline(t *testing.T) {
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2"},
 	)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -636,7 +638,7 @@ func TestResolveBuildVersionReconcilesStaleBaselineWithImage(t *testing.T) {
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2"},
 	)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -705,7 +707,7 @@ func TestResolveBuildVersionKeepsBaselineWhenImageAbsent(t *testing.T) {
 		ui,
 		options.RunOptions{Agent: "opencode2"},
 	)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -742,7 +744,7 @@ func TestResolveBuildVersionRecoveryPersistFailureStillUsesVersion(t *testing.T)
 		ui,
 		options.RunOptions{Agent: "opencode2"},
 	)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
@@ -769,7 +771,7 @@ func TestResolveBuildVersionNoNewerVersion(t *testing.T) {
 	ui := &termiotest.Mock{}
 
 	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -793,7 +795,7 @@ func TestResolveBuildVersionNonInteractiveLogsUpgradeAvailable(t *testing.T) {
 	ui := &termiotest.Mock{IsInteractiveResult: false}
 
 	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -831,7 +833,7 @@ func TestResolveBuildVersionSkipsCheckWhenCheckedToday(t *testing.T) {
 	ui := &termiotest.Mock{IsInteractiveResult: false}
 
 	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -878,7 +880,7 @@ func TestResolveBuildVersionRefreshesACachedPreGABeta(t *testing.T) {
 		ui,
 		opts,
 	)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -926,7 +928,7 @@ func TestResolveBuildVersionDoesNotReOfferVersion(t *testing.T) {
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 
 	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1008,7 +1010,7 @@ func TestResolveBuildVersionUnparsableLatestKeepsCurrent(t *testing.T) {
 		ui,
 		opts,
 	)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("unparsable latest version must not fail the session, got: %v", err)
 	}
@@ -1035,7 +1037,7 @@ func TestResolveBuildVersionOfflineDoesNotUpdateLastChecked(t *testing.T) {
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 
 	result, err := resolveBuildVersion(context.Background(), nil, docker.Get(), k, opencodeResolved(t), false, ui, opts)
-	got, upgraded := result.version, result.shallUpgrade
+	got, upgraded := result.version, result.accepted != nil && !result.accepted.background
 	if err != nil {
 		t.Fatalf("offline check must not fail the session, got: %v", err)
 	}
@@ -1797,7 +1799,8 @@ func TestResolveBuildVersionDoesNotOfferAFreshRejectedRelease(t *testing.T) {
 		ui,
 		options.RunOptions{Agent: "opencode2"},
 	)
-	got, upgraded, offered := result.version, result.shallUpgrade, result.offeredVersion
+	got, upgraded, offered := result.version, result.accepted != nil &&
+		!result.accepted.background, result.offeredVersion
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2235,14 +2238,14 @@ func TestResolveBuildVersionBackgroundReturnsCurrentForRun(t *testing.T) {
 	if got.version != "1.0.0" {
 		t.Errorf("version = %q, want current 1.0.0", got.version)
 	}
-	if got.shallUpgrade {
-		t.Error("shallUpgrade = true, want false for a background upgrade")
+	if got.accepted == nil {
+		t.Fatal("accepted = nil, want a background upgrade")
 	}
-	if !got.backgroundUpgrade {
-		t.Error("backgroundUpgrade = false, want true")
+	if !got.accepted.background {
+		t.Error("accepted.background = false, want true")
 	}
-	if got.backgroundVersion != "2.0.0" {
-		t.Errorf("backgroundVersion = %q, want 2.0.0", got.backgroundVersion)
+	if got.accepted.targetVersion != "2.0.0" {
+		t.Errorf("accepted.targetVersion = %q, want 2.0.0", got.accepted.targetVersion)
 	}
 	if got.offeredVersion != "2.0.0" {
 		t.Errorf("offeredVersion = %q, want 2.0.0", got.offeredVersion)
@@ -2294,7 +2297,7 @@ func TestResolveBuildVersionOffersBackgroundWhenImageLacksReleaseLabel(t *testin
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
-	if !got.backgroundUpgrade || got.backgroundVersion != "2.0.0" {
+	if got.accepted == nil || !got.accepted.background || got.accepted.targetVersion != "2.0.0" {
 		t.Errorf("resolveBuildVersion = %+v, want background upgrade to 2.0.0", got)
 	}
 }
@@ -2578,7 +2581,7 @@ func TestResolveBuildVersionNonInteractiveSkipsBackgroundProbe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
-	if got.version != "1.0.0" || got.shallUpgrade || got.backgroundUpgrade || got.offeredVersion != "2.0.0" {
+	if got.version != "1.0.0" || got.accepted != nil || got.offeredVersion != "2.0.0" {
 		t.Errorf("resolveBuildVersion = %+v, want non-interactive keep with offered claim", got)
 	}
 	if presentCalls != 0 {

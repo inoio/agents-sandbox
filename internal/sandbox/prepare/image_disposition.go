@@ -64,16 +64,6 @@ type imageDecision struct {
 	// chosen target, so ensure-image must not build it again.
 	Materialized bool
 	Disposition  imageDisposition
-	// backgroundUpgradeRegistered reports that this prepare registered an
-	// outliving background-upgrade task and claimed its release; a later
-	// prepare failure must release the claim again before returning.
-	backgroundUpgradeRegistered bool
-	// upgradeBuilt reports that an accepted upgrade target was materialized
-	// successfully, so a later prepare failure keeps its offered claim.
-	upgradeBuilt bool
-	// upgradeClaimReleased reports that a build failure already released the
-	// accepted upgrade's offered claim, so prepare cleanup must not release again.
-	upgradeClaimReleased bool
 }
 
 // imageDispositionRequest is the input to resolveImageDisposition: the stale

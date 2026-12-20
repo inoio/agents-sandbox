@@ -84,26 +84,30 @@ const (
 	upgradeQuit
 )
 
+// acceptedUpgrade is an upgrade accepted this run: its target version, whether
+// the rebuild is deferred to a background job, and the offered-version claim the
+// run commits once the target is built or releases on failure.
+type acceptedUpgrade struct {
+	targetVersion string
+	background    bool
+	claim         *upgradeClaim
+}
+
 // buildVersionResult is resolveBuildVersion's decision: the version this run
-// builds and uses, whether an upgrade was accepted synchronously or deferred to
-// a background job targeting backgroundVersion, and the release whose prompt
-// was shown this run (empty when none was offered).
+// builds and uses, the accepted upgrade when one was chosen, and the release
+// whose prompt was shown this run (empty when none was offered).
 type buildVersionResult struct {
-	version           string
-	shallUpgrade      bool
-	backgroundUpgrade bool
-	backgroundVersion string
-	offeredVersion    string
+	version        string
+	accepted       *acceptedUpgrade
+	offeredVersion string
 }
 
 // buildVersionResultFor returns a decision that builds version with no upgrade.
 func buildVersionResultFor(version, offered string) buildVersionResult {
 	return buildVersionResult{
-		version:           version,
-		shallUpgrade:      false,
-		backgroundUpgrade: false,
-		backgroundVersion: "",
-		offeredVersion:    offered,
+		version:        version,
+		accepted:       nil,
+		offeredVersion: offered,
 	}
 }
 
@@ -192,19 +196,23 @@ func resolveBuildVersion(
 	switch choice {
 	case upgradeNow:
 		return buildVersionResult{
-			version:           latest,
-			shallUpgrade:      true,
-			backgroundUpgrade: false,
-			backgroundVersion: "",
-			offeredVersion:    latest,
+			version: latest,
+			accepted: &acceptedUpgrade{
+				targetVersion: latest,
+				background:    false,
+				claim:         newUpgradeClaim(k, latest),
+			},
+			offeredVersion: latest,
 		}, nil
 	case upgradeBackground:
 		return buildVersionResult{
-			version:           current,
-			shallUpgrade:      false,
-			backgroundUpgrade: true,
-			backgroundVersion: latest,
-			offeredVersion:    latest,
+			version: current,
+			accepted: &acceptedUpgrade{
+				targetVersion: latest,
+				background:    true,
+				claim:         newUpgradeClaim(k, latest),
+			},
+			offeredVersion: latest,
 		}, nil
 	}
 	return buildVersionResultFor(current, latest), nil
