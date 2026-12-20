@@ -123,10 +123,10 @@ func AcquirePendingImageJobLock(ctx context.Context, k Key) (func(), bool, error
 		},
 	)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
 			return nil, false, ctxErr
 		}
-		if errors.Is(err, context.DeadlineExceeded) {
+		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
 			return nil, false, nil
 		}
 		return nil, false, err

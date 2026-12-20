@@ -239,6 +239,51 @@ func TestAcquirePendingImageJobLockHonorsContextCancellation(t *testing.T) {
 	}
 }
 
+func TestAcquirePendingImageJobLockPropagatesTryErrorWhenContextCanceled(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	restoreRetry := OverridePendingImageJobLockRetryForTest(time.Second, time.Millisecond)
+	t.Cleanup(restoreRetry)
+	wantErr := errors.New("flock boom")
+	originalFlock := flockPendingImageJobLock
+	t.Cleanup(func() { flockPendingImageJobLock = originalFlock })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	flockPendingImageJobLock = func(*os.File) error {
+		cancel()
+		return wantErr
+	}
+
+	release, acquired, err := AcquirePendingImageJobLock(
+		ctx, Key{Slug: "proj", Agent: "opencode"},
+	)
+	if release != nil {
+		release()
+	}
+	if acquired || !errors.Is(err, wantErr) {
+		t.Fatalf("AcquirePendingImageJobLock = (acquired %v, %v), want %v", acquired, err, wantErr)
+	}
+	if errors.Is(err, context.Canceled) {
+		t.Errorf("AcquirePendingImageJobLock error = %v, must not be masked as context.Canceled", err)
+	}
+}
+
+func TestAcquirePendingImageJobLockReturnsCanceledContext(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	release, acquired, err := AcquirePendingImageJobLock(
+		ctx, Key{Slug: "proj", Agent: "opencode"},
+	)
+	if release != nil {
+		release()
+	}
+	if acquired || !errors.Is(err, context.Canceled) {
+		t.Fatalf("AcquirePendingImageJobLock = (acquired %v, %v), want context.Canceled", acquired, err)
+	}
+}
+
 func TestLivePendingImageJobKeys(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	held := Key{Slug: "proj", Agent: "opencode"}
