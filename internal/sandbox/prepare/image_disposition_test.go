@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -57,7 +56,7 @@ func dispositionRequest(plan image.ImagePlan, opts options.RunOptions, ui termio
 	}
 }
 
-func TestResolveImageDispositionNonInteractiveAlwaysNow(t *testing.T) {
+func TestResolveImageDispositionNonInteractiveAskAlwaysNow(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := termiotest.NewTestMock(t)
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
@@ -65,12 +64,33 @@ func TestResolveImageDispositionNonInteractiveAlwaysNow(t *testing.T) {
 		return "", nil
 	}
 
-	got, remember, err := resolveImageDisposition(dispositionRequest(staleDispositionPlan(), options.RunOptions{}, &ui))
+	got, remember, err := resolveImageDisposition(dispositionRequest(
+		staleDispositionPlan(), options.RunOptions{ImageRebuild: "ask"}, &ui,
+	))
 	if err != nil {
 		t.Fatalf("resolveImageDisposition: %v", err)
 	}
 	if got != imageDispositionNow || remember {
 		t.Errorf("resolveImageDisposition = (%v, %v), want (now, false)", got, remember)
+	}
+}
+
+func TestResolveImageDispositionUnsetDefaultsToNowWithoutPromptOrInfo(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("the unset default now must not prompt")
+		return "", nil
+	}
+	got, remember, err := resolveImageDisposition(dispositionRequest(
+		staleDispositionPlan(), options.RunOptions{}, &ui,
+	))
+	if err != nil || got != imageDispositionNow || remember {
+		t.Errorf("resolveImageDisposition = (%v, %v, %v), want (now, false, nil)", got, remember, err)
+	}
+	if len(ui.InfoCalls) != 0 {
+		t.Errorf("InfoCalls = %v, want no configured-answer line for an unset default", ui.InfoCalls)
 	}
 }
 
@@ -172,12 +192,6 @@ func TestResolveImageDispositionPolicyNowBackgroundAsk(t *testing.T) {
 		if err != nil || got != imageDispositionNow || remember {
 			t.Errorf("resolveImageDisposition = (%v, %v, %v), want (now, false, nil)", got, remember, err)
 		}
-		if !slices.ContainsFunc(ui.InfoCalls, func(line string) bool {
-			return strings.Contains(line, viperconfig.KeyImageRebuild) && strings.Contains(line, "now")
-		}) {
-			t.Errorf("InfoCalls = %v, want an info line naming %s: now",
-				ui.InfoCalls, viperconfig.KeyImageRebuild)
-		}
 	})
 
 	t.Run("background never prompts", func(t *testing.T) {
@@ -195,12 +209,6 @@ func TestResolveImageDispositionPolicyNowBackgroundAsk(t *testing.T) {
 		))
 		if err != nil || got != imageDispositionBackground || remember {
 			t.Errorf("resolveImageDisposition = (%v, %v, %v), want (background, false, nil)", got, remember, err)
-		}
-		if !slices.ContainsFunc(ui.InfoCalls, func(line string) bool {
-			return strings.Contains(line, viperconfig.KeyImageRebuild) && strings.Contains(line, "background")
-		}) {
-			t.Errorf("InfoCalls = %v, want an info line naming %s: background",
-				ui.InfoCalls, viperconfig.KeyImageRebuild)
 		}
 	})
 
@@ -221,7 +229,7 @@ func TestResolveImageDispositionPolicyNowBackgroundAsk(t *testing.T) {
 				return answer, nil
 			}
 			got, remember, err := resolveImageDisposition(
-				dispositionRequest(staleDispositionPlan(), options.RunOptions{}, &ui),
+				dispositionRequest(staleDispositionPlan(), options.RunOptions{ImageRebuild: "ask"}, &ui),
 			)
 			if err != nil {
 				t.Fatalf("resolveImageDisposition: %v", err)
@@ -257,7 +265,7 @@ func TestResolveImageDispositionPolicyNowBackgroundAsk(t *testing.T) {
 			ui.ConfirmResult = true
 			ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return answer, nil }
 
-			req := dispositionRequest(staleDispositionPlan(), options.RunOptions{}, &ui)
+			req := dispositionRequest(staleDispositionPlan(), options.RunOptions{ImageRebuild: "ask"}, &ui)
 			got, remember, err := resolveImageDisposition(req)
 			if err != nil {
 				t.Fatalf("resolveImageDisposition: %v", err)
@@ -272,6 +280,75 @@ func TestResolveImageDispositionPolicyNowBackgroundAsk(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(paths.ProjectConfigDir(), "config.yaml")); err == nil {
 				t.Error("remember wrote a project config file, want only the user layer")
+			}
+		})
+	}
+}
+
+func TestReportConfiguredImageRebuild(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cases := []struct {
+		name        string
+		opts        options.RunOptions
+		plan        image.ImagePlan
+		disposition imageDisposition
+		want        string
+	}{
+		{
+			name:        "configured now reports now",
+			opts:        options.RunOptions{ImageRebuild: "now"},
+			plan:        staleDispositionPlan(),
+			disposition: imageDispositionNow,
+			want:        viperconfig.KeyImageRebuild + ": now",
+		},
+		{
+			name:        "configured background fallback reports final now",
+			opts:        options.RunOptions{ImageRebuild: "background"},
+			plan:        staleDispositionPlan(),
+			disposition: imageDispositionNow,
+			want:        viperconfig.KeyImageRebuild + ": now",
+		},
+		{
+			name:        "configured background reports background",
+			opts:        options.RunOptions{ImageRebuild: "background"},
+			plan:        staleDispositionPlan(),
+			disposition: imageDispositionBackground,
+			want:        viperconfig.KeyImageRebuild + ": background",
+		},
+		{
+			name:        "unset default reports nothing",
+			opts:        options.RunOptions{},
+			plan:        staleDispositionPlan(),
+			disposition: imageDispositionNow,
+			want:        "",
+		},
+		{
+			name:        "ask reports nothing",
+			opts:        options.RunOptions{ImageRebuild: "ask"},
+			plan:        staleDispositionPlan(),
+			disposition: imageDispositionNow,
+			want:        "",
+		},
+		{
+			name:        "fresh plan reports nothing",
+			opts:        options.RunOptions{ImageRebuild: "background"},
+			plan:        image.ImagePlan{HasCurrent: true, NeedsBuild: false},
+			disposition: imageDispositionNow,
+			want:        "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ui := termiotest.NewTestMock(t)
+			reportConfiguredImageRebuild(&ui, tc.opts, tc.plan, tc.disposition)
+			if tc.want == "" {
+				if len(ui.InfoCalls) != 0 {
+					t.Errorf("InfoCalls = %v, want none", ui.InfoCalls)
+				}
+				return
+			}
+			if len(ui.InfoCalls) != 1 || !strings.Contains(ui.InfoCalls[0], tc.want) {
+				t.Errorf("InfoCalls = %v, want one line containing %q", ui.InfoCalls, tc.want)
 			}
 		})
 	}
@@ -635,7 +712,9 @@ func TestResolveImageDispositionPromptError(t *testing.T) {
 	ui.IsInteractiveResult = true
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "", selectErr }
 
-	got, remember, err := resolveImageDisposition(dispositionRequest(staleDispositionPlan(), options.RunOptions{}, &ui))
+	got, remember, err := resolveImageDisposition(dispositionRequest(
+		staleDispositionPlan(), options.RunOptions{ImageRebuild: "ask"}, &ui,
+	))
 	if !errors.Is(err, selectErr) || got != imageDispositionNow || remember {
 		t.Errorf("resolveImageDisposition = (%v, %v, %v), want (now, false, %v)", got, remember, err, selectErr)
 	}
@@ -784,55 +863,73 @@ func TestPendingImageMatchesRunTable(t *testing.T) {
 	}{
 		{
 			name:    "matching nonempty digests",
-			pending: state.PendingImage{Digest: digest},
+			pending: state.PendingImage{Status: state.PendingImageStatusBuilt, Digest: digest},
 			info:    image.ImageInfo{Digest: digest},
 			want:    true,
 		},
 		{
-			name:    "different digests",
+			name:    "loaded status matches digest",
+			pending: state.PendingImage{Status: state.PendingImageStatusLoaded, Digest: digest},
+			info:    image.ImageInfo{Digest: digest},
+			want:    true,
+		},
+		{
+			name:    "building status is not adoption evidence",
+			pending: state.PendingImage{Status: state.PendingImageStatusBuilding, Digest: digest},
+			info:    image.ImageInfo{Digest: digest},
+			want:    false,
+		},
+		{
+			name:    "empty status is not adoption evidence",
 			pending: state.PendingImage{Digest: digest},
+			info:    image.ImageInfo{Digest: digest},
+			want:    false,
+		},
+		{
+			name:    "different digests",
+			pending: state.PendingImage{Status: state.PendingImageStatusBuilt, Digest: digest},
 			info:    image.ImageInfo{Digest: "sha256:other"},
 			want:    false,
 		},
 		{
 			name:    "empty pending digest falls through to refs",
-			pending: state.PendingImage{Digest: "", Ref: "slug:agent.old"},
+			pending: state.PendingImage{Status: state.PendingImageStatusBuilt, Digest: "", Ref: "slug:agent.old"},
 			info:    image.ImageInfo{Digest: digest, Ref: "slug:agent.old"},
 			want:    true,
 		},
 		{
 			name:    "empty info digest falls through to refs",
-			pending: state.PendingImage{Digest: digest, Ref: "slug:agent.old"},
+			pending: state.PendingImage{Status: state.PendingImageStatusBuilt, Digest: digest, Ref: "slug:agent.old"},
 			info:    image.ImageInfo{Digest: "", Ref: "slug:agent.old"},
 			want:    true,
 		},
 		{
 			name:    "empty pending ref does not match",
-			pending: state.PendingImage{Ref: ""},
+			pending: state.PendingImage{Status: state.PendingImageStatusBuilt, Ref: ""},
 			info:    image.ImageInfo{Ref: "slug:agent.old"},
 			want:    false,
 		},
 		{
 			name:    "empty info ref does not match",
-			pending: state.PendingImage{Ref: "slug:agent.old"},
+			pending: state.PendingImage{Status: state.PendingImageStatusBuilt, Ref: "slug:agent.old"},
 			info:    image.ImageInfo{Ref: ""},
 			want:    false,
 		},
 		{
 			name:    "exact ref match",
-			pending: state.PendingImage{Ref: "slug:agent.old"},
+			pending: state.PendingImage{Status: state.PendingImageStatusBuilt, Ref: "slug:agent.old"},
 			info:    image.ImageInfo{Ref: "slug:agent.old"},
 			want:    true,
 		},
 		{
 			name:    "content id match",
-			pending: state.PendingImage{Ref: contentRef},
+			pending: state.PendingImage{Status: state.PendingImageStatusBuilt, Ref: contentRef},
 			info:    image.ImageInfo{Digest: digest, Ref: "slug:agent.different"},
 			want:    true,
 		},
 		{
 			name:    "different refs and no content id match",
-			pending: state.PendingImage{Ref: "slug:agent.old"},
+			pending: state.PendingImage{Status: state.PendingImageStatusBuilt, Ref: "slug:agent.old"},
 			info:    image.ImageInfo{Digest: digest, Ref: "slug:agent.new"},
 			want:    false,
 		},
@@ -947,6 +1044,88 @@ func TestReconcileSupersededPendingImageErrorPaths(t *testing.T) {
 	})
 }
 
+func TestReconcileSupersededPendingImagePreservesLiveJob(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		pending state.PendingImage
+	}{
+		{
+			name: "live building stale marker",
+			pending: state.PendingImage{
+				Status: state.PendingImageStatusBuilding, Trigger: backgroundTriggerStale,
+				SourceSignature: "old", CreatedAt: time.Now(),
+			},
+		},
+		{
+			name: "live building upgrade marker",
+			pending: state.PendingImage{
+				Status: state.PendingImageStatusBuilding, Trigger: backgroundTriggerUpgrade,
+				SourceSignature: "old", CreatedAt: time.Now(),
+			},
+		},
+		{
+			name: "live built marker",
+			pending: state.PendingImage{
+				Status:          state.PendingImageStatusBuilt,
+				SourceSignature: "old", CreatedAt: time.Now(),
+			},
+		},
+		{
+			name: "live loaded marker",
+			pending: state.PendingImage{
+				Status:          state.PendingImageStatusLoaded,
+				SourceSignature: "old", CreatedAt: time.Now(),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "widget-abc", Agent: "opencode2"}
+			if err := state.WritePendingImage(key, tc.pending); err != nil {
+				t.Fatalf("WritePendingImage: %v", err)
+			}
+			release, acquired, err := state.TryAcquirePendingImageJobLock(key)
+			if err != nil || !acquired {
+				t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+			}
+			defer release()
+			ui := termiotest.NewTestMock(t)
+			reconcileSupersededPendingImage(key, "new", false, &ui)
+			if len(ui.WarnCalls) != 0 {
+				t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+			}
+			if _, err := state.ReadPendingImage(key); err != nil {
+				t.Errorf("ReadPendingImage = %v, want live job marker preserved", err)
+			}
+		})
+	}
+}
+
+func TestReconcileSupersededPendingImageJobLockErrorWarns(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "widget-abc", Agent: "opencode2"}
+	if err := state.WritePendingImage(key, state.PendingImage{
+		Status: state.PendingImageStatusBuilt, SourceSignature: "old", CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+	lockDir := state.ProjectVMLockDir(key)
+	if err := os.MkdirAll(filepath.Dir(lockDir), 0o700); err != nil {
+		t.Fatalf("mkdir lock parent: %v", err)
+	}
+	if err := os.WriteFile(lockDir, []byte("not a dir"), 0o600); err != nil {
+		t.Fatalf("write lock dir file: %v", err)
+	}
+	ui := termiotest.NewTestMock(t)
+	reconcileSupersededPendingImage(key, "new", false, &ui)
+	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not check background image job liveness") {
+		t.Errorf("WarnCalls = %v, want job liveness warning", ui.WarnCalls)
+	}
+	if _, err := state.ReadPendingImage(key); err != nil {
+		t.Errorf("ReadPendingImage = %v, want marker preserved on lock error", err)
+	}
+}
+
 func TestClearAdoptedPendingImageErrorPaths(t *testing.T) {
 	key := state.Key{Slug: "widget-abc", Agent: "opencode2"}
 	info := image.ImageInfo{Digest: "sha256:target", Ref: "slug:agent.target"}
@@ -1000,6 +1179,70 @@ func TestClearAdoptedPendingImageErrorPaths(t *testing.T) {
 		clearAdoptedPendingImage(key, info, vm.VMBootCreated, false, &ui)
 		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not clear pending image marker") {
 			t.Errorf("WarnCalls = %v, want clear warning", ui.WarnCalls)
+		}
+	})
+}
+
+func TestClearAdoptedPendingImagePreservesLiveJobAndBuilding(t *testing.T) {
+	key := state.Key{Slug: "widget-abc", Agent: "opencode2"}
+	info := image.ImageInfo{Digest: "sha256:target", Ref: "slug:agent.target"}
+	t.Run("live job marker is preserved", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		if err := state.WritePendingImage(key, state.PendingImage{
+			Status: state.PendingImageStatusLoaded, Digest: info.Digest, Ref: info.Ref, CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		release, acquired, err := state.TryAcquirePendingImageJobLock(key)
+		if err != nil || !acquired {
+			t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+		}
+		defer release()
+		ui := termiotest.NewTestMock(t)
+		clearAdoptedPendingImage(key, info, vm.VMBootCreated, false, &ui)
+		if len(ui.WarnCalls) != 0 {
+			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+		}
+		if _, err := state.ReadPendingImage(key); err != nil {
+			t.Errorf("ReadPendingImage = %v, want live job marker preserved", err)
+		}
+	})
+
+	t.Run("building marker is not cleared", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		if err := state.WritePendingImage(key, state.PendingImage{
+			Status: state.PendingImageStatusBuilding, Digest: info.Digest, Ref: info.Ref, CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		ui := termiotest.NewTestMock(t)
+		clearAdoptedPendingImage(key, info, vm.VMBootCreated, false, &ui)
+		if _, err := state.ReadPendingImage(key); err != nil {
+			t.Errorf("ReadPendingImage = %v, want building marker preserved", err)
+		}
+	})
+
+	t.Run("job lock error warns and preserves marker", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		if err := state.WritePendingImage(key, state.PendingImage{
+			Status: state.PendingImageStatusLoaded, Digest: info.Digest, Ref: info.Ref, CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		lockDir := state.ProjectVMLockDir(key)
+		if err := os.MkdirAll(filepath.Dir(lockDir), 0o700); err != nil {
+			t.Fatalf("mkdir lock parent: %v", err)
+		}
+		if err := os.WriteFile(lockDir, []byte("not a dir"), 0o600); err != nil {
+			t.Fatalf("write lock dir file: %v", err)
+		}
+		ui := termiotest.NewTestMock(t)
+		clearAdoptedPendingImage(key, info, vm.VMBootCreated, false, &ui)
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not check background image job liveness") {
+			t.Errorf("WarnCalls = %v, want job liveness warning", ui.WarnCalls)
+		}
+		if _, err := state.ReadPendingImage(key); err != nil {
+			t.Errorf("ReadPendingImage = %v, want marker preserved on lock error", err)
 		}
 	})
 }
@@ -1096,7 +1339,7 @@ func TestImageDispositionString(t *testing.T) {
 }
 
 func TestPendingImageMatchesRunSourceFallback(t *testing.T) {
-	pending := state.PendingImage{SourceSignature: "source-id"}
+	pending := state.PendingImage{Status: state.PendingImageStatusBuilt, SourceSignature: "source-id"}
 	want := image.ImageInfo{DockerfileID: "source-id"}
 	if !pendingImageMatchesRun(pending, want) {
 		t.Error("pendingImageMatchesRun without digest/ref = false, want source signature match")
@@ -1104,5 +1347,11 @@ func TestPendingImageMatchesRunSourceFallback(t *testing.T) {
 	other := image.ImageInfo{DockerfileID: "other-id"}
 	if pendingImageMatchesRun(pending, other) {
 		t.Error("pendingImageMatchesRun matched a different source signature")
+	}
+	building := state.PendingImage{
+		Status: state.PendingImageStatusBuilding, SourceSignature: "source-id",
+	}
+	if pendingImageMatchesRun(building, want) {
+		t.Error("pendingImageMatchesRun matched a building marker by source signature")
 	}
 }

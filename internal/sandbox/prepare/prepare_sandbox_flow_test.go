@@ -3076,6 +3076,7 @@ func TestPrepareSandboxKeepSkipsBuildAndDoesNotRegisterTask(t *testing.T) {
 	var tasks *[]registeredBackgroundTask
 	opts := options.RunOptions{
 		Agent:               "opencode2",
+		ImageRebuild:        "ask",
 		RegisterMaintenance: captureBackgroundTasks(&tasks),
 	}
 	selects := 0
@@ -3197,7 +3198,7 @@ func TestPrepareSandboxEligibilityRechecksVMUnderLock(t *testing.T) {
 	fixture.existing.ConnectOrStartFn = func(context.Context) (msb.Sandbox, bool, error) {
 		return nil, false, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: vm.ProjectVMName(fixture.key)}
 	}
-	opts := options.RunOptions{Agent: "opencode2"}
+	opts := options.RunOptions{Agent: "opencode2", ImageRebuild: "ask"}
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "3", nil }
@@ -3403,6 +3404,109 @@ func TestPrepareSandboxIneligibleRecreateBuildsNowWithoutPrompt(t *testing.T) {
 	}
 	if len(*tasks) != 0 {
 		t.Errorf("registered background tasks = %d, want none when ineligible", len(*tasks))
+	}
+}
+
+func TestPrepareSandboxConfiguredImageRebuildReportsFinalOutcomeOnce(t *testing.T) {
+	linesNamingKey := func(ui termiotest.Mock) []string {
+		var lines []string
+		for _, line := range ui.InfoCalls {
+			if strings.Contains(line, viperconfig.KeyImageRebuild) {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+
+	t.Run("configured background eligible reports background", func(t *testing.T) {
+		fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+		var tasks *[]registeredBackgroundTask
+		opts := options.RunOptions{
+			Agent:               "opencode2",
+			ImageRebuild:        "background",
+			RegisterMaintenance: captureBackgroundTasks(&tasks),
+		}
+		ui := termiotest.NewTestMock(t)
+		ui.IsInteractiveResult = true
+		ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+			t.Fatal("configured background must not prompt")
+			return "", nil
+		}
+		sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+		if err != nil {
+			t.Fatalf("PrepareSandbox: %v", err)
+		}
+		defer sess.Cleanup()
+		lines := linesNamingKey(ui)
+		if len(lines) != 1 || !strings.Contains(lines[0], "image.rebuild: background") {
+			t.Errorf("key info lines = %v, want one background line", lines)
+		}
+		if *fixture.buildCalls != 0 || len(*tasks) != 1 {
+			t.Errorf("buildCalls=%d tasks=%d, want 0 and 1", *fixture.buildCalls, len(*tasks))
+		}
+	})
+
+	t.Run("configured background without registrar reports final now", func(t *testing.T) {
+		fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+		opts := options.RunOptions{Agent: "opencode2", ImageRebuild: "background"}
+		ui := termiotest.NewTestMock(t)
+		ui.IsInteractiveResult = true
+		ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+			t.Fatal("fallback must not prompt")
+			return "", nil
+		}
+		sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+		if err != nil {
+			t.Fatalf("PrepareSandbox: %v", err)
+		}
+		defer sess.Cleanup()
+		lines := linesNamingKey(ui)
+		if len(lines) != 1 || !strings.Contains(lines[0], "image.rebuild: now") ||
+			strings.Contains(lines[0], "background") {
+			t.Errorf("key info lines = %v, want one final now line", lines)
+		}
+		if *fixture.buildCalls != 1 {
+			t.Errorf("buildCalls = %d, want 1 after fallback", *fixture.buildCalls)
+		}
+	})
+
+	for _, answer := range []string{"background", "now"} {
+		t.Run("ineligible configured "+answer+" reports final now once", func(t *testing.T) {
+			fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+			if err := seedHomeState(fixture.key, state.HomeState{
+				HomeVolume:   "home-vol",
+				ImageDigest:  fixture.oldDigest,
+				AgentVersion: "1.0.0",
+				AgentSource:  state.AgentSourceTool,
+			}); err != nil {
+				t.Fatalf("seedHomeState: %v", err)
+			}
+			var tasks *[]registeredBackgroundTask
+			opts := options.RunOptions{
+				Agent:               "opencode2",
+				ImageRebuild:        answer,
+				RegisterMaintenance: captureBackgroundTasks(&tasks),
+			}
+			ui := termiotest.NewTestMock(t)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				t.Fatal("ineligible disposition must not prompt")
+				return "", nil
+			}
+			sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+			if err != nil {
+				t.Fatalf("PrepareSandbox: %v", err)
+			}
+			defer sess.Cleanup()
+			lines := linesNamingKey(ui)
+			if len(lines) != 1 || !strings.Contains(lines[0], "image.rebuild: now") ||
+				strings.Contains(lines[0], "background") {
+				t.Errorf("key info lines = %v, want one final now line", lines)
+			}
+			if *fixture.buildCalls != 1 || len(*tasks) != 0 {
+				t.Errorf("buildCalls=%d tasks=%d, want 1 and 0", *fixture.buildCalls, len(*tasks))
+			}
+		})
 	}
 }
 

@@ -142,7 +142,7 @@ func resolveBuildVersion(
 	ui termio.UI,
 	opts options.RunOptions,
 ) (buildVersionResult, error) {
-	reconcileStaleBackgroundUpgradeMarker(k, skipVM, ui)
+	reconcileStaleBackgroundImageMarker(k, skipVM, ui)
 
 	// A user-provided agent is not owned by the tool: a rebuild would not
 	// change its version, so never check or offer an upgrade, and ignore any pin.
@@ -212,8 +212,9 @@ func resolveBuildVersion(
 
 // upgradeBackgroundAvailable reports whether the upgrade prompt may offer a
 // background rebuild: an existing current runner image and a running project
-// VM that the disposition stage can later revalidate as keepable without a
-// recreate. Explicit build flags and skipVM build now, so they never offer it.
+// VM. Final keep-without-recreate eligibility is revalidated by the disposition
+// stage, which falls back to building the upgrade now if it is lost. Explicit
+// build flags and skipVM build now, so they never offer it.
 func upgradeBackgroundAvailable(
 	ctx context.Context,
 	client msb.Client,
@@ -237,14 +238,15 @@ func upgradeBackgroundAvailable(
 	return handle != nil && handle.Status() == msb.SandboxStatusRunning
 }
 
-// reconcileStaleBackgroundUpgradeMarker releases the offered claim left by a
-// background upgrade that stopped while still building and clears that marker
-// best-effort, so the next run can offer the release again. It proves no job is
-// active through the key's background-job lock and leaves a live job's marker
-// and claim untouched. Built and loaded markers represent a successful
-// background image waiting for adoption and are left for adoption to clear;
-// skipVM leaves both the marker and its claim untouched.
-func reconcileStaleBackgroundUpgradeMarker(k state.Key, skipVM bool, ui termio.Logger) {
+// reconcileStaleBackgroundImageMarker retires a background-image marker left
+// building by a process that stopped mid-job, for both stale and upgrade
+// triggers, and releases a building upgrade's offered claim so the next run can
+// offer the release again. It proves no job is active through the key's
+// background-job lock and leaves a live job's marker and claim untouched. Built
+// and loaded markers represent a successful background image waiting for
+// adoption and are left for adoption to clear; skipVM leaves both the marker and
+// its claim untouched.
+func reconcileStaleBackgroundImageMarker(k state.Key, skipVM bool, ui termio.Logger) {
 	if skipVM {
 		return
 	}
@@ -266,8 +268,7 @@ func reconcileStaleBackgroundUpgradeMarker(k state.Key, skipVM bool, ui termio.L
 		return
 	}
 	if pending.Status != state.PendingImageStatusBuilding ||
-		pending.Trigger != backgroundTriggerUpgrade ||
-		pending.AgentVersion == "" {
+		(pending.Trigger != backgroundTriggerStale && pending.Trigger != backgroundTriggerUpgrade) {
 		return
 	}
 	if err := state.ClearPendingImageReleasingOffered(k); err != nil {

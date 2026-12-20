@@ -44,6 +44,7 @@ func (d imageDisposition) String() string {
 const (
 	imageRebuildNow        = "now"
 	imageRebuildBackground = "background"
+	imageRebuildAsk        = "ask"
 	imageRebuildKept       = "keep"
 )
 
@@ -89,12 +90,13 @@ type imageDispositionRequest struct {
 }
 
 // resolveImageDisposition decides what this run does with a stale runner image.
-// Ineligible paths, explicit flags, and non-interactive ask all resolve now;
-// eligible configured background defers without prompting; eligible ask shows
-// one dialog naming the build reasons. The bool reports that the dialog was
-// answered with a rememberable now/background choice, so the caller can offer
-// to save it only after the final disposition (including any background-alias
-// fallback) is settled.
+// Ineligible paths, explicit flags, the unset default, and non-interactive ask
+// all resolve now; eligible configured background defers without prompting;
+// eligible ask shows one dialog naming the build reasons. The bool reports that
+// the dialog was answered with a rememberable now/background choice, so the
+// caller can offer to save it only after the final disposition (including any
+// background-alias fallback) is settled. Configured-answer visibility is
+// reported by reportConfiguredImageRebuild once the final disposition settles.
 func resolveImageDisposition(req imageDispositionRequest) (imageDisposition, bool, error) {
 	if !req.Plan.HasCurrent || !req.Plan.NeedsBuild {
 		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value, so a fresh zero value is identical"
@@ -105,22 +107,12 @@ func resolveImageDisposition(req imageDispositionRequest) (imageDisposition, boo
 		return imageDispositionNow, false, nil
 	}
 	switch req.Opts.ImageRebuild {
-	case imageRebuildNow:
-		req.UI.Infof(
-			"runner image is out of date; rebuilding now (%s: %s)",
-			viperconfig.KeyImageRebuild,
-			imageRebuildNow,
-		)
+	case "", imageRebuildNow:
 		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value, so a fresh zero value is identical"
 		return imageDispositionNow, false, nil
 	case imageRebuildBackground:
-		req.UI.Infof(
-			"reconnecting on the current image and rebuilding in the background (%s: %s)",
-			viperconfig.KeyImageRebuild,
-			imageRebuildBackground,
-		)
 		return imageDispositionBackground, false, nil
-	default:
+	case imageRebuildAsk:
 		if !req.UI.IsInteractive() {
 			// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value, so a fresh zero value is identical"
 			return imageDispositionNow, false, nil
@@ -132,6 +124,43 @@ func resolveImageDisposition(req imageDispositionRequest) (imageDisposition, boo
 		}
 		remember := disposition == imageDispositionNow || disposition == imageDispositionBackground
 		return disposition, remember, nil
+	default:
+		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value, so a fresh zero value is identical"
+		return imageDispositionNow, false, nil
+	}
+}
+
+// reportConfiguredImageRebuild prints the one info line naming image.rebuild
+// and the final disposition once it is settled. Only an explicit now/background
+// configuration is reported; an unset default or ask prints nothing here. A
+// configured background answer that was ineligible or fell back to now reports
+// the final now outcome instead of claiming a background rebuild.
+func reportConfiguredImageRebuild(
+	ui termio.Logger, opts options.RunOptions, plan image.ImagePlan, disposition imageDisposition,
+) {
+	if !plan.HasCurrent || !plan.NeedsBuild {
+		return
+	}
+	switch opts.ImageRebuild {
+	case imageRebuildNow, imageRebuildBackground:
+	default:
+		return
+	}
+	switch disposition {
+	case imageDispositionBackground:
+		ui.Infof(
+			"reconnecting on the current image and rebuilding in the background (%s: %s)",
+			viperconfig.KeyImageRebuild,
+			imageRebuildBackground,
+		)
+	case imageDispositionNow:
+		ui.Infof(
+			"runner image is out of date; rebuilding now (%s: %s)",
+			viperconfig.KeyImageRebuild,
+			imageRebuildNow,
+		)
+	case imageDispositionKeep:
+		return
 	}
 }
 
@@ -275,25 +304,28 @@ func releaseAbortedBackgroundUpgrade(
 // reconcileSupersededPendingImage clears a pending-image marker whose source
 // signature differs from this run's desired source, because it can no longer
 // describe the image the next start will adopt. A marker left building by a
-// background upgrade is preserved for the upgrade-claim reconciliation.
+// background upgrade is preserved for the upgrade-claim reconciliation. The
+// clear is coordinated with the per-key background-job lock so a live job's
+// marker is never retired.
 func reconcileSupersededPendingImage(
 	k state.Key, desiredSource string, skipVM bool, ui termio.Logger,
 ) {
 	if skipVM || desiredSource == "" {
 		return
 	}
-	pending, err := state.ReadPendingImage(k)
+	if !isSupersededPendingImage(k, desiredSource, ui) {
+		return
+	}
+	releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(k)
 	if err != nil {
-		if errors.Is(err, state.ErrPendingImageNotFound) {
-			return
-		}
-		ui.Warnf("could not read pending image marker: %v (continuing)", err)
+		ui.Warnf("could not check background image job liveness: %v (continuing)", err)
 		return
 	}
-	if pending.SourceSignature == "" || pending.SourceSignature == desiredSource {
+	if !acquired {
 		return
 	}
-	if pending.Status == state.PendingImageStatusBuilding && pending.Trigger == backgroundTriggerUpgrade {
+	defer releaseJob()
+	if !isSupersededPendingImage(k, desiredSource, ui) {
 		return
 	}
 	if err := state.ClearPendingImage(k); err != nil {
@@ -301,23 +333,51 @@ func reconcileSupersededPendingImage(
 	}
 }
 
+// isSupersededPendingImage reads k's marker and reports whether it is a
+// superseded marker that should be cleared. A missing, matching-source, or
+// preserved building-upgrade marker reports false.
+func isSupersededPendingImage(k state.Key, desiredSource string, ui termio.Logger) bool {
+	pending, err := state.ReadPendingImage(k)
+	if err != nil {
+		if errors.Is(err, state.ErrPendingImageNotFound) {
+			return false
+		}
+		ui.Warnf("could not read pending image marker: %v (continuing)", err)
+		return false
+	}
+	if pending.SourceSignature == "" || pending.SourceSignature == desiredSource {
+		return false
+	}
+	if pending.Status == state.PendingImageStatusBuilding && pending.Trigger == backgroundTriggerUpgrade {
+		return false
+	}
+	return true
+}
+
 // clearAdoptedPendingImage clears the pending-image marker once a VM is
-// actually created or recreated on the pending target image.
+// actually created or recreated on the pending target image. It takes the
+// per-key background-job lock before clearing and re-reads the marker under it,
+// so a live job's progress update cannot race with a cleared marker and a fresh
+// replacement marker is matched before removal.
 func clearAdoptedPendingImage(
 	k state.Key, info image.ImageInfo, boot vm.VMBoot, skipVM bool, ui termio.Logger,
 ) {
 	if skipVM || boot != vm.VMBootCreated {
 		return
 	}
-	pending, err := state.ReadPendingImage(k)
-	if err != nil {
-		if errors.Is(err, state.ErrPendingImageNotFound) {
-			return
-		}
-		ui.Warnf("could not read pending image marker: %v (continuing)", err)
+	if !isAdoptedPendingImage(k, info, ui) {
 		return
 	}
-	if !pendingImageMatchesRun(pending, info) {
+	releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(k)
+	if err != nil {
+		ui.Warnf("could not check background image job liveness: %v (continuing)", err)
+		return
+	}
+	if !acquired {
+		return
+	}
+	defer releaseJob()
+	if !isAdoptedPendingImage(k, info, ui) {
 		return
 	}
 	if err := state.ClearPendingImage(k); err != nil {
@@ -325,9 +385,28 @@ func clearAdoptedPendingImage(
 	}
 }
 
+// isAdoptedPendingImage reads k's marker and reports whether it is a
+// non-building marker that matches the image the created VM runs.
+func isAdoptedPendingImage(k state.Key, info image.ImageInfo, ui termio.Logger) bool {
+	pending, err := state.ReadPendingImage(k)
+	if err != nil {
+		if errors.Is(err, state.ErrPendingImageNotFound) {
+			return false
+		}
+		ui.Warnf("could not read pending image marker: %v (continuing)", err)
+		return false
+	}
+	return pendingImageMatchesRun(pending, info)
+}
+
 // pendingImageMatchesRun reports whether the marker describes the image the
-// created VM runs.
+// created VM runs. Only a completed build (built or loaded) is adoption
+// evidence; a building reservation is still in progress and never matches.
 func pendingImageMatchesRun(pending state.PendingImage, info image.ImageInfo) bool {
+	if pending.Status != state.PendingImageStatusBuilt &&
+		pending.Status != state.PendingImageStatusLoaded {
+		return false
+	}
 	if pending.Digest != "" && pending.Digest == info.Digest {
 		return true
 	}

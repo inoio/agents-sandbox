@@ -1277,6 +1277,7 @@ func resolveImageDispositionStage(
 			ui.Verbosef("runner image '%s' rebuild deferred to background", decision.Plan.Tag)
 		}
 	}
+	reportConfiguredImageRebuild(ui, assessment.opts, decision.Plan, disposition)
 	if remember && disposition == chosen {
 		offerRememberImageRebuild(ui, paths, assessment.opts, session.key, disposition)
 	}
