@@ -92,7 +92,7 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	requires = sortedUnique(append(requires, referencedNames(written)...))
 	finding := newManagedConfigFinding(policy.ManagedFile(), content, requires)
 	finding.Writes[0].ManagedConfig().Replaces = replaces
-	finding.Writes[0].ManagedConfig().Layers, _ = layersDigest(layers)
+	finding.Writes[0].ManagedConfig().Layers = layersDigest(layers)
 	finding.Writes[0].ManagedConfig().References = references
 	// Every strict write-back of the agent shares the summary, so the decline
 	// memory is keyed by the content it writes, which holds only placeholders.
@@ -609,20 +609,18 @@ func ManagedConfigLayersDigest(f ManagedConfigFacts, managedName string) (string
 	if layers == nil {
 		return "", false
 	}
-	return layersDigest(layers)
+	return layersDigest(layers), true
 }
 
 // layersDigest digests the snippets other than the per-slug managed file.
-func layersDigest(layers *snippetLayers) (string, bool) {
+func layersDigest(layers *snippetLayers) string {
 	if layers.others == nil {
-		return "none", true
+		return "none"
 	}
-	encoded, err := configdecode.Encode(layers.others)
-	if err != nil {
-		return "", false
-	}
+	// A document the merge parsed always encodes.
+	encoded, _ := configdecode.Encode(layers.others)
 	sum := sha256.Sum256(encoded)
-	return hex.EncodeToString(sum[:]), true
+	return hex.EncodeToString(sum[:])
 }
 
 // joinedPaths names each path with its keys joined by dots.
