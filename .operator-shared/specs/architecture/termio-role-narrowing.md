@@ -26,10 +26,15 @@ The normative narrowing rule is stated once in `specs/architecture/termio-ui.md`
 
 ## Required narrow surfaces
 
-- Confirmation-only: `image.RemoveImages` and `buildImageRemoveCmd` take `termio.Confirmer`.
-- Confirmation plus level logging: `volume.removalUI` / `RemoveVolumes` and `cmd`'s
-  `volumeRemoveUI` compose `termio.Confirmer` with `termio.Logger`; `vm.RemoveUI` and
-  `RemoveSandbox` use that same composition. They no longer depend on `Prompter`.
+- Confirmation-only: `image.RemoveImages`, `buildImageRemoveCmd`, and `cmd`'s
+  `declareUnreviewedPaths` take `termio.Confirmer`.
+- Confirmation plus level logging: `volume.confirmLoggerUI` / `RemoveVolumes` /
+  `rememberHomeAction` and `cmd`'s `volumeRemoveUI` compose `termio.Confirmer` with
+  `termio.Logger`; `vm.RemoveUI` and `RemoveSandbox` use that same composition. They no
+  longer depend on `Prompter`.
+- Prompt plus level logging: `firstrun.PromptUI`, `upgrade`'s `promptUI`, and `cmd`'s
+  `loggerPrompterUI` (`gateProjectConfig`, first-run helpers) compose `termio.Logger`
+  with `termio.Prompter`; `continueUnfinishedLearning` takes `learn.PromptUI`.
 - Logging plus spinner: `image.LoadUI` composes `termio.Logger` and `termio.SpinnerFactory`;
   `image.EnsureLoaded` takes `image.LoadUI`. `volume`'s throwaway-sandbox path narrows to the same
   two roles for its load/create/destroy work. Existing composite surfaces such as
