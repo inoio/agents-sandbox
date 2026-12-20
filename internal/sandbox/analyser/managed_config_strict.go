@@ -138,8 +138,8 @@ func (f ManagedConfigFacts) snippetWrite(
 	surviving := f.survivingChanges(layers, patched, result.Effect, changes)
 	write := newStrictWrite(result, surviving)
 	write.content, write.replaces, ok, err = f.patchedPerSlugConfig(layers, result.Effect, surviving, spellingPairs)
-	// gomutants:disable-next-line RETURN_ERROR_NIL reason="the second patch reads the file the first one read, so its read error is the first's"
 	if !ok {
+		// gomutants:disable-next-line RETURN_ERROR_NIL reason="the second patch reads the file the first one read, so its read error is the first's"
 		return nil, err
 	}
 	return write, nil
