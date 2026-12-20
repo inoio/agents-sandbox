@@ -37,6 +37,11 @@ The normative narrowing rule is stated once in `specs/architecture/termio-ui.md`
   with `termio.Prompter`; `continueUnfinishedLearning` takes `learn.PromptUI`.
 - Select-only: `reconfig.PromptA`/`PromptB` take `reconfig.SelectUI`;
   `learnapply.askApply` takes its package-local select-only role.
+- Prompt-only helpers: `resourceproposal.Ask`/`askRaise` take exported
+  `resourceproposal.AskUI` (`IsInteractive` + `DiscardTypeAhead` + `Select` +
+  `Input`); learn's `interactive` takes an `IsInteractive`-only role and
+  `chosenExit` takes its package-local composite (`IsInteractive` +
+  `DiscardTypeAhead` + `Select`).
 - Interactive apply and approval: `learnapply.ApplyOptions.UI` takes exported
   `learnapply.ApplyUI` (`IsInteractive` + `Select` + `Acknowledge`);
   `projecttrust.Approve` takes its package-local `approvalUI` (`IsInteractive` + `Select`).
