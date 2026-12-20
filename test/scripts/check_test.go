@@ -2,6 +2,7 @@ package scripts
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -9,7 +10,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // checkStubSource is the fixture `make` scripts/check.sh invokes: it records the
@@ -122,12 +125,30 @@ func (h *checkHarness) environment(run checkRun) map[string]string {
 	}
 }
 
+// checkStreamTimeout bounds a streamed check.sh run so a regression that misses
+// an expected output line fails instead of holding a gated target forever.
+const checkStreamTimeout = 30 * time.Second
+
 // runStreamed runs check.sh like run, passing each stdout line to onLine as it
 // is emitted so a case can release a gated target once the runner has reported
-// the line it was waiting for.
+// the line it was waiting for. It kills the whole command process group if it
+// times out or fails while reading, and always reaps the command.
 func (h *checkHarness) runStreamed(run checkRun, onLine func(string), targets ...string) ScriptResult {
 	h.t.Helper()
-	cmd := scriptCommand(h.t, h.dir, h.environment(run), repositoryScript(h.t, "check.sh"), targets...)
+	ctx, cancel := context.WithTimeout(context.Background(), checkStreamTimeout)
+	defer cancel()
+	cmd := scriptCommandContext(ctx, h.t, h.dir, h.environment(run), repositoryScript(h.t, "check.sh"), targets...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	killGroup := func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+		return nil
+	}
+	cmd.Cancel = killGroup
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		h.t.Fatalf("open check.sh stdout pipe: %v", err)
@@ -137,6 +158,16 @@ func (h *checkHarness) runStreamed(run checkRun, onLine func(string), targets ..
 	if err := cmd.Start(); err != nil {
 		h.t.Fatalf("start check.sh: %v", err)
 	}
+	waited := false
+	defer func() {
+		if waited {
+			return
+		}
+		if err := killGroup(); err != nil {
+			h.t.Errorf("kill check.sh: %v", err)
+		}
+		_ = cmd.Wait()
+	}()
 	scanner := bufio.NewScanner(stdoutPipe)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -144,17 +175,27 @@ func (h *checkHarness) runStreamed(run checkRun, onLine func(string), targets ..
 		stdout.WriteString("\n")
 		onLine(line)
 	}
-	if err := scanner.Err(); err != nil {
-		h.t.Fatalf("read check.sh stdout: %v", err)
+	scanErr := scanner.Err()
+	waitErr := cmd.Wait()
+	waited = true
+	if ctx.Err() != nil {
+		h.t.Fatalf(
+			"check.sh timed out after %s\nstdout:\n%s\nstderr:\n%s",
+			checkStreamTimeout,
+			stdout.String(),
+			stderr.String(),
+		)
 	}
-	err = cmd.Wait()
+	if scanErr != nil {
+		h.t.Fatalf("read check.sh stdout: %v\nstderr:\n%s", scanErr, stderr.String())
+	}
 	result := ScriptResult{Stdout: stdout.String(), Stderr: stderr.String()}
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+	if exitErr, ok := errors.AsType[*exec.ExitError](waitErr); ok {
 		result.Status = exitErr.ExitCode()
 		return result
 	}
-	if err != nil {
-		h.t.Fatalf("run check.sh: %v", err)
+	if waitErr != nil {
+		h.t.Fatalf("run check.sh: %v", waitErr)
 	}
 	return result
 }
@@ -351,7 +392,7 @@ func TestCheck(t *testing.T) {
 		alphaPass := checkLineOf(result.Stdout, "PASS alpha")
 		if betaFail == 0 || alphaPass == 0 || alphaPass <= betaFail {
 			t.Errorf(
-				"alpha passed only after beta failed: fail=%d pass=%d\nstdout:\n%s",
+				"alpha did not pass after beta failed: fail=%d pass=%d\nstdout:\n%s",
 				betaFail,
 				alphaPass,
 				result.Stdout,
