@@ -154,7 +154,7 @@ func (report *SandboxReport) record(handle msb.SandboxHandle) {
 	})
 }
 
-func RenderSandboxReport(ui termio.UI, r SandboxReport, dryRun bool) {
+func RenderSandboxReport(ui reportUI, r SandboxReport, dryRun bool) {
 	ui.Outf("%s %d sandbox(es)", pruneReportPrefix(dryRun), r.VMsPruned)
 	for _, d := range r.Details {
 		ui.Verbosef("  %s (%s)", d.Name, d.Slug)

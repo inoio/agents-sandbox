@@ -69,13 +69,18 @@ type ImageChangePolicy struct {
 	Remember func(answer string) (string, error)
 }
 
+type homeActionUI interface {
+	termio.Logger
+	termio.Prompter
+}
+
 // ResolveHomeAction decides what happens to the home volume when the stored
 // image digest differs from the current one. A configured answer applies
 // without a dialog and is named in one info line; ask shows the dialog (keeping
 // the volume when the session is not interactive) and then offers to remember
 // the answer. An unchanged image keeps the volume silently.
 func (vm *Manager) ResolveHomeAction(
-	ui termio.UI,
+	ui homeActionUI,
 	storedDigest, currentDigest string,
 	policy ImageChangePolicy,
 ) VolumeAction {
@@ -101,7 +106,7 @@ func (vm *Manager) ResolveHomeAction(
 
 // askHomeAction shows the home-volume dialog and reports whether it was
 // answered; a failed dialog keeps the volume.
-func askHomeAction(ui termio.UI) (VolumeAction, bool) {
+func askHomeAction(ui homeActionUI) (VolumeAction, bool) {
 	prompt := "The project's runner image changed. What should happen to the home volume?"
 	choices := []termio.Choice{
 		{Key: "k", Label: labelKeep, Description: "continue with existing home volume"},
@@ -121,7 +126,7 @@ func askHomeAction(ui termio.UI) (VolumeAction, bool) {
 
 // rememberHomeAction offers to make action the configured answer and writes it
 // when the user agrees.
-func rememberHomeAction(ui termio.UI, action VolumeAction, remember func(string) (string, error)) {
+func rememberHomeAction(ui removalUI, action VolumeAction, remember func(string) (string, error)) {
 	label := actionLabel(action)
 	agreed, err := ui.Confirm(fmt.Sprintf(
 		"Use %s on every image change from now on, without asking? This sets %s: %s.",

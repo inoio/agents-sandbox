@@ -14,7 +14,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/resourceproposal"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
-	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // bootMaxMemoryMiB and hostAvailableMemoryMiB are the host-RAM reads the offer
@@ -46,7 +45,7 @@ func offerMemoryRaiseAfterAttach(
 	offerBootMaxMiB, liveBootMaxMiB uint32,
 	oomOnly bool,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui promptUI,
 ) (string, bool, bool) {
 	var marker *state.ResourcePressureState
 	if hs, err := state.ReadState(k); err != nil {
@@ -137,7 +136,7 @@ func offerDiskRaiseAfterAttach(
 	k state.Key,
 	sb msb.SandboxExecutor,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui promptUI,
 ) {
 	probeCtx, cancel := context.WithTimeout(ctx, diskProbeTimeout)
 	defer cancel()

@@ -41,15 +41,22 @@ func exitChoices() []termio.Choice {
 	}
 }
 
+// PromptUI is the role set the live learn prompts need: level logging and
+// interactive prompts.
+type PromptUI interface {
+	termio.Logger
+	termio.Prompter
+}
+
 // interactive reports whether ui can answer a prompt.
-func interactive(ui termio.UI) bool { return ui != nil && ui.IsInteractive() }
+func interactive(ui termio.Prompter) bool { return ui != nil && ui.IsInteractive() }
 
 // chosenExit returns the user's choice, or Not now on a non-interactive terminal
 // (which then lets the applier print its one-line notice). The prompt follows
 // the agent's full-screen session, so input typed for it and not consumed — a
 // surplus Ctrl-D after the one that quit it, read as end of input — is dropped
 // first.
-func chosenExit(ui termio.UI) (string, error) {
+func chosenExit(ui termio.Prompter) (string, error) {
 	if !interactive(ui) {
 		return exitNotNow, nil
 	}
@@ -64,7 +71,7 @@ func chosenExit(ui termio.UI) (string, error) {
 func runExitPrompt(
 	ctx context.Context,
 	a Analysis,
-	ui termio.UI,
+	ui PromptUI,
 	mode options.Mode,
 	setByFlag func(string) bool,
 ) (Summary, error) {
@@ -89,7 +96,7 @@ type FinishInput struct {
 	Paths     configpaths.ConfigPaths
 	Home      string
 	Base      network.Policy // pre-overlay policy
-	UI        termio.UI
+	UI        PromptUI
 	Mode      options.Mode
 	SetByFlag func(string) bool
 	// BeforePrompt runs once the capture is saved, right before the exit prompt;
@@ -206,7 +213,7 @@ func ApplyFailed(results []learnapply.ApplyResult) bool {
 // printSummary reports what the after-run learned, with the denied destinations
 // as a separate note, the report-only findings (PrintReported), and the sources
 // it could not determine (PrintUndetermined).
-func printSummary(ui termio.UI, summary Summary) {
+func printSummary(ui termio.Logger, summary Summary) {
 	ui.Infof(
 		"agents-sandbox learned: %d services reached, %d keys used.",
 		summary.ServicesReached,

@@ -13,11 +13,18 @@ import (
 // one-time "system microsandbox is now optional" notice.
 const LegacyRuntimeNoticeName = "legacy_runtime_notice"
 
+// UI is the role set the runtime migration offer and notice need: level logging
+// and interactive prompts.
+type UI interface {
+	termio.Logger
+	termio.Prompter
+}
+
 // ShowNotice prints the one-time legacy runtime notice for a run that did not
 // pass through Offer's terminal branches. It shows once the migration decision
 // is completed or dismissed, or when it is still unmade but there is nothing
 // left to decide; it never shows while a decision is pending.
-func ShowNotice(ui termio.UI) {
+func ShowNotice(ui UI) {
 	rootState, err := state.ReadRootState()
 	if err != nil {
 		showNotice(ui)
@@ -47,7 +54,7 @@ func ShowNotice(ui termio.UI) {
 // stale snapshot would miss the freshly recorded Copied volumes (over-warning).
 // The uncopied volumes it warns about are derived from the two home listings and
 // that record, so the warning survives the dismiss path and later sessions.
-func showNotice(ui termio.UI) {
+func showNotice(ui UI) {
 	rootState, err := state.ReadRootState()
 	if err != nil {
 		ui.Warnf("skipping legacy runtime notice: %v", err)

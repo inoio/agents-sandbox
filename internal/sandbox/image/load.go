@@ -28,6 +28,13 @@ func imageRefCandidates(info ImageInfo) []string {
 	return candidates
 }
 
+// LoadUI is the role set EnsureLoaded needs: level logging and a progress
+// spinner.
+type LoadUI interface {
+	termio.Logger
+	termio.SpinnerFactory
+}
+
 // EnsureLoaded loads the runner image described by info into the microsandbox
 // cache if it is not already the cached content, so the image can be used to
 // create VMs, and returns info with Ref set to the reference that now holds that
@@ -47,7 +54,7 @@ func EnsureLoaded(
 	dclient docker.Client,
 	mclient msb.ImageStore,
 	info ImageInfo,
-	ui termio.UI,
+	ui LoadUI,
 ) (ImageInfo, error) {
 	anyCandidateCached := false
 	for _, candidate := range imageRefCandidates(info) {

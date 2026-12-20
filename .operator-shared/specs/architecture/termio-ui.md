@@ -1,6 +1,6 @@
 ---
-description: 'Contract for termio''s UI seam — the landed role-interface split (Logger/Output/Prompter/SpinnerFactory/TerminalState/Streams) composed into termio.UI — plus the deferred (not-on-main) design for a huh-backed prompt switch and the accessibility/non-TTY invariants.'
-read_if: 'Changing a termio role interface, `termio.UI` or `New`, which UI surface a caller depends on, the termio test double (`internal/termio/termiotest`), interactive prompts or spinners, swapping in or scoping a UI library (huh, bubbletea, ...), or reasoning about mockability and non-TTY/accessibility behavior.'
+description: 'Contract for termio''s UI seam — the landed role-interface split (Logger/Output/Confirmer/Prompter/SpinnerFactory/TerminalState/Streams) composed into termio.UI, role composites for multi-role domain operations — plus the deferred (not-on-main) design for a huh-backed prompt switch and the accessibility/non-TTY invariants.'
+read_if: 'Changing a termio role interface, `termio.UI` or `New`, which UI surface a caller depends on, a role composite, the termio test double (`internal/termio/termiotest`), interactive prompts or spinners, swapping in or scoping a UI library (huh, bubbletea, ...), or reasoning about mockability and non-TTY/accessibility behavior.'
 ---
 
 # termio UI seam and backend contract
@@ -16,14 +16,16 @@ to depend on prompts, spinners, tables, terminal state, and raw streams too).
 |------|---------|---------|
 | `Logger` | `Info`/`Infof`, `Warn`/`Warnf`, `Error`/`Errorf`, `Verbose`/`Verbosef` | level-gated diagnostics to stderr |
 | `Output` | `Out`/`Outf`, `Print`, `Header`, `NewTable` | unleveled stdout data lines and tables |
-| `Prompter` | `IsInteractive`, `Select`, `Input`, `Confirm`, `Acknowledge` | interactive prompts and their non-interactive fallbacks |
+| `Confirmer` | `Confirm` | yes/no confirmation of a destructive action |
+| `Prompter` | embeds `Confirmer`; `HasTerminal`, `IsInteractive`, `Select`, `Input`, `Acknowledge`, `DiscardTypeAhead` | interactive prompts and their non-interactive fallbacks |
 | `SpinnerFactory` | `Spinner`, `Spinnerf` | progress spinners |
 | `TerminalState` | `SetLevel`, `SetAssumeYes`, `SetQuiet`, `Quiet` | CLI settings applied to the single printer |
 | `Streams` | `StdOut`, `StdErr` | raw streams handed to subprocesses and other writers |
 
 `UI` is `interface { Logger; Output; Prompter; SpinnerFactory; TerminalState; Streams }`. `New` returns
 `UI` because the CLI wiring root threads one value through every command builder; a consumer that only logs
-takes a `termio.Logger` in its signature, and so on.
+takes a `termio.Logger` in its signature, and so on. `Confirmer` is the narrow role for functions that only
+ask a yes/no question; `Prompter` embeds it so its method set is unchanged.
 
 **Mockability is preserved as long as new UI work stays behind these interfaces** - a backend swap changes
 only how `Select`/`Input`/`Spinner` render internally; callers and tests keep driving a role interface. The
@@ -41,9 +43,9 @@ One consequence falls out of the split:
   `termio.NewTableFor(w TableWriter, headers []string)` is the constructor a UI or a test writer uses; the
   production printer's `NewTable` and the `termiotest.Mock` both go through it.
 
-`autoPruneOutToVerboseRedirect` (`cmd/agents-sandbox/commands.go`) keeps its embedded `UI`: it is handed
-to the multi-role `pruning.AutoPrune` aggregate, so narrowing it would force that aggregate to a
-two-role composition the single-role rule does not allow.
+`autoPruneOutToVerboseRedirect` (`cmd/agents-sandbox/commands.go`) embeds `termio.Reporter` and
+redirects `Out`/`Outf` to `Verbose`/`Verbosef`; `pruning.AutoPrune` accepts the write-only `Reporter`
+role, so neither side needs `termio.UI`.
 
 **Concurrency invariant:** callers may drive a UI from background goroutines while the main goroutine also
 uses it (e.g. `session.startNotifyWatcher` logs from a watcher goroutine alongside `Run`). The `Mock`
@@ -109,23 +111,39 @@ output becomes a bigger problem.
 
 ## Rollout
 
-The role split is a single contract change; each consumer's narrowing is mechanical and independent of the others.
-**Narrowing rule:** a symbol (function parameter, struct field, variable, func type) is narrowed exactly when it uses a
-single role; a symbol that uses two or more roles keeps `termio.UI`.
+**Narrowing rule:** a parameter exposes only the methods the function invokes directly or transitively through
+its helpers. When one role is used, use that role directly; when several roles are used, compose only those
+roles in the narrowest interface that names them, placed next to the function or exported when callers outside
+the package need the contract. Full `termio.UI` stays for CLI wiring roots and genuinely multi-role aggregates
+that need the union, never for a domain function that uses a subset. Do not redeclare a single-method interface
+when a `termio` role exists: `Confirm`-only callers use `termio.Confirmer`. Narrow both the domain entry point
+and the command builder that forwards to it, so the narrow type reaches the CLI wiring.
 
-| Surface | Role |
-|---------|------|
-| CLI wiring root (`buildRootCmd`), the session runners (`session.Run`/`Shell`/the reaper), the `pruning`/`volume` aggregates, the build-status redirect (`autoPruneOutToVerboseRedirect`) | `termio.UI` |
+| Surface | Roles |
+|---------|-------|
+| CLI wiring root (`buildRootCmd`, `buildRunCmd`/`buildShellCmd`, the group builders fanning out to full-UI children: `buildImageCmd`/`buildVolumeCmd`/`buildSandboxCmd`/`buildConfigCmd`) | `termio.UI` |
 | `internal/sandbox/**` leaves, `image`/`vm`/`prepare`/`reprovision`/`envsecret`/`doctor`/`runoptions`, `notify`, the cmd tree/warnings and `buildUpgradeCmd`, and `upgrade.Upgrade` | `termio.Logger` |
-| `vm.SetUpSandbox` and its `prepare.setupSandboxStage` caller — the startup-hook runner writes hook output verbatim to the raw streams (`StdOut`/`StdErr`) while the same path logs | `termio.UI` |
-| `internal/cliout`'s JSON/report writers, the cmd inspectors and the `storage`/`df`/`config` output, `buildVersionCmd` | `termio.Output` |
-| removal/confirmation entry points (`volume.RemoveVolumes`, `image.RemoveImages`, `vm.RemoveSandbox`, the `reconfig` prompts, `ConfirmAction`) | `termio.Prompter` |
+| confirmation-only actions: `termio.ConfirmAction`, `image.RemoveImages`, `buildImageRemoveCmd`, `vm`'s task-sandbox removal, `cmd`'s `confirmPrune` | `termio.Confirmer` |
+| removal entry points reporting each removal: `volume.RemoveVolumes`/`removalUI`/`volumeRemoveUI`, `vm.RemoveUI`/`RemoveSandbox` | `termio.Confirmer` + `termio.Logger` |
+| targeted purge planning/execution (`cmd`'s `purgeUI`) | `termio.Confirmer` + `termio.Output` + `termio.Logger` |
+| build/load/cache and throwaway-sandbox work: `image.LoadUI` (`EnsureLoaded`), `image.BuildUI` (build/ensure), `image.CacheRefreshUI`, `volume.OpsUI` and its throwaway/prefill/copy/state paths, `vm.LifecycleUI` (`ProjectVMCreation.UI`, stop/kill) | `termio.Logger` + `termio.SpinnerFactory` |
+| edit volume operations (`volume.EditUI`) | `termio.Logger` + `termio.SpinnerFactory` + `termio.Prompter` |
+| prompt-and-log domain flows: `runtimemigration.UI` (incl. `options.Seams.RuntimeHomeMigrationOffer`), `resourceproposal.UI`, `reconfig.UI`, `learn.PromptUI`, `prepare`'s `promptUI`/`homeUI`, `session`'s `promptUI` | `termio.Logger` + `termio.Prompter` |
+| startup-hook streaming: `vm.SetUpSandbox`/`SetUpUI`, hook runners, `prepare.setupSandboxStage`; cmd's `buildDockerfileCmd`/`dockerfileUI` | `termio.Logger` + `termio.Streams` |
+| attach path (`session.attachUI`) | `termio.Logger` + `termio.Prompter` + `termio.Streams` |
+| session runners (`session.UI`: `Run`/`Shell`), prepare entry point (`prepare.UI`: `PrepareSandbox`) | `termio.Logger` + `termio.Prompter` + `termio.SpinnerFactory` + `termio.Streams` |
+| prune report renderers (`pruning`'s `reportUI`), cmd's `outputLoggerUI` renderer | `termio.Output` + `termio.Logger` |
+| cmd inspectors and storage (`inspectUI`), `buildDFCmd`, `buildStorageCmd` | `termio.TerminalState` + `termio.Output` (+ `termio.Logger` + `termio.Confirmer` for prune surfaces) |
+| cmd config learn/harden builders and output helpers | `termio.Logger` + `termio.Prompter` (+ `termio.Output` for harden preview and agent config print) |
+| `internal/cliout`'s JSON/report writers, `buildVersionCmd`, `buildStateCmd`, `buildStateRepairCmd` | `termio.Output` |
 | `applyCLISettings`, `resolvePruneOutputMode` | `termio.TerminalState` |
+| `upgrade.Check`'s `Options` | `termio.UI` |
 
-No `SpinnerFactory`-only consumer exists — every spinner consumer also logs, so it keeps `UI`. `upgrade.Upgrade` takes
-`termio.Logger`; only `upgrade.Check`'s `Options` still holds a `termio.UI`. No `Streams`-only consumer exists
-(`buildRootCmd` spans roles and keeps `UI`); `vm.SetUpSandbox` above is the first `Logger`+`Streams` consumer, so it
-keeps `UI` too.
+No `SpinnerFactory`-only consumer exists — every spinner consumer also logs, so those surfaces compose
+`termio.Logger` + `termio.SpinnerFactory` (e.g. `image.LoadUI`/`BuildUI`/`CacheRefreshUI`, `volume.OpsUI`,
+`vm.LifecycleUI`). No `Streams`-only consumer exists: stream consumers also log, so they compose
+`termio.Logger` + `termio.Streams` (`vm.SetUpUI`, session `attachUI`). `upgrade.Upgrade` takes `termio.Logger`;
+only `upgrade.Check`'s `Options` still holds a `termio.UI`.
 
 ## Non-goals
 

@@ -15,7 +15,7 @@ import (
 // client it is a no-op; otherwise it warns (best-effort) when the VM still has
 // running containers, which the idle stop will stop. The idle timeout then stops
 // the VM.
-func reapOnLastClient(ctx context.Context, k state.Key, sb msb.Sandbox, ui termio.UI) {
+func reapOnLastClient(ctx context.Context, k state.Key, sb msb.Sandbox, ui termio.Logger) {
 	if state.CountActiveClients(k) > 0 {
 		return
 	}

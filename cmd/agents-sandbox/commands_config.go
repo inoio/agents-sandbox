@@ -83,11 +83,22 @@ func buildConfigCmd(ui termio.UI) *cobra.Command {
 	return cmd
 }
 
+type configLearnUI interface {
+	termio.Logger
+	termio.Prompter
+}
+
+type configHardenUI interface {
+	termio.Logger
+	termio.Prompter
+	termio.Output
+}
+
 // buildConfigPathsCmd returns the config paths subcommand: it prints the
 // launcher-config layers in precedence order and names the resolved repo slug.
 // The per-slug user config dir is keyed by the repo slug, so every clone of one
 // origin shares it; the hint explains where repo-wide settings belong.
-func buildConfigPathsCmd(ui termio.UI) *cobra.Command {
+func buildConfigPathsCmd(ui terminalOutputLoggerUI) *cobra.Command {
 	return &cobra.Command{
 		Use:   cmdPaths,
 		Args:  cobra.NoArgs,
@@ -165,7 +176,7 @@ func reservedHomeConfigTargets(a agent.Agent, home string) []string {
 // buildConfigAgentCmd returns the config agent subcommand, which prints the
 // agent's merged snippet config, the host drop-in files, and the verbatim
 // mirror files that provisioning would copy into the VM.
-func buildConfigAgentCmd(ui termio.UI) *cobra.Command {
+func buildConfigAgentCmd(ui outputLoggerUI) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdAgent,
 		Args:  cobra.MaximumNArgs(1),
@@ -200,7 +211,7 @@ func buildConfigAgentCmd(ui termio.UI) *cobra.Command {
 // materializes the exact config the launcher would provision into a sandbox for
 // the selected agent into a host directory. It is for host-side tooling that
 // needs the provisioned config without a VM, such as seeding a host directory.
-func buildConfigProvisionCmd(ui termio.UI) *cobra.Command {
+func buildConfigProvisionCmd(ui termio.Logger) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdProvision,
 		Args:  cobra.MaximumNArgs(1),
@@ -266,7 +277,7 @@ func provisionHostConfigEnabled(c *cobra.Command) bool {
 // printConfigAgent renders the merged config, mirror files, and drop-in host
 // files that provisioning would copy into the VM.
 func printConfigAgent(
-	ui termio.UI,
+	ui outputLoggerUI,
 	a agent.Agent,
 	source reprovision.ConfigSource,
 	merged []byte,
@@ -370,7 +381,7 @@ var (
 // buildConfigLearnCmd returns the config learn subcommand: it replays the last
 // recorded learning session for this checkout and agent, when the owning process
 // is gone.
-func buildConfigLearnCmd(ui termio.UI) *cobra.Command {
+func buildConfigLearnCmd(ui configLearnUI) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdLearn,
 		Args:  cobra.NoArgs,
@@ -383,7 +394,7 @@ func buildConfigLearnCmd(ui termio.UI) *cobra.Command {
 	return cmd
 }
 
-func runConfigLearn(cmd *cobra.Command, ui termio.UI) error {
+func runConfigLearn(cmd *cobra.Command, ui configLearnUI) error {
 	r := resolverFromContext(cmd.Context())
 	if !r.Config().LearnModeEnabled() {
 		return errors.New(runoptions.LearnGateMessage)
@@ -454,7 +465,7 @@ func runConfigLearn(cmd *cobra.Command, ui termio.UI) error {
 // does not re-prompt.
 func reviewLearnedSession(
 	cmd *cobra.Command,
-	ui termio.UI,
+	ui configLearnUI,
 	r *viperconfig.Resolver,
 	identity git.Identity,
 	key state.Key,
@@ -559,7 +570,11 @@ func configLearnAgent(cmd *cobra.Command, checkoutSlug string) (string, error) {
 // capture has since been swept has none left: both are said, with the run that
 // learns the network again, and the review covers the home only. A capture that
 // exists but cannot be read is reported.
-func loadRecordedObservation(ui termio.UI, record state.LearnSession, agentName string) (channel.Observation, error) {
+func loadRecordedObservation(
+	ui termio.Logger,
+	record state.LearnSession,
+	agentName string,
+) (channel.Observation, error) {
 	if record.ArtefactPath != "" {
 		observation, err := channel.Load(record.ArtefactPath)
 		if err == nil {
@@ -583,14 +598,14 @@ func loadRecordedObservation(ui termio.UI, record state.LearnSession, agentName 
 
 // reportLostObservation says the session's network observation is unavailable
 // and that the review covers the agent's home only.
-func reportLostObservation(ui termio.UI, reason, agentName string) {
+func reportLostObservation(ui termio.Logger, reason, agentName string) {
 	ui.Infof("%s. Reviewing only the changes in the agent's home. To learn the network again, run:\n  %s",
 		reason, learn.RelearnCommand(agentName))
 }
 
 // printReview prints what the review left for the user, or that it found
 // nothing, so an empty review is not silent.
-func printReview(ui termio.UI, summary learn.Summary) {
+func printReview(ui termio.Logger, summary learn.Summary) {
 	learn.PrintReported(ui, summary.Results)
 	learn.PrintUndetermined(ui, summary.Undetermined)
 	if len(summary.Results) == 0 && len(summary.Undetermined) == 0 {
@@ -601,7 +616,7 @@ func printReview(ui termio.UI, summary learn.Summary) {
 // buildConfigHardenCmd returns the config harden subcommand: it audits the
 // effective configuration and applies the config-only proposals interactively.
 // It needs no sandbox — it edits host files only — and is re-runnable.
-func buildConfigHardenCmd(ui termio.UI) *cobra.Command {
+func buildConfigHardenCmd(ui configHardenUI) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdHarden,
 		Args:  cobra.NoArgs,
@@ -620,7 +635,7 @@ func buildConfigHardenCmd(ui termio.UI) *cobra.Command {
 // trust gate left it in effect — the gate already reports an unapproved layer
 // once and excludes it — so an unapproved project secret is never read or
 // moved.
-func runConfigHarden(cmd *cobra.Command, ui termio.UI) error {
+func runConfigHarden(cmd *cobra.Command, ui configHardenUI) error {
 	identity, err := git.ResolveIdentity(".")
 	if err != nil {
 		return err
@@ -896,7 +911,7 @@ func agentConfigDirNames(agentName string) []string {
 // were applied, declined, reported, or skipped — and a line for each finding
 // that was not applied, so an interactive run shows what it wrote and why a
 // finding stayed.
-func printHardenSummary(ui termio.UI, results []learnapply.ApplyResult) {
+func printHardenSummary(ui termio.Logger, results []learnapply.ApplyResult) {
 	var applied, declined, skipped, notApplicable, failed int
 	for _, result := range results {
 		switch result.Outcome {
@@ -930,7 +945,7 @@ func printHardenSummary(ui termio.UI, results []learnapply.ApplyResult) {
 // printHardenPreview renders each finding's proposed change under --dry-run: its
 // evidence summary and every write's Text, which carries no secret value. The
 // applier writes nothing and asks nothing, so this is what a preview shows.
-func printHardenPreview(ui termio.UI, results []learnapply.ApplyResult) {
+func printHardenPreview(ui termio.Output, results []learnapply.ApplyResult) {
 	for _, result := range results {
 		ui.Outf("config harden: would change %s", findingNoun(result.Finding))
 		for _, write := range result.Finding.Writes {

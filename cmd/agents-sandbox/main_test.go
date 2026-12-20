@@ -8,7 +8,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
-	"github.com/inoio/agents-sandbox/internal/termio"
+	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 	mocks "github.com/inoio/agents-sandbox/internal/testutil/mocks"
 )
@@ -24,7 +24,7 @@ func TestMain(m *testing.M) {
 	// exercise it opt in. Keep the upgrade check off the network: any test that
 	// reaches it must stub the seam explicitly (a panic, not an error, so a
 	// swallowed warning cannot hide the leak).
-	runSeams.RuntimeHomeMigrationOffer = func(context.Context, msb.Client, termio.UI) error { return nil }
+	runSeams.RuntimeHomeMigrationOffer = func(context.Context, msb.Client, runtimemigration.UI) error { return nil }
 	runSeams.AgentLatestVersion = func(context.Context, agent.Agent) (string, error) {
 		panic("agent latest-version lookup not stubbed in this test")
 	}

@@ -158,7 +158,7 @@ func compareStateKey(a, b state.Key) int {
 	return strings.Compare(a.Agent, b.Agent)
 }
 
-func RenderVolumeReport(ui termio.UI, r VolumeReport, dryRun bool) {
+func RenderVolumeReport(ui reportUI, r VolumeReport, dryRun bool) {
 	ui.Outf("%s %d home volume(s)", pruneReportPrefix(dryRun), r.VolumesPruned)
 	for _, d := range r.Details {
 		ui.Verbosef("  %s (%s)", d.Name, d.Slug)

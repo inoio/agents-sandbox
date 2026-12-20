@@ -36,6 +36,27 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
+// UI is the role set the session runners need: level logging, interactive
+// prompts, progress spinners, and the raw streams the attach reset writes to.
+type UI interface {
+	termio.Logger
+	termio.Prompter
+	termio.SpinnerFactory
+	termio.Streams
+}
+
+// promptUI is the role set a session step needs when it logs and prompts.
+type promptUI interface {
+	termio.Logger
+	termio.Prompter
+}
+
+// attachUI adds the raw streams the attach terminal reset needs.
+type attachUI interface {
+	promptUI
+	termio.Streams
+}
+
 // preparedSandbox is the subset of a prepared session that Run and Shell use.
 // It is satisfied by *prepare.Session and by the fake used in tests.
 type preparedSandbox interface {
@@ -95,7 +116,7 @@ func supervisionFor(ses preparedSandbox) resourceSupervision {
 }
 
 // prepareSandbox is a test seam swapped in tests to avoid real VM setup.
-var prepareSandbox = func(ctx context.Context, opts options.RunOptions, skipVM bool, ui termio.UI) (preparedSandbox, error) {
+var prepareSandbox = func(ctx context.Context, opts options.RunOptions, skipVM bool, ui prepare.UI) (preparedSandbox, error) {
 	return prepare.PrepareSandbox(ctx, opts, skipVM, ui)
 }
 
@@ -295,7 +316,7 @@ func runServeOnly(
 	sb msb.Sandbox,
 	opts options.RunOptions,
 	supervision resourceSupervision,
-	ui termio.UI,
+	ui promptUI,
 	hostPort int,
 	idleTimeout time.Duration,
 	stdinWatched bool,
@@ -345,7 +366,7 @@ func runServeOnly(
 // serve daemon, and attaches a TUI client.
 //
 // Note: Run is called from cli.go after all flags are resolved.
-func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui termio.UI) error {
+func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui UI) error {
 	if mode.Previews() {
 		return previewAndRender(ctx, opts, ui, false)
 	}
@@ -537,7 +558,7 @@ func withClientSession(
 	ctx context.Context,
 	k state.Key,
 	sb msb.Sandbox,
-	ui termio.UI,
+	ui termio.Logger,
 	shouldReap func(sessionErr error) bool,
 	a agent.Resolved,
 	body func(a agent.Resolved) error,
@@ -595,7 +616,7 @@ func runServeOnlySession(
 	a agent.Resolved,
 	k state.Key,
 	sb msb.Sandbox,
-	ui termio.UI,
+	ui promptUI,
 	hostPort int,
 	idleTimeout time.Duration,
 	deferred bool,
@@ -628,7 +649,7 @@ func runServeOnlySession(
 
 // Shell creates (or reuses) the project VM and drops the user into an
 // interactive shell session, without starting the agent serve daemon.
-func Shell(ctx context.Context, opts options.RunOptions, mode options.Mode, ui termio.UI) error {
+func Shell(ctx context.Context, opts options.RunOptions, mode options.Mode, ui UI) error {
 	if mode.Previews() {
 		return previewAndRender(ctx, opts, ui, true)
 	}
@@ -684,7 +705,7 @@ func runAttach(
 	k state.Key,
 	sb msb.Sandbox,
 	guestCWD, imageDigest string,
-	ui termio.UI,
+	ui attachUI,
 	supervision resourceSupervision,
 	opts options.RunOptions,
 	shellArgs ...string,
@@ -700,7 +721,7 @@ func runGuardedAttach(
 	k state.Key,
 	sb msb.Sandbox,
 	guestCWD, imageDigest string,
-	ui termio.UI,
+	ui attachUI,
 	supervision resourceSupervision,
 	opts options.RunOptions,
 	shellArgs ...string,
@@ -878,7 +899,7 @@ func startDeferredMaintenance(ctx context.Context, opts options.RunOptions) {
 // session it found, at the point it did it: whether it continued an unfinished
 // session or replaced one saved for review. Deciding at the question instead
 // would miss a session another launcher consumed or saved in between.
-func reportTakenOverSession(learnRun learnSession, agentName string, ui termio.UI) {
+func reportTakenOverSession(learnRun learnSession, agentName string, ui termio.Logger) {
 	if replaced, ok := learnRun.ReplacedSavedSession(); ok {
 		ui.Warnf("learn mode: this learning session replaced the %s session from %s that was saved for review.",
 			agentName, learn.StartedLabel(replaced))

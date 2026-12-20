@@ -723,7 +723,7 @@ func registerDockerFlags(cmd *cobra.Command) {
 		Bool(flagDockerCompose, false, "Install the Docker Compose plugin (implies Docker)")
 }
 
-func buildStopCmd(ui termio.UI) *cobra.Command {
+func buildStopCmd(ui sandbox.LifecycleUI) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdStop,
 		Args:  cobra.NoArgs,
@@ -741,7 +741,7 @@ func buildStopCmd(ui termio.UI) *cobra.Command {
 	return cmd
 }
 
-func buildKillCmd(ui termio.UI) *cobra.Command {
+func buildKillCmd(ui sandbox.LifecycleUI) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdKill,
 		Args:  cobra.NoArgs,
@@ -763,8 +763,8 @@ func buildKillCmd(ui termio.UI) *cobra.Command {
 // it reads the force/dry-run flags, resolves the agent, then applies the action
 // with the msb client resolved once at this command boundary.
 func projectVMControlRunE(
-	ui termio.UI,
-	apply func(context.Context, configpaths.ConfigPaths, msb.Client, bool, bool, termio.UI, string) error,
+	ui sandbox.LifecycleUI,
+	apply func(context.Context, configpaths.ConfigPaths, msb.Client, bool, bool, sandbox.LifecycleUI, string) error,
 ) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error {
 		force, _ := cmd.Flags().GetBool(flagForce)

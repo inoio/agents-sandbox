@@ -65,10 +65,10 @@ func removeVMKey(name string, labels map[string]string) (state.Key, bool) {
 	return state.Key{Slug: identity.Slug, Agent: identity.Agent}, true
 }
 
-// RemoveUI is the surface RemoveSandbox needs: the confirmation prompter and
-// the logger for the verbose destroy notes.
+// RemoveUI is the surface RemoveSandbox needs: confirmation and the logger for
+// the verbose destroy notes.
 type RemoveUI interface {
-	termio.Prompter
+	termio.Confirmer
 	termio.Logger
 }
 
@@ -211,7 +211,7 @@ func replacedRemovalRefusal(name string) string {
 // one. It takes no project-VM lock — a task holds no project state the lock
 // serializes — and follows the maintenance-sweep shape: confirm, stop a
 // running sandbox, remove.
-func removeTaskSandbox(ctx context.Context, handle msb.SandboxHandle, name string, ui termio.Prompter) error {
+func removeTaskSandbox(ctx context.Context, handle msb.SandboxHandle, name string, ui termio.Confirmer) error {
 	if err := termio.ConfirmAction(ui, fmt.Sprintf("Remove sandbox %q?", name)); err != nil {
 		return err
 	}

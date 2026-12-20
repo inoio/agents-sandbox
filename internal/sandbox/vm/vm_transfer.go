@@ -14,7 +14,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
-	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // CopyDirection is the direction of a host↔project-VM file transfer.
@@ -52,7 +51,6 @@ func CopyProjectFile(
 	mclient msb.Client,
 	direction CopyDirection,
 	hostPath, guestPath string,
-	ui termio.UI,
 	agentName string,
 ) (CopyResult, error) {
 	a, ok := agent.Lookup(agentName)

@@ -281,9 +281,9 @@ func TestInterruptGuardHoldIsIdempotent(t *testing.T) {
 // TestGuardedUIReleasesWhileAQuestionWaits pins that Ctrl-C at a prompt keeps
 // its default meaning, and that the guard holds again once it is answered.
 func TestGuardedUIReleasesWhileAQuestionWaits(t *testing.T) {
-	for name, ask := range map[string]func(termio.UI) (string, error){
-		"select": func(ui termio.UI) (string, error) { return ui.Select("q", nil, "default") },
-		"input":  func(ui termio.UI) (string, error) { return ui.Input("q", "default") },
+	for name, ask := range map[string]func(promptUI) (string, error){
+		"select": func(ui promptUI) (string, error) { return ui.Select("q", nil, "default") },
+		"input":  func(ui promptUI) (string, error) { return ui.Input("q", "default") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			ui := &termiotest.Mock{}
@@ -326,7 +326,7 @@ func TestGuardedUIReleasesWhileAQuestionWaits(t *testing.T) {
 // observingConfirmUI runs onConfirm inside Confirm, so a test can inspect the
 // guard while the question waits.
 type observingConfirmUI struct {
-	termio.UI
+	promptUI
 
 	onConfirm func()
 }
@@ -344,7 +344,7 @@ func TestGuardedUIReleasesWhileAConfirmWaits(t *testing.T) {
 	guard.hold()
 	asked := 0
 	ui := observingConfirmUI{
-		UI: &termiotest.Mock{},
+		promptUI: &termiotest.Mock{},
 		onConfirm: func() {
 			asked++
 			if guard.stop != nil {
@@ -372,7 +372,7 @@ func TestNilInterruptGuardDoesNothing(t *testing.T) {
 		t.Error("a nil guard must hand the context back unchanged")
 	}
 	ui := &termiotest.Mock{}
-	if guard.promptingUI(ui) != termio.UI(ui) {
+	if guard.promptingUI(ui) != promptUI(ui) {
 		t.Error("a nil guard must hand the UI back unchanged")
 	}
 }

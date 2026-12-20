@@ -464,6 +464,13 @@ func memoryAboveBootMax(cfg *msb.SandboxConfig, opts options.RunOptions) bool {
 		options.ParseMemory(opts.Memory) > cfg.MaxMemoryMiB
 }
 
+// UI is the role set reconfiguration resolution needs: level logging and
+// interactive prompts.
+type UI interface {
+	termio.Logger
+	termio.Prompter
+}
+
 // ApplyActions names what a resolved reconfiguration should apply: a VM
 // recreate, a daemon restart, or neither.
 type ApplyActions struct {
@@ -475,7 +482,7 @@ type ApplyActions struct {
 // number of other attached clients.
 func ResolveReconfig(
 	ctx context.Context,
-	ui termio.UI,
+	ui UI,
 	plan *Plan,
 	otherClientCount int,
 	changes []Change,

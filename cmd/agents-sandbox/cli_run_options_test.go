@@ -15,8 +15,10 @@ import (
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/runoptions"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/session"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -317,7 +319,7 @@ func captureSessionRun(t *testing.T) func() options.RunOptions {
 	t.Helper()
 	var captured options.RunOptions
 	original := sessionRun
-	sessionRun = func(_ context.Context, opts options.RunOptions, _ options.Mode, _ termio.UI) error {
+	sessionRun = func(_ context.Context, opts options.RunOptions, _ options.Mode, _ session.UI) error {
 		captured = opts
 		return nil
 	}
@@ -702,7 +704,7 @@ func stubOfferUnfinishedLearn(t *testing.T, continueLearning bool) *[]state.Key 
 	t.Helper()
 	var asked []state.Key
 	original := offerUnfinishedLearn
-	offerUnfinishedLearn = func(_ context.Context, _ termio.UI, k state.Key, _ bool) bool {
+	offerUnfinishedLearn = func(_ context.Context, _ learn.PromptUI, k state.Key, _ bool) bool {
 		asked = append(asked, k)
 		return continueLearning
 	}

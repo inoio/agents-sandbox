@@ -915,7 +915,7 @@ func stubLearnAnalyse(t *testing.T) *analyseCapture {
 	learnAnalyse = func(
 		_ context.Context,
 		a learn.Analysis,
-		_ termio.UI,
+		_ learn.PromptUI,
 		_ options.Mode,
 		_ func(string) bool,
 	) (learn.Summary, error) {
@@ -1569,7 +1569,7 @@ func TestConfigLearnAnalyseFailure(t *testing.T) {
 	stubLearnHomeVolume(t, "/home/vol")
 
 	orig := learnAnalyse
-	learnAnalyse = func(context.Context, learn.Analysis, termio.UI, options.Mode, func(string) bool) (learn.Summary, error) {
+	learnAnalyse = func(context.Context, learn.Analysis, learn.PromptUI, options.Mode, func(string) bool) (learn.Summary, error) {
 		return learn.Summary{}, errors.New("analyse boom")
 	}
 	t.Cleanup(func() { learnAnalyse = orig })
@@ -1598,7 +1598,7 @@ func TestConfigLearnPrintsProxyDiagnosticsBeforeAnalyseFailure(t *testing.T) {
 	stubLearnHomeVolume(t, "/home/vol")
 
 	orig := learnAnalyse
-	learnAnalyse = func(context.Context, learn.Analysis, termio.UI, options.Mode, func(string) bool) (learn.Summary, error) {
+	learnAnalyse = func(context.Context, learn.Analysis, learn.PromptUI, options.Mode, func(string) bool) (learn.Summary, error) {
 		return learn.Summary{}, errors.New("analyse boom")
 	}
 	t.Cleanup(func() { learnAnalyse = orig })
@@ -2954,7 +2954,7 @@ func TestConfigLearnNamesTheLostObservation(t *testing.T) {
 	heldDuringReview := false
 	stubbed := learnAnalyse
 	learnAnalyse = func(
-		ctx context.Context, a learn.Analysis, ui termio.UI, mode options.Mode, setByFlag func(string) bool,
+		ctx context.Context, a learn.Analysis, ui learn.PromptUI, mode options.Mode, setByFlag func(string) bool,
 	) (learn.Summary, error) {
 		release, claimErr := learn.ClaimSession(key)
 		if claimErr == nil {

@@ -23,7 +23,7 @@ import (
 // authorizes non-interactively through ui.Confirm's assume-yes path; a
 // non-interactive UI without --yes fails fast via ui.Confirm rather than
 // blocking.
-func confirmPrune(ui termio.Prompter, dryRun bool) error {
+func confirmPrune(ui termio.Confirmer, dryRun bool) error {
 	if dryRun {
 		return nil
 	}
@@ -51,13 +51,20 @@ func resolvePruneAge(cmd *cobra.Command) (time.Duration, error) {
 	return d, nil
 }
 
+type pruneUI interface {
+	termio.TerminalState
+	termio.Confirmer
+	termio.Output
+	termio.Logger
+}
+
 // runGroupPrune runs one group pruner behind the shared prune flag handling:
 // output mode and confirmation are resolved (so bad flags fail fast), then the
 // report is rendered even when the pruner returns an error, so a partial run
 // still reports what it removed before the error surfaces.
 func runGroupPrune[R any](
 	cmd *cobra.Command,
-	ui termio.UI,
+	ui pruneUI,
 	pruneLambda func(context.Context, pruning.PruneState, bool, termio.Reporter) (R, error),
 	render func(report R, dryRun bool),
 	jsonValue func(report R, dryRun bool) any,
@@ -114,7 +121,7 @@ const purgeCwdTarget = "cwd"
 // purge.
 func runPruneBatch(
 	cmd *cobra.Command,
-	ui termio.UI,
+	ui pruneUI,
 	mode cliout.Mode,
 	age time.Duration,
 	dryRun bool,
@@ -148,7 +155,7 @@ func runPruneBatch(
 // failures and its truncated listing. It belongs to the explicit prune's human
 // render, not the shared summary AutoPrune also prints, so an ordinary launch
 // stays terse.
-func renderPruneStorageOutcomes(ui termio.UI, report pruning.StorageReport) {
+func renderPruneStorageOutcomes(ui termio.Logger, report pruning.StorageReport) {
 	for _, entry := range report.Entries {
 		if entry.Error != nil {
 			ui.Warnf("runtime memory: failed to prune %s (%s): %s", entry.Path, entry.Kind, *entry.Error)
@@ -163,7 +170,7 @@ func renderPruneStorageOutcomes(ui termio.UI, report pruning.StorageReport) {
 // and warn while executing. It is narrower than termio.UI, so a command builder
 // that only purges stays off the full UI.
 type purgeUI interface {
-	termio.Prompter
+	termio.Confirmer
 	termio.Output
 	termio.Logger
 }

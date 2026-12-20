@@ -121,16 +121,16 @@ func (g *interruptGuard) endHold() {
 
 // promptingUI returns ui with the guard released while a question waits for an
 // answer, so Ctrl-C at a prompt ends the launcher as usual.
-func (g *interruptGuard) promptingUI(ui termio.UI) termio.UI {
+func (g *interruptGuard) promptingUI(ui promptUI) promptUI {
 	if g == nil {
 		return ui
 	}
-	return guardedUI{UI: ui, guard: g}
+	return guardedUI{promptUI: ui, guard: g}
 }
 
 // guardedUI is the UI of promptingUI.
 type guardedUI struct {
-	termio.UI
+	promptUI
 
 	guard *interruptGuard
 }
@@ -138,17 +138,17 @@ type guardedUI struct {
 func (u guardedUI) Select(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
 	u.guard.release()
 	defer u.guard.hold()
-	return u.UI.Select(prompt, choices, defaultKey)
+	return u.promptUI.Select(prompt, choices, defaultKey)
 }
 
 func (u guardedUI) Input(prompt, defaultValue string) (string, error) {
 	u.guard.release()
 	defer u.guard.hold()
-	return u.UI.Input(prompt, defaultValue)
+	return u.promptUI.Input(prompt, defaultValue)
 }
 
 func (u guardedUI) Confirm(prompt string, defaultYes bool) (bool, error) {
 	u.guard.release()
 	defer u.guard.hold()
-	return u.UI.Confirm(prompt, defaultYes)
+	return u.promptUI.Confirm(prompt, defaultYes)
 }

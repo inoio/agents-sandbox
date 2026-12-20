@@ -136,7 +136,7 @@ func (vm *Manager) ResolveHomeVolume(
 	skipVM bool,
 	fingerprints state.Fingerprints,
 	recoveredVolume string,
-	ui termio.UI,
+	ui OpsUI,
 ) (string, state.HomeState, error) {
 	plan, err := resolveHomeVolumePlan(ctx, client, k, recoveredVolume)
 	if err != nil {
@@ -171,7 +171,7 @@ func (vm *Manager) commitHomeVolumePlan(
 	skipVM bool,
 	fingerprints state.Fingerprints,
 	plan homeVolumePlan,
-	ui termio.UI,
+	ui OpsUI,
 ) (string, state.HomeState, error) {
 	if plan.decision == homeDecisionCreate {
 		volName, hs, err := vm.EnsureNewHome(ctx, client, k, info, skipVM, fingerprints, plan.observed, ui)
@@ -312,7 +312,7 @@ func (vm *Manager) EnsureNewHome(
 	skipVM bool,
 	fingerprints state.Fingerprints,
 	observedHomeVolume string,
-	ui termio.UI,
+	ui OpsUI,
 ) (string, state.HomeState, error) {
 	if skipVM {
 		volName := HomeVolumeName(k)

@@ -44,6 +44,31 @@ func TestConfirmActionAcceptsPrompterOnly(t *testing.T) {
 	}
 }
 
+// confirmerOnly implements only the Confirmer role: ConfirmAction must not
+// require the wider Prompter.
+type confirmerOnly struct{ confirmed bool }
+
+func (c *confirmerOnly) Confirm(string, bool) (bool, error) {
+	c.confirmed = true
+	return true, nil
+}
+
+func TestConfirmActionAcceptsConfirmerOnly(t *testing.T) {
+	c := &confirmerOnly{}
+	if err := ConfirmAction(c, "remove?"); err != nil {
+		t.Fatalf("ConfirmAction: %v", err)
+	}
+	if !c.confirmed {
+		t.Fatal("Confirm was not called")
+	}
+}
+
+func assertConfirmAction(func(Confirmer, string) error) {}
+
+func TestConfirmActionTypeAcceptsConfirmer(t *testing.T) {
+	assertConfirmAction(ConfirmAction)
+}
+
 func TestLevelString(t *testing.T) {
 	tests := []struct {
 		level Level

@@ -79,6 +79,20 @@ type volCallbacks struct {
 	preserveReplacementOnCommitFailure bool
 }
 
+// OpsUI is the role set home-volume operations need to prefill, copy, and clean
+// up through throwaway sandboxes: level logging and a progress spinner.
+type OpsUI interface {
+	termio.Logger
+	termio.SpinnerFactory
+}
+
+// EditUI adds the interactive prompter an edit session needs to confirm the
+// transfer and check for an operator terminal.
+type EditUI interface {
+	OpsUI
+	termio.Prompter
+}
+
 // CmdMigrate creates a new home volume, copies old files on top, updates state.
 func CmdMigrate(
 	ctx context.Context,
@@ -86,7 +100,7 @@ func CmdMigrate(
 	k state.Key, volumeName string,
 	info image.ImageInfo,
 	rmOld, dryRun bool,
-	ui termio.UI,
+	ui OpsUI,
 ) error {
 	return volumeOp(ctx, dclient, k, volumeName, info, rmOld, dryRun, volCallbacks{
 		dryRun: func(oldVolume string) string {
@@ -116,7 +130,7 @@ func CmdReset(
 	k state.Key, volumeName string,
 	info image.ImageInfo,
 	rmOld, dryRun bool,
-	ui termio.UI,
+	ui OpsUI,
 ) error {
 	return volumeOp(ctx, dclient, k, volumeName, info, rmOld, dryRun, volCallbacks{
 		dryRun: func(oldVolume string) string {
@@ -147,7 +161,7 @@ func CmdEdit(
 	k state.Key, volumeName string,
 	info image.ImageInfo,
 	rmOld, dryRun bool,
-	ui termio.UI,
+	ui EditUI,
 ) error {
 	if !dryRun && !ui.HasTerminal() {
 		return ErrEditNeedsTerminal
@@ -189,7 +203,7 @@ func volumeOp(
 	info image.ImageInfo,
 	rmOld, dryRun bool,
 	cbs volCallbacks,
-	ui termio.UI,
+	ui OpsUI,
 ) error {
 	client := msb.Get()
 
@@ -295,7 +309,7 @@ func editVolumesInteractively(
 	k state.Key, oldVolume, newVolumeName string,
 	info image.ImageInfo,
 	removeSource bool,
-	ui termio.UI,
+	ui EditUI,
 ) error {
 	loginShell, err := checkLoginShell(ctx, dclient, client, k, info, ui)
 	if err != nil {
@@ -343,8 +357,13 @@ var errEditTransferNotConfirmed = errors.New("operator did not confirm the trans
 // as no verified transfer: the caller preserves the replacement and skips --rm
 // rather than activate a replacement the operator did not acknowledge. --yes
 // answers the confirmation through the prompter's assume-yes path.
+type editConfirmUI interface {
+	termio.Confirmer
+	DiscardTypeAhead()
+}
+
 func confirmEditTransfer(
-	ui termio.Prompter,
+	ui editConfirmUI,
 	sourceVolume, replacementVolume string,
 	removeSource bool,
 ) error {
@@ -385,7 +404,7 @@ func checkLoginShell(
 	client msb.Client,
 	k state.Key,
 	info image.ImageInfo,
-	ui termio.UI,
+	ui OpsUI,
 ) (string, error) {
 	var loginShell string
 	err := withThrowawaySandbox(ctx, dclient, client, k, info, throwawaySandbox{

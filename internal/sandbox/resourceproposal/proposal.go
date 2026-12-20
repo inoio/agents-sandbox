@@ -21,6 +21,13 @@ const (
 	memoryKey = "memory"
 )
 
+// UI is the role set resource proposals need: level logging and interactive
+// prompts.
+type UI interface {
+	termio.Logger
+	termio.Prompter
+}
+
 // Suggestion is the prefilled raise offered for a hit. BootMaxMiB is the
 // maximum a raise may reach (for memory the VM's boot maximum, host RAM at
 // creation); zero means none.

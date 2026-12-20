@@ -9,6 +9,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/session"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -29,7 +30,7 @@ func TestRunStartsRegisteredMaintenanceAfterSessionPrepare(t *testing.T) {
 	t.Cleanup(func() { autoPrune = originalPrune })
 
 	originalSession := sessionRun
-	sessionRun = func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ termio.UI) error {
+	sessionRun = func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ session.UI) error {
 		mu.Lock()
 		sessionStarted = true
 		mu.Unlock()
@@ -61,7 +62,7 @@ func TestRunDryRunVMStillRunsARealPrune(t *testing.T) {
 	t.Cleanup(func() { autoPrune = originalPrune })
 
 	originalSession := sessionRun
-	sessionRun = func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ termio.UI) error {
+	sessionRun = func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ session.UI) error {
 		opts.StartMaintenance(ctx)
 		return nil
 	}
