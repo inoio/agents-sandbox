@@ -173,13 +173,14 @@ unless it is cached with matching content (`createProjectVM` → `image.EnsureLo
 A VM that `ensure-vm` creates is created fresh: a warm start spawned from a captured baseline is not
 adopted (`adr/0003-warm-start-snapshots.md`).
 
-**`setup-sandbox`.** Provisions the agent config files, records boot provenance on a fresh boot
-(`recordImageProvenance`), opens the guest KVM device to the sandbox user when nested virtualization is enabled
-before any restart or hooks (a missing device or a failed `chmod` warns; the command runs in the Linux guest, so it
-applies on Linux and Apple Silicon hosts alike), runs startup hooks, starts dockerd and the agent daemon (or restarts the daemon when the
-plan asked for it and the VM was already running and not carrying `PendingBootSetup`), and resolves the attach target,
-including `--worktree` (`ResolveTarget`); a worktree resolve gives
-a transient daemon answer up to 15 s of its own before reporting it. The dockerd and agent
+**`setup-sandbox`.** Provisions the agent config files and records boot provenance on a fresh boot
+(`recordImageProvenance`). On a booted VM, or a connected VM carrying `PendingBootSetup`, it runs the boot pipeline: startup
+hooks, starts dockerd (reporting whether the image has `dockerd`; a startup failure aborts), docker hooks (warning when
+Docker is off), the agent daemon, and ready hooks, then resolves the attach target, including `--worktree`
+(`ResolveTarget`). Hooks run only on a booted or pending-boot-setup VM, never on connect or the config-restart path; a
+restart on an already-running VM restarts only the daemon. A nested-virt sandbox gets guest `/dev/kvm` permissions from
+the microsandbox runtime at creation (`NestedVirt`); `SetUpSandbox` has no guest KVM device step. A worktree resolve
+gives a transient daemon answer up to 15 s of its own before reporting it. The dockerd and agent
 daemon readiness waits (`resolvedReadyTimeout`) take `RunOptions.DockerReadyTimeout`/`DaemonReadyTimeout` (the
 `docker-ready-timeout`/`daemon-ready-timeout` config keys) when positive, else the package default
 (`dockerdReadyTimeout` 30s / `daemonReadyTimeout` 60s). A startup keeper holds the VM through
@@ -188,7 +189,7 @@ setup until the session handoff (`specs/vm/startup-keepalive.md`). A connected l
 `vm.SetUpSandbox` clears `PendingDaemonRestart`/`PendingBootSetup` through `state.WithHomeState` only after the
 corresponding daemon restart/fresh start or boot-scoped setup succeeds, leaving them set on failure; each clear compares
 the ownership token this launch applied, so a launch that finishes late leaves a newer marker set. Skipped under
-`--dry-run-vm`. See `specs/vm/detached-jobs.md`, `../agents/opencode2.md`.
+`--dry-run-vm`. See `specs/vm/startup-hooks.md`, `specs/vm/detached-jobs.md`, `../agents/opencode2.md`.
 
 **`attach`.** Waits, best effort and holding the VM, until the daemon of an agent with a `DirectoryLoader`
 (opencode2) has loaded the attach target, then opens the interactive session as a login shell (`runAttach`), with the notify watcher and host link

@@ -178,7 +178,7 @@ section is settled as declined:
   `/.msb/scripts/`, but it is a create option: content is fixed at VM creation (`ModifyOptions` has no `Scripts`).
   Today `reprovision.Provision` rewrites home-provisioned hooks on every run, so editing a hook takes effect on the
   next boot of the same VM; a named-script hook would need a recreate, and it would move hook bytes into the runtime's
-  persisted sandbox config instead of the home volume. The launcher's runner (`runStartupHooks`) is delivery-agnostic,
+  persisted sandbox config instead of the home volume. The launcher's runner (`runHooksInPhase`) is delivery-agnostic,
   so the switch buys nothing it does not cost.
 - **Published-port connection limits — decline.** `TCPAcceptQueueSize`/`MaxInboundTCPConnections`/`MaxTCPConnections`/
   `MaxUDPConnections` on `NetworkConfig` would bound a published port's inbound load; no launcher surface needs it, and

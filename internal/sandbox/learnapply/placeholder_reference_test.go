@@ -104,3 +104,45 @@ func TestMovesProjectEntry(t *testing.T) {
 		})
 	}
 }
+
+func TestConfirmedSecretPlaceholders(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.UserSlugConfigDir(testSlug), "env.secret.yaml",
+		"OPENAI_API_KEY:\n  placeholder: msb-custom\n  hosts: [api.example]\n")
+	secretWrite := func(scope analyser.Scope, envVar string) analyser.Write {
+		//exhaustruct:ignore // only the scope and env var are read
+		return analyser.Write{Scope: scope, Action: &analyser.SecretWrite{EnvVar: envVar}}
+	}
+	finding := analyser.Finding{Writes: []analyser.Write{ //exhaustruct:ignore // only the writes are read
+		secretWrite(analyser.ScopePerSlugUser, "OPENAI_API_KEY"),
+		secretWrite(analyser.ScopePerSlugUser, "UNDECLARED_KEY"),
+		secretWrite(analyser.ScopeProject, "OPENAI_API_KEY"),
+		{Scope: analyser.ScopePerSlugUser}, //exhaustruct:ignore // no action
+	}}
+
+	confirmed := confirmedSecretPlaceholders(finding, ApplyOptions{Paths: cp, Slug: testSlug})
+
+	require.Len(t, confirmed, 1, "only the per-slug user scope is read")
+	require.Equal(t, "msb-custom", *confirmed[analyser.ScopePerSlugUser]["OPENAI_API_KEY"])
+	require.NotContains(t, confirmed[analyser.ScopePerSlugUser], "UNDECLARED_KEY")
+}
+
+func TestConfirmedSecretPlaceholdersSkipsAProjectScopeWrite(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	cp := configpaths.Get()
+	testutil.WriteFile(t, cp.UserSlugConfigDir(testSlug), "env.secret.yaml",
+		"OPENAI_API_KEY:\n  placeholder: msb-custom\n")
+	//exhaustruct:ignore // only the scope and env var are read
+	projectWrite := analyser.Write{
+		Scope:  analyser.ScopeProject,
+		Action: &analyser.SecretWrite{EnvVar: "OPENAI_API_KEY"},
+	}
+
+	confirmed := confirmedSecretPlaceholders(
+		analyser.Finding{Writes: []analyser.Write{projectWrite}}, //exhaustruct:ignore // only the writes are read
+		ApplyOptions{Paths: cp, Slug: testSlug},
+	)
+
+	require.Empty(t, confirmed)
+}

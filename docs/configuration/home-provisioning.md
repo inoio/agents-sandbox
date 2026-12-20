@@ -1,6 +1,6 @@
 ---
 title: Home provisioning & startup hooks
-description: "Provision files into the sandbox's home directory and run startup hooks when the sandbox starts."
+description: "Provision files into the sandbox's home directory and run hooks when the sandbox starts."
 layout: default
 parent: Configuration
 nav_order: 50
@@ -46,15 +46,17 @@ home:
   .inputrc:
 ```
 
-In addition to the plain string form, a value may be a mapping that provisions the file and optionally runs it at VM
-startup as a startup hook:
+In addition to the plain string form, a value may be a mapping that provisions the file and optionally runs it as a hook
+when the sandbox starts:
 
 ```yaml
 home:
   # provision AND run at startup, as root
   .vpn/connect.sh:
     source: vpn/connect.sh   # resolved exactly like the plain string form
-    hook: startup            # optional; the only supported value is `startup`
+    hook: startup            # optional: startup, docker, or ready
+    detached: true           # optional; launch as a runtime-owned detached job
+    order: 10                # optional integer; lower runs first within a phase
     root: true               # optional; true runs as root, the default (dev) otherwise
   # provision a credential file, but leave a login the agent renews in place
   .codex/auth.json:
@@ -67,113 +69,124 @@ Rules:
 - Home mappings preserve ordinary Unix permission bits from the host source,
   including executable bits for files that are intended to be run directly in
   the VM.
-- `hook: startup` runs the provisioned script after home files are provisioned and before the agent session starts.
-  The script is executed directly in the VM, so the VM kernel resolves the interpreter named by its shebang
+- `hook:` selects when the provisioned script runs during sandbox boot. It accepts `startup`, `docker`, or `ready`:
+  - `startup` runs after home files are provisioned and before the Docker engine and the agent daemon start.
+  - `docker` runs after the Docker engine is ready and before the agent daemon starts. If the image has no Docker engine,
+    the hook runs anyway after a warning; if Docker startup fails, setup aborts and the hook does not run.
+  - `ready` runs after the agent daemon is healthy (or immediately for an agent without a daemon) and before the agent
+    session starts.
+  Any other non-empty value is a parse error.
+- A hook script is executed directly in the VM, so the VM kernel resolves the interpreter named by its shebang
   (`#!/bin/sh`, `#!/bin/bash`, `#!/usr/bin/env python3`, ...) — including portable `env`-style shebangs and
   interpreter flags (`#!/bin/bash -e`). The launcher marks hook scripts executable during provisioning, so the host
-  source does not need the executable bit. A script with **no shebang** falls back to `/bin/sh`. Any other non-empty
-  `hook` value is rejected as a parse error.
+  source does not need the executable bit. A script with **no shebang** falls back to `/bin/sh`.
+- The script runs as the sandbox user (`dev`) by default; set `root: true` to run it as root.
+- By default a hook blocks until the script finishes, and its stdout and stderr stream to the session as it runs, so it
+  may print unbounded output (progress, build logs, `curl -v`). A failing hook logs a warning and later hooks still run.
+- `detached: true` runs the hook as a runtime-owned detached job instead of a blocking hook. It is valid only with
+  `hook:`. The launcher starts the script and returns after the launch, without waiting for it; the script stays in the
+  foreground and should `exec` its long-lived process. Do not use `setsid`, `nohup`, or log redirects — the runtime owns
+  detachment, retained logs, liveness, and exit state. The job dies with the sandbox and is relaunched on the next boot;
+  it is not auto-restarted if it exits. A quiet job still allows the idle timeout to stop the sandbox; job output resets
+  the idle timer. A detached hook never prompts (its stdin is closed), so a password or MFA must come from a provisioned
+  file or secret, or from an earlier blocking hook that persists it.
+- `order` is an optional integer in `[-2^63, 2^63-1]`, default `0`, valid only with `hook:`. JSON-family config decodes
+  exact integers in the shared range `[-2^63, 2^64-1]`; an `order` outside the signed range, fractional, or floating-point
+  value is a parse error. Lower values run first within a phase; ties fall back to the provisioned VM target path, so
+  hooks without `order` keep their target-path order. The effective sort key is phase (`startup` < `docker` < `ready`),
+  then `order`, then VM target path; `order` cannot move a hook across phases.
+- A hook runs only when the sandbox is **started** — freshly created, recreated, or booted from a stopped/crashed state.
+  It is **not** re-run when you attach to an already-running sandbox, nor when a config change restarts the agent daemon
+  on an already-running sandbox. This applies to every phase and to detached hooks.
+- **Downgrading the launcher:** before you downgrade to a launcher version that predates hook phases, stop the sandbox
+  with the newer launcher and restore a manifest the older launcher accepts. Remove `docker` and `ready` hooks, and
+  expect `startup` hooks that use `detached` or `order` to lose those semantics. An older launcher rejects unknown
+  phases while resolving config and trust, before lifecycle commands such as `stop` can run, so restore the manifest
+  first.
 - `keep-login: true` provisions the file on every start like any home file, except while the file in the VM holds a
   login the agent renews itself (a non-empty refresh token, such as a ChatGPT or OAuth sign-in made in the VM). That
   file is left in place, so the sign-in is not overwritten. Learn mode writes such an entry when it moves a
   plain-text API key into a secret. `config provision --target` applies the same rule to the file in the target
   directory.
-- The hook runs only when the VM is **started** — freshly created, recreated, or booted from a stopped/crashed state. It
-  is **not** re-run when you attach to an already-running VM. It runs before the sandbox's Docker daemon starts; see
-  [Services start after the hooks](#services-start-after-the-hooks) if the hook needs Docker.
-- The hook's interactivity follows the launcher's terminal: when both the launcher's stdin and stdout are terminals the
-  hook runs through an interactive attach and may prompt for a password or MFA; otherwise it runs without input (stdin
-  is closed) and cannot prompt — startup blocks until the script finishes, and its stdout and stderr stream to the
-  session as it runs, so a hook may print unbounded output (progress, build logs, `curl -v`). When the hook finishes,
-  microsandbox ends every process of the hook's session, including ones started with `nohup ... &`: `nohup` only ignores
-  the hangup signal, but the process stays in the session. A hook that must keep running for the VM's lifetime (e.g. a
-  VPN client) or wait for something that starts after the hooks (e.g. the agent's daemon) must start that work in a new
-  session with `setsid -f openfortivpn ... </dev/null >/tmp/vpn.log 2>&1`; it stops when the VM stops. `setsid` is part
-  of util-linux, which the managed base provides; a custom base must install it.
-- The script runs as the sandbox user (`dev`) by default; set `root: true` to run it as root.
 
-Example: bring up a VPN with a vpn client (installed via your `.agents-sandbox/Dockerfile`), with its
-config (host, port, username, trusted cert) provisioned as a plain entry:
+Example: bring up a VPN with a VPN client (installed via your `.agents-sandbox/Dockerfile`), with its config (host, port,
+username, trusted cert) provisioned as a plain entry and its client run as a detached hook:
 
 ```yaml
 home:
   .vpn/connect.sh:
     source: vpn/connect.sh
     hook: startup
+    detached: true
     root: true
   .vpn/config: .vpn/config
 ```
 
+```sh
+#!/bin/sh
+# <config dir>/vpn/connect.sh
+exec openfortivpn --config /home/dev/.vpn/config
+```
+
 A VPN client's private-network traffic reaches the VM through the kernel support microsandbox provides (its existing
 TUN/VETH handling covers OpenVPN and Tailscale, while Wireguard, openfortivpn, IPsec, and L2TP need further kernel
-modules — tracked in [issue #30](https://github.com/inoio/agents-sandbox/issues/30)). Use the startup-hook form to start
-the client. To let the VM reach what the VPN routes, add the `private` profile to `network.profile` (see
+modules — tracked in [issue #30](https://github.com/inoio/agents-sandbox/issues/30)). To let the VM reach what the VPN
+routes, add the `private` profile to `network.profile` (see
 [Networking]({% link configuration/networking.md %})); when the traffic instead goes through an egress
-[proxy]({% link configuration/networking.md %}#outbound-proxy), configure that proxy and let the client route it.
+[proxy]({% link configuration/networking.md %}#outbound-proxy), configure that proxy and let the client route it. If
+the VPN needs credentials, provision them as a file or secret, or run a blocking `startup` hook with a lower `order`
+first to obtain and persist them; a detached hook cannot prompt.
 
-## Services start after the hooks
+## Hooks that need Docker
 
-A startup hook runs before the launcher starts the sandbox's Docker engine (when the image has one) and the agent's own
-daemon, so a hook cannot assume either is running. On a fresh boot there is no Docker socket yet, so a hook cannot call
-`docker pull`, `docker push`, or `docker build` directly. Docker is off unless the image declares it or `docker` config,
-`--docker`, or `AGENTS_SANDBOX_DOCKER` turns it on (a Compose request implies Docker; see
-[Runner Image]({% link runner-image.md %}#docker-in-docker)); with it off there is no engine to wait for. The hook also
-does not run when the launcher restarts the agent daemon to pick up an agent-config or environment-only change on an
-already-running sandbox: it restarts that daemon only, never Docker, and without re-running the hooks.
+Use `hook: docker` for a hook that needs a running Docker engine. During boot the launcher runs the hook phases around
+the sandbox's Docker engine (when the image has one) and the agent's daemon: `startup` hooks run before both, `docker`
+hooks run after the engine is ready and before the daemon starts, and `ready` hooks run after the daemon is healthy.
+Docker is off unless the image declares it or `docker` config, `--docker`, or `AGENTS_SANDBOX_DOCKER` turns it on (a
+Compose request implies Docker; see [Runner Image]({% link runner-image.md %}#docker-in-docker)). With Docker off there
+is no engine to wait for, and `docker` hooks still run after a warning that the image has no Docker engine. If the
+engine fails to start, setup aborts and `docker` and `ready` hooks do not run. If the agent daemon fails to start, setup
+aborts and `ready` hooks do not run. A hook does not run when the launcher restarts the agent daemon to pick up an
+agent-config or environment-only change on an already-running sandbox: it restarts that daemon only, never Docker, and
+without re-running the hooks.
 
-A hook that needs Docker must start its work in a new session and wait for the engine there. Do not poll inside the hook
-itself: the launcher starts Docker only after every hook has returned, so waiting in the hook blocks it from ever
-starting.
+It is an ordinary foreground script:
 
 ```sh
 #!/bin/sh
 # ~/.config/agents-sandbox/docker-preload.sh
-interpreter=${1:-/bin/sh}
-if [ "$1" != "--foreground" ]; then
-	setsid -f "$0" --foreground "$interpreter" </dev/null >/tmp/docker-preload.log 2>&1
-	exit $?
-fi
-touch /tmp/docker-preload.started
-attempts=0
-until docker info >/dev/null 2>&1; do
-	attempts=$((attempts + 1))
-	if [ "$attempts" -ge 120 ]; then
-		echo "docker did not become ready" >&2
-		exit 1
-	fi
-	sleep 1
-done
 docker pull registry.example.com/team/image:latest
 ```
 
-`setsid -f` detaches the work into its own session, which survives the hook finishing: the wrapper returns at once and the
-detached copy touches `/tmp/docker-preload.started` before it polls `docker info` once a second, for two minutes at most,
-so an engine that is off or never starts fails in `/tmp/docker-preload.log` instead of polling for the VM's lifetime.
-Both files are inside the sandbox. What goes where:
+```yaml
+home:
+  .local/bin/docker-preload.sh:
+    source: docker-preload.sh
+    hook: docker
+```
 
-- A `setsid` that cannot run at all (a custom base without util-linux) exits 127 in the wrapper; `exit $?` passes it on,
-  and the launcher reports the hook as failed with that status.
-- A failed exec *after* the fork is not reported on the hook's exit status: the foreground copy runs the script through
-  its shebang interpreter, and a shebang interpreter the image lacks fails there, with `setsid: failed to execute ...`
-  in `/tmp/docker-preload.log` only. The same goes for the detached copy's later errors, such as a failed `docker pull`.
-  Read `docker-preload.started`: if it is missing, the detached copy never ran.
-
-Do not hard-code `exit 0` after the `setsid`, and do not add `setsid -w`: it waits for the detached copy to exit, and
-that copy waits for an engine this hook's own return starts, so the boot would hang.
-
-A hook that must run again after a boot has to be re-run by hand: stop the sandbox (`agents-sandbox stop`) and start it
-again, which runs the hooks on boot.
+Its output streams to the session and a non-zero exit produces the usual hook-failure warning. No `setsid` wrapper or
+`docker info` poll loop is needed. Hooks run only on boot, so after adding or changing one, stop the sandbox with
+`agents-sandbox stop` and start it again.
 
 ## Prompting from a hook
 
-A hook can prompt only when the launcher's stdin and stdout are both terminals; piping or redirecting the launcher's
-output (`agents-sandbox | tee run.log`, `agents-sandbox > run.log`) makes stdout a pipe or a file, so hooks run without
-input and a hook that prompts fails with its own end-of-input error. If you need both output capture and prompting, run
-the launcher under a pty-preserving wrapper (`script -c 'agents-sandbox' run.log` on util-linux, `script run.log
-agents-sandbox` on macOS). Pressing Ctrl-C while an interactive hook runs cancels that hook, restores the terminal, and
-stops the run with exit code 130; hooks after it do not run. The VM keeps running, so re-running attaches to it and skips
-the hooks — run `agents-sandbox stop` first to have them run again. `run --serve-only` always runs a hook without input
-— its stdin is the key that stops the server — so a hook cannot prompt in that mode. A VPN that needs a password or MFA
-and runs without input must get it from a provisioned file or environment variable, not from a prompt.
+A blocking hook can prompt only when the launcher's stdin and stdout are both terminals; piping or redirecting the
+launcher's output (`agents-sandbox | tee run.log`, `agents-sandbox > run.log`) makes stdout a pipe or a file, so hooks
+run without input and a hook that prompts fails with its own end-of-input error. If you need both output capture and
+prompting, run the launcher under a pty-preserving wrapper (`script -c 'agents-sandbox' run.log` on util-linux,
+`script run.log agents-sandbox` on macOS). `ready` and `docker` hooks follow the same prompting rule as `startup`
+hooks.
+
+Detached hooks never prompt: they run without a terminal and with stdin closed, even when the launcher is on a terminal.
+Use a provisioned file or secret, or an earlier blocking hook, for anything interactive. `run --serve-only` always runs
+blocking hooks without input — its stdin is the key that stops the server — so a hook cannot prompt in that mode.
+
+Pressing Ctrl-C while an interactive blocking hook runs cancels that hook, restores the terminal, skips the remaining
+hooks and later phases, and stops the run with exit code 130. For a `startup` or `docker` hook, the daemon and agent
+session do not start. For a `ready` hook, the daemon is already healthy: the run exits 130, skips the remaining `ready`
+hooks and attach, and leaves the daemon running. In every case the sandbox keeps running,
+so re-running attaches to it and skips the hooks — run `agents-sandbox stop` and start it again to rerun them,
+including an interrupted `ready` hook.
 
 Run `agents-sandbox config home` to list the resolved VM target → host source mappings.

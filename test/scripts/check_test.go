@@ -1,18 +1,25 @@
 package scripts
 
 import (
+	"bufio"
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // checkStubSource is the fixture `make` scripts/check.sh invokes: it records the
 // target's start/end order markers when STUB_ORDER is set (sleeping so an
-// overlapping pool is observable), burns at least 1.5 s of its own CPU time
+// overlapping pool is observable), waits while the control file
+// $STUB_DIR/wait-<target> exists (so a test can hold a target running until the
+// runner reports something), burns at least 1.5 s of its own CPU time
 // when STUB_CPU is set (so the runner's whole-second CPU capture reads at
 // least 1 however loaded the host is, rather than a flat 0),
 // prints a stdout and a stderr marker, and exits non-zero when the control file
@@ -25,6 +32,9 @@ for arg in "$@"; do target="$arg"; done
 if [[ "${STUB_ORDER:-0}" == 1 ]]; then
   printf 'start %s\n' "$target" >>"$STUB_DIR/order"
   sleep 0.3
+fi
+if [[ -f "$STUB_DIR/wait-$target" ]]; then
+  while [[ -f "$STUB_DIR/wait-$target" ]]; do sleep 0.05; done
 fi
 if [[ "${STUB_CPU:-0}" == 1 ]]; then
   # Burn until this shell's own CPU time (user+system, from the times builtin,
@@ -82,20 +92,26 @@ func newCheckHarness(t *testing.T) *checkHarness {
 // CHECK_HEAVY_TARGETS; jobs, serial, verbose, progress, cpu and order overlay
 // the runner's environment, each defaulting to the bash harness's default.
 type checkRun struct {
-	heavy    string
-	jobs     string
-	serial   string
-	verbose  string
-	progress string
-	cpu      string
-	order    string
+	heavy     string
+	jobs      string
+	serial    string
+	verbose   string
+	progress  string
+	cpu       string
+	order     string
+	keepGoing string
 }
 
 // checkRun drives check.sh with the targets and environment, returning its
 // captured result.
 func (h *checkHarness) run(run checkRun, targets ...string) ScriptResult {
 	h.t.Helper()
-	env := map[string]string{
+	return RunScript(h.t, h.dir, h.environment(run), repositoryScript(h.t, "check.sh"), targets...)
+}
+
+// environment is the harness's environment for one check.sh invocation.
+func (h *checkHarness) environment(run checkRun) map[string]string {
+	return map[string]string{
 		"MAKE":                h.stub,
 		"CHECK_HEAVY_TARGETS": run.heavy,
 		"STUB_DIR":            h.dir,
@@ -105,8 +121,84 @@ func (h *checkHarness) run(run checkRun, targets ...string) ScriptResult {
 		"CHECK_PROGRESS":      run.progress,
 		"STUB_CPU":            run.cpu,
 		"STUB_ORDER":          checkDefaultString(run.order, "0"),
+		"KEEP_GOING":          run.keepGoing,
 	}
-	return RunScript(h.t, h.dir, env, repositoryScript(h.t, "check.sh"), targets...)
+}
+
+// checkStreamTimeout bounds a streamed check.sh run so a regression that misses
+// an expected output line fails instead of holding a gated target forever.
+const checkStreamTimeout = 30 * time.Second
+
+// runStreamed runs check.sh like run, passing each stdout line to onLine as it
+// is emitted so a case can release a gated target once the runner has reported
+// the line it was waiting for. It kills the whole command process group if it
+// times out or fails while reading, and always reaps the command.
+func (h *checkHarness) runStreamed(run checkRun, onLine func(string), targets ...string) ScriptResult {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), checkStreamTimeout)
+	defer cancel()
+	cmd := scriptCommandContext(ctx, h.t, h.dir, h.environment(run), repositoryScript(h.t, "check.sh"), targets...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	killGroup := func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) //testenv:allow the case kills the group it started
+		if err != nil && !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+		return nil
+	}
+	cmd.Cancel = killGroup
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		h.t.Fatalf("open check.sh stdout pipe: %v", err)
+	}
+	var stdout, stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		h.t.Fatalf("start check.sh: %v", err)
+	}
+	waited := false
+	defer func() {
+		if waited {
+			return
+		}
+		if err := killGroup(); err != nil {
+			h.t.Errorf("kill check.sh: %v", err)
+		}
+		_ = cmd.Wait()
+	}()
+	scanner := bufio.NewScanner(stdoutPipe)
+	for scanner.Scan() {
+		line := scanner.Text()
+		stdout.WriteString(line)
+		stdout.WriteString("\n")
+		onLine(line)
+	}
+	scanErr := scanner.Err()
+	waitErr := cmd.Wait()
+	waited = true
+	if ctx.Err() != nil {
+		h.t.Fatalf(
+			"check.sh timed out after %s\nstdout:\n%s\nstderr:\n%s",
+			checkStreamTimeout,
+			stdout.String(),
+			stderr.String(),
+		)
+	}
+	if scanErr != nil {
+		h.t.Fatalf("read check.sh stdout: %v\nstderr:\n%s", scanErr, stderr.String())
+	}
+	result := ScriptResult{Stdout: stdout.String(), Stderr: stderr.String()}
+	if exitErr, ok := errors.AsType[*exec.ExitError](waitErr); ok {
+		result.Status = exitErr.ExitCode()
+		return result
+	}
+	if waitErr != nil {
+		h.t.Fatalf("run check.sh: %v", waitErr)
+	}
+	return result
 }
 
 // checkDefaultString returns value, or fallback when value is empty.
@@ -124,6 +216,30 @@ func (h *checkHarness) failTarget(target string) {
 	h.clearOrder()
 	if err := os.WriteFile(filepath.Join(h.dir, "fail-"+target), nil, 0o600); err != nil {
 		h.t.Fatalf("touch fail-%s: %v", target, err)
+	}
+}
+
+// gateTarget creates the stub's wait file for a target, holding it after its
+// start marker until releaseTarget removes the file. Cleanup removes the gate so
+// a failed case cannot leave the stub waiting.
+func (h *checkHarness) gateTarget(target string) {
+	h.t.Helper()
+	path := filepath.Join(h.dir, "wait-"+target)
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		h.t.Fatalf("create wait gate for %s: %v", target, err)
+	}
+	h.t.Cleanup(func() {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			h.t.Errorf("remove wait gate for %s: %v", target, err)
+		}
+	})
+}
+
+// releaseTarget removes the stub's wait file for a target, letting it finish.
+func (h *checkHarness) releaseTarget(target string) {
+	h.t.Helper()
+	if err := os.Remove(filepath.Join(h.dir, "wait-"+target)); err != nil {
+		h.t.Fatalf("release wait gate for %s: %v", target, err)
 	}
 }
 
@@ -225,6 +341,95 @@ func TestCheck(t *testing.T) {
 		assertStatus(t, result, 1)
 		assertContains(t, "stdout", result.Stdout, "FAIL alpha")
 		assertContains(t, "stdout", result.Stdout, "--- FAIL alpha ---")
+	})
+
+	t.Run("fail-fast skips pending targets after a failure", func(t *testing.T) {
+		t.Parallel()
+		h := newCheckHarness(t)
+		h.failTarget("alpha")
+		result := h.run(checkRun{heavy: "alpha beta gamma", order: "1"}, "alpha", "beta", "gamma")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "FAIL alpha")
+		assertContains(t, "stdout", result.Stdout, "SKIP beta")
+		assertContains(t, "stdout", result.Stdout, "SKIP gamma")
+		assertContains(t, "stdout", result.Stdout, "check: 1 of 3 targets in ")
+		assertNotContains(t, "stdout", result.Stdout, "PASS beta")
+		assertNotContains(t, "stdout", result.Stdout, "PASS gamma")
+		order := readText(t, h.orderPath)
+		assertContains(t, "order", order, "start alpha")
+		assertNotContains(t, "order", order, "start beta")
+		assertNotContains(t, "order", order, "start gamma")
+	})
+
+	t.Run("fail-fast lets already-running targets finish", func(t *testing.T) {
+		t.Parallel()
+		h := newCheckHarness(t)
+		h.failTarget("beta")
+		h.gateTarget("alpha")
+		released := false
+		result := h.runStreamed(
+			checkRun{heavy: "alpha", jobs: "1", order: "1"},
+			func(line string) {
+				if !released && strings.Contains(line, "FAIL beta") {
+					h.releaseTarget("alpha")
+					released = true
+				}
+			},
+			"alpha",
+			"beta",
+			"gamma",
+		)
+		if !released {
+			t.Fatalf("runner never reported FAIL beta:\n%s", result.Stdout)
+		}
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "PASS alpha")
+		assertContains(t, "stdout", result.Stdout, "FAIL beta")
+		assertContains(t, "stdout", result.Stdout, "SKIP gamma")
+		assertContains(t, "stdout", result.Stdout, "check: 2 of 3 targets in ")
+		betaFail := checkLineOf(result.Stdout, "FAIL beta")
+		alphaPass := checkLineOf(result.Stdout, "PASS alpha")
+		if betaFail == 0 || alphaPass == 0 || alphaPass <= betaFail {
+			t.Errorf(
+				"alpha did not pass after beta failed: fail=%d pass=%d\nstdout:\n%s",
+				betaFail,
+				alphaPass,
+				result.Stdout,
+			)
+		}
+		order := readText(t, h.orderPath)
+		assertContains(t, "order", order, "start alpha")
+		assertContains(t, "order", order, "start beta")
+		assertNotContains(t, "order", order, "start gamma")
+		endBeta := checkLineOf(order, "end beta")
+		endAlpha := checkLineOf(order, "end alpha")
+		if endBeta == 0 || endAlpha == 0 || endAlpha <= endBeta {
+			t.Errorf(
+				"alpha ended before beta: end beta=%d end alpha=%d\norder:\n%s",
+				endBeta,
+				endAlpha,
+				order,
+			)
+		}
+	})
+
+	t.Run("KEEP_GOING runs remaining targets after a failure", func(t *testing.T) {
+		t.Parallel()
+		h := newCheckHarness(t)
+		h.failTarget("alpha")
+		result := h.run(
+			checkRun{heavy: "alpha beta", keepGoing: "1"},
+			"alpha",
+			"beta",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "FAIL alpha")
+		assertContains(t, "stdout", result.Stdout, "PASS beta")
+		assertContains(t, "stdout", result.Stdout, "check: 2 targets in ")
+		assertNotContains(t, "stdout", result.Stdout, "SKIP ")
 	})
 
 	t.Run("unknown heavy target", func(t *testing.T) {

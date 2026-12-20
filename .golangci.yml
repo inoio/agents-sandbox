@@ -341,7 +341,7 @@ linters:
         - ^github\.com/inoio/agents-sandbox/internal/sandbox/runtime\.(Inspection)$
         - ^github\.com/inoio/agents-sandbox/internal/sandbox/state\.(AdoptedHomeVolume|AgentCheckState|ApprovedProjectLayer|FirstRunRecord|HomeState|LearnDecline|Migration|RootState|TrustedInput)$
         - ^github\.com/inoio/agents-sandbox/internal/sandbox/storage\.(Category|Object|Report|Totals|msbCategorySource)$
-        - ^github\.com/inoio/agents-sandbox/internal/sandbox/vm\.(ListOption|liveModifyResult|recreateOutcome)$
+        - ^github\.com/inoio/agents-sandbox/internal/sandbox/vm\.(ListOption|PendingFollowUps|liveModifyResult|recreateOutcome)$
         - ^github\.com/inoio/agents-sandbox/internal/sandbox/volume\.(homeVolumePlan)$
         - ^github\.com/inoio/agents-sandbox/internal/termio\.(Table|printer|spinner)$
         - ^github\.com/inoio/agents-sandbox/internal/upgrade\.(Options|Result|UpgradeOptions)$
