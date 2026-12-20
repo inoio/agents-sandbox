@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the per-startup project-VM reconfiguration decision: how changed settings are detected via persisted fingerprints, which changes recreate the VM vs restart the daemon (and that a restart applies only to a VM that was already running), how a change is shown (the alone-apply warning and the value-free fingerprint entries, #230), the fingerprint-preservation invariant, and the #183 seeding fix that closes the state-write race, plus the per-project creation lock that also covers the recreate destroy (#397).'
-read_if: 'Changing readLiveProjectVM/resolveReconfigDecision/applyReconfigHomeAction/PlanReconfig, the env/secret/network/mount fingerprints or their display entries, the nested-virt recreate trigger, the reconfig prompt or alone-apply warning, the ensure-vm.lock scope, or diagnosing a spurious VM rebuild or "network policy changed" prompt; startup hooks or dockerd missing after a boot whose plan asked for a daemon restart.'
+read_if: 'Changing readLiveProjectVM/resolveReconfigDecision/applyReconfigHomeAction/PlanReconfig, the env/secret/network/mount fingerprints or their display entries, the nested-virt recreate trigger, the pending-fresh-home HomeVolumePending recreate trigger, the reconfig prompt or alone-apply warning, the ensure-vm.lock scope, or diagnosing a spurious VM rebuild or "network policy changed" prompt; startup hooks or dockerd missing after a boot whose plan asked for a daemon restart.'
 ---
 
 # Project-VM reconfiguration decision
@@ -69,6 +69,10 @@ recreate.
 Fingerprints are written by `persistConfigHashes`, which runs only when the VM was created this run (`boot ==
 VMBootCreated`). A fresh home volume's state is additionally seeded with the desired fingerprints at creation
 (`volume.Manager.EnsureNewHome`), so a `HomeState` is never fingerprint-less while a VM exists (see Resolution below).
+
+## Pending fresh home recreate trigger
+
+`ChangeFlags.HomeVolumePending` reports that `ensure-home` deferred creating a fresh home volume because the project has no recorded/recoverable home, while `ensure-image` will commit that volume after settling the final image (`specs/vm/lifecycle.md`). When the live VM already mounts a home volume, `PlanReconfig` (`homeVolumeRecreateChange`) records a recreate with the home-volume change: the running VM cannot adopt a newly created volume in place, so the VM must be recreated with the deferred home mounted. When the live VM mounts no home volume there is no trigger from the pending home; pending-home eligibility and image deferral remain governed by the image disposition rules.
 
 ## Change visibility (#230)
 

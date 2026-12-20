@@ -1,6 +1,6 @@
 ---
-description: 'Contract for termio''s UI seam — the landed role-interface split (Logger/Output/Prompter/SpinnerFactory/TerminalState/Streams) composed into termio.UI — plus the deferred (not-on-main) design for a huh-backed prompt switch and the accessibility/non-TTY invariants.'
-read_if: 'Changing a termio role interface, `termio.UI` or `New`, which UI surface a caller depends on, the termio test double (`internal/termio/termiotest`), interactive prompts or spinners, swapping in or scoping a UI library (huh, bubbletea, ...), or reasoning about mockability and non-TTY/accessibility behavior.'
+description: 'Contract for termio''s UI seam — the landed role-interface split (Logger/Output/Prompter/SpinnerFactory/TerminalState/Streams, plus Progress = Logger+SpinnerFactory and the BackgroundProgress adapter) composed into termio.UI — plus the deferred (not-on-main) design for a huh-backed prompt switch and the accessibility/non-TTY invariants.'
+read_if: 'Changing a termio role interface, `termio.UI` or `New`, `termio.Progress`/`termio.BackgroundProgress`, which UI surface a caller depends on, the termio test double (`internal/termio/termiotest`), interactive prompts or spinners, swapping in or scoping a UI library (huh, bubbletea, ...), or reasoning about mockability and non-TTY/accessibility behavior.'
 ---
 
 # termio UI seam and backend contract
@@ -20,8 +20,14 @@ to depend on prompts, spinners, tables, terminal state, and raw streams too).
 | `SpinnerFactory` | `Spinner`, `Spinnerf` | progress spinners |
 | `TerminalState` | `SetLevel`, `SetAssumeYes`, `SetQuiet`, `Quiet` | CLI settings applied to the single printer |
 | `Streams` | `StdOut`, `StdErr` | raw streams handed to subprocesses and other writers |
+| `Progress` | embeds `Logger`, `SpinnerFactory` | runner-image planning/materialization logging plus progress spinners |
 
-`UI` is `interface { Logger; Output; Prompter; SpinnerFactory; TerminalState; Streams }`. `New` returns
+`UI` is `interface { Logger; Output; Prompter; SpinnerFactory; TerminalState; Streams }`. `Progress` composes
+`Logger` + `SpinnerFactory` for the runner-image API (`PlanImage`/`BuildImage`/`EnsureImage*`/`MaterializeBackground`),
+which needs both diagnostics and spinners but no terminal ownership. `termio.BackgroundProgress` adapts a background
+task's `Reporter` into a `Progress`: it is a single-writer adapter that records `Info`/`Infof` as verbose output, maps
+warnings/errors to warnings, and returns immediate no-op spinners so background work never writes spinner frames to the
+attached terminal. `New` returns
 `UI` because the CLI wiring root threads one value through every command builder; a consumer that only logs
 takes a `termio.Logger` in its signature, and so on.
 
@@ -116,16 +122,19 @@ single role; a symbol that uses two or more roles keeps `termio.UI`.
 | Surface | Role |
 |---------|------|
 | CLI wiring root (`buildRootCmd`), the session runners (`session.Run`/`Shell`/the reaper), the `pruning`/`volume` aggregates, the build-status redirect (`autoPruneOutToVerboseRedirect`) | `termio.UI` |
-| `internal/sandbox/**` leaves, `image`/`vm`/`prepare`/`reprovision`/`envsecret`/`doctor`/`runoptions`, `notify`, the cmd tree/warnings and `buildUpgradeCmd`, and `upgrade.Upgrade` | `termio.Logger` |
+| `internal/sandbox/**` leaves (except the image build/planning entry points below), `vm`/`prepare`/`reprovision`/`envsecret`/`doctor`/`runoptions`, `notify`, the cmd tree/warnings and `buildUpgradeCmd`, and `upgrade.Upgrade` | `termio.Logger` |
+| `image.PlanImage`/`BuildImage`/`EnsureImage*`/`MaterializeBackground` and their build/load helpers | `termio.Progress` (`Logger` + `SpinnerFactory`) |
 | `vm.SetUpSandbox` and its `prepare.setupSandboxStage` caller — the startup-hook runner writes hook output verbatim to the raw streams (`StdOut`/`StdErr`) while the same path logs | `termio.UI` |
 | `internal/cliout`'s JSON/report writers, the cmd inspectors and the `storage`/`df`/`config` output, `buildVersionCmd` | `termio.Output` |
 | removal/confirmation entry points (`volume.RemoveVolumes`, `image.RemoveImages`, `vm.RemoveSandbox`, the `reconfig` prompts, `ConfirmAction`) | `termio.Prompter` |
 | `applyCLISettings`, `resolvePruneOutputMode` | `termio.TerminalState` |
 
-No `SpinnerFactory`-only consumer exists — every spinner consumer also logs, so it keeps `UI`. `upgrade.Upgrade` takes
-`termio.Logger`; only `upgrade.Check`'s `Options` still holds a `termio.UI`. No `Streams`-only consumer exists
-(`buildRootCmd` spans roles and keeps `UI`); `vm.SetUpSandbox` above is the first `Logger`+`Streams` consumer, so it
-keeps `UI` too.
+No `SpinnerFactory`-only consumer exists — every spinner consumer also logs, so the image build/planning path uses
+`termio.Progress` (`Logger` + `SpinnerFactory`) rather than `UI`; `MaterializeBackground` converts its task `Reporter`
+into a `Progress` through `termio.BackgroundProgress`, whose no-op spinners keep background work silent until replay
+and whose recorder is the single writer. `upgrade.Upgrade` takes `termio.Logger`; only `upgrade.Check`'s `Options`
+still holds a `termio.UI`. No `Streams`-only consumer exists (`buildRootCmd` spans roles and keeps `UI`);
+`vm.SetUpSandbox` above is the first `Logger`+`Streams` consumer, so it keeps `UI` too.
 
 ## Non-goals
 

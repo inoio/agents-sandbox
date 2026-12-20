@@ -1,6 +1,6 @@
 ---
 description: 'Contract for the agent upgrade-check and provenance state - machine-global network facts (`RootState.updates.agents`: cadence + cached `latest_version`) split from per-(slug, agent) image facts (`HomeState`: `agent_version`, `agent_source`, `docker_source`, `offered_versions`); the runner image''s `agent-version` label is the authority and `agent_version` is a cache that the image-ensuring paths reconcile, so the prompt can never name another project''s version and a stale cache never rebuilds the image to an older release.'
-read_if: 'Changing the agent upgrade prompt, `pendingUpgrade`/`resolveBuildVersion`/`recoverAgentVersion`/`recordImageProvenance`, `PrepareSandbox`''s version handling, the release resolution (`agent.LatestVersion`, `image.BuildOptions.ResolveVersion`, `prepare.agentLatestVersion`), `image.EnsureImage`/`image.Build`/`ImageInfo`, the `agent-version` label, or `--agent-version`; or diagnosing a prompt that names the wrong project''s version, a run that silently rebuilds to an older release, a baseline that stays empty after deletion, or an accepted upgrade that reverts on the next run.'
+read_if: 'Changing the agent upgrade prompt, `pendingUpgrade`/`resolveBuildVersion`/`recoverAgentVersion`/`recordImageProvenance`, `PrepareSandbox`''s version handling, the release resolution (`agent.LatestVersion`, `image.BuildOptions.ResolveVersion`, `prepare.agentLatestVersion`), `image.EnsureImage`/`image.Build`/`ImageInfo`, the `agent-version` label, or `--agent-version`; the pending-image sidecar or background-upgrade claim release/retirement contract (see `state-model.md`, `runner-image/image-build.md`); or diagnosing a prompt that names the wrong project''s version, a run that silently rebuilds to an older release, a baseline that stays empty after deletion, or an accepted upgrade that reverts on the next run.'
 ---
 
 # Agent upgrade and provenance state
@@ -23,7 +23,7 @@ Two documents, split by application:
 
 The retired `updater.yaml` is no longer read; the upgrade window (`upgrade-window.md`) put its ≤0.5 source out of support.
 
-**Why per-agent, not per-project:** the runner image and its version are per `(slug, agent)`; a project-wide `offered_versions` set would wrongly suppress agent B's prompt once agent A had offered the same version. The per-agent file is also the only project-scoped state document that exists; no new project-level file is introduced.
+**Why per-agent, not per-project:** the runner image and its version are per `(slug, agent)`; a project-wide `offered_versions` set would wrongly suppress agent B's prompt once agent A had offered the same version. This per-agent `state.yaml` is the only durable project-scoped state document; no new durable project-level file is introduced. The transient `pending-image.yaml` background-rebuild sidecar is the one separate per-key file (documented in `state-model.md`), not a durable home-state document.
 
 ## Upgrade check (`prepare.resolveBuildVersion` → `prepare.pendingUpgrade`)
 
