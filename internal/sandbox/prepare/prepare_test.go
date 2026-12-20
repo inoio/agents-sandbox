@@ -21,7 +21,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
-	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
@@ -95,11 +94,11 @@ func TestPlanReconfigStageWarnsAboutUnprovisionedConfigDirDependencies(t *testin
 		homeState:  state.HomeState{HomeVolume: "vol"},
 	}
 
-	if _, err := planReconfigStage(
+	if _, err := planReconfigForTest(t,
 		context.Background(), configpaths.Get(), session, image.ImageInfo{}, home, false,
 		options.RunOptions{Agent: "opencode2"}, &ui,
 	); err != nil {
-		t.Fatalf("planReconfigStage: %v", err)
+		t.Fatalf("planReconfigForTest: %v", err)
 	}
 
 	warned := false
@@ -126,7 +125,7 @@ func TestPlanReconfigStageLiveVMReadError(t *testing.T) {
 	session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
 	home := preparedHome{client: client, volumes: volume.NewManager(docker.Get()), homeVolume: "vol"}
 
-	_, err := planReconfigStage(
+	_, err := planReconfigForTest(t,
 		context.Background(),
 		configpaths.Get(),
 		session,
@@ -137,7 +136,7 @@ func TestPlanReconfigStageLiveVMReadError(t *testing.T) {
 		&ui,
 	)
 	if !errors.Is(err, lookupErr) {
-		t.Fatalf("planReconfigStage error = %v, want %v", err, lookupErr)
+		t.Fatalf("planReconfigForTest error = %v, want %v", err, lookupErr)
 	}
 }
 
@@ -170,7 +169,7 @@ func TestPlanReconfigStageRejectsOffWithSecrets(t *testing.T) {
 		env:        envsecret.EnvSecrets{Secrets: []msb.SecretEntry{{EnvVar: "TOKEN", Value: "v"}}},
 	}
 
-	_, err := planReconfigStage(
+	_, err := planReconfigForTest(t,
 		context.Background(),
 		configpaths.Get(),
 		session,
@@ -181,7 +180,7 @@ func TestPlanReconfigStageRejectsOffWithSecrets(t *testing.T) {
 		&ui,
 	)
 	if !errors.Is(err, network.ErrInterceptOffWithSecrets) {
-		t.Fatalf("planReconfigStage error = %v, want ErrInterceptOffWithSecrets", err)
+		t.Fatalf("planReconfigForTest error = %v, want ErrInterceptOffWithSecrets", err)
 	}
 	if lookups != 0 {
 		t.Errorf("plan-reconfig looked up the VM %d times, want none before the rejection", lookups)
@@ -210,7 +209,7 @@ func TestPlanReconfigStageAllowsOffWithoutSecrets(t *testing.T) {
 	session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
 	home := preparedHome{client: client, volumes: volume.NewManager(docker.Get()), homeVolume: "vol"}
 
-	_, err := planReconfigStage(
+	_, err := planReconfigForTest(t,
 		context.Background(),
 		configpaths.Get(),
 		session,
@@ -221,10 +220,10 @@ func TestPlanReconfigStageAllowsOffWithoutSecrets(t *testing.T) {
 		&ui,
 	)
 	if errors.Is(err, network.ErrInterceptOffWithSecrets) {
-		t.Fatalf("planReconfigStage rejected off without secrets: %v", err)
+		t.Fatalf("planReconfigForTest rejected off without secrets: %v", err)
 	}
 	if !errors.Is(err, lookupErr) {
-		t.Fatalf("planReconfigStage error = %v, want the VM read error %v", err, lookupErr)
+		t.Fatalf("planReconfigForTest error = %v, want the VM read error %v", err, lookupErr)
 	}
 }
 
@@ -251,7 +250,7 @@ func TestPlanAndEnsureVMLookUpProjectVMOnce(t *testing.T) {
 		homeState:  state.HomeState{HomeVolume: "vol"},
 	}
 
-	plan, err := planReconfigStage(
+	plan, err := planReconfigForTest(t,
 		context.Background(),
 		configpaths.Get(),
 		session,
@@ -262,7 +261,7 @@ func TestPlanAndEnsureVMLookUpProjectVMOnce(t *testing.T) {
 		&ui,
 	)
 	if err != nil {
-		t.Fatalf("planReconfigStage: %v", err)
+		t.Fatalf("planReconfigForTest: %v", err)
 	}
 	sb, boot, err := ensureVMStage(context.Background(), session, image.ImageInfo{}, home, plan, false, opts, &ui)
 	if err != nil {
@@ -434,46 +433,6 @@ func TestBuildOptionsCarriesTheProjectBindRoot(t *testing.T) {
 	got := buildOptions(options.RunOptions{}, "1.0.0", false, false, "/checkout")
 	if got.ProjectRoot != "/checkout" {
 		t.Errorf("ProjectRoot = %q, want the bind root", got.ProjectRoot)
-	}
-}
-
-// TestEnsureImageStagePassesTheSessionBindRoot pins the run/shell path wiring:
-// the image build receives the resolved session identity's bind root, so the CA
-// containment check sees the /workspace tree rather than a subdirectory.
-func TestEnsureImageStagePassesTheSessionBindRoot(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-
-	var got image.BuildOptions
-	orig := ensureImageHook
-	ensureImageHook = func(
-		_ context.Context,
-		_ docker.Client,
-		_ configpaths.ConfigPaths,
-		_ agent.Agent,
-		_ string,
-		_ []byte,
-		opts image.BuildOptions,
-		_ termio.UI,
-	) (image.ImageInfo, error) {
-		got = opts
-		return image.ImageInfo{AgentVersion: "9.9.9"}, nil
-	}
-	t.Cleanup(func() { ensureImageHook = orig })
-
-	session := sessionIdentity{identity: git.Identity{BindRoot: "/the/bind/root"}}
-	if _, err := ensureImageStage(
-		context.Background(),
-		docker.Get(),
-		configpaths.Get(),
-		session,
-		versionDecision{buildVersion: "9.9.9"},
-		options.RunOptions{},
-		&termiotest.Mock{},
-	); err != nil {
-		t.Fatalf("ensureImageStage: %v", err)
-	}
-	if got.ProjectRoot != "/the/bind/root" {
-		t.Errorf("ProjectRoot = %q, want the session bind root", got.ProjectRoot)
 	}
 }
 
@@ -1611,11 +1570,11 @@ func TestPlanReconfigStageAppliesAnAcceptedRaiseToThisRun(t *testing.T) {
 				}},
 			}
 
-			plan, err := planReconfigStage(
+			plan, err := planReconfigForTest(t,
 				context.Background(), configpaths.Get(), session, image.ImageInfo{}, home, false, opts, ui,
 			)
 			if err != nil {
-				t.Fatalf("planReconfigStage: %v", err)
+				t.Fatalf("planReconfigForTest: %v", err)
 			}
 			if plan.limits.memory != tc.wantMemory || plan.limits.tmpSize != tc.wantTmp {
 				t.Errorf("plan memory %q tmp %q, want %q and %q for this run",
@@ -1667,11 +1626,11 @@ func TestPlanReconfigStageAppliesAnAcceptedCeilingRaiseToThisRun(t *testing.T) {
 		homeState:  state.HomeState{HomeVolume: "vol"},
 	}
 
-	plan, err := planReconfigStage(
+	plan, err := planReconfigForTest(t,
 		context.Background(), configpaths.Get(), session, image.ImageInfo{}, home, false, opts, ui,
 	)
 	if err != nil {
-		t.Fatalf("planReconfigStage: %v", err)
+		t.Fatalf("planReconfigForTest: %v", err)
 	}
 	if plan.limits.autogrowMax != "8192M" {
 		t.Errorf("plan auto-grow max = %q, want the accepted 8192M ceiling", plan.limits.autogrowMax)
@@ -1723,11 +1682,11 @@ func TestPlanReconfigStageAppliesAnAcceptedAutogrowEnableToThisRun(t *testing.T)
 		homeState:  state.HomeState{HomeVolume: "vol"},
 	}
 
-	plan, err := planReconfigStage(
+	plan, err := planReconfigForTest(t,
 		context.Background(), configpaths.Get(), session, image.ImageInfo{}, home, false, opts, ui,
 	)
 	if err != nil {
-		t.Fatalf("planReconfigStage: %v", err)
+		t.Fatalf("planReconfigForTest: %v", err)
 	}
 	if !plan.limits.autogrowEnabled {
 		t.Error("plan auto-grow enabled = false, want the accepted enable offer applied to this run")
@@ -1778,7 +1737,7 @@ func TestPlanReconfigStageSkipVMSuppressesMemoryRaise(t *testing.T) {
 		}},
 	}
 
-	if _, err := planReconfigStage(
+	if _, err := planReconfigForTest(t,
 		context.Background(),
 		configpaths.Get(),
 		session,
@@ -1788,14 +1747,14 @@ func TestPlanReconfigStageSkipVMSuppressesMemoryRaise(t *testing.T) {
 		opts,
 		ui,
 	); err != nil {
-		t.Fatalf("skipVM planReconfigStage: %v", err)
+		t.Fatalf("skipVM planReconfigForTest: %v", err)
 	}
 	if selects != 0 {
 		t.Fatalf("selects=%d on a skipVM prepare, want 0 (a dry run must not prompt)", selects)
 	}
 
 	// The same prepare without skipVM offers the recorded hit.
-	if _, err := planReconfigStage(
+	if _, err := planReconfigForTest(t,
 		context.Background(),
 		configpaths.Get(),
 		session,
@@ -1805,7 +1764,7 @@ func TestPlanReconfigStageSkipVMSuppressesMemoryRaise(t *testing.T) {
 		opts,
 		ui,
 	); err != nil {
-		t.Fatalf("planReconfigStage: %v", err)
+		t.Fatalf("planReconfigForTest: %v", err)
 	}
 	if selects != 2 {
 		t.Fatalf("selects=%d on a real prepare, want 2 (the memory and the /tmp hit)", selects)

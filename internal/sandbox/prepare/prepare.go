@@ -246,18 +246,15 @@ func runtimeHomeMigrationOffer(seams options.Seams) func(context.Context, msb.Cl
 // skipVM prepares everything except the VM lifecycle (the --dry-run-vm
 // contract), leaving Session.Sandbox nil. A --dry-run preview never reaches
 // here: session.Run and session.Shell render the preview and return before this
-// call, so the hub has no preview mode of its own.
+// call, so the hub has no preview mode of its own. A secret file the home stage
+// would refuse stops the run before any image or state work.
 func PrepareSandbox(
 	ctx context.Context,
 	opts options.RunOptions,
 	skipVM bool,
 	ui termio.UI,
 ) (*Session, error) {
-	client := msb.Get()
-	dclient := docker.Get()
-	paths := configpaths.Get()
-	// A secret file the home stage would refuse must stop the run before any
-	// image or state work.
+	client, dclient, paths := msb.Get(), docker.Get(), configpaths.Get()
 	if err := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(paths, opts.ConfigSlug)); err != nil {
 		return nil, err
 	}
@@ -288,14 +285,16 @@ func PrepareSandbox(
 		}},
 		{ID: lifecycle.PlanImage, Run: func() error {
 			var err error
-			decision, err = planImageAndReconcile(ctx, dclient, paths, session, version, opts, skipVM, ui)
-			return err
+			decision, err = planImageStage(ctx, dclient, paths, session, version, opts, ui)
+			if err != nil {
+				return err
+			}
+			reconcileSupersededPendingImage(session.key, decision.Plan.DockerfileID, skipVM, ui)
+			return nil
 		}},
 		{ID: lifecycle.EnsureHome, Run: func() error {
 			var err error
-			home, err = ensureHomeForRun(
-				ctx, client, dclient, session, version, &decision, skipVM, opts, ui,
-			)
+			home, err = ensureHomeForRun(ctx, client, dclient, session, version, &decision, skipVM, opts, ui)
 			return err
 		}},
 		{ID: lifecycle.ResolveImageDisposition, Run: func() error {
@@ -306,9 +305,12 @@ func PrepareSandbox(
 			return err
 		}},
 		{ID: lifecycle.EnsureImage, Run: func() error {
-			return ensureImageForRun(
-				ctx, client, dclient, session, version, &decision, assessment, &home, skipVM, ui,
-			)
+			if err := materializeImageDecision(
+				ctx, dclient, session, version, &decision, assessment, &home, skipVM, ui,
+			); err != nil {
+				return err
+			}
+			return commitPendingFreshHome(ctx, client, session.key, decision.RunInfo, version.offeredVersion, &home, ui)
 		}},
 		{ID: lifecycle.PlanReconfig, Run: func() error {
 			var err error
@@ -318,8 +320,7 @@ func PrepareSandbox(
 			return err
 		}},
 		{ID: lifecycle.EnsureVM, Run: func() error {
-			// Every project input this run uses has been read by now; one that
-			// changed since its approval must not reach the VM.
+			// All project inputs have been read; a changed approval must not reach the VM.
 			if violation := projectguard.Violation(); violation != nil {
 				return violation
 			}
@@ -331,9 +332,7 @@ func PrepareSandbox(
 		}},
 		{ID: lifecycle.SetupSandbox, Run: func() error {
 			var err error
-			sandboxTarget, generation, err = setupSandboxStage(
-				ctx, session, sb, boot, plan, decision.RunInfo, opts, ui,
-			)
+			sandboxTarget, generation, err = setupSandboxStage(ctx, session, sb, boot, plan, decision.RunInfo, opts, ui)
 			return err
 		}},
 	}
@@ -586,28 +585,6 @@ func resolveIdentityAndMounts(opts *options.RunOptions, ui termio.Logger) (sessi
 	return session, nil
 }
 
-// planImageAndReconcile runs the plan-image stage and clears a pending marker
-// superseded by the desired source signature.
-func planImageAndReconcile(
-	ctx context.Context,
-	dclient docker.Client,
-	paths configpaths.ConfigPaths,
-	session sessionIdentity,
-	version versionDecision,
-	opts options.RunOptions,
-	skipVM bool,
-	ui termio.UI,
-) (imageDecision, error) {
-	decision, err := planImageStage(ctx, dclient, paths, session, version, opts, ui)
-	if err != nil {
-		// The accepted upgrade's claim records any release from the failed
-		// plan, so PrepareSandbox's failure cleanup is a no-op.
-		return decision, err
-	}
-	reconcileSupersededPendingImage(session.key, decision.Plan.DockerfileID, skipVM, ui)
-	return decision, nil
-}
-
 // planRunnerImage computes the runner-image plan for agentVersion without
 // building it. Planning with an explicit version performs no network lookup.
 func planRunnerImage(
@@ -688,31 +665,6 @@ func planImageStage(
 		return imageDecision{}, err
 	}
 	return decision, nil
-}
-
-// ensureImageForRun runs the ensure-image stage: it materializes the planned
-// image when the disposition is now, then commits any deferred fresh home from
-// the final run image.
-func ensureImageForRun(
-	ctx context.Context,
-	client msb.Client,
-	dclient docker.Client,
-	session sessionIdentity,
-	version versionDecision,
-	decision *imageDecision,
-	assessment reconfigAssessment,
-	home *preparedHome,
-	skipVM bool,
-	ui termio.UI,
-) error {
-	if err := materializeImageDecision(
-		ctx, dclient, session, version, decision, assessment, home, skipVM, ui,
-	); err != nil {
-		return err
-	}
-	return commitPendingFreshHome(
-		ctx, client, session.key, decision.RunInfo, version.offeredVersion, home, ui,
-	)
 }
 
 // materializeImageDecision is the ensure-image stage: it materializes the
@@ -840,46 +792,6 @@ func alignFreshHomeImage(k state.Key, digest string, home *preparedHome, ui term
 		return
 	}
 	home.homeState.ImageDigest = digest
-}
-
-// ensureImageHook is the image entry point ensureImageStage calls. It is a
-// package var so the stage's test can capture the build options without a
-// docker daemon.
-var ensureImageHook = image.EnsureImage
-
-// ensureImageStage is the eager ensure-image stage seam: it builds or reuses
-// the runner image at the decided version and loads it into microsandbox. The
-// image build receives the session's bind root for the build CA containment
-// check.
-//
-//deadcode:ignore reason="eager EnsureImage stage seam retained for tests outside PrepareSandbox's plan/materialize flow"
-func ensureImageStage(
-	ctx context.Context,
-	dclient docker.Client,
-	paths configpaths.ConfigPaths,
-	session sessionIdentity,
-	version versionDecision,
-	opts options.RunOptions,
-	ui termio.UI,
-) (image.ImageInfo, error) {
-	imageInfo, err := ensureImageHook(
-		ctx,
-		dclient,
-		paths,
-		session.agent.Profile,
-		session.key.Slug,
-		image.ReadProjectDockerfile(paths),
-		buildOptions(opts, version.buildVersion, opts.Rebuild, version.userProvided, session.identity.BindRoot),
-		ui,
-	)
-	if err != nil {
-		return image.ImageInfo{}, fmt.Errorf("ensuring image failed: %w", err)
-	}
-	if version.accepted != nil && !version.accepted.background {
-		ui.Verbosef("runner image rebuilt with a newer %s version", session.agent.Profile.Name())
-	}
-	ui.Verbosef("Using image '%s' (digest=%s)", imageInfo.Ref, imageInfo.Digest)
-	return imageInfo, nil
 }
 
 // preparedHome is what ensure-home hands to the later stages: the host
@@ -1343,29 +1255,6 @@ func imageDeferralEligible(
 		assessment.live,
 	)
 	return !plan.Recreate
-}
-
-// planReconfigStage is the plan-reconfig stage wrapper used by direct callers
-// and tests: it assesses the reconfiguration facts and then resolves the final
-// decision and home action.
-//
-//deadcode:ignore reason="plan-reconfig stage wrapper retained for tests and callers outside PrepareSandbox's assessed flow"
-//nolint:unparam // preserves the stage wrapper signature for tests that pass an empty image
-func planReconfigStage(
-	ctx context.Context,
-	paths configpaths.ConfigPaths,
-	session sessionIdentity,
-	imageInfo image.ImageInfo,
-	home preparedHome,
-	skipVM bool,
-	opts options.RunOptions,
-	ui termio.UI,
-) (reconfigPlan, error) {
-	assessment, err := assessReconfig(ctx, paths, session, home, skipVM, opts, ui)
-	if err != nil {
-		return reconfigPlan{}, err
-	}
-	return planReconfigFromAssessment(ctx, paths, session, imageInfo, home, assessment, skipVM, ui)
 }
 
 // planReconfigForRun runs the plan-reconfig stage and resolves the serve-only
