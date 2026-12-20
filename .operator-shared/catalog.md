@@ -200,8 +200,8 @@
 ### `plans/` - TDD implementation plans
 
 - `plans/2026-11-28-0.8-release-and-learn-gate-design.md`
-  - Description: Design for 0.8.0 (learn gated off) and optional 0.9.0-beta.1; release shapes, one-way doors, downgrade constraints.
-  - Read If: Planning 0.8/0.9 release sequencing, `experimental.learn-mode`, or the #849 read-back rewrite.
+  - Description: Design for 0.8.0 (learn gated off) and the optional 0.9.0-beta.1; release shapes, one-way doors, downgrade constraints.
+  - Read If: Planning 0.8/0.9 release sequencing, the `experimental.learn-mode` gate, or the #849 read-back rewrite.
 - `plans/2026-11-28-0.8-release-and-learn-gate-plan.md`
   - Description: TDD plan for 0.8.0 Part A (release mechanics + learn gate) and 0.9.0-beta Part B (read-back rewrite, beta channel).
   - Read If: Executing the 0.8/0.9-beta plan or the learn gate; the #849 read-back rewrite and its coverage.

@@ -29,7 +29,7 @@ reverse.
 | 2 | `upgrade-check`    | `cmd.runStartupStages` → `checkForUpgrade`             | launcher release, root state → self-upgrade, `updates.launcher`   |
 | 3 | `prune`            | `cmd.registerStartupMaintenance` → `maintenance.Group` → `pruning.AutoPrune` | msb VMs/volumes/images, home states → reclaimed artifacts         |
 | 4 | `resolve-identity` | `prepare.resolveIdentityStage`                         | cwd, agent, legacy artifacts → project key, adopted legacy state  |
-| 5 | `resolve-version`  | `prepare.resolveVersionStage` → `resolveBuildVersion`  | pin, image label, `agent_version`, upgrade prompt, stale upgrade marker → build version, background upgrade target |
+| 5 | `resolve-version`  | `prepare.resolveVersionStage` → `resolveBuildVersion`  | pin, image label, `agent_version`, upgrade prompt, stale background marker → build version, background upgrade target |
 | 6 | `plan-image`       | `prepare.planImageStage` → `image.PlanImage`/`BuildImage` | build plan, Docker → `ImagePlan`, current image info, reasons (absent target materialized) |
 | 7 | `ensure-home`      | `prepare.ensureHomeForRun` → `prepare.loadHomeInputs`, `volume.PreviewHomeVolume` / `volume.Manager.ResolveHomeVolume` | env/secrets, migration offer, state, live VM mounts → existing/recovered home volume, `HomeState`, agent version/offered mark; provisional fresh-home state deferred to `ensure-image` |
 | 8 | `resolve-image-disposition` | `prepare.assessReconfig`, `resolveImageDisposition` | reconfig facts, live VM, raise offers, policy/flags → `imageDisposition`; background task registered |
@@ -115,8 +115,9 @@ and waits another 2 s; a task that outlives that bound is reported as `did not f
 cannot terminate it, so a task must honor cancellation to actually stop — and its drain-induced cancellation is not
 reported as a failure. Outliving task draining runs concurrently with bounded draining: an outliving task that is
 still running prints one notice naming it and that Ctrl-C cancels it, then waits for completion, and SIGINT/SIGTERM
-cancels it immediately (even while bounded tasks are still draining) and reports a non-fatal `cancelled; kept current
-image` warning. Post-session work stays in the launcher process; there is no detached child process or job file. If it already finished during the attach, no notice or wait happens. Replay is in registration
+cancels it immediately (even while bounded tasks are still draining) and reports a non-fatal `cancelled` warning naming
+the kept outcome: `kept current image` when the build did not complete, or `kept completed build for next start` when
+cancellation followed Docker build success. Post-session work stays in the launcher process; there is no detached child process or job file. If it already finished during the attach, no notice or wait happens. Replay is in registration
 order after the session, through the real UI, so `--quiet` and the log level still apply; a task error or panic is a
 warned `maintenance:` line and never changes the session's exit status. Background image work never touches the
 running VM and never writes `HomeState`, except that a failed or cancelled background agent upgrade releases its own
@@ -131,27 +132,28 @@ legacy state is not migrated. See `specs/identity/checkout-identity.md`, `specs/
 
 **`resolve-version`.** Decides the agent release to bake: an explicit pin, else the release the existing image's label
 reports, else the `agent_version` cache, then the upgrade prompt, which may raise it or defer it to a background target
-while keeping the current version for this run (the background choice is offered only when an existing image and a
-running project VM allow it). A user-provided agent is the one exception: the tool does not own it, so
-`resolveBuildVersion` returns its recorded version before the pin, skipping label recovery and the upgrade prompt
-(empty when nothing is recorded, leaving resolution to the build). A stale `building` pending marker from an
-interrupted background upgrade releases its offered claim and is cleared here (not under `--dry-run-vm`) only after
-the key's background-job lock proves the job inactive; a live job's marker and claim are preserved. Built or loaded
-markers are left for adoption. The `--dry-run` preview (`previewAgentVersion`) follows the same precedence.
-Folds legacy updater state. Its `HomeState` writes copy the authority into the cache (a stale or empty `agent_version`
-is rewritten from the label), mark an offered upgrade when state already exists, and release an interrupted background
-upgrade's claim.
+while keeping the current version for this run (the background choice is offered when an existing runner image is
+present and the project VM is running; final keep-without-recreate eligibility is revalidated at image disposition and
+falls back to building the upgrade now if lost). A user-provided agent is the one exception: the tool does not own it,
+so `resolveBuildVersion` returns its recorded version before the pin, skipping label recovery and the upgrade prompt
+(empty when nothing is recorded, leaving resolution to the build). A dead `building` pending marker (both `stale` and
+`upgrade` triggers) is cleared here (not under `--dry-run-vm`) only after the key's background-job lock proves the job
+inactive; a live job's marker is preserved. Clearing a building `upgrade` marker also releases its offered claim, while
+a `stale` marker leaves every offered version untouched. Built or loaded markers are left for adoption. The
+`--dry-run` preview (`previewAgentVersion`) follows the same precedence. Folds legacy updater state. Its `HomeState`
+writes copy the authority into the cache (a stale or empty `agent_version` is rewritten from the label), mark an
+offered upgrade when state already exists, and release an interrupted background upgrade's claim.
 Prevents a stale `agent_version` cache from selecting a release older than the image already holds; an explicit pin
-may intentionally select an older release. See `specs/state/upgrade-state.md`, `specs/state/upgrade-state.md`.
+may intentionally select an older release. See `specs/state/upgrade-state.md`.
 
 **`plan-image`.** Computes the runner-image plan (`image.PlanImage`) without building or contacting the network
 (except a deferred version resolution) and returns the desired tag, source signature, build decision and reasons, plus
 the current `ImageInfo` when the local Docker tag exists. If no current image exists, it materializes the target
 immediately and returns that target as the run image; the mandatory first build stays off the deferral path. When an
 accepted background upgrade's current image vanished before this stage, it builds the upgrade target instead. It clears
-a pending-image marker whose source signature was superseded by the desired source (leaving a `building` upgrade marker
-for the resolve-version claim reconciliation), and does nothing on `--dry-run-vm`. See
-`specs/runner-image/image-build.md`, `specs/runner-image/image-composition.md`.
+a pending-image marker whose source signature was superseded by the desired source only while the key's background-job
+lock proves no live job holds it (leaving a `building` upgrade marker for the resolve-version claim reconciliation), and
+does nothing on `--dry-run-vm`. See `specs/runner-image/image-build.md`, `specs/runner-image/image-composition.md`.
 
 **`ensure-home`.** Loads the host env/secrets and offers the opt-in legacy runtime-home copy before resolving the home
 volume or materializing an image for it (an absent target may already have been materialized by `plan-image`). It then
@@ -177,15 +179,18 @@ lookup, persisted config, agent config files), and offers the recorded memory/di
 `assessReconfig`, producing the shared reconfig assessment and effective run options. It resolves the image disposition
 against that final desired configuration: deferral is eligible only when a current image exists, the project VM is
 running, and the pure reconfig plan on the current image does not require a recreate. Eligible stale images follow
-`image.rebuild` (`now`, `background`, `ask`; `ask` prompts once with the build reasons and may remember a `now` or
-`background` answer in the user layer once the final disposition is settled, so a background fallback to `now` does not
-offer to remember `background`); an explicit `--rebuild`, a changed `--agent-version` pin, `--dry-run-vm`, and
-non-interactive `ask` resolve `now` without prompting; `--no-rebuild` keeps its reuse path. An accepted background agent
-upgrade plans the newer version and registers a `Trigger: "upgrade"` job only when that same final eligibility holds,
-falling back to building now otherwise; its failed or cancelled build releases the offered claim. `background`
-registers the outliving `image rebuild` task via `RunOptions.RegisterMaintenance` after the final eligibility check,
-falling back to `now` when no registrar is available or eligibility was lost. `keep` is per-run only. See
-`specs/runner-image/image-build.md`.
+`image.rebuild` (`now`, `background`, `ask`; the unset default is `now`; explicit `background` still defers
+non-interactively while eligible; `ask` prompts once with the build reasons and may remember a `now` or `background`
+answer in the user layer once the final disposition is settled, so a background fallback to `now` does not offer to
+remember `background`); an explicit `--rebuild`, a changed `--agent-version` pin, `--dry-run-vm`, and non-interactive
+`ask` resolve `now` without prompting; `--no-rebuild` keeps its reuse path. A configured `now` or `background` answer
+prints one info line naming `image.rebuild` and the final settled disposition, so an ineligible configured `background`
+or a registration fallback reports `now` rather than `background`, and an ineligible configured `now` still reports
+`now` once. An accepted background agent upgrade plans the newer version and registers a `Trigger: "upgrade"` job only
+when that same final eligibility holds, falling back to building now otherwise; its failed or cancelled build releases
+the offered claim. `background` registers the outliving `image rebuild` task via `RunOptions.RegisterMaintenance`
+after the final eligibility check, falling back to `now` when no registrar is available or eligibility was lost. `keep`
+is per-run only. See `specs/runner-image/image-build.md`.
 
 **`ensure-image`.** Materializes the planned target (`image.BuildImage`, which rechecks the decision under the
 per-key build lock) only when the disposition is `now` and the plan still needs a build; the absent-image target was
@@ -326,15 +331,23 @@ the principle as follows:
 | Runtime memory backings | older than the age (`PruneStorage`, the runtime's own age-based sweep) | newer than the age; not key-aware |
 | Task sandbox | stopped                                                                                               | running; never counts toward its project's liveness                             |
 
-A key's live pending-image marker (a `state.PendingImage` sidecar younger than the prune age) retains every runner
-image of its key while building, retains the pending content reference when built/loaded, skips the Docker-image pass
-while a build is still `building`, and defers the native image-data prune; an expired marker is cleared by a mutating
-prune and no longer retains anything. Marker mutations take the shared pending-image coordination lock, and the image
-phase takes it exclusively across refreshing the marker snapshot and the destructive sweeps, so a reservation or
-loaded ref published after an earlier snapshot cannot be reclaimed. Expiring a `building` upgrade marker releases its
-offered claim before clearing it unless the key's background-job lock is held by a live job. Adoption clears it only
-after a VM is created/recreated on the target digest/ref (or its source signature when a post-build inspection failure
-left digest/ref empty); a marker superseded by a newer desired source clears best-effort.
+A key's live pending-image marker (a `state.PendingImage` sidecar younger than the prune age, or any marker whose
+per-key background-job lock is held by a live job) retains every runner image of its key while building, retains the
+pending content reference when built/loaded, skips the Docker-image pass while a build is still `building`, and defers
+the native image-data prune; an expired marker with no live job is cleared by a mutating prune and no longer retains
+anything. `PruneState` snapshots the held job-lock keys alongside the markers in `buildPruneState` and refreshes both
+in `pruneImagesUnderLock`, propagating a lock-check error rather than treating a live job as dead; a held lock counts
+as live for `hasLivePendingImage`, `hasLiveBuildingPendingImage`, `keepsPendingImage`, and native-image-prune gating.
+Marker mutations take the shared pending-image coordination lock, and the image phase takes it exclusively across
+refreshing the marker snapshot and the destructive sweeps, so a reservation or loaded ref published after an earlier
+snapshot cannot be reclaimed. Expiring a marker re-reads it and re-checks expiry under the state locks while the
+per-key job lock is held, so a fresh replacement marker written after the snapshot is preserved; an expired `building`
+upgrade marker releases its offered claim before clearing it, a stale-trigger marker leaves offered versions untouched,
+and a marker whose per-key background job still holds its job-liveness lock is left intact. Adoption clears the marker
+only for a `built` or `loaded` marker, only after a VM is created/recreated on the target digest/ref (or its source
+signature when a post-build inspection failure left digest/ref empty), and only under the per-key job lock so a live
+job's progress update cannot race a cleared marker; a `building` reservation never matches adoption. A marker
+superseded by a newer desired source clears best-effort under the same job-lock check.
 
 `keepImage` decides in this order, first match wins: a kept VM's config holds the ref (keep) → its key's kept VM exposes
 no ref, so the one it boots from is unknown (keep) → its key is in `RetainKeys` (keep) → a live pending-image marker
