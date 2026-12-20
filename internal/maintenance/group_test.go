@@ -781,8 +781,11 @@ func TestGroupDrainOutlivingStillRunningDoesNotReadTaskError(t *testing.T) {
 	close(stuck.done)
 
 	output := strings.Join(ui.snapshot(), "\n")
-	if !strings.Contains(output, "maintenance: stuck cancelled; kept current image") {
-		t.Errorf("output = %v, want the cancelled warning for a still-running task", ui.snapshot())
+	if !strings.Contains(output, "maintenance: stuck cancellation requested; task has not finished") {
+		t.Errorf("output = %v, want the unfinished-task warning", ui.snapshot())
+	}
+	if strings.Contains(output, "kept current image") {
+		t.Errorf("output = %v, must not claim an image outcome for an unfinished task", ui.snapshot())
 	}
 }
 
@@ -815,8 +818,11 @@ func TestGroupDrainOutlivingStillRunningAfterCancelGrace(t *testing.T) {
 		t.Fatal("Drain did not return after cancel grace")
 	}
 	output := strings.Join(ui.snapshot(), "\n")
-	if !strings.Contains(output, "maintenance: stuck cancelled; kept current image") {
-		t.Errorf("output = %v, want the cancelled warning for a still-running task", ui.snapshot())
+	if !strings.Contains(output, "maintenance: stuck cancellation requested; task has not finished") {
+		t.Errorf("output = %v, want the unfinished-task warning", ui.snapshot())
+	}
+	if strings.Contains(output, "kept current image") {
+		t.Errorf("output = %v, must not claim an image outcome for an unfinished task", ui.snapshot())
 	}
 }
 
@@ -845,7 +851,8 @@ func TestGroupDrainOutlivingCancelledBoundsContextErrorBranch(t *testing.T) {
 	cancel()
 	<-done
 	output := strings.Join(ui.snapshot(), "\n")
-	if strings.Contains(output, "maintenance: bounded cancelled; kept current image") {
+	if strings.Contains(output, "maintenance: bounded cancelled;") ||
+		strings.Contains(output, "maintenance: bounded cancellation requested") {
 		t.Errorf("output = %v, want bounded task reported as a normal error, not cancelled", ui.snapshot())
 	}
 	if !strings.Contains(output, "maintenance: bounded: context canceled") {
@@ -876,7 +883,8 @@ func TestGroupDrainOutlivingCancelledNonContextErrorIsFailure(t *testing.T) {
 	cancel()
 	<-done
 	output := strings.Join(ui.snapshot(), "\n")
-	if strings.Contains(output, "outliving cancelled; kept current image") {
+	if strings.Contains(output, "outliving cancelled;") ||
+		strings.Contains(output, "outliving cancellation requested") {
 		t.Errorf("output = %v, want a non-context error reported as a failure", ui.snapshot())
 	}
 	if !strings.Contains(output, "maintenance: outliving: finalize failed") {
@@ -904,7 +912,7 @@ func TestGroupDrainBoundedStillRunningAfterGraceReportsTimeout(t *testing.T) {
 	if !strings.Contains(output, "maintenance: stuck did not finish within") {
 		t.Errorf("output = %v, want bounded timeout warning", ui.snapshot())
 	}
-	if strings.Contains(output, "stuck cancelled; kept current image") {
-		t.Errorf("output = %v, want no cancelled-image warning for a bounded task", ui.snapshot())
+	if strings.Contains(output, "stuck cancelled;") || strings.Contains(output, "stuck cancellation requested") {
+		t.Errorf("output = %v, want no cancelled warning for a bounded task", ui.snapshot())
 	}
 }

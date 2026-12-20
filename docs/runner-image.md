@@ -148,7 +148,7 @@ it ineligible). The `image.rebuild` setting controls the choice:
   reconnect now and skip this rebuild. The skip choice applies to this run only and is never remembered; after the
   other two choices the launcher may remember the answer as `image.rebuild` in your user config.
 
-The default is `now` (an unset or empty `image.rebuild` builds before reconnecting). `ask` is an explicit setting: it
+The default is `now` (an unset `image.rebuild` builds before reconnecting; setting it explicitly to an empty string is rejected as invalid). `ask` is an explicit setting: it
 shows the dialog on an eligible interactive reconnect and falls back to `now` non-interactively or when the path is
 ineligible. An explicit `background` defers even non-interactively whenever the path is eligible, and builds now with a
 line reporting the final outcome when it is ineligible. A configured `now` or `background` answer applies without the

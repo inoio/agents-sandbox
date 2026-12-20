@@ -156,7 +156,8 @@ type NotifyConfig = notify.Config
 // ImageConfig holds the runner-image settings.
 type ImageConfig struct {
 	// Rebuild selects how a stale runner image is handled on an eligible
-	// reconnect: now, background, or ask. Empty means now.
+	// reconnect: now, background, or ask. Unset means now; an explicitly
+	// configured empty string fails validation.
 	Rebuild string `mapstructure:"rebuild"`
 }
 

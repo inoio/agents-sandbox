@@ -117,7 +117,8 @@ reported as a failure. Outliving task draining runs concurrently with bounded dr
 still running prints one notice naming it and that Ctrl-C cancels it, then waits for completion, and SIGINT/SIGTERM
 cancels it immediately (even while bounded tasks are still draining) and reports a non-fatal `cancelled` warning naming
 the kept outcome: `kept current image` when the build did not complete, or `kept completed build for next start` when
-cancellation followed Docker build success. Post-session work stays in the launcher process; there is no detached child process or job file. If it already finished during the attach, no notice or wait happens. Replay is in registration
+cancellation followed Docker build success. If the task has not finished when the cancellation grace expires, Drain
+reports `cancellation requested; task has not finished` instead of claiming an outcome. Post-session work stays in the launcher process; there is no detached child process or job file. If it already finished during the attach, no notice or wait happens. Replay is in registration
 order after the session, through the real UI, so `--quiet` and the log level still apply; a task error or panic is a
 warned `maintenance:` line and never changes the session's exit status. Background image work never touches the
 running VM and never writes `HomeState`, except that a failed or cancelled background agent upgrade releases its own

@@ -115,7 +115,7 @@ Each profile's `LatestVersion` (the upgrade-check source) must mirror the source
 `run`/`shell` split the image stage in two. `plan-image` calls `PlanImage`; when no current image exists it materializes
 the target immediately (`BuildImage`), because a VM cannot boot without one. When a current image exists (`HasCurrent`,
 stale `NeedsBuild`), `run`/`shell` reconnect on that current image while deciding whether the stale target may be
-deferred. The decision uses `image.rebuild` (`now`, `background`, `ask`; empty means `now`, the shipped default):
+deferred. The decision uses `image.rebuild` (`now`, `background`, `ask`; unset means `now`, the shipped default, while an explicitly configured empty string is rejected by validation):
 
 - **Eligibility** is strict: the current Docker image exists, the project VM is running, and the pure reconfig plan on
   the current image does not require a recreate (a daemon restart is allowed). Memory/disk raise offers run in the

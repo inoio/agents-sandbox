@@ -101,7 +101,8 @@ type RunOptions struct {
 	// deferred and callers fall back to doing it now.
 	RegisterMaintenance func(name string, run func(context.Context, termio.Reporter) error)
 	// ImageRebuild selects how a stale runner image is handled on an eligible
-	// reconnect: now, background, or ask (image.rebuild). Empty means now.
+	// reconnect: now, background, or ask (image.rebuild). Unset means now; an
+	// explicitly configured empty string fails validation.
 	ImageRebuild string
 	// ServeHostPort is the resolved published host port for serve-only mode
 	// (0 when not serving). It is set by prepareSandbox and is never

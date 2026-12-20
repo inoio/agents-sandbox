@@ -106,8 +106,8 @@ func (g *Group) Drain(ctx context.Context) {
 	g.drained = true
 
 	boundedTasks, outlivingTasks := g.partitionTasks()
-	boundedTimedOutCh := make(chan bool, 1)
-	outlivingCancelledCh := make(chan bool, 1)
+	boundedTimedOutCh := make(chan bool)
+	outlivingCancelledCh := make(chan bool)
 	go func() {
 		boundedTimedOutCh <- drainBounded(boundedTasks)
 	}()
@@ -132,7 +132,7 @@ func (g *Group) Drain(ctx context.Context) {
 			}
 		default:
 			if t.outliving {
-				g.ui.Warnf("maintenance: %s cancelled; kept current image", t.name)
+				g.ui.Warnf("maintenance: %s cancellation requested; task has not finished", t.name)
 				continue
 			}
 			g.ui.Warnf("maintenance: %s did not finish within %s", t.name, drainTimeout)
