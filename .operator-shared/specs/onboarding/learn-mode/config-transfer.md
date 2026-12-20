@@ -246,11 +246,12 @@ in this contract still applies to what it authorizes.
   `npm_`, `pypi-`), a JWT, or a PEM private key.
   The user can therefore authorize only a value that already defeated every shape rule; the residual class
   is opaque, shape-free secrets. The curl rule reads a command as a POSIX shell reads an ordinary script
-  (quotes, escapes, continuations, `$(…)`, comments, redirections, `sh -c "…"`), following commands nested
+  (quotes, escapes, continuations, `$(…)` and backticks, comments, redirections, `sh -c "…"`), following commands nested
   up to four levels deep. It catches a credential written plainly, not shell written to hide one: a value
-  split by a redirection, a quote glued onto a variable, computed (`$(echo … | base64 -d)`), or nested
+  split by a redirection, computed (`$(echo … | base64 -d)`), or nested
   deeper is out of scope, since no text rule follows every expansion. A password counts as a reference only when it is one whole expansion or placeholder with no
-  literal operand (`${PASS:-s3cret}` is refused). This mitigation bounds the regression to strictly less than the pre-#820
+  literal operand (`${PASS:-s3cret}` is refused) and nothing glued to it by a quote or escape
+  (`$KEY"x"`, `$KEY""x`, `$KEY\x` are refused). This mitigation bounds the regression to strictly less than the pre-#820
   behavior.
 - **Structural proofs are not global.** A reference/placeholder, a filesystem path, a typed scalar, an empty
   string, a boolean, or null clears nothing on its own; a leaf is accepted only where a reviewed policy or a

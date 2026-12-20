@@ -40,9 +40,13 @@ func lineBreakAt(text string) string {
 // its quotes and escapes removed, and literal marks, for each byte of value,
 // whether a '$' there stays literal (single-quoted, escaped, or passed without
 // a shell) rather than expanding.
+//
+// seams holds the byte offsets where an unquoted run meets a quoted or escaped
+// one, an empty quote included, so $KEY"" and $KEY"x" differ from "$KEY".
 type shellWord struct {
 	value       string
 	literal     []bool
+	seams       []int
 	endsCommand bool
 }
 
@@ -54,15 +58,52 @@ func argumentWord(argument string) shellWord {
 	return builder.word(false)
 }
 
+// slice is the part of the word from byte offset from up to to, with its
+// literal marks and the seams inside it.
+func (w shellWord) slice(from, to int) shellWord {
+	var seams []int
+	for _, seam := range w.seams {
+		if seam >= from && seam <= to {
+			seams = append(seams, seam-from)
+		}
+	}
+	return shellWord{value: w.value[from:to], literal: w.literal[from:to], seams: seams, endsCommand: w.endsCommand}
+}
+
 // suffix is the word's tail from byte offset, with its literal marks.
 func (w shellWord) suffix(offset int) shellWord {
-	return shellWord{value: w.value[offset:], literal: w.literal[offset:], endsCommand: w.endsCommand}
+	return w.slice(offset, len(w.value))
+}
+
+// hasInnerSeam reports whether a quoted or escaped run starts or ends inside
+// the word, not at its edges.
+func (w shellWord) hasInnerSeam() bool {
+	for _, seam := range w.seams {
+		if seam > 0 && seam < len(w.value) {
+			return true
+		}
+	}
+	return false
 }
 
 // wordBuilder accumulates one shell word byte by byte.
 type wordBuilder struct {
 	value   []byte
 	literal []bool
+	seams   []int
+}
+
+// seam records that a quoted or escaped run starts or ends at the current end
+// of the word.
+func (b *wordBuilder) seam() {
+	b.seams = append(b.seams, len(b.value))
+}
+
+// addEscaped appends the character a backslash escaped, as a literal run.
+func (b *wordBuilder) addEscaped(character string) {
+	b.seam()
+	b.add(character, true)
+	b.seam()
 }
 
 // add appends text to the word with the given literalness.
@@ -74,7 +115,7 @@ func (b *wordBuilder) add(text string, literal bool) {
 }
 
 func (b *wordBuilder) word(endsCommand bool) shellWord {
-	return shellWord{value: string(b.value), literal: b.literal, endsCommand: endsCommand}
+	return shellWord{value: string(b.value), literal: b.literal, seams: b.seams, endsCommand: endsCommand}
 }
 
 // splitCommandLine splits command text into shell words the way a POSIX shell
@@ -112,7 +153,7 @@ func splitShellCommands(line string, inWordAmpersandEndsCommand bool) ([]shellWo
 	endWord := func(endsCommand bool) {
 		if inWord {
 			words = append(words, builder.word(endsCommand))
-			builder, inWord = wordBuilder{value: nil, literal: nil}, false
+			builder, inWord = wordBuilder{value: nil, literal: nil, seams: nil}, false
 		} else if endsCommand && len(words) > 0 {
 			words[len(words)-1].endsCommand = true
 		}
@@ -139,7 +180,7 @@ func splitShellCommands(line string, inWordAmpersandEndsCommand bool) ([]shellWo
 			index = builder.addQuoted(scanner, index)
 		case character == '\\' && index+1 < len(line):
 			inWord = true
-			builder.add(line[index+1:index+2], true)
+			builder.addEscaped(line[index+1 : index+2])
 			index++
 		case strings.IndexByte(" \t\r", character) >= 0:
 			endWord(false)
@@ -159,7 +200,7 @@ func splitShellCommands(line string, inWordAmpersandEndsCommand bool) ([]shellWo
 			endWord(true)
 		default:
 			inWord = true
-			builder.add(line[index:index+1], dollarStaysLiteral(character, line[index+1:]))
+			builder.add(line[index:index+1], !dollarExpands(line[index+1:]))
 		}
 	}
 	endWord(false)
@@ -175,7 +216,9 @@ func (b *wordBuilder) addQuoted(scanner *shellScanner, start int) int {
 		b.add(scanner.line[start:start+1], true)
 		return start
 	}
+	b.seam()
 	b.addQuotedContent(scanner.line[start+1:closing], scanner.line[start] == '\'')
+	b.seam()
 	return closing
 }
 
@@ -194,7 +237,7 @@ func (b *wordBuilder) addQuotedContent(content string, singleQuoted bool) {
 			index++
 			continue
 		}
-		b.add(content[index:index+1], dollarStaysLiteral(content[index], content[index+1:]))
+		b.add(content[index:index+1], !dollarExpands(content[index+1:]))
 	}
 }
 
@@ -207,13 +250,6 @@ const expansionStarts = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_01
 // The result means something only for a '$'.
 func dollarExpands(rest string) bool {
 	return rest != "" && strings.IndexByte(expansionStarts, rest[0]) >= 0
-}
-
-// dollarStaysLiteral is the literal mark of an ordinary byte followed by rest:
-// true only for a '$' no expansion follows. Any other byte is not literal, so
-// a literal mark on one means a quote or an escape made it so.
-func dollarStaysLiteral(character byte, rest string) bool {
-	return character == '$' && !dollarExpands(rest)
 }
 
 // expansionEnd returns the index of the last byte of the ${…}, $(…) or `…`
@@ -264,18 +300,7 @@ func isWholeExpansion(word shellWord) bool {
 	case strings.HasPrefix(word.value, "$("), word.value[0] == '`':
 		return expansionEnd(word, 0) == len(word.value)-1
 	}
-	return shellParameter.MatchString(word.value) && !hasQuotedSuffix(word)
-}
-
-// hasQuotedSuffix reports whether a quote or an escape made a byte after the
-// first literal ("$KEY\x" is $KEY followed by an "x" the user wrote).
-func hasQuotedSuffix(word shellWord) bool {
-	for index := 1; index < len(word.value); index++ {
-		if word.literal[index] && word.value[index] != '$' {
-			return true
-		}
-	}
-	return false
+	return shellParameter.MatchString(word.value) && !word.hasInnerSeam()
 }
 
 // isBracedReference reports whether a ${…} word yields no literal text: a
@@ -290,11 +315,8 @@ func isBracedReference(word shellWord) bool {
 	if start == "" || word.value[last] != '}' {
 		return false
 	}
-	operand := shellWord{
-		value:       word.value[len(start):last],
-		literal:     word.literal[len(start):last],
-		endsCommand: false,
-	}
+	operand := word.slice(len(start), last)
+	operand.endsCommand = false
 	if strings.HasSuffix(start, "?") {
 		return !strings.Contains(operand.value, "}")
 	}
