@@ -129,7 +129,7 @@ type ProjectVMCreation struct {
 	// the pending record in one token-checked transaction. It is used when no
 	// setup follow-up is owed (a daemonless env change on a connected VM).
 	CompleteLiveModify func(LiveModifyKind, string) error
-	// OnLiveModifyDeferred clears pending restart actions when a failed or
+	// OnLiveModifyDeferred clears pending live-modify actions when a failed or
 	// deferred live modification keeps the current VM.
 	OnLiveModifyDeferred func()
 }

@@ -349,9 +349,10 @@ type LiveModifyPending struct {
 // and then either restarts the agent daemon (restart, for a config change a VM
 // that was already running must pick up) or runs the boot pipeline: startup
 // hooks, dockerd, docker hooks, the agent daemon, and ready hooks. Hooks run
-// only on a VM this run booted. It consumes the run's already-resolved agent
-// capabilities (a) rather than re-looking-up the agent. The target is resolved
-// from guestCWD and opts.Worktree.
+// only on a booted VM or a connected VM carrying a pending live mount record,
+// never on connect or the config-restart path. It consumes the run's
+// already-resolved agent capabilities (a) rather than re-looking-up the agent.
+// The target is resolved from guestCWD and opts.Worktree.
 func SetUpSandbox(
 	ctx context.Context,
 	k state.Key,

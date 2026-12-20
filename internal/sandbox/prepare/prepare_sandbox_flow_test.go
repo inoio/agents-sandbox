@@ -3748,7 +3748,7 @@ func TestPrepareSandboxStaleMountFingerprintWithAgentConfigChangeRestartsDaemon(
 	want := seeded
 	want.MountState = fingerprints.Mount
 	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("state = %+v, want only MountState repaired to %+v and no pending markers", *got, want)
+		t.Errorf("state = %+v, want only MountState repaired to %+v and no pending live-modify record", *got, want)
 	}
 }
 

@@ -197,9 +197,6 @@ func TestEnsureProjectVMLiveEnvModifiesRunningVM(t *testing.T) {
 	}
 }
 
-// TestEnsureProjectVMLiveEnvModifiesStartingVMWritesPendingRestart pins that a
-// VM already in the active starting state owes a daemon restart after a live
-// env change, just like a running VM, because its fresh start may use old env.
 // TestEnsureProjectVMLiveEnvRemovesHostKeySharedWithSecret pins that removing a
 // host env key that also names a secret still patches EnvRemove and verifies
 // against the desired effective env (secret placeholders are not in spec.env).
@@ -247,7 +244,11 @@ func TestEnsureProjectVMLiveEnvRemovesHostKeySharedWithSecret(t *testing.T) {
 	assertSingleLiveModify(t, recorder, LiveModifyEnv, false)
 }
 
-func TestEnsureProjectVMLiveEnvModifiesStartingVMWritesPendingRestart(t *testing.T) {
+// TestEnsureProjectVMLiveEnvModifiesStartingVMWritesPendingEnvRecord pins that a
+// VM already in the active starting state writes the pending env record and
+// leaves completion to the setup follow-up, because its fresh start may use
+// old env.
+func TestEnsureProjectVMLiveEnvModifiesStartingVMWritesPendingEnvRecord(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
 	existing := &msbtest.MockSandboxHandle{
@@ -1345,7 +1346,10 @@ func TestEnsureProjectVMLiveMountsCompletionErrorContinues(t *testing.T) {
 	}
 }
 
-func TestEnsureProjectVMLiveEnvDaemonlessWritesNoPendingRestart(t *testing.T) {
+// TestEnsureProjectVMLiveEnvDaemonlessCompletesPendingRecord pins that a
+// daemonless env change has no setup follow-up and commits the verified
+// fingerprint while clearing the pending env record immediately.
+func TestEnsureProjectVMLiveEnvDaemonlessCompletesPendingRecord(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
 	existing := &msbtest.MockSandboxHandle{
@@ -1462,11 +1466,11 @@ func TestEnsureProjectVMLiveEnvVerifyReadErrorFallsBack(t *testing.T) {
 	}
 }
 
-// TestEnsureProjectVMLiveEnvConnectFailureAfterModifyKeepsPendingRestart pins
-// the durable restart path when connecting/restarting fails after the env was
+// TestEnsureProjectVMLiveEnvConnectFailureAfterModifyKeepsPendingRecord pins
+// the durable follow-up path when connecting/restarting fails after the env was
 // already modified: the pending env record was written before Modify, so the
 // next launch resumes the daemon restart even though setup never ran.
-func TestEnsureProjectVMLiveEnvConnectFailureAfterModifyKeepsPendingRestart(t *testing.T) {
+func TestEnsureProjectVMLiveEnvConnectFailureAfterModifyKeepsPendingRecord(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	connectErr := errors.New("connect failed")
 	existing := &msbtest.MockSandboxHandle{
@@ -1800,7 +1804,7 @@ func TestApplyLiveModifyNoneKindDefers(t *testing.T) {
 // TestEnsureProjectVMLiveMountsDefersWhenClientAttachedBeforeRestart pins the
 // apply-lock client re-check: a client lease acquired after planning makes the
 // mount modify defer without stopping/restarting the VM, mutating state, or
-// writing a pending marker.
+// writing a pending live-modify record.
 func TestEnsureProjectVMLiveMountsDefersWhenClientAttachedBeforeRestart(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	wantSB := &msbtest.MockSandbox{Name_: existingVMName}
@@ -2095,6 +2099,93 @@ func TestEnsureProjectVMLiveModifyPendingWriteFailureSkipsMutation(t *testing.T)
 			}
 			if warnsContaining(&ui, "recreating the project VM") {
 				t.Errorf("warnings = %v, must not recreate when fallback is disabled", ui.WarnCalls)
+			}
+		})
+	}
+}
+
+// TestEnsureProjectVMLiveModifyPendingWriteFailureFallsBackToRecreate pins
+// that a failed pre-mutation pending-record write aborts before Modify or any
+// follow-up and, when recreate fallback is enabled, destroys the existing VM
+// and recreates it from new config without completing the pending record.
+func TestEnsureProjectVMLiveModifyPendingWriteFailureFallsBackToRecreate(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, client *msbtest.MockMsbClient, ui *termiotest.Mock, existing msb.SandboxHandle) ProjectVMCreation
+	}{
+		{
+			name: "env",
+			prepare: func(t *testing.T, client *msbtest.MockMsbClient, ui *termiotest.Mock, existing msb.SandboxHandle) ProjectVMCreation {
+				return liveEnvCreation(t, client, ui, existing, true)
+			},
+		},
+		{
+			name: "mounts",
+			prepare: func(t *testing.T, client *msbtest.MockMsbClient, ui *termiotest.Mock, existing msb.SandboxHandle) ProjectVMCreation {
+				return liveMountCreation(t, client, ui, existing, true, liveMountDesiredMounts())
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ui := termiotest.NewTestMock(t)
+			lock := &nonReentrantLock{}
+			existing := &msbtest.MockSandboxHandle{
+				Name_:   existingVMName,
+				ID_:     "vm-record-fallback",
+				Status_: msb.SandboxStatusRunning,
+			}
+			pre := &msbtest.MockSandboxHandle{
+				Name_:   existingVMName,
+				ID_:     "vm-record-fallback",
+				Status_: msb.SandboxStatusRunning,
+				Env:     liveEnvOldEnv(),
+				Mounts:  liveMountOldMounts(),
+			}
+			client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre)}
+			creation := tc.prepare(t, client, &ui, existing)
+			creation.Seams.ProjectVMLock = lock.acquire
+			deferred := 0
+			creation.OnLiveModifyDeferred = func() { deferred++ }
+			recorder := installLiveModifyRecorder(&creation)
+			recorder.beginErr = errors.New("record write failed")
+
+			sb, boot, err := EnsureProjectVM(context.Background(), creation)
+			if err != nil {
+				t.Fatalf("EnsureProjectVM: %v", err)
+			}
+			if sb == nil || boot != VMBootCreated {
+				t.Errorf("EnsureProjectVM = %v, %v; want a recreated VM", sb, boot)
+			}
+			if !existing.DidDestroy() {
+				t.Error("fallback did not destroy the existing VM")
+			}
+			if len(client.CreatedSandboxes) != 1 {
+				t.Errorf("created sandboxes = %v, want one replacement", client.CreatedSandboxes)
+			}
+			if len(pre.ModifiedOptions) != 0 {
+				t.Errorf("Modify calls = %+v, want none after a pending-record write failure", pre.ModifiedOptions)
+			}
+			if len(recorder.begins) != 1 {
+				t.Errorf("BeginLiveModify calls = %v, want one failed attempt", recorder.begins)
+			}
+			if len(recorder.completes) != 0 {
+				t.Errorf(
+					"CompleteLiveModify calls = %v, want none after a pending-record write failure",
+					recorder.completes,
+				)
+			}
+			if deferred != 0 {
+				t.Errorf("OnLiveModifyDeferred calls = %d, want none on recreate fallback", deferred)
+			}
+			if !warnsContaining(&ui, "record pending live") || !warnsContaining(&ui, "record write failed") ||
+				!warnsContaining(&ui, "recreating the project VM") {
+				t.Errorf("warnings = %v, want pending-record failure and recreate fallback", ui.WarnCalls)
+			}
+			if lock.held {
+				t.Error("the project lock is still held after EnsureProjectVM returned")
+			}
+			if lock.acquires != 2 {
+				t.Errorf("lock acquisitions = %d, want live apply then recreate", lock.acquires)
 			}
 		})
 	}
