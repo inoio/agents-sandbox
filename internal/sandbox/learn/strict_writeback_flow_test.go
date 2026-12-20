@@ -72,7 +72,7 @@ func TestAnalyseUsesTheStrictWriteBack(t *testing.T) {
 	run := &Run{}
 	require.NoError(t, run.RecordManagedBaseline(key,
 		map[string][]byte{"/home/dev/" + configPath: []byte(`{"share":"manual"}`)}, true, drawGeneration(t, key),
-		opencode2WriteBack(t)))
+		opencode2WriteBack(t), nil))
 
 	writes, ui := analyseWrites()
 
@@ -119,7 +119,7 @@ func strictSession(t *testing.T) (state.Key, string) {
 	run := &Run{}
 	require.NoError(t, run.RecordManagedBaseline(key,
 		map[string][]byte{"/home/dev/" + configPath: []byte(`{"share":"manual"}`)}, true, drawGeneration(t, key),
-		opencode2WriteBack(t)))
+		opencode2WriteBack(t), nil))
 	return key, home
 }
 

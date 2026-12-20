@@ -13,6 +13,9 @@ import (
 type WriteBackRequest struct {
 	Policy   WriteBackPolicy
 	Baseline EffectFingerprint
+	// Held are the paths the user patterns covered when the baseline was
+	// recorded (HeldPaths): the session may not remove any of them.
+	Held []string
 	// Files is the session home's unit, as ReadUnit read it.
 	Files        []UnitFile
 	UserPatterns []keypattern.Pattern
@@ -86,7 +89,7 @@ func WriteBack(req WriteBackRequest) WriteBackResult {
 	installed, _ := mergeUnit(req.Policy, walked.installed())
 	comparison := writeBackComparison{
 		policy: req.Policy, baseline: req.Baseline, effect: original, walked: walked,
-		file: walked.lastFile(), userPatterns: req.UserPatterns, unnamed: 0, consents: nil,
+		file: walked.lastFile(), userPatterns: req.UserPatterns, held: req.Held, unnamed: 0, consents: nil,
 	}
 	comparison.collectConsents(nil, original.Root, installed)
 	if refusals := comparison.integrity(); len(refusals) > 0 {
@@ -232,6 +235,8 @@ type writeBackComparison struct {
 	// userPatterns are the paths the user authorized, which must equal the
 	// baseline like a compared path.
 	userPatterns []keypattern.Pattern
+	// held are the path digests the session must still hold (WriteBackRequest.Held).
+	held []string
 	// unnamed numbers the keys a refusal location cannot name.
 	unnamed  int
 	consents []consentAt
@@ -318,15 +323,17 @@ func (c *writeBackComparison) integrity() []UnitRefusal {
 	// pattern the baseline holds must still be there. A change below it is the
 	// per-path checks' to judge, since a subtree pattern can cover reviewed
 	// paths too.
+	namedRemoval := false
 	for _, pattern := range c.userPatterns {
 		authorized := pattern.Path()
 		if c.baseline.Holds(authorized) && lookupMember(c.effect, authorized...) == nil {
 			refusals = append(refusals, c.refusal(authorized))
+			namedRemoval = true
 		}
 	}
 	present := map[string]bool{}
 	c.indexPaths(nil, c.effect.Root, present)
-	if c.baseline.lacksFixed(present) {
+	if c.baseline.lacksFixed(present) || (!namedRemoval && lacksHeld(c.held, present)) {
 		// A removed path has no name left to render.
 		refusals = append(refusals, UnitRefusal{File: c.file, Refusal: FileRefusal(ReasonWriteBackChanged)})
 	}

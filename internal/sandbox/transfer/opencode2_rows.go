@@ -154,7 +154,7 @@ var opencode2Rows = func() []policyRow {
 		row(inSetRow(opencode2Reasoning), under(model, named(keyInterleaved), named(keyField))...),
 
 		rowAndBelow(opencode2Policy.modelReferenceOK, named(keyModel, keySmallModel)),
-		row(opencode2Policy.providerListDecision, named("enabled_providers", "disabled_providers")),
+		row(opencode2Policy.providerListDecision, named(keyEnabledProviders, keyDisabledProviders)),
 		row(objectRow, named(keyWebsearch)),
 		row(opencode2Policy.websearchProviderDecision, named(keyWebsearch), named(keyProvider)),
 
