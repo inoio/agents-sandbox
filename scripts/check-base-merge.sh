@@ -92,8 +92,8 @@ cleanup() {
   if [[ "$worktree_created" == true ]]; then
     git -C "$repo" worktree remove --force "$worktree" >/dev/null 2>&1 || true
   fi
-  git -C "$repo" worktree prune >/dev/null 2>&1 || true
   rm -rf "$scratch"
+  git -C "$repo" worktree prune >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -107,10 +107,13 @@ worktree_created=true
 
 merge_output=""
 merge_status=0
+hooks_dir="$scratch/hooks"
+mkdir -p "$hooks_dir"
 merge_output="$(git -C "$worktree" \
   -c user.name="agents-sandbox check-base-merge" \
   -c user.email="check-base-merge@localhost" \
   -c commit.gpgsign=false \
+  -c "core.hooksPath=$hooks_dir" \
   merge --quiet --no-edit --no-gpg-sign --no-verify "$base_tip" 2>&1)" || merge_status=$?
 if [[ "$merge_status" -ne 0 ]]; then
   unmerged=""

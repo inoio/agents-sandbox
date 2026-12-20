@@ -63,9 +63,11 @@ func TestCheckBaseMerge(t *testing.T) {
 		if err := os.MkdirAll(hooksDir, 0o750); err != nil {
 			t.Fatalf("create hooks dir: %v", err)
 		}
-		hook := filepath.Join(hooksDir, "pre-merge-commit")
-		if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-			t.Fatalf("write rejecting hook: %v", err)
+		for _, name := range []string{"pre-merge-commit", "prepare-commit-msg"} {
+			hook := filepath.Join(hooksDir, name)
+			if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+				t.Fatalf("write rejecting hook %s: %v", name, err)
+			}
 		}
 
 		env, scratch, _ := newBaseMergeEnv(t)
