@@ -1104,12 +1104,12 @@ how the new volume is handled.
 
 #### `agents-sandbox volume remove <name>...`
 
-Remove one or more home volumes by name. Refuses when a volume is still
-referenced by a project's state file (naming the referencing projects), so a
-project's recorded home is never silently orphaned; pass `--force` to remove it
-anyway. Prompts for confirmation unless the global `--yes` is set;
-non-interactively, `--yes` is required. The next run of an affected project then
-starts a fresh home.
+Remove one or more home volumes by name. Refuses when a volume is still owned by
+a project's state file or an adoption claim (naming the owners, including a
+malformed claim), so a project's recorded home is never silently orphaned; pass
+`--force` to remove it anyway. Prompts for confirmation unless the global `--yes`
+is set; non-interactively, `--yes` is required. The next run of an affected
+project then starts a fresh home.
 
 ```console
 agents-sandbox volume remove myproj-aBc1234D-opencode2-20260812T123456
@@ -1117,7 +1117,7 @@ agents-sandbox volume remove myproj-aBc1234D-opencode2-20260812T123456
 
 - **Args:** one or more `volume-name`
 - **Flags:**
-  - `-f`/`--force` — remove even when a project still references the volume
+  - `-f`/`--force` — remove even when a project state or adoption claim still owns the volume
   - `--yes` (global) — skip the confirmation prompt
 
 **Aliases:** `volume rm`

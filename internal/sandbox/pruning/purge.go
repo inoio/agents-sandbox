@@ -88,11 +88,6 @@ func (s purgeScope) volumeScope() volume.Scope {
 	return volume.Scope{Slugs: s.slugs, Agent: s.agent}
 }
 
-// ownsSlug reports whether a project slug is inside the purge.
-func (s purgeScope) ownsSlug(slug string) bool {
-	return s.volumeScope().OwnsSlug(slug)
-}
-
 // ownsKey reports whether a project/agent key falls inside the purge: its slug
 // is targeted and, when an agent is given, its agent matches (an empty agent
 // matches every agent, including the legacy agent-less key).
@@ -903,28 +898,8 @@ func (p *RemovalPlan) removeVolumes(
 		}
 		ownership := volume.NewVolumeOwnership(references, txn.State())
 		scopeView := p.scope.volumeScope()
-		for _, name := range p.Volumes {
-			if _, ownedElsewhere := ownership.SplitByScope(name, scopeView); len(ownedElsewhere) > 0 {
-				ui.Warnf("keeping home volume %s: adopted by another project while confirming", name)
-				continue
-			}
-			if err := client.RemoveVolume(ctx, name); err != nil {
-				ui.Warnf("failed to remove home volume %s: %v", name, err)
-				errs = append(errs, err)
-				continue
-			}
-			removed[name] = struct{}{}
-		}
-		blocked := make(map[string]struct{})
-		for _, plannedClaim := range p.adoptionClaims {
-			claim, ok := volume.AdoptedHomeVolume(txn.State(), plannedClaim.Slug, plannedClaim.Agent)
-			if !ok || claim.Volume == "" {
-				continue
-			}
-			if _, elsewhere := ownership.SplitByScope(claim.Volume, scopeView); len(elsewhere) > 0 {
-				blocked[claim.Volume] = struct{}{}
-			}
-		}
+		removed, errs = p.removeUnblockedVolumes(ctx, client, ownership, scopeView, ui, errs)
+		blocked := blockedClaimVolumes(ownership, scopeView, p.adoptionClaims, txn.State())
 		if p.pruneSurvivingClaims(txn.State(), removed, blocked) {
 			return txn.Commit()
 		}
@@ -935,6 +910,54 @@ func (p *RemovalPlan) removeVolumes(
 		errs = append(errs, err)
 	}
 	return removed, errs
+}
+
+// removeUnblockedVolumes removes the planned volumes that no outside owner
+// names in the current ownership snapshot. Ownership is checked per volume so a
+// claim added while confirming still blocks its volume.
+func (p *RemovalPlan) removeUnblockedVolumes(
+	ctx context.Context,
+	client msb.Client,
+	ownership *volume.VolumeOwnership,
+	scopeView volume.Scope,
+	ui termio.Logger,
+	errs []error,
+) (map[string]struct{}, []error) {
+	removed := make(map[string]struct{})
+	for _, name := range p.Volumes {
+		if _, ownedElsewhere := ownership.SplitByScope(name, scopeView); len(ownedElsewhere) > 0 {
+			ui.Warnf("keeping home volume %s: adopted by another project while confirming", name)
+			continue
+		}
+		if err := client.RemoveVolume(ctx, name); err != nil {
+			ui.Warnf("failed to remove home volume %s: %v", name, err)
+			errs = append(errs, err)
+			continue
+		}
+		removed[name] = struct{}{}
+	}
+	return removed, errs
+}
+
+// blockedClaimVolumes returns the volumes named by the given planned claims
+// that have an owner outside the scope in the current snapshot.
+func blockedClaimVolumes(
+	ownership *volume.VolumeOwnership,
+	scopeView volume.Scope,
+	claims []volume.AdoptionClaim,
+	root *state.RootState,
+) map[string]struct{} {
+	blocked := make(map[string]struct{})
+	for _, plannedClaim := range claims {
+		claim, ok := volume.AdoptedHomeVolume(root, plannedClaim.Slug, plannedClaim.Agent)
+		if !ok || claim.Volume == "" {
+			continue
+		}
+		if _, elsewhere := ownership.SplitByScope(claim.Volume, scopeView); len(elsewhere) > 0 {
+			blocked[claim.Volume] = struct{}{}
+		}
+	}
+	return blocked
 }
 
 // pruneSurvivingClaims deletes the planned adoption claims whose volume this run

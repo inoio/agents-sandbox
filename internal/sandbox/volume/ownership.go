@@ -65,6 +65,8 @@ func (o Owner) Label() string {
 		return formatOwnerKey(o.Key)
 	case OwnerAdoptionClaim:
 		return formatOwnerKey(o.Key)
+	case OwnerMalformedClaim:
+		return "malformed adoption claim"
 	default:
 		return "malformed adoption claim"
 	}
@@ -101,12 +103,18 @@ func LoadVolumeOwnership() (*VolumeOwnership, error) {
 // that re-derive ownership while holding the root lock.
 func NewVolumeOwnership(references map[string][]state.Key, root *state.RootState) *VolumeOwnership {
 	ownership := &VolumeOwnership{owners: make(map[string][]Owner)}
+	var noClaim AdoptionClaim
+	var noKey state.Key
 	for name, keys := range references {
 		if name == "" {
 			continue
 		}
 		for _, key := range keys {
-			ownership.owners[name] = append(ownership.owners[name], Owner{Kind: OwnerState, Key: key})
+			ownership.owners[name] = append(ownership.owners[name], Owner{
+				Kind:  OwnerState,
+				Key:   key,
+				Claim: noClaim,
+			})
 		}
 	}
 	if root != nil {
@@ -117,6 +125,7 @@ func NewVolumeOwnership(references map[string][]state.Key, root *state.RootState
 			if claim.Malformed || claim.CheckoutSlug == "" {
 				ownership.owners[claim.Volume] = append(ownership.owners[claim.Volume], Owner{
 					Kind:  OwnerMalformedClaim,
+					Key:   noKey,
 					Claim: claim,
 				})
 				continue
@@ -180,7 +189,8 @@ func (o *VolumeOwnership) AttributionKeys(volume string) []state.Key {
 
 // SplitByScope partitions the owners of volume into those the scope owns and
 // those it does not; malformed and checkout-less claims are always elsewhere.
-func (o *VolumeOwnership) SplitByScope(volume string, scope Scope) (owned, elsewhere []Owner) {
+func (o *VolumeOwnership) SplitByScope(volume string, scope Scope) ([]Owner, []Owner) {
+	var owned, elsewhere []Owner
 	for _, owner := range o.owners[volume] {
 		switch owner.Kind {
 		case OwnerState:
@@ -195,7 +205,7 @@ func (o *VolumeOwnership) SplitByScope(volume string, scope Scope) (owned, elsew
 			} else {
 				elsewhere = append(elsewhere, owner)
 			}
-		default:
+		case OwnerMalformedClaim:
 			elsewhere = append(elsewhere, owner)
 		}
 	}

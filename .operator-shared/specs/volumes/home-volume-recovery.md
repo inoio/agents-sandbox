@@ -83,6 +83,8 @@ on which branch triggered recovery:
 - **State readable but its recorded volume gone** — the state's fingerprints are still valid (they describe the live
   VM, not the home volume), so they are carried forward into the recovered state, matching `ApplyHomeAction`'s
   preservation invariant (`specs/vm/reconfig-decision.md`). A genuine config change is still detected against them.
+  Recovery owns only `home_volume`, `image_digest`, and clearing `recovered_home_volume`; every other field of the
+  readable prior is kept in place, so fields added to `HomeState` later survive by default.
 - **No recoverable volume** — falls back to `EnsureNewHome`, which seeds the desired fingerprints (#183).
 
 ## Non-interactive

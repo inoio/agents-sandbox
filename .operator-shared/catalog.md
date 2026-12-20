@@ -208,13 +208,6 @@
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
-- `plans/2026-12-20-state-volume-invariants.md`
-  - Description: Design for #1297: destroy-region state removal, in-place HomeState recovery preserving unowned fields, and one volume-ownership snapshot shared by prune, purge, candidates, and volume remove.
-  - Read If: Changing `WithDestroyKeyLocks`, `RemoveHomeStateIfUnderHomeLock`, `recoveredHomeState`, `volumeOwners`, `classifyVolumeOwners`, or `volume remove` guards; a field dropped by recovery or a volume deleted despite an adoption claim.
-- `plans/2026-12-20-state-volume-invariants-plan.md`
-  - Description: Implementation plan for #1297: destroy-region state removal, in-place HomeState recovery, and the shared volume-ownership snapshot.
-  - Read If: Executing the #1297 plan task-by-task; touching `DestroyRegion`, `applyRecoveredHomeState`, `VolumeOwnership`, or the `volume remove` adoption-claim guard.
-
 ### `research/` - Findings on external tools and services
 
 - `research/coderabbit-oss-plan-limits.md`

@@ -1917,10 +1917,11 @@ func fillSentinels(t *testing.T, v reflect.Value) {
 		fillSentinels(t, v.Elem())
 		return
 	}
-	if v.Type() == reflect.TypeOf(time.Time{}) {
+	if v.Type() == reflect.TypeFor[time.Time]() {
 		v.Set(reflect.ValueOf(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)))
 		return
 	}
+	//nolint:exhaustive // unsupported kinds fail the test below
 	switch v.Kind() {
 	case reflect.String:
 		v.SetString("sentinel-" + v.Type().Name())

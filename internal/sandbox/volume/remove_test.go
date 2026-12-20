@@ -173,3 +173,90 @@ func TestRemoveVolumesNonInteractiveRequiresConfirmation(t *testing.T) {
 		t.Errorf("RemovedVolumes = %v, want none removed", client.RemovedVolumes)
 	}
 }
+
+func seedRootAdoptionClaim(t *testing.T, key string, claim state.AdoptedHomeVolume) {
+	t.Helper()
+	if _, err := state.WithRootState(true, func(txn *state.RootTxn) error {
+		if txn.State().AdoptedHomeVolumes == nil {
+			txn.State().AdoptedHomeVolumes = map[string]state.AdoptedHomeVolume{}
+		}
+		txn.State().AdoptedHomeVolumes[key] = claim
+		return txn.Commit()
+	}); err != nil {
+		t.Fatalf("seed adoption claim: %v", err)
+	}
+}
+
+func TestRemoveVolumesRefusesAdoptionClaim(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const (
+		name         = "agents-sandbox-home-legacy-20260812T123456"
+		checkoutSlug = "checkout-1mjusbm3wikhb0"
+	)
+	seedRootAdoptionClaim(t, "legacy/opencode", state.AdoptedHomeVolume{
+		CheckoutSlug: checkoutSlug,
+		Volume:       name,
+	})
+	client := &msbtest.MockMsbClient{}
+	msbtest.WithMsbMock(t, client)
+
+	ui := &termiotest.Mock{}
+	ui.SetAssumeYes(true)
+	err := RemoveVolumes(context.Background(), []string{name}, false, ui)
+	if err == nil {
+		t.Fatal("RemoveVolumes() error = nil, want a refusal for an adoption-claimed volume")
+	}
+	if !strings.Contains(err.Error(), checkoutSlug+"/opencode") {
+		t.Errorf("error %q does not name the claim owner", err.Error())
+	}
+	if len(client.RemovedVolumes) != 0 {
+		t.Errorf("RemovedVolumes = %v, want none removed", client.RemovedVolumes)
+	}
+}
+
+func TestRemoveVolumesForceBypassesAdoptionClaim(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const (
+		name         = "agents-sandbox-home-legacy-20260812T123456"
+		checkoutSlug = "checkout-1mjusbm3wikhb0"
+	)
+	seedRootAdoptionClaim(t, "legacy/opencode", state.AdoptedHomeVolume{
+		CheckoutSlug: checkoutSlug,
+		Volume:       name,
+	})
+	client := &msbtest.MockMsbClient{}
+	msbtest.WithMsbMock(t, client)
+
+	ui := &termiotest.Mock{}
+	ui.SetAssumeYes(true)
+	if err := RemoveVolumes(context.Background(), []string{name}, true, ui); err != nil {
+		t.Fatalf("RemoveVolumes(force): %v", err)
+	}
+	if len(client.RemovedVolumes) != 1 || client.RemovedVolumes[0] != name {
+		t.Fatalf("RemovedVolumes = %v, want [%q]", client.RemovedVolumes, name)
+	}
+}
+
+func TestRemoveVolumesRefusesMalformedClaim(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const name = "agents-sandbox-home-malformed-20260812T123456"
+	seedRootAdoptionClaim(t, "no-separator", state.AdoptedHomeVolume{
+		CheckoutSlug: "checkout-1mjusbm3wikhb0",
+		Volume:       name,
+	})
+	client := &msbtest.MockMsbClient{}
+	msbtest.WithMsbMock(t, client)
+
+	ui := &termiotest.Mock{}
+	ui.SetAssumeYes(true)
+	err := RemoveVolumes(context.Background(), []string{name}, false, ui)
+	if err == nil {
+		t.Fatal("RemoveVolumes() error = nil, want a refusal for a malformed-claim volume")
+	}
+	if !strings.Contains(err.Error(), "malformed adoption claim") {
+		t.Errorf("error %q does not mark the malformed claim", err.Error())
+	}
+	if len(client.RemovedVolumes) != 0 {
+		t.Errorf("RemovedVolumes = %v, want none removed", client.RemovedVolumes)
+	}
+}

@@ -63,10 +63,11 @@ portability features.
 - `volume inspect <name>` — name, kind, host path (`Path()`), quota, used,
   capacity, disk format, disk fstype, labels, creation time.
 - `volume remove <name>...` (`rm`) — by-name deletion with the fail-closed
-  project-reference guard and `-f/--force`; confirms under `--yes`.
+  ownership guard (project state references, adoption claims, and malformed
+  claims) and `-f/--force`; confirms under `--yes`.
 - `volume prune` — orphaned home volumes: a home volume whose key has no kept VM, no project state references it, and no
-  adoption claim names it, reclaimed once older than `--older-than` (gated on the volume's own creation time, so a
-  volume ages out even when its slug has no VM). It never removes the volume a project's state or an adoption claim
+  adoption claim (including a malformed claim) names it, reclaimed once older than `--older-than` (gated on the volume's own creation time, so a
+  volume ages out even when its slug has no VM). All ownership consumers (candidates, `volume prune`, purge, `volume remove`) classify through one `volume.VolumeOwnership` snapshot. It never removes the volume a project's state or an adoption claim
   records, so a whole project's volumes go only through the purge path.
 - `volume create` — excluded: home volumes come from the runner image via
   `volume migrate`/`reset`/`edit`; a raw create would bypass that model.
