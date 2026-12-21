@@ -81,10 +81,12 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 		context.Context, docker.Client, state.Key, string, image.ImageInfo, bool, bool, EditUI,
 	) error](CmdEdit)
 	assertAssignable[func(
-		*Manager, context.Context, msb.Client, state.Key, image.ImageInfo, bool, state.Fingerprints, string, OpsUI,
+		*Manager, context.Context, msb.Client, state.Key, image.ImageInfo, bool, state.Fingerprints,
+		func() (string, error), OpsUI,
 	) (string, state.HomeState, error)]((*Manager).ResolveHomeVolume)
 	assertAssignable[func(
-		*Manager, context.Context, msb.Client, state.Key, image.ImageInfo, bool, state.Fingerprints, string, OpsUI,
+		*Manager, context.Context, msb.Client, state.Key, image.ImageInfo, bool, state.Fingerprints,
+		state.HomeState, OpsUI,
 	) (string, state.HomeState, error)]((*Manager).EnsureNewHome)
 	assertAssignable[func(
 		*Manager, context.Context, msb.Client, state.Key, string, image.ImageInfo, OpsUI,

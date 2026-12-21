@@ -17,5 +17,5 @@ read_if: 'Adding or changing a CLI command, flag, or its rendering in cmd/agents
 ## `cmd/agents-sandbox` Index
 
 - `main.go`, `cli.go`, `commands.go` — entry point, Cobra root, injection seams (msb/docker mocks), and root/tree/version/upgrade wiring.
-- `commands_*.go` — one file per command area (run/shell, system, config incl. `config paths`, `config learn`, and `config harden`, inspect, storage/`df`); `<area>_output.go` — renderers; `constants.go`/`tree.go` — command and flag names plus `tree`.
+- `commands_*.go` — one file per command area (run/shell, system, config incl. `config paths`, `config learn`, and `config harden`, inspect, storage/`df`); `<area>_output.go` — renderers (inspect rendering lives in `internal/view`); `constants.go`/`tree.go` — command and flag names plus `tree`.
 - `cli_*_test.go` — CLI integration tests, one per command/area.

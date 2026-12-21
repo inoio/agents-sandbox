@@ -14,8 +14,9 @@
 # the full JSON snapshot to a temporary file, then prints that path. The JSON
 # carries every unresolved review thread (id, path, line, title, author), every
 # check with its derived bucket, and `review_body`: the latest non-empty
-# CodeRabbit review body (from pullRequest.reviews) with its full text, parsed
-# `findings` and `failed_pre_merge_checks`, and `at_head` (whether the review's
+# CodeRabbit review body (from pullRequest.reviews or its generated summary issue
+# comment with a reviewed coverage marker) with its full text, parsed `findings`
+# and `failed_pre_merge_checks`, and `at_head` (whether the review's covered
 # commit is the snapshot head).
 #
 # The two review columns answer different questions. DECISION is GitHub's own
@@ -33,12 +34,14 @@
 # The snapshot's reads go through `gh api graphql`: the pull request metadata
 # (with its latest 50 reviews), the statusCheckRollup contexts, older review
 # history pages when the latest 50 hold no non-empty CodeRabbit body, and the
-# reviewThreads pages, while the cheap head re-read in `pr_head` uses
-# `gh pr view`. The checks and thread connections page to completion, and the
-# review history pages backward until a non-empty CodeRabbit body is found or no
-# earlier page remains; a failed page read or aggregation aborts the run rather
-# than producing a shorter snapshot. A PR with no checks has an empty rollup and
-# a PR with no threads has an empty connection, so neither is a read failure.
+# reviewThreads pages, plus the issue comments through `gh api` because a
+# CodeRabbit summary is edited in place there when no review object carries it;
+# the cheap head re-read in `pr_head` uses `gh pr view`. The checks and thread
+# connections page to completion, and the review history pages backward until a
+# non-empty CodeRabbit body is found or no earlier page remains; a failed page
+# read or aggregation aborts the run rather than producing a shorter snapshot. A
+# PR with no checks has an empty rollup and a PR with no threads has an empty
+# connection, so neither is a read failure.
 #
 # The `checks` array is GitHub's full statusCheckRollup set with one of the
 # buckets pass, skipping, pending, fail, or unknown. It does not classify
@@ -92,14 +95,15 @@ usage_error() {
 }
 
 print_snapshot() {
-  local meta_file="$1" checks_file="$2" threads_file="$3" out="$4" gate="$5"
+  local meta_file="$1" checks_file="$2" threads_file="$3" comments_file="$4" out="$5" gate="$6"
   # shellcheck disable=SC2016 # jq variables, not shell expansions.
   jq -n \
     --arg gate "$gate" \
     --arg coderabbit_author "$coderabbit_author" \
     --slurpfile meta "$meta_file" \
     --slurpfile checks "$checks_file" \
-    --slurpfile threads "$threads_file" '
+    --slurpfile threads "$threads_file" \
+    --slurpfile comments "$comments_file" '
     def bucket:
       if .__typename == "CheckRun" then
         if .status != "COMPLETED" then "pending"
@@ -162,21 +166,54 @@ print_snapshot() {
             | select(test("pre-merge-checks-(warning|failed)") and test("<strong>[^<]+</strong>"))
             | capture("<strong>(?<name>[^<]+)</strong>").name ]
         end;
-    def review_body($pr):
-      (($pr.reviews.nodes // [])
-        | map(select((.author.login // "") | test($coderabbit_author)))
-        | map(select((.body // "") | test("\\S")))
-        | sort_by(.submittedAt // "")
-        | last) as $review
-      | if $review == null then null else
-          ($review.body // "") as $body
+    def coderabbit_summary_comment:
+      (.user.login // "") as $login
+      | (.body // "") as $body
+      | select($login | test($coderabbit_author))
+      | select($body | test("summarize by coderabbit\\.ai"))
+      | select(($body | test("rate limited by coderabbit\\.ai|skip review by coderabbit\\.ai")) | not)
+      | (try ($body | capture("<!--\\s*final_review_risk_coverage:\\s*(?<coverage>\\{[^}]*\\})\\s*-->").coverage | fromjson) catch null) as $coverage
+      | select($coverage != null and ($coverage.kind // "") == "reviewed")
+      | ($coverage.coveredCommitId // "") as $commit
+      | select($commit | test("^[0-9a-f]{40}$"))
+      | {
+          author: $login,
+          state: "COMMENTED",
+          commit_id: $commit,
+          submitted_at: (.updated_at // .created_at // ""),
+          body: $body,
+          from_review: false
+        };
+    def review_body($pr; $comments):
+      ( (($pr.reviews.nodes // [])
+          | map(select((.author.login // "") | test($coderabbit_author)))
+          | map(select((.body // "") | test("\\S")))
+          | map({
+              author: (.author.login // ""),
+              state: (.state // ""),
+              commit_id: (.commit.oid // ""),
+              submitted_at: (.submittedAt // ""),
+              body: (.body // ""),
+              from_review: true
+            }))
+        + (($comments // [])
+          | map(coderabbit_summary_comment))
+      ) as $candidates
+      | ($pr.headRefOid // "") as $target
+      | (([$candidates[] | select(.commit_id == $target and .from_review)] | sort_by(.submitted_at // "") | last)
+        // ([$candidates[] | select(.commit_id == $target)] | sort_by(.submitted_at // "") | last)
+        // ([$candidates[] | select(.from_review)] | sort_by(.submitted_at // "") | last)
+        // ($candidates | sort_by(.submitted_at // "") | last))
+      | if . == null then null else
+          . as $review
+          | ($review.body // "") as $body
           | (prompt_block($body)) as $prompt
           | {
-              author: ($review.author.login // ""),
-              state: ($review.state // ""),
-              commit_id: ($review.commit.oid // ""),
-              submitted_at: ($review.submittedAt // ""),
-              at_head: (($review.commit.oid // "") == ($pr.headRefOid // "")),
+              author: $review.author,
+              state: $review.state,
+              commit_id: $review.commit_id,
+              submitted_at: $review.submitted_at,
+              at_head: ($review.commit_id == ($pr.headRefOid // "")),
               body: $body,
               findings: prompt_findings($prompt),
               failed_pre_merge_checks: failed_pre_merge_checks($body; $prompt)
@@ -186,6 +223,7 @@ print_snapshot() {
     ($meta[0].data.repository.pullRequest) as $pr
     | ($checks[0].nodes // []) as $checks
     | ($threads[0].nodes // []) as $threads
+    | ($comments[0] // []) as $comments
     | {
         number: $pr.number,
         title: $pr.title,
@@ -201,7 +239,7 @@ print_snapshot() {
         headRefName: $pr.headRefName,
         checks: [ $checks[] | . as $check
                   | {name: ($check.name // $check.context // "?"), bucket: ($check | bucket)} ],
-        review_body: review_body($pr),
+        review_body: review_body($pr; $comments),
         unresolved_thread_count: ([$threads[] | select(.isResolved == false)] | length),
         unresolved_threads: [ $threads[]
                              | select(.isResolved == false)
@@ -230,7 +268,7 @@ print_snapshot() {
 }
 
 snapshot_pr() {
-  local pr="$1" meta_file="$2" checks_file="$3" threads_file="$4"
+  local pr="$1" meta_file="$2" checks_file="$3" threads_file="$4" comments_file="$5"
   local page=0 page_file cursor has_next page_files=()
   local checks_page checks_cursor="" checks_has_next checks_pages=() checks_error_file
   checks_error_file="$(dirname "$checks_file")/checks-error-$pr.txt"
@@ -305,6 +343,25 @@ snapshot_pr() {
       return 1
     fi
     mv "$meta_file.next" "$meta_file"
+  fi
+
+  local comments_pages comments_error_file
+  comments_pages="$(dirname "$meta_file")/comments-$pr.pages.json"
+  comments_error_file="$(dirname "$meta_file")/comments-$pr.err"
+  if ! gh api "repos/{owner}/{repo}/issues/$pr/comments" --paginate --slurp \
+    >"$comments_pages" 2>"$comments_error_file"; then
+    local comments_error=""
+    IFS= read -r comments_error <"$comments_error_file"
+    printf 'pr-review-state: PR #%s: could not read its issue comments: %s\n' \
+      "$pr" "${comments_error:-gh api failed}" >&2
+    return 1
+  fi
+  if ! jq '[.[][]]' "$comments_pages" >"$comments_file" 2>"$comments_error_file"; then
+    local comments_parse_error=""
+    IFS= read -r comments_parse_error <"$comments_error_file"
+    printf 'pr-review-state: PR #%s: could not read its issue comments: %s\n' \
+      "$pr" "${comments_parse_error:-invalid JSON}" >&2
+    return 1
   fi
 
   while :; do
@@ -435,11 +492,12 @@ snapshot() {
   mkdir -p "$object_dir"
   snapshot="$snapshot_dir/snapshot.json"
 
-  local meta_file checks_file threads_file object_file verdict head current_head attempt
+  local meta_file checks_file threads_file comments_file object_file verdict head current_head attempt
   for pr in "$@"; do
     meta_file="$snapshot_dir/meta-$pr.json"
     checks_file="$snapshot_dir/checks-$pr.json"
     threads_file="$snapshot_dir/threads-$pr.json"
+    comments_file="$snapshot_dir/comments-$pr.json"
     object_file="$object_dir/$pr.json"
     # A gate refusal that names a read failure is worth one more read when the
     # head moved under it: the verdict then describes a revision the row does not
@@ -448,7 +506,7 @@ snapshot() {
     # instead of paying for the whole snapshot twice. The attempts are bounded so
     # a head that keeps moving cannot stall a briefing.
     for ((attempt = 1; attempt <= row_attempts; attempt++)); do
-      snapshot_pr "$pr" "$meta_file" "$checks_file" "$threads_file" || exit 1
+      snapshot_pr "$pr" "$meta_file" "$checks_file" "$threads_file" "$comments_file" || exit 1
       if ! head="$(jq -r '.data.repository.pullRequest.headRefOid // ""' "$meta_file")"; then
         printf 'pr-review-state: PR #%s: could not read the head its metadata reports\n' "$pr" >&2
         exit 1
@@ -464,7 +522,7 @@ snapshot() {
         break
       fi
     done
-    print_snapshot "$meta_file" "$checks_file" "$threads_file" "$object_file" "$verdict"
+    print_snapshot "$meta_file" "$checks_file" "$threads_file" "$comments_file" "$object_file" "$verdict"
     object_files+=("$object_file")
   done
 

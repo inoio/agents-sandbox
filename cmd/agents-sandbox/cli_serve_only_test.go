@@ -15,6 +15,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/doctor/doctortest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -233,9 +234,9 @@ func TestRunServeOnlyDoesNotOfferFirstRunMenu(t *testing.T) {
 
 	menuCalled := false
 	original := firstRunMenu
-	firstRunMenu = func(loggerPrompterUI, *options.RunOptions, string, string) error {
+	firstRunMenu = func(loggerPrompterUI, *options.RunOptions, string, string) (learn.SetupReservation, error) {
 		menuCalled = true
-		return nil
+		return learn.SetupReservation{}, nil
 	}
 	t.Cleanup(func() { firstRunMenu = original })
 

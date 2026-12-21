@@ -200,16 +200,11 @@ type MergedConfig struct {
 	HasSnippets bool
 }
 
-// BuildMerged merges all snippet files matching pattern across dirs, lowest
-// precedence first, into a single config document for configPath: YAML when
-// configPath ends in .yaml/.yml, TOML when it ends in .toml, indented JSON
-// otherwise.
-func BuildMerged(configPath, pattern string, dirs []string) (MergedConfig, error) {
-	return BuildMergedWithout(configPath, pattern, dirs, "")
-}
-
-// BuildMergedWithout merges like BuildMerged but leaves the snippet at the
-// path excluded out, so a caller can see what the other snippets set.
+// BuildMergedWithout merges all snippet files matching pattern across dirs,
+// lowest precedence first, into a single config document for configPath: YAML
+// when configPath ends in .yaml/.yml, TOML when it ends in .toml, indented JSON
+// otherwise. It leaves the snippet at the path excluded out, so a caller can see
+// what the other snippets set; an empty excluded merges every snippet.
 func BuildMergedWithout(configPath, pattern string, dirs []string, excluded string) (MergedConfig, error) {
 	return BuildMergedOverriding(configPath, pattern, dirs, excluded, nil)
 }

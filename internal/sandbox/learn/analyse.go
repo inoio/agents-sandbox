@@ -220,7 +220,7 @@ func Analyse(
 }
 
 // analyse is the shared body of Analyse and the live after-run's Save all:
-// acceptAll applies every finding without asking.
+// acceptAll skips prompts for findings that do not require explicit consent.
 func analyse(
 	ctx context.Context,
 	a Analysis,

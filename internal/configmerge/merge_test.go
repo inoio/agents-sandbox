@@ -59,7 +59,7 @@ func TestBuildMergedPatternFilter(t *testing.T) {
 	testutil.WriteFile(t, dir, "opencode-a.json", `{"a":1}`)
 	testutil.WriteFile(t, dir, "opencode-b.json", `{"b":2}`)
 	testutil.WriteFile(t, dir, "ignored.json", `{"x":9}`) // must not merge (name doesn't match)
-	merged, err := BuildMerged("", "opencode*.json*", []string{dir, ""})
+	merged, err := buildMerged("", "opencode*.json*", []string{dir, ""})
 	if err != nil || !merged.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", merged.HasSnippets, err)
 	}
@@ -94,7 +94,7 @@ func TestBuildMergedWithoutLeavesTheExcludedSnippetOut(t *testing.T) {
 func TestBuildMergedYAML(t *testing.T) {
 	dir := t.TempDir()
 	testutil.WriteFile(t, dir, "pi-settings.yaml", "theme: dark\nprovider: anthropic\n")
-	merged, err := BuildMerged("", "pi-*.{json,yaml}", []string{dir, ""})
+	merged, err := buildMerged("", "pi-*.{json,yaml}", []string{dir, ""})
 	if err != nil || !merged.HasSnippets {
 		t.Fatalf("BuildMerged yaml: has=%v err=%v", merged.HasSnippets, err)
 	}
@@ -111,7 +111,7 @@ func TestBuildMergedYAMLTargetEmitsYAML(t *testing.T) {
 	dir := t.TempDir()
 	testutil.WriteFile(t, dir, "config-model.yaml", "model: opus\n")
 	testutil.WriteFile(t, dir, "config-tools.yaml", "tools:\n  web: true\n")
-	merged, err := BuildMerged("/home/dev/.hermes/config.yaml", "config*.yaml", []string{dir, ""})
+	merged, err := buildMerged("/home/dev/.hermes/config.yaml", "config*.yaml", []string{dir, ""})
 	if err != nil || !merged.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", merged.HasSnippets, err)
 	}
@@ -129,7 +129,7 @@ func TestBuildMergedYAMLTargetEmitsYAML(t *testing.T) {
 func TestBuildMergedYMLTargetEmitsYAML(t *testing.T) {
 	dir := t.TempDir()
 	testutil.WriteFile(t, dir, "config-settings.yml", "model: opus\n")
-	merged, err := BuildMerged("/home/dev/.hermes/config.yml", "config*.yml", []string{dir, ""})
+	merged, err := buildMerged("/home/dev/.hermes/config.yml", "config*.yml", []string{dir, ""})
 	if err != nil || !merged.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", merged.HasSnippets, err)
 	}
@@ -141,7 +141,7 @@ func TestBuildMergedYMLTargetEmitsYAML(t *testing.T) {
 func TestBuildMergedJSONTargetStaysJSON(t *testing.T) {
 	dir := t.TempDir()
 	testutil.WriteFile(t, dir, "opencode-a.json", `{"a":1}`)
-	merged, err := BuildMerged("/home/dev/.config/opencode/opencode.jsonc", "opencode*.json*", []string{dir, ""})
+	merged, err := buildMerged("/home/dev/.config/opencode/opencode.jsonc", "opencode*.json*", []string{dir, ""})
 	if err != nil || !merged.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", merged.HasSnippets, err)
 	}
@@ -158,7 +158,7 @@ func TestBuildMergedSourcesInMergeOrder(t *testing.T) {
 	writeSnippet(t, user, "opencode-01-user.json", `{"a": 2}`)
 	writeSnippet(t, proj, "opencode-proj.json", `{"b": 3}`)
 
-	merged, err := BuildMerged("", "opencode*.json*", []string{user, proj})
+	merged, err := buildMerged("", "opencode*.json*", []string{user, proj})
 	if err != nil || !merged.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", merged.HasSnippets, err)
 	}
@@ -178,7 +178,7 @@ func TestBuildMergedSourcesInMergeOrder(t *testing.T) {
 }
 
 func TestBuildMergedNoSnippets(t *testing.T) {
-	merged, err := BuildMerged("", "opencode*.json*", []string{t.TempDir(), t.TempDir()})
+	merged, err := buildMerged("", "opencode*.json*", []string{t.TempDir(), t.TempDir()})
 	if err != nil {
 		t.Fatalf("BuildMerged: %v", err)
 	}
@@ -197,7 +197,7 @@ func TestBuildMergedEmitsMergedJSON(t *testing.T) {
 	user := t.TempDir()
 	writeSnippet(t, user, "opencode-x.json5", `{"model": "x", "instructions": "be brief"}`)
 
-	merged, err := BuildMerged("", "opencode*.json*", []string{user, ""})
+	merged, err := buildMerged("", "opencode*.json*", []string{user, ""})
 	if err != nil {
 		t.Fatalf("BuildMerged: %v", err)
 	}
@@ -223,7 +223,7 @@ func TestBuildMergedDeterministic(t *testing.T) {
 
 	var first []byte
 	for range 5 {
-		merged, err := BuildMerged("", "opencode*.json*", []string{user, ""})
+		merged, err := buildMerged("", "opencode*.json*", []string{user, ""})
 		if err != nil || !merged.HasSnippets {
 			t.Fatalf("BuildMerged: has=%v err=%v", merged.HasSnippets, err)
 		}
@@ -241,14 +241,14 @@ func TestBuildMergedDeterministic(t *testing.T) {
 	}
 }
 
-// BuildMerged is the generic entry point: pattern comes from the caller, so the
-// package no longer hardcodes the opencode snippet pattern.
+// The snippet pattern comes from the caller, so the
+// package does not hardcode the opencode snippet pattern.
 func TestBuildMergedUsesCallerPattern(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "pi-model.yaml"), []byte("model: x\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	merged, err := BuildMerged("", "pi-*.{json,yaml}", []string{"", dir})
+	merged, err := buildMerged("", "pi-*.{json,yaml}", []string{"", dir})
 	if err != nil {
 		t.Fatalf("BuildMerged: %v", err)
 	}
@@ -286,7 +286,7 @@ func TestBuildMergedSkipsUnparsableSnippet(t *testing.T) {
 	writeSnippet(t, dir, "opencode-bad.json5", "{ this is not valid json5")
 	writeSnippet(t, dir, "opencode-good.json", `{"ok": true}`)
 
-	merged, err := BuildMerged("", "opencode*.json*", []string{dir, ""})
+	merged, err := buildMerged("", "opencode*.json*", []string{dir, ""})
 	if err != nil || !merged.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", merged.HasSnippets, err)
 	}
@@ -483,7 +483,7 @@ func TestBuildMergedRecursivelyMergesNestedMaps(t *testing.T) {
 	writeSnippet(t, dir, "opencode-a.json", `{"models": {"a": 1}}`)
 	writeSnippet(t, dir, "opencode-b.json", `{"models": {"b": 2}}`)
 
-	built, err := BuildMerged("", "opencode*.json*", []string{dir, ""})
+	built, err := buildMerged("", "opencode*.json*", []string{dir, ""})
 	if err != nil || !built.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", built.HasSnippets, err)
 	}
@@ -501,7 +501,7 @@ func TestBuildMergedNonMapOverrideReplacesNestedMap(t *testing.T) {
 	writeSnippet(t, dir, "opencode-a.json", `{"models": {"a": 1}}`)
 	writeSnippet(t, dir, "opencode-b.json", `{"models": 5}`)
 
-	built, err := BuildMerged("", "opencode*.json*", []string{dir, ""})
+	built, err := buildMerged("", "opencode*.json*", []string{dir, ""})
 	if err != nil || !built.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", built.HasSnippets, err)
 	}
@@ -518,7 +518,7 @@ func TestBuildMergedSkipsMissingDirectory(t *testing.T) {
 	dir := t.TempDir()
 	writeSnippet(t, dir, "opencode-a.json", `{"a": 1}`)
 
-	built, err := BuildMerged("", "opencode*.json*", []string{dir, filepath.Join(t.TempDir(), "missing")})
+	built, err := buildMerged("", "opencode*.json*", []string{dir, filepath.Join(t.TempDir(), "missing")})
 	if err != nil || !built.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", built.HasSnippets, err)
 	}
@@ -540,7 +540,7 @@ func TestBuildMergedScansDirectoryAfterMissingDirectory(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 
 	// The missing dir is first: a broken skip must not abandon the dirs loop.
-	built, err := BuildMerged("", "opencode*.json*", []string{missing, dir})
+	built, err := buildMerged("", "opencode*.json*", []string{missing, dir})
 	if err != nil || !built.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", built.HasSnippets, err)
 	}
@@ -601,7 +601,7 @@ func TestBuildMergedSkipsUnreadableSnippet(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	built, err := BuildMerged("", "opencode*.json*", []string{dir, ""})
+	built, err := buildMerged("", "opencode*.json*", []string{dir, ""})
 	if err != nil || !built.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", built.HasSnippets, err)
 	}
@@ -629,7 +629,7 @@ func TestBuildMergedSkipsUnreadableYAMLSnippet(t *testing.T) {
 
 	// The only match is unreadable; an empty YAML document would otherwise
 	// parse to a nil config and falsely report a merge.
-	built, err := BuildMerged("", "pi-*.{json,yaml}", []string{dir, ""})
+	built, err := buildMerged("", "pi-*.{json,yaml}", []string{dir, ""})
 	if err != nil {
 		t.Fatalf("BuildMerged: %v", err)
 	}
@@ -645,7 +645,7 @@ func TestBuildMergedMarshalError(t *testing.T) {
 	dir := t.TempDir()
 	writeSnippet(t, dir, "opencode-inf.yaml", "v: !!float .inf\n")
 
-	built, err := BuildMerged("", "opencode-*", []string{dir, ""})
+	built, err := buildMerged("", "opencode-*", []string{dir, ""})
 	if err == nil {
 		t.Fatal("expected marshal error for a non-finite float, got nil")
 	}
@@ -690,7 +690,7 @@ func TestBuildMergedTOMLDeepMergesTOMLSnippets(t *testing.T) {
 	writeSnippet(t, dir, "config-a.toml", "model = \"gpt-5\"\n[sandbox_workspace_write]\nnetwork_access = false\n")
 	writeSnippet(t, dir, "config-b.toml", "[sandbox_workspace_write]\nnetwork_access = true\nretries = 3\n")
 
-	built, err := BuildMerged("/home/dev/.codex/config.toml", "config*.toml", []string{dir, ""})
+	built, err := buildMerged("/home/dev/.codex/config.toml", "config*.toml", []string{dir, ""})
 	if err != nil || !built.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", built.HasSnippets, err)
 	}
@@ -719,7 +719,7 @@ func TestBuildMergedJSONPathKeepsJSONOutput(t *testing.T) {
 	dir := t.TempDir()
 	writeSnippet(t, dir, "settings-a.json", `{"a": 1}`)
 
-	built, err := BuildMerged("/home/dev/.claude/settings.json", "settings*.json*", []string{dir, ""})
+	built, err := buildMerged("/home/dev/.claude/settings.json", "settings*.json*", []string{dir, ""})
 	if err != nil || !built.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", built.HasSnippets, err)
 	}
@@ -733,7 +733,7 @@ func TestBuildMergedSkipsInvalidTOMLSnippet(t *testing.T) {
 	writeSnippet(t, dir, "config-bad.toml", "not = = toml")
 	writeSnippet(t, dir, "config-good.toml", "ok = true\n")
 
-	built, err := BuildMerged("config.toml", "config*.toml", []string{dir, ""})
+	built, err := buildMerged("config.toml", "config*.toml", []string{dir, ""})
 	if err != nil || !built.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", built.HasSnippets, err)
 	}
@@ -777,7 +777,7 @@ func TestBuildMergedOrderAcrossDirs(t *testing.T) {
 	writeSnippet(t, perSlug, "opencode-model.json", `{"model":"s"}`)
 	writeSnippet(t, project, "opencode-model.json", `{"model":"p"}`)
 
-	merged, err := BuildMerged("", "opencode*.json*", []string{generic, perSlug, project})
+	merged, err := buildMerged("", "opencode*.json*", []string{generic, perSlug, project})
 	if err != nil || !merged.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", merged.HasSnippets, err)
 	}
@@ -831,7 +831,7 @@ func TestBuildMergedAcceptsJSON5Comments(t *testing.T) {
 	dir := t.TempDir()
 	writeSnippet(t, dir, "opencode-x.json5", "{\n  // a comment\n  \"model\": \"x\",\n}")
 
-	merged, err := BuildMerged("", "opencode*.json*", []string{dir, ""})
+	merged, err := buildMerged("", "opencode*.json*", []string{dir, ""})
 	if err != nil || !merged.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", merged.HasSnippets, err)
 	}
@@ -851,7 +851,7 @@ func TestBuildMergedKeepsASnippetWithAFiniteOutOfRangeWholeNumber(t *testing.T) 
 	dir := t.TempDir()
 	writeSnippet(t, dir, "opencode-large.json", `{"limit": 1e20, "permission": {"deny": ["Read(.env)"]}}`)
 
-	merged, err := BuildMerged("", "opencode*.json*", []string{dir, ""})
+	merged, err := buildMerged("", "opencode*.json*", []string{dir, ""})
 	if err != nil || !merged.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", merged.HasSnippets, err)
 	}
@@ -880,7 +880,7 @@ func TestBuildMergedDecodesUnknownExtensionAsJSON(t *testing.T) {
 	dir := t.TempDir()
 	writeSnippet(t, dir, "settings.json.bak", "{\n  // a comment\n  \"model\": \"z\",\n}")
 
-	merged, err := BuildMerged("", "settings*.json*", []string{dir, ""})
+	merged, err := buildMerged("", "settings*.json*", []string{dir, ""})
 	if err != nil || !merged.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", merged.HasSnippets, err)
 	}
@@ -899,7 +899,7 @@ func TestBuildMergedReadsYAMLSnippet(t *testing.T) {
 	dir := t.TempDir()
 	writeSnippet(t, dir, "pi-x.yaml", "model: y\n")
 
-	merged, err := BuildMerged("/home/dev/.config/pi/config.yaml", "pi-*", []string{dir, ""})
+	merged, err := buildMerged("/home/dev/.config/pi/config.yaml", "pi-*", []string{dir, ""})
 	if err != nil || !merged.HasSnippets {
 		t.Fatalf("BuildMerged: has=%v err=%v", merged.HasSnippets, err)
 	}
@@ -1013,7 +1013,7 @@ func TestBuildMergedKeepsObjectMemberOrder(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			writeSnippet(t, dir, name, content)
-			merged, err := BuildMerged("opencode.jsonc", "opencode*.json*", []string{dir})
+			merged, err := buildMerged("opencode.jsonc", "opencode*.json*", []string{dir})
 			if err != nil {
 				t.Fatalf("BuildMerged: %v", err)
 			}
@@ -1037,7 +1037,7 @@ func TestBuildMergedOrdersAnObjectMergedAcrossLayers(t *testing.T) {
 		"opencode-permissions.json",
 		`{"permission": {"bash": {"git status": "allow", "*": "deny"}}}`,
 	)
-	merged, err := BuildMerged("opencode.jsonc", "opencode*.json*", []string{user, project})
+	merged, err := buildMerged("opencode.jsonc", "opencode*.json*", []string{user, project})
 	if err != nil {
 		t.Fatalf("BuildMerged: %v", err)
 	}
@@ -1053,7 +1053,7 @@ func TestBuildMergedOrdersAnObjectMergedAcrossLayers(t *testing.T) {
 func TestBuildMergedKeepsTheFirstPositionOfADuplicateKey(t *testing.T) {
 	dir := t.TempDir()
 	writeSnippet(t, dir, "opencode-a.json", `{"b": 1, "a": 2, "b": 3}`)
-	merged, err := BuildMerged("opencode.jsonc", "opencode*.json*", []string{dir})
+	merged, err := buildMerged("opencode.jsonc", "opencode*.json*", []string{dir})
 	if err != nil {
 		t.Fatalf("BuildMerged: %v", err)
 	}
@@ -1068,7 +1068,7 @@ func TestBuildMergedKeepsTheFirstPositionOfADuplicateKey(t *testing.T) {
 func TestBuildMergedKeepsMemberOrderInsideArrays(t *testing.T) {
 	dir := t.TempDir()
 	writeSnippet(t, dir, "opencode-a.json", `{"list": [{"z": 1, "y": 2}]}`)
-	merged, err := BuildMerged("opencode.jsonc", "opencode*.json*", []string{dir})
+	merged, err := buildMerged("opencode.jsonc", "opencode*.json*", []string{dir})
 	if err != nil {
 		t.Fatalf("BuildMerged: %v", err)
 	}
@@ -1100,7 +1100,7 @@ func TestBuildMergedTreatsANullSnippetAsEmpty(t *testing.T) {
 	writeSnippet(t, dir, "opencode-a.json", `null`)
 	writeSnippet(t, dir, "opencode-b.json", `{"b": 1}`)
 	writeSnippet(t, dir, "opencode-c.json", `null`)
-	merged, err := BuildMerged("opencode.jsonc", "opencode*.json*", []string{dir})
+	merged, err := buildMerged("opencode.jsonc", "opencode*.json*", []string{dir})
 	if err != nil {
 		t.Fatalf("BuildMerged: %v", err)
 	}
@@ -1115,7 +1115,7 @@ func TestBuildMergedWritesYAMLListsUnchanged(t *testing.T) {
 	dir := t.TempDir()
 	writeSnippet(t, dir, "pi-a.yaml", "list:\n  - b: 1\n    a: 2\n  - plain\n")
 	for _, path := range []string{"config.yaml", "config.toml"} {
-		merged, err := BuildMerged(path, "pi-*.yaml", []string{dir})
+		merged, err := buildMerged(path, "pi-*.yaml", []string{dir})
 		if err != nil {
 			t.Fatalf("%s: BuildMerged: %v", path, err)
 		}
@@ -1226,4 +1226,8 @@ func TestBuildMergedOverridingSkipsADirectoryItCannotList(t *testing.T) {
 	if err != nil || merged.HasSnippets {
 		t.Fatalf("merged = %+v, err = %v; want the unlistable directory skipped, override included", merged, err)
 	}
+}
+
+func buildMerged(configPath, pattern string, dirs []string) (MergedConfig, error) {
+	return BuildMergedWithout(configPath, pattern, dirs, "")
 }

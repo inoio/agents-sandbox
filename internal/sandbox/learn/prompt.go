@@ -3,6 +3,7 @@ package learn
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -36,7 +37,11 @@ const exitPrompt = "Save what agents-sandbox learned from this session?"
 func exitChoices() []termio.Choice {
 	return []termio.Choice{
 		{Key: exitReview, Label: "Review and save", Description: "review each proposal"},
-		{Key: exitSaveAll, Label: "Save all", Description: "save every proposal without asking"},
+		{
+			Key:         exitSaveAll,
+			Label:       "Save all",
+			Description: "save proposals; changes that need explicit consent still ask",
+		},
 		{Key: exitNotNow, Label: "Not now", Description: "write nothing"},
 	}
 }
@@ -134,10 +139,12 @@ func (r *Run) PreserveForReplay(ui termio.Logger) error {
 	if err != nil {
 		return fmt.Errorf("save the learn capture for replay: %w", err)
 	}
-	r.record.ArtefactPath = path
-	if err := recordLearnSession(r.key, r.record); err != nil {
-		r.record.ArtefactPath = ""
+	kept, err := r.recordOwnCapture(r.key, path)
+	if err != nil {
 		return fmt.Errorf("record the learn capture path for replay: %w", err)
+	}
+	if !kept && ui != nil {
+		ui.Warnf("%s", sessionDiscarded)
 	}
 	return nil
 }
@@ -162,12 +169,23 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 			return fmt.Errorf("save the learn capture: %w", err)
 		}
 		artefactPath = path
-		// Record the path so config learn can load the capture if this analysis
-		// does not finish (a crash or a review that never resolves).
-		r.record.ArtefactPath = path
-		if err := r.recordOwnSession(in.Key); err != nil {
+	}
+	if artefactPath != "" && r.sessionRecorded {
+		kept, err := r.recordOwnCapture(in.Key, artefactPath)
+		if err != nil {
 			return fmt.Errorf("record the learn capture path: %w", err)
 		}
+		if !kept {
+			in.UI.Warnf("%s", sessionDiscarded)
+			return nil
+		}
+	}
+	canReview, err := r.canReview(in.Key)
+	if err != nil {
+		return err
+	}
+	if !canReview {
+		return r.explainSkippedReview(in)
 	}
 
 	//exhaustruct:ignore // ReadBack is filled by the analysis from the home volume
@@ -211,6 +229,22 @@ func (r *Run) Finish(ctx context.Context, in FinishInput) error {
 	}
 	printSummary(in.UI, summary)
 	return nil
+}
+
+// canReview checks the home binding separately from capture preservation: a
+// saved capture can wait for home resolution even when the live run cannot review it.
+func (r *Run) canReview(key state.Key) (bool, error) {
+	if !r.sessionRecorded {
+		return true, nil
+	}
+	home, err := state.ReadState(key)
+	if errors.Is(err, state.ErrStateNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check the learning session's home before review: %w", err)
+	}
+	return SessionIsCurrent(home, r.record), nil
 }
 
 // ApplyFailed reports whether any finding failed to write, the unexpected
@@ -315,6 +349,26 @@ func failureReason(result learnapply.ApplyResult) string {
 	return result.Err + ". " + result.Note
 }
 
+// sessionDiscarded says that nothing is left of this run's learning session.
+const sessionDiscarded = "learn mode: the home volume or the pending learning session changed while this run was " +
+	"learning, so what it observed was discarded. Start a new learning run."
+
+// explainSkippedReview says why the after-run reviews nothing: a record that is
+// still there can be resolved and reviewed later, a missing one cannot.
+func (r *Run) explainSkippedReview(in FinishInput) error {
+	_, pending, err := ReadSession(in.Key)
+	if err != nil {
+		return err
+	}
+	if !pending {
+		in.UI.Warnf("%s", sessionDiscarded)
+		return nil
+	}
+	in.UI.Warnf("learn mode: not reviewing this session now: its record or home volume is no longer current. %s",
+		HomeResolutionHint(in.Agent))
+	return nil
+}
+
 // PrintReported warns with each report-only finding's evidence and guidance,
 // with the note of a finding applied in part or skipped for a reason of its own
 // (not a preview, a missing terminal, or an earlier decline, which are stated
@@ -349,14 +403,19 @@ func reportedFindingText(finding analyser.Finding) string {
 	return strings.Join(lines, " ")
 }
 
-// recordOwnSession records this run's session. A run that recorded none (its
-// baseline failed) leaves the key's record alone: it may hold an unfinished
-// session this run meant to continue.
-func (r *Run) recordOwnSession(k state.Key) error {
-	if !r.sessionRecorded {
-		return nil
+// recordOwnCapture keeps the capture if its reference was installed, even if
+// the state write reported a durability error.
+func (r *Run) recordOwnCapture(k state.Key, path string) (bool, error) {
+	kept, err := recordSessionCapture(k, r.record, path)
+	if !kept {
+		if err != nil {
+			// The record may still take it: nothing was refused, only not written.
+			return false, fmt.Errorf("%w; the capture stays at %s, which `config learn` does not load", err, path)
+		}
+		return false, channel.Delete(path)
 	}
-	return recordLearnSession(k, r.record)
+	r.record.ArtefactPath = path
+	return true, err
 }
 
 // clearOwnSession clears this run's session record, and leaves a record this

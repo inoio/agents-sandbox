@@ -348,7 +348,7 @@ func LoadConfigFilesForHost(
 	}
 	scopeDirs := cp.ScopeDirs(scopes)
 	subject := resolveConfigSubject(a, vmHome)
-	merged, err := subject.buildMergedConfig(src)
+	merged, err := subject.buildMergedConfig(src, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -619,14 +619,15 @@ func orderedSourceDirs(src ConfigSource) []string {
 // buildMergedConfig merges the subject's snippet files into a single config.
 // Every agent in the registry implements ConfigMerger, so a non-merger subject
 // produces an empty mergedConfig.
-func (s configSubject) buildMergedConfig(src ConfigSource) (mergedConfig, error) {
+func (s configSubject) buildMergedConfig(src ConfigSource, overrides map[string][]byte) (mergedConfig, error) {
 	if s.merger == nil {
 		return mergedConfig{}, nil
 	}
-	built, err := config.BuildMerged(
+	built, err := config.BuildMergedOverriding(
 		s.vmConfigPath,
 		s.snippetPattern,
 		orderedSourceDirs(src),
+		"", overrides,
 	)
 	if err != nil {
 		return mergedConfig{}, fmt.Errorf("merge agent config: %w", err)

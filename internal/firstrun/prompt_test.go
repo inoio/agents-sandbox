@@ -2,16 +2,99 @@ package firstrun
 
 import (
 	"errors"
+	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
+
+func TestOutcomeApplyHonoursOnlyTheProvisioningAnswerWhenDecisionCannotBeSaved(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	if err := os.WriteFile(rootStateFileForTest(), []byte("{ corrupt: [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, outcome := range map[string]Outcome{
+		"manual yes": {Choice: ChoiceManual, ProvisionHostConfig: true},
+		"manual no":  {Choice: ChoiceManual},
+		"learning":   {Choice: ChoiceLearnByUsing, Learn: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var opts options.RunOptions
+			if err := outcome.Apply(&opts, "widget-abc", "opencode2"); err == nil {
+				t.Fatal("Apply succeeded with unreadable root state")
+			}
+			if opts.Learn {
+				t.Fatal("a choice that could not be recorded still started learning")
+			}
+			refused := outcome.Choice == ChoiceManual && !outcome.ProvisionHostConfig
+			if refused != (opts.ProvisionHostConfig != nil && !*opts.ProvisionHostConfig) {
+				t.Fatalf("only a refusal to provision holds for %s, got %v", outcome.Choice, opts.ProvisionHostConfig)
+			}
+		})
+	}
+}
+
+func TestOutcomeApplyUsesDecisionInstalledBeforeDurabilityFailure(t *testing.T) {
+	for _, outcome := range []Outcome{
+		{Choice: ChoiceManual, ProvisionHostConfig: true},
+		{Choice: ChoiceLearnByUsing, Learn: true},
+	} {
+		t.Run(string(outcome.Choice), func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			t.Cleanup(state.OverrideStateWriteForTest(func(path string, data []byte) error {
+				if err := atomicwrite.WriteFile(path, data); err != nil {
+					return err
+				}
+				return fmt.Errorf("sync dir: %w", atomicwrite.ErrInstalled)
+			}))
+
+			var opts options.RunOptions
+			err := outcome.Apply(&opts, "widget-abc", "opencode2")
+			require.True(t, state.WriteInstalled(err), "Apply error = %v", err)
+			record, exists, err := ReadFirstRun("widget-abc", "opencode2")
+			require.NoError(t, err)
+			require.True(t, exists)
+			if outcome.Learn {
+				require.Equal(t, state.FirstRunLearned, record.Choice)
+				require.True(t, opts.Learn)
+				require.Nil(t, opts.ProvisionHostConfig)
+			} else {
+				require.Equal(t, state.FirstRunManual, record.Choice)
+				require.False(t, opts.Learn)
+				require.NotNil(t, opts.ProvisionHostConfig)
+				require.True(t, *opts.ProvisionHostConfig)
+			}
+		})
+	}
+}
+
+func TestReopenSetupExplainsConfiguredRawProvisioning(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "Opening this menu does not reset it.") ||
+			!strings.Contains(prompt, "Raw host provisioning is already enabled. The learning choices keep it on.") ||
+			!strings.Contains(prompt, "answer no to copying host config") {
+			t.Errorf("setup does not explain the configured opt-in: %q", prompt)
+		}
+		return string(ChoiceManual), nil
+	}
+	facts := Facts{LearnEnabled: true, ManagedConfig: true}
+	facts.ReopenSetup(nil, "", true)
+	choice, offered := Prompt(ui, facts)
+	if !offered || choice.Learn || choice.ProvisionHostConfig || len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("manual choice should still confirm raw provisioning: %+v, offered=%v", choice, offered)
+	}
+}
 
 // TestPromptLearnByUsingSetsLearn pins the UC1 choice: "Learn by using it"
 // starts a learning session and records the choice without seeding anything.

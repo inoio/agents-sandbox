@@ -53,7 +53,7 @@ To continue a session, pass the agent's own resume arguments from the same direc
 command an agent prints when it exits, such as `codex resume <id>`, runs only inside the VM; on the host, put
 `agents-sandbox --agent <name> --` in front of its arguments. For `claude-code` and `codex`, agents-sandbox prints the
 command that continues the latest session after the agent exits. It repeats the flags the run was started with,
-except `--rebuild` and `--learn`, so it starts the same VM. Credentials in a URL value, such as a `--proxy` user and
+except `--rebuild`, `--learn`, and `--setup`, so it starts the same VM. Credentials in a URL value, such as a `--proxy` user and
 password, are printed as `<credentials>`; fill them in again.
 
 **Flags:**
@@ -74,6 +74,8 @@ password, are printed as `<credentials>`; fill them in again.
 | `--serve-only` | `-s`  | `false`  | Start the agent server published on host loopback at a dynamically allocated host port (no in-VM TUI); press `Ctrl-D` to exit, or send `SIGINT`/`SIGTERM` when stdin is not a terminal. The printed `http://127.0.0.1:<port>` URL is authoritative — use it (rather than assuming a fixed port) to connect from clients like Opencode Desktop. opencode2's server requires the baked credential `opencode:opencode` (username:password). |
 | `--port` | `-p` | `[]` | Publish a VM port on the host loopback: `<port>` or `<host>:<guest>` (TCP only, e.g. `3000` or `8080:3000`); comma-separated or repeated. Opt-in — no ports are published by default. Applied at VM creation; a change triggers recreation. Also settable via the `ports:` config key and `AGENTS_SANDBOX_PORTS`. See [Networking]({% link configuration/networking.md %}#published-ports). |
 | `--agent`      | —     | `opencode2` | Coding-agent profile to run: `opencode2` (default), `claude-code`, `codex`, `pi`, or another [built-in agent]({% link configuration/agent.md %}#built-in-agents).                                                      |
+| `--learn` | — | `false` | Start a learning session directly. Requires the [experimental learn gate]({% link learn-your-setup.md %}#learn-from-a-session). |
+| `--setup` | — | `false` | Reopen the [setup menu]({% link learn-your-setup.md %}#reopen-the-setup-menu), even after a previous decision. Requires an interactive run with the experimental learn gate enabled. Cannot be combined with `--learn`. |
 | `--notify`     | —     | `off`     | Notify on session status: `on`, `off`, `desktop`, or `audio` (both `--notify <mode>` and `--notify=<mode>` work; bare `--notify` = `on`). Overridable via `AGENTS_SANDBOX_NOTIFY`. Only applies to the `opencode2` agent (the only agent with a session event stream). |
 | `--open-links` | —    | `true`   | Open links from the VM (`xdg-open`) in the host's browser; `--open-links false` or `--open-links=false` turns it off. Overridable via `AGENTS_SANDBOX_OPEN_LINKS`. See [Opening links]({% link configuration/opening-links.md %}). |
 | `--nested-virt` | —   | `false`  | Enable nested virtualization (guest KVM), so the VM can run its own VMs — for example a microsandbox inside the sandbox. Off by default. Applied at VM creation; on each boot the launcher attempts to open the guest KVM device to the sandbox user, warning and continuing if it cannot, and a change to the setting on an existing VM — enabling or disabling — triggers a recreation (deferred when another client is attached; applied with a warning when alone); if the runtime cannot report the live setting, a change may go undetected; to be certain, set `nested-virt` to the value you want and make `AGENTS_SANDBOX_NESTED_VIRT` agree — the environment variable overrides the config key, so unset it or set it to the same value — then `agents-sandbox stop --force` and re-run `agents-sandbox run`, passing `--agent <name>` to both if you did not start with the configured or default agent. Requires host nesting support (Linux x86-64 or Apple Silicon macOS). Also settable via the `nested-virt` config key and `AGENTS_SANDBOX_NESTED_VIRT`. |
@@ -635,9 +637,11 @@ several agents have pending sessions, it lists them and asks you to choose with 
 agent is reviewed even when a default agent is configured, so pass `--agent` to pin one. If there is no session, the
 command names the selected or configured agent (`opencode2` by default). A session whose launcher still runs is left to
 that launcher. Without a terminal the command saves nothing; for a reviewable session it tells you the interactive
-command that reviews it instead. A session whose home volume was recreated since it ran is always reported and
-discarded. A finding whose write failed keeps the session, so you can retry the review. If the session's saved network
-observation is gone, the review covers the agent's home only.
+command that reviews it instead. If the review's home volume is unresolved or missing, the command keeps the session and
+tells you how to resolve the home in a normal run before retrying. The pending session suppresses first-run setup while the
+normal run resolves the home. A review is available again when its home is restored as the project's current home.
+A finding whose write failed keeps the session, so you can retry the review. If the session's saved network observation
+is gone, the review covers the agent's home only.
 
 This command requires the experimental learn-mode toggle. See [Letting agents-sandbox learn your setup]({% link learn-your-setup.md %}).
 

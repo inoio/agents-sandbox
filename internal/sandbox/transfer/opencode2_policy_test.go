@@ -373,13 +373,19 @@ func TestOpencode2ExcludedPaths(t *testing.T) {
 		`{"provider":{"p":{"models":{"m":{"headers":{"A":"b"}}}}}}`,
 		`{"provider":{"p":{"models":{"m":{"options":{"apiKey":"b"}}}}}}`,
 		// An empty table passes the shape rules, so only the path refuses it.
-		`{"mcp":{"srv":{"headers":{}}}}`,
-		`{"mcp":{"srv":{"oauth":{}}}}`,
 		`{"provider":{"p":{"options":{"headers":{}}}}}`,
 		`{"provider":{"p":{"models":{"m":{"headers":{}}}}}}`,
 	} {
 		result := opencode2Seed(t, document, everyTopLevelKey(t, document)...)
 		require.Equal(t, []TransferReason{ReasonExcludedPath}, reasons(result.Refusals), document)
+	}
+	for _, document := range []string{
+		`{"mcp":{"srv":{"headers":{}}}}`,
+		`{"mcp":{"srv":{"oauth":{}}}}`,
+		`{"mcp":{"servers":{"srv":{"oauth":true}}}}`,
+	} {
+		result := opencode2Seed(t, document, "mcp.**")
+		require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, reasons(result.Refusals), document)
 	}
 }
 
@@ -456,7 +462,7 @@ func TestOpencode2V1V2PairsAreAmbiguous(t *testing.T) {
 	}
 	_, ok := opencode2Spelling([]string{"share"})
 	require.False(t, ok)
-	require.Len(t, opencode2TransferPolicy().SpellingPairs(), 4)
+	require.Len(t, opencode2TransferPolicy().SpellingPairs(), 5)
 	require.True(t, opencode2TransferPolicy().UnitMember(".config/opencode/config.json"))
 	require.False(t, opencode2TransferPolicy().UnitMember(".config/opencode/opencode-model.json"))
 }
@@ -538,6 +544,36 @@ func TestOpencode2G4AndConsentRows(t *testing.T) {
 			&PolicyContext{Direction: TransferWriteBack, Document: parsed, DeclaredEnvVars: nil})
 		require.False(t, ok, raw)
 	}
+}
+
+func TestOpencode2IntegrationConsentOnlyNamesReviewedRootGroups(t *testing.T) {
+	t.Parallel()
+	const remote = `{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
+	const plugin = `["@fro.bot/opencode-plugin@0.1.0"]`
+	policy := opencode2WriteBackPolicy(t)
+	for _, tc := range []struct {
+		document, path string
+		consent        bool
+	}{
+		{`{"mcp":{"servers":{"context7":` + remote + `}}}`, "mcp", true},
+		{`{"mcp":{"servers":{"context7":` + remote + `}}}`, "mcp.servers", false},
+		{`{"mcp":{"servers":{"context7":` + remote + `,"other":{}}}}`, "mcp", false},
+		{`{"mcp":{"context7":` + remote + `,"servers":{}}}`, "mcp", false},
+		{`{"mcp":{"servers":{"other":{}}}}`, "mcp", false},
+		{`{"plugin":` + plugin + `}`, "plugin", true},
+		{`{"plugins":` + plugin + `}`, "plugins", true},
+		{`{"plugins":["@fro.bot/opencode-plugin@0.1.0","other@1.2.3"]}`, "plugins", false},
+		{`{"compaction":{"auto":true}}`, "compaction", false},
+	} {
+		walked := opencode2Seed(t, tc.document, "mcp.**", "plugins.**")
+		require.Empty(t, walked.Refusals, tc.document)
+		keyPath := strings.Split(tc.path, ".")
+		_, ok := policy.Consent(keyPath, lookupMember(walked.Installed, keyPath...),
+			&PolicyContext{Direction: TransferWriteBack, Document: walked.Installed})
+		require.Equal(t, tc.consent, ok, "%s at %s", tc.document, tc.path)
+	}
+	mixed := opencode2Seed(t, `{"plugins":["@fro.bot/opencode-plugin@0.1.0","other@1.2.3"]}`)
+	require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(mixed.Refusals))
 }
 
 func TestOpencode2ListRowsAdmitOnlyAFlatArrayOfReviewedItems(t *testing.T) {
@@ -1182,4 +1218,49 @@ func TestSplitProviderMemberNamesTheSecondDeclaration(t *testing.T) {
 	require.Equal(t, 2, index)
 	_, split = SplitProviderMember(documents[:2])
 	require.False(t, split)
+}
+
+func TestReviewedMCPNamesOnlyTheReviewedServerEntry(t *testing.T) {
+	t.Parallel()
+	const fields = `"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false`
+	const remote = `{` + fields + `}`
+	for document, reviewed := range map[string]bool{
+		`{"mcp":{"context7":` + remote + `}}`:                                                         true,
+		`{"mcp":{"servers":{"context7":` + remote + `}}}`:                                             true,
+		`{"mcp":{"other":` + remote + `}}`:                                                            false,
+		`{"mcp":{"servers":{"other":` + remote + `}}}`:                                                false,
+		`{"mcp":{"context7":{` + fields + `,"enabled":true}}}`:                                        false,
+		`{"mcp":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","enabled":false}}}`: false,
+		`{"mcp":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp"}}}`:                 false,
+		`{"mcp":{"context7":{"type":"local","url":"https://mcp.context7.com/mcp","oauth":false}}}`:    false,
+		`{"mcp":{"context7":{"type":"remote","url":"https://context7.example/mcp","oauth":false}}}`:   false,
+		`{"mcp":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":"false"}}}`: false,
+		`{"mcp":{"context7":"` + "remote" + `"}}`:                                                     false,
+		`{"mcp":{"servers":{"context7":` + remote + `,"other":{}}}}`:                                  false,
+	} {
+		require.Equal(t, reviewed, reviewedMCP(lookupMember(parsedEffect(t, document), "mcp")), document)
+	}
+}
+
+func TestReviewedScalarRowAdmitsOnlyTheReviewedKindAndValue(t *testing.T) {
+	t.Parallel()
+	decide := reviewedScalarRow(configdecode.TransferString, "remote")
+	for name, testCase := range map[string]struct {
+		kind   configdecode.TransferKind
+		scalar string
+		want   Disposition
+	}{
+		"reviewed":    {configdecode.TransferString, "remote", Allow},
+		"other value": {configdecode.TransferString, "local", Unreviewed},
+		"other kind":  {configdecode.TransferBool, "remote", Unreviewed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			//exhaustruct:ignore // the row reads only the kind and the scalar
+			node := &configdecode.TransferValue{Kind: testCase.kind, Scalar: testCase.scalar}
+
+			//exhaustruct:ignore // the row reads no policy state
+			require.Equal(t, testCase.want, decide(opencode2Policy{}, nil, node, nil).Disposition)
+		})
+	}
 }

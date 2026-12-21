@@ -20,6 +20,46 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
+func TestSeedInstallsReviewedOpenCode2Integrations(t *testing.T) {
+	for _, candidate := range []string{
+		`{"mcp":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}},"plugin":["@fro.bot/opencode-plugin@0.1.0"]}`,
+		`{"mcp":{"servers":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}}},"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`,
+	} {
+		slugDir, _, err := opencode2SeedInOrder(t, [][2]string{{"opencode.jsonc", candidate}}, SeedOptions{})
+		require.NoError(t, err)
+		content, err := os.ReadFile(filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
+		require.NoError(t, err)
+		require.JSONEq(t, candidate, string(content))
+	}
+}
+
+func TestSeedRefusesSplitContext7Spellings(t *testing.T) {
+	const remote = `{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
+	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
+		{"opencode.json", `{"mcp":{"context7":` + remote + `}}`},
+		{"opencode.jsonc", `{"mcp":{"servers":{"context7":` + remote + `}}}`},
+	}, SeedOptions{})
+	require.ErrorContains(t, err, "ambiguous")
+	require.NoDirExists(t, filepath.Join(slugDir, "opencode2"))
+}
+
+func TestSeedRefusesTheWholeIntegrationUnitAndNamesItsUnsupportedPaths(t *testing.T) {
+	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
+		{"opencode.json", `{"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`},
+		{"opencode.jsonc", `{"mcp":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp",` +
+			`"oauth":true,"command":["npx","example"]}}}`},
+	}, SeedOptions{})
+
+	require.ErrorContains(t, err, "a value is outside what the transfer policy admits (at `mcp.context7.oauth`)")
+	require.NotContains(t, err.Error(), "it holds a credential")
+	require.ErrorContains(t, err, "No part of this config unit was imported")
+	require.ErrorContains(t, err, "otherwise eligible settings in `opencode.json`")
+	require.ErrorContains(t, err, "Configure the settings you want manually in the per-slug agent config")
+	require.ErrorContains(t, err, "If a config override replaces it, edit the config your agent actually uses.")
+	require.ErrorContains(t, err, filepath.Join(slugDir, "opencode2"))
+	require.NoDirExists(t, filepath.Join(slugDir, "opencode2"))
+}
+
 func TestBuildFactsSeedRefusesTheUnitForACheckOnlyMember(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
@@ -1483,4 +1523,13 @@ func TestSeedRefusesTheUnitWhenAnotherManagedMemberExists(t *testing.T) {
 	require.ErrorContains(t, err, filepath.Join(slugDir, "opencode2", "opencode.jsonc"))
 	_, ok := managedOpencode2(slugDir, "opencode.json")
 	require.False(t, ok, "opencode2 would merge the copy with a managed file the seed did not write")
+}
+
+func TestSeedRefusalWithoutAnEligibleFileNamesNone(t *testing.T) {
+	slugDir, _, err := opencode2SeedInOrder(t, [][2]string{
+		{"opencode.json", `{"mcp":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":true}}}`},
+	}, SeedOptions{})
+
+	require.ErrorContains(t, err, "including any otherwise eligible settings.")
+	require.NoDirExists(t, filepath.Join(slugDir, "opencode2"))
 }

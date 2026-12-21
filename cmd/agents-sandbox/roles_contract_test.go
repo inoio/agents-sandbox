@@ -105,10 +105,14 @@ func TestCommandBuildersUseNarrowRoles(_ *testing.T) {
 	assertAssignable[func(loggerPrompterUI) *cobra.Command](buildConfigLearnCmd)
 	assertAssignable[func(configHardenUI) *cobra.Command](buildConfigHardenCmd)
 	assertAssignable[func(*cobra.Command, loggerPrompterUI) error](runConfigLearn)
-	assertAssignable[func(loggerPrompterUI, *options.RunOptions, string, string) error](firstRunMenu)
+	assertAssignable[func(loggerPrompterUI, *options.RunOptions, string, string) (learn.SetupReservation, error)](
+		firstRunMenu,
+	)
 	assertAssignable[func(loggerPrompterUI, configpaths.ConfigPaths, string, string) firstrun.SeedOptions](seedOptions)
 	assertAssignable[func(termio.Confirmer, firstrun.DeclareOffer) ([]string, bool)](declareUnreviewedPaths)
-	assertAssignable[func(loggerPrompterUI, *options.RunOptions, options.Mode)](offerFirstRunMenu)
+	assertAssignable[func(loggerPrompterUI, *options.RunOptions, options.Mode) learn.SetupReservation](
+		offerFirstRunMenu,
+	)
 	assertAssignable[func(context.Context, learn.PromptUI, *options.RunOptions, options.Mode)](
 		continueUnfinishedLearning,
 	)

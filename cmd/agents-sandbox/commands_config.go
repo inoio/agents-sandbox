@@ -23,6 +23,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learnapply"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -367,8 +368,8 @@ func describeConfigDir(dir string) string {
 // package variables so a test drives the command without a live VM.
 var (
 	learnReadSession    = learn.ReadSession
-	learnClearSession   = learn.ClearSession
-	learnHomeVolume     = readback.HomeVolumePath
+	learnClearSession   = learn.ClearReviewedSession
+	learnHomeVolume     = readback.VolumePath
 	learnDeleteArtefact = channel.Delete
 	learnAnalyse        = learn.Analyse
 )
@@ -432,13 +433,12 @@ func runConfigLearn(cmd *cobra.Command, ui loggerPrompterUI) error {
 	if err != nil {
 		return fmt.Errorf("read state for %s/%s: %w", key.Slug, key.Agent, err)
 	}
-	// A recreated volume makes the recorded baseline meaningless, so the session
-	// is reported and discarded rather than analysed against a different home.
-	// This runs on every terminal, before the non-interactive return: the
-	// discarded session could not be reviewed from a later run either.
-	if record.HomeVolume != homeState.HomeVolume {
-		ui.Infof("The last learning session's home volume was recreated since it ran; discarding the recorded session.")
-		return learnClearSession(key)
+	if !learn.SessionIsCurrent(homeState, record) {
+		ui.Infof(
+			"The learning session's home volume is unresolved; the session is kept. %s",
+			learn.HomeResolutionHint(agentName),
+		)
+		return nil
 	}
 	// A review applies nothing without a terminal, so it keeps the record and
 	// its capture for a later interactive run instead of analysing an
@@ -467,9 +467,23 @@ func reviewLearnedSession(
 	record state.LearnSession,
 	agentName string,
 ) error {
-	home, err := learnHomeVolume(cmd.Context(), key)
+	home, err := learnHomeVolume(cmd.Context(), record.HomeVolume)
+	if msb.IsVolumeNotFound(err) {
+		ui.Infof("The learning session's home volume %q was not found; the session is kept. %s",
+			record.HomeVolume, learn.HomeResolutionHint(agentName))
+		return nil
+	}
 	if err != nil {
 		return err
+	}
+	// Volume resolution can repair or replace the home independently of the
+	// learning owner lock. Check again after the runtime lookup before replay.
+	homeState, err := state.ReadState(key)
+	if err != nil {
+		return fmt.Errorf("read state for %s/%s: %w", key.Slug, key.Agent, err)
+	}
+	if !learn.SessionIsCurrent(homeState, record) {
+		return errors.New("the learning session's home volume changed while opening it; retry after resolving the home")
 	}
 
 	observation, err := loadRecordedObservation(ui, record, agentName)
@@ -516,10 +530,11 @@ func reviewLearnedSession(
 	}
 	// The replay is the after-run for a dead process: consume the record and its
 	// capture, so a second run does not re-prompt.
-	if clearErr := learnClearSession(key); clearErr != nil {
+	cleared, clearErr := learnClearSession(key, record)
+	if clearErr != nil {
 		ui.Warnf("config learn: clearing the session record failed: %v", clearErr)
 	}
-	if record.ArtefactPath != "" {
+	if cleared && record.ArtefactPath != "" {
 		if delErr := learnDeleteArtefact(record.ArtefactPath); delErr != nil {
 			ui.Warnf("config learn: deleting the capture failed: %v", delErr)
 		}
