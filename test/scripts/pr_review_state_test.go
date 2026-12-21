@@ -308,10 +308,45 @@ func TestPrReviewState(t *testing.T) {
 	})
 }
 
+// prReviewStateSummaryComment builds the shape of CodeRabbit's generated summary
+// issue comment: a summary marker, the reviewed coverage marker, and optional
+// rendered sections (architecture findings and the pre-merge checks tables).
+func prReviewStateSummaryComment(commit string, sections ...string) string {
+	return "<!-- coderabbit-ai-generated:v1 -->\n\n" +
+		"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+		"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + commit +
+		"\",\"coveredCommitId\":\"" + commit + "\",\"kind\":\"reviewed\"} -->\n" +
+		strings.Join(sections, "")
+}
+
 // TestPrReviewStateIssueCommentReviewBody drives the generated CodeRabbit summary
 // issue comments the snapshot falls back to (or prefers) for its review body.
 func TestPrReviewStateIssueCommentReviewBody(t *testing.T) {
 	t.Parallel()
+
+	const summaryFinding = "**Minor · security · inferred:** " +
+		"[A failed host import can leave an active copy.](<https://github.com/inoio/agents-sandbox/pull/1322#pullrequestreview-6443062150>)"
+	const summarySections = "\n" +
+		"**Architecture findings**\n" +
+		"- **Minor · security · inferred:** " +
+		"[A failed host import can leave an active copy.](<https://github.com/inoio/agents-sandbox/pull/1322#pullrequestreview-6443062150>)\n" +
+		"\n" +
+		"<details>\n" +
+		"<summary><strong>Pre-merge checks: <sup><picture><img src=\"https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-counter-failed-14-v2.svg\" width=\"14\" height=\"14\" align=\"middle\" alt=\"Failed\" title=\"Failed\"></picture></sup> 1</strong></summary>\n" +
+		"<dl>\n<dd>\n<br>\n\n" +
+		"<strong><sup><picture><img src=\"https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-counter-failed-14-v2.svg\" width=\"14\" height=\"14\" align=\"middle\" alt=\"Failed\" title=\"Failed\"></picture></sup> Failed checks: 1 warning</strong>\n\n" +
+		"| Check | Details |\n" +
+		"| :- | :- |\n" +
+		"| ![Warning](https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-warning.svg)&nbsp;Out of Scope Changes check | Several changes do not connect to any objective of the PR description. |\n" +
+		"\n" +
+		"<details>\n" +
+		"<summary><strong><sup><picture><img src=\"https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-counter-passed-14-v2.svg\" width=\"14\" height=\"14\" align=\"middle\" alt=\"Passed\" title=\"Passed\"></picture></sup> Passed checks: 3 passed</strong></summary>\n" +
+		"<dl>\n<dd>\n<br>\n\n" +
+		"| Check | Explanation |\n" +
+		"| :- | :- |\n" +
+		"| ![Passed](https://storage.googleapis.com/coderabbit_public_assets/pre-merge-checks-passed.svg)&nbsp;Title check | Title follows Conventional Commits. |\n" +
+		"\n</dd>\n</dl>\n</details>\n\n" +
+		"</dd>\n</dl>\n</details>\n"
 
 	const promptBody = "<!-- coderabbit-ai-generated:v1 -->\n" +
 		"<summary><picture></picture> Prompt to fix all issues</summary>\n" +
@@ -328,7 +363,7 @@ func TestPrReviewStateIssueCommentReviewBody(t *testing.T) {
 		"\n```\n" +
 		"</dd></dl>\n"
 
-	t.Run("a CodeRabbit summary issue comment is the review body", func(t *testing.T) {
+	t.Run("a CodeRabbit summary issue comment is parsed from its rendered tables and findings", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewStateHarness(t)
 		head := "abcdef0123456789abcdef0123456789abcdef01"
@@ -338,10 +373,8 @@ func TestPrReviewStateIssueCommentReviewBody(t *testing.T) {
 		h.writeThreads(42)
 		h.writeReviews(42)
 		h.writeComments(fakeIssueComment{
-			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
-			Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" + promptBody +
-				"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
-				"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n",
+			User:      fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body:      prReviewStateSummaryComment(head, summarySections),
 			UpdatedAt: "2026-12-17T19:00:00Z",
 		})
 
@@ -362,14 +395,27 @@ func TestPrReviewStateIssueCommentReviewBody(t *testing.T) {
 		if !pull.ReviewBody.AtHead {
 			t.Error("review_body.at_head = false, want true")
 		}
-		if want := []string{"trivial: Marker finding continues here."}; !slices.Equal(pull.ReviewBody.Findings, want) {
+		if want := []string{summaryFinding}; !slices.Equal(pull.ReviewBody.Findings, want) {
 			t.Errorf("review_body.findings = %v, want %v", pull.ReviewBody.Findings, want)
 		}
-		if want := []string{"Title check"}; !slices.Equal(pull.ReviewBody.FailedPreMergeChecks, want) {
+		if want := []string{"Out of Scope Changes check"}; !slices.Equal(pull.ReviewBody.FailedPreMergeChecks, want) {
 			t.Errorf("review_body.failed_pre_merge_checks = %v, want %v", pull.ReviewBody.FailedPreMergeChecks, want)
 		}
-		if got := prReviewStateTableCell(t, result.Stdout, "42", "BODY"); got != "findings=1;premerge=Title check" {
-			t.Errorf("BODY = %q, want %q", got, "findings=1;premerge=Title check")
+		if got := prReviewStateTableCell(
+			t,
+			result.Stdout,
+			"42",
+			"BODY",
+		); got != "findings=1;premerge=Out of Scope Changes check" {
+			t.Errorf("BODY = %q, want %q", got, "findings=1;premerge=Out of Scope Changes check")
+		}
+		attention := h.run("42", "--attention")
+		assertStatus(t, attention, 0)
+		if !prReviewStateTableHasRow(attention.Stdout, "42") {
+			t.Errorf(
+				"a summary-comment finding/pre-merge failure needs attention but its row is missing:\n%s",
+				attention.Stdout,
+			)
 		}
 	})
 
@@ -390,10 +436,10 @@ func TestPrReviewStateIssueCommentReviewBody(t *testing.T) {
 		})
 		h.writeComments(fakeIssueComment{
 			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
-			Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
-				"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
-				"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n" +
-				"Summary only.",
+			Body: prReviewStateSummaryComment(
+				head,
+				"\nNo actionable comments were generated in the recent review.\n",
+			),
 			UpdatedAt: "2026-12-17T19:00:05Z",
 		})
 
@@ -409,18 +455,100 @@ func TestPrReviewStateIssueCommentReviewBody(t *testing.T) {
 		}
 	})
 
-	t.Run("a CodeRabbit rate-limit summary comment is not a review body", func(t *testing.T) {
+	t.Run("an at-head summary comment is preferred over an older review body", func(t *testing.T) {
 		t.Parallel()
 		h := newPrReviewStateHarness(t)
+		head := "abcdef0123456789abcdef0123456789abcdef01"
+		older := "0000000000000000000000000000000000000000"
 		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.mutateMetaPull(42, func(pull map[string]any) { pull["headRefOid"] = head })
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		h.writeReviews(42, prReviewStateReviewEntry{
+			Author:      "coderabbitai[bot]",
+			State:       "COMMENTED",
+			Body:        promptBody,
+			CommitID:    older,
+			SubmittedAt: "2026-12-17T18:00:00Z",
+		})
+		h.writeComments(fakeIssueComment{
+			User:      fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body:      prReviewStateSummaryComment(head, summarySections),
+			UpdatedAt: "2026-12-17T19:00:00Z",
+		})
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		pull := h.readSnapshot(result.Stdout).Pulls[0]
+		if pull.ReviewBody == nil {
+			t.Fatal("review_body is null, want the at-head summary comment")
+		}
+		if pull.ReviewBody.CommitID != head || !pull.ReviewBody.AtHead {
+			t.Errorf(
+				"review_body = commit %q at_head %v, want head %s",
+				pull.ReviewBody.CommitID,
+				pull.ReviewBody.AtHead,
+				head,
+			)
+		}
+		if want := []string{"Out of Scope Changes check"}; !slices.Equal(pull.ReviewBody.FailedPreMergeChecks, want) {
+			t.Errorf("failed_pre_merge_checks = %v, want %v", pull.ReviewBody.FailedPreMergeChecks, want)
+		}
+	})
+
+	t.Run("an older review body is preferred over a later stale summary comment", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		head := "abcdef0123456789abcdef0123456789abcdef01"
+		older := "0000000000000000000000000000000000000000"
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.mutateMetaPull(42, func(pull map[string]any) { pull["headRefOid"] = head })
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		h.writeReviews(42, prReviewStateReviewEntry{
+			Author:      "coderabbitai[bot]",
+			State:       "COMMENTED",
+			Body:        promptBody,
+			CommitID:    older,
+			SubmittedAt: "2026-12-17T18:00:00Z",
+		})
+		h.writeComments(fakeIssueComment{
+			User:      fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body:      prReviewStateSummaryComment(older, summarySections),
+			UpdatedAt: "2026-12-17T19:00:00Z",
+		})
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		pull := h.readSnapshot(result.Stdout).Pulls[0]
+		if pull.ReviewBody == nil {
+			t.Fatal("review_body is null, want the detailed review body")
+		}
+		if want := []string{"trivial: Marker finding continues here."}; !slices.Equal(pull.ReviewBody.Findings, want) {
+			t.Errorf("review_body.findings = %v, want %v", pull.ReviewBody.Findings, want)
+		}
+	})
+
+	t.Run("a CodeRabbit rate-limit summary comment with a coverage marker is not a review body", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		head := "abcdef0123456789abcdef0123456789abcdef01"
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.mutateMetaPull(42, func(pull map[string]any) { pull["headRefOid"] = head })
 		h.writeChecks(42, prReviewStatePassingChecks()...)
 		h.writeThreads(42)
 		h.writeReviews(42)
 		h.writeComments(fakeIssueComment{
 			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
-			Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
-				"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n" +
-				"Review limit reached.",
+			Body: "<!-- coderabbit-ai-generated:v1 -->\n" +
+				"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+				"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n" +
+				"> [!WARNING]\n> ## Review limit reached\n>\n" +
+				"> **Next included review available in 41 minutes.**\n\n" +
+				"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
+				"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n",
 		})
 
 		result := h.run("42")
@@ -432,6 +560,129 @@ func TestPrReviewStateIssueCommentReviewBody(t *testing.T) {
 		}
 		if got := prReviewStateTableCell(t, result.Stdout, "42", "BODY"); got != "-" {
 			t.Errorf("BODY = %q, want -", got)
+		}
+	})
+
+	t.Run("a CodeRabbit skip-review summary comment with a coverage marker is not a review body", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		head := "abcdef0123456789abcdef0123456789abcdef01"
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.mutateMetaPull(42, func(pull map[string]any) { pull["headRefOid"] = head })
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		h.writeReviews(42)
+		h.writeComments(fakeIssueComment{
+			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body: "<!-- coderabbit-ai-generated:v1 -->\n" +
+				"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+				"<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n\n" +
+				"> [!IMPORTANT]\n> ## Review skipped\n>\n" +
+				"> Auto reviews are limited based on label configuration.\n\n" +
+				"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
+				"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n",
+		})
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		pull := h.readSnapshot(result.Stdout).Pulls[0]
+		if pull.ReviewBody != nil {
+			t.Errorf("review_body = %+v, want null for a skip-review notice", pull.ReviewBody)
+		}
+	})
+
+	t.Run("a summary quoting the notice wording is still a review body", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		head := "abcdef0123456789abcdef0123456789abcdef01"
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.mutateMetaPull(42, func(pull map[string]any) { pull["headRefOid"] = head })
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		h.writeReviews(42)
+		h.writeComments(fakeIssueComment{
+			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body: prReviewStateSummaryComment(head,
+				"\n> [!NOTE]\n> The docs quote \"rate limited by coderabbit.ai\",\n"+
+					"> \"skip review by coderabbit.ai\", and \"Review limit reached\" as notice wording.\n"),
+			UpdatedAt: "2026-12-17T19:00:00Z",
+		})
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		pull := h.readSnapshot(result.Stdout).Pulls[0]
+		if pull.ReviewBody == nil {
+			t.Fatal("review_body is null, want the reviewed summary comment")
+		}
+		if pull.ReviewBody.CommitID != head || !pull.ReviewBody.AtHead {
+			t.Errorf(
+				"review_body = commit %q at_head %v, want head %s",
+				pull.ReviewBody.CommitID,
+				pull.ReviewBody.AtHead,
+				head,
+			)
+		}
+	})
+
+	t.Run("quoted coverage markers do not count", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		head := "abcdef0123456789abcdef0123456789abcdef01"
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.mutateMetaPull(42, func(pull map[string]any) { pull["headRefOid"] = head })
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		h.writeReviews(42)
+		h.writeComments(fakeIssueComment{
+			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+				"> <!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
+				"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n",
+			UpdatedAt: "2026-12-17T19:00:00Z",
+		})
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		pull := h.readSnapshot(result.Stdout).Pulls[0]
+		if pull.ReviewBody != nil {
+			t.Errorf("review_body = %+v, want null for a quoted coverage marker", pull.ReviewBody)
+		}
+	})
+
+	t.Run("a quoted coverage marker before the real marker does not hide it", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		head := "abcdef0123456789abcdef0123456789abcdef01"
+		older := "0000000000000000000000000000000000000000"
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.mutateMetaPull(42, func(pull map[string]any) { pull["headRefOid"] = head })
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		h.writeReviews(42)
+		h.writeComments(fakeIssueComment{
+			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+				"The marker shape is:\n\n```\n" +
+				"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + older +
+				"\",\"coveredCommitId\":\"" + older + "\",\"kind\":\"reviewed\"} -->\n" +
+				"```\n\n" +
+				"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
+				"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n",
+			UpdatedAt: "2026-12-17T19:00:00Z",
+		})
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		pull := h.readSnapshot(result.Stdout).Pulls[0]
+		if pull.ReviewBody == nil {
+			t.Fatal("review_body is null, want the reviewed summary comment")
+		}
+		if pull.ReviewBody.CommitID != head {
+			t.Errorf("review_body.commit_id = %q, want %s", pull.ReviewBody.CommitID, head)
 		}
 	})
 

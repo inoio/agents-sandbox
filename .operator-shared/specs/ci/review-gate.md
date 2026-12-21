@@ -53,9 +53,12 @@ as blocked rather than merging on a delegated review alone.
 ## Records
 
 - **CodeRabbit** - its review object is the record, with nothing to adopt, when it carries a body or is an
-  approval. Its generated summary issue comment is also a record when it carries a `final_review_risk_coverage`
-  marker with `kind` `reviewed` and a `coveredCommitId` naming the reviewed commit; a rate-limit notice, a
-  skip notice, or partial coverage is not. CodeRabbit answers a resolved thread with an empty-bodied
+  approval. Its generated summary issue comment is also a record when it carries a standalone
+  `final_review_risk_coverage` marker line outside fenced code with `kind` `reviewed` and a `coveredCommitId`
+  naming the reviewed commit, and is not a notice. A rate-limit or skip notice is recognized by its generated
+  marker line or anchored heading and never counts even when it retains an older coverage marker; partial
+  coverage does not count either, and a marker quoted in prose or a code block is not a record. CodeRabbit
+  answers a resolved thread with an empty-bodied
   `COMMENTED` review, so that shape classifies as no source and never stands in for the round covering the
   pushed content; an empty-bodied `APPROVED` review does count, because auto-approvals submits the summary as
   an issue comment and the approval with no body.
@@ -199,11 +202,13 @@ driver, an unreadable permission) keeps its first verdict. The re-reads are boun
 printed head and verdict name one revision. A row whose metadata reports no head is not sent to the gate;
 its cell is `error`. The gate itself reads the snapshot for the unresolved-thread count: it
 therefore calls the state script with `--no-gate`, because without the flag the two scripts invoke each
-other without bound. The snapshot also carries `review_body`, the latest non-empty CodeRabbit review body
-(from `pullRequest.reviews`, or its generated summary issue comment with a reviewed coverage marker when no
-review object carries the summary) with its parsed `findings` and `failed_pre_merge_checks`, and `at_head`
-telling whether that review's covered commit is the snapshot head; the table's `BODY` column summarizes the
-findings and checks. A push leaves the previous body in
+other without bound. The snapshot also carries `review_body`: the latest non-empty CodeRabbit review
+body or reviewed summary issue comment, preferring an at-head review object over an at-head summary comment
+(the review object carries the detailed body), then an older review object, then an older summary comment.
+Review objects parse their prompt block; a summary issue comment has none, so its `**Architecture findings**`
+bullets and rendered failed pre-merge check table rows supply `findings` and `failed_pre_merge_checks`, and
+`at_head` tells whether that review's covered commit is the snapshot head; the table's `BODY` column
+summarizes the findings and checks. A push leaves the previous body in
 place until the next CodeRabbit review, so findings from an older head remain in `review_body` and flagged by
 `--attention` but are stale rather than current-head feedback. The
 state script's `--attention` filter treats `NONE` as no signal - it flags a decision that is neither

@@ -105,7 +105,8 @@ mode idles until the reported reset time, re-checks the allowance, and then runs
 a nothing line immediately instead of idling (use it from cron so ticks cannot pile up sleeping processes).
 It selects at most one open, non-draft PR with no CodeRabbit review at its exact head commit
 (`coderabbitai[bot]` with a non-empty body or `APPROVED`, matching `commit_id`, or its edited summary
-comment's `final_review_risk_coverage` marker naming that head as reviewed). It mirrors
+comment's standalone `final_review_risk_coverage` marker naming that head as reviewed, when it is not a
+notice and the marker is not quoted). It mirrors
 `.coderabbit.yaml`'s filters: it skips PRs not authored by the gh account, bot authors, bases outside
 `main`/`release/*`, `review-churn` PRs,
 PRs over 100 changed files, trivial changes, heads newer than the settle window (default 900s), pending
@@ -137,9 +138,11 @@ A review counts only when it is *at the current content* ([Freshness](#freshness
 accepted source:
 
 - **CodeRabbit** - its review object is the record, with nothing to adopt, when it carries a body or when
-  it is an approval. Its generated summary issue comment is also the record when it carries a
-  `final_review_risk_coverage` marker with `kind` `reviewed` and a `coveredCommitId` naming the reviewed
-  commit; rate-limit and skip notices do not count. An empty-bodied `COMMENTED` review is not: CodeRabbit
+  it is an approval. Its generated summary issue comment is also the record when it carries a standalone
+  `final_review_risk_coverage` marker line with `kind` `reviewed` and a `coveredCommitId` naming the reviewed
+  commit; quoted markers do not count, and neither do rate-limit or skip notices (recognized by their
+  generated marker line or anchored heading), even when a notice retains an older coverage marker. An
+  empty-bodied `COMMENTED` review is not: CodeRabbit
   answers a resolved thread with one, so the gate classifies it as no source and keeps reporting no review
   until a review with a body (or an `APPROVED` review) lands. Under auto-approvals CodeRabbit keeps its
   summary in an issue comment and submits an empty-bodied `APPROVED` review at the head, which is why the
@@ -307,13 +310,16 @@ observed `CHANGES_REQUESTED`.
 including when the summary lands only as a generated issue comment with a `final_review_risk_coverage` marker
 and no review object carries it. The per-check rows it lists under its pre-merge checks (`Check skipped - ...`)
 are single checks, not the review: a skipped one is not a finding and does not mean the round failed. A
-failed pre-merge check in the review body (for example the Conventional Commits title check) is a real
-finding: `scripts/pr-review-state.sh` parses the latest non-empty CodeRabbit review body or reviewed summary
-comment into `review_body.findings` and `review_body.failed_pre_merge_checks` and marks the row `--attention`,
-even when the gate passes. A push
-never starts a review (`auto_incremental_review: false`), so request `@coderabbitai review` once the head
-has settled, and treat the empty-bodied `COMMENTED` review it posts while answering a thread as a reply,
-not as that round arriving.
+failed pre-merge check in the review body or a reviewed summary comment's rendered failed-checks table (for
+example the Conventional Commits title check) is a real finding: `scripts/pr-review-state.sh` parses the
+latest non-empty CodeRabbit review body or reviewed summary comment into `review_body.findings` and
+`review_body.failed_pre_merge_checks` and marks the row `--attention`, even when the gate passes. A review
+object's prompt block supplies the findings and failed checks; a summary issue comment has no prompt block,
+so its `**Architecture findings**` bullets and rendered failed-checks table rows (a
+`pre-merge-checks-warning.svg` or `pre-merge-checks-failed` icon cell followed by the check name such as
+`Out of Scope Changes check`) supply them instead. A push never starts a review
+(`auto_incremental_review: false`), so request `@coderabbitai review` once the head has settled, and treat
+the empty-bodied `COMMENTED` review it posts while answering a thread as a reply, not as that round arriving.
 
 Disabling the decision does not remove decisions already posted. On an open pull request still showing a
 `CHANGES_REQUESTED` from `coderabbitai[bot]`, find the review id and dismiss it once with write access:
@@ -334,7 +340,8 @@ full `statusCheckRollup` set with a derived bucket, and `--attention` flags a ch
 `gh pr checks --required` read is the authoritative merge preflight. Its `review_body` field carries the
 latest non-empty CodeRabbit review body or reviewed summary issue comment with parsed `findings`,
 `failed_pre_merge_checks`, and `at_head` (whether the review is for the snapshot head; a push leaves the older
-body in place until the next round);
+body in place until the next round). It prefers an at-head review object over an at-head summary comment
+(the review object carries the detailed body), then an older review object, then an older summary comment;
 the table's
 `BODY` column summarizes them, and `--attention` flags a PR whose body has either even when `GATE` passes.
 Read them before reporting a round done. Required-check settlement does not cover the advisory

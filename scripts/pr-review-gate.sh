@@ -59,9 +59,10 @@
 # are neither records nor human reviews.
 #
 # A CodeRabbit review counts when its review object carries a body or is an
-# approval, or when its generated summary issue comment carries a
-# final_review_risk_coverage marker with kind reviewed and a coveredCommitId
-# matching the reviewed commit; rate-limit and skip notices do not count. Under
+# approval, or when its generated summary issue comment carries a standalone
+# final_review_risk_coverage marker line with kind reviewed and a coveredCommitId
+# matching the reviewed commit; quoted markers and rate-limit or skip notices do
+# not count. Under
 # auto-approvals, CodeRabbit posts its summary as an issue comment and submits an
 # empty-bodied APPROVED review at the head, so an empty body alone is not a
 # reply. An empty-bodied COMMENTED review is: CodeRabbit answers a resolved
@@ -476,15 +477,12 @@ if ! jq -r --arg runner "$runner" '
 ' "$tmp/reviews.json" >"$tmp/sources" 2>"$tmp/sources.err"; then
   fail review-read-failed "could not classify the PR's reviews: $(first_line "$tmp/sources.err")"
 fi
-if ! jq -r '
+if ! jq -r -L "$script_dir" '
+  include "coderabbit-summary";
   def summary_commit:
     (.body // "") as $body
-    | select($body | test("summarize by coderabbit\\.ai"))
-    | select(($body | test("rate limited by coderabbit\\.ai|skip review by coderabbit\\.ai")) | not)
-    | (try ($body | capture("<!--\\s*final_review_risk_coverage:\\s*(?<coverage>\\{[^}]*\\})\\s*-->").coverage | fromjson) catch null) as $coverage
-    | select($coverage != null and ($coverage.kind // "") == "reviewed")
-    | ($coverage.coveredCommitId // "") as $sha
-    | select($sha | test("^[0-9a-f]{40}$"))
+    | ($body | coderabbit_summary_commit) as $sha
+    | select($sha != null)
     | $sha;
   .[] | select((.user.login // "") == "coderabbitai[bot]")
   | summary_commit as $sha

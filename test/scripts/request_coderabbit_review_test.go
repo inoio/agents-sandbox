@@ -145,20 +145,52 @@ func TestRequestCoderabbitReview(t *testing.T) {
 
 	t.Run("a CodeRabbit summary covering the head suppresses the trigger", func(t *testing.T) {
 		t.Parallel()
+		head := strings.Repeat("a", 40)
+		older := strings.Repeat("b", 40)
+		quoted := "> <!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
+			"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n"
 		for _, tc := range []struct {
 			name      string
-			covered   string
+			body      string
 			wantWrite bool
 		}{
-			{name: "matching head", covered: "head42"},
-			{name: "older head", covered: "older", wantWrite: true},
+			{
+				name: "matching head",
+				body: fmt.Sprintf("<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"+
+					"<!-- final_review_risk_coverage:{\"sourceCommitId\":%q,\"coveredCommitId\":%q,\"kind\":\"reviewed\"} -->\n"+
+					"No actionable comments were generated in the recent review.", head, head),
+			},
+			{
+				name: "older head",
+				body: fmt.Sprintf("<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"+
+					"<!-- final_review_risk_coverage:{\"sourceCommitId\":%q,\"coveredCommitId\":%q,\"kind\":\"reviewed\"} -->\n", older, older),
+				wantWrite: true,
+			},
+			{
+				name:      "quoted marker",
+				body:      "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" + quoted,
+				wantWrite: true,
+			},
+			{
+				name: "notice carrying a coverage marker",
+				body: fmt.Sprintf("<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"+
+					"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n"+
+					"> ## Review limit reached\n\n"+
+					"<!-- final_review_risk_coverage:{\"sourceCommitId\":%q,\"coveredCommitId\":%q,\"kind\":\"reviewed\"} -->\n", head, head),
+				wantWrite: true,
+			},
+			{
+				name: "summary quoting the notice wording",
+				body: fmt.Sprintf("<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"+
+					"<!-- final_review_risk_coverage:{\"sourceCommitId\":%q,\"coveredCommitId\":%q,\"kind\":\"reviewed\"} -->\n\n"+
+					"> [!NOTE]\n> The docs quote \"rate limited by coderabbit.ai\" and \"Review limit reached\".\n", head, head),
+			},
 		} {
 			h := newCoderabbitSweepHarness(t)
-			h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute)})
+			h.addPR(coderabbitSweepPR{number: 42, head: head, headDate: time.Now().UTC().Add(-30 * time.Minute)})
 			h.setComments(42, map[string]any{
-				"user": map[string]any{"login": "coderabbitai[bot]"},
-				"body": fmt.Sprintf(`No actionable comments were generated in the recent review.
-<!-- final_review_risk_coverage:{"sourceCommitId":%q,"coveredCommitId":%q,"kind":"reviewed"} -->`, tc.covered, tc.covered),
+				"user":       map[string]any{"login": "coderabbitai[bot]"},
+				"body":       tc.body,
 				"created_at": time.Now().UTC().Add(-20 * time.Minute).Format(time.RFC3339),
 			})
 
