@@ -150,6 +150,75 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGateFail(t, result, "no-review", "request a review")
 	})
 
+	t.Run("a reviewed summary retaining a closed skip section is a record", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews()
+		h.writeComments(fakeIssueComment{
+			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body: codeRabbitRetainedSkipSummaryBody(h.head.String()),
+		})
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("every active notice branch is not a review", func(t *testing.T) {
+		t.Parallel()
+		coverage := func(head string) string {
+			return "<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
+				"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n"
+		}
+		cases := map[string]string{
+			"rate-limit marker alone":      "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n",
+			"skip-review marker alone":     "<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n",
+			"review-limit heading alone":   "> ## Review limit reached\n",
+			"review-skipped heading alone": "> ## Review skipped\n",
+			"too-many-files heading alone": "> ## Too many files!\n",
+		}
+		for _, notice := range cases {
+			h := newReviewGateHarness(t)
+			h.writeView()
+			h.writeFiles("internal/thing.go")
+			h.writeReviews()
+			h.writeComments(fakeIssueComment{
+				User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+				Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					notice + coverage(h.head.String()),
+			})
+
+			result := h.run("42")
+
+			assertReviewGateFail(t, result, "no-review", "request a review")
+		}
+	})
+
+	t.Run("a quoted or fenced summary marker is not a review", func(t *testing.T) {
+		t.Parallel()
+		for _, body := range map[string]string{
+			"quoted": "> <!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n",
+			"fenced": "```\n<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n```\n",
+		} {
+			h := newReviewGateHarness(t)
+			h.writeView()
+			h.writeFiles("internal/thing.go")
+			h.writeReviews()
+			h.writeComments(fakeIssueComment{
+				User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+				Body: body + "<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + h.head.String() +
+					"\",\"coveredCommitId\":\"" + h.head.String() + "\",\"kind\":\"reviewed\"} -->\n",
+			})
+
+			result := h.run("42")
+
+			assertReviewGateFail(t, result, "no-review", "request a review")
+		}
+	})
+
 	t.Run("a summary quoting the notice wording is a review", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
@@ -1585,6 +1654,30 @@ func codeRabbitSummaryBody(commit string) string {
 		"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + commit +
 		"\",\"coveredCommitId\":\"" + commit + "\",\"kind\":\"reviewed\"} -->\n" +
 		"No actionable comments were generated in the recent review."
+}
+
+// codeRabbitRetainedSkipSummaryBody is the shape of a reviewed summary comment
+// CodeRabbit edited in place after an earlier review: the closed skip section is
+// retained before the recent-review status and the reviewed coverage marker.
+func codeRabbitRetainedSkipSummaryBody(commit string) string {
+	return "<!-- coderabbit-ai-generated:v1 -->\n\n" +
+		"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+		"<!-- review_stack_entry_start -->\n\n" +
+		"<a href=\"https://app.coderabbit.ai/change-stack/inoio/agents-sandbox/pull/1322\">Explain Change</a>\n\n" +
+		"<!-- review_stack_entry_end -->\n" +
+		"<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n\n" +
+		"> [!IMPORTANT]\n> ## Review skipped\n>\n" +
+		"> Auto incremental reviews are disabled on this repository.\n\n" +
+		"<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n\n" +
+		"<!-- recent_review_status_start -->\n\n" +
+		"No actionable comments were generated in the recent review.\n\n" +
+		"<!-- recent_review_status_end -->\n" +
+		"<!-- final_review_risk_start -->\n" +
+		"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + commit +
+		"\",\"coveredCommitId\":\"" + commit + "\",\"kind\":\"reviewed\"} -->\n" +
+		"<!-- final_review_risk_end -->\n" +
+		"**Architecture findings**\n" +
+		"- **Minor:** Retained skip summary finding.\n"
 }
 
 // writeReviews records the pull request's review list.

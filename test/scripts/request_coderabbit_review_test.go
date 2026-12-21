@@ -149,6 +149,11 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		older := strings.Repeat("b", 40)
 		quoted := "> <!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
 			"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n"
+		coverage := "<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
+			"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n"
+		summaryWithNotice := func(notice string) string {
+			return "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" + notice + coverage
+		}
 		for _, tc := range []struct {
 			name      string
 			body      string
@@ -184,6 +189,45 @@ func TestRequestCoderabbitReview(t *testing.T) {
 				body: fmt.Sprintf("<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"+
 					"<!-- final_review_risk_coverage:{\"sourceCommitId\":%q,\"coveredCommitId\":%q,\"kind\":\"reviewed\"} -->\n\n"+
 					"> [!NOTE]\n> The docs quote \"rate limited by coderabbit.ai\" and \"Review limit reached\".\n", head, head),
+			},
+			{
+				name: "reviewed summary retaining a closed skip section",
+				body: codeRabbitRetainedSkipSummaryBody(head),
+			},
+			{
+				name:      "rate-limit marker alone",
+				body:      summaryWithNotice("<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n"),
+				wantWrite: true,
+			},
+			{
+				name:      "skip-review marker alone",
+				body:      summaryWithNotice("<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n"),
+				wantWrite: true,
+			},
+			{
+				name:      "review-limit heading alone",
+				body:      summaryWithNotice("> ## Review limit reached\n"),
+				wantWrite: true,
+			},
+			{
+				name:      "review-skipped heading alone",
+				body:      summaryWithNotice("> ## Review skipped\n"),
+				wantWrite: true,
+			},
+			{
+				name:      "too-many-files heading alone",
+				body:      summaryWithNotice("> ## Too many files!\n"),
+				wantWrite: true,
+			},
+			{
+				name:      "quoted summary marker",
+				body:      "> <!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" + coverage,
+				wantWrite: true,
+			},
+			{
+				name:      "fenced summary marker",
+				body:      "```\n<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n```\n" + coverage,
+				wantWrite: true,
 			},
 		} {
 			h := newCoderabbitSweepHarness(t)

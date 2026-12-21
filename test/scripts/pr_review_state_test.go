@@ -702,6 +702,146 @@ func TestPrReviewStateIssueCommentReviewBody(t *testing.T) {
 	})
 }
 
+// TestPrReviewStateSummaryNotices drives notice and summary-marker handling
+// for CodeRabbit summary issue comments.
+func TestPrReviewStateSummaryNotices(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a reviewed summary retaining a closed skip section is the review body", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		head := "abcdef0123456789abcdef0123456789abcdef01"
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.mutateMetaPull(42, func(pull map[string]any) { pull["headRefOid"] = head })
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		h.writeReviews(42)
+		h.writeComments(fakeIssueComment{
+			User:      fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body:      codeRabbitRetainedSkipSummaryBody(head),
+			UpdatedAt: "2026-12-17T19:00:00Z",
+		})
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		pull := h.readSnapshot(result.Stdout).Pulls[0]
+		if pull.ReviewBody == nil {
+			t.Fatal("review_body is null, want the reviewed summary retaining the closed skip section")
+		}
+		if pull.ReviewBody.CommitID != head || !pull.ReviewBody.AtHead {
+			t.Errorf(
+				"review_body = commit %q at_head %v, want head %s",
+				pull.ReviewBody.CommitID,
+				pull.ReviewBody.AtHead,
+				head,
+			)
+		}
+		if want := []string{
+			"**Minor:** Retained skip summary finding.",
+		}; !slices.Equal(
+			pull.ReviewBody.Findings,
+			want,
+		) {
+			t.Errorf("review_body.findings = %v, want %v", pull.ReviewBody.Findings, want)
+		}
+	})
+
+	t.Run("every active notice branch is not a review body", func(t *testing.T) {
+		t.Parallel()
+		head := "abcdef0123456789abcdef0123456789abcdef01"
+		coverage := "<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
+			"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n"
+		cases := map[string]string{
+			"rate-limit marker alone":      "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n",
+			"skip-review marker alone":     "<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n",
+			"review-limit heading alone":   "> ## Review limit reached\n",
+			"review-skipped heading alone": "> ## Review skipped\n",
+			"too-many-files heading alone": "> ## Too many files!\n",
+		}
+		for name, notice := range cases {
+			h := newPrReviewStateHarness(t)
+			h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+			h.mutateMetaPull(42, func(pull map[string]any) { pull["headRefOid"] = head })
+			h.writeChecks(42, prReviewStatePassingChecks()...)
+			h.writeThreads(42)
+			h.writeReviews(42)
+			h.writeComments(fakeIssueComment{
+				User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+				Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					notice + coverage,
+				UpdatedAt: "2026-12-17T19:00:00Z",
+			})
+
+			result := h.run("42")
+
+			assertStatus(t, result, 0)
+			pull := h.readSnapshot(result.Stdout).Pulls[0]
+			if pull.ReviewBody != nil {
+				t.Errorf("%s: review_body = %+v, want null", name, pull.ReviewBody)
+			}
+		}
+	})
+
+	t.Run("a quoted or fenced summary marker is not a review body", func(t *testing.T) {
+		t.Parallel()
+		head := "abcdef0123456789abcdef0123456789abcdef01"
+		for name, marker := range map[string]string{
+			"quoted": "> <!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n",
+			"fenced": "```\n<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n```\n",
+		} {
+			h := newPrReviewStateHarness(t)
+			h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+			h.mutateMetaPull(42, func(pull map[string]any) { pull["headRefOid"] = head })
+			h.writeChecks(42, prReviewStatePassingChecks()...)
+			h.writeThreads(42)
+			h.writeReviews(42)
+			h.writeComments(fakeIssueComment{
+				User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+				Body: marker + "<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
+					"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n",
+				UpdatedAt: "2026-12-17T19:00:00Z",
+			})
+
+			result := h.run("42")
+
+			assertStatus(t, result, 0)
+			pull := h.readSnapshot(result.Stdout).Pulls[0]
+			if pull.ReviewBody != nil {
+				t.Errorf("%s: review_body = %+v, want null", name, pull.ReviewBody)
+			}
+		}
+	})
+
+	t.Run("retained concerns bullets are parsed as findings", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		head := "abcdef0123456789abcdef0123456789abcdef01"
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.mutateMetaPull(42, func(pull map[string]any) { pull["headRefOid"] = head })
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		h.writeReviews(42)
+		h.writeComments(fakeIssueComment{
+			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body: prReviewStateSummaryComment(head,
+				"\n**Retained concerns**\n- **Major:** Retained concern finding.\n"),
+			UpdatedAt: "2026-12-17T19:00:00Z",
+		})
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		pull := h.readSnapshot(result.Stdout).Pulls[0]
+		if pull.ReviewBody == nil {
+			t.Fatal("review_body is null, want the reviewed summary comment")
+		}
+		if want := []string{"**Major:** Retained concern finding."}; !slices.Equal(pull.ReviewBody.Findings, want) {
+			t.Errorf("review_body.findings = %v, want %v", pull.ReviewBody.Findings, want)
+		}
+	})
+}
+
 // TestPrReviewStateReviewBody drives the latest CodeRabbit review body the
 // snapshot exposes: its findings and failed pre-merge checks are surfaced even
 // when the review gate and checks are green.
@@ -1080,6 +1220,43 @@ func TestPrReviewStateReviewBody(t *testing.T) {
 		}
 		assertContains(t, "argv", h.argv(), "reviews(last:50,before:$cursor)")
 		assertContains(t, "argv", h.argv(), "cursor-old")
+	})
+}
+
+// TestPrReviewStateReviewBodyRenderedFallback drives the rendered-table
+// fallback boundary for a CodeRabbit review object.
+func TestPrReviewStateReviewBodyRenderedFallback(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a review object does not fall back to rendered summary findings", func(t *testing.T) {
+		t.Parallel()
+		h := newPrReviewStateHarness(t)
+		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+		h.writeChecks(42, prReviewStatePassingChecks()...)
+		h.writeThreads(42)
+		h.writeReviews(42, prReviewStateReviewEntry{
+			Author: "coderabbitai",
+			State:  "COMMENTED",
+			Body: "## Review comments\n" +
+				"**Architecture findings**\n" +
+				"- **Minor:** Rendered summary text on a review object.\n",
+			CommitID:    "abc123def4567890",
+			SubmittedAt: "2026-12-17T19:00:00Z",
+		})
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		pull := h.readSnapshot(result.Stdout).Pulls[0]
+		if pull.ReviewBody == nil {
+			t.Fatal("review_body is null, want the review object body")
+		}
+		if len(pull.ReviewBody.Findings) != 0 {
+			t.Errorf("review_body.findings = %v, want none from rendered summary text", pull.ReviewBody.Findings)
+		}
+		if got := prReviewStateTableCell(t, result.Stdout, "42", "BODY"); got != "body" {
+			t.Errorf("BODY = %q, want body", got)
+		}
 	})
 }
 

@@ -105,8 +105,8 @@ mode idles until the reported reset time, re-checks the allowance, and then runs
 a nothing line immediately instead of idling (use it from cron so ticks cannot pile up sleeping processes).
 It selects at most one open, non-draft PR with no CodeRabbit review at its exact head commit
 (`coderabbitai[bot]` with a non-empty body or `APPROVED`, matching `commit_id`, or its edited summary
-comment's standalone `final_review_risk_coverage` marker naming that head as reviewed, when it is not a
-notice and the marker is not quoted). It mirrors
+comment's standalone `final_review_risk_coverage` marker naming that head as reviewed, when the summary
+is not an active notice and neither marker is quoted or fenced). It mirrors
 `.coderabbit.yaml`'s filters: it skips PRs not authored by the gh account, bot authors, bases outside
 `main`/`release/*`, `review-churn` PRs,
 PRs over 100 changed files, trivial changes, heads newer than the settle window (default 900s), pending
@@ -140,8 +140,11 @@ accepted source:
 - **CodeRabbit** - its review object is the record, with nothing to adopt, when it carries a body or when
   it is an approval. Its generated summary issue comment is also the record when it carries a standalone
   `final_review_risk_coverage` marker line with `kind` `reviewed` and a `coveredCommitId` naming the reviewed
-  commit; quoted markers do not count, and neither do rate-limit or skip notices (recognized by their
-  generated marker line or anchored heading), even when a notice retains an older coverage marker. An
+  commit; quoted markers do not count. A rate-limit notice (generated marker line or `Review limit reached`
+  heading) never counts even when it retains an older coverage marker. A skip notice (skip marker line,
+  `Review skipped` heading, or `Too many files!` heading) does not count while active, but a reviewed
+  summary that retains an older, closed skip section (`<!-- end of auto-generated comment: skip review by
+  coderabbit.ai -->`) still counts through its reviewed coverage marker. An
   empty-bodied `COMMENTED` review is not: CodeRabbit
   answers a resolved thread with one, so the gate classifies it as no source and keeps reporting no review
   until a review with a body (or an `APPROVED` review) lands. Under auto-approvals CodeRabbit keeps its
@@ -314,8 +317,9 @@ failed pre-merge check in the review body or a reviewed summary comment's render
 example the Conventional Commits title check) is a real finding: `scripts/pr-review-state.sh` parses the
 latest non-empty CodeRabbit review body or reviewed summary comment into `review_body.findings` and
 `review_body.failed_pre_merge_checks` and marks the row `--attention`, even when the gate passes. A review
-object's prompt block supplies the findings and failed checks; a summary issue comment has no prompt block,
-so its `**Architecture findings**` bullets and rendered failed-checks table rows (a
+object's prompt block supplies its findings and failed checks, falling back to rendered failed-checks table
+rows when the prompt lists no failed check; a summary issue comment has no prompt block, so its
+`**Architecture findings**` and `**Retained concerns**` bullets and rendered failed-checks table rows (a
 `pre-merge-checks-warning.svg` or `pre-merge-checks-failed` icon cell followed by the check name such as
 `Out of Scope Changes check`) supply them instead. A push never starts a review
 (`auto_incremental_review: false`), so request `@coderabbitai review` once the head has settled, and treat

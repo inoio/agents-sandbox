@@ -294,6 +294,23 @@ func TestWaitForReview(t *testing.T) {
 		assertStatus(t, result, 0)
 	})
 
+	t.Run("a notice quoted in a code block does not end the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments(
+			reviewRequest(),
+			codeRabbitComment(noticedAfterRequest,
+				"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n\n"+
+					"```\n> ## Review limit reached\n> ## Too many files!\n```\n"),
+		)
+		h.writeGate(2, "")
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 0)
+	})
+
 	t.Run("a notice before the head does not end the wait", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForReviewHarness(t)

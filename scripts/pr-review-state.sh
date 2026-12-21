@@ -17,8 +17,10 @@
 # CodeRabbit review body or reviewed summary issue comment (at-head review
 # first, then at-head summary, then older review, then older summary) with its
 # full text, parsed `findings` and `failed_pre_merge_checks`, and `at_head`
-# (whether the review's covered commit is the snapshot head). A summary comment
-# parses its architecture findings and rendered failed pre-merge check rows.
+# (whether the review's covered commit is the snapshot head). A review object
+# parses its prompt block, falling back to rendered failed pre-merge check rows;
+# a summary comment parses its Architecture findings and Retained concerns
+# bullets and rendered failed pre-merge check rows.
 #
 # The two review columns answer different questions. DECISION is GitHub's own
 # `reviewDecision`, which this repository leaves NONE: CodeRabbit is advisory and
@@ -240,7 +242,9 @@ print_snapshot() {
               submitted_at: $review.submitted_at,
               at_head: ($review.commit_id == ($pr.headRefOid // "")),
               body: $body,
-              findings: (if ($prompt_findings | length) > 0 then $prompt_findings else summary_findings($body) end),
+              findings: (if ($prompt_findings | length) > 0 then $prompt_findings
+                         elif ($review.from_review | not) then summary_findings($body)
+                         else [] end),
               failed_pre_merge_checks: failed_pre_merge_checks($body; $prompt)
             }
         end;

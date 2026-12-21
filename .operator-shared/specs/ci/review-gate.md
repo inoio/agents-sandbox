@@ -53,11 +53,15 @@ as blocked rather than merging on a delegated review alone.
 ## Records
 
 - **CodeRabbit** - its review object is the record, with nothing to adopt, when it carries a body or is an
-  approval. Its generated summary issue comment is also a record when it carries a standalone
-  `final_review_risk_coverage` marker line outside fenced code with `kind` `reviewed` and a `coveredCommitId`
-  naming the reviewed commit, and is not a notice. A rate-limit or skip notice is recognized by its generated
-  marker line or anchored heading and never counts even when it retains an older coverage marker; partial
-  coverage does not count either, and a marker quoted in prose or a code block is not a record. CodeRabbit
+  approval. Its generated summary issue comment is also a record when it carries a standalone, unquoted
+  summary marker line (`summarize by coderabbit.ai`) and `final_review_risk_coverage` marker line outside
+  fenced code with `kind` `reviewed` and a `coveredCommitId` naming the reviewed commit, and is not a notice.
+  A rate-limit notice (generated marker line or `Review limit reached` heading) never counts even when it
+  retains an older coverage marker. A skip notice (skip marker line, `Review skipped` heading, or
+  `Too many files!` heading) does not count while active, but a reviewed summary that retains an older,
+  closed skip section (`<!-- end of auto-generated comment: skip review by coderabbit.ai -->`) still counts
+  through its reviewed coverage marker. Partial coverage does not count either, and a marker quoted in prose
+  or a code block is not a record. CodeRabbit
   answers a resolved thread with an empty-bodied
   `COMMENTED` review, so that shape classifies as no source and never stands in for the round covering the
   pushed content; an empty-bodied `APPROVED` review does count, because auto-approvals submits the summary as
@@ -205,9 +209,11 @@ therefore calls the state script with `--no-gate`, because without the flag the 
 other without bound. The snapshot also carries `review_body`: the latest non-empty CodeRabbit review
 body or reviewed summary issue comment, preferring an at-head review object over an at-head summary comment
 (the review object carries the detailed body), then an older review object, then an older summary comment.
-Review objects parse their prompt block; a summary issue comment has none, so its `**Architecture findings**`
-bullets and rendered failed pre-merge check table rows supply `findings` and `failed_pre_merge_checks`, and
-`at_head` tells whether that review's covered commit is the snapshot head; the table's `BODY` column
+Review objects parse their prompt block, falling back to rendered failed pre-merge check table rows when
+the prompt lists no failed check; a summary issue comment has none, so its `**Architecture findings**` and
+`**Retained concerns**` bullets and rendered failed pre-merge check table rows supply `findings` and
+`failed_pre_merge_checks`, and `at_head` tells whether that review's covered commit is the snapshot head;
+the table's `BODY` column
 summarizes the findings and checks. A push leaves the previous body in
 place until the next CodeRabbit review, so findings from an older head remain in `review_body` and flagged by
 `--attention` but are stale rather than current-head feedback. The
