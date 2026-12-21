@@ -106,7 +106,8 @@ a nothing line immediately instead of idling (use it from cron so ticks cannot p
 It selects at most one open, non-draft PR with no CodeRabbit review at its exact head commit
 (`coderabbitai[bot]` with a non-empty body or `APPROVED`, matching `commit_id`, or its edited summary
 comment's `final_review_risk_coverage` marker naming that head as reviewed). It mirrors
-`.coderabbit.yaml`'s filters: it skips bot authors, bases outside `main`/`release/*`, `review-churn` PRs,
+`.coderabbit.yaml`'s filters: it skips PRs not authored by the gh account, bot authors, bases outside
+`main`/`release/*`, `review-churn` PRs,
 PRs over 100 changed files, trivial changes, heads newer than the settle window (default 900s), pending
 CodeRabbit checks, and triggers from this account newer than max(head, now-3600s), ignoring code blocks;
 an older trigger stays retryable. Preference is labelled PRs, then oldest

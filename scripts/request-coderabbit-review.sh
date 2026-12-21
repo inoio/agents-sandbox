@@ -18,8 +18,9 @@
 #   - an already-labelled pull request gets a `@coderabbitai review` comment,
 #     the explicit re-request after a push.
 #
-# Candidates are filtered like .coderabbit.yaml: drafts, dependabot and
-# github-actions authors (app/ or [bot] login), bases outside main or release/*, review-churn PRs,
+# Candidates are filtered like .coderabbit.yaml: drafts, pull requests not
+# authored by the gh account, dependabot and github-actions authors (app/ or
+# [bot] login), bases outside main or release/*, review-churn PRs,
 # more than 100 changed files, trivial changes (ci/classify-changes.sh code=false),
 # heads quieter than the settle window (REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS,
 # default 900), a pending CodeRabbit check, and a trigger from this account newer
@@ -142,10 +143,11 @@ fi
 if [[ "$count" -ge 1000 ]]; then
   fail "open pull requests reach the 1000-row discovery limit"
 fi
-if ! jq -r '
+if ! jq -r --arg login "$login" '
   def label_names: [.labels[]? | .name];
   .[]
   | select(.isDraft | not)
+  | select((.author.login // "") == $login)
   | select((.author.login // "") | test("^(app/)?(dependabot|github-actions)(\\[bot\\])?$") | not)
   | select(.baseRefName == "main" or (.baseRefName | startswith("release/")))
   | select((label_names | index("review-churn")) | not)
