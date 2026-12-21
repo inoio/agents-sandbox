@@ -211,6 +211,9 @@
 - `plans/2026-12-21-unified-image-rebuild-decision.md`
   - Description: Design for one rebuild-decision dialog covering stale-image causes and agent upgrades, with background eligible for non-running VMs and no offered-version claim lifecycle.
   - Read If: Reworking #1278, `resolveBuildVersion`/`resolveImageDisposition`/`promptUpgrade`, `image.rebuild`, background upgrade eligibility, or `offered_versions` claim handling.
+- `plans/2026-12-21-unified-image-rebuild-decision-plan.md`
+  - Description: TDD implementation plan for the unified rebuild decision: prepare dialog/eligibility, claim removal, deferred-publication safety, reused-ref protection, docs.
+  - Read If: Executing the unified rebuild decision task-by-task; changing `resolveBuildVersion`/`resolveImageDisposition`/background eligibility/offered marks.
 
 ### `research/` - Findings on external tools and services
 
