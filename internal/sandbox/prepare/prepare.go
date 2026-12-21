@@ -1182,7 +1182,7 @@ func resolveImageDispositionStage(
 	disposition := applyUpgradeTarget(decision, outcome, upgrade, upgradePlan)
 	if disposition == imageDispositionBackground {
 		disposition = registerDispositionBackground(
-			assessment.opts, dclient, home, session.key, decision, outcome, upgrade, ui,
+			assessment.opts, dclient, home, session.key, decision, ui,
 		)
 	}
 	if outcome.markOffered != "" {
@@ -1247,19 +1247,12 @@ func registerDispositionBackground(
 	home preparedHome,
 	key state.Key,
 	decision *imageDecision,
-	outcome imageDispositionDecision,
-	upgrade *agentUpgrade,
 	ui termio.UI,
 ) imageDisposition {
 	targetPlan := decision.Plan
-	trigger := backgroundTriggerStale
-	if outcome.useUpgrade && upgrade != nil {
-		trigger = backgroundTriggerUpgrade
-	}
 	job := image.BackgroundJob{
 		Key:          key,
 		Plan:         targetPlan,
-		Trigger:      trigger,
 		AgentVersion: targetPlan.AgentVersion,
 	}
 	if !registerBackgroundBuild(opts, dclient, home.client, job) {

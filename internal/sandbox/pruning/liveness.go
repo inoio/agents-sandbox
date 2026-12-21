@@ -246,9 +246,8 @@ func (pruneState PruneState) keepsPendingImage(ref string, key state.Key) bool {
 // retention even on a dry run. The marker is re-read and re-checked for expiry
 // under the state locks while the key's background-job lock is held, so a fresh
 // replacement written after the snapshot is preserved and a live job's marker is
-// left intact. An expired building upgrade marker releases its offered claim
-// before the marker is cleared, so cache expiry cannot strand an upgrade the
-// user accepted but that never published.
+// left intact. Markers are prune/adoption state only, so clearing one never
+// touches HomeState.
 func (pruneState PruneState) clearExpiredPendingImages() []error {
 	var errs []error
 	for _, key := range sortedPendingImageKeys(pruneState.PendingImages) {

@@ -1483,52 +1483,44 @@ func withExistingAgentVersionValue(t *testing.T, version string) {
 	t.Cleanup(func() { existingAgentVersion = orig })
 }
 
-func TestStaleBackgroundUpgradeMarkerReleasesClaimOnNextStart(t *testing.T) {
+func TestResolveBuildVersionReconcilesDeadBuildingMarkerWithoutTouchingOfferedVersions(t *testing.T) {
 	cases := []struct {
 		name           string
 		status         string
 		skipVM         bool
 		targetVersion  string
-		wantUpgrade    bool
 		wantMarkerKept bool
-		wantClaimKept  bool
 	}{
 		{
-			name:           "building upgrade releases claim and clears marker",
+			name:           "building marker clears",
 			status:         state.PendingImageStatusBuilding,
 			targetVersion:  "2.0.0",
-			wantUpgrade:    true,
 			wantMarkerKept: false,
-			wantClaimKept:  false,
 		},
 		{
-			name:           "built upgrade marker is kept with its claim",
+			name:           "built marker is kept",
 			status:         state.PendingImageStatusBuilt,
 			targetVersion:  "2.0.0",
 			wantMarkerKept: true,
-			wantClaimKept:  true,
 		},
 		{
-			name:           "loaded upgrade marker is kept with its claim",
+			name:           "loaded marker is kept",
 			status:         state.PendingImageStatusLoaded,
 			targetVersion:  "2.0.0",
 			wantMarkerKept: true,
-			wantClaimKept:  true,
 		},
 		{
-			name:           "skipVM leaves the building marker and claim untouched",
+			name:           "skipVM leaves the building marker untouched",
 			status:         state.PendingImageStatusBuilding,
 			skipVM:         true,
 			targetVersion:  "2.0.0",
 			wantMarkerKept: true,
-			wantClaimKept:  true,
 		},
 		{
-			name:           "building upgrade without an agent version clears marker without releasing a claim",
+			name:           "building marker without an agent version clears",
 			status:         state.PendingImageStatusBuilding,
 			targetVersion:  "",
 			wantMarkerKept: false,
-			wantClaimKept:  true,
 		},
 	}
 	for _, tc := range cases {
@@ -1546,7 +1538,6 @@ func TestStaleBackgroundUpgradeMarkerReleasesClaimOnNextStart(t *testing.T) {
 			}
 			pending := state.PendingImage{
 				Status:       tc.status,
-				Trigger:      "upgrade",
 				AgentVersion: tc.targetVersion,
 				CreatedAt:    time.Now(),
 			}
@@ -1568,11 +1559,8 @@ func TestStaleBackgroundUpgradeMarkerReleasesClaimOnNextStart(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolveBuildVersion: %v", err)
 			}
-			if (got.upgrade != nil) != tc.wantUpgrade {
-				t.Errorf("upgrade = %+v, want upgrade present %v", got.upgrade, tc.wantUpgrade)
-			}
-			if tc.wantUpgrade && got.upgrade.target != "2.0.0" {
-				t.Errorf("upgrade.target = %q, want 2.0.0", got.upgrade.target)
+			if got.upgrade != nil {
+				t.Errorf("upgrade = %+v, want nil for an already-offered release", got.upgrade)
 			}
 			if len(ui.WarnCalls) != 0 {
 				t.Errorf("WarnCalls = %v, want none for a clean reconciliation", ui.WarnCalls)
@@ -1581,20 +1569,15 @@ func TestStaleBackgroundUpgradeMarkerReleasesClaimOnNextStart(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ReadState after: %v", err)
 			}
-			if gotClaim := after.Offered("2.0.0"); gotClaim != tc.wantClaimKept {
-				t.Errorf("Offered(2.0.0) = %v, want %v (versions %v)",
-					gotClaim, tc.wantClaimKept, after.OfferedVersions)
-			}
-			if !after.Offered("1.5.0") {
-				t.Errorf("offered versions = %v, want unrelated 1.5.0 preserved", after.OfferedVersions)
+			if !after.Offered("2.0.0") || !after.Offered("1.5.0") {
+				t.Errorf("offered versions = %v, want offered versions untouched", after.OfferedVersions)
 			}
 			marker, markerErr := state.ReadPendingImage(k)
 			if tc.wantMarkerKept {
 				if markerErr != nil {
 					t.Fatalf("ReadPendingImage: %v, want marker kept", markerErr)
 				}
-				if marker.Status != pending.Status || marker.Trigger != pending.Trigger ||
-					marker.AgentVersion != pending.AgentVersion {
+				if marker.Status != pending.Status || marker.AgentVersion != pending.AgentVersion {
 					t.Errorf("pending marker = %+v, want preserved %+v", marker, pending)
 				}
 				return
@@ -1606,7 +1589,7 @@ func TestStaleBackgroundUpgradeMarkerReleasesClaimOnNextStart(t *testing.T) {
 	}
 }
 
-func TestStaleBackgroundUpgradeMarkerReleasesClaimWithoutReoffer(t *testing.T) {
+func TestResolveBuildVersionClearsDeadBuildingMarkerWithoutReleasingOffered(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
@@ -1617,7 +1600,7 @@ func TestStaleBackgroundUpgradeMarkerReleasesClaimWithoutReoffer(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := state.WritePendingImage(k, state.PendingImage{
-		Status: state.PendingImageStatusBuilding, Trigger: backgroundTriggerUpgrade,
+		Status:       state.PendingImageStatusBuilding,
 		AgentVersion: "2.0.0", CreatedAt: time.Now(),
 	}); err != nil {
 		t.Fatal(err)
@@ -1639,18 +1622,15 @@ func TestStaleBackgroundUpgradeMarkerReleasesClaimWithoutReoffer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
-	if hs.Offered("2.0.0") {
-		t.Errorf("OfferedVersions = %v, want 2.0.0 released with no re-offer", hs.OfferedVersions)
-	}
-	if !hs.Offered("1.5.0") {
-		t.Errorf("OfferedVersions = %v, want unrelated 1.5.0 preserved", hs.OfferedVersions)
+	if !hs.Offered("2.0.0") || !hs.Offered("1.5.0") {
+		t.Errorf("OfferedVersions = %v, want offered versions untouched", hs.OfferedVersions)
 	}
 	if _, err := state.ReadPendingImage(k); !errors.Is(err, state.ErrPendingImageNotFound) {
 		t.Errorf("ReadPendingImage = %v, want cleared", err)
 	}
 }
 
-func TestReconcileStaleBackgroundUpgradeMarkerBranches(t *testing.T) {
+func TestReconcileStaleBackgroundImageMarkerBranches(t *testing.T) {
 	key := state.Key{Slug: "proj", Agent: "opencode2"}
 
 	t.Run("missing marker is silent", func(t *testing.T) {
@@ -1674,7 +1654,7 @@ func TestReconcileStaleBackgroundUpgradeMarkerBranches(t *testing.T) {
 		}
 	})
 
-	t.Run("stale building marker clears without touching offered versions", func(t *testing.T) {
+	t.Run("building marker clears without touching offered versions", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		seedAgentState(t, key, "1.0.0", state.AgentSourceTool)
 		if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
@@ -1684,7 +1664,7 @@ func TestReconcileStaleBackgroundUpgradeMarkerBranches(t *testing.T) {
 			t.Fatal(err)
 		}
 		pending := state.PendingImage{
-			Status: state.PendingImageStatusBuilding, Trigger: backgroundTriggerStale,
+			Status:       state.PendingImageStatusBuilding,
 			AgentVersion: "2.0.0", CreatedAt: time.Now(),
 		}
 		if err := state.WritePendingImage(key, pending); err != nil {
@@ -1693,14 +1673,14 @@ func TestReconcileStaleBackgroundUpgradeMarkerBranches(t *testing.T) {
 		reconcileStaleBackgroundImageMarker(key, false, &termiotest.Mock{})
 		hs, err := state.ReadState(key)
 		if err != nil || !hs.Offered("2.0.0") {
-			t.Errorf("OfferedVersions = %v (err %v), want unrelated offered version kept", hs, err)
+			t.Errorf("OfferedVersions = %v (err %v), want offered version untouched", hs, err)
 		}
 		if _, err := state.ReadPendingImage(key); !errors.Is(err, state.ErrPendingImageNotFound) {
-			t.Errorf("ReadPendingImage = %v, want stale building marker cleared", err)
+			t.Errorf("ReadPendingImage = %v, want building marker cleared", err)
 		}
 	})
 
-	t.Run("clear failure warns after releasing claim", func(t *testing.T) {
+	t.Run("clear failure warns and preserves offered versions", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		seedAgentState(t, key, "1.0.0", state.AgentSourceTool)
 		if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
@@ -1710,7 +1690,7 @@ func TestReconcileStaleBackgroundUpgradeMarkerBranches(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := state.WritePendingImage(key, state.PendingImage{
-			Status: state.PendingImageStatusBuilding, Trigger: backgroundTriggerUpgrade,
+			Status:       state.PendingImageStatusBuilding,
 			AgentVersion: "2.0.0", CreatedAt: time.Now(),
 		}); err != nil {
 			t.Fatal(err)
@@ -1727,8 +1707,8 @@ func TestReconcileStaleBackgroundUpgradeMarkerBranches(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if hs.Offered("2.0.0") {
-			t.Errorf("OfferedVersions = %v, want claim released despite clear failure", hs.OfferedVersions)
+		if !hs.Offered("2.0.0") {
+			t.Errorf("OfferedVersions = %v, want offered version untouched", hs.OfferedVersions)
 		}
 	})
 }
@@ -1778,63 +1758,52 @@ func TestRecoverAgentVersionReturnsFoundFlag(t *testing.T) {
 }
 
 func TestReconcileStaleBackgroundImageMarkerPreservesLiveJob(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		trigger       string
-		wantClaimKept bool
-	}{
-		{name: "upgrade trigger", trigger: backgroundTriggerUpgrade, wantClaimKept: false},
-		{name: "stale trigger", trigger: backgroundTriggerStale, wantClaimKept: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			configpathstest.WithMockConfigPaths(t)
-			key := state.Key{Slug: "proj", Agent: "opencode2"}
-			seedAgentState(t, key, "1.0.0", state.AgentSourceTool)
-			if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
-				hs.OfferedVersions = []string{"2.0.0"}
-				return true, nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(key)
-			if err != nil || !acquired {
-				t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
-			}
-			pending := state.PendingImage{
-				Status: state.PendingImageStatusBuilding, Trigger: tc.trigger,
-				AgentVersion: "2.0.0", CreatedAt: time.Now(),
-			}
-			if err := state.WritePendingImage(key, pending); err != nil {
-				t.Fatal(err)
-			}
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedAgentState(t, key, "1.0.0", state.AgentSourceTool)
+	if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
+		hs.OfferedVersions = []string{"2.0.0"}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(key)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	pending := state.PendingImage{
+		Status:       state.PendingImageStatusBuilding,
+		AgentVersion: "2.0.0", CreatedAt: time.Now(),
+	}
+	if err := state.WritePendingImage(key, pending); err != nil {
+		t.Fatal(err)
+	}
 
-			reconcileStaleBackgroundImageMarker(key, false, &termiotest.Mock{})
-			hs, err := state.ReadState(key)
-			if err != nil || !hs.Offered("2.0.0") {
-				t.Errorf("OfferedVersions = %v (err %v), want live job claim preserved", hs.OfferedVersions, err)
-			}
-			got, err := state.ReadPendingImage(key)
-			if err != nil || got.Status != pending.Status {
-				t.Errorf("ReadPendingImage = (%+v, %v), want live job marker preserved", got, err)
-			}
+	reconcileStaleBackgroundImageMarker(key, false, &termiotest.Mock{})
+	hs, err := state.ReadState(key)
+	if err != nil || !hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v (err %v), want offered version untouched", hs.OfferedVersions, err)
+	}
+	got, err := state.ReadPendingImage(key)
+	if err != nil || got.Status != pending.Status {
+		t.Errorf("ReadPendingImage = (%+v, %v), want live job marker preserved", got, err)
+	}
 
-			releaseJob()
-			reconcileStaleBackgroundImageMarker(key, false, &termiotest.Mock{})
-			hs, err = state.ReadState(key)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if gotClaim := hs.Offered("2.0.0"); gotClaim != tc.wantClaimKept {
-				t.Errorf("OfferedVersions = %v, want claim kept %v", hs.OfferedVersions, tc.wantClaimKept)
-			}
-			if _, err := state.ReadPendingImage(key); !errors.Is(err, state.ErrPendingImageNotFound) {
-				t.Errorf("ReadPendingImage = %v, want dead job marker cleared", err)
-			}
-		})
+	releaseJob()
+	reconcileStaleBackgroundImageMarker(key, false, &termiotest.Mock{})
+	hs, err = state.ReadState(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v, want offered version untouched", hs.OfferedVersions)
+	}
+	if _, err := state.ReadPendingImage(key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("ReadPendingImage = %v, want dead job marker cleared", err)
 	}
 }
 
-func TestReconcileStaleBackgroundUpgradeMarkerFailurePaths(t *testing.T) {
+func TestReconcileStaleBackgroundImageMarkerFailurePaths(t *testing.T) {
 	t.Run("job lock check error warns", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		key := state.Key{Slug: "lock-error", Agent: "opencode2"}
@@ -1875,7 +1844,7 @@ func TestReconcileStaleBackgroundUpgradeMarkerFailurePaths(t *testing.T) {
 		}
 	})
 
-	t.Run("non-upgrade marker is ignored", func(t *testing.T) {
+	t.Run("built marker is ignored", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		key := state.Key{Slug: "built-marker", Agent: "opencode2"}
 		if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
@@ -1885,7 +1854,7 @@ func TestReconcileStaleBackgroundUpgradeMarkerFailurePaths(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := state.WritePendingImage(key, state.PendingImage{
-			Status: state.PendingImageStatusBuilt, Trigger: backgroundTriggerUpgrade,
+			Status:       state.PendingImageStatusBuilt,
 			AgentVersion: "2.0.0", CreatedAt: time.Now(),
 		}); err != nil {
 			t.Fatal(err)
@@ -1900,30 +1869,17 @@ func TestReconcileStaleBackgroundUpgradeMarkerFailurePaths(t *testing.T) {
 		}
 	})
 
-	t.Run("building marker with unknown trigger is preserved", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		key := state.Key{Slug: "unknown-trigger", Agent: "opencode2"}
-		if err := state.WritePendingImage(key, state.PendingImage{
-			Status: state.PendingImageStatusBuilding, Trigger: "other",
-			AgentVersion: "2.0.0", CreatedAt: time.Now(),
-		}); err != nil {
-			t.Fatal(err)
-		}
-		ui := termiotest.NewTestMock(t)
-		reconcileStaleBackgroundImageMarker(key, false, &ui)
-		if len(ui.WarnCalls) != 0 {
-			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
-		}
-		if _, err := state.ReadPendingImage(key); err != nil {
-			t.Errorf("ReadPendingImage = %v, want unknown-trigger marker preserved", err)
-		}
-	})
-
 	t.Run("clear failure warns", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		key := state.Key{Slug: "clear-fail", Agent: "opencode2"}
+		if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
+			hs.OfferedVersions = []string{"2.0.0"}
+			return true, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		if err := state.WritePendingImage(key, state.PendingImage{
-			Status: state.PendingImageStatusBuilding, Trigger: backgroundTriggerUpgrade,
+			Status:       state.PendingImageStatusBuilding,
 			AgentVersion: "2.0.0", CreatedAt: time.Now(),
 		}); err != nil {
 			t.Fatal(err)
@@ -1935,6 +1891,13 @@ func TestReconcileStaleBackgroundUpgradeMarkerFailurePaths(t *testing.T) {
 		reconcileStaleBackgroundImageMarker(key, false, &ui)
 		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not clear stale pending image marker") {
 			t.Errorf("WarnCalls = %v, want clear warning", ui.WarnCalls)
+		}
+		hs, err := state.ReadState(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hs.Offered("2.0.0") {
+			t.Errorf("OfferedVersions = %v, want offered version untouched", hs.OfferedVersions)
 		}
 	})
 }

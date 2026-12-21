@@ -13,11 +13,10 @@ import (
 )
 
 // BackgroundJob identifies the deferred runner-image target to materialize.
-// Trigger names what requested the rebuild ("stale" or "upgrade").
+// AgentVersion is the target agent version recorded on the pending marker.
 type BackgroundJob struct {
 	Key          state.Key
 	Plan         ImagePlan
-	Trigger      string
 	AgentVersion string
 }
 
@@ -57,13 +56,9 @@ func MaterializeBackground(
 			job.Key.Slug, job.Key.Agent, state.ErrPendingImageJobRunning)
 	}
 	defer releaseJob()
-	if err := retireAbandonedUpgradeMarker(job.Key); err != nil {
-		return BackgroundOutcome{}, fmt.Errorf("retire abandoned pending image marker: %w", err)
-	}
 	marker := state.PendingImage{
 		Status:          state.PendingImageStatusBuilding,
 		SourceSignature: job.Plan.DockerfileID,
-		Trigger:         job.Trigger,
 		AgentVersion:    job.AgentVersion,
 		CreatedAt:       time.Now(),
 	}
@@ -174,25 +169,6 @@ func backgroundLoadRef(info ImageInfo) string {
 		return info.Ref
 	}
 	return info.DockerTag
-}
-
-// retireAbandonedUpgradeMarker clears a building upgrade marker left by a dead
-// job, releasing its offered-upgrade claim under this job's lock, before the
-// successor job records its own reservation. The successor holds the key's
-// background-job lock, so no live job owns the marker being replaced.
-func retireAbandonedUpgradeMarker(key state.Key) error {
-	pending, err := state.ReadPendingImage(key)
-	if errors.Is(err, state.ErrPendingImageNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if pending.Status != state.PendingImageStatusBuilding ||
-		pending.Trigger != state.PendingImageTriggerUpgrade {
-		return nil
-	}
-	return state.ClearPendingImageReleasingOffered(key)
 }
 
 // clearPendingImageAfterBuildFailure clears the pending marker once a build

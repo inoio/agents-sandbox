@@ -176,7 +176,6 @@ func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
 	job := BackgroundJob{
 		Key:          key,
 		Plan:         plan,
-		Trigger:      "stale",
 		AgentVersion: testAgentVersion,
 	}
 	outcome, err := MaterializeBackground(
@@ -218,14 +217,12 @@ func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
 	assertPendingMarker(t, buildingMarker, state.PendingImage{
 		Status:          state.PendingImageStatusBuilding,
 		SourceSignature: plan.DockerfileID,
-		Trigger:         "stale",
 		AgentVersion:    testAgentVersion,
 		CreatedAt:       buildingMarker.CreatedAt,
 	})
 	assertPendingMarker(t, builtMarker, state.PendingImage{
 		Status:          state.PendingImageStatusBuilt,
 		SourceSignature: plan.DockerfileID,
-		Trigger:         "stale",
 		AgentVersion:    testAgentVersion,
 		Digest:          backgroundTestDigest,
 		Ref:             wantRef,
@@ -234,7 +231,6 @@ func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
 	assertPendingMarker(t, readPendingImage(t, key), state.PendingImage{
 		Status:          state.PendingImageStatusLoaded,
 		SourceSignature: plan.DockerfileID,
-		Trigger:         "stale",
 		AgentVersion:    testAgentVersion,
 		Digest:          backgroundTestDigest,
 		Ref:             wantRef,
@@ -296,7 +292,7 @@ func TestMaterializeBackgroundRejectsConcurrentJobForSameKey(t *testing.T) {
 			return nil
 		},
 	}
-	job := BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion}
+	job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 	type outcome struct {
 		result BackgroundOutcome
 		err    error
@@ -362,7 +358,6 @@ func TestMaterializeBackgroundRejectsConcurrentJobForSameKey(t *testing.T) {
 func pendingImagesEqualForTest(a, b state.PendingImage) bool {
 	return a.Status == b.Status &&
 		a.SourceSignature == b.SourceSignature &&
-		a.Trigger == b.Trigger &&
 		a.AgentVersion == b.AgentVersion &&
 		a.Digest == b.Digest &&
 		a.Ref == b.Ref &&
@@ -402,7 +397,7 @@ func TestMaterializeBackgroundBuildFailureClearsMarker(t *testing.T) {
 			return nil
 		},
 	}
-	job := BackgroundJob{Key: key, Plan: plan, Trigger: "upgrade", AgentVersion: testAgentVersion}
+	job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
 	outcome, err := MaterializeBackground(
 		context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
@@ -449,7 +444,7 @@ func TestMaterializeBackgroundBuildCancelClearsMarker(t *testing.T) {
 			return nil
 		},
 	}
-	job := BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion}
+	job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
 	outcome, err := MaterializeBackground(ctx, docker.Get(), msbClient, job, &termiotest.Mock{})
 	if err == nil || !errors.Is(err, context.Canceled) {
@@ -485,7 +480,7 @@ func TestMaterializeBackgroundLoadFailureKeepsBuiltMarker(t *testing.T) {
 			return loadErr
 		},
 	}
-	job := BackgroundJob{Key: key, Plan: plan, Trigger: "upgrade", AgentVersion: testAgentVersion}
+	job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
 	outcome, err := MaterializeBackground(
 		context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
@@ -509,9 +504,6 @@ func TestMaterializeBackgroundLoadFailureKeepsBuiltMarker(t *testing.T) {
 	}
 	if marker.SourceSignature != plan.DockerfileID {
 		t.Errorf("marker SourceSignature = %q, want %q", marker.SourceSignature, plan.DockerfileID)
-	}
-	if marker.Trigger != "upgrade" {
-		t.Errorf("marker Trigger = %q, want upgrade", marker.Trigger)
 	}
 	if marker.AgentVersion != testAgentVersion {
 		t.Errorf("marker AgentVersion = %q, want %q", marker.AgentVersion, testAgentVersion)
@@ -552,7 +544,7 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 				return nil
 			},
 		}
-		job := BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion}
+		job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 		reporter := &termiotest.Mock{}
 
 		outcome, err := MaterializeBackground(ctx, docker.Get(), msbClient, job, reporter)
@@ -620,7 +612,7 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 				return loadErr
 			},
 		}
-		job := BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion}
+		job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
 		_, err := MaterializeBackground(
 			context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
@@ -670,7 +662,7 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 				return loadErr
 			},
 		}
-		job := BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion}
+		job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
 		_, err := MaterializeBackground(
 			context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
@@ -712,7 +704,7 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 			},
 		}
 		reporter := &termiotest.Mock{}
-		job := BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion}
+		job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
 		outcome, err := MaterializeBackground(context.Background(), docker.Get(), msbClient, job, reporter)
 		if err == nil || !errors.Is(err, loadErr) {
@@ -738,7 +730,7 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 	})
 }
 
-func TestMaterializeBackgroundRetiresAbandonedUpgradeMarkerClaim(t *testing.T) {
+func TestMaterializeBackgroundOverwritesDeadBuildingMarkerWithoutTouchingOffered(t *testing.T) {
 	a, slug, key := backgroundTestTarget(t)
 	if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
 		hs.OfferedVersions = []string{"2.0.0"}
@@ -746,14 +738,17 @@ func TestMaterializeBackgroundRetiresAbandonedUpgradeMarkerClaim(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed HomeState: %v", err)
 	}
-	if err := state.WritePendingImage(key, state.PendingImage{
-		Status:          state.PendingImageStatusBuilding,
-		Trigger:         state.PendingImageTriggerUpgrade,
-		AgentVersion:    "2.0.0",
-		SourceSignature: "upgrade-source",
-		CreatedAt:       time.Now(),
-	}); err != nil {
-		t.Fatalf("WritePendingImage: %v", err)
+	// A marker written before trigger was dropped still carries the legacy
+	// trigger field; the successor job overwrites it without touching offered state.
+	markerPath := state.PendingImagePath(key)
+	if err := os.MkdirAll(filepath.Dir(markerPath), 0o700); err != nil {
+		t.Fatalf("mkdir marker dir: %v", err)
+	}
+	if err := os.WriteFile(markerPath, []byte(
+		"schema: 1\nstatus: building\nsource_signature: upgrade-source\ntrigger: upgrade\n"+
+			"agent_version: \"2.0.0\"\ncreated_at: "+time.Now().UTC().Format(time.RFC3339Nano)+"\n",
+	), 0o600); err != nil {
+		t.Fatalf("write dead marker: %v", err)
 	}
 
 	built := false
@@ -762,13 +757,14 @@ func TestMaterializeBackgroundRetiresAbandonedUpgradeMarkerClaim(t *testing.T) {
 		t, runnerTag(slug, a.Name()), backgroundTestDigest, &built, &buildCalls,
 	))
 	plan := backgroundPlan(t, a)
+	wantRef := naming.ContentImageRef(slug, a.Name(), imageContentID(backgroundTestDigest))
 	msbClient := &msbtest.MockMsbClient{
 		ImageGetFn: func(_ context.Context, ref string) error { return imageNotFound(ref) },
 		ImageLoadFn: func(context.Context, string, io.Reader) error {
 			return nil
 		},
 	}
-	job := BackgroundJob{Key: key, Plan: plan, Trigger: state.PendingImageTriggerStale, AgentVersion: testAgentVersion}
+	job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 	outcome, err := MaterializeBackground(
 		context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
 	)
@@ -782,60 +778,17 @@ func TestMaterializeBackgroundRetiresAbandonedUpgradeMarkerClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
-	if hs.Offered("2.0.0") {
-		t.Errorf("OfferedVersions = %v, want the abandoned upgrade claim released by the successor job",
-			hs.OfferedVersions)
+	if !hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v, want offered version untouched", hs.OfferedVersions)
 	}
 	marker := readPendingImage(t, key)
-	if marker.Trigger != state.PendingImageTriggerStale || marker.Status != state.PendingImageStatusLoaded {
-		t.Errorf("marker = %+v, want the successor stale loaded marker", marker)
+	if marker.Status != state.PendingImageStatusLoaded || marker.SourceSignature != plan.DockerfileID ||
+		marker.AgentVersion != testAgentVersion || marker.Digest != backgroundTestDigest || marker.Ref != wantRef {
+		t.Errorf("marker = %+v, want the successor loaded marker for %s", marker, wantRef)
 	}
 }
 
-func TestRetireAbandonedUpgradeMarkerLeavesOtherMarkers(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	cases := []struct {
-		name    string
-		pending state.PendingImage
-	}{
-		{
-			name: "completed upgrade marker",
-			pending: state.PendingImage{
-				Status:       state.PendingImageStatusBuilt,
-				Trigger:      state.PendingImageTriggerUpgrade,
-				AgentVersion: "2.0.0",
-			},
-		},
-		{
-			name: "building stale marker",
-			pending: state.PendingImage{
-				Status:  state.PendingImageStatusBuilding,
-				Trigger: state.PendingImageTriggerStale,
-			},
-		},
-		{
-			name: "loaded stale marker",
-			pending: state.PendingImage{
-				Status:  state.PendingImageStatusLoaded,
-				Trigger: state.PendingImageTriggerStale,
-			},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			key := state.Key{Slug: backgroundTestSlug, Agent: "opencode"}
-			if err := state.WritePendingImage(key, tc.pending); err != nil {
-				t.Fatalf("WritePendingImage: %v", err)
-			}
-			if err := retireAbandonedUpgradeMarker(key); err != nil {
-				t.Fatalf("retireAbandonedUpgradeMarker: %v", err)
-			}
-			assertPendingMarker(t, readPendingImage(t, key), tc.pending)
-		})
-	}
-}
-
-func TestMaterializeBackgroundRetireMarkerFailureStopsBeforeWrite(t *testing.T) {
+func TestMaterializeBackgroundUnreadableMarkerStopsBeforeWrite(t *testing.T) {
 	_, _, key := backgroundTestTarget(t)
 	if err := os.MkdirAll(state.PendingImagePath(key), 0o700); err != nil {
 		t.Fatalf("mkdir pending marker path: %v", err)
@@ -845,8 +798,8 @@ func TestMaterializeBackgroundRetireMarkerFailureStopsBeforeWrite(t *testing.T) 
 		context.Background(), nil, &msbtest.MockMsbClient{},
 		BackgroundJob{Key: key}, &termiotest.Mock{},
 	)
-	if err == nil || !strings.Contains(err.Error(), "retire abandoned pending image marker") {
-		t.Fatalf("MaterializeBackground error = %v, want abandoned-marker retire failure", err)
+	if err == nil || !strings.Contains(err.Error(), "write pending image marker") {
+		t.Fatalf("MaterializeBackground error = %v, want marker write failure", err)
 	}
 	if !errors.Is(err, syscall.EISDIR) {
 		t.Errorf("MaterializeBackground error = %v, want wrapped EISDIR", err)
@@ -928,7 +881,7 @@ func TestMaterializeBackgroundPreLoadCheckNeverRemovesExistingRef(t *testing.T) 
 				return loadErr
 			},
 		}
-		job := BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion}
+		job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
 		_, err := MaterializeBackground(
 			context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
@@ -974,7 +927,7 @@ func TestMaterializeBackgroundRetriesPastTransientJobLockContention(t *testing.T
 	}
 	outcome, err := MaterializeBackground(
 		context.Background(), docker.Get(), msbClient,
-		BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion},
+		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 		&termiotest.Mock{},
 	)
 	<-holderReleased
@@ -1051,7 +1004,7 @@ func TestMaterializeBackgroundAlreadyCurrentSkipsBuild(t *testing.T) {
 			return nil
 		},
 	}
-	job := BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion}
+	job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
 	outcome, err := MaterializeBackground(
 		context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
@@ -1111,7 +1064,7 @@ func TestMaterializeBackgroundMarkerWriteFailureStopsBeforeBuild(t *testing.T) {
 	}
 	outcome, err := MaterializeBackground(
 		context.Background(), docker.Get(), msbClient,
-		BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion},
+		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 		&termiotest.Mock{},
 	)
 	if !errors.Is(err, writeErr) || !strings.Contains(err.Error(), "write pending image marker") {
@@ -1159,7 +1112,7 @@ func TestMaterializeBackgroundMarkerAdvanceFailures(t *testing.T) {
 		}
 		outcome, err := MaterializeBackground(
 			context.Background(), docker.Get(), msbClient,
-			BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion},
+			BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 			&termiotest.Mock{},
 		)
 		if restore != nil {
@@ -1204,7 +1157,7 @@ func TestMaterializeBackgroundMarkerAdvanceFailures(t *testing.T) {
 		}
 		outcome, err := MaterializeBackground(
 			context.Background(), docker.Get(), msbClient,
-			BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion},
+			BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 			&termiotest.Mock{},
 		)
 		if restore != nil {
@@ -1248,7 +1201,7 @@ func TestMaterializeBackgroundBuildFailureJoinsMarkerClearError(t *testing.T) {
 
 	outcome, err := MaterializeBackground(
 		context.Background(), docker.Get(), &msbtest.MockMsbClient{},
-		BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion},
+		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 		&termiotest.Mock{},
 	)
 	if !errors.Is(err, buildErr) || !errors.Is(err, clearErr) {
@@ -1285,7 +1238,7 @@ func TestMaterializeBackgroundLoadFailureIgnoresMissingCleanupRemoval(t *testing
 	reporter := &termiotest.Mock{}
 	outcome, err := MaterializeBackground(
 		context.Background(), docker.Get(), msbClient,
-		BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion},
+		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 		reporter,
 	)
 	if !errors.Is(err, loadErr) {
@@ -1423,7 +1376,7 @@ func TestMaterializeBackgroundDoesNotOverwriteNewerPublishedTag(t *testing.T) {
 
 	outcome, err := MaterializeBackground(
 		context.Background(), docker.Get(), &msbtest.MockMsbClient{},
-		BackgroundJob{Key: key, Plan: plan, Trigger: "stale", AgentVersion: testAgentVersion},
+		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 		&termiotest.Mock{},
 	)
 	if !errors.Is(err, ErrBackgroundImageSuperseded) {
@@ -1474,7 +1427,7 @@ func TestMaterializeBackgroundPostBuildInspectionFailurePreservesBuiltMarker(t *
 
 	outcome, err := MaterializeBackground(
 		context.Background(), docker.Get(), msbClient,
-		BackgroundJob{Key: key, Plan: plan, Trigger: "upgrade", AgentVersion: testAgentVersion},
+		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 		&termiotest.Mock{},
 	)
 	if !errors.Is(err, inspectErr) {
@@ -1490,7 +1443,7 @@ func TestMaterializeBackgroundPostBuildInspectionFailurePreservesBuiltMarker(t *
 	if marker.Status != state.PendingImageStatusBuilt {
 		t.Errorf("marker status = %q, want %q", marker.Status, state.PendingImageStatusBuilt)
 	}
-	if marker.Trigger != "upgrade" || marker.AgentVersion != testAgentVersion ||
+	if marker.AgentVersion != testAgentVersion ||
 		marker.SourceSignature != plan.DockerfileID {
 		t.Errorf("marker = %+v, want completed build reservation fields preserved", marker)
 	}
@@ -1551,7 +1504,7 @@ func TestMaterializeBackgroundCancelledPostBuildInspectionKeepsCompletedBuild(t 
 	}
 	outcome, err := MaterializeBackground(
 		ctx, docker.Get(), msbClient,
-		BackgroundJob{Key: key, Plan: plan, Trigger: "upgrade", AgentVersion: testAgentVersion},
+		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 		&termiotest.Mock{},
 	)
 	if !errors.Is(err, context.Canceled) {
@@ -1603,7 +1556,7 @@ func TestMaterializeBackgroundPostBuildInspectionFailureJoinsMarkerError(t *test
 	plan := backgroundPlan(t, a)
 	outcome, err := MaterializeBackground(
 		context.Background(), docker.Get(), &msbtest.MockMsbClient{},
-		BackgroundJob{Key: key, Plan: plan, Trigger: "upgrade", AgentVersion: testAgentVersion},
+		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 		&termiotest.Mock{},
 	)
 	if !errors.Is(err, inspectErr) || !errors.Is(err, state.ErrPendingImageNotFound) ||

@@ -48,12 +48,6 @@ const (
 	imageRebuildKept       = "keep"
 )
 
-// Background image rebuild triggers recorded in the pending-image marker.
-const (
-	backgroundTriggerStale   = state.PendingImageTriggerStale
-	backgroundTriggerUpgrade = state.PendingImageTriggerUpgrade
-)
-
 // imageDecision is what the plan-image and ensure-image stages hand to the
 // later stages: the planned target, the image this run uses, the resolved
 // disposition, and an explicit don't-offer upgrade mark to persist once the
@@ -528,10 +522,8 @@ func clearPendingImageWhenJobIdle(
 
 // reconcileSupersededPendingImage clears a pending-image marker whose source
 // signature differs from this run's desired source, because it can no longer
-// describe the image the next start will adopt. A marker left building by a
-// background upgrade is preserved for the upgrade-claim reconciliation. The
-// clear is coordinated with the per-key background-job lock so a live job's
-// marker is never retired.
+// describe the image the next start will adopt. The clear is coordinated with
+// the per-key background-job lock so a live job's marker is never retired.
 func reconcileSupersededPendingImage(
 	k state.Key, desiredSource string, skipVM bool, ui termio.Logger,
 ) {
@@ -547,16 +539,10 @@ func reconcileSupersededPendingImage(
 }
 
 // pendingImageSuperseded reports whether pending is a superseded marker that
-// should be cleared. A matching-source or preserved building-upgrade marker
+// should be cleared. A marker with no source signature or a matching source
 // reports false.
 func pendingImageSuperseded(pending state.PendingImage, desiredSource string) bool {
-	if pending.SourceSignature == "" || pending.SourceSignature == desiredSource {
-		return false
-	}
-	if pending.Status == state.PendingImageStatusBuilding && pending.Trigger == backgroundTriggerUpgrade {
-		return false
-	}
-	return true
+	return pending.SourceSignature != "" && pending.SourceSignature != desiredSource
 }
 
 // clearAdoptedPendingImage clears the pending-image marker once a VM is

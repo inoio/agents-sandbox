@@ -38,7 +38,6 @@ func TestPendingImageRoundTripsBuildingBuiltLoaded(t *testing.T) {
 		pending := PendingImage{
 			Status:          status,
 			SourceSignature: fmt.Sprintf("sha256:source-%d", i),
-			Trigger:         "agent-version",
 			AgentVersion:    fmt.Sprintf("1.2.%d", i),
 			Digest:          fmt.Sprintf("sha256:digest-%d", i),
 			Ref:             fmt.Sprintf("proj-aBc1234D:opencode.%d", i),
@@ -53,7 +52,6 @@ func TestPendingImageRoundTripsBuildingBuiltLoaded(t *testing.T) {
 		}
 		if got.Status != pending.Status ||
 			got.SourceSignature != pending.SourceSignature ||
-			got.Trigger != pending.Trigger ||
 			got.AgentVersion != pending.AgentVersion ||
 			got.Digest != pending.Digest ||
 			got.Ref != pending.Ref ||
@@ -85,7 +83,6 @@ func TestPendingImagesListsAllKeysAndFailsClosed(t *testing.T) {
 		pendingA := PendingImage{
 			Status:          PendingImageStatusBuilding,
 			SourceSignature: "sha256:a",
-			Trigger:         "agent-version",
 			CreatedAt:       time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC),
 		}
 		pendingB := PendingImage{
@@ -124,7 +121,6 @@ func TestPendingImagesListsAllKeysAndFailsClosed(t *testing.T) {
 		}
 		if gotA.Status != pendingA.Status ||
 			gotA.SourceSignature != pendingA.SourceSignature ||
-			gotA.Trigger != pendingA.Trigger ||
 			!gotA.CreatedAt.Equal(pendingA.CreatedAt) {
 			t.Errorf("marker for %+v = %+v, want %+v", keyA, gotA, pendingA)
 		}
@@ -188,7 +184,6 @@ func TestUpdatePendingImagePreservesFieldsAndRejectsMissing(t *testing.T) {
 	original := PendingImage{
 		Status:          PendingImageStatusBuilding,
 		SourceSignature: "sha256:source",
-		Trigger:         "agent-version",
 		AgentVersion:    "1.2.3",
 		CreatedAt:       createdAt,
 	}
@@ -213,7 +208,6 @@ func TestUpdatePendingImagePreservesFieldsAndRejectsMissing(t *testing.T) {
 		t.Errorf("updated fields = %+v, want status/digest/ref changed", updated)
 	}
 	if updated.SourceSignature != original.SourceSignature ||
-		updated.Trigger != original.Trigger ||
 		updated.AgentVersion != original.AgentVersion ||
 		!updated.CreatedAt.Equal(original.CreatedAt) {
 		t.Errorf("UpdatePendingImage dropped fields: got %+v, want preserved %+v", updated, original)
@@ -261,76 +255,59 @@ func TestUpdatePendingImagePreservesFieldsAndRejectsMissing(t *testing.T) {
 	}
 }
 
-func TestClearPendingImageReleasingOffered(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
+func TestClearPendingImageAndClearExpiredLeaveOfferedVersionsUntouched(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		clear func(t *testing.T, k Key)
+	}{
+		{
+			name: "ClearPendingImage",
+			clear: func(t *testing.T, k Key) {
+				t.Helper()
+				if err := ClearPendingImage(k); err != nil {
+					t.Fatalf("ClearPendingImage: %v", err)
+				}
+			},
+		},
+		{
+			name: "ClearExpiredPendingImage",
+			clear: func(t *testing.T, k Key) {
+				t.Helper()
+				if err := ClearExpiredPendingImage(k, time.Now(), time.Hour); err != nil {
+					t.Fatalf("ClearExpiredPendingImage: %v", err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
 
-	k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
-	if err := WithHomeState(k, func(hs *HomeState, _ bool) (bool, error) {
-		hs.OfferedVersions = []string{"1.5.0", "2.0.0"}
-		return true, nil
-	}); err != nil {
-		t.Fatalf("seed HomeState: %v", err)
-	}
-	pending := PendingImage{
-		Status:       PendingImageStatusBuilding,
-		Trigger:      PendingImageTriggerUpgrade,
-		AgentVersion: "2.0.0",
-		CreatedAt:    time.Date(2026, 12, 19, 10, 11, 12, 0, time.UTC),
-	}
-	if err := WritePendingImage(k, pending); err != nil {
-		t.Fatalf("WritePendingImage: %v", err)
-	}
+			k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+			if err := WithHomeState(k, func(hs *HomeState, _ bool) (bool, error) {
+				hs.OfferedVersions = []string{"1.5.0", "2.0.0"}
+				return true, nil
+			}); err != nil {
+				t.Fatalf("seed HomeState: %v", err)
+			}
+			// A marker written before trigger was dropped still carries the
+			// legacy trigger field and must clear without touching offered state.
+			seedFile(t, PendingImagePath(k), []byte(
+				"schema: 1\nstatus: building\ntrigger: upgrade\nagent_version: \"2.0.0\"\ncreated_at: "+
+					time.Now().UTC().Add(-2*time.Hour).Format(time.RFC3339Nano)+"\n"))
 
-	if err := ClearPendingImageReleasingOffered(k); err != nil {
-		t.Fatalf("ClearPendingImageReleasingOffered: %v", err)
-	}
-	if _, err := ReadPendingImage(k); !errors.Is(err, ErrPendingImageNotFound) {
-		t.Errorf("ReadPendingImage after clear error = %v, want ErrPendingImageNotFound", err)
-	}
-	hs, err := ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	if hs.Offered("2.0.0") {
-		t.Errorf("OfferedVersions = %v, want the building upgrade claim released", hs.OfferedVersions)
-	}
-	if !hs.Offered("1.5.0") {
-		t.Errorf("OfferedVersions = %v, want the unrelated 1.5.0 claim preserved", hs.OfferedVersions)
-	}
+			tc.clear(t, k)
 
-	if err := ClearPendingImageReleasingOffered(k); err != nil {
-		t.Errorf("ClearPendingImageReleasingOffered(missing) error = %v, want no-op", err)
-	}
-}
-
-func TestClearPendingImageReleasingOfferedKeepsClaimForCompletedBuild(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-
-	k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
-	if err := WithHomeState(k, func(hs *HomeState, _ bool) (bool, error) {
-		hs.OfferedVersions = []string{"2.0.0"}
-		return true, nil
-	}); err != nil {
-		t.Fatalf("seed HomeState: %v", err)
-	}
-	if err := WritePendingImage(k, PendingImage{
-		Status:       PendingImageStatusBuilt,
-		Trigger:      PendingImageTriggerUpgrade,
-		AgentVersion: "2.0.0",
-		CreatedAt:    time.Date(2026, 12, 19, 10, 11, 12, 0, time.UTC),
-	}); err != nil {
-		t.Fatalf("WritePendingImage: %v", err)
-	}
-
-	if err := ClearPendingImageReleasingOffered(k); err != nil {
-		t.Fatalf("ClearPendingImageReleasingOffered: %v", err)
-	}
-	hs, err := ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	if !hs.Offered("2.0.0") {
-		t.Errorf("OfferedVersions = %v, want completed build claim preserved", hs.OfferedVersions)
+			if _, err := ReadPendingImage(k); !errors.Is(err, ErrPendingImageNotFound) {
+				t.Errorf("ReadPendingImage after clear error = %v, want ErrPendingImageNotFound", err)
+			}
+			hs, err := ReadState(k)
+			if err != nil {
+				t.Fatalf("ReadState: %v", err)
+			}
+			if !hs.Offered("2.0.0") || !hs.Offered("1.5.0") {
+				t.Errorf("OfferedVersions = %v, want offered versions untouched", hs.OfferedVersions)
+			}
+		})
 	}
 }
 
@@ -372,56 +349,6 @@ func TestPendingImageWriteValidatesExistingMarker(t *testing.T) {
 	})
 }
 
-func TestClearPendingImageReleasingOfferedSkipsNonUpgradeAndEmptyVersion(t *testing.T) {
-	t.Run("building stale marker keeps offered claim", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
-		if err := WithHomeState(k, func(hs *HomeState, _ bool) (bool, error) {
-			hs.OfferedVersions = []string{"2.0.0"}
-			return true, nil
-		}); err != nil {
-			t.Fatalf("seed HomeState: %v", err)
-		}
-		if err := WritePendingImage(k, PendingImage{
-			Status: PendingImageStatusBuilding, Trigger: PendingImageTriggerStale,
-			AgentVersion: "2.0.0", CreatedAt: time.Now(),
-		}); err != nil {
-			t.Fatalf("WritePendingImage: %v", err)
-		}
-		if err := ClearPendingImageReleasingOffered(k); err != nil {
-			t.Fatalf("ClearPendingImageReleasingOffered: %v", err)
-		}
-		hs, err := ReadState(k)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !hs.Offered("2.0.0") {
-			t.Errorf("OfferedVersions = %v, want stale marker to leave the claim untouched", hs.OfferedVersions)
-		}
-		if _, err := ReadPendingImage(k); !errors.Is(err, ErrPendingImageNotFound) {
-			t.Errorf("ReadPendingImage = %v, want marker cleared", err)
-		}
-	})
-
-	t.Run("building upgrade marker without version clears without reading state", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
-		seedFile(t, stateFile(k), []byte("schema: 1\nhome_volume: [\n"))
-		if err := WritePendingImage(k, PendingImage{
-			Status: PendingImageStatusBuilding, Trigger: PendingImageTriggerUpgrade,
-			CreatedAt: time.Now(),
-		}); err != nil {
-			t.Fatalf("WritePendingImage: %v", err)
-		}
-		if err := ClearPendingImageReleasingOffered(k); err != nil {
-			t.Fatalf("ClearPendingImageReleasingOffered: %v, want marker cleared without touching state", err)
-		}
-		if _, err := ReadPendingImage(k); !errors.Is(err, ErrPendingImageNotFound) {
-			t.Errorf("ReadPendingImage = %v, want marker cleared", err)
-		}
-	})
-}
-
 func TestPendingImageDoesNotChangeHomeStateSchema(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
@@ -430,7 +357,6 @@ func TestPendingImageDoesNotChangeHomeStateSchema(t *testing.T) {
 	pending := PendingImage{
 		Status:          PendingImageStatusBuilt,
 		SourceSignature: "sha256:source",
-		Trigger:         "agent-version",
 		AgentVersion:    "1.2.3",
 		Digest:          "sha256:digest",
 		Ref:             "proj-aBc1234D:opencode.9f2c1a7b4d6e0f31",
@@ -471,7 +397,6 @@ func TestPendingImageDoesNotChangeHomeStateSchema(t *testing.T) {
 func pendingImagesEqual(a, b PendingImage) bool {
 	return a.Status == b.Status &&
 		a.SourceSignature == b.SourceSignature &&
-		a.Trigger == b.Trigger &&
 		a.AgentVersion == b.AgentVersion &&
 		a.Digest == b.Digest &&
 		a.Ref == b.Ref &&
@@ -802,47 +727,6 @@ func TestPendingImagesSkipsMarkerRemovedDuringEnumeration(t *testing.T) {
 	}
 }
 
-func TestClearPendingImageReleasingOfferedFailurePaths(t *testing.T) {
-	t.Run("read error fails closed", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
-		if err := os.MkdirAll(PendingImagePath(k), 0o700); err != nil {
-			t.Fatalf("mkdir marker path: %v", err)
-		}
-		err := ClearPendingImageReleasingOffered(k)
-		if err == nil || !errors.Is(err, syscall.EISDIR) {
-			t.Fatalf("ClearPendingImageReleasingOffered error = %v, want EISDIR cause", err)
-		}
-	})
-
-	t.Run("offered release failure preserves marker", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
-		if err := WithHomeState(k, func(hs *HomeState, _ bool) (bool, error) {
-			hs.OfferedVersions = []string{"2.0.0"}
-			return true, nil
-		}); err != nil {
-			t.Fatalf("seed HomeState: %v", err)
-		}
-		if err := WritePendingImage(k, PendingImage{
-			Status: PendingImageStatusBuilding, Trigger: PendingImageTriggerUpgrade,
-			AgentVersion: "2.0.0", CreatedAt: time.Now(),
-		}); err != nil {
-			t.Fatalf("WritePendingImage: %v", err)
-		}
-		writeErr := errors.New("write boom")
-		restore := OverrideStateWriteForTest(func(string, []byte) error { return writeErr })
-		defer restore()
-
-		if err := ClearPendingImageReleasingOffered(k); !errors.Is(err, writeErr) {
-			t.Fatalf("ClearPendingImageReleasingOffered error = %v, want %v", err, writeErr)
-		}
-		if _, err := ReadPendingImage(k); err != nil {
-			t.Errorf("ReadPendingImage error = %v, want marker preserved after failed claim release", err)
-		}
-	})
-}
-
 func TestPendingImagesSymlinkResolutionFailure(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	if err := os.MkdirAll(stateRoot(), 0o700); err != nil {
@@ -935,37 +819,6 @@ func TestClearExpiredPendingImage(t *testing.T) {
 		}
 	})
 
-	t.Run("expired building upgrade releases only its own claim", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
-		now := time.Now()
-		if err := WithHomeState(k, func(hs *HomeState, _ bool) (bool, error) {
-			hs.OfferedVersions = []string{"1.5.0", "2.0.0"}
-			return true, nil
-		}); err != nil {
-			t.Fatalf("seed HomeState: %v", err)
-		}
-		if err := WritePendingImage(k, PendingImage{
-			Status: PendingImageStatusBuilding, Trigger: PendingImageTriggerUpgrade,
-			AgentVersion: "2.0.0", CreatedAt: now.Add(-2 * time.Hour),
-		}); err != nil {
-			t.Fatalf("WritePendingImage: %v", err)
-		}
-		if err := ClearExpiredPendingImage(k, now, time.Hour); err != nil {
-			t.Fatalf("ClearExpiredPendingImage: %v", err)
-		}
-		hs, err := ReadState(k)
-		if err != nil {
-			t.Fatalf("ReadState: %v", err)
-		}
-		if hs.Offered("2.0.0") || !hs.Offered("1.5.0") {
-			t.Errorf("OfferedVersions = %v, want 2.0.0 released and 1.5.0 kept", hs.OfferedVersions)
-		}
-		if _, err := ReadPendingImage(k); !errors.Is(err, ErrPendingImageNotFound) {
-			t.Errorf("ReadPendingImage = %v, want marker cleared", err)
-		}
-	})
-
 	t.Run("unreadable marker fails closed", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
@@ -978,31 +831,25 @@ func TestClearExpiredPendingImage(t *testing.T) {
 		}
 	})
 
-	t.Run("offered release failure preserves expired marker", func(t *testing.T) {
+	t.Run("removal failure preserves expired marker", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
 		now := time.Now()
-		if err := WithHomeState(k, func(hs *HomeState, _ bool) (bool, error) {
-			hs.OfferedVersions = []string{"2.0.0"}
-			return true, nil
-		}); err != nil {
-			t.Fatalf("seed HomeState: %v", err)
-		}
 		if err := WritePendingImage(k, PendingImage{
-			Status: PendingImageStatusBuilding, Trigger: PendingImageTriggerUpgrade,
-			AgentVersion: "2.0.0", CreatedAt: now.Add(-2 * time.Hour),
+			Status: PendingImageStatusBuilding, AgentVersion: "2.0.0",
+			CreatedAt: now.Add(-2 * time.Hour),
 		}); err != nil {
 			t.Fatalf("WritePendingImage: %v", err)
 		}
-		writeErr := errors.New("write boom")
-		restore := OverrideStateWriteForTest(func(string, []byte) error { return writeErr })
+		removeErr := errors.New("remove boom")
+		restore := OverridePendingImageRemoveForTest(func(string) error { return removeErr })
 		defer restore()
 
-		if err := ClearExpiredPendingImage(k, now, time.Hour); !errors.Is(err, writeErr) {
-			t.Fatalf("ClearExpiredPendingImage error = %v, want %v", err, writeErr)
+		if err := ClearExpiredPendingImage(k, now, time.Hour); !errors.Is(err, removeErr) {
+			t.Fatalf("ClearExpiredPendingImage error = %v, want %v", err, removeErr)
 		}
 		if _, err := ReadPendingImage(k); err != nil {
-			t.Errorf("ReadPendingImage error = %v, want marker preserved after failed claim release", err)
+			t.Errorf("ReadPendingImage error = %v, want marker preserved after removal failure", err)
 		}
 	})
 

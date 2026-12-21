@@ -3104,7 +3104,7 @@ func TestPrepareSandboxBackgroundTaskAdoptsOnNextStart(t *testing.T) {
 		t.Fatalf("ReadPendingImage after task: %v", err)
 	}
 	if marker.Status != state.PendingImageStatusLoaded || marker.Digest != fixture.newDigest ||
-		marker.Ref != fixture.newRef || marker.Trigger != "stale" {
+		marker.Ref != fixture.newRef {
 		t.Errorf("pending marker = %+v, want loaded target digest/ref", marker)
 	}
 	if len(fixture.msbMock.LoadedImages) != 1 {
@@ -4068,7 +4068,7 @@ func TestPrepareSandboxUpgradeBackgroundChoice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadPendingImage after task: %v", err)
 	}
-	if marker.Status != state.PendingImageStatusLoaded || marker.Trigger != "upgrade" ||
+	if marker.Status != state.PendingImageStatusLoaded ||
 		marker.AgentVersion != "2.0.0" || marker.Digest != fixture.newDigest || marker.Ref != fixture.newRef {
 		t.Errorf("pending marker = %+v, want loaded 2.0.0 upgrade target", marker)
 	}
@@ -4405,7 +4405,7 @@ func upgradeBackgroundNoRebuildCase(t *testing.T) {
 		t.Fatalf("ReadState: %v", err)
 	}
 	if hs.AgentVersion != "1.0.0" || hs.Offered("2.0.0") {
-		t.Errorf("HomeState = %+v, want current 1.0.0 with no offered claim", hs)
+		t.Errorf("HomeState = %+v, want current 1.0.0 with no offered version", hs)
 	}
 }
 
@@ -4509,6 +4509,52 @@ func TestPrepareSandboxReconcilesSupersededPendingImage(t *testing.T) {
 	defer sess.Cleanup()
 	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
 		t.Errorf("ReadPendingImage = %v, want superseded marker cleared", err)
+	}
+}
+
+func TestPrepareSandboxClearsDeadBuildingMarkerWithoutTouchingOfferedVersions(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	if err := state.WithHomeState(fixture.key, func(hs *state.HomeState, _ bool) (bool, error) {
+		hs.OfferedVersions = []string{"2.0.0"}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("seed offered versions: %v", err)
+	}
+	desiredID, err := image.RunnerDockerfileID(
+		configpaths.Get(), opencodeAgent(t), "1.0.0", options.DockerSetting{},
+	)
+	require.NoError(t, err)
+	if err := state.WritePendingImage(fixture.key, state.PendingImage{
+		Status:          state.PendingImageStatusBuilding,
+		SourceSignature: desiredID,
+		AgentVersion:    "2.0.0",
+		CreatedAt:       time.Now(),
+	}); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		false,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("ReadPendingImage = %v, want dead building marker cleared", err)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v, want offered version untouched", hs.OfferedVersions)
+	}
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0", *fixture.buildCalls)
 	}
 }
 
@@ -4874,7 +4920,7 @@ func TestPrepareSandboxLogsKeepAliveStopErrorOnSetupFailure(t *testing.T) {
 	}
 }
 
-func TestBackgroundUpgradeFailureReleasesOfferedClaim(t *testing.T) {
+func TestBackgroundUpgradeFailureReoffersUpgrade(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		cancel bool
@@ -5023,13 +5069,13 @@ func runBackgroundUpgradeLoadFailureCase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadPendingImage: %v", err)
 	}
-	if marker.Status != state.PendingImageStatusBuilt || marker.Trigger != backgroundTriggerUpgrade ||
+	if marker.Status != state.PendingImageStatusBuilt ||
 		marker.AgentVersion != "2.0.0" {
 		t.Errorf("pending marker = %+v, want built upgrade marker kept for lazy load", marker)
 	}
 }
 
-func TestBackgroundUpgradeSuccessKeepsClaimAndAdopts(t *testing.T) {
+func TestBackgroundUpgradeSuccessAdoptsOnNextStart(t *testing.T) {
 	fixture := installUpgradeBackgroundFixture(t)
 	opts := options.RunOptions{
 		Agent: "opencode2",
@@ -5067,7 +5113,7 @@ func TestBackgroundUpgradeSuccessKeepsClaimAndAdopts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadPendingImage after task: %v", err)
 	}
-	if marker.Status != state.PendingImageStatusLoaded || marker.Trigger != "upgrade" ||
+	if marker.Status != state.PendingImageStatusLoaded ||
 		marker.AgentVersion != "2.0.0" || marker.Digest != fixture.newDigest || marker.Ref != fixture.newRef {
 		t.Errorf("pending marker = %+v, want loaded upgrade target", marker)
 	}

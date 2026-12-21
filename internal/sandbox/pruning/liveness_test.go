@@ -1053,7 +1053,7 @@ func TestBuildPruneStatePropagatesPendingImageError(t *testing.T) {
 	}
 }
 
-func TestClearExpiredPendingImageRetiresUpgradeClaim(t *testing.T) {
+func TestClearExpiredPendingImageLeaveOfferedVersionsUntouched(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	key := state.Key{Slug: "upgrade-expired", Agent: "opencode"}
 	if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
@@ -1062,12 +1062,21 @@ func TestClearExpiredPendingImageRetiresUpgradeClaim(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed HomeState: %v", err)
 	}
-	pending := state.PendingImage{
-		Status: state.PendingImageStatusBuilding, Trigger: "upgrade",
-		AgentVersion: "2.0.0", CreatedAt: time.Now().Add(-2 * time.Hour),
+	// A marker written before trigger was dropped still carries the legacy
+	// trigger field; expiry clears it without touching offered state.
+	markerPath := state.PendingImagePath(key)
+	if err := os.MkdirAll(filepath.Dir(markerPath), 0o700); err != nil {
+		t.Fatalf("mkdir marker dir: %v", err)
 	}
-	if err := state.WritePendingImage(key, pending); err != nil {
-		t.Fatalf("WritePendingImage: %v", err)
+	if err := os.WriteFile(markerPath, []byte(
+		"schema: 1\nstatus: building\ntrigger: upgrade\nagent_version: \"2.0.0\"\ncreated_at: "+
+			time.Now().UTC().Add(-2*time.Hour).Format(time.RFC3339Nano)+"\n",
+	), 0o600); err != nil {
+		t.Fatalf("write expired marker: %v", err)
+	}
+	pending := state.PendingImage{
+		Status: state.PendingImageStatusBuilding, AgentVersion: "2.0.0",
+		CreatedAt: time.Now().Add(-2 * time.Hour),
 	}
 	pruneState := PruneState{
 		Age:           time.Hour,
@@ -1080,18 +1089,15 @@ func TestClearExpiredPendingImageRetiresUpgradeClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
-	if hs.Offered("2.0.0") {
-		t.Errorf("OfferedVersions = %v, want expired upgrade claim released", hs.OfferedVersions)
-	}
-	if !hs.Offered("1.5.0") {
-		t.Errorf("OfferedVersions = %v, want unrelated 1.5.0 preserved", hs.OfferedVersions)
+	if !hs.Offered("2.0.0") || !hs.Offered("1.5.0") {
+		t.Errorf("OfferedVersions = %v, want offered versions untouched", hs.OfferedVersions)
 	}
 	if _, err := state.ReadPendingImage(key); !errors.Is(err, state.ErrPendingImageNotFound) {
 		t.Errorf("ReadPendingImage = %v, want expired marker cleared", err)
 	}
 }
 
-func TestClearExpiredPendingImageKeepsLiveJobMarkerAndClaim(t *testing.T) {
+func TestClearExpiredPendingImageKeepsLiveJobMarker(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	key := state.Key{Slug: "upgrade-live", Agent: "opencode"}
 	if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
@@ -1105,7 +1111,7 @@ func TestClearExpiredPendingImageKeepsLiveJobMarkerAndClaim(t *testing.T) {
 		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
 	}
 	pending := state.PendingImage{
-		Status: state.PendingImageStatusBuilding, Trigger: "upgrade",
+		Status:       state.PendingImageStatusBuilding,
 		AgentVersion: "2.0.0", CreatedAt: time.Now().Add(-2 * time.Hour),
 	}
 	if err := state.WritePendingImage(key, pending); err != nil {
@@ -1123,7 +1129,7 @@ func TestClearExpiredPendingImageKeepsLiveJobMarkerAndClaim(t *testing.T) {
 	}
 	hs, err := state.ReadState(key)
 	if err != nil || !hs.Offered("2.0.0") {
-		t.Errorf("OfferedVersions = %v (err %v), want live job's claim preserved", hs.OfferedVersions, err)
+		t.Errorf("OfferedVersions = %v (err %v), want offered version untouched", hs.OfferedVersions, err)
 	}
 	releaseJob()
 }

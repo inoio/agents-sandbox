@@ -511,15 +511,14 @@ func TestReconcileSupersededPendingImage(t *testing.T) {
 			wantCleared: false,
 		},
 		{
-			name: "building upgrade preserves its fields",
+			name: "building upgrade marker with changed source clears",
 			pending: state.PendingImage{
 				Status:          state.PendingImageStatusBuilding,
 				SourceSignature: "old-source",
-				Trigger:         "upgrade",
 				AgentVersion:    "9.9.9",
 				CreatedAt:       time.Now(),
 			},
-			wantCleared: false,
+			wantCleared: true,
 		},
 		{
 			name: "skip VM leaves marker untouched",
@@ -557,7 +556,6 @@ func TestReconcileSupersededPendingImage(t *testing.T) {
 			}
 			if got.Status != tc.pending.Status ||
 				got.SourceSignature != tc.pending.SourceSignature ||
-				got.Trigger != tc.pending.Trigger ||
 				got.AgentVersion != tc.pending.AgentVersion ||
 				got.Digest != tc.pending.Digest ||
 				got.Ref != tc.pending.Ref ||
@@ -1101,18 +1099,18 @@ func TestReconcileSupersededPendingImageErrorPaths(t *testing.T) {
 		}
 	})
 
-	t.Run("built upgrade marker with changed source clears", func(t *testing.T) {
+	t.Run("built marker with changed source clears", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		key := state.Key{Slug: "widget-abc", Agent: "opencode2"}
 		if err := state.WritePendingImage(key, state.PendingImage{
-			Status: state.PendingImageStatusBuilt, Trigger: backgroundTriggerUpgrade,
+			Status:          state.PendingImageStatusBuilt,
 			SourceSignature: "old", CreatedAt: time.Now(),
 		}); err != nil {
 			t.Fatal(err)
 		}
 		reconcileSupersededPendingImage(key, "new", false, &termiotest.Mock{})
 		if _, err := state.ReadPendingImage(key); !errors.Is(err, state.ErrPendingImageNotFound) {
-			t.Errorf("ReadPendingImage = %v, want cleared built upgrade marker", err)
+			t.Errorf("ReadPendingImage = %v, want cleared built marker", err)
 		}
 	})
 
@@ -1128,11 +1126,11 @@ func TestReconcileSupersededPendingImageErrorPaths(t *testing.T) {
 		}
 	})
 
-	t.Run("building stale trigger marker clears", func(t *testing.T) {
+	t.Run("building marker with changed source clears", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		key := state.Key{Slug: "widget-abc", Agent: "opencode2"}
 		if err := state.WritePendingImage(key, state.PendingImage{
-			Status: state.PendingImageStatusBuilding, Trigger: "stale", SourceSignature: "old", CreatedAt: time.Now(),
+			Status: state.PendingImageStatusBuilding, SourceSignature: "old", CreatedAt: time.Now(),
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -1180,16 +1178,9 @@ func TestReconcileSupersededPendingImagePreservesLiveJob(t *testing.T) {
 		pending state.PendingImage
 	}{
 		{
-			name: "live building stale marker",
+			name: "live building marker",
 			pending: state.PendingImage{
-				Status: state.PendingImageStatusBuilding, Trigger: backgroundTriggerStale,
-				SourceSignature: "old", CreatedAt: time.Now(),
-			},
-		},
-		{
-			name: "live building upgrade marker",
-			pending: state.PendingImage{
-				Status: state.PendingImageStatusBuilding, Trigger: backgroundTriggerUpgrade,
+				Status:          state.PendingImageStatusBuilding,
 				SourceSignature: "old", CreatedAt: time.Now(),
 			},
 		},
@@ -1463,7 +1454,7 @@ func TestClearAdoptedPendingImageRecheckPreservesReplacedMarker(t *testing.T) {
 
 func pendingImagesEqualForPrepare(a, b state.PendingImage) bool {
 	return a.Status == b.Status && a.SourceSignature == b.SourceSignature &&
-		a.Trigger == b.Trigger && a.AgentVersion == b.AgentVersion &&
+		a.AgentVersion == b.AgentVersion &&
 		a.Digest == b.Digest && a.Ref == b.Ref && a.CreatedAt.Equal(b.CreatedAt)
 }
 

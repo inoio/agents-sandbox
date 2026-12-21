@@ -189,14 +189,13 @@ func logAvailableAgentUpgrade(ui termio.Logger, agentName string, upgrade *agent
 	)
 }
 
-// reconcileStaleBackgroundImageMarker retires a background-image marker left
-// building by a process that stopped mid-job, for both stale and upgrade
-// triggers, and releases a building upgrade's offered claim so the next run can
-// offer the release again. It proves no job is active through the key's
-// background-job lock and leaves a live job's marker and claim untouched. Built
-// and loaded markers represent a successful background image waiting for
-// adoption and are left for adoption to clear; skipVM leaves both the marker and
-// its claim untouched.
+// reconcileStaleBackgroundImageMarker clears a building pending-image marker
+// left by a process that stopped mid-job so the next run's background work or
+// adoption starts clean. It proves no job is active through the key's
+// background-job lock and leaves a live job's marker untouched. Built and loaded
+// markers represent a successful background image waiting for adoption and are
+// left for adoption to clear; skipVM leaves every marker untouched. Markers are
+// prune/adoption state only, so clearing one never touches offered versions.
 func reconcileStaleBackgroundImageMarker(k state.Key, skipVM bool, ui termio.Logger) {
 	if skipVM {
 		return
@@ -218,11 +217,10 @@ func reconcileStaleBackgroundImageMarker(k state.Key, skipVM bool, ui termio.Log
 		ui.Warnf("could not read pending image marker: %v (continuing)", err)
 		return
 	}
-	if pending.Status != state.PendingImageStatusBuilding ||
-		(pending.Trigger != backgroundTriggerStale && pending.Trigger != backgroundTriggerUpgrade) {
+	if pending.Status != state.PendingImageStatusBuilding {
 		return
 	}
-	if err := state.ClearPendingImageReleasingOffered(k); err != nil {
+	if err := state.ClearPendingImage(k); err != nil {
 		ui.Warnf("could not clear stale pending image marker: %v (continuing)", err)
 	}
 }

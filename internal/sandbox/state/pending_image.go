@@ -13,15 +13,15 @@ import (
 )
 
 // PendingImage is the keyed sidecar recording a deferred background runner-image
-// build for one project key. It is kept out of HomeState so adoption state and
-// its schema stay untouched. A marker still within the prune age keeps the
+// build for one project key. It is prune/adoption state only and is kept out of
+// HomeState so adoption state and its schema stay untouched; clearing a marker
+// never changes offered versions. A marker still within the prune age keeps the
 // key's runner images alive until adoption, failure, cancellation, or expiry.
 //
 //exhaustruct:ignore
 type PendingImage struct {
 	Status          string    `yaml:"status"`
 	SourceSignature string    `yaml:"source_signature,omitempty"`
-	Trigger         string    `yaml:"trigger,omitempty"`
 	AgentVersion    string    `yaml:"agent_version,omitempty"`
 	Digest          string    `yaml:"digest,omitempty"`
 	Ref             string    `yaml:"ref,omitempty"`
@@ -44,13 +44,6 @@ const (
 	PendingImageStatusBuilding = "building"
 	PendingImageStatusBuilt    = "built"
 	PendingImageStatusLoaded   = "loaded"
-)
-
-// Pending-image marker trigger values: stale records a deferred stale-image
-// rebuild, and upgrade records an accepted background agent-upgrade rebuild.
-const (
-	PendingImageTriggerStale   = "stale"
-	PendingImageTriggerUpgrade = "upgrade"
 )
 
 // pendingImageSchema versions the marker envelope independently of HomeState.
@@ -170,38 +163,6 @@ func ClearPendingImage(k Key) error {
 	})
 }
 
-// releasePendingImageOfferedLocked releases the offered upgrade claim of a
-// building upgrade reservation. The caller holds the key's home lock.
-func releasePendingImageOfferedLocked(k Key, pending PendingImage) error {
-	if pending.Status != PendingImageStatusBuilding ||
-		pending.Trigger != PendingImageTriggerUpgrade ||
-		pending.AgentVersion == "" {
-		return nil
-	}
-	return removeOfferedVersionLocked(k, pending.AgentVersion)
-}
-
-// ClearPendingImageReleasingOffered removes the key's pending-image marker and,
-// when the marker is a building upgrade reservation, releases its offered
-// version in the same locked transaction. A missing marker is a no-op.
-func ClearPendingImageReleasingOffered(k Key) error {
-	return withPendingImageMutationLock(func() error {
-		return withHomeLock(k, func() error {
-			pending, err := ReadPendingImage(k)
-			if err != nil {
-				if errors.Is(err, ErrPendingImageNotFound) {
-					return nil
-				}
-				return err
-			}
-			if err := releasePendingImageOfferedLocked(k, pending); err != nil {
-				return err
-			}
-			return clearPendingImageLocked(k)
-		})
-	})
-}
-
 // clearPendingImageLocked removes the marker file; the caller holds the key's
 // home lock.
 func clearPendingImageLocked(k Key) error {
@@ -287,10 +248,10 @@ func pendingImageKeyForPath(root, path string) (Key, error) {
 // ClearExpiredPendingImage removes the key's pending-image marker only when it
 // is expired at now for age, re-reading the marker under the pending-image
 // mutation and home locks so a replacement written after the caller's snapshot
-// is preserved. An expired building upgrade reservation's offered version is
-// released in the same locked transaction. A missing or unexpired marker is a
-// no-op. Callers hold the key's background-job lock so a live job's marker is
-// never retired.
+// is preserved. Markers are prune/adoption state only, so clearing an expired
+// marker never touches HomeState. A missing or unexpired marker is a no-op.
+// Callers hold the key's background-job lock so a live job's marker is never
+// retired.
 func ClearExpiredPendingImage(k Key, now time.Time, age time.Duration) error {
 	return withPendingImageMutationLock(func() error {
 		return withHomeLock(k, func() error {
@@ -303,9 +264,6 @@ func ClearExpiredPendingImage(k Key, now time.Time, age time.Duration) error {
 			}
 			if pending.LiveAt(now, age) {
 				return nil
-			}
-			if err := releasePendingImageOfferedLocked(k, pending); err != nil {
-				return err
 			}
 			return clearPendingImageLocked(k)
 		})
