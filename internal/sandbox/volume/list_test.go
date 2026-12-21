@@ -12,16 +12,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 )
 
-func TestFormatVolumeTime(t *testing.T) {
-	utc := time.Date(2026, 8, 17, 10, 42, 36, 0, time.UTC)
-	if got := FormatVolumeTime(utc); got != "2026-08-17 10:42:36" {
-		t.Errorf("FormatVolumeTime(nonzero) = %q, want %q", got, "2026-08-17 10:42:36")
-	}
-	if got := FormatVolumeTime(time.Time{}); got != "-" {
-		t.Errorf("FormatVolumeTime(zero) = %q, want %q", got, "-")
-	}
-}
-
 func TestListVolumesShowsBothSchemes(t *testing.T) {
 	// A non-home volume comes first, so a filter that stopped the scan is caught.
 	mock := &msbtest.MockMsbClient{Volumes: []msb.VolumeHandle{
@@ -127,7 +117,7 @@ func TestListVolumes_PopulatesMetadata(t *testing.T) {
 	if v.CapacityBytes == nil || *v.CapacityBytes != capacity {
 		t.Errorf("CapacityBytes = %v, want %d", v.CapacityBytes, capacity)
 	}
-	if v.CreatedAt != "2026-08-17 10:42:36" {
-		t.Errorf("CreatedAt = %q, want %q", v.CreatedAt, "2026-08-17 10:42:36")
+	if !v.CreatedAt.Equal(created) {
+		t.Errorf("CreatedAt = %v, want %v", v.CreatedAt, created)
 	}
 }

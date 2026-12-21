@@ -3,9 +3,11 @@ package view
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/humanize"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -102,7 +104,7 @@ func TestRenderVolumeInspectRowsAndAlignment(t *testing.T) {
 		DiskFormat:    &diskFormat,
 		DiskFstype:    &diskFstype,
 		Labels:        map[string]string{"b": "2", "a": "1"},
-		CreatedAt:     "2026-08-17 10:42:36",
+		CreatedAt:     time.Date(2026, 8, 17, 10, 42, 36, 0, time.UTC),
 	})
 	assertLines(t, ui.OutCalls, []string{
 		"name:        vol",
@@ -131,7 +133,7 @@ func TestRenderVolumeInspectNilOptionalValues(t *testing.T) {
 		"disk format:  -",
 		"disk fstype:  -",
 		"labels:      -",
-		"created:     ",
+		"created:     -",
 	})
 }
 
@@ -142,8 +144,8 @@ func TestRenderImageInspectRows(t *testing.T) {
 		Digest:       "sha256:abc",
 		Architecture: "arm64",
 		OS:           "linux",
-		Size:         "2 GiB",
-		CreatedAt:    "2026-08-17 10:42:36",
+		SizeBytes:    int64Ptr(2 * 1024 * 1024 * 1024),
+		CreatedAt:    time.Date(2026, 8, 17, 10, 42, 36, 0, time.UTC),
 		WorkingDir:   "/workspace",
 		User:         "dev",
 		StopSignal:   "SIGTERM",
@@ -183,12 +185,12 @@ func TestRenderImageInspectLayerSection(t *testing.T) {
 	t.Run("one layer", func(t *testing.T) {
 		ui := &termiotest.Mock{}
 		RenderImageInspect(ui, image.ImageDetail{Reference: "img", Layers: []image.LayerInfo{{
-			Position:       1,
-			DiffID:         "sha256:diff",
-			BlobDigest:     "sha256:blob",
-			CompressedSize: "2 MiB",
-			ErofsSize:      "1 MiB",
-			MediaType:      "application/vnd.oci.image.layer.v1.tar",
+			Position:            1,
+			DiffID:              "sha256:diff",
+			BlobDigest:          "sha256:blob",
+			CompressedSizeBytes: int64Ptr(2 * 1024 * 1024),
+			ErofsSizeBytes:      int64Ptr(1024 * 1024),
+			MediaType:           "application/vnd.oci.image.layer.v1.tar",
 		}}})
 		joined := strings.Join(ui.OutCalls, "\n")
 		if !strings.Contains(joined, "layers (1):") {
@@ -206,11 +208,11 @@ func TestRenderSandboxInspectRows(t *testing.T) {
 	RenderSandboxInspect(ui, sandbox.SandboxDetail{
 		Name:         "sb",
 		ID:           "sbx-1",
-		Status:       "running",
+		Status:       msb.SandboxStatusRunning,
 		Image:        "img",
 		Backend:      "local",
-		CreatedAt:    "2026-08-17 10:30:00",
-		UpdatedAt:    "2026-08-17 11:00:00",
+		CreatedAt:    time.Date(2026, 8, 17, 10, 30, 0, 0, time.UTC),
+		UpdatedAt:    time.Date(2026, 8, 17, 11, 0, 0, 0, time.UTC),
 		MemoryMiB:    4096,
 		CPUs:         4,
 		MaxMemoryMiB: 8192,
@@ -280,7 +282,7 @@ func TestNewVolumeInspectJSON(t *testing.T) {
 		DiskFormat:    &diskFormat,
 		DiskFstype:    &diskFstype,
 		Labels:        map[string]string{"k": "v"},
-		CreatedAt:     "2026-08-17 10:42:36",
+		CreatedAt:     time.Date(2026, 8, 17, 10, 42, 36, 0, time.UTC),
 	})
 	want := `{"name":"vol","kind":"disk","path":"/p","quota":"10 GiB","used":"1 KiB",` +
 		`"capacity":"20 GiB","disk_format":"raw","disk_fstype":"ext4","labels":{"k":"v"},` +
@@ -292,7 +294,7 @@ func TestNewVolumeInspectJSON(t *testing.T) {
 	empty := marshal(t, NewVolumeInspectJSON(volume.VolumeDetail{Name: "vol"}))
 	for _, want := range []string{
 		`"quota":"-"`, `"used":"0 B"`, `"capacity":"-"`, `"disk_format":"-"`,
-		`"disk_fstype":"-"`, `"labels":null`, `"created":""`,
+		`"disk_fstype":"-"`, `"labels":null`, `"created":"-"`,
 	} {
 		if !strings.Contains(empty, want) {
 			t.Errorf("empty JSON missing %s: %s", want, empty)
@@ -306,8 +308,8 @@ func TestNewImageInspectJSON(t *testing.T) {
 		Digest:       "sha256:abc",
 		Architecture: "arm64",
 		OS:           "linux",
-		Size:         "2 GiB",
-		CreatedAt:    "2026-08-17 10:42:36",
+		SizeBytes:    int64Ptr(2 * 1024 * 1024 * 1024),
+		CreatedAt:    time.Date(2026, 8, 17, 10, 42, 36, 0, time.UTC),
 		Env:          []string{"A=1"},
 		Cmd:          []string{"run"},
 		Entrypoint:   []string{"/entry"},
@@ -316,12 +318,12 @@ func TestNewImageInspectJSON(t *testing.T) {
 		Labels:       map[string]string{"k": "v"},
 		StopSignal:   "SIGTERM",
 		Layers: []image.LayerInfo{{
-			Position:       2,
-			DiffID:         "sha256:diff",
-			BlobDigest:     "sha256:blob",
-			MediaType:      "application/vnd.oci.image.layer.v1.tar",
-			CompressedSize: "2 MiB",
-			ErofsSize:      "1 MiB",
+			Position:            2,
+			DiffID:              "sha256:diff",
+			BlobDigest:          "sha256:blob",
+			MediaType:           "application/vnd.oci.image.layer.v1.tar",
+			CompressedSizeBytes: int64Ptr(2 * 1024 * 1024),
+			ErofsSizeBytes:      int64Ptr(1024 * 1024),
 		}},
 	}))
 	want := `{"reference":"ref","digest":"sha256:abc","architecture":"arm64","os":"linux",` +
@@ -348,11 +350,11 @@ func TestNewSandboxInspectJSON(t *testing.T) {
 	got := marshal(t, NewSandboxInspectJSON(sandbox.SandboxDetail{
 		Name:         "sb",
 		ID:           "sbx-1",
-		Status:       "running",
+		Status:       msb.SandboxStatusRunning,
 		Image:        "img",
 		Backend:      "local",
-		CreatedAt:    "2026-08-17 10:30:00",
-		UpdatedAt:    "2026-08-17 11:00:00",
+		CreatedAt:    time.Date(2026, 8, 17, 10, 30, 0, 0, time.UTC),
+		UpdatedAt:    time.Date(2026, 8, 17, 11, 0, 0, 0, time.UTC),
 		Labels:       map[string]string{"project": "proj"},
 		Mounts:       []sandbox.MountDetail{{GuestPath: "/workspace", Kind: "bind", Source: "/host", Readonly: true}},
 		MemoryMiB:    4096,

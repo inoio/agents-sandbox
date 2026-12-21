@@ -7,6 +7,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/humanize"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
+	sandboxmsb "github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -48,6 +49,11 @@ func identityString(value string) string { return value }
 // mibString humanizes a MiB count as bytes.
 func mibString(mib uint32) string {
 	return humanize.FormatBytes(uint64(mib) * 1024 * 1024)
+}
+
+// statusString renders a sandbox status as its plain string value.
+func statusString(status sandboxmsb.SandboxStatus) string {
+	return string(status)
 }
 
 // joinLabels renders a label map as a stable "k=v, k2=v2" string, or "-" when
@@ -98,7 +104,7 @@ func RenderVolumeInspect(ui termio.Output, detail volume.VolumeDetail) {
 		{"disk format", derefOr(detail.DiskFormat, identityString)},
 		{"disk fstype", derefOr(detail.DiskFstype, identityString)},
 		{inspectKeyLabels, joinLabels(detail.Labels)},
-		{inspectKeyCreated, detail.CreatedAt},
+		{inspectKeyCreated, formatVolumeTimestamp(detail.CreatedAt)},
 	})
 }
 
@@ -126,7 +132,7 @@ func NewVolumeInspectJSON(detail volume.VolumeDetail) VolumeInspectJSON {
 		DiskFormat: derefOr(detail.DiskFormat, identityString),
 		DiskFstype: derefOr(detail.DiskFstype, identityString),
 		Labels:     detail.Labels,
-		Created:    detail.CreatedAt,
+		Created:    formatVolumeTimestamp(detail.CreatedAt),
 	}
 }
 
@@ -138,8 +144,8 @@ func RenderImageInspect(ui termio.Output, detail image.ImageDetail) {
 		{"digest", detail.Digest},
 		{"architecture", detail.Architecture},
 		{"os", detail.OS},
-		{"size", detail.Size},
-		{inspectKeyCreated, detail.CreatedAt},
+		{"size", formatImageSize(detail.SizeBytes)},
+		{inspectKeyCreated, formatTimestamp(detail.CreatedAt)},
 		{"working dir", detail.WorkingDir},
 		{"user", detail.User},
 		{"stop signal", detail.StopSignal},
@@ -152,7 +158,8 @@ func RenderImageInspect(ui termio.Output, detail image.ImageDetail) {
 		ui.Outf("layers (%d):", len(detail.Layers))
 		for _, layer := range detail.Layers {
 			ui.Outf("  %d  %s  %s  %s  erofs %s  %s",
-				layer.Position, layer.DiffID, layer.BlobDigest, layer.CompressedSize, layer.ErofsSize, layer.MediaType)
+				layer.Position, layer.DiffID, layer.BlobDigest,
+				formatImageSize(layer.CompressedSizeBytes), formatImageSize(layer.ErofsSizeBytes), layer.MediaType)
 		}
 	}
 }
@@ -191,8 +198,8 @@ func NewImageInspectJSON(detail image.ImageDetail) ImageInspectJSON {
 			DiffID:         layer.DiffID,
 			BlobDigest:     layer.BlobDigest,
 			MediaType:      layer.MediaType,
-			CompressedSize: layer.CompressedSize,
-			ErofsSize:      layer.ErofsSize,
+			CompressedSize: formatImageSize(layer.CompressedSizeBytes),
+			ErofsSize:      formatImageSize(layer.ErofsSizeBytes),
 		})
 	}
 	return ImageInspectJSON{
@@ -200,8 +207,8 @@ func NewImageInspectJSON(detail image.ImageDetail) ImageInspectJSON {
 		Digest:       detail.Digest,
 		Architecture: detail.Architecture,
 		OS:           detail.OS,
-		Size:         detail.Size,
-		Created:      detail.CreatedAt,
+		Size:         formatImageSize(detail.SizeBytes),
+		Created:      formatTimestamp(detail.CreatedAt),
 		Env:          nonNilStrings(detail.Env),
 		Cmd:          nonNilStrings(detail.Cmd),
 		Entrypoint:   nonNilStrings(detail.Entrypoint),
@@ -219,11 +226,11 @@ func RenderSandboxInspect(ui termio.Output, detail sandbox.SandboxDetail) {
 	printKeyValues(ui, [][2]string{
 		{"name", detail.Name},
 		{"id", detail.ID},
-		{"status", detail.Status},
+		{"status", statusString(detail.Status)},
 		{"image", detail.Image},
 		{"backend", detail.Backend},
-		{inspectKeyCreated, detail.CreatedAt},
-		{"updated", detail.UpdatedAt},
+		{inspectKeyCreated, formatTimestamp(detail.CreatedAt)},
+		{"updated", formatTimestamp(detail.UpdatedAt)},
 		{"memory", mibString(detail.MemoryMiB)},
 		{"cpus", strconv.FormatUint(uint64(detail.CPUs), 10)},
 		{"max memory", mibString(detail.MaxMemoryMiB)},
@@ -278,11 +285,11 @@ func NewSandboxInspectJSON(detail sandbox.SandboxDetail) SandboxInspectJSON {
 	return SandboxInspectJSON{
 		Name:      detail.Name,
 		ID:        detail.ID,
-		Status:    detail.Status,
+		Status:    statusString(detail.Status),
 		Image:     detail.Image,
 		Backend:   detail.Backend,
-		Created:   detail.CreatedAt,
-		Updated:   detail.UpdatedAt,
+		Created:   formatTimestamp(detail.CreatedAt),
+		Updated:   formatTimestamp(detail.UpdatedAt),
 		Labels:    detail.Labels,
 		Mounts:    mounts,
 		Memory:    mibString(detail.MemoryMiB),
