@@ -155,6 +155,11 @@ func (run seedRun) seedStrict(
 	skips.undeclarable = unit.undeclarable
 	skips.unmergeable = append(skips.unmergeable, unit.checkedOnly...)
 	migrated := 0
+	installFailed := false
+	// The primary agent directory displaces the legacy one by existing, so a
+	// seed that leaves it empty must not leave it behind.
+	_, statErr := os.Lstat(run.targetDir)
+	createsTargetDir := errors.Is(statErr, os.ErrNotExist)
 	admitted, unboundFile := run.admitTransferred(unit.installs, unit.declared)
 	invalidSecretFile := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(run.paths, run.slug))
 	switch {
@@ -176,9 +181,11 @@ func (run seedRun) seedStrict(
 	default:
 		outcome, err := run.installTransferred(admitted, &unit)
 		skips.partial = outcome.leftoverCopies
+		skips.preservedCopies = outcome.preservedCopies
 		skips.unrestoredSecretFile = outcome.unrestoredSecretFile
 		skips.unconfirmedWrites = outcome.unconfirmed
 		if err != nil {
+			installFailed = true
 			for _, file := range admitted {
 				skips.unseedable = append(skips.unseedable, file.hostPath)
 			}
@@ -188,17 +195,40 @@ func (run seedRun) seedStrict(
 	}
 	skips.unsavedPatterns = unit.unsaved
 	skips.unconfirmedPatterns = unit.unconfirmed
-	instructions := run.seedInstructions(profile, hostHome)
-	skips.addInstructions(instructions)
+	var instructions instructionSeedOutcome
+	if installFailed && createsTargetDir {
+		// Copying them would create the directory the rollback is to remove.
+		withheld := run.withheldInstructions(profile, hostHome)
+		skips.addInstructions(withheld)
+		skips.withheld, skips.instructionDir = withheld.admitted, run.targetDir
+	} else {
+		instructions = run.seedInstructions(profile, hostHome)
+		skips.addInstructions(instructions)
+	}
+	if createsTargetDir {
+		if err := removeEmptyDirectories(run.targetDir); err != nil {
+			skips.refused = append(skips.refused, fmt.Sprintf(
+				"Could not remove the new, empty agent config directory: %v", err))
+		}
+	}
 	result := SeedResult{Secrets: migrated, InstructionFiles: instructions.copied, InstructionDir: run.targetDir}
 	return result, skips.err()
+}
+
+// withheldInstructions lists the host instruction files the seed would copy,
+// applying every refusal of a real copy without writing anything.
+func (run seedRun) withheldInstructions(profile agent.Agent, hostHome string) instructionSeedOutcome {
+	if run.reopenSetup {
+		return instructionSeedOutcome{}
+	}
+	return seedInstructions(profile, hostHome, run.targetDir, func(string, []byte, os.FileMode) error { return nil })
 }
 
 func (run seedRun) seedInstructions(profile agent.Agent, hostHome string) instructionSeedOutcome {
 	if run.reopenSetup {
 		return instructionSeedOutcome{}
 	}
-	return seedInstructions(profile, hostHome, run.targetDir)
+	return seedInstructions(profile, hostHome, run.targetDir, atomicwrite.WriteFileMode)
 }
 
 // refreshUnitMembers replaces the transfer-unit members among hostFiles with
@@ -338,6 +368,12 @@ type seedSkips struct {
 	// partial holds the managed copies a failed install's rollback left in
 	// place.
 	partial []string
+	// preservedCopies are copies a failed install kept because they changed.
+	preservedCopies []string
+	// withheld are the instruction files a failed install did not copy into
+	// instructionDir.
+	withheld       []string
+	instructionDir string
 	// unrestoredSecretFile is the secret file a failed install's rollback could
 	// not restore.
 	unrestoredSecretFile string
@@ -395,6 +431,14 @@ func (s seedSkips) err() error {
 	}
 	addList("left %d managed config file(s) from a failed install in place; remove them before you retry: %s",
 		s.partial)
+	addList("kept %d managed config file(s) that changed during a failed install; a secret they name may "+
+		"no longer be declared, so delete them before you retry: %s", s.preservedCopies)
+	if len(s.withheld) > 0 {
+		clauses = append(clauses, fmt.Sprintf(
+			"did not copy %d instruction file(s), because the config install failed: %s (copying them into %s "+
+				"yourself replaces a legacy config of this agent in other checkouts)",
+			len(s.withheld), strings.Join(s.withheld, ", "), s.instructionDir))
+	}
 	addList("wrote %d file(s) whose durability could not be confirmed; check them after a crash or power loss: %s",
 		s.unconfirmedWrites)
 	if s.unrestoredSecretFile != "" {

@@ -393,12 +393,17 @@ the unit would write it, so it never overwrites a file it did not write nor inst
 harness would merge. The accepted patterns are the install's last write, saved only for a unit with a
 copy to install, so consent is recorded exactly when the copy goes ahead. If a secret, config, or pattern
 write then fails, the seed removes the copies it wrote and restores the secret file to the bytes and mode it held before the seed's first write, or removes
-it when there was none, so a failed seed leaves no declaration that would hide the first-run menu. A copy
+it when there was none, so a failed seed leaves no declaration that would hide the first-run menu. A copy that no longer holds the bytes the seed wrote is kept and reported. A copy
 the rollback cannot remove is reported for removal; a secret file it cannot restore is reported apart, to
 restore or reconcile, never for removal, since it may hold the user's own declarations. Declarations the user wrote are never deleted. No config is intentionally installed after a dependency
 failure. Per-file installed-but-not-durable errors retain their meaning from the
 [atomic-write contract](../../state/state-model.md#installed-write-marker); do not report an already
 installed file as untouched or destructively roll it back.
+
+The primary agent directory displaces the legacy namespace of every checkout by existing. A seed that found it
+absent under the lock and copied nothing into it removes it and the empty directories below it, with `rmdir` only,
+so whatever another writer added keeps them. A failed install therefore copies no instructions into an absent
+directory and reports how many it withheld; into an existing one it copies them as usual.
 
 Writing the secret before the config assumes the binding is new. A previously managed config can already
 carry a placeholder for the same env-var name whose secret entry is absent or was removed; adding the
