@@ -40,6 +40,8 @@
 
 set -euo pipefail
 
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+
 invocation_dir="$PWD"
 profile="coverage.out"
 base="origin/main"

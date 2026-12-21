@@ -159,6 +159,30 @@ func TestCoveragePatchScript(t *testing.T) {
 		assertContains(t, "stderr", viaRepoFlag.Stderr, "uncommitted changes to Go files")
 	})
 
+	t.Run("clears inherited git location variables", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		decoy := New(t)
+		repo.Write("internal/foo/foo.go", "package foo\n\nfunc Base() {}\n\nfunc Dirty() {}\n")
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			map[string]string{
+				"GIT_DIR":              filepath.Join(decoy.Dir(), ".git"),
+				"GIT_WORK_TREE":        decoy.Dir(),
+				"GIT_COMMON_DIR":       filepath.Join(decoy.Dir(), ".git"),
+				"GIT_INDEX_FILE":       filepath.Join(decoy.Dir(), ".git", "index"),
+				"GIT_OBJECT_DIRECTORY": filepath.Join(decoy.Dir(), ".git", "objects"),
+			},
+			repositoryScript(t, "coverage-patch.sh"),
+			"--check-clean",
+		)
+
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "uncommitted changes to Go files, .codecov.yml, or go.mod")
+	})
+
 	t.Run("check-clean detects untracked Go files when showUntrackedFiles is off", func(t *testing.T) {
 		t.Parallel()
 		repo := seedCoveragePatchRepo(t)
