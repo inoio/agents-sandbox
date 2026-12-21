@@ -4995,6 +4995,7 @@ func TestPrepareSandboxRecoversUnparsableStateAsFreshForImageAlignment(t *testin
 }
 
 func TestPrepareSandboxRememberImageChoiceWritesUserConfig(t *testing.T) {
+	t.Setenv("AGENTS_SANDBOX_IMAGE_REBUILD", "")
 	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
 	opts := options.RunOptions{
 		Agent:        "opencode2",

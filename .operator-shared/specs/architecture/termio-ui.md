@@ -50,8 +50,8 @@ One consequence falls out of the split:
   production printer's `NewTable` and the `termiotest.Mock` both go through it.
 
 `autoPruneOutToVerboseRedirect` (`cmd/agents-sandbox/commands.go`) keeps its embedded `UI`: it is handed
-to the multi-role `pruning.AutoPrune` aggregate, so narrowing it would force that aggregate to a
-two-role composition the single-role rule does not allow.
+to the multi-role `pruning.AutoPrune` aggregate, which spans more roles than the `Progress` helper's
+logging-plus-spinner pair, so narrowing it to `Progress` would not fit.
 
 **Concurrency invariant:** callers may drive a UI from background goroutines while the main goroutine also
 uses it (e.g. `session.startNotifyWatcher` logs from a watcher goroutine alongside `Run`). The `Mock`
@@ -119,7 +119,9 @@ output becomes a bigger problem.
 
 The role split is a single contract change; each consumer's narrowing is mechanical and independent of the others.
 **Narrowing rule:** a symbol (function parameter, struct field, variable, func type) is narrowed exactly when it uses a
-single role; a symbol that uses two or more roles keeps `termio.UI`.
+single role; a symbol that uses two or more roles keeps `termio.UI`, with one helper exception: image build/load symbols
+that need logging and spinners only use the `termio.Progress` composition (`Logger` + `SpinnerFactory`), and
+`MaterializeBackground` adapts its task `Reporter` through `termio.BackgroundProgress` into that `Progress`.
 
 | Surface | Role |
 |---------|------|
