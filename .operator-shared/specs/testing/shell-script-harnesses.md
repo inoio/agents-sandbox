@@ -67,7 +67,7 @@ into that consumer's `*_helpers_test.go` the same way, rather than kept importab
 
 The remaining standalone tools (`scripts/*.sh`, `ci/*.sh`) stay bash: a Makefile target, a CI workflow, or a human runs one
 file from a checkout with no build step. The changed-* tools are the deliberate exception: they live in
-`cmd/devtool` (built by the Makefile / `TestMain`) because their shared diff and target-map logic is reused.
+`cmd/devtool` (built by the Makefile / `TestMain`, with helper packages in `internal/devtool`) because their shared diff and target-map logic is reused.
 
 A harness moves to Go — the test-only package `test/scripts`, beside `test/msb/startup`, whose `TestMain` installs
 the fail-fast mocks — when it drives a script and can build its fixtures with go-git. A harness whose fixture

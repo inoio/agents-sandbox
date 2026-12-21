@@ -102,7 +102,9 @@ The binary location is git-ignored; no binary is committed or shipped in the rel
   -s --no-print-directory -C <repo-root> print-check-targets`; preserves every current path rule
   (Go files, module files, docs, changelog fragments, CI/scripts/harness paths, unknown-path
   fail-safe, unborn local HEAD, unresolvable branch base); clears `MAKEFLAGS` and honors `MAKE` as
-  today. `DEVTOOL_REPO_ROOT` names the checkout holding the Makefile when invoked through Make.
+  today. The full target set comes from the Makefile at the repository work tree root: `DEVTOOL_REPO_ROOT`
+  names the checkout holding it when invoked through Make, otherwise the work tree top is resolved through
+  git from `--repo` (defaulting to the CWD), so direct invocation from another directory works.
 - **`release-branch`**: scans local `release/*` and remote-tracking `origin/release/*` refs, ignores
   names without a `.`, orders by numeric major then minor, resolves the highest version with the
   remote-tracking ref winning a version tie, and returns no line/exit 1 when no release branch exists.
@@ -110,9 +112,10 @@ The binary location is git-ignored; no binary is committed or shipped in the rel
 ### Test-cache correctness
 
 `test/scripts/TestTrackScriptInputs` registers `*.sh`/`*.jq` files, the Makefile, and devtool Go
-sources; `RunDevtool` additionally reads the devtool Go sources for targeted `-run` tests that do not
-execute `TestTrackScriptInputs`. A deliberate Go-source edit forced a targeted test rerun, and a
-repeat run was cached again.
+sources; `RunDevtool` and `runChangelogPresenceMake` additionally read the devtool Go sources (and the
+latter the Makefile) for targeted `-run` tests that do not execute `TestTrackScriptInputs` or call
+`RunDevtool`. A deliberate Go-source edit forced a targeted test rerun, and a repeat run was cached
+again.
 
 ## Spike tasks
 
@@ -151,8 +154,9 @@ per-script shim layer.
 - Makefile `devtool` target builds `.cache/devtool` from devtool Go sources + `go.mod`/`go.sum`;
   `lint-changed`, `check-local-changes`, and `check-branch-changes` depend on it and invoke
   `$(DEVTOOL)`; `changelog-presence` does too. The three `scripts/changed-*.sh` files are removed.
-- `test/scripts` builds devtool once in `TestMain`, invokes it through `RunDevtool`, and tracks
-  devtool Go sources in `TestTrackScriptInputs` and `RunDevtool`.
+- `test/scripts` builds devtool once in `TestMain`, invokes it through `RunDevtool` (or directly through
+  `make` in `TestChangelogPresenceTarget`), and tracks devtool Go sources in `TestTrackScriptInputs`,
+  `RunDevtool`, and `runChangelogPresenceMake`.
 
 ### Measurements (Linux, this VM)
 
@@ -172,6 +176,8 @@ Extending `TestTrackScriptInputs` alone was insufficient for `go test ./test/scr
 TestChangedFiles`: that targeted run does not execute `TestTrackScriptInputs`, so a Go source
 change still replayed a cached result. `RunDevtool` now reads devtool Go sources before each run; a
 deliberate source edit was confirmed to rerun the targeted test, and a repeat run was cached again.
+`TestChangelogPresenceTarget` drives `make changelog-presence` instead of `RunDevtool`, so its
+`runChangelogPresenceMake` helper reads the Makefile and devtool Go sources too.
 
 ### Hazards for the next slice
 
@@ -181,9 +187,6 @@ deliberate source edit was confirmed to rerun the targeted test, and a repeat ru
 - **Go prerequisite reaches CI.** Workflows/developers invoking devtool need Go pinned by `.go-version`
   or a built binary. Current CI calls the replaced commands only via Make/Go tests and already installs
   Go; `backport-audit.yml` must get `setup-go` before wiring `release-branch` into the backport scripts.
-- **Error streams are slightly quieter.** `git.Run` discards git stderr where the shell let git write
-  it (except merge-base, which the shell already suppressed); status and stdout parity are preserved.
-  Consider forwarding captured stderr before broader porting.
 - **`latest_release_branch` is not wired into the backport scripts yet.** Its Go parity tests pass;
   the duplicated shell functions remain intentionally untouched in this spike.
 - **macOS was not measured.** Makefile uses shell `find`/`cd` and the devtool code is platform-neutral,

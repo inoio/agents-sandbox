@@ -10,7 +10,7 @@ import (
 )
 
 // TestChangelogPresenceTarget drives `make changelog-presence` against fixture
-// git repositories with copies of the two scripts the target runs. It pins the
+// git repositories with a copy of the checker the target runs. It pins the
 // branch-mode status handoff, the modified-existing-fragment rejection, and the
 // PR slug lookup (explicit or auto-detected through gh).
 func TestChangelogPresenceTarget(t *testing.T) {
@@ -176,6 +176,11 @@ func fakePRNumberGh(t *testing.T, number string) string {
 // target inside dir.
 func runChangelogPresenceMake(t *testing.T, dir string, extraEnv map[string]string, args ...string) ScriptResult {
 	t.Helper()
+	root := repositoryRoot(t)
+	if _, err := os.ReadFile(filepath.Join(root, "Makefile")); err != nil {
+		t.Fatalf("read Makefile: %v", err)
+	}
+	trackDevtoolInputs(t, root)
 	environ := overlayEnvironment(
 		os.Environ(),
 		extraEnv,

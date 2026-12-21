@@ -109,6 +109,36 @@ func TestChangedTargets(t *testing.T) {
 			"# x",
 			[]string{"changed-packages-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
+		{
+			"modified devtool CLI",
+			"cmd/devtool/main.go",
+			"package main // x",
+			[]string{
+				"changed-files-test",
+				"changed-packages-test",
+				"changed-targets-test",
+				"compile-all",
+				"docs-linkcheck",
+				"lint-changed",
+				"test",
+				"validate-fmt",
+			},
+		},
+		{
+			"modified devtool changed package",
+			"internal/devtool/changed/changed.go",
+			"package changed // x",
+			[]string{
+				"changed-files-test",
+				"changed-packages-test",
+				"changed-targets-test",
+				"compile-all",
+				"docs-linkcheck",
+				"lint-changed",
+				"test",
+				"validate-fmt",
+			},
+		},
 		{"modified check runner", "scripts/check.sh", "# x", []string{"check-test", "shell-portability", "shellcheck"}},
 		{
 			"modified check Go harness",
@@ -469,6 +499,9 @@ func TestChangedTargets(t *testing.T) {
 		if result.Status == 0 {
 			t.Errorf("a failing git ls-files exited 0, want non-zero")
 		}
+		if !strings.Contains(result.Stderr, "simulated ls-files failure") {
+			t.Errorf("stderr = %q, want the git failure forwarded", result.Stderr)
+		}
 	})
 
 	t.Run("rename selects both classes", func(t *testing.T) {
@@ -532,6 +565,30 @@ func TestChangedTargets(t *testing.T) {
 			t.Errorf("--help exit status = %d, want 0", result.Status)
 		}
 	})
+}
+
+// TestChangedTargetsResolvesRepoRootForDirectInvocation pins that a directly
+// built devtool finds the Makefile at the target repository's work tree root
+// when invoked from another directory without DEVTOOL_REPO_ROOT.
+func TestChangedTargetsResolvesRepoRootForDirectInvocation(t *testing.T) {
+	t.Parallel()
+	repo := New(t)
+	repo.Write("Makefile", "print-check-targets:\n\t@echo \"docs-linkcheck test\"\n")
+	repo.Write("docs/guide.md", "# d\n")
+	repo.Commit("base")
+	repo.Write("docs/guide.md", "# d2\n")
+
+	result := RunDevtool(
+		t,
+		t.TempDir(),
+		map[string]string{"DEVTOOL_REPO_ROOT": ""},
+		"changed-targets",
+		"--repo",
+		repo.Dir(),
+		"local",
+	)
+	assertStatus(t, result, 0)
+	assertSorted(t, "direct invocation root resolution", result.Stdout, "docs-linkcheck")
 }
 
 // fullCheckTargets reads the full `make check` target set the map falls back to,

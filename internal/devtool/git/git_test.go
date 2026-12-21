@@ -39,6 +39,31 @@ func TestMergeBase(t *testing.T) {
 	}
 }
 
+func TestTopLevel(t *testing.T) {
+	repo := newRepoWithCommit(t)
+	top, err := TopLevel(repo)
+	if err != nil {
+		t.Fatalf("TopLevel: %v", err)
+	}
+	if top != repo {
+		t.Fatalf("TopLevel = %q, want %q", top, repo)
+	}
+}
+
+func TestStderr(t *testing.T) {
+	repo := newRepoWithCommit(t)
+	_, err := Run(repo, "rev-parse", "--verify", "no-such-ref")
+	if err == nil {
+		t.Fatal("expected Run to fail for an unknown ref")
+	}
+	if Stderr(err) == "" {
+		t.Fatal("Stderr returned empty for a failed git invocation")
+	}
+	if got := Stderr(errors.New("plain error")); got != "" {
+		t.Fatalf("Stderr(plain error) = %q, want empty", got)
+	}
+}
+
 func TestRun(t *testing.T) {
 	repo := newRepoWithCommit(t)
 	gitDir, err := Run(repo, "rev-parse", "--git-dir")

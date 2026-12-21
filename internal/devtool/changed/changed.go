@@ -262,6 +262,9 @@ func addNamedTargets(path string, add func(...string)) bool {
 		return true
 	}
 	switch {
+	case shellMatch("cmd/devtool/*.go", path), shellMatch("internal/devtool/*.go", path):
+		add("changed-files-test", "changed-packages-test", "changed-targets-test")
+		return true
 	case shellMatch(".github/workflows/*", path):
 		add("actionlint", ciGuardsCheck)
 		return true

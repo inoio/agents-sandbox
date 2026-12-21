@@ -60,6 +60,9 @@ This backs ` + "`make check-local-changes`" + ` and ` + "`make check-branch-chan
 fast inner loop while iterating. It is not a gate: run ` + "`make check`" + ` before
 finalizing.
 
+The full check target set is read from the Makefile at the repository work tree
+root (resolved through git from --repo, or DEVTOOL_REPO_ROOT when Make sets it).
+
 Usage:
   devtool changed-targets [options] <local|branch>
 
@@ -104,9 +107,9 @@ Options:
                Ignored in local mode.
   -h, --help   Show this help.
 
-Exit status: 0 on success (including an empty list); 3 when branch mode cannot
-resolve the base ref becomes ./... here while other failures propagate; 2 on a
-usage error or a non-repository --repo.
+Exit status: 0 on success (including an empty list); the diff comes from
+changed-files, whose exit 3 (unresolvable branch base) becomes ./... here while
+its other failures propagate; 2 on a usage error or a non-repository --repo.
 `
 
 func main() {
@@ -115,7 +118,10 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "devtool: expected a subcommand: changed-files, changed-targets, release-branch")
+		fmt.Fprintln(
+			stderr,
+			"devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch",
+		)
 		return 2
 	}
 	switch args[0] {
@@ -156,6 +162,7 @@ func runChangedFiles(args []string, stdout, stderr io.Writer) int {
 		return 3
 	}
 	if err != nil {
+		writeGitStderr(stderr, err)
 		return git.ExitStatus(err)
 	}
 	for _, file := range files {
@@ -178,6 +185,7 @@ func runChangedPackages(args []string, stdout, stderr io.Writer) int {
 	}
 	packages, err := changed.Packages(options.repo, options.base, changed.Mode(options.mode))
 	if err != nil {
+		writeGitStderr(stderr, err)
 		return git.ExitStatus(err)
 	}
 	for _, directory := range packages {
@@ -198,15 +206,7 @@ func runChangedTargets(args []string, stdout, stderr io.Writer, getenv func(stri
 		fmt.Fprintf(stderr, "changed-targets: not a git repository: %s\n", options.repo)
 		return 2
 	}
-	repoRoot := getenv("DEVTOOL_REPO_ROOT")
-	if repoRoot == "" {
-		workdir, err := os.Getwd()
-		if err != nil {
-			fmt.Fprintf(stderr, "changed-targets: cannot determine working directory: %v\n", err)
-			return 2
-		}
-		repoRoot = workdir
-	}
+	repoRoot := resolveTargetsRoot(options.repo, getenv)
 	allTargets, err := changed.FullTargets(repoRoot, getenv("MAKE"))
 	if err != nil {
 		fmt.Fprintf(stderr, "changed-targets: cannot read CHECK_TARGETS from %s\n", filepath.Join(repoRoot, "Makefile"))
@@ -228,6 +228,7 @@ func runChangedTargets(args []string, stdout, stderr io.Writer, getenv func(stri
 		case changed.Mode(options.mode) == changed.Branch && errors.Is(filesErr, changed.ErrUnresolvableBase):
 			targets = changed.SelectAll(allTargets)
 		case filesErr != nil:
+			writeGitStderr(stderr, filesErr)
 			return git.ExitStatus(filesErr)
 		default:
 			targets = changed.MapTargets(files, allTargets)
@@ -237,6 +238,25 @@ func runChangedTargets(args []string, stdout, stderr io.Writer, getenv func(stri
 		fmt.Fprintln(stdout, target)
 	}
 	return 0
+}
+
+// resolveTargetsRoot finds the checkout holding the Makefile: an explicit
+// DEVTOOL_REPO_ROOT from Make wins, otherwise the target repository's work tree
+// top so direct invocation from another directory or with --repo still works.
+func resolveTargetsRoot(repo string, getenv func(string) string) string {
+	if root := getenv("DEVTOOL_REPO_ROOT"); root != "" {
+		return root
+	}
+	if topLevel, err := git.TopLevel(repo); err == nil && topLevel != "" {
+		return topLevel
+	}
+	return repo
+}
+
+func writeGitStderr(stderr io.Writer, err error) {
+	if text := git.Stderr(err); text != "" {
+		fmt.Fprint(stderr, text)
+	}
 }
 
 func runReleaseBranch(args []string, stdout, stderr io.Writer) int {

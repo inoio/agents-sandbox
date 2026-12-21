@@ -63,7 +63,7 @@ func TestRunNoArgs(t *testing.T) {
 	if status != 2 {
 		t.Fatalf("status = %d, want 2", status)
 	}
-	want := "devtool: expected a subcommand: changed-files, changed-targets, release-branch\n"
+	want := "devtool: expected a subcommand: changed-files, changed-packages, changed-targets, release-branch\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
@@ -165,6 +165,9 @@ func TestRunChangedFilesPropagatesGitFailure(t *testing.T) {
 	if status != 128 {
 		t.Fatalf("status = %d, want 128; stderr: %s", status, stderr.String())
 	}
+	if stderr.Len() == 0 {
+		t.Fatal("git stderr was not forwarded")
+	}
 }
 
 func TestRunChangedPackagesUsage(t *testing.T) {
@@ -184,8 +187,15 @@ func TestRunChangedPackagesHelp(t *testing.T) {
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "devtool changed-packages") {
-		t.Fatalf("stdout = %q, want usage text", stdout.String())
+	help := stdout.String()
+	if !strings.Contains(help, "devtool changed-packages") {
+		t.Fatalf("stdout = %q, want usage text", help)
+	}
+	wantExit := "Exit status: 0 on success (including an empty list); the diff comes from\n" +
+		"changed-files, whose exit 3 (unresolvable branch base) becomes ./... here while\n" +
+		"its other failures propagate; 2 on a usage error or a non-repository --repo.\n"
+	if !strings.Contains(help, wantExit) {
+		t.Fatalf("help exit status = %q, want %q", help, wantExit)
 	}
 }
 
@@ -287,12 +297,7 @@ func TestRunChangedTargetsMapsLocalChanges(t *testing.T) {
 		t.Fatalf("write README: %v", err)
 	}
 	var stdout, stderr bytes.Buffer
-	status := run(
-		[]string{"changed-targets", "--repo", repo, "local"},
-		&stdout,
-		&stderr,
-		envValues(map[string]string{"DEVTOOL_REPO_ROOT": repo}),
-	)
+	status := run([]string{"changed-targets", "--repo", repo, "local"}, &stdout, &stderr, envMap())
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
 	}
@@ -318,15 +323,33 @@ func TestRunChangedTargetsUnbornHeadSelectsAll(t *testing.T) {
 	}
 }
 
+func TestRunChangedTargetsResolvesRootFromOutsideRepo(t *testing.T) {
+	repo, _ := newCLIRepoWithFiles(t, map[string]string{
+		"Makefile":  cliMakefile,
+		"README.md": "# t\n",
+	})
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# t2\n"), 0o600); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	t.Chdir(t.TempDir())
+	var stdout, stderr bytes.Buffer
+	status := run([]string{"changed-targets", "--repo", repo, "local"}, &stdout, &stderr, envMap())
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+	}
+	if stdout.String() != "docs-linkcheck\n" {
+		t.Fatalf("stdout = %q, want docs-linkcheck", stdout.String())
+	}
+}
+
 func TestRunChangedTargetsWorkingDirectoryError(t *testing.T) {
-	repo, _ := newCLIRepoWithFiles(t, map[string]string{"Makefile": cliMakefile})
 	deleted := t.TempDir()
 	t.Chdir(deleted)
 	if err := os.Remove(deleted); err != nil {
 		t.Skipf("cannot remove cwd: %v", err)
 	}
 	var stdout, stderr bytes.Buffer
-	status := run([]string{"changed-targets", "--repo", repo, "local"}, &stdout, &stderr, envMap())
+	status := run([]string{"changed-targets", "local"}, &stdout, &stderr, envMap())
 	if status != 2 {
 		t.Fatalf("status = %d, want 2", status)
 	}
