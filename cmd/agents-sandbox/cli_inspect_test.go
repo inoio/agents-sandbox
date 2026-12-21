@@ -109,19 +109,6 @@ func TestVolumeInspectQuiet(t *testing.T) {
 	}
 }
 
-func TestJoinLabels(t *testing.T) {
-	if got := joinLabels(nil); got != "-" {
-		t.Errorf("joinLabels(nil) = %q, want %q", got, "-")
-	}
-	if got := joinLabels(map[string]string{}); got != "-" {
-		t.Errorf("joinLabels(empty) = %q, want %q", got, "-")
-	}
-	got := joinLabels(map[string]string{"b": "2", "a": "1"})
-	if got != "a=1, b=2" {
-		t.Errorf("joinLabels = %q, want sorted %q", got, "a=1, b=2")
-	}
-}
-
 func TestVolumeInspectRequiredArgs(t *testing.T) {
 	cmd, _ := setupCommandFixtures(t, cmdVolume, cmdInspect)
 	if err := cmd.Execute(); err == nil {

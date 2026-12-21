@@ -385,16 +385,9 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	k := ses.Key()
 	opts = applyAppliedLimits(ses, opts)
 
-	learnHome := ""
-	if learnRun != nil {
-		home, err := learnRun.CaptureBaseline(ctx, k, k.Agent)
-		if err != nil {
-			ui.Warnf("learn mode: capturing the session baseline failed: %v", err)
-		} else {
-			learnHome = home
-			reportTakenOverSession(learnRun, k.Agent, ui)
-			recordManagedBaseline(learnRun, k, opts.ConfigSlug, ses, opts.StrictConfigTransferEnabled, ui)
-		}
+	learnHome, err := captureRunBaseline(ctx, learnRun, ses, opts, ui)
+	if err != nil {
+		return err
 	}
 
 	a := opts.ResolvedAgent
@@ -482,6 +475,28 @@ func printHostResumeCommand(a agent.Resolved, relaunchFlags []string, ui termio.
 	command = append(command, "--")
 	command = append(command, a.Resume.ResumeArgs()...)
 	ui.Infof("To continue the latest session in the sandbox, run: %s", strings.Join(command, " "))
+}
+
+// captureRunBaseline records the starting state before attach. Setup requires
+// a baseline; a regular learning run can attach after warning about a failure.
+func captureRunBaseline(
+	ctx context.Context, learning learnSession, ses preparedSandbox, opts options.RunOptions, ui termio.UI,
+) (string, error) {
+	if learning == nil {
+		return "", nil
+	}
+	key := ses.Key()
+	home, err := learning.CaptureBaseline(ctx, key, key.Agent)
+	if err != nil {
+		if opts.Setup {
+			return "", err
+		}
+		ui.Warnf("learn mode: capturing the session baseline failed: %v", err)
+		return "", nil
+	}
+	reportTakenOverSession(learning, key.Agent, ui)
+	recordManagedBaseline(learning, key, opts.ConfigSlug, ses, opts.StrictConfigTransferEnabled, ui)
+	return home, nil
 }
 
 // beginLearn opens the observation channel, or a passive learn session when it

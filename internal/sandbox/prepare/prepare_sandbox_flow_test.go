@@ -44,6 +44,22 @@ import (
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
 
+func TestPrepareSandboxRefusesASetupReservedForAnotherCheckout(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{})
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	reservation, err := learn.ReserveSetup(state.Key{Slug: "different-checkout", Agent: "opencode2"})
+	require.NoError(t, err)
+	t.Cleanup(reservation.Release)
+	ui := termiotest.NewTestMock(t)
+	trace := &lifecycle.Trace{}
+	opts := sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", Setup: true, Trace: trace})
+	session, err := PrepareSandbox(reservation.Context(context.Background()), opts, false, &ui)
+	require.ErrorContains(t, err, "setup reservation does not match the prepared session")
+	require.Nil(t, session)
+	require.Equal(t, []lifecycle.StageID{lifecycle.ResolveIdentity}, trace.Stages())
+}
+
 // TestPrepareSandboxReusesStoredOpenCodeVersion verifies that a normal run
 // falls back to the opencode version recorded in updater.yaml instead of
 // re-resolving "latest" from the network. Passing the stored version keeps the

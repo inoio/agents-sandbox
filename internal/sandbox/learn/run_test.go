@@ -528,6 +528,78 @@ func TestCaptureBaselineKeepsTheReplacedCaptureWhenRecordingFails(t *testing.T) 
 	}
 }
 
+func TestCaptureBaselineUsesSetupReservation(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+	reservation, err := ReserveSetup(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reservation.Release)
+	run := Passive(network.Policy{})
+	defer run.Close()
+	if home, err := run.CaptureBaseline(
+		reservation.Context(t.Context()),
+		k,
+		k.Agent,
+	); err != nil ||
+		home != "/home/vol" {
+		t.Fatalf("capture with an already-held reservation = %q, %v; want /home/vol", home, err)
+	}
+	if _, err := ClaimSession(k); !errors.Is(err, ErrSessionOwned) {
+		t.Fatalf("setup must keep ownership through the run: %v", err)
+	}
+}
+
+func TestCaptureBaselineRejectsASetupReservationForAnotherKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	reservedKey := state.Key{Slug: "proj", Agent: "opencode2"}
+	preparedKey := state.Key{Slug: "other-proj", Agent: "opencode2"}
+	seedHomeVolume(t, preparedKey, "other-vol")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+	reservation, err := ReserveSetup(reservedKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reservation.Release)
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	home, err := run.CaptureBaseline(reservation.Context(t.Context()), preparedKey, preparedKey.Agent)
+	if home != "" || err == nil || !strings.Contains(err.Error(), "setup reservation does not match") {
+		t.Fatalf("capture under another key's reservation = %q, %v; want a key mismatch", home, err)
+	}
+	if _, found, err := ReadSession(preparedKey); err != nil || found {
+		t.Fatalf("capture without ownership wrote a session: found %v, error %v", found, err)
+	}
+}
+
+func TestCaptureBaselineKeepsTheReviewIfPrepareRestoresItsHome(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedHomeVolume(t, key, "current-home")
+	startedAt := time.Date(2026, 12, 11, 16, 30, 0, 0, time.UTC)
+	recordOrphanedSession(t, key, state.LearnSession{StartedAt: startedAt, HomeVolume: "recoverable-home"})
+	reservation, err := ReserveSetup(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reservation.Release)
+	// Provisioning can update the home volume without changing the saved review.
+	seedHomeVolume(t, key, "recoverable-home")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	home, err := run.CaptureBaseline(reservation.Context(t.Context()), key, key.Agent)
+	if home != "" || err == nil || !strings.Contains(err.Error(), ReviewCommand(key.Agent)) {
+		t.Fatalf("capture when the saved review becomes current = %q, %v; want the review command", home, err)
+	}
+	if saved, found, err := ReadSession(key); err != nil || !found || !saved.StartedAt.Equal(startedAt) {
+		t.Fatalf("capture changed the saved review: %+v (found %v, error %v)", saved, found, err)
+	}
+}
+
 // TestCaptureBaselineContinuesAnUnfinishedSession pins that a learning run
 // over an orphaned session whose observation was lost keeps that session's
 // start and baseline, so its after-run covers the home changes of both.
