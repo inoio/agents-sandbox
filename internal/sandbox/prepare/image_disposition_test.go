@@ -45,14 +45,22 @@ func staleDispositionPlan(reasons ...string) image.ImagePlan {
 	}
 }
 
+func currentDispositionPlan() image.ImagePlan {
+	plan := staleDispositionPlan()
+	plan.NeedsBuild = false
+	plan.Reasons = nil
+	return plan
+}
+
 func dispositionRequest(plan image.ImagePlan, opts options.RunOptions, ui termio.UI) imageDispositionRequest {
 	return imageDispositionRequest{
-		Plan:     plan,
-		Opts:     opts,
-		Key:      state.Key{Slug: "widget-abc", Agent: "opencode2"},
-		Paths:    configpaths.Get(),
-		UI:       ui,
-		Eligible: true,
+		Plan:      plan,
+		Upgrade:   nil,
+		AgentName: "opencode2",
+		Opts:      opts,
+		Key:       state.Key{Slug: "widget-abc", Agent: "opencode2"},
+		UI:        ui,
+		Eligible:  true,
 	}
 }
 
@@ -64,14 +72,14 @@ func TestResolveImageDispositionNonInteractiveAskAlwaysNow(t *testing.T) {
 		return "", nil
 	}
 
-	got, remember, err := resolveImageDisposition(dispositionRequest(
+	got, err := resolveImageDisposition(dispositionRequest(
 		staleDispositionPlan(), options.RunOptions{ImageRebuild: "ask"}, &ui,
 	))
 	if err != nil {
 		t.Fatalf("resolveImageDisposition: %v", err)
 	}
-	if got != imageDispositionNow || remember {
-		t.Errorf("resolveImageDisposition = (%v, %v), want (now, false)", got, remember)
+	if got.disposition != imageDispositionNow || got.remember {
+		t.Errorf("resolveImageDisposition = %+v, want now with no remember", got)
 	}
 }
 
@@ -83,11 +91,11 @@ func TestResolveImageDispositionUnsetDefaultsToNowWithoutPromptOrInfo(t *testing
 		t.Fatal("the unset default now must not prompt")
 		return "", nil
 	}
-	got, remember, err := resolveImageDisposition(dispositionRequest(
+	got, err := resolveImageDisposition(dispositionRequest(
 		staleDispositionPlan(), options.RunOptions{}, &ui,
 	))
-	if err != nil || got != imageDispositionNow || remember {
-		t.Errorf("resolveImageDisposition = (%v, %v, %v), want (now, false, nil)", got, remember, err)
+	if err != nil || got.disposition != imageDispositionNow || got.remember {
+		t.Errorf("resolveImageDisposition = (%+v, %v), want now without remember", got, err)
 	}
 	if len(ui.InfoCalls) != 0 {
 		t.Errorf("InfoCalls = %v, want no configured-answer line for an unset default", ui.InfoCalls)
@@ -101,7 +109,6 @@ func TestResolveImageDispositionIneligibleAlwaysNow(t *testing.T) {
 		plan     image.ImagePlan
 		opts     options.RunOptions
 		eligible bool
-		forceNow bool
 	}{
 		{
 			name: "no current image",
@@ -125,13 +132,6 @@ func TestResolveImageDispositionIneligibleAlwaysNow(t *testing.T) {
 			plan:     staleDispositionPlan(),
 			opts:     options.RunOptions{Rebuild: true, ImageRebuild: "ask"},
 			eligible: true,
-		},
-		{
-			name:     "forced now disposition",
-			plan:     staleDispositionPlan(),
-			opts:     options.RunOptions{ImageRebuild: "background"},
-			eligible: true,
-			forceNow: true,
 		},
 		{
 			name: "explicit differing agent version",
@@ -164,13 +164,12 @@ func TestResolveImageDispositionIneligibleAlwaysNow(t *testing.T) {
 			}
 			req := dispositionRequest(tc.plan, tc.opts, &ui)
 			req.Eligible = tc.eligible
-			req.ForceNow = tc.forceNow
-			got, remember, err := resolveImageDisposition(req)
+			got, err := resolveImageDisposition(req)
 			if err != nil {
 				t.Fatalf("resolveImageDisposition: %v", err)
 			}
-			if got != imageDispositionNow || remember {
-				t.Errorf("resolveImageDisposition = (%v, %v), want (now, false)", got, remember)
+			if got.disposition != imageDispositionNow || got.remember {
+				t.Errorf("resolveImageDisposition = %+v, want now without remember", got)
 			}
 		})
 	}
@@ -185,13 +184,13 @@ func TestResolveImageDispositionPolicyNowBackgroundAsk(t *testing.T) {
 			t.Fatal("image.rebuild=now must not prompt")
 			return "", nil
 		}
-		got, remember, err := resolveImageDisposition(dispositionRequest(
+		got, err := resolveImageDisposition(dispositionRequest(
 			staleDispositionPlan(),
 			options.RunOptions{ImageRebuild: "now"},
 			&ui,
 		))
-		if err != nil || got != imageDispositionNow || remember {
-			t.Errorf("resolveImageDisposition = (%v, %v, %v), want (now, false, nil)", got, remember, err)
+		if err != nil || got.disposition != imageDispositionNow || got.remember {
+			t.Errorf("resolveImageDisposition = (%+v, %v), want now without remember", got, err)
 		}
 	})
 
@@ -203,13 +202,13 @@ func TestResolveImageDispositionPolicyNowBackgroundAsk(t *testing.T) {
 			t.Fatal("image.rebuild=background must not prompt")
 			return "", nil
 		}
-		got, remember, err := resolveImageDisposition(dispositionRequest(
+		got, err := resolveImageDisposition(dispositionRequest(
 			staleDispositionPlan(),
 			options.RunOptions{ImageRebuild: "background"},
 			&ui,
 		))
-		if err != nil || got != imageDispositionBackground || remember {
-			t.Errorf("resolveImageDisposition = (%v, %v, %v), want (background, false, nil)", got, remember, err)
+		if err != nil || got.disposition != imageDispositionBackground || got.remember {
+			t.Errorf("resolveImageDisposition = (%+v, %v), want background without remember", got, err)
 		}
 	})
 
@@ -221,13 +220,13 @@ func TestResolveImageDispositionPolicyNowBackgroundAsk(t *testing.T) {
 			t.Fatal("an unknown image.rebuild value must not prompt")
 			return "", nil
 		}
-		got, remember, err := resolveImageDisposition(dispositionRequest(
+		got, err := resolveImageDisposition(dispositionRequest(
 			staleDispositionPlan(),
 			options.RunOptions{ImageRebuild: "unexpected"},
 			&ui,
 		))
-		if err != nil || got != imageDispositionNow || remember {
-			t.Errorf("resolveImageDisposition = (%v, %v, %v), want (now, false, nil)", got, remember, err)
+		if err != nil || got.disposition != imageDispositionNow || got.remember {
+			t.Errorf("resolveImageDisposition = (%+v, %v), want now without remember", got, err)
 		}
 	})
 
@@ -247,18 +246,21 @@ func TestResolveImageDispositionPolicyNowBackgroundAsk(t *testing.T) {
 				choices = gotChoices
 				return answer, nil
 			}
-			got, remember, err := resolveImageDisposition(
+			got, err := resolveImageDisposition(
 				dispositionRequest(staleDispositionPlan(), options.RunOptions{ImageRebuild: "ask"}, &ui),
 			)
 			if err != nil {
 				t.Fatalf("resolveImageDisposition: %v", err)
 			}
-			if got != want {
-				t.Errorf("disposition = %v, want %v", got, want)
+			if got.disposition != want {
+				t.Errorf("disposition = %v, want %v", got.disposition, want)
 			}
 			wantRemember := want == imageDispositionNow || want == imageDispositionBackground
-			if remember != wantRemember {
-				t.Errorf("remember = %v, want %v", remember, wantRemember)
+			if got.remember != wantRemember {
+				t.Errorf("remember = %v, want %v", got.remember, wantRemember)
+			}
+			if !got.prompted {
+				t.Error("prompted = false, want true")
 			}
 			if !strings.Contains(prompt, "project Dockerfile changed") {
 				t.Errorf("prompt = %q, want the build reason named", prompt)
@@ -286,14 +288,14 @@ func TestResolveImageDispositionPolicyNowBackgroundAsk(t *testing.T) {
 			ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return answer, nil }
 
 			req := dispositionRequest(staleDispositionPlan(), options.RunOptions{ImageRebuild: "ask"}, &ui)
-			got, remember, err := resolveImageDisposition(req)
+			got, err := resolveImageDisposition(req)
 			if err != nil {
 				t.Fatalf("resolveImageDisposition: %v", err)
 			}
-			if !remember {
+			if !got.remember {
 				t.Fatalf("remember = false, want true for answered choice %s", answer)
 			}
-			offerRememberImageRebuild(req.UI, req.Paths, req.Opts, req.Key, got)
+			offerRememberImageRebuild(req.UI, paths, req.Opts, req.Key, got.disposition)
 			value, ok := viperconfig.SettingValue(paths, "widget-abc", viperconfig.KeyImageRebuild)
 			if !ok || value != wantValue {
 				t.Errorf("%s = %v (found %v), want %q", viperconfig.KeyImageRebuild, value, ok, wantValue)
@@ -404,8 +406,13 @@ func TestDialogueNamesBuildReasons(t *testing.T) {
 		return "1", nil
 	}
 	reasons := []string{"project Dockerfile changed", "base image updated"}
-	if _, _, err := promptImageDisposition(&ui, reasons); err != nil {
-		t.Fatalf("promptImageDisposition: %v", err)
+	if _, err := promptImageRebuild(&ui, rebuildPromptOptions{
+		reasons:         reasons,
+		agentName:       "opencode2",
+		allowBackground: true,
+		allowSkip:       true,
+	}); err != nil {
+		t.Fatalf("promptImageRebuild: %v", err)
 	}
 	for _, reason := range reasons {
 		if !strings.Contains(prompt, reason) {
@@ -605,14 +612,14 @@ func TestClearAdoptedPendingImage(t *testing.T) {
 }
 
 func TestRegisterBackgroundBuildWithoutRegistrarFallsBack(t *testing.T) {
-	if registerBackgroundBuild(options.RunOptions{}, nil, nil, image.BackgroundJob{}, nil) {
+	if registerBackgroundBuild(options.RunOptions{}, nil, nil, image.BackgroundJob{}) {
 		t.Error("registerBackgroundBuild without a registrar returned true")
 	}
 	called := false
 	opts := options.RunOptions{RegisterMaintenance: func(string, func(context.Context, termio.Reporter) error) {
 		called = true
 	}}
-	if registerBackgroundBuild(opts, nil, &msbtest.MockMsbClient{}, image.BackgroundJob{}, nil) {
+	if registerBackgroundBuild(opts, nil, &msbtest.MockMsbClient{}, image.BackgroundJob{}) {
 		t.Error("registerBackgroundBuild without an image store returned true")
 	}
 	if called {
@@ -620,7 +627,7 @@ func TestRegisterBackgroundBuildWithoutRegistrarFallsBack(t *testing.T) {
 	}
 }
 
-func TestRegisterBackgroundBuildInvokesFailureCallback(t *testing.T) {
+func TestRegisterBackgroundBuildRunsMaterializer(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
 		ImageInspectFn: func(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
@@ -636,30 +643,17 @@ func TestRegisterBackgroundBuildInvokesFailureCallback(t *testing.T) {
 			runner = run
 		},
 	}
-	callbackCalled := false
-	var callbackReporter termio.Reporter
 	ok := registerBackgroundBuild(
 		opts,
 		docker.Get(),
 		&msbtest.MockMsbClient{},
 		image.BackgroundJob{Key: state.Key{Slug: "widget-abc", Agent: "opencode2"}},
-		func(_ context.Context, reporter termio.Reporter) {
-			callbackCalled = true
-			callbackReporter = reporter
-		},
 	)
 	if !ok || runner == nil {
 		t.Fatalf("registerBackgroundBuild = (%v, runner present %v), want registered runner", ok, runner != nil)
 	}
-	taskReporter := &termiotest.Mock{}
-	if err := runner(context.Background(), taskReporter); err == nil {
+	if err := runner(context.Background(), &termiotest.Mock{}); err == nil {
 		t.Fatal("background runner succeeded, want build failure")
-	}
-	if !callbackCalled {
-		t.Error("onBuildFailure was not invoked when outcome.Built was false")
-	}
-	if callbackReporter != taskReporter {
-		t.Error("onBuildFailure did not receive the task's reporter")
 	}
 }
 
@@ -695,7 +689,7 @@ func TestExplicitAgentVersionChanged(t *testing.T) {
 	}
 }
 
-func TestPromptImageDispositionEdgeCases(t *testing.T) {
+func TestPromptImageRebuildEdgeCases(t *testing.T) {
 	t.Run("empty reasons names the fallback", func(t *testing.T) {
 		ui := termiotest.NewTestMock(t)
 		ui.IsInteractiveResult = true
@@ -704,9 +698,13 @@ func TestPromptImageDispositionEdgeCases(t *testing.T) {
 			prompt = got
 			return "x", nil
 		}
-		got, answered, err := promptImageDisposition(&ui, nil)
-		if err != nil || got != imageDispositionNow || !answered {
-			t.Errorf("promptImageDisposition = (%v, %v, %v), want (now, true, nil)", got, answered, err)
+		got, err := promptImageRebuild(&ui, rebuildPromptOptions{
+			agentName:       "opencode2",
+			allowBackground: true,
+			allowSkip:       true,
+		})
+		if err != nil || got.disposition != imageDispositionNow {
+			t.Errorf("promptImageRebuild = (%+v, %v), want now", got, err)
 		}
 		if !strings.Contains(prompt, "runner image inputs changed") {
 			t.Errorf("prompt = %q, want fallback reason", prompt)
@@ -718,31 +716,14 @@ func TestPromptImageDispositionEdgeCases(t *testing.T) {
 		ui := termiotest.NewTestMock(t)
 		ui.IsInteractiveResult = true
 		ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "", selectErr }
-		got, answered, err := promptImageDisposition(&ui, []string{"changed"})
-		if !errors.Is(err, selectErr) || got != imageDispositionNow || answered {
-			t.Errorf("promptImageDisposition = (%v, %v, %v), want (now, false, %v)", got, answered, err, selectErr)
-		}
-	})
-
-	t.Run("all choices map exactly", func(t *testing.T) {
-		cases := map[string]struct {
-			want     imageDisposition
-			answered bool
-		}{
-			"1": {want: imageDispositionNow, answered: true},
-			"2": {want: imageDispositionBackground, answered: true},
-			"3": {want: imageDispositionKeep, answered: true},
-			"z": {want: imageDispositionNow, answered: true},
-		}
-		for choice, want := range cases {
-			ui := termiotest.NewTestMock(t)
-			ui.IsInteractiveResult = true
-			ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return choice, nil }
-			got, answered, err := promptImageDisposition(&ui, []string{"reason"})
-			if err != nil || got != want.want || answered != want.answered {
-				t.Errorf("choice %q = (%v, %v, %v), want (%v, %v, nil)",
-					choice, got, answered, err, want.want, want.answered)
-			}
+		got, err := promptImageRebuild(&ui, rebuildPromptOptions{
+			reasons:         []string{"changed"},
+			agentName:       "opencode2",
+			allowBackground: true,
+			allowSkip:       true,
+		})
+		if !errors.Is(err, selectErr) || got != (rebuildPromptAnswer{}) {
+			t.Errorf("promptImageRebuild = (%+v, %v), want zero answer and %v", got, err, selectErr)
 		}
 	})
 }
@@ -754,11 +735,11 @@ func TestResolveImageDispositionPromptError(t *testing.T) {
 	ui.IsInteractiveResult = true
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "", selectErr }
 
-	got, remember, err := resolveImageDisposition(dispositionRequest(
+	got, err := resolveImageDisposition(dispositionRequest(
 		staleDispositionPlan(), options.RunOptions{ImageRebuild: "ask"}, &ui,
 	))
-	if !errors.Is(err, selectErr) || got != imageDispositionNow || remember {
-		t.Errorf("resolveImageDisposition = (%v, %v, %v), want (now, false, %v)", got, remember, err, selectErr)
+	if !errors.Is(err, selectErr) || got != (imageDispositionDecision{}) {
+		t.Errorf("resolveImageDisposition = (%+v, %v), want zero decision and %v", got, err, selectErr)
 	}
 }
 
@@ -886,7 +867,7 @@ func TestRegisterBackgroundBuildRequiresImageStore(t *testing.T) {
 			called = true
 		},
 	}
-	if registerBackgroundBuild(opts, docker.Get(), nil, image.BackgroundJob{}, nil) {
+	if registerBackgroundBuild(opts, docker.Get(), nil, image.BackgroundJob{}) {
 		t.Error("registerBackgroundBuild without image store returned true")
 	}
 	if called {
@@ -1480,77 +1461,6 @@ func TestClearAdoptedPendingImageRecheckPreservesReplacedMarker(t *testing.T) {
 	release()
 }
 
-func TestReleaseOfferedVersionBranches(t *testing.T) {
-	key := state.Key{Slug: "widget-abc", Agent: "opencode2"}
-
-	t.Run("missing marker still releases offered claim", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		seedAgentState(t, key, "1.0.0", state.AgentSourceTool)
-		if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
-			hs.OfferedVersions = []string{"2.0.0"}
-			return true, nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		ui := termiotest.NewTestMock(t)
-		releaseOfferedVersion(key, "2.0.0", &ui)
-		if len(ui.WarnCalls) != 0 {
-			t.Errorf("WarnCalls = %v, want none for missing marker", ui.WarnCalls)
-		}
-		hs, err := state.ReadState(key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if hs.Offered("2.0.0") {
-			t.Errorf("OfferedVersions = %v, want 2.0.0 released", hs.OfferedVersions)
-		}
-	})
-
-	t.Run("unrelated marker stays", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		pending := state.PendingImage{
-			Status:  state.PendingImageStatusBuilding,
-			Trigger: backgroundTriggerStale, AgentVersion: "2.0.0", CreatedAt: time.Now(),
-		}
-		if err := state.WritePendingImage(key, pending); err != nil {
-			t.Fatal(err)
-		}
-		releaseOfferedVersion(key, "2.0.0", &termiotest.Mock{})
-		got, err := state.ReadPendingImage(key)
-		if err != nil || !pendingImagesEqualForPrepare(got, pending) {
-			t.Errorf("ReadPendingImage = (%+v, %v), want preserved %+v", got, err, pending)
-		}
-	})
-
-	t.Run("matching marker is preserved while its own claim releases", func(t *testing.T) {
-		configpathstest.WithMockConfigPaths(t)
-		pending := state.PendingImage{
-			Status:  state.PendingImageStatusBuilding,
-			Trigger: backgroundTriggerUpgrade, AgentVersion: "2.0.0", CreatedAt: time.Now(),
-		}
-		if err := state.WritePendingImage(key, pending); err != nil {
-			t.Fatal(err)
-		}
-		if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
-			hs.OfferedVersions = []string{"2.0.0"}
-			return true, nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		releaseOfferedVersion(key, "2.0.0", &termiotest.Mock{})
-		if _, err := state.ReadPendingImage(key); err != nil {
-			t.Errorf("ReadPendingImage = %v, want marker preserved", err)
-		}
-		hs, err := state.ReadState(key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if hs.Offered("2.0.0") {
-			t.Errorf("OfferedVersions = %v, want own claim released", hs.OfferedVersions)
-		}
-	})
-}
-
 func pendingImagesEqualForPrepare(a, b state.PendingImage) bool {
 	return a.Status == b.Status && a.SourceSignature == b.SourceSignature &&
 		a.Trigger == b.Trigger && a.AgentVersion == b.AgentVersion &&
@@ -1586,5 +1496,442 @@ func TestPendingImageMatchesRunSourceFallback(t *testing.T) {
 	}
 	if pendingImageMatchesRun(building, want) {
 		t.Error("pendingImageMatchesRun matched a building marker by source signature")
+	}
+}
+
+func TestResolveImageDispositionUnifiesStaleAndUpgradeCauses(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	selectCalls := 0
+	var prompt string
+	ui.SelectFn = func(gotPrompt string, _ []termio.Choice, _ string) (string, error) {
+		selectCalls++
+		prompt = gotPrompt
+		return "1", nil
+	}
+
+	req := dispositionRequest(
+		staleDispositionPlan("project Dockerfile changed"),
+		options.RunOptions{ImageRebuild: "now"},
+		&ui,
+	)
+	req.Upgrade = &agentUpgrade{current: "1.0.0", target: "2.0.0"}
+	got, err := resolveImageDisposition(req)
+	if err != nil {
+		t.Fatalf("resolveImageDisposition: %v", err)
+	}
+	if selectCalls != 1 {
+		t.Fatalf("select calls = %d, want one unified dialog", selectCalls)
+	}
+	for _, want := range []string{"project Dockerfile changed", "agent 1.0.0 → 2.0.0"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want %q named", prompt, want)
+		}
+	}
+	if got.disposition != imageDispositionNow || !got.useUpgrade || got.markOffered != "" || !got.prompted {
+		t.Errorf("decision = %+v, want now using the upgrade with no offered mark", got)
+	}
+}
+
+func TestImageRebuildDialogChoices(t *testing.T) {
+	upgrade := &agentUpgrade{current: "1.0.0", target: "2.0.0"}
+	cases := []struct {
+		name       string
+		opts       rebuildPromptOptions
+		wantKeys   []string
+		wantByKey  map[string]rebuildPromptAnswer
+		wantPrompt []string
+	}{
+		{
+			name: "stale only offers now background and skip",
+			opts: rebuildPromptOptions{
+				reasons:         []string{"project Dockerfile changed"},
+				agentName:       "opencode2",
+				allowBackground: true,
+				allowSkip:       true,
+			},
+			wantKeys: []string{"1", "2", "3"},
+			wantByKey: map[string]rebuildPromptAnswer{
+				"1": {disposition: imageDispositionNow, markOffered: false},
+				"2": {disposition: imageDispositionBackground, markOffered: false},
+				"3": {disposition: imageDispositionKeep, markOffered: false},
+			},
+		},
+		{
+			name: "upgrade offers background skip and dont offer",
+			opts: rebuildPromptOptions{
+				reasons:         []string{"project Dockerfile changed"},
+				upgrade:         upgrade,
+				agentName:       "opencode2",
+				allowBackground: true,
+				allowSkip:       true,
+			},
+			wantKeys: []string{"1", "2", "3", "4"},
+			wantByKey: map[string]rebuildPromptAnswer{
+				"1": {disposition: imageDispositionNow, markOffered: false},
+				"2": {disposition: imageDispositionBackground, markOffered: false},
+				"3": {disposition: imageDispositionKeep, markOffered: false},
+				"4": {disposition: imageDispositionKeep, markOffered: true},
+			},
+			wantPrompt: []string{"project Dockerfile changed", "agent 1.0.0 → 2.0.0"},
+		},
+		{
+			name: "upgrade without background omits background choice",
+			opts: rebuildPromptOptions{
+				upgrade:         upgrade,
+				agentName:       "opencode2",
+				allowBackground: false,
+				allowSkip:       true,
+			},
+			wantKeys: []string{"1", "3", "4"},
+			wantByKey: map[string]rebuildPromptAnswer{
+				"1": {disposition: imageDispositionNow, markOffered: false},
+				"3": {disposition: imageDispositionKeep, markOffered: false},
+				"4": {disposition: imageDispositionKeep, markOffered: true},
+			},
+		},
+		{
+			name: "forced rebuild with upgrade offers target or current dont offer",
+			opts: rebuildPromptOptions{
+				upgrade:         upgrade,
+				agentName:       "opencode2",
+				allowBackground: false,
+				allowSkip:       false,
+			},
+			wantKeys: []string{"1", "2"},
+			wantByKey: map[string]rebuildPromptAnswer{
+				"1": {disposition: imageDispositionNow, markOffered: false},
+				"2": {disposition: imageDispositionNow, markOffered: true},
+			},
+		},
+		{
+			name: "forced rebuild without upgrade offers rebuild now only",
+			opts: rebuildPromptOptions{
+				agentName:       "opencode2",
+				allowBackground: false,
+				allowSkip:       false,
+			},
+			wantKeys: []string{"1"},
+			wantByKey: map[string]rebuildPromptAnswer{
+				"1": {disposition: imageDispositionNow, markOffered: false},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ui := termiotest.NewTestMock(t)
+			ui.IsInteractiveResult = true
+			var prompt string
+			var choices []termio.Choice
+			ui.SelectFn = func(gotPrompt string, gotChoices []termio.Choice, _ string) (string, error) {
+				prompt, choices = gotPrompt, gotChoices
+				return "1", nil
+			}
+			if _, err := promptImageRebuild(&ui, tc.opts); err != nil {
+				t.Fatalf("promptImageRebuild: %v", err)
+			}
+			for _, want := range tc.wantPrompt {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("prompt = %q, want %q", prompt, want)
+				}
+			}
+			var keys []string
+			for _, c := range choices {
+				keys = append(keys, c.Key)
+			}
+			if strings.Join(keys, ",") != strings.Join(tc.wantKeys, ",") {
+				t.Errorf("choice keys = %v, want %v", keys, tc.wantKeys)
+			}
+			for answer, want := range tc.wantByKey {
+				answerUI := termiotest.NewTestMock(t)
+				answerUI.IsInteractiveResult = true
+				answerUI.SelectFn = func(string, []termio.Choice, string) (string, error) {
+					return answer, nil
+				}
+				got, err := promptImageRebuild(&answerUI, tc.opts)
+				if err != nil {
+					t.Fatalf("promptImageRebuild(%q): %v", answer, err)
+				}
+				if got != want {
+					t.Errorf("promptImageRebuild(%q) = %+v, want %+v", answer, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestResolveImageDispositionUpgradeCausePromptsDespitePolicy(t *testing.T) {
+	for _, policy := range []string{"", "now", "background"} {
+		t.Run("upgrade policy "+policy, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			ui := termiotest.NewTestMock(t)
+			ui.IsInteractiveResult = true
+			selectCalls := 0
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				selectCalls++
+				return "1", nil
+			}
+			req := dispositionRequest(currentDispositionPlan(), options.RunOptions{ImageRebuild: policy}, &ui)
+			req.Upgrade = &agentUpgrade{current: "1.0.0", target: "2.0.0"}
+			got, err := resolveImageDisposition(req)
+			if err != nil {
+				t.Fatalf("resolveImageDisposition: %v", err)
+			}
+			if selectCalls != 1 {
+				t.Errorf("select calls = %d, want 1 for an upgrade cause", selectCalls)
+			}
+			if got.disposition != imageDispositionNow || !got.useUpgrade || !got.prompted {
+				t.Errorf("decision = %+v, want now using the upgrade after one prompt", got)
+			}
+		})
+	}
+	for _, policy := range []string{"", "now", "background"} {
+		t.Run("stale only policy "+policy+" does not prompt", func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			ui := termiotest.NewTestMock(t)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				t.Fatal("stale-only now/background policy must not prompt")
+				return "", nil
+			}
+			got, err := resolveImageDisposition(
+				dispositionRequest(staleDispositionPlan(), options.RunOptions{ImageRebuild: policy}, &ui),
+			)
+			if err != nil {
+				t.Fatalf("resolveImageDisposition: %v", err)
+			}
+			if got.prompted {
+				t.Errorf("decision = %+v, want no prompt", got)
+			}
+		})
+	}
+}
+
+func TestResolveImageDispositionSkipIsPerRunAndDontOfferMarksVersion(t *testing.T) {
+	for answer, want := range map[string]imageDispositionDecision{
+		"3": {
+			disposition: imageDispositionKeep,
+			remember:    false,
+			markOffered: "",
+			prompted:    true,
+			useUpgrade:  false,
+		},
+		"4": {
+			disposition: imageDispositionKeep,
+			remember:    false,
+			markOffered: "2.0.0",
+			prompted:    true,
+			useUpgrade:  false,
+		},
+	} {
+		t.Run("answer "+answer, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			ui := termiotest.NewTestMock(t)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return answer, nil }
+			req := dispositionRequest(staleDispositionPlan(), options.RunOptions{}, &ui)
+			req.Upgrade = &agentUpgrade{current: "1.0.0", target: "2.0.0"}
+			got, err := resolveImageDisposition(req)
+			if err != nil {
+				t.Fatalf("resolveImageDisposition: %v", err)
+			}
+			if got != want {
+				t.Errorf("decision = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestResolveImageDispositionNonInteractiveUpgradeKeepsCurrentAndLogsInfo(t *testing.T) {
+	upgrade := &agentUpgrade{current: "1.0.0", target: "2.0.0"}
+	cases := []struct {
+		name            string
+		plan            image.ImagePlan
+		opts            options.RunOptions
+		upgrade         *agentUpgrade
+		eligible        bool
+		wantDisposition imageDisposition
+	}{
+		{
+			name:            "upgrade only under background policy keeps current",
+			plan:            currentDispositionPlan(),
+			opts:            options.RunOptions{ImageRebuild: "background"},
+			upgrade:         upgrade,
+			eligible:        true,
+			wantDisposition: imageDispositionNow,
+		},
+		{
+			name:            "upgrade only under ask keeps current",
+			plan:            currentDispositionPlan(),
+			opts:            options.RunOptions{ImageRebuild: "ask"},
+			upgrade:         upgrade,
+			eligible:        true,
+			wantDisposition: imageDispositionNow,
+		},
+		{
+			name:            "upgrade and stale follows eligible background policy",
+			plan:            staleDispositionPlan(),
+			opts:            options.RunOptions{ImageRebuild: "background"},
+			upgrade:         upgrade,
+			eligible:        true,
+			wantDisposition: imageDispositionBackground,
+		},
+		{
+			name:            "upgrade and stale ineligible background policy builds now",
+			plan:            staleDispositionPlan(),
+			opts:            options.RunOptions{ImageRebuild: "background"},
+			upgrade:         upgrade,
+			eligible:        false,
+			wantDisposition: imageDispositionNow,
+		},
+		{
+			name:            "upgrade and stale default policy builds now",
+			plan:            staleDispositionPlan(),
+			opts:            options.RunOptions{},
+			upgrade:         upgrade,
+			eligible:        true,
+			wantDisposition: imageDispositionNow,
+		},
+		{
+			name:            "upgrade and stale ask policy builds now non-interactively",
+			plan:            staleDispositionPlan(),
+			opts:            options.RunOptions{ImageRebuild: "ask"},
+			upgrade:         upgrade,
+			eligible:        true,
+			wantDisposition: imageDispositionNow,
+		},
+		{
+			name:            "stale only background defers",
+			plan:            staleDispositionPlan(),
+			opts:            options.RunOptions{ImageRebuild: "background"},
+			eligible:        true,
+			wantDisposition: imageDispositionBackground,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			ui := termiotest.NewTestMock(t)
+			ui.IsInteractiveResult = false
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				t.Fatal("non-interactive disposition must not select")
+				return "", nil
+			}
+			req := dispositionRequest(tc.plan, tc.opts, &ui)
+			req.Eligible = tc.eligible
+			req.Upgrade = tc.upgrade
+			got, err := resolveImageDisposition(req)
+			if err != nil {
+				t.Fatalf("resolveImageDisposition: %v", err)
+			}
+			if got.disposition != tc.wantDisposition {
+				t.Errorf("disposition = %v, want %v", got.disposition, tc.wantDisposition)
+			}
+			if got.markOffered != "" || got.useUpgrade || got.prompted {
+				t.Errorf("decision = %+v, want no mark, no upgrade target, and no prompt", got)
+			}
+			if tc.upgrade != nil {
+				wantInfo := "opencode2 2.0.0 available (image has 1.0.0)"
+				if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), wantInfo) {
+					t.Errorf("InfoCalls = %v, want %q", ui.InfoCalls, wantInfo)
+				}
+			}
+		})
+	}
+}
+
+func TestResolveImageDispositionForcedRebuildWithUpgrade(t *testing.T) {
+	cases := map[string]imageDispositionDecision{
+		"1": {
+			disposition: imageDispositionNow,
+			remember:    false,
+			markOffered: "",
+			prompted:    true,
+			useUpgrade:  true,
+		},
+		"2": {
+			disposition: imageDispositionNow,
+			remember:    false,
+			markOffered: "2.0.0",
+			prompted:    true,
+			useUpgrade:  false,
+		},
+	}
+	for answer, want := range cases {
+		t.Run("answer "+answer, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			ui := termiotest.NewTestMock(t)
+			ui.IsInteractiveResult = true
+			var keys []string
+			ui.SelectFn = func(_ string, choices []termio.Choice, _ string) (string, error) {
+				for _, c := range choices {
+					keys = append(keys, c.Key)
+				}
+				return answer, nil
+			}
+			req := dispositionRequest(staleDispositionPlan(), options.RunOptions{Rebuild: true}, &ui)
+			req.Upgrade = &agentUpgrade{current: "1.0.0", target: "2.0.0"}
+			got, err := resolveImageDisposition(req)
+			if err != nil {
+				t.Fatalf("resolveImageDisposition: %v", err)
+			}
+			if got != want {
+				t.Errorf("decision = %+v, want %+v", got, want)
+			}
+			if strings.Join(keys, ",") != "1,2" {
+				t.Errorf("choice keys = %v, want forced rebuild choices 1,2", keys)
+			}
+		})
+	}
+}
+
+func TestResolveImageDispositionConfiguredAskUpgradeRememberContract(t *testing.T) {
+	cases := map[string]imageDispositionDecision{
+		"1": {
+			disposition: imageDispositionNow,
+			remember:    true,
+			markOffered: "",
+			prompted:    true,
+			useUpgrade:  true,
+		},
+		"2": {
+			disposition: imageDispositionBackground,
+			remember:    true,
+			markOffered: "",
+			prompted:    true,
+			useUpgrade:  true,
+		},
+		"3": {
+			disposition: imageDispositionKeep,
+			remember:    false,
+			markOffered: "",
+			prompted:    true,
+			useUpgrade:  false,
+		},
+		"4": {
+			disposition: imageDispositionKeep,
+			remember:    false,
+			markOffered: "2.0.0",
+			prompted:    true,
+			useUpgrade:  false,
+		},
+	}
+	for answer, want := range cases {
+		t.Run("answer "+answer, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			ui := termiotest.NewTestMock(t)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return answer, nil }
+			req := dispositionRequest(staleDispositionPlan(), options.RunOptions{ImageRebuild: "ask"}, &ui)
+			req.Upgrade = &agentUpgrade{current: "1.0.0", target: "2.0.0"}
+			got, err := resolveImageDisposition(req)
+			if err != nil {
+				t.Fatalf("resolveImageDisposition: %v", err)
+			}
+			if got != want {
+				t.Errorf("decision = %+v, want %+v", got, want)
+			}
+		})
 	}
 }

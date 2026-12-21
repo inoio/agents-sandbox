@@ -55,68 +55,170 @@ const (
 )
 
 // imageDecision is what the plan-image and ensure-image stages hand to the
-// later stages: the planned target, the image this run uses, and the resolved
-// disposition.
+// later stages: the planned target, the image this run uses, the resolved
+// disposition, and an explicit don't-offer upgrade mark to persist once the
+// image and home are settled.
 type imageDecision struct {
 	Plan    image.ImagePlan
 	RunInfo image.ImageInfo
 	// Materialized reports that plan-image already built and inspected the
 	// chosen target, so ensure-image must not build it again.
-	Materialized bool
-	Disposition  imageDisposition
+	Materialized   bool
+	Disposition    imageDisposition
+	OfferedVersion string
 }
 
 // imageDispositionRequest is the input to resolveImageDisposition: the stale
-// plan, the run's policy and explicit flags, and whether keeping the current
-// image is eligible.
+// plan, the optional upgrade cause, the run's policy and explicit flags, and
+// whether a background rebuild is eligible.
 type imageDispositionRequest struct {
-	Plan     image.ImagePlan
-	Opts     options.RunOptions
-	Key      state.Key
-	Paths    configpaths.ConfigPaths
-	UI       termio.UI
-	Eligible bool
-	ForceNow bool
+	Plan      image.ImagePlan
+	Upgrade   *agentUpgrade
+	AgentName string
+	Opts      options.RunOptions
+	Key       state.Key
+	UI        termio.UI
+	Eligible  bool
 }
 
-// resolveImageDisposition decides what this run does with a stale runner image.
-// Ineligible paths, explicit flags, the unset default, and non-interactive ask
-// all resolve now; eligible configured background defers without prompting;
-// eligible ask shows one dialog naming the build reasons. The bool reports that
-// the dialog was answered with a rememberable now/background choice, so the
-// caller can offer to save it only after the final disposition (including any
-// background-alias fallback) is settled. Configured-answer visibility is
-// reported by reportConfiguredImageRebuild once the final disposition settles.
-func resolveImageDisposition(req imageDispositionRequest) (imageDisposition, bool, error) {
-	if !req.Plan.HasCurrent || !req.Plan.NeedsBuild {
-		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value, so a fresh zero value is identical"
-		return imageDispositionNow, false, nil
+// imageDispositionDecision is resolveImageDisposition's result: what this run
+// does with the runner image, whether the dialog was answered with a
+// rememberable configured-ask choice, the upgrade version to mark offered, and
+// whether an interactive upgrade dialog drove the decision.
+type imageDispositionDecision struct {
+	disposition imageDisposition
+	remember    bool
+	markOffered string
+	prompted    bool
+	useUpgrade  bool
+}
+
+// resolveImageDisposition decides what this run does with the runner image from
+// the stale causes and an optional agent-upgrade cause. Stale-only causes obey
+// image.rebuild; an upgrade cause always prompts interactively, regardless of
+// policy, and non-interactively logs the availability while keeping the current
+// version. Rebuild now/background targets the upgrade version when the dialog
+// chose it; skip and forced current-version rebuilds keep the current image.
+// remember is true only for a configured ask now/background answer, and
+// markOffered only for an explicit don't-offer choice.
+func resolveImageDisposition(req imageDispositionRequest) (imageDispositionDecision, error) {
+	stale := req.Plan.HasCurrent && req.Plan.NeedsBuild
+	if !req.Plan.HasCurrent || (!stale && req.Upgrade == nil) {
+		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
+		return imageDispositionDecision{}, nil
 	}
-	if req.ForceNow || req.Opts.Rebuild || explicitAgentVersionChanged(req) || !req.Eligible {
-		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value, so a fresh zero value is identical"
-		return imageDispositionNow, false, nil
+	if explicitAgentVersionChanged(req) {
+		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
+		return imageDispositionDecision{}, nil
+	}
+	if req.Upgrade != nil && !req.UI.IsInteractive() {
+		logAvailableAgentUpgrade(req.UI, req.AgentName, req.Upgrade)
+		staleDecision, err := resolveStaleOnlyDisposition(req)
+		if err != nil {
+			// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
+			return imageDispositionDecision{}, err
+		}
+		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
+		if staleDecision.disposition == imageDispositionNow {
+			return imageDispositionDecision{}, nil
+		}
+		return imageDispositionDecision{
+			disposition: staleDecision.disposition,
+			remember:    false,
+			markOffered: "",
+			prompted:    false,
+			useUpgrade:  false,
+		}, nil
+	}
+	if req.Upgrade != nil {
+		return resolveUpgradeDisposition(req, stale)
+	}
+	return resolveStaleOnlyDisposition(req)
+}
+
+// resolveUpgradeDisposition shows the single rebuild dialog for an interactive
+// upgrade cause, forcing a rebuild without skip or background under --rebuild.
+func resolveUpgradeDisposition(
+	req imageDispositionRequest, stale bool,
+) (imageDispositionDecision, error) {
+	reasons := []string(nil)
+	if stale {
+		reasons = req.Plan.Reasons
+	}
+	answer, err := promptImageRebuild(req.UI, rebuildPromptOptions{
+		reasons:         reasons,
+		upgrade:         req.Upgrade,
+		agentName:       req.AgentName,
+		allowBackground: req.Eligible && !req.Opts.Rebuild,
+		allowSkip:       !req.Opts.Rebuild,
+	})
+	if err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
+		return imageDispositionDecision{}, err
+	}
+	markOffered := ""
+	if answer.markOffered {
+		markOffered = req.Upgrade.target
+	}
+	return imageDispositionDecision{
+		disposition: answer.disposition,
+		remember: req.Opts.ImageRebuild == imageRebuildAsk && !req.Opts.Rebuild &&
+			!answer.markOffered &&
+			(answer.disposition == imageDispositionNow || answer.disposition == imageDispositionBackground),
+		markOffered: markOffered,
+		prompted:    true,
+		useUpgrade: !answer.markOffered &&
+			(answer.disposition == imageDispositionNow || answer.disposition == imageDispositionBackground),
+	}, nil
+}
+
+// resolveStaleOnlyDisposition applies image.rebuild when only stale causes are
+// present, prompting only for an eligible interactive ask.
+func resolveStaleOnlyDisposition(req imageDispositionRequest) (imageDispositionDecision, error) {
+	stale := req.Plan.HasCurrent && req.Plan.NeedsBuild
+	if !stale || req.Opts.Rebuild || explicitAgentVersionChanged(req) || !req.Eligible {
+		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
+		return imageDispositionDecision{}, nil
 	}
 	switch req.Opts.ImageRebuild {
 	case "", imageRebuildNow:
-		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value, so a fresh zero value is identical"
-		return imageDispositionNow, false, nil
+		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
+		return imageDispositionDecision{}, nil
 	case imageRebuildBackground:
-		return imageDispositionBackground, false, nil
+		return imageDispositionDecision{
+			disposition: imageDispositionBackground,
+			remember:    false,
+			markOffered: "",
+			prompted:    false,
+			useUpgrade:  false,
+		}, nil
 	case imageRebuildAsk:
 		if !req.UI.IsInteractive() {
-			// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value, so a fresh zero value is identical"
-			return imageDispositionNow, false, nil
+			// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
+			return imageDispositionDecision{}, nil
 		}
-		disposition, _, err := promptImageDisposition(req.UI, req.Plan.Reasons)
+		answer, err := promptImageRebuild(req.UI, rebuildPromptOptions{
+			reasons:         req.Plan.Reasons,
+			upgrade:         nil,
+			agentName:       req.AgentName,
+			allowBackground: true,
+			allowSkip:       true,
+		})
 		if err != nil {
-			// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value"
-			return imageDispositionNow, false, err
+			// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
+			return imageDispositionDecision{}, err
 		}
-		remember := disposition == imageDispositionNow || disposition == imageDispositionBackground
-		return disposition, remember, nil
+		return imageDispositionDecision{
+			disposition: answer.disposition,
+			remember: answer.disposition == imageDispositionNow ||
+				answer.disposition == imageDispositionBackground,
+			markOffered: "",
+			prompted:    true,
+			useUpgrade:  false,
+		}, nil
 	default:
-		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value, so a fresh zero value is identical"
-		return imageDispositionNow, false, nil
+		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
+		return imageDispositionDecision{}, nil
 	}
 }
 
@@ -167,48 +269,146 @@ func explicitAgentVersionChanged(req imageDispositionRequest) bool {
 	return req.Opts.AgentVersion != req.Plan.Current.AgentVersion
 }
 
-// promptImageDisposition asks the user what to do with a stale runner image.
-// It returns the selected disposition and whether the dialog was answered.
-func promptImageDisposition(ui termio.UI, reasons []string) (imageDisposition, bool, error) {
-	reasonText := strings.Join(reasons, "; ")
-	if reasonText == "" {
-		reasonText = "runner image inputs changed"
+// rebuildPromptOptions describes the unified image-rebuild dialog: its stale
+// reasons, optional upgrade cause, and which actions are available.
+type rebuildPromptOptions struct {
+	reasons         []string
+	upgrade         *agentUpgrade
+	agentName       string
+	allowBackground bool
+	allowSkip       bool
+}
+
+// rebuildPromptAnswer is the user's rebuild-dialog choice: the disposition it
+// maps to, and whether it explicitly asked not to offer the upgrade again.
+type rebuildPromptAnswer struct {
+	disposition imageDisposition
+	markOffered bool
+}
+
+// promptImageRebuild asks the user what to do with a runner image that has
+// stale causes and/or an available agent upgrade. It returns the selected
+// disposition and whether the user explicitly chose not to be offered the
+// upgrade again, or an error when selection fails.
+func promptImageRebuild(ui termio.UI, opts rebuildPromptOptions) (rebuildPromptAnswer, error) {
+	causes := append([]string(nil), opts.reasons...)
+	if opts.upgrade != nil {
+		causes = append(causes, fmt.Sprintf(
+			"agent %s → %s available", opts.upgrade.current, opts.upgrade.target,
+		))
+	}
+	causeText := strings.Join(causes, "; ")
+	if causeText == "" {
+		causeText = "runner image inputs changed"
 	}
 	prompt := fmt.Sprintf(
-		"The project's runner image is out of date (%s). What should this run do?",
-		reasonText,
+		"The project's runner image needs a rebuild (%s). What should this run do?",
+		causeText,
 	)
+	choices := rebuildPromptChoices(opts)
+	selected, err := ui.Select(prompt, choices, "1")
+	if err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="rebuildPromptAnswer{} is already the zero value"
+		return rebuildPromptAnswer{}, err
+	}
+	if opts.allowSkip {
+		switch selected {
+		case "2":
+			if opts.allowBackground {
+				return rebuildPromptAnswer{
+					disposition: imageDispositionBackground,
+					markOffered: false,
+				}, nil
+			}
+		case "3":
+			return rebuildPromptAnswer{
+				disposition: imageDispositionKeep,
+				markOffered: false,
+			}, nil
+		case "4":
+			if opts.upgrade != nil {
+				return rebuildPromptAnswer{
+					disposition: imageDispositionKeep,
+					markOffered: true,
+				}, nil
+			}
+		}
+		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow and markOffered false are the zero values"
+		return rebuildPromptAnswer{disposition: imageDispositionNow, markOffered: false}, nil
+	}
+	if selected == "2" && opts.upgrade != nil {
+		return rebuildPromptAnswer{disposition: imageDispositionNow, markOffered: true}, nil
+	}
+	// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow and markOffered false are the zero values"
+	return rebuildPromptAnswer{disposition: imageDispositionNow, markOffered: false}, nil
+}
+
+// rebuildPromptChoices builds the dialog choices for opts: the standard
+// now/background/skip/don't-offer set, or the forced-rebuild pair when skipping
+// is not allowed.
+func rebuildPromptChoices(opts rebuildPromptOptions) []termio.Choice {
+	if !opts.allowSkip {
+		if opts.upgrade != nil {
+			return []termio.Choice{
+				{
+					Key:   "1",
+					Label: "Rebuild now with " + opts.agentName + " " + opts.upgrade.target,
+					Description: "Build " + opts.agentName + " " + opts.upgrade.target +
+						" now and switch the VM to it",
+				},
+				{
+					Key:   "2",
+					Label: "Rebuild now with " + opts.agentName + " " + opts.upgrade.current + " and don't offer " + opts.upgrade.target + " again",
+					Description: "Build " + opts.agentName + " " + opts.upgrade.current +
+						" now and don't offer " + opts.upgrade.target + " again",
+				},
+			}
+		}
+		return []termio.Choice{
+			{
+				Key:         "1",
+				Label:       "Rebuild now",
+				Description: "Rebuild the runner image and switch the VM to it",
+			},
+		}
+	}
 	choices := []termio.Choice{
 		{
 			Key:         "1",
 			Label:       "Rebuild now",
-			Description: "Rebuild the runner image and switch the VM to it",
-		},
-		{
-			Key:         "2",
-			Label:       "Rebuild in background",
-			Description: "Reconnect on the current image and start a background rebuild for the next start (it can finish during the session; Ctrl-C keeps a completed build)",
-		},
-		{
-			Key:         "3",
-			Label:       "Skip this rebuild",
-			Description: "Reconnect on the current image and ask again next run",
+			Description: rebuildNowDescription(opts),
 		},
 	}
-	selected, err := ui.Select(prompt, choices, "1")
-	if err != nil {
-		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value"
-		return imageDispositionNow, false, err
+	if opts.allowBackground {
+		choices = append(choices, termio.Choice{
+			Key:   "2",
+			Label: "Rebuild in background",
+			Description: "Keep the current image for this run and build the new image in the background for the next start " +
+				"(it can finish during the session; Ctrl-C keeps a completed build)",
+		})
 	}
-	switch selected {
-	case "2":
-		return imageDispositionBackground, true, nil
-	case "3":
-		return imageDispositionKeep, true, nil
-	default:
-		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow is imageDisposition's zero value"
-		return imageDispositionNow, true, nil
+	choices = append(choices, termio.Choice{
+		Key:         "3",
+		Label:       "Skip this rebuild",
+		Description: "Keep the current image for this run and ask again next run",
+	})
+	if opts.upgrade != nil {
+		choices = append(choices, termio.Choice{
+			Key:   "4",
+			Label: "Skip and don't offer " + opts.upgrade.target + " again",
+			Description: "Keep the current image for this run and don't offer " + opts.upgrade.target +
+				" again",
+		})
 	}
+	return choices
+}
+
+func rebuildNowDescription(opts rebuildPromptOptions) string {
+	if opts.upgrade != nil {
+		return "Rebuild the runner image with " + opts.agentName + " " + opts.upgrade.target +
+			" and switch the VM to it"
+	}
+	return "Rebuild the runner image and switch the VM to it"
 }
 
 // offerRememberImageRebuild offers to save a now/background answer as
@@ -258,24 +458,18 @@ func rememberImageRebuildAnswer(
 
 // registerBackgroundBuild registers the deferred image rebuild as an outliving
 // maintenance task named "image rebuild". It returns false when no registrar or
-// background image store is available, so callers materialize now instead. The
-// wrapper invokes onBuildFailure with the task's reporter when the job produced
-// no built image, so a callback warning is recorded and replayed after attach.
+// background image store is available, so callers materialize now instead.
 func registerBackgroundBuild(
 	opts options.RunOptions,
 	dclient docker.Client,
 	mclient msb.ImageStore,
 	job image.BackgroundJob,
-	onBuildFailure func(context.Context, termio.Reporter),
 ) bool {
 	if opts.RegisterMaintenance == nil || dclient == nil || mclient == nil {
 		return false
 	}
 	opts.RegisterMaintenance("image rebuild", func(ctx context.Context, reporter termio.Reporter) error {
-		outcome, err := image.MaterializeBackground(ctx, dclient, mclient, job, reporter)
-		if !outcome.Built && onBuildFailure != nil {
-			onBuildFailure(ctx, reporter)
-		}
+		_, err := image.MaterializeBackground(ctx, dclient, mclient, job, reporter)
 		return err
 	})
 	return true
