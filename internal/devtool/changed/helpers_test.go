@@ -128,6 +128,11 @@ func commitOptions() *git.CommitOptions {
 	}
 }
 
+func corruptIndex(t *testing.T, repo string) {
+	t.Helper()
+	write(t, repo, ".git/index", "garbage")
+}
+
 func newChangedPackagesRepo(t *testing.T) string {
 	t.Helper()
 	repo := newChangedRepo(t)

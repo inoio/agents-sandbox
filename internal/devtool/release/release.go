@@ -40,8 +40,6 @@ func LatestBranch(repo string) (Branch, bool, error) {
 			name = strings.TrimPrefix(ref, "refs/heads/")
 		case strings.HasPrefix(ref, "refs/remotes/origin/release/"):
 			name = strings.TrimPrefix(ref, "refs/remotes/origin/")
-		default:
-			continue
 		}
 		version := strings.TrimPrefix(name, "release/")
 		if !strings.Contains(version, ".") {
