@@ -31,6 +31,36 @@ type DeclareOffer struct {
 	// e.g. ["mcp", "<key 1>"]. Use Pattern for the pattern to append.
 	Paths   [][]string
 	decoded []transfer.DeclarablePath
+	// HeaderSecrets are the header tokens that accepting the offer stores as
+	// secrets, from every member of the unit.
+	HeaderSecrets []transfer.HeaderSecret
+}
+
+// headerSecrets walks every member with patterns, so a token a pattern covers in
+// a later member is named too.
+func (run seedRun) headerSecrets(
+	policy transfer.TransferPolicy, members []seedCandidate, patterns []keypattern.Pattern,
+	declared envsecret.TransferDeclarations, unit parsedUnit,
+) []transfer.HeaderSecret {
+	var secrets []transfer.HeaderSecret
+	for _, member := range members {
+		file, _ := run.transferMember(policy, member, patterns, declared, unit)
+		secrets = append(secrets, headerSecretsOf(file)...)
+	}
+	return secrets
+}
+
+// headerSecretsOf returns the header tokens a transfer of files stores.
+func headerSecretsOf(files ...transferredFile) []transfer.HeaderSecret {
+	var secrets []transfer.HeaderSecret
+	for _, file := range files {
+		for _, credential := range file.result.Credentials {
+			if credential.Field != "" {
+				secrets = append(secrets, transfer.HeaderSecret{Path: credential.Path, Host: credential.Hosts[0]})
+			}
+		}
+	}
+	return secrets
 }
 
 // Pattern returns the dot-joined key pattern the Paths entry at index would
@@ -94,9 +124,11 @@ type transferUnit struct {
 // declarations is what the declare offers produced before the seed takes its
 // lock: the patterns the user accepted.
 type declarations struct {
-	raw          []string
-	patterns     []keypattern.Pattern
-	undeclarable int
+	// headerSecrets are the header tokens the accepted offers named.
+	headerSecrets []transfer.HeaderSecret
+	raw           []string
+	patterns      []keypattern.Pattern
+	undeclarable  int
 }
 
 // collectDeclarations walks every member once and runs the declare offer for
@@ -117,10 +149,17 @@ func (run seedRun) collectDeclarations(
 		if !ok {
 			continue
 		}
+		patterns := slices.Concat(opts.Patterns, collected.patterns)
+		for _, candidate := range offered {
+			compiled, _ := keypattern.Compile(candidate.pattern)
+			patterns = append(patterns, compiled)
+		}
+		offer.HeaderSecrets = run.headerSecrets(policy, members, patterns, declared, unit)
 		raw, accepted := opts.Declare(offer)
 		if !accepted {
 			continue
 		}
+		collected.headerSecrets = append(collected.headerSecrets, offer.HeaderSecrets...)
 		for _, candidate := range offered {
 			// A later member's walk applies the patterns accepted so far, so it
 			// never offers one of them again.
@@ -152,7 +191,13 @@ func (run seedRun) declareOffer(file transferredFile) (DeclareOffer, []offeredPa
 	if len(file.result.Declarable) == 0 || len(file.result.Declarable) != len(file.result.Refusals) {
 		return DeclareOffer{}, nil, 0, false
 	}
-	offer := DeclareOffer{Agent: run.agentName, HostPath: file.hostPath, Paths: nil, decoded: file.result.Declarable}
+	offer := DeclareOffer{
+		Agent:         run.agentName,
+		HostPath:      file.hostPath,
+		Paths:         nil,
+		decoded:       file.result.Declarable,
+		HeaderSecrets: nil,
+	}
 	var offered []offeredPattern
 	undeclarable := 0
 	for index, refused := range file.result.Refusals {
@@ -189,15 +234,7 @@ func (run seedRun) transferSeedUnit(
 		}
 		walked = append(walked, file)
 	}
-	if refusal := splitSpellingRefusal(policy, walked); refusal != "" {
-		unit.refusals = append(unit.refusals, refusal)
-	}
-	if refusal := splitProviderRefusal(walked); refusal != "" {
-		unit.refusals = append(unit.refusals, refusal)
-	}
-	if refusal := crossMemberResidue(walked); refusal != "" {
-		unit.refusals = append(unit.refusals, refusal)
-	}
+	unit.refusals = append(unit.refusals, crossMemberRefusals(policy, walked, decl)...)
 	if len(unit.refusals) > 0 {
 		consequence := "No part of this config unit was imported, including any otherwise eligible settings. " +
 			"Existing managed config and secrets are unchanged."
@@ -265,8 +302,9 @@ func (run seedRun) transferMember(
 	}
 	request := transfer.TransferRequest{
 		Path: member.path, Content: content, Policy: policy, Direction: transfer.TransferSeed,
-		UserPatterns: patterns, DeclaredEnvVars: declared.Hosts, LiteralPlaceholders: declared.LiteralPlaceholders,
-		UnitDocuments: unit.besides(member),
+		UserPatterns: patterns, DeclaredEnvVars: declared.Hosts, HeaderScopes: declared.HeaderBound,
+		LiteralPlaceholders: declared.LiteralPlaceholders,
+		UnitDocuments:       unit.besides(member),
 	}
 	if !policy.FileSupported(member.path) {
 		document, refusal := run.uncopiedMember(policy, member, request)
@@ -394,6 +432,59 @@ func splitProviderRefusal(walked []transferredFile) string {
 		[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonAmbiguousDocument)})
 }
 
+// splitMCPServerRefusal refuses the unit when two members give one MCP server
+// an endpoint.
+func splitMCPServerRefusal(walked []transferredFile) string {
+	originals := make([]*configdecode.TransferDocument, 0, len(walked))
+	for _, file := range walked {
+		originals = append(originals, file.result.Original)
+	}
+	index, split := transfer.SplitMCPServerMember(originals)
+	if !split {
+		return ""
+	}
+	return "Did not copy `" + walked[index].hostPath + "`: more than one config file gives an MCP server a " +
+		"`type` or `url`; declare each server in one file. Your host file is unchanged."
+}
+
+// crossMemberRefusals are the refusals that only the walked members together
+// show: a setting split across them, a token the dialog did not name, and
+// residue one member leaves for another.
+func crossMemberRefusals(
+	policy transfer.TransferPolicy, walked []transferredFile, decl declarations,
+) []string {
+	var refusals []string
+	for _, refusal := range []string{
+		splitSpellingRefusal(policy, walked), splitProviderRefusal(walked), splitMCPServerRefusal(walked),
+		unofferedHeaderSecretRefusal(walked, decl), crossMemberResidue(walked),
+	} {
+		if refusal != "" {
+			refusals = append(refusals, refusal)
+		}
+	}
+	return refusals
+}
+
+// unofferedHeaderSecretRefusal refuses the unit when a header token under a
+// pattern accepted in this run is not one the offer named: the host config
+// changed while the dialog was open, and the token would be stored for a host
+// or header the user did not see.
+func unofferedHeaderSecretRefusal(walked []transferredFile, decl declarations) string {
+	accepted := keypattern.NewSet(decl.patterns)
+	for _, file := range walked {
+		for _, secret := range headerSecretsOf(file) {
+			offered := slices.ContainsFunc(decl.headerSecrets, func(named transfer.HeaderSecret) bool {
+				return named.Host == secret.Host && slices.Equal(named.Path, secret.Path)
+			})
+			if accepted.Match(secret.Path, false) && !offered {
+				return "Did not copy `" + file.hostPath + "`: a header token would be stored for a host or header " +
+					"the import dialog did not name, because the config changed while it was open. Run it again."
+			}
+		}
+	}
+	return ""
+}
+
 // lookupPath reports whether the member names lead from the document root to
 // a value.
 func lookupPath(document *configdecode.TransferDocument, names []string) bool {
@@ -434,7 +525,9 @@ func (run seedRun) admitTransferred(
 			introduced[credential.EnvVar] = true
 		}
 		for _, name := range file.result.Dependencies {
-			if _, ok := declared.Hosts[name]; !ok && !introduced[name] {
+			// The walk already held a header-limited secret to its header.
+			_, bound := declared.HeaderBound[name]
+			if _, ok := declared.Hosts[name]; !ok && !bound && !introduced[name] {
 				return nil, file.hostPath + " (" + name + " is referenced but not declared)"
 			}
 		}

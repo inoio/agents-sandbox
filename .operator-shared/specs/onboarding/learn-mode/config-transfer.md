@@ -190,10 +190,36 @@ and still match what the user reviewed. A proposal whose integration fails these
 integration. A competing integration in the current config refuses the whole proposal. This checks launcher config scopes, not OpenCode's project discovery,
 custom-image environment or system config, or changes made by code running in the guest.
 A Context7 entry in any other shape, a local command among them, is an unevaluated
-path. Its headers, environment, and any `oauth` value but `false` stay refused. Local commands, other endpoints,
-headers or OAuth configuration, local plugin selectors, floating versions, and plugin option objects have no automatic
+path. Its environment, any `oauth` value but `false`, and every header but the credential headers below stay
+refused, as they do for any server; `oauth: false` is admitted on any server. Local commands, other endpoints,
+OAuth configuration, local plugin selectors, floating versions, and plugin option objects have no automatic
 authorization. Existing user-tier handling of unevaluated paths is still subject to the same fixed-baseline rules;
 consent cannot expand it or rescue a structurally refused unit.
+
+### OpenCode 2 MCP header tokens
+
+A remote MCP server's `Authorization` or `X-API-Key` header holds a credential, treated like a provider's `apiKey`.
+The server needs `type: "remote"` and an `https` `url` without userinfo whose host is neither loopback nor the host
+gateway: the secret proxy substitutes a placeholder only into HTTPS requests that leave the machine.
+
+| Header value | Host seed | Write-back |
+| --- | --- | --- |
+| A literal without whitespace, optionally behind `Bearer ` | Stored as `MCP_<SERVER>_TOKEN` (`_API_KEY` for `X-API-Key`), scoped to the server's host and to that header (`header_fields`); the copy holds `${NAME}` behind the kept prefix | Refused |
+| A whole `${NAME}` or `{env:NAME}` behind the same optional prefix | Admitted when the declaration covers the host, as for a provider key | Same rule |
+| Anything else: other headers, other schemes, embedded references, several credentials in one value | Refused | Refused |
+
+The host's name is ASCII letters, digits, `.`, `-`, and `:`; a wildcard, a trailing dot, a name below `.localhost`, and a
+decimal or hexadecimal number that is not a dotted-quad address (`127.1`, `0x7f.1`) refuse. A secret limited to header fields
+authorizes a reference in one of those headers only, never a provider key.
+
+A server two unit members both give a `type` or `url` refuses the unit: no write-back could merge them.
+
+The server itself stays an unevaluated path, so the user tier has to authorize it. The declare offer names each
+header and host whose token accepting it would store, and the seed reports every stored header token. The seed walks the unit again under its lock: a token under a
+pattern accepted in this run that the dialog did not name (the host config changed while it was open) refuses the unit. A server a saved pattern already covers
+is not asked about again, as a provider key is moved without a question. The installed value uses `${NAME}`, the secret's placeholder, which
+OpenCode 2 sends verbatim for the proxy to substitute. Two servers whose names yield one env-var name with
+different values or hosts refuse.
 
 ## Authorization
 

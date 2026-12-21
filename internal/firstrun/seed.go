@@ -128,7 +128,10 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	//exhaustruct:ignore // the rest stays empty on this path or comes from addInstructions
 	skips := seedSkips{unseedable: unseedable, unbound: unbound, unmergeable: unmergeable, existing: existing}
 	skips.addInstructions(instructions)
-	result := SeedResult{Secrets: migrated, InstructionFiles: instructions.copied, InstructionDir: targetDir}
+	result := SeedResult{
+		Secrets: migrated, HeaderSecrets: nil,
+		InstructionFiles: instructions.copied, InstructionDir: targetDir,
+	}
 	return result, skips.err()
 }
 
@@ -155,6 +158,7 @@ func (run seedRun) seedStrict(
 	skips.undeclarable = unit.undeclarable
 	skips.unmergeable = append(skips.unmergeable, unit.checkedOnly...)
 	migrated := 0
+	var headerSecrets []transfer.HeaderSecret
 	installFailed := false
 	// The primary agent directory displaces the legacy one by existing, so a
 	// seed that leaves it empty must not leave it behind.
@@ -191,6 +195,9 @@ func (run seedRun) seedStrict(
 			}
 		} else {
 			migrated = outcome.migrated
+			for _, file := range admitted {
+				headerSecrets = append(headerSecrets, headerSecretsOf(file.transferredFile)...)
+			}
 		}
 	}
 	skips.unsavedPatterns = unit.unsaved
@@ -211,7 +218,10 @@ func (run seedRun) seedStrict(
 				"Could not remove the new, empty agent config directory: %v", err))
 		}
 	}
-	result := SeedResult{Secrets: migrated, InstructionFiles: instructions.copied, InstructionDir: run.targetDir}
+	result := SeedResult{
+		Secrets: migrated, HeaderSecrets: headerSecrets,
+		InstructionFiles: instructions.copied, InstructionDir: run.targetDir,
+	}
 	return result, skips.err()
 }
 
@@ -347,9 +357,11 @@ type seedRun struct {
 
 // SeedResult is what SeedFromHost wrote: the number of static secrets it
 // migrated to env.secret.yaml, and the number of instruction files it copied
-// into InstructionDir, the per-slug managed agent config dir.
+// into InstructionDir, the per-slug managed agent config dir. HeaderSecrets are
+// the config header tokens among the secrets.
 type SeedResult struct {
 	Secrets          int
+	HeaderSecrets    []transfer.HeaderSecret
 	InstructionFiles int
 	InstructionDir   string
 }
@@ -642,11 +654,17 @@ func (run seedRun) bindings(credentials []readback.Credential) ([]readback.Crede
 
 // seedSecretSpec is the declaration the seed writes for credential.
 func seedSecretSpec(credential readback.Credential) envsecret.SecretSpec {
-	return envsecret.SecretSpec{
+	spec := envsecret.SecretSpec{
 		Value:       credential.Value,
 		Hosts:       credential.Hosts,
 		Placeholder: envsecret.PlaceholderFor(credential.EnvVar),
 	}
+	// A token read from a config header is substituted into that header only;
+	// a dotenv key's field is a hint and narrows nothing.
+	if len(credential.Path) > 0 && credential.Field != "" {
+		spec.HeaderFields = []string{credential.Field}
+	}
+	return spec
 }
 
 // writeSeedSecrets writes each static credential to the per-slug secret file

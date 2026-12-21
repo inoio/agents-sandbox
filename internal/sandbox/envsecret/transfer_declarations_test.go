@@ -35,8 +35,13 @@ func TestDeclaredForTransferOffersNoHeaderRestrictedDeclaration(t *testing.T) {
 	require.NoError(t, WriteSecretSpec(paths.UserConfigDir(), "RESTRICTED",
 		SecretSpec{Value: "v", Hosts: []string{"api.openai.com"}, HeaderFields: []string{"x-api-key"}}))
 
-	require.Empty(t, DeclaredForTransfer(paths, "widget-abc").Hosts,
+	declared := DeclaredForTransfer(paths, "widget-abc")
+
+	require.Empty(t, declared.Hosts,
 		"the header a provider sends its key in is unknown, so a header-restricted declaration may never substitute")
+	require.Equal(t, map[string]HeaderScope{
+		"RESTRICTED": {Hosts: []string{"api.openai.com"}, Fields: []string{"x-api-key"}},
+	}, declared.HeaderBound)
 }
 
 func TestDeclaredForTransferIgnoresTheProjectScope(t *testing.T) {

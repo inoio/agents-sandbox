@@ -157,6 +157,10 @@ func seedSetupFromHost(ui termio.UI, facts firstrun.Facts, paths configpaths.Con
 	case seeded.Secrets > 0:
 		ui.Infof("first-run setup: seeded %d secret(s) from your host config", seeded.Secrets)
 	}
+	for _, secret := range seeded.HeaderSecrets {
+		ui.Infof("first-run setup: stored the token of %s as a secret for %s",
+			strings.Join(secret.Path, "."), secret.Host)
+	}
 	if seeded.InstructionFiles != 0 {
 		ui.Infof(
 			"first-run setup: copied %d instruction file(s) into %s",
@@ -212,6 +216,13 @@ func declareUnreviewedPaths(ui termio.UI, offer firstrun.DeclareOffer) ([]string
 	if len(patterns) == 0 {
 		// gomutants:disable-next-line RETURN_TRUE reason="accepting no patterns saves nothing"
 		return nil, false
+	}
+	if secrets := offer.HeaderSecrets; len(secrets) > 0 {
+		lines = append(lines, "Header tokens are stored as secrets for this repository, sent only to the named host"+
+			" and never copied into the VM:")
+		for _, secret := range secrets {
+			lines = append(lines, "  "+strings.Join(secret.Path, ".")+" -> "+secret.Host)
+		}
 	}
 	lines = append(lines, "Allow these settings to be copied for this repository (saved to learn.safe-key-patterns)?")
 	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)

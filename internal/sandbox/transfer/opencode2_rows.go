@@ -191,6 +191,15 @@ var opencode2Rows = func() []policyRow {
 		row(objectRow, named(keyMCP), named(keyMCPServers)),
 	}
 	for _, server := range [][]segment{
+		{named(keyMCP), named(keyMCPServers), anyKey},
+		{named(keyMCP), matching(legacyServerName)},
+	} {
+		rows = append(rows,
+			row(valueRow(mcpHeadersDecision), under(server, named(keyHeaders))...),
+			rowAndBelow(opencode2Policy.mcpHeaderDecision, under(server, named(keyHeaders), anyKey)...),
+		)
+	}
+	for _, server := range [][]segment{
 		{named(keyMCP), named(context7)},
 		{named(keyMCP), named(keyMCPServers), named(context7)},
 	} {
@@ -202,17 +211,18 @@ var opencode2Rows = func() []policyRow {
 				reviewedScalarRow(configdecode.TransferString, context7Endpoint),
 				under(server, named("url"))...),
 			rowAndBelow(pathRow(oauthDisabled), under(server, named(keyOAuth))...),
-			rowAndBelow(pathRow(unsupportedMCPSetting), under(server, named(keyHeaders, keyEnvironment))...),
+			rowAndBelow(pathRow(unsupportedMCPSetting), under(server, named(keyEnvironment))...),
 			// Spelled so a refusal below them can name them.
 			rowAndBelow(nil, under(server, named("command", "cwd"))...),
 		)
 	}
 	return append(rows,
-		rowAndBelow(pathRow(unsupportedMCPSetting), named(keyMCP), named(keyMCPServers), anyKey,
-			named(keyHeaders, keyOAuth, keyEnvironment)),
+		rowAndBelow(pathRow(oauthDisabled), named(keyMCP), named(keyMCPServers), anyKey, named(keyOAuth)),
+		rowAndBelow(pathRow(oauthDisabled), named(keyMCP), matching(legacyServerName), named(keyOAuth)),
+		rowAndBelow(pathRow(unsupportedMCPSetting), named(keyMCP), named(keyMCPServers), anyKey, named(keyEnvironment)),
 		row(pathRow(mcpNameDecision), named(keyMCP), named(keyMCPServers), anyKey),
 		row(pathRow(mcpNameDecision), named(keyMCP), anyKey),
-		rowAndBelow(pathRow(unsupportedMCPSetting), named(keyMCP), anyKey, named(keyHeaders, keyOAuth, keyEnvironment)),
+		rowAndBelow(pathRow(unsupportedMCPSetting), named(keyMCP), anyKey, named(keyEnvironment)),
 		row(numberRow(1, maxMCPTimeoutMillis, true), named(keyMCP), anyKey, named("timeout")),
 		row(nil, named(keyMCP), anyKey, named("type", "url", "enabled", "command")),
 
