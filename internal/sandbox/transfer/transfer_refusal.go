@@ -65,14 +65,43 @@ func Highest(refusals []TransferRefusal) (TransferRefusal, bool) {
 	}), true
 }
 
-// Render states why file was not transferred, from its highest refusal. It
-// receives only the file name, the harness, the direction, and the rendered
-// locations: never content, a raw key, or a value.
+// Render states why file was not transferred, leading with its highest
+// refusal and showing up to four additional path-specific refusals. It
+// receives only rendered locations, never a raw key or value.
 func Render(file, agentName string, direction Direction, refusals []TransferRefusal) string {
 	refusal, ok := Highest(refusals)
 	if !ok {
 		return ""
 	}
+	primary := renderPrimaryRefusal(file, agentName, direction, refusal)
+	seen := map[string]bool{refusalDetail(refusal): true}
+	var details []string
+	for _, other := range refusals {
+		if len(other.Location) == 0 {
+			continue
+		}
+		detail := refusalDetail(other)
+		if seen[detail] {
+			continue
+		}
+		if len(details) == 4 {
+			details = append(details, "further paths omitted")
+			break
+		}
+		seen[detail] = true
+		details = append(details, detail)
+	}
+	if len(details) == 0 {
+		return primary
+	}
+	return primary + " Other refusals: " + strings.Join(details, "; ") + "."
+}
+
+func refusalDetail(refusal TransferRefusal) string {
+	return reasonMeanings[refusal.Reason] + locationClause(refusal.Location)
+}
+
+func renderPrimaryRefusal(file, agentName string, direction Direction, refusal TransferRefusal) string {
 	if direction == TransferWriteBack {
 		return renderWriteBack(file, refusal)
 	}
@@ -100,16 +129,13 @@ func Render(file, agentName string, direction Direction, refusals []TransferRefu
 			" that the transfer policy does not authorize. Remove it, or move the value into a secret " +
 			"(`env.secret.yaml`)." + unchanged
 	}
-	return "Did not copy `" + file + "`: " + reasonMeanings[refusal.Reason] + at + "." + unchanged
+	return "Did not copy `" + file + "`: " + refusalDetail(refusal) + "." + unchanged
 }
 
 // renderWriteBack states why the managed file was not updated. It never
 // suggests a path pattern: the tier is a seed-time offer.
 func renderWriteBack(file string, refusal TransferRefusal) string {
-	return "Did not update the managed `" + file + "`: " + reasonMeanings[refusal.Reason] + locationClause(
-		refusal.Location,
-	) +
-		". It stays as it was."
+	return "Did not update the managed `" + file + "`: " + refusalDetail(refusal) + ". It stays as it was."
 }
 
 // RenderBaseline states a baseline condition once per harness. It carries no

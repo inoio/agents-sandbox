@@ -53,12 +53,17 @@ func HomeVolumePath(ctx context.Context, k state.Key) (string, error) {
 			k.Slug, k.Agent, ErrNoHomeVolume,
 		)
 	}
-	detail, err := volumeInspector.InspectVolume(ctx, homeState.HomeVolume)
+	return VolumePath(ctx, homeState.HomeVolume)
+}
+
+// VolumePath resolves the host path of a specific named home volume.
+func VolumePath(ctx context.Context, name string) (string, error) {
+	detail, err := volumeInspector.InspectVolume(ctx, name)
 	if err != nil {
-		return "", fmt.Errorf("inspect home volume %q: %w", homeState.HomeVolume, err)
+		return "", fmt.Errorf("inspect home volume %q: %w", name, err)
 	}
 	if detail.Path == "" {
-		return "", fmt.Errorf("home volume %q has no host path", homeState.HomeVolume)
+		return "", fmt.Errorf("home volume %q has no host path", name)
 	}
 	return detail.Path, nil
 }

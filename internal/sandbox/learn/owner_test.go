@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
@@ -26,6 +28,87 @@ func withoutClaimPatience(t *testing.T) {
 	orig := ownerClaimPatience
 	ownerClaimPatience = 0
 	t.Cleanup(func() { ownerClaimPatience = orig })
+}
+
+func TestCheckSetupReview(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	if err := CheckSetupReview(key); err != nil {
+		t.Fatalf("setup on a new home should be allowed: %v", err)
+	}
+
+	seedHomeVolume(t, key, "current-home")
+	recordOrphanedSession(t, key, state.LearnSession{HomeVolume: "old-home"})
+	if err := CheckSetupReview(key); err == nil || !strings.Contains(err.Error(), "resolve the home") {
+		t.Fatalf("setup must leave the unresolved review alone, got %v", err)
+	}
+
+	recordOrphanedSession(t, key, state.LearnSession{HomeVolume: "current-home"})
+	if err := CheckSetupReview(key); err == nil || !strings.Contains(err.Error(), ReviewCommand(key.Agent)) {
+		t.Fatalf("setup with a pending review should name the review command, got %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(state.KeyDir(key), "state.yaml"), []byte("["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSetupReview(key); !errors.Is(err, state.ErrStateUnparsable) {
+		t.Fatalf("setup must report the underlying state error, got %v", err)
+	}
+}
+
+func TestReserveSetupRefusesAnOwnedSession(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	release, err := ClaimSession(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	if reservation, err := ReserveSetup(key); reservation.release != nil || !errors.Is(err, ErrSessionOwned) {
+		t.Fatalf("ReserveSetup should refuse a held session, got reservation %v and error %v", reservation, err)
+	}
+}
+
+func TestSetupReservationReleasesOwnership(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	reservation, err := ReserveSetup(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservation.Release()
+	release, err := ClaimSession(key)
+	if err != nil {
+		t.Fatalf("session should be available after releasing its reservation: %v", err)
+	}
+	release()
+}
+
+func TestVerifySetupReservationAcceptsAnOrdinaryRun(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	if err := VerifySetupReservation(t.Context(), key); err != nil {
+		t.Fatalf("a run without a setup reservation must still be allowed: %v", err)
+	}
+}
+
+func TestReserveSetupRechecksForReviewAndReleasesOnRefusal(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedHomeVolume(t, key, "vol")
+	if err := CheckSetupReview(key); err != nil {
+		t.Fatalf("pre-menu review check: %v", err)
+	}
+	// Another learning run can record its review while the setup menu is open.
+	recordOrphanedSession(t, key, state.LearnSession{HomeVolume: "vol"})
+	if reservation, err := ReserveSetup(key); reservation.release != nil || err == nil ||
+		!strings.Contains(err.Error(), ReviewCommand(key.Agent)) {
+		t.Fatalf("ReserveSetup should refuse the new review, got reservation %v and error %v", reservation, err)
+	}
+	release, err := ClaimSession(key)
+	if err != nil {
+		t.Fatalf("the refused setup left ownership held: %v", err)
+	}
+	release()
 }
 
 // TestCaptureBaselineOwnsTheSessionUntilClose pins that the run that records a
@@ -266,4 +349,10 @@ func TestClaimSessionKeepsTheLockPrivate(t *testing.T) {
 	if dirInfo.Mode().Perm() != 0o700 || fileInfo.Mode().Perm() != 0o600 {
 		t.Errorf("modes = dir %v, file %v; want 0700 and 0600", dirInfo.Mode().Perm(), fileInfo.Mode().Perm())
 	}
+}
+
+func TestAnEmptySetupReservationReservesNoKey(t *testing.T) {
+	ctx := SetupReservation{}.Context(t.Context())
+
+	require.NoError(t, VerifySetupReservation(ctx, state.Key{Slug: "proj", Agent: "opencode"}))
 }

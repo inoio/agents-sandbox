@@ -322,7 +322,11 @@ func TestCmdMigrate_NonDryRun_Success(t *testing.T) {
 	slug := "testproj-aBc1234D"
 	seedHomeState(
 		state.Key{Slug: slug, Agent: "opencode"},
-		state.HomeState{HomeVolume: "old-vol", ImageDigest: "sha256:old"},
+		state.HomeState{
+			HomeVolume:  "old-vol",
+			ImageDigest: "sha256:old",
+			Learn:       &state.LearnSession{HomeVolume: "old-vol"},
+		},
 	)
 
 	mock.CreateSandboxFn = func(_ context.Context, _ string, _ msb.SandboxSpec) (msb.Sandbox, error) {
@@ -375,6 +379,9 @@ func TestCmdMigrate_NonDryRun_Success(t *testing.T) {
 	}
 	if st.ImageDigest != "sha256:new" {
 		t.Errorf("ImageDigest = %q, want %q", st.ImageDigest, "sha256:new")
+	}
+	if st.Learn != nil {
+		t.Errorf("migration left a review for %q after installing %q", st.Learn.HomeVolume, st.HomeVolume)
 	}
 }
 
@@ -546,7 +553,7 @@ func TestCmdReset_Success(t *testing.T) {
 	oldVol := "agents-sandbox-home-" + slug + "-old"
 	seedHomeState(
 		state.Key{Slug: slug, Agent: "opencode"},
-		state.HomeState{HomeVolume: oldVol, ImageDigest: "sha256:old"},
+		state.HomeState{HomeVolume: oldVol, ImageDigest: "sha256:old", Learn: &state.LearnSession{HomeVolume: oldVol}},
 	)
 	err := CmdReset(context.Background(), docker.Get(), state.Key{Slug: slug, Agent: "opencode"},
 		"",
@@ -578,6 +585,9 @@ func TestCmdReset_Success(t *testing.T) {
 	}
 	if st.HomeVolume == "" {
 		t.Error("expected HomeVolume to be set in new state")
+	}
+	if st.Learn != nil {
+		t.Errorf("reset left a review for %q after installing %q", st.Learn.HomeVolume, st.HomeVolume)
 	}
 }
 

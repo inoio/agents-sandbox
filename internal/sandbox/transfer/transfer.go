@@ -116,6 +116,8 @@ type ConsentKind int
 const (
 	ConsentProvider ConsentKind = iota
 	ConsentAPIKey
+	ConsentMCP
+	ConsentPlugin
 )
 
 // Consent is one individual consent a write-back addition needs.
@@ -123,6 +125,8 @@ type Consent struct {
 	Kind     ConsentKind
 	Provider string
 	Host     string
+	// Integration is the reviewed endpoint or exact package selector.
+	Integration string
 	// EnvVar is the env-var name a ConsentAPIKey grants, so the apply step can
 	// write that secret declaration. A ConsentProvider leaves it empty.
 	EnvVar string

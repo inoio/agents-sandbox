@@ -14,9 +14,8 @@ import (
 //
 // A lookup error on the recorded volume that is not true absence is returned
 // rather than reported as "would create", matching the real run's fail-closed
-// check. The recovery candidate is supplied by the caller; how it was obtained
-// (the live VM's mount, read best-effort) is the caller's concern and is not
-// widened here.
+// check. The recovery candidate is looked up only when state does not identify
+// a volume to reuse or an adoption marker to resolve.
 //
 // The create branch reports an empty name: a fresh volume's name embeds a
 // timestamp (HomeVolumeName), so a preview can only name a volume it would
@@ -25,9 +24,9 @@ func PreviewHomeVolume(
 	ctx context.Context,
 	client msb.Client,
 	k state.Key,
-	recoveredVolume string,
+	findLiveHome func() (string, error),
 ) (string, bool, error) {
-	plan, err := resolveHomeVolumePlan(ctx, client, k, recoveredVolume)
+	plan, err := resolveHomeVolumePlan(ctx, client, k, findLiveHome)
 	if err != nil {
 		return "", false, err
 	}

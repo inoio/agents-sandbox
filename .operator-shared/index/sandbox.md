@@ -86,7 +86,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 
 ### `learn/` — Learn-mode invocation (`run --learn`, `config learn`, the after-run)
 
-- `run.go` (`Begin`/`Passive`/`Overlay`/`Stop`/`CaptureBaseline`: start the channel before prepare, apply its overlay, take the baseline manifest and record the session in `state.HomeState`), `analyse.go` (`Analysis`/`Findings`/`SecretValue`/`Analyse`/`Summary`: read the home back, derive the findings, apply), `prompt.go` (`Finish`/`FinishInput`, the Review and save / Save all / Not now exit prompt, the summary renderer), `prune.go` (`PruneArtefacts`, the 30-day artefact sweep at startup), `owner.go` (the `learn-owner.lock` flock every actor on a session holds: `ClaimSession`, `ErrSessionOwned`), `unfinished.go` (`OfferUnfinished`: the next-run offer to continue a session a crashed launcher left, `DiscardSession`, the `ReviewCommand`/`RelearnCommand` hints) — the invocation wiring `analyser`/`learnapply`/`channel`/`readback` into the run lifecycle (`specs/onboarding/learn-mode/findings-and-apply.md` §After-run ownership).
+- `run.go` (`Begin`/`Passive`/`Overlay`/`Stop`/`CaptureBaseline`: start the channel before prepare, apply its overlay, take the baseline manifest and record the session in `state.HomeState`), `analyse.go` (`Analysis`/`Findings`/`SecretValue`/`Analyse`/`Summary`: read the home back, derive the findings, apply), `prompt.go` (`Finish`/`FinishInput`, the Review and save / Save all / Not now exit prompt, the summary renderer), `prune.go` (`PruneArtefacts`, the 30-day artefact sweep at startup), `owner.go` (the `learn-owner.lock` flock: `ClaimSession`, `ErrSessionOwned`), `unfinished.go` (`OfferUnfinished`: the next-run offer to continue or discard an interrupted session), `session_state.go` (session record, home binding and guarded review consumption) — the invocation wiring `analyser`/`learnapply`/`channel`/`readback` into the run lifecycle (`specs/onboarding/learn-mode/after-run.md`).
 - `run_test.go`, `analyse_test.go`, `prompt_test.go`, `prune_test.go`, `owner_test.go`, `unfinished_test.go`, `main_test.go` — unit tests.
 
 ### `lifecycle/` — Run lifecycle vocabulary and trace
@@ -168,6 +168,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 ### `reprovision/` — Reconfig and reprovision planning
 
 - `config_files.go`, `config_slug.go`, `dependency_warning.go`, `reprovision.go` — materializes the agent config-merge subject and provisions the worktree's config files; `materialize.go` — host-target provisioning; `keep_login.go` — shared preservation of renewing logins for conditional home files.
+- `managed_snippet.go` — previews the effective snippet merge and checks potential config siblings before integration write-back.
 
 ### `resize/` — Live resource change and convergence
 
