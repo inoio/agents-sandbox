@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
@@ -457,7 +458,7 @@ func TestPlanImageStagePassesTheSessionBindRootToBuildCAValidation(t *testing.T)
 			if ref == "docker.io/library/debian:trixie-slim" {
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
-			return client.ImageInspectResult{}, errors.New("No such image")
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 		},
 	})
 	session := sessionIdentity{
@@ -2411,7 +2412,7 @@ func TestPlanImageStageMaterializesMissingImageAndBackgroundFallback(t *testing.
 					return client.ImageInspectResult{ID: "sha256:base"}, nil
 				}
 				if !built {
-					return client.ImageInspectResult{}, errors.New("No such image")
+					return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 				}
 				return client.ImageInspectResult{
 					ID: newDigest,
@@ -2457,7 +2458,7 @@ func TestPlanImageStageMaterializesMissingImageAndBackgroundFallback(t *testing.
 					return client.ImageInspectResult{ID: "sha256:base"}, nil
 				}
 				if !built {
-					return client.ImageInspectResult{}, errors.New("No such image")
+					return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 				}
 				return client.ImageInspectResult{
 					ID: newDigest,
@@ -2514,7 +2515,7 @@ func TestPlanImageStageMaterializesMissingImageAndBackgroundFallback(t *testing.
 				if ref == "docker.io/library/debian:trixie-slim" {
 					return client.ImageInspectResult{ID: "sha256:base"}, nil
 				}
-				return client.ImageInspectResult{}, errors.New("No such image")
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 			},
 			ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
 				return client.ImageBuildResult{}, buildErr
@@ -2714,7 +2715,7 @@ func TestMaterializeImageDecisionBuildPathAlignmentConditions(t *testing.T) {
 						return client.ImageInspectResult{ID: "sha256:base"}, nil
 					}
 					if !built {
-						return client.ImageInspectResult{}, errors.New("No such image")
+						return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 					}
 					return client.ImageInspectResult{
 						ID: newDigest,
@@ -2916,7 +2917,7 @@ func TestPlanImageStageMaterializesMissingImageWithoutReplan(t *testing.T) {
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
 			if !built {
-				return client.ImageInspectResult{}, errors.New("No such image")
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 			}
 			return client.ImageInspectResult{
 				ID: newDigest,

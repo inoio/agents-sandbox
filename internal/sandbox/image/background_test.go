@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
@@ -84,7 +85,7 @@ func builtRunnerDockerMock(
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
 			if ref != rTag || !*built {
-				return client.ImageInspectResult{}, errors.New("No such image")
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 			}
 			return client.ImageInspectResult{
 				ID: newDigest,
@@ -262,7 +263,7 @@ func TestMaterializeBackgroundRejectsConcurrentJobForSameKey(t *testing.T) {
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
 			if ref != rTag || !built.Load() {
-				return client.ImageInspectResult{}, errors.New("No such image")
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 			}
 			return client.ImageInspectResult{
 				ID: digest,
@@ -376,7 +377,7 @@ func TestMaterializeBackgroundBuildFailureClearsMarker(t *testing.T) {
 			if ref == distroBaseRef {
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
-			return client.ImageInspectResult{}, errors.New("No such image")
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 		},
 		ImageBuildFn: func(
 			_ context.Context, _ io.Reader, _ client.ImageBuildOptions,
@@ -428,7 +429,7 @@ func TestMaterializeBackgroundBuildCancelClearsMarker(t *testing.T) {
 			if ref == distroBaseRef {
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
-			return client.ImageInspectResult{}, errors.New("No such image")
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 		},
 		ImageBuildFn: func(
 			buildCtx context.Context, _ io.Reader, _ client.ImageBuildOptions,
@@ -953,7 +954,7 @@ func TestMaterializeBackgroundAlreadyCurrentSkipsBuild(t *testing.T) {
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
 			if !current {
-				return client.ImageInspectResult{}, errors.New("No such image")
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 			}
 			return client.ImageInspectResult{
 				ID: testDockerImageID,
@@ -1044,7 +1045,7 @@ func TestMaterializeBackgroundMarkerWriteFailureStopsBeforeBuild(t *testing.T) {
 			if ref == distroBaseRef {
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
-			return client.ImageInspectResult{}, errors.New("No such image")
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 		},
 		ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
 			buildCalls++
@@ -1189,7 +1190,7 @@ func TestMaterializeBackgroundBuildFailureJoinsMarkerClearError(t *testing.T) {
 			if ref == distroBaseRef {
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
-			return client.ImageInspectResult{}, errors.New("No such image")
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 		},
 		ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
 			return client.ImageBuildResult{}, buildErr
@@ -1345,7 +1346,7 @@ func TestMaterializeBackgroundDoesNotOverwriteNewerPublishedTag(t *testing.T) {
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
 			if ref != tag {
-				return client.ImageInspectResult{}, errors.New("No such image")
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 			}
 			if upgraded {
 				return client.ImageInspectResult{
@@ -1407,7 +1408,7 @@ func TestMaterializeBackgroundPostBuildInspectionFailurePreservesBuiltMarker(t *
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
 			if ref != tag || !built {
-				return client.ImageInspectResult{}, errors.New("No such image")
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 			}
 			return client.ImageInspectResult{}, inspectErr
 		},
@@ -1485,7 +1486,7 @@ func TestMaterializeBackgroundCancelledPostBuildInspectionKeepsCompletedBuild(t 
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
 			if ref != tag || !built {
-				return client.ImageInspectResult{}, errors.New("No such image")
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 			}
 			cancel()
 			return client.ImageInspectResult{}, ctx.Err()
@@ -1541,7 +1542,7 @@ func TestMaterializeBackgroundPostBuildInspectionFailureJoinsMarkerError(t *test
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
 			if ref != tag || !built {
-				return client.ImageInspectResult{}, errors.New("No such image")
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 			}
 			return client.ImageInspectResult{}, inspectErr
 		},

@@ -145,7 +145,7 @@ func BuildImage(ctx context.Context, dclient docker.Client, plan ImagePlan, ui t
 	plan.buildPlan.identity.BaseImage = localBaseImage(
 		ctx, dclient, baseImageRef(plan.buildPlan.rendered),
 	)
-	needsBuild, reasons, current := buildDecision(
+	needsBuild, reasons, current, decisionErr := buildDecisionChecked(
 		ctx,
 		dclient,
 		plan.Tag,
@@ -153,6 +153,9 @@ func BuildImage(ctx context.Context, dclient docker.Client, plan ImagePlan, ui t
 		plan.buildPlan.dockerfileID,
 		plan.buildPlan.identity,
 	)
+	if decisionErr != nil {
+		return ImageInfo{}, fmt.Errorf("recheck runner image %s: %w", plan.Tag, decisionErr)
+	}
 	if needsBuild && plan.deferred && tagChangedSincePlan(plan, current) {
 		return ImageInfo{}, fmt.Errorf("build background image %s: %w", plan.Tag, ErrBackgroundImageSuperseded)
 	}

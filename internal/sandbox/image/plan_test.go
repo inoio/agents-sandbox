@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 
@@ -401,7 +402,7 @@ func TestBuildImageBuildsSnapshotFromPlan(t *testing.T) {
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
 			if !built {
-				return client.ImageInspectResult{}, errors.New("No such image")
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 			}
 			return client.ImageInspectResult{
 				ID: newDigest,
@@ -494,7 +495,7 @@ func TestBackgroundProgressNeverSpins(t *testing.T) {
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
 			if !built {
-				return client.ImageInspectResult{}, errors.New("No such image")
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 			}
 			return client.ImageInspectResult{
 				ID:     newDigest,
@@ -561,7 +562,7 @@ func TestPlanImageWrapsResolveVersionErrors(t *testing.T) {
 			if ref == distroBaseRef {
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
-			return client.ImageInspectResult{}, errors.New("No such image")
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 		},
 	})
 	resolveErr := errors.New("registry boom")
@@ -661,7 +662,7 @@ func TestBuildImageLockErrorWrapsCause(t *testing.T) {
 			if ref == distroBaseRef {
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
-			return client.ImageInspectResult{}, errors.New("No such image")
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 		},
 	})
 	plan, err := PlanImage(
@@ -768,7 +769,7 @@ func TestBuildImageRefreshesBaseProvenanceUnderLock(t *testing.T) {
 				return client.ImageInspectResult{ID: baseID}, nil
 			}
 			if ref != tag {
-				return client.ImageInspectResult{}, errors.New("No such image")
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 			}
 			if !runnerReady {
 				return client.ImageInspectResult{
@@ -838,7 +839,7 @@ func TestBuildImageHonorsContextCancellationWhileWaitingForLock(t *testing.T) {
 			if ref == distroBaseRef {
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}
-			return client.ImageInspectResult{}, errors.New("No such image")
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 		},
 		ImageBuildFn: func(
 			context.Context, io.Reader, client.ImageBuildOptions,
@@ -906,9 +907,21 @@ func TestTagChangedSincePlan(t *testing.T) {
 			want:    true,
 		},
 		{
+			name:    "empty baseline with present tag lacking identity is superseded",
+			plan:    ImagePlan{},
+			current: runnerImageState{Present: true},
+			want:    true,
+		},
+		{
 			name:    "matching digest is unchanged",
 			plan:    ImagePlan{Current: ImageInfo{Digest: "sha256:same"}},
 			current: runnerImageState{Present: true, ImageID: "sha256:same"},
+			want:    false,
+		},
+		{
+			name:    "matching dockerfile baseline without digest is unchanged",
+			plan:    ImagePlan{Current: ImageInfo{DockerfileID: "same"}},
+			current: runnerImageState{Present: true, DockerfileID: "same"},
 			want:    false,
 		},
 		{
@@ -1005,6 +1018,217 @@ func TestBuildImageDeferredPlanReusesTagMadeCurrent(t *testing.T) {
 	}
 	if info.Digest != testDockerImageID {
 		t.Errorf("Digest = %q, want the now-current image %q", info.Digest, testDockerImageID)
+	}
+}
+
+func TestBuildImageLockedRecheckFailsClosedOnInspectError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	a := agentOpencode(t)
+	tag := runnerTag("proj", a.Name())
+	const staleDigest = "sha256:stale"
+	inspectErr := errors.New("inspect boom")
+	runnerInspects := 0
+	buildCalls := 0
+	tagDigest := staleDigest
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(
+			_ context.Context, ref string, _ ...client.ImageInspectOption,
+		) (client.ImageInspectResult, error) {
+			if ref == distroBaseRef {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			if ref != tag {
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
+			}
+			runnerInspects++
+			switch runnerInspects {
+			case 1:
+				return client.ImageInspectResult{
+					ID: staleDigest,
+					Config: &dockerspec.DockerOCIImageConfig{
+						Labels: map[string]string{dockerfileIDLabelKey: "stale-id"},
+					},
+				}, nil
+			case 2:
+				return client.ImageInspectResult{}, inspectErr
+			default:
+				return client.ImageInspectResult{
+					ID: testDockerImageID,
+					Config: &dockerspec.DockerOCIImageConfig{
+						Labels: seededRunnerLabels(t, "debian:trixie-slim@sha256:base"),
+						Env:    []string{"PATH=/usr/bin"},
+					},
+				}, nil
+			}
+		},
+		ImageBuildFn: func(
+			context.Context, io.Reader, client.ImageBuildOptions,
+		) (client.ImageBuildResult, error) {
+			buildCalls++
+			tagDigest = testDockerImageID
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+	})
+
+	plan, err := PlanImage(
+		context.Background(), docker.Get(), a, nil, "proj",
+		BuildOptions{AgentVersion: testAgentVersion, Docker: dockerOff},
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("PlanImage: %v", err)
+	}
+	if !plan.NeedsBuild {
+		t.Fatalf("NeedsBuild = false (reasons %v), want true for the stale image", plan.Reasons)
+	}
+	plan.deferred = true
+
+	_, err = BuildImage(context.Background(), docker.Get(), plan, &termiotest.Mock{})
+	if err == nil || !errors.Is(err, inspectErr) {
+		t.Fatalf("BuildImage error = %v, want wrapped inspect error %v", err, inspectErr)
+	}
+	if !strings.Contains(err.Error(), "recheck runner image "+tag) {
+		t.Errorf("BuildImage error = %v, want recheck context for %s", err, tag)
+	}
+	if buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 after an inspection error", buildCalls)
+	}
+	if tagDigest != staleDigest {
+		t.Errorf("tag digest = %q, want unchanged stale digest %q", tagDigest, staleDigest)
+	}
+}
+
+func TestBuildImageLockedRecheckNotFoundStillBuilds(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	a := agentOpencode(t)
+	tag := runnerTag("proj", a.Name())
+	const newDigest = "sha256:built"
+	built := false
+	buildCalls := 0
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(
+			_ context.Context, ref string, _ ...client.ImageInspectOption,
+		) (client.ImageInspectResult, error) {
+			if ref == distroBaseRef {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			if ref != tag || !built {
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
+			}
+			return client.ImageInspectResult{
+				ID: newDigest,
+				Config: &dockerspec.DockerOCIImageConfig{
+					Labels: map[string]string{agentVersionLabelKey: testAgentVersion},
+					Env:    []string{"PATH=/usr/bin"},
+				},
+			}, nil
+		},
+		ImageBuildFn: func(
+			context.Context, io.Reader, client.ImageBuildOptions,
+		) (client.ImageBuildResult, error) {
+			buildCalls++
+			built = true
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+	})
+
+	plan, err := PlanImage(
+		context.Background(), docker.Get(), a, nil, "proj",
+		BuildOptions{AgentVersion: testAgentVersion, Docker: dockerOff},
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("PlanImage: %v", err)
+	}
+	if !plan.NeedsBuild {
+		t.Fatalf("NeedsBuild = false (reasons %v), want true for the absent image", plan.Reasons)
+	}
+
+	info, err := BuildImage(context.Background(), docker.Get(), plan, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("BuildImage: %v", err)
+	}
+	if buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1 after a not-found recheck", buildCalls)
+	}
+	if info.Digest != newDigest {
+		t.Errorf("Digest = %q, want %q", info.Digest, newDigest)
+	}
+}
+
+func TestBuildImageEagerPlanFailsClosedOnInspectError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	a := agentOpencode(t)
+	tag := runnerTag("proj", a.Name())
+	const staleDigest = "sha256:stale"
+	inspectErr := errors.New("inspect boom")
+	runnerInspects := 0
+	buildCalls := 0
+	tagDigest := staleDigest
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(
+			_ context.Context, ref string, _ ...client.ImageInspectOption,
+		) (client.ImageInspectResult, error) {
+			if ref == distroBaseRef {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			if ref != tag {
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
+			}
+			runnerInspects++
+			switch runnerInspects {
+			case 1:
+				return client.ImageInspectResult{
+					ID: staleDigest,
+					Config: &dockerspec.DockerOCIImageConfig{
+						Labels: map[string]string{dockerfileIDLabelKey: "stale-id"},
+					},
+				}, nil
+			case 2:
+				return client.ImageInspectResult{}, inspectErr
+			default:
+				return client.ImageInspectResult{
+					ID: testDockerImageID,
+					Config: &dockerspec.DockerOCIImageConfig{
+						Labels: seededRunnerLabels(t, "debian:trixie-slim@sha256:base"),
+						Env:    []string{"PATH=/usr/bin"},
+					},
+				}, nil
+			}
+		},
+		ImageBuildFn: func(
+			context.Context, io.Reader, client.ImageBuildOptions,
+		) (client.ImageBuildResult, error) {
+			buildCalls++
+			tagDigest = testDockerImageID
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+	})
+
+	plan, err := PlanImage(
+		context.Background(), docker.Get(), a, nil, "proj",
+		BuildOptions{AgentVersion: testAgentVersion, Docker: dockerOff},
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("PlanImage: %v", err)
+	}
+	if !plan.NeedsBuild {
+		t.Fatalf("NeedsBuild = false (reasons %v), want true for the stale image", plan.Reasons)
+	}
+
+	_, err = BuildImage(context.Background(), docker.Get(), plan, &termiotest.Mock{})
+	if err == nil || !errors.Is(err, inspectErr) {
+		t.Fatalf("BuildImage error = %v, want wrapped inspect error %v", err, inspectErr)
+	}
+	if !strings.Contains(err.Error(), "recheck runner image "+tag) {
+		t.Errorf("BuildImage error = %v, want recheck context for %s", err, tag)
+	}
+	if buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 after an inspection error", buildCalls)
+	}
+	if tagDigest != staleDigest {
+		t.Errorf("tag digest = %q, want unchanged stale digest %q", tagDigest, staleDigest)
 	}
 }
 

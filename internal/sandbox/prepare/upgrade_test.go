@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 
@@ -2085,7 +2086,7 @@ func TestResolveBuildVersionNoCurrentImageInteractiveVersionChoice(t *testing.T)
 						return client.ImageInspectResult{ID: "sha256:base"}, nil
 					}
 					if !built {
-						return client.ImageInspectResult{}, errors.New("No such image")
+						return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 					}
 					return client.ImageInspectResult{
 						ID: "sha256:" + strings.Repeat("a", 64),

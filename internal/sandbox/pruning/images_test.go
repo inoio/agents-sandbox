@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	imagetypes "github.com/moby/moby/api/types/image"
 	mobyclient "github.com/moby/moby/client"
 
@@ -1416,7 +1417,7 @@ func TestPruneDockerImagesSkipsCandidateThatVanished(t *testing.T) {
 			}}, nil
 		},
 		ImageInspectFn: func(context.Context, string, ...mobyclient.ImageInspectOption) (mobyclient.ImageInspectResult, error) {
-			return mobyclient.ImageInspectResult{}, errors.New("no such image")
+			return mobyclient.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 		},
 		ImageRemoveFn: func(context.Context, string, mobyclient.ImageRemoveOptions) (mobyclient.ImageRemoveResult, error) {
 			t.Error("a vanished image must not be removed")
@@ -1458,7 +1459,7 @@ func TestPruneDockerImagesKeepsSweepingPastACandidateItKeeps(t *testing.T) {
 				inspect.RepoTags = []string{"example/project:latest"}
 				return inspect, nil
 			case "sha256:vanished":
-				return mobyclient.ImageInspectResult{}, errors.New("no such image")
+				return mobyclient.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 			}
 			return mobyclient.ImageInspectResult{}, nil
 		},

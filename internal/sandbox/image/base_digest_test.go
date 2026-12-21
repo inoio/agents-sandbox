@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -72,7 +73,7 @@ func TestResolveBaseDigestRefreshFallsBackToLocalBase(t *testing.T) {
 func TestResolveBaseDigestRefreshFailsWithoutLocalBase(t *testing.T) {
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
 		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{}, errors.New("No such image")
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 		},
 		ImagePullFn: func(_ context.Context, _ string, _ client.ImagePullOptions) (client.ImagePullResponse, error) {
 			return nil, errors.New("pull access denied")
@@ -110,7 +111,7 @@ func TestResolveBaseDigestLogsPullOfAbsentBase(t *testing.T) {
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
 		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
 			if !pulled {
-				return client.ImageInspectResult{}, errors.New("No such image")
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 			}
 			return client.ImageInspectResult{ID: "sha256:pulled"}, nil
 		},
@@ -182,7 +183,7 @@ func TestResolveBaseDigestPullsAbsentBase(t *testing.T) {
 		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
 			inspects++
 			if inspects == 1 {
-				return client.ImageInspectResult{}, errors.New("not found")
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("not found")
 			}
 			return client.ImageInspectResult{ID: "sha256:pulled"}, nil
 		},
@@ -234,7 +235,7 @@ func TestResolveBaseDigestSurfacesPullFailure(t *testing.T) {
 			dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
 				ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
 					inspects++
-					return client.ImageInspectResult{}, errors.New("No such image")
+					return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 				},
 				ImagePullFn: func(_ context.Context, _ string, _ client.ImagePullOptions) (client.ImagePullResponse, error) {
 					return tc.pull()

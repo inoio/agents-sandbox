@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	cerrdefs "github.com/containerd/errdefs"
 	buildkitclient "github.com/moby/buildkit/client"
 	"github.com/moby/buildkit/client/llb"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
@@ -250,7 +251,7 @@ func TestPlanRunnerImageNoRebuildReusesChangedImage(t *testing.T) {
 func TestPlanRunnerImageNoRebuildStillBuildsMissingImage(t *testing.T) {
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
 		ImageInspectFn: func(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{}, errors.New("No such image")
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 		},
 	})
 
@@ -1075,7 +1076,7 @@ func TestEnsureImageResolvesBaseDigestByRenderedRef(t *testing.T) {
 			m.ImageInspectFn = func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
 				inspected = append(inspected, ref)
 				if ref == tc.wantLookup && pulled == "" {
-					return client.ImageInspectResult{}, errors.New("no such image")
+					return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 				}
 				return client.ImageInspectResult{ID: "sha256:base"}, nil
 			}

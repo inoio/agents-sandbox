@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
@@ -4543,7 +4544,7 @@ func TestPrepareSandboxUpgradeBackgroundFallbackBuildsWhenTagDisappears(t *testi
 			return origInspect(ctx, ref, opts...)
 		}
 		if !built.Load() && runnerInspects.Add(1) > 1 {
-			return client.ImageInspectResult{}, errors.New("No such image")
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 		}
 		return origInspect(ctx, ref, opts...)
 	}
