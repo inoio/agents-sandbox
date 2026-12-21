@@ -113,7 +113,7 @@ func TestSetupCommandBetweenErrorRunsCleanupsAndNotDone(t *testing.T) {
 
 	setup, done, err := setupCommand(
 		context.Background(),
-		resolvedRunOptions(t, options.RunOptions{}),
+		resolvedRunOptions(t, options.RunOptions{OpenLinks: true}),
 		options.ModeRun,
 		&termiotest.Mock{},
 		false,

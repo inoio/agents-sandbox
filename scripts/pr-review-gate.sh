@@ -58,10 +58,13 @@
 # that account is the one running this gate, so its unmarked COMMENTED reviews
 # are neither records nor human reviews.
 #
-# A CodeRabbit review counts when it carries a body or when it is an approval.
-# Under auto-approvals, CodeRabbit posts its summary as an issue comment and
-# submits an empty-bodied APPROVED review at the head, so an empty body alone is
-# not a reply. An empty-bodied COMMENTED review is: CodeRabbit answers a resolved
+# A CodeRabbit review counts when its review object carries a body or is an
+# approval, or when its generated summary issue comment carries a
+# final_review_risk_coverage marker with kind reviewed and a coveredCommitId
+# matching the reviewed commit; rate-limit and skip notices do not count. Under
+# auto-approvals, CodeRabbit posts its summary as an issue comment and submits an
+# empty-bodied APPROVED review at the head, so an empty body alone is not a
+# reply. An empty-bodied COMMENTED review is: CodeRabbit answers a resolved
 # thread with one, and reading that as a review would let the gate pass while the
 # round that covers the pushed content is still running.
 #
@@ -444,6 +447,13 @@ fi
 if ! jq '[.[][]]' "$tmp/pages" >"$tmp/reviews.json" 2>"$tmp/reviews.err"; then
   fail review-read-failed "could not read the PR's reviews: $(first_line "$tmp/reviews.err")"
 fi
+if ! gh api "repos/{owner}/{repo}/issues/$pr/comments" --paginate --slurp \
+  >"$tmp/comment-pages" 2>"$tmp/comments.err"; then
+  fail review-read-failed "could not read the PR's issue comments: $(first_line "$tmp/comments.err")"
+fi
+if ! jq '[.[][]]' "$tmp/comment-pages" >"$tmp/comments.json" 2>"$tmp/comments.err"; then
+  fail review-read-failed "could not read the PR's issue comments: $(first_line "$tmp/comments.err")"
+fi
 if ! jq -r --arg runner "$runner" '
   def marker:
     (.body // "") as $body
@@ -466,6 +476,23 @@ if ! jq -r --arg runner "$runner" '
 ' "$tmp/reviews.json" >"$tmp/sources" 2>"$tmp/sources.err"; then
   fail review-read-failed "could not classify the PR's reviews: $(first_line "$tmp/sources.err")"
 fi
+if ! jq -r '
+  def summary_commit:
+    (.body // "") as $body
+    | select($body | test("summarize by coderabbit\\.ai"))
+    | select(($body | test("rate limited by coderabbit\\.ai|skip review by coderabbit\\.ai")) | not)
+    | (try ($body | capture("<!--\\s*final_review_risk_coverage:\\s*(?<coverage>\\{[^}]*\\})\\s*-->").coverage | fromjson) catch null) as $coverage
+    | select($coverage != null and ($coverage.kind // "") == "reviewed")
+    | ($coverage.coveredCommitId // "") as $sha
+    | select($sha | test("^[0-9a-f]{40}$"))
+    | $sha;
+  .[] | select((.user.login // "") == "coderabbitai[bot]")
+  | summary_commit as $sha
+  | ["coderabbit", $sha, "coderabbitai[bot]"] | @tsv
+' "$tmp/comments.json" >"$tmp/comment-sources" 2>"$tmp/sources.err"; then
+  fail review-read-failed "could not classify the PR's issue comments: $(first_line "$tmp/sources.err")"
+fi
+cat "$tmp/comment-sources" >>"$tmp/sources"
 
 # The head may have been pushed from another checkout or the web UI. Fetch it
 # once so a review at it can be compared; a review whose commit is the head still

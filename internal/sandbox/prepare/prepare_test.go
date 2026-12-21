@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -1041,9 +1042,8 @@ func TestLiveHomeVolumeReturnsMountedVolume(t *testing.T) {
 		},
 	}
 
-	ui := termiotest.NewTestMock(t)
-	if got := liveHomeVolume(context.Background(), mock, k, &ui); got != "home-vol" {
-		t.Errorf("liveHomeVolume() = %q, want %q", got, "home-vol")
+	if got, err := liveHomeVolume(context.Background(), mock, k, &termiotest.Mock{}); got != "home-vol" || err != nil {
+		t.Errorf("liveHomeVolume() = %q, %v; want %q and no error", got, err, "home-vol")
 	}
 }
 
@@ -1051,14 +1051,13 @@ func TestLiveHomeVolumeNoVM(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	k := state.Key{Slug: "slug", Agent: "opencode2"}
-	ui := termiotest.NewTestMock(t)
-	if got := liveHomeVolume(context.Background(), &msbtest.MockMsbClient{}, k, &ui); got != "" {
-		t.Errorf("liveHomeVolume() = %q, want empty when no VM exists", got)
+	client := &msbtest.MockMsbClient{}
+	if got, err := liveHomeVolume(context.Background(), client, k, &termiotest.Mock{}); got != "" || err != nil {
+		t.Errorf("liveHomeVolume() = %q, %v; want empty and no error when no VM exists", got, err)
 	}
 }
 
-// TestLiveHomeVolumeMountsError pins that a mounts read failure on an otherwise
-// readable VM yields no volume instead of failing the run.
+// TestLiveHomeVolumeMountsError pins that unreadable mounts are not absence.
 func TestLiveHomeVolumeMountsError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
@@ -1072,19 +1071,12 @@ func TestLiveHomeVolumeMountsError(t *testing.T) {
 		},
 	}
 
-	ui := termiotest.NewTestMock(t)
-	if got := liveHomeVolume(context.Background(), mock, k, &ui); got != "" {
-		t.Errorf("liveHomeVolume() = %q, want empty on mounts error", got)
-	}
-	if !strings.Contains(strings.Join(ui.VerboseCalls, " "), "home-volume recovery") {
-		t.Errorf("expected a verbose mounts-read log, got %v", ui.VerboseCalls)
+	if got, err := liveHomeVolume(context.Background(), mock, k, &termiotest.Mock{}); got != "" || err == nil {
+		t.Errorf("liveHomeVolume() = %q, %v; want empty with a mounts error", got, err)
 	}
 }
 
-// TestLiveHomeVolumeLookupErrorLogs pins that a transient (non-not-found) VM
-// lookup failure is verbose-logged instead of silently falling back to a fresh
-// volume, which could orphan the surviving one.
-func TestLiveHomeVolumeLookupErrorLogs(t *testing.T) {
+func TestLiveHomeVolumeLookupError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	k := state.Key{Slug: "slug", Agent: "opencode2"}
@@ -1094,12 +1086,75 @@ func TestLiveHomeVolumeLookupErrorLogs(t *testing.T) {
 		},
 	}
 
-	ui := termiotest.NewTestMock(t)
-	if got := liveHomeVolume(context.Background(), mock, k, &ui); got != "" {
-		t.Errorf("liveHomeVolume() = %q, want empty on lookup error", got)
+	if got, err := liveHomeVolume(context.Background(), mock, k, &termiotest.Mock{}); got != "" || err == nil {
+		t.Errorf("liveHomeVolume() = %q, %v; want empty with a lookup error", got, err)
 	}
-	if !strings.Contains(strings.Join(ui.VerboseCalls, " "), "home-volume recovery") {
-		t.Errorf("expected a verbose lookup-error log, got %v", ui.VerboseCalls)
+}
+
+func TestRetireSupersededReviewRequiresAConfirmedReplacement(t *testing.T) {
+	for _, mounted := range []string{"replacement", "review-home", ""} {
+		t.Run(mounted, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "recovery", Agent: "opencode2"}
+			review := &state.LearnSession{HomeVolume: "review-home", ArtefactPath: "capture.json"}
+			require.NoError(t, seedHomeState(key, state.HomeState{HomeVolume: "replacement", Learn: review}))
+			plan := reconfigPlan{
+				homeVolume: "replacement",
+				existingVM: &msbtest.MockSandboxHandle{Mounts: map[string]msb.MountConfig{
+					mounts.VMHomeDir: msb.Mount.Named(mounted, msb.MountOptions{}),
+				}},
+			}
+			retireSupersededReview(key, review, plan, vm.VMBootConnected, false, &termiotest.Mock{})
+			persisted, err := state.ReadState(key)
+			require.NoError(t, err)
+			if mounted == "replacement" {
+				require.Nil(t, persisted.Learn)
+			} else {
+				require.Equal(t, review, persisted.Learn)
+			}
+		})
+	}
+}
+
+func TestPrepareHomeVolumeLeavesPendingReviewWhenTheLiveMountIsUnknown(t *testing.T) {
+	for _, lookupError := range []error{nil, errors.New("mount lookup failed")} {
+		t.Run(fmt.Sprintf("lookup error: %v", lookupError), func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "slug", Agent: "opencode2"}
+			original := state.HomeState{
+				HomeVolume: "missing-home",
+				Learn:      &state.LearnSession{HomeVolume: "review-home", ArtefactPath: "capture.json"},
+			}
+			if err := seedHomeState(key, original); err != nil {
+				t.Fatal(err)
+			}
+			client := &msbtest.MockMsbClient{
+				GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+					return &msbtest.MockSandboxHandle{MountsErr: lookupError}, nil
+				},
+				CreateVolumeFn: func(context.Context, string, msb.VolumeSpec) (msb.VolumeHandle, error) {
+					t.Fatal("an unknown live mount must not trigger a replacement home")
+					return nil, errors.New("unexpected volume creation")
+				},
+			}
+			_, _, _, err := prepareHomeVolume(
+				t.Context(),
+				client,
+				docker.Get(),
+				key,
+				image.ImageInfo{},
+				false,
+				state.Fingerprints{},
+				&termiotest.Mock{},
+				func(context.Context, msb.Client, termio.UI) error { return nil },
+			)
+			if err == nil || !strings.Contains(err.Error(), "checking the project VM for home-volume recovery") {
+				t.Fatalf("prepareHomeVolume error = %v, want the recovery lookup failure", err)
+			}
+			if persisted, err := state.ReadState(key); err != nil || !reflect.DeepEqual(&original, persisted) {
+				t.Fatalf("state = %+v, %v; want unchanged state %+v", persisted, err, original)
+			}
+		})
 	}
 }
 
@@ -1115,9 +1170,8 @@ func TestLiveHomeVolumeNilHandle(t *testing.T) {
 		},
 	}
 
-	ui := termiotest.NewTestMock(t)
-	if got := liveHomeVolume(context.Background(), mock, k, &ui); got != "" {
-		t.Errorf("liveHomeVolume() = %q, want empty for a nil handle", got)
+	if got, err := liveHomeVolume(context.Background(), mock, k, &termiotest.Mock{}); got != "" || err != nil {
+		t.Errorf("liveHomeVolume() = %q, %v; want empty and no error for a nil handle", got, err)
 	}
 }
 
@@ -2012,5 +2066,105 @@ func TestSessionReleaseStartupKeepAlive(t *testing.T) {
 	failing.Cleanup()
 	if failingStops != 1 {
 		t.Errorf("failing keeper stops = %d, want once", failingStops)
+	}
+}
+
+func TestRetireSupersededReviewDefersWithoutAKnownMount(t *testing.T) {
+	for name, plan := range map[string]reconfigPlan{
+		"no VM handle": {homeVolume: "replacement"},
+		"VM to recreate": {
+			homeVolume: "replacement",
+			decision:   reconfigDecision{Recreate: true},
+			existingVM: &msbtest.MockSandboxHandle{Mounts: map[string]msb.MountConfig{
+				mounts.VMHomeDir: msb.Mount.Named("replacement", msb.MountOptions{}),
+			}},
+		},
+		"mounts unreadable": {
+			homeVolume: "replacement",
+			existingVM: &msbtest.MockSandboxHandle{MountsErr: errors.New("mount lookup failed")},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "recovery", Agent: "opencode2"}
+			review := &state.LearnSession{HomeVolume: "review-home"}
+			require.NoError(t, seedHomeState(key, state.HomeState{HomeVolume: "replacement", Learn: review}))
+
+			retireSupersededReview(key, review, plan, vm.VMBootConnected, false, &termiotest.Mock{})
+
+			persisted, err := state.ReadState(key)
+			require.NoError(t, err)
+			require.Equal(t, review, persisted.Learn)
+		})
+	}
+}
+
+func TestRetireSupersededReviewReportsTheOutcome(t *testing.T) {
+	review := &state.LearnSession{HomeVolume: "review-home"}
+	plan := reconfigPlan{homeVolume: "replacement"}
+
+	t.Run("discarded", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "recovery", Agent: "opencode2"}
+		require.NoError(t, seedHomeState(key, state.HomeState{HomeVolume: "replacement", Learn: review}))
+		ui := &termiotest.Mock{}
+
+		retireSupersededReview(key, review, plan, vm.VMBootCreated, false, ui)
+
+		require.Len(t, ui.InfoCalls, 1)
+		require.Contains(t, ui.InfoCalls[0], "discarded its record")
+		require.Empty(t, ui.WarnCalls)
+	})
+	t.Run("state unreadable", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "recovery", Agent: "opencode2"}
+		require.NoError(t, os.MkdirAll(
+			filepath.Join(configpaths.Get().UserStateDir(), key.Slug, key.Agent, "state.yaml"), 0o700))
+		ui := &termiotest.Mock{}
+
+		retireSupersededReview(key, review, plan, vm.VMBootCreated, false, ui)
+
+		require.Len(t, ui.WarnCalls, 1)
+		require.Contains(t, ui.WarnCalls[0], "retiring the learning session")
+		require.Empty(t, ui.InfoCalls)
+	})
+}
+
+func TestRetireSupersededReviewLeavesTheReviewWhenNoVMStarted(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "recovery", Agent: "opencode2"}
+	review := &state.LearnSession{HomeVolume: "review-home"}
+	require.NoError(t, seedHomeState(key, state.HomeState{HomeVolume: "replacement", Learn: review}))
+
+	retireSupersededReview(key, review, reconfigPlan{homeVolume: "replacement"}, vm.VMBootCreated, true,
+		&termiotest.Mock{})
+
+	persisted, err := state.ReadState(key)
+	require.NoError(t, err)
+	require.Equal(t, review, persisted.Learn)
+}
+
+func TestLiveHomeVolumeReportsWhyItIsUnknown(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		handle *msbtest.MockSandboxHandle
+		want   string
+	}{
+		"no home mount":     {handle: &msbtest.MockSandboxHandle{}, want: "no readable named home mount"},
+		"unreadable mounts": {handle: &msbtest.MockSandboxHandle{MountsErr: errors.New("mount boom")}, want: "mount boom"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			client := &msbtest.MockMsbClient{
+				GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) { return testCase.handle, nil },
+			}
+			ui := &termiotest.Mock{}
+
+			volume, err := liveHomeVolume(t.Context(), client, state.Key{Slug: "slug", Agent: "opencode2"}, ui)
+
+			require.Empty(t, volume)
+			require.ErrorContains(t, err, testCase.want)
+			require.Len(t, ui.VerboseCalls, 1)
+			require.Contains(t, ui.VerboseCalls[0], testCase.want)
+		})
 	}
 }

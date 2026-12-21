@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
@@ -580,14 +582,15 @@ func TestCaptureBaselineKeepsTheReviewIfPrepareRestoresItsHome(t *testing.T) {
 	key := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedHomeVolume(t, key, "current-home")
 	startedAt := time.Date(2026, 12, 11, 16, 30, 0, 0, time.UTC)
-	recordOrphanedSession(t, key, state.LearnSession{StartedAt: startedAt, HomeVolume: "recoverable-home"})
 	reservation, err := ReserveSetup(key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(reservation.Release)
-	// Provisioning can update the home volume without changing the saved review.
+	// State can be repaired after the early checks, restoring a saved review
+	// alongside its home reference.
 	seedHomeVolume(t, key, "recoverable-home")
+	recordOrphanedSession(t, key, state.LearnSession{StartedAt: startedAt, HomeVolume: "recoverable-home"})
 	stubLearnReadback(t, "/home/vol", readback.Manifest{})
 	run := Passive(network.Policy{})
 	t.Cleanup(run.Close)
@@ -783,4 +786,53 @@ func TestCaptureBaselineKeepsAnInstalledRecord(t *testing.T) {
 	if _, err := ClaimSession(k); !errors.Is(err, ErrSessionOwned) {
 		t.Errorf("ClaimSession = %v, want the run to keep owning the session", err)
 	}
+}
+
+func TestCaptureBaselineKeepsAPendingReviewFromImplicitLearning(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		continuing, explicit bool
+		record               state.LearnSession
+		refused              bool
+	}{
+		"first-run choice":           {record: state.LearnSession{HomeVolume: "vol-1"}, refused: true},
+		"continued session":          {continuing: true, record: state.LearnSession{HomeVolume: "vol-1"}},
+		"continued saved capture":    {continuing: true, record: state.LearnSession{HomeVolume: "vol-1", ArtefactPath: "capture.json"}, refused: true},
+		"continued but home changed": {continuing: true, record: state.LearnSession{HomeVolume: "vol-0"}, refused: true},
+		"explicit learning":          {explicit: true, record: state.LearnSession{HomeVolume: "vol-1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "proj", Agent: "opencode2"}
+			seedHomeVolume(t, key, "vol-1")
+			recordOrphanedSession(t, key, testCase.record)
+			stubLearnReadback(t, "/home/vol", readback.Manifest{})
+			run := Passive(network.Policy{})
+			t.Cleanup(run.Close)
+			ctx := t.Context()
+			if !testCase.explicit {
+				ctx = WithImplicitLearning(ctx, testCase.continuing)
+			}
+
+			_, err := run.CaptureBaseline(ctx, key, key.Agent)
+
+			if testCase.refused {
+				require.ErrorIs(t, err, ErrPendingReview)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestCaptureBaselineStartsImplicitLearningWithoutAReview(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedHomeVolume(t, key, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+
+	_, err := run.CaptureBaseline(WithImplicitLearning(t.Context(), false), key, key.Agent)
+
+	require.NoError(t, err)
 }

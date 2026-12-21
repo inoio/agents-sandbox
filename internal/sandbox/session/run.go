@@ -339,10 +339,11 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 			if !o.Learn {
 				return nil
 			}
-			learnRun = beginLearn(base, ui)
-			o.Network = learnRun.Overlay()
-			o.SecretsLoaded = learnRun.SetCredentials
-			return func() { learnRun.Close() }
+			started := beginLearn(base, ui)
+			learnRun = started
+			o.Network = started.Overlay()
+			o.SecretsLoaded = started.SetCredentials
+			return func() { started.Close() }
 		},
 		runSetupBetween(ctx, &learnRun, &learnHome, ui),
 	)
@@ -427,6 +428,13 @@ func runSetupBetween(
 ) func(*commandSetup) error {
 	return func(s *commandSetup) error {
 		home, err := captureRunBaseline(ctx, *learnRun, s.Session, s.Options, ui)
+		if errors.Is(err, learn.ErrPendingReview) {
+			ui.Warnf("learn mode: %v", err)
+			// Keep the observation transport up through attach; the prepared VM
+			// already uses it. There is no baseline or after-run for this session.
+			*learnRun = nil
+			home, err = "", nil
+		}
 		if err != nil {
 			return err
 		}
@@ -477,7 +485,7 @@ func captureRunBaseline(
 	key := ses.Key
 	home, err := learning.CaptureBaseline(ctx, key, key.Agent)
 	if err != nil {
-		if opts.Setup {
+		if opts.Setup || errors.Is(err, learn.ErrPendingReview) {
 			return "", err
 		}
 		ui.Warnf("learn mode: capturing the session baseline failed: %v", err)
