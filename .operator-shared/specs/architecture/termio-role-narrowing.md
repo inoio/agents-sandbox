@@ -34,7 +34,10 @@ The normative narrowing rule is stated once in `specs/architecture/termio-ui.md`
   longer depend on `Prompter`.
 - Prompt plus level logging: `firstrun.PromptUI`, `upgrade`'s `promptUI`, and `cmd`'s
   `loggerPrompterUI` (`gateProjectConfig`, first-run helpers) compose `termio.Logger`
-  with `termio.Prompter`; `continueUnfinishedLearning` takes `learn.PromptUI`.
+  with `termio.Prompter`; `continueUnfinishedLearning` takes `learn.PromptUI`. The
+  `options.Seams.RuntimeHomeMigrationOffer` seam takes the local
+  `options.RuntimeHomeMigrationUI` (`termio.Logger` + `termio.Prompter`) instead of
+  `runtimemigration.UI`, so `options` stays clear of `runtimemigration` and `state`.
 - Select-only: `reconfig.PromptA`/`PromptB` take `reconfig.SelectUI`;
   `learnapply.askApply` takes its package-local select-only role.
 - Prompt-only helpers: `resourceproposal.Ask`/`askRaise` take exported
@@ -44,7 +47,9 @@ The normative narrowing rule is stated once in `specs/architecture/termio-ui.md`
   `DiscardTypeAhead` + `Select`).
 - Volume prompt composites: `volume.homeActionUI` takes `Logger` + `IsInteractive`
   + `Select` + `Confirm`; `askHomeAction` takes `askHomeActionUI` (`Select` +
-  `Warnf`); `editConfirmUI` takes `termio.Confirmer` + `DiscardTypeAhead`.
+  `Warnf`); `editConfirmUI` takes `termio.Confirmer` + `DiscardTypeAhead`;
+  `volume.EditUI` composes `OpsUI` with `termio.Confirmer` + `HasTerminal` +
+  `DiscardTypeAhead` instead of full `termio.Prompter`.
 - Interactive apply and approval: `learnapply.ApplyOptions.UI` takes exported
   `learnapply.ApplyUI` (`IsInteractive` + `Select` + `Acknowledge`);
   `projecttrust.Approve` takes its package-local `approvalUI` (`IsInteractive` + `Select`).
@@ -64,6 +69,8 @@ The normative narrowing rule is stated once in `specs/architecture/termio-ui.md`
   assertion; widening it back to `termio.UI`/`Prompter` fails test compilation.
 - `cmd/agents-sandbox/roles_contract_test.go` asserts narrowed command builders accept the minimal
   role types (including `func(termio.Confirmer) *cobra.Command` for image removal).
+  `internal/sandbox/options/boundary_contract_test.go` follows the module-local import closure (past
+  the deliberate `notify` edge) to reject any new route from `options` to `state`.
 - Behavior, prompts, and output stay unchanged; existing tests keep using `termiotest.Mock` where
   role width is not the subject under test.
 

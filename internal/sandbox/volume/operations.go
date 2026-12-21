@@ -86,11 +86,13 @@ type OpsUI interface {
 	termio.SpinnerFactory
 }
 
-// EditUI adds the interactive prompter an edit session needs to confirm the
-// transfer and check for an operator terminal.
+// EditUI adds the terminal check and post-session confirmation an edit session
+// needs to OpsUI.
 type EditUI interface {
 	OpsUI
-	termio.Prompter
+	termio.Confirmer
+	HasTerminal() bool
+	DiscardTypeAhead()
 }
 
 // CmdMigrate creates a new home volume, copies old files on top, updates state.

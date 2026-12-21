@@ -7,7 +7,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
-	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
+	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // ProjectVMKey identifies a project artifact by project slug and agent. It is
@@ -16,6 +16,14 @@ import (
 type ProjectVMKey struct {
 	Slug  string
 	Agent string
+}
+
+// RuntimeHomeMigrationUI is the role set the legacy home-volume copy offer
+// needs: level logging and interactive prompts. It is local so options does not
+// import the runtimemigration feature package.
+type RuntimeHomeMigrationUI interface {
+	termio.Logger
+	termio.Prompter
 }
 
 // Seams carries the run's behavior test seams: the injectable functions the run
@@ -37,7 +45,7 @@ type Seams struct {
 	AgentLatestVersion func(ctx context.Context, a agent.Agent) (string, error)
 	// RuntimeHomeMigrationOffer offers the opt-in legacy home-volume copy at
 	// session start.
-	RuntimeHomeMigrationOffer func(ctx context.Context, client msb.Client, ui runtimemigration.UI) error
+	RuntimeHomeMigrationOffer func(ctx context.Context, client msb.Client, ui RuntimeHomeMigrationUI) error
 	// HookInteractive reports whether a blocking hook may run interactively.
 	// Detached hooks never attach a terminal. Nil uses the production default:
 	// the launcher's stdin and stdout are both terminals.

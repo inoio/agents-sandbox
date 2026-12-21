@@ -227,8 +227,10 @@ var offerRuntimeHomeMigration = runtimemigration.Offer
 // runtimeHomeMigrationOffer returns the offer to use for this run: the injected
 // seam when a test set one, else runtimemigration.Offer.
 func runtimeHomeMigrationOffer(seams options.Seams) func(context.Context, msb.Client, runtimemigration.UI) error {
-	if seams.RuntimeHomeMigrationOffer != nil {
-		return seams.RuntimeHomeMigrationOffer
+	if seam := seams.RuntimeHomeMigrationOffer; seam != nil {
+		return func(ctx context.Context, client msb.Client, ui runtimemigration.UI) error {
+			return seam(ctx, client, ui)
+		}
 	}
 	return offerRuntimeHomeMigration
 }

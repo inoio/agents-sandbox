@@ -19,6 +19,10 @@ type discarder interface {
 	DiscardTypeAhead()
 }
 
+type terminalChecker interface {
+	HasTerminal() bool
+}
+
 type interactiveSelectorConfirmer interface {
 	IsInteractive() bool
 	Select(prompt string, choices []termio.Choice, defaultKey string) (string, error)
@@ -44,7 +48,9 @@ var (
 	_ EditUI = struct {
 		termio.Logger
 		termio.SpinnerFactory
-		termio.Prompter
+		termio.Confirmer
+		terminalChecker
+		discarder
 	}{}
 	_ homeActionUI = struct {
 		termio.Logger

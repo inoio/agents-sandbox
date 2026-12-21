@@ -55,7 +55,7 @@ func TestRuntimeHomeMigrationOfferSeamResolution(t *testing.T) {
 	}
 
 	seamErr := errors.New("injected offer")
-	seam := func(context.Context, msb.Client, runtimemigration.UI) error { return seamErr }
+	seam := func(context.Context, msb.Client, options.RuntimeHomeMigrationUI) error { return seamErr }
 	if err := runtimeHomeMigrationOffer(options.Seams{RuntimeHomeMigrationOffer: seam})(
 		context.Background(), nil, &termiotest.Mock{},
 	); !errors.Is(err, seamErr) {

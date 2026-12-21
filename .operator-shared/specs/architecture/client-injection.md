@@ -117,8 +117,12 @@ package's.
   `Seams.ProjectVMLock` is keyed by `options.ProjectVMKey`, a dependency-free key
   type defined in `options`, so `options` stays clear of the state package's lock
   and state model. `vm` adapts it to `state.Key` in `vm.projectVMLock` where the
-  creation flock is taken. `internal/sandbox/options/boundary_contract_test.go`
-  enforces the rule by reading the package's own imports.
+  creation flock is taken. The `Seams.RuntimeHomeMigrationOffer` seam takes the
+  local `options.RuntimeHomeMigrationUI` role (`termio.Logger` +
+  `termio.Prompter`), so `options` does not import the `runtimemigration` feature
+  package. `internal/sandbox/options/boundary_contract_test.go` rejects a direct
+  `state` import and follows the module-local import closure, past the
+  deliberate `notify`→`state` edge, to reject any new route to `state`.
 - **`viperconfig` imports `sandbox/mounts` and `sandbox/network` — deliberate.**
   Both are import-level leaf *value* packages: their production sources import no
   other `internal/` package, so no cycle forms and no sandbox behavior crosses.
