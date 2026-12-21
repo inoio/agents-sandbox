@@ -300,6 +300,29 @@ func TestVolumeOwnershipClassifiesOwners(t *testing.T) {
 	})
 }
 
+func TestVolumeOwnershipAttributionKeysDeduplicateSharedKey(t *testing.T) {
+	sharedKey := state.Key{Slug: "checkout", Agent: "opencode"}
+	root := &state.RootState{
+		AdoptedHomeVolumes: map[string]state.AdoptedHomeVolume{
+			"checkout/opencode": {CheckoutSlug: "checkout", Volume: "vol-samekey"},
+		},
+	}
+	ownership := NewVolumeOwnership(map[string][]state.Key{
+		"vol-samekey": {sharedKey},
+	}, root)
+
+	owners := ownership.OwnersOf("vol-samekey")
+	if len(owners) != 2 || owners[0].Kind != OwnerState || owners[1].Kind != OwnerAdoptionClaim {
+		t.Fatalf("OwnersOf(vol-samekey) = %+v, want state then claim", owners)
+	}
+	if owners[0].Key != sharedKey || owners[1].Key != sharedKey {
+		t.Fatalf("owner keys = [%v %v], want both %v", owners[0].Key, owners[1].Key, sharedKey)
+	}
+	if got := ownership.AttributionKeys("vol-samekey"); len(got) != 1 || got[0] != sharedKey {
+		t.Fatalf("AttributionKeys = %v, want [%v]", got, sharedKey)
+	}
+}
+
 func TestSplitByScopeOutOfScopeStateAndOwnedClaim(t *testing.T) {
 	stateKey := state.Key{Slug: "proj", Agent: "opencode"}
 	claimKey := state.Key{Slug: "checkout", Agent: "pi"}
