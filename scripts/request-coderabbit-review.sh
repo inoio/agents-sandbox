@@ -3,7 +3,7 @@
 # request-coderabbit-review.sh - use a free CodeRabbit allowance for one head.
 #
 # Usage:
-#   request-coderabbit-review.sh [--once] [--dry-run]
+#   request-coderabbit-review.sh [--once] [--dry-run] [--list]
 #
 # Runs one pass over the open pull requests. It asks scripts/coderabbit-allowance.sh
 # whether this account's hourly CodeRabbit allowance is free; when it is spent,
@@ -20,15 +20,19 @@
 #
 # Candidates are filtered like .coderabbit.yaml: drafts, dependabot and
 # github-actions authors (app/ or [bot] login), bases outside main or release/*, review-churn PRs,
-# trivial changes (ci/classify-changes.sh code=false), heads quieter than the
-# settle window (REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS, default 900), a
-# pending CodeRabbit check, and a trigger newer than max(head, now-3600) are
-# skipped. A CodeRabbit review counts at the exact head only when its body is
-# non-empty or its state is APPROVED.
+# more than 100 changed files, trivial changes (ci/classify-changes.sh code=false),
+# heads quieter than the settle window (REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS,
+# default 900), a pending CodeRabbit check, and a trigger from this account newer
+# than max(head, now-3600) are skipped. A CodeRabbit review counts at the exact
+# head when its review body is non-empty or its state is APPROVED, or its summary
+# comment carries a final_review_risk_coverage marker naming the head as
+# reviewed.
 #
 # Selection prefers labelled candidates, then the oldest head commit, then the
-# lowest PR number. The head is re-read before writing; a push in between prints
-# a nothing line and exits 0. --dry-run prints the chosen action without writing
+# lowest PR number. --list prints every eligible pull request in that order, one
+# would-label or would-comment line each, without checking the allowance or
+# writing. The head is re-read before writing; a push in between prints a
+# nothing line and exits 0. --dry-run prints the chosen action without writing
 # and does not wait out a spent allowance. REQUEST_CODERABBIT_REVIEW_ALLOWANCE
 # overrides the allowance script.
 #
@@ -43,6 +47,7 @@ classify_script="$script_dir/../ci/classify-changes.sh"
 settle_seconds="${REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS:-900}"
 inflight_seconds=3600
 dry_run=false
+list_eligible=false
 wait_for_allowance=true
 
 usage() {
@@ -71,6 +76,7 @@ fi
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) dry_run=true ;;
+    --list) list_eligible=true ;;
     --once) wait_for_allowance=false ;;
     *) usage_error "unexpected argument: $1" ;;
   esac
@@ -88,35 +94,42 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/request-coderabbit-review.XXXXXX")" ||
 # shellcheck disable=SC2064 # the path is already concrete; expanding it now is the point
 trap "rm -rf '$tmp'" EXIT
 
-while :; do
-  allowance_status=0
-  allowance_output="$("$allowance_script" 2>"$tmp/allowance.err")" || allowance_status=$?
-  if [[ "$allowance_status" -eq 0 ]]; then
-    break
-  fi
-  if [[ "$allowance_status" -ne 3 ]]; then
-    reason="$(first_line "$tmp/allowance.err")"
-    [[ -n "$reason" ]] || reason="coderabbit allowance check failed (exit $allowance_status)"
-    fail "$reason"
-  fi
-  spent_line="$(printf '%s\n' "$allowance_output" | sed -n '1p')"
-  if [[ "$wait_for_allowance" != true || "$dry_run" == true ]]; then
-    printf 'request-coderabbit-review: nothing - %s\n' "$spent_line"
-    exit 0
-  fi
-  until_text="$(printf '%s\n' "$spent_line" | sed -n 's/.*spent until \([^ ]*\).*/\1/p')"
-  [[ -n "$until_text" ]] || fail "could not parse the CodeRabbit allowance reset time: $spent_line"
-  if ! until_epoch="$(jq -rn --arg at "$until_text" '$at | fromdateiso8601' 2>"$tmp/jq.err")"; then
-    fail "could not parse the CodeRabbit allowance reset time: $(first_line "$tmp/jq.err")"
-  fi
-  [[ "$until_epoch" =~ ^[0-9]+$ ]] ||
-    fail "the CodeRabbit allowance reset time is not a timestamp: $until_text"
-  now="$(date +%s)"
-  if ((until_epoch > now)); then
-    printf 'request-coderabbit-review: waiting until %s for the CodeRabbit allowance\n' "$until_text"
-    sleep $((until_epoch - now))
-  fi
-done
+if ! login="$(gh api user --jq .login 2>"$tmp/gh.err")"; then
+  fail "could not read the gh account: $(first_line "$tmp/gh.err")"
+fi
+[[ -n "$login" ]] || fail "the gh account login is empty"
+
+if [[ "$list_eligible" != true ]]; then
+  while :; do
+    allowance_status=0
+    allowance_output="$("$allowance_script" 2>"$tmp/allowance.err")" || allowance_status=$?
+    if [[ "$allowance_status" -eq 0 ]]; then
+      break
+    fi
+    if [[ "$allowance_status" -ne 3 ]]; then
+      reason="$(first_line "$tmp/allowance.err")"
+      [[ -n "$reason" ]] || reason="coderabbit allowance check failed (exit $allowance_status)"
+      fail "$reason"
+    fi
+    spent_line="$(printf '%s\n' "$allowance_output" | sed -n '1p')"
+    if [[ "$wait_for_allowance" != true || "$dry_run" == true ]]; then
+      printf 'request-coderabbit-review: nothing - %s\n' "$spent_line"
+      exit 0
+    fi
+    until_text="$(printf '%s\n' "$spent_line" | sed -n 's/.*spent until \([^ ]*\).*/\1/p')"
+    [[ -n "$until_text" ]] || fail "could not parse the CodeRabbit allowance reset time: $spent_line"
+    if ! until_epoch="$(jq -rn --arg at "$until_text" '$at | fromdateiso8601' 2>"$tmp/jq.err")"; then
+      fail "could not parse the CodeRabbit allowance reset time: $(first_line "$tmp/jq.err")"
+    fi
+    [[ "$until_epoch" =~ ^[0-9]+$ ]] ||
+      fail "the CodeRabbit allowance reset time is not a timestamp: $until_text"
+    now="$(date +%s)"
+    if ((until_epoch > now)); then
+      printf 'request-coderabbit-review: waiting until %s for the CodeRabbit allowance\n' "$until_text"
+      sleep $((until_epoch - now))
+    fi
+  done
+fi
 
 if ! gh pr list --state open --limit 1000 \
   --json number,isDraft,headRefOid,baseRefName,author,labels,changedFiles \
@@ -136,6 +149,7 @@ if ! jq -r '
   | select((.author.login // "") | test("^(app/)?(dependabot|github-actions)(\\[bot\\])?$") | not)
   | select(.baseRefName == "main" or (.baseRefName | startswith("release/")))
   | select((label_names | index("review-churn")) | not)
+  | select((.changedFiles // 0) <= 100)
   | [
       (.number | tostring),
       .headRefOid,
@@ -178,6 +192,26 @@ while IFS=$'\t' read -r pr head ready changed_files <&3; do
   fi
   [[ "$reviewed" == "false" ]] || continue
 
+  if ! gh api "repos/{owner}/{repo}/issues/$pr/comments" --paginate \
+    >"$tmp/comments.raw" 2>"$tmp/gh.err"; then
+    fail "could not read comments of PR #$pr: $(first_line "$tmp/gh.err")"
+  fi
+  if ! jq -s 'add // []' "$tmp/comments.raw" >"$tmp/comments.json" 2>"$tmp/jq.err"; then
+    fail "could not parse comments of PR #$pr: $(first_line "$tmp/jq.err")"
+  fi
+  if ! summarized="$(jq -r --arg commit "$head" '
+    any(.[];
+      (.user.login // "") == "coderabbitai[bot]"
+      and ((.body // "")
+        | [match("final_review_risk_coverage:(?<j>\\{[^}]*\\})"; "g")
+           | .captures[0].string | fromjson?
+           | select(.coveredCommitId == $commit and .kind == "reviewed")]
+        | length > 0))
+  ' "$tmp/comments.json" 2>"$tmp/jq.err")"; then
+    fail "could not classify the summary of PR #$pr: $(first_line "$tmp/jq.err")"
+  fi
+  [[ "$summarized" == "false" ]] || continue
+
   if ! gh pr view "$pr" --json statusCheckRollup \
     >"$tmp/checks.json" 2>"$tmp/gh.err"; then
     fail "could not read checks of PR #$pr: $(first_line "$tmp/gh.err")"
@@ -195,32 +229,35 @@ while IFS=$'\t' read -r pr head ready changed_files <&3; do
   fi
   [[ "$pending" == "false" ]] || continue
 
-  if ! gh api "repos/{owner}/{repo}/issues/$pr/comments" --paginate \
-    >"$tmp/comments.raw" 2>"$tmp/gh.err"; then
-    fail "could not read comments of PR #$pr: $(first_line "$tmp/gh.err")"
-  fi
   if ! gh api "repos/{owner}/{repo}/issues/$pr/events" --paginate \
     >"$tmp/events.raw" 2>"$tmp/gh.err"; then
     fail "could not read events of PR #$pr: $(first_line "$tmp/gh.err")"
   fi
-  if ! jq -s 'add // []' "$tmp/comments.raw" >"$tmp/comments.json" 2>"$tmp/jq.err" ||
-    ! jq -s 'add // []' "$tmp/events.raw" >"$tmp/events.json" 2>"$tmp/jq.err"; then
-    fail "could not parse activity of PR #$pr: $(first_line "$tmp/jq.err")"
+  if ! jq -s 'add // []' "$tmp/events.raw" >"$tmp/events.json" 2>"$tmp/jq.err"; then
+    fail "could not parse events of PR #$pr: $(first_line "$tmp/jq.err")"
   fi
   after="$head_epoch"
   if ((now - inflight_seconds > after)); then
     after=$((now - inflight_seconds))
   fi
-  # shortcut: a quoted trigger inside a code block still reads as a request.
-  # CodeRabbit ignores code blocks, but a false positive only delays a sweep, not
-  # the allowance; parse fences here if a PR starts quoting the command.
-  if ! recent="$(jq -n -r --argjson after "$after" --slurpfile comments "$tmp/comments.json" \
-    --slurpfile events "$tmp/events.json" '
+  if ! recent="$(jq -n -r --arg login "$login" --argjson after "$after" \
+    --slurpfile comments "$tmp/comments.json" --slurpfile events "$tmp/events.json" '
+    def outside_code:
+      reduce (split("\n")[]) as $line ({fence: null, kept: []};
+        .fence as $fence
+        | if $fence != null then
+          (if ($line | test("^ {0,3}" + $fence)) then .fence = null else . end)
+        elif ($line | test("^ {0,3}(```|~~~)")) then .fence = ($line | capture("^ {0,3}(?<mark>```|~~~)").mark)
+        elif ($line | test("^(    |\t)")) then .
+        else .kept += [$line] end)
+      | .kept | join("\n") | gsub("`[^`]*`"; "");
     (($comments[0] // []) | any(.[];
-      ((.body // "") | test("@coderabbitai (full )?review"))
+      ((.user.login // "") == $login)
+      and ((.body // "") | outside_code | test("@coderabbitai (full )?review"))
       and ((.created_at | fromdateiso8601) > $after)))
     or (($events[0] // []) | any(.[];
       .event == "labeled" and (.label.name // "") == "review-ready"
+      and ((.actor.login // "") == $login)
       and ((.created_at | fromdateiso8601) > $after)))
   ' 2>"$tmp/jq.err")"; then
     fail "could not inspect activity of PR #$pr: $(first_line "$tmp/jq.err")"
@@ -261,6 +298,16 @@ fi
 
 tab="$(printf '\t')"
 LC_ALL=C sort -t "$tab" -k1,1nr -k2,2n -k3,3n "$tmp/eligible" >"$tmp/sorted"
+if [[ "$list_eligible" == true ]]; then
+  while IFS=$'\t' read -r ready head_epoch pr selected_head <&3; do
+    if [[ "$ready" == "1" ]]; then
+      printf 'request-coderabbit-review: PR #%s - would comment @coderabbitai review\n' "$pr"
+    else
+      printf 'request-coderabbit-review: PR #%s - would label review-ready\n' "$pr"
+    fi
+  done 3<"$tmp/sorted"
+  exit 0
+fi
 IFS=$'\t' read -r ready head_epoch pr selected_head <"$tmp/sorted"
 
 if ! gh pr view "$pr" --json headRefOid >"$tmp/head.json" 2>"$tmp/gh.err"; then
