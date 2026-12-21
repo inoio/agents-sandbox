@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/opener"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
@@ -114,9 +115,10 @@ type fakePrepared struct {
 	launcherFiles           map[string][]byte
 	homeProvisioned         bool
 	releaseStartupKeepAlive func() error
+	cleanedUp               bool
 }
 
-func (f *fakePrepared) Cleanup() {}
+func (f *fakePrepared) Cleanup() { f.cleanedUp = true }
 
 func (f *fakePrepared) ReleaseStartupKeepAlive() error {
 	if f.releaseStartupKeepAlive != nil {
@@ -184,6 +186,7 @@ type fakeLearnRun struct {
 	secrets       []msb.SecretEntry
 	// baselineGeneration is the provisioning generation RecordManagedBaseline
 	// was handed.
+	baselinePatterns   []keypattern.Pattern
 	baselineGeneration uint64
 	// managedBaseline is the config RecordManagedBaseline was handed, nil
 	// when it was not called; managedBaselineErr is what it returns.
@@ -230,8 +233,10 @@ func (f *fakeLearnRun) CaptureBaseline(context.Context, state.Key, string) (stri
 
 func (f *fakeLearnRun) RecordManagedBaseline(
 	_ state.Key, launcherFiles map[string][]byte, _ bool, generation uint64, _ transfer.WriteBackPolicy,
+	userPatterns []keypattern.Pattern,
 ) error {
 	f.record("managed-baseline")
+	f.baselinePatterns = userPatterns
 	f.recordedBaseline = true
 	f.managedBaseline = launcherFiles
 	f.baselineGeneration = generation

@@ -275,7 +275,8 @@ func PrepareSandbox(
 	defer func() { stopPrepareKeepAlive(startupKeepAlive, ui) }()
 	stages := []lifecycle.Stage{
 		{ID: lifecycle.ResolveIdentity, Run: func() error {
-			if session, err = resolveIdentityStage(opts); err != nil {
+			session, err = resolveIdentityStage(ctx, opts)
+			if err != nil {
 				return err
 			}
 			opts.Mounts = withSharedGitDirMount(opts.Mounts, session.identity, ui)
@@ -336,6 +337,7 @@ func PrepareSandbox(
 		version.releaseAcceptedUpgrade(ui)
 		return nil, err
 	}
+	retireSupersededReview(session.key, home.homeState.Learn, plan, boot, skipVM, ui)
 
 	imageDigest := connectedImageDigest(
 		decision.RunInfo.Digest, home.homeState.ImageDigest, plan.connectedImageRef, boot,
@@ -345,6 +347,31 @@ func PrepareSandbox(
 	prepared.startupKeepAlive = startupKeepAlive
 	startupKeepAlive = nil
 	return prepared, nil
+}
+
+func retireSupersededReview(
+	key state.Key, review *state.LearnSession, plan reconfigPlan, boot vm.VMBoot, skipVM bool, ui termio.Logger,
+) {
+	if skipVM || review == nil || review.HomeVolume == plan.homeVolume {
+		return
+	}
+	if boot != vm.VMBootCreated {
+		// A kept VM may still mount the review's home. Use the mount from the
+		// same handle the run connected to, or defer when that is unknown.
+		if plan.decision.Recreate || plan.existingVM == nil {
+			return
+		}
+		liveMounts, err := plan.existingVM.ConfigMounts()
+		if err != nil || liveMounts[mounts.VMHomeDir].Named != plan.homeVolume {
+			return
+		}
+	}
+	retired, err := learn.RetireSupersededSession(key, plan.homeVolume, *review)
+	if err != nil {
+		ui.Warnf("retiring the learning session for the previous home failed: %v", err)
+	} else if retired {
+		ui.Infof("The pending learning session belongs to a different home volume; discarded its record.")
+	}
 }
 
 // ensureVMStageWithKeepAlive runs ensure-vm, clears an adopted pending-image
@@ -492,7 +519,7 @@ type sessionIdentity struct {
 // resolveIdentityStage is the resolve-identity stage: it resolves the physical
 // workspace directory, the agent and the workspace identity, and derives the
 // effective key and the guest start directory.
-func resolveIdentityStage(opts options.RunOptions) (sessionIdentity, error) {
+func resolveIdentityStage(ctx context.Context, opts options.RunOptions) (sessionIdentity, error) {
 	if opts.ResolvedAgent.Profile == nil {
 		return sessionIdentity{}, fmt.Errorf("unknown agent %q", opts.Agent)
 	}
@@ -504,12 +531,16 @@ func resolveIdentityStage(opts options.RunOptions) (sessionIdentity, error) {
 	if err != nil {
 		return sessionIdentity{}, err
 	}
+	key := state.Key{Slug: identity.CheckoutSlug, Agent: opts.ResolvedAgent.Profile.Name()}
+	if reservationErr := learn.VerifySetupReservation(ctx, key); reservationErr != nil {
+		return sessionIdentity{}, reservationErr
+	}
 	return sessionIdentity{
 		cwd:      cwd,
 		guestCWD: guestWorkspacePath(identity.BindRoot, cwd),
 		agent:    opts.ResolvedAgent,
 		identity: identity,
-		key:      state.Key{Slug: identity.CheckoutSlug, Agent: opts.ResolvedAgent.Profile.Name()},
+		key:      key,
 	}, nil
 }
 
@@ -830,8 +861,9 @@ func ensureHomeForRun(
 	); err != nil {
 		return preparedHome{}, err
 	}
-	recovered := liveHomeVolume(ctx, client, session.key, ui)
-	_, create, err := volume.PreviewHomeVolume(ctx, client, session.key, recovered)
+	_, create, err := volume.PreviewHomeVolume(ctx, client, session.key, func() (string, error) {
+		return liveHomeVolume(ctx, client, session.key, ui)
+	})
 	if err != nil {
 		return preparedHome{}, fmt.Errorf("plan home volume: %w", err)
 	}
@@ -852,7 +884,7 @@ func ensureHomeForRun(
 		}, nil
 	}
 	volumes, homeVolume, homeState, err := resolveHomeVolume(
-		ctx, client, dclient, session.key, decision.RunInfo, false, fingerprints, recovered, ui,
+		ctx, client, dclient, session.key, decision.RunInfo, false, fingerprints, ui,
 	)
 	if err != nil {
 		return preparedHome{}, err
@@ -887,9 +919,8 @@ func commitPendingFreshHome(
 	if !home.pendingHomeCreate {
 		return nil
 	}
-	recovered := liveHomeVolume(ctx, client, k, ui)
 	volumes, homeVolume, homeState, err := resolveHomeVolume(
-		ctx, client, home.dclient, k, imageInfo, false, home.fingerprints, recovered, ui,
+		ctx, client, home.dclient, k, imageInfo, false, home.fingerprints, ui,
 	)
 	if err != nil {
 		return err
@@ -1548,8 +1579,7 @@ func prepareHomeVolume(
 	if err := runRuntimeHomeMigrationOffer(ctx, client, ui, offerMigration); err != nil {
 		return nil, "", state.HomeState{}, err
 	}
-	recovered := liveHomeVolume(ctx, client, k, ui)
-	return resolveHomeVolume(ctx, client, dclient, k, imageInfo, skipVM, fingerprints, recovered, ui)
+	return resolveHomeVolume(ctx, client, dclient, k, imageInfo, skipVM, fingerprints, ui)
 }
 
 // runRuntimeHomeMigrationOffer offers the opt-in legacy home-volume copy. A
@@ -1570,8 +1600,9 @@ func runRuntimeHomeMigrationOffer(
 	return nil
 }
 
-// resolveHomeVolume resolves the home volume and its state from the already
-// observed live-VM volume, prefilling a fresh one with imageInfo when needed.
+// resolveHomeVolume resolves the home volume and its state, reading the live
+// VM's mounted volume when home resolution needs it and prefilling a fresh one
+// with imageInfo when needed.
 func resolveHomeVolume(
 	ctx context.Context,
 	client msb.Client,
@@ -1580,12 +1611,13 @@ func resolveHomeVolume(
 	imageInfo image.ImageInfo,
 	skipVM bool,
 	fingerprints state.Fingerprints,
-	recoveredVolume string,
 	ui termio.UI,
 ) (*volume.Manager, string, state.HomeState, error) {
 	volumes := volume.NewManager(dclient)
 	homeVol, vs, err := volumes.ResolveHomeVolume(
-		ctx, client, k, imageInfo, skipVM, fingerprints, recoveredVolume, ui,
+		ctx, client, k, imageInfo, skipVM, fingerprints, func() (string, error) {
+			return liveHomeVolume(ctx, client, k, ui)
+		}, ui,
 	)
 	if err != nil {
 		return nil, "", state.HomeState{}, fmt.Errorf("volume setup failed: %w", err)
@@ -1626,19 +1658,17 @@ func persistOfferedVersion(k state.Key, version string, ui termio.Logger) {
 }
 
 // liveHomeVolume returns the home volume currently mounted by the project VM,
-// or "" when the project has no VM or its mounts cannot be read. It lets home
-// resolution recover the volume when the state file was lost. The
-// mount is read from the VM's persisted config, because the SDK's Config()
-// leaves cfg.Volumes empty on a read-back (specs/vm/live-mount-readback.md). A
-// not-found VM is expected (first run); any other lookup error is logged so a
-// transient failure is visible rather than silently orphaning the volume.
-func liveHomeVolume(ctx context.Context, client msb.Client, k state.Key, ui termio.Logger) string {
-	volume, _, err := vm.ProjectVMHomeVolume(ctx, client, k)
-	if err != nil {
-		ui.Verbosef("project VM lookup for home-volume recovery failed: %v (continuing)", err)
-		return ""
+// or "" when the project has no VM. It reports uncertainty separately so the
+// resolver can protect a pending learning review before replacing its home.
+func liveHomeVolume(ctx context.Context, client msb.Client, k state.Key, ui termio.Logger) (string, error) {
+	volume, found, err := vm.ProjectVMHomeVolume(ctx, client, k)
+	if err == nil && found && volume == "" {
+		err = errors.New("the project VM has no readable named home mount")
 	}
-	return volume
+	if err != nil {
+		ui.Verbosef("project VM lookup for home-volume recovery failed: %v", err)
+	}
+	return volume, err
 }
 
 // hostEnvDefaults is the production host-env resolver and the fallback when

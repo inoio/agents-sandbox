@@ -1,5 +1,5 @@
 ---
-description: 'Contract for reading a live project VM''s mounts and published ports. The microsandbox Go SDK''s read-back config model does not carry them, so `cfg.Volumes` and `cfg.PortBindings` are always empty on a read-back; the launcher instead decodes the persisted inspection envelope''s `spec` through `msb.SandboxHandle.ConfigMounts()` and `ConfigPorts()`. Consumers — the reconfig tmp-size/workspace-quota/home-volume detectors, the published-ports detectors (`publishReconfig`, `ports.ResolveServeHostPort`, `prepare.existingServeHostPort`), home-volume recovery via `vm.ProjectVMHomeVolume` (fail-closed), and `sandbox inspect` — all read from those sources; `reconfig` and `prepare.liveHomeVolume` degrade rather than fail when it is unavailable.'
+description: 'Reading live project VM mounts and published ports through the persisted inspection envelope, including fail-closed home-volume recovery and best-effort reconfiguration detection.'
 read_if: 'Reading or changing how the launcher learns a live VM''s mounts or published ports, or diagnosing an empty `cfg.Volumes` / `mounts (0)` / silently ignored `tmp_size`, `workspace-quota`, or `ports:` change, or a serve-only VM that reads as changed on every start (`internal/sandbox/reconfig/plan.go`, `internal/sandbox/ports`, `internal/sandbox/vm/inspect.go`, `ProjectVMHomeVolume`/`liveHomeVolume`).'
 ---
 
@@ -76,8 +76,9 @@ launcher sets.
     `specs/volumes/home-volume-recovery.md`); the shared reader behind both `prepare.liveHomeVolume` and the #144 adoption path.
     It returns `(volume, exists, err)` and is **fail-closed**: a mounts-read failure returns `exists=true` with the
     error, so a caller that might destroy the VM on the strength of the result can fail closed instead of dropping its
-    volume. `prepare.liveHomeVolume` is a verbose-logging wrapper that discards the error (so home-volume recovery and the
-    dry-run preview keep the previous degrade behaviour).
+    volume. `prepare.liveHomeVolume` also reports an error for an existing VM with no readable named home mount. The
+    recovery planner calls it only when state cannot supply a current volume or a pending adoption marker, and stops
+    on error when it needs to protect a pending learning review.
   - `vm.InspectSandbox` — the mount list rendered by `sandbox inspect`
     (`specs/volumes/runtime-management-commands.md`, Slice 3). It reports the read failure like its `Config()` read does, so
     `sandbox inspect` never silently shows zero mounts for a VM that has them.

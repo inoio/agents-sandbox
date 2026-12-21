@@ -32,6 +32,7 @@ const (
 	FlagDryRunVM       = "dry-run-vm"
 	FlagServeOnly      = "serve-only"
 	FlagLearn          = "learn"
+	FlagSetup          = "setup"
 	FlagRoot           = "root"
 	FlagAgent          = "agent"
 	FlagAgentVersion   = "agent-version"
@@ -453,6 +454,7 @@ func resolveFlags(cmd *cobra.Command) (options.RunOptions, error) {
 	opts.AgentVersion, _ = cmd.Flags().GetString(FlagAgentVersion)
 	opts.ServeOnly, _ = cmd.Flags().GetBool(FlagServeOnly)
 	opts.Learn, _ = cmd.Flags().GetBool(FlagLearn)
+	opts.Setup, _ = cmd.Flags().GetBool(FlagSetup)
 	if cmd.Flags().Lookup(FlagRoot) != nil {
 		opts.Root, _ = cmd.Flags().GetBool(FlagRoot)
 	}

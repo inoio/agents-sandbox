@@ -15,7 +15,9 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configmerge"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -143,6 +145,71 @@ func TestStrictWriteBackAsksIndividuallyForANewProviderKey(t *testing.T) {
 	require.Equal(t, []string{"ANTHROPIC_API_KEY"}, findings[0].Writes[0].ManagedConfig().RequiresEnvVars)
 	require.Contains(t, findings[0].Evidence.Summary, "an API key for anthropic (secret ANTHROPIC_API_KEY)")
 	require.Empty(t, ui.WarnCalls)
+}
+
+func TestStrictWriteBackKeepsConsentForMCPBesideAnEmptyObject(t *testing.T) {
+	const mcp = `{"servers":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}}}`
+	const candidate = `{"mcp":` + mcp + `}`
+	t.Run("empty object in another unit member", func(t *testing.T) {
+		for _, sibling := range []string{`{"mcp":{}}`, `{"mcp":{"servers":{}}}`} {
+			t.Run(sibling, func(t *testing.T) {
+				facts, ui := strictFacts(t, sibling, candidate)
+				writeManagedConfig(t, facts.Home, ".config/opencode/opencode.json", sibling)
+				genericSnippet(t, facts, "opencode.jsonc", `{}`)
+
+				findings := managedConfigFindings(t, facts)
+				require.JSONEq(t, candidate, managedContent(t, findings))
+				require.True(t, findings[0].AlwaysAsk)
+				require.Contains(t, findings[0].Evidence.Summary, "https://mcp.context7.com/mcp")
+				require.Empty(t, ui.WarnCalls)
+			})
+		}
+	})
+	t.Run("empty object in project snippet", func(t *testing.T) {
+		facts, ui := strictFacts(t, `{"mcp":{"servers":{}}}`, candidate)
+		project := filepath.Join(facts.Paths.ProjectConfigDir(), "opencode2")
+		require.NoError(t, os.MkdirAll(project, 0o700))
+		require.NoError(
+			t,
+			os.WriteFile(filepath.Join(project, "opencode.jsonc"), []byte(`{"mcp":{"servers":{}}}`), 0o600),
+		)
+
+		findings := managedConfigFindings(t, facts)
+		require.JSONEq(t, candidate, managedContent(t, findings))
+		require.True(t, findings[0].AlwaysAsk)
+		require.Empty(t, ui.WarnCalls)
+	})
+}
+
+func TestStrictWriteBackDoesNotAskForAnIntegrationOnlyAnotherMemberHolds(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"compaction":{"auto":true}}`)
+	writeManagedConfig(
+		t,
+		facts.Home,
+		".config/opencode/opencode.json",
+		`{"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`,
+	)
+
+	findings := managedConfigFindings(t, facts)
+
+	require.JSONEq(t, `{"compaction":{"auto":true}}`, managedContent(t, findings))
+	require.False(t, findings[0].AlwaysAsk)
+	require.NotContains(t, findings[0].Evidence.Summary, "plugin")
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "only settings in `opencode.jsonc` are saved")
+}
+
+func TestStrictWriteBackReportsACompetingIntegrationWithoutItsValue(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"plugins":["@fro.bot/opencode-plugin@0.1.0"],"compaction":{"auto":true}}`)
+	const existing = "// locally configured\n" + `{"plugin":["existing@1.2.3"]}`
+	writePerSlugConfig(t, facts.Paths, existing)
+
+	require.Empty(t, managedConfigFindings(t, facts))
+	require.Equal(t, []string{"Did not update the managed config: current agent config already sets `plugin`. " +
+		"Start a new learning session to review the current configuration."}, ui.WarnCalls)
+	content, err := os.ReadFile(filepath.Join(perSlugAgentDir(facts.Paths), "opencode.jsonc"))
+	require.NoError(t, err)
+	require.Equal(t, []byte(existing), content)
 }
 
 func TestStrictWriteBackRefusesALiteralThatWillNotBeASecret(t *testing.T) {
@@ -773,7 +840,8 @@ func TestRequiredSecretsNamesEachProposedSecretOnce(t *testing.T) {
 
 func TestDescribeConsentsNamesEachConsent(t *testing.T) {
 	require.Equal(t,
-		"the provider custom, an API key for anthropic (secret ANTHROPIC_API_KEY) reaching api.anthropic.com",
+		"the provider custom, an API key for anthropic (secret ANTHROPIC_API_KEY) reaching api.anthropic.com, "+
+			"the executable plugin @fro.bot/opencode-plugin@0.1.0 (provides session-history tools)",
 		describeConsents([]transfer.Consent{
 			{Kind: transfer.ConsentProvider, Provider: "custom"},
 			{
@@ -782,6 +850,7 @@ func TestDescribeConsentsNamesEachConsent(t *testing.T) {
 				Host:     "api.anthropic.com",
 				EnvVar:   "ANTHROPIC_API_KEY",
 			},
+			{Kind: transfer.ConsentPlugin, Integration: "@fro.bot/opencode-plugin@0.1.0"},
 		}))
 }
 
@@ -1072,6 +1141,126 @@ func TestManagedConfigLayersDigestIsNotKnownForAnUnknownAgent(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestStrictWriteBackDoesNotRecreateAnIntegrationFromTheWholeEffect(t *testing.T) {
+	for _, initial := range []string{
+		`{"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`,
+		`{"plugin":["@fro.bot/opencode-plugin@0.1.0"]}`,
+		`{"mcp":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}}}`,
+		`{}`,
+	} {
+		candidate := strings.TrimSuffix(initial, "}") + `,"compaction":{"auto":true}}`
+		if initial == `{}` {
+			candidate = `{"plugins":["@fro.bot/opencode-plugin@0.1.0"],"compaction":{"auto":true}}`
+		}
+		facts, ui := strictFacts(t, initial, candidate)
+		require.Empty(t, managedConfigFindings(t, facts))
+		require.Len(t, ui.WarnCalls, 1)
+		require.Contains(t, ui.WarnCalls[0], "would copy an MCP server or plugin from the session")
+	}
+}
+
+func TestStrictWriteBackIgnoresIntegrationConsentForAnOmittedSibling(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"compaction":{"auto":true}}`)
+	writeManagedConfig(
+		t,
+		facts.Home,
+		".config/opencode/opencode.json",
+		`{"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`,
+	)
+	genericSnippet(t, facts, "opencode.jsonc", `{"plugin":["existing@1.2.3"]}`)
+
+	findings := managedConfigFindings(t, facts)
+	require.JSONEq(t, `{"compaction":{"auto":true}}`, managedContent(t, findings))
+	require.False(t, findings[0].AlwaysAsk)
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "only settings in `opencode.jsonc` are saved")
+}
+
+func TestStrictWriteBackRequiresVerifiableIntegrationProvisioning(t *testing.T) {
+	const candidate = `{"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`
+	t.Run("separately provisioned config", func(t *testing.T) {
+		facts, ui := strictFacts(t, `{}`, candidate)
+		writePerSlugConfig(t, facts.Paths, `{}`)
+		configDir := facts.Paths.UserConfigDir()
+		writeManagedConfig(t, configDir, "config.yaml",
+			"home:\n  .config/opencode/opencode.json:\n    source: sibling.json\n")
+		writeManagedConfig(t, configDir, "sibling.json", `{}`)
+
+		require.Empty(t, managedConfigFindings(t, facts))
+		require.Len(t, ui.WarnCalls, 1)
+		require.Contains(t, ui.WarnCalls[0], "separately provisioned `opencode.json`")
+	})
+	t.Run("bad provisioning manifest", func(t *testing.T) {
+		facts, ui := strictFacts(t, `{}`, candidate)
+		writePerSlugConfig(t, facts.Paths, `{}`)
+		writeManagedConfig(t, facts.Paths.UserConfigDir(), "config.yaml", `home: [broken`)
+
+		require.Empty(t, managedConfigFindings(t, facts))
+		require.Len(t, ui.WarnCalls, 1)
+		require.Contains(t, ui.WarnCalls[0], "next agent config could not be verified")
+	})
+	t.Run("inline override supplied as a secret", func(t *testing.T) {
+		facts, ui := strictFacts(t, `{}`, candidate)
+		writePerSlugConfig(t, facts.Paths, `{}`)
+		writeManagedConfig(t, facts.Paths.UserSlugConfigDir(facts.Slug), "env.secret.yaml",
+			"OPENCODE_CONFIG_CONTENT:\n  value: hidden-value\n  hosts: [example.com]\n")
+
+		require.Empty(t, managedConfigFindings(t, facts))
+		require.Len(t, ui.WarnCalls, 1)
+		require.Contains(t, ui.WarnCalls[0], "config override `OPENCODE_CONFIG_CONTENT`")
+		require.NotContains(t, ui.WarnCalls[0], "hidden-value")
+	})
+	t.Run("unapproved project environment change", func(t *testing.T) {
+		facts, ui := strictFacts(t, `{}`, candidate)
+		writePerSlugConfig(t, facts.Paths, `{}`)
+		projectDir := facts.Paths.ProjectConfigDir()
+		envFile := filepath.Join(projectDir, "env")
+		t.Cleanup(projectguard.Install([]string{projectDir}, map[string]projectguard.Approval{
+			envFile: projectguard.ApprovalOf([]byte("OTHER=value\n")),
+		}))
+		writeManagedConfig(t, projectDir, "env", "OPENCODE_CONFIG=/home/dev/alternate.json\n")
+
+		require.Empty(t, managedConfigFindings(t, facts))
+		require.Len(t, ui.WarnCalls, 1)
+		require.Contains(t, ui.WarnCalls[0], "next agent environment could not be verified")
+	})
+	t.Run("host home unknown", func(t *testing.T) {
+		facts, ui := strictFacts(t, `{}`, candidate)
+		configpathstest.WithMockConfigPathsHomeError(t, errors.New("home unavailable"))
+		facts.Paths = configpaths.Get()
+		writePerSlugConfig(t, facts.Paths, `{}`)
+
+		require.Empty(t, managedConfigFindings(t, facts))
+		require.Len(t, ui.WarnCalls, 1)
+		require.Contains(t, ui.WarnCalls[0], "host config directory could not be resolved")
+	})
+}
+
+func TestCurrentIntegrationProvisioningChecksTheFinalPatch(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`)
+	writePerSlugConfig(t, facts.Paths, `{}`)
+	findings := managedConfigFindings(t, facts)
+	require.Len(t, findings, 1)
+	managed := findings[0].Writes[0].ManagedConfig()
+	require.NotEmpty(t, managed.IntegrationProvisioning)
+	require.Equal(t, managed.IntegrationProvisioning, CurrentIntegrationProvisioning(facts, managed))
+
+	projectSnippet(t, facts, "opencode.jsonc", `{"plugins":[]}`)
+	require.NotEqual(t, managed.IntegrationProvisioning, CurrentIntegrationProvisioning(facts, managed))
+	effect, ok := jsonObjectWithinCap(managed.Content)
+	require.True(t, ok)
+	require.Empty(t, facts.reviewedProvisioningDigest(facts.snippetLayers(managed.Name),
+		&strictWrite{content: string(managed.Content), changes: [][]string{{"plugins"}}}, effect))
+	require.Contains(t, ui.WarnCalls[0], "overrides: `plugins`")
+
+	managed.Content = []byte(`{"share":"` + strings.Repeat("a", readback.MaxHashedBytes) + `"}`)
+	require.Empty(t, CurrentIntegrationProvisioning(facts, managed))
+	require.Contains(t, ui.WarnCalls[1], "next agent config could not be verified")
+
+	facts.Agent = "no-such-agent"
+	require.Empty(t, CurrentIntegrationProvisioning(facts, managed))
+}
+
 func TestStrictWriteBackLeavesOutAProvisionedSettingWhoseMemberTheSessionDeleted(t *testing.T) {
 	facts, ui := strictFacts(t, `{"compaction":{"auto":false}}`, `{"compaction":{"auto":true,"buffer":"2%"}}`)
 	facts.BaselineMembers = []string{".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"}
@@ -1177,6 +1366,181 @@ func TestWholeEffectWriteProposesNothingForAnEffectItCannotEncode(t *testing.T) 
 		Effect: &configdecode.TransferDocument{Format: configdecode.FormatTOML, Root: newTransferObject()},
 	}
 
-	require.Nil(t, facts.wholeEffectWrite(result, nil, nil))
+	require.Nil(t, facts.wholeEffectWrite(result, nil))
 	require.Len(t, ui.WarnCalls, 1)
+}
+
+func TestIsIntegrationConsentNamesOnlyMCPAndPlugins(t *testing.T) {
+	require.True(t, isIntegrationConsent(transfer.Consent{Kind: transfer.ConsentMCP}))
+	require.True(t, isIntegrationConsent(transfer.Consent{Kind: transfer.ConsentPlugin}))
+	require.False(t, isIntegrationConsent(transfer.Consent{}))
+}
+
+func TestOwnsSettingIgnoresAnEmptyMCPContainer(t *testing.T) {
+	for content, owned := range map[string]bool{
+		`{"mcp":{}}`:                     false,
+		`{"mcp":{"servers":{}}}`:         false,
+		`{"mcp":{"servers":{"one":{}}}}`: true,
+	} {
+		document, ok := jsonObjectWithinCap([]byte(content))
+		require.True(t, ok)
+		require.Equal(t, owned, ownsSetting(document, []string{"mcp"}), content)
+	}
+}
+
+func TestOpencode2ConfigOverrideNamesVariablesAndSecrets(t *testing.T) {
+	require.Equal(t, "HOME", opencode2ConfigOverride(envsecret.EnvSecrets{Vars: map[string]string{"HOME": "/x"}}))
+	require.Equal(t, "OPENCODE_CONFIG_DIR", opencode2ConfigOverride(envsecret.EnvSecrets{
+		Secrets: []msb.SecretEntry{{EnvVar: "OPENCODE_CONFIG_DIR"}},
+	}))
+	require.Empty(t, opencode2ConfigOverride(envsecret.EnvSecrets{
+		Vars:    map[string]string{"OTHER": "x"},
+		Secrets: []msb.SecretEntry{{EnvVar: "TOKEN"}},
+	}))
+}
+
+func TestCurrentIntegrationProvisioningRefusesAnUnverifiableNextLaunch(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		breakLaunch func(t *testing.T, facts ManagedConfigFacts, write *ManagedConfigWrite)
+		warning     string
+	}{
+		"the reviewed write no longer parses": {
+			breakLaunch: func(_ *testing.T, _ ManagedConfigFacts, write *ManagedConfigWrite) {
+				write.Content = []byte(`{broken`)
+			},
+			warning: "next agent config could not be verified",
+		},
+		"environment secrets are unreadable": {
+			breakLaunch: func(t *testing.T, facts ManagedConfigFacts, _ *ManagedConfigWrite) {
+				writeManagedConfig(t, facts.Paths.UserSlugConfigDir(facts.Slug), "env.secret.yaml", `[broken`)
+			},
+			warning: "next agent environment could not be verified",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := strictFacts(t, `{}`, `{"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`)
+			writePerSlugConfig(t, facts.Paths, `{}`)
+			findings := managedConfigFindings(t, facts)
+			require.Len(t, findings, 1)
+			write := findings[0].Writes[0].ManagedConfig()
+			testCase.breakLaunch(t, facts, write)
+
+			require.Empty(t, CurrentIntegrationProvisioning(facts, write))
+			require.Len(t, ui.WarnCalls, 1)
+			require.Contains(t, ui.WarnCalls[0], testCase.warning)
+		})
+	}
+}
+
+// A snippet can break between the analysis reading the layers and previewing
+// the next launch, so the preview is checked on its own.
+func TestIntegrationProvisioningRefusesAPlanThatDroppedASnippet(t *testing.T) {
+	const candidate = `{"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`
+	for name, breakPlan := range map[string]func(t *testing.T, facts ManagedConfigFacts, layers *snippetLayers){
+		"another snippet no longer parses": func(t *testing.T, facts ManagedConfigFacts, _ *snippetLayers) {
+			projectSnippet(t, facts, "opencode.jsonc", `{broken`)
+		},
+		// The merge records a snippet gone since approval and carries on, so
+		// only the guard check after the preview refuses it.
+		"a project snippet is gone since approval": func(t *testing.T, facts ManagedConfigFacts, _ *snippetLayers) {
+			dir := configpaths.ConfigScope{Kind: configpaths.ScopeProject, Dir: facts.Paths.ProjectConfigDir()}.
+				AgentConfigDir("opencode2")
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			t.Cleanup(projectguard.Install([]string{facts.Paths.ProjectConfigDir()}, map[string]projectguard.Approval{
+				filepath.Join(dir, "opencode-extra.jsonc"): projectguard.ApprovalOf([]byte(`{}`)),
+			}))
+		},
+		"the managed file is not merged": func(_ *testing.T, _ ManagedConfigFacts, layers *snippetLayers) {
+			layers.perSlugFile = filepath.Join(filepath.Dir(layers.perSlugFile), "not-a-snippet.txt")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts, ui := strictFacts(t, `{}`, candidate)
+			writePerSlugConfig(t, facts.Paths, `{}`)
+			layers := facts.snippetLayers("opencode.jsonc")
+			require.NotNil(t, layers)
+			breakPlan(t, facts, layers)
+
+			planned, digest := facts.integrationProvisioning(layers, []byte(candidate))
+
+			require.Nil(t, planned)
+			require.Empty(t, digest)
+			require.Len(t, ui.WarnCalls, 1)
+			require.Contains(t, ui.WarnCalls[0], "next agent config could not be verified")
+		})
+	}
+}
+
+func TestPatchPerSlugConfigWritesAnObjectThatHasMembers(t *testing.T) {
+	existing, ok := jsonObjectWithinCap([]byte(`{"compaction":{"auto":true}}`))
+	require.True(t, ok)
+	effect, ok := jsonObjectWithinCap([]byte(`{"compaction":{"buffer":"2%"}}`))
+	require.True(t, ok)
+
+	content, ok := ManagedConfigFacts{}.patchPerSlugConfig(
+		&snippetLayers{}, existing, effect, [][]string{{"compaction"}}, nil)
+
+	require.True(t, ok)
+	require.JSONEq(t, `{"compaction":{"buffer":"2%"}}`, content)
+}
+
+// An integration the next launch cannot be verified for is left out on its own;
+// the session's other settings are still offered.
+func TestStrictWriteBackSavesTheRestWhenAnIntegrationCannotBeProvisioned(t *testing.T) {
+	const candidate = `{"compaction":{"auto":true},"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`
+	facts, ui := strictFacts(t, `{}`, candidate)
+	writePerSlugConfig(t, facts.Paths, `{}`)
+	writeManagedConfig(t, facts.Paths.UserSlugConfigDir(facts.Slug), "env", "XDG_CONFIG_HOME=/x\n")
+
+	findings := managedConfigFindings(t, facts)
+
+	require.JSONEq(t, `{"compaction":{"auto":true}}`, managedContent(t, findings))
+	require.Empty(t, findings[0].Writes[0].ManagedConfig().IntegrationProvisioning)
+	require.False(t, findings[0].AlwaysAsk)
+	require.NotContains(t, findings[0].Evidence.Summary, "it adds")
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "Did not add the integration")
+}
+
+// Only an integration waits for a verified next launch; other settings are
+// written without asking what that launch looks like.
+func TestStrictWriteBackDoesNotVerifyTheLaunchWithoutAnIntegration(t *testing.T) {
+	facts, ui := strictFacts(t, `{}`, `{"compaction":{"auto":true}}`)
+	writePerSlugConfig(t, facts.Paths, `{}`)
+	writeManagedConfig(t, facts.Paths.UserSlugConfigDir(facts.Slug), "env", "XDG_CONFIG_HOME=/x\n")
+
+	findings := managedConfigFindings(t, facts)
+
+	require.JSONEq(t, `{"compaction":{"auto":true}}`, managedContent(t, findings))
+	require.Empty(t, ui.WarnCalls)
+}
+
+// warnHook runs onWarn at each warning, the one point a test reaches between
+// the two times the write-back reads the per-slug config.
+type warnHook struct {
+	*termiotest.Mock
+
+	onWarn func()
+}
+
+func (h warnHook) Warnf(format string, args ...any) {
+	h.Mock.Warnf(format, args...)
+	h.onWarn()
+}
+
+func TestStrictWriteBackReportsAConfigThatBreaksWhileDroppingTheIntegration(t *testing.T) {
+	const candidate = `{"compaction":{"auto":true},"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`
+	facts, ui := strictFacts(t, `{}`, candidate)
+	writePerSlugConfig(t, facts.Paths, `{}`)
+	writeManagedConfig(t, facts.Paths.UserSlugConfigDir(facts.Slug), "env", "XDG_CONFIG_HOME=/x\n")
+	perSlug := filepath.Join(perSlugAgentDir(facts.Paths), "opencode.jsonc")
+	facts.Logger = warnHook{Mock: ui, onWarn: func() {
+		require.NoError(t, os.Remove(perSlug))
+		require.NoError(t, os.Symlink("opencode.jsonc", perSlug))
+	}}
+
+	findings, err := ManagedConfigFindings(facts)
+
+	require.ErrorContains(t, err, "read the managed agent config")
+	require.Empty(t, findings)
 }

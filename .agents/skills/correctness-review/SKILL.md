@@ -1,7 +1,6 @@
 ---
 name: correctness-review
 description: Use when reviewing a diff — a PR or a local branch — for correctness defects at a distance: cross-component breakage, invariant bypasses, tests that do not assert, and docs that overstate. Run it as the correctness axis of review, beside the `code-review` skill's Standards and Spec.
-disable-model-invocation: true
 ---
 
 # Correctness review
@@ -41,7 +40,7 @@ code must do, and a finding that contradicts a spec or leaves one unenforced is 
 
 ### 3. Dispatch one reviewer
 
-Dispatch a single `reviewer-large` subagent. Do not pick a model. Give it the diff command, the
+Dispatch a single `reviewer-senior` subagent. Do not pick a model. Give it the diff command, the
 ruleset path, and this brief:
 
 > Review the change `<diff command>` against the rule families in

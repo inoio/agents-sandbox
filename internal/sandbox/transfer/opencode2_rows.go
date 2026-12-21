@@ -91,6 +91,17 @@ func valueRow(decide func(*configdecode.TransferValue) Decision) rowDecision {
 	}
 }
 
+// reviewedScalarRow admits the one reviewed value and leaves any other to the
+// user tier.
+func reviewedScalarRow(kind configdecode.TransferKind, scalar string) rowDecision {
+	return valueRow(func(node *configdecode.TransferValue) Decision {
+		if node.Kind == kind && node.Scalar == scalar {
+			return allow()
+		}
+		return unreviewed()
+	})
+}
+
 // pathRow adapts a decision that needs the key path and the context.
 func pathRow(decide func([]string, *configdecode.TransferValue, *PolicyContext) Decision) rowDecision {
 	return func(_ opencode2Policy, keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
@@ -125,7 +136,7 @@ var opencode2Rows = func() []policyRow {
 	options := []segment{provider, anyKey, named(keyOptions)}
 	model := []segment{provider, anyKey, named(keyModels), anyKey}
 	under := func(prefix []segment, rest ...segment) []segment { return append(slices.Clone(prefix), rest...) }
-	return []policyRow{
+	rows := []policyRow{
 		rowAndBelow(inSetRow(opencode2SchemaURLs), named("$schema")),
 
 		row(objectRow, provider),
@@ -154,7 +165,7 @@ var opencode2Rows = func() []policyRow {
 		row(inSetRow(opencode2Reasoning), under(model, named(keyInterleaved), named(keyField))...),
 
 		rowAndBelow(opencode2Policy.modelReferenceOK, named(keyModel, keySmallModel)),
-		row(opencode2Policy.providerListDecision, named("enabled_providers", "disabled_providers")),
+		row(opencode2Policy.providerListDecision, named(keyEnabledProviders, keyDisabledProviders)),
 		row(objectRow, named(keyWebsearch)),
 		row(opencode2Policy.websearchProviderDecision, named(keyWebsearch), named(keyProvider)),
 
@@ -177,14 +188,37 @@ var opencode2Rows = func() []policyRow {
 		rowAndBelow(boolRow, named(keySnapshot, keySnapshots, keyFormatter, keyLSP)),
 
 		row(objectRow, named(keyMCP)),
+		row(objectRow, named(keyMCP), named(keyMCPServers)),
+	}
+	for _, server := range [][]segment{
+		{named(keyMCP), named(context7)},
+		{named(keyMCP), named(keyMCPServers), named(context7)},
+	} {
+		rows = append(
+			rows,
+			row(valueRow(context7Decision), server...),
+			rowAndBelow(reviewedScalarRow(configdecode.TransferString, context7Type), under(server, named("type"))...),
+			rowAndBelow(
+				reviewedScalarRow(configdecode.TransferString, context7Endpoint),
+				under(server, named("url"))...),
+			rowAndBelow(pathRow(oauthDisabled), under(server, named(keyOAuth))...),
+			rowAndBelow(pathRow(unsupportedMCPSetting), under(server, named(keyHeaders, keyEnvironment))...),
+			// Spelled so a refusal below them can name them.
+			rowAndBelow(nil, under(server, named("command", "cwd"))...),
+		)
+	}
+	return append(rows,
+		rowAndBelow(pathRow(unsupportedMCPSetting), named(keyMCP), named(keyMCPServers), anyKey,
+			named(keyHeaders, keyOAuth, keyEnvironment)),
+		row(pathRow(mcpNameDecision), named(keyMCP), named(keyMCPServers), anyKey),
 		row(pathRow(mcpNameDecision), named(keyMCP), anyKey),
-		rowAndBelow(excluded, named(keyMCP), anyKey, named(keyHeaders, "oauth", keyEnvironment)),
+		rowAndBelow(pathRow(unsupportedMCPSetting), named(keyMCP), anyKey, named(keyHeaders, keyOAuth, keyEnvironment)),
 		row(numberRow(1, maxMCPTimeoutMillis, true), named(keyMCP), anyKey, named("timeout")),
 		row(nil, named(keyMCP), anyKey, named("type", "url", "enabled", "command")),
 
 		rowAndBelow(pathRow(pluginSelectorAllowed), named(keyPlugin, keyPlugins)),
 		rowAndBelow(nil, named("agent", "command", "instructions")),
-	}
+	)
 }()
 
 // Decides finds the row that decides keyPath; a path in both spellings of a

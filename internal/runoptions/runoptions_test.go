@@ -43,6 +43,7 @@ func registerRunFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool(FlagDryRunVM, false, "dry-run-vm")
 	cmd.Flags().Bool(FlagServeOnly, false, "serve-only")
 	cmd.Flags().Bool(FlagLearn, false, "learn")
+	cmd.Flags().Bool(FlagSetup, false, "setup")
 	cmd.Flags().String(FlagAgent, defaultAgentName, "agent")
 	cmd.Flags().StringSlice(FlagNetwork, nil, "network")
 	cmd.Flags().StringSlice(FlagDNSServers, nil, "dns")

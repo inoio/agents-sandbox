@@ -20,6 +20,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
 
 // opencode2ReviewedVersion is the opencode2 release the policy rows were
@@ -44,47 +45,56 @@ const (
 
 // Member names and values the rows match.
 const (
-	keySnapshot     = "snapshot"
-	keySnapshots    = "snapshots"
-	agentPlan       = "plan"
-	agentBuild      = "build"
-	keyShare        = "share"
-	keyModalities   = "modalities"
-	keyReasoning    = "reasoning"
-	keySmallModel   = "small_model"
-	keyDefaultAgent = "default_agent"
-	keyNPM          = "npm"
-	keyInterleaved  = "interleaved"
-	keyField        = "field"
-	keyShell        = "shell"
-	keyWebsearch    = "websearch"
-	keyAuto         = "auto"
-	keyInput        = "input"
-	keyModel        = "model"
-	keyCompaction   = "compaction"
-	keyFormatter    = "formatter"
-	keyModels       = "models"
-	keyAPIKey       = "apiKey"
-	keyCost         = "cost"
-	keyEnvironment  = "environment"
-	keyAction       = "action"
-	keyHeaders      = "headers"
-	jsonTrue        = "true"
-	keyProvider     = "provider"
-	keyOptions      = "options"
-	keyPermission   = "permission"
-	keyPermissions  = "permissions"
-	keyOutput       = "output"
-	keyLimit        = "limit"
-	keyBaseURL      = "baseURL"
-	keyName         = "name"
-	keyResource     = "resource"
-	keyEffect       = "effect"
-	websearchRandom = "random"
-	keyLSP          = "lsp"
-	keyMCP          = "mcp"
-	keyPlugin       = "plugin"
-	keyPlugins      = "plugins"
+	keySnapshot          = "snapshot"
+	keySnapshots         = "snapshots"
+	agentPlan            = "plan"
+	agentBuild           = "build"
+	keyShare             = "share"
+	keyModalities        = "modalities"
+	keyReasoning         = "reasoning"
+	keySmallModel        = "small_model"
+	keyDefaultAgent      = "default_agent"
+	keyNPM               = "npm"
+	keyInterleaved       = "interleaved"
+	keyField             = "field"
+	keyShell             = "shell"
+	keyWebsearch         = "websearch"
+	keyEnabledProviders  = "enabled_providers"
+	keyDisabledProviders = "disabled_providers"
+	keyAuto              = "auto"
+	keyInput             = "input"
+	keyModel             = "model"
+	keyCompaction        = "compaction"
+	keyFormatter         = "formatter"
+	keyModels            = "models"
+	keyAPIKey            = "apiKey"
+	keyCost              = "cost"
+	keyEnvironment       = "environment"
+	keyAction            = "action"
+	keyHeaders           = "headers"
+	jsonTrue             = "true"
+	keyProvider          = "provider"
+	keyOptions           = "options"
+	keyPermission        = "permission"
+	keyPermissions       = "permissions"
+	keyOutput            = "output"
+	keyLimit             = "limit"
+	keyBaseURL           = "baseURL"
+	keyName              = "name"
+	keyResource          = "resource"
+	keyEffect            = "effect"
+	websearchRandom      = "random"
+	keyLSP               = "lsp"
+	keyMCP               = "mcp"
+	keyPlugin            = "plugin"
+	keyPlugins           = "plugins"
+	keyMCPServers        = "servers"
+	keyOAuth             = "oauth"
+	context7             = "context7"
+	context7Endpoint     = "https://mcp.context7.com/mcp"
+	context7Type         = "remote"
+	jsonFalse            = "false"
+	froBotPlugin         = "@fro.bot/opencode-plugin@0.1.0"
 )
 
 var (
@@ -122,11 +132,15 @@ var (
 	opencode2SpellingPairs = [][2]string{
 		{keyPermission, keyPermissions},
 		{keyPlugin, keyPlugins},
+		{keyMCP + "." + context7, keyMCP + "." + keyMCPServers + "." + context7},
 		{keySnapshot, keySnapshots},
 		{"compaction.reserved", "compaction.buffer"},
 	}
 	// opencode2Exact are the paths G4 holds at their managed value.
-	opencode2Exact = []string{keyPlugin, keyPlugins, keyShell, keyShare, keyDefaultAgent, keyFormatter, keyLSP, keyMCP}
+	opencode2Exact = []string{
+		keyPlugin, keyPlugins, keyShell, keyShare, keyDefaultAgent, keyFormatter, keyLSP, keyMCP,
+		keyEnabledProviders, keyDisabledProviders,
+	}
 )
 
 // catalogueBasePaths is the set of API paths the pinned catalogue publishes,
@@ -517,15 +531,25 @@ func shellDecision(node *configdecode.TransferValue) Decision {
 	return refuse(ReasonValueOutsideDomain)
 }
 
-// pluginSelectorAllowed leaves plugins to the user tier and refuses any
-// selector that is not an npm registry name with an optional exact version.
+// pluginSelectorAllowed admits a reviewed singleton and leaves other registry
+// selectors to the user tier.
 func pluginSelectorAllowed(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
-	return flatListItem(keyPath, node, ctx, unreviewed(), func(item *configdecode.TransferValue) Decision {
+	list := unreviewed()
+	if reviewedPluginList(lookupMember(ctx.Document, keyPath...)) {
+		list = allow()
+	}
+	return flatListItem(keyPath, node, ctx, list, func(item *configdecode.TransferValue) Decision {
 		if invalidPluginSelector(item) {
 			return refuse(ReasonValueOutsideDomain)
 		}
-		return unreviewed()
+		return list
 	})
+}
+
+func reviewedPluginList(node *configdecode.TransferValue) bool {
+	// The path is present and only an array has elements.
+	return len(node.Elements) == 1 &&
+		inSet(node.Elements[0], []string{froBotPlugin}).Disposition == Allow
 }
 
 func invalidPluginSelector(item *configdecode.TransferValue) bool {
@@ -601,13 +625,22 @@ func (opencode2Policy) Compare(keyPath []string) CompareMode {
 	return CompareNone
 }
 
-// Consent reports the individual consent a write-back addition at keyPath
-// needs when the baseline lacks it: a provider entry, a model or websearch
-// target naming a provider, or a provider's apiKey. It leaves EnvVar to the
-// write-back comparison, which knows the candidate's binding.
+// Consent identifies reviewed integrations and provider changes that may need
+// consent. The comparison decides whether the baseline needs it and fills in
+// the binding for a key.
 func (p opencode2Policy) Consent(
 	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) (Consent, bool) {
+	if len(keyPath) == 1 {
+		switch keyPath[0] {
+		case keyMCP:
+			return Consent{Kind: ConsentMCP, Provider: "", Host: "", EnvVar: "", Integration: context7Endpoint},
+				reviewedMCP(node)
+		case keyPlugin, keyPlugins:
+			return Consent{Kind: ConsentPlugin, Provider: "", Host: "", EnvVar: "", Integration: froBotPlugin},
+				reviewedPluginList(node)
+		}
+	}
 	var provider string
 	kind := ConsentProvider
 	switch {
@@ -629,7 +662,7 @@ func (p opencode2Policy) Consent(
 		return Consent{}, false
 	}
 	host, _ := hostsForProvider(ctx.Document, provider, p.catalogue)
-	return Consent{Kind: kind, Provider: provider, Host: host, EnvVar: ""}, true
+	return Consent{Kind: kind, Provider: provider, Host: host, EnvVar: "", Integration: ""}, true
 }
 
 // providerHasAPIKey reports whether the document gives provider an apiKey
@@ -794,7 +827,7 @@ func modalityListDecision(keyPath []string, node *configdecode.TransferValue, ct
 func (p opencode2Policy) websearchProviderDecision(
 	_ []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) Decision {
-	if node.Kind == configdecode.TransferBool && node.Scalar == "false" ||
+	if node.Kind == configdecode.TransferBool && node.Scalar == jsonFalse ||
 		node.Kind == configdecode.TransferString &&
 			(node.Scalar == websearchRandom || p.knownProvider(ctx, node.Scalar)) {
 		return allow()
@@ -842,11 +875,74 @@ func compactionSizeDecision(node *configdecode.TransferValue) Decision {
 	return numberIn(node, 0, maxCompactionBuffer, true)
 }
 
-// mcpNameDecision leaves every MCP server unreviewed until the D7 endpoint
-// path list exists, refusing a server name outside the grammar.
+// mcpNameDecision leaves other MCP servers to the user tier, refusing names
+// outside the grammar.
 func mcpNameDecision(keyPath []string, _ *configdecode.TransferValue, _ *PolicyContext) Decision {
-	if !opencode2MCPName.MatchString(keyPath[1]) {
+	if !opencode2MCPName.MatchString(keyPath[len(keyPath)-1]) {
 		return refuse(ReasonValueOutsideDomain)
 	}
 	return unreviewed()
+}
+
+// context7Decision admits exactly the reviewed server entry. Any other entry
+// under the name is the user tier's, like other MCP servers.
+func context7Decision(node *configdecode.TransferValue) Decision {
+	if reviewedContext7(node) {
+		return allow()
+	}
+	return unreviewed()
+}
+
+func reviewedContext7(node *configdecode.TransferValue) bool {
+	fields := []struct {
+		name, scalar string
+		kind         configdecode.TransferKind
+	}{
+		{"type", context7Type, configdecode.TransferString},
+		{"url", context7Endpoint, configdecode.TransferString},
+		{keyOAuth, jsonFalse, configdecode.TransferBool},
+	}
+	// Only an object has members, so this refuses every other kind too.
+	if len(node.Members) != len(fields) {
+		return false
+	}
+	for _, field := range fields {
+		value := lookupChild(node, field.name)
+		if value == nil || value.Kind != field.kind || value.Scalar != field.scalar {
+			return false
+		}
+	}
+	return true
+}
+
+func oauthDisabled(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
+	if node.Kind == configdecode.TransferBool && node.Scalar == jsonFalse {
+		return allow()
+	}
+	return unsupportedMCPSetting(keyPath, node, ctx)
+}
+
+// Unsupported integration fields stay refused even when their shape carries
+// no credential. The shape check only selects the diagnostic.
+func unsupportedMCPSetting(keyPath []string, node *configdecode.TransferValue, _ *PolicyContext) Decision {
+	if secretshape.EntryLeaksValue(keyPath[len(keyPath)-1], transferToAny(node)) {
+		return refuse(ReasonExcludedPath)
+	}
+	return refuse(ReasonValueOutsideDomain)
+}
+
+// reviewedMCP reports whether the MCP group is the reviewed server alone, in
+// either spelling. A user-declared entry or sibling takes no consent here.
+func reviewedMCP(node *configdecode.TransferValue) bool {
+	if len(node.Members) != 1 {
+		return false
+	}
+	member := node.Members[0]
+	if member.Key == keyMCPServers {
+		if len(member.Value.Members) != 1 {
+			return false
+		}
+		member = member.Value.Members[0]
+	}
+	return member.Key == context7 && reviewedContext7(member.Value)
 }

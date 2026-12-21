@@ -7,15 +7,20 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
+	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/runoptions"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -306,7 +311,9 @@ func TestRunNotifySpaceFormInvalidValueRejected(t *testing.T) {
 func stubFirstRunMenu(t *testing.T) {
 	t.Helper()
 	original := firstRunMenu
-	firstRunMenu = func(termio.UI, *options.RunOptions, string, string) error { return nil }
+	firstRunMenu = func(termio.UI, *options.RunOptions, string, string) (learn.SetupReservation, error) {
+		return learn.SetupReservation{}, nil
+	}
 	t.Cleanup(func() { firstRunMenu = original })
 }
 
@@ -353,9 +360,9 @@ func TestRunFirstRunMenuSetsLearn(t *testing.T) {
 	initTestProjectDir(t)
 
 	original := firstRunMenu
-	firstRunMenu = func(_ termio.UI, opts *options.RunOptions, _, _ string) error {
+	firstRunMenu = func(_ termio.UI, opts *options.RunOptions, _, _ string) (learn.SetupReservation, error) {
 		opts.Learn = true
-		return nil
+		return learn.SetupReservation{}, nil
 	}
 	t.Cleanup(func() { firstRunMenu = original })
 
@@ -394,6 +401,7 @@ func TestRunFirstRunMenuSeedsFromHostAndStartsLearning(t *testing.T) {
 		t.Fatalf("create host config dir: %v", err)
 	}
 	testutil.WriteFile(t, hostConfigDir, "config.toml", "model = \"gpt-5\"\n")
+	testutil.WriteFile(t, hostConfigDir, "AGENTS.md", "# Project rules\n")
 
 	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
 
@@ -410,9 +418,529 @@ func TestRunFirstRunMenuSeedsFromHostAndStartsLearning(t *testing.T) {
 	if _, err := os.Stat(seeded); err != nil {
 		t.Errorf("the host-seed choice must write the per-slug managed config %s: %v", seeded, err)
 	}
+	instructionNotice := "first-run setup: copied 1 instruction file(s) into " + filepath.Dir(seeded)
+	if !slices.Contains(ui.InfoCalls, instructionNotice) {
+		t.Errorf("info messages = %q, want %q", ui.InfoCalls, instructionNotice)
+	}
 	if !captured().Learn {
 		t.Error("session.Run did not see opts.Learn for the host-seed choice")
 	}
+}
+
+func TestRunLearningSkipsTheFirstRunMenu(t *testing.T) {
+	for _, learningMode := range []string{"explicit", "continued"} {
+		t.Run(learningMode, func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			args := []string{cmdRun}
+			if learningMode == "explicit" {
+				args = append(args, "--learn")
+			}
+			stubOfferUnfinishedLearn(t, learningMode == "continued")
+			captured := captureSessionRun(t)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, args...)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				t.Fatal("first-run setup must not interrupt a learning run")
+				return "", nil
+			}
+			if err := root.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if !captured().Learn || captured().Setup {
+				t.Fatalf("session should run in %s learning mode without setup", learningMode)
+			}
+		})
+	}
+}
+
+func TestRunSetupRetriesUnchangedHostSeed(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	enableStrictConfigTransfer(t)
+	captured := captureSessionRun(t)
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2")
+	paths := configpaths.Get()
+	hostHome, err := paths.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+	const source = `{"share":"disabled","mcp":{"srv":{"type":"local"}}}`
+	hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
+	if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", source)
+	managed := filepath.Join(paths.UserSlugConfigDir(slug), "opencode2", "opencode.jsonc")
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(managed); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("initial refusal should leave no config: %v", err)
+	}
+	const retryHint = "agents-sandbox run --agent opencode2 --setup"
+	assertWarnContains(t, ui, retryHint)
+	if strings.Contains(strings.Join(ui.InfoCalls, "\n"), "copied 0 instruction file(s)") {
+		t.Errorf("no instruction files were copied: %q", ui.InfoCalls)
+	}
+	root.SetArgs([]string{cmdRun, "--agent", "opencode2", "--setup"})
+	ui.WarnCalls = nil
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	assertWarnContains(t, ui, "seeding from your host config was incomplete")
+	assertWarnContains(t, ui, "learning session will start with the configuration in place after the import attempt")
+	if strings.Contains(strings.Join(ui.WarnCalls, "\n"), retryHint) {
+		t.Errorf("explicit setup should not tell the user to reopen setup: %q", ui.WarnCalls)
+	}
+	if !captured().Learn {
+		t.Error("an incomplete import should still start learning")
+	}
+	// An independent user setting authorizes the previously refused path without
+	// changing the source or deleting the recorded first-run choice.
+	if err := os.MkdirAll(paths.UserSlugConfigDir(slug), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(
+		t,
+		paths.UserSlugConfigDir(slug),
+		"config.yaml",
+		"learn:\n  safe-key-patterns:\n    opencode2: [mcp.srv.**]\n",
+	)
+	independent := filepath.Join(paths.UserConfigDir(), "opencode2")
+	if err := os.MkdirAll(independent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, independent, "opencode-extra.jsonc", `{"snapshot":false}`)
+	ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(question, "existing launcher configuration") {
+			t.Errorf("setup prompt does not explain existing config: %q", question)
+		}
+		if !strings.Contains(question, "Imports are shared with other clones") ||
+			!strings.Contains(question, "take precedence over a legacy directory") {
+			t.Errorf("setup prompt does not explain cross-checkout config effects: %q", question)
+		}
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(captured().RelaunchFlags, "--setup") {
+		t.Error("the resume command must not reopen setup")
+	}
+	content, err := os.ReadFile(managed)
+	if err != nil || !strings.Contains(string(content), `"srv"`) {
+		t.Fatalf("retry should seed the same source: %q, %v", content, err)
+	}
+	ui.SelectFn = func(question string, choices []termio.Choice, defaultKey string) (string, error) {
+		if !strings.Contains(question, managed) || defaultKey != string(firstrun.ChoiceLearnByUsing) {
+			t.Errorf(
+				"existing config should be named and the host import should not be the default: %q, %q",
+				question,
+				defaultKey,
+			)
+		}
+		for _, choice := range choices {
+			if choice.Key == string(firstrun.ChoiceLearnFromHost) {
+				t.Error("the blocked host import should not be offered")
+			}
+		}
+		return string(firstrun.ChoiceLearnByUsing), nil
+	}
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	afterRetry, err := os.ReadFile(managed)
+	if err != nil || string(afterRetry) != string(content) {
+		t.Fatalf("setup must keep the existing config: %q, %v", afterRetry, err)
+	}
+}
+
+func TestRunSetupRequiresAnInteractiveAttach(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		args []string
+		gate bool
+		tty  bool
+		want string
+	}{
+		{name: "learn", args: []string{"--learn"}, gate: true, tty: true, want: "cannot be combined with --learn"},
+		{name: "preview", args: []string{"--dry-run"}, gate: true, tty: true, want: "requires a run that attaches"},
+		{name: "skip vm", args: []string{"--dry-run-vm"}, gate: true, tty: true, want: "requires a run that attaches"},
+		{name: "serve only", args: []string{"--serve-only"}, gate: true, tty: true, want: "requires a run that attaches"},
+		{name: "noninteractive", args: nil, gate: true, tty: false, want: "requires an interactive terminal"},
+		{name: "gate off", args: nil, gate: false, tty: true, want: "learn mode is experimental"},
+		{
+			name: "removed agent", args: []string{"--agent", "opencode"},
+			gate: true, tty: true, want: `agent "opencode" was removed`,
+		},
+		{name: "unknown agent", args: []string{"--agent", "no-such-agent"}, gate: true, tty: true, want: `unknown agent "no-such-agent"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			initTestProjectDir(t)
+			t.Setenv("AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE", strconv.FormatBool(test.gate))
+			args := append([]string{cmdRun, "--agent", "opencode2", "--setup"}, test.args...)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, args...)
+			ui.IsInteractiveResult = test.tty
+			prepare := prepareMSBRuntime
+			prepareMSBRuntime = func(context.Context, termio.Logger, string) error {
+				t.Fatal("an invalid setup request must not prepare the runtime")
+				return nil
+			}
+			t.Cleanup(func() { prepareMSBRuntime = prepare })
+			if err := root.Execute(); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("run error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestRunSetupLeavesPendingLearningForReview(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--setup")
+	ui.IsInteractiveResult = true
+	key := learnTestKey(t)
+	seedLearnState(t, key, state.LearnSession{HomeVolume: "pending-home"})
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("pending review must be reported before the menu opens")
+		return "", nil
+	}
+	prepare := prepareMSBRuntime
+	prepareMSBRuntime = func(context.Context, termio.Logger, string) error {
+		t.Fatal("pending review must be reported before runtime setup")
+		return nil
+	}
+	t.Cleanup(func() { prepareMSBRuntime = prepare })
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "config learn --agent "+key.Agent) {
+		t.Fatalf("setup should direct the user to the pending review: %v", err)
+	}
+	saved, err := state.ReadState(key)
+	if err != nil || saved.Learn == nil || saved.Learn.HomeVolume != "pending-home" {
+		t.Fatalf("setup must keep the pending session: %+v, %v", saved, err)
+	}
+}
+
+func TestRunSetupRefusesAnIdentityChangeDuringTheMenu(t *testing.T) {
+	for _, change := range []string{"checkout", "config scope", "unreadable"} {
+		t.Run(change, func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--setup")
+			ui.IsInteractiveResult = true
+			identity := mustIdentity(t, ".")
+			paths := configpaths.Get()
+			slug := effectiveConfigSlugForTest(t, identity)
+			hostHome, err := paths.UserHomeDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
+			if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", `{"share":"disabled"}`)
+			original := resolveIdentity
+			t.Cleanup(func() { resolveIdentity = original })
+			identityErr := errors.New("identity cannot be read")
+			ui.SelectFn = func(_ string, choices []termio.Choice, _ string) (string, error) {
+				if !slices.ContainsFunc(choices, func(choice termio.Choice) bool {
+					return choice.Key == string(firstrun.ChoiceLearnFromHost)
+				}) {
+					t.Fatal("the setup must offer the valid host import before the identity changes")
+				}
+				resolveIdentity = func(string) (git.Identity, error) {
+					switch change {
+					case "checkout":
+						identity.CheckoutSlug = "another-checkout"
+					case "config scope":
+						identity.RepoSlug = "another-repository"
+					case "unreadable":
+						return git.Identity{}, identityErr
+					}
+					return identity, nil
+				}
+				return string(firstrun.ChoiceLearnFromHost), nil
+			}
+			run := sessionRun
+			sessionRun = func(context.Context, options.RunOptions, options.Mode, termio.UI) error {
+				t.Fatal("setup must not provision after the identity changes")
+				return nil
+			}
+			t.Cleanup(func() { sessionRun = run })
+			err = root.Execute()
+			if change == "unreadable" {
+				if !errors.Is(err, identityErr) {
+					t.Fatalf("setup should report the identity error: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "project identity changed") {
+				t.Fatalf("setup should refuse the changed identity: %v", err)
+			}
+			managed := filepath.Join(paths.UserSlugConfigDir(slug), "opencode2", "opencode.jsonc")
+			if _, statErr := os.Stat(managed); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("setup must not import host config after the identity changes: %v", statErr)
+			}
+		})
+	}
+}
+
+func TestRunSetupRechecksReviewBeforeImportAndProvisioning(t *testing.T) {
+	initTestProjectDir(t)
+	enableLearnMode(t)
+	enableStrictConfigTransfer(t)
+	root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--setup")
+	ui.IsInteractiveResult = true
+	paths := configpaths.Get()
+	identity := mustIdentity(t, ".")
+	slug := effectiveConfigSlugForTest(t, identity)
+	hostHome, err := paths.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
+	if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, hostConfigDir, "opencode.jsonc", `{"share":"disabled"}`)
+	key := learnTestKey(t)
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		seedLearnState(t, key, state.LearnSession{HomeVolume: "pending-home", ArtefactPath: "capture.json"})
+		return string(firstrun.ChoiceLearnFromHost), nil
+	}
+	run := sessionRun
+	sessionRun = func(context.Context, options.RunOptions, options.Mode, termio.UI) error {
+		t.Fatal("setup must not provision over a pending review")
+		return nil
+	}
+	t.Cleanup(func() { sessionRun = run })
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "config learn --agent "+key.Agent) {
+		t.Fatalf("setup should direct the user to the pending review: %v", err)
+	}
+	managed := filepath.Join(paths.UserSlugConfigDir(slug), "opencode2", "opencode.jsonc")
+	if _, err := os.Stat(managed); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("setup must not seed before reserving ownership: %v", err)
+	}
+	saved, err := state.ReadState(key)
+	if err != nil || saved.Learn == nil || saved.Learn.ArtefactPath != "capture.json" {
+		t.Fatalf("setup must keep the review it found: %+v, %v", saved, err)
+	}
+	assertSetupOwnerAvailable(t, key)
+}
+
+func TestRunFirstRunMenuLeavesReviewSavedWhileChoosing(t *testing.T) {
+	for _, choice := range []firstrun.Choice{firstrun.ChoiceLearnFromHost, firstrun.ChoiceManual} {
+		t.Run(string(choice), func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			enableStrictConfigTransfer(t)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun)
+			writeFirstRunHostConfig(t, "config/opencode", "opencode.jsonc", `{"share":"disabled"}`)
+			slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+			key := learnTestKey(t)
+			review := state.LearnSession{HomeVolume: "pending-home", ArtefactPath: "capture.json"}
+			ui.IsInteractiveResult = true
+			ui.ConfirmResult = true
+			ui.SelectFn = func(_ string, choices []termio.Choice, _ string) (string, error) {
+				if !slices.ContainsFunc(choices, func(item termio.Choice) bool { return item.Key == string(choice) }) {
+					t.Fatalf("menu did not offer %s", choice)
+				}
+				release, err := learn.ClaimSession(key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+				seedLearnState(t, key, review)
+				return string(choice), nil
+			}
+			captured := captureSessionRun(t)
+			if err := root.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if opts := captured(); opts.Learn || (opts.ProvisionHostConfig != nil && *opts.ProvisionHostConfig) {
+				t.Fatal("the run should proceed without starting setup")
+			}
+			if !containsSubstring(ui.WarnCalls, learn.ReviewCommand(key.Agent)) {
+				t.Fatalf("warnings = %v, want a review hint", ui.WarnCalls)
+			}
+			managed := filepath.Join(configpaths.Get().UserSlugConfigDir(slug), "opencode2", "opencode.jsonc")
+			if _, err := os.Stat(managed); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("first-run setup must not import host config: %v", err)
+			}
+			if _, decided, err := firstrun.ReadFirstRun(slug, key.Agent); err != nil || decided {
+				t.Fatalf("first-run setup must not record a decision: decided=%v, err=%v", decided, err)
+			}
+			saved, found, err := learn.ReadSession(key)
+			if err != nil || !found || saved.ArtefactPath != review.ArtefactPath {
+				t.Fatalf("first-run setup must keep the review: %+v, %v", saved, err)
+			}
+			assertSetupOwnerAvailable(t, key)
+		})
+	}
+}
+
+func TestRunSetupKeepsConfiguredProvisioningAndReleasesItsReservation(t *testing.T) {
+	for _, rawProvisioning := range []bool{false, true} {
+		t.Run(strconv.FormatBool(rawProvisioning), func(t *testing.T) {
+			t.Chdir(newOriginClone(t))
+			enableLearnMode(t)
+			t.Setenv("AGENTS_SANDBOX_PROVISION_HOST_CONFIG", strconv.FormatBool(rawProvisioning))
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--setup")
+			key := learnTestKey(t)
+			asked := stubOfferUnfinishedLearn(t, true)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(question string, _ []termio.Choice, _ string) (string, error) {
+				assertSetupOwnerAvailable(t, key)
+				if warns := strings.Contains(
+					question,
+					"Raw host provisioning is already enabled",
+				); warns != rawProvisioning {
+					t.Errorf("setup prompt = %q, want raw provisioning notice: %v", question, rawProvisioning)
+				}
+				return string(firstrun.ChoiceLearnByUsing), nil
+			}
+			sessionErr := errors.New("test session failed")
+			run := sessionRun
+			sessionRun = func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ termio.UI) error {
+				if !opts.Learn || opts.ProvisionHostConfig == nil || *opts.ProvisionHostConfig != rawProvisioning {
+					t.Fatalf("setup should start learning with configured raw provisioning = %v", rawProvisioning)
+				}
+				if ctx == nil {
+					t.Fatal("the session did not receive a context")
+				}
+				other := state.Key{Slug: "another-checkout", Agent: key.Agent}
+				if err := learn.VerifySetupReservation(ctx, other); err == nil {
+					t.Fatal("the session context did not carry the reservation for the selected checkout")
+				}
+				// Setup keeps ownership past the point the VM is prepared.
+				opts.StartMaintenance(ctx)
+				if release, err := learn.ClaimSession(key); !errors.Is(err, learn.ErrSessionOwned) {
+					if err == nil {
+						release()
+					}
+					t.Fatalf("setup must still own the session: %v", err)
+				}
+				// With the reservation, capture checks for a review instead of
+				// trying to claim the owner lock held by this same invocation.
+				seedLearnState(t, key, state.LearnSession{HomeVolume: "pending-home"})
+				learning := learn.Passive(network.Policy{})
+				defer learning.Close()
+				if _, err := learning.CaptureBaseline(ctx, key, key.Agent); err == nil ||
+					!strings.Contains(err.Error(), "review the pending learning session") {
+					t.Fatalf("baseline capture did not reuse the setup reservation: %v", err)
+				}
+				return sessionErr
+			}
+			t.Cleanup(func() { sessionRun = run })
+			if err := root.Execute(); !errors.Is(err, sessionErr) {
+				t.Fatalf("run error = %v, want the session failure", err)
+			}
+			if len(*asked) != 0 {
+				t.Errorf("setup offered to continue a learning session: %v", *asked)
+			}
+			assertSetupOwnerAvailable(t, key)
+		})
+	}
+}
+
+func TestRunSetupDoesNotProvisionWithoutARecordedChoice(t *testing.T) {
+	for _, choose := range []bool{false, true} {
+		t.Run(strconv.FormatBool(choose), func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--setup")
+			key := learnTestKey(t)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				if !choose {
+					return "", errors.New("terminal closed")
+				}
+				// Invalidate the decision store after the prompt read it, so
+				// recording the choice fails after setup takes ownership.
+				testutil.WriteFile(t, configpaths.Get().UserStateDir(), "state.yaml", "[")
+				return string(firstrun.ChoiceLearnByUsing), nil
+			}
+			run := sessionRun
+			sessionRun = func(context.Context, options.RunOptions, options.Mode, termio.UI) error {
+				t.Fatal("setup must not provision without a recorded choice")
+				return nil
+			}
+			t.Cleanup(func() { sessionRun = run })
+			err := root.Execute()
+			if choose {
+				if !errors.Is(err, state.ErrStateUnparsable) {
+					t.Fatalf("run error = %v, want an unreadable decision store", err)
+				}
+			} else {
+				if err == nil || !strings.Contains(err.Error(), "setup ended without a choice") {
+					t.Fatalf("run error = %v, want an absent setup choice", err)
+				}
+				assertWarnContains(t, ui, "terminal closed")
+			}
+			assertSetupOwnerAvailable(t, key)
+		})
+	}
+}
+
+func TestRunSetupKeepsAnInstalledChoiceAndReservationAfterDurabilityFailure(t *testing.T) {
+	for _, setup := range []string{"first run", "--setup"} {
+		t.Run(setup, func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			args := []string{cmdRun}
+			if setup == "--setup" {
+				args = append(args, setup)
+			}
+			root, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, args...)
+			key := learnTestKey(t)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				t.Cleanup(state.OverrideStateWriteForTest(func(path string, data []byte) error {
+					if err := atomicwrite.WriteFile(path, data); err != nil {
+						return err
+					}
+					return fmt.Errorf("sync dir: %w", atomicwrite.ErrInstalled)
+				}))
+				return string(firstrun.ChoiceLearnByUsing), nil
+			}
+			originalRun := sessionRun
+			sessionErr := errors.New("test session finished")
+			sessionRun = func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ termio.UI) error {
+				if !opts.Learn {
+					t.Fatal("an installed setup decision must start learning")
+				}
+				if err := learn.VerifySetupReservation(ctx, key); err != nil {
+					t.Fatalf("run did not receive the setup reservation: %v", err)
+				}
+				if release, err := learn.ClaimSession(key); !errors.Is(err, learn.ErrSessionOwned) {
+					if err == nil {
+						release()
+					}
+					t.Fatalf("setup must still own the session: %v", err)
+				}
+				return sessionErr
+			}
+			t.Cleanup(func() { sessionRun = originalRun })
+			if err := root.Execute(); !errors.Is(err, sessionErr) {
+				t.Fatalf("run error = %v, want the session result", err)
+			}
+			assertWarnContains(t, ui, "durability")
+			assertSetupOwnerAvailable(t, key)
+		})
+	}
+}
+
+func assertSetupOwnerAvailable(t *testing.T, key state.Key) {
+	t.Helper()
+	release, err := learn.ClaimSession(key)
+	if err != nil {
+		t.Fatalf("the setup owner lock should be available: %v", err)
+	}
+	release()
 }
 
 // TestRunFirstRunSeedRunsTheDeclareOfferInteractively drives the production
@@ -630,8 +1158,24 @@ func TestRunFirstRunMenuManualCarriesProvisioning(t *testing.T) {
 	initTestProjectDir(t)
 	enableLearnMode(t)
 
-	captured := captureSessionRun(t)
 	_, ui := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun)
+	key := learnTestKey(t)
+	capture := sessionRun
+	t.Cleanup(func() { sessionRun = capture })
+	var provisioned *bool
+	sessionRun = func(_ context.Context, opts options.RunOptions, _ options.Mode, _ termio.UI) error {
+		provisioned = opts.ProvisionHostConfig
+		release, err := learn.ClaimSession(key)
+		if !errors.Is(err, learn.ErrSessionOwned) {
+			if err == nil {
+				release()
+			}
+			t.Errorf("manual provisioning must hold the owner lock: %v", err)
+		}
+		opts.StartMaintenance(t.Context())
+		assertSetupOwnerAvailable(t, key)
+		return nil
+	}
 
 	ui.IsInteractiveResult = true
 	ui.ConfirmResult = true
@@ -645,13 +1189,13 @@ func TestRunFirstRunMenuManualCarriesProvisioning(t *testing.T) {
 	if len(ui.ConfirmCalls) != 1 {
 		t.Errorf("Confirm calls = %d, want the provisioning warning asked once", len(ui.ConfirmCalls))
 	}
-	got := captured().ProvisionHostConfig
-	if got == nil || !*got {
+	if provisioned == nil || !*provisioned {
 		t.Errorf(
 			"session.Run saw ProvisionHostConfig = %v, want a pointer to true from the confirmed manual choice",
-			got,
+			provisioned,
 		)
 	}
+	assertSetupOwnerAvailable(t, key)
 }
 
 // TestRunFirstRunMenuSkippedNonInteractive pins invariant 6 at the cmd boundary:

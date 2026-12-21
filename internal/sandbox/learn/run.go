@@ -37,6 +37,17 @@ var startObservation = channel.StartObservation
 // drive the record failure branches without corrupting a real state file.
 var recordLearnSession = RecordSession
 
+type implicitLearningKey struct{}
+
+// WithImplicitLearning distinguishes first-run and continuation choices from
+// an explicit --learn, which may replace an existing review.
+func WithImplicitLearning(ctx context.Context, continuing bool) context.Context {
+	return context.WithValue(ctx, implicitLearningKey{}, continuing)
+}
+
+// ErrPendingReview reports that implicit learning would replace a review.
+var ErrPendingReview = errors.New("a learning session is already pending")
+
 // Run owns one session's observation: the channel (nil when passive), the
 // pre-overlay base policy, the captured home-volume path, the baseline manifest,
 // the recorded session (updated with the artefact path at teardown), and the
@@ -228,9 +239,20 @@ func (r *Run) Close() {
 // against the same home volume, is continued with its start and baseline, so
 // this after-run covers the home changes of both; any other is replaced, its
 // saved capture deleted.
-// A run that fails to record its session gives the session up at once, so it
-// does not hold off a review or another learning run for the whole attach.
+// A regular run that fails to record its session releases its lock at once.
+// A setup run uses the caller's reservation, which remains held until the
+// caller releases it.
 func (r *Run) CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error) {
+	if _, ok := ctx.Value(setupOwnerKey{}).(SetupReservation); ok {
+		if err := VerifySetupReservation(ctx, k); err != nil {
+			return "", err
+		}
+		// Preparing the VM may have changed which home volume is current.
+		if err := CheckSetupReview(k); err != nil {
+			return "", err
+		}
+		return r.captureOwnedBaseline(ctx, k, agentName)
+	}
 	release, err := claimSessionPatiently(k)
 	if err != nil {
 		r.ownedElsewhere = errors.Is(err, ErrSessionOwned)
@@ -269,6 +291,11 @@ func (r *Run) captureOwnedBaseline(ctx context.Context, k state.Key, agentName s
 	homeState, err := state.ReadState(k)
 	if err != nil {
 		return "", fmt.Errorf("read state for %s/%s: %w", k.Slug, k.Agent, err)
+	}
+	if continuing, implicit := ctx.Value(implicitLearningKey{}).(bool); implicit && homeState.Learn != nil {
+		if !continuing || homeState.Learn.ArtefactPath != "" || !SessionIsCurrent(homeState, *homeState.Learn) {
+			return "", fmt.Errorf("%w; review it with `%s`", ErrPendingReview, ReviewCommand(k.Agent))
+		}
 	}
 	manifest, err := takeManifest(home, agentName)
 	if err != nil {

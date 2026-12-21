@@ -171,6 +171,17 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"pr-review-state-test"},
 		},
 		{
+			"modified shared CodeRabbit summary jq",
+			"scripts/coderabbit-summary.jq",
+			"# x",
+			[]string{
+				"pr-review-gate-test",
+				"pr-review-state-test",
+				"request-coderabbit-review-test",
+				"wait-for-review-test",
+			},
+		},
+		{
 			"modified pr-review-resolve script",
 			"scripts/pr-review-resolve.sh",
 			"# x",
@@ -213,6 +224,18 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"pr-review-gate-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
+			"modified request-coderabbit-review script",
+			"scripts/request-coderabbit-review.sh",
+			"# x",
+			[]string{"request-coderabbit-review-test", "shell-portability", "shellcheck"},
+		},
+		{
+			"modified request-coderabbit-review Go harness",
+			"test/scripts/request_coderabbit_review_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "request-coderabbit-review-test", "test", "validate-fmt"},
+		},
+		{
 			"modified wait-for-review script",
 			"scripts/wait-for-review.sh",
 			"# x",
@@ -229,6 +252,30 @@ func TestChangedTargets(t *testing.T) {
 			"scripts/wait-for-checks.sh",
 			"# x",
 			[]string{"shell-portability", "shellcheck", "wait-for-checks-test"},
+		},
+		{
+			"modified request-coderabbit script",
+			"scripts/request-coderabbit.sh",
+			"# x",
+			[]string{"request-coderabbit-test", "shell-portability", "shellcheck"},
+		},
+		{
+			"modified request-coderabbit Go harness",
+			"test/scripts/request_coderabbit_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "request-coderabbit-test", "test", "validate-fmt"},
+		},
+		{
+			"modified wait-for-greptile script",
+			"scripts/wait-for-greptile.sh",
+			"# x",
+			[]string{"shell-portability", "shellcheck", "wait-for-greptile-test"},
+		},
+		{
+			"modified wait-for-greptile Go harness",
+			"test/scripts/wait_for_greptile_test.go",
+			"# x",
+			[]string{"compile-all", "lint-changed", "test", "validate-fmt", "wait-for-greptile-test"},
 		},
 		{
 			"modified wait-for-checks Go harness",

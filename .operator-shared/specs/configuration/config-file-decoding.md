@@ -94,7 +94,7 @@ and the `home:` manifest come from the same bytes. Its output is part of the com
 below.
 
 Only `configmerge.DocumentsEqual` has no host file to read: it compares the merged agent config
-`BuildMerged` produced against the document read back from the VM (called from
+`BuildMergedOverriding` produced against the document read back from the VM (called from
 `reprovision.ChangedAgentConfigPaths`, whose `vmData` comes from `ReadVMConfig` → `sb.FS().Read`). Every
 other site reads a discovered host file and uses `DecodeFile`. `configmerge` reads through
 `projectguard.ReadFile` (over `configread.ReadFile`) and calls `Decode` because of the unknown-extension

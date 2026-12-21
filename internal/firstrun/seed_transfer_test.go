@@ -198,10 +198,56 @@ func TestRollBackTreatsAFileAlreadyGoneAsRemoved(t *testing.T) {
 	require.NoError(t, os.WriteFile(written, []byte("{}"), 0o600))
 	absent := &fileSnapshot{path: filepath.Join(dir, "env.secret.yaml"), existed: false, data: nil, mode: 0}
 
-	leftoverCopies, unrestoredSecretFile := seedRun{}.rollBack(
-		[]string{written, filepath.Join(dir, "opencode.jsonc")}, absent)
+	outcome := seedRun{}.rollBack([]managedCopy{
+		{path: written, content: []byte("{}")},
+		{path: filepath.Join(dir, "opencode.jsonc"), content: []byte("{}")},
+	}, absent)
 
-	require.Empty(t, leftoverCopies)
-	require.Empty(t, unrestoredSecretFile)
+	require.Empty(t, outcome.leftoverCopies)
+	require.Empty(t, outcome.preservedCopies)
+	require.Empty(t, outcome.unrestoredSecretFile)
 	require.NoFileExists(t, written)
+}
+
+// Reopening setup never copies instructions, so it withholds none either.
+func TestWithheldInstructionsAreNoneWhenSetupIsReopened(t *testing.T) {
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".claude/CLAUDE.md", "# rules\n")
+	run := seedRun{targetDir: t.TempDir()}
+	require.Len(t, run.withheldInstructions(claudeCodeAgent(t), hostHome).admitted, 1)
+
+	run.reopenSetup = true
+
+	require.Empty(t, run.withheldInstructions(claudeCodeAgent(t), hostHome).admitted)
+}
+
+func TestManagedCopyCountsAsChangedWhenItIsNotTheRegularFileItWrote(t *testing.T) {
+	dir := t.TempDir()
+	content := []byte("{}")
+	file := filepath.Join(dir, "opencode.json")
+	require.NoError(t, os.WriteFile(file, content, 0o600))
+	link := filepath.Join(dir, "link.json")
+	require.NoError(t, os.Symlink(file, link))
+
+	require.False(t, managedCopy{path: file, content: content}.changed())
+	require.True(t, managedCopy{path: link, content: content}.changed(), "a link is not the copy")
+	require.True(t, managedCopy{path: filepath.Join(file, "below"), content: content}.changed(),
+		"a path that cannot be inspected is kept")
+}
+
+func TestRemoveEmptyDirectoriesReportsWhatItCannotInspectOrRemove(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+
+	require.ErrorIs(t, removeEmptyDirectories(filepath.Join(file, "below")), syscall.ENOTDIR)
+	require.NoError(t, removeEmptyDirectories(dir), "a directory that holds something stays")
+	require.NoError(t, removeEmptyDirectories(filepath.Join(dir, "absent")))
+
+	restore := removeDirectory
+	t.Cleanup(func() { removeDirectory = restore })
+	removeDirectory = func(string) error { return syscall.ENOENT }
+	require.NoError(t, removeEmptyDirectories(dir), "a directory already gone needs no removal")
+	removeDirectory = func(string) error { return syscall.EBUSY }
+	require.ErrorIs(t, removeEmptyDirectories(dir), syscall.EBUSY)
 }

@@ -76,7 +76,9 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		scopeDir:  scopeDir,
 		targetDir: targetDir,
 		// The conflicts are computed from the prepared files below.
-		conflicted: nil,
+		conflicted:    nil,
+		reopenSetup:   f.reopenSetup,
+		setupSnippets: nil,
 	}
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
 	var decl declarations
@@ -91,6 +93,12 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		return SeedResult{}, fmt.Errorf("firstrun: %w", err)
 	}
 	defer release()
+	if f.reopenSetup {
+		run.setupSnippets, err = setupSeedSnippets(profile, configpaths.ConfigScopes(paths, f.Slug), policy)
+		if err != nil {
+			return SeedResult{}, err
+		}
+	}
 	if strict {
 		// A unit member created while the offer was open must still refuse the
 		// unit, so the members are discovered again under the lock.
@@ -116,7 +124,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	admitted, unbound := run.admit(prepared)
 	migrated, failed, existing := run.installAdmitted(admitted)
 	unseedable = append(unseedable, failed...)
-	instructions := seedInstructions(profile, hostHome, targetDir)
+	instructions := run.seedInstructions(profile, hostHome)
 	//exhaustruct:ignore // the rest stays empty on this path or comes from addInstructions
 	skips := seedSkips{unseedable: unseedable, unbound: unbound, unmergeable: unmergeable, existing: existing}
 	skips.addInstructions(instructions)
@@ -136,10 +144,22 @@ func (run seedRun) seedStrict(
 	members, refused, unmerged := unitMembers(policy, run.agentName, hostHome, candidates, unmergeable)
 	skips.refused, skips.unmergeable = refused, unmerged
 	unit := run.transferSeedUnit(policy, members, loaded, decl)
+	documents := make([]*configdecode.TransferDocument, 0, len(unit.installs))
+	for _, file := range unit.installs {
+		documents = append(documents, file.result.Installed)
+	}
+	if err := setupSnippetConflict(policy, run.setupSnippets, documents); err != nil {
+		return SeedResult{}, err
+	}
 	skips.refused = append(skips.refused, unit.refusals...)
 	skips.undeclarable = unit.undeclarable
 	skips.unmergeable = append(skips.unmergeable, unit.checkedOnly...)
 	migrated := 0
+	installFailed := false
+	// The primary agent directory displaces the legacy one by existing, so a
+	// seed that leaves it empty must not leave it behind.
+	_, statErr := os.Lstat(run.targetDir)
+	createsTargetDir := errors.Is(statErr, os.ErrNotExist)
 	admitted, unboundFile := run.admitTransferred(unit.installs, unit.declared)
 	invalidSecretFile := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(run.paths, run.slug))
 	switch {
@@ -161,9 +181,11 @@ func (run seedRun) seedStrict(
 	default:
 		outcome, err := run.installTransferred(admitted, &unit)
 		skips.partial = outcome.leftoverCopies
+		skips.preservedCopies = outcome.preservedCopies
 		skips.unrestoredSecretFile = outcome.unrestoredSecretFile
 		skips.unconfirmedWrites = outcome.unconfirmed
 		if err != nil {
+			installFailed = true
 			for _, file := range admitted {
 				skips.unseedable = append(skips.unseedable, file.hostPath)
 			}
@@ -173,10 +195,40 @@ func (run seedRun) seedStrict(
 	}
 	skips.unsavedPatterns = unit.unsaved
 	skips.unconfirmedPatterns = unit.unconfirmed
-	instructions := seedInstructions(profile, hostHome, run.targetDir)
-	skips.addInstructions(instructions)
+	var instructions instructionSeedOutcome
+	if installFailed && createsTargetDir {
+		// Copying them would create the directory the rollback is to remove.
+		withheld := run.withheldInstructions(profile, hostHome)
+		skips.addInstructions(withheld)
+		skips.withheld, skips.instructionDir = withheld.admitted, run.targetDir
+	} else {
+		instructions = run.seedInstructions(profile, hostHome)
+		skips.addInstructions(instructions)
+	}
+	if createsTargetDir {
+		if err := removeEmptyDirectories(run.targetDir); err != nil {
+			skips.refused = append(skips.refused, fmt.Sprintf(
+				"Could not remove the new, empty agent config directory: %v", err))
+		}
+	}
 	result := SeedResult{Secrets: migrated, InstructionFiles: instructions.copied, InstructionDir: run.targetDir}
 	return result, skips.err()
+}
+
+// withheldInstructions lists the host instruction files the seed would copy,
+// applying every refusal of a real copy without writing anything.
+func (run seedRun) withheldInstructions(profile agent.Agent, hostHome string) instructionSeedOutcome {
+	if run.reopenSetup {
+		return instructionSeedOutcome{}
+	}
+	return seedInstructions(profile, hostHome, run.targetDir, func(string, []byte, os.FileMode) error { return nil })
+}
+
+func (run seedRun) seedInstructions(profile agent.Agent, hostHome string) instructionSeedOutcome {
+	if run.reopenSetup {
+		return instructionSeedOutcome{}
+	}
+	return seedInstructions(profile, hostHome, run.targetDir, atomicwrite.WriteFileMode)
 }
 
 // refreshUnitMembers replaces the transfer-unit members among hostFiles with
@@ -283,12 +335,14 @@ func conflictedSeedEnvVars(credentials []readback.Credential) map[string]bool {
 // seedRun is what seeding one host file needs from the whole seed: where it
 // writes, and the bindings the other candidates and the user's state impose.
 type seedRun struct {
-	agentName  string
-	paths      configpaths.ConfigPaths
-	slug       string
-	scopeDir   string
-	targetDir  string
-	conflicted map[string]bool
+	agentName     string
+	paths         configpaths.ConfigPaths
+	slug          string
+	scopeDir      string
+	targetDir     string
+	conflicted    map[string]bool
+	reopenSetup   bool
+	setupSnippets []string
 }
 
 // SeedResult is what SeedFromHost wrote: the number of static secrets it
@@ -314,6 +368,12 @@ type seedSkips struct {
 	// partial holds the managed copies a failed install's rollback left in
 	// place.
 	partial []string
+	// preservedCopies are copies a failed install kept because they changed.
+	preservedCopies []string
+	// withheld are the instruction files a failed install did not copy into
+	// instructionDir.
+	withheld       []string
+	instructionDir string
 	// unrestoredSecretFile is the secret file a failed install's rollback could
 	// not restore.
 	unrestoredSecretFile string
@@ -371,6 +431,14 @@ func (s seedSkips) err() error {
 	}
 	addList("left %d managed config file(s) from a failed install in place; remove them before you retry: %s",
 		s.partial)
+	addList("kept %d managed config file(s) that changed during a failed install; a secret they name may "+
+		"no longer be declared, so delete them before you retry: %s", s.preservedCopies)
+	if len(s.withheld) > 0 {
+		clauses = append(clauses, fmt.Sprintf(
+			"did not copy %d instruction file(s), because the config install failed: %s (copying them into %s "+
+				"yourself replaces a legacy config of this agent in other checkouts)",
+			len(s.withheld), strings.Join(s.withheld, ", "), s.instructionDir))
+	}
 	addList("wrote %d file(s) whose durability could not be confirmed; check them after a crash or power loss: %s",
 		s.unconfirmedWrites)
 	if s.unrestoredSecretFile != "" {

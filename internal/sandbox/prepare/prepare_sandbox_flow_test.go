@@ -50,6 +50,22 @@ import (
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
+func TestPrepareSandboxRefusesASetupReservedForAnotherCheckout(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{})
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	reservation, err := learn.ReserveSetup(state.Key{Slug: "different-checkout", Agent: "opencode2"})
+	require.NoError(t, err)
+	t.Cleanup(reservation.Release)
+	ui := termiotest.NewTestMock(t)
+	trace := &lifecycle.Trace{}
+	opts := sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", Setup: true, Trace: trace})
+	session, err := PrepareSandbox(reservation.Context(context.Background()), opts, false, &ui)
+	require.ErrorContains(t, err, "setup reservation does not match the prepared session")
+	require.Nil(t, session)
+	require.Equal(t, []lifecycle.StageID{lifecycle.ResolveIdentity}, trace.Stages())
+}
+
 // TestPrepareSandboxReusesStoredOpenCodeVersion verifies that a normal run
 // falls back to the opencode version recorded in updater.yaml instead of
 // re-resolving "latest" from the network. Passing the stored version keeps the
@@ -1406,6 +1422,9 @@ func TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate(t *testing.T
 	shellOut := map[string]msb.ShellResult{dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil)}
 	existing := existingProjectVMHandle(k)
 	existing.Cfg = &msb.SandboxConfig{Image: "proj:opencode2.old"}
+	existing.Mounts = map[string]msb.MountConfig{
+		mounts.VMHomeDir: msb.Mount.Named("old-live-home", msb.MountOptions{}),
+	}
 	existing.ConnectSb = &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut}
 	createdSb := &msbtest.MockSandbox{Name_: vm.ProjectVMName(k), FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut}
 	mock := &msbtest.MockMsbClient{
@@ -1421,11 +1440,13 @@ func TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate(t *testing.T
 	}
 	msbtest.WithMsbMock(t, mock)
 
+	review := &state.LearnSession{HomeVolume: "old-live-home", ArtefactPath: "capture.json"}
 	if err := seedHomeState(k, state.HomeState{
 		HomeVolume:   "home-vol",
 		ImageDigest:  "sha256:old",
 		AgentVersion: "1.5.0",
 		AgentSource:  state.AgentSourceTool,
+		Learn:        review,
 	}); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
 	}
@@ -1450,6 +1471,9 @@ func TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate(t *testing.T
 	if existing.DidDestroy() {
 		t.Fatal("the existing VM was destroyed despite the deferred image change")
 	}
+	persisted, err := state.ReadState(k)
+	require.NoError(t, err)
+	require.Equal(t, review, persisted.Learn)
 
 	release()
 	recreateUI := termiotest.NewTestMock(t)
@@ -1464,6 +1488,9 @@ func TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate(t *testing.T
 	if !existing.DidDestroy() {
 		t.Error("the existing VM was not destroyed for the confirmed image change")
 	}
+	persisted, err = state.ReadState(k)
+	require.NoError(t, err)
+	require.Nil(t, persisted.Learn)
 }
 
 // TestPrepareSandboxRunsDefaultAgentDaemon pins that a run with the default
@@ -2582,7 +2609,7 @@ func seedWriteBackBaseline(t *testing.T, k state.Key) uint64 {
 	run := &learn.Run{}
 	files := map[string][]byte{"/home/dev/.config/opencode/opencode.jsonc": []byte(`{"share":"manual"}`)}
 	generation, _ := learn.GuardProvisioning(k, policy, func() (map[string][]byte, bool) { return files, true })
-	if err := run.RecordManagedBaseline(k, files, true, generation, policy); err != nil {
+	if err := run.RecordManagedBaseline(k, files, true, generation, policy, nil); err != nil {
 		t.Fatalf("RecordManagedBaseline: %v", err)
 	}
 	return generation

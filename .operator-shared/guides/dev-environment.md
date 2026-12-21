@@ -37,7 +37,7 @@ Prefer these installed CLI tools over other tools or custom solutions:
 | Drive a child VM's TUI or script a prompt  | `tmux`, `python3-pexpect`                       |
 | Go: navigate, find references, rename      | `gopls` (`definition`, `references`, `rename`)  |
 | Go: add/remove imports after a move        | `goimports`                                     |
-| Wait for PR checks to finish               | `scripts/wait-for-checks.sh <n> <sha>` (binds the head; required-check verdict; retries a dropped watch) |
+| Wait for PR checks to finish               | `scripts/wait-for-checks.sh <n> <sha>` (binds the head; required-check verdict; retries transport failures with backoff) |
 | Wait for a CI run to finish                | `gh run watch --compact -i 30` |
 
 `~/go/bin` (GOBIN) is on `PATH`, so a `go install`ed tool is runnable in a later
@@ -322,7 +322,28 @@ user at boot, so the suites run in-sandbox on a host with nested virtualization.
 sweep's `tmux -L <journey>` pattern — rather than only through the test driver's Go pty.
 
 Run the same targets here as on a host: `make test-msb`, `make test-msb-startup`,
-`make test-msb-journeys`. The nested tuning is not in the targets; it comes from
+`make test-msb-journeys`. Narrow a suite to one test with `TEST='^TestName$'` on `make test-msb`,
+`make test-msb-startup`, or `make test-msb-sdk`; the target still sets the reuse root, disk budget, and run
+lock:
+
+```sh
+make test-msb-sdk TEST='^TestName$'
+```
+
+A direct `go test -tags msb` run sets the same variables the target does and bypasses the run lock, so do not
+start one while another msb suite holds it:
+
+```sh
+AGENTS_SANDBOX_MSB_TEST_HOME=/opt/asb-reuse/msb \
+AGENTS_SANDBOX_SMOKE_ROOT=/opt/asb-reuse/smoke \
+AGENTS_SANDBOX_MSB_DISK_BUDGET=30G \
+  go test -tags msb -count=1 -timeout 60m -run '^TestName$' ./internal/sandbox/msb/...
+```
+
+Swap the package for `./test/msb/startup/...` to target the startup suite. The SDK tests reuse and converge the
+runtime at `$AGENTS_SANDBOX_MSB_TEST_HOME/bin/msb` (the home must end in `msb`); it is not on `PATH` and is not
+found by searching `/tmp`. The startup suite reuses `AGENTS_SANDBOX_SMOKE_ROOT` and caps that root with
+`AGENTS_SANDBOX_MSB_DISK_BUDGET`. The nested tuning is not in the targets; it comes from
 `AGENTS_SANDBOX_MSB_*` in this VM's `.agents-sandbox/env` — a per-VM vCPU cap, the readiness/quit
 timeout factor, and the parallel count sized to the VM's memory. The repo's tracked env ships
 `AGENTS_SANDBOX_MSB_PARALLEL=2` for its 8 GiB config default; on a 16 GiB VM raise it to 6. That pin sets the

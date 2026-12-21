@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,7 +53,7 @@ func TestEnsureNewHome_NameCollisionRetries(t *testing.T) {
 	ui := &termiotest.Mock{}
 
 	volName, _, err := NewManager(docker.Get()).EnsureNewHome(
-		context.Background(), client, k, raceTestImage, false, state.Fingerprints{}, "", ui,
+		context.Background(), client, k, raceTestImage, false, state.Fingerprints{}, state.HomeState{}, ui,
 	)
 
 	require.NoError(t, err)
@@ -83,7 +84,7 @@ func TestEnsureNewHome_SkipVM_CreatesNothing(t *testing.T) {
 		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
 		true, // skipVM
 		state.Fingerprints{},
-		"",
+		state.HomeState{},
 		ui,
 	)
 	if err != nil {
@@ -116,7 +117,7 @@ func TestEnsureNewHome_CreateVolumeFails(t *testing.T) {
 		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
 		false,
 		state.Fingerprints{},
-		"",
+		state.HomeState{},
 		&termiotest.Mock{},
 	)
 	if err == nil || !strings.Contains(err.Error(), "create volume") || errors.Unwrap(err) == nil {
@@ -208,7 +209,8 @@ func TestEnsureNewHome_ConcurrentCommitAdoptsWinner(t *testing.T) {
 			ui := &termiotest.Mock{}
 
 			volName, hs, err := NewManager(docker.Get()).EnsureNewHome(
-				context.Background(), client, k, raceTestImage, false, state.Fingerprints{}, tt.priorRecorded, ui,
+				context.Background(), client, k, raceTestImage, false, state.Fingerprints{},
+				state.HomeState{HomeVolume: tt.priorRecorded}, ui,
 			)
 
 			require.NoError(t, err)
@@ -240,7 +242,8 @@ func TestEnsureNewHome_ReplacesStaleRecordedVolume(t *testing.T) {
 	ui := &termiotest.Mock{}
 
 	volName, _, err := NewManager(docker.Get()).EnsureNewHome(
-		context.Background(), client, k, raceTestImage, false, state.Fingerprints{}, "gone-vol", ui,
+		context.Background(), client, k, raceTestImage, false, state.Fingerprints{},
+		state.HomeState{HomeVolume: "gone-vol"}, ui,
 	)
 
 	require.NoError(t, err)
@@ -268,7 +271,8 @@ func TestEnsureNewHome_ReplacesConcurrentEmptyHomeVolume(t *testing.T) {
 	ui := &termiotest.Mock{}
 
 	volName, _, err := NewManager(docker.Get()).EnsureNewHome(
-		context.Background(), client, k, raceTestImage, false, state.Fingerprints{}, "gone-vol", ui,
+		context.Background(), client, k, raceTestImage, false, state.Fingerprints{},
+		state.HomeState{HomeVolume: "gone-vol"}, ui,
 	)
 
 	require.NoError(t, err)
@@ -304,7 +308,7 @@ func TestResolveHomeVolume_WinnerCommitsBeforeCreation(t *testing.T) {
 	ui := &termiotest.Mock{}
 
 	volName, _, err := NewManager(docker.Get()).ResolveHomeVolume(
-		context.Background(), client, k, raceTestImage, false, state.Fingerprints{}, "", ui,
+		context.Background(), client, k, raceTestImage, false, state.Fingerprints{}, liveHome(""), ui,
 	)
 
 	require.NoError(t, err)
@@ -331,7 +335,7 @@ func TestEnsureNewHome_NameCollisionGivesUp(t *testing.T) {
 	ui := &termiotest.Mock{}
 
 	_, _, err := NewManager(docker.Get()).EnsureNewHome(
-		context.Background(), client, k, raceTestImage, false, state.Fingerprints{}, "", ui,
+		context.Background(), client, k, raceTestImage, false, state.Fingerprints{}, state.HomeState{}, ui,
 	)
 
 	require.Error(t, err)
@@ -355,7 +359,7 @@ func TestEnsureNewHome_CreateErrorDoesNotRetry(t *testing.T) {
 
 	_, _, err := NewManager(docker.Get()).EnsureNewHome(
 		context.Background(), client, state.Key{Slug: "failproj", Agent: "opencode"},
-		raceTestImage, false, state.Fingerprints{}, "", ui,
+		raceTestImage, false, state.Fingerprints{}, state.HomeState{}, ui,
 	)
 
 	require.ErrorIs(t, err, createErr)
@@ -390,7 +394,7 @@ func TestEnsureNewHomeSeedsFingerprints(t *testing.T) {
 		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:digest"},
 		false, // a real run: only it records a fresh home (#429)
 		desired,
-		"",
+		state.HomeState{},
 		ui,
 	)
 	if err != nil {
@@ -437,7 +441,7 @@ func TestResolveHomeVolumeRepairsCorruptState(t *testing.T) {
 		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:digest"},
 		true,
 		state.Fingerprints{},
-		"home-recovered",
+		liveHome("home-recovered"),
 		ui,
 	)
 	if err != nil {
@@ -489,7 +493,7 @@ func TestResolveHomeVolumeRepairCorruptSeedsFingerprintsAndClearsUpgradeFields(t
 		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:digest"},
 		true,
 		desired,
-		"home-recovered",
+		liveHome("home-recovered"),
 		ui,
 	)
 	if err != nil {
@@ -545,7 +549,7 @@ func TestResolveHomeVolumeExistingStateKeepsFingerprints(t *testing.T) {
 		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:abc"},
 		true,
 		desired,
-		"",
+		liveHome(""),
 		ui,
 	)
 	if err != nil {
@@ -591,7 +595,7 @@ func TestResolveHomeVolumeSeedsFingerprints(t *testing.T) {
 		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:digest"},
 		false, // a real run: only it creates and records a fresh home (#429)
 		fingerprints,
-		"",
+		liveHome(""),
 		&ui,
 	)
 	if err != nil {
@@ -630,7 +634,7 @@ func TestResolveHomeVolume_ReuseWarnsNothing(t *testing.T) {
 	ui := &termiotest.Mock{}
 	_, hs, err := NewManager(docker.Get()).ResolveHomeVolume(
 		context.Background(), lookupMock([]string{"vol-keep"}, false), key,
-		image.ImageInfo{Digest: "sha256:def"}, false, state.Fingerprints{}, "", ui,
+		image.ImageInfo{Digest: "sha256:def"}, false, state.Fingerprints{}, liveHome(""), ui,
 	)
 	if err != nil {
 		t.Fatalf("ResolveHomeVolume: %v", err)
@@ -653,7 +657,7 @@ func TestResolveHomeVolume_AbsentStateWarnsNothing(t *testing.T) {
 	ui := &termiotest.Mock{}
 	_, _, err := NewManager(docker.Get()).ResolveHomeVolume(
 		context.Background(), lookupMock([]string{"live-quiet"}, false), key,
-		image.ImageInfo{Digest: "sha256:def"}, false, state.Fingerprints{}, "live-quiet", ui,
+		image.ImageInfo{Digest: "sha256:def"}, false, state.Fingerprints{}, liveHome("live-quiet"), ui,
 	)
 	if err != nil {
 		t.Fatalf("ResolveHomeVolume: %v", err)
@@ -682,7 +686,7 @@ func TestResolveHomeVolume_RecordedLookupErrorWrapsCause(t *testing.T) {
 
 	_, _, err := NewManager(docker.Get()).ResolveHomeVolume(
 		context.Background(), mock, key,
-		image.ImageInfo{Digest: "sha256:def"}, false, state.Fingerprints{}, "", &termiotest.Mock{},
+		image.ImageInfo{Digest: "sha256:def"}, false, state.Fingerprints{}, liveHome(""), &termiotest.Mock{},
 	)
 	if err == nil {
 		t.Fatal("expected a fail-closed error for the transient recorded-volume lookup")
@@ -721,7 +725,7 @@ func TestResolveHomeVolume_RecoveryCandidateErrorSurfaces(t *testing.T) {
 
 	_, _, err := NewManager(docker.Get()).ResolveHomeVolume(
 		context.Background(), mock, key,
-		image.ImageInfo{Digest: "sha256:def"}, false, state.Fingerprints{}, "live-x", &termiotest.Mock{},
+		image.ImageInfo{Digest: "sha256:def"}, false, state.Fingerprints{}, liveHome("live-x"), &termiotest.Mock{},
 	)
 	if err == nil {
 		t.Fatal("expected a fail-closed error for the transient candidate lookup")
@@ -753,7 +757,7 @@ func TestResolveHomeVolume_ClearsAdoptionClaimWhenMarkerVolumeGone(t *testing.T)
 
 	if _, _, err := NewManager(docker.Get()).ResolveHomeVolume(
 		context.Background(), mock, key,
-		image.ImageInfo{Digest: "sha256:new"}, false, state.Fingerprints{}, "", &termiotest.Mock{},
+		image.ImageInfo{Digest: "sha256:new"}, false, state.Fingerprints{}, liveHome(""), &termiotest.Mock{},
 	); err != nil {
 		t.Fatalf("ResolveHomeVolume: %v", err)
 	}
@@ -795,7 +799,7 @@ func TestResolveHomeVolume_VolumeNotFound_Warns(t *testing.T) {
 		image.ImageInfo{DockerTag: "latest", Ref: "latest", Digest: "sha256:def"},
 		false,
 		state.Fingerprints{},
-		"",
+		liveHome(""),
 		mockUI,
 	)
 	if err != nil {
@@ -842,7 +846,7 @@ func TestResolveHomeVolume_MissingRecordedVolumeStartsFresh(t *testing.T) {
 		image.ImageInfo{DockerTag: "latest", Ref: "latest", Digest: "sha256:def"},
 		false,
 		state.Fingerprints{},
-		"",
+		liveHome(""),
 		ui,
 	)
 	if err != nil {
@@ -933,7 +937,7 @@ func TestResolveHomeVolume_FoundInState(t *testing.T) {
 		image.ImageInfo{DockerTag: "", Ref: "", Digest: "sha256:abc"},
 		false,
 		state.Fingerprints{},
-		"",
+		liveHome(""),
 		&termiotest.Mock{},
 	)
 	if err != nil {
@@ -964,7 +968,7 @@ func TestResolveHomeVolume_NoStateFile(t *testing.T) {
 		image.ImageInfo{DockerTag: "", Ref: "", Digest: "sha256:def"},
 		false,
 		state.Fingerprints{},
-		"",
+		liveHome(""),
 		&termiotest.Mock{},
 	)
 	if err != nil {
@@ -1009,7 +1013,7 @@ func TestResolveHomeVolume_CorruptStateFile(t *testing.T) {
 		image.ImageInfo{DockerTag: "", Ref: "", Digest: "sha256:def"},
 		false,
 		state.Fingerprints{},
-		"",
+		liveHome(""),
 		ui,
 	)
 	if err == nil {
@@ -1049,7 +1053,7 @@ func TestResolveHomeVolume_VolumeNotFoundInSandbox(t *testing.T) {
 		image.ImageInfo{DockerTag: "latest-docker-image", Ref: "latest-docker-image", Digest: "sha256:def"},
 		false,
 		state.Fingerprints{},
-		"",
+		liveHome(""),
 		&termiotest.Mock{},
 	)
 	if err != nil {
@@ -1095,7 +1099,7 @@ func TestResolveHomeVolume_TransientRecordedErrorFailsClosed(t *testing.T) {
 		image.ImageInfo{Digest: "sha256:def"},
 		false,
 		state.Fingerprints{},
-		"",
+		liveHome(""),
 		ui,
 	)
 	if err == nil {
@@ -1138,7 +1142,7 @@ func TestResolveHomeVolume_TransientRecoveryErrorFailsClosed(t *testing.T) {
 		image.ImageInfo{Digest: "sha256:def"},
 		false,
 		state.Fingerprints{},
-		recovered,
+		liveHome(recovered),
 		ui,
 	)
 	if err == nil {
@@ -1176,7 +1180,7 @@ func TestResolveHomeVolume_RecoversLiveVMVolumeOnMissingState(t *testing.T) {
 		image.ImageInfo{Digest: "sha256:def"},
 		false,
 		state.Fingerprints{},
-		recovered,
+		liveHome(recovered),
 		ui,
 	)
 	if err != nil {
@@ -1233,7 +1237,7 @@ func TestResolveHomeVolume_RecoversPersistedAdoptionVolume(t *testing.T) {
 		image.ImageInfo{Digest: "sha256:new"},
 		false,
 		state.Fingerprints{Env: state.EnvState{Hash: "envhash"}},
-		"",
+		liveHome(""),
 		ui,
 	)
 	if err != nil {
@@ -1285,7 +1289,7 @@ func TestResolveHomeVolume_RecoveredVolumeMissingStartsFresh(t *testing.T) {
 		image.ImageInfo{Digest: "sha256:def"},
 		false,
 		state.Fingerprints{},
-		recovered,
+		liveHome(recovered),
 		ui,
 	)
 	if err != nil {
@@ -1335,7 +1339,7 @@ func TestResolveHomeVolume_RecoversWhenRecordedVolumeGone(t *testing.T) {
 		image.ImageInfo{Digest: "sha256:new"},
 		false,
 		state.Fingerprints{},
-		recovered,
+		liveHome(recovered),
 		ui,
 	)
 	if err != nil {
@@ -1344,6 +1348,126 @@ func TestResolveHomeVolume_RecoversWhenRecordedVolumeGone(t *testing.T) {
 	if volName != recovered {
 		t.Errorf("volume = %q, want recovered %q", volName, recovered)
 	}
+}
+
+func TestResolveHomeVolumePreservesOnlyTheRecoveredVolumesReview(t *testing.T) {
+	const recorded = "missing-home"
+	const recovered = "live-home"
+	for _, reviewVolume := range []string{recovered, recorded} {
+		t.Run(reviewVolume, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "recovery", Agent: "opencode2"}
+			review := &state.LearnSession{
+				StartedAt:    time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC),
+				HomeVolume:   reviewVolume,
+				ArtefactPath: "capture.json",
+				Baseline:     []state.LearnManifestEntry{{Key: "opencode.jsonc", Hash: "baseline"}},
+			}
+			require.NoError(t, seedHomeState(key, state.HomeState{HomeVolume: recorded, Learn: review}))
+			client := &msbtest.MockMsbClient{
+				GetVolumeFn: func(_ context.Context, name string) (msb.VolumeHandle, error) {
+					if name == recovered {
+						return msbtest.MockVolumeHandle{Name_: name}, nil
+					}
+					return nil, volumeNotFoundError(name)
+				},
+			}
+			manager := NewManager(docker.Get())
+			name, result, err := manager.ResolveHomeVolume(
+				t.Context(), client, key, image.ImageInfo{Digest: "sha256:new"}, false,
+				state.Fingerprints{}, liveHome(recovered), &termiotest.Mock{},
+			)
+			require.NoError(t, err)
+			require.Equal(t, recovered, name)
+			persisted, err := state.ReadState(key)
+			require.NoError(t, err)
+			require.Equal(t, recovered, persisted.HomeVolume)
+			var want *state.LearnSession
+			if reviewVolume == recovered {
+				want = review
+			}
+			require.Equal(t, want, result.Learn)
+			require.Equal(t, want, persisted.Learn)
+		})
+	}
+}
+
+func liveHome(name string) func() (string, error) {
+	return func() (string, error) { return name, nil }
+}
+
+func TestResolveHomeVolumeDoesNotDiscardAReviewAfterConcurrentRepair(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "recovery", Agent: "opencode2"}
+	const recorded, recovered = "old-reference", "review-home"
+	review := &state.LearnSession{HomeVolume: recovered, ArtefactPath: "capture.json"}
+	require.NoError(t, seedHomeState(key, state.HomeState{HomeVolume: recorded, Learn: review}))
+	client := &msbtest.MockMsbClient{
+		GetVolumeFn: func(_ context.Context, name string) (msb.VolumeHandle, error) {
+			require.Equal(t, recorded, name)
+			// Another resolver restored the session's home while this resolution
+			// was waiting for its lookup of the formerly recorded volume.
+			require.NoError(t, state.WithHomeState(key, func(cur *state.HomeState, _ bool) (bool, error) {
+				cur.HomeVolume = recovered
+				return true, nil
+			}))
+			return msbtest.MockVolumeHandle{Name_: name}, nil
+		},
+	}
+	_, _, err := NewManager(docker.Get()).ResolveHomeVolume(
+		t.Context(), client, key, image.ImageInfo{}, false, state.Fingerprints{}, liveHome(""), &termiotest.Mock{},
+	)
+	require.NoError(t, err)
+	persisted, err := state.ReadState(key)
+	require.NoError(t, err)
+	require.Equal(t, recovered, persisted.HomeVolume)
+	require.Equal(t, review, persisted.Learn)
+}
+
+func TestResolveHomeVolumeKeepsTheReviewWhenReusingARecordedHome(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "recovery", Agent: "opencode2"}
+	review := &state.LearnSession{HomeVolume: "old-home", ArtefactPath: "capture.json"}
+	require.NoError(t, seedHomeState(key, state.HomeState{HomeVolume: "current-home", Learn: review}))
+	client := lookupMock([]string{"current-home"}, false)
+	ui := &termiotest.Mock{}
+	name, result, err := NewManager(docker.Get()).ResolveHomeVolume(
+		t.Context(), client, key, image.ImageInfo{}, false, state.Fingerprints{}, func() (string, error) {
+			t.Fatal("a confirmed recorded home does not need live recovery")
+			return "", errors.New("unexpected recovery")
+		}, ui,
+	)
+	require.NoError(t, err)
+	require.Equal(t, "current-home", name)
+	require.Equal(t, review, result.Learn)
+	persisted, err := state.ReadState(key)
+	require.NoError(t, err)
+	require.Equal(t, &result, persisted)
+}
+
+func TestResolveHomeVolumeKeepsAReviewSavedDuringFreshPrefill(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dockertest.WithNoopDockerMock(t)
+	key := state.Key{Slug: "recovery", Agent: "opencode2"}
+	review := &state.LearnSession{HomeVolume: "live-home", ArtefactPath: "capture.json"}
+	client := &msbtest.MockMsbClient{
+		CreateSandboxFn: func(context.Context, string, msb.SandboxSpec) (msb.Sandbox, error) {
+			// The owner saves a review without repairing the empty home reference
+			// after the resolver has decided to prefill a new volume.
+			require.NoError(t, seedHomeState(key, state.HomeState{Learn: review}))
+			return &msbtest.MockSandbox{Name_: "prefill"}, nil
+		},
+	}
+	_, _, err := NewManager(docker.Get()).ResolveHomeVolume(
+		t.Context(), client, key, raceTestImage, false, state.Fingerprints{},
+		func() (string, error) { return "", errors.New("transient lookup failure") }, &termiotest.Mock{},
+	)
+	require.ErrorContains(t, err, "learning session changed concurrently")
+	persisted, err := state.ReadState(key)
+	require.NoError(t, err)
+	require.Empty(t, persisted.HomeVolume)
+	require.Equal(t, review, persisted.Learn)
+	require.Len(t, client.RemovedVolumes, 1)
 }
 
 // TestResolveHomeVolume_RecoveryStateFails pins the branch where the recovery
@@ -1381,7 +1505,7 @@ func TestResolveHomeVolume_RecoveryStateFails(t *testing.T) {
 		image.ImageInfo{Digest: "sha256:def"},
 		false,
 		state.Fingerprints{},
-		recovered,
+		liveHome(recovered),
 		ui,
 	)
 	if err != nil {
@@ -1430,7 +1554,7 @@ func TestResolveHomeVolume_StateWinsOverRecoveredVolume(t *testing.T) {
 		image.ImageInfo{Digest: "sha256:def"},
 		false,
 		state.Fingerprints{},
-		liveVol,
+		liveHome(liveVol),
 		ui,
 	)
 	if err != nil {
@@ -1486,7 +1610,7 @@ func TestResolveHomeVolume_RecoveryPreservesFingerprints(t *testing.T) {
 		image.ImageInfo{Digest: "sha256:new"},
 		false,
 		state.Fingerprints{},
-		recovered,
+		liveHome(recovered),
 		ui,
 	)
 	if err != nil {
@@ -1535,7 +1659,7 @@ func TestEnsureNewHome_PrefillFails_RemovesVolume(t *testing.T) {
 		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
 		false,
 		state.Fingerprints{},
-		"",
+		state.HomeState{},
 		&termiotest.Mock{},
 	)
 	if err == nil {
@@ -1599,7 +1723,7 @@ func TestEnsureNewHome_StateWriteFails(t *testing.T) {
 				image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
 				false, // the prefill succeeds; the state write is the failure under test
 				state.Fingerprints{},
-				"",
+				state.HomeState{},
 				ui,
 			)
 			if err == nil {
@@ -1647,7 +1771,7 @@ func TestEnsureNewHome_PrefillCancelled_RemovesVolumeWithLiveContext(t *testing.
 		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
 		false,
 		state.Fingerprints{},
-		"",
+		state.HomeState{},
 		&termiotest.Mock{},
 	)
 	if err == nil {
@@ -1677,7 +1801,7 @@ func TestEnsureNewHome_SkipVM_NoSandbox(t *testing.T) {
 		image.ImageInfo{DockerTag: "img-tag", Ref: "img-tag", Digest: "sha256:abc"},
 		true, // skipVM
 		state.Fingerprints{},
-		"",
+		state.HomeState{},
 		&termiotest.Mock{},
 	)
 	if err != nil {
@@ -1718,12 +1842,21 @@ func TestResolveHomeVolume_SkipVMThenRealRun_Prefills(t *testing.T) {
 		info,
 		true,
 		state.Fingerprints{},
-		"",
+		liveHome(""),
 		ui,
 	); err != nil {
 		t.Fatalf("skip-VM run: %v", err)
 	}
-	volName, _, err := vm.ResolveHomeVolume(context.Background(), mock, k, info, false, state.Fingerprints{}, "", ui)
+	volName, _, err := vm.ResolveHomeVolume(
+		context.Background(),
+		mock,
+		k,
+		info,
+		false,
+		state.Fingerprints{},
+		liveHome(""),
+		ui,
+	)
 	if err != nil {
 		t.Fatalf("real run: %v", err)
 	}
@@ -1772,7 +1905,7 @@ func TestResolveHomeVolume_ClearsAdoptionClaim(t *testing.T) {
 		image.ImageInfo{Digest: "sha256:new"},
 		false,
 		state.Fingerprints{},
-		"",
+		liveHome(""),
 		ui,
 	); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1823,7 +1956,7 @@ func TestResolveHomeVolume_AdoptionClaimClearErrorWarns(t *testing.T) {
 		image.ImageInfo{Digest: "sha256:new"},
 		false,
 		state.Fingerprints{},
-		"",
+		liveHome(""),
 		ui,
 	); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1904,3 +2037,210 @@ func withFakeHomeVolumeClock(t *testing.T) *int {
 
 // errVolumeExists is the SDK error CreateVolume returns for a taken name.
 var errVolumeExists = &msbSdk.Error{Kind: msbSdk.ErrVolumeAlreadyExists, Message: "exists"}
+
+func TestResolveHomeVolumeIgnoresAFailedLiveLookupWithoutAReview(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dockertest.WithNoopDockerMock(t)
+	key := state.Key{Slug: "recovery", Agent: "opencode2"}
+	client := &msbtest.MockMsbClient{
+		CreatedSandbox: &msbtest.MockSandbox{Name_: "prefill"},
+		// The unconfirmed volume exists, so adopting it would be visible.
+		GetVolumeFn: func(_ context.Context, volume string) (msb.VolumeHandle, error) {
+			return msbtest.MockVolumeHandle{Name_: volume}, nil
+		},
+	}
+
+	name, result, err := NewManager(docker.Get()).ResolveHomeVolume(
+		t.Context(), client, key, raceTestImage, false, state.Fingerprints{},
+		func() (string, error) { return "unconfirmed", errors.New("transient lookup failure") },
+		&termiotest.Mock{},
+	)
+
+	require.NoError(t, err)
+	require.NotEqual(t, "unconfirmed", name)
+	require.Equal(t, name, result.HomeVolume)
+}
+
+func TestResolveHomeVolumeRechecksTheHomeReferencesBeforeRecovering(t *testing.T) {
+	const recorded, recovered = "missing-home", "live-home"
+	for name, concurrent := range map[string]struct {
+		home, pending string
+		fails         bool
+	}{
+		"another launcher recovered the same home": {home: recovered},
+		"same home with a recovery still pending":  {home: recovered, pending: "other-home", fails: true},
+		"another home was committed":               {home: "other-home", fails: true},
+		"a recovery became pending":                {home: recorded, pending: "other-home", fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "recovery", Agent: "opencode2"}
+			require.NoError(t, seedHomeState(key, state.HomeState{HomeVolume: recorded}))
+			client := &msbtest.MockMsbClient{
+				GetVolumeFn: func(_ context.Context, volume string) (msb.VolumeHandle, error) {
+					if volume != recovered {
+						return nil, volumeNotFoundError(volume)
+					}
+					require.NoError(t, state.WithHomeState(key, func(cur *state.HomeState, _ bool) (bool, error) {
+						cur.HomeVolume, cur.RecoveredHomeVolume = concurrent.home, concurrent.pending
+						cur.ImageDigest = "sha256:winner"
+						return true, nil
+					}))
+					return msbtest.MockVolumeHandle{Name_: volume}, nil
+				},
+			}
+
+			got, result, err := NewManager(docker.Get()).ResolveHomeVolume(
+				t.Context(), client, key, image.ImageInfo{}, false, state.Fingerprints{},
+				liveHome(recovered), &termiotest.Mock{},
+			)
+
+			if concurrent.fails {
+				require.ErrorIs(t, err, errHomeReferencesChanged)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, recovered, got)
+				require.Equal(t, "sha256:winner", result.ImageDigest, "the other launcher's state is returned")
+			}
+			persisted, readErr := state.ReadState(key)
+			require.NoError(t, readErr)
+			require.Equal(t, concurrent.home, persisted.HomeVolume)
+			require.Equal(t, concurrent.pending, persisted.RecoveredHomeVolume)
+		})
+	}
+}
+
+func TestResolveHomeVolumeKeepsAReviewWhenTheLiveLookupFails(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "recovery", Agent: "opencode2"}
+	require.NoError(t, seedHomeState(key, state.HomeState{Learn: &state.LearnSession{HomeVolume: "review-home"}}))
+	lookupError := errors.New("transient lookup failure")
+
+	_, _, err := NewManager(docker.Get()).ResolveHomeVolume(
+		t.Context(), &msbtest.MockMsbClient{}, key, raceTestImage, false, state.Fingerprints{},
+		func() (string, error) { return "", lookupError }, &termiotest.Mock{},
+	)
+
+	require.ErrorIs(t, err, lookupError)
+}
+
+func TestResolveHomeVolumeReportsAFailedPendingRecovery(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "recovery", Agent: "opencode2"}
+	require.NoError(t, seedHomeState(key, state.HomeState{RecoveredHomeVolume: "pending"}))
+	lookupError := errors.New("volume lookup failed")
+	client := &msbtest.MockMsbClient{
+		GetVolumeFn: func(context.Context, string) (msb.VolumeHandle, error) { return nil, lookupError },
+	}
+
+	_, _, err := NewManager(docker.Get()).ResolveHomeVolume(
+		t.Context(), client, key, raceTestImage, false, state.Fingerprints{}, liveHome(""), &termiotest.Mock{},
+	)
+
+	require.ErrorIs(t, err, lookupError)
+}
+
+func TestResolveHomeVolumeWarnsOfAFreshHomeOnlyForALostOne(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		recorded, live string
+		warns          bool
+	}{
+		"lost and recreated": {recorded: "gone", warns: true},
+		"lost and recovered": {recorded: "gone", live: "live"},
+		"first home":         {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			dockertest.WithNoopDockerMock(t)
+			key := state.Key{Slug: "recovery", Agent: "opencode2"}
+			if testCase.recorded != "" {
+				require.NoError(t, seedHomeState(key, state.HomeState{HomeVolume: testCase.recorded}))
+			}
+			client := &msbtest.MockMsbClient{
+				CreatedSandbox: &msbtest.MockSandbox{Name_: "prefill"},
+				GetVolumeFn: func(_ context.Context, volume string) (msb.VolumeHandle, error) {
+					if volume == testCase.live {
+						return msbtest.MockVolumeHandle{Name_: volume}, nil
+					}
+					return nil, volumeNotFoundError(volume)
+				},
+			}
+			ui := &termiotest.Mock{}
+
+			_, _, err := NewManager(docker.Get()).ResolveHomeVolume(
+				t.Context(), client, key, raceTestImage, false, state.Fingerprints{},
+				liveHome(testCase.live), ui,
+			)
+
+			require.NoError(t, err)
+			require.Equal(t, testCase.warns,
+				slices.ContainsFunc(ui.WarnCalls, func(warning string) bool {
+					return strings.Contains(warning, "creating fresh")
+				}), ui.WarnCalls)
+		})
+	}
+}
+
+func TestEnsureNewHomeRechecksTheReviewItObserved(t *testing.T) {
+	review := &state.LearnSession{HomeVolume: "review-home"}
+	for name, testCase := range map[string]struct {
+		pending string
+		fails   bool
+	}{
+		"unchanged":               {},
+		"recovery became pending": {pending: "other", fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			dockertest.WithNoopDockerMock(t)
+			key := state.Key{Slug: "recovery", Agent: "opencode2"}
+			observed := state.HomeState{Learn: review}
+			require.NoError(t, seedHomeState(key,
+				state.HomeState{RecoveredHomeVolume: testCase.pending, Learn: review}))
+			client := &msbtest.MockMsbClient{CreatedSandbox: &msbtest.MockSandbox{Name_: "prefill"}}
+
+			_, _, err := NewManager(docker.Get()).EnsureNewHome(
+				t.Context(), client, key, raceTestImage, false, state.Fingerprints{}, observed, &termiotest.Mock{},
+			)
+
+			if testCase.fails {
+				require.ErrorContains(t, err, "learning session changed concurrently")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+// A review that appears while the home is being recovered must not be left
+// behind by a run that goes on after failing to write the recovery.
+func TestResolveHomeVolumeFailsWhenAReviewAppearsAndRecoveryCannotBeWritten(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "recovery", Agent: "opencode2"}
+	require.NoError(t, seedHomeState(key, state.HomeState{HomeVolume: "vol-recorded"}))
+	failed := errors.New("write state: disk full")
+	original := recoverHomeState
+	t.Cleanup(func() { recoverHomeState = original })
+	recoverHomeState = func(_ state.Key, update func(*state.HomeState, bool) (bool, error)) error {
+		current := state.HomeState{HomeVolume: "vol-recorded", Learn: &state.LearnSession{HomeVolume: "vol-live"}}
+		if _, err := update(&current, true); err != nil {
+			return err
+		}
+		return failed
+	}
+	client := &msbtest.MockMsbClient{
+		GetVolumeFn: func(_ context.Context, volume string) (msb.VolumeHandle, error) {
+			if volume != "vol-live" {
+				return nil, volumeNotFoundError(volume)
+			}
+			return msbtest.MockVolumeHandle{Name_: volume}, nil
+		},
+	}
+
+	_, _, err := NewManager(docker.Get()).ResolveHomeVolume(
+		t.Context(), client, key, image.ImageInfo{}, false, state.Fingerprints{},
+		liveHome("vol-live"), &termiotest.Mock{},
+	)
+
+	require.ErrorIs(t, err, failed)
+}

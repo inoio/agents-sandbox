@@ -31,7 +31,11 @@
 #     or the notice's own `Review limit reached` heading. Waiting longer spends
 #     the window, so the notice is printed and the caller switches reviewer;
 #   - exit 5 when waiting cannot fix the gate: it exited 2 (a usage error), or it
-#     reported `review-read-failed` on three consecutive polls.
+#     reported `review-read-failed` on three consecutive polls;
+#   - exit 6 when CodeRabbit has skipped this round because the pull request has
+#     too many files: one of its own comments, from this round on, carrying a
+#     `Too many files!` heading. Waiting cannot fix it, so the notice is printed
+#     and the caller switches reviewer.
 #
 # "From this round" is the later of the head commit's own time and the newest
 # event asking for a round: a comment (`@coderabbitai review` or
@@ -270,25 +274,37 @@ while [[ -z "$head_time" && "$head_time_attempt" -lt "$head_time_attempts" ]]; d
     head_time=""
 done
 
-# rate_limit_notice prints the newest comment that is a rate-limit notice for the
-# round this wait follows, and succeeds whether or not there is one. The anchor is
-# the later of the head's commit time and the newest event that asked for a round:
-# a request comment, or an addition of the `review-ready` label. A comment counts
-# when its latest update is at or after it: CodeRabbit answers a round by editing
-# its summary in place, so the notice keeps the summary's creation time. A notice
-# must carry CodeRabbit's own marker or heading, so a summary that quotes the
-# wording is not one. A read that fails is skipped this pass and retried on the
-# next, so no notice is acted on from an anchor this pass could not read.
-rate_limit_notice() {
+# skip_notice prints the newest comment that is a rate-limit or too-many-files
+# notice for the round this wait follows as "<kind>\n<body>", and succeeds
+# whether or not there is one. The anchor is the later of the head's commit time
+# and the newest event that asked for a round: a request comment, or an addition
+# of the `review-ready` label. A comment counts when its latest update is at or
+# after it: CodeRabbit answers a round by editing its summary in place, so the
+# notice keeps the summary's creation time. A notice must carry CodeRabbit's own
+# marker or heading, so a summary that quotes the wording is not one. A read that
+# fails is skipped this pass and retried on the next, so no notice is acted on
+# from an anchor this pass could not read.
+skip_notice() {
   local comments="" timeline=""
   comments="$(run_bounded gh api "repos/{owner}/{repo}/issues/$pr/comments" --paginate --slurp 2>/dev/null)" || return 0
   timeline="$(run_bounded gh api "repos/{owner}/{repo}/issues/$pr/timeline" --paginate --slurp 2>/dev/null)" || return 0
-  jq -r --arg head_time "$head_time" --argjson timeline "$timeline" '
+  jq -r -L "$script_dir" --arg head_time "$head_time" --argjson timeline "$timeline" '
+    include "coderabbit-summary";
     def summary: (.body // "") | test("summarize by coderabbit\\.ai"; "i");
     def request: (.body // "") | test("@coderabbitai (full )?review"; "i");
-    def notice:
-      ((.body // "") | test("(?m)^<!--\\s*This is an auto-generated comment: rate limited by coderabbit\\.ai\\s*-->$"))
-      or ((.body // "") | test("(?m)^>\\s*## Review limit reached\\s*$"));
+    def too_many_files:
+      ((.body // "") | coderabbit_unquoted_lines
+        | any(.[]; test("^>\\s*(?:#{1,6}\\s*)?(?:\\*\\*)?Too many files!(?:\\*\\*)?(?:\\s|$)")));
+    def rate_limited:
+      ((.body // "") | coderabbit_unquoted_lines
+        | any(.[];
+            test("^<!--\\s*This is an auto-generated comment: rate limited by coderabbit\\.ai\\s*-->$")
+            or test("^>\\s*##\\s+Review limit reached\\s*$")));
+    def notice_kind:
+      if too_many_files then "too-many-files"
+      elif rate_limited then "rate-limit"
+      else null
+      end;
     ([.[][] | select(request and (summary | not)) | .created_at]
       + [$timeline[][]
          | select(.event == "labeled" and (.label.name // "") == "review-ready")
@@ -300,9 +316,11 @@ rate_limit_notice() {
         [.[][]
          | select(.user.login == "coderabbitai[bot]")
          | select(((.updated_at // .created_at) // "") >= $since)
-         | select(notice)
-         | .body]
-        | (.[-1] // empty)
+         | select(notice_kind != null)
+         | {kind: notice_kind, body: .body}]
+        | if length == 0 then empty
+          else (.[-1] | .kind + "\n" + .body)
+          end
       end' <<<"$comments" 2>/dev/null
 }
 
@@ -375,11 +393,22 @@ while :; do
       exit 5
     fi
   fi
-  notice="$(rate_limit_notice)"
+  notice="$(skip_notice)"
   if [[ -n "$notice" ]]; then
-    printf 'wait-for-review: PR #%s: CodeRabbit is rate-limited; request Greptile or a delegated round instead:\n%s\n' \
-      "$pr" "$notice"
-    exit 4
+    notice_kind="${notice%%$'\n'*}"
+    notice_body="${notice#*$'\n'}"
+    case "$notice_kind" in
+      too-many-files)
+        printf 'wait-for-review: PR #%s: CodeRabbit skipped the review because the PR has too many files; request Greptile or a delegated round instead:\n%s\n' \
+          "$pr" "$notice_body"
+        exit 6
+        ;;
+      rate-limit)
+        printf 'wait-for-review: PR #%s: CodeRabbit is rate-limited; request Greptile or a delegated round instead:\n%s\n' \
+          "$pr" "$notice_body"
+        exit 4
+        ;;
+    esac
   fi
   if (( SECONDS - started >= timeout )); then
     print_timeout

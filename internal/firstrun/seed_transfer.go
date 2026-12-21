@@ -1,12 +1,15 @@
 package firstrun
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -196,6 +199,21 @@ func (run seedRun) transferSeedUnit(
 		unit.refusals = append(unit.refusals, refusal)
 	}
 	if len(unit.refusals) > 0 {
+		consequence := "No part of this config unit was imported, including any otherwise eligible settings. " +
+			"Existing managed config and secrets are unchanged."
+		var eligible []string
+		for _, file := range walked {
+			if file.copied {
+				eligible = append(eligible, "`"+filepath.Base(file.path)+"`")
+			}
+		}
+		if len(eligible) > 0 {
+			consequence = "No part of this config unit was imported, including otherwise eligible settings in " +
+				strings.Join(eligible, ", ") + ". Existing managed config and secrets are unchanged."
+		}
+		unit.refusals[0] += " " + consequence + fmt.Sprintf(
+			" Configure the settings you want manually in the per-slug agent config at `%s`. "+
+				"If a config override replaces it, edit the config your agent actually uses.", run.targetDir)
 		return unit
 	}
 	for _, file := range walked {
@@ -485,6 +503,8 @@ type installOutcome struct {
 	migrated int
 	// leftoverCopies are managed copies the install wrote and could not remove.
 	leftoverCopies []string
+	// preservedCopies are copies that changed after the install wrote them.
+	preservedCopies []string
 	// unrestoredSecretFile is the secret file the rollback could not restore,
 	// empty when it was restored or never written.
 	unrestoredSecretFile string
@@ -547,13 +567,10 @@ func (run seedRun) installTransferred(admitted []admittedTransfer, unit *transfe
 		}
 		secrets = snapshot
 	}
-	var written []string
+	var written []managedCopy
 	rollBack := func(cause error) (installOutcome, error) {
-		leftoverCopies, unrestoredSecretFile := run.rollBack(written, secrets)
 		// A rolled-back write is no longer in place, so none is unconfirmed.
-		return installOutcome{
-			migrated: 0, leftoverCopies: leftoverCopies, unrestoredSecretFile: unrestoredSecretFile, unconfirmed: nil,
-		}, cause
+		return run.rollBack(written, secrets), cause
 	}
 	for _, file := range admitted {
 		for _, credential := range file.newBindings {
@@ -573,7 +590,7 @@ func (run seedRun) installTransferred(admitted []admittedTransfer, unit *transfe
 			// gomutants:disable-next-line ERRORF_WRAP reason="the caller reports a failed install by its files and never reads the cause"
 			return rollBack(fmt.Errorf("write managed config %s: %w", file.path, err))
 		}
-		written = append(written, target)
+		written = append(written, managedCopy{path: target, content: file.result.Content})
 	}
 	if !run.saveAcceptedPatterns(unit) {
 		return rollBack(errPatternsUnsaved)
@@ -581,21 +598,68 @@ func (run seedRun) installTransferred(admitted []admittedTransfer, unit *transfe
 	return outcome, nil
 }
 
+// managedCopy is a copy this install wrote.
+type managedCopy struct {
+	path    string
+	content []byte
+}
+
+// changed reports whether the path no longer holds the regular file the install
+// wrote. A path that is gone has not changed: there is nothing left to keep.
+func (c managedCopy) changed() bool {
+	info, err := os.Lstat(c.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	// Only a regular file is read: a FIFO would block, and a link is not the copy.
+	if err != nil || !info.Mode().IsRegular() {
+		return true
+	}
+	current, err := configread.ReadFile(c.path)
+	return err != nil || !bytes.Equal(current, c.content)
+}
+
 // rollBack removes the copies a failed install wrote and, when the install
-// writes secrets, restores the secret file from its snapshot. It returns the
-// copies it could not remove and the secret file it could not restore, which
-// may hold the user's own declarations and is never offered for removal.
-func (run seedRun) rollBack(written []string, secrets *fileSnapshot) ([]string, string) {
-	var leftoverCopies []string
-	for _, path := range written {
-		if ignoreError(removeManagedCopy(path), os.ErrNotExist) != nil {
-			leftoverCopies = append(leftoverCopies, path)
+// writes secrets, restores the secret file from its snapshot. A copy that
+// changed in between is kept. The outcome names what was kept, what could not
+// be removed, and the secret file it could not restore, which may hold the
+// user's own declarations and is never offered for removal.
+func (run seedRun) rollBack(written []managedCopy, secrets *fileSnapshot) installOutcome {
+	var outcome installOutcome
+	for _, managed := range written {
+		if managed.changed() {
+			outcome.preservedCopies = append(outcome.preservedCopies, managed.path)
+		} else if ignoreError(removeManagedCopy(managed.path), os.ErrNotExist) != nil {
+			outcome.leftoverCopies = append(outcome.leftoverCopies, managed.path)
 		}
 	}
 	if secrets != nil && secrets.restore() != nil {
-		return leftoverCopies, secrets.path
+		outcome.unrestoredSecretFile = secrets.path
 	}
-	return leftoverCopies, ""
+	return outcome
+}
+
+// removeDirectory is a seam so a test can fail a directory removal.
+var removeDirectory = syscall.Rmdir
+
+// removeEmptyDirectories removes root and the directories below it, deepest
+// first, keeping every one that holds something.
+func removeEmptyDirectories(root string) error {
+	var directories []string
+	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.IsDir() {
+			directories = append(directories, path)
+		}
+		return err
+	})
+	for _, directory := range slices.Backward(directories) {
+		err := removeDirectory(directory)
+		if err != nil && !errors.Is(err, syscall.ENOTEMPTY) && !errors.Is(err, os.ErrNotExist) {
+			// Rmdir reports a bare errno, which names no directory.
+			return fmt.Errorf("remove %s: %w", directory, err)
+		}
+	}
+	return ignoreError(walkErr, os.ErrNotExist)
 }
 
 // fileSnapshot is a file's content and mode before the seed wrote it, or its

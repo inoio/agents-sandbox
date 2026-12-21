@@ -53,10 +53,21 @@ as blocked rather than merging on a delegated review alone.
 ## Records
 
 - **CodeRabbit** - its review object is the record, with nothing to adopt, when it carries a body or is an
-  approval. CodeRabbit answers a resolved thread with an empty-bodied `COMMENTED` review, so that shape
-  classifies as no source and never stands in for the round covering the pushed content; an empty-bodied
-  `APPROVED` review does count, because auto-approvals submits the summary as an issue comment and the
-  approval with no body.
+  approval. Its generated summary issue comment is also a record when it carries a standalone, unquoted
+  summary marker line (`summarize by coderabbit.ai`) and, inside its
+  `<!-- final_review_risk_start -->` ... `<!-- final_review_risk_end -->` risk block, a standalone
+  `final_review_risk_coverage` marker line outside fenced code with `kind` `reviewed` and a `coveredCommitId`
+  naming the reviewed commit. A rate-limit notice (generated marker line or `Review limit reached` heading)
+  never counts even when it retains an older coverage marker. A skip notice (skip marker line,
+  `Review skipped` heading, or `Too many files!` heading) does not count while active; a reviewed summary
+  that retains an older closed skip section still counts through the reviewed coverage marker in its risk
+  block, whereas an active skip-only comment has no risk block, so an injected coverage marker outside one
+  does not count. Partial coverage does not count either, and a marker quoted in prose or a code block is not
+  a record. CodeRabbit
+  answers a resolved thread with an empty-bodied
+  `COMMENTED` review, so that shape classifies as no source and never stands in for the round covering the
+  pushed content; an empty-bodied `APPROVED` review does count, because auto-approvals submits the summary as
+  an issue comment and the approval with no body.
 - **Greptile** - adopt it with `scripts/pr-review-record.sh <n> greptile <sha> --body-file <file>`, which
   posts one `gh pr review <n> --comment` carrying
   `<!-- review-record source=greptile sha=<sha> -->` and the body quoting the confidence score, the reviewed
@@ -161,12 +172,14 @@ reachable only after a review of the content was found - and likewise when the P
 prints the gate's output, whose verdict says whether the PR may be enqueued and whose `next:` line, present
 only on a fail, names what remains; 3 when the head moved (the waiting review is void), 4 when CodeRabbit has
 posted a rate-limit notice for this round, 5 when waiting cannot fix the gate (it exited 2, or reported
-`review-read-failed` on three consecutive polls), 1 on timeout, 2 on usage. A notice counts from the later of
+`review-read-failed` on three consecutive polls), 6 when CodeRabbit skipped the round with a `Too many files!`
+notice, 1 on timeout, 2 on usage. A notice counts from the later of
 the head commit's time and the newest event that asked for a round - a comment (`@coderabbitai review` or
 `@coderabbitai full review`) or an addition of the `review-ready` label - compared against the comment's
 latest update (`updated_at`, which equals `created_at` before an edit) so a summary edited in place to carry
 the notice is seen while a notice from an earlier round on the same head is not; it must carry the notice's
-own marker or heading, so a summary that quotes the wording is not one. The head's commit time is retried
+own marker or heading, so a summary that quotes the wording is not one; the `Too many files!` skip is detected
+from its own heading and checked before the rate-limit notice. The head's commit time is retried
 when its read fails. The head is read before the gate and again, with retries, before a review is reported:
 a review whose head cannot be re-read is not reported, and a push during a wait ends the wait instead of
 returning a verdict for a head the caller did not ask about. The timeout is one deadline, set before the
@@ -195,10 +208,15 @@ driver, an unreadable permission) keeps its first verdict. The re-reads are boun
 printed head and verdict name one revision. A row whose metadata reports no head is not sent to the gate;
 its cell is `error`. The gate itself reads the snapshot for the unresolved-thread count: it
 therefore calls the state script with `--no-gate`, because without the flag the two scripts invoke each
-other without bound. The snapshot also carries `review_body`, the latest non-empty CodeRabbit review body
-(from `pullRequest.reviews`, where the summary lands while auto-approvals is disabled) with its parsed
-`findings` and `failed_pre_merge_checks`, and `at_head` telling whether that review's commit is the snapshot
-head; the table's `BODY` column summarizes the findings and checks. A push leaves the previous body in
+other without bound. The snapshot also carries `review_body`: the latest non-empty CodeRabbit review
+body or reviewed summary issue comment, preferring an at-head review object over an at-head summary comment
+(the review object carries the detailed body), then an older review object, then an older summary comment.
+Review objects parse their prompt block, falling back to rendered failed pre-merge check table rows when
+the prompt lists no failed check; a summary issue comment has none, so its `**Architecture findings**` and
+`**Retained concerns**` bullets and rendered failed pre-merge check table rows supply `findings` and
+`failed_pre_merge_checks`, and `at_head` tells whether that review's covered commit is the snapshot head;
+the table's `BODY` column
+summarizes the findings and checks. A push leaves the previous body in
 place until the next CodeRabbit review, so findings from an older head remain in `review_body` and flagged by
 `--attention` but are stale rather than current-head feedback. The
 state script's `--attention` filter treats `NONE` as no signal - it flags a decision that is neither

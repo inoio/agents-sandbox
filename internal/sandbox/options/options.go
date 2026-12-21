@@ -168,6 +168,8 @@ type RunOptions struct {
 	// derive what the session used and the after-run proposes it. It is a run
 	// flag only, never set from config (mirroring ServeOnly).
 	Learn bool
+	// Setup explicitly opens the setup menu on a run that attaches to the agent.
+	Setup bool
 	// SecretsLoaded receives the run's secrets as soon as they are loaded, before
 	// anything runs in the VM. Nil ignores them.
 	SecretsLoaded func([]msb.SecretEntry)

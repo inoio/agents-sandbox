@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
@@ -28,7 +30,7 @@ func recordOrphanedSession(t *testing.T, k state.Key, record state.LearnSession)
 
 // TestFindUnfinishedSessionReportsWhatIsLeft pins what is left of a recorded session: whether
 // its observation was lost and how many home files changed since its baseline,
-// or -1 when the home cannot be read; one whose home volume was recreated is
+// or -1 when the home cannot be read; one whose home volume is unresolved is
 // reported as such.
 func TestFindUnfinishedSessionReportsWhatIsLeft(t *testing.T) {
 	startedAt := time.Date(2026, 12, 11, 16, 30, 0, 0, time.UTC)
@@ -74,22 +76,27 @@ func TestFindUnfinishedSessionReportsWhatIsLeft(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("findUnfinishedSession = found %v, %v; want the orphaned session", found, err)
 		}
-		if !unfinished.Record.StartedAt.Equal(startedAt) || !unfinished.ObservationLost() || unfinished.HomeRecreated {
+		if !unfinished.Record.StartedAt.Equal(startedAt) || !unfinished.ObservationLost() || unfinished.HomeUnresolved {
 			t.Errorf("unfinished = %+v, want the record, a lost observation, and the same home", unfinished)
 		}
 		if unfinished.ChangedFiles != 1 {
 			t.Errorf("ChangedFiles = %d, want 1", unfinished.ChangedFiles)
 		}
 	})
-	t.Run("home volume recreated", func(t *testing.T) {
+	t.Run("home volume unresolved", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		seedHomeVolume(t, k, "vol-2")
 		recordOrphanedSession(t, k, state.LearnSession{StartedAt: startedAt, HomeVolume: "vol-1", Baseline: baseline})
 
 		unfinished, found, err := findUnfinishedSession(context.Background(), k)
 
-		if err != nil || !found || !unfinished.HomeRecreated || unfinished.ChangedFiles != -1 {
-			t.Errorf("findUnfinishedSession = %+v, found %v, %v; want it reported as recreated", unfinished, found, err)
+		if err != nil || !found || !unfinished.HomeUnresolved || unfinished.ChangedFiles != -1 {
+			t.Errorf(
+				"findUnfinishedSession = %+v, found %v, %v; want it reported as unresolved",
+				unfinished,
+				found,
+				err,
+			)
 		}
 	})
 	t.Run("home unreadable", func(t *testing.T) {
@@ -121,8 +128,8 @@ func TestDiscardSession(t *testing.T) {
 	record := state.LearnSession{ArtefactPath: capture}
 	recordOrphanedSession(t, k, record)
 
-	if err := DiscardSession(k, record); err != nil {
-		t.Fatalf("DiscardSession: %v", err)
+	if discarded, err := discardSession(k, record); !discarded || err != nil {
+		t.Fatalf("discardSession: discarded=%v, err=%v", discarded, err)
 	}
 
 	if _, found, _ := ReadSession(k); found {
@@ -296,18 +303,15 @@ func TestOfferUnfinishedWithoutAQuestion(t *testing.T) {
 			t.Errorf("a saved session drew output: info %v warn %v", ui.InfoCalls, ui.WarnCalls)
 		}
 	})
-	t.Run("recreated home", func(t *testing.T) {
+	t.Run("unresolved home", func(t *testing.T) {
 		offerFixture(t, k, false)
 		seedHomeVolume(t, k, "vol-2")
 		ui := termiotest.Mock{IsInteractiveResult: true}
 		if OfferUnfinished(context.Background(), &ui, k, false) {
-			t.Error("a session against a recreated home was continued")
+			t.Error("a session against an unresolved home was continued")
 		}
-		if _, found, _ := ReadSession(k); found {
-			t.Error("the session against a recreated home was kept")
-		}
-		if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "since recreated; discarding it") {
-			t.Errorf("InfoCalls = %v, want the recreated line", ui.InfoCalls)
+		if _, found, _ := ReadSession(k); !found {
+			t.Error("the session against an unresolved home was discarded")
 		}
 	})
 }
@@ -532,7 +536,7 @@ func TestDiscardSessionFailsOnAnUnwritableState(t *testing.T) {
 	corruptHomeState(t, k)
 
 	//exhaustruct:ignore // the record is not read when clearing fails
-	if err := DiscardSession(k, state.LearnSession{}); err == nil {
+	if _, err := discardSession(k, state.LearnSession{}); err == nil {
 		t.Error("DiscardSession succeeded on an unreadable state")
 	}
 }
@@ -580,4 +584,18 @@ func TestManifestFromStateOfNoBaseline(t *testing.T) {
 	if got := ManifestFromState(nil); len(got.Entries) != 0 {
 		t.Errorf("ManifestFromState(nil) = %+v, want empty", got)
 	}
+}
+
+func TestFindUnfinishedSessionCountsNoChangesForASavedCapture(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "claude-code"}
+	seedHomeVolume(t, key, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{Entries: []readback.ManifestEntry{{Key: "now", Hash: "n"}}})
+	recordOrphanedSession(t, key, state.LearnSession{HomeVolume: "vol-1", ArtefactPath: "capture.json"})
+
+	unfinished, found, err := findUnfinishedSession(t.Context(), key)
+
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, -1, unfinished.ChangedFiles)
 }
