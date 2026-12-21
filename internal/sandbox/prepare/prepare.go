@@ -204,7 +204,7 @@ func PrepareSandbox(
 	stages := []lifecycle.Stage{
 		{ID: lifecycle.ResolveIdentity, Run: func() error {
 			var err error
-			session, err = resolveIdentityStage(opts)
+			session, err = resolveIdentityStage(ctx, opts)
 			if err != nil {
 				return err
 			}
@@ -421,7 +421,7 @@ type sessionIdentity struct {
 // resolveIdentityStage is the resolve-identity stage: it resolves the physical
 // workspace directory, the agent and the workspace identity, and derives the
 // effective key and the guest start directory.
-func resolveIdentityStage(opts options.RunOptions) (sessionIdentity, error) {
+func resolveIdentityStage(ctx context.Context, opts options.RunOptions) (sessionIdentity, error) {
 	if opts.ResolvedAgent.Profile == nil {
 		return sessionIdentity{}, fmt.Errorf("unknown agent %q", opts.Agent)
 	}
@@ -433,12 +433,16 @@ func resolveIdentityStage(opts options.RunOptions) (sessionIdentity, error) {
 	if err != nil {
 		return sessionIdentity{}, err
 	}
+	key := state.Key{Slug: identity.CheckoutSlug, Agent: opts.ResolvedAgent.Profile.Name()}
+	if reservationErr := learn.VerifySetupReservation(ctx, key); reservationErr != nil {
+		return sessionIdentity{}, reservationErr
+	}
 	return sessionIdentity{
 		cwd:      cwd,
 		guestCWD: guestWorkspacePath(identity.BindRoot, cwd),
 		agent:    opts.ResolvedAgent,
 		identity: identity,
-		key:      state.Key{Slug: identity.CheckoutSlug, Agent: opts.ResolvedAgent.Profile.Name()},
+		key:      key,
 	}, nil
 }
 

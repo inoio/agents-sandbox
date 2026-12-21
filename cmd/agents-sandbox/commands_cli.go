@@ -39,7 +39,13 @@ import (
 	launcherconfig "github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
-const minUsagePadding = 25
+const (
+	minUsagePadding = 25
+	flagSetup       = runoptions.FlagSetup
+)
+
+// setupStateKey carries the review target from validation to reservation.
+type setupStateKey struct{}
 
 // autoPrune is the startup-prune seam: a variable so a test can assert the run
 // path invokes the prune without consuming the pruning package's process-wide
@@ -66,12 +72,19 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 	// The gate off means no menu and no first-run work at all: return before
 	// probing the host home or reading facts, so a disabled feature cannot
 	// surface a setup warning.
-	if !opts.LearnModeEnabled {
+	if !opts.LearnModeEnabled || opts.Learn {
 		return nil
 	}
-	if opts.Learn {
-		return nil
-	}
+	return runSetupMenu(ui, opts, slug, agentName, false, func() error { return nil })
+}
+
+func runSetupMenu(
+	ui termio.UI,
+	opts *options.RunOptions,
+	slug, agentName string,
+	rawProvisioning bool,
+	reserve func() error,
+) error {
 	paths := configpaths.Get()
 	hostHome, err := paths.UserHomeDir()
 	if err != nil {
@@ -82,23 +95,45 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 	if err != nil {
 		return err
 	}
+	if opts.Setup {
+		facts.ReopenSetup(paths, hostHome, rawProvisioning)
+	}
 	outcome, offered := firstrun.Prompt(ui, facts)
 	if !offered {
+		if opts.Setup {
+			return errors.New("setup ended without a choice")
+		}
 		return nil
 	}
+	if pending := reserve(); pending != nil {
+		return pending
+	}
 	if outcome.Choice == firstrun.ChoiceLearnFromHost {
-		seeded, err := firstrun.SeedFromHost(facts, paths, hostHome, seedOptions(ui, paths, slug, agentName))
-		if err != nil {
-			ui.Warnf("first-run setup: seeding from your host config was incomplete: %v", err)
-		} else if seeded.Secrets > 0 {
-			ui.Infof("first-run setup: seeded %d secret(s) from your host config", seeded.Secrets)
-		}
-		if seeded.InstructionFiles > 0 {
-			ui.Infof("first-run setup: copied %d instruction file(s) into %s",
-				seeded.InstructionFiles, seeded.InstructionDir)
-		}
+		seedSetupFromHost(ui, facts, paths, hostHome, opts.Setup)
 	}
 	return outcome.Apply(opts, slug, agentName)
+}
+
+func seedSetupFromHost(ui termio.UI, facts firstrun.Facts, paths configpaths.ConfigPaths, hostHome string, setup bool) {
+	seeded, err := firstrun.SeedFromHost(facts, paths, hostHome, seedOptions(ui, paths, facts.Slug, facts.Agent))
+	switch {
+	case err != nil:
+		ui.Warnf("first-run setup: seeding from your host config was incomplete: %v", err)
+		if setup {
+			ui.Warn("The learning session will start with the configuration in place after the import attempt.")
+		} else if facts.StrictTransfer {
+			ui.Warnf("To try the host import again, run: agents-sandbox run --agent %s --setup", facts.Agent)
+		}
+	case seeded.Secrets > 0:
+		ui.Infof("first-run setup: seeded %d secret(s) from your host config", seeded.Secrets)
+	}
+	if seeded.InstructionFiles != 0 {
+		ui.Infof(
+			"first-run setup: copied %d instruction file(s) into %s",
+			seeded.InstructionFiles,
+			seeded.InstructionDir,
+		)
+	}
 }
 
 // seedOptions loads the user path tier the first-run seed applies and, on an
@@ -290,8 +325,19 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 		if err != nil || exit {
 			return err
 		}
-		continueUnfinishedLearning(ctx, ui, &opts, mode)
-		offerFirstRunMenu(ui, &opts, mode)
+		if opts.Setup {
+			// Setup validation has stored the same key used for the pending-review check.
+			key, _ := ctx.Value(setupStateKey{}).(state.Key)
+			reservation, err := reserveRunSetup(ui, &opts, key, r.ProvisionHostConfig())
+			if err != nil {
+				return err
+			}
+			defer reservation.Release()
+			ctx = reservation.Context(ctx)
+		} else {
+			continueUnfinishedLearning(ctx, ui, &opts, mode)
+			offerFirstRunMenu(ui, &opts, mode)
+		}
 		group := maintenance.New(ui)
 		registerStartupMaintenance(group, cmd, mode, opts)
 		opts.StartMaintenance = group.Start
@@ -308,6 +354,63 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 		}
 		return runErr
 	}
+}
+
+func validateExplicitSetup(cmd *cobra.Command, ui termio.UI, checkoutSlug string) error {
+	setup, _ := cmd.Flags().GetBool(flagSetup)
+	if !setup {
+		return nil
+	}
+	learnRequested, _ := cmd.Flags().GetBool(flagLearn)
+	serveOnly, _ := cmd.Flags().GetBool(flagServeOnly)
+	switch {
+	case learnRequested:
+		return errors.New("--setup opens the setup menu and cannot be combined with --learn")
+	case runoptions.ResolveMode(cmd).SkipsVM() || serveOnly:
+		return errors.New("--setup requires a run that attaches to the agent")
+	case !resolverFromContext(cmd.Context()).Config().LearnModeEnabled():
+		return errors.New(runoptions.LearnGateMessage)
+	case !ui.IsInteractive():
+		return errors.New("--setup requires an interactive terminal")
+	}
+	profile, err := resolveAgentFlag(cmd)
+	if err != nil {
+		return err
+	}
+	key := state.Key{Slug: checkoutSlug, Agent: profile.Name()}
+	if err := learn.CheckSetupReview(key); err != nil {
+		return err
+	}
+	cmd.SetContext(context.WithValue(cmd.Context(), setupStateKey{}, key))
+	return nil
+}
+
+func reserveRunSetup(
+	ui termio.UI,
+	opts *options.RunOptions,
+	key state.Key,
+	rawProvisioning bool,
+) (*learn.SetupReservation, error) {
+	var reservation *learn.SetupReservation
+	reserve := func() error {
+		identity, err := resolveIdentity(".")
+		if err != nil {
+			return err
+		}
+		if identity.CheckoutSlug != key.Slug || effectiveConfigSlug(identity) != opts.ConfigSlug {
+			return errors.New("the project identity changed while setup was open; run setup again")
+		}
+		var claimErr error
+		reservation, claimErr = learn.ReserveSetup(key)
+		return claimErr
+	}
+	if setupErr := runSetupMenu(ui, opts, opts.ConfigSlug, opts.Agent, rawProvisioning, reserve); setupErr != nil {
+		if reservation != nil {
+			reservation.Release()
+		}
+		return nil, setupErr
+	}
+	return reservation, nil
 }
 
 // offerUnfinishedLearn is the unfinished-learning-session seam: a variable so
@@ -675,6 +778,7 @@ func registerRunFlags(cmd *cobra.Command) {
 		BoolP(flagServeOnly, "s", false, "(opencode2) Serve on a dynamically allocated host port (http://127.0.0.1:<port>) for clients like Opencode Desktop, without attaching the TUI")
 	cmd.Flags().
 		Bool(flagLearn, false, "let agents-sandbox learn your config from this session")
+	cmd.Flags().Bool(flagSetup, false, "Open the sandbox setup menu again")
 	cmd.Flags().
 		String(flagNotify, "", `Notify on session status: "on", "off", "desktop", or "audio" (--notify <mode> or --notify=<mode>; bare --notify = on)`)
 	if notifyFlag := cmd.Flags().Lookup(flagNotify); notifyFlag != nil {

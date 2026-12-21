@@ -424,26 +424,19 @@ func runSetupBetween(
 	learnRun *learnSession,
 	learnHome *string,
 	ui termio.UI,
-) func(*commandSetup) {
-	return func(s *commandSetup) {
-		if *learnRun != nil {
-			home, captureErr := (*learnRun).CaptureBaseline(ctx, s.Key, s.Key.Agent)
-			if captureErr != nil {
-				ui.Warnf("learn mode: capturing the session baseline failed: %v", captureErr)
-			} else {
-				*learnHome = home
-				reportTakenOverSession(*learnRun, s.Key.Agent, ui)
-				recordManagedBaseline(
-					*learnRun, s.Key, s.Options.ConfigSlug, s.Session,
-					s.Options.StrictConfigTransferEnabled, ui,
-				)
-			}
+) func(*commandSetup) error {
+	return func(s *commandSetup) error {
+		home, err := captureRunBaseline(ctx, *learnRun, s.Session, s.Options, ui)
+		if err != nil {
+			return err
 		}
+		*learnHome = home
 		a := s.Options.ResolvedAgent
 		stopNotify := startNotifyWatcher(
 			ctx, s.Sandbox, s.Options.Notify, ui, eventStreamSpec(a), s.Key.Slug,
 		)
 		s.deferCleanup(func() { logNotifyWatcherError(stopNotify, ui) })
+		return nil
 	}
 }
 
@@ -471,6 +464,28 @@ func printHostResumeCommand(a agent.Resolved, relaunchFlags []string, ui termio.
 	command = append(command, "--")
 	command = append(command, a.Resume.ResumeArgs()...)
 	ui.Infof("To continue the latest session in the sandbox, run: %s", strings.Join(command, " "))
+}
+
+// captureRunBaseline records the starting state before attach. Setup requires
+// a baseline; a regular learning run can attach after warning about a failure.
+func captureRunBaseline(
+	ctx context.Context, learning learnSession, ses *prepare.Session, opts options.RunOptions, ui termio.UI,
+) (string, error) {
+	if learning == nil {
+		return "", nil
+	}
+	key := ses.Key
+	home, err := learning.CaptureBaseline(ctx, key, key.Agent)
+	if err != nil {
+		if opts.Setup {
+			return "", err
+		}
+		ui.Warnf("learn mode: capturing the session baseline failed: %v", err)
+		return "", nil
+	}
+	reportTakenOverSession(learning, key.Agent, ui)
+	recordManagedBaseline(learning, key, opts.ConfigSlug, ses, opts.StrictConfigTransferEnabled, ui)
+	return home, nil
 }
 
 // beginLearn opens the observation channel, or a passive learn session when it

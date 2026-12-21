@@ -52,7 +52,7 @@ func setupCommand(
 	shell bool,
 	skipMessage string,
 	beforePrepare func(*options.RunOptions) func(),
-	between func(*commandSetup),
+	between func(*commandSetup) error,
 ) (*commandSetup, bool, error) {
 	if mode.Previews() {
 		return nil, true, previewAndRender(ctx, opts, ui, shell)
@@ -89,7 +89,10 @@ func setupCommand(
 	setup.Options = applyAppliedLimits(ses, setup.Options)
 	setup.Supervision = supervisionFor(ses)
 	if between != nil {
-		between(setup)
+		if err := between(setup); err != nil {
+			setup.Close()
+			return nil, false, err
+		}
 	}
 	setup.deferCleanup(startHostOpener(ctx, ses, setup.Options.OpenLinks, ui))
 	return setup, false, nil

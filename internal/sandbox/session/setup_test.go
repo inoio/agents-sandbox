@@ -67,8 +67,9 @@ func TestSetupCommandCloseRunsTeardownOrder(t *testing.T) {
 		func(*options.RunOptions) func() {
 			return func() { events = append(events, "learn-close") }
 		},
-		func(s *commandSetup) {
+		func(s *commandSetup) error {
 			s.deferCleanup(func() { events = append(events, "notify-stop") })
+			return nil
 		},
 	)
 	if err != nil {

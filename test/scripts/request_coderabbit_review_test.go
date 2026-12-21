@@ -96,6 +96,11 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		h.addPR(coderabbitSweepPR{number: 1, head: "head1", draft: true, headDate: old})
 		h.addPR(coderabbitSweepPR{number: 2, head: "head2", author: "dependabot[bot]", headDate: old})
 		h.addPR(coderabbitSweepPR{number: 3, head: "head3", author: "github-actions[bot]", headDate: old})
+		manyFiles := make([]string, 101)
+		for index := range manyFiles {
+			manyFiles[index] = fmt.Sprintf("internal/file%d.go", index)
+		}
+		h.addPR(coderabbitSweepPR{number: 10, head: "head10", changedFiles: manyFiles, headDate: old})
 		h.addPR(coderabbitSweepPR{number: 4, head: "head4", base: "feat/x", headDate: old})
 		h.addPR(coderabbitSweepPR{number: 5, head: "head5", labels: []string{"review-churn"}, headDate: old})
 		h.addPR(coderabbitSweepPR{
@@ -104,6 +109,10 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		h.addPR(coderabbitSweepPR{number: 7, head: "head7", headDate: time.Now().UTC().Add(-5 * time.Minute)})
 		h.addPR(coderabbitSweepPR{number: 8, head: "head8", author: "app/dependabot", headDate: old})
 		h.addPR(coderabbitSweepPR{number: 9, head: "head9", author: "app/github-actions", headDate: old})
+		h.addPR(coderabbitSweepPR{
+			number: 11, head: "head11", author: "another-maintainer",
+			labels: []string{"review-ready"}, headDate: old,
+		})
 
 		result := h.run()
 
@@ -131,6 +140,40 @@ func TestRequestCoderabbitReview(t *testing.T) {
 			assertContains(t, "stdout", result.Stdout,
 				"request-coderabbit-review: nothing - no pull request needs a CodeRabbit review")
 			assertNoWrites(t, h)
+		}
+	})
+
+	t.Run("a CodeRabbit summary covering the head suppresses the trigger", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name      string
+			covered   string
+			wantWrite bool
+		}{
+			{name: "matching head", covered: "head42"},
+			{name: "older head", covered: "older", wantWrite: true},
+		} {
+			h := newCoderabbitSweepHarness(t)
+			h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: time.Now().UTC().Add(-30 * time.Minute)})
+			h.setComments(42, map[string]any{
+				"user": map[string]any{"login": "coderabbitai[bot]"},
+				"body": fmt.Sprintf(`No actionable comments were generated in the recent review.
+<!-- final_review_risk_coverage:{"sourceCommitId":%q,"coveredCommitId":%q,"kind":"reviewed"} -->`, tc.covered, tc.covered),
+				"created_at": time.Now().UTC().Add(-20 * time.Minute).Format(time.RFC3339),
+			})
+
+			result := h.run()
+
+			assertStatus(t, result, 0)
+			if !tc.wantWrite {
+				assertContains(t, "tc "+tc.name+" stdout", result.Stdout,
+					"request-coderabbit-review: nothing - no pull request needs a CodeRabbit review")
+				assertNoWrites(t, h)
+				continue
+			}
+			assertContains(t, "tc "+tc.name+" stdout", result.Stdout,
+				"request-coderabbit-review: PR #42 - labelled review-ready")
+			assertWrites(t, h, "pr edit 42 --add-label review-ready")
 		}
 	})
 
@@ -180,6 +223,7 @@ func TestRequestCoderabbitReview(t *testing.T) {
 				headDate: now.Add(-30 * time.Minute),
 				events: []map[string]any{{
 					"event": "labeled", "label": map[string]any{"name": "review-ready"},
+					"actor":      map[string]any{"login": "me"},
 					"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
 				}},
 			},
@@ -187,6 +231,7 @@ func TestRequestCoderabbitReview(t *testing.T) {
 				name:     "review comment",
 				headDate: now.Add(-30 * time.Minute),
 				comments: []map[string]any{{
+					"user":       map[string]any{"login": "me"},
 					"body":       "@coderabbitai review",
 					"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
 				}},
@@ -196,6 +241,7 @@ func TestRequestCoderabbitReview(t *testing.T) {
 				headDate: now.Add(-3 * time.Hour),
 				events: []map[string]any{{
 					"event": "labeled", "label": map[string]any{"name": "review-ready"},
+					"actor":      map[string]any{"login": "me"},
 					"created_at": now.Add(-20 * time.Minute).Format(time.RFC3339),
 				}},
 			},
@@ -215,6 +261,36 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		}
 	})
 
+	t.Run("ignores triggers from other accounts and quoted triggers in code", func(t *testing.T) {
+		t.Parallel()
+		now := time.Now().UTC()
+		h := newCoderabbitSweepHarness(t)
+		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: now.Add(-3 * time.Hour)})
+		h.setComments(42,
+			map[string]any{
+				"user":       map[string]any{"login": "coderabbitai[bot]"},
+				"body":       "Already reviewed the last commit. Use `@coderabbitai full review` to rerun.",
+				"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
+			},
+			map[string]any{
+				"user":       map[string]any{"login": "someone-else"},
+				"body":       "@coderabbitai review",
+				"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
+			},
+			map[string]any{
+				"user":       map[string]any{"login": "me"},
+				"body":       "```\n@coderabbitai review\n```",
+				"created_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
+			},
+		)
+
+		result := h.run()
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "request-coderabbit-review: PR #42 - labelled review-ready")
+		assertWrites(t, h, "pr edit 42 --add-label review-ready")
+	})
+
 	t.Run("retries a request older than an hour", func(t *testing.T) {
 		t.Parallel()
 		now := time.Now().UTC()
@@ -222,6 +298,7 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		h.addPR(coderabbitSweepPR{number: 42, head: "head42", headDate: now.Add(-3 * time.Hour)})
 		h.setEvents(42, map[string]any{
 			"event": "labeled", "label": map[string]any{"name": "review-ready"},
+			"actor":      map[string]any{"login": "me"},
 			"created_at": now.Add(-90 * time.Minute).Format(time.RFC3339),
 		})
 
@@ -336,6 +413,30 @@ func TestRequestCoderabbitReview(t *testing.T) {
 			assertContains(t, "tc "+tc.name+" stdout", result.Stdout, tc.want)
 			assertNoWrites(t, h)
 		}
+	})
+
+	t.Run("list prints every eligible PR in selection order without waiting or writing", func(t *testing.T) {
+		t.Parallel()
+		now := time.Now().UTC()
+		h := newCoderabbitSweepHarness(t)
+		h.addPR(coderabbitSweepPR{number: 3, head: "head3", headDate: now.Add(-40 * time.Minute)})
+		h.addPR(coderabbitSweepPR{number: 2, head: "head2", headDate: now.Add(-40 * time.Minute)})
+		h.addPR(coderabbitSweepPR{
+			number: 5, head: "head5", labels: []string{"review-ready"},
+			headDate: now.Add(-20 * time.Minute),
+		})
+		h.setAllowance(1, "", "coderabbit-allowance: boom\n")
+
+		result := h.run("--list")
+
+		assertStatus(t, result, 0)
+		want := "request-coderabbit-review: PR #5 - would comment @coderabbitai review\n" +
+			"request-coderabbit-review: PR #2 - would label review-ready\n" +
+			"request-coderabbit-review: PR #3 - would label review-ready\n"
+		if result.Stdout != want {
+			t.Fatalf("stdout = %q, want %q", result.Stdout, want)
+		}
+		assertNoWrites(t, h)
 	})
 
 	t.Run("head moved before trigger writes nothing", func(t *testing.T) {
@@ -664,6 +765,9 @@ func requestCoderabbitReviewFakePR(dir string, args []string, joined string) (bo
 
 func requestCoderabbitReviewFakeAPI(dir string, args []string) (bool, string, string, int) {
 	joined := strings.Join(args, " ")
+	if args[1] == "user" {
+		return true, "me\n", "", 0
+	}
 	parts := strings.Split(strings.TrimSuffix(args[1], "/"), "/")
 	if len(parts) < 5 || parts[0] != "repos" {
 		return sweepFakeGhFailure(joined)

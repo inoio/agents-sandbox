@@ -363,7 +363,7 @@ func TestEnsureVMStageFailureSkipsFingerprints(t *testing.T) {
 // path: a cwd whose git dir cannot be resolved aborts before any VM work.
 func TestResolveIdentityStageErrorsWhenIdentityUnresolvable(t *testing.T) {
 	t.Chdir(unresolvableIdentityDir(t))
-	_, err := resolveIdentityStage(options.RunOptions{ResolvedAgent: opencodeResolved(t)})
+	_, err := resolveIdentityStage(context.Background(), options.RunOptions{ResolvedAgent: opencodeResolved(t)})
 	if err == nil {
 		t.Fatal("resolveIdentityStage succeeded with an unresolvable identity, want an error")
 	}

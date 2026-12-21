@@ -14,6 +14,13 @@ const firstRunConsent = "Let agents-sandbox learn from this session: set up your
 // firstRunQuestion heads the menu choices.
 const firstRunQuestion = "How would you like to set up this checkout?"
 
+const reopenSetupContext = "This run starts with your existing launcher configuration. Opening this menu does not reset it.\n" +
+	"Learn by using it offers changes for review after the session. Learn from my host setup tries to import host config " +
+	"before the session, without replacing managed files, secrets, or instructions.\n" +
+	"Imports are shared with other clones. Setup checks config conflicts in this checkout only; " +
+	"a new primary config directory can take precedence over a legacy directory in another clone.\n" +
+	"Configure it myself skips learning and asks whether to copy raw host config for this run."
+
 // manualProvisionWarning is the one confirmation the manual path asks before it
 // turns on host-config provisioning: that path copies host credentials into the
 // sandbox, so the unsafe opt-in is only set on an explicit yes.
@@ -47,7 +54,19 @@ func Prompt(ui termio.UI, f Facts) (Outcome, bool) {
 	}
 
 	ui.Info(firstRunConsent)
-	key, err := ui.Select(firstRunQuestion, firstRunChoices(f), firstRunDefault(f))
+	question := firstRunQuestion
+	if f.reopenSetup {
+		question = reopenSetupContext + "\n"
+		if f.rawProvisioning {
+			question += "Raw host provisioning is already enabled. The learning choices keep it on. " +
+				"To turn it off for this run, choose Configure it myself and answer no to copying host config.\n"
+		}
+		if f.seedConflict != nil {
+			question += "Host import is unavailable: " + f.seedConflict.Error() + ".\n"
+		}
+		question += "\n" + firstRunQuestion
+	}
+	key, err := ui.Select(question, firstRunChoices(f), firstRunDefault(f))
 	if err != nil {
 		ui.Warnf("first-run setup: %v", err)
 		return Outcome{}, false
@@ -94,7 +113,7 @@ func firstRunChoices(f Facts) []termio.Choice {
 		Label:       "Learn by using it",
 		Description: "sign in and use the agent; save what it needed when you exit",
 	})
-	if f.HasHostSetup() {
+	if f.canOfferHostSeed() {
 		choices = append(choices, termio.Choice{
 			Key:         string(ChoiceLearnFromHost),
 			Label:       "Learn from my host setup",
@@ -112,10 +131,17 @@ func firstRunChoices(f Facts) []termio.Choice {
 // firstRunDefault recommends the host seed when the host has a setup, else the
 // unseeded learning session (the hub's "recommended in that case").
 func firstRunDefault(f Facts) string {
-	if f.HasHostSetup() {
+	if f.canOfferHostSeed() {
 		return string(ChoiceLearnFromHost)
 	}
 	return string(ChoiceLearnByUsing)
+}
+
+func (f Facts) canOfferHostSeed() bool {
+	if f.reopenSetup {
+		return len(f.HostFiles) > 0 && f.seedConflict == nil
+	}
+	return f.HasHostSetup()
 }
 
 // outcomeFor maps a selected menu key to its outcome, carrying the source hash

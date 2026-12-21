@@ -13,6 +13,24 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
+func TestReopenSetupExplainsConfiguredRawProvisioning(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "Opening this menu does not reset it.") ||
+			!strings.Contains(prompt, "Raw host provisioning is already enabled. The learning choices keep it on.") ||
+			!strings.Contains(prompt, "answer no to copying host config") {
+			t.Errorf("setup does not explain the configured opt-in: %q", prompt)
+		}
+		return string(ChoiceManual), nil
+	}
+	facts := Facts{LearnEnabled: true, ManagedConfig: true}
+	facts.ReopenSetup(nil, "", true)
+	choice, offered := Prompt(ui, facts)
+	if !offered || choice.Learn || choice.ProvisionHostConfig || len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("manual choice should still confirm raw provisioning: %+v, offered=%v", choice, offered)
+	}
+}
+
 // TestPromptLearnByUsingSetsLearn pins the UC1 choice: "Learn by using it"
 // starts a learning session and records the choice without seeding anything.
 func TestPromptLearnByUsingSetsLearn(t *testing.T) {

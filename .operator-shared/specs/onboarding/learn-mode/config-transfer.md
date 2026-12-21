@@ -455,13 +455,10 @@ must not repeatedly nag or silently retry writes; keep retry explicit and preser
 Determine the minimal existing or additional retry surface before feature enablement rather than
 recommending `config learn` as a host-import command when it only replays sandbox analysis.
 
-**Not built: the full retry path.** A first-run choice records the decision even when the seed refuses a file,
-so an unchanged host config stays suppressed. The retry path **must land before or with the first change that adds
-support for another harness or widens a policy**: otherwise a refused user can never reach the import that a later
-release would accept. Until then the refusal message must not imply that a later update imports the file
-automatically. The user-authorized tier's interactive surface (see [User-authorized paths](#user-authorized-paths))
-offers the retry at the point of refusal, when the user authorizes the refused path and the file is re-walked;
-re-offering an already recorded refusal later is not built.
+`run --setup` opens the [setup menu explicitly](../onboarding.md#first-run-flow). Choosing **Learn from my host
+setup** checks the host files against the current policy even when a prior refusal recorded the same source hash.
+The seed does not overwrite existing config, and a launcher update does not trigger a retry. The user-authorized
+tier can also re-walk the same candidate at the point of refusal when the user authorizes the refused path.
 
 ## Parsers and policy maintenance
 

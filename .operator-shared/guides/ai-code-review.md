@@ -104,13 +104,17 @@ has none at its head. It asks `scripts/coderabbit-allowance.sh` first: when the 
 mode idles until the reported reset time, re-checks the allowance, and then runs one pass. `--once` returns
 a nothing line immediately instead of idling (use it from cron so ticks cannot pile up sleeping processes).
 It selects at most one open, non-draft PR with no CodeRabbit review at its exact head commit
-(`coderabbitai[bot]` with a non-empty body or `APPROVED`, matching `commit_id`). It mirrors
-`.coderabbit.yaml`'s filters: it skips bot authors, bases outside `main`/`release/*`, `review-churn` PRs,
-trivial changes, heads newer than the settle window (default 900s), pending CodeRabbit checks, and triggers
-newer than max(head, now-3600s); an older trigger stays retryable. Preference is labelled PRs, then oldest
+(`coderabbitai[bot]` with a non-empty body or `APPROVED`, matching `commit_id`, or its edited summary
+comment's `final_review_risk_coverage` marker naming that head as reviewed). It mirrors
+`.coderabbit.yaml`'s filters: it skips PRs not authored by the gh account, bot authors, bases outside
+`main`/`release/*`, `review-churn` PRs,
+PRs over 100 changed files, trivial changes, heads newer than the settle window (default 900s), pending
+CodeRabbit checks, and triggers from this account newer than max(head, now-3600s), ignoring code blocks;
+an older trigger stays retryable. Preference is labelled PRs, then oldest
 head, then lowest PR number. It labels an unlabelled PR `review-ready` (keeping the label path's filters),
 comments `@coderabbitai review` on an already-labelled PR, and re-reads the head before writing.
-`--dry-run` previews the action without writing and never waits out a spent allowance;
+`--dry-run` previews the action without writing and never waits out a spent allowance; `--list` prints
+every eligible PR in selection order without checking the allowance or writing.
 `REQUEST_CODERABBIT_REVIEW_SETTLE_SECONDS` and `REQUEST_CODERABBIT_REVIEW_ALLOWANCE` tune the settle window
 and allowance script.
 
