@@ -7,6 +7,23 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/inoio/agents-sandbox/internal/termio"
+)
+
+var (
+	// A minimal Logger+Prompter implementation satisfies the seam, so widening
+	// RuntimeHomeMigrationUI to require extra methods fails compilation.
+	_ RuntimeHomeMigrationUI = struct {
+		termio.Logger
+		termio.Prompter
+	}{}
+	// The seam provides at least Logger+Prompter, so narrowing it below those
+	// two roles fails compilation.
+	_ interface {
+		termio.Logger
+		termio.Prompter
+	} = RuntimeHomeMigrationUI(nil)
 )
 
 const (

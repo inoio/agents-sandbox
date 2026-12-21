@@ -24,6 +24,10 @@ var (
 		termio.Logger
 		termio.SpinnerFactory
 	}{}
+	_ CacheRefreshUI = struct {
+		termio.Logger
+		termio.SpinnerFactory
+	}{}
 )
 
 // TestNarrowRoleSurfaces pins the image package's narrowed roles: widening any

@@ -53,7 +53,8 @@ for declarations, and fail naming the offending package, import, or identifier.
 - Contract tests live in `<topic>_contract_test.go` in the owning package, following the existing
   `internal/cliout` pattern; behavior assertions for row text and JSON values live in the unit
   tests of `internal/view` and `cmd`.
-- Run the contract packages with `go test -tags microsandbox_ffi_path ./internal/view ./internal/termio ./internal/cliout ./cmd/agents-sandbox`
+- Run the contract packages with
+  `go test -tags microsandbox_ffi_path ./internal/view ./internal/termio ./internal/cliout ./internal/firstrun ./internal/projecttrust ./internal/upgrade ./internal/sandbox/image ./internal/sandbox/learn ./internal/sandbox/learnapply ./internal/sandbox/options ./internal/sandbox/prepare ./internal/sandbox/pruning ./internal/sandbox/reconfig ./internal/sandbox/resourceproposal ./internal/sandbox/runtimemigration ./internal/sandbox/session ./internal/sandbox/vm ./internal/sandbox/volume ./cmd/agents-sandbox`
   and the full gate with `make check`.
 
 ## Out of scope
