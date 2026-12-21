@@ -281,7 +281,9 @@ with hooks disabled), and pass that ref as `<base>` to `scripts/check-base-merge
 coverage-patch BASE=<base>`. The scripts normalize an unprefixed `<base>` to `origin/<base>` and fetch `origin`, but
 use an explicit non-origin ref as given without fetching it, so fetch the base remote first. `check-base-merge.sh`
 catches conflicts and runs `make compile-all` on the merged tree; when HEAD already contains the base it exits
-without compiling, so run `make compile-all` separately when you need a fresh-base compile check. Every uncovered
+without compiling, so run `make compile-all` separately when you need a fresh-base compile check. Only pass a base
+ref you trust: that default command executes the merged tree's Makefile and build scripts with your host account's
+authority. Every uncovered
 added line is a finding under `specs/testing/test-coverage.md`; `coverage-patch` evaluates `BASE...HEAD` against the
 working-tree profile and config, so commit Go, `.codecov.yml`, and `go.mod` changes first; it rejects uncommitted
 changes to them.

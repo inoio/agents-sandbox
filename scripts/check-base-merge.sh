@@ -6,8 +6,9 @@
 # without compiling. Otherwise it merges the base into a temporary detached
 # worktree at HEAD: a textual conflict exits 1 before compiling, and a clean
 # merge runs `make compile-all` on the merged tree so a break that merges
-# cleanly but fails to compile is caught before pushing. The temporary
-# worktree is always removed.
+# cleanly but fails to compile is caught before pushing. The compile command
+# runs on the merged tree with the invoking account's authority, so only pass a
+# base revision you trust. The temporary worktree is always removed.
 #
 # An unprefixed BASE branch name is resolved as origin/<BASE> when an origin
 # remote exists. Any BASE under origin/ (normalized or explicit) is fetched
