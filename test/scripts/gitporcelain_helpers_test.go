@@ -4,7 +4,7 @@ package scripts
 // does not implement — an in-progress rebase, `worktree add`, `clone --bare`,
 // `cherry-pick`/`merge`, `push --force-with-lease` refs — so the fixtures drive
 // the real git binary. Users: rebase-status, cleanup-merged-branches, ci-guards,
-// check-base-merge, check-shell-portability, and with-run-lock. Every command runs through porcelainGit, which applies
+// check-base-merge, fetch-base, check-shell-portability, and with-run-lock. Every command runs through porcelainGit, which applies
 // GitIsolationEnvironment: the same chokepoint the go-git harnesses get from
 // RunScript, so the developer's git and ssh configuration can never reach a
 // fixture. This file holds the only sanctioned ambient-git exec in test/scripts.

@@ -276,8 +276,8 @@ content it reviewed, so it cannot certify the pushed head. Nothing is posted for
 Before that push, resolve the PR's base repository and branch once from `gh pr view <n> --json url,baseRefName` (the
 PR URL names the base repository, and for a stacked or release PR the branch is not `main`), match the
 `<owner>/<repo>` from the PR URL against a `git remote -v` URL, fetch the branch into that remote's tracking ref with
-`git fetch <remote> "+refs/heads/<base-branch>:refs/remotes/<remote>/<base-branch>"`, and pass the explicit
-`refs/remotes/<remote>/<base-branch>` as `<base>` to `scripts/check-base-merge.sh <base>` and `make
+`scripts/fetch-base.sh <remote> <base-branch>` (it prints `refs/remotes/<remote>/<base-branch>` and runs the fetch
+with hooks disabled), and pass that ref as `<base>` to `scripts/check-base-merge.sh <base>` and `make
 coverage-patch BASE=<base>`. The scripts normalize an unprefixed `<base>` to `origin/<base>` and fetch `origin`, but
 use an explicit non-origin ref as given without fetching it, so fetch the base remote first. `check-base-merge.sh`
 catches conflicts and runs `make compile-all` on the merged tree; when HEAD already contains the base it exits

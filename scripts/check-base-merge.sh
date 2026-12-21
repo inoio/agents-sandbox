@@ -95,8 +95,8 @@ fi
 
 if [[ "${CHECK_BASE_MERGE_SKIP_FETCH:-0}" != 1 && "$base" == origin/* ]]; then
   remote_branch="${base#origin/}"
-  if ! git -C "$repo" -c "core.hooksPath=$hooks_dir" \
-    fetch --quiet origin "+${remote_branch}:refs/remotes/origin/${remote_branch}"; then
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  if ! "$script_dir/fetch-base.sh" --repo "$repo" origin "$remote_branch" >/dev/null; then
     printf 'check-base-merge: git fetch origin %s failed (set CHECK_BASE_MERGE_SKIP_FETCH=1 to use local refs)\n' "$remote_branch" >&2
     exit 1
   fi

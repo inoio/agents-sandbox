@@ -115,10 +115,9 @@ if [[ ! -r "$profile" ]]; then
   exit 2
 fi
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/coverage-patch.XXXXXX")"
 trap 'rm -rf "$work_dir"' EXIT
-hooks_dir="$work_dir/hooks"
-mkdir -p "$hooks_dir"
 diff_file="$work_dir/diff"
 
 normalize_origin=false
@@ -136,8 +135,7 @@ fi
 
 if [[ "${COVERAGE_PATCH_SKIP_FETCH:-0}" != 1 && "$base" == origin/* ]]; then
   remote_branch="${base#origin/}"
-  if ! git -C "$repo" -c "core.hooksPath=$hooks_dir" \
-    fetch --quiet origin "+${remote_branch}:refs/remotes/origin/${remote_branch}"; then
+  if ! "$script_dir/fetch-base.sh" --repo "$repo" origin "$remote_branch" >/dev/null; then
     printf 'coverage-patch: git fetch origin %s failed (set COVERAGE_PATCH_SKIP_FETCH=1 to use local refs)\n' "$remote_branch" >&2
     exit 2
   fi
@@ -152,7 +150,7 @@ if ! git -C "$repo" diff-tree -r -p --no-commit-id --unified=0 --text "$merge_ba
   exit 2
 fi
 
-script_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+script_root="$(cd "$script_dir/.." && pwd)"
 binary="$work_dir/coverage-patch"
 if ! (cd "$script_root" && go build -o "$binary" ./internal/coveragepatch/cmd/coveragepatch); then
   printf 'coverage-patch: could not build the coveragepatch helper\n' >&2

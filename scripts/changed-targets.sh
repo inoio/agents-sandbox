@@ -153,6 +153,7 @@ if [[ -z "$selected" ]]; then
       scripts/wait-for-checks.sh|test/scripts/wait_for_checks_test.go) add_targets wait-for-checks-test; known=1 ;;
       scripts/coverage-patch.sh|test/scripts/coverage_patch_test.go|internal/coveragepatch/*|.codecov.yml) add_targets coverage-patch-test; known=1 ;;
       scripts/check-base-merge.sh|test/scripts/check_base_merge_test.go) add_targets check-base-merge-test; known=1 ;;
+      scripts/fetch-base.sh|test/scripts/fetch_base_test.go) add_targets fetch-base-test; known=1 ;;
       scripts/brain-check.sh|test/scripts/brain_check_test.go) add_targets brain-check brain-check-test; known=1 ;;
       scripts/backport-audit.sh|test/scripts/backport_audit_test.go) add_targets backport-audit-test; known=1 ;;
       scripts/open-backport-pr.sh|test/scripts/open_backport_pr_test.go) add_targets open-backport-pr-test; known=1 ;;

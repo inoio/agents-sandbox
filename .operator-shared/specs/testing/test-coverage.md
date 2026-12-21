@@ -93,8 +93,9 @@ tests never execute is the failure mode this catches.
 Use `make coverage-patch BASE=<base>` (default `origin/main`; pass the PR's base branch for a stacked or release PR)
 to turn the local profile into a deterministic pre-push patch-coverage check. An unprefixed `<base>` branch name is
 resolved as `origin/<base>` when an origin remote exists and fetched first (explicit `origin/...` refs are fetched
-too; another remote's ref or a `refs/...` ref is used as given without fetching it, so fetch that remote first, and
-`COVERAGE_PATCH_SKIP_FETCH=1` uses local refs): it runs the default `make coverage`
+too; another remote's ref or a `refs/...` ref is used as given without fetching it, so fetch that remote first with
+`scripts/fetch-base.sh <remote> <branch>` (hooks disabled), and `COVERAGE_PATCH_SKIP_FETCH=1` uses local refs): it runs
+the default `make coverage`
 profile (per-package, never `-coverpkg`), then `scripts/coverage-patch.sh --profile coverage.out --base <BASE>`
 computes the coverage of the production Go lines the branch diff `BASE...HEAD` adds. The script also runs directly
 against an existing `coverage.out`, for example `scripts/coverage-patch.sh --profile coverage.out --base

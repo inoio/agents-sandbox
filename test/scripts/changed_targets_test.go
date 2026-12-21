@@ -296,6 +296,18 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"compile-all", "coverage-patch-test", "lint-changed", "test", "validate-fmt"},
 		},
 		{
+			"modified fetch-base script",
+			"scripts/fetch-base.sh",
+			"# x",
+			[]string{"fetch-base-test", "shell-portability", "shellcheck"},
+		},
+		{
+			"modified fetch-base Go harness",
+			"test/scripts/fetch_base_test.go",
+			"# x",
+			[]string{"compile-all", "fetch-base-test", "lint-changed", "test", "validate-fmt"},
+		},
+		{
 			"modified coveragepatch package",
 			"internal/coveragepatch/coveragepatch.go",
 			"# x",
