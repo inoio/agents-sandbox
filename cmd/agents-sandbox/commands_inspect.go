@@ -68,7 +68,7 @@ func buildVolumeInspectCmd(ui termio.UI) *cobra.Command {
 	return buildInspectCmd(ui, "name", "Show detailed information about a home volume",
 		volume.InspectVolume,
 		func(detail volume.VolumeDetail) string { return detail.Name },
-		func(ui termio.Output, detail volume.VolumeDetail) { view.RenderVolumeInspect(ui, detail) },
+		view.RenderVolumeInspect,
 		func(detail volume.VolumeDetail) any { return view.NewVolumeInspectJSON(detail) })
 }
 
@@ -78,7 +78,7 @@ func buildImageInspectCmd(ui termio.UI) *cobra.Command {
 	return buildInspectCmd(ui, "ref", "Show detailed information about a cached runner image",
 		image.InspectImage,
 		func(detail image.ImageDetail) string { return detail.Reference },
-		func(ui termio.Output, detail image.ImageDetail) { view.RenderImageInspect(ui, detail) },
+		view.RenderImageInspect,
 		func(detail image.ImageDetail) any { return view.NewImageInspectJSON(detail) })
 }
 
@@ -88,6 +88,6 @@ func buildSandboxInspectCmd(ui termio.UI) *cobra.Command {
 	return buildInspectCmd(ui, "name", "Show detailed information about a sandbox VM",
 		sandbox.InspectSandbox,
 		func(detail sandbox.SandboxDetail) string { return detail.Name },
-		func(ui termio.Output, detail sandbox.SandboxDetail) { view.RenderSandboxInspect(ui, detail) },
+		view.RenderSandboxInspect,
 		func(detail sandbox.SandboxDetail) any { return view.NewSandboxInspectJSON(detail) })
 }

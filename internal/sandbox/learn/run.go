@@ -228,9 +228,20 @@ func (r *Run) Close() {
 // against the same home volume, is continued with its start and baseline, so
 // this after-run covers the home changes of both; any other is replaced, its
 // saved capture deleted.
-// A run that fails to record its session gives the session up at once, so it
-// does not hold off a review or another learning run for the whole attach.
+// A regular run that fails to record its session releases its lock at once.
+// A setup run uses the caller's reservation, which remains held until the
+// caller releases it.
 func (r *Run) CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error) {
+	if _, ok := ctx.Value(setupOwnerKey{}).(*SetupReservation); ok {
+		if err := VerifySetupReservation(ctx, k); err != nil {
+			return "", err
+		}
+		// Preparing the VM may have changed which home volume is current.
+		if err := CheckSetupReview(k); err != nil {
+			return "", err
+		}
+		return r.captureOwnedBaseline(ctx, k, agentName)
+	}
 	release, err := claimSessionPatiently(k)
 	if err != nil {
 		r.ownedElsewhere = errors.Is(err, ErrSessionOwned)

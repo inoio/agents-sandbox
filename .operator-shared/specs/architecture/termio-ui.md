@@ -114,7 +114,8 @@ The role split is a single contract change; each consumer's narrowing is mechani
 **Narrowing rule:** a domain parameter exposes only the methods the function invokes directly or transitively through
 its helpers. One role uses that role directly; several roles compose only those roles in the narrowest interface that
 names them. Full `termio.UI` is reserved for CLI wiring roots and genuinely multi-role aggregates that forward the full
-union, never for a domain function that uses a subset.
+union, never for a domain function that uses a subset. As an explicit exception, `vm.SetUpSandbox` and its
+`prepare.setupSandboxStage` caller keep `termio.UI` even though they use only `Logger` and `Streams`.
 
 | Surface | Role |
 |---------|------|
@@ -128,8 +129,8 @@ union, never for a domain function that uses a subset.
 | `applyCLISettings`, `resolvePruneOutputMode` | `termio.TerminalState` |
 
 `upgrade.Upgrade` takes `termio.Logger`; only `upgrade.Check`'s `Options` still holds a `termio.UI`. No `Streams`-only
-consumer exists (`buildRootCmd` spans roles and keeps `UI`); `vm.SetUpSandbox` is a `Logger`+`Streams` consumer, so it
-keeps `UI`. `image.LoadUI` is the `Logger`+`SpinnerFactory` composition for image loading.
+consumer exists (`buildRootCmd` spans roles and keeps `UI`); `vm.SetUpSandbox` is the documented `Logger`+`Streams`
+exception that keeps `UI`. `image.LoadUI` is the `Logger`+`SpinnerFactory` composition for image loading.
 
 ## Non-goals
 

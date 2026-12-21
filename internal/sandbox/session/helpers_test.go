@@ -115,9 +115,10 @@ type fakePrepared struct {
 	launcherFiles           map[string][]byte
 	homeProvisioned         bool
 	releaseStartupKeepAlive func() error
+	cleanedUp               bool
 }
 
-func (f *fakePrepared) Cleanup() {}
+func (f *fakePrepared) Cleanup() { f.cleanedUp = true }
 
 func (f *fakePrepared) ReleaseStartupKeepAlive() error {
 	if f.releaseStartupKeepAlive != nil {

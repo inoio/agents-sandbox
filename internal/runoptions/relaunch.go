@@ -11,12 +11,12 @@ import (
 // relaunchFlags spells the flags set on cmd's command line so that a later run
 // started with them gets the same VM and image: without them, a value applied
 // at VM creation would read as a change. --agent is left out because the
-// caller names the agent itself, and --rebuild and --learn because each is a
+// caller names the agent itself, and --rebuild, --learn and --setup because each is a
 // one-time action for the run that set it.
 func relaunchFlags(cmd *cobra.Command) []string {
 	var flags []string
 	cmd.Flags().Visit(func(flag *pflag.Flag) {
-		if flag.Name == FlagAgent || flag.Name == FlagRebuild || flag.Name == FlagLearn {
+		if flag.Name == FlagAgent || flag.Name == FlagRebuild || flag.Name == FlagLearn || flag.Name == FlagSetup {
 			return
 		}
 		flags = append(flags, spellFlag(flag)...)

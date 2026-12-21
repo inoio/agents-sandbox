@@ -284,3 +284,227 @@ func TestInspectJSONDTOs(t *testing.T) {
 		t.Errorf("empty sandbox mounts JSON = %s, want []", got)
 	}
 }
+
+func TestRenderVolumeInspectRowsAndAlignment(t *testing.T) {
+	quota := uint32(10240)
+	capacity := uint64(20 * 1024 * 1024 * 1024)
+	diskFormat := "raw"
+	diskFstype := "ext4"
+	ui := &termiotest.Mock{}
+	RenderVolumeInspect(ui, volume.VolumeDetail{
+		Name:          "vol",
+		Kind:          "disk",
+		Path:          "/vol/path",
+		QuotaMiB:      &quota,
+		UsedBytes:     1024 * 1024 * 1024,
+		CapacityBytes: &capacity,
+		DiskFormat:    &diskFormat,
+		DiskFstype:    &diskFstype,
+		Labels:        map[string]string{"b": "2", "a": "1"},
+		CreatedAt:     time.Date(2026, 8, 17, 10, 42, 36, 0, time.UTC),
+	})
+	want := []string{
+		"name:        vol",
+		"kind:        disk",
+		"path:        /vol/path",
+		"quota:       10 GiB",
+		"used:        1 GiB",
+		"capacity:    20 GiB",
+		"disk format:  raw",
+		"disk fstype:  ext4",
+		"labels:      a=1, b=2",
+		"created:     2026-08-17 10:42:36",
+	}
+	if strings.Join(ui.OutCalls, "\n") != strings.Join(want, "\n") {
+		t.Errorf("OutCalls = %#v, want %#v", ui.OutCalls, want)
+	}
+}
+
+func TestRenderImageInspectRows(t *testing.T) {
+	ui := &termiotest.Mock{}
+	size := int64(2 * 1024 * 1024 * 1024)
+	RenderImageInspect(ui, image.ImageDetail{
+		Reference:    "ref",
+		Digest:       "sha256:abc",
+		Architecture: "arm64",
+		OS:           "linux",
+		SizeBytes:    &size,
+		CreatedAt:    time.Date(2026, 8, 17, 10, 42, 36, 0, time.UTC),
+		WorkingDir:   "/workspace",
+		User:         "dev",
+		StopSignal:   "SIGTERM",
+		Env:          []string{"A=1", "B=2"},
+		Cmd:          []string{"run"},
+		Labels:       map[string]string{"k": "v"},
+	})
+	want := []string{
+		"reference:    ref",
+		"digest:       sha256:abc",
+		"architecture:  arm64",
+		"os:           linux",
+		"size:         2 GiB",
+		"created:      2026-08-17 10:42:36",
+		"working dir:  /workspace",
+		"user:         dev",
+		"stop signal:  SIGTERM",
+		"env:          A=1, B=2",
+		"cmd:          run",
+		"entrypoint:   -",
+		"labels:       k=v",
+	}
+	if strings.Join(ui.OutCalls, "\n") != strings.Join(want, "\n") {
+		t.Errorf("OutCalls = %#v, want %#v", ui.OutCalls, want)
+	}
+}
+
+func TestRenderSandboxInspectRows(t *testing.T) {
+	ui := &termiotest.Mock{}
+	RenderSandboxInspect(ui, sandbox.SandboxDetail{
+		Name:         "sb",
+		ID:           "sbx-1",
+		Status:       msb.SandboxStatusRunning,
+		Image:        "img",
+		Backend:      "local",
+		CreatedAt:    time.Date(2026, 8, 17, 10, 30, 0, 0, time.UTC),
+		UpdatedAt:    time.Date(2026, 8, 17, 11, 0, 0, 0, time.UTC),
+		MemoryMiB:    4096,
+		CPUs:         4,
+		MaxMemoryMiB: 8192,
+		MaxCPUs:      8,
+		Labels:       map[string]string{"project": "proj"},
+	})
+	want := []string{
+		"name:       sb",
+		"id:         sbx-1",
+		"status:     running",
+		"image:      img",
+		"backend:    local",
+		"created:    2026-08-17 10:30:00",
+		"updated:    2026-08-17 11:00:00",
+		"memory:     4 GiB",
+		"cpus:       4",
+		"max memory:  8 GiB",
+		"max cpus:   8",
+		"labels:     project=proj",
+	}
+	if strings.Join(ui.OutCalls, "\n") != strings.Join(want, "\n") {
+		t.Errorf("OutCalls = %#v, want %#v", ui.OutCalls, want)
+	}
+}
+
+func TestNewVolumeInspectJSON(t *testing.T) {
+	quota := uint32(10240)
+	capacity := uint64(20 * 1024 * 1024 * 1024)
+	diskFormat := "raw"
+	diskFstype := "ext4"
+	got := NewVolumeInspectJSON(volume.VolumeDetail{
+		Name:          "vol",
+		Kind:          "disk",
+		Path:          "/p",
+		QuotaMiB:      &quota,
+		UsedBytes:     1024,
+		CapacityBytes: &capacity,
+		DiskFormat:    &diskFormat,
+		DiskFstype:    &diskFstype,
+		Labels:        map[string]string{"k": "v"},
+		CreatedAt:     time.Date(2026, 8, 17, 10, 42, 36, 0, time.UTC),
+	})
+	want := `{"name":"vol","kind":"disk","path":"/p","quota":"10 GiB","used":"1 KiB",` +
+		`"capacity":"20 GiB","disk_format":"raw","disk_fstype":"ext4","labels":{"k":"v"},` +
+		`"created":"2026-08-17 10:42:36"}`
+	if got := marshal(t, got); got != want {
+		t.Errorf("JSON = %s, want %s", got, want)
+	}
+
+	empty := marshal(t, NewVolumeInspectJSON(volume.VolumeDetail{Name: "vol"}))
+	for _, want := range []string{
+		`"quota":"-"`, `"used":"0 B"`, `"capacity":"-"`, `"disk_format":"-"`,
+		`"disk_fstype":"-"`, `"labels":null`, `"created":"-"`,
+	} {
+		if !strings.Contains(empty, want) {
+			t.Errorf("empty JSON missing %s: %s", want, empty)
+		}
+	}
+}
+
+func TestNewImageInspectJSON(t *testing.T) {
+	size := int64(2 * 1024 * 1024 * 1024)
+	compressed := int64(2 * 1024 * 1024)
+	erofs := int64(1024 * 1024)
+	got := marshal(t, NewImageInspectJSON(image.ImageDetail{
+		Reference:    "ref",
+		Digest:       "sha256:abc",
+		Architecture: "arm64",
+		OS:           "linux",
+		SizeBytes:    &size,
+		CreatedAt:    time.Date(2026, 8, 17, 10, 42, 36, 0, time.UTC),
+		Env:          []string{"A=1"},
+		Cmd:          []string{"run"},
+		Entrypoint:   []string{"/entry"},
+		WorkingDir:   "/workspace",
+		User:         "dev",
+		Labels:       map[string]string{"k": "v"},
+		StopSignal:   "SIGTERM",
+		Layers: []image.LayerInfo{{
+			Position:            2,
+			DiffID:              "sha256:diff",
+			BlobDigest:          "sha256:blob",
+			MediaType:           "application/vnd.oci.image.layer.v1.tar",
+			CompressedSizeBytes: &compressed,
+			ErofsSizeBytes:      &erofs,
+		}},
+	}))
+	want := `{"reference":"ref","digest":"sha256:abc","architecture":"arm64","os":"linux",` +
+		`"size":"2 GiB","created":"2026-08-17 10:42:36","env":["A=1"],"cmd":["run"],` +
+		`"entrypoint":["/entry"],"working_dir":"/workspace","user":"dev","labels":{"k":"v"},` +
+		`"stop_signal":"SIGTERM","layers":[{"position":2,"diff_id":"sha256:diff",` +
+		`"blob_digest":"sha256:blob","media_type":"application/vnd.oci.image.layer.v1.tar",` +
+		`"compressed_size":"2 MiB","erofs_size":"1 MiB"}]}`
+	if got != want {
+		t.Errorf("JSON = %s, want %s", got, want)
+	}
+
+	empty := marshal(t, NewImageInspectJSON(image.ImageDetail{Reference: "img"}))
+	for _, want := range []string{
+		`"env":[]`, `"cmd":[]`, `"entrypoint":[]`, `"labels":null`, `"layers":[]`,
+	} {
+		if !strings.Contains(empty, want) {
+			t.Errorf("empty JSON missing %s: %s", want, empty)
+		}
+	}
+}
+
+func TestNewSandboxInspectJSON(t *testing.T) {
+	got := marshal(t, NewSandboxInspectJSON(sandbox.SandboxDetail{
+		Name:         "sb",
+		ID:           "sbx-1",
+		Status:       msb.SandboxStatusRunning,
+		Image:        "img",
+		Backend:      "local",
+		CreatedAt:    time.Date(2026, 8, 17, 10, 30, 0, 0, time.UTC),
+		UpdatedAt:    time.Date(2026, 8, 17, 11, 0, 0, 0, time.UTC),
+		Labels:       map[string]string{"project": "proj"},
+		Mounts:       []sandbox.MountDetail{{GuestPath: "/workspace", Kind: "bind", Source: "/host", Readonly: true}},
+		MemoryMiB:    4096,
+		CPUs:         4,
+		MaxMemoryMiB: 8192,
+		MaxCPUs:      8,
+	}))
+	want := `{"name":"sb","id":"sbx-1","status":"running","image":"img","backend":"local",` +
+		`"created":"2026-08-17 10:30:00","updated":"2026-08-17 11:00:00",` +
+		`"labels":{"project":"proj"},"mounts":[{"guest_path":"/workspace","kind":"bind",` +
+		`"source":"/host","readonly":true}],"memory":"4 GiB","cpus":4,` +
+		`"max_memory":"8 GiB","max_cpus":8}`
+	if got != want {
+		t.Errorf("JSON = %s, want %s", got, want)
+	}
+
+	empty := marshal(t, NewSandboxInspectJSON(sandbox.SandboxDetail{Name: "sb"}))
+	for _, want := range []string{
+		`"labels":null`, `"mounts":[]`, `"memory":"0 B"`, `"cpus":0`, `"max_memory":"0 B"`, `"max_cpus":0`,
+	} {
+		if !strings.Contains(empty, want) {
+			t.Errorf("empty JSON missing %s: %s", want, empty)
+		}
+	}
+}

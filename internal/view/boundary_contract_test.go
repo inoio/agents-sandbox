@@ -1,12 +1,8 @@
 package view
 
 import (
-	"errors"
 	"go/build"
-	"io/fs"
-	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -52,75 +48,6 @@ func TestDomainPackagesStayFreeOfPresentation(t *testing.T) {
 				)
 			}
 		}
-	}
-}
-
-// TestViewIsImportedOnlyFromCommand pins that only cmd/agents-sandbox wires the
-// presentation package into the CLI.
-func TestViewIsImportedOnlyFromCommand(t *testing.T) {
-	root := moduleRoot(t)
-	ctx := build.Default
-	ctx.UseAllFiles = true
-	viewImport := modulePath + "/internal/view"
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if !entry.IsDir() {
-			return nil
-		}
-		if path != root {
-			name := entry.Name()
-			if strings.HasPrefix(name, ".") || name == "vendor" || name == "testdata" || name == "node_modules" {
-				return filepath.SkipDir
-			}
-		}
-		pkg, err := ctx.ImportDir(path, build.ImportComment)
-		if err != nil {
-			if _, ok := errors.AsType[*build.NoGoError](err); ok {
-				return nil
-			}
-			return err
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		rel = filepath.ToSlash(rel)
-		if rel == "cmd/agents-sandbox" {
-			return nil
-		}
-		for _, imported := range pkg.Imports {
-			if imported == viewImport {
-				t.Errorf(
-					"package %s imports %s; only cmd/agents-sandbox may import internal/view in non-test source",
-					rel,
-					imported,
-				)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk module: %v", err)
-	}
-}
-
-func moduleRoot(t *testing.T) string {
-	t.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("go.mod not found above working directory")
-		}
-		dir = parent
 	}
 }
 

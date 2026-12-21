@@ -58,6 +58,21 @@ dir holding only the agent's top-level instruction files (and instruction trees,
 managed config layer: a seeded `CLAUDE.md` configures nothing, so the recorded decision, not those files, keeps later runs
 quiet.
 
+**Explicit setup.** `run --setup` opens the same menu on an interactive attach with the learn gate enabled,
+regardless of the prior decision or the presence of managed config. It cannot be combined with `--learn` and
+does not replace or clear a decision until the user chooses an outcome. Its prompt explains how the existing
+configuration is used and omits the host-import choice if the seed would overlap an existing agent config, including
+one provisioned by `home:`, or displace the active legacy config directory. In the strict seed, independent top-level
+groups from other snippets may coexist; a shared group, including alternative spellings, requires a manual merge.
+The seed rechecks its actual output against the snippets under the per-slug lock. A retry does not seed instruction files, which could replace
+instructions created in the sandbox. Other launcher settings, and a previously refused import of unchanged source
+files, do not disable the explicit menu. A pending session against the current home is reviewed before reopening setup.
+After the user chooses, setup claims the session owner lock and checks again before importing or provisioning. The run
+reuses that reservation through the after-run so it cannot invalidate a review that appeared while the menu was open.
+Import checks the active scopes of the invoking checkout. Its destination is shared by repo slug: a new primary
+directory can displace a project-local legacy directory in another clone, without changing its files. The menu
+discloses that scope and effect before the choice.
+
 **The menu (`Prompt`, on `termio.Prompter.Select`).** One consent sentence, then the choices:
 
 - **Learn by using it** — the recommended choice when the host has no agent config; starts a learning session with no

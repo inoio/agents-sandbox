@@ -809,6 +809,77 @@ func TestRunLearnBaselineFailureWarns(t *testing.T) {
 	}
 }
 
+func TestRunSetupRequiresABaselineBeforeAttach(t *testing.T) {
+	baselineErr := errors.New("baseline unavailable")
+	for _, test := range []struct {
+		name string
+		err  error
+	}{
+		{name: "captured"},
+		{name: "failed", err: baselineErr},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "setup", Agent: "opencode2"}
+			seedSessionHomeState(t, key)
+			reservation, err := learn.ReserveSetup(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(reservation.Release)
+
+			assertOwnership := func(phase string) {
+				t.Helper()
+				release, err := learn.ClaimSession(key)
+				if release != nil {
+					release()
+				}
+				if !errors.Is(err, learn.ErrSessionOwned) {
+					t.Errorf("setup should own the session during %s, got %v", phase, err)
+				}
+			}
+			fake := &fakeLearnRun{baselineErr: test.err, onFinish: func(learn.FinishInput) {
+				assertOwnership("the after-run")
+			}}
+			originalBegin, originalPrepare := learnBegin, prepareSandbox
+			t.Cleanup(func() { learnBegin, prepareSandbox = originalBegin, originalPrepare })
+			learnBegin = func(network.Policy) (learnSession, error) { return fake, nil }
+			sandbox := learnRunSandbox()
+			prepared := &fakePrepared{sb: sandbox, target: "/workspace", key: key}
+			prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
+				assertOwnership("VM preparation")
+				return prepared, nil
+			}
+
+			ui := &termiotest.Mock{}
+			opts := resolvedRunOptions(t, options.RunOptions{Setup: true, Learn: true, Agent: key.Agent})
+			if err := Run(reservation.Context(t.Context()), opts, options.ModeRun, ui); !errors.Is(err, test.err) {
+				t.Fatalf("setup run error = %v, want %v", err, test.err)
+			}
+			if !fake.closed {
+				t.Error("setup run did not close the learning session")
+			}
+			if !prepared.cleanedUp {
+				t.Error("setup run did not clean up preparation")
+			}
+			if warnContains(ui, "capturing the session baseline failed") {
+				t.Error("setup must return a baseline failure as an error")
+			}
+			if wantAttach := test.err == nil; (sandbox.AttachCmd != "") != wantAttach || fake.finished != wantAttach {
+				t.Errorf(
+					"attached = %v, after-run finished = %v; want both %v",
+					sandbox.AttachCmd != "",
+					fake.finished,
+					wantAttach,
+				)
+			}
+			if test.err == nil && fake.finishInput.Home != "/home/vol" {
+				t.Errorf("the after-run received home %q, want /home/vol", fake.finishInput.Home)
+			}
+		})
+	}
+}
+
 // TestRunLearnFinishFailureWarns pins that a failed after-run is a warning; the
 // attach's result is still returned.
 func TestRunLearnFinishFailureWarns(t *testing.T) {

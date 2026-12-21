@@ -146,6 +146,7 @@ if [[ -z "$selected" ]]; then
       scripts/pr-review-gate.sh|test/scripts/pr_review_gate_test.go) add_targets pr-review-gate-test; known=1 ;;
       scripts/pr-review-state.sh|scripts/pr-review-state.jq|scripts/pr-review-resolve.sh|scripts/pr-review-record.sh|scripts/coderabbit-allowance.sh|test/scripts/pr_review_state_test.go|test/scripts/pr_review_resolve_test.go|test/scripts/pr_review_record_test.go|test/scripts/coderabbit_allowance_test.go) add_targets pr-review-state-test; known=1 ;;
       scripts/request-coderabbit.sh|test/scripts/request_coderabbit_test.go) add_targets request-coderabbit-test; known=1 ;;
+      scripts/request-coderabbit-review.sh|test/scripts/request_coderabbit_review_test.go) add_targets request-coderabbit-review-test; known=1 ;;
       scripts/wait-for-review.sh|test/scripts/wait_for_review_test.go) add_targets wait-for-review-test; known=1 ;;
       scripts/wait-for-greptile.sh|test/scripts/wait_for_greptile_test.go) add_targets wait-for-greptile-test; known=1 ;;
       scripts/wait-for-checks.sh|test/scripts/wait_for_checks_test.go) add_targets wait-for-checks-test; known=1 ;;

@@ -94,6 +94,14 @@ func storageCategoryTitle(category storage.Category) string {
 	return title + " (" + formatOptionalUint(category.Totals.Count) + ")"
 }
 
+// derefOr formats a pointed-to value, or renders "-" when the pointer is nil.
+func derefOr[T any](value *T, format func(T) string) string {
+	if value == nil {
+		return "-"
+	}
+	return format(*value)
+}
+
 // nonNilStrings returns the slice unchanged, or an empty slice when nil, so a
 // JSON DTO emits [] instead of null.
 func nonNilStrings(values []string) []string {
@@ -101,14 +109,6 @@ func nonNilStrings(values []string) []string {
 		return []string{}
 	}
 	return values
-}
-
-// derefOr formats a pointed-to value, or renders "-" when the pointer is nil.
-func derefOr[T any](value *T, format func(T) string) string {
-	if value == nil {
-		return "-"
-	}
-	return format(*value)
 }
 
 // formatOptionalUint renders an optional count as a decimal, or "-" when unknown.
