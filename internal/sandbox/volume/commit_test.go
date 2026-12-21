@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 )
@@ -68,4 +70,20 @@ func readHomeStateForTest(t *testing.T, k state.Key) state.HomeState {
 		t.Fatalf("ReadState: %v", err)
 	}
 	return *st
+}
+
+func TestCommitNewHomeVolumeKeepsOnlyAReviewOfTheNewVolume(t *testing.T) {
+	for _, reviewHome := range []string{"new", "old"} {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "proj", Agent: "opencode"}
+		require.NoError(t, seedHomeState(key, state.HomeState{
+			HomeVolume: "old", Learn: &state.LearnSession{HomeVolume: reviewHome},
+		}))
+
+		require.NoError(t, commitNewHomeVolume(key, "old", "new", "sha256:new", false))
+
+		persisted, err := state.ReadState(key)
+		require.NoError(t, err)
+		require.Equal(t, reviewHome == "new", persisted.Learn != nil, "review of %q", reviewHome)
+	}
 }

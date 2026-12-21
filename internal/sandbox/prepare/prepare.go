@@ -344,6 +344,7 @@ func PrepareSandbox(
 	if err := lifecycle.Run(opts.Trace, stages); err != nil {
 		return nil, err
 	}
+	retireSupersededReview(session.key, home.homeState.Learn, plan, boot, skipVM, ui)
 
 	imageDigest := connectedImageDigest(imageInfo.Digest, home.homeState.ImageDigest, plan.connectedImageRef, boot)
 	prepared := newSession(sb, session, sandboxTarget, imageDigest, opts, plan, boot)
@@ -351,6 +352,31 @@ func PrepareSandbox(
 	prepared.startupKeepAlive = startupKeepAlive
 	startupKeepAlive = nil
 	return prepared, nil
+}
+
+func retireSupersededReview(
+	key state.Key, review *state.LearnSession, plan reconfigPlan, boot vm.VMBoot, skipVM bool, ui termio.Logger,
+) {
+	if skipVM || review == nil || review.HomeVolume == plan.homeVolume {
+		return
+	}
+	if boot != vm.VMBootCreated {
+		// A kept VM may still mount the review's home. Use the mount from the
+		// same handle the run connected to, or defer when that is unknown.
+		if plan.decision.Recreate || plan.existingVM == nil {
+			return
+		}
+		liveMounts, err := plan.existingVM.ConfigMounts()
+		if err != nil || liveMounts[mounts.VMHomeDir].Named != plan.homeVolume {
+			return
+		}
+	}
+	retired, err := learn.RetireSupersededSession(key, plan.homeVolume, *review)
+	if err != nil {
+		ui.Warnf("retiring the learning session for the previous home failed: %v", err)
+	} else if retired {
+		ui.Infof("The pending learning session belongs to a different home volume; discarded its record.")
+	}
 }
 
 // ensureVMStageWithKeepAlive runs ensure-vm and, when it yields a VM, starts
@@ -1044,9 +1070,10 @@ func prepareHomeVolume(
 	}
 
 	volumes := volume.NewManager(dclient)
-	recovered := liveHomeVolume(ctx, client, k, ui)
 	homeVol, vs, err := volumes.ResolveHomeVolume(
-		ctx, client, k, imageInfo, skipVM, fingerprints, recovered, ui,
+		ctx, client, k, imageInfo, skipVM, fingerprints, func() (string, error) {
+			return liveHomeVolume(ctx, client, k, ui)
+		}, ui,
 	)
 	if err != nil {
 		return nil, "", state.HomeState{}, fmt.Errorf("volume setup failed: %w", err)
@@ -1087,19 +1114,17 @@ func persistOfferedVersion(k state.Key, version string, ui termio.Logger) {
 }
 
 // liveHomeVolume returns the home volume currently mounted by the project VM,
-// or "" when the project has no VM or its mounts cannot be read. It lets home
-// resolution recover the volume when the state file was lost. The
-// mount is read from the VM's persisted config, because the SDK's Config()
-// leaves cfg.Volumes empty on a read-back (specs/vm/live-mount-readback.md). A
-// not-found VM is expected (first run); any other lookup error is logged so a
-// transient failure is visible rather than silently orphaning the volume.
-func liveHomeVolume(ctx context.Context, client msb.Client, k state.Key, ui termio.Logger) string {
-	volume, _, err := vm.ProjectVMHomeVolume(ctx, client, k)
-	if err != nil {
-		ui.Verbosef("project VM lookup for home-volume recovery failed: %v (continuing)", err)
-		return ""
+// or "" when the project has no VM. It reports uncertainty separately so the
+// resolver can protect a pending learning review before replacing its home.
+func liveHomeVolume(ctx context.Context, client msb.Client, k state.Key, ui termio.Logger) (string, error) {
+	volume, found, err := vm.ProjectVMHomeVolume(ctx, client, k)
+	if err == nil && found && volume == "" {
+		err = errors.New("the project VM has no readable named home mount")
 	}
-	return volume
+	if err != nil {
+		ui.Verbosef("project VM lookup for home-volume recovery failed: %v", err)
+	}
+	return volume, err
 }
 
 // hostEnvDefaults is the production host-env resolver and the fallback when

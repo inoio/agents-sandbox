@@ -386,6 +386,12 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	opts = applyAppliedLimits(ses, opts)
 
 	learnHome, err := captureRunBaseline(ctx, learnRun, ses, opts, ui)
+	if errors.Is(err, learn.ErrPendingReview) {
+		ui.Warnf("learn mode: %v", err)
+		// Keep the observation transport up through attach; the prepared VM
+		// already uses it. There is no baseline or after-run for this session.
+		learnRun, err = nil, nil
+	}
 	if err != nil {
 		return err
 	}
@@ -488,7 +494,7 @@ func captureRunBaseline(
 	key := ses.Key()
 	home, err := learning.CaptureBaseline(ctx, key, key.Agent)
 	if err != nil {
-		if opts.Setup {
+		if opts.Setup || errors.Is(err, learn.ErrPendingReview) {
 			return "", err
 		}
 		ui.Warnf("learn mode: capturing the session baseline failed: %v", err)

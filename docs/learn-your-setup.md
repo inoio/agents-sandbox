@@ -30,6 +30,10 @@ session needed.
 | Review a session whose process is gone | `agents-sandbox config learn` |
 | Audit your configuration without a session | `agents-sandbox config harden` |
 
+A saved review remains available if agents-sandbox recovers the same sandbox home volume. If `config learn` reports
+that the home is unresolved or missing, start a normal run for that agent to resolve it, then retry the review. The
+pending session keeps the first-run setup menu from opening during recovery.
+
 ## Your first run
 
 On a first run in a checkout with no managed config — with the experimental learn gate on — agents-sandbox asks how to
@@ -116,8 +120,8 @@ visible from the checkout where you run it. If the import creates the primary `o
 that still uses a project-local `opencode/` directory stops using that legacy directory. Its files remain in place.
 
 Use `--setup` on a run that attaches to the agent. `--learn` starts a learning session directly and cannot be combined
-with `--setup`. If a learning session is still pending, review it with `agents-sandbox config learn` before reopening
-setup.
+with `--setup`. If the pending session's home is unresolved, start a normal run for that agent first. Review any session
+that run preserves with `agents-sandbox config learn`, then reopen setup.
 
 ## Learn from a session
 
@@ -324,8 +328,9 @@ example whether to raise the memory limit, the first `Ctrl-C` quits.
 If the run context is cancelled after the session baseline is captured, the observation is saved for `config learn`
 without opening the interactive after-run prompt.
 
-If the sandbox home has been recreated since, agents-sandbox reports that and discards the record rather than analysing
-the new home against stale facts.
+Home replacement retires records for superseded volumes. If you keep a running VM that still mounts the review's home,
+the record stays pending. If recovery is still pending when you exit, agents-sandbox skips the review prompt. Once a
+normal run restores the session's home, you can open any saved review with `config learn`.
 
 ## Audit your configuration without a session
 

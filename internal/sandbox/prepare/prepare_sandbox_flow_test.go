@@ -1341,6 +1341,9 @@ func TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate(t *testing.T
 	shellOut := map[string]msb.ShellResult{dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil)}
 	existing := existingProjectVMHandle(k)
 	existing.Cfg = &msb.SandboxConfig{Image: "proj:opencode2.old"}
+	existing.Mounts = map[string]msb.MountConfig{
+		mounts.VMHomeDir: msb.Mount.Named("old-live-home", msb.MountOptions{}),
+	}
 	existing.ConnectSb = &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut}
 	createdSb := &msbtest.MockSandbox{Name_: vm.ProjectVMName(k), FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut}
 	mock := &msbtest.MockMsbClient{
@@ -1356,11 +1359,13 @@ func TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate(t *testing.T
 	}
 	msbtest.WithMsbMock(t, mock)
 
+	review := &state.LearnSession{HomeVolume: "old-live-home", ArtefactPath: "capture.json"}
 	if err := seedHomeState(k, state.HomeState{
 		HomeVolume:   "home-vol",
 		ImageDigest:  "sha256:old",
 		AgentVersion: "1.5.0",
 		AgentSource:  state.AgentSourceTool,
+		Learn:        review,
 	}); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
 	}
@@ -1385,6 +1390,9 @@ func TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate(t *testing.T
 	if existing.DidDestroy() {
 		t.Fatal("the existing VM was destroyed despite the deferred image change")
 	}
+	persisted, err := state.ReadState(k)
+	require.NoError(t, err)
+	require.Equal(t, review, persisted.Learn)
 
 	release()
 	recreateUI := termiotest.NewTestMock(t)
@@ -1399,6 +1407,9 @@ func TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate(t *testing.T
 	if !existing.DidDestroy() {
 		t.Error("the existing VM was not destroyed for the confirmed image change")
 	}
+	persisted, err = state.ReadState(k)
+	require.NoError(t, err)
+	require.Nil(t, persisted.Learn)
 }
 
 // TestPrepareSandboxRunsDefaultAgentDaemon pins that a run with the default

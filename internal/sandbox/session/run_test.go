@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -3782,4 +3784,20 @@ func TestShellLogsStartupKeepAliveReleaseError(t *testing.T) {
 	if !found {
 		t.Errorf("verbose calls = %v, want the keepalive release failure", ui.VerboseCalls)
 	}
+}
+
+// TestRunLearnWithAPendingReviewAttachesWithoutLearning pins that a run which
+// would replace a saved review attaches without a baseline or an after-run.
+func TestRunLearnWithAPendingReviewAttachesWithoutLearning(t *testing.T) {
+	ui := &termiotest.Mock{}
+	fake := &fakeLearnRun{
+		baselineErr: fmt.Errorf("%w; review it", learn.ErrPendingReview),
+		finishErr:   errors.New("the after-run must not run"),
+	}
+
+	require.NoError(t, runLearnWith(t, learnRunSandbox(), fake, ui))
+
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], learn.ErrPendingReview.Error())
+	require.NotContains(t, ui.WarnCalls[0], "capturing the session baseline failed")
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,11 +13,24 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretbinding"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
+
+func chooseFirstRunMenu(t *testing.T, ui termio.UI, opts *options.RunOptions, agentName string) error {
+	t.Helper()
+	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+	reservation, err := firstRunMenu(ui, opts, slug, agentName)
+	reservation.Release()
+	return err
+}
 
 // TestFirstRunMenuNoopWhenLearnAlreadySet pins that an explicit --learn is left
 // alone: the menu must not override the user's flag, so it returns before any
@@ -28,7 +42,7 @@ func TestFirstRunMenuNoopWhenLearnAlreadySet(t *testing.T) {
 		return "", nil
 	}
 
-	err := firstRunMenu(ui, &options.RunOptions{Learn: true}, "widget-abc", "pi")
+	_, err := firstRunMenu(ui, &options.RunOptions{Learn: true}, "widget-abc", "pi")
 
 	require.NoError(t, err)
 }
@@ -40,7 +54,7 @@ func TestFirstRunMenuReportsHostHomeResolutionFailure(t *testing.T) {
 	homeErr := errors.New("no home")
 	configpathstest.WithMockConfigPathsHomeError(t, homeErr)
 
-	err := firstRunMenu(&termiotest.Mock{}, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "pi")
+	_, err := firstRunMenu(&termiotest.Mock{}, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "pi")
 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "resolve the host home")
@@ -54,7 +68,7 @@ func TestFirstRunMenuReportsHostHomeResolutionFailure(t *testing.T) {
 func TestFirstRunMenuSkipsAllWorkWhenGateOff(t *testing.T) {
 	configpathstest.WithMockConfigPathsHomeError(t, errors.New("no home"))
 
-	err := firstRunMenu(&termiotest.Mock{}, &options.RunOptions{}, "widget-abc", "pi")
+	_, err := firstRunMenu(&termiotest.Mock{}, &options.RunOptions{}, "widget-abc", "pi")
 
 	require.NoError(t, err, "the gate off must skip the host-home and build-facts work")
 }
@@ -64,7 +78,7 @@ func TestFirstRunMenuSkipsAllWorkWhenGateOff(t *testing.T) {
 func TestFirstRunMenuReportsBuildFactsError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	err := firstRunMenu(
+	_, err := firstRunMenu(
 		&termiotest.Mock{},
 		&options.RunOptions{LearnModeEnabled: true},
 		"widget-abc",
@@ -86,7 +100,7 @@ func TestFirstRunMenuWarnsWhenSeedingIsIncomplete(t *testing.T) {
 		return "learn-from-host", nil
 	}
 
-	err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "hermes")
+	err := chooseFirstRunMenu(t, ui, &options.RunOptions{LearnModeEnabled: true}, "hermes")
 
 	require.NoError(t, err)
 	require.True(
@@ -113,7 +127,7 @@ func TestFirstRunMenuLogsSeededSecrets(t *testing.T) {
 		return "learn-from-host", nil
 	}
 
-	err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "hermes")
+	err := chooseFirstRunMenu(t, ui, &options.RunOptions{LearnModeEnabled: true}, "hermes")
 
 	require.NoError(t, err)
 	require.True(
@@ -137,10 +151,11 @@ func TestFirstRunMenuLogsCopiedInstructionFiles(t *testing.T) {
 		return "learn-from-host", nil
 	}
 
-	err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "claude-code")
+	err := chooseFirstRunMenu(t, ui, &options.RunOptions{LearnModeEnabled: true}, "claude-code")
 
 	require.NoError(t, err)
-	managedDir := filepath.Join(configpaths.Get().UserSlugConfigDir("widget-abc"), "claude")
+	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+	managedDir := filepath.Join(configpaths.Get().UserSlugConfigDir(slug), "claude")
 	require.Contains(t, ui.InfoCalls, "first-run setup: copied 2 instruction file(s) into "+managedDir)
 	require.False(t, containsSubstring(ui.InfoCalls, "secret"), "info messages = %v, want no secret note", ui.InfoCalls)
 }
@@ -151,7 +166,7 @@ func TestFirstRunMenuLogsCopiedInstructionFiles(t *testing.T) {
 func TestFirstRunMenuDoesNotRecordWhenNotOffered(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	err := firstRunMenu(&termiotest.Mock{}, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "pi")
+	_, err := firstRunMenu(&termiotest.Mock{}, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "pi")
 
 	require.NoError(t, err)
 	_, ok, readErr := firstrun.ReadFirstRun("widget-abc", "pi")
@@ -171,7 +186,7 @@ func TestFirstRunMenuDoesNotLogAZeroSeed(t *testing.T) {
 		return "learn-from-host", nil
 	}
 
-	err := firstRunMenu(ui, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "hermes")
+	err := chooseFirstRunMenu(t, ui, &options.RunOptions{LearnModeEnabled: true}, "hermes")
 
 	require.NoError(t, err)
 	require.False(
@@ -186,8 +201,8 @@ func TestFirstRunMenuDoesNotLogAZeroSeed(t *testing.T) {
 // the run without blocking it: offerFirstRunMenu surfaces it as a warning.
 func TestOfferFirstRunMenuWarnsOnMenuError(t *testing.T) {
 	original := firstRunMenu
-	firstRunMenu = func(termio.UI, *options.RunOptions, string, string) error {
-		return errors.New("boom")
+	firstRunMenu = func(termio.UI, *options.RunOptions, string, string) (learn.SetupReservation, error) {
+		return learn.SetupReservation{}, errors.New("boom")
 	}
 	t.Cleanup(func() { firstRunMenu = original })
 
@@ -247,4 +262,135 @@ func TestSeedOptionsSaysWhyTheSeedWaits(t *testing.T) {
 	seedOptions(ui, configpaths.Get(), "widget-abc", "opencode2").OnLockWait()
 
 	require.Equal(t, []string{secretbinding.LockWaitNotice("widget-abc")}, ui.InfoCalls)
+}
+
+// TestOfferRunLearningMarksOnlyChosenLearningAsImplicit pins which learning
+// runs may not replace a saved review: one a first-run choice started, but not
+// an explicit --learn, and a continued session only if its capture is lost.
+func TestOfferRunLearningMarksOnlyChosenLearningAsImplicit(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		explicit, continues, menuChooses bool
+		refused                          bool
+	}{
+		"first-run choice":  {menuChooses: true, refused: true},
+		"continued session": {continues: true},
+		"explicit learning": {explicit: true, menuChooses: true},
+		"no learning":       {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			initTestProjectDir(t)
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: mustIdentity(t, ".").CheckoutSlug, Agent: "opencode2"}
+			seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1"})
+			home := t.TempDir()
+			msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+				GetVolumeFn: func(context.Context, string) (msb.VolumeHandle, error) {
+					return msbtest.MockVolumeHandle{Name_: "vol-1", Path_: home}, nil
+				},
+			})
+			stubOfferUnfinishedLearn(t, testCase.continues)
+			original := firstRunMenu
+			t.Cleanup(func() { firstRunMenu = original })
+			firstRunMenu = func(_ termio.UI, opts *options.RunOptions, _, _ string) (learn.SetupReservation, error) {
+				opts.Learn = opts.Learn || testCase.menuChooses
+				return learn.SetupReservation{}, nil
+			}
+			//exhaustruct:ignore // only the gate, the flag, and the agent matter here
+			opts := options.RunOptions{LearnModeEnabled: true, Learn: testCase.explicit, Agent: key.Agent}
+
+			ctx, _ := offerRunLearning(t.Context(), &termiotest.Mock{}, &opts, options.ModeRun)
+			run := learn.Passive(network.Policy{})
+			t.Cleanup(run.Close)
+			_, err := run.CaptureBaseline(ctx, key, key.Agent)
+
+			if testCase.refused {
+				require.ErrorIs(t, err, learn.ErrPendingReview)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestFirstRunMenuReportsWhatKeepsItFromCheckingForAReview(t *testing.T) {
+	t.Run("no identity", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		dir := t.TempDir()
+		t.Chdir(dir)
+		require.NoError(t, os.RemoveAll(dir))
+
+		_, err := firstRunMenu(&termiotest.Mock{}, &options.RunOptions{LearnModeEnabled: true}, "widget-abc", "pi")
+
+		require.Error(t, err)
+	})
+	t.Run("unreadable state", func(t *testing.T) {
+		initTestProjectDir(t)
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: mustIdentity(t, ".").CheckoutSlug, Agent: "pi"}
+		require.NoError(t, os.MkdirAll(filepath.Join(state.KeyDir(key), "state.yaml"), 0o700))
+		ui := &termiotest.Mock{IsInteractiveResult: true}
+		ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+			t.Error("setup must not be offered while the pending review is unknown")
+			return "", nil
+		}
+
+		err := chooseFirstRunMenu(t, ui, &options.RunOptions{LearnModeEnabled: true}, "pi")
+
+		require.Error(t, err)
+	})
+}
+
+// A "no" to provisioning the host config holds even when the menu cannot finish.
+func TestSetupMenuAppliesTheProvisioningAnswerWhenOwnershipIsRefused(t *testing.T) {
+	initTestProjectDir(t)
+	configpathstest.WithMockConfigPaths(t)
+	identity := mustIdentity(t, ".")
+	key := state.Key{Slug: identity.CheckoutSlug, Agent: "pi"}
+	release, err := learn.ClaimSession(key)
+	require.NoError(t, err)
+	t.Cleanup(release)
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return string(firstrun.ChoiceManual), nil
+	}
+	opts := &options.RunOptions{LearnModeEnabled: true}
+
+	_, err = runSetupMenu(ui, opts, key, effectiveConfigSlugForTest(t, identity), false)
+
+	require.ErrorIs(t, err, learn.ErrSessionOwned)
+	require.NotNil(t, opts.ProvisionHostConfig)
+	require.False(t, *opts.ProvisionHostConfig)
+}
+
+// Once the VM is prepared, only a run that learns or reopened setup still has a
+// session to protect with learn ownership.
+func TestMaintenanceAfterPrepareReleasesOwnershipOnlyWhenNothingLearns(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		opts  options.RunOptions
+		owned bool
+	}{
+		"plain run": {opts: options.RunOptions{}},
+		"learning":  {opts: options.RunOptions{Learn: true}, owned: true},
+		"setup":     {opts: options.RunOptions{Setup: true}, owned: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "proj", Agent: "pi"}
+			reservation, err := learn.ReserveSetup(key)
+			require.NoError(t, err)
+			t.Cleanup(reservation.Release)
+			started := false
+
+			maintenanceAfterPrepare(testCase.opts, reservation, func(context.Context) { started = true })(t.Context())
+
+			require.True(t, started)
+			release, err := learn.ClaimSession(key)
+			if testCase.owned {
+				require.ErrorIs(t, err, learn.ErrSessionOwned)
+				return
+			}
+			require.NoError(t, err)
+			release()
+		})
+	}
 }
