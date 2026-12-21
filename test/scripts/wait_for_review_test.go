@@ -294,6 +294,23 @@ func TestWaitForReview(t *testing.T) {
 		assertStatus(t, result, 0)
 	})
 
+	t.Run("a notice quoted in a code block does not end the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments(
+			reviewRequest(),
+			codeRabbitComment(noticedAfterRequest,
+				"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n\n"+
+					"```\n> ## Review limit reached\n> ## Too many files!\n```\n"),
+		)
+		h.writeGate(2, "")
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 0)
+	})
+
 	t.Run("a notice before the head does not end the wait", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForReviewHarness(t)
@@ -1175,7 +1192,8 @@ const rateLimitNotice = "<!-- This is an auto-generated comment: summarize by co
 const tooManyFilesNotice = "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
 	"<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n\n" +
 	"> [!WARNING]\n> ## Too many files!\n>\n" +
-	"> This pull request has more files than the review limit."
+	"> This pull request has more files than the review limit.\n\n" +
+	"<!-- end of auto-generated comment: skip review by coderabbit.ai -->"
 
 // summaryQuotingTheNotice is a review summary that quotes this branch's own
 // description of the wording: a summary, not the notice.

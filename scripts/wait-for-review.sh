@@ -288,14 +288,18 @@ skip_notice() {
   local comments="" timeline=""
   comments="$(run_bounded gh api "repos/{owner}/{repo}/issues/$pr/comments" --paginate --slurp 2>/dev/null)" || return 0
   timeline="$(run_bounded gh api "repos/{owner}/{repo}/issues/$pr/timeline" --paginate --slurp 2>/dev/null)" || return 0
-  jq -r --arg head_time "$head_time" --argjson timeline "$timeline" '
+  jq -r -L "$script_dir" --arg head_time "$head_time" --argjson timeline "$timeline" '
+    include "coderabbit-summary";
     def summary: (.body // "") | test("summarize by coderabbit\\.ai"; "i");
     def request: (.body // "") | test("@coderabbitai (full )?review"; "i");
     def too_many_files:
-      ((.body // "") | test("(?m)^>\\s*(?:#{1,6}\\s*)?(?:\\*\\*)?Too many files!(?:\\*\\*)?(?:\\s|$)"));
+      ((.body // "") | coderabbit_unquoted_lines
+        | any(.[]; test("^>\\s*(?:#{1,6}\\s*)?(?:\\*\\*)?Too many files!(?:\\*\\*)?(?:\\s|$)")));
     def rate_limited:
-      ((.body // "") | test("(?m)^<!--\\s*This is an auto-generated comment: rate limited by coderabbit\\.ai\\s*-->$"))
-      or ((.body // "") | test("(?m)^>\\s*## Review limit reached\\s*$"));
+      ((.body // "") | coderabbit_unquoted_lines
+        | any(.[];
+            test("^<!--\\s*This is an auto-generated comment: rate limited by coderabbit\\.ai\\s*-->$")
+            or test("^>\\s*##\\s+Review limit reached\\s*$")));
     def notice_kind:
       if too_many_files then "too-many-files"
       elif rate_limited then "rate-limit"
