@@ -60,9 +60,21 @@ after a learning session; every other agent uses the default copy in both cases.
 `opencode.jsonc` are copied together or not at all, and `config.json` is checked but never copied; the report names it
 as skipped. Any other `opencode*` file is reported and not copied.
 
-A provider configured in two of these files is not copied, because opencode2 merges them. If a managed copy appears in
-the per-slug config while the seed runs, the seed leaves it as it is and copies nothing. A failed copy removes what the
-seed wrote and puts your `env.secret.yaml` back as it was; anything it cannot remove is named in the report.
+The host copy can include the remote Context7 server (`https://mcp.context7.com/mcp`, with `type: "remote"`,
+`oauth: false`, and no other server fields) under `mcp.servers.context7` or the legacy `mcp.context7`. It can
+also include `@fro.bot/opencode-plugin@0.1.0` as the only entry in `plugins` or legacy `plugin`. The plugin runs
+code inside OpenCode and provides session-history tools. Local commands, other endpoints, credential fields,
+local plugins, and plugin options are outside these reviewed forms. A Context7 entry
+in another form is handled like any other MCP server: you can declare it in the import dialog, and it then gets no
+consent question of its own. Its headers and environment are
+refused, as is any `oauth` value other than `false`.
+
+A refusal in any member prevents the import of the whole config, including otherwise eligible settings in the same
+or another file; instruction files are copied independently of it. For example, a provider configured in two members
+refuses the import because opencode2 merges those files. The report names refused paths and their reasons without
+showing values. If a managed copy appears in the per-slug config while the seed runs, the seed leaves it as it is
+and copies nothing. A failed copy removes what the seed wrote and puts your `env.secret.yaml` back as it was;
+anything it cannot remove is named in the report.
 
 A provider's literal `apiKey` becomes a secret scoped to the provider's endpoint host: the `baseURL` host, else the
 host models.dev records, else the reviewed default host of providers such as `anthropic` or `openai`. A region- or
@@ -73,7 +85,7 @@ declare instead. A `{env:NAME}` reference copies only when a user `env.secret.ya
 `placeholder` to be `${NAME}`, because opencode2 sends it verbatim. Such a declaration alone does not count as existing
 configuration, so the first run still offers to learn from your host setup.
 
-A setting outside the policy refuses its file. On a terminal, agents-sandbox offers to allow those paths and, when
+A setting outside the policy refuses the import. On a terminal, agents-sandbox offers to allow those paths and, when
 the copy goes ahead, records your answer under `learn.safe-key-patterns.opencode2` in the
 [per-slug config]({% link configuration/launcher.md %}#per-slug-configuration). You can also add patterns there
 yourself: the exact dot-separated keys, such as `theme`, with a final `.**` to cover a key and everything under it, such as
@@ -139,7 +151,7 @@ When you exit, agents-sandbox reports what it learned and offers three choices:
 | Choice | What it does |
 | --- | --- |
 | Review and save | Ask about each proposed change in turn |
-| Save all | Write every proposed change without asking, except a key whose host was learned from the session, or an agent config change that adds a provider, an API key, or a model target, which are still asked |
+| Save all | Save proposals; keys whose host was learned from the session and config changes that need explicit consent still ask |
 | Not now | Write nothing |
 
 If the proxy cannot complete a TLS handshake, the report names the host or IP when it can identify the tunnel. This
@@ -191,11 +203,25 @@ so every clone of it shares the same settings. It proposes:
   formatting are not kept. If you have no such config yet and the session started from your host's own opencode2
   config, the saved file holds that whole config as the session left it, so a setting the session removed is not in it.
 
-  Nothing is saved if the session changed a setting the policy holds fixed, such as a permission rule, an MCP server,
+  Nothing is saved if the session changed a setting the policy holds fixed, such as a permission rule, an existing MCP server or plugin,
   or a provider's `baseURL` or `apiKey`, if the same setting appears in two of opencode2's config files, if your
   opencode2 config is still in the legacy `opencode` directory, or if another per-slug `opencode*` file merges after
   `opencode.jsonc`. A change that adds a provider, an API key, or a model switched to a provider you had not
-  configured is asked about before it is saved, even under Save all: one question names each of them. A setting your project's agent config sets is left out, because the project
+  configured is asked about before it is saved. The same applies to adding the reviewed Context7 server or Fro Bot
+  plugin to a group that was absent or empty at the start and still is in your managed config and its snippets.
+  These additions require a launcher snippet and no config sibling such as an `opencode.json` supplied by `home:`
+  or eligible for direct host provisioning, even when direct host provisioning is off. Write-back also skips these
+  additions, and still offers the session's other settings, if a launcher `env` or secret file sets `HOME`,
+  `XDG_CONFIG_HOME`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, or `OPENCODE_CONFIG_CONTENT`. In those cases, configure
+  the integration manually in the config you use, or remove the override and start a fresh learning session. This
+  check covers the current launcher scopes; it does not inspect OpenCode project or system config or a custom image's
+  environment. If the launcher config no longer meets these conditions or the merged config changes while you're
+  deciding, it saves nothing from the proposal. Without any launcher snippet, the
+  launcher would save a full copy of the session config, so it refuses that write if the copy contains an MCP server
+  or plugin, even if the session left it unchanged. An empty native `mcp.servers` map counts as empty.
+  One question names the additions even under **Save all** and defaults
+  to **Skip**. The saved config applies to future sandboxes for the repo, including other clones.
+  A setting your project's agent config sets is left out, because the project
   config overrides it, and so is a change in opencode2's other config files, such as `opencode.json`. Otherwise a
   setting the session removed is not removed from your config, but a list is saved as one value, so a list the
   session shortened is saved shorter. If agents-sandbox could not record the starting point, or a later start of

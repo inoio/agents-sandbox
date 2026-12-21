@@ -168,6 +168,7 @@ read_if: 'Working in internal/sandbox (VM lifecycle, image building, docker/msb 
 ### `reprovision/` — Reconfig and reprovision planning
 
 - `config_files.go`, `config_slug.go`, `dependency_warning.go`, `reprovision.go` — materializes the agent config-merge subject and provisions the worktree's config files; `materialize.go` — host-target provisioning; `keep_login.go` — shared preservation of renewing logins for conditional home files.
+- `managed_snippet.go` — previews the effective snippet merge and checks potential config siblings before integration write-back.
 
 ### `resize/` — Live resource change and convergence
 

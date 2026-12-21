@@ -49,18 +49,82 @@ type WriteBackResult struct {
 	consentPaths []consentAt
 }
 
-// ConsentsFor returns the consents the given changes need, once per kind and
-// provider: those whose admitted path holds a change or lies inside one.
+// ConsentsFor returns each consent whose admitted path holds a change or lies
+// inside one.
 func (r WriteBackResult) ConsentsFor(changes [][]string) []Consent {
 	var consents []Consent
 	for _, consentPath := range r.consentPaths {
-		if slices.ContainsFunc(changes, func(change []string) bool {
-			return pathWithin(change, consentPath.path) || pathWithin(consentPath.path, change)
-		}) && !slices.Contains(consents, consentPath.consent) {
+		if consentPath.appliesTo(changes) && !slices.Contains(consents, consentPath.consent) {
 			consents = append(consents, consentPath.consent)
 		}
 	}
 	return consents
+}
+
+func (addition consentAt) appliesTo(changes [][]string) bool {
+	return slices.ContainsFunc(changes, func(change []string) bool {
+		return pathWithin(change, addition.path) || pathWithin(addition.path, change)
+	})
+}
+
+// CurrentIntegrationConflicts names the configured paths that conflict with
+// reviewed additions the write will make.
+func (r WriteBackResult) CurrentIntegrationConflicts(
+	changes [][]string,
+	current ...*configdecode.TransferDocument,
+) [][]string {
+	var conflicts [][]string
+	for _, addition := range r.consentPaths {
+		if !addition.appliesTo(changes) {
+			continue
+		}
+		for _, document := range current {
+			key := addition.conflict(document)
+			if key != "" &&
+				!slices.ContainsFunc(conflicts, func(conflict []string) bool { return conflict[0] == key }) {
+				conflicts = append(conflicts, []string{key})
+			}
+		}
+	}
+	return conflicts
+}
+
+func (addition consentAt) conflict(document *configdecode.TransferDocument) string {
+	switch addition.consent.Kind {
+	case ConsentMCP:
+		mcp := lookupMember(document, keyMCP)
+		if mcp != nil && !EmptyMCP(mcp) {
+			return keyMCP
+		}
+	case ConsentPlugin:
+		other := keyPlugin
+		if addition.path[0] == keyPlugin {
+			other = keyPlugins
+		}
+		// Even an empty list under the other spelling must not be mixed
+		// with the new list.
+		if lookupMember(document, other) != nil {
+			return other
+		}
+		if configuredPluginList(document, addition.path[0]) {
+			return addition.path[0]
+		}
+	case ConsentProvider, ConsentAPIKey:
+	}
+	return ""
+}
+
+// HasConfiguredIntegrations reports whether copying the document would carry
+// an MCP configuration or plugin list with an entry, even an unchanged one.
+func HasConfiguredIntegrations(document *configdecode.TransferDocument) bool {
+	mcp := lookupMember(document, keyMCP)
+	return mcp != nil && !EmptyMCP(mcp) ||
+		configuredPluginList(document, keyPlugin) || configuredPluginList(document, keyPlugins)
+}
+
+func configuredPluginList(document *configdecode.TransferDocument, key string) bool {
+	list := lookupMember(document, key)
+	return list != nil && (list.Kind != configdecode.TransferArray || len(list.Elements) > 0)
 }
 
 // pathWithin reports whether keyPath equals prefix or lies below it.
@@ -71,8 +135,8 @@ func pathWithin(keyPath, prefix []string) bool {
 // WriteBack walks the session's unit through the strict boundary, merges it,
 // and compares the effect with the baseline. A path the policy compares, or
 // one the user tier authorized, must equal the baseline: an addition, change,
-// removal, or reordering refuses, unless an addition belongs to a new provider
-// or key that takes individual consent.
+// removal, or reordering refuses unless the policy admits the addition with
+// consent.
 func WriteBack(req WriteBackRequest) WriteBackResult {
 	walked, refusals := walkUnit(req)
 	if len(refusals) > 0 {
@@ -242,15 +306,13 @@ type writeBackComparison struct {
 	consents []consentAt
 }
 
-// consentAt is a consent and the path whose addition it admits, with all
-// below it.
+// consentAt is a consent and the path it admits, including its descendants.
 type consentAt struct {
 	path    []string
 	consent Consent
 }
 
-// collectConsents records each consent the effect's additions need, once per
-// kind and provider.
+// collectConsents records the paths the effect can add with consent.
 func (c *writeBackComparison) collectConsents(
 	keyPath []string, node *configdecode.TransferValue, installed *configdecode.TransferDocument,
 ) {
@@ -274,15 +336,56 @@ func (c *writeBackComparison) collectConsents(
 	}
 }
 
-// needsConsent reports whether an addition needs the consent: a key the
-// baseline lacks, or a provider entry or target that changed to a provider
-// the baseline has no entry for.
+// needsConsent distinguishes the first integration, a new key, and a new
+// provider or target that changed to a provider outside the baseline.
 func (c *writeBackComparison) needsConsent(consent Consent, keyPath []string, node *configdecode.TransferValue) bool {
-	if consent.Kind == ConsentAPIKey {
+	switch consent.Kind {
+	case ConsentMCP, ConsentPlugin:
+		// An explicit empty object or array permits the same first addition as
+		// an absent field. No existing server or plugin is replaced.
+		//exhaustruct:ignore // the empty value only needs a kind
+		empty := &configdecode.TransferValue{Kind: node.Kind}
+		comparison, _ := c.baseline.Compare(keyPath, empty)
+		if comparison != NodeChanged {
+			return true
+		}
+		if consent.Kind == ConsentMCP {
+			comparison, _ = c.baseline.Compare(keyPath, emptyNativeMCP)
+			return comparison == NodeEqual
+		}
+	case ConsentAPIKey:
 		return !c.baseline.Holds(keyPath)
+	case ConsentProvider:
+		comparison, _ := c.baseline.Compare(keyPath, node)
+		return comparison != NodeEqual && !c.baseline.Holds(c.policy.ProviderEntry(consent.Provider))
 	}
-	comparison, _ := c.baseline.Compare(keyPath, node)
-	return comparison != NodeEqual && !c.baseline.Holds(c.policy.ProviderEntry(consent.Provider))
+	return false
+}
+
+//exhaustruct:ignore // these constructed values have no input locations
+var emptyNativeMCP = &configdecode.TransferValue{
+	Kind: configdecode.TransferObject,
+	Members: []configdecode.TransferMember{{Key: keyMCPServers, Value: &configdecode.TransferValue{
+		Kind: configdecode.TransferObject,
+	}}},
+}
+
+// EmptyMCP reports whether an existing MCP object has no servers or other
+// settings, in either of OpenCode's MCP layouts.
+func EmptyMCP(node *configdecode.TransferValue) bool {
+	if node.Kind != configdecode.TransferObject {
+		return false
+	}
+	switch len(node.Members) {
+	case 0:
+		return true
+	case 1:
+		member := node.Members[0]
+		return member.Key == keyMCPServers && member.Value.Kind == configdecode.TransferObject &&
+			len(member.Value.Members) == 0
+	default:
+		return false
+	}
 }
 
 func (c *writeBackComparison) addConsent(keyPath []string, consent Consent) {
@@ -309,8 +412,8 @@ func (unit walkedUnit) envVarAt(keyPath []string) string {
 	return ""
 }
 
-// integrity refuses every compared or user-authorized path the session added
-// without consent, changed, removed, or reordered.
+// integrity refuses changes to compared or user-authorized paths unless
+// the comparison admitted them with consent.
 func (c *writeBackComparison) integrity() []UnitRefusal {
 	refusals := c.comparedPaths(nil, c.effect.Root)
 	for _, approved := range c.walked.approved {
@@ -353,7 +456,8 @@ func (c *writeBackComparison) comparedPaths(keyPath []string, node *configdecode
 			continue
 		}
 		comparison, _ := c.baseline.Compare(memberPath, member.Value)
-		if comparison == NodeChanged || (comparison == NodeAbsent && !c.consented(memberPath)) {
+		if comparison == NodeChanged && !c.consentedIntegration(memberPath) ||
+			comparison == NodeAbsent && !c.consented(memberPath) {
 			refusals = append(refusals, c.refusal(memberPath))
 		}
 	}
@@ -403,11 +507,19 @@ func (c *writeBackComparison) changes(keyPath []string, node *configdecode.Trans
 			continue
 		}
 		// Only an object has members.
-		if len(member.Value.Members) > 0 {
+		// A reviewed MCP addition must survive patching as one group.
+		if len(member.Value.Members) > 0 && !c.consentedIntegration(memberPath) {
 			changed = append(changed, c.changes(memberPath, member.Value)...)
 			continue
 		}
 		changed = append(changed, memberPath)
 	}
 	return changed
+}
+
+func (c *writeBackComparison) consentedIntegration(keyPath []string) bool {
+	return slices.ContainsFunc(c.consents, func(consent consentAt) bool {
+		return (consent.consent.Kind == ConsentMCP || consent.consent.Kind == ConsentPlugin) &&
+			slices.Equal(consent.path, keyPath)
+	})
 }

@@ -5030,3 +5030,41 @@ func TestPlanManagedConfigWriteRefusesChangedSnippets(t *testing.T) {
 	require.Empty(t, dir)
 	require.NotNil(t, refused)
 }
+
+func TestPlanManagedConfigWriteRequiresTheReviewedProvisioning(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	//exhaustruct:ignore // resolve a managed config write for opencode2
+	opts := ApplyOptions{Paths: paths, Slug: testSlug, Agent: "opencode2"}
+	//exhaustruct:ignore // only the proposed file and provisioning check matter
+	managed := &analyser.ManagedConfigWrite{
+		Name: "opencode.jsonc", Content: []byte(`{"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`),
+	}
+	//exhaustruct:ignore // inputs to the provisioning check
+	facts := analyser.ManagedConfigFacts{Paths: paths, Slug: testSlug, Agent: opts.Agent}
+	managed.IntegrationProvisioning = analyser.CurrentIntegrationProvisioning(facts, managed)
+	require.NotEmpty(t, managed.IntegrationProvisioning)
+	_, refused, err := planManagedConfigWrite(analyser.ScopePerSlugUser, managed, opts, applyBatch{})
+	require.NoError(t, err)
+	require.Nil(t, refused)
+
+	ui := &termiotest.Mock{}
+	opts.Logger = ui
+	dir := filepath.Join(paths.ProjectConfigDir(), "opencode2")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, managed.Name), []byte(`{"plugins":[]}`), 0o600))
+	_, refused, err = planManagedConfigWrite(analyser.ScopePerSlugUser, managed, opts, applyBatch{})
+	require.NoError(t, err)
+	require.NotNil(t, refused)
+	require.Contains(t, refused.note, "next provisioned agent config changed since review")
+
+	require.NoError(
+		t,
+		os.WriteFile(filepath.Join(paths.ProjectConfigDir(), "env"), []byte("XDG_CONFIG_HOME=/x\n"), 0o600),
+	)
+	_, refused, err = planManagedConfigWrite(analyser.ScopePerSlugUser, managed, opts, applyBatch{})
+	require.NoError(t, err)
+	require.NotNil(t, refused)
+	require.Contains(t, strings.Join(ui.WarnCalls, "\n"), "launcher config override `XDG_CONFIG_HOME`",
+		"the refusal says what stands in the way")
+}
