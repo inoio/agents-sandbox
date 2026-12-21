@@ -230,6 +230,83 @@ func TestCoveragePatchScript(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "0/1 coverable added lines covered (0.00%); 1 uncovered")
 	})
 
+	t.Run("binary diff driver cannot hide a changed line", func(t *testing.T) {
+		t.Parallel()
+		repo := New(t)
+		repo.Write("go.mod", "module example.com/fixture\n\ngo 1.27\n")
+		repo.Write(".codecov.yml", "ignore:\n  - \"test/**\"\n")
+		repo.Write(".gitattributes", "internal/foo/foo.go diff=hide\n")
+		repo.Write("internal/foo/foo.go", "package foo\n\nfunc Base() int { return 1 }\n")
+		base := repo.Commit("base")
+		repo.SetBranch("feature", base)
+		repo.Checkout("feature")
+		repo.Write("internal/foo/foo.go", "package foo\n\nfunc Base() int { return 2 }\n")
+		repo.Commit("feature")
+		writeFixtureFile(t, filepath.Join(repo.Dir(), "coverage.out"),
+			"mode: set\n"+
+				"example.com/fixture/internal/foo/foo.go:3.1,3.20 1 0\n")
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			map[string]string{
+				"GIT_CONFIG_COUNT":   "2",
+				"GIT_CONFIG_KEY_0":   "diff.hide.binary",
+				"GIT_CONFIG_VALUE_0": "true",
+				"GIT_CONFIG_KEY_1":   "diff.hide.textconv",
+				"GIT_CONFIG_VALUE_1": "printf constant",
+			},
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"main",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "internal/foo/foo.go:3:")
+		assertContains(t, "stdout", result.Stdout, "0/1 coverable added lines covered (0.00%); 1 uncovered")
+	})
+
+	t.Run("external diff cannot run or hide a changed line", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		writeFixtureFile(t, filepath.Join(repo.Dir(), "coverage.out"),
+			"mode: set\n"+
+				"example.com/fixture/internal/foo/foo.go:5.1,5.10 1 0\n")
+		marker := filepath.Join(t.TempDir(), "external-diff-ran")
+		externalDiff := filepath.Join(t.TempDir(), "external-diff.sh")
+		if err := os.WriteFile(
+			externalDiff,
+			[]byte("#!/bin/sh\nprintf ran > "+shellQuote(marker)+"\nexit 1\n"),
+			0o755,
+		); err != nil {
+			t.Fatalf("write external diff program: %v", err)
+		}
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			map[string]string{
+				"GIT_CONFIG_COUNT":   "1",
+				"GIT_CONFIG_KEY_0":   "diff.external",
+				"GIT_CONFIG_VALUE_0": externalDiff,
+			},
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"main",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "internal/foo/foo.go:5:")
+		assertContains(t, "stdout", result.Stdout, "1 uncovered")
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Errorf("external diff program ran: stat err = %v", err)
+		}
+	})
+
 	t.Run("unprefixed base normalizes under origin and fetches", func(t *testing.T) {
 		t.Parallel()
 		repo := seedCoveragePatchStaleOriginRepo(t, "release/0.8")

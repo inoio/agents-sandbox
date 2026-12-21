@@ -100,7 +100,9 @@ computes the coverage of the production Go lines the branch diff `BASE...HEAD` a
 against an existing `coverage.out`, for example `scripts/coverage-patch.sh --profile coverage.out --base
 origin/main`, without rerunning the suite. It rejects uncommitted changes to Go files, `.codecov.yml`, and `go.mod`
 (exit 2): the profile, config, and go.mod are read from the working tree while the diff is committed `BASE...HEAD`,
-so commit those changes first.
+so commit those changes first. The diff is taken with plumbing `git diff-tree` between the merge-base and `HEAD`,
+so `.gitattributes` diff drivers (textconv or binary), external-diff configuration, color, and path-prefix settings
+cannot alter or hide added lines.
 
 The helper reads the top-level `ignore` globs from `.codecov.yml` (including the `**` path semantics used by
 its patterns), ignores non-Go files and `_test.go` lines (they never appear in the profile), and omits added

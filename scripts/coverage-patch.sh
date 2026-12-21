@@ -11,6 +11,10 @@
 # tree. Exit status is 1 when any coverable added line is uncovered, 0 when
 # clean, 2 on a usage or input error.
 #
+# The diff is taken with plumbing `git diff-tree` between the merge-base and
+# HEAD, so diff drivers, textconv or binary attributes, color or prefix
+# settings, and diff.external cannot alter or hide added lines.
+#
 # An unprefixed --base branch name is resolved as origin/<BASE> when an origin
 # remote exists. Any BASE under origin/ (normalized or explicit) is fetched
 # first; explicit refs such as upstream/<branch> or refs/... are used as given
@@ -139,8 +143,12 @@ if [[ "${COVERAGE_PATCH_SKIP_FETCH:-0}" != 1 && "$base" == origin/* ]]; then
   fi
 fi
 
-if ! git -C "$repo" diff --unified=0 --no-ext-diff --no-color --no-textconv --src-prefix=a/ --dst-prefix=b/ "$base...HEAD" >"$diff_file"; then
-  printf 'coverage-patch: git diff %s...HEAD failed\n' "$base" >&2
+if ! merge_base="$(git -C "$repo" merge-base "$base" HEAD)"; then
+  printf 'coverage-patch: no merge-base between %s and HEAD\n' "$base" >&2
+  exit 2
+fi
+if ! git -C "$repo" diff-tree -r -p --no-commit-id --unified=0 --text "$merge_base" HEAD >"$diff_file"; then
+  printf 'coverage-patch: git diff-tree %s...HEAD failed\n' "$base" >&2
   exit 2
 fi
 
