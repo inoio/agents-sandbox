@@ -261,6 +261,33 @@ func TestResolveBuildVersionWithoutUpgradeCheckerIgnoresImageLabel(t *testing.T)
 	}
 }
 
+// TestResolveBuildVersionWithoutUpgradeCheckerHonorsPin pins the checker-less
+// shortcut boundary: an explicit pin still wins even when the agent has no
+// upgrade checker, rather than reusing the recorded version.
+func TestResolveBuildVersionWithoutUpgradeCheckerHonorsPin(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "fake"}
+	seedAgentState(t, k, "1.5.0", state.AgentSourceTool)
+
+	got, upgraded, offered, err := resolveBuildVersion(
+		context.Background(),
+		docker.Get(),
+		k,
+		agent.Resolve(&fakeAgent{}),
+		&termiotest.Mock{},
+		options.RunOptions{Agent: "opencode2", AgentVersion: "2.3.4"},
+	)
+	if err != nil {
+		t.Fatalf("resolveBuildVersion: %v", err)
+	}
+	if got != "2.3.4" {
+		t.Errorf("resolveBuildVersion = %q, want the explicit pin 2.3.4", got)
+	}
+	if upgraded || offered != "" {
+		t.Errorf("resolveBuildVersion = (upgraded=%v, offered=%q), want (false, \"\")", upgraded, offered)
+	}
+}
+
 func TestResolveStaticAgentVersionPrecedence(t *testing.T) {
 	notCalled := func(t *testing.T) func() (string, bool) {
 		t.Helper()

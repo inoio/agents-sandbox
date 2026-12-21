@@ -85,6 +85,55 @@ func TestSetupCommandCloseRunsTeardownOrder(t *testing.T) {
 	}
 }
 
+func TestSetupCommandBetweenErrorRunsCleanupsAndNotDone(t *testing.T) {
+	betweenErr := errors.New("between failed")
+	var events []string
+	origPrepare := prepareSandbox
+	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (*prepare.Session, error) {
+		return &prepare.Session{
+			Sandbox: &msbtest.MockSandbox{
+				DetachFn: func(context.Context) error {
+					events = append(events, "session-cleanup")
+					return nil
+				},
+			},
+			Key:        state.Key{Slug: "s", Agent: "opencode2"},
+			HomeVolume: "home-vol",
+		}, nil
+	}
+	t.Cleanup(func() { prepareSandbox = origPrepare })
+
+	origResolve, origWatch := resolveHomeVolumePath, watchHostOpener
+	resolveHomeVolumePath = func(context.Context, string) (string, error) { return "/host/home-vol", nil }
+	watchHostOpener = func(context.Context, string, msb.Sandbox) (opener.Report, error) {
+		t.Error("host opener must not start when between fails")
+		return opener.Report{}, nil
+	}
+	t.Cleanup(func() { resolveHomeVolumePath, watchHostOpener = origResolve, origWatch })
+
+	setup, done, err := setupCommand(
+		context.Background(),
+		resolvedRunOptions(t, options.RunOptions{}),
+		options.ModeRun,
+		&termiotest.Mock{},
+		false,
+		"dry-run: skip",
+		func(*options.RunOptions) func() {
+			return func() { events = append(events, "learn-close") }
+		},
+		func(*commandSetup) error { return betweenErr },
+	)
+	if !errors.Is(err, betweenErr) {
+		t.Fatalf("setupCommand error = %v, want %v", err, betweenErr)
+	}
+	if done || setup != nil {
+		t.Errorf("setupCommand on between error = (%v, done=%v), want (nil, false)", setup, done)
+	}
+	if want := []string{"session-cleanup", "learn-close"}; !slices.Equal(events, want) {
+		t.Errorf("cleanups = %v, want %v", events, want)
+	}
+}
+
 func TestSetupCommandPreviewSkipsBeforePrepare(t *testing.T) {
 	origPreview := previewSandbox
 	previewSandbox = func(context.Context, options.RunOptions, termio.Logger) (prepare.Preview, error) {
