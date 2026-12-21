@@ -6,15 +6,22 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
+	config "github.com/inoio/agents-sandbox/internal/configmerge"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/git"
+	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
+	"github.com/inoio/agents-sandbox/internal/sandbox/learnapply"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio"
+	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
 // assertAssignable fails to compile unless its argument's type is assignable to
@@ -126,4 +133,28 @@ func TestCommandBuildersUseNarrowRoles(_ *testing.T) {
 	assertAssignable[func(
 		loggerPrompterUI, firstrun.Facts, configpaths.ConfigPaths, string, bool,
 	)](seedSetupFromHost)
+	assertAssignable[func(*cobra.Command, interactiveUI, string) error](validateExplicitSetup)
+	assertAssignable[func(
+		context.Context, loggerPrompterUI, *options.RunOptions, options.Mode,
+	) (context.Context, learn.SetupReservation)](offerRunLearning)
+	assertAssignable[func(
+		outputLoggerUI, agent.Agent, reprovision.ConfigSource, []byte, []string,
+		[]config.SkippedSnippet, []reprovision.HostFile, []reprovision.MirrorFile, bool,
+	)](printConfigAgent)
+	assertAssignable[func(
+		*cobra.Command, loggerPrompterUI, *viperconfig.Resolver, git.Identity, state.Key,
+		state.LearnSession, string,
+	) error](reviewLearnedSession)
+	assertAssignable[func(
+		termio.Logger, state.LearnSession, string,
+	) (channel.Observation, error)](loadRecordedObservation)
+	assertAssignable[func(termio.Logger, string, string)](reportLostObservation)
+	assertAssignable[func(termio.Logger, learn.Summary)](printReview)
+	assertAssignable[func(*cobra.Command, configHardenUI) error](runConfigHarden)
+	assertAssignable[func(termio.Logger, []learnapply.ApplyResult)](printHardenSummary)
+	assertAssignable[func(termio.Output, []learnapply.ApplyResult)](printHardenPreview)
+	assertAssignable[func(
+		sandbox.LifecycleUI,
+		func(context.Context, configpaths.ConfigPaths, msb.Client, bool, bool, sandbox.LifecycleUI, string) error,
+	) func(*cobra.Command, []string) error](projectVMControlRunE)
 }

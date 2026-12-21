@@ -125,19 +125,19 @@ and the command builder that forwards to it, so the narrow type reaches the CLI 
 
 | Surface | Roles |
 |---------|-------|
-| CLI wiring root (`buildRootCmd`, `buildRunCmd`/`buildShellCmd`, the group builders fanning out to full-UI children: `buildImageCmd`/`buildVolumeCmd`/`buildSandboxCmd`/`buildConfigCmd`) | `termio.UI` |
+| CLI wiring root (`buildRootCmd`, `buildRunCmd`/`buildShellCmd`; the group builders composing children across the role subsets: `buildImageCmd`/`buildVolumeCmd`/`buildConfigCmd`, while `buildSandboxCmd` fans out to full-UI `buildRunCmd`/`buildShellCmd`) | `termio.UI` |
 | `internal/sandbox/**` leaves, `image`/`vm`/`prepare`/`reprovision`/`envsecret`/`doctor`/`runoptions`, `notify`, the cmd tree/warnings, `buildUpgradeCmd`, `buildConfigProvisionCmd`, and `upgrade.Upgrade` | `termio.Logger` |
 | confirmation-only actions: `termio.ConfirmAction`, `image.RemoveImages`, `buildImageRemoveCmd`, `vm`'s task-sandbox removal, `cmd`'s `confirmPrune` and `declareUnreviewedPaths` | `termio.Confirmer` |
 | removal and confirmation flows reporting outcomes: `volume.RemoveVolumes`/`rememberHomeAction`/`confirmLoggerUI`/`volumeRemoveUI`, `vm.RemoveUI`/`RemoveSandbox` | `termio.Confirmer` + `termio.Logger` |
 | select-only prompt choices (`reconfig.PromptA`/`PromptB`, `reconfig.SelectUI`; `learnapply.askApply`'s select-only role) | `Select`-only |
 | interactive apply/approval prompts (`learnapply.ApplyUI`: `IsInteractive` + `Select` + `Acknowledge`; `projecttrust.Approve`'s `approvalUI`: `IsInteractive` + `Select`) | `IsInteractive` + `Select` (+ `Acknowledge` for apply) |
-| prompt-only helpers: `resourceproposal.Ask`/`askRaise` (`resourceproposal.AskUI`: `IsInteractive` + `DiscardTypeAhead` + `Select` + `Input`); learn `interactive` (`IsInteractive`-only) and `chosenExit` (`IsInteractive` + `DiscardTypeAhead` + `Select`) | minimal prompt composites |
+| prompt-only helpers: `resourceproposal.Ask`/`askRaise` (`resourceproposal.AskUI`: `IsInteractive` + `DiscardTypeAhead` + `Select` + `Input`); learn `interactive` and cmd's `validateExplicitSetup` (`IsInteractive`-only); learn `chosenExit` (`IsInteractive` + `DiscardTypeAhead` + `Select`) | minimal prompt composites |
 | volume prompt composites: `homeActionUI` (`Logger` + `IsInteractive` + `Select` + `Confirm`), `askHomeActionUI` (`Select` + `Warnf`), `editConfirmUI` (`termio.Confirmer` + `DiscardTypeAhead`) | minimal prompt composites |
 | targeted purge planning/execution (`cmd`'s `purgeUI`) | `termio.Confirmer` + `termio.Output` + `termio.Logger` |
 | build/load/cache and throwaway-sandbox work: `image.LoadUI` (`EnsureLoaded`), `image.BuildUI` (build/ensure), `image.CacheRefreshUI`, `volume.OpsUI` and its throwaway/prefill/copy/state paths, `vm.LifecycleUI` (`ProjectVMCreation.UI`, stop/kill), `prepare`'s `opsUI` | `termio.Logger` + `termio.SpinnerFactory` |
 | edit volume operations (`volume.EditUI`: `OpsUI` + `termio.Confirmer` + `HasTerminal` + `DiscardTypeAhead`) | `termio.Logger` + `termio.SpinnerFactory` + `termio.Confirmer` + `HasTerminal` + `DiscardTypeAhead` |
 | prepare's home flow (`prepare`'s `homeUI`) | `termio.Logger` + `termio.SpinnerFactory` + `termio.Prompter` |
-| prompt-and-log domain flows: `runtimemigration.UI`, `options.RuntimeHomeMigrationUI` (`Seams.RuntimeHomeMigrationOffer`), `resourceproposal.UI`, `reconfig.UI`, `learn.PromptUI` (incl. `continueUnfinishedLearning`), `firstrun.PromptUI`, `upgrade`'s `promptUI`, `prepare`'s `promptUI`, `session`'s `promptUI`, cmd's `loggerPrompterUI` (`gateProjectConfig`, first-run setup) | `termio.Logger` + `termio.Prompter` |
+| prompt-and-log domain flows: `runtimemigration.UI`, `options.RuntimeHomeMigrationUI` (`Seams.RuntimeHomeMigrationOffer`), `resourceproposal.UI`, `reconfig.UI`, `learn.PromptUI` (incl. `continueUnfinishedLearning`), `firstrun.PromptUI`, `upgrade`'s `promptUI`, `prepare`'s `promptUI`, `session`'s `promptUI`, cmd's `loggerPrompterUI` (`gateProjectConfig`, `offerRunLearning`, first-run setup) | `termio.Logger` + `termio.Prompter` |
 | startup-hook streaming: `vm.SetUpSandbox`/`SetUpUI`, hook runners (`runDetachedHook` takes only `termio.Logger`), `prepare.setupSandboxStage`; cmd's `buildDockerfileCmd`/`dockerfileUI` | `termio.Logger` + `termio.Streams` |
 | build command (`cmd`'s `buildUI`: `buildBuildCmd`) | `termio.Logger` + `termio.SpinnerFactory` + `termio.Streams` |
 | attach path (`session.attachUI`) | `termio.Logger` + `termio.Prompter` + `termio.Streams` |

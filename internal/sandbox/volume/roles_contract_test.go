@@ -102,4 +102,12 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 	assertAssignable[func(
 		context.Context, docker.Client, msb.Client, state.Key, image.ImageInfo, OpsUI,
 	) (string, error)](checkLoginShell)
+	assertAssignable[func(
+		context.Context, docker.Client, msb.Client, state.Key, image.ImageInfo, throwawaySandbox, OpsUI,
+		func(msb.Sandbox, termio.Spinner) error,
+	) error](withThrowawaySandbox)
+	assertAssignable[func(
+		*Manager, context.Context, msb.Client, state.Key, image.ImageInfo, bool, state.Fingerprints,
+		homeVolumePlan, OpsUI,
+	) (string, state.HomeState, error)]((*Manager).commitHomeVolumePlan)
 }

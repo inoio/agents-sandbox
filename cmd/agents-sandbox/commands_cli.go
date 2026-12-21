@@ -67,6 +67,12 @@ type loggerPrompterUI interface {
 	termio.Prompter
 }
 
+// interactiveUI is the role set a flow needs when it only checks whether the
+// terminal can answer prompts.
+type interactiveUI interface {
+	IsInteractive() bool
+}
+
 // firstRunMenu is the first-run setup seam: a variable so a test can drive the
 // run path without a host config or a state dir. Production gathers the
 // first-run facts, offers the menu, seeds the per-slug scope for the host-seed
@@ -398,7 +404,7 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 	}
 }
 
-func validateExplicitSetup(cmd *cobra.Command, ui termio.UI, checkoutSlug string) error {
+func validateExplicitSetup(cmd *cobra.Command, ui interactiveUI, checkoutSlug string) error {
 	setup, _ := cmd.Flags().GetBool(flagSetup)
 	if !setup {
 		return nil
@@ -449,7 +455,7 @@ func maintenanceAfterPrepare(
 var offerUnfinishedLearn = learn.OfferUnfinished
 
 func offerRunLearning(
-	ctx context.Context, ui termio.UI, opts *options.RunOptions, mode options.Mode,
+	ctx context.Context, ui loggerPrompterUI, opts *options.RunOptions, mode options.Mode,
 ) (context.Context, learn.SetupReservation) {
 	explicitLearn := opts.Learn
 	continueUnfinishedLearning(ctx, ui, opts, mode)

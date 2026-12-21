@@ -60,4 +60,9 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 	assertAssignable[func(
 		context.Context, learnSession, preparedSandbox, options.RunOptions, termio.Logger,
 	) (string, error)](captureRunBaseline)
+	assertAssignable[func(
+		context.Context, state.Key, msb.Sandbox, termio.Logger, func(error) bool, agent.Resolved,
+		func(agent.Resolved) error,
+	) error](withClientSession)
+	assertAssignable[func(learnSession, string, termio.Logger)](reportTakenOverSession)
 }

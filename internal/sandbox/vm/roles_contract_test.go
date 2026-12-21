@@ -6,6 +6,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
@@ -50,4 +51,25 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 		context.Context, state.Key, msb.Sandbox, agent.Resolved, options.RunOptions, options.Seams,
 		*reprovision.ConfigFiles, SetUpUI, bool, VMBoot, string, string, ProvisionGuard,
 	) (string, error)](SetUpSandbox)
+	assertAssignable[func(
+		context.Context, configpaths.ConfigPaths, msb.Client, bool, bool, LifecycleUI, string,
+	) error](KillProjectVM)
+	assertAssignable[func(
+		context.Context, bool, bool, LifecycleUI, state.Key, string, string, msb.Client,
+		func(msb.SandboxHandle, context.Context) error,
+	) error](stopOrKillProjectVM)
+	assertAssignable[func(
+		context.Context, msb.Sandbox, []homeconfig.HookSpec, homeconfig.HookPhase, SetUpUI, bool,
+	) bool](runHooksInPhase)
+	assertAssignable[func(
+		context.Context, msb.Sandbox, homeconfig.HookPhase, string, string, []string, string, string,
+		termio.Logger,
+	)](runDetachedHook)
+	assertAssignable[func(
+		context.Context, msb.Sandbox, homeconfig.HookPhase, hookLaunch, bool, SetUpUI,
+	) bool](runBlockingHook)
+	assertAssignable[func(
+		context.Context, msb.Sandbox, homeconfig.HookPhase, hookLaunch, SetUpUI,
+	) bool](runBlockingHookInteractive)
+	assertAssignable[func([]homeconfig.HookSpec, termio.Logger)](warnDockerHooksWithoutEngine)
 }
