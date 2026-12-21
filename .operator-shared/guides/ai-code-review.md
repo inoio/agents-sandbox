@@ -15,7 +15,7 @@ required in fact before a non-trivial pull request enters the merge queue.
 
 | source | artifact | how to start it | bound |
 |---|---|---|---|
-| CodeRabbit | a review object with `commit_id` set | add the `review-ready` label, or comment `@coderabbitai review` | 1-10 reviews per repository per hour |
+| CodeRabbit | a review object with `commit_id` set, or its generated summary issue comment with a reviewed `final_review_risk_coverage` marker naming the covered commit | add the `review-ready` label, or comment `@coderabbitai review` | 1-10 reviews per repository per hour |
 | Greptile | one issue comment (`<!-- greptile_summary -->`, a confidence score, and the reviewed commit in its footer), sometimes beside an empty review object; the comment is the evidence | comment `@greptileai` | billable per run; a monthly cap in practice |
 | delegated | a review object the loop posts with a `review-record` marker | one `reviewer-senior` round at the head (or `correctness-review` for a whole-branch review), plus one Spec-completeness pass on `reviewer` | none |
 | human | a review object from a trusted recorder other than the gate runner | - | none |
@@ -137,12 +137,13 @@ A review counts only when it is *at the current content* ([Freshness](#freshness
 accepted source:
 
 - **CodeRabbit** - its review object is the record, with nothing to adopt, when it carries a body or when
-  it is an approval. An empty-bodied `COMMENTED` review is not: CodeRabbit answers a resolved thread with
-  one, so the gate classifies it as no source and keeps reporting no review until a review with a body (or an
-  `APPROVED` review) lands. Under auto-approvals CodeRabbit keeps its summary in an issue comment and submits
-  an empty-bodied `APPROVED` review at the head, which is why the approval counts. The converse is unproven:
-  a round that finds nothing may also be bodyless, and the fail-closed outcome is one unnecessary review
-  request, which is the price of not letting a thread reply certify a head.
+  it is an approval. Its generated summary issue comment is also the record when it carries a
+  `final_review_risk_coverage` marker with `kind` `reviewed` and a `coveredCommitId` naming the reviewed
+  commit; rate-limit and skip notices do not count. An empty-bodied `COMMENTED` review is not: CodeRabbit
+  answers a resolved thread with one, so the gate classifies it as no source and keeps reporting no review
+  until a review with a body (or an `APPROVED` review) lands. Under auto-approvals CodeRabbit keeps its
+  summary in an issue comment and submits an empty-bodied `APPROVED` review at the head, which is why the
+  approval counts.
 - **Greptile** - wait for and adopt the summary with `scripts/wait-for-greptile.sh <n> <sha> [--record]`
   (or `--body-file <file>` to capture its body first): Greptile edits its existing
   `<!-- greptile_summary -->` comment in place, so the waiter matches the footer's full 40-character
@@ -302,12 +303,14 @@ one stands, so an addressed finding that is neither fixed nor deferred keeps the
 approving review or a dismissal from someone authorized to dismiss it. `scripts/enqueue-pr.sh` refuses an
 observed `CHANGES_REQUESTED`.
 
-**Reading CodeRabbit's status.** The review signal is its check-run status and the summary comment it posts.
-The per-check rows it lists under its pre-merge checks (`Check skipped - ...`) are single checks, not the
-review: a skipped one is not a finding and does not mean the round failed. A failed pre-merge check in the
-review body (for example the Conventional Commits title check) is a real finding: `scripts/pr-review-state.sh`
-parses the latest non-empty CodeRabbit body into `review_body.findings` and
-`review_body.failed_pre_merge_checks` and marks the row `--attention`, even when the gate passes. A push
+**Reading CodeRabbit's status.** The review signal is its check-run status and the summary comment it posts,
+including when the summary lands only as a generated issue comment with a `final_review_risk_coverage` marker
+and no review object carries it. The per-check rows it lists under its pre-merge checks (`Check skipped - ...`)
+are single checks, not the review: a skipped one is not a finding and does not mean the round failed. A
+failed pre-merge check in the review body (for example the Conventional Commits title check) is a real
+finding: `scripts/pr-review-state.sh` parses the latest non-empty CodeRabbit review body or reviewed summary
+comment into `review_body.findings` and `review_body.failed_pre_merge_checks` and marks the row `--attention`,
+even when the gate passes. A push
 never starts a review (`auto_incremental_review: false`), so request `@coderabbitai review` once the head
 has settled, and treat the empty-bodied `COMMENTED` review it posts while answering a thread as a reply,
 not as that round arriving.
@@ -329,8 +332,9 @@ fixes.
 full `statusCheckRollup` set with a derived bucket, and `--attention` flags a check that is neither
 `pass` nor `skipping`. It does not classify checks as required or advisory; `scripts/enqueue-pr.sh`'s
 `gh pr checks --required` read is the authoritative merge preflight. Its `review_body` field carries the
-latest non-empty CodeRabbit review body with parsed `findings`, `failed_pre_merge_checks`, and `at_head`
-(whether the review is for the snapshot head; a push leaves the older body in place until the next round);
+latest non-empty CodeRabbit review body or reviewed summary issue comment with parsed `findings`,
+`failed_pre_merge_checks`, and `at_head` (whether the review is for the snapshot head; a push leaves the older
+body in place until the next round);
 the table's
 `BODY` column summarizes them, and `--attention` flags a PR whose body has either even when `GATE` passes.
 Read them before reporting a round done. Required-check settlement does not cover the advisory
