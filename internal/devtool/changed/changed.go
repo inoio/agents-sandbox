@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -75,6 +76,69 @@ func Files(opts Options) ([]string, error) {
 	return files, nil
 }
 
+// Packages returns the Go package directories a diff touched.
+func Packages(repo, base string, mode Mode) ([]string, error) {
+	files, err := Files(Options{Repo: repo, Base: base, Mode: mode, WithStatus: false})
+	if errors.Is(err, ErrUnresolvableBase) {
+		return []string{"./..."}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	packages := map[string]struct{}{}
+	for _, path := range files {
+		switch path {
+		case "go.mod", "go.sum", ".golangci.yml":
+			return []string{"./..."}, nil
+		}
+		if !strings.HasSuffix(path, ".go") {
+			continue
+		}
+		directory := filepath.Dir(path)
+		info, err := os.Stat(filepath.Join(repo, directory))
+		if err != nil || !info.IsDir() || inNestedModule(repo, directory) ||
+			!hasGoFile(filepath.Join(repo, directory)) {
+			continue
+		}
+		packages["./"+directory] = struct{}{}
+	}
+	if len(packages) == 0 {
+		return nil, nil
+	}
+	result := make([]string, 0, len(packages))
+	for directory := range packages {
+		result = append(result, directory)
+	}
+	slices.Sort(result)
+	return result, nil
+}
+
+func inNestedModule(repo, relative string) bool {
+	for relative != "." {
+		if _, err := os.Stat(filepath.Join(repo, relative, "go.mod")); err == nil {
+			return true
+		}
+		relative = filepath.Dir(relative)
+	}
+	return false
+}
+
+func hasGoFile(directory string) bool {
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".go") {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(directory, entry.Name())); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // FullTargets reads the full `make check` target set from the Makefile.
 func FullTargets(repoRoot, makeCommand string) ([]string, error) {
 	if makeCommand == "" {
@@ -142,11 +206,8 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/classify_changes_test.go":          {"classify-changes-test", ciGuardsCheck},
 	"ci/check-deadcode.sh":                           {"deadcode-test"},
 	"test/scripts/deadcode_test.go":                  {"deadcode-test"},
-	"scripts/changed-files.sh":                       {"changed-files-test"},
 	"test/scripts/changed_files_test.go":             {"changed-files-test"},
-	"scripts/changed-packages.sh":                    {"changed-packages-test"},
 	"test/scripts/changed_packages_test.go":          {"changed-packages-test"},
-	"scripts/changed-targets.sh":                     {"changed-targets-test"},
 	"test/scripts/changed_targets_test.go":           {"changed-targets-test"},
 	"scripts/check.sh":                               {"check-test"},
 	"test/scripts/check_test.go":                     {"check-test"},
@@ -214,10 +275,6 @@ func addNamedTargets(path string, add func(...string)) bool {
 
 func addScriptTargets(path string, add func(...string)) bool {
 	known := false
-	if path == "scripts/changed-targets.sh" {
-		add("changed-targets-test", "shellcheck", "shell-portability")
-		known = true
-	}
 	if shellMatch("internal/sandbox/image/data/*.sh", path) {
 		add("validate-fmt", "lint", "test", "compile-all", "shellcheck", "shell-portability")
 		known = true

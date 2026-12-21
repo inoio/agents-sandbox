@@ -98,22 +98,10 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"brain-check", "brain-check-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
-			"modified changed-files script",
-			"scripts/changed-files.sh",
-			"# x",
-			[]string{"changed-files-test", "shell-portability", "shellcheck"},
-		},
-		{
 			"modified changed-files test",
 			"test/scripts/changed_files_test.go",
 			"# x",
 			[]string{"changed-files-test", "compile-all", "lint-changed", "test", "validate-fmt"},
-		},
-		{
-			"modified changed-packages script",
-			"scripts/changed-packages.sh",
-			"# x",
-			[]string{"changed-packages-test", "shell-portability", "shellcheck"},
 		},
 		{
 			"modified changed-packages Go harness",
@@ -401,12 +389,6 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"surface-sweep-test", "compile-all", "lint-changed", "test", "validate-fmt"},
 		},
 		{
-			"modified changed-targets script",
-			"scripts/changed-targets.sh",
-			"# x",
-			[]string{"changed-targets-test", "shell-portability", "shellcheck"},
-		},
-		{
 			"modified changed-targets Go harness",
 			"test/scripts/changed_targets_test.go",
 			"# x",
@@ -528,11 +510,11 @@ func TestChangedTargets(t *testing.T) {
 			t.Errorf("unknown mode exit status = %d, want 2", result.Status)
 		}
 		missing := filepath.Join(t.TempDir(), "does-not-exist")
-		result := RunScript(
+		result := RunDevtool(
 			t,
 			t.TempDir(),
 			nil,
-			repositoryScript(t, "changed-targets.sh"),
+			"changed-targets",
 			"--repo",
 			missing,
 			"local",
@@ -540,11 +522,11 @@ func TestChangedTargets(t *testing.T) {
 		if result.Status != 2 {
 			t.Errorf("non-repository exit status = %d, want 2", result.Status)
 		}
-		if result := RunScript(
+		if result := RunDevtool(
 			t,
 			t.TempDir(),
 			nil,
-			repositoryScript(t, "changed-targets.sh"),
+			"changed-targets",
 			"--help",
 		); result.Status != 0 {
 			t.Errorf("--help exit status = %d, want 0", result.Status)
@@ -572,7 +554,7 @@ func fullCheckTargets(t *testing.T) []string {
 }
 
 // makePrintCheckTargets runs the Makefile's print-check-targets with MAKEFLAGS
-// cleared, the way scripts/changed-targets.sh does, so a parent make cannot leak
+// cleared, the way devtool changed-targets does, so a parent make cannot leak
 // a jobserver or nested-make flag into the read.
 func makePrintCheckTargets(root string) (string, error) {
 	//testenv:allow the helper forwards the parent environment to make, minus MAKEFLAGS
@@ -653,17 +635,17 @@ func writeFailingLSFilesGitShim(tb testing.TB) string {
 	return shimDir
 }
 
-// runMap runs scripts/changed-targets.sh against repoDir.
+// runMap runs `devtool changed-targets` against repoDir.
 func runMap(t *testing.T, repoDir, mode, base string, extra map[string]string) ScriptResult {
 	t.Helper()
-	args := []string{"--repo", repoDir}
+	args := []string{"changed-targets", "--repo", repoDir}
 	if base != "" {
 		args = append(args, "--base", base)
 	}
 	args = append(args, mode)
-	env := map[string]string{}
+	env := map[string]string{"DEVTOOL_REPO_ROOT": repositoryRoot(t)}
 	maps.Copy(env, extra)
-	return RunScript(t, repoDir, env, repositoryScript(t, "changed-targets.sh"), args...)
+	return RunDevtool(t, repoDir, env, args...)
 }
 
 // assertSorted compares the newline-separated selected targets, sorted, to want.

@@ -14,6 +14,8 @@ import (
 	mocks "github.com/inoio/agents-sandbox/internal/testutil/mocks"
 )
 
+var testDevtoolBinary string
+
 func TestMain(m *testing.M) {
 	Register("gh", fakeGhHandler)
 	Register("pr-review-gate", fakeReviewGateHandler)
@@ -37,6 +39,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	binary := filepath.Join(devtoolDir, "devtool")
+	testDevtoolBinary = binary
 	build := exec.Command("go", "build", "-o", binary, "./cmd/devtool")
 	build.Dir = repositoryRootForMain()
 	build.Stdout = os.Stdout
@@ -45,7 +48,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "build cmd/devtool: %v\n", err)
 		os.Exit(1)
 	}
-	os.Setenv("DEVTOOL_BIN", binary) //testenv:allow every script harness runs the same freshly built devtool binary
+	os.Setenv(
+		"DEVTOOL",
+		binary,
+	) //testenv:allow every test and make invocation uses the same freshly built devtool binary
 	mocks.InitFailFastMocks(m)
 	_ = os.RemoveAll(devtoolDir)
 }

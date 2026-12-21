@@ -136,13 +136,14 @@ func TestChangelogPresenceTarget(t *testing.T) {
 	})
 }
 
-// newChangelogPresenceRepo builds an empty fixture repository carrying copies
-// of the scripts the changelog-presence target invokes. The scripts are
-// committed as base members so the fixture repo's own diff never includes them.
+// newChangelogPresenceRepo builds an empty fixture repository carrying a copy
+// of the checker the changelog-presence target invokes. It is committed as a
+// base member so the fixture repo's own diff never includes it; devtool is
+// supplied through the DEVTOOL environment by TestMain.
 func newChangelogPresenceRepo(t *testing.T) *Repo {
 	t.Helper()
 	repo := New(t)
-	for _, relative := range []string{"scripts/changed-files.sh", "ci/check-changelog.sh"} {
+	for _, relative := range []string{"ci/check-changelog.sh"} {
 		data, err := os.ReadFile(filepath.Join(repositoryRoot(t), relative))
 		if err != nil {
 			t.Fatalf("read %s: %v", relative, err)

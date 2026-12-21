@@ -115,11 +115,11 @@ func TestChangedFiles(t *testing.T) {
 			t.Errorf("unknown mode exit status = %d, want 2", result.Status)
 		}
 		missing := filepath.Join(t.TempDir(), "does-not-exist")
-		result := RunScript(
+		result := RunDevtool(
 			t,
 			t.TempDir(),
 			nil,
-			repositoryScript(t, "changed-files.sh"),
+			"changed-files",
 			"--repo",
 			missing,
 			"local",
@@ -127,11 +127,11 @@ func TestChangedFiles(t *testing.T) {
 		if result.Status != 2 {
 			t.Errorf("non-repository exit status = %d, want 2", result.Status)
 		}
-		if result := RunScript(
+		if result := RunDevtool(
 			t,
 			t.TempDir(),
 			nil,
-			repositoryScript(t, "changed-files.sh"),
+			"changed-files",
 			"--help",
 		); result.Status != 0 {
 			t.Errorf("--help exit status = %d, want 0", result.Status)
@@ -176,16 +176,16 @@ func newDivergedRepo(tb testing.TB) *Repo {
 	return repo
 }
 
-// runChangedFiles runs scripts/changed-files.sh in repoDir.
+// runChangedFiles runs `devtool changed-files` in repoDir.
 func runChangedFiles(t *testing.T, repoDir, mode, base string, extra ...string) ScriptResult {
 	t.Helper()
-	args := []string{"--repo", repoDir}
+	args := []string{"changed-files", "--repo", repoDir}
 	if base != "" {
 		args = append(args, "--base", base)
 	}
 	args = append(args, extra...)
 	args = append(args, mode)
-	return RunScript(t, repoDir, nil, repositoryScript(t, "changed-files.sh"), args...)
+	return RunDevtool(t, repoDir, nil, args...)
 }
 
 // assertFileList compares the script's newline-separated paths, sorted, to want,

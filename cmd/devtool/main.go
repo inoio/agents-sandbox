@@ -12,15 +12,15 @@ import (
 	"github.com/inoio/agents-sandbox/internal/devtool/release"
 )
 
-const changedFilesHelp = `changed-files.sh - print the paths a diff touched, one per line.
+const changedFilesHelp = `devtool changed-files - print the paths a diff touched, one per line.
 
 The single source of truth for "what changed" in the fast inner loop: it
-resolves the same local/branch diffs ` + "`scripts/changed-targets.sh`" + ` maps to
+resolves the same local/branch diffs ` + "`devtool changed-targets`" + ` maps to
 targets, so a consumer that needs the raw paths (the changelog presence check)
 does not re-derive the diff and drift from it.
 
 Usage:
-  changed-files.sh [options] <local|branch>
+  devtool changed-files [options] <local|branch>
 
 Arguments:
   local    The uncommitted working tree against HEAD, plus untracked files.
@@ -43,7 +43,7 @@ error or a non-repository --repo; a git failure propagates git's non-zero
 status.
 `
 
-const changedTargetsHelp = `changed-targets.sh - map the changed files to the ` + "`make check`" + ` targets to run.
+const changedTargetsHelp = `devtool changed-targets - map the changed files to the ` + "`make check`" + ` targets to run.
 
 Prints, one per line and sorted, the targets a change can affect: the
 ` + "`make check`" + ` gate targets plus the selectable-only ` + "`*-test`" + ` harnesses (a full
@@ -61,7 +61,7 @@ fast inner loop while iterating. It is not a gate: run ` + "`make check`" + ` be
 finalizing.
 
 Usage:
-  changed-targets.sh [options] <local|branch>
+  devtool changed-targets [options] <local|branch>
 
 Arguments:
   local    Diff the uncommitted working tree against HEAD.
@@ -78,6 +78,37 @@ Exit status: 0 on success (including an empty selection), 2 on a usage error
 or a non-repository --repo; a git failure propagates git's non-zero status.
 `
 
+const changedPackagesHelp = `devtool changed-packages - print the Go package directories a diff touched.
+
+The package-level projection of changed-files for the fast inner loop:
+lint-changed lints only these directories instead of the whole module. A change
+to the module's own inputs (go.mod, go.sum, .golangci.yml) affects every package
+and prints ./...; so does an unresolvable branch base, since the diff is then
+undecidable.
+
+A changed Go file whose directory no longer exists, or holds no *.go files, is
+skipped: a deletion does not select a package that is gone. The output is
+unique and sorted.
+
+Usage:
+  devtool changed-packages [options] <local|branch>
+
+Arguments:
+  local    The uncommitted working tree against HEAD, plus untracked files.
+  branch   The working tree against the merge base of --base and HEAD
+           (committed and uncommitted changes together), plus untracked files.
+
+Options:
+  --repo DIR   Repository worktree to inspect (default: the CWD).
+  --base REF   Branch-mode base ref to merge-base against (default: origin/main).
+               Ignored in local mode.
+  -h, --help   Show this help.
+
+Exit status: 0 on success (including an empty list); 3 when branch mode cannot
+resolve the base ref becomes ./... here while other failures propagate; 2 on a
+usage error or a non-repository --repo.
+`
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
 }
@@ -90,6 +121,8 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	switch args[0] {
 	case "changed-files":
 		return runChangedFiles(args[1:], stdout, stderr)
+	case "changed-packages":
+		return runChangedPackages(args[1:], stdout, stderr)
 	case "changed-targets":
 		return runChangedTargets(args[1:], stdout, stderr, getenv)
 	case "release-branch":
@@ -127,6 +160,28 @@ func runChangedFiles(args []string, stdout, stderr io.Writer) int {
 	}
 	for _, file := range files {
 		fmt.Fprintln(stdout, file)
+	}
+	return 0
+}
+
+func runChangedPackages(args []string, stdout, stderr io.Writer) int {
+	options := parseChangedOptions("changed-packages", args, stdout, stderr, false)
+	if options.status != 0 {
+		return options.status
+	}
+	if options.mode == "" {
+		return 0
+	}
+	if !git.IsRepository(options.repo) {
+		fmt.Fprintf(stderr, "changed-packages: not a git repository: %s\n", options.repo)
+		return 2
+	}
+	packages, err := changed.Packages(options.repo, options.base, changed.Mode(options.mode))
+	if err != nil {
+		return git.ExitStatus(err)
+	}
+	for _, directory := range packages {
+		fmt.Fprintln(stdout, directory)
 	}
 	return 0
 }
@@ -198,7 +253,7 @@ func runReleaseBranch(args []string, stdout, stderr io.Writer) int {
 			repo = remaining[0]
 			remaining = remaining[1:]
 		case "-h", "--help":
-			fmt.Fprintln(stdout, "Usage: release-branch.sh [--repo DIR]")
+			fmt.Fprintln(stdout, "Usage: devtool release-branch [--repo DIR]")
 			return 0
 		default:
 			fmt.Fprintf(stderr, "release-branch: unknown argument: %s\n", argument)
@@ -263,9 +318,12 @@ func parseChangedOptions(
 			}
 			options.withStatus = true
 		case "-h", "--help":
-			if program == "changed-files" {
+			switch program {
+			case "changed-files":
 				fmt.Fprint(stdout, changedFilesHelp)
-			} else {
+			case "changed-packages":
+				fmt.Fprint(stdout, changedPackagesHelp)
+			default:
 				fmt.Fprint(stdout, changedTargetsHelp)
 			}
 			return changedOptions{repo: "", base: "", mode: "", withStatus: false, status: 0}

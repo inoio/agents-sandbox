@@ -97,11 +97,6 @@ func TestMapTargets(t *testing.T) {
 			want:  nil,
 		},
 		{
-			name:  "changed-targets script selects its gates",
-			files: []string{"scripts/changed-targets.sh"},
-			want:  []string{"changed-targets-test", "shell-portability", "shellcheck"},
-		},
-		{
 			name:  "operator brain selects brain check",
 			files: []string{".operator-shared/specs/x.md"},
 			want:  []string{"brain-check"},
@@ -120,6 +115,49 @@ func TestMapTargets(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPackages(t *testing.T) {
+	t.Run("modified Go selects its directory", func(t *testing.T) {
+		repo := newChangedPackagesRepo(t)
+		write(t, repo, "internal/foo/foo.go", "package foo // changed\n")
+		write(t, repo, "internal/foo/extra.go", "package foo\n")
+		got, err := Packages(repo, "", Local)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		assertLines(t, got, "./internal/foo")
+	})
+
+	t.Run("module input selects the whole module", func(t *testing.T) {
+		repo := newChangedPackagesRepo(t)
+		write(t, repo, "go.mod", "module example.com/x\n")
+		got, err := Packages(repo, "", Local)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		assertLines(t, got, "./...")
+	})
+
+	t.Run("unresolvable base selects the whole module", func(t *testing.T) {
+		repo := newChangedPackagesRepo(t)
+		got, err := Packages(repo, "no-such-ref", Branch)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		assertLines(t, got, "./...")
+	})
+
+	t.Run("nested module and deleted package are skipped", func(t *testing.T) {
+		repo := newChangedPackagesRepo(t)
+		write(t, repo, "nested/module/main.go", "package main // x\n")
+		remove(t, repo, "internal/solo/solo.go")
+		got, err := Packages(repo, "", Local)
+		if err != nil {
+			t.Fatalf("Packages: %v", err)
+		}
+		assertLines(t, got)
+	})
 }
 
 func TestShellMatch(t *testing.T) {

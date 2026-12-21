@@ -65,8 +65,9 @@ into that consumer's `*_helpers_test.go` the same way, rather than kept importab
 
 ### Where harnesses live
 
-The standalone tools (`scripts/*.sh`, `ci/*.sh`) stay bash: a Makefile target, a CI workflow, or a human runs one
-file from a checkout with no build step.
+The remaining standalone tools (`scripts/*.sh`, `ci/*.sh`) stay bash: a Makefile target, a CI workflow, or a human runs one
+file from a checkout with no build step. The changed-* tools are the deliberate exception: they live in
+`cmd/devtool` (built by the Makefile / `TestMain`) because their shared diff and target-map logic is reused.
 
 A harness moves to Go — the test-only package `test/scripts`, beside `test/msb/startup`, whose `TestMain` installs
 the fail-fast mocks — when it drives a script and can build its fixtures with go-git. A harness whose fixture
@@ -125,7 +126,7 @@ See [test isolation](test-isolation.md) for the Go-side seam contract this sits 
 ## Current state
 
 The migration is complete. Thirty-two harnesses live in the Go `test/scripts` package —
-`open-backport-pr`, `backport-audit`, `changed-files`, `changed-packages`, `changed-targets`,
+`open-backport-pr`, `backport-audit`, `changed-files`, `changed-packages`, `changed-targets` (the last three through `RunDevtool`),
 `upstream-drift`, `enqueue-pr`, `pr-review-gate`, `pr-review-state`, `pr-review-record`,
 `pr-review-resolve`, `coderabbit-allowance`, `request-coderabbit`, `wait-for-review`, `wait-for-greptile`,
 `wait-for-checks`, `new-changelog-fragment`, `event-base`, `brain-check`, `check`,
@@ -136,7 +137,7 @@ re-exec fakes; the two porcelain fixtures (`rebase-status`, `cleanup-merged-bran
 the shared exec-git helper, as does `ci-guards`. The helpers are `GitIsolationEnvironment` in
 `internal/testutil`, and `RunScript`, `gittest`, and `fakecmd` as `*_helpers_test.go` in
 `test/scripts`; each migrated Make target runs `go test ./test/scripts/ -run <Tool>`, and
-`scripts/changed-targets.sh` selects it from both the tool path and the
+`cmd/devtool changed-targets` selects it from both the tool path and the
 `test/scripts/<tool>_test.go` path.
 
 No bash test harness remains. `ci/check-docs.sh` itself stays bash — only its harness moved — and

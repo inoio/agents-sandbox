@@ -24,7 +24,7 @@ func TestRunChangedFilesHelp(t *testing.T) {
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "changed-files.sh") {
+	if !strings.Contains(stdout.String(), "devtool changed-files") {
 		t.Fatalf("stdout = %q, want usage text", stdout.String())
 	}
 }
@@ -69,13 +69,35 @@ func TestRunChangedFilesMissingBaseExits3(t *testing.T) {
 	}
 }
 
+func TestRunChangedPackagesUsage(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	status := run([]string{"changed-packages"}, &stdout, &stderr, envMap())
+	if status != 2 {
+		t.Fatalf("status = %d, want 2", status)
+	}
+	if stderr.String() != "changed-packages: expected a mode: local or branch\n" {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+func TestRunChangedPackagesHelp(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	status := run([]string{"changed-packages", "--help"}, &stdout, &stderr, envMap())
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "devtool changed-packages") {
+		t.Fatalf("stdout = %q, want usage text", stdout.String())
+	}
+}
+
 func TestRunChangedTargetsHelp(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	status := run([]string{"changed-targets", "--help"}, &stdout, &stderr, envMap())
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "changed-targets.sh") {
+	if !strings.Contains(stdout.String(), "devtool changed-targets") {
 		t.Fatalf("stdout = %q, want usage text", stdout.String())
 	}
 }

@@ -127,3 +127,16 @@ func commitOptions() *git.CommitOptions {
 		Author: &object.Signature{Name: "Test", Email: "test@example.com"},
 	}
 }
+
+func newChangedPackagesRepo(t *testing.T) string {
+	t.Helper()
+	repo := newChangedRepo(t)
+	write(t, repo, "go.mod", "module example.com/x\n\ngo 1.27\n")
+	write(t, repo, "internal/foo/extra.go", "package foo\n")
+	write(t, repo, "internal/solo/solo.go", "package solo\n")
+	write(t, repo, "nested/module/go.mod", "module example.com/nested\n")
+	write(t, repo, "nested/module/main.go", "package main\n")
+	write(t, repo, "nested/top.go", "package nested\n")
+	commitAll(t, repo, "packages base")
+	return repo
+}

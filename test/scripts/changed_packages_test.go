@@ -126,11 +126,11 @@ func TestChangedPackages(t *testing.T) {
 			t.Errorf("unknown mode exit status = %d, want 2", result.Status)
 		}
 		missing := filepath.Join(t.TempDir(), "does-not-exist")
-		result := RunScript(
+		result := RunDevtool(
 			t,
 			t.TempDir(),
 			nil,
-			repositoryScript(t, "changed-packages.sh"),
+			"changed-packages",
 			"--repo",
 			missing,
 			"local",
@@ -138,11 +138,11 @@ func TestChangedPackages(t *testing.T) {
 		if result.Status != 2 {
 			t.Errorf("non-repository exit status = %d, want 2", result.Status)
 		}
-		if result := RunScript(
+		if result := RunDevtool(
 			t,
 			t.TempDir(),
 			nil,
-			repositoryScript(t, "changed-packages.sh"),
+			"changed-packages",
 			"--help",
 		); result.Status != 0 {
 			t.Errorf("--help exit status = %d, want 0", result.Status)
@@ -191,13 +191,13 @@ func newChangedPackagesDivergedRepo(tb testing.TB) *Repo {
 	return repo
 }
 
-// runChangedPackages runs scripts/changed-packages.sh in repoDir.
+// runChangedPackages runs `devtool changed-packages` in repoDir.
 func runChangedPackages(t *testing.T, repoDir, mode, base string) ScriptResult {
 	t.Helper()
-	args := []string{"--repo", repoDir}
+	args := []string{"changed-packages", "--repo", repoDir}
 	if base != "" {
 		args = append(args, "--base", base)
 	}
 	args = append(args, mode)
-	return RunScript(t, repoDir, nil, repositoryScript(t, "changed-packages.sh"), args...)
+	return RunDevtool(t, repoDir, nil, args...)
 }

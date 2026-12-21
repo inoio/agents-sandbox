@@ -48,6 +48,31 @@ func RunScript(tb testing.TB, dir string, extraEnv map[string]string, script str
 	return result
 }
 
+// RunDevtool runs the built devtool entry point in dir with the same isolation
+// and captured result as RunScript.
+func RunDevtool(tb testing.TB, dir string, extraEnv map[string]string, args ...string) ScriptResult {
+	tb.Helper()
+	trackDevtoolInputs(tb, repositoryRoot(tb))
+	cmd := exec.CommandContext(context.Background(), testDevtoolBinary, args...)
+	cmd.Dir = dir
+	cmd.Env = withRaceExitSleepDisabled(
+		overlayEnvironment(testutil.GitIsolationEnvironment(os.Environ()), extraEnv),
+	) //testenv:allow devtool runs against the same isolated environment as RunScript
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	result := ScriptResult{Stdout: stdout.String(), Stderr: stderr.String(), Status: 0}
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		result.Status = exitErr.ExitCode()
+		return result
+	}
+	if err != nil {
+		tb.Fatalf("run devtool %v: %v", args, err)
+	}
+	return result
+}
+
 // scriptCommand builds the `bash <script> <args...>` command RunScript runs, so a
 // harness that must hold the process - starting it, signaling it - runs it under
 // the same isolation.
@@ -70,12 +95,8 @@ func scriptCommandContext(
 	// Read the script so cmd/go records it as a test-cache input: the child bash
 	// opens it, which the test process cannot see, so without this a changed
 	// script would be replayed from a stale cached test result.
-	scriptBytes, err := os.ReadFile(script)
-	if err != nil {
+	if _, err := os.ReadFile(script); err != nil {
 		tb.Fatalf("read script %s: %v", script, err)
-	}
-	if strings.Contains(string(scriptBytes), "DEVTOOL_BIN") {
-		trackDevtoolInputs(tb, script)
 	}
 	cmd := exec.CommandContext(ctx, "bash", append([]string{script}, args...)...)
 	cmd.Dir = dir
@@ -89,18 +110,8 @@ func scriptCommandContext(
 
 // trackDevtoolInputs reads the devtool Go sources so a changed implementation
 // invalidates the cached result of the targeted test that ran the shim.
-func trackDevtoolInputs(tb testing.TB, script string) {
+func trackDevtoolInputs(tb testing.TB, root string) {
 	tb.Helper()
-	root := script
-	for {
-		root = filepath.Dir(root)
-		if _, err := os.Stat(filepath.Join(root, "go.mod")); err == nil {
-			break
-		}
-		if filepath.Dir(root) == root {
-			tb.Fatalf("no go.mod found above %s", script)
-		}
-	}
 	for _, directory := range []string{
 		filepath.Join(root, "cmd", "devtool"),
 		filepath.Join(root, "internal", "devtool"),
