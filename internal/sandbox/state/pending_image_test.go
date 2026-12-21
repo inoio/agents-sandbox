@@ -41,6 +41,7 @@ func TestPendingImageRoundTripsBuildingBuiltLoaded(t *testing.T) {
 			AgentVersion:    fmt.Sprintf("1.2.%d", i),
 			Digest:          fmt.Sprintf("sha256:digest-%d", i),
 			Ref:             fmt.Sprintf("proj-aBc1234D:opencode.%d", i),
+			ReusedRef:       fmt.Sprintf("proj-aBc1234D:opencode-reused.%d", i),
 			CreatedAt:       createdAt.Add(time.Duration(i) * time.Minute),
 		}
 		if err := WritePendingImage(k, pending); err != nil {
@@ -55,6 +56,7 @@ func TestPendingImageRoundTripsBuildingBuiltLoaded(t *testing.T) {
 			got.AgentVersion != pending.AgentVersion ||
 			got.Digest != pending.Digest ||
 			got.Ref != pending.Ref ||
+			got.ReusedRef != pending.ReusedRef ||
 			!got.CreatedAt.Equal(pending.CreatedAt) {
 			t.Errorf("ReadPendingImage(%s) = %+v, want %+v", status, got, pending)
 		}
@@ -185,6 +187,7 @@ func TestUpdatePendingImagePreservesFieldsAndRejectsMissing(t *testing.T) {
 		Status:          PendingImageStatusBuilding,
 		SourceSignature: "sha256:source",
 		AgentVersion:    "1.2.3",
+		ReusedRef:       "proj-aBc1234D:opencode-reused",
 		CreatedAt:       createdAt,
 	}
 	if err := WritePendingImage(k, original); err != nil {
@@ -209,8 +212,24 @@ func TestUpdatePendingImagePreservesFieldsAndRejectsMissing(t *testing.T) {
 	}
 	if updated.SourceSignature != original.SourceSignature ||
 		updated.AgentVersion != original.AgentVersion ||
+		updated.ReusedRef != original.ReusedRef ||
 		!updated.CreatedAt.Equal(original.CreatedAt) {
 		t.Errorf("UpdatePendingImage dropped fields: got %+v, want preserved %+v", updated, original)
+	}
+	if err := UpdatePendingImage(k, func(p *PendingImage) error {
+		p.Status = PendingImageStatusLoaded
+		p.Ref = original.ReusedRef
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdatePendingImage advancing to loaded: %v", err)
+	}
+	updated, err = ReadPendingImage(k)
+	if err != nil {
+		t.Fatalf("ReadPendingImage after advancing to loaded: %v", err)
+	}
+	if updated.Status != PendingImageStatusLoaded || updated.Ref != original.ReusedRef ||
+		updated.ReusedRef != original.ReusedRef || updated.Digest != "sha256:digest" {
+		t.Errorf("loaded update = %+v, want loaded status and preserved reused ref", updated)
 	}
 
 	mutateErr := errors.New("mutate boom")
@@ -400,6 +419,7 @@ func pendingImagesEqual(a, b PendingImage) bool {
 		a.AgentVersion == b.AgentVersion &&
 		a.Digest == b.Digest &&
 		a.Ref == b.Ref &&
+		a.ReusedRef == b.ReusedRef &&
 		a.CreatedAt.Equal(b.CreatedAt)
 }
 

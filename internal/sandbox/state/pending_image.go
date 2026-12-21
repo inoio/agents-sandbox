@@ -25,6 +25,7 @@ type PendingImage struct {
 	AgentVersion    string    `yaml:"agent_version,omitempty"`
 	Digest          string    `yaml:"digest,omitempty"`
 	Ref             string    `yaml:"ref,omitempty"`
+	ReusedRef       string    `yaml:"reused_ref,omitempty"`
 	CreatedAt       time.Time `yaml:"created_at"`
 }
 

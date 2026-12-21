@@ -447,6 +447,105 @@ func TestLivePendingImageJobKeysFreeExistingLockFile(t *testing.T) {
 	}
 }
 
+func TestProbePendingImageJobLockBranches(t *testing.T) {
+	flockErr := errors.New("probe flock boom")
+	cases := []struct {
+		name            string
+		arrange         func(t *testing.T, key Key)
+		wantHeld        bool
+		wantErr         error
+		wantErrContains string
+		wantNoLockDir   bool
+	}{
+		{
+			name:          "missing lock file reports free without creating it",
+			wantHeld:      false,
+			wantNoLockDir: true,
+		},
+		{
+			name: "held lock reports contention",
+			arrange: func(t *testing.T, key Key) {
+				t.Helper()
+				release, acquired, err := TryAcquirePendingImageJobLock(key)
+				if err != nil || !acquired {
+					t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+				}
+				t.Cleanup(release)
+			},
+			wantHeld: true,
+		},
+		{
+			name: "flock failure reports an error",
+			arrange: func(t *testing.T, key Key) {
+				t.Helper()
+				release, acquired, err := TryAcquirePendingImageJobLock(key)
+				if err != nil || !acquired {
+					t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+				}
+				release()
+				original := flockPendingImageJobLock
+				flockPendingImageJobLock = func(*os.File) error { return flockErr }
+				t.Cleanup(func() { flockPendingImageJobLock = original })
+			},
+			wantHeld:        false,
+			wantErr:         flockErr,
+			wantErrContains: "flock background job lock",
+		},
+		{
+			name: "open failure reports an error",
+			arrange: func(t *testing.T, key Key) {
+				t.Helper()
+				lockDir := ProjectVMLockDir(key)
+				if err := os.MkdirAll(filepath.Dir(lockDir), 0o700); err != nil {
+					t.Fatalf("mkdir lock parent: %v", err)
+				}
+				if err := os.WriteFile(lockDir, []byte("not a dir"), 0o600); err != nil {
+					t.Fatalf("write lock dir blocker: %v", err)
+				}
+			},
+			wantHeld:        false,
+			wantErr:         syscall.ENOTDIR,
+			wantErrContains: "open background job lock",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := Key{Slug: "probe", Agent: "opencode"}
+			if tc.arrange != nil {
+				tc.arrange(t, key)
+			}
+
+			held, err := probePendingImageJobLock(key)
+			if held != tc.wantHeld {
+				t.Errorf("probePendingImageJobLock() held = %v, want %v", held, tc.wantHeld)
+			}
+			if tc.wantErr == nil {
+				if err != nil {
+					t.Errorf("probePendingImageJobLock() error = %v, want nil", err)
+				}
+			} else {
+				if !errors.Is(err, tc.wantErr) {
+					t.Errorf("probePendingImageJobLock() error = %v, want it to wrap %v", err, tc.wantErr)
+				}
+				if tc.wantErrContains != "" && !strings.Contains(err.Error(), tc.wantErrContains) {
+					t.Errorf("probePendingImageJobLock() error = %v, want it to contain %q",
+						err, tc.wantErrContains)
+				}
+			}
+			if tc.wantNoLockDir {
+				if _, statErr := os.Stat(ProjectVMLockDir(key)); !os.IsNotExist(statErr) {
+					t.Errorf("probe created lock dir (stat err = %v), want read-only probe", statErr)
+				}
+				lockPath := filepath.Join(ProjectVMLockDir(key), pendingImageJobLockName)
+				if _, statErr := os.Stat(lockPath); !os.IsNotExist(statErr) {
+					t.Errorf("probe created lock file (stat err = %v), want read-only probe", statErr)
+				}
+			}
+		})
+	}
+}
+
 func TestLivePendingImageJobKeysErrorPaths(t *testing.T) {
 	t.Run("rejects relative state root", func(t *testing.T) {
 		withRelativeStateRoot(t)

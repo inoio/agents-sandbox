@@ -114,6 +114,7 @@ func probePendingImageJobLock(k Key) (bool, error) {
 	if err := requireAbsoluteStatePath(path); err != nil {
 		return false, err
 	}
+	// gomutants:disable-next-line INTEGER_DECREMENT,INTEGER_INCREMENT reason="O_RDONLY opens without creating the file, so the permission mode argument is ignored"
 	f, err := os.OpenFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		if os.IsNotExist(err) {

@@ -239,6 +239,93 @@ func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
 	})
 }
 
+func TestMaterializeBackgroundRecordsReusedRefBeforeLoad(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cachedRef func(slug, agent string) string
+	}{
+		{
+			name:      "matching cached name ref",
+			cachedRef: naming.RunnerImageRef,
+		},
+		{
+			name:      "matching cached legacy ref",
+			cachedRef: naming.DockerImageRef,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, slug, key := backgroundTestTarget(t)
+			built := false
+			buildCalls := 0
+			dockertest.WithDockerMock(t, builtRunnerDockerMock(
+				t, runnerTag(slug, a.Name()), backgroundTestDigest, &built, &buildCalls,
+			))
+			plan := backgroundPlan(t, a)
+			cachedRef := tc.cachedRef(slug, a.Name())
+			contentRef := naming.ContentImageRef(slug, a.Name(), imageContentID(backgroundTestDigest))
+			loadCalls := 0
+			msbClient := &msbtest.MockMsbClient{
+				ImageGetFn: func(_ context.Context, ref string) error {
+					if ref == cachedRef {
+						return nil
+					}
+					return imageNotFound(ref)
+				},
+				ImageInspectFn: func(_ context.Context, ref string) (*msb.ImageConfig, error) {
+					if ref == cachedRef {
+						return &msb.ImageConfig{Digest: backgroundTestDigest}, nil
+					}
+					return &msb.ImageConfig{}, nil
+				},
+				ImageLoadFn: func(context.Context, string, io.Reader) error {
+					loadCalls++
+					return nil
+				},
+			}
+			job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
+
+			outcome, err := MaterializeBackground(
+				context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
+			)
+			if err != nil {
+				t.Fatalf("MaterializeBackground: %v", err)
+			}
+			if !outcome.Built || !outcome.Loaded {
+				t.Errorf("outcome Built=%v Loaded=%v, want both true", outcome.Built, outcome.Loaded)
+			}
+			if outcome.Info.Ref != cachedRef {
+				t.Errorf("outcome.Info.Ref = %q, want cached ref %q", outcome.Info.Ref, cachedRef)
+			}
+			if outcome.Info.Digest != backgroundTestDigest {
+				t.Errorf("outcome.Info.Digest = %q, want %q", outcome.Info.Digest, backgroundTestDigest)
+			}
+			if loadCalls != 0 {
+				t.Errorf("msb load calls = %d, want 0 when the cached content matches", loadCalls)
+			}
+			if len(msbClient.LoadedImages) != 0 {
+				t.Errorf("LoadedImages = %v, want none when the cached content matches", msbClient.LoadedImages)
+			}
+			marker := readPendingImage(t, key)
+			if marker.Status != state.PendingImageStatusLoaded {
+				t.Errorf("marker status = %q, want %q", marker.Status, state.PendingImageStatusLoaded)
+			}
+			if marker.ReusedRef != cachedRef {
+				t.Errorf("marker ReusedRef = %q, want reused ref %q", marker.ReusedRef, cachedRef)
+			}
+			if marker.Ref != cachedRef {
+				t.Errorf("marker Ref = %q, want reused ref %q", marker.Ref, cachedRef)
+			}
+			if marker.Digest != backgroundTestDigest {
+				t.Errorf("marker Digest = %q, want %q", marker.Digest, backgroundTestDigest)
+			}
+			if marker.Ref == contentRef {
+				t.Errorf("marker Ref = %q, want it to record the reused ref %q, not the content ref",
+					marker.Ref, cachedRef)
+			}
+		})
+	}
+}
+
 // TestMaterializeBackgroundRejectsConcurrentJobForSameKey pins the narrowed
 // input domain: one background materialization per key at a time. A second
 // job for the same key is rejected with ErrPendingImageJobRunning without
@@ -819,7 +906,7 @@ func TestMaterializeBackgroundUnreadableMarkerStopsBeforeWrite(t *testing.T) {
 
 func TestMaterializeBackgroundPreLoadCheckNeverRemovesExistingRef(t *testing.T) {
 	t.Run("uses a non-cancelled context for the pre-load check", func(t *testing.T) {
-		a, slug, _ := backgroundTestTarget(t)
+		a, slug, key := backgroundTestTarget(t)
 		nameRef := naming.RunnerImageRef(slug, a.Name())
 		nameTag := runnerTag(slug, a.Name())
 
@@ -848,7 +935,7 @@ func TestMaterializeBackgroundPreLoadCheckNeverRemovesExistingRef(t *testing.T) 
 		// Zero identity keeps acquireImageLoadLock a no-op so a cancelled context
 		// still reaches the pre-load ImageGet lookup.
 		info := ImageInfo{DockerTag: nameTag, Ref: nameRef}
-		_, err := loadBackgroundImage(ctx, docker.Get(), msbClient, info, &termiotest.Mock{})
+		_, err := loadBackgroundImage(ctx, docker.Get(), msbClient, key, info, &termiotest.Mock{})
 		if !preCheckSeen {
 			t.Fatal("pre-load ImageGet was not called; cancellation blocked the lookup")
 		}
@@ -1281,8 +1368,9 @@ func TestLoadBackgroundImageLockErrorWrapsCause(t *testing.T) {
 		DockerTag: "runner:tag",
 		Ref:       naming.ContentImageRef(backgroundTestSlug, "opencode2", "0123456789abcdef"),
 	}
+	key := state.Key{Slug: backgroundTestSlug, Agent: "opencode2"}
 	_, err := loadBackgroundImage(
-		context.Background(), docker.Get(), &msbtest.MockMsbClient{}, info, &termiotest.Mock{},
+		context.Background(), docker.Get(), &msbtest.MockMsbClient{}, key, info, &termiotest.Mock{},
 	)
 	if err == nil || !strings.Contains(err.Error(), "acquire image build lock") {
 		t.Fatalf("loadBackgroundImage error = %v, want lock error", err)
@@ -1314,7 +1402,8 @@ func TestLoadBackgroundImageEmptyRefSkipsPrecheckAndUsesTag(t *testing.T) {
 		DockerTag: naming.DockerImageRef(backgroundTestSlug, "opencode2"),
 		Digest:    backgroundTestDigest,
 	}
-	_, err := loadBackgroundImage(context.Background(), docker.Get(), msbClient, info, &termiotest.Mock{})
+	key := state.Key{Slug: backgroundTestSlug, Agent: "opencode2"}
+	_, err := loadBackgroundImage(context.Background(), docker.Get(), msbClient, key, info, &termiotest.Mock{})
 	if !errors.Is(err, loadErr) {
 		t.Fatalf("loadBackgroundImage error = %v, want %v", err, loadErr)
 	}

@@ -732,6 +732,51 @@ func TestKeepsPendingImageTable(t *testing.T) {
 			ref: "loaded-ref", key: otherKey, want: true,
 		},
 		{
+			name: "live built marker retains its reused ref",
+			pruneState: PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
+				key: {Status: state.PendingImageStatusBuilt, ReusedRef: "reused-ref", CreatedAt: live},
+			}},
+			ref: "reused-ref", key: otherKey, want: true,
+		},
+		{
+			name: "live loaded marker retains its reused ref",
+			pruneState: PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
+				key: {
+					Status:    state.PendingImageStatusLoaded,
+					Ref:       "loaded-ref",
+					ReusedRef: "reused-ref",
+					CreatedAt: live,
+				},
+			}},
+			ref: "reused-ref", key: otherKey, want: true,
+		},
+		{
+			name: "expired built marker with matching reused ref does not retain",
+			pruneState: PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
+				key: {Status: state.PendingImageStatusBuilt, ReusedRef: "reused-ref", CreatedAt: old},
+			}},
+			ref: "reused-ref", key: key, want: false,
+		},
+		{
+			name: "live built marker with mismatched reused ref does not retain",
+			pruneState: PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
+				key: {
+					Status:    state.PendingImageStatusBuilt,
+					Ref:       "pending-ref",
+					ReusedRef: "other-reused-ref",
+					CreatedAt: live,
+				},
+			}},
+			ref: "reused-ref", key: key, want: false,
+		},
+		{
+			name: "live built marker with empty reused ref does not match empty ref",
+			pruneState: PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
+				key: {Status: state.PendingImageStatusBuilt, ReusedRef: "", CreatedAt: live},
+			}},
+			ref: "", key: key, want: false,
+		},
+		{
 			name: "expired built marker with matching ref does not retain",
 			pruneState: PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{
 				key: {Status: state.PendingImageStatusBuilt, Ref: "pending-ref", CreatedAt: old},

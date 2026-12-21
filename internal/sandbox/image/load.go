@@ -29,6 +29,22 @@ func imageRefCandidates(info ImageInfo) []string {
 	return candidates
 }
 
+// reusableImageRef returns the first candidate reference whose cached content
+// matches info, or the empty string when no candidate can be reused. It is the
+// reuse selection shared by EnsureLoaded and the background load's pre-load
+// protection record.
+func reusableImageRef(ctx context.Context, mclient msb.ImageStore, info ImageInfo) string {
+	for _, candidate := range imageRefCandidates(info) {
+		if mclient.ImageGet(ctx, candidate) != nil {
+			continue
+		}
+		if cachedCandidateMatches(ctx, mclient, candidate, info) {
+			return candidate
+		}
+	}
+	return ""
+}
+
 // EnsureLoaded loads the runner image described by info into the microsandbox
 // cache if it is not already the cached content, so the image can be used to
 // create VMs, and returns info with Ref set to the reference that now holds that
@@ -79,16 +95,16 @@ func ensureLoadedLocked(
 	info ImageInfo,
 	ui termio.Progress,
 ) (ImageInfo, error) {
+	if reusedRef := reusableImageRef(ctx, mclient, info); reusedRef != "" {
+		info.Ref = reusedRef
+		ui.Verbosef("microsandbox image %s is up to date", reusedRef)
+		return info, nil
+	}
 	anyCandidateCached := false
 	for _, candidate := range imageRefCandidates(info) {
-		if mclient.ImageGet(ctx, candidate) != nil {
-			continue
-		}
-		anyCandidateCached = true
-		if cachedCandidateMatches(ctx, mclient, candidate, info) {
-			info.Ref = candidate
-			ui.Verbosef("microsandbox image %s is up to date", candidate)
-			return info, nil
+		if mclient.ImageGet(ctx, candidate) == nil {
+			anyCandidateCached = true
+			break
 		}
 	}
 	if info.Ref == "" {

@@ -83,7 +83,7 @@ func MaterializeBackground(
 			fmt.Errorf("mark built pending image %s: %w", job.Plan.Tag, err)
 	}
 
-	loaded, loadErr := loadBackgroundImage(ctx, dclient, mclient, info, progress)
+	loaded, loadErr := loadBackgroundImage(ctx, dclient, mclient, job.Key, info, progress)
 	if loadErr != nil {
 		return BackgroundOutcome{Built: true, Loaded: false, Info: info},
 			&BackgroundBuildKeptError{
@@ -126,17 +126,18 @@ func (e *BackgroundBuildKeptError) CancellationOutcome() string {
 }
 
 // loadBackgroundImage checks whether info's target ref existed before loading
-// it, then loads it, and removes a failed load's new ref, all inside the key's
-// image build lock so no other launcher can observe the ref between the check,
-// load, and cleanup. The pre-check runs with a non-cancelled context and reports
-// created-by-load only on a definite not-found; an existing ref or an unknown
-// lookup error never allows removal after a failed load. A cleanup removal that
-// reports not-found is silent because an earlier load error may have written no
-// bytes at all.
+// it, records any reusable cache ref in the key's pending marker, then loads it,
+// and removes a failed load's new ref, all inside the key's image build lock so
+// no other launcher can observe the ref between the check, load, and cleanup.
+// The pre-check runs with a non-cancelled context and reports created-by-load
+// only on a definite not-found; an existing ref or an unknown lookup error never
+// allows removal after a failed load. A cleanup removal that reports not-found is
+// silent because an earlier load error may have written no bytes at all.
 func loadBackgroundImage(
 	ctx context.Context,
 	dclient docker.Client,
 	mclient msb.ImageStore,
+	key state.Key,
 	info ImageInfo,
 	ui termio.Progress,
 ) (ImageInfo, error) {
@@ -151,6 +152,7 @@ func loadBackgroundImage(
 			mclient.ImageGet(context.WithoutCancel(ctx), info.Ref),
 		)
 	}
+	recordReusableBackgroundRef(ctx, mclient, key, info, ui)
 	loaded, err := ensureLoadedLocked(ctx, dclient, mclient, info, ui)
 	if err != nil && targetCreatedByLoad {
 		removeCtx := context.WithoutCancel(ctx)
@@ -160,6 +162,27 @@ func loadBackgroundImage(
 		}
 	}
 	return loaded, err
+}
+
+// recordReusableBackgroundRef records the candidate cache ref the upcoming load
+// would reuse in the key's pending marker before the reuse decision runs. The
+// marker update holds the shared pending-image prune lock, so a concurrent prune
+// refreshes its snapshot afterward and retains the reused ref for the live built
+// marker. A marker-update failure warns and leaves the load to proceed.
+func recordReusableBackgroundRef(
+	ctx context.Context,
+	mclient msb.ImageStore,
+	key state.Key,
+	info ImageInfo,
+	ui termio.Logger,
+) {
+	reusedRef := reusableImageRef(ctx, mclient, info)
+	if err := state.UpdatePendingImage(key, func(pending *state.PendingImage) error {
+		pending.ReusedRef = reusedRef
+		return nil
+	}); err != nil {
+		ui.Warnf("could not record reused image ref in pending marker: %v", err)
+	}
 }
 
 // backgroundLoadRef names the image in a load error: the target content ref when

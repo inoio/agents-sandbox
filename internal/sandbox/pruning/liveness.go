@@ -29,8 +29,9 @@ import (
 // of the key maps so a leftover task can never mark its still-active project as
 // stale. PendingImages holds the keyed pending-image markers: a live building
 // marker retains all runner refs of its key, a live built/loaded marker retains
-// its pending ref, and any live marker defers the native image prune. Expired
-// markers are ignored for retention and cleared by a mutating prune.
+// its pending ref and any reused cache ref recorded before loading, and any live
+// marker defers the native image prune. Expired markers are ignored for
+// retention and cleared by a mutating prune.
 //
 // Age is the staleness threshold the snapshot was built with, reused by image
 // retention as the window in which a project's cached image variant counts as
@@ -219,7 +220,8 @@ func comparePendingImageKeys(a, b state.Key) int {
 
 // keepsPendingImage reports whether a runner image reference is retained by a
 // live pending-image marker: a building marker retains every runner ref of its
-// key, while a built or loaded marker retains its pending ref.
+// key, while a built or loaded marker retains its pending ref and the cache ref
+// recorded for reuse before loading.
 func (pruneState PruneState) keepsPendingImage(ref string, key state.Key) bool {
 	if pending := pruneState.PendingImages[key]; pending.Status == state.PendingImageStatusBuilding &&
 		pruneState.pendingImageLiveForKey(key, pending) {
@@ -235,6 +237,9 @@ func (pruneState PruneState) keepsPendingImage(ref string, key state.Key) bool {
 			continue
 		}
 		if pending.Ref != "" && pending.Ref == ref {
+			return true
+		}
+		if pending.ReusedRef != "" && pending.ReusedRef == ref {
 			return true
 		}
 	}
