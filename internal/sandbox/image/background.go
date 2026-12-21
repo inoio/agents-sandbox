@@ -152,7 +152,9 @@ func loadBackgroundImage(
 			mclient.ImageGet(context.WithoutCancel(ctx), info.Ref),
 		)
 	}
-	recordReusableBackgroundRef(ctx, mclient, key, info, ui)
+	if err := recordReusableBackgroundRef(ctx, mclient, key, info); err != nil {
+		return ImageInfo{}, fmt.Errorf("record reused image ref in pending marker: %w", err)
+	}
 	loaded, err := ensureLoadedLocked(ctx, dclient, mclient, info, ui)
 	if err != nil && targetCreatedByLoad {
 		removeCtx := context.WithoutCancel(ctx)
@@ -164,25 +166,22 @@ func loadBackgroundImage(
 	return loaded, err
 }
 
-// recordReusableBackgroundRef records the candidate cache ref the upcoming load
-// would reuse in the key's pending marker before the reuse decision runs. The
-// marker update holds the shared pending-image prune lock, so a concurrent prune
-// refreshes its snapshot afterward and retains the reused ref for the live built
-// marker. A marker-update failure warns and leaves the load to proceed.
+// recordReusableBackgroundRef selects the candidate cache ref the upcoming load
+// would reuse and records it in the key's pending marker before the reuse
+// decision runs. Selection runs inside the marker mutation under the shared
+// pending-image coordination lock, so selection and write are one atomic step
+// against a destructive prune. A marker-protection failure fails closed so the
+// load never proceeds without its reused-ref reservation.
 func recordReusableBackgroundRef(
 	ctx context.Context,
 	mclient msb.ImageStore,
 	key state.Key,
 	info ImageInfo,
-	ui termio.Logger,
-) {
-	reusedRef := reusableImageRef(ctx, mclient, info)
-	if err := state.UpdatePendingImage(key, func(pending *state.PendingImage) error {
-		pending.ReusedRef = reusedRef
+) error {
+	return state.UpdatePendingImage(key, func(pending *state.PendingImage) error {
+		pending.ReusedRef = reusableImageRef(ctx, mclient, info)
 		return nil
-	}); err != nil {
-		ui.Warnf("could not record reused image ref in pending marker: %v", err)
-	}
+	})
 }
 
 // backgroundLoadRef names the image in a load error: the target content ref when

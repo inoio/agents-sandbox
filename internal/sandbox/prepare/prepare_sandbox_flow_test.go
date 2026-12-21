@@ -285,7 +285,7 @@ func TestPrepareSandboxRecordsTheOfferedUpgradeOnAFreshProject(t *testing.T) {
 		if !strings.Contains(prompt, "agent 1.0.0 → 1.9.6") {
 			t.Fatalf("unexpected prompt %q", prompt)
 		}
-		return "4", nil
+		return "3", nil
 	}
 
 	sess, err := PrepareSandbox(
@@ -305,6 +305,81 @@ func TestPrepareSandboxRecordsTheOfferedUpgradeOnAFreshProject(t *testing.T) {
 	}
 	if !hs.Offered("1.9.6") {
 		t.Errorf("offered versions = %v, want 1.9.6 recorded after explicit dont-offer", hs.OfferedVersions)
+	}
+}
+
+// TestPrepareSandboxAbsentImageFreshHomeDontOfferPersistsOfferedMark pins the
+// end-to-end absent-image version choice on a fresh project: declining the
+// upgrade rebuilds the current version, creates and prefills the fresh home
+// from it, and persists the explicit don't-offer mark afterward.
+func TestPrepareSandboxAbsentImageFreshHomeDontOfferPersistsOfferedMark(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(newOriginClone(t))
+	withMockAgentLatestVersion(t, "2.0.0")
+	withExistingAgentVersionValue(t, "1.0.0")
+	msbMock := installPrepareSandboxMSBMock(t)
+	buildCalls, builtVersion, digest := installAbsentRunnerImageDockerMock(t)
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	selectCalls := 0
+	var prompt string
+	var choices []termio.Choice
+	ui.SelectFn = func(gotPrompt string, gotChoices []termio.Choice, _ string) (string, error) {
+		selectCalls++
+		prompt = gotPrompt
+		choices = gotChoices
+		return "2", nil
+	}
+
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		false,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if selectCalls != 1 {
+		t.Errorf("select calls = %d, want one absent-image version choice", selectCalls)
+	}
+	if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+		t.Errorf("prompt = %q, want the upgrade cause named", prompt)
+	}
+	if len(choices) != 2 || choices[0].Key != "1" || choices[1].Key != "2" ||
+		!strings.Contains(choices[1].Label, "don't offer 2.0.0 again") {
+		t.Errorf("choices = %+v, want contiguous rebuild-current and don't-offer choices", choices)
+	}
+	if *buildCalls != 1 || *builtVersion != "1.0.0" {
+		t.Errorf("build calls = %d, version = %q; want one current 1.0.0 build",
+			*buildCalls, *builtVersion)
+	}
+	if got := sess.ImageDigest(); got != digest {
+		t.Errorf("session ImageDigest = %q, want built current %q", got, digest)
+	}
+	prefillCalls := 0
+	for _, call := range msbMock.CreatedSandboxCalls {
+		if naming.ParseVMName(call.Name).Task {
+			prefillCalls++
+		}
+	}
+	if prefillCalls != 1 {
+		t.Errorf("home prefill calls = %d, want one fresh-home prefill", prefillCalls)
+	}
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !hs.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want 2.0.0 recorded after explicit dont-offer", hs.OfferedVersions)
+	}
+	if hs.AgentVersion != "1.0.0" {
+		t.Errorf("AgentVersion = %q, want current 1.0.0", hs.AgentVersion)
+	}
+	if hs.HomeVolume == "" {
+		t.Error("HomeVolume is empty, want the committed fresh home volume")
 	}
 }
 
@@ -333,7 +408,7 @@ func TestPrepareSandboxFailedUpgradeBuildOnFreshStateReoffersNextRun(t *testing.
 			}, nil
 		},
 	})
-	msbMock := installPrepareSandboxMSBMock(t)
+	installPrepareSandboxMSBMock(t)
 	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
@@ -379,7 +454,6 @@ func TestPrepareSandboxFailedUpgradeBuildOnFreshStateReoffersNextRun(t *testing.
 	if again.upgrade == nil || again.upgrade.target != "2.0.0" {
 		t.Errorf("second resolveBuildVersion = %+v, want 2.0.0 offered again", again)
 	}
-	_ = msbMock
 }
 
 func TestPrepareSandboxLoadsHomeYamlOnce(t *testing.T) {
@@ -2306,6 +2380,46 @@ func installPrepareSandboxDockerMock(t *testing.T) *string {
 	return inspectedTag
 }
 
+// installAbsentRunnerImageDockerMock wires a runner image that is absent until
+// the first build, which records the requested agent version and exposes the
+// built image under the returned digest.
+func installAbsentRunnerImageDockerMock(t *testing.T) (buildCalls *int, builtVersion *string, digest string) {
+	t.Helper()
+	digest = "sha256:" + strings.Repeat("a", 64)
+	calls := 0
+	version := ""
+	built := false
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageBuildFn: func(_ context.Context, _ io.Reader, opts client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			calls++
+			built = true
+			if arg := opts.BuildArgs["OPENCODE2_VERSION"]; arg != nil {
+				version = *arg
+			}
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == "docker.io/library/debian:trixie-slim" {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			if !built {
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
+			}
+			return client.ImageInspectResult{
+				ID: digest,
+				Config: &dockerspec.DockerOCIImageConfig{
+					Env: []string{"PATH=/usr/bin"},
+					Labels: map[string]string{
+						"org.agents-sandbox.agent":                  "opencode2",
+						"org.agents-sandbox.identity.agent-version": version,
+					},
+				},
+			}, nil
+		},
+	})
+	return &calls, &version, digest
+}
+
 // installPrepareSandboxMSBMock installs an msb mock whose project VM does not
 // exist yet (so PrepareSandbox takes the create path) and whose created sandbox
 // is usable by the daemon step.
@@ -3224,7 +3338,9 @@ func TestPrepareSandboxBackgroundOmittedWhenJobLockHeld(t *testing.T) {
 			t.Fatalf("PrepareSandbox: %v", err)
 		}
 		defer sess.Cleanup()
-		if slices.ContainsFunc(choices, func(c termio.Choice) bool { return c.Key == "2" }) {
+		if slices.ContainsFunc(choices, func(c termio.Choice) bool {
+			return strings.Contains(c.Label, "background")
+		}) {
 			t.Errorf("dialog choices = %+v, want no background choice while the job lock is held", choices)
 		}
 		if *fixture.buildCalls != 1 {
@@ -3333,6 +3449,54 @@ func TestPrepareSandboxDryRunVMNeverOffersOrRegistersBackground(t *testing.T) {
 	}
 	if got := sess.ImageDigest(); got != fixture.oldDigest {
 		t.Errorf("session ImageDigest = %q, want current %q", got, fixture.oldDigest)
+	}
+}
+
+// TestPrepareSandboxDryRunVMAbsentImageLogsUpgradeWithoutPrompting pins that
+// --dry-run-vm treats the absent-image upgrade choice as non-interactive even
+// with an interactive UI: it logs availability, builds the current version,
+// and writes no offered mark.
+func TestPrepareSandboxDryRunVMAbsentImageLogsUpgradeWithoutPrompting(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(newOriginClone(t))
+	withMockAgentLatestVersion(t, "2.0.0")
+	withExistingAgentVersionValue(t, "1.0.0")
+	installPrepareSandboxMSBMock(t)
+	buildCalls, builtVersion, _ := installAbsentRunnerImageDockerMock(t)
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("--dry-run-vm must not prompt for the absent-image upgrade choice")
+		return "", nil
+	}
+
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		true,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox (dry-run-vm): %v", err)
+	}
+	defer sess.Cleanup()
+	if sess.Sandbox() != nil {
+		t.Error("dry-run-vm returned a sandbox handle")
+	}
+	if *buildCalls != 1 || *builtVersion != "1.0.0" {
+		t.Errorf("build calls = %d, version = %q; want one current 1.0.0 build",
+			*buildCalls, *builtVersion)
+	}
+	if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "opencode2 2.0.0 available (image has 1.0.0)") {
+		t.Errorf("InfoCalls = %v, want the upgrade availability line", ui.InfoCalls)
+	}
+	hs, readErr := state.ReadState(k)
+	if readErr == nil && hs.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want none after dry-run-vm", hs.OfferedVersions)
+	}
+	if readErr != nil && !errors.Is(readErr, state.ErrStateNotFound) {
+		t.Fatalf("ReadState: %v", readErr)
 	}
 }
 
@@ -4565,7 +4729,7 @@ func TestPrepareSandboxUpgradeBackgroundFallbackBuildsWhenTagDisappears(t *testi
 		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
 			t.Fatalf("unexpected prompt %q", prompt)
 		}
-		return "2", nil
+		return "1", nil
 	}
 
 	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
@@ -4667,13 +4831,15 @@ func upgradeBackgroundRaiseStillOffersBackgroundCase(t *testing.T) {
 func upgradeBackgroundNoRegistrarFallbackCase(t *testing.T) {
 	t.Helper()
 	fixture := installUpgradeBackgroundFixture(t)
+	var choices []termio.Choice
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
-	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+	ui.SelectFn = func(prompt string, gotChoices []termio.Choice, _ string) (string, error) {
 		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
 			t.Fatalf("unexpected prompt %q", prompt)
 		}
-		return "2", nil
+		choices = gotChoices
+		return "1", nil
 	}
 
 	sess, err := PrepareSandbox(
@@ -4686,6 +4852,11 @@ func upgradeBackgroundNoRegistrarFallbackCase(t *testing.T) {
 		t.Fatalf("PrepareSandbox: %v", err)
 	}
 	defer sess.Cleanup()
+	if slices.ContainsFunc(choices, func(c termio.Choice) bool {
+		return strings.Contains(c.Label, "background")
+	}) {
+		t.Errorf("dialog choices = %+v, want no background choice without a registrar", choices)
+	}
 	if *fixture.buildCalls != 1 {
 		t.Errorf("docker build calls = %d, want 1 (fallback to now without a registrar)", *fixture.buildCalls)
 	}
@@ -5713,7 +5884,7 @@ func TestPrepareSandboxSkipVMNeverWritesOfferedVersion(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	ui.IsInteractiveResult = true
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
-		return "4", nil
+		return "3", nil
 	}
 	sess, err := PrepareSandbox(
 		context.Background(),

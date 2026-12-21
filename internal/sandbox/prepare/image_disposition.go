@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -289,6 +290,16 @@ type rebuildPromptAnswer struct {
 	markOffered bool
 }
 
+// rebuildPromptAction is what a rebuild-dialog choice does.
+type rebuildPromptAction int
+
+const (
+	rebuildPromptActionNow rebuildPromptAction = iota
+	rebuildPromptActionBackground
+	rebuildPromptActionSkip
+	rebuildPromptActionDontOffer
+)
+
 // promptImageRebuild asks the user what to do with a runner image that has
 // stale causes and/or an available agent upgrade. It returns the selected
 // disposition and whether the user explicitly chose not to be offered the
@@ -308,102 +319,86 @@ func promptImageRebuild(ui termio.UI, opts rebuildPromptOptions) (rebuildPromptA
 		"The project's runner image needs a rebuild (%s). What should this run do?",
 		causeText,
 	)
-	choices := rebuildPromptChoices(opts)
+	choices, actions := rebuildPromptChoices(opts)
 	selected, err := ui.Select(prompt, choices, "1")
 	if err != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="rebuildPromptAnswer{} is already the zero value"
 		return rebuildPromptAnswer{}, err
 	}
-	if opts.allowSkip {
-		switch selected {
-		case "2":
-			if opts.allowBackground {
-				return rebuildPromptAnswer{
-					disposition: imageDispositionBackground,
-					markOffered: false,
-				}, nil
-			}
-		case "3":
-			return rebuildPromptAnswer{
-				disposition: imageDispositionKeep,
-				markOffered: false,
-			}, nil
-		case "4":
-			if opts.upgrade != nil {
-				return rebuildPromptAnswer{
-					disposition: imageDispositionKeep,
-					markOffered: true,
-				}, nil
-			}
+	// gomutants:disable-next-line RETURN_ZERO reason="rebuildPromptAnswer{} is the now disposition without an offered mark"
+	answer := rebuildPromptAnswer{disposition: imageDispositionNow, markOffered: false}
+	switch actions[selected] {
+	case rebuildPromptActionNow:
+	case rebuildPromptActionBackground:
+		answer = rebuildPromptAnswer{disposition: imageDispositionBackground, markOffered: false}
+	case rebuildPromptActionSkip:
+		answer = rebuildPromptAnswer{disposition: imageDispositionKeep, markOffered: false}
+	case rebuildPromptActionDontOffer:
+		if opts.allowSkip {
+			answer = rebuildPromptAnswer{disposition: imageDispositionKeep, markOffered: true}
+		} else {
+			answer = rebuildPromptAnswer{disposition: imageDispositionNow, markOffered: true}
 		}
-		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow and markOffered false are the zero values"
-		return rebuildPromptAnswer{disposition: imageDispositionNow, markOffered: false}, nil
 	}
-	if selected == "2" && opts.upgrade != nil {
-		return rebuildPromptAnswer{disposition: imageDispositionNow, markOffered: true}, nil
-	}
-	// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionNow and markOffered false are the zero values"
-	return rebuildPromptAnswer{disposition: imageDispositionNow, markOffered: false}, nil
+	return answer, nil
 }
 
-// rebuildPromptChoices builds the dialog choices for opts: the standard
-// now/background/skip/don't-offer set, or the forced-rebuild pair when skipping
-// is not allowed.
-func rebuildPromptChoices(opts rebuildPromptOptions) []termio.Choice {
+// rebuildPromptChoices builds the dialog choices for opts and maps each key to
+// its action: the standard now/background/skip/don't-offer set, or the
+// forced-rebuild pair when skipping is not allowed. Keys are contiguous from 1
+// in both layouts.
+func rebuildPromptChoices(opts rebuildPromptOptions) ([]termio.Choice, map[string]rebuildPromptAction) {
+	var choices []termio.Choice
+	actions := map[string]rebuildPromptAction{}
+	add := func(label, description string, action rebuildPromptAction) {
+		key := strconv.Itoa(len(choices) + 1)
+		choices = append(choices, termio.Choice{Key: key, Label: label, Description: description})
+		actions[key] = action
+	}
 	if !opts.allowSkip {
 		if opts.upgrade != nil {
-			return []termio.Choice{
-				{
-					Key:   "1",
-					Label: "Rebuild now with " + opts.agentName + " " + opts.upgrade.target,
-					Description: "Build " + opts.agentName + " " + opts.upgrade.target +
-						" now and switch the VM to it",
-				},
-				{
-					Key:   "2",
-					Label: "Rebuild now with " + opts.agentName + " " + opts.upgrade.current + " and don't offer " + opts.upgrade.target + " again",
-					Description: "Build " + opts.agentName + " " + opts.upgrade.current +
-						" now and don't offer " + opts.upgrade.target + " again",
-				},
-			}
+			add(
+				"Rebuild now with "+opts.agentName+" "+opts.upgrade.target,
+				"Build "+opts.agentName+" "+opts.upgrade.target+" now and switch the VM to it",
+				rebuildPromptActionNow,
+			)
+			add(
+				"Rebuild now with "+opts.agentName+" "+opts.upgrade.current+" and don't offer "+opts.upgrade.target+" again",
+				"Build "+opts.agentName+" "+opts.upgrade.current+" now and don't offer "+
+					opts.upgrade.target+" again",
+				rebuildPromptActionDontOffer,
+			)
+			return choices, actions
 		}
-		return []termio.Choice{
-			{
-				Key:         "1",
-				Label:       "Rebuild now",
-				Description: "Rebuild the runner image and switch the VM to it",
-			},
-		}
+		add(
+			"Rebuild now",
+			"Rebuild the runner image and switch the VM to it",
+			rebuildPromptActionNow,
+		)
+		return choices, actions
 	}
-	choices := []termio.Choice{
-		{
-			Key:         "1",
-			Label:       "Rebuild now",
-			Description: rebuildNowDescription(opts),
-		},
-	}
+	add("Rebuild now", rebuildNowDescription(opts), rebuildPromptActionNow)
 	if opts.allowBackground {
-		choices = append(choices, termio.Choice{
-			Key:   "2",
-			Label: "Rebuild in background",
-			Description: "Keep the current image for this run and build the new image in the background for the next start " +
+		add(
+			"Rebuild in background",
+			"Keep the current image for this run and build the new image in the background for the next start "+
 				"(it can finish during the session; Ctrl-C keeps a completed build)",
-		})
+			rebuildPromptActionBackground,
+		)
 	}
-	choices = append(choices, termio.Choice{
-		Key:         "3",
-		Label:       "Skip this rebuild",
-		Description: "Keep the current image for this run and ask again next run",
-	})
+	add(
+		"Skip this rebuild",
+		"Keep the current image for this run and ask again next run",
+		rebuildPromptActionSkip,
+	)
 	if opts.upgrade != nil {
-		choices = append(choices, termio.Choice{
-			Key:   "4",
-			Label: "Skip and don't offer " + opts.upgrade.target + " again",
-			Description: "Keep the current image for this run and don't offer " + opts.upgrade.target +
-				" again",
-		})
+		add(
+			"Skip and don't offer "+opts.upgrade.target+" again",
+			"Keep the current image for this run and don't offer "+opts.upgrade.target+" again",
+			rebuildPromptActionDontOffer,
+		)
 	}
-	return choices
+	return choices, actions
 }
 
 func rebuildNowDescription(opts rebuildPromptOptions) string {

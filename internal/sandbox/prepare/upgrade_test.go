@@ -2127,6 +2127,7 @@ func TestResolveBuildVersionNoCurrentImageInteractiveVersionChoice(t *testing.T)
 					buildVersion: "1.0.0",
 					upgrade:      &agentUpgrade{current: "1.0.0", target: "2.0.0"},
 				},
+				false,
 				options.RunOptions{Agent: "opencode2"},
 				&ui,
 			)
@@ -2165,5 +2166,78 @@ func TestResolveBuildVersionNoCurrentImageInteractiveVersionChoice(t *testing.T)
 				t.Errorf("ReadState error = %v, want no offered mark persisted before home settlement", err)
 			}
 		})
+	}
+}
+
+// TestPlanImageStageSkipVMDoesNotPromptForAbsentImageUpgrade pins that
+// --dry-run-vm treats the absent-image upgrade choice as non-interactive: it
+// logs availability, builds the current version, and records no offered mark.
+func TestPlanImageStageSkipVMDoesNotPromptForAbsentImageUpgrade(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	builtVersion := ""
+	built := false
+	buildCalls := 0
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == "docker.io/library/debian:trixie-slim" {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			if !built {
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
+			}
+			return client.ImageInspectResult{
+				ID: "sha256:" + strings.Repeat("b", 64),
+				Config: &dockerspec.DockerOCIImageConfig{
+					Env: []string{"PATH=/usr/bin"},
+					Labels: map[string]string{
+						"org.agents-sandbox.identity.agent-version": builtVersion,
+					},
+				},
+			}, nil
+		},
+		ImageBuildFn: func(_ context.Context, _ io.Reader, opts client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			buildCalls++
+			built = true
+			if arg := opts.BuildArgs["OPENCODE2_VERSION"]; arg != nil {
+				builtVersion = *arg
+			}
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+	})
+	session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("--dry-run-vm must not prompt for the absent-image upgrade choice")
+		return "", nil
+	}
+
+	decision, err := planImageStage(
+		context.Background(), docker.Get(), configpaths.Get(), session,
+		versionDecision{
+			buildVersion: "1.0.0",
+			upgrade:      &agentUpgrade{current: "1.0.0", target: "2.0.0"},
+		}, true,
+		options.RunOptions{Agent: "opencode2"}, &ui,
+	)
+	if err != nil {
+		t.Fatalf("planImageStage: %v", err)
+	}
+	if buildCalls != 1 || !decision.Materialized || builtVersion != "1.0.0" {
+		t.Errorf("builds = %d, materialized = %v, built version = %q; want one 1.0.0 build",
+			buildCalls, decision.Materialized, builtVersion)
+	}
+	if decision.Plan.AgentVersion != "1.0.0" || decision.RunInfo.AgentVersion != "1.0.0" {
+		t.Errorf("plan/run versions = (%q, %q), want current 1.0.0",
+			decision.Plan.AgentVersion, decision.RunInfo.AgentVersion)
+	}
+	if decision.OfferedVersion != "" {
+		t.Errorf("OfferedVersion = %q, want no mark under --dry-run-vm", decision.OfferedVersion)
+	}
+	if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "opencode2 2.0.0 available (image has 1.0.0)") {
+		t.Errorf("InfoCalls = %v, want the upgrade availability line", ui.InfoCalls)
+	}
+	if _, err := state.ReadState(session.key); !errors.Is(err, state.ErrStateNotFound) {
+		t.Errorf("ReadState error = %v, want no state written", err)
 	}
 }

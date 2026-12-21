@@ -56,9 +56,9 @@ the reconfig decision and home action (`resolveReconfigDecision`, `applyReconfig
 Two inputs are loaded once per startup and shared by every consumer instead of being re-read: the host env/secret
 files (`loadEnvFingerprints`, at the start of `ensure-home`; consumed by its state seed, `resolve-image-disposition`,
 `plan-reconfig`, and `ensure-vm`) and the merged agent config files (`reprovision.LoadConfigFiles`, in
-`resolve-image-disposition`'s `assessReconfig`; consumed by eligibility, `plan-reconfig`, and `setup-sandbox`). The
-memory/disk raise offers run once in that same assessment, so eligibility and the final decision share the final
-desired configuration.
+`resolve-image-disposition`'s `assessReconfig`; consumed by `plan-reconfig` and `setup-sandbox`). The
+memory/disk raise offers run once in that same assessment, so the final decision uses the final desired
+configuration.
 
 **Trace.** `cmd` creates a `lifecycle.Trace` per `run`/`shell` (`newLifecycleTrace`, a test seam) and passes it down as
 `RunOptions.Trace`; every stage records its id when it is reached, before its work runs. A stage a mode turns into a
@@ -149,9 +149,10 @@ explicit pin may intentionally select an older release. See `specs/state/upgrade
 **`plan-image`.** Computes the runner-image plan (`image.PlanImage`) without building or contacting the network
 (except a deferred version resolution) and returns the desired tag, source signature, build decision and reasons, plus
 the current `ImageInfo` when the local Docker tag exists. If no current image exists, it resolves the mandatory version
-choice first — with an upgrade candidate, an interactive run chooses building the upgrade target now or building the
-current version now and recording an explicit don't-offer mark; a non-interactive run logs availability and builds the
-current version — then materializes the target immediately and returns it as the run image; the mandatory first build
+choice first — with an upgrade candidate, an interactive non-`--dry-run-vm` run chooses building the upgrade target
+now or building the current version now and recording an explicit don't-offer mark; a non-interactive run (including
+`--dry-run-vm`) logs availability and builds the current version — then materializes the target immediately and returns
+it as the run image; the mandatory first build
 stays off the deferral path. It clears a pending-image marker whose source signature was superseded by the desired
 source only while the key's background-job lock proves no live job holds it, and does nothing on `--dry-run-vm`. See
 `specs/runner-image/image-build.md`, `specs/runner-image/image-composition.md`.
@@ -162,10 +163,10 @@ resolves the project's home volume when one exists: recorded state, else the liv
 volume, else an existing volume recoverable from it (`volume.Manager.ResolveHomeVolume`). When the home would be
 created fresh, `ensure-home` defers it: it returns an empty volume name, a pending-create flag, and a provisional
 fingerprint-seeded `HomeState` carrying the current image digest. Assessment and `resolve-image-disposition` still
-see the current image, while a live VM mounting any home volume still requires a recreate, so they decide whether
-that image is kept or rebuilt. `ensure-image` commits and prefills the fresh volume from
+see the current image. `ensure-image` commits and prefills the fresh volume from
 the final run image (the built target when the disposition is `now`, or the kept current image for
-`background`/`keep`). Prefilling loads the runner image into msb for a throwaway task sandbox. For an existing or
+`background`/`keep`), so `plan-reconfig` sees the committed volume; a live VM mounting a different home volume is
+recreated with the new one. Prefilling loads the runner image into msb for a throwaway task sandbox. For an existing or
 recovered home it copies the run image's baked agent version from `ImageInfo` into the `agent_version` cache as the
 writer of record (`persistAgentVersion`), independent of whether the profile can report its version in the VM; a
 deferred fresh home gets that write from `commitPendingFreshHome` in `ensure-image`. An explicit don't-offer mark is

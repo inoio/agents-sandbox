@@ -20,7 +20,7 @@ const pendingImagePruneLockName = "pending-image-prune.lock"
 // pendingImageJobLockName is the per-key background-job lock under the key's
 // lock directory. A background materialization holds it for its whole lifetime,
 // so a second concurrent job for the key is rejected and recovery/prune can
-// prove no job is active before retiring its marker or offered claim.
+// prove no job is active before retiring its marker.
 const pendingImageJobLockName = "image-rebuild-job.lock"
 
 // ErrPendingImageJobRunning reports that a background image job already holds

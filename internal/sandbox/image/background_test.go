@@ -326,6 +326,57 @@ func TestMaterializeBackgroundRecordsReusedRefBeforeLoad(t *testing.T) {
 	}
 }
 
+// TestMaterializeBackgroundReusedRefMarkerFailureFailsClosed pins that a
+// marker-protection failure before the load aborts it instead of loading
+// without a reused-ref reservation, while keeping the completed build marker.
+func TestMaterializeBackgroundReusedRefMarkerFailureFailsClosed(t *testing.T) {
+	a, slug, key := backgroundTestTarget(t)
+	built := false
+	buildCalls := 0
+	dockertest.WithDockerMock(t, builtRunnerDockerMock(
+		t, runnerTag(slug, a.Name()), backgroundTestDigest, &built, &buildCalls,
+	))
+	plan := backgroundPlan(t, a)
+	writeErr := errors.New("reused marker boom")
+	var restore func()
+	msbClient := &msbtest.MockMsbClient{
+		ImageGetFn: func(context.Context, string) error {
+			if restore == nil {
+				restore = state.OverrideStateWriteForTest(func(string, []byte) error { return writeErr })
+			}
+			return imageNotFound("ref")
+		},
+		ImageLoadFn: func(context.Context, string, io.Reader) error {
+			t.Error("ImageLoad ran after reused-ref marker protection failed")
+			return nil
+		},
+	}
+	outcome, err := MaterializeBackground(
+		context.Background(), docker.Get(), msbClient,
+		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
+		&termiotest.Mock{},
+	)
+	if restore != nil {
+		defer restore()
+	}
+	if !errors.Is(err, writeErr) ||
+		!strings.Contains(err.Error(), "record reused image ref in pending marker") {
+		t.Fatalf("MaterializeBackground error = %v, want wrapped reused-ref marker error %v", err, writeErr)
+	}
+	var kept *BackgroundBuildKeptError
+	if !errors.As(err, &kept) || kept.Operation != "load" {
+		t.Errorf("MaterializeBackground error = %v, want a kept-build load error", err)
+	}
+	if !outcome.Built || outcome.Loaded || outcome.Info.Digest != backgroundTestDigest {
+		t.Errorf("outcome = %+v, want Built=true Loaded=false built digest", outcome)
+	}
+	marker := readPendingImage(t, key)
+	if marker.Status != state.PendingImageStatusBuilt {
+		t.Errorf("marker status = %q, want %q after reused-ref marker failure",
+			marker.Status, state.PendingImageStatusBuilt)
+	}
+}
+
 // TestMaterializeBackgroundRejectsConcurrentJobForSameKey pins the narrowed
 // input domain: one background materialization per key at a time. A second
 // job for the same key is rejected with ErrPendingImageJobRunning without
@@ -932,6 +983,11 @@ func TestMaterializeBackgroundPreLoadCheckNeverRemovesExistingRef(t *testing.T) 
 			},
 		})
 
+		if err := state.WritePendingImage(key, state.PendingImage{
+			Status: state.PendingImageStatusBuilt,
+		}); err != nil {
+			t.Fatalf("WritePendingImage: %v", err)
+		}
 		// Zero identity keeps acquireImageLoadLock a no-op so a cancelled context
 		// still reaches the pre-load ImageGet lookup.
 		info := ImageInfo{DockerTag: nameTag, Ref: nameRef}
@@ -1403,6 +1459,11 @@ func TestLoadBackgroundImageEmptyRefSkipsPrecheckAndUsesTag(t *testing.T) {
 		Digest:    backgroundTestDigest,
 	}
 	key := state.Key{Slug: backgroundTestSlug, Agent: "opencode2"}
+	if err := state.WritePendingImage(key, state.PendingImage{
+		Status: state.PendingImageStatusBuilt,
+	}); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
 	_, err := loadBackgroundImage(context.Background(), docker.Get(), msbClient, key, info, &termiotest.Mock{})
 	if !errors.Is(err, loadErr) {
 		t.Fatalf("loadBackgroundImage error = %v, want %v", err, loadErr)

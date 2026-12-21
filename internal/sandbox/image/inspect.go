@@ -71,12 +71,6 @@ func ExistingAgentVersion(ctx context.Context, dclient docker.Client, projectSlu
 	return version, version != ""
 }
 
-// RunnerImagePresent reports whether the project's runner image tag exists
-// locally, independent of whether it carries a release version label.
-func RunnerImagePresent(ctx context.Context, dclient docker.Client, projectSlug, agentName string) bool {
-	return inspectRunnerImage(ctx, dclient, runnerTag(projectSlug, agentName)).Present
-}
-
 // agentReleaseFromLabels returns the release the image labels report, or "" for
 // a missing or non-release sentinel.
 func agentReleaseFromLabels(labels map[string]string) string {

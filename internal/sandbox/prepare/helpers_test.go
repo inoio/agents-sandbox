@@ -221,7 +221,6 @@ func readAndResolveReconfigDecision(
 		opts,
 		imageInfo,
 		homeVolume,
-		false,
 		homeState,
 		configFiles,
 		envsecret.EnvSecrets{},

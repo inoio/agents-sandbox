@@ -1721,11 +1721,11 @@ func TestImageRebuildDialogChoices(t *testing.T) {
 				allowBackground: false,
 				allowSkip:       true,
 			},
-			wantKeys: []string{"1", "3", "4"},
+			wantKeys: []string{"1", "2", "3"},
 			wantByKey: map[string]rebuildPromptAnswer{
 				"1": {disposition: imageDispositionNow, markOffered: false},
-				"3": {disposition: imageDispositionKeep, markOffered: false},
-				"4": {disposition: imageDispositionKeep, markOffered: true},
+				"2": {disposition: imageDispositionKeep, markOffered: false},
+				"3": {disposition: imageDispositionKeep, markOffered: true},
 			},
 		},
 		{

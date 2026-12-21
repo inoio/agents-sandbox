@@ -578,42 +578,6 @@ func TestPlanReconfigHomeVolumeSameNoRecreate(t *testing.T) {
 	}
 }
 
-func TestPlanReconfigPendingHomeVolumeRecreatesOnlyWhenHomeMounted(t *testing.T) {
-	mounted := &msb.SandboxConfig{
-		Image: naming.RunnerImageRef(planSlug, "opencode"),
-		Volumes: map[string]msb.MountConfig{
-			mounts.VMHomeDir: {Named: "agents-sandbox-home-proj-old"},
-		},
-	}
-	plan := PlanReconfig(mounted, planImage(), options.RunOptions{},
-		ChangeFlags{HomeVolumePending: true}, "")
-	if !plan.Recreate {
-		t.Fatal("expected Recreate for a pending fresh home when the live VM has a home mount")
-	}
-	var homeChange *Change
-	for i := range plan.Changes {
-		if plan.Changes[i].Label == changeLabelHomeVolume {
-			homeChange = &plan.Changes[i]
-			break
-		}
-	}
-	if homeChange == nil {
-		t.Fatalf("expected a %q change, got %+v", changeLabelHomeVolume, plan.Changes)
-	}
-	if homeChange.Old != "agents-sandbox-home-proj-old" || homeChange.New != "" {
-		t.Errorf(
-			"home volume change = %+v, want Old %q and empty New",
-			*homeChange, "agents-sandbox-home-proj-old",
-		)
-	}
-
-	unmounted := &msb.SandboxConfig{Image: naming.RunnerImageRef(planSlug, "opencode")}
-	if PlanReconfig(unmounted, planImage(), options.RunOptions{},
-		ChangeFlags{HomeVolumePending: true}, "").Recreate {
-		t.Fatal("expected no Recreate for a pending fresh home when the live VM has no home mount")
-	}
-}
-
 func TestPlanReconfigNilCfgHomeVolumeSafe(t *testing.T) {
 	plan := PlanReconfig(nil, planImage(), options.RunOptions{}, ChangeFlags{},
 		"agents-sandbox-home-proj-vol")

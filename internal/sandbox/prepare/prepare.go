@@ -288,7 +288,7 @@ func PrepareSandbox(
 			return err
 		}},
 		{ID: lifecycle.PlanImage, Run: func() error {
-			decision, err = planImageStage(ctx, dclient, paths, session, version, opts, ui)
+			decision, err = planImageStage(ctx, dclient, paths, session, version, skipVM, opts, ui)
 			if err != nil {
 				return err
 			}
@@ -600,15 +600,16 @@ func planRunnerImage(
 // immediately when no current image is present. When a current image is absent
 // and an upgrade candidate exists, it resolves the mandatory version choice
 // (build the upgrade target now vs build the current version now and mark the
-// upgrade offered) before materializing. The returned RunInfo is the image this
-// run starts with: the current image when a deferral may keep it, or the freshly
-// built target.
+// upgrade offered) before materializing; --dry-run-vm treats the choice as
+// non-interactive. The returned RunInfo is the image this run starts with: the
+// current image when a deferral may keep it, or the freshly built target.
 func planImageStage(
 	ctx context.Context,
 	dclient docker.Client,
 	paths configpaths.ConfigPaths,
 	session sessionIdentity,
 	version versionDecision,
+	skipVM bool,
 	opts options.RunOptions,
 	ui termio.UI,
 ) (imageDecision, error) {
@@ -636,7 +637,7 @@ func planImageStage(
 	}
 	if version.upgrade != nil {
 		chosenPlan, offeredVersion, chooseErr := chooseAbsentImageUpgradePlan(
-			ctx, dclient, paths, session, version, plan, opts, ui,
+			ctx, dclient, paths, session, version, plan, skipVM, opts, ui,
 		)
 		if chooseErr != nil {
 			return imageDecision{}, chooseErr
@@ -652,10 +653,11 @@ func planImageStage(
 }
 
 // chooseAbsentImageUpgradePlan resolves the mandatory build version when no
-// current image exists and an upgrade is available. A non-interactive run logs
-// the availability and builds the current version. An interactive run offers
-// the upgrade target now or the current version now with the target marked
-// offered; the caller persists the mark once the image and home are settled.
+// current image exists and an upgrade is available. A non-interactive run —
+// including --dry-run-vm — logs the availability and builds the current
+// version. An interactive run offers the upgrade target now or the current
+// version now with the target marked offered; the caller persists the mark
+// once the image and home are settled.
 func chooseAbsentImageUpgradePlan(
 	ctx context.Context,
 	dclient docker.Client,
@@ -663,10 +665,11 @@ func chooseAbsentImageUpgradePlan(
 	session sessionIdentity,
 	version versionDecision,
 	currentPlan image.ImagePlan,
+	skipVM bool,
 	opts options.RunOptions,
 	ui termio.UI,
 ) (image.ImagePlan, string, error) {
-	if !ui.IsInteractive() {
+	if skipVM || !ui.IsInteractive() {
 		logAvailableAgentUpgrade(ui, session.agent.Profile.Name(), version.upgrade)
 		return currentPlan, "", nil
 	}
@@ -1180,9 +1183,12 @@ func resolveImageDispositionStage(
 	if err != nil {
 		return reconfigAssessment{}, err
 	}
-	eligible := backgroundRebuildEligible(
-		session.key, assessment.opts, dclient, home, *decision, skipVM, ui,
-	)
+	eligible := false
+	if decision.Plan.NeedsBuild || upgrade != nil {
+		eligible = backgroundRebuildEligible(
+			session.key, assessment.opts, dclient, home, *decision, skipVM, ui,
+		)
+	}
 	outcome, err := resolveImageDisposition(imageDispositionRequest{
 		Plan:      decision.Plan,
 		Upgrade:   upgrade,
@@ -1363,7 +1369,7 @@ func planReconfigFromAssessment(
 ) (reconfigPlan, error) {
 	opts := assessment.opts
 	decision, err := resolveReconfigDecision(
-		ctx, home.volumes, session.key, opts, imageInfo, home.homeVolume, home.pendingHomeCreate,
+		ctx, home.volumes, session.key, opts, imageInfo, home.homeVolume,
 		home.homeState, assessment.configFiles, home.env, assessment.live,
 		homeVolumePolicy(paths, opts, session.key, skipVM), ui,
 	)

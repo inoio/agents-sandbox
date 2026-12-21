@@ -137,7 +137,7 @@ Each profile's `LatestVersion` (the upgrade-check source) must mirror the source
 `run`/`shell` split the image stage in two. `plan-image` calls `PlanImage`; when no current image exists it resolves
 the mandatory version choice and then materializes the target immediately (`BuildImage`), because a VM cannot boot
 without one. An absent image with an upgrade candidate offers only the version decision — build the upgrade target
-now, or build the current version now and record an explicit don't-offer mark for the upgrade (interactively; a
+now, or build the current version now and record an explicit don't-offer mark for the upgrade (interactively, except under explicit `--dry-run-vm`; a
 non-interactive run logs availability and builds the current version) — because background and skip-without-build
 cannot start a VM.
 
@@ -175,7 +175,7 @@ stale-only causes:
   simultaneous stale cause still follows `image.rebuild` for the current version (never auto-accepting the upgrade).
 - **Single dialog:** one prompt lists every cause (the stale reason lines plus `agent X → Y available`) with the
   choices `Rebuild now` (builds Y when an upgrade cause exists), `Rebuild in background` when background is eligible,
-  `Skip this rebuild`, and — only with an upgrade cause — `Skip and don't offer <agent> <Y> again`. A rebuild-now or
+  `Skip this rebuild`, and — only with an upgrade cause — `Skip and don't offer <Y> again`. A rebuild-now or
   background action targets Y when an upgrade cause exists; skip keeps the current image and version for this run.
   `--rebuild` forces a rebuild now (no background or skip); with an upgrade cause the dialog offers `Rebuild now with
   <agent> Y` or `Rebuild now with <agent> X and don't offer Y again`, recording the offered mark for Y. Without an

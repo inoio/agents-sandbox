@@ -1044,7 +1044,7 @@ func TestBuildImageLockedRecheckFailsClosedOnInspectError(t *testing.T) {
 			switch runnerInspects {
 			case 1:
 				return client.ImageInspectResult{
-					ID: staleDigest,
+					ID: tagDigest,
 					Config: &dockerspec.DockerOCIImageConfig{
 						Labels: map[string]string{dockerfileIDLabelKey: "stale-id"},
 					},
@@ -1053,7 +1053,7 @@ func TestBuildImageLockedRecheckFailsClosedOnInspectError(t *testing.T) {
 				return client.ImageInspectResult{}, inspectErr
 			default:
 				return client.ImageInspectResult{
-					ID: testDockerImageID,
+					ID: tagDigest,
 					Config: &dockerspec.DockerOCIImageConfig{
 						Labels: seededRunnerLabels(t, "debian:trixie-slim@sha256:base"),
 						Env:    []string{"PATH=/usr/bin"},
@@ -1179,7 +1179,7 @@ func TestBuildImageEagerPlanFailsClosedOnInspectError(t *testing.T) {
 			switch runnerInspects {
 			case 1:
 				return client.ImageInspectResult{
-					ID: staleDigest,
+					ID: tagDigest,
 					Config: &dockerspec.DockerOCIImageConfig{
 						Labels: map[string]string{dockerfileIDLabelKey: "stale-id"},
 					},
@@ -1188,7 +1188,7 @@ func TestBuildImageEagerPlanFailsClosedOnInspectError(t *testing.T) {
 				return client.ImageInspectResult{}, inspectErr
 			default:
 				return client.ImageInspectResult{
-					ID: testDockerImageID,
+					ID: tagDigest,
 					Config: &dockerspec.DockerOCIImageConfig{
 						Labels: seededRunnerLabels(t, "debian:trixie-slim@sha256:base"),
 						Env:    []string{"PATH=/usr/bin"},

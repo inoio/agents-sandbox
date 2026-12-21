@@ -469,7 +469,7 @@ func TestPlanImageStagePassesTheSessionBindRootToBuildCAValidation(t *testing.T)
 	ui := termiotest.NewTestMock(t)
 	_, err = planImageStage(
 		context.Background(), docker.Get(), configpaths.Get(), session,
-		versionDecision{buildVersion: "1.0.0"},
+		versionDecision{buildVersion: "1.0.0"}, false,
 		options.RunOptions{Agent: "opencode2", BuildCACertificates: []string{caPath}},
 		&ui,
 	)
@@ -2382,7 +2382,7 @@ func TestPlanImageStageWarnsOnIgnoredProjectConfig(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	if _, err := planImageStage(
 		context.Background(), docker.Get(), paths, session,
-		versionDecision{buildVersion: "1.0.0"}, options.RunOptions{Agent: "opencode2"}, &ui,
+		versionDecision{buildVersion: "1.0.0"}, false, options.RunOptions{Agent: "opencode2"}, &ui,
 	); err != nil {
 		t.Fatalf("planImageStage: %v", err)
 	}
@@ -2432,7 +2432,7 @@ func TestPlanImageStageMaterializesMissingImageAndBackgroundFallback(t *testing.
 		ui := termiotest.NewTestMock(t)
 		decision, err := planImageStage(
 			context.Background(), docker.Get(), configpaths.Get(), session,
-			versionDecision{buildVersion: "1.0.0"}, options.RunOptions{Agent: "opencode2"}, &ui,
+			versionDecision{buildVersion: "1.0.0"}, false, options.RunOptions{Agent: "opencode2"}, &ui,
 		)
 		if err != nil {
 			t.Fatalf("planImageStage: %v", err)
@@ -2484,7 +2484,7 @@ func TestPlanImageStageMaterializesMissingImageAndBackgroundFallback(t *testing.
 			versionDecision{
 				buildVersion: "1.0.0",
 				upgrade:      &agentUpgrade{current: "1.0.0", target: "2.0.0"},
-			},
+			}, false,
 			options.RunOptions{Agent: "opencode2"}, &ui,
 		)
 		if err != nil {
@@ -2525,7 +2525,7 @@ func TestPlanImageStageMaterializesMissingImageAndBackgroundFallback(t *testing.
 		ui := termiotest.NewTestMock(t)
 		_, err := planImageStage(
 			context.Background(), docker.Get(), configpaths.Get(), session,
-			versionDecision{buildVersion: "2.0.0"},
+			versionDecision{buildVersion: "2.0.0"}, false,
 			options.RunOptions{Agent: "opencode2"}, &ui,
 		)
 		if !errors.Is(err, buildErr) || !strings.Contains(err.Error(), "ensuring image failed") {
@@ -2937,7 +2937,7 @@ func TestPlanImageStageMaterializesMissingImageWithoutReplan(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	decision, err := planImageStage(
 		context.Background(), docker.Get(), configpaths.Get(), session,
-		versionDecision{buildVersion: "2.0.0"},
+		versionDecision{buildVersion: "2.0.0"}, false,
 		options.RunOptions{Agent: "opencode2"}, &ui,
 	)
 	if err != nil {
@@ -3258,6 +3258,56 @@ func TestResolveImageDispositionStageSkipVMFallsBackToNow(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatalf("resolveImageDispositionStage: %v", err)
+	}
+	if decision.Disposition != imageDispositionNow {
+		t.Errorf("Disposition = %v, want now", decision.Disposition)
+	}
+}
+
+// TestResolveImageDispositionStageUpToDateDoesNotProbeJobLock pins that an
+// up-to-date run with no upgrade cause never creates or probes the
+// background-job lock (so a probe failure cannot emit a spurious warning).
+func TestResolveImageDispositionStageUpToDateDoesNotProbeJobLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	dockertest.WithNoopDockerMock(t)
+	originalAcquire := tryAcquirePendingImageJobLock
+	t.Cleanup(func() { tryAcquirePendingImageJobLock = originalAcquire })
+	probes := 0
+	tryAcquirePendingImageJobLock = func(state.Key) (func(), bool, error) {
+		probes++
+		return nil, false, errors.New("probe boom")
+	}
+	key := testVMKey()
+	session := sessionIdentity{key: key, agent: opencodeResolved(t)}
+	decision := imageDecision{
+		Plan: image.ImagePlan{
+			Tag: "runner:tag", AgentName: "opencode2", HasCurrent: true, NeedsBuild: false,
+			Current: image.ImageInfo{Digest: "sha256:current", Ref: "current-ref"},
+		},
+		RunInfo:        image.ImageInfo{Digest: "sha256:current", Ref: "current-ref"},
+		Disposition:    imageDispositionNow,
+		OfferedVersion: "",
+	}
+	version := versionDecision{buildVersion: "1.0.0"}
+	ui := termiotest.NewTestMock(t)
+	opts := options.RunOptions{
+		Agent:               "opencode2",
+		RegisterMaintenance: func(string, func(context.Context, termio.Reporter) error) {},
+	}
+	_, err := resolveImageDispositionStage(
+		context.Background(), configpaths.Get(), docker.Get(), session, version,
+		&decision, preparedHome{client: &msbtest.MockMsbClient{}}, false,
+		opts, &ui,
+	)
+	if err != nil {
+		t.Fatalf("resolveImageDispositionStage: %v", err)
+	}
+	if probes != 0 {
+		t.Errorf("job lock probes = %d, want 0 for an up-to-date run", probes)
+	}
+	if len(ui.WarnCalls) != 0 {
+		t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
 	}
 	if decision.Disposition != imageDispositionNow {
 		t.Errorf("Disposition = %v, want now", decision.Disposition)
