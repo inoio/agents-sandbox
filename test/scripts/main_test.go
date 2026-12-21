@@ -2,8 +2,10 @@ package scripts
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -29,7 +31,42 @@ func TestMain(m *testing.M) {
 	if status := Dispatch(); status >= 0 {
 		syscall.Exit(status)
 	}
+	devtoolDir, err := os.MkdirTemp("", "devtool-test-")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "create devtool test dir: %v\n", err)
+		os.Exit(1)
+	}
+	binary := filepath.Join(devtoolDir, "devtool")
+	build := exec.Command("go", "build", "-o", binary, "./cmd/devtool")
+	build.Dir = repositoryRootForMain()
+	build.Stdout = os.Stdout
+	build.Stderr = os.Stderr
+	if err := build.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "build cmd/devtool: %v\n", err)
+		os.Exit(1)
+	}
+	os.Setenv("DEVTOOL_BIN", binary) //testenv:allow every script harness runs the same freshly built devtool binary
 	mocks.InitFailFastMocks(m)
+	_ = os.RemoveAll(devtoolDir)
+}
+
+func repositoryRootForMain() string {
+	dir, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "getwd: %v\n", err)
+		os.Exit(1)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			fmt.Fprintln(os.Stderr, "no go.mod found above the working directory")
+			os.Exit(1)
+		}
+		dir = parent
+	}
 }
 
 // TestTrackScriptInputs makes every tracked shell script, every jq program a
@@ -54,7 +91,13 @@ func TestTrackScriptInputs(t *testing.T) {
 			}
 			return nil
 		}
-		if strings.HasSuffix(entry.Name(), ".sh") || strings.HasSuffix(entry.Name(), ".jq") {
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if strings.HasSuffix(entry.Name(), ".sh") || strings.HasSuffix(entry.Name(), ".jq") ||
+			(strings.HasSuffix(entry.Name(), ".go") &&
+				(strings.HasPrefix(relative, "cmd/devtool/") || strings.HasPrefix(relative, "internal/devtool/"))) {
 			inputs = append(inputs, path)
 		}
 		return nil

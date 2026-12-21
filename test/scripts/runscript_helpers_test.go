@@ -3,8 +3,10 @@ package scripts
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -68,8 +70,12 @@ func scriptCommandContext(
 	// Read the script so cmd/go records it as a test-cache input: the child bash
 	// opens it, which the test process cannot see, so without this a changed
 	// script would be replayed from a stale cached test result.
-	if _, err := os.ReadFile(script); err != nil {
+	scriptBytes, err := os.ReadFile(script)
+	if err != nil {
 		tb.Fatalf("read script %s: %v", script, err)
+	}
+	if strings.Contains(string(scriptBytes), "DEVTOOL_BIN") {
+		trackDevtoolInputs(tb, script)
 	}
 	cmd := exec.CommandContext(ctx, "bash", append([]string{script}, args...)...)
 	cmd.Dir = dir
@@ -79,6 +85,40 @@ func scriptCommandContext(
 		overlayEnvironment(testutil.GitIsolationEnvironment(os.Environ()), extraEnv),
 	) //testenv:allow the runner strips the ambient git settings from the caller's environment
 	return cmd
+}
+
+// trackDevtoolInputs reads the devtool Go sources so a changed implementation
+// invalidates the cached result of the targeted test that ran the shim.
+func trackDevtoolInputs(tb testing.TB, script string) {
+	tb.Helper()
+	root := script
+	for {
+		root = filepath.Dir(root)
+		if _, err := os.Stat(filepath.Join(root, "go.mod")); err == nil {
+			break
+		}
+		if filepath.Dir(root) == root {
+			tb.Fatalf("no go.mod found above %s", script)
+		}
+	}
+	for _, directory := range []string{
+		filepath.Join(root, "cmd", "devtool"),
+		filepath.Join(root, "internal", "devtool"),
+	} {
+		err := filepath.WalkDir(directory, func(path string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+				return nil
+			}
+			_, err := os.ReadFile(path)
+			return err
+		})
+		if err != nil {
+			tb.Fatalf("track devtool inputs: %v", err)
+		}
+	}
 }
 
 // withRaceExitSleepDisabled ensures environ's GORACE disables the race runtime's
