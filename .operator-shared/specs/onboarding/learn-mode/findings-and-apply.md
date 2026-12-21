@@ -358,9 +358,10 @@ plain text in the home volume is the weaker outcome.
 ## Applying
 
 - A learning session presents its whole proposal behind one prompt: **Review and save**, **Save all**, or **Not now**.
-  Review and save drives the per-finding prompt below; Save all applies every finding without asking (an explicit
-  top-level accept-all, never `--yes`), except a home key's learned scope, which is always asked
-  ([why](#a-home-key-learns-its-host)); Not now writes nothing and records nothing. The prompt first drops terminal input
+  Review and save asks about each finding. Save all is an explicit top-level accept-all, separate from `--yes`;
+  it still asks about a [home key's learned scope](#a-home-key-learns-its-host) and
+  [strict config changes that require consent](config-transfer.md#write-back-comparison). Not now writes nothing
+  and records nothing. The prompt first drops terminal input
   typed for the agent's session and not consumed (`DiscardTypeAhead`): a surplus Ctrl-D after the one that quit
   the TUI would otherwise read as end of input, fail the after-run, and leave the session unsaved.
 - Applying is interactive and per finding, and a finding's writes each name their own scope and are planned together

@@ -37,7 +37,11 @@ const exitPrompt = "Save what agents-sandbox learned from this session?"
 func exitChoices() []termio.Choice {
 	return []termio.Choice{
 		{Key: exitReview, Label: "Review and save", Description: "review each proposal"},
-		{Key: exitSaveAll, Label: "Save all", Description: "save every proposal without asking"},
+		{
+			Key:         exitSaveAll,
+			Label:       "Save all",
+			Description: "save proposals; changes that need explicit consent still ask",
+		},
 		{Key: exitNotNow, Label: "Not now", Description: "write nothing"},
 	}
 }

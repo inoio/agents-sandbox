@@ -196,6 +196,21 @@ func (run seedRun) transferSeedUnit(
 		unit.refusals = append(unit.refusals, refusal)
 	}
 	if len(unit.refusals) > 0 {
+		consequence := "No part of this config unit was imported, including any otherwise eligible settings. " +
+			"Existing managed config and secrets are unchanged."
+		var eligible []string
+		for _, file := range walked {
+			if file.copied {
+				eligible = append(eligible, "`"+filepath.Base(file.path)+"`")
+			}
+		}
+		if len(eligible) > 0 {
+			consequence = "No part of this config unit was imported, including otherwise eligible settings in " +
+				strings.Join(eligible, ", ") + ". Existing managed config and secrets are unchanged."
+		}
+		unit.refusals[0] += " " + consequence + fmt.Sprintf(
+			" Configure the settings you want manually in the per-slug agent config at `%s`. "+
+				"If a config override replaces it, edit the config your agent actually uses.", run.targetDir)
 		return unit
 	}
 	for _, file := range walked {

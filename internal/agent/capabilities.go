@@ -142,7 +142,7 @@ type SessionResumer interface {
 }
 
 // ConfigMerger exposes data consumed by the shared merge logic in
-// internal/configmerge.BuildMerged.
+// internal/configmerge.BuildMergedOverriding.
 type ConfigMerger interface {
 	SnippetPattern() string
 	VMConfigPath(home string) string
