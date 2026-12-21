@@ -7,8 +7,8 @@ import (
 )
 
 // commitNewHomeVolume records newVolume and digest as the project's home volume,
-// keeping every other field (env/secret/network/mount fingerprints and the
-// upgrade state) that a volume operation does not affect: dropping them would
+// retiring learning records for other volumes and keeping the fingerprints and
+// upgrade state that a volume operation does not affect: dropping them would
 // trigger a false VM rebuild or re-fire the upgrade prompt on the next startup
 // (see EnvChanged/SecretsChanged/NetworkChanged/MountsChanged treating empty
 // state as "changed").
@@ -31,6 +31,9 @@ func commitNewHomeVolume(k state.Key, expectedVolume, newVolume, digest string, 
 		}
 		cur.HomeVolume = newVolume
 		cur.ImageDigest = digest
+		if cur.Learn != nil && cur.Learn.HomeVolume != newVolume {
+			cur.Learn = nil
+		}
 		if clearRecoveredMarker {
 			cur.RecoveredHomeVolume = ""
 		}

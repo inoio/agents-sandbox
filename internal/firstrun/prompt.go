@@ -82,25 +82,42 @@ func Prompt(ui termio.UI, f Facts) (Outcome, bool) {
 	return outcomeFor(key, f.HostSourceHash, provisionConfirmed), true
 }
 
-// Apply sets the outcome's effect on the run options and records the decision.
+// Apply records the decision before changing the run options.
 // A learning choice records FirstRunLearned and leaves the config-resolved
 // provisioning setting untouched (a learning session applies nothing); the
 // manual choice records FirstRunManual and carries the warning's opt-in onto
 // opts. The recorded source hash re-arms the menu on a host-config change.
+// If the decision was installed but its durability is unconfirmed, Apply still
+// changes opts and returns the write error.
 func (o Outcome) Apply(opts *options.RunOptions, slug, agentName string) error {
-	opts.Learn = o.Learn
 	choice := state.FirstRunManual
 	if o.Learn {
 		choice = state.FirstRunLearned
 	}
+	o.ApplyRefusal(opts)
+	err := recordFirstRun(slug, agentName, state.FirstRunRecord{
+		Choice:     choice,
+		SourceHash: o.sourceHash,
+	})
+	if err != nil && !state.WriteInstalled(err) {
+		return err
+	}
+	opts.Learn = o.Learn
 	if o.Choice == ChoiceManual {
 		provisionHostConfig := o.ProvisionHostConfig
 		opts.ProvisionHostConfig = &provisionHostConfig
 	}
-	return recordFirstRun(slug, agentName, state.FirstRunRecord{
-		Choice:     choice,
-		SourceHash: o.sourceHash,
-	})
+	return err
+}
+
+// ApplyRefusal applies a "no" to provisioning the host config. It holds whether
+// or not the decision can be recorded; a "yes" waits for the record.
+func (o Outcome) ApplyRefusal(opts *options.RunOptions) {
+	if o.Choice != ChoiceManual || o.ProvisionHostConfig {
+		return
+	}
+	refused := false
+	opts.ProvisionHostConfig = &refused
 }
 
 // firstRunChoices builds the menu: the host seed is offered only when the host

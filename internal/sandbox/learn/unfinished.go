@@ -17,9 +17,8 @@ import (
 // before the after-run, for a run to offer continuing.
 type UnfinishedSession struct {
 	Record state.LearnSession
-	// HomeRecreated reports that the key's home volume was recreated since the
-	// session's baseline, which then describes a home that no longer exists.
-	HomeRecreated bool
+	// HomeUnresolved reports that state does not identify the session's home as current.
+	HomeUnresolved bool
 	// ChangedFiles counts the read-back files in the agent's home that changed
 	// since the session's baseline; -1 when the home could not be read.
 	ChangedFiles int
@@ -45,11 +44,11 @@ func findUnfinishedSession(ctx context.Context, k state.Key) (UnfinishedSession,
 	}
 	record := *homeState.Learn
 	unfinished := UnfinishedSession{
-		Record:        record,
-		HomeRecreated: record.HomeVolume != homeState.HomeVolume,
-		ChangedFiles:  -1,
+		Record:         record,
+		HomeUnresolved: !SessionIsCurrent(homeState, record),
+		ChangedFiles:   -1,
 	}
-	if !unfinished.HomeRecreated {
+	if !unfinished.HomeUnresolved && unfinished.ObservationLost() {
 		unfinished.ChangedFiles = changedSinceBaseline(ctx, k, record.Baseline)
 	}
 	return unfinished, true, nil
@@ -69,19 +68,26 @@ func changedSinceBaseline(ctx context.Context, k state.Key, baseline []state.Lea
 	return len(current.Changed(ManifestFromState(baseline)))
 }
 
-// DiscardSession clears the key's recorded session and deletes its saved
-// capture, if any: deleting an absent capture, or none, succeeds.
-func DiscardSession(k state.Key, record state.LearnSession) error {
-	if err := ClearSession(k); err != nil {
-		return err
+// discardSession clears the inspected session and deletes its saved capture.
+func discardSession(k state.Key, record state.LearnSession) (bool, error) {
+	cleared, err := clearInspectedSession(k, record, false)
+	if err != nil || !cleared {
+		return false, err
 	}
-	return channel.Delete(record.ArtefactPath)
+	return true, channel.Delete(record.ArtefactPath)
 }
 
 // ReviewCommand is the host command that reviews agentName's recorded learning
 // session, even when other agents have sessions waiting in the same checkout.
 func ReviewCommand(agentName string) string {
 	return naming.Prefix + " config learn --agent " + agentName
+}
+
+// HomeResolutionHint tells the user how to resolve a saved review's home
+// through the ordinary run, without starting a new learning session.
+func HomeResolutionHint(agentName string) string {
+	return fmt.Sprintf("Start a normal run with `%s --agent %s` to resolve the home, then retry `%s`.",
+		naming.Prefix, agentName, ReviewCommand(agentName))
 }
 
 // RelearnCommand is the host command that starts a learning run for agentName,
@@ -117,7 +123,7 @@ const (
 // whose observation was lost is continued by a learning run and otherwise
 // offered (or, without a terminal, named in a notice). A session saved for
 // review is left to config learn; a learning run that replaces it warns when it
-// does. One against a recreated home volume is discarded. It reads and discards
+// does. A mismatched home is left for home-volume resolution. It reads and discards
 // the session under its owner lock but asks without it, and offers nothing
 // while another launcher holds it. A failure to inspect the session is a
 // warning: it never blocks the run.
@@ -130,14 +136,7 @@ func OfferUnfinished(ctx context.Context, ui termio.UI, k state.Key, learning bo
 	if !found {
 		return false
 	}
-	started := StartedLabel(unfinished.Record.StartedAt)
-	if unfinished.HomeRecreated {
-		ui.Infof(
-			"The %s learning session from %s ran against a home volume since recreated; discarding it.",
-			k.Agent,
-			started,
-		)
-		discardUnfinished(ui, k, unfinished.Record)
+	if unfinished.HomeUnresolved {
 		return false
 	}
 	if !unfinished.ObservationLost() {
@@ -211,19 +210,12 @@ func discardUnfinished(ui termio.UI, k state.Key, record state.LearnSession) boo
 		return false
 	}
 	defer release()
-	current, found, err := ReadSession(k)
+	discarded, err := discardSession(k, record)
 	if err != nil {
 		ui.Warnf("discarding the unfinished learning session failed: %v", err)
 		return false
 	}
-	if !found || !current.StartedAt.Equal(record.StartedAt) || current.ArtefactPath != record.ArtefactPath {
-		return false
-	}
-	if err := DiscardSession(k, record); err != nil {
-		ui.Warnf("discarding the unfinished learning session failed: %v", err)
-		return false
-	}
-	return true
+	return discarded
 }
 
 // describeUnfinished states what is left of an unfinished session whose

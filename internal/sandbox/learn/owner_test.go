@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
@@ -37,8 +39,8 @@ func TestCheckSetupReview(t *testing.T) {
 
 	seedHomeVolume(t, key, "current-home")
 	recordOrphanedSession(t, key, state.LearnSession{HomeVolume: "old-home"})
-	if err := CheckSetupReview(key); err != nil {
-		t.Fatalf("a review against a replaced home should not block setup: %v", err)
+	if err := CheckSetupReview(key); err == nil || !strings.Contains(err.Error(), "resolve the home") {
+		t.Fatalf("setup must leave the unresolved review alone, got %v", err)
 	}
 
 	recordOrphanedSession(t, key, state.LearnSession{HomeVolume: "current-home"})
@@ -62,7 +64,7 @@ func TestReserveSetupRefusesAnOwnedSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(release)
-	if reservation, err := ReserveSetup(key); reservation != nil || !errors.Is(err, ErrSessionOwned) {
+	if reservation, err := ReserveSetup(key); reservation.release != nil || !errors.Is(err, ErrSessionOwned) {
 		t.Fatalf("ReserveSetup should refuse a held session, got reservation %v and error %v", reservation, err)
 	}
 }
@@ -98,7 +100,7 @@ func TestReserveSetupRechecksForReviewAndReleasesOnRefusal(t *testing.T) {
 	}
 	// Another learning run can record its review while the setup menu is open.
 	recordOrphanedSession(t, key, state.LearnSession{HomeVolume: "vol"})
-	if reservation, err := ReserveSetup(key); reservation != nil || err == nil ||
+	if reservation, err := ReserveSetup(key); reservation.release != nil || err == nil ||
 		!strings.Contains(err.Error(), ReviewCommand(key.Agent)) {
 		t.Fatalf("ReserveSetup should refuse the new review, got reservation %v and error %v", reservation, err)
 	}
@@ -347,4 +349,10 @@ func TestClaimSessionKeepsTheLockPrivate(t *testing.T) {
 	if dirInfo.Mode().Perm() != 0o700 || fileInfo.Mode().Perm() != 0o600 {
 		t.Errorf("modes = dir %v, file %v; want 0700 and 0600", dirInfo.Mode().Perm(), fileInfo.Mode().Perm())
 	}
+}
+
+func TestAnEmptySetupReservationReservesNoKey(t *testing.T) {
+	ctx := SetupReservation{}.Context(t.Context())
+
+	require.NoError(t, VerifySetupReservation(ctx, state.Key{Slug: "proj", Agent: "opencode"}))
 }
