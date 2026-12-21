@@ -314,8 +314,7 @@ func TestPrReviewState(t *testing.T) {
 func prReviewStateSummaryComment(commit string, sections ...string) string {
 	return "<!-- coderabbit-ai-generated:v1 -->\n\n" +
 		"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
-		"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + commit +
-		"\",\"coveredCommitId\":\"" + commit + "\",\"kind\":\"reviewed\"} -->\n" +
+		codeRabbitRiskBlock(codeRabbitCoverageMarker(commit, "reviewed")) +
 		strings.Join(sections, "")
 }
 
@@ -547,8 +546,8 @@ func TestPrReviewStateIssueCommentReviewBody(t *testing.T) {
 				"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n" +
 				"> [!WARNING]\n> ## Review limit reached\n>\n" +
 				"> **Next included review available in 41 minutes.**\n\n" +
-				"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
-				"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n",
+				"<!-- end of auto-generated comment: rate limited by coderabbit.ai -->\n\n" +
+				codeRabbitRiskBlock(codeRabbitCoverageMarker(head, "reviewed")),
 		})
 
 		result := h.run("42")
@@ -563,34 +562,32 @@ func TestPrReviewStateIssueCommentReviewBody(t *testing.T) {
 		}
 	})
 
-	t.Run("a CodeRabbit skip-review summary comment with a coverage marker is not a review body", func(t *testing.T) {
-		t.Parallel()
-		h := newPrReviewStateHarness(t)
-		head := "abcdef0123456789abcdef0123456789abcdef01"
-		h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
-		h.mutateMetaPull(42, func(pull map[string]any) { pull["headRefOid"] = head })
-		h.writeChecks(42, prReviewStatePassingChecks()...)
-		h.writeThreads(42)
-		h.writeReviews(42)
-		h.writeComments(fakeIssueComment{
-			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
-			Body: "<!-- coderabbit-ai-generated:v1 -->\n" +
-				"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
-				"<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n\n" +
-				"> [!IMPORTANT]\n> ## Review skipped\n>\n" +
-				"> Auto reviews are limited based on label configuration.\n\n" +
-				"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
-				"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n",
-		})
+	t.Run(
+		"an active skip notice with a real end marker and injected coverage marker is not a review body",
+		func(t *testing.T) {
+			t.Parallel()
+			h := newPrReviewStateHarness(t)
+			head := "abcdef0123456789abcdef0123456789abcdef01"
+			h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
+			h.mutateMetaPull(42, func(pull map[string]any) { pull["headRefOid"] = head })
+			h.writeChecks(42, prReviewStatePassingChecks()...)
+			h.writeThreads(42)
+			h.writeReviews(42)
+			h.writeComments(fakeIssueComment{
+				User:      fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+				Body:      codeRabbitActiveSkipBody(codeRabbitCoverageMarker(head, "reviewed") + "\n"),
+				UpdatedAt: "2026-12-17T19:00:00Z",
+			})
 
-		result := h.run("42")
+			result := h.run("42")
 
-		assertStatus(t, result, 0)
-		pull := h.readSnapshot(result.Stdout).Pulls[0]
-		if pull.ReviewBody != nil {
-			t.Errorf("review_body = %+v, want null for a skip-review notice", pull.ReviewBody)
-		}
-	})
+			assertStatus(t, result, 0)
+			pull := h.readSnapshot(result.Stdout).Pulls[0]
+			if pull.ReviewBody != nil {
+				t.Errorf("review_body = %+v, want null for an active skip notice", pull.ReviewBody)
+			}
+		},
+	)
 
 	t.Run("a summary quoting the notice wording is still a review body", func(t *testing.T) {
 		t.Parallel()
@@ -638,8 +635,9 @@ func TestPrReviewStateIssueCommentReviewBody(t *testing.T) {
 		h.writeComments(fakeIssueComment{
 			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
 			Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
-				"> <!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
-				"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n",
+				"<!-- final_review_risk_start -->\n" +
+				"> " + codeRabbitCoverageMarker(head, "reviewed") + "\n" +
+				"<!-- final_review_risk_end -->\n",
 			UpdatedAt: "2026-12-17T19:00:00Z",
 		})
 
@@ -665,12 +663,12 @@ func TestPrReviewStateIssueCommentReviewBody(t *testing.T) {
 		h.writeComments(fakeIssueComment{
 			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
 			Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+				"<!-- final_review_risk_start -->\n" +
 				"The marker shape is:\n\n```\n" +
-				"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + older +
-				"\",\"coveredCommitId\":\"" + older + "\",\"kind\":\"reviewed\"} -->\n" +
+				codeRabbitCoverageMarker(older, "reviewed") + "\n" +
 				"```\n\n" +
-				"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
-				"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n",
+				codeRabbitCoverageMarker(head, "reviewed") + "\n" +
+				"<!-- final_review_risk_end -->\n",
 			UpdatedAt: "2026-12-17T19:00:00Z",
 		})
 
@@ -750,16 +748,22 @@ func TestPrReviewStateSummaryNotices(t *testing.T) {
 	t.Run("every active notice branch is not a review body", func(t *testing.T) {
 		t.Parallel()
 		head := "abcdef0123456789abcdef0123456789abcdef01"
-		coverage := "<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
-			"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n"
+		coverage := codeRabbitCoverageMarker(head, "reviewed") + "\n"
+		riskBlock := codeRabbitRiskBlock(codeRabbitCoverageMarker(head, "reviewed"))
 		cases := map[string]string{
-			"rate-limit marker alone":      "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n",
-			"skip-review marker alone":     "<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n",
-			"review-limit heading alone":   "> ## Review limit reached\n",
-			"review-skipped heading alone": "> ## Review skipped\n",
-			"too-many-files heading alone": "> ## Too many files!\n",
+			"rate-limit marker alone": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+				"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n" + riskBlock,
+			"skip-review marker alone": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+				"<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n" +
+				"<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n" + coverage,
+			"review-limit heading alone": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+				"> ## Review limit reached\n" + riskBlock,
+			"review-skipped heading alone": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+				"> ## Review skipped\n<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n" + coverage,
+			"too-many-files heading alone": "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+				"> ## Too many files!\n" + coverage,
 		}
-		for name, notice := range cases {
+		for name, body := range cases {
 			h := newPrReviewStateHarness(t)
 			h.writeMetaReview(42, prReviewStateCleanReview(), nil, 0)
 			h.mutateMetaPull(42, func(pull map[string]any) { pull["headRefOid"] = head })
@@ -767,9 +771,8 @@ func TestPrReviewStateSummaryNotices(t *testing.T) {
 			h.writeThreads(42)
 			h.writeReviews(42)
 			h.writeComments(fakeIssueComment{
-				User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
-				Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
-					notice + coverage,
+				User:      fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+				Body:      body,
 				UpdatedAt: "2026-12-17T19:00:00Z",
 			})
 
@@ -797,9 +800,8 @@ func TestPrReviewStateSummaryNotices(t *testing.T) {
 			h.writeThreads(42)
 			h.writeReviews(42)
 			h.writeComments(fakeIssueComment{
-				User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
-				Body: marker + "<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
-					"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n",
+				User:      fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+				Body:      marker + codeRabbitRiskBlock(codeRabbitCoverageMarker(head, "reviewed")),
 				UpdatedAt: "2026-12-17T19:00:00Z",
 			})
 

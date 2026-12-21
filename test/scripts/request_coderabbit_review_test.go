@@ -147,13 +147,9 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		t.Parallel()
 		head := strings.Repeat("a", 40)
 		older := strings.Repeat("b", 40)
-		quoted := "> <!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
-			"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n"
-		coverage := "<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
-			"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n"
-		summaryWithNotice := func(notice string) string {
-			return "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" + notice + coverage
-		}
+		coverage := codeRabbitCoverageMarker(head, "reviewed") + "\n"
+		riskBlock := codeRabbitRiskBlock(codeRabbitCoverageMarker(head, "reviewed"))
+		summaryWithRisk := "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" + riskBlock
 		for _, tc := range []struct {
 			name      string
 			body      string
@@ -161,72 +157,84 @@ func TestRequestCoderabbitReview(t *testing.T) {
 		}{
 			{
 				name: "matching head",
-				body: fmt.Sprintf("<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"+
-					"<!-- final_review_risk_coverage:{\"sourceCommitId\":%q,\"coveredCommitId\":%q,\"kind\":\"reviewed\"} -->\n"+
-					"No actionable comments were generated in the recent review.", head, head),
+				body: summaryWithRisk + "No actionable comments were generated in the recent review.",
 			},
 			{
 				name: "older head",
-				body: fmt.Sprintf("<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"+
-					"<!-- final_review_risk_coverage:{\"sourceCommitId\":%q,\"coveredCommitId\":%q,\"kind\":\"reviewed\"} -->\n", older, older),
+				body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					codeRabbitRiskBlock(codeRabbitCoverageMarker(older, "reviewed")),
 				wantWrite: true,
 			},
 			{
-				name:      "quoted marker",
-				body:      "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" + quoted,
+				name: "quoted marker",
+				body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					"<!-- final_review_risk_start -->\n" +
+					"> " + coverage +
+					"<!-- final_review_risk_end -->\n",
 				wantWrite: true,
 			},
 			{
 				name: "notice carrying a coverage marker",
-				body: fmt.Sprintf("<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"+
-					"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n"+
-					"> ## Review limit reached\n\n"+
-					"<!-- final_review_risk_coverage:{\"sourceCommitId\":%q,\"coveredCommitId\":%q,\"kind\":\"reviewed\"} -->\n", head, head),
+				body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n" +
+					"> ## Review limit reached\n\n" +
+					"<!-- end of auto-generated comment: rate limited by coderabbit.ai -->\n" +
+					riskBlock,
 				wantWrite: true,
 			},
 			{
 				name: "summary quoting the notice wording",
-				body: fmt.Sprintf("<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"+
-					"<!-- final_review_risk_coverage:{\"sourceCommitId\":%q,\"coveredCommitId\":%q,\"kind\":\"reviewed\"} -->\n\n"+
-					"> [!NOTE]\n> The docs quote \"rate limited by coderabbit.ai\" and \"Review limit reached\".\n", head, head),
+				body: summaryWithRisk + "\n" +
+					"> [!NOTE]\n> The docs quote \"rate limited by coderabbit.ai\" and \"Review limit reached\".\n",
 			},
 			{
 				name: "reviewed summary retaining a closed skip section",
 				body: codeRabbitRetainedSkipSummaryBody(head),
 			},
 			{
-				name:      "rate-limit marker alone",
-				body:      summaryWithNotice("<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n"),
+				name: "rate-limit marker alone",
+				body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n" + riskBlock,
 				wantWrite: true,
 			},
 			{
-				name:      "skip-review marker alone",
-				body:      summaryWithNotice("<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n"),
+				name: "skip-review marker alone",
+				body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					"<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n" +
+					"<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n" + coverage,
 				wantWrite: true,
 			},
 			{
-				name:      "review-limit heading alone",
-				body:      summaryWithNotice("> ## Review limit reached\n"),
+				name: "review-limit heading alone",
+				body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					"> ## Review limit reached\n" + riskBlock,
 				wantWrite: true,
 			},
 			{
-				name:      "review-skipped heading alone",
-				body:      summaryWithNotice("> ## Review skipped\n"),
+				name: "review-skipped heading alone",
+				body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					"> ## Review skipped\n<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n" + coverage,
 				wantWrite: true,
 			},
 			{
-				name:      "too-many-files heading alone",
-				body:      summaryWithNotice("> ## Too many files!\n"),
+				name: "too-many-files heading alone",
+				body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					"> ## Too many files!\n" + coverage,
+				wantWrite: true,
+			},
+			{
+				name:      "active skip notice with real end marker and injected reviewed marker",
+				body:      codeRabbitActiveSkipBody(coverage),
 				wantWrite: true,
 			},
 			{
 				name:      "quoted summary marker",
-				body:      "> <!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" + coverage,
+				body:      "> <!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" + riskBlock,
 				wantWrite: true,
 			},
 			{
 				name:      "fenced summary marker",
-				body:      "```\n<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n```\n" + coverage,
+				body:      "```\n<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n```\n" + riskBlock,
 				wantWrite: true,
 			},
 		} {

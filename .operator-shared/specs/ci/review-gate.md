@@ -54,14 +54,16 @@ as blocked rather than merging on a delegated review alone.
 
 - **CodeRabbit** - its review object is the record, with nothing to adopt, when it carries a body or is an
   approval. Its generated summary issue comment is also a record when it carries a standalone, unquoted
-  summary marker line (`summarize by coderabbit.ai`) and `final_review_risk_coverage` marker line outside
-  fenced code with `kind` `reviewed` and a `coveredCommitId` naming the reviewed commit, and is not a notice.
-  A rate-limit notice (generated marker line or `Review limit reached` heading) never counts even when it
-  retains an older coverage marker. A skip notice (skip marker line, `Review skipped` heading, or
-  `Too many files!` heading) does not count while active, but a reviewed summary that retains an older,
-  closed skip section (`<!-- end of auto-generated comment: skip review by coderabbit.ai -->`) still counts
-  through its reviewed coverage marker. Partial coverage does not count either, and a marker quoted in prose
-  or a code block is not a record. CodeRabbit
+  summary marker line (`summarize by coderabbit.ai`) and, inside its
+  `<!-- final_review_risk_start -->` ... `<!-- final_review_risk_end -->` risk block, a standalone
+  `final_review_risk_coverage` marker line outside fenced code with `kind` `reviewed` and a `coveredCommitId`
+  naming the reviewed commit. A rate-limit notice (generated marker line or `Review limit reached` heading)
+  never counts even when it retains an older coverage marker. A skip notice (skip marker line,
+  `Review skipped` heading, or `Too many files!` heading) does not count while active; a reviewed summary
+  that retains an older closed skip section still counts through the reviewed coverage marker in its risk
+  block, whereas an active skip-only comment has no risk block, so an injected coverage marker outside one
+  does not count. Partial coverage does not count either, and a marker quoted in prose or a code block is not
+  a record. CodeRabbit
   answers a resolved thread with an empty-bodied
   `COMMENTED` review, so that shape classifies as no source and never stands in for the round covering the
   pushed content; an empty-bodied `APPROVED` review does count, because auto-approvals submits the summary as

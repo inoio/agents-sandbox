@@ -105,8 +105,9 @@ mode idles until the reported reset time, re-checks the allowance, and then runs
 a nothing line immediately instead of idling (use it from cron so ticks cannot pile up sleeping processes).
 It selects at most one open, non-draft PR with no CodeRabbit review at its exact head commit
 (`coderabbitai[bot]` with a non-empty body or `APPROVED`, matching `commit_id`, or its edited summary
-comment's standalone `final_review_risk_coverage` marker naming that head as reviewed, when the summary
-is not an active notice and neither marker is quoted or fenced). It mirrors
+comment's standalone `final_review_risk_coverage` marker inside its `final_review_risk_start`/`end` risk
+block naming that head as reviewed, when the summary has a standalone `summarize by coderabbit.ai` marker
+line, is not an active rate-limit notice, and neither marker is quoted or fenced). It mirrors
 `.coderabbit.yaml`'s filters: it skips PRs not authored by the gh account, bot authors, bases outside
 `main`/`release/*`, `review-churn` PRs,
 PRs over 100 changed files, trivial changes, heads newer than the settle window (default 900s), pending
@@ -138,13 +139,16 @@ A review counts only when it is *at the current content* ([Freshness](#freshness
 accepted source:
 
 - **CodeRabbit** - its review object is the record, with nothing to adopt, when it carries a body or when
-  it is an approval. Its generated summary issue comment is also the record when it carries a standalone
-  `final_review_risk_coverage` marker line with `kind` `reviewed` and a `coveredCommitId` naming the reviewed
-  commit; quoted markers do not count. A rate-limit notice (generated marker line or `Review limit reached`
-  heading) never counts even when it retains an older coverage marker. A skip notice (skip marker line,
-  `Review skipped` heading, or `Too many files!` heading) does not count while active, but a reviewed
-  summary that retains an older, closed skip section (`<!-- end of auto-generated comment: skip review by
-  coderabbit.ai -->`) still counts through its reviewed coverage marker. An
+  it is an approval. Its generated summary issue comment is also the record when it carries a standalone,
+  unquoted summary marker line (`summarize by coderabbit.ai`) and, inside the
+  `<!-- final_review_risk_start -->` ... `<!-- final_review_risk_end -->` risk block, a standalone
+  `final_review_risk_coverage` marker line outside fenced code with `kind` `reviewed` and a `coveredCommitId`
+  naming the reviewed commit. Quoted or fenced markers do not count. A rate-limit notice (generated marker
+  line or `Review limit reached` heading) never counts even when it retains an older coverage marker. A
+  skip notice (skip marker line, `Review skipped` heading, or `Too many files!` heading) does not count
+  while active; a reviewed summary that retains an older closed skip section still counts through the
+  reviewed coverage marker in its risk block, whereas an active skip-only comment has no risk block, so an
+  injected coverage marker outside one does not count. An
   empty-bodied `COMMENTED` review is not: CodeRabbit
   answers a resolved thread with one, so the gate classifies it as no source and keeps reporting no review
   until a review with a body (or an `APPROVED` review) lands. Under auto-approvals CodeRabbit keeps its

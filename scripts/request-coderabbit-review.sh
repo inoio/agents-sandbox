@@ -26,8 +26,9 @@
 # default 900), a pending CodeRabbit check, and a trigger from this account newer
 # than max(head, now-3600) are skipped. A CodeRabbit review counts at the exact
 # head when its review body is non-empty or its state is APPROVED, or its summary
-# comment is not a notice and carries a standalone final_review_risk_coverage
-# marker line naming the head as reviewed.
+# comment carries a standalone summarize marker and, inside its risk block, a
+# standalone final_review_risk_coverage marker line naming the head as reviewed,
+# without an active rate-limit or skip notice.
 #
 # Selection prefers labelled candidates, then the oldest head commit, then the
 # lowest PR number. --list prints every eligible pull request in that order, one

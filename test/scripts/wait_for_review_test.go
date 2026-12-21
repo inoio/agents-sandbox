@@ -1192,7 +1192,8 @@ const rateLimitNotice = "<!-- This is an auto-generated comment: summarize by co
 const tooManyFilesNotice = "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
 	"<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n\n" +
 	"> [!WARNING]\n> ## Too many files!\n>\n" +
-	"> This pull request has more files than the review limit."
+	"> This pull request has more files than the review limit.\n\n" +
+	"<!-- end of auto-generated comment: skip review by coderabbit.ai -->"
 
 // summaryQuotingTheNotice is a review summary that quotes this branch's own
 // description of the wording: a summary, not the notice.

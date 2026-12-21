@@ -106,7 +106,7 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGateFail(t, result, "hosted-review-required", "CodeRabbit")
 	})
 
-	t.Run("a CodeRabbit rate-limit summary notice with a coverage marker is not a review", func(t *testing.T) {
+	t.Run("a CodeRabbit rate-limit summary notice with a reviewed risk block is not a review", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
 		h.writeView()
@@ -119,8 +119,8 @@ func TestReviewGate(t *testing.T) {
 				"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n" +
 				"> [!WARNING]\n> ## Review limit reached\n>\n" +
 				"> **Next included review available in 41 minutes.**\n\n" +
-				"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + h.head.String() +
-				"\",\"coveredCommitId\":\"" + h.head.String() + "\",\"kind\":\"reviewed\"} -->\n",
+				"<!-- end of auto-generated comment: rate limited by coderabbit.ai -->\n\n" +
+				codeRabbitRiskBlock(codeRabbitCoverageMarker(h.head.String(), "reviewed")),
 		})
 
 		result := h.run("42")
@@ -128,27 +128,24 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGateFail(t, result, "no-review", "request a review")
 	})
 
-	t.Run("a CodeRabbit skip-review summary notice with a coverage marker is not a review", func(t *testing.T) {
-		t.Parallel()
-		h := newReviewGateHarness(t)
-		h.writeView()
-		h.writeFiles("internal/thing.go")
-		h.writeReviews()
-		h.writeComments(fakeIssueComment{
-			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
-			Body: "<!-- coderabbit-ai-generated:v1 -->\n" +
-				"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
-				"<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n\n" +
-				"> [!IMPORTANT]\n> ## Review skipped\n>\n" +
-				"> Auto reviews are limited based on label configuration.\n\n" +
-				"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + h.head.String() +
-				"\",\"coveredCommitId\":\"" + h.head.String() + "\",\"kind\":\"reviewed\"} -->\n",
-		})
+	t.Run(
+		"an active skip notice with a real end marker and injected bare coverage marker is not a review",
+		func(t *testing.T) {
+			t.Parallel()
+			h := newReviewGateHarness(t)
+			h.writeView()
+			h.writeFiles("internal/thing.go")
+			h.writeReviews()
+			h.writeComments(fakeIssueComment{
+				User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+				Body: codeRabbitActiveSkipBody(codeRabbitCoverageMarker(h.head.String(), "reviewed") + "\n"),
+			})
 
-		result := h.run("42")
+			result := h.run("42")
 
-		assertReviewGateFail(t, result, "no-review", "request a review")
-	})
+			assertReviewGateFail(t, result, "no-review", "request a review")
+		},
+	)
 
 	t.Run("a reviewed summary retaining a closed skip section is a record", func(t *testing.T) {
 		t.Parallel()
@@ -169,18 +166,14 @@ func TestReviewGate(t *testing.T) {
 
 	t.Run("every active notice branch is not a review", func(t *testing.T) {
 		t.Parallel()
-		coverage := func(head string) string {
-			return "<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + head +
-				"\",\"coveredCommitId\":\"" + head + "\",\"kind\":\"reviewed\"} -->\n"
-		}
-		cases := map[string]string{
-			"rate-limit marker alone":      "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n",
-			"skip-review marker alone":     "<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n",
-			"review-limit heading alone":   "> ## Review limit reached\n",
-			"review-skipped heading alone": "> ## Review skipped\n",
-			"too-many-files heading alone": "> ## Too many files!\n",
-		}
-		for _, notice := range cases {
+		for _, notice := range []string{
+			"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n",
+			"<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n" +
+				"<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n",
+			"> ## Review limit reached\n",
+			"> ## Review skipped\n<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n",
+			"> ## Too many files!\n",
+		} {
 			h := newReviewGateHarness(t)
 			h.writeView()
 			h.writeFiles("internal/thing.go")
@@ -188,7 +181,7 @@ func TestReviewGate(t *testing.T) {
 			h.writeComments(fakeIssueComment{
 				User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
 				Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
-					notice + coverage(h.head.String()),
+					notice + codeRabbitCoverageMarker(h.head.String(), "reviewed") + "\n",
 			})
 
 			result := h.run("42")
@@ -209,8 +202,7 @@ func TestReviewGate(t *testing.T) {
 			h.writeReviews()
 			h.writeComments(fakeIssueComment{
 				User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
-				Body: body + "<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + h.head.String() +
-					"\",\"coveredCommitId\":\"" + h.head.String() + "\",\"kind\":\"reviewed\"} -->\n",
+				Body: body + codeRabbitRiskBlock(codeRabbitCoverageMarker(h.head.String(), "reviewed")),
 			})
 
 			result := h.run("42")
@@ -247,8 +239,9 @@ func TestReviewGate(t *testing.T) {
 		h.writeComments(fakeIssueComment{
 			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
 			Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
-				"> <!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + h.head.String() +
-				"\",\"coveredCommitId\":\"" + h.head.String() + "\",\"kind\":\"reviewed\"} -->\n",
+				"<!-- final_review_risk_start -->\n" +
+				"> " + codeRabbitCoverageMarker(h.head.String(), "reviewed") + "\n" +
+				"<!-- final_review_risk_end -->\n",
 		})
 
 		result := h.run("42")
@@ -265,12 +258,12 @@ func TestReviewGate(t *testing.T) {
 		h.writeComments(fakeIssueComment{
 			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
 			Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+				"<!-- final_review_risk_start -->\n" +
 				"The marker shape is:\n\n```\n" +
-				"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + h.base.String() +
-				"\",\"coveredCommitId\":\"" + h.base.String() + "\",\"kind\":\"reviewed\"} -->\n" +
+				codeRabbitCoverageMarker(h.base.String(), "reviewed") + "\n" +
 				"```\n\n" +
-				"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + h.head.String() +
-				"\",\"coveredCommitId\":\"" + h.head.String() + "\",\"kind\":\"reviewed\"} -->\n",
+				codeRabbitCoverageMarker(h.head.String(), "reviewed") + "\n" +
+				"<!-- final_review_risk_end -->\n",
 		})
 
 		result := h.run("42")
@@ -288,8 +281,7 @@ func TestReviewGate(t *testing.T) {
 		h.writeComments(fakeIssueComment{
 			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
 			Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
-				"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + h.head.String() +
-				"\",\"coveredCommitId\":\"" + h.head.String() + "\",\"kind\":\"partial\"} -->\n",
+				codeRabbitRiskBlock(codeRabbitCoverageMarker(h.head.String(), "partial")),
 		})
 
 		result := h.run("42")
@@ -1646,19 +1638,44 @@ func (h *reviewGateHarness) writeComments(comments ...fakeIssueComment) {
 	h.state.writeComments(comments...)
 }
 
+// codeRabbitCoverageMarker is CodeRabbit's risk-coverage marker for commit.
+func codeRabbitCoverageMarker(commit, kind string) string {
+	return "<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + commit +
+		"\",\"coveredCommitId\":\"" + commit + "\",\"kind\":\"" + kind + "\"} -->"
+}
+
+// codeRabbitRiskBlock wraps a risk detail and coverage marker in the risk block
+// a reviewed CodeRabbit summary carries.
+func codeRabbitRiskBlock(coverageLine string) string {
+	return "<!-- final_review_risk_start -->\n" + coverageLine + "\n<!-- final_review_risk_end -->\n"
+}
+
 // codeRabbitSummaryBody is a CodeRabbit summary issue comment whose coverage
 // marker names commit as a reviewed head.
 func codeRabbitSummaryBody(commit string) string {
 	return "<!-- coderabbit-ai-generated:v1 -->\n" +
 		"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
-		"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + commit +
-		"\",\"coveredCommitId\":\"" + commit + "\",\"kind\":\"reviewed\"} -->\n" +
+		codeRabbitRiskBlock(codeRabbitCoverageMarker(commit, "reviewed")) +
 		"No actionable comments were generated in the recent review."
+}
+
+// codeRabbitActiveSkipBody is the shape of a skip-only notice: the closed skip
+// block followed by the autopilot and tips sections, with no risk block.
+func codeRabbitActiveSkipBody(extra string) string {
+	return "<!-- coderabbit-ai-generated:v1 -->\n\n" +
+		"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+		"<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n\n" +
+		"> [!IMPORTANT]\n> ## Review skipped\n>\n" +
+		"> Auto reviews are limited based on label configuration.\n\n" +
+		"<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n\n" +
+		"<!-- autopilot:start -->\n- [ ] Autofix\n<!-- autopilot:end -->\n" +
+		extra
 }
 
 // codeRabbitRetainedSkipSummaryBody is the shape of a reviewed summary comment
 // CodeRabbit edited in place after an earlier review: the closed skip section is
-// retained before the recent-review status and the reviewed coverage marker.
+// retained before the recent-review status and the risk block with the reviewed
+// coverage marker.
 func codeRabbitRetainedSkipSummaryBody(commit string) string {
 	return "<!-- coderabbit-ai-generated:v1 -->\n\n" +
 		"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
@@ -1672,10 +1689,8 @@ func codeRabbitRetainedSkipSummaryBody(commit string) string {
 		"<!-- recent_review_status_start -->\n\n" +
 		"No actionable comments were generated in the recent review.\n\n" +
 		"<!-- recent_review_status_end -->\n" +
-		"<!-- final_review_risk_start -->\n" +
-		"<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + commit +
-		"\",\"coveredCommitId\":\"" + commit + "\",\"kind\":\"reviewed\"} -->\n" +
-		"<!-- final_review_risk_end -->\n" +
+		"<strong>Merge Risk:</strong> High · previous review\n\n" +
+		codeRabbitRiskBlock(codeRabbitCoverageMarker(commit, "reviewed")) +
 		"**Architecture findings**\n" +
 		"- **Minor:** Retained skip summary finding.\n"
 }
