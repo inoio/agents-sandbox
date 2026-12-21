@@ -190,7 +190,8 @@ If you change a CLI command or flag, update the relevant docs in the same PR.
 5. Run `make check` and make sure it passes.
 6. Commit the fragment, then run `make changelog-presence MODE=branch` (with `BASE=<ref>` for a base other than `origin/main`) so a production-code change without a committed fragment, a fragment with the wrong slug, or an edit to an existing fragment fails here rather than in CI; the slug is checked against the branch's PR (auto-detected, or `PR=<n>`). An untracked `changelog.d/` file satisfies the local check but not CI. A "base ref unresolvable" message means nothing was checked — fetch and resolve the base, then rerun.
 7. Open a pull request and fill out the template.
-8. Address review feedback; keep the commit history clean.
+8. Address review feedback in separate commits, so reviewers see what changed. Before the PR is merged, regroup
+   them into meaningful commits: `main` takes merge commits, so each commit of the branch lands.
 
 ### Merging
 

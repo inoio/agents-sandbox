@@ -230,6 +230,9 @@ Close the batch with one report, one row per PR: the review source at its head (
 
 ## Landing
 
+Keep fix rounds in their own commits while a PR is open, and regroup them before landing
+(`.operator-shared/guides/github-workflow.md`, "Commits before landing").
+
 When the user explicitly authorizes landing the selected PRs, land with `scripts/enqueue-pr.sh <PR>` (or
 `--stack <bottom> … <top>`); it waits for the required checks, and its preflights refuse a conflict, an
 observed `CHANGES_REQUESTED` review decision, and a non-trivial PR without a review at its content
