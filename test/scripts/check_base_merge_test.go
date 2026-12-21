@@ -98,6 +98,25 @@ func TestCheckBaseMerge(t *testing.T) {
 		assertCleanup(t, repo.Dir(), scratch)
 	})
 
+	t.Run("clears inherited GIT_OBJECT_DIRECTORY", func(t *testing.T) {
+		t.Parallel()
+		repo := seedBaseMergeRepo(t)
+		emptyObjects := filepath.Join(t.TempDir(), "objects")
+		if err := os.MkdirAll(emptyObjects, 0o750); err != nil {
+			t.Fatalf("create empty objects dir: %v", err)
+		}
+
+		env, scratch, _ := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t, "exit 0\n")
+		env["GIT_OBJECT_DIRECTORY"] = emptyObjects
+
+		result := runCheckBaseMerge(t, repo.Dir(), env, "main")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "passed")
+		assertCleanup(t, repo.Dir(), scratch)
+	})
+
 	t.Run("ignores rejecting merge hooks in the temporary worktree", func(t *testing.T) {
 		t.Parallel()
 		repo := seedBaseMergeRepo(t)
