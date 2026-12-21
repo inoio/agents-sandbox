@@ -74,11 +74,14 @@ consent question of its own. Its headers and environment are
 refused, as is any `oauth` value other than `false`.
 
 A refusal in any member prevents the import of the whole config, including otherwise eligible settings in the same
-or another file; instruction files are copied independently of it. For example, a provider configured in two members
+or another file; instruction files are copied independently of a refusal. For example, a provider configured in two members
 refuses the import because opencode2 merges those files. The report names refused paths and their reasons without
 showing values. If a managed copy appears in the per-slug config while the seed runs, the seed leaves it as it is
 and copies nothing. A failed copy removes what the seed wrote and puts your `env.secret.yaml` back as it was;
-anything it cannot remove is named in the report.
+anything it cannot remove, or keeps because it changed in the meantime, is named in the report. If that failed copy had also
+created the agent directory, the seed does not copy your instruction files and removes the directory if nothing is left in
+it, so that it does not displace a legacy `opencode/` directory in another checkout. The report lists the files it
+withheld; copying them in yourself creates the directory and has that effect.
 
 A provider's literal `apiKey` becomes a secret scoped to the provider's endpoint host: the `baseURL` host, else the
 host models.dev records, else the reviewed default host of providers such as `anthropic` or `openai`. A region- or

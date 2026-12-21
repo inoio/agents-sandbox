@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -1532,4 +1533,179 @@ func TestSeedRefusalWithoutAnEligibleFileNamesNone(t *testing.T) {
 
 	require.ErrorContains(t, err, "including any otherwise eligible settings.")
 	require.NoDirExists(t, filepath.Join(slugDir, "opencode2"))
+}
+
+// namespaceSeed seeds an opencode2 host config and instruction file with the
+// pattern save failing, which fails the install after every copy is written.
+// beforeFailure runs at that point.
+func namespaceSeed(t *testing.T, beforeFailure func(targetDir string), existingDir bool) (string, error) {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"mcp":{"srv":{"type":"local"}}}`)
+	writeHostFile(t, hostHome, ".config/opencode/AGENTS.md", "# rules\n")
+	targetDir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2")
+	if existingDir {
+		require.NoError(t, os.MkdirAll(targetDir, 0o700))
+	}
+	restore := appendPatterns
+	t.Cleanup(func() { appendPatterns = restore })
+	appendPatterns = func(configpaths.ConfigPaths, string, string, []string) error {
+		beforeFailure(targetDir)
+		return errors.New("disk full")
+	}
+	_, err := SeedFromHost(Facts{
+		Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true,
+		HostFiles: []string{filepath.Join(hostHome, ".config", "opencode", "opencode.jsonc")},
+	}, paths, hostHome, SeedOptions{Declare: func(offer DeclareOffer) ([]string, bool) {
+		pattern, _ := offer.Pattern(0)
+		return []string{pattern}, true
+	}})
+	return targetDir, err
+}
+
+func TestSeedRemovesTheNewAgentDirectoryAfterAFailedInstall(t *testing.T) {
+	targetDir, err := namespaceSeed(t, func(string) {}, false)
+
+	require.ErrorContains(t, err, "did not copy 1 instruction file(s)")
+	require.ErrorContains(t, err, "AGENTS.md")
+	require.ErrorContains(t, err, targetDir)
+	require.NoDirExists(t, targetDir)
+}
+
+func TestSeedCopiesInstructionsIntoAnExistingDirectoryAfterAFailedInstall(t *testing.T) {
+	targetDir, err := namespaceSeed(t, func(string) {}, true)
+
+	require.NotContains(t, err.Error(), "instruction file(s)")
+	require.FileExists(t, filepath.Join(targetDir, "AGENTS.md"))
+	require.NoFileExists(t, filepath.Join(targetDir, "opencode.jsonc"))
+}
+
+func TestSeedKeepsWhatChangedDuringAFailedInstall(t *testing.T) {
+	for name, change := range map[string]func(t *testing.T, path string){
+		"edited in place": func(t *testing.T, path string) {
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			data[len(data)-1] ^= 1
+			require.NoError(t, os.WriteFile(path, data, 0o644))
+		},
+		"grown": func(t *testing.T, path string) {
+			require.NoError(t, os.WriteFile(path, []byte(strings.Repeat("x", 4096)), 0o644))
+		},
+		"replaced by a FIFO": func(t *testing.T, path string) {
+			require.NoError(t, os.Remove(path))
+			require.NoError(t, syscall.Mkfifo(path, 0o644))
+		},
+		"replaced by a link to itself": func(t *testing.T, path string) {
+			require.NoError(t, os.Remove(path))
+			require.NoError(t, os.Symlink(path, path))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			targetDir, err := namespaceSeed(t, func(targetDir string) {
+				change(t, filepath.Join(targetDir, "opencode.jsonc"))
+			}, false)
+
+			require.ErrorContains(t, err, "kept 1 managed config file(s) that changed during a failed install")
+			_, statErr := os.Lstat(filepath.Join(targetDir, "opencode.jsonc"))
+			require.NoError(t, statErr)
+		})
+	}
+}
+
+func TestSeedReportsNothingForACopyRemovedDuringAFailedInstall(t *testing.T) {
+	targetDir, err := namespaceSeed(t, func(targetDir string) {
+		require.NoError(t, os.Remove(filepath.Join(targetDir, "opencode.jsonc")))
+	}, false)
+
+	require.NotContains(t, err.Error(), "kept")
+	require.NotContains(t, err.Error(), "managed config file(s) from a failed install")
+	require.NoDirExists(t, targetDir)
+}
+
+func TestSeedReportsANewDirectoryItCouldNotRemove(t *testing.T) {
+	restore := removeDirectory
+	t.Cleanup(func() { removeDirectory = restore })
+	removeDirectory = func(string) error { return errors.New("device busy") }
+
+	targetDir, err := namespaceSeed(t, func(string) {}, false)
+
+	require.ErrorContains(t, err, "Could not remove the new, empty agent config directory: remove "+targetDir+
+		": device busy")
+}
+
+// A run that installs no config still copies instructions; when none can be
+// written, the directory made for them goes, nested ones included.
+func TestSeedRemovesTheDirectoriesOfAnInstructionOnlyRunThatCopiedNothing(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	// The name leaves no room for the atomic write's temp file suffix, so the
+	// write fails after its parent directories were created.
+	writeHostFile(t, hostHome, ".config/opencode/agents/"+strings.Repeat("n", 252)+".md", "# long\n")
+
+	result, err := SeedFromHost(Facts{Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true},
+		paths, hostHome, SeedOptions{})
+
+	require.Error(t, err)
+	require.Zero(t, result.InstructionFiles)
+	require.NoDirExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2"))
+}
+
+// The report of a withheld copy names only what the seed would have copied: a
+// file it refuses for a secret is reported as such, never as one to copy.
+func TestSeedNeverOffersARefusedInstructionFileWhenWithholding(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"share":"disabled"}`)
+	writeHostFile(t, hostHome, ".config/opencode/AGENTS.md", "export OPENAI_API_KEY=abc123def456ghi\n")
+	writeHostFile(t, hostHome, ".config/opencode/agents/review.md", "# review\n")
+	restore := writeManagedCopy
+	t.Cleanup(func() { writeManagedCopy = restore })
+	writeManagedCopy = func(string, []byte, os.FileMode) error { return errors.New("disk full") }
+
+	_, err := SeedFromHost(Facts{
+		Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true,
+		HostFiles: []string{filepath.Join(hostHome, ".config", "opencode", "opencode.jsonc")},
+	}, paths, hostHome, SeedOptions{})
+
+	require.ErrorContains(t, err, "look like they hold a secret")
+	require.ErrorContains(t, err, "did not copy 1 instruction file(s)")
+	_, withheld, found := strings.Cut(err.Error(), "did not copy 1 instruction file(s)")
+	require.True(t, found)
+	withheld, _, _ = strings.Cut(withheld, ";")
+	require.Contains(t, withheld, "review.md")
+	require.NotContains(t, withheld, "AGENTS.md")
+}
+
+func TestSeedCopiesInstructionsBesideASuccessfulInstallIntoANewDirectory(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".config/opencode/opencode.jsonc", `{"share":"disabled"}`)
+	writeHostFile(t, hostHome, ".config/opencode/AGENTS.md", "# rules\n")
+
+	result, err := SeedFromHost(Facts{
+		Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true,
+		HostFiles: []string{filepath.Join(hostHome, ".config", "opencode", "opencode.jsonc")},
+	}, paths, hostHome, SeedOptions{})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, result.InstructionFiles)
+	require.FileExists(t, filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2", "AGENTS.md"))
+}
+
+func TestSeedKeepsAnEmptyDirectoryItDidNotCreate(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	targetDir := filepath.Join(paths.UserSlugConfigDir("widget-abc"), "opencode2")
+	require.NoError(t, os.MkdirAll(targetDir, 0o700))
+
+	_, err := SeedFromHost(Facts{Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true},
+		paths, t.TempDir(), SeedOptions{})
+
+	require.NoError(t, err)
+	require.DirExists(t, targetDir)
 }
