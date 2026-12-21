@@ -1,11 +1,10 @@
-package main
+package view
 
 import (
 	"sort"
 	"strconv"
 	"strings"
 
-	"github.com/inoio/agents-sandbox/internal/cliout"
 	"github.com/inoio/agents-sandbox/internal/humanize"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
@@ -18,22 +17,6 @@ const (
 	inspectKeyLabels  = "labels"
 	inspectKeyCreated = "created"
 )
-
-// printInspect renders a single-object inspection result: the identifier only
-// under quiet, a structured value under --format json, or the default human
-// key/value block. Callers pass the identifier printed by quiet mode, the
-// human renderer, and the JSON DTO.
-func printInspect(ui termio.Output, mode cliout.Mode, identifier string, human func(), jsonValue any) error {
-	switch mode {
-	case cliout.ModeIdentifiers:
-		ui.Print(identifier)
-	case cliout.ModeJSON:
-		return cliout.WriteJSON(ui, jsonValue)
-	case cliout.ModeTable:
-		human()
-	}
-	return nil
-}
 
 // printKeyValues renders an aligned "key:  value" block, padding keys to the
 // widest key so the values line up.
@@ -104,7 +87,7 @@ func nonNilStrings(values []string) []string {
 
 // -- volume --
 
-func printVolumeInspect(ui termio.Output, detail volume.VolumeDetail) {
+func RenderVolumeInspect(ui termio.Output, detail volume.VolumeDetail) {
 	printKeyValues(ui, [][2]string{
 		{"name", detail.Name},
 		{"kind", detail.Kind},
@@ -119,7 +102,7 @@ func printVolumeInspect(ui termio.Output, detail volume.VolumeDetail) {
 	})
 }
 
-type jsonVolumeInspect struct {
+type VolumeInspectJSON struct {
 	Name       string            `json:"name"`
 	Kind       string            `json:"kind"`
 	Path       string            `json:"path"`
@@ -132,8 +115,8 @@ type jsonVolumeInspect struct {
 	Created    string            `json:"created"`
 }
 
-func newVolumeInspectJSON(detail volume.VolumeDetail) jsonVolumeInspect {
-	return jsonVolumeInspect{
+func NewVolumeInspectJSON(detail volume.VolumeDetail) VolumeInspectJSON {
+	return VolumeInspectJSON{
 		Name:       detail.Name,
 		Kind:       detail.Kind,
 		Path:       detail.Path,
@@ -149,7 +132,7 @@ func newVolumeInspectJSON(detail volume.VolumeDetail) jsonVolumeInspect {
 
 // -- image --
 
-func printImageInspect(ui termio.Output, detail image.ImageDetail) {
+func RenderImageInspect(ui termio.Output, detail image.ImageDetail) {
 	printKeyValues(ui, [][2]string{
 		{"reference", detail.Reference},
 		{"digest", detail.Digest},
@@ -174,7 +157,7 @@ func printImageInspect(ui termio.Output, detail image.ImageDetail) {
 	}
 }
 
-type jsonImageLayer struct {
+type imageLayerJSON struct {
 	Position       int32  `json:"position"`
 	DiffID         string `json:"diff_id"`
 	BlobDigest     string `json:"blob_digest"`
@@ -183,7 +166,7 @@ type jsonImageLayer struct {
 	ErofsSize      string `json:"erofs_size"`
 }
 
-type jsonImageInspect struct {
+type ImageInspectJSON struct {
 	Reference    string            `json:"reference"`
 	Digest       string            `json:"digest"`
 	Architecture string            `json:"architecture"`
@@ -197,13 +180,13 @@ type jsonImageInspect struct {
 	User         string            `json:"user"`
 	Labels       map[string]string `json:"labels"`
 	StopSignal   string            `json:"stop_signal"`
-	Layers       []jsonImageLayer  `json:"layers"`
+	Layers       []imageLayerJSON  `json:"layers"`
 }
 
-func newImageInspectJSON(detail image.ImageDetail) jsonImageInspect {
-	layers := make([]jsonImageLayer, 0, len(detail.Layers))
+func NewImageInspectJSON(detail image.ImageDetail) ImageInspectJSON {
+	layers := make([]imageLayerJSON, 0, len(detail.Layers))
 	for _, layer := range detail.Layers {
-		layers = append(layers, jsonImageLayer{
+		layers = append(layers, imageLayerJSON{
 			Position:       layer.Position,
 			DiffID:         layer.DiffID,
 			BlobDigest:     layer.BlobDigest,
@@ -212,7 +195,7 @@ func newImageInspectJSON(detail image.ImageDetail) jsonImageInspect {
 			ErofsSize:      layer.ErofsSize,
 		})
 	}
-	return jsonImageInspect{
+	return ImageInspectJSON{
 		Reference:    detail.Reference,
 		Digest:       detail.Digest,
 		Architecture: detail.Architecture,
@@ -232,7 +215,7 @@ func newImageInspectJSON(detail image.ImageDetail) jsonImageInspect {
 
 // -- sandbox --
 
-func printSandboxInspect(ui termio.Output, detail sandbox.SandboxDetail) {
+func RenderSandboxInspect(ui termio.Output, detail sandbox.SandboxDetail) {
 	printKeyValues(ui, [][2]string{
 		{"name", detail.Name},
 		{"id", detail.ID},
@@ -259,14 +242,14 @@ func printSandboxInspect(ui termio.Output, detail sandbox.SandboxDetail) {
 	}
 }
 
-type jsonSandboxMount struct {
+type sandboxMountJSON struct {
 	GuestPath string `json:"guest_path"`
 	Kind      string `json:"kind"`
 	Source    string `json:"source"`
 	Readonly  bool   `json:"readonly"`
 }
 
-type jsonSandboxInspect struct {
+type SandboxInspectJSON struct {
 	Name      string             `json:"name"`
 	ID        string             `json:"id"`
 	Status    string             `json:"status"`
@@ -275,24 +258,24 @@ type jsonSandboxInspect struct {
 	Created   string             `json:"created"`
 	Updated   string             `json:"updated"`
 	Labels    map[string]string  `json:"labels"`
-	Mounts    []jsonSandboxMount `json:"mounts"`
+	Mounts    []sandboxMountJSON `json:"mounts"`
 	Memory    string             `json:"memory"`
 	CPUs      int                `json:"cpus"`
 	MaxMemory string             `json:"max_memory"`
 	MaxCPUs   int                `json:"max_cpus"`
 }
 
-func newSandboxInspectJSON(detail sandbox.SandboxDetail) jsonSandboxInspect {
-	mounts := make([]jsonSandboxMount, 0, len(detail.Mounts))
+func NewSandboxInspectJSON(detail sandbox.SandboxDetail) SandboxInspectJSON {
+	mounts := make([]sandboxMountJSON, 0, len(detail.Mounts))
 	for _, mount := range detail.Mounts {
-		mounts = append(mounts, jsonSandboxMount{
+		mounts = append(mounts, sandboxMountJSON{
 			GuestPath: mount.GuestPath,
 			Kind:      mount.Kind,
 			Source:    mount.Source,
 			Readonly:  mount.Readonly,
 		})
 	}
-	return jsonSandboxInspect{
+	return SandboxInspectJSON{
 		Name:      detail.Name,
 		ID:        detail.ID,
 		Status:    detail.Status,
