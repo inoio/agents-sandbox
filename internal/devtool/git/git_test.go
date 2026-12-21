@@ -45,8 +45,12 @@ func TestTopLevel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TopLevel: %v", err)
 	}
-	if top != repo {
-		t.Fatalf("TopLevel = %q, want %q", top, repo)
+	resolved, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatalf("resolve repo path: %v", err)
+	}
+	if top != resolved {
+		t.Fatalf("TopLevel = %q, want %q", top, resolved)
 	}
 }
 

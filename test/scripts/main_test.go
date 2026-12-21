@@ -86,7 +86,11 @@ func repositoryRootForMain() string {
 func TestTrackScriptInputs(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
-	inputs := []string{filepath.Join(root, "Makefile")}
+	inputs := []string{
+		filepath.Join(root, "Makefile"),
+		filepath.Join(root, "go.mod"),
+		filepath.Join(root, "go.sum"),
+	}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr

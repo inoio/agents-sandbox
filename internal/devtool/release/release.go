@@ -1,11 +1,11 @@
 package release
 
 import (
-	"context"
-	"os/exec"
+	"cmp"
 	"sort"
-	"strconv"
 	"strings"
+
+	"github.com/inoio/agents-sandbox/internal/devtool/git"
 )
 
 // Branch identifies the highest release/<major>.<minor> branch.
@@ -23,17 +23,16 @@ func (b Branch) Line() string {
 
 // LatestBranch returns the highest release branch, or ok=false when none exists.
 func LatestBranch(repo string) (Branch, bool, error) {
-	output, err := exec.CommandContext(
-		context.Background(),
-		"git", "-C", repo, "for-each-ref", "--format=%(refname)",
+	output, err := git.Run(
+		repo, "for-each-ref", "--format=%(refname)",
 		"refs/heads/release/*", "refs/remotes/origin/release/*",
-	).Output()
+	)
 	if err != nil {
 		return Branch{}, false, err
 	}
 
 	var branches []Branch
-	for _, ref := range splitLines(string(output)) {
+	for _, ref := range splitLines(output) {
 		var name string
 		switch {
 		case strings.HasPrefix(ref, "refs/heads/release/"):
@@ -52,11 +51,11 @@ func LatestBranch(repo string) (Branch, bool, error) {
 		return Branch{}, false, nil
 	}
 	sort.Slice(branches, func(i, j int) bool {
-		if majorI, majorJ := numericPrefix(branches[i].Major), numericPrefix(branches[j].Major); majorI != majorJ {
-			return majorI < majorJ
+		if order := compareNumericPrefix(branches[i].Major, branches[j].Major); order != 0 {
+			return order < 0
 		}
-		if minorI, minorJ := numericPrefix(branches[i].Minor), numericPrefix(branches[j].Minor); minorI != minorJ {
-			return minorI < minorJ
+		if order := compareNumericPrefix(branches[i].Minor, branches[j].Minor); order != 0 {
+			return order < 0
 		}
 		return branches[i].Line() < branches[j].Line()
 	})
@@ -71,17 +70,24 @@ func splitLines(output string) []string {
 	return strings.Split(output, "\n")
 }
 
-func numericPrefix(value string) float64 {
+// compareNumericPrefix orders the leading decimal digits of a and b like
+// `sort -n`: arbitrary precision, with non-numeric and empty prefixes as zero.
+func compareNumericPrefix(a, b string) int {
+	normalizedA, normalizedB := normalizeNumericPrefix(a), normalizeNumericPrefix(b)
+	if len(normalizedA) != len(normalizedB) {
+		return cmp.Compare(len(normalizedA), len(normalizedB))
+	}
+	return strings.Compare(normalizedA, normalizedB)
+}
+
+func normalizeNumericPrefix(value string) string {
 	index := 0
 	for index < len(value) && (value[index] >= '0' && value[index] <= '9') {
 		index++
 	}
-	if index == 0 {
-		return 0
+	digits := strings.TrimLeft(value[:index], "0")
+	if digits == "" {
+		return "0"
 	}
-	parsed, err := strconv.ParseFloat(value[:index], 64)
-	if err != nil {
-		return 0
-	}
-	return parsed
+	return digits
 }

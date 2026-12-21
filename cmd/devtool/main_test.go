@@ -395,6 +395,25 @@ func TestRunChangedTargetsUnresolvableBaseSelectsAll(t *testing.T) {
 	}
 }
 
+func TestRunChangedTargetsBareRepositoryFallsBackToRepoRoot(t *testing.T) {
+	repo := t.TempDir()
+	if _, err := git.PlainInit(repo, true); err != nil {
+		t.Fatalf("init bare repo: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "Makefile"), []byte(cliMakefile), 0o600); err != nil {
+		t.Fatalf("write Makefile: %v", err)
+	}
+	var stdout, stderr bytes.Buffer
+	status := run([]string{"changed-targets", "--repo", repo, "local"}, &stdout, &stderr, envMap())
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+	}
+	want := "compile-all\ndocs-linkcheck\nlint\ntest\nvalidate-fmt\n"
+	if stdout.String() != want {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+	}
+}
+
 func TestRunChangedTargetsPropagatesGitFailure(t *testing.T) {
 	repo, _ := newCLIRepoWithFiles(t, map[string]string{"Makefile": cliMakefile})
 	corruptCLIIndex(t, repo)
@@ -557,11 +576,11 @@ func TestRunReleaseBranchReportsGitFailure(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 	var stdout, stderr bytes.Buffer
 	status := run([]string{"release-branch", "--repo", missing}, &stdout, &stderr, envMap())
-	if status != 1 {
-		t.Fatalf("status = %d, want 1", status)
+	if status != 128 {
+		t.Fatalf("status = %d, want 128", status)
 	}
-	if !strings.HasPrefix(stderr.String(), "release-branch: ") {
-		t.Fatalf("stderr = %q, want git error", stderr.String())
+	if !strings.Contains(stderr.String(), "fatal:") || !strings.Contains(stderr.String(), "cannot change to") {
+		t.Fatalf("stderr = %q, want git stderr", stderr.String())
 	}
 }
 

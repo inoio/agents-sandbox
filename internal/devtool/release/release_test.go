@@ -105,19 +105,69 @@ func TestLatestBranch(t *testing.T) {
 	})
 }
 
-func TestNumericPrefix(t *testing.T) {
+func TestLatestBranchNumericOrdering(t *testing.T) {
+	t.Run("overflow-sized numeric refs sort by magnitude", func(t *testing.T) {
+		repo, hash := newTestRepoWithCommit(t)
+		hugeMinor := strings.Repeat("9", 400)
+		setRef(t, repo, "refs/heads/release/1.2", hash)
+		setRef(t, repo, "refs/heads/release/1."+strings.Repeat("8", 200), hash)
+		setRef(t, repo, "refs/heads/release/2.0", hash)
+		// A 400-digit minor overflows float64 and exceeds a filename's byte
+		// limit, so put it in packed-refs where git still lists it.
+		packedRefs := hash.String() + " refs/heads/release/2." + hugeMinor + "\n"
+		if err := os.WriteFile(filepath.Join(repo, ".git", "packed-refs"), []byte(packedRefs), 0o600); err != nil {
+			t.Fatalf("write packed-refs: %v", err)
+		}
+
+		branch, ok, err := LatestBranch(repo)
+		if err != nil {
+			t.Fatalf("LatestBranch: %v", err)
+		}
+		if !ok {
+			t.Fatal("LatestBranch returned no branch")
+		}
+		if branch.Name != "release/2."+hugeMinor {
+			t.Fatalf("got %+v, want the overflow-sized minor branch", branch)
+		}
+	})
+
+	t.Run("leading zeros compare numerically", func(t *testing.T) {
+		repo, hash := newTestRepoWithCommit(t)
+		setRef(t, repo, "refs/heads/release/0.010", hash)
+		setRef(t, repo, "refs/heads/release/0.2", hash)
+
+		branch, ok, err := LatestBranch(repo)
+		if err != nil {
+			t.Fatalf("LatestBranch: %v", err)
+		}
+		if !ok {
+			t.Fatal("LatestBranch returned no branch")
+		}
+		if branch.Name != "release/0.010" {
+			t.Fatalf("got %+v, want release/0.010", branch)
+		}
+	})
+}
+
+func TestCompareNumericPrefix(t *testing.T) {
 	cases := []struct {
-		value string
-		want  float64
+		a    string
+		b    string
+		want int
 	}{
-		{value: "12", want: 12},
-		{value: "x", want: 0},
-		{value: "", want: 0},
-		{value: strings.Repeat("9", 400), want: 0},
+		{a: "12", b: "9", want: 1},
+		{a: "010", b: "10", want: 0},
+		{a: "x", b: "0", want: 0},
+		{a: "", b: "0", want: 0},
+		{a: "", b: "5", want: -1},
+		{a: "1.2", b: "2.0", want: -1},
+		{a: "12abc", b: "12xyz", want: 0},
+		{a: strings.Repeat("9", 400), b: strings.Repeat("1", 400), want: 1},
+		{a: strings.Repeat("9", 400), b: "12", want: 1},
 	}
 	for _, tc := range cases {
-		if got := numericPrefix(tc.value); got != tc.want {
-			t.Errorf("numericPrefix(%q) = %v, want %v", tc.value, got, tc.want)
+		if got := compareNumericPrefix(tc.a, tc.b); got != tc.want {
+			t.Errorf("compareNumericPrefix(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
 		}
 	}
 }

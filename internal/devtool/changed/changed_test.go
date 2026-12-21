@@ -310,6 +310,14 @@ func TestHasGoFile(t *testing.T) {
 		}
 	})
 
+	t.Run("dotfile is skipped", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, ".hidden.go", "package hidden\n")
+		if hasGoFile(dir) {
+			t.Fatal("hasGoFile counted a dotfile Go source")
+		}
+	})
+
 	t.Run("Go file beside non-Go files", func(t *testing.T) {
 		dir := t.TempDir()
 		write(t, dir, "README.md", "# t\n")

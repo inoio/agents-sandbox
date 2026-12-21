@@ -108,10 +108,20 @@ func scriptCommandContext(
 	return cmd
 }
 
-// trackDevtoolInputs reads the devtool Go sources so a changed implementation
-// invalidates the cached result of the targeted test that ran the shim.
+// trackDevtoolInputs reads the devtool Go sources and the build inputs Make
+// lists as devtool prerequisites so a changed implementation invalidates the
+// cached result of the targeted test that ran the shim.
 func trackDevtoolInputs(tb testing.TB, root string) {
 	tb.Helper()
+	for _, path := range []string{
+		filepath.Join(root, "Makefile"),
+		filepath.Join(root, "go.mod"),
+		filepath.Join(root, "go.sum"),
+	} {
+		if _, err := os.ReadFile(path); err != nil {
+			tb.Fatalf("track devtool input %s: %v", path, err)
+		}
+	}
 	for _, directory := range []string{
 		filepath.Join(root, "cmd", "devtool"),
 		filepath.Join(root, "internal", "devtool"),

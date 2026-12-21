@@ -290,8 +290,8 @@ func runReleaseBranch(args []string, stdout, stderr io.Writer) int {
 	}
 	branch, found, err := release.LatestBranch(repo)
 	if err != nil {
-		fmt.Fprintf(stderr, "release-branch: %v\n", err)
-		return 1
+		writeGitStderr(stderr, err)
+		return git.ExitStatus(err)
 	}
 	if !found {
 		return 1
