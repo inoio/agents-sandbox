@@ -208,13 +208,6 @@
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
-- `plans/2026-12-21-unified-image-rebuild-decision.md`
-  - Description: Design for one rebuild-decision dialog covering stale-image causes and agent upgrades, with background eligible for non-running VMs and no offered-version claim lifecycle.
-  - Read If: Reworking #1278, `resolveBuildVersion`/`resolveImageDisposition`/`promptUpgrade`, `image.rebuild`, background upgrade eligibility, or `offered_versions` claim handling.
-- `plans/2026-12-21-unified-image-rebuild-decision-plan.md`
-  - Description: TDD implementation plan for the unified rebuild decision: prepare dialog/eligibility, claim removal, deferred-publication safety, reused-ref protection, docs.
-  - Read If: Executing the unified rebuild decision task-by-task; changing `resolveBuildVersion`/`resolveImageDisposition`/background eligibility/offered marks.
-
 ### `research/` - Findings on external tools and services
 
 - `research/coderabbit-oss-plan-limits.md`
