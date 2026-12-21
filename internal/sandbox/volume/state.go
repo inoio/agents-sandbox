@@ -271,10 +271,10 @@ func confirmedRecoveredVolume(ctx context.Context, client msb.Client, candidate 
 // fields: HomeVolume, ImageDigest, and clearing RecoveredHomeVolume; every
 // other field of a usable prior survives by default, including fields added
 // to HomeState later. Learn is the exception: it survives only when it names
-// the recovered volume, including across a rebuild from an adoption marker.
-// With rebuild set (no usable prior: missing, unparsable, or carrying only
-// the identity-adoption marker), cur is reset to a fresh fingerprinted state
-// so recovery never leaves a fingerprint-less state beside a live VM.
+// the recovered volume, including across a rebuild from a pending adoption
+// marker. With rebuild set (no usable prior: missing, unparsable, or carrying
+// a pending identity-adoption marker), cur is reset to a fresh fingerprinted
+// state so recovery never leaves a fingerprint-less state beside a live VM.
 func applyRecoveredHomeState(
 	cur *state.HomeState,
 	recoveredVolume, digest string,
