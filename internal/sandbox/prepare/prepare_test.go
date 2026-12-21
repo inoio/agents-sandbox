@@ -2162,69 +2162,184 @@ func TestMaterializeImageDecisionFreshHomeAlignmentConditions(t *testing.T) {
 	}
 }
 
-func TestImageDeferralEligibleEarlyRejections(t *testing.T) {
-	running := &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusRunning}
-	stopped := &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusStopped}
+func TestBackgroundRebuildEligibleEarlyRejections(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dockertest.WithNoopDockerMock(t)
+	registrar := func(string, func(context.Context, termio.Reporter) error) {}
+	currentDecision := imageDecision{
+		Plan:    image.ImagePlan{HasCurrent: true},
+		RunInfo: image.ImageInfo{Digest: "sha256:old"},
+	}
 	cases := []struct {
-		name   string
-		skipVM bool
-		live   liveProjectVM
-		want   bool
+		name     string
+		opts     options.RunOptions
+		dclient  docker.Client
+		home     preparedHome
+		decision imageDecision
+		skipVM   bool
+		want     bool
 	}{
-		{name: "skipVM", skipVM: true, live: liveProjectVM{handle: running}, want: false},
-		{name: "no handle", live: liveProjectVM{}, want: false},
-		{name: "stopped handle", live: liveProjectVM{handle: stopped}, want: false},
+		{
+			name:     "eligible base case",
+			opts:     options.RunOptions{RegisterMaintenance: registrar},
+			dclient:  docker.Get(),
+			home:     preparedHome{client: &msbtest.MockMsbClient{}},
+			decision: currentDecision,
+			want:     true,
+		},
+		{
+			name:     "skipVM",
+			opts:     options.RunOptions{RegisterMaintenance: registrar},
+			dclient:  docker.Get(),
+			home:     preparedHome{client: &msbtest.MockMsbClient{}},
+			decision: currentDecision,
+			skipVM:   true,
+			want:     false,
+		},
+		{
+			name:     "materialized",
+			opts:     options.RunOptions{RegisterMaintenance: registrar},
+			dclient:  docker.Get(),
+			home:     preparedHome{client: &msbtest.MockMsbClient{}},
+			decision: imageDecision{Plan: currentDecision.Plan, RunInfo: currentDecision.RunInfo, Materialized: true},
+			want:     false,
+		},
+		{
+			name:     "no current image",
+			opts:     options.RunOptions{RegisterMaintenance: registrar},
+			dclient:  docker.Get(),
+			home:     preparedHome{client: &msbtest.MockMsbClient{}},
+			decision: imageDecision{},
+			want:     false,
+		},
+		{
+			name:     "run info without plan current counts as current",
+			opts:     options.RunOptions{RegisterMaintenance: registrar},
+			dclient:  docker.Get(),
+			home:     preparedHome{client: &msbtest.MockMsbClient{}},
+			decision: imageDecision{RunInfo: image.ImageInfo{Digest: "sha256:old"}},
+			want:     true,
+		},
+		{
+			name:     "plan current without run info counts as current",
+			opts:     options.RunOptions{RegisterMaintenance: registrar},
+			dclient:  docker.Get(),
+			home:     preparedHome{client: &msbtest.MockMsbClient{}},
+			decision: imageDecision{Plan: image.ImagePlan{HasCurrent: true}},
+			want:     true,
+		},
+		{
+			name:     "no registrar",
+			opts:     options.RunOptions{},
+			dclient:  docker.Get(),
+			home:     preparedHome{client: &msbtest.MockMsbClient{}},
+			decision: currentDecision,
+			want:     false,
+		},
+		{
+			name:     "nil docker client",
+			opts:     options.RunOptions{RegisterMaintenance: registrar},
+			dclient:  nil,
+			home:     preparedHome{client: &msbtest.MockMsbClient{}},
+			decision: currentDecision,
+			want:     false,
+		},
+		{
+			name:     "no background image store",
+			opts:     options.RunOptions{RegisterMaintenance: registrar},
+			dclient:  docker.Get(),
+			home:     preparedHome{},
+			decision: currentDecision,
+			want:     false,
+		},
+		{
+			name:     "explicit rebuild",
+			opts:     options.RunOptions{RegisterMaintenance: registrar, Rebuild: true},
+			dclient:  docker.Get(),
+			home:     preparedHome{client: &msbtest.MockMsbClient{}},
+			decision: currentDecision,
+			want:     false,
+		},
+		{
+			name:    "changed explicit agent version",
+			opts:    options.RunOptions{RegisterMaintenance: registrar, AgentVersion: "2.0.0"},
+			dclient: docker.Get(),
+			home:    preparedHome{client: &msbtest.MockMsbClient{}},
+			decision: imageDecision{
+				Plan:    image.ImagePlan{HasCurrent: true, Current: image.ImageInfo{AgentVersion: "1.0.0"}},
+				RunInfo: image.ImageInfo{Digest: "sha256:old", AgentVersion: "1.0.0"},
+			},
+			want: false,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := imageDeferralEligible(
-				reconfigAssessment{live: tc.live},
-				image.ImageInfo{},
-				preparedHome{},
-				tc.skipVM,
+			got := backgroundRebuildEligible(
+				testVMKey(), tc.opts, tc.dclient, tc.home, tc.decision, tc.skipVM, &termiotest.Mock{},
 			)
 			if got != tc.want {
-				t.Errorf("imageDeferralEligible = %v, want %v", got, tc.want)
+				t.Errorf("backgroundRebuildEligible = %v, want %v", got, tc.want)
 			}
 		})
 	}
 }
 
-func TestImageDeferralEligiblePendingFreshHome(t *testing.T) {
-	running := &msbtest.MockSandboxHandle{Status_: msb.SandboxStatusRunning}
-	opts := options.RunOptions{}
-	homeState := desiredFingerprints(opts, envsecret.EnvSecrets{}).Apply(state.NewHomeState("", ""))
-	cases := []struct {
-		name   string
-		config *msb.SandboxConfig
-		want   bool
-	}{
-		{
-			name: "pending fresh home with mounted home",
-			config: &msb.SandboxConfig{Volumes: map[string]msb.MountConfig{
-				mounts.VMHomeDir: {Named: "agents-sandbox-home-proj-old"},
-			}},
-			want: false,
-		},
-		{
-			name:   "pending fresh home without home mount",
-			config: &msb.SandboxConfig{},
-			want:   true,
-		},
+func TestBackgroundRebuildEligibleProbesAndReleasesJobLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dockertest.WithNoopDockerMock(t)
+	originalAcquire := tryAcquirePendingImageJobLock
+	t.Cleanup(func() { tryAcquirePendingImageJobLock = originalAcquire })
+	key := testVMKey()
+	decision := imageDecision{
+		Plan:    image.ImagePlan{HasCurrent: true},
+		RunInfo: image.ImageInfo{Digest: "sha256:old"},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := imageDeferralEligible(
-				reconfigAssessment{opts: opts, live: liveProjectVM{handle: running, config: tc.config}},
-				image.ImageInfo{},
-				preparedHome{homeVolume: "", homeState: homeState, pendingHomeCreate: true},
-				false,
-			)
-			if got != tc.want {
-				t.Errorf("imageDeferralEligible = %v, want %v", got, tc.want)
-			}
-		})
-	}
+	opts := options.RunOptions{RegisterMaintenance: func(string, func(context.Context, termio.Reporter) error) {}}
+	home := preparedHome{client: &msbtest.MockMsbClient{}}
+
+	t.Run("free lock is released", func(t *testing.T) {
+		calls, releases := 0, 0
+		tryAcquirePendingImageJobLock = func(state.Key) (func(), bool, error) {
+			calls++
+			return func() { releases++ }, true, nil
+		}
+		ui := termiotest.NewTestMock(t)
+		if !backgroundRebuildEligible(key, opts, docker.Get(), home, decision, false, &ui) {
+			t.Fatal("backgroundRebuildEligible = false, want true for a free job lock")
+		}
+		if calls != 1 || releases != 1 {
+			t.Errorf("job lock acquire calls = %d, releases = %d, want 1 and 1", calls, releases)
+		}
+		if len(ui.WarnCalls) != 0 {
+			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+		}
+	})
+
+	t.Run("contended lock is ineligible", func(t *testing.T) {
+		tryAcquirePendingImageJobLock = func(state.Key) (func(), bool, error) {
+			return nil, false, nil
+		}
+		ui := termiotest.NewTestMock(t)
+		if backgroundRebuildEligible(key, opts, docker.Get(), home, decision, false, &ui) {
+			t.Error("backgroundRebuildEligible = true, want false for a held job lock")
+		}
+		if len(ui.WarnCalls) != 0 {
+			t.Errorf("WarnCalls = %v, want no warning on plain contention", ui.WarnCalls)
+		}
+	})
+
+	t.Run("lock error warns and is ineligible", func(t *testing.T) {
+		tryAcquirePendingImageJobLock = func(state.Key) (func(), bool, error) {
+			return nil, false, errors.New("lock boom")
+		}
+		ui := termiotest.NewTestMock(t)
+		if backgroundRebuildEligible(key, opts, docker.Get(), home, decision, false, &ui) {
+			t.Error("backgroundRebuildEligible = true, want false on a job-lock error")
+		}
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not check background image job liveness") {
+			t.Errorf("WarnCalls = %v, want the job-liveness warning", ui.WarnCalls)
+		}
+	})
 }
 
 type ignoredWorktreeConfigPaths struct {

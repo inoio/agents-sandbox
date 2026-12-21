@@ -254,13 +254,22 @@ func reportConfiguredImageRebuild(
 // that differs from the current image. A user-provided agent's pin is ignored,
 // so it is not an explicit change.
 func explicitAgentVersionChanged(req imageDispositionRequest) bool {
-	if req.Opts.AgentVersion == "" {
+	return explicitAgentVersionDiffers(req.Key, req.Opts, req.Plan.Current.AgentVersion)
+}
+
+// explicitAgentVersionDiffers reports whether opts pins a tool-managed agent
+// version that differs from currentAgentVersion. A user-provided agent's pin is
+// ignored, so it is not an explicit change.
+func explicitAgentVersionDiffers(
+	key state.Key, opts options.RunOptions, currentAgentVersion string,
+) bool {
+	if opts.AgentVersion == "" {
 		return false
 	}
-	if _, userProvided := ResolveAgentVersionForBuild(req.Key, req.Opts.AgentVersion); userProvided {
+	if _, userProvided := ResolveAgentVersionForBuild(key, opts.AgentVersion); userProvided {
 		return false
 	}
-	return req.Opts.AgentVersion != req.Plan.Current.AgentVersion
+	return opts.AgentVersion != currentAgentVersion
 }
 
 // rebuildPromptOptions describes the unified image-rebuild dialog: its stale
@@ -473,6 +482,36 @@ func registerBackgroundBuild(
 // replace it to interleave a marker change between the pre-lock check and the
 // under-lock recheck.
 var tryAcquirePendingImageJobLock = state.TryAcquirePendingImageJobLock
+
+// pendingImageTargetsUpgrade reports whether the key's pending-image marker
+// already represents a build of target agent version: a completed built/loaded
+// marker, or a building marker whose background job still holds the key's job
+// lock. A missing marker reports false silently; an unreadable marker or a
+// job-lock check error warns and reports false.
+func pendingImageTargetsUpgrade(key state.Key, target string, ui termio.Logger) bool {
+	return pendingImageMatches(key, func(pending state.PendingImage) bool {
+		if pending.AgentVersion != target {
+			return false
+		}
+		switch pending.Status {
+		case state.PendingImageStatusBuilt, state.PendingImageStatusLoaded:
+			return true
+		case state.PendingImageStatusBuilding:
+			releaseJob, acquired, err := tryAcquirePendingImageJobLock(key)
+			if err != nil {
+				ui.Warnf("could not check background image job liveness: %v (continuing)", err)
+				return false
+			}
+			if !acquired {
+				return true
+			}
+			releaseJob()
+			return false
+		default:
+			return false
+		}
+	}, ui)
+}
 
 // pendingImageMatches reads the key's pending-image marker and reports whether
 // matches accepts it. A missing marker reports false silently; an unreadable

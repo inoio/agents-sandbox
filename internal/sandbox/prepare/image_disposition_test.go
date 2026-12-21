@@ -122,7 +122,7 @@ func TestResolveImageDispositionIneligibleAlwaysNow(t *testing.T) {
 			eligible: true,
 		},
 		{
-			name:     "ineligible VM or recreate",
+			name:     "background ineligible",
 			plan:     staleDispositionPlan(),
 			opts:     options.RunOptions{ImageRebuild: "ask"},
 			eligible: false,
@@ -1470,6 +1470,152 @@ func TestImageDispositionString(t *testing.T) {
 			t.Errorf("imageDisposition(%d).String() = %q, want %q", disposition, got, want)
 		}
 	}
+}
+
+func TestPendingImageTargetsUpgrade(t *testing.T) {
+	cases := []struct {
+		name    string
+		write   bool
+		pending state.PendingImage
+		target  string
+		want    bool
+	}{
+		{
+			name:   "missing marker",
+			target: "2.0.0",
+			want:   false,
+		},
+		{
+			name:    "built matching target",
+			write:   true,
+			pending: state.PendingImage{Status: state.PendingImageStatusBuilt, AgentVersion: "2.0.0"},
+			target:  "2.0.0",
+			want:    true,
+		},
+		{
+			name:    "loaded matching target",
+			write:   true,
+			pending: state.PendingImage{Status: state.PendingImageStatusLoaded, AgentVersion: "2.0.0"},
+			target:  "2.0.0",
+			want:    true,
+		},
+		{
+			name:    "built different target",
+			write:   true,
+			pending: state.PendingImage{Status: state.PendingImageStatusBuilt, AgentVersion: "1.5.0"},
+			target:  "2.0.0",
+			want:    false,
+		},
+		{
+			name:    "other status matching target",
+			write:   true,
+			pending: state.PendingImage{Status: "unknown", AgentVersion: "2.0.0"},
+			target:  "2.0.0",
+			want:    false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "widget-abc", Agent: "opencode2"}
+			if tc.write {
+				if err := state.WritePendingImage(key, tc.pending); err != nil {
+					t.Fatalf("WritePendingImage: %v", err)
+				}
+			}
+			ui := termiotest.NewTestMock(t)
+			if got := pendingImageTargetsUpgrade(key, tc.target, &ui); got != tc.want {
+				t.Errorf("pendingImageTargetsUpgrade = %v, want %v", got, tc.want)
+			}
+			if len(ui.WarnCalls) != 0 {
+				t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+			}
+		})
+	}
+
+	t.Run("building matching target with held job lock", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "widget-abc", Agent: "opencode2"}
+		if err := state.WritePendingImage(key, state.PendingImage{
+			Status: state.PendingImageStatusBuilding, AgentVersion: "2.0.0",
+		}); err != nil {
+			t.Fatalf("WritePendingImage: %v", err)
+		}
+		release, acquired, err := state.AcquirePendingImageJobLock(context.Background(), key)
+		if err != nil || !acquired {
+			t.Fatalf("AcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+		}
+		defer release()
+		ui := termiotest.NewTestMock(t)
+		if !pendingImageTargetsUpgrade(key, "2.0.0", &ui) {
+			t.Error("pendingImageTargetsUpgrade = false, want true for a live building job")
+		}
+		if len(ui.WarnCalls) != 0 {
+			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+		}
+	})
+
+	t.Run("building matching target with free job lock", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "widget-abc", Agent: "opencode2"}
+		if err := state.WritePendingImage(key, state.PendingImage{
+			Status: state.PendingImageStatusBuilding, AgentVersion: "2.0.0",
+		}); err != nil {
+			t.Fatalf("WritePendingImage: %v", err)
+		}
+		ui := termiotest.NewTestMock(t)
+		if pendingImageTargetsUpgrade(key, "2.0.0", &ui) {
+			t.Error("pendingImageTargetsUpgrade = true, want false for a dead building marker")
+		}
+		release, acquired, err := state.TryAcquirePendingImageJobLock(key)
+		if err != nil || !acquired {
+			t.Fatalf("TryAcquirePendingImageJobLock after probe = (acquired %v, %v), want released", acquired, err)
+		}
+		release()
+		if len(ui.WarnCalls) != 0 {
+			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+		}
+	})
+
+	t.Run("building matching target lock error warns", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "widget-abc", Agent: "opencode2"}
+		if err := state.WritePendingImage(key, state.PendingImage{
+			Status: state.PendingImageStatusBuilding, AgentVersion: "2.0.0",
+		}); err != nil {
+			t.Fatalf("WritePendingImage: %v", err)
+		}
+		originalAcquire := tryAcquirePendingImageJobLock
+		tryAcquirePendingImageJobLock = func(state.Key) (func(), bool, error) {
+			return nil, false, errors.New("lock boom")
+		}
+		t.Cleanup(func() { tryAcquirePendingImageJobLock = originalAcquire })
+		ui := termiotest.NewTestMock(t)
+		if pendingImageTargetsUpgrade(key, "2.0.0", &ui) {
+			t.Error("pendingImageTargetsUpgrade = true, want false on a job-lock error")
+		}
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not check background image job liveness") {
+			t.Errorf("WarnCalls = %v, want the job-liveness warning", ui.WarnCalls)
+		}
+	})
+
+	t.Run("unreadable marker warns", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "widget-abc", Agent: "opencode2"}
+		if err := os.MkdirAll(filepath.Dir(state.PendingImagePath(key)), 0o700); err != nil {
+			t.Fatalf("mkdir pending image dir: %v", err)
+		}
+		if err := os.WriteFile(state.PendingImagePath(key), []byte("schema: 1\n{ corrupt"), 0o600); err != nil {
+			t.Fatalf("write corrupt marker: %v", err)
+		}
+		ui := termiotest.NewTestMock(t)
+		if pendingImageTargetsUpgrade(key, "2.0.0", &ui) {
+			t.Error("pendingImageTargetsUpgrade = true, want false for an unreadable marker")
+		}
+		if len(ui.WarnCalls) != 1 {
+			t.Errorf("WarnCalls = %v, want one read warning", ui.WarnCalls)
+		}
+	})
 }
 
 func TestPendingImageMatchesRunSourceFallback(t *testing.T) {

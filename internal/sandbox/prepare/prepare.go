@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -1160,13 +1161,28 @@ func resolveImageDispositionStage(
 		// plan-image resolved the absent-image version choice already.
 		upgrade = nil
 	}
+	if skipVM && upgrade != nil {
+		// --dry-run-vm never prompts or registers background work; report the
+		// available upgrade and let the stale-only policy apply.
+		logAvailableAgentUpgrade(ui, session.agent.Profile.Name(), upgrade)
+		upgrade = nil
+	}
+	if upgrade != nil && pendingImageTargetsUpgrade(session.key, upgrade.target, ui) {
+		ui.Verbosef(
+			"pending background image already targets agent %s; suppressing duplicate upgrade offer",
+			upgrade.target,
+		)
+		upgrade = nil
+	}
 	upgradePlan, err := planUpgradeTarget(
 		ctx, paths, dclient, session, version, upgrade, assessment.opts, ui,
 	)
 	if err != nil {
 		return reconfigAssessment{}, err
 	}
-	eligible := imageDeferralEligible(assessment, decision.RunInfo, home, skipVM)
+	eligible := backgroundRebuildEligible(
+		session.key, assessment.opts, dclient, home, *decision, skipVM, ui,
+	)
 	outcome, err := resolveImageDisposition(imageDispositionRequest{
 		Plan:      decision.Plan,
 		Upgrade:   upgrade,
@@ -1262,30 +1278,44 @@ func registerDispositionBackground(
 	return imageDispositionBackground
 }
 
-// imageDeferralEligible reports whether the current image can be kept for this
-// run: the project VM is running and the pure reconfig plan on the current
-// image does not require a recreate.
-func imageDeferralEligible(
-	assessment reconfigAssessment,
-	current image.ImageInfo,
+// backgroundRebuildEligible reports whether this run can keep its current image
+// and register the target rebuild as background work. It needs a current image
+// to start on, a maintenance registrar and background image store, no forced
+// rebuild or changed explicit agent-version pin, no --dry-run-vm, and a free
+// per-key background-job lock at disposition. VM liveness and reconfig
+// recreate/restart do not gate it: reconfig applies on the current image this
+// run and only the image build/adoption is deferred.
+func backgroundRebuildEligible(
+	key state.Key,
+	opts options.RunOptions,
+	dclient docker.Client,
 	home preparedHome,
+	decision imageDecision,
 	skipVM bool,
+	ui termio.Logger,
 ) bool {
-	if skipVM || assessment.live.handle == nil ||
-		assessment.live.handle.Status() != msb.SandboxStatusRunning {
+	if skipVM || decision.Materialized || opts.Rebuild || opts.RegisterMaintenance == nil ||
+		dclient == nil || home.client == nil || !imageDecisionHasCurrent(decision) ||
+		explicitAgentVersionDiffers(key, opts, decision.Plan.Current.AgentVersion) {
 		return false
 	}
-	plan, _ := buildReconfigPlan(
-		assessment.opts,
-		current,
-		home.homeVolume,
-		home.pendingHomeCreate,
-		home.homeState,
-		assessment.configFiles,
-		home.env,
-		assessment.live,
-	)
-	return !plan.Recreate
+	releaseJob, acquired, err := tryAcquirePendingImageJobLock(key)
+	if err != nil {
+		ui.Warnf("could not check background image job liveness: %v (continuing)", err)
+		return false
+	}
+	if !acquired {
+		return false
+	}
+	releaseJob()
+	return true
+}
+
+// imageDecisionHasCurrent reports whether decision names a current image this
+// run can start on: either the plan found one or ensure-image already populated
+// the run info.
+func imageDecisionHasCurrent(decision imageDecision) bool {
+	return decision.Plan.HasCurrent || !reflect.ValueOf(decision.RunInfo).IsZero()
 }
 
 // planReconfigForRun runs the plan-reconfig stage and resolves the serve-only
