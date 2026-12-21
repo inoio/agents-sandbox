@@ -57,4 +57,7 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 		context.Context, *interruptGuard, state.Key, msb.Sandbox, string, string, attachUI,
 		resourceSupervision, options.RunOptions, ...string,
 	) error](runGuardedAttach)
+	assertAssignable[func(
+		context.Context, learnSession, preparedSandbox, options.RunOptions, termio.Logger,
+	) (string, error)](captureRunBaseline)
 }

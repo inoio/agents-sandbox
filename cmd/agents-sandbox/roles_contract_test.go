@@ -11,6 +11,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -119,4 +120,10 @@ func TestCommandBuildersUseNarrowRoles(_ *testing.T) {
 	assertAssignable[func(
 		*cobra.Command, loggerPrompterUI, git.Identity, func() configpaths.ConfigPaths,
 	) error](gateProjectConfig)
+	assertAssignable[func(
+		loggerPrompterUI, *options.RunOptions, state.Key, string, bool,
+	) (learn.SetupReservation, error)](runSetupMenu)
+	assertAssignable[func(
+		loggerPrompterUI, firstrun.Facts, configpaths.ConfigPaths, string, bool,
+	)](seedSetupFromHost)
 }
