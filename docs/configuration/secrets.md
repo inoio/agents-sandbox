@@ -343,8 +343,9 @@ For github.com, list `api.githubcopilot.com` in `hosts` instead and leave `ENTER
 The hook needs `curl` and `jq` in the runner image. The managed base provides both; a custom base must install them. It
 does not need `setsid`: as a `hook: ready` entry it runs in the foreground after the `opencode2` daemon is already
 healthy, and the launcher streams its output and warns if it fails. The hook retries a non-401 credential request for a
-bounded time and exits immediately if the daemon rejects the password. Hooks run only when the sandbox boots, so after
-adding or changing the hook, stop the sandbox with `agents-sandbox stop` and start it again. If Copilot still has no
+bounded time and exits immediately if the daemon rejects the password. Hooks run when the sandbox boots (or when a
+pending mount record makes a connected launch rerun boot-scoped setup), so after adding or changing the hook, stop the
+sandbox with `agents-sandbox stop` and start it again unless that pending-mount retry runs it first. If Copilot still has no
 connection, check the hook's warning and output in the session. The credential is kept in the home volume's database,
 so a **reset** home volume gets it again from the hook on its next start.
 

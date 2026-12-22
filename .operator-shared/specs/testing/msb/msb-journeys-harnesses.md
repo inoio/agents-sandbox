@@ -201,10 +201,10 @@ The journey provisions two VM-home files and asserts the launcher-observable eff
 before the agent session, reads the provisioned file and writes it plus a marker into the workspace the
 host sees. The hook script's `set -eu` makes a failed `cat` skip the write, so one workspace file proves
 both halves. The journey also checks that the launcher streamed the hook's own output into the session.
-It runs on its own project, because a startup hook runs only when the VM boots, never on an attach to a
-running one, and it clears the workspace file first, so a reused project cannot satisfy the assertion by
-itself. The hook contract is harness-independent: the journey drives opencode2, and every other harness
-carries an exemption saying so.
+It runs on its own project, because a startup hook runs only on VM boot, never on an ordinary attach to a
+running VM without a pending mount record, and it clears the workspace file first, so a reused project cannot
+satisfy the assertion by itself. The hook contract is harness-independent: the journey drives opencode2, and
+every other harness carries an exemption saying so.
 
 ## Agent-config merge (#791, #794 G)
 

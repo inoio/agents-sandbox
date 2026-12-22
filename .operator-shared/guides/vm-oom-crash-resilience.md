@@ -236,12 +236,13 @@ while no client was attached **is already re-launched on the next launch**. What
   `SandboxConfig` surfaces the managed root's size for a default VM (msb's own `inspect` does).
 - **`/workspace` bind quota** (`--workspace-quota`, default 16 GiB; `options.DefaultWorkspaceQuotaMiB`):
   a virtiofs guest-write quota; over-quota writes fail with `EDQUOT`/`ENOSPC` in the guest. No msb
-  metric, and **not runtime-changeable** — `msbSdk.Mount.Bind{QuotaMiB}` is a creation-time mount
-  property, `ModifyOptions`/`modifyPatch` carry no mount field, and `msb modify` has no mount/quota
-  flag. Changing it requires a VM recreate (`reconfig.workspaceQuotaChange` adds recreate).
+  metric, and **not runtime-changeable** by the launcher: `msbSdk.Mount.Bind{QuotaMiB}` is a
+  creation-time mount property, `/workspace` is a managed/sandbox-owned mount (the runtime refuses
+  replacing it, and the launcher's live mount tier patches only extra configured binds), so changing
+  it requires a VM recreate (`reconfig.workspaceQuotaChange` adds recreate).
 - **`/tmp` tmpfs** (`--tmp-size`, default 2 GiB): an in-guest tmpfs
   (`msbSdk.Mount.Tmpfs{SizeMiB}`); full → `ENOSPC` in the guest. No msb metric, and **not
-  runtime-changeable** by the same API limit, so a size change is a recreate
+  runtime-changeable** by the same managed-mount limit, so a size change is a recreate
   (`reconfig.tmpSizeChange`). (An in-guest `mount -o remount,size=…` works at the kernel level but is
   unsupported, non-persistent, and reverts on recreate.)
 

@@ -496,7 +496,26 @@ func transitiveModuleImports(
 // files in absDir, honouring build constraints.
 func directModuleImports(t *testing.T, absDir, modulePath string, known map[string]bool) map[string]bool {
 	t.Helper()
-	pkg, err := build.Default.ImportDir(absDir, build.ImportComment)
+	return moduleImports(t, build.Default, absDir, modulePath, known)
+}
+
+// allFilesModuleImports returns the module-local packages imported by any
+// non-test file in absDir, including files excluded by build constraints.
+func allFilesModuleImports(t *testing.T, absDir, modulePath string, known map[string]bool) map[string]bool {
+	t.Helper()
+	context := build.Default
+	context.UseAllFiles = true
+	return moduleImports(t, context, absDir, modulePath, known)
+}
+
+func moduleImports(
+	t *testing.T,
+	context build.Context,
+	absDir, modulePath string,
+	known map[string]bool,
+) map[string]bool {
+	t.Helper()
+	pkg, err := context.ImportDir(absDir, build.ImportComment)
 	if err != nil {
 		if _, ok := errors.AsType[*build.NoGoError](err); !ok {
 			t.Fatalf("import dir %s: %v", absDir, err)

@@ -258,7 +258,7 @@ func PrepareSandbox(
 			}
 			var err error
 			sb, boot, startupKeepAlive, err = ensureVMStageWithKeepAlive(
-				ctx, session, imageInfo, home, plan, skipVM, opts, ui,
+				ctx, session, imageInfo, home, &plan, skipVM, opts, ui,
 			)
 			return err
 		}},
@@ -313,7 +313,7 @@ func ensureVMStageWithKeepAlive(
 	session sessionIdentity,
 	imageInfo image.ImageInfo,
 	home preparedHome,
-	plan reconfigPlan,
+	plan *reconfigPlan,
 	skipVM bool,
 	opts options.RunOptions,
 	ui termio.UI,
@@ -630,6 +630,10 @@ type reconfigPlan struct {
 	// bootMaxMemoryMiB is the live VM's creation-time memory ceiling (0 when the
 	// plan stage could not read it).
 	bootMaxMemoryMiB uint32
+	// pendingLiveModify is the durable pre-mutation record this launch owns
+	// from its live apply, with the callback that commits the verified
+	// fingerprint and clears it after setup's follow-up succeeds.
+	pendingLiveModify *vm.LiveModifyPending
 }
 
 // plannedLimits are the resource-limit settings a run applies.
@@ -747,6 +751,7 @@ func planReconfigStage(
 		homeVolume:        homeVolume,
 		limits:            plannedLimitsOf(opts),
 		bootMaxMemoryMiB:  bootMaxMemoryMiB(live),
+		pendingLiveModify: nil,
 	}, nil
 }
 
@@ -757,7 +762,7 @@ func ensureVMStage(
 	session sessionIdentity,
 	imageInfo image.ImageInfo,
 	home preparedHome,
-	plan reconfigPlan,
+	plan *reconfigPlan,
 	skipVM bool,
 	opts options.RunOptions,
 	ui termio.UI,
@@ -770,9 +775,6 @@ func ensureVMStage(
 		// gomutants:disable-next-line RETURN_ZERO reason="EnsureProjectVM returns vm.VMBootConnected (the vm.VMBoot zero value, the first iota constant) on every error path, so a RETURN_ZERO replacement of boot is the identical constant"
 		return nil, boot, err
 	}
-	if boot == vm.VMBootCreated {
-		persistConfigHashes(session.key, home.fingerprints, ui)
-	}
 	return sb, boot, nil
 }
 
@@ -782,7 +784,7 @@ func projectVMCreationFor(
 	session sessionIdentity,
 	imageInfo image.ImageInfo,
 	home preparedHome,
-	plan reconfigPlan,
+	plan *reconfigPlan,
 	skipVM bool,
 	opts options.RunOptions,
 	ui termio.UI,
@@ -821,6 +823,32 @@ func projectVMCreationFor(
 			ProjectVMLock:      opts.Seams.ProjectVMLock,
 			ProjectVMStartLock: opts.Seams.ProjectVMStartLock,
 		},
+		LiveModify:       liveModifyKind(plan.decision),
+		FallbackRecreate: plan.decision.FallbackRecreate,
+		HasDaemon:        !isDaemonless(opts.ResolvedAgent),
+		BeginLiveModify: func(kind vm.LiveModifyKind) (string, bool, error) {
+			return plan.beginLiveModify(session.key, home.fingerprints, kind)
+		},
+		CompleteLiveModify: func(kind vm.LiveModifyKind, token string) error {
+			return plan.completeLiveModify(session.key, home.fingerprints, kind, token)
+		},
+		OnLiveModifyDeferred: func() {
+			plan.decision.Restart = false
+			// A failed or deferred live action leaves its durable record for the
+			// next launch but must not hand this launch an obligation to complete
+			// or run boot setup against a configuration that was not applied.
+			plan.pendingLiveModify = nil
+		},
+		OnVMCreated: func() {
+			// Runs under the exclusive project lock immediately after creation, so
+			// no live-modify writer can install a newer pending record between this
+			// fresh fingerprint write and its clear. Keep the owned record when the
+			// write fails so setup's completion retries the commit.
+			if err := persistConfigHashes(session.key, home.fingerprints, ui); err != nil {
+				return
+			}
+			plan.pendingLiveModify = nil
+		},
 	}
 }
 
@@ -836,6 +864,10 @@ func sandboxSetupFor(
 	ui termio.UI,
 	guard vm.ProvisionGuard,
 ) vm.SandboxSetup {
+	var pending vm.LiveModifyPending
+	if plan.pendingLiveModify != nil {
+		pending = *plan.pendingLiveModify
+	}
 	return vm.SandboxSetup{
 		Key:                session.key,
 		Sandbox:            sb,
@@ -844,6 +876,7 @@ func sandboxSetupFor(
 		UI:                 ui,
 		Restart:            plan.decision.Restart,
 		Boot:               boot,
+		Pending:            pending,
 		ImageDigest:        imageInfo.Digest,
 		GuestCWD:           session.guestCWD,
 		GuardProvisioning:  guard,
@@ -855,6 +888,86 @@ func sandboxSetupFor(
 			HookInteractive: opts.Seams.HookInteractive,
 			DaemonHealth:    opts.Seams.DaemonHealth,
 		},
+	}
+}
+
+// beginLiveModify persists the pending record for kind and installs this
+// launch's owned pending state with its ownership check and completion
+// callback. An unsupported kind fails before touching state.
+func (plan *reconfigPlan) beginLiveModify(
+	k state.Key,
+	fingerprints state.Fingerprints,
+	kind vm.LiveModifyKind,
+) (string, bool, error) {
+	stateKind, kindErr := pendingLiveModifyKind(kind)
+	if kindErr != nil {
+		return "", false, kindErr
+	}
+	token, resumed, beginErr := beginPendingLiveModify(k, stateKind)
+	if beginErr != nil {
+		return "", false, beginErr
+	}
+	plan.pendingLiveModify = &vm.LiveModifyPending{
+		Kind:  kind,
+		Token: token,
+		StillOwner: func() (bool, error) {
+			return ownsPendingLiveModify(k, stateKind, token)
+		},
+		Complete: func() error {
+			return completePendingLiveModify(k, stateKind, token, fingerprints)
+		},
+	}
+	return token, resumed, nil
+}
+
+// completeLiveModify commits the verified fingerprint for kind and clears this
+// launch's pending state. An unsupported kind is rejected before touching
+// state. The immediate completion ends this launch's ownership whether or not
+// the transaction installed: a failure leaves the durable record for the next
+// launch without making setup treat it as a boot obligation.
+func (plan *reconfigPlan) completeLiveModify(
+	k state.Key,
+	fingerprints state.Fingerprints,
+	kind vm.LiveModifyKind,
+	token string,
+) error {
+	stateKind, kindErr := pendingLiveModifyKind(kind)
+	if kindErr != nil {
+		return kindErr
+	}
+	completeErr := completePendingLiveModify(k, stateKind, token, fingerprints)
+	if plan.pendingLiveModify != nil && plan.pendingLiveModify.Kind == kind &&
+		plan.pendingLiveModify.Token == token {
+		plan.pendingLiveModify = nil
+	}
+	return completeErr
+}
+
+// liveModifyKind maps the resolved decision's live modify actions to the VM
+// lifecycle request. ResolveReconfig leaves the actions mutually exclusive.
+func liveModifyKind(decision reconfigDecision) vm.LiveModifyKind {
+	switch {
+	case decision.ModifyEnv:
+		return vm.LiveModifyEnv
+	case decision.ModifyMounts:
+		return vm.LiveModifyMounts
+	default:
+		return vm.LiveModifyNone
+	}
+}
+
+// pendingLiveModifyKind maps the VM lifecycle's live modification kind to the
+// persisted pending-record kind.
+func pendingLiveModifyKind(kind vm.LiveModifyKind) (state.PendingLiveModifyKind, error) {
+	switch kind {
+	case vm.LiveModifyEnv:
+		return state.PendingLiveModifyEnv, nil
+	case vm.LiveModifyMounts:
+		return state.PendingLiveModifyMount, nil
+	case vm.LiveModifyNone:
+		return "", fmt.Errorf("no live modification kind")
+	default:
+		return "", fmt.Errorf("unknown live modification kind %d", kind)
 	}
 }
 
@@ -1161,11 +1274,15 @@ func desiredFingerprints(opts options.RunOptions, env envsecret.EnvSecrets) stat
 // persistConfigHashes records the desired env/secret/network/mount
 // fingerprints when a project VM is freshly created (or recreated), so
 // subsequent runs can detect changes. It persists the fingerprints computed by
-// desiredFingerprints, so the seeded and persisted sets cannot diverge.
-func persistConfigHashes(k state.Key, fingerprints state.Fingerprints, ui termio.Logger) {
+// desiredFingerprints, so the seeded and persisted sets cannot diverge. A write
+// failure warns and returns the error so callers can keep in-memory state
+// aligned with the persisted state.
+func persistConfigHashes(k state.Key, fingerprints state.Fingerprints, ui termio.Logger) error {
 	if err := persistFingerprints(k, fingerprints); err != nil {
 		ui.Warnf("persisting config fingerprints on VM creation: %v (continuing)", err)
+		return err
 	}
+	return nil
 }
 
 // provisionHostConfig reports whether the agent's host config files should be
