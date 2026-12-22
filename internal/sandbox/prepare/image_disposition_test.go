@@ -610,14 +610,14 @@ func TestClearAdoptedPendingImage(t *testing.T) {
 }
 
 func TestRegisterBackgroundBuildWithoutRegistrarFallsBack(t *testing.T) {
-	if registerBackgroundBuild(options.RunOptions{}, nil, nil, image.BackgroundJob{}) {
+	if registerBackgroundBuild(options.RunOptions{}, nil, nil, image.BackgroundJob{}, nil) {
 		t.Error("registerBackgroundBuild without a registrar returned true")
 	}
 	called := false
 	opts := options.RunOptions{RegisterMaintenance: func(string, func(context.Context, termio.Reporter) error) {
 		called = true
 	}}
-	if registerBackgroundBuild(opts, nil, &msbtest.MockMsbClient{}, image.BackgroundJob{}) {
+	if registerBackgroundBuild(opts, nil, &msbtest.MockMsbClient{}, image.BackgroundJob{}, nil) {
 		t.Error("registerBackgroundBuild without an image store returned true")
 	}
 	if called {
@@ -646,6 +646,7 @@ func TestRegisterBackgroundBuildRunsMaterializer(t *testing.T) {
 		docker.Get(),
 		&msbtest.MockMsbClient{},
 		image.BackgroundJob{Key: state.Key{Slug: "widget-abc", Agent: "opencode2"}},
+		func() {},
 	)
 	if !ok || runner == nil {
 		t.Fatalf("registerBackgroundBuild = (%v, runner present %v), want registered runner", ok, runner != nil)
@@ -857,6 +858,23 @@ func TestOfferRememberImageRebuildBranches(t *testing.T) {
 	})
 }
 
+func TestRegisterDispositionBackgroundReleasesHeldLockWhenRegistrationFails(t *testing.T) {
+	released := false
+	decision := &imageDecision{Plan: image.ImagePlan{Tag: "runner:tag"}}
+	registerDispositionBackground(
+		options.RunOptions{},
+		docker.Get(),
+		preparedHome{client: &msbtest.MockMsbClient{}},
+		state.Key{Slug: "widget-abc", Agent: "opencode2"},
+		decision,
+		func() { released = true },
+		&termiotest.Mock{},
+	)
+	if !released {
+		t.Error("registerDispositionBackground did not release the held lock on failed registration")
+	}
+}
+
 func TestRegisterBackgroundBuildRequiresImageStore(t *testing.T) {
 	dockertest.WithNoopDockerMock(t)
 	called := false
@@ -865,7 +883,7 @@ func TestRegisterBackgroundBuildRequiresImageStore(t *testing.T) {
 			called = true
 		},
 	}
-	if registerBackgroundBuild(opts, docker.Get(), nil, image.BackgroundJob{}) {
+	if registerBackgroundBuild(opts, docker.Get(), nil, image.BackgroundJob{}, nil) {
 		t.Error("registerBackgroundBuild without image store returned true")
 	}
 	if called {
@@ -1473,45 +1491,77 @@ func TestImageDispositionString(t *testing.T) {
 }
 
 func TestPendingImageTargetsUpgrade(t *testing.T) {
+	current := image.ImageInfo{
+		Digest: "sha256:target", Ref: "content-ref", DockerfileID: "source-id",
+	}
 	cases := []struct {
 		name    string
 		write   bool
 		pending state.PendingImage
 		target  string
+		current image.ImageInfo
 		want    bool
 	}{
 		{
-			name:   "missing marker",
-			target: "2.0.0",
-			want:   false,
-		},
-		{
-			name:    "built matching target",
-			write:   true,
-			pending: state.PendingImage{Status: state.PendingImageStatusBuilt, AgentVersion: "2.0.0"},
+			name:    "missing marker",
 			target:  "2.0.0",
-			want:    true,
-		},
-		{
-			name:    "loaded matching target",
-			write:   true,
-			pending: state.PendingImage{Status: state.PendingImageStatusLoaded, AgentVersion: "2.0.0"},
-			target:  "2.0.0",
-			want:    true,
-		},
-		{
-			name:    "built different target",
-			write:   true,
-			pending: state.PendingImage{Status: state.PendingImageStatusBuilt, AgentVersion: "1.5.0"},
-			target:  "2.0.0",
+			current: current,
 			want:    false,
 		},
 		{
-			name:    "other status matching target",
-			write:   true,
-			pending: state.PendingImage{Status: "unknown", AgentVersion: "2.0.0"},
-			target:  "2.0.0",
-			want:    false,
+			name:  "built matching target and image",
+			write: true, pending: state.PendingImage{
+				Status: state.PendingImageStatusBuilt, AgentVersion: "2.0.0",
+				Digest: "sha256:target", Ref: "content-ref",
+			},
+			target: "2.0.0", current: current, want: true,
+		},
+		{
+			name:  "loaded matching target and image",
+			write: true, pending: state.PendingImage{
+				Status: state.PendingImageStatusLoaded, AgentVersion: "2.0.0",
+				Digest: "sha256:target", Ref: "reused-ref",
+			},
+			target: "2.0.0", current: current, want: true,
+		},
+		{
+			name:  "loaded matching target by source signature",
+			write: true, pending: state.PendingImage{
+				Status: state.PendingImageStatusLoaded, AgentVersion: "2.0.0",
+				SourceSignature: "source-id",
+			},
+			target: "2.0.0", current: current, want: true,
+		},
+		{
+			name:  "built matching target no longer published image",
+			write: true, pending: state.PendingImage{
+				Status: state.PendingImageStatusBuilt, AgentVersion: "2.0.0",
+				Digest: "sha256:restored-old", Ref: "old-ref",
+			},
+			target: "2.0.0", current: current, want: false,
+		},
+		{
+			name:  "loaded matching target different source signature",
+			write: true, pending: state.PendingImage{
+				Status: state.PendingImageStatusLoaded, AgentVersion: "2.0.0",
+				SourceSignature: "other-source",
+			},
+			target: "2.0.0", current: current, want: false,
+		},
+		{
+			name:  "built different target",
+			write: true, pending: state.PendingImage{
+				Status: state.PendingImageStatusBuilt, AgentVersion: "1.5.0",
+				Digest: "sha256:target",
+			},
+			target: "2.0.0", current: current, want: false,
+		},
+		{
+			name:  "other status matching target",
+			write: true, pending: state.PendingImage{
+				Status: "unknown", AgentVersion: "2.0.0",
+			},
+			target: "2.0.0", current: current, want: false,
 		},
 	}
 	for _, tc := range cases {
@@ -1524,7 +1574,7 @@ func TestPendingImageTargetsUpgrade(t *testing.T) {
 				}
 			}
 			ui := termiotest.NewTestMock(t)
-			if got := pendingImageTargetsUpgrade(key, tc.target, &ui); got != tc.want {
+			if got := pendingImageTargetsUpgrade(key, tc.target, tc.current, &ui); got != tc.want {
 				t.Errorf("pendingImageTargetsUpgrade = %v, want %v", got, tc.want)
 			}
 			if len(ui.WarnCalls) != 0 {
@@ -1547,7 +1597,7 @@ func TestPendingImageTargetsUpgrade(t *testing.T) {
 		}
 		defer release()
 		ui := termiotest.NewTestMock(t)
-		if !pendingImageTargetsUpgrade(key, "2.0.0", &ui) {
+		if !pendingImageTargetsUpgrade(key, "2.0.0", current, &ui) {
 			t.Error("pendingImageTargetsUpgrade = false, want true for a live building job")
 		}
 		if len(ui.WarnCalls) != 0 {
@@ -1564,7 +1614,7 @@ func TestPendingImageTargetsUpgrade(t *testing.T) {
 			t.Fatalf("WritePendingImage: %v", err)
 		}
 		ui := termiotest.NewTestMock(t)
-		if pendingImageTargetsUpgrade(key, "2.0.0", &ui) {
+		if pendingImageTargetsUpgrade(key, "2.0.0", current, &ui) {
 			t.Error("pendingImageTargetsUpgrade = true, want false for a dead building marker")
 		}
 		release, acquired, err := state.TryAcquirePendingImageJobLock(key)
@@ -1591,7 +1641,7 @@ func TestPendingImageTargetsUpgrade(t *testing.T) {
 		}
 		t.Cleanup(func() { tryAcquirePendingImageJobLock = originalAcquire })
 		ui := termiotest.NewTestMock(t)
-		if pendingImageTargetsUpgrade(key, "2.0.0", &ui) {
+		if pendingImageTargetsUpgrade(key, "2.0.0", current, &ui) {
 			t.Error("pendingImageTargetsUpgrade = true, want false on a job-lock error")
 		}
 		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not check background image job liveness") {
@@ -1609,7 +1659,7 @@ func TestPendingImageTargetsUpgrade(t *testing.T) {
 			t.Fatalf("write corrupt marker: %v", err)
 		}
 		ui := termiotest.NewTestMock(t)
-		if pendingImageTargetsUpgrade(key, "2.0.0", &ui) {
+		if pendingImageTargetsUpgrade(key, "2.0.0", current, &ui) {
 			t.Error("pendingImageTargetsUpgrade = true, want false for an unreadable marker")
 		}
 		if len(ui.WarnCalls) != 1 {

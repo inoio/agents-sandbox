@@ -46,7 +46,6 @@ func MaterializeBackground(
 	job BackgroundJob,
 	ui termio.Reporter,
 ) (BackgroundOutcome, error) {
-	progress := termio.BackgroundProgress(ui)
 	releaseJob, acquired, err := state.AcquirePendingImageJobLock(ctx, job.Key)
 	if err != nil {
 		return BackgroundOutcome{}, fmt.Errorf("acquire background job lock: %w", err)
@@ -55,15 +54,53 @@ func MaterializeBackground(
 		return BackgroundOutcome{}, fmt.Errorf("background image rebuild for %s/%s: %w",
 			job.Key.Slug, job.Key.Agent, state.ErrPendingImageJobRunning)
 	}
-	defer releaseJob()
-	marker := state.PendingImage{
-		Status:          state.PendingImageStatusBuilding,
-		SourceSignature: job.Plan.DockerfileID,
-		AgentVersion:    job.AgentVersion,
-		CreatedAt:       time.Now(),
+	return MaterializeBackgroundWithJobLock(ctx, dclient, mclient, job, releaseJob, ui)
+}
+
+// MaterializeBackgroundWithJobLock runs a background materialization for a
+// caller that already holds job.Key's background-job lock. The call owns
+// releaseJob and releases it when materialization finishes, on success or
+// error, so the lock can be acquired at decision time and handed off through
+// the outliving task without a free window.
+func MaterializeBackgroundWithJobLock(
+	ctx context.Context,
+	dclient docker.Client,
+	mclient msb.ImageStore,
+	job BackgroundJob,
+	releaseJob func(),
+	ui termio.Reporter,
+) (BackgroundOutcome, error) {
+	if releaseJob == nil {
+		return BackgroundOutcome{}, errors.New("materialize background image requires a held job lock release")
 	}
-	if err := state.WritePendingImage(job.Key, marker); err != nil {
+	defer releaseJob()
+	return materializeBackgroundWithHeldLock(ctx, dclient, mclient, job, ui)
+}
+
+// materializeBackgroundWithHeldLock performs the materialization; its caller
+// holds the key's background-job lock and releases it when the call returns.
+func materializeBackgroundWithHeldLock(
+	ctx context.Context,
+	dclient docker.Client,
+	mclient msb.ImageStore,
+	job BackgroundJob,
+	ui termio.Reporter,
+) (BackgroundOutcome, error) {
+	progress := termio.BackgroundProgress(ui)
+	preservedCompleted, err := pendingImageCompletedForJob(job)
+	if err != nil {
 		return BackgroundOutcome{}, fmt.Errorf("write pending image marker: %w", err)
+	}
+	if !preservedCompleted {
+		marker := state.PendingImage{
+			Status:          state.PendingImageStatusBuilding,
+			SourceSignature: job.Plan.DockerfileID,
+			AgentVersion:    job.AgentVersion,
+			CreatedAt:       time.Now(),
+		}
+		if err := state.WritePendingImage(job.Key, marker); err != nil {
+			return BackgroundOutcome{}, fmt.Errorf("write pending image marker: %w", err)
+		}
 	}
 
 	plan := job.Plan
@@ -72,6 +109,9 @@ func MaterializeBackground(
 	if buildErr != nil {
 		if errors.Is(buildErr, errBuiltImageInspectionFailed) {
 			return preserveCompletedBuildAfterInspectionFailure(job.Key, job.Plan.Tag, buildErr)
+		}
+		if preservedCompleted {
+			return BackgroundOutcome{}, fmt.Errorf("build background image %s: %w", job.Plan.Tag, buildErr)
 		}
 		return clearPendingImageAfterBuildFailure(job.Key, job.Plan.Tag, buildErr)
 	}
@@ -193,6 +233,27 @@ func backgroundLoadRef(info ImageInfo) string {
 		return info.Ref
 	}
 	return info.DockerTag
+}
+
+// pendingImageCompletedForJob reports whether the key already carries a
+// completed built/loaded marker for this job's target and source. A second
+// registered job for an already-completed target preserves that marker instead
+// of downgrading it to building, so cancelling the duplicate before its build
+// starts cannot discard the completed image's reservation.
+func pendingImageCompletedForJob(job BackgroundJob) (bool, error) {
+	pending, err := state.ReadPendingImage(job.Key)
+	if err != nil {
+		if errors.Is(err, state.ErrPendingImageNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if pending.Status != state.PendingImageStatusBuilt &&
+		pending.Status != state.PendingImageStatusLoaded {
+		return false, nil
+	}
+	return pending.AgentVersion == job.AgentVersion &&
+		pending.SourceSignature == job.Plan.DockerfileID, nil
 }
 
 // clearPendingImageAfterBuildFailure clears the pending marker once a build

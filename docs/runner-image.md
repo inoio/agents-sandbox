@@ -162,7 +162,8 @@ The `image.rebuild` setting controls stale-image causes:
 An available agent upgrade normally prompts interactively regardless of `image.rebuild`; non-interactively the
 launcher prints a notice advising `agents-sandbox build` and keeps the current version (it never silently upgrades).
 The one exception is a pending-image marker that already targets the available version: a `built` or `loaded` marker
-suppresses the upgrade offer (without a job-lock check), and a `building` marker suppresses it while its background job
+suppresses the upgrade offer when it still describes the image currently published at the stable tag (matching its
+content or source signature; without a job-lock check), and a `building` marker suppresses it while its background job
 still holds the project-and-agent job lock; a dead `building` marker does not suppress it. This suppression applies to
 interactive and non-interactive runs; a suppressed non-interactive run prints no `agents-sandbox build` notice and logs
 only at verbose level. A rebuild-now or background choice with an upgrade cause builds the newer release; skip keeps the
@@ -175,8 +176,9 @@ without offering that release again.
 The default is `now` only when no configuration layer supplies `image.rebuild`: an unset `image.rebuild` and an empty
 `AGENTS_SANDBOX_IMAGE_REBUILD` environment variable both fall through to any configured value (or to `now` if none is
 configured), while an empty `image.rebuild` value in a config file is rejected as invalid. `ask` is an
-explicit setting: it shows the dialog on an eligible interactive run and falls back to `now` non-interactively or when
-the path is ineligible. An explicit `background` defers even non-interactively whenever the path is eligible, and
+explicit setting: it shows the dialog on an eligible interactive run and, for stale-only causes, falls back to `now`
+non-interactively or when the path is ineligible; an available agent upgrade still prompts even when background is
+ineligible (with the background choice omitted). An explicit `background` defers even non-interactively whenever the path is eligible, and
 builds now with a line reporting the final outcome when it is ineligible. A configured `now` or `background` answer
 applies without the dialog and prints one line naming `image.rebuild` and the final outcome; a configured `background`
 that is ineligible or whose background task cannot be registered reports the final `now` outcome instead of claiming
@@ -185,9 +187,11 @@ forces a rebuild now and never offers background or skip; with an available upgr
 rebuilding the current version without offering the target again (recording the explicit don't-offer mark). A changed
 explicit `--agent-version` pin and `--dry-run-vm` build stale causes now instead of deferring (an upgrade cause under
 `--dry-run-vm` is logged and keeps the current version); `--no-rebuild` keeps the reuse-with-warning behavior
-described under [Reuse a stale image](#reuse-a-stale-image). `--dry-run` stays read-only. A background build uses the
-same per-project image build lock, and a built-but-not-yet-adopted image, its pending marker, and a cache reference
-recorded for reuse survive image pruning until a start recreates the VM on them or the marker expires. A background
+described under [Reuse a stale image](#reuse-a-stale-image). `--dry-run` stays read-only. A background choice reserves
+the project-and-agent background-job lock before the run continues and hands it to the background task, so a job that
+took the lock while the dialog was open makes this run fall back to rebuilding now. A background build uses the same
+per-project image build lock, and a built-but-not-yet-adopted image, its pending marker, and a cache reference recorded
+for reuse survive image pruning until a start recreates the VM on them or the marker expires. A background
 job never changes the running VM's home state; a start that recreates the VM applies the new image and the normal
 home-volume policy and agent-version update (another attached client can keep the existing VM and defer the recreate).
 

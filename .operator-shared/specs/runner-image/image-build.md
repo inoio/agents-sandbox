@@ -112,7 +112,8 @@ any recorded `reused_ref`; see `../vm/lifecycle.md`.
    target}` candidate without prompting or writing `offered_versions`. A candidate is returned only when the latest
    release is newer, the agent is tool-managed (not user-provided), no explicit pin or `--no-rebuild` is set, and the
    target is not already in `HomeState.offered_versions`; a pending-image marker targeting it suppresses the
-   duplicate cause at disposition (built/loaded unconditionally, building only with a live job). Missing `HomeState`
+   duplicate cause at disposition (built/loaded only when the marker still matches the currently published image's
+   digest/ref or source-signature fallback, building only with a live job). Missing `HomeState`
    offers without creating state; an unreadable state warns and
    suppresses the offer. The single rebuild decision described below owns the prompt and the explicit don't-offer
    mark.
@@ -154,7 +155,10 @@ and the upgrade cause into one cause list, one eligibility check, one dialog, an
 - **Eligibility** requires a current image for this run (the session can start on it), a maintenance registrar and
   background image store, a free per-key background-job lock at disposition (probed; a live job for another target
   omits the background option rather than promising a second build), no `--rebuild`, no changed explicit
-  `--agent-version` pin for a tool-managed agent, and not `--dry-run-vm`. The project VM's liveness and whether
+  `--agent-version` pin for a tool-managed agent, and not `--dry-run-vm`. When the chosen disposition is `background`,
+  the launcher acquires that job lock before continuing and hands its release to the outliving task; if another
+  invocation took the lock between the dialog and registration, the disposition falls back to `now` and does not
+  remember `background`. The project VM's liveness and whether
   reconfig requires a recreate or restart no longer gate background, and the background choice never changes the
   reconfig decision: `plan-reconfig`/`ensure-vm` apply the same recreate/restart and home action on the current image
   this run, and only the image build/adoption is deferred. A stopped VM or no VM starts/recreates on the current image
@@ -163,8 +167,9 @@ and the upgrade cause into one cause list, one eligibility check, one dialog, an
   run. A fresh home is created and prefilled in `ensure-image` from the current image used this run; the rebuilt image
   is adopted on a later start that recreates the VM (another attached client can keep the existing VM and defer that
   recreate). A built or loaded pending-image marker targeting the upgrade version suppresses a duplicate upgrade cause
-without a job-lock check; a building marker suppresses it only while its background job still holds the key's job
-lock, so a dead building marker does not suppress it.
+only while it still matches the currently published image (content or source signature; no job-lock check); a building
+marker suppresses it only while its background job still holds the key's job lock, so a dead building marker does not
+suppress it.
   Explicit `--dry-run-vm` never prompts, registers background work, or writes markers/offered versions; `--no-rebuild`
   keeps its existing reuse-with-warning path.
 - **Stale-only policy:** `now` rebuilds without a dialog; `background` defers without a dialog when eligible and
@@ -184,7 +189,9 @@ lock, so a dead building marker does not suppress it.
   background action targets Y when an upgrade cause exists; skip keeps the current image and version for this run.
   `--rebuild` forces a rebuild now (no background or skip); with an upgrade cause the dialog offers `Rebuild now with
   <agent> Y` or `Rebuild now with <agent> X and don't offer Y again`, recording the offered mark for Y. Without an
-  upgrade cause a forced rebuild builds the current-version plan now with no dialog.
+  upgrade cause a forced rebuild builds the current-version plan now with no dialog. The upgrade target plan is
+  computed only when the settled action uses the upgrade, so a target-planning failure never blocks a keep or skip
+  reconnect on the current image.
 - **Remember offer:** after a `now`/`background` answer under configured `ask`, the existing optional remember-config
   confirmation may write `now`/`background` in the user config layer through
   `WriteSetting`/`resourceproposal.PersistSetting` (refusing a project config or an overriding environment variable).
@@ -204,9 +211,13 @@ acceptance, build success or failure, marker clear, or recovery, and clearing a 
 
 **Background task:** a `background` disposition keeps the current image for this run and registers an outliving
 maintenance task named `image rebuild` via `RunOptions.RegisterMaintenance` (`group.RegisterOutliving`) after the
-final eligibility check; when no registrar/background image store is available the disposition falls back to `now`.
-The task runs `image.MaterializeBackground` (build the snapshot under the build lock, then load under the target
-content ref) and never touches the VM or `HomeState`. A failed/cancelled build before Docker build success leaves the
+final eligibility check and after acquiring the key's background-job lock for handoff; when no registrar/background
+image store is available the disposition falls back to `now`. The task runs
+`image.MaterializeBackgroundWithJobLock` (owning the handed-off lock, building the snapshot under the build lock, then
+loading under the target content ref) and never touches the VM or `HomeState`. If a second registered job starts for a
+target whose marker is already `built`/`loaded` for the same source, it preserves that completed marker instead of
+writing `building`, and cancellation before its build succeeds leaves the marker and its `reused_ref` reservation
+intact. A failed/cancelled build before Docker build success leaves the
 stable Docker tag on the old image and clears its marker; a post-build inspection failure, failed load, or cancelled
 load keeps the completed build and its moved tag in a `built` marker, because the Docker image is valid and a later
 start can adopt or lazily load it. The post-build load error is marked so maintenance reports a cancelled load as

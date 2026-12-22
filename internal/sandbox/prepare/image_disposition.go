@@ -462,12 +462,13 @@ func registerBackgroundBuild(
 	dclient docker.Client,
 	mclient msb.ImageStore,
 	job image.BackgroundJob,
+	releaseJob func(),
 ) bool {
 	if opts.RegisterMaintenance == nil || dclient == nil || mclient == nil {
 		return false
 	}
 	opts.RegisterMaintenance("image rebuild", func(ctx context.Context, reporter termio.Reporter) error {
-		_, err := image.MaterializeBackground(ctx, dclient, mclient, job, reporter)
+		_, err := image.MaterializeBackgroundWithJobLock(ctx, dclient, mclient, job, releaseJob, reporter)
 		return err
 	})
 	return true
@@ -479,18 +480,23 @@ func registerBackgroundBuild(
 var tryAcquirePendingImageJobLock = state.TryAcquirePendingImageJobLock
 
 // pendingImageTargetsUpgrade reports whether the key's pending-image marker
-// already represents a build of target agent version: a completed built/loaded
-// marker, or a building marker whose background job still holds the key's job
-// lock. A missing marker reports false silently; an unreadable marker or a
-// job-lock check error warns and reports false.
-func pendingImageTargetsUpgrade(key state.Key, target string, ui termio.Logger) bool {
+// already represents a build of target agent version that a later start can
+// adopt: a completed built/loaded marker describing the image currently
+// published at the stable tag, or a building marker whose background job still
+// holds the key's job lock. Matching a completed marker by release alone would
+// let a superseded marker suppress the offer after another build restored an
+// older image. A missing marker reports false silently; an unreadable marker or
+// a job-lock check error warns and reports false.
+func pendingImageTargetsUpgrade(
+	key state.Key, target string, current image.ImageInfo, ui termio.Logger,
+) bool {
 	return pendingImageMatches(key, func(pending state.PendingImage) bool {
 		if pending.AgentVersion != target {
 			return false
 		}
 		switch pending.Status {
 		case state.PendingImageStatusBuilt, state.PendingImageStatusLoaded:
-			return true
+			return pendingImageMatchesRun(pending, current)
 		case state.PendingImageStatusBuilding:
 			releaseJob, acquired, err := tryAcquirePendingImageJobLock(key)
 			if err != nil {

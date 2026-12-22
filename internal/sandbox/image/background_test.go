@@ -1780,3 +1780,83 @@ func TestMaterializeBackgroundPostBuildInspectionFailureJoinsMarkerError(t *test
 		t.Errorf("outcome Built=%v Loaded=%v, want Built=true Loaded=false", outcome.Built, outcome.Loaded)
 	}
 }
+
+func TestMaterializeBackgroundWithJobLockRequiresRelease(t *testing.T) {
+	_, slug, key := backgroundTestTarget(t)
+	_, err := MaterializeBackgroundWithJobLock(
+		context.Background(), docker.Get(), &msbtest.MockMsbClient{},
+		BackgroundJob{Key: key, Plan: ImagePlan{Tag: runnerTag(slug, "opencode2")}}, nil,
+		&termiotest.Mock{},
+	)
+	if err == nil || !strings.Contains(err.Error(), "held job lock release") {
+		t.Fatalf("MaterializeBackgroundWithJobLock error = %v, want missing-release error", err)
+	}
+}
+
+func TestMaterializeBackgroundPreservesCompletedMarkerOnSecondJobCancel(t *testing.T) {
+	a, _, key := backgroundTestTarget(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sawCompleted := false
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(
+			_ context.Context, ref string, _ ...client.ImageInspectOption,
+		) (client.ImageInspectResult, error) {
+			if ref == distroBaseRef {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
+		},
+		ImageBuildFn: func(
+			buildCtx context.Context, _ io.Reader, _ client.ImageBuildOptions,
+		) (client.ImageBuildResult, error) {
+			marker, err := state.ReadPendingImage(key)
+			sawCompleted = err == nil && marker.Status == state.PendingImageStatusLoaded
+			cancel()
+			return client.ImageBuildResult{}, buildCtx.Err()
+		},
+	})
+	plan := backgroundPlan(t, a)
+	createdAt := time.Now().Add(-time.Minute).UTC()
+	completed := state.PendingImage{
+		Status:          state.PendingImageStatusLoaded,
+		SourceSignature: plan.DockerfileID,
+		AgentVersion:    testAgentVersion,
+		Digest:          backgroundTestDigest,
+		Ref:             "slug:agent.content",
+		ReusedRef:       "slug:agent.reused",
+		CreatedAt:       createdAt,
+	}
+	if err := state.WritePendingImage(key, completed); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+	msbClient := &msbtest.MockMsbClient{
+		ImageLoadFn: func(_ context.Context, _ string, _ io.Reader) error {
+			t.Error("ImageLoad must not run after a cancelled build")
+			return nil
+		},
+	}
+	job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
+
+	_, err := MaterializeBackground(ctx, docker.Get(), msbClient, job, &termiotest.Mock{})
+	if err == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("MaterializeBackground error = %v, want context.Canceled", err)
+	}
+	if !sawCompleted {
+		t.Error("second job downgraded the completed marker to building")
+	}
+	got, readErr := state.ReadPendingImage(key)
+	if readErr != nil {
+		t.Fatalf("ReadPendingImage after cancelled duplicate job: %v", readErr)
+	}
+	assertPendingMarker(t, got, completed)
+	release, acquired, acquireErr := state.TryAcquirePendingImageJobLock(key)
+	if acquireErr != nil || !acquired {
+		t.Fatalf(
+			"TryAcquirePendingImageJobLock after cancellation = (acquired %v, %v), want free",
+			acquired,
+			acquireErr,
+		)
+	}
+	release()
+}

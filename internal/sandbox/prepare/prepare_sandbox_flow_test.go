@@ -1973,7 +1973,6 @@ func installAbsentRunnerImageDockerMock(t *testing.T) (buildCalls *int, builtVer
 	return &calls, &version, digest
 }
 
-
 // installPrepareSandboxDockerMock wires the docker and agent-version mocks a
 // PrepareSandbox run needs, and returns a pointer to the runner image tag the
 // build inspected (the tag the pipeline resolved).
@@ -7169,4 +7168,89 @@ func TestPrepareSandboxPendingRecordWriteFailureDefersWithoutMutation(t *testing
 	if !reflect.DeepEqual(*got, f.seeded) {
 		t.Errorf("state = %+v, want unchanged %+v after failed record write", *got, f.seeded)
 	}
+}
+
+func TestPrepareSandboxBackgroundLockTakenDuringDialogFallsBackToNow(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		ImageRebuild: "ask",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.ConfirmResult = true
+	var jobLockRelease func()
+	t.Cleanup(func() {
+		if jobLockRelease != nil {
+			jobLockRelease()
+		}
+	})
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		release, acquired, err := state.TryAcquirePendingImageJobLock(fixture.key)
+		if err != nil || !acquired {
+			t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+		}
+		jobLockRelease = release
+		return "2", nil
+	}
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if len(*tasks) != 0 {
+		t.Errorf("registered background tasks = %d, want 0 after lock loss", len(*tasks))
+	}
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1 for the synchronous now fallback", *fixture.buildCalls)
+	}
+	if got := sess.ImageDigest; got != fixture.newDigest {
+		t.Errorf("session ImageDigest = %q, want synchronously built %q", got, fixture.newDigest)
+	}
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("ConfirmCalls = %v, want no remember offer after fallback", ui.ConfirmCalls)
+	}
+	if value, ok := viperconfig.SettingValue(configpaths.Get(), fixture.key.Slug, viperconfig.KeyImageRebuild); ok {
+		t.Errorf("saved %s = %q, want no persisted background choice", viperconfig.KeyImageRebuild, value)
+	}
+}
+
+func TestPrepareSandboxBackgroundLockHeldBeforeTaskStarts(t *testing.T) {
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		ImageRebuild: "background",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if len(*tasks) != 1 {
+		t.Fatalf("registered tasks = %d, want 1", len(*tasks))
+	}
+	release, acquired, err := state.TryAcquirePendingImageJobLock(fixture.key)
+	if err != nil {
+		t.Fatalf("TryAcquirePendingImageJobLock: %v", err)
+	}
+	if acquired {
+		release()
+		t.Fatal("background job lock was free before the task started, want held for handoff")
+	}
+	if err := (*tasks)[0].run(context.Background(), &termiotest.Mock{}); err != nil {
+		t.Fatalf("background task: %v", err)
+	}
+	release, acquired, err = state.TryAcquirePendingImageJobLock(fixture.key)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock after task = (acquired %v, %v), want released", acquired, err)
+	}
+	release()
 }

@@ -184,15 +184,9 @@ type opsUI interface {
 	termio.SpinnerFactory
 }
 
-// homeUI adds prompting to the volume-operation role set.
+// homeUI is the role set the home-volume and runner-image decision flows need:
+// logging, spinners, and interactive prompting.
 type homeUI interface {
-	opsUI
-	termio.Prompter
-}
-
-// decisionUI is the role set the runner-image decision stages need: logging,
-// spinners, and interactive prompts.
-type decisionUI interface {
 	opsUI
 	termio.Prompter
 }
@@ -223,18 +217,19 @@ func PrepareSandbox(
 		return nil, err
 	}
 	var (
-		session          sessionIdentity
-		version          versionDecision
-		decision         imageDecision
-		home             preparedHome
-		assessment       reconfigAssessment
-		plan             reconfigPlan
-		sb               msb.Sandbox
-		boot             vm.VMBoot
-		sandboxTarget    string
-		generation       uint64
-		startupKeepAlive func() error
-		err              error
+		session               sessionIdentity
+		version               versionDecision
+		decision              imageDecision
+		home                  preparedHome
+		assessment            reconfigAssessment
+		plan                  reconfigPlan
+		sb                    msb.Sandbox
+		boot                  vm.VMBoot
+		sandboxTarget         string
+		generation            uint64
+		startupKeepAlive      func() error
+		releaseBackgroundLock func()
+		err                   error
 	)
 	defer func() { stopPrepareKeepAlive(startupKeepAlive, ui) }()
 	stages := []lifecycle.Stage{
@@ -263,7 +258,7 @@ func PrepareSandbox(
 			return err
 		}},
 		{ID: lifecycle.ResolveImageDisposition, Run: func() error {
-			assessment, err = resolveImageDispositionStage(
+			assessment, releaseBackgroundLock, err = resolveImageDispositionStage(
 				ctx, paths, dclient, session, version, &decision, home, skipVM, opts, ui,
 			)
 			return err
@@ -295,8 +290,12 @@ func PrepareSandbox(
 		}},
 	}
 	if err := lifecycle.Run(opts.Trace, stages); err != nil {
+		if releaseBackgroundLock != nil {
+			releaseBackgroundLock()
+		}
 		return nil, err
 	}
+	releaseBackgroundLock = nil
 	retireSupersededReview(session.key, home.homeState.Learn, plan, boot, skipVM, ui)
 
 	imageDigest := connectedImageDigest(
@@ -572,7 +571,7 @@ func planImageStage(
 	version versionDecision,
 	skipVM bool,
 	opts options.RunOptions,
-	ui decisionUI,
+	ui homeUI,
 ) (imageDecision, error) {
 	image.WarnIgnoredProjectConfig(paths, ui)
 	fail := func(err error) (imageDecision, error) {
@@ -628,7 +627,7 @@ func chooseAbsentImageUpgradePlan(
 	currentPlan image.ImagePlan,
 	skipVM bool,
 	opts options.RunOptions,
-	ui decisionUI,
+	ui homeUI,
 ) (image.ImagePlan, string, error) {
 	if skipVM || !ui.IsInteractive() {
 		logAvailableAgentUpgrade(ui, session.agent.Profile.Name(), version.upgrade)
@@ -669,7 +668,7 @@ func ensureImageStage(
 	assessment reconfigAssessment,
 	home *preparedHome,
 	skipVM bool,
-	ui decisionUI,
+	ui homeUI,
 ) error {
 	if err := materializeImageDecision(ctx, dclient, session, decision, assessment, home, skipVM, ui); err != nil {
 		return err
@@ -697,7 +696,7 @@ func materializeImageDecision(
 	assessment reconfigAssessment,
 	home *preparedHome,
 	skipVM bool,
-	ui decisionUI,
+	ui homeUI,
 ) error {
 	if decision.Disposition != imageDispositionNow ||
 		decision.Materialized || !decision.Plan.NeedsBuild {
@@ -722,7 +721,7 @@ func finishNoBuildImageDecision(
 	assessment reconfigAssessment,
 	home *preparedHome,
 	skipVM bool,
-	ui decisionUI,
+	ui homeUI,
 ) {
 	reusedCurrent := decision.Disposition == imageDispositionNow &&
 		!decision.Materialized && !decision.Plan.NeedsBuild
@@ -740,7 +739,7 @@ func buildPlannedImage(
 	ctx context.Context,
 	dclient docker.Client,
 	decision *imageDecision,
-	ui decisionUI,
+	ui homeUI,
 ) (image.ImageInfo, error) {
 	info, err := image.BuildImage(ctx, dclient, decision.Plan, ui)
 	if err != nil {
@@ -1119,10 +1118,10 @@ func resolveImageDispositionStage(
 	skipVM bool,
 	opts options.RunOptions,
 	ui homeUI,
-) (reconfigAssessment, error) {
+) (reconfigAssessment, func(), error) {
 	assessment, err := assessReconfig(ctx, paths, session, home, skipVM, opts, ui)
 	if err != nil {
-		return reconfigAssessment{}, err
+		return reconfigAssessment{}, nil, err
 	}
 	upgrade := version.upgrade
 	if decision.Materialized {
@@ -1135,18 +1134,13 @@ func resolveImageDispositionStage(
 		logAvailableAgentUpgrade(ui, session.agent.Profile.Name(), upgrade)
 		upgrade = nil
 	}
-	if upgrade != nil && pendingImageTargetsUpgrade(session.key, upgrade.target, ui) {
+	if upgrade != nil &&
+		pendingImageTargetsUpgrade(session.key, upgrade.target, decision.Plan.Current, ui) {
 		ui.Verbosef(
 			"pending background image already targets agent %s; suppressing duplicate upgrade offer",
 			upgrade.target,
 		)
 		upgrade = nil
-	}
-	upgradePlan, err := planUpgradeTarget(
-		ctx, paths, dclient, session, version, upgrade, assessment.opts, ui,
-	)
-	if err != nil {
-		return reconfigAssessment{}, err
 	}
 	eligible := false
 	if decision.Plan.NeedsBuild || upgrade != nil {
@@ -1164,11 +1158,25 @@ func resolveImageDispositionStage(
 		Eligible:  eligible,
 	})
 	if err != nil {
-		return reconfigAssessment{}, err
+		return reconfigAssessment{}, nil, err
 	}
+	var upgradePlan image.ImagePlan
+	if outcome.useUpgrade {
+		upgradePlan, err = planUpgradeTarget(
+			ctx, paths, dclient, session, version, upgrade, assessment.opts, ui,
+		)
+		if err != nil {
+			return reconfigAssessment{}, nil, err
+		}
+	}
+	releaseJob := settleBackgroundDisposition(
+		&outcome, session.key, assessment.opts, dclient, home, *decision, skipVM, ui,
+	)
 	disposition := applyUpgradeTarget(decision, outcome, upgrade, upgradePlan)
 	if disposition == imageDispositionBackground {
-		registerDispositionBackground(assessment.opts, dclient, home, session.key, decision, ui)
+		registerDispositionBackground(
+			assessment.opts, dclient, home, session.key, decision, releaseJob, ui,
+		)
 	}
 	if outcome.markOffered != "" {
 		decision.OfferedVersion = outcome.markOffered
@@ -1180,7 +1188,7 @@ func resolveImageDispositionStage(
 		offerRememberImageRebuild(ui, paths, assessment.opts, session.key, disposition)
 	}
 	decision.Disposition = disposition
-	return assessment, nil
+	return assessment, releaseJob, nil
 }
 
 // planUpgradeTarget plans the upgrade target version without a network lookup.
@@ -1237,6 +1245,7 @@ func registerDispositionBackground(
 	home preparedHome,
 	key state.Key,
 	decision *imageDecision,
+	releaseJob func(),
 	ui termio.Logger,
 ) {
 	targetPlan := decision.Plan
@@ -1245,8 +1254,32 @@ func registerDispositionBackground(
 		Plan:         targetPlan,
 		AgentVersion: targetPlan.AgentVersion,
 	}
-	_ = registerBackgroundBuild(opts, dclient, home.client, job)
+	// backgroundRebuildSupported already validated the registrar and clients, so
+	// registration cannot reject the task here.
+	if !registerBackgroundBuild(opts, dclient, home.client, job, releaseJob) {
+		releaseJob()
+		return
+	}
 	ui.Verbosef("runner image '%s' rebuild deferred to background", targetPlan.Tag)
+}
+
+// backgroundRebuildSupported reports the static preconditions for a deferred
+// background rebuild. It excludes the per-key background-job lock, which is
+// probed for eligibility and then acquired for handoff at registration.
+func backgroundRebuildSupported(
+	key state.Key,
+	opts options.RunOptions,
+	dclient docker.Client,
+	home preparedHome,
+	decision imageDecision,
+	skipVM bool,
+) bool {
+	if skipVM || decision.Materialized || opts.Rebuild || opts.RegisterMaintenance == nil ||
+		dclient == nil || home.client == nil || !imageDecisionHasCurrent(decision) ||
+		explicitAgentVersionDiffers(key, opts, decision.Plan.Current.AgentVersion) {
+		return false
+	}
+	return true
 }
 
 // backgroundRebuildEligible reports whether this run can keep its current image
@@ -1265,9 +1298,7 @@ func backgroundRebuildEligible(
 	skipVM bool,
 	ui termio.Logger,
 ) bool {
-	if skipVM || decision.Materialized || opts.Rebuild || opts.RegisterMaintenance == nil ||
-		dclient == nil || home.client == nil || !imageDecisionHasCurrent(decision) ||
-		explicitAgentVersionDiffers(key, opts, decision.Plan.Current.AgentVersion) {
+	if !backgroundRebuildSupported(key, opts, dclient, home, decision, skipVM) {
 		return false
 	}
 	releaseJob, acquired, err := tryAcquirePendingImageJobLock(key)
@@ -1280,6 +1311,54 @@ func backgroundRebuildEligible(
 	}
 	releaseJob()
 	return true
+}
+
+// settleBackgroundDisposition confirms a chosen background disposition is still
+// eligible and acquires the per-key job lock for handoff. If eligibility was
+// lost while the dialog was open (for example another invocation took the job
+// lock), it falls back to now and clears the remember flag so background is not
+// persisted. A non-background disposition returns no held lock.
+func settleBackgroundDisposition(
+	outcome *imageDispositionDecision,
+	key state.Key,
+	opts options.RunOptions,
+	dclient docker.Client,
+	home preparedHome,
+	decision imageDecision,
+	skipVM bool,
+	ui termio.Logger,
+) func() {
+	if outcome.disposition != imageDispositionBackground {
+		return nil
+	}
+	if !backgroundRebuildSupported(key, opts, dclient, home, decision, skipVM) {
+		outcome.disposition = imageDispositionNow
+		outcome.remember = false
+		return nil
+	}
+	releaseJob, acquired := acquireBackgroundRebuildJobLock(key, ui)
+	if !acquired {
+		outcome.disposition = imageDispositionNow
+		outcome.remember = false
+		return nil
+	}
+	return releaseJob
+}
+
+// acquireBackgroundRebuildJobLock takes the per-key background-job lock for a
+// background disposition and returns its release to hand off to the outliving
+// task. A contended lock (another invocation started a job while the dialog was
+// open) or an error returns acquired=false so the caller falls back to now.
+func acquireBackgroundRebuildJobLock(key state.Key, ui termio.Logger) (func(), bool) {
+	releaseJob, acquired, err := tryAcquirePendingImageJobLock(key)
+	if err != nil {
+		ui.Warnf("could not acquire background image job lock: %v (continuing)", err)
+		return nil, false
+	}
+	if !acquired {
+		return nil, false
+	}
+	return releaseJob, true
 }
 
 // imageDecisionHasCurrent reports whether decision names a current image this

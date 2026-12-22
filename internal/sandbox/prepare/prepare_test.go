@@ -4116,11 +4116,14 @@ func TestResolveImageDispositionStageSkipVMFallsBackToNow(t *testing.T) {
 	}
 	version := versionDecision{buildVersion: "1.0.0"}
 	ui := termiotest.NewTestMock(t)
-	_, err := resolveImageDispositionStage(
+	_, release, err := resolveImageDispositionStage(
 		context.Background(), configpaths.Get(), docker.Get(), session, version,
 		&decision, preparedHome{client: &msbtest.MockMsbClient{}}, true,
 		options.RunOptions{Agent: "opencode2"}, &ui,
 	)
+	if release != nil {
+		defer release()
+	}
 	if err != nil {
 		t.Fatalf("resolveImageDispositionStage: %v", err)
 	}
@@ -4160,11 +4163,14 @@ func TestResolveImageDispositionStageUpToDateDoesNotProbeJobLock(t *testing.T) {
 		Agent:               "opencode2",
 		RegisterMaintenance: func(string, func(context.Context, termio.Reporter) error) {},
 	}
-	_, err := resolveImageDispositionStage(
+	_, release, err := resolveImageDispositionStage(
 		context.Background(), configpaths.Get(), docker.Get(), session, version,
 		&decision, preparedHome{client: &msbtest.MockMsbClient{}}, false,
 		opts, &ui,
 	)
+	if release != nil {
+		defer release()
+	}
 	if err != nil {
 		t.Fatalf("resolveImageDispositionStage: %v", err)
 	}
@@ -4360,17 +4366,68 @@ func TestResolveImageDispositionStageUpgradePlanError(t *testing.T) {
 		Disposition: imageDispositionNow,
 	}
 	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "1", nil }
 
-	_, err := resolveImageDispositionStage(
+	_, release, err := resolveImageDispositionStage(
 		context.Background(), configpaths.Get(), docker.Get(),
 		sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)},
 		versionDecision{buildVersion: "1.0.0", upgrade: &agentUpgrade{current: "1.0.0", target: "2.0.0"}},
 		&decision, preparedHome{client: &msbtest.MockMsbClient{}}, false,
 		options.RunOptions{Agent: "opencode2"}, &ui,
 	)
+	if release != nil {
+		defer release()
+	}
 	if err == nil || !strings.Contains(err.Error(), "ensuring image failed") ||
 		!strings.Contains(err.Error(), "render Dockerfile") {
 		t.Fatalf("resolveImageDispositionStage error = %v, want wrapped render error", err)
+	}
+}
+
+func TestResolveImageDispositionStageSkipDoesNotPlanUpgradeTarget(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	dockertest.WithNoopDockerMock(t)
+	writeProjectDockerfileForTest(t, "FROM ubuntu:24.04 AS agents-sandbox-base\n")
+	decision := imageDecision{
+		Plan: image.ImagePlan{
+			Tag: "runner:tag", AgentName: "opencode2", HasCurrent: true, NeedsBuild: false,
+			Current: image.ImageInfo{Digest: "sha256:current", Ref: "current-ref"},
+		},
+		RunInfo:     image.ImageInfo{Digest: "sha256:current", Ref: "current-ref"},
+		Disposition: imageDispositionNow,
+	}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, choices []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.1.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		for _, choice := range choices {
+			if strings.Contains(choice.Label, "Skip") {
+				return choice.Key, nil
+			}
+		}
+		t.Fatalf("choices = %+v, want a skip choice", choices)
+		return "", nil
+	}
+
+	_, release, err := resolveImageDispositionStage(
+		context.Background(), configpaths.Get(), docker.Get(),
+		sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)},
+		versionDecision{buildVersion: "1.0.0", upgrade: &agentUpgrade{current: "1.0.0", target: "2.1.0"}},
+		&decision, preparedHome{client: &msbtest.MockMsbClient{}}, false,
+		options.RunOptions{Agent: "opencode2"}, &ui,
+	)
+	if release != nil {
+		defer release()
+	}
+	if err != nil {
+		t.Fatalf("resolveImageDispositionStage with skip error = %v, want no target-plan error", err)
+	}
+	if decision.Disposition != imageDispositionKeep {
+		t.Errorf("Disposition = %v, want keep", decision.Disposition)
 	}
 }
 
@@ -4427,4 +4484,76 @@ func TestApplyUpgradeTargetRunInfoTable(t *testing.T) {
 			}
 		})
 	}
+}
+
+// assertAssignable fails to compile unless its argument's type is assignable to
+// the explicitly given type parameter.
+func assertAssignable[T any](_ T) {}
+
+var (
+	_ UI = struct {
+		termio.Logger
+		termio.Prompter
+		termio.SpinnerFactory
+		termio.Streams
+	}{}
+	_ promptUI = struct {
+		termio.Logger
+		termio.Prompter
+	}{}
+	_ opsUI = struct {
+		termio.Logger
+		termio.SpinnerFactory
+	}{}
+	_ homeUI = struct {
+		termio.Logger
+		termio.SpinnerFactory
+		termio.Prompter
+	}{}
+)
+
+func TestNarrowRoleSurfaces(t *testing.T) {
+	assertAssignable[func(context.Context, options.RunOptions, bool, UI) (*Session, error)](PrepareSandbox)
+	assertAssignable[func(
+		context.Context, sessionIdentity, msb.Sandbox, vm.VMBoot, reconfigPlan, image.ImageInfo, options.RunOptions, vm.SetUpUI,
+	) (string, uint64, error)](setupSandboxStage)
+	assertAssignable[func(
+		context.Context, docker.Client, sessionIdentity, bool, options.RunOptions, promptUI,
+	) (versionDecision, error)](resolveVersionStage)
+	assertAssignable[func(
+		context.Context, sessionIdentity, image.ImageInfo, preparedHome, *reconfigPlan, bool, options.RunOptions, opsUI,
+	) (msb.Sandbox, vm.VMBoot, func() error, error)](ensureVMStageWithKeepAlive)
+	assertAssignable[func(
+		context.Context, msb.Client, docker.Client, state.Key, image.ImageInfo, bool, options.RunOptions, homeUI,
+	) (preparedHome, error)](ensureHomeStage)
+	assertAssignable[func(
+		context.Context, configpaths.ConfigPaths, docker.Client, sessionIdentity, versionDecision, *imageDecision, preparedHome, bool, options.RunOptions, homeUI,
+	) (reconfigAssessment, func(), error)](resolveImageDispositionStage)
+	assertAssignable[func(
+		context.Context, sessionIdentity, image.ImageInfo, preparedHome, *reconfigPlan, bool, options.RunOptions, opsUI,
+	) (msb.Sandbox, vm.VMBoot, error)](ensureVMStage)
+	assertAssignable[func(
+		context.Context, msb.Client, docker.Client, state.Key, image.ImageInfo, bool, state.Fingerprints, homeUI,
+		func(context.Context, msb.Client, runtimemigration.UI) error,
+	) (*volume.Manager, string, state.HomeState, error)](prepareHomeVolume)
+	assertAssignable[func(
+		context.Context, *volume.Manager, state.Key, options.RunOptions, image.ImageInfo, string, state.HomeState,
+		*reprovision.ConfigFiles, envsecret.EnvSecrets, liveProjectVM, volume.ImageChangePolicy, promptUI,
+	) (reconfigDecision, error)](resolveReconfigDecision)
+	assertAssignable[func(
+		context.Context, liveProjectVM, state.Key, options.RunOptions, state.HomeState, configpaths.ConfigPaths, promptUI,
+	) (string, bool, string)](detectAndOfferMemoryRaise)
+	assertAssignable[func(
+		context.Context, msb.Client, *volume.Manager, state.Key, string, image.ImageInfo, bool, reconfigDecision, opsUI,
+	) (string, error)](applyReconfigHomeAction)
+	assertAssignable[func(
+		state.Key, options.RunOptions, state.HomeState, configpaths.ConfigPaths, promptUI,
+	) options.RunOptions](detectAndOfferDiskRaise)
+	assertAssignable[func(
+		context.Context, docker.Client, state.Key, agent.Resolved, bool, promptUI, options.RunOptions,
+	) (versionDecision, error)](resolveBuildVersion)
+	assertAssignable[func(options.Seams) func(context.Context, msb.Client, runtimemigration.UI) error](
+		runtimeHomeMigrationOffer,
+	)
+	assertAssignable[func(context.Context, msb.Client, runtimemigration.UI) error](offerRuntimeHomeMigration)
 }
