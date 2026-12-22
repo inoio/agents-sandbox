@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"testing"
 )
 
@@ -86,34 +87,6 @@ func TestMergeBase(t *testing.T) {
 			return "ignored", wantErr
 		})
 		if _, err := MergeBase("repo", "main"); !errors.Is(err, wantErr) {
-			t.Fatalf("err = %v, want %v", err, wantErr)
-		}
-	})
-}
-
-func TestTopLevel(t *testing.T) {
-	t.Run("success", func(t *testing.T) {
-		stubGitCommand(t, func(repo string, args ...string) (string, error) {
-			if repo != "repo" || fmt.Sprint(args) != fmt.Sprint([]string{"rev-parse", "--show-toplevel"}) {
-				t.Fatalf("unexpected command: repo=%q args=%v", repo, args)
-			}
-			return "/work/tree\n", nil
-		})
-		top, err := TopLevel("repo")
-		if err != nil {
-			t.Fatalf("TopLevel: %v", err)
-		}
-		if top != "/work/tree" {
-			t.Fatalf("TopLevel = %q, want /work/tree", top)
-		}
-	})
-
-	t.Run("error propagates", func(t *testing.T) {
-		wantErr := errors.New("boom")
-		stubGitCommand(t, func(string, ...string) (string, error) {
-			return "", wantErr
-		})
-		if _, err := TopLevel("repo"); !errors.Is(err, wantErr) {
 			t.Fatalf("err = %v, want %v", err, wantErr)
 		}
 	})
@@ -286,12 +259,13 @@ func TestDefaultRunCommand(t *testing.T) {
 
 func TestDefaultNewExecCommand(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	command := defaultNewExecCommand("agents-sandbox-test-git", []string{"--version"}, &stdout, &stderr)
+	binary := filepath.Join(t.TempDir(), "git")
+	command := defaultNewExecCommand(binary, []string{"--version"}, &stdout, &stderr)
 	cmd, ok := command.(*exec.Cmd)
 	if !ok {
 		t.Fatalf("command = %T, want *exec.Cmd", command)
 	}
-	if fmt.Sprint(cmd.Args) != fmt.Sprint([]string{"agents-sandbox-test-git", "--version"}) {
+	if fmt.Sprint(cmd.Args) != fmt.Sprint([]string{binary, "--version"}) {
 		t.Fatalf("Args = %v", cmd.Args)
 	}
 	if cmd.Stdout != &stdout || cmd.Stderr != &stderr {

@@ -17,7 +17,7 @@ read_if: 'Adding or changing a CLI command, flag, or output renderer in cmd/agen
 
 ## `cmd/devtool` Index
 
-- `cmd/devtool/` — separate main package (never shipped in the launcher binary); `make devtool` rebuilds it into a per-checkout host cache under `$(XDG_CACHE_HOME|$HOME/.cache)/agents-sandbox/devtool/`, and an external `DEVTOOL` is validated rather than overwritten. `main.go` dispatches `changed-files`, `changed-packages`, `changed-targets`, and `release-branch`, owns option parsing/help/exit codes, resolves the Makefile root for `changed-targets` from `--make-root` / `DEVTOOL_REPO_ROOT` / the caller's git top level (never `--repo`), and forwards git stderr. `main_test.go` holds seam-driven pure CLI tests; `main_integration_test.go` (`//go:build integration`) holds repo-backed real-git tests. Helpers live in `internal/devtool/`.
+- `cmd/devtool/` — separate main package (never shipped in the launcher binary); `make devtool` rebuilds it into a per-checkout host cache under `$(XDG_CACHE_HOME|$HOME/.cache)/agents-sandbox/devtool/`, and an external `DEVTOOL` is validated rather than overwritten. `main.go` dispatches `changed-files`, `changed-packages`, `changed-targets`, and `release-branch`, owns option parsing/help/exit codes, resolves the Makefile root for `changed-targets` from `--make-root` or `DEVTOOL_REPO_ROOT` (never `--repo` or the caller's working directory), and forwards git stderr. `main_test.go` holds seam-driven pure CLI tests; `main_integration_test.go` (`//go:build integration`) holds repo-backed real-git tests. Helpers live in `internal/devtool/`.
 
 ## `cmd/agents-sandbox` Index
 

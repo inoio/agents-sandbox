@@ -76,11 +76,6 @@ func MergeBase(repo, base string) (string, error) {
 	return Run(repo, "merge-base", base, "HEAD")
 }
 
-// TopLevel returns the absolute path of repo's work tree root.
-func TopLevel(repo string) (string, error) {
-	return Run(repo, "rev-parse", "--show-toplevel")
-}
-
 // Run executes git in repo and returns its stdout without trailing newlines.
 func Run(repo string, args ...string) (string, error) {
 	output, err := runCommand(repo, args...)

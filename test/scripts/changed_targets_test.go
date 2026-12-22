@@ -585,9 +585,9 @@ func TestChangedTargets(t *testing.T) {
 }
 
 // TestChangedTargetsRequiresTrustedMakeRootFromNonRepositoryCwd pins that the
-// Makefile root is never derived from the inspected --repo: a direct invocation
-// outside any checkout and without DEVTOOL_REPO_ROOT fails with an actionable
-// usage error instead of evaluating the inspected repository's Makefile.
+// Makefile root is never derived from the inspected --repo or the working
+// directory: a direct invocation without DEVTOOL_REPO_ROOT fails with an
+// actionable usage error instead of evaluating an untrusted Makefile.
 func TestChangedTargetsRequiresTrustedMakeRootFromNonRepositoryCwd(t *testing.T) {
 	t.Parallel()
 	repo := New(t)
@@ -613,9 +613,9 @@ func TestChangedTargetsRequiresTrustedMakeRootFromNonRepositoryCwd(t *testing.T)
 	}
 }
 
-// TestChangedTargetsMakeRootAuthority pins that an explicit --make-root or a
-// trusted working directory's top level supplies the target list, while the
-// inspected --repo's Makefile is never evaluated.
+// TestChangedTargetsMakeRootAuthority pins that only an explicit --make-root
+// or DEVTOOL_REPO_ROOT supplies the target list, while the inspected --repo's
+// Makefile and the caller's working directory are never evaluated.
 func TestChangedTargetsMakeRootAuthority(t *testing.T) {
 	t.Parallel()
 	trusted := t.TempDir()
@@ -651,7 +651,7 @@ func TestChangedTargetsMakeRootAuthority(t *testing.T) {
 		}
 	})
 
-	t.Run("working directory top level wins over repo", func(t *testing.T) {
+	t.Run("working directory is not a make root", func(t *testing.T) {
 		t.Parallel()
 		caller := New(t)
 		caller.Write("Makefile", "print-check-targets:\n\t@echo \"trusted-only\"\n")
@@ -665,11 +665,63 @@ func TestChangedTargetsMakeRootAuthority(t *testing.T) {
 			inspected.Dir(),
 			"local",
 		)
-		assertStatus(t, result, 0)
-		if result.Stdout != "trusted-only\n" {
-			t.Fatalf("stdout = %q, want trusted-only", result.Stdout)
+		assertStatus(t, result, 2)
+		if result.Stdout != "" {
+			t.Fatalf("stdout = %q, want empty", result.Stdout)
 		}
 	})
+}
+
+// TestMakefileDevtoolHandoff pins that Make validates and executes the same
+// DEVTOOL path as one shell word, both for a path containing spaces and for a
+// bare filename that would otherwise resolve through PATH.
+func TestMakefileDevtoolHandoff(t *testing.T) {
+	t.Parallel()
+	targets := []string{"lint-changed", "check-local-changes", "check-branch-changes"}
+	for _, mode := range []struct {
+		name  string
+		space bool
+	}{
+		{"path with spaces", true},
+		{"bare filename", false},
+	} {
+		for _, target := range targets {
+			t.Run(mode.name+" "+target, func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				makefile, err := os.ReadFile(filepath.Join(repositoryRoot(t), "Makefile"))
+				if err != nil {
+					t.Fatalf("read Makefile: %v", err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "Makefile"), makefile, 0o600); err != nil {
+					t.Fatalf("copy Makefile: %v", err)
+				}
+				if err := os.MkdirAll(filepath.Join(dir, "ci"), 0o750); err != nil {
+					t.Fatalf("create ci dir: %v", err)
+				}
+				if err := os.WriteFile(
+					filepath.Join(dir, "ci", "check-changelog.sh"),
+					[]byte("#!/bin/sh\nexit 0\n"),
+					0o755,
+				); err != nil {
+					t.Fatalf("write changelog stub: %v", err)
+				}
+				devtool := filepath.Join(dir, "devtool")
+				if mode.space {
+					spaceDir := filepath.Join(dir, "with space")
+					if err := os.MkdirAll(spaceDir, 0o750); err != nil {
+						t.Fatalf("create space dir: %v", err)
+					}
+					devtool = filepath.Join(spaceDir, "devtool")
+				}
+				if err := os.WriteFile(devtool, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+					t.Fatalf("write fake devtool: %v", err)
+				}
+				result := runRepositoryMake(t, dir, map[string]string{"DEVTOOL": devtool}, target)
+				assertStatus(t, result, 0)
+			})
+		}
+	}
 }
 
 // fullCheckTargets reads the full `make check` target set the map falls back to,

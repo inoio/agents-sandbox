@@ -29,7 +29,6 @@ func stub[T any](t *testing.T, target *T, fake T) {
 type testSeams struct {
 	isRepository func(string) bool
 	headExists   func(string) bool
-	topLevel     func(string) (string, error)
 	stderr       func(error) string
 	exitStatus   func(error) int
 	files        func(changed.Options) ([]string, error)
@@ -48,9 +47,6 @@ func withSeams(t *testing.T, seams testSeams) {
 	}
 	if seams.headExists == nil {
 		seams.headExists = func(string) bool { panic("unexpected gitHeadExists call") }
-	}
-	if seams.topLevel == nil {
-		seams.topLevel = func(string) (string, error) { panic("unexpected gitTopLevel call") }
 	}
 	if seams.stderr == nil {
 		seams.stderr = devtoolgit.Stderr
@@ -85,7 +81,6 @@ func withSeams(t *testing.T, seams testSeams) {
 	}
 	stub(t, &gitIsRepository, seams.isRepository)
 	stub(t, &gitHeadExists, seams.headExists)
-	stub(t, &gitTopLevel, seams.topLevel)
 	stub(t, &gitStderr, seams.stderr)
 	stub(t, &gitExitStatus, seams.exitStatus)
 	stub(t, &changedFiles, seams.files)
@@ -103,6 +98,14 @@ func envMap() func(string) string {
 
 func envValues(values map[string]string) func(string) string {
 	return func(name string) string { return values[name] }
+}
+
+type failingWriter struct {
+	err error
+}
+
+func (writer failingWriter) Write([]byte) (int, error) {
+	return 0, writer.err
 }
 
 func TestMainProcess(t *testing.T) {
@@ -201,7 +204,7 @@ func TestRunChangedHelpAndUsage(t *testing.T) {
 			name:        "changed-targets help root contract",
 			args:        []string{"changed-targets", "--help"},
 			wantStatus:  0,
-			wantContent: "The Makefile root is never derived from --repo.",
+			wantContent: "The Makefile root is never derived from\n--repo or the caller's working directory.",
 		},
 		{
 			name:       "changed-files missing mode",
@@ -592,43 +595,14 @@ func TestRunChangedTargetsRootAuthority(t *testing.T) {
 		}
 	})
 
-	t.Run("working directory top level is the make root not repo", func(t *testing.T) {
+	t.Run("missing make root does not fall back to working directory", func(t *testing.T) {
 		withSeams(t, testSeams{
-			getwd: func() (string, error) { return "/caller", nil },
-			topLevel: func(repo string) (string, error) {
-				if repo != "/caller" {
-					t.Fatalf("TopLevel(%q), want /caller", repo)
-				}
-				return "/trusted", nil
-			},
 			isRepository: func(repo string) bool {
 				if repo != "/inspected" {
 					t.Fatalf("isRepository(%q), want /inspected", repo)
 				}
 				return true
 			},
-			fullTargets: func(root, _ string) ([]string, error) {
-				if root != "/trusted" {
-					t.Fatalf("fullTargets root = %q, want /trusted", root)
-				}
-				return []string{"lint", "test"}, nil
-			},
-			headExists: func(string) bool { return true },
-			files: func(options changed.Options) ([]string, error) {
-				if options.Repo != "/inspected" || options.Mode != changed.Local {
-					t.Fatalf("files options = %+v", options)
-				}
-				return []string{"README.md"}, nil
-			},
-			mapTargets: func(files, allTargets []string) []string {
-				if fmt.Sprint(files) != fmt.Sprint([]string{"README.md"}) {
-					t.Fatalf("files = %v", files)
-				}
-				if fmt.Sprint(allTargets) != fmt.Sprint([]string{"lint", "test"}) {
-					t.Fatalf("allTargets = %v", allTargets)
-				}
-				return []string{"docs-linkcheck"}
-			},
 		})
 		var stdout, stderr bytes.Buffer
 		status := run(
@@ -637,20 +611,19 @@ func TestRunChangedTargetsRootAuthority(t *testing.T) {
 			&stderr,
 			envMap(),
 		)
-		if status != 0 {
-			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		if status != 2 {
+			t.Fatalf("status = %d, want 2", status)
 		}
-		if stdout.String() != "docs-linkcheck\n" {
-			t.Fatalf("stdout = %q", stdout.String())
+		want := "changed-targets: missing Makefile root; pass --make-root DIR or set DEVTOOL_REPO_ROOT\n"
+		if stderr.String() != want {
+			t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 		}
 	})
 }
 
 func TestRunChangedTargetsRootErrors(t *testing.T) {
-	t.Run("top level error names make root options", func(t *testing.T) {
+	t.Run("missing make root names make root options", func(t *testing.T) {
 		withSeams(t, testSeams{
-			getwd:        func() (string, error) { return "/caller", nil },
-			topLevel:     func(string) (string, error) { return "/stale", errors.New("not a repo") },
 			isRepository: func(string) bool { return true },
 		})
 		var stdout, stderr bytes.Buffer
@@ -663,51 +636,7 @@ func TestRunChangedTargetsRootErrors(t *testing.T) {
 		if status != 2 {
 			t.Fatalf("status = %d, want 2", status)
 		}
-		want := "changed-targets: cannot resolve the Makefile root from working directory /caller; " +
-			"pass --make-root DIR or set DEVTOOL_REPO_ROOT\n"
-		if stderr.String() != want {
-			t.Fatalf("stderr = %q, want %q", stderr.String(), want)
-		}
-	})
-
-	t.Run("empty top level names make root options", func(t *testing.T) {
-		withSeams(t, testSeams{
-			getwd:        func() (string, error) { return "/caller", nil },
-			topLevel:     func(string) (string, error) { return "", nil },
-			isRepository: func(string) bool { return true },
-		})
-		var stdout, stderr bytes.Buffer
-		status := run(
-			[]string{"changed-targets", "--repo", "/inspected", "local"},
-			&stdout,
-			&stderr,
-			envMap(),
-		)
-		if status != 2 {
-			t.Fatalf("status = %d, want 2", status)
-		}
-		if !strings.Contains(stderr.String(), "pass --make-root DIR or set DEVTOOL_REPO_ROOT") {
-			t.Fatalf("stderr = %q, want actionable hint", stderr.String())
-		}
-	})
-
-	t.Run("working directory error while resolving make root", func(t *testing.T) {
-		withSeams(t, testSeams{
-			getwd:        func() (string, error) { return "", errors.New("gone") },
-			isRepository: func(string) bool { return true },
-		})
-		var stdout, stderr bytes.Buffer
-		status := run(
-			[]string{"changed-targets", "--repo", "/inspected", "local"},
-			&stdout,
-			&stderr,
-			envMap(),
-		)
-		if status != 2 {
-			t.Fatalf("status = %d, want 2", status)
-		}
-		want := "changed-targets: cannot determine the working directory to locate the Makefile root: gone; " +
-			"pass --make-root DIR or set DEVTOOL_REPO_ROOT\n"
+		want := "changed-targets: missing Makefile root; pass --make-root DIR or set DEVTOOL_REPO_ROOT\n"
 		if stderr.String() != want {
 			t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 		}
@@ -1199,4 +1128,72 @@ func TestRunReleaseBranch(t *testing.T) {
 			t.Fatalf("stderr = %q, want empty", stderr.String())
 		}
 	})
+}
+
+func TestRunOutputWriteErrors(t *testing.T) {
+	writeErr := errors.New("write failed")
+	tests := []struct {
+		name string
+		seam testSeams
+		args []string
+	}{
+		{
+			name: "changed-files",
+			seam: testSeams{
+				isRepository: func(string) bool { return true },
+				files: func(changed.Options) ([]string, error) {
+					return []string{"a.go"}, nil
+				},
+			},
+			args: []string{"changed-files", "--repo", "/repo", "local"},
+		},
+		{
+			name: "changed-packages",
+			seam: testSeams{
+				isRepository: func(string) bool { return true },
+				packages: func(string, string, changed.Mode) ([]string, error) {
+					return []string{"./pkg"}, nil
+				},
+			},
+			args: []string{"changed-packages", "--repo", "/repo", "local"},
+		},
+		{
+			name: "changed-targets",
+			seam: testSeams{
+				isRepository: func(string) bool { return true },
+				fullTargets:  func(string, string) ([]string, error) { return []string{"lint"}, nil },
+				headExists:   func(string) bool { return false },
+				selectAll:    func([]string) []string { return []string{"lint"} },
+			},
+			args: []string{"changed-targets", "--repo", "/repo", "--make-root", "/root", "local"},
+		},
+		{
+			name: "release-branch",
+			seam: testSeams{
+				latestBranch: func(string) (release.Branch, bool, error) {
+					return release.Branch{
+						Major: "0",
+						Minor: "1",
+						Ref:   "refs/heads/release/0.1",
+						Name:  "release/0.1",
+					}, true, nil
+				},
+			},
+			args: []string{"release-branch", "--repo", "/repo"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withSeams(t, tt.seam)
+			var stderr bytes.Buffer
+			status := run(tt.args, failingWriter{err: writeErr}, &stderr, envMap())
+			if status != 1 {
+				t.Fatalf("status = %d, want 1", status)
+			}
+			want := tt.name + ": cannot write output: write failed\n"
+			if stderr.String() != want {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+			}
+		})
+	}
 }

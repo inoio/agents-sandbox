@@ -15,7 +15,6 @@ import (
 var (
 	gitIsRepository = git.IsRepository
 	gitHeadExists   = git.HeadExists
-	gitTopLevel     = git.TopLevel
 	gitStderr       = git.Stderr
 	gitExitStatus   = git.ExitStatus
 
@@ -80,8 +79,8 @@ finalizing.
 
 The full check target set is read from the Makefile at the trusted repository
 root, separate from the repository being inspected: --make-root, then
-DEVTOOL_REPO_ROOT (set by Make), then the git top level of the caller's working
-directory. The Makefile root is never derived from --repo.
+DEVTOOL_REPO_ROOT (set by Make). The Makefile root is never derived from
+--repo or the caller's working directory.
 
 Usage:
   devtool changed-targets [options] <local|branch>
@@ -99,9 +98,8 @@ Options:
   -h, --help       Show this help.
 
 Exit status: 0 on success (including an empty selection), 2 on a usage error,
-a non-repository --repo, or a working directory outside a git checkout when
-neither --make-root nor DEVTOOL_REPO_ROOT names the Makefile root; a git
-failure propagates git's non-zero status.
+a non-repository --repo, or a missing Makefile root (neither --make-root nor
+DEVTOOL_REPO_ROOT); a git failure propagates git's non-zero status.
 `
 
 const changedPackagesHelp = `devtool changed-packages - print the Go package directories a diff touched.
@@ -188,10 +186,7 @@ func runChangedFiles(args []string, stdout, stderr io.Writer) int {
 		writeGitStderr(stderr, err)
 		return gitExitStatus(err)
 	}
-	for _, file := range files {
-		fmt.Fprintln(stdout, file)
-	}
-	return 0
+	return emitLines("changed-files", stdout, stderr, files)
 }
 
 func runChangedPackages(args []string, stdout, stderr io.Writer) int {
@@ -211,10 +206,7 @@ func runChangedPackages(args []string, stdout, stderr io.Writer) int {
 		writeGitStderr(stderr, err)
 		return gitExitStatus(err)
 	}
-	for _, directory := range packages {
-		fmt.Fprintln(stdout, directory)
-	}
-	return 0
+	return emitLines("changed-packages", stdout, stderr, packages)
 }
 
 func runChangedTargets(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
@@ -261,15 +253,12 @@ func runChangedTargets(args []string, stdout, stderr io.Writer, getenv func(stri
 			targets = changedMapTargets(files, allTargets)
 		}
 	}
-	for _, target := range targets {
-		fmt.Fprintln(stdout, target)
-	}
-	return 0
+	return emitLines("changed-targets", stdout, stderr, targets)
 }
 
 // resolveTargetsRoot finds the trusted checkout holding the Makefile: an
-// explicit --make-root wins, then DEVTOOL_REPO_ROOT from Make, then the git top
-// level of the caller's working directory. The inspected --repo is never used.
+// explicit --make-root wins, then DEVTOOL_REPO_ROOT from Make. The inspected
+// --repo and the caller's working directory are never used.
 func resolveTargetsRoot(makeRoot, environmentRoot string) (string, error) {
 	if makeRoot != "" {
 		return makeRoot, nil
@@ -277,15 +266,17 @@ func resolveTargetsRoot(makeRoot, environmentRoot string) (string, error) {
 	if environmentRoot != "" {
 		return environmentRoot, nil
 	}
-	callerDirectory, err := workingDirectory()
-	if err != nil {
-		return "", fmt.Errorf("cannot determine the working directory to locate the Makefile root: %w", err)
+	return "", errors.New("missing Makefile root")
+}
+
+func emitLines(program string, stdout, stderr io.Writer, lines []string) int {
+	for _, line := range lines {
+		if _, err := fmt.Fprintln(stdout, line); err != nil {
+			fmt.Fprintf(stderr, "%s: cannot write output: %v\n", program, err)
+			return 1
+		}
 	}
-	topLevel, err := gitTopLevel(callerDirectory)
-	if err != nil || topLevel == "" {
-		return "", fmt.Errorf("cannot resolve the Makefile root from working directory %s", callerDirectory)
-	}
-	return topLevel, nil
+	return 0
 }
 
 func writeGitStderr(stderr io.Writer, err error) {
@@ -331,8 +322,7 @@ func runReleaseBranch(args []string, stdout, stderr io.Writer) int {
 	if !found {
 		return 1
 	}
-	fmt.Fprintln(stdout, branch.Line())
-	return 0
+	return emitLines("release-branch", stdout, stderr, []string{branch.Line()})
 }
 
 type changedOptions struct {

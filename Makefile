@@ -111,6 +111,10 @@ DEVTOOL_EXTERNAL := 0
 else
 DEVTOOL_EXTERNAL := 1
 endif
+# A bare DEVTOOL value (no slash) would resolve through PATH at execution while
+# validation tests the local path; prefix ./ so both name the same file. Quote
+# the result at every execution site so paths with whitespace stay one word.
+DEVTOOL_COMMAND = $(if $(findstring /,$(DEVTOOL)),$(DEVTOOL),./$(DEVTOOL))
 
 RELEASE_TARGETS = \
 	linux/amd64/x86_64-linux-gnu.2.28 \
@@ -122,7 +126,7 @@ build:
 
 ifeq ($(DEVTOOL_EXTERNAL),1)
 devtool:
-	@test -f "$(DEVTOOL)" && test -x "$(DEVTOOL)" || { echo "devtool: DEVTOOL=$(DEVTOOL) is not an executable file" >&2; exit 1; }
+	@test -f "$(DEVTOOL_COMMAND)" && test -x "$(DEVTOOL_COMMAND)" || { echo "devtool: DEVTOOL=$(DEVTOOL) is not an executable file" >&2; exit 1; }
 else
 devtool:
 	@mkdir -p "$(dir $(DEVTOOL))"
@@ -488,7 +492,7 @@ lint:
 # (check-local-changes/check-branch-changes). `make check` and CI keep the
 # full-module `lint`.
 lint-changed: devtool
-	@packages="$$($(DEVTOOL) changed-packages $${BASE:+--base $$BASE} $(MODE))" || exit $$?; \
+	@packages="$$("$(DEVTOOL_COMMAND)" changed-packages $${BASE:+--base $$BASE} $(MODE))" || exit $$?; \
 	if [ -z "$$packages" ]; then echo "lint-changed: no changed Go packages"; exit 0; fi; \
 	echo "lint-changed:" $$packages; \
 	$(GOFLAGS_TRIMPATH) golangci-lint run --build-tags 'integration msb microsandbox_ffi_path' $$packages
@@ -710,7 +714,7 @@ verify:
 # means the script succeeded and found none. The changelog-presence check always
 # runs beside the selected targets: the presence rule otherwise fires only in CI.
 check-local-changes: devtool
-	@targets="$$(DEVTOOL_REPO_ROOT="$(REPO_ROOT)" $(DEVTOOL) changed-targets local)" || { echo "check-local-changes: devtool changed-targets failed" >&2; exit 1; }; \
+	@targets="$$(DEVTOOL_REPO_ROOT="$(REPO_ROOT)" "$(DEVTOOL_COMMAND)" changed-targets local)" || { echo "check-local-changes: devtool changed-targets failed" >&2; exit 1; }; \
 	if [ -z "$$targets" ]; then \
 		$(MAKE) --no-print-directory changelog-presence MODE=local; \
 		echo "check-local-changes: no changed files"; exit 0; \
@@ -720,7 +724,7 @@ check-local-changes: devtool
 	$(MAKE) --no-print-directory check-selected TARGETS="$$selected" MODE=local
 
 check-branch-changes: devtool
-	@targets="$$(DEVTOOL_REPO_ROOT="$(REPO_ROOT)" $(DEVTOOL) changed-targets branch $${BASE:+--base $$BASE})" || { echo "check-branch-changes: devtool changed-targets failed" >&2; exit 1; }; \
+	@targets="$$(DEVTOOL_REPO_ROOT="$(REPO_ROOT)" "$(DEVTOOL_COMMAND)" changed-targets branch $${BASE:+--base $$BASE})" || { echo "check-branch-changes: devtool changed-targets failed" >&2; exit 1; }; \
 	if [ -z "$$targets" ]; then \
 		$(MAKE) --no-print-directory changelog-presence MODE=branch $${BASE:+BASE=$$BASE}; \
 		echo "check-branch-changes: no changed files"; exit 0; \
@@ -752,9 +756,9 @@ changelog-presence: devtool
 	status=0; \
 	mode="$(MODE)"; \
 	if [ "$$mode" = branch ]; then \
-		$(DEVTOOL) changed-files --status $${BASE:+--base $$BASE} branch >"$$changed_file" 2>/dev/null || status=$$?; \
+		"$(DEVTOOL_COMMAND)" changed-files --status $${BASE:+--base $$BASE} branch >"$$changed_file" 2>/dev/null || status=$$?; \
 	else \
-		$(DEVTOOL) changed-files local >"$$changed_file" || status=$$?; \
+		"$(DEVTOOL_COMMAND)" changed-files local >"$$changed_file" || status=$$?; \
 	fi; \
 	if [ "$$status" -eq 3 ]; then \
 		echo "changelog-presence: base ref unresolvable; skipping presence check"; exit 0; \

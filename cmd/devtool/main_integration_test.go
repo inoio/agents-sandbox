@@ -179,14 +179,18 @@ func TestIntegrationChangedTargets(t *testing.T) {
 		}
 	})
 
-	t.Run("unborn head selects all from working directory root", func(t *testing.T) {
+	t.Run("unborn head selects all with explicit root", func(t *testing.T) {
 		dir := newCLIUnbornRepo(t)
 		if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte(integrationMakefile), 0o600); err != nil {
 			t.Fatalf("write Makefile: %v", err)
 		}
-		t.Chdir(dir)
 		var stdout, stderr bytes.Buffer
-		status := run([]string{"changed-targets", "--repo", dir, "local"}, &stdout, &stderr, envMap())
+		status := run(
+			[]string{"changed-targets", "--repo", dir, "--make-root", dir, "local"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
 		if status != 0 {
 			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
 		}
@@ -196,12 +200,12 @@ func TestIntegrationChangedTargets(t *testing.T) {
 		}
 	})
 
-	t.Run("missing make root from non-repository cwd errors", func(t *testing.T) {
+	t.Run("missing make root errors even inside checkout", func(t *testing.T) {
 		repo, _ := newCLIRepoWithFiles(t, map[string]string{
 			"Makefile":  integrationMakefile,
 			"README.md": "# t\n",
 		})
-		t.Chdir(t.TempDir())
+		t.Chdir(repo)
 		var stdout, stderr bytes.Buffer
 		status := run(
 			[]string{"changed-targets", "--repo", repo, "local"},
@@ -244,7 +248,7 @@ func TestIntegrationChangedTargets(t *testing.T) {
 			}
 		})
 
-		t.Run("working directory top level", func(t *testing.T) {
+		t.Run("working directory is not a make root", func(t *testing.T) {
 			t.Chdir(trusted)
 			var stdout, stderr bytes.Buffer
 			status := run(
@@ -253,11 +257,11 @@ func TestIntegrationChangedTargets(t *testing.T) {
 				&stderr,
 				envValues(map[string]string{"DEVTOOL_REPO_ROOT": ""}),
 			)
-			if status != 0 {
-				t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+			if status != 2 {
+				t.Fatalf("status = %d, want 2", status)
 			}
-			if stdout.String() != "trusted-only\n" {
-				t.Fatalf("stdout = %q, want trusted-only", stdout.String())
+			if stdout.String() != "" {
+				t.Fatalf("stdout = %q, want empty", stdout.String())
 			}
 		})
 	})

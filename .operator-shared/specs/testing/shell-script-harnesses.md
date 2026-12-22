@@ -70,8 +70,8 @@ file from a checkout with no build step. The changed-* tools are the deliberate 
 `cmd/devtool` (with helper packages in `internal/devtool`) because their shared diff and target-map logic is reused.
 `make devtool` rebuilds it into a per-checkout host cache outside the workspace (Go's build cache makes an unchanged build
 cheap); `test/scripts` builds its own copy in `TestMain` and passes it through `DEVTOOL`, which Make only validates. The
-Makefile root for `changed-targets` is always trusted separately from the inspected `--repo`: `--make-root`, else
-`DEVTOOL_REPO_ROOT` from Make, else the caller's git top level; there is no `.cache/devtool` binary in the checkout.
+Makefile root for `changed-targets` comes only from `--make-root` or `DEVTOOL_REPO_ROOT` from Make, never the
+inspected `--repo` or the caller's working directory; there is no `.cache/devtool` binary in the checkout.
 
 The devtool packages' default tests never spawn real `git` or `make`: `internal/devtool/git` exposes `SetCommand` and the
 changed/release/CLI packages use their own command seams or the git seam with fakes, while filesystem fixtures stay in temp

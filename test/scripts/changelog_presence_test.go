@@ -25,7 +25,7 @@ func TestChangelogPresenceTarget(t *testing.T) {
 		repo.Checkout("feature")
 		repo.Write("changelog.d/1187.fixed.md", "Edited entry. (#1187)\n")
 
-		result := runChangelogPresenceMake(t, repo.Dir(), nil,
+		result := runRepositoryMake(t, repo.Dir(), nil,
 			"MODE=branch", "BASE=main", "PR=1288", "changelog-presence")
 
 		if result.Status == 0 {
@@ -44,7 +44,7 @@ func TestChangelogPresenceTarget(t *testing.T) {
 		repo.Write("changelog.d/431.added.md", "Entry. (#431)\n")
 		ghDir := fakePRNumberGh(t, "432")
 
-		result := runChangelogPresenceMake(t, repo.Dir(), map[string]string{
+		result := runRepositoryMake(t, repo.Dir(), map[string]string{
 			"PATH": ghDir + string(os.PathListSeparator) + envOption("PATH"),
 		}, "MODE=branch", "BASE=main", "changelog-presence")
 
@@ -65,7 +65,7 @@ func TestChangelogPresenceTarget(t *testing.T) {
 		repo.Write("changelog.d/432.added.md", "Entry. (#432)\n")
 		ghDir := fakePRNumberGh(t, "432")
 
-		result := runChangelogPresenceMake(t, repo.Dir(), map[string]string{
+		result := runRepositoryMake(t, repo.Dir(), map[string]string{
 			"PATH": ghDir + string(os.PathListSeparator) + envOption("PATH"),
 		}, "MODE=branch", "BASE=main", "changelog-presence")
 
@@ -81,7 +81,7 @@ func TestChangelogPresenceTarget(t *testing.T) {
 		repo.Write("changelog.d/431.added.md", "Entry. (#431)\n")
 		ghDir := fakePRNumberGh(t, "999")
 
-		result := runChangelogPresenceMake(t, repo.Dir(), map[string]string{
+		result := runRepositoryMake(t, repo.Dir(), map[string]string{
 			"PATH": ghDir + string(os.PathListSeparator) + envOption("PATH"),
 		}, "MODE=branch", "BASE=main", "PR=431", "changelog-presence")
 
@@ -98,7 +98,7 @@ func TestChangelogPresenceTarget(t *testing.T) {
 		repo.Commit("add fragment")
 		repo.Write("changelog.d/432.added.md", "Refined entry. (#432)\n")
 
-		result := runChangelogPresenceMake(t, repo.Dir(), nil,
+		result := runRepositoryMake(t, repo.Dir(), nil,
 			"MODE=branch", "BASE=main", "PR=432", "changelog-presence")
 
 		assertStatus(t, result, 0)
@@ -113,7 +113,7 @@ func TestChangelogPresenceTarget(t *testing.T) {
 		repo.Write("changelog.d/1288.changed.md", "Entry. (#1288)\n")
 		ghDir := fakePRNumberGh(t, "999")
 
-		result := runChangelogPresenceMake(t, repo.Dir(), map[string]string{
+		result := runRepositoryMake(t, repo.Dir(), map[string]string{
 			"PATH": ghDir + string(os.PathListSeparator) + envOption("PATH"),
 		}, "MODE=local", "changelog-presence")
 
@@ -129,7 +129,7 @@ func TestChangelogPresenceTarget(t *testing.T) {
 		repo.Checkout("feature")
 		repo.Write("changelog.d/1288.changed.md", "Refined entry. (#1288)\n")
 
-		result := runChangelogPresenceMake(t, repo.Dir(), nil,
+		result := runRepositoryMake(t, repo.Dir(), nil,
 			"MODE=local", "PR=1288", "changelog-presence")
 
 		assertStatus(t, result, 0)
@@ -172,9 +172,8 @@ func fakePRNumberGh(t *testing.T, number string) string {
 	return dir
 }
 
-// runChangelogPresenceMake runs the repository Makefile's changelog-presence
-// target inside dir.
-func runChangelogPresenceMake(t *testing.T, dir string, extraEnv map[string]string, args ...string) ScriptResult {
+// runRepositoryMake runs a target from the repository Makefile inside dir.
+func runRepositoryMake(t *testing.T, dir string, extraEnv map[string]string, args ...string) ScriptResult {
 	t.Helper()
 	root := repositoryRoot(t)
 	if _, err := os.ReadFile(filepath.Join(root, "Makefile")); err != nil {

@@ -85,22 +85,6 @@ func TestIntegrationMergeBase(t *testing.T) {
 	}
 }
 
-func TestIntegrationTopLevel(t *testing.T) {
-	isolateGitEnvironment(t)
-	repo := newRepoWithCommit(t)
-	top, err := TopLevel(repo)
-	if err != nil {
-		t.Fatalf("TopLevel: %v", err)
-	}
-	resolved, err := filepath.EvalSymlinks(repo)
-	if err != nil {
-		t.Fatalf("resolve repo path: %v", err)
-	}
-	if top != resolved {
-		t.Fatalf("TopLevel = %q, want %q", top, resolved)
-	}
-}
-
 func TestIntegrationStderr(t *testing.T) {
 	isolateGitEnvironment(t)
 	repo := newRepoWithCommit(t)
