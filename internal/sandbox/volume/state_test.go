@@ -2086,11 +2086,12 @@ func fillSentinels(t *testing.T, v reflect.Value) {
 }
 
 func TestRecoverHomeStatePreservesEveryUnownedField(t *testing.T) {
-	var prior state.HomeState
+	var prior, before state.HomeState
 	fillSentinels(t, reflect.ValueOf(&prior).Elem())
+	fillSentinels(t, reflect.ValueOf(&before).Elem())
 	const recovered = "agents-sandbox-home-preserve-20260102T030405"
 	prior.Learn.HomeVolume = recovered
-	before := prior
+	before.Learn.HomeVolume = recovered
 
 	got := applyRecoveredHomeState(&prior, recovered, "sha256:new", false, state.Fingerprints{})
 
@@ -2204,7 +2205,8 @@ func TestResolveHomeVolume_RecoveryPreservesUnownedFields(t *testing.T) {
 		t.Errorf("owned fields = (%q, %q), want (%q, sha256:new)",
 			persisted.HomeVolume, persisted.ImageDigest, recovered)
 	}
-	if persisted.LoginShell == nil || persisted.LoginShell.Shell != "/bin/zsh" {
+	if persisted.LoginShell == nil || persisted.LoginShell.Shell != "/bin/zsh" ||
+		persisted.LoginShell.ImageDigest != "sha256:old" {
 		t.Errorf("LoginShell = %+v, want preserved", persisted.LoginShell)
 	}
 	if persisted.ResourcePressure == nil || persisted.ResourcePressure.Kind != "memory" {
