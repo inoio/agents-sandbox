@@ -41,9 +41,9 @@ func hookInteractiveDefault() bool {
 
 // hookInteractiveFor resolves the hook interactivity the run was given: the
 // injected seam when set, the production default otherwise.
-func hookInteractiveFor(seams options.Seams) bool {
-	if seams.HookInteractive != nil {
-		return seams.HookInteractive()
+func hookInteractiveFor(seam func() bool) bool {
+	if seam != nil {
+		return seam()
 	}
 	return hookInteractiveDefault()
 }
@@ -331,30 +331,37 @@ const interruptedExitCode = 130
 // stay ordered with it; nil provisions unguarded.
 type ProvisionGuard func(provision func())
 
+// SandboxSetup is the input to provisioning and preparing a running project VM
+// for attach.
+type SandboxSetup struct {
+	Key                state.Key
+	Sandbox            msb.Sandbox
+	Agent              agent.Resolved
+	ConfigFiles        *reprovision.ConfigFiles
+	UI                 termio.UI
+	Restart            bool
+	Boot               VMBoot
+	ImageDigest        string
+	GuestCWD           string
+	GuardProvisioning  ProvisionGuard
+	ServeOnly          bool
+	Worktree           options.WorktreeSpec
+	DockerReadyTimeout time.Duration
+	DaemonReadyTimeout time.Duration
+	Seams              SetupSeams
+}
+
 // SetUpSandbox provisions a running project VM and returns the attach target.
 // It writes the agent config files, records image provenance on a fresh boot,
 // and then either restarts the agent daemon (restart, for a config change a VM
 // that was already running must pick up) or runs the boot pipeline: startup
 // hooks, dockerd, docker hooks, the agent daemon, and ready hooks. Hooks run
 // only on a VM this run booted. It consumes the run's already-resolved agent
-// capabilities (a) rather than re-looking-up the agent. The target is resolved
-// from guestCWD and opts.Worktree.
-func SetUpSandbox(
-	ctx context.Context,
-	k state.Key,
-	sb msb.Sandbox,
-	a agent.Resolved,
-	opts options.RunOptions,
-	seams options.Seams,
-	cfs *reprovision.ConfigFiles,
-	ui termio.UI,
-	restart bool,
-	boot VMBoot,
-	imageDigest string,
-	guestCWD string,
-	guardProvisioning ProvisionGuard,
-) (string, error) {
-	ui.Verbosef("expected config files: %v", cfs.Keys)
+// capabilities rather than re-looking-up the agent. The target is resolved from
+// the setup's GuestCWD and Worktree.
+func SetUpSandbox(ctx context.Context, setup SandboxSetup) (string, error) {
+	ui := setup.UI
+	ui.Verbosef("expected config files: %v", setup.ConfigFiles.Keys)
 
 	// Provisioning (writing files) is idempotent and non-disruptive, so it is
 	// always performed; without config to write it does nothing. Whether the
@@ -363,103 +370,110 @@ func SetUpSandbox(
 	// the next daemon start sees them, without disturbing the running instance.
 	provisioned := true
 	provisionHome := func() {
-		if provErr := reprovision.Provision(ctx, sb, cfs, ui); provErr != nil {
+		if provErr := reprovision.Provision(ctx, setup.Sandbox, setup.ConfigFiles, ui); provErr != nil {
 			ui.Warnf("provision failed: %v (continuing)", provErr)
 			provisioned = false
 		}
 	}
-	if guardProvisioning == nil {
+	if setup.GuardProvisioning == nil {
 		provisionHome()
 	} else {
-		guardProvisioning(provisionHome)
+		setup.GuardProvisioning(provisionHome)
 	}
 
-	if boot == VMBootCreated && cfs.SuggestedSnippetDir != "" {
+	if setup.Boot == VMBootCreated && setup.ConfigFiles.SuggestedSnippetDir != "" {
 		ui.Infof(
 			"Tip: put %s settings in %s; see 'agents-sandbox config agent'.",
-			a.Profile.Name(),
-			cfs.SuggestedSnippetDir,
+			setup.Agent.Profile.Name(),
+			setup.ConfigFiles.SuggestedSnippetDir,
 		)
 	}
 
 	// Record image provenance and the agent version baseline on a fresh boot,
 	// before either the restart path or the startup hooks.
-	if boot.Booted() {
-		recordImageProvenance(ctx, k, a, sb, imageDigest, ui)
+	if setup.Boot.Booted() {
+		recordImageProvenance(ctx, setup.Key, setup.Agent, setup.Sandbox, setup.ImageDigest, ui)
 	}
 
 	// A restart applies to a daemon that is already running on stale provisioned
 	// config. A VM this run booted has no such daemon: it owes the boot path its
 	// startup hooks, Docker, and a fresh daemon start that reads the config just
 	// provisioned.
-	if restart && !boot.Booted() {
+	if setup.Restart && !setup.Boot.Booted() {
 		if provisioned {
-			restartDaemons(ctx, a, sb, opts.ServeOnly, ui, seams, opts.DaemonReadyTimeout)
+			restartDaemons(
+				ctx,
+				setup.Agent,
+				setup.Sandbox,
+				setup.ServeOnly,
+				ui,
+				setup.Seams.DaemonHealth,
+				setup.DaemonReadyTimeout,
+			)
 		}
-		return ResolveTarget(ctx, a, sb, opts.Worktree, guestCWD, ui)
+		return ResolveTarget(ctx, setup.Agent, setup.Sandbox, setup.Worktree, setup.GuestCWD, ui)
 	}
 
-	return runBootPipeline(ctx, sb, a, opts, seams, cfs, ui, boot, guestCWD)
+	return runBootPipeline(ctx, setup)
 }
 
 // runBootPipeline interleaves the boot-only hook phases with Docker and agent
 // daemon startup, then resolves the attach target.
-func runBootPipeline(
-	ctx context.Context,
-	sb msb.Sandbox,
-	a agent.Resolved,
-	opts options.RunOptions,
-	seams options.Seams,
-	cfs *reprovision.ConfigFiles,
-	ui termio.UI,
-	boot VMBoot,
-	guestCWD string,
-) (string, error) {
+func runBootPipeline(ctx context.Context, setup SandboxSetup) (string, error) {
+	ui := setup.UI
 	interactive := false
-	if boot.Booted() {
+	if setup.Boot.Booted() {
 		// Serve-only owns stdin with its stop watcher (serveOnlyContext), so a
 		// hook prompt could not reach a reader; every other run may prompt when
 		// the launcher has a terminal.
-		interactive = hookInteractiveFor(seams) && !opts.ServeOnly
-		if runHooksInPhase(ctx, sb, cfs.Hooks, homeconfig.HookPhaseStartup, ui, interactive) {
+		interactive = hookInteractiveFor(setup.Seams.HookInteractive) && !setup.ServeOnly
+		if runHooksInPhase(
+			ctx, setup.Sandbox, setup.ConfigFiles.Hooks, homeconfig.HookPhaseStartup, ui, interactive,
+		) {
 			return "", &ExitError{Code: interruptedExitCode}
 		}
 	}
 
-	dockerPresent, dockerErr := detached.StartDockerdIfPresent(ctx, sb, ui, opts.DockerReadyTimeout)
+	dockerPresent, dockerErr := detached.StartDockerdIfPresent(
+		ctx, setup.Sandbox, ui, setup.DockerReadyTimeout,
+	)
 	if dockerErr != nil {
 		return "", fmt.Errorf("docker startup: %w", dockerErr)
 	}
 
-	if boot.Booted() {
+	if setup.Boot.Booted() {
 		if !dockerPresent {
-			warnDockerHooksWithoutEngine(cfs.Hooks, ui)
+			warnDockerHooksWithoutEngine(setup.ConfigFiles.Hooks, ui)
 		}
-		if runHooksInPhase(ctx, sb, cfs.Hooks, homeconfig.HookPhaseDocker, ui, interactive) {
+		if runHooksInPhase(
+			ctx, setup.Sandbox, setup.ConfigFiles.Hooks, homeconfig.HookPhaseDocker, ui, interactive,
+		) {
 			return "", &ExitError{Code: interruptedExitCode}
 		}
 	}
 
 	if daemonErr := detached.EnsureDaemon(
 		ctx,
-		a,
-		opts.ServeOnly,
+		setup.Agent,
+		setup.ServeOnly,
 		false,
-		sb,
+		setup.Sandbox,
 		ui,
-		seams,
-		opts.DaemonReadyTimeout,
+		setup.Seams.DaemonHealth,
+		setup.DaemonReadyTimeout,
 	); daemonErr != nil {
 		return "", daemonErr
 	}
 
-	if boot.Booted() {
-		if runHooksInPhase(ctx, sb, cfs.Hooks, homeconfig.HookPhaseReady, ui, interactive) {
+	if setup.Boot.Booted() {
+		if runHooksInPhase(
+			ctx, setup.Sandbox, setup.ConfigFiles.Hooks, homeconfig.HookPhaseReady, ui, interactive,
+		) {
 			return "", &ExitError{Code: interruptedExitCode}
 		}
 	}
 
-	return ResolveTarget(ctx, a, sb, opts.Worktree, guestCWD, ui)
+	return ResolveTarget(ctx, setup.Agent, setup.Sandbox, setup.Worktree, setup.GuestCWD, ui)
 }
 
 // warnDockerHooksWithoutEngine warns for each docker-phase hook that the runner
@@ -477,12 +491,17 @@ func warnDockerHooksWithoutEngine(hooks []homeconfig.HookSpec, ui termio.UI) {
 // agent-config change is picked up. Env/secret changes are never routed
 // here: they require a VM rebuild and are handled by the recreate path instead.
 func restartDaemons(
-	ctx context.Context, a agent.Resolved, sb msb.Sandbox, serveOnly bool, ui termio.Logger, seams options.Seams,
+	ctx context.Context,
+	a agent.Resolved,
+	sb msb.Sandbox,
+	serveOnly bool,
+	ui termio.Logger,
+	health func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error),
 	readyTimeout time.Duration,
 ) {
 	ui.Infof("%s serve restarting…", a.Profile.Name())
 	// detached.EnsureDaemon no-ops for an agent without a DaemonProvider.
-	if err := detached.EnsureDaemon(ctx, a, serveOnly, true, sb, ui, seams, readyTimeout); err != nil {
+	if err := detached.EnsureDaemon(ctx, a, serveOnly, true, sb, ui, health, readyTimeout); err != nil {
 		ui.Warnf("daemon restart failed: %v (using existing)", err)
 	}
 }

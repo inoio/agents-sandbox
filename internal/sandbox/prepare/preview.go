@@ -66,8 +66,13 @@ func PreviewSandbox(ctx context.Context, opts options.RunOptions, ui termio.Logg
 	client := msb.Get()
 	k := state.Key{Slug: identity.CheckoutSlug, Agent: a.Name()}
 
-	_, userProvided := ResolveAgentVersionForBuild(k, opts.AgentVersion)
-	version := previewAgentVersion(ctx, dclient, k, opts, userProvided)
+	version, userProvided, _ := resolveStaticAgentVersion(
+		k,
+		opts.AgentVersion,
+		func() (string, bool) {
+			return existingAgentVersion(ctx, dclient, k.Slug, k.Agent)
+		},
+	)
 	// A known version from the project's existing image label or its recorded
 	// cache is what a real run would bake without running the upgrade check, so
 	// disclose it. A pin is never upgraded and a user-provided agent is never
@@ -100,30 +105,4 @@ func PreviewSandbox(ctx context.Context, opts options.RunOptions, ui termio.Logg
 		HomeVolume:            homeVolume,
 		CreateHome:            createHome,
 	}, nil
-}
-
-// previewAgentVersion decides the agent version the preview reports, matching
-// resolveBuildVersion's precedence. A user-provided agent is not owned by the
-// tool: the preview ignores any --agent-version pin and reports the recorded
-// version, recovering none from the image label (a real build resolves a missing
-// version itself). Any other agent takes the pin, then the release the existing
-// image reports through its label, then the recorded cache as the fallback when
-// the image yields nothing.
-func previewAgentVersion(
-	ctx context.Context,
-	dclient docker.Client,
-	k state.Key,
-	opts options.RunOptions,
-	userProvided bool,
-) string {
-	if userProvided {
-		return currentAgentVersion(k)
-	}
-	if opts.AgentVersion != "" {
-		return opts.AgentVersion
-	}
-	if recovered, ok := existingAgentVersion(ctx, dclient, k.Slug, k.Agent); ok {
-		return recovered
-	}
-	return currentAgentVersion(k)
 }

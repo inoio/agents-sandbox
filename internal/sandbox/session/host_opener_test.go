@@ -13,6 +13,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper/guesthelpertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
+	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
@@ -168,7 +169,7 @@ func TestStartHostOpenerWatchesHomeVolumeAndReportsAfterStop(t *testing.T) {
 	}
 	watched := stubHostOpener(t, "/host/volumes/home-vol", report, errors.New("boom"))
 	ui := &termiotest.Mock{}
-	ses := &fakePrepared{sb: &msbtest.MockSandbox{}, homeVolume: "home-vol"}
+	ses := &prepare.Session{Sandbox: &msbtest.MockSandbox{}, HomeVolume: "home-vol"}
 
 	stop := startHostOpener(context.Background(), ses, true, ui)
 	if len(ui.InfoCalls) != 0 {
@@ -192,11 +193,11 @@ func TestStartHostOpenerSkipsWhenDisabledOrWithoutVM(t *testing.T) {
 	for _, testCase := range []struct {
 		name    string
 		enabled bool
-		ses     *fakePrepared
+		ses     *prepare.Session
 	}{
-		{"disabled", false, &fakePrepared{sb: &msbtest.MockSandbox{}, homeVolume: "home-vol"}},
-		{"no sandbox", true, &fakePrepared{homeVolume: "home-vol"}},
-		{"no home volume", true, &fakePrepared{sb: &msbtest.MockSandbox{}}},
+		{"disabled", false, &prepare.Session{Sandbox: &msbtest.MockSandbox{}, HomeVolume: "home-vol"}},
+		{"no sandbox", true, &prepare.Session{HomeVolume: "home-vol"}},
+		{"no home volume", true, &prepare.Session{Sandbox: &msbtest.MockSandbox{}}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			watched := stubHostOpener(t, "/host/volumes/home-vol", opener.Report{}, nil)
@@ -222,7 +223,7 @@ func TestStartHostOpenerSkipsWhenVolumePathLookupFails(t *testing.T) {
 	}
 	startHostOpener(
 		context.Background(),
-		&fakePrepared{sb: &msbtest.MockSandbox{}, homeVolume: "home-vol"},
+		&prepare.Session{Sandbox: &msbtest.MockSandbox{}, HomeVolume: "home-vol"},
 		true,
 		&termiotest.Mock{},
 	)()
@@ -234,7 +235,12 @@ func TestStartHostOpenerSkipsWhenVolumePathLookupFails(t *testing.T) {
 func TestStartHostOpenerSkipsWhenVolumePathUnavailable(t *testing.T) {
 	watched := stubHostOpener(t, "", opener.Report{}, nil)
 	ui := &termiotest.Mock{}
-	startHostOpener(context.Background(), &fakePrepared{sb: &msbtest.MockSandbox{}, homeVolume: "home-vol"}, true, ui)()
+	startHostOpener(
+		context.Background(),
+		&prepare.Session{Sandbox: &msbtest.MockSandbox{}, HomeVolume: "home-vol"},
+		true,
+		ui,
+	)()
 	if len(*watched) != 0 {
 		t.Fatalf("watcher started: %v", *watched)
 	}

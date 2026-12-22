@@ -21,7 +21,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
-	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
@@ -444,10 +443,8 @@ func TestStderrTailKeepsOnlyTheLastBytes(t *testing.T) {
 // TestRestartDaemonsRestartsPastAFailedKill pins that a stale daemon job that
 // cannot be killed is a verbose diagnostic, and the daemon is still started.
 func TestRestartDaemonsRestartsPastAFailedKill(t *testing.T) {
-	seams := options.Seams{
-		DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ guest.HTTPRequest) (string, int, error) {
-			return `{"healthy":true,"version":"test"}`, 0, nil
-		},
+	health := func(_ context.Context, _ msb.Sandbox, _ guest.HTTPRequest) (string, int, error) {
+		return `{"healthy":true,"version":"test"}`, 0, nil
 	}
 
 	ui := termiotest.NewTestMock(t)
@@ -462,7 +459,7 @@ func TestRestartDaemonsRestartsPastAFailedKill(t *testing.T) {
 		ExecDetachedCalls: &[]msbtest.MockDetachedCall{},
 	}
 
-	restartDaemons(context.Background(), opencodeResolved(t), sb, false, &ui, seams, testReadinessTimeout)
+	restartDaemons(context.Background(), opencodeResolved(t), sb, false, &ui, health, testReadinessTimeout)
 
 	if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "killing job") {
 		t.Errorf("expected a kill-failure verbose message, got %v", ui.VerboseCalls)
@@ -482,7 +479,7 @@ func TestRestartDaemonsWithoutADaemonDoesNothing(t *testing.T) {
 		sb,
 		false,
 		&ui,
-		options.Seams{},
+		nil,
 		testReadinessTimeout,
 	)
 
@@ -494,13 +491,11 @@ func TestRestartDaemonsWithoutADaemonDoesNothing(t *testing.T) {
 // TestRestartDaemonsWarnsWhenTheDaemonCannotStart pins that a failed restart
 // is a warning, not a setup failure: the config is already provisioned.
 func TestRestartDaemonsWarnsWhenTheDaemonCannotStart(t *testing.T) {
-	seams := options.Seams{
-		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
-			if agenttest.IsOpencode2DaemonHealthRequest(req) {
-				return "", 0, errors.New("health check failed")
-			}
-			return "", 0, errors.New("command failed")
-		},
+	health := func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+		if agenttest.IsOpencode2DaemonHealthRequest(req) {
+			return "", 0, errors.New("health check failed")
+		}
+		return "", 0, errors.New("command failed")
 	}
 
 	ui := termiotest.NewTestMock(t)
@@ -511,7 +506,7 @@ func TestRestartDaemonsWarnsWhenTheDaemonCannotStart(t *testing.T) {
 		},
 	}
 
-	restartDaemons(context.Background(), opencodeResolved(t), sb, false, &ui, seams, testReadinessTimeout)
+	restartDaemons(context.Background(), opencodeResolved(t), sb, false, &ui, health, testReadinessTimeout)
 
 	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "daemon restart failed: ") {
 		t.Errorf("expected a daemon-restart-failure warning, got %v", ui.WarnCalls)
@@ -521,10 +516,8 @@ func TestRestartDaemonsWarnsWhenTheDaemonCannotStart(t *testing.T) {
 // TestRestartDaemonsRestartsServe pins that a restart launches the agent's
 // serve daemon even while the running one is healthy.
 func TestRestartDaemonsRestartsServe(t *testing.T) {
-	seams := options.Seams{
-		DaemonHealth: func(_ context.Context, _ msb.Sandbox, _ guest.HTTPRequest) (string, int, error) {
-			return `{"healthy":true,"version":"x"}`, 0, nil
-		},
+	health := func(_ context.Context, _ msb.Sandbox, _ guest.HTTPRequest) (string, int, error) {
+		return `{"healthy":true,"version":"x"}`, 0, nil
 	}
 
 	calls := &[]msbtest.MockDetachedCall{}
@@ -536,7 +529,7 @@ func TestRestartDaemonsRestartsServe(t *testing.T) {
 		sb,
 		false,
 		&ui,
-		seams,
+		health,
 		testReadinessTimeout,
 	)
 
@@ -581,20 +574,20 @@ func TestHookInteractiveForUsesTheSeamOrTheDefault(t *testing.T) {
 	t.Cleanup(func() { hookFDIsTerminal = orig })
 	hookFDIsTerminal = func(int) bool { return true }
 
-	if got := hookInteractiveFor(options.Seams{HookInteractive: func() bool { return true }}); !got {
+	if got := hookInteractiveFor(func() bool { return true }); !got {
 		t.Error("hookInteractiveFor() = false, want the seam's true")
 	}
-	if got := hookInteractiveFor(options.Seams{HookInteractive: func() bool { return false }}); got {
+	if got := hookInteractiveFor(func() bool { return false }); got {
 		t.Error("hookInteractiveFor() = true, want the seam's false")
 	}
-	if got := hookInteractiveFor(options.Seams{}); !got {
+	if got := hookInteractiveFor(nil); !got {
 		t.Error("hookInteractiveFor(zero Seams) = false, want the production default's true")
 	}
 
 	// The default tracks the terminal probe, so a non-terminal run stays
 	// non-interactive rather than falling through to a hard-coded true.
 	hookFDIsTerminal = func(int) bool { return false }
-	if got := hookInteractiveFor(options.Seams{}); got {
+	if got := hookInteractiveFor(nil); got {
 		t.Error("hookInteractiveFor(zero Seams) = true, want the production default's false")
 	}
 }

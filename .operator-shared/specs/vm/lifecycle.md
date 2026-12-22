@@ -121,7 +121,8 @@ legacy state is not migrated. See `specs/identity/checkout-identity.md`, `specs/
 reports, else the `agent_version` cache, then the upgrade prompt, which may raise it. A user-provided agent is the one
 exception: the tool does not own it, so `resolveBuildVersion` returns its recorded version before the pin, skipping
 label recovery and the upgrade prompt (empty when nothing is recorded, leaving resolution to the build). The
-`--dry-run` preview (`previewAgentVersion`) follows the same precedence. Folds legacy updater state. Its only
+`--dry-run` preview (`PreviewSandbox` over `resolveStaticAgentVersion`) follows the same static
+precedence. Folds legacy updater state. Its only
 `HomeState` writes copy the authority into the cache (a stale or empty `agent_version` is rewritten from the
 label) and mark an offered upgrade when state already exists.
 Prevents a stale `agent_version` cache from selecting a release older than the image already holds; an explicit pin
