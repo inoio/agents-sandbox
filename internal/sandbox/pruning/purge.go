@@ -83,20 +83,16 @@ type purgeScope struct {
 	agent string
 }
 
-// ownsSlug reports whether a project slug is inside the purge.
-func (s purgeScope) ownsSlug(slug string) bool {
-	_, ok := s.slugs[slug]
-	return ok
+// volumeScope is the ownership-scope view of the purge target.
+func (s purgeScope) volumeScope() volume.Scope {
+	return volume.Scope{Slugs: s.slugs, Agent: s.agent}
 }
 
 // ownsKey reports whether a project/agent key falls inside the purge: its slug
 // is targeted and, when an agent is given, its agent matches (an empty agent
 // matches every agent, including the legacy agent-less key).
 func (s purgeScope) ownsKey(k state.Key) bool {
-	if !s.ownsSlug(k.Slug) {
-		return false
-	}
-	return s.agent == "" || s.agent == k.Agent
+	return s.volumeScope().OwnsKey(k)
 }
 
 // PlanRemoval enumerates everything one project owns. slugs are the on-disk
@@ -180,10 +176,9 @@ func (p *RemovalPlan) HasRunningSandbox() bool {
 // Execute performs the purge. The order is binding because it must never orphan
 // a home volume or drop the last pointer to one:
 //
-//  1. every planned key's home lock and every planned project VM's
-//     project-VM lock — home before project-VM per key, keys in their stable
-//     order — and under them each VM looked up again — a refusal here deletes
-//     nothing;
+//  1. every planned key's project-VM lock and home lock — project-VM before
+//     home per key, keys in their stable order — and under them each VM looked
+//     up again — a refusal here deletes nothing;
 //  2. stale state, unheld claims and stale client leases for the keys — an
 //     unreadable or corrupt state aborts here, before anything is deleted;
 //  3. the project VMs, each destroyed under its key's project-VM lock — a
@@ -322,73 +317,30 @@ func planVolumes(
 	if err != nil {
 		return nil, err
 	}
-	ownedInScope, ownedElsewhere := classifyVolumeOwners(scope, references, root)
+	ownership := volume.NewVolumeOwnership(references, root)
+	scopeView := scope.volumeScope()
 	volumes := make(map[string]struct{})
 	for _, handle := range handles {
 		name := handle.Name()
 		artifact := naming.ParseHomeVolumeName(name)
-		nameOwned := artifact.Slug != "" && scope.ownsSlug(artifact.Slug) &&
-			(scope.agent == "" || artifact.Agent == scope.agent)
-		if !nameOwned {
-			if _, referenced := ownedInScope[name]; !referenced {
-				continue
-			}
+		nameOwned := artifact.Slug != "" && scopeView.OwnsKey(state.Key{Slug: artifact.Slug, Agent: artifact.Agent})
+		ownedInScope, ownedElsewhere := ownership.SplitByScope(name, scopeView)
+		if !nameOwned && len(ownedInScope) == 0 {
+			continue
 		}
-		if _, blocked := ownedElsewhere[name]; blocked {
+		if len(ownedElsewhere) > 0 {
 			ui.Warnf("keeping home volume %s: still owned by another project", name)
 			continue
 		}
 		if nameOwned {
 			addKey(state.Key{Slug: artifact.Slug, Agent: artifact.Agent})
 		}
+		for _, owner := range ownedInScope {
+			addKey(owner.Key)
+		}
 		volumes[name] = struct{}{}
 	}
 	return volumes, nil
-}
-
-// classifyVolumeOwners maps every volume name to the scope that owns it: a
-// state key in scope or an in-scope checkout's adoption claim puts a name in
-// owned, while an out-of-scope state key or checkout puts it in elsewhere. A
-// name can be in both, and elsewhere always wins the removal decision, so an
-// in-scope pointer never overrides an outside owner.
-func classifyVolumeOwners(
-	scope purgeScope,
-	references map[string][]state.Key,
-	root *state.RootState,
-) (map[string]struct{}, map[string]struct{}) {
-	owned := map[string]struct{}{}
-	elsewhere := map[string]struct{}{}
-	for name, keys := range references {
-		for _, key := range keys {
-			if scope.ownsKey(key) {
-				owned[name] = struct{}{}
-			} else {
-				elsewhere[name] = struct{}{}
-			}
-		}
-	}
-	for _, claim := range volume.AdoptionClaims(root) {
-		if claim.Malformed {
-			// A claim with no reconstructable identity owns nothing, so fail
-			// closed: never claim its volume, and never let a purge delete it.
-			if claim.Volume != "" {
-				elsewhere[claim.Volume] = struct{}{}
-			}
-			continue
-		}
-		if claim.Volume == "" {
-			continue
-		}
-		// The claim's owner is the checkout, not the legacy identity the claim
-		// is keyed under: purging the checkout reclaims the volume, purging the
-		// legacy slug leaves the checkout's saved home untouched.
-		if scope.ownsClaim(claim) {
-			owned[claim.Volume] = struct{}{}
-		} else {
-			elsewhere[claim.Volume] = struct{}{}
-		}
-	}
-	return owned, elsewhere
 }
 
 // ownsClaim reports whether the scope owns an adoption claim: the claim holds
@@ -396,10 +348,7 @@ func classifyVolumeOwners(
 // matches. The legacy slug the claim is keyed under does not scope ownership —
 // a checkout's claim belongs to that checkout.
 func (s purgeScope) ownsClaim(claim volume.AdoptionClaim) bool {
-	if !s.ownsSlug(claim.CheckoutSlug) {
-		return false
-	}
-	return s.agent == "" || s.agent == claim.Agent
+	return s.volumeScope().OwnsClaim(claim)
 }
 
 // planImages returns the slug set's runner-image references; a reference that is
@@ -593,9 +542,9 @@ func refuseRunningSandbox(handles []msb.SandboxHandle) error {
 // Every planned key is locked, not only those with a listed sandbox: a creation
 // loads the key's runner image and home volume before its VM exists, and a
 // recreation removes the old VM before it creates the new one. The locks go in
-// the state package's fixed order, home before project-VM, over the keys in
-// their stable (slug, agent) order, so the purge cannot deadlock against an
-// adoption that holds a home lock while it waits for the same key's project-VM
+// the state package's fixed order, project-VM before home, over the keys in
+// their stable (slug, agent) order, so the purge cannot deadlock against a live
+// modify that holds the project-VM lock while it persists state under the home
 // lock.
 //
 // Every lock is taken before anything is re-read or deleted, so a refusal
@@ -636,7 +585,7 @@ func (p *RemovalPlan) beginProjectVMDestroy(
 			ui.Verbosef("waiting for the project-VM lock on %s", name)
 		}
 		return lockProjectVM(key, name, force)
-	}, func() error {
+	}, func(region *state.DestroyRegion) error {
 		if err := p.refuseUnplannedProjectVMs(ctx, client); err != nil {
 			return err
 		}
@@ -644,7 +593,7 @@ func (p *RemovalPlan) beginProjectVMDestroy(
 		if err != nil {
 			return err
 		}
-		if err := p.sweepStaleState(); err != nil {
+		if err := p.sweepStaleState(region); err != nil {
 			return err
 		}
 		remaining = remainingSandboxes(handles, refs)
@@ -865,11 +814,12 @@ func destroyResolvedVMs(ctx context.Context, destroy []destroyEntry, ui termio.L
 // that records no home volume. An unreadable or unparsable state is returned as
 // an error so the purge fails closed before any deletion.
 //
-// The home-state removal runs under the home locks the destroy phase already
-// holds, not through the self-locking RemoveHomeStateIf: the home lock is not
-// reentrant, and the phase holds every planned key's home lock for its whole
-// span so the per-key home → project-VM order cannot invert.
-func (p *RemovalPlan) sweepStaleState() error {
+// The home-state removal runs through the destroy region, which proves the
+// phase's per-key home and project-VM locks are already held; the self-locking
+// RemoveHomeStateIf would deadlock on the non-reentrant home lock. The phase
+// holds every planned key's project-VM and home locks for its whole span so the
+// per-key project-VM → home order cannot invert.
+func (p *RemovalPlan) sweepStaleState(region *state.DestroyRegion) error {
 	for _, slug := range p.Slugs {
 		tokens, err := state.ClaimTokens(slug)
 		if err != nil {
@@ -883,7 +833,7 @@ func (p *RemovalPlan) sweepStaleState() error {
 	}
 	for _, key := range p.Keys {
 		state.SweepClientLeases(key)
-		if err := removeHomeStateIfLocked(key, stateHasNoHomeVolume); err != nil {
+		if err := removeHomeStateInRegion(region, key, stateHasNoHomeVolume); err != nil {
 			return err
 		}
 	}
@@ -945,20 +895,11 @@ func (p *RemovalPlan) removeVolumes(
 		if err != nil {
 			return err
 		}
-		_, ownedElsewhere := classifyVolumeOwners(p.scope, references, txn.State())
-		for _, name := range p.Volumes {
-			if _, blocked := ownedElsewhere[name]; blocked {
-				ui.Warnf("keeping home volume %s: adopted by another project while confirming", name)
-				continue
-			}
-			if err := client.RemoveVolume(ctx, name); err != nil {
-				ui.Warnf("failed to remove home volume %s: %v", name, err)
-				errs = append(errs, err)
-				continue
-			}
-			removed[name] = struct{}{}
-		}
-		if p.pruneSurvivingClaims(txn.State(), removed, ownedElsewhere) {
+		ownership := volume.NewVolumeOwnership(references, txn.State())
+		scopeView := p.scope.volumeScope()
+		removed, errs = p.removeUnblockedVolumes(ctx, client, ownership, scopeView, ui, errs)
+		blocked := blockedClaimVolumes(ownership, scopeView, p.adoptionClaims, txn.State())
+		if p.pruneSurvivingClaims(txn.State(), removed, blocked) {
 			return txn.Commit()
 		}
 		return nil
@@ -968,6 +909,53 @@ func (p *RemovalPlan) removeVolumes(
 		errs = append(errs, err)
 	}
 	return removed, errs
+}
+
+// removeUnblockedVolumes removes the planned volumes that no outside owner
+// names in the current ownership snapshot. Ownership is checked per volume so a
+// claim added while confirming still blocks its volume.
+func (p *RemovalPlan) removeUnblockedVolumes(
+	ctx context.Context,
+	client msb.Client,
+	ownership *volume.VolumeOwnership,
+	scopeView volume.Scope,
+	ui termio.Logger,
+	errs []error,
+) (map[string]struct{}, []error) {
+	removed := make(map[string]struct{})
+	for _, name := range p.Volumes {
+		if _, ownedElsewhere := ownership.SplitByScope(name, scopeView); len(ownedElsewhere) > 0 {
+			ui.Warnf("keeping home volume %s: adopted by another project while confirming", name)
+			continue
+		}
+		if err := client.RemoveVolume(ctx, name); err != nil {
+			ui.Warnf("failed to remove home volume %s: %v", name, err)
+			errs = append(errs, err)
+			continue
+		}
+		removed[name] = struct{}{}
+	}
+	return removed, errs
+}
+
+// blockedClaimVolumes returns the volumes named by the given planned claims
+// that have an owner outside the scope in the current snapshot.
+func blockedClaimVolumes(
+	ownership *volume.VolumeOwnership,
+	scopeView volume.Scope,
+	claims []volume.AdoptionClaim,
+	root *state.RootState,
+) map[string]struct{} {
+	blocked := make(map[string]struct{})
+	for _, plannedClaim := range claims {
+		// A missing or volume-less claim names no volume, and the snapshot
+		// records no owner for an empty volume, so it cannot block anything.
+		claim, _ := volume.AdoptedHomeVolume(root, plannedClaim.Slug, plannedClaim.Agent)
+		if _, elsewhere := ownership.SplitByScope(claim.Volume, scopeView); len(elsewhere) > 0 {
+			blocked[claim.Volume] = struct{}{}
+		}
+	}
+	return blocked
 }
 
 // pruneSurvivingClaims deletes the planned adoption claims whose volume this run

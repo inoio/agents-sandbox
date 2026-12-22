@@ -10,7 +10,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
-	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 )
 
@@ -21,14 +20,6 @@ const dockerdBinaryCheckCmd = "command -v dockerd >/dev/null 2>&1"
 // testReadinessTimeout keeps the detached-service readiness loops in mocked
 // setup tests short; the production windows belong to detached's own tests.
 const testReadinessTimeout = 200 * time.Millisecond
-
-// withTestReadiness pins both readiness windows for a setup flow that must fail
-// fast on a broken mock.
-func withTestReadiness(opts options.RunOptions) options.RunOptions {
-	opts.DockerReadyTimeout = testReadinessTimeout
-	opts.DaemonReadyTimeout = testReadinessTimeout
-	return opts
-}
 
 // fakeAgent implements only the core Agent interface with no capabilities, so
 // the daemon/worktree paths must no-op for it.

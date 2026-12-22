@@ -2038,6 +2038,188 @@ func withFakeHomeVolumeClock(t *testing.T) *int {
 // errVolumeExists is the SDK error CreateVolume returns for a taken name.
 var errVolumeExists = &msbSdk.Error{Kind: msbSdk.ErrVolumeAlreadyExists, Message: "exists"}
 
+// fillSentinels sets every exported field of v to a non-zero value, so a
+// preservation test fails whenever any field is dropped — including a field
+// added to HomeState later.
+func fillSentinels(t *testing.T, v reflect.Value) {
+	t.Helper()
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			v.Set(reflect.New(v.Type().Elem()))
+		}
+		fillSentinels(t, v.Elem())
+		return
+	}
+	if v.Type() == reflect.TypeFor[time.Time]() {
+		v.Set(reflect.ValueOf(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)))
+		return
+	}
+	//nolint:exhaustive // unsupported kinds fail the test below
+	switch v.Kind() {
+	case reflect.String:
+		v.SetString("sentinel-" + v.Type().Name())
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int, reflect.Int64:
+		v.SetInt(7)
+	case reflect.Uint, reflect.Uint64:
+		v.SetUint(7)
+	case reflect.Slice:
+		elem := reflect.New(v.Type().Elem()).Elem()
+		fillSentinels(t, elem)
+		v.Set(reflect.Append(v, elem))
+	case reflect.Map:
+		elem := reflect.New(v.Type().Elem()).Elem()
+		fillSentinels(t, elem)
+		m := reflect.MakeMap(v.Type())
+		m.SetMapIndex(reflect.ValueOf("sentinel"), elem)
+		v.Set(m)
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if v.Type().Field(i).IsExported() && v.Field(i).CanSet() {
+				fillSentinels(t, v.Field(i))
+			}
+		}
+	default:
+		t.Fatalf("fillSentinels: unsupported kind %s for %s", v.Kind(), v.Type())
+	}
+}
+
+func TestRecoverHomeStatePreservesEveryUnownedField(t *testing.T) {
+	var prior, before state.HomeState
+	fillSentinels(t, reflect.ValueOf(&prior).Elem())
+	fillSentinels(t, reflect.ValueOf(&before).Elem())
+	const recovered = "agents-sandbox-home-preserve-20260102T030405"
+	prior.Learn.HomeVolume = recovered
+	before.Learn.HomeVolume = recovered
+
+	got := applyRecoveredHomeState(&prior, recovered, "sha256:new", false, state.Fingerprints{})
+
+	if got.HomeVolume != recovered || got.ImageDigest != "sha256:new" {
+		t.Errorf("owned fields = (%q, %q), want (%q, %q)", got.HomeVolume, got.ImageDigest, recovered, "sha256:new")
+	}
+	if got.RecoveredHomeVolume != "" {
+		t.Errorf("RecoveredHomeVolume = %q, want cleared", got.RecoveredHomeVolume)
+	}
+	if got.LoginShell == nil || got.ResourcePressure == nil || len(got.DiskPressure) == 0 || got.Learn == nil {
+		t.Fatalf("sentinel setup failed: LoginShell=%v ResourcePressure=%v DiskPressure=%v Learn=%v",
+			got.LoginShell, got.ResourcePressure, got.DiskPressure, got.Learn)
+	}
+	ownedFields := map[string]bool{
+		"HomeVolume": true, "ImageDigest": true, "RecoveredHomeVolume": true,
+	}
+	homeType := reflect.TypeFor[state.HomeState]()
+	beforeValue := reflect.ValueOf(before)
+	gotValue := reflect.ValueOf(got)
+	for i := range homeType.NumField() {
+		field := homeType.Field(i)
+		if ownedFields[field.Name] {
+			continue
+		}
+		want := beforeValue.Field(i).Interface()
+		have := gotValue.Field(i).Interface()
+		if !reflect.DeepEqual(have, want) {
+			t.Errorf("%s = %#v, want preserved %#v", field.Name, have, want)
+		}
+	}
+}
+
+func TestRecoverHomeStateRetiresAMismatchedLearn(t *testing.T) {
+	var prior state.HomeState
+	fillSentinels(t, reflect.ValueOf(&prior).Elem())
+	prior.Learn.HomeVolume = "old-home"
+
+	got := applyRecoveredHomeState(&prior, "new-home", "sha256:new", false, state.Fingerprints{})
+
+	if got.Learn != nil {
+		t.Errorf("Learn = %+v, want retired for a mismatched home", got.Learn)
+	}
+}
+
+func TestRecoverHomeStateKeepsAMatchingLearnAcrossAdoptionRebuild(t *testing.T) {
+	learn := &state.LearnSession{HomeVolume: "new-home", ArtefactPath: "capture.json"}
+	prior := state.HomeState{RecoveredHomeVolume: "new-home", Learn: learn}
+
+	got := applyRecoveredHomeState(&prior, "new-home", "sha256:new", true, state.Fingerprints{})
+
+	if got.RecoveredHomeVolume != "" {
+		t.Errorf("RecoveredHomeVolume = %q, want cleared", got.RecoveredHomeVolume)
+	}
+	if got.Learn != learn {
+		t.Errorf("Learn = %+v, want matching learn preserved", got.Learn)
+	}
+}
+
+func TestResolveHomeVolume_RecoveryPreservesUnownedFields(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+
+	const recorded = "agents-sandbox-home-preserve-flow-20250101T000000"
+	const recovered = "agents-sandbox-home-preserve-flow-20260101T000000"
+	key := state.Key{Slug: "preserve", Agent: "opencode"}
+	seedHomeState(key, state.HomeState{
+		HomeVolume:  recorded,
+		ImageDigest: "sha256:old",
+		LoginShell:  &state.LoginShellState{ImageDigest: "sha256:old", Shell: "/bin/zsh"},
+		ResourcePressure: &state.ResourcePressureState{
+			Kind: "memory", Evidence: "oom", Victim: "sandbox",
+		},
+		DiskPressure: map[string]state.DiskPressureState{
+			"root-disk": {SizeKiB: 100, AvailKiB: 1},
+		},
+		Learn: &state.LearnSession{HomeVolume: recovered, ArtefactPath: "/tmp/a"},
+	})
+
+	mock := &msbtest.MockMsbClient{}
+	mock.GetVolumeFn = func(_ context.Context, name string) (msb.VolumeHandle, error) {
+		if name == recovered {
+			return msbtest.MockVolumeHandle{Name_: name}, nil
+		}
+		var vh msb.VolumeHandle
+		return vh, volumeNotFoundError(name)
+	}
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		t.Fatalf("CreateVolume must not be called during recovery (got %q)", name)
+		return msbtest.MockVolumeHandle{Name_: name}, nil
+	}
+
+	ui := &termiotest.Mock{}
+	vm := NewManager(docker.Get())
+	if _, _, err := vm.ResolveHomeVolume(
+		context.Background(),
+		mock,
+		key,
+		image.ImageInfo{Digest: "sha256:new"},
+		false,
+		state.Fingerprints{},
+		liveHome(recovered),
+		ui,
+	); err != nil {
+		t.Fatalf("ResolveHomeVolume: %v", err)
+	}
+
+	persisted, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("read state: %v", err)
+	}
+	if persisted.HomeVolume != recovered || persisted.ImageDigest != "sha256:new" {
+		t.Errorf("owned fields = (%q, %q), want (%q, sha256:new)",
+			persisted.HomeVolume, persisted.ImageDigest, recovered)
+	}
+	if persisted.LoginShell == nil || persisted.LoginShell.Shell != "/bin/zsh" ||
+		persisted.LoginShell.ImageDigest != "sha256:old" {
+		t.Errorf("LoginShell = %+v, want preserved", persisted.LoginShell)
+	}
+	if persisted.ResourcePressure == nil || persisted.ResourcePressure.Kind != "memory" {
+		t.Errorf("ResourcePressure = %+v, want preserved", persisted.ResourcePressure)
+	}
+	if persisted.DiskPressure["root-disk"].SizeKiB != 100 {
+		t.Errorf("DiskPressure = %+v, want preserved", persisted.DiskPressure)
+	}
+	if persisted.Learn == nil || persisted.Learn.ArtefactPath != "/tmp/a" {
+		t.Errorf("Learn = %+v, want preserved", persisted.Learn)
+	}
+}
+
 func TestResolveHomeVolumeIgnoresAFailedLiveLookupWithoutAReview(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	dockertest.WithNoopDockerMock(t)

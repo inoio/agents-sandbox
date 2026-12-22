@@ -1,13 +1,16 @@
 ---
-description: 'The home-hook contract: startup/docker/ready boot phases, per-phase order and target sorting, boot-only execution, blocking hook attach/stream rules, detached runtime-owned hook jobs, and the HookInteractive seam.'
+description: 'The home-hook contract: startup/docker/ready boot phases, per-phase order and target sorting, boot-scoped execution including pending-mount retry, blocking hook attach/stream rules, detached runtime-owned hook jobs, and the HookInteractive seam.'
 read_if: 'Changing runHooksInPhase / runBootPipeline / SetUpSandbox hook handling, hook phases or ordering, detached hook launch, the HookInteractive seam, or the home-provisioning docs; or diagnosing a hook that did not run, ordering, a Docker-dependent hook, or a prompting hook that failed without a terminal.'
 ---
 
 # Home hooks
 
-`home:` entries with a `hook:` run once per VM boot (`specs/vm/lifecycle.md`). They are declared and
-provisioned through the home-provisioning path; this spec covers their declaration, ordering, and
-execution contract.
+`home:` entries with a `hook:` run on VM boot and when a connected VM carrying a pending live-mount
+record reruns boot-scoped setup to discharge that record (`specs/vm/lifecycle.md`). They are declared and
+provisioned through the home-provisioning path; home files themselves are provisioned on every launch,
+even one that runs no hooks, and a provisioning failure warns and continues rather than aborting the
+hook pipeline (`docs/configuration/home-provisioning.md`, `specs/vm/lifecycle.md`). This spec covers
+their declaration, ordering, and execution contract.
 
 ## Declaration and ordering
 
@@ -24,7 +27,19 @@ execution contract.
 
 ## Boot placement
 
-`vm.SetUpSandbox` calls `runBootPipeline` after provisioning, provenance, and the restart guard:
+`vm.SetUpSandbox` calls `runBootPipeline` after provisioning, provenance, the initial pending-record
+ownership guard, and the restart guard. Boot-scoped setup is `bootScoped := boot.Booted() || pending.Kind == LiveModifyMounts`;
+a connected VM carrying a pending live-mount record reruns boot setup to discharge that obligation.
+
+After the startup phase, the pipeline rechecks pending-record ownership before Docker startup and
+the `docker` phase: a lost, replaced, or unreadable record (or missing check) clears the restart
+request and skips the pending-record `docker` and `ready` phases and completion; a launch that
+booted the VM (created or started) keeps those boot phases even when an env record is replaced,
+while a started mount launch yields them because a replacing mount record reruns boot-scoped setup
+and a created mount launch is not downgraded and keeps its boot phases;
+`pending.Kind == LiveModifyNone` has no ownership requirement and runs the phase unchanged.
+After the hooks and Docker startup, it rechecks ownership again before a forced daemon restart or
+the `ready` phase.
 
 1. `startup` hooks run before `detached.StartDockerdIfPresent`.
 2. `detached.StartDockerdIfPresent` returns whether the image contains `dockerd` plus any startup
@@ -34,15 +49,24 @@ execution contract.
    `docker hook <target>: the runner image has no Docker engine; running it anyway`.
 3. `docker` hooks run after the engine is healthy and before `detached.EnsureDaemon`.
 4. `detached.EnsureDaemon` starts or checks the agent daemon (no-op for daemonless agents); its
-   failure aborts setup before any `ready` hook.
+   failure aborts setup before any `ready` hook. A connected VM carrying a pending mount record with
+   `restart` set forces `EnsureDaemon(force=true)` once provisioning succeeded, so the restarted VM
+   starts a fresh daemon with the new mounts visible.
 5. `ready` hooks run after the daemon is healthy (or the daemonless no-op) and before
-   `ResolveTarget` and attach.
+   `ResolveTarget` and attach. The ready phase rechecks ownership before running the hooks and
+   completes the pending record only when provisioning succeeded and the parent context is still
+   active; a canceled ready hook returns `ctx.Err()` and retains the record for the next launch.
+   A launch that booted the VM with a pending env record still runs the ready hooks after losing
+   its pending record, but does not complete it.
 
-All phases, including detached hooks, are gated on `boot.Booted()`: connecting to an already-running
-VM runs none. The config-restart path (`restart && !boot.Booted()`) returns before the pipeline and
-calls `restartDaemons`, which restarts only the agent daemon and never reruns hooks or touches
-dockerd. A VM this run booted is not on that path; it runs the boot pipeline even when a restart was
-planned.
+All hook phases, including detached hooks, are gated on `bootScoped := boot.Booted() || pending.Kind == LiveModifyMounts`:
+connecting to an already-running VM runs none unless it carries a pending live-mount record, in
+which case it reruns the boot-scoped setup (startup hooks, Docker hooks, daemon setup — forced when
+`restart` is set and provisioning succeeded — and ready hooks) to discharge that record. The
+config-restart path is `restart && !boot.Booted() && pending.Kind != LiveModifyMounts`; it returns
+before the pipeline and calls `restartDaemons`, which restarts only the agent daemon and never
+reruns hooks or touches dockerd. A VM this run booted or carrying a pending mount record is not on
+that path; it runs the boot pipeline even when a restart was planned.
 
 ## Blocking hooks
 
@@ -67,10 +91,13 @@ planned.
   runner; `SetUpSandbox` returns `ExitError{Code: 130}` (128+SIGINT), skipping the rest of that
   phase, later phases, and attach. Daemon start is skipped only when the interrupt happens in
   `startup` or `docker`; interrupting a `ready` hook leaves the already-started daemon running and
-  skips the remaining `ready` hooks and attach. Re-running connects to the running VM without
-  rerunning hooks; the operator stops and starts the VM to rerun them, including an interrupted
-  `ready` hook. A non-interactive run installs no handler and dies on the signal (a wrapping shell
-  reports 130 too). A plain cancelled run context is not reported as a user interrupt.
+  skips the remaining `ready` hooks and attach. An interrupted hook of a pending-mount boot retains
+  its pending record, so the next launch reruns the boot-scoped setup — including hooks — even on
+  the already-running VM; otherwise re-running an ordinary connect runs no hooks and the operator
+  stops and starts the VM to rerun them explicitly. A non-interactive run installs no handler and
+  dies on the signal (a wrapping shell reports 130 too). A plain cancelled run context is not
+  reported as a user interrupt; when it cancels a pending-mount ready hook, the phase returns
+  `ctx.Err()` and retains the record for the next launch's boot-scoped retry.
 
 ## Detached hooks
 
@@ -96,5 +123,7 @@ planned.
 
 `options.Seams.HookInteractive func() bool` injects the interactivity predicate for blocking hooks;
 detached hooks ignore it. Nil uses `hookInteractiveDefault` (stdin and stdout both terminals).
-`SetUpSandbox` resolves it once on a booted VM and threads the resulting bool through
-`runHooksInPhase`; tests inject the seam rather than depending on the ambient terminal.
+`SetUpSandbox` resolves it once for every boot-scoped run — a VM this run booted or started, or a
+connected VM carrying a pending mount record — and threads the resulting bool through
+`runHooksInPhase`; a connected VM that runs no hooks leaves it false, and `--serve-only` forces it
+false. Tests inject the seam rather than depending on the ambient terminal.

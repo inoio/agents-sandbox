@@ -200,6 +200,123 @@ func TestResolveBuildVersionWithoutUpgradeCheckerIgnoresImageLabel(t *testing.T)
 	}
 }
 
+// TestResolveBuildVersionWithoutUpgradeCheckerHonorsPin pins the checker-less
+// shortcut boundary: an explicit pin still wins even when the agent has no
+// upgrade checker, rather than reusing the recorded version.
+func TestResolveBuildVersionWithoutUpgradeCheckerHonorsPin(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "fake"}
+	seedAgentState(t, k, "1.5.0", state.AgentSourceTool)
+
+	got, err := resolveBuildVersion(
+		context.Background(),
+		docker.Get(),
+		k,
+		agent.Resolve(&fakeAgent{}),
+		false,
+		&termiotest.Mock{},
+		options.RunOptions{Agent: "opencode2", AgentVersion: "2.3.4"},
+	)
+	if err != nil {
+		t.Fatalf("resolveBuildVersion: %v", err)
+	}
+	if got.buildVersion != "2.3.4" {
+		t.Errorf("resolveBuildVersion = %q, want the explicit pin 2.3.4", got.buildVersion)
+	}
+	if got.upgrade != nil {
+		t.Errorf("resolveBuildVersion upgrade = %+v, want nil", got.upgrade)
+	}
+}
+
+func TestResolveStaticAgentVersionPrecedence(t *testing.T) {
+	notCalled := func(t *testing.T) func() (string, bool) {
+		t.Helper()
+		return func() (string, bool) {
+			t.Error("image label lookup must not run in this case")
+			return "", false
+		}
+	}
+	cases := []struct {
+		name          string
+		version       string
+		source        string
+		requested     string
+		imageVersion  func(t *testing.T) (string, bool)
+		wantVersion   string
+		wantUser      bool
+		wantRecovered bool
+	}{
+		{
+			name:         "user-provided ignores pin and label",
+			version:      "1.0.0",
+			source:       state.AgentSourceUser,
+			requested:    "9.9.9",
+			imageVersion: func(t *testing.T) (string, bool) { return "", false },
+			wantVersion:  "1.0.0",
+			wantUser:     true,
+		},
+		{
+			name:         "explicit pin wins",
+			version:      "1.0.0",
+			source:       state.AgentSourceTool,
+			requested:    "2.0.0",
+			imageVersion: func(t *testing.T) (string, bool) { return "", false },
+			wantVersion:  "2.0.0",
+		},
+		{
+			name:          "image label overrides recorded cache",
+			version:       "1.0.0",
+			source:        state.AgentSourceTool,
+			imageVersion:  func(t *testing.T) (string, bool) { return "2.0.0", true },
+			wantVersion:   "2.0.0",
+			wantRecovered: true,
+		},
+		{
+			name:          "image label matching recorded cache is not a recovery",
+			version:       "1.0.0",
+			source:        state.AgentSourceTool,
+			imageVersion:  func(t *testing.T) (string, bool) { return "1.0.0", true },
+			wantVersion:   "1.0.0",
+			wantRecovered: false,
+		},
+		{
+			name:         "recorded cache fallback",
+			version:      "1.0.0",
+			source:       state.AgentSourceTool,
+			imageVersion: func(t *testing.T) (string, bool) { return "", false },
+			wantVersion:  "1.0.0",
+		},
+		{
+			name:         "empty recorded and absent label",
+			source:       state.AgentSourceTool,
+			imageVersion: func(t *testing.T) (string, bool) { return "", false },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "proj", Agent: "opencode2"}
+			seedAgentState(t, k, tc.version, tc.source)
+			imageVersion := func() (string, bool) {
+				if tc.name == "user-provided ignores pin and label" ||
+					tc.name == "explicit pin wins" {
+					return notCalled(t)()
+				}
+				return tc.imageVersion(t)
+			}
+			got, userProvided, recovered := resolveStaticAgentVersion(
+				k, tc.requested, imageVersion,
+			)
+			if got != tc.wantVersion || userProvided != tc.wantUser || recovered != tc.wantRecovered {
+				t.Errorf(
+					"resolveStaticAgentVersion = (%q, user=%v, recovered=%v), want (%q, user=%v, recovered=%v)",
+					got, userProvided, recovered, tc.wantVersion, tc.wantUser, tc.wantRecovered,
+				)
+			}
+		})
+	}
+}
+
 func TestResolveBuildVersionSkipsCheckForUserAgentSource(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
@@ -1712,50 +1829,6 @@ func TestReconcileStaleBackgroundImageMarkerBranches(t *testing.T) {
 			t.Errorf("OfferedVersions = %v, want offered version untouched", hs.OfferedVersions)
 		}
 	})
-}
-
-func TestRecoverAgentVersionReturnsFoundFlag(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	key := state.Key{Slug: "proj", Agent: "opencode2"}
-	seedAgentState(t, key, "1.0.0", state.AgentSourceTool)
-	orig := existingAgentVersion
-	t.Cleanup(func() { existingAgentVersion = orig })
-
-	cases := []struct {
-		name      string
-		imageVer  string
-		imageOK   bool
-		wantVer   string
-		wantFound bool
-	}{
-		{
-			name:      "missing image keeps fallback without found",
-			imageVer:  "",
-			imageOK:   false,
-			wantVer:   "1.0.0",
-			wantFound: false,
-		},
-		{name: "matching image reports found", imageVer: "1.0.0", imageOK: true, wantVer: "1.0.0", wantFound: true},
-		{
-			name:      "different image wins and reports found",
-			imageVer:  "2.0.0",
-			imageOK:   true,
-			wantVer:   "2.0.0",
-			wantFound: true,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			existingAgentVersion = func(context.Context, docker.Client, string, string) (string, bool) {
-				return tc.imageVer, tc.imageOK
-			}
-			ui := termiotest.NewTestMock(t)
-			got, found := recoverAgentVersion(context.Background(), docker.Get(), key, "1.0.0", &ui)
-			if got != tc.wantVer || found != tc.wantFound {
-				t.Errorf("recoverAgentVersion = (%q, %v), want (%q, %v)", got, found, tc.wantVer, tc.wantFound)
-			}
-		})
-	}
 }
 
 func TestReconcileStaleBackgroundImageMarkerPreservesLiveJob(t *testing.T) {

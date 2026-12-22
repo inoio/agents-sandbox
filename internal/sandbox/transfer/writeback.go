@@ -6,6 +6,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
@@ -22,6 +23,9 @@ type WriteBackRequest struct {
 	// DeclaredEnvVars maps a declared secret's env-var name to the hosts its
 	// declaration scopes.
 	DeclaredEnvVars map[string][]string
+	// HeaderScopes are the declarations limited to header fields.
+	//exhaustruct:optional
+	HeaderScopes map[string]envsecret.HeaderScope
 	// LiteralPlaceholders names the declared secrets whose placeholder is
 	// envsecret.PlaceholderFor(name).
 	LiteralPlaceholders map[string]bool
@@ -226,7 +230,7 @@ func walkUnit(req WriteBackRequest) (walkedUnit, []UnitRefusal) {
 		}
 		result := Transfer(TransferRequest{
 			Path: file.Path, Content: file.Content, Policy: req.Policy, Direction: TransferWriteBack,
-			UserPatterns: req.UserPatterns, DeclaredEnvVars: req.DeclaredEnvVars,
+			UserPatterns: req.UserPatterns, DeclaredEnvVars: req.DeclaredEnvVars, HeaderScopes: req.HeaderScopes,
 			LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: documents,
 		})
 		for _, refusal := range result.Refusals {
@@ -483,7 +487,7 @@ func (c *writeBackComparison) indexPaths(keyPath []string, node *configdecode.Tr
 func (c *writeBackComparison) refusal(keyPath []string) UnitRefusal {
 	location := make([]string, 0, len(keyPath))
 	for index, segment := range keyPath {
-		if c.policy.StaticSegment(keyPath[:index+1]) {
+		if c.policy.StaticSegment(keyPath[:index+1]) || shownSegment(c.policy, keyPath[:index+1]) {
 			location = append(location, segment)
 			continue
 		}

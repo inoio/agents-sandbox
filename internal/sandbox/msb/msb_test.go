@@ -1079,6 +1079,12 @@ func TestRealSandboxHandleConfigErrorIsSurfaced(t *testing.T) {
 	if _, err := h.ConfigMounts(); !errors.Is(err, cause) {
 		t.Errorf("ConfigMounts() error = %v, want the stored config error", err)
 	}
+	if _, err := h.ConfigMountsStrict(); !errors.Is(err, cause) {
+		t.Errorf("ConfigMountsStrict() error = %v, want the stored config error", err)
+	}
+	if _, err := h.ConfigEnv(); !errors.Is(err, cause) {
+		t.Errorf("ConfigEnv() error = %v, want the stored config error", err)
+	}
 	if _, err := h.ConfigPorts(); !errors.Is(err, cause) {
 		t.Errorf("ConfigPorts() error = %v, want the stored config error", err)
 	}
@@ -1290,6 +1296,13 @@ func TestRealSandboxHandleConfigMounts(t *testing.T) {
 	}
 	if workspace := mounts["/workspace"]; workspace.Bind != "/host/proj" {
 		t.Errorf("ConfigMounts()[/workspace] = %+v, want bind /host/proj", workspace)
+	}
+	strict, err := h.ConfigMountsStrict()
+	if err != nil {
+		t.Fatalf("ConfigMountsStrict() error = %v", err)
+	}
+	if existing := strict["/workspace"]; existing.Bind != "/host/proj" {
+		t.Errorf("ConfigMountsStrict()[/workspace] = %+v, want bind /host/proj", existing)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/autogrow"
+	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
@@ -100,7 +101,7 @@ func TestLogSupervisorOutcomeReportsTheExactStopReason(t *testing.T) {
 // maximum: on a kept VM after a host RAM increase the two differ, and a
 // recreate honours the higher one.
 func TestOfferBootMaxMiBIsThePreparedSessionsOfferMaximum(t *testing.T) {
-	ses := &fakePrepared{bootMaxMemoryMiB: 8192, offerBootMaxMiB: 16384}
+	ses := &prepare.Session{BootMaxMemoryMiB: 8192, OfferBootMaxMemoryMiB: 16384}
 
 	if got := supervisionFor(ses).offerBootMaxMiB(); got != 16384 {
 		t.Errorf("offerBootMaxMiB = %d MiB, want the prepared session's 16384", got)

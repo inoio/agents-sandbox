@@ -45,6 +45,11 @@ func reusableImageRef(ctx context.Context, mclient msb.ImageStore, info ImageInf
 	return ""
 }
 
+// LoadUI is the role set EnsureLoaded needs: verbose logging and progress
+// spinners. It aliases termio.Progress so image loading and building share one
+// role composition.
+type LoadUI = termio.Progress
+
 // EnsureLoaded loads the runner image described by info into the microsandbox
 // cache if it is not already the cached content, so the image can be used to
 // create VMs, and returns info with Ref set to the reference that now holds that
@@ -64,7 +69,7 @@ func EnsureLoaded(
 	dclient docker.Client,
 	mclient msb.ImageStore,
 	info ImageInfo,
-	ui termio.Progress,
+	ui LoadUI,
 ) (ImageInfo, error) {
 	release, err := acquireImageLoadLock(ctx, info)
 	if err != nil {

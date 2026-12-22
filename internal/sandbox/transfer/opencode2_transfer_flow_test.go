@@ -125,10 +125,15 @@ func TestTransferOpencode2WholeConfigs(t *testing.T) {
 			userPatterns: []string{"mcp.**"},
 			want:         nil,
 		},
-		"a remote MCP server with headers": {
+		"a remote MCP server with a plain header": {
 			document:     `{"mcp":{"remote":{"type":"remote","url":"https://mcp.example.com/mcp","headers":{"A":"b"}}}}`,
 			userPatterns: []string{"mcp.**"},
-			want:         []TransferReason{ReasonExcludedPath},
+			want:         nil,
+		},
+		"a remote MCP server with a cookie header": {
+			document:     `{"mcp":{"remote":{"type":"remote","url":"https://mcp.example.com/mcp","headers":{"Cookie":"b"}}}}`,
+			userPatterns: []string{"mcp.**"},
+			want:         []TransferReason{ReasonMCPHeaderUnsupported},
 		},
 	} {
 		result := opencode2Seed(t, test.document, test.userPatterns...)

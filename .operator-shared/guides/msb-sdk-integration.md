@@ -1,6 +1,6 @@
 ---
-description: 'Assessment of the agents-sandbox ⇄ microsandbox Go SDK integration after the v0.8 migration (SDK 0.8.3): SDK capabilities the launcher still does not use, the surfaces it has declined (SSH/SFTP, the raw agent client, cloud-only services), where the adapter could adapt better, and where it can be simplified.'
-read_if: 'Evaluating the SDK v0.7→v0.8 work; planning a VM feature such as warm start, pause/resume, live resize, drain, metrics streaming, snapshots, or config inspection; reviewing `internal/sandbox/msb` (the seam, `roles`, `translate.go`, the drift register, the SDK boundary); looking for seam simplification; or weighing the SDK''s SSH/SFTP or raw agent client (declined).'
+description: 'Assessment of the agents-sandbox ⇄ microsandbox Go SDK integration after the v0.8 migration (SDK 0.8.3, pin 0.8.7): SDK capabilities the launcher still does not use, the surfaces it has declined, the adopted live env and extra-mount modification (#1109), where the adapter could adapt better, and where it can be simplified.'
+read_if: 'Evaluating the SDK v0.7→v0.8 work; planning a VM feature such as warm start, pause/resume, live resize, drain, metrics streaming, snapshots, live env/mount modify, or config inspection; reviewing `internal/sandbox/msb` (the seam, `roles`, `translate.go`, the drift register, the SDK boundary); looking for seam simplification; or weighing the SDK''s SSH/SFTP or raw agent client (declined).'
 ---
 
 # Microsandbox SDK integration: capability map and adaptation review
@@ -62,11 +62,12 @@ take the opportunity to restructure the projection layer or add feature capabili
 
 The migration added no feature capabilities. Most of the list below remains open, and most of it
 already exists in the v0.7 line the launcher left, so it does not depend on this bump; only the
-items marked **(0.8)** are specific to the new line. Four exceptions are now settled: metrics
+items marked **(0.8)** are specific to the new line. Five exceptions are now settled: metrics
 streaming (§1.4), adopted by the in-session pressure watcher; idle/lifecycle (§1.2), where `Touch` and
 `WithMaxDuration` are adopted and the remaining items declined; live resize (§1.3), where the
-tracked modify-and-wait reports per-resource guest convergence; and the create-time knobs and progress
-(§1.7), where `NestedVirt` is adopted and the rest declined.
+tracked modify-and-wait reports per-resource guest convergence; the create-time knobs and progress
+(§1.7), where `NestedVirt` is adopted and the rest declined; and live env and next-start extra-mount
+modification (§1.10), adopted by the reconfig live tiers.
 
 ### 1.1 Warm start: snapshots, checkpoints, fork, restore — settled (#915)
 
@@ -258,6 +259,24 @@ through `docker/cli` and sends them per request (`X-Registry-Auth` / `X-Registry
 daemon and API. If an msb pull ever becomes a real path, rely on the runtime's own resolver (or its
 `registries.ca_certs` for a corporate CA) instead of passing explicit auth.
 
+### 1.10 Live env and next-start mount modification — adopted (#1109)
+
+`ModifyOptions.Env`/`EnvRemove` are adopted for env-only changes with
+`ModificationPolicyNoRestart`: the launcher computes the patch against the effective env (image `ENV` over host env),
+restarts the agent daemon when the VM stays running, and verifies a fresh handle's `ConfigEnv()` before persisting
+`EnvState`. `ModifyOptions.Mounts`/`MountsRemove` are adopted for extra configured bind mounts with
+`ModificationPolicyRestart`: the launcher stops/restarts the same VM (or persists for its next start), preserves the
+root disk and home volume, verifies the fresh strict `ConfigMountsStrict()` readback, records the durable pre-mutation
+`PendingLiveModify` record before `Modify`, and commits `MountState` + clears the record only after boot-scoped setup
+succeeds (reporting `VMBootStarted` so boot setup reruns). `ConfigEnv`/`ParseConfigEnv`
+and strict `ConfigMountsStrict`/`ParseConfigMountsStrict` join `ConfigMounts`/`ConfigPorts` on `SandboxConfigReader`
+over the same persisted inspection envelope; lenient `ConfigMounts` keeps its unknown-variant skip for degrade-tolerant
+consumers. Mixed env+mount changes and every creation-time setting still recreate, and a failed
+live modify falls back to recreate (or defers when attached). `Workdir` stays `notModeled` because the launcher's
+workdir is fixed at `/workspace` and has no configurable setting. Published ports and secrets are not part of this
+adoption: both remain recreate paths, with #1276 tracking a restart-backed port assessment and #1277 a live or
+restart-backed secret assessment.
+
 ## 2. Where further adaptation is possible
 
 The migration settled the mechanical break but left several places where the adapter is thinner or
@@ -292,15 +311,15 @@ re-resolves the handle, and the freshness-critical path already reads live throu
 `Connect`. No `LiveStatus`/`LiveConfig` seam method is added, because no consumer needs one and it
 would only invite a stale/live mismatch.
 
-### 2.3 The mounts/ports read-back is now a documented non-goal, but still hand-rolled
+### 2.3 The mounts/ports/env read-back is now a documented non-goal, but still hand-rolled
 
 `specs/vm/live-mount-readback.md` states the new contract: the inspection envelope's
-`spec.mounts` and `spec.network.ports` are untyped raw collections, so the launcher keeps its own
-`ParseConfigMounts`/`ParseConfigPorts` decoder (internally tagged `VolumeMount`, snake_case fields,
-Rust variant spellings, `directory`→`dir` remapping). The removal of the old `mountConfigFrom`/
-`mountConfigsFrom`/`mountOwnerFrom` projections is a genuine simplification; the raw decoder
-remains because the SDK still does not expose a typed mount/port model. That is correct as stated —
-the further adaptation, if any, belongs upstream.
+`spec.mounts`, `spec.network.ports`, and `spec.env` are untyped raw collections, so the launcher keeps its own
+`ParseConfigMounts`/`ParseConfigPorts`/`ParseConfigEnv` decoder (internally tagged `VolumeMount`, snake_case fields,
+Rust variant spellings, `directory`→`dir` remapping, `key`/`value` env entries). The removal of the old
+`mountConfigFrom`/`mountConfigsFrom`/`mountOwnerFrom` projections is a genuine simplification; the raw decoder
+remains because the SDK still does not expose a typed mount/port/env model. That is correct as stated — the further
+adaptation, if any, belongs upstream.
 
 ### 2.4 Typed errors: the predicates stay (decided, #923)
 
@@ -396,6 +415,10 @@ the seam would collapse the mapping and its unknown branch.
 - #921 settled §1.7: `nested-virt` is adopted (guest KVM, so the VM can run its own VMs), and the flat
   root disk, CPU placement, THP, named `scripts`, port connection limits, `guest_clock`, and typed
   creation progress are recorded as declines.
+- #1109 settled §1.10: live env modification (`Env`/`EnvRemove`, `ConfigEnv`) and next-start extra-mount
+  modification (`Mounts`/`MountsRemove`, `PolicyRestart`) are adopted; `Workdir` stays not modeled because the
+  launcher has no configurable workdir, while published ports and secrets remain recreate paths tracked in #1276
+  and #1277.
 
 ## References
 
@@ -403,8 +426,10 @@ the seam would collapse the mapping and its unknown branch.
   `5dd99c90` (error-path tests).
 - `.operator-shared/specs/architecture/msb-seam.md` — the `#906` status bullet and the
   "SDK line" paragraph.
-- `.operator-shared/specs/vm/live-mount-readback.md` — the mounts/ports read-back contract
+- `.operator-shared/specs/vm/live-mount-readback.md` — the mounts/ports/env read-back contract
   and its non-goal.
+- `.operator-shared/specs/vm/reconfig-decision.md` — the live env and extra-mount reconfiguration
+  contract.
 - `microsandbox@v0.8.3/docs/migrations/v0.8.mdx`, `docs/changelog/v0.8.0.mdx`, `COMPATIBILITY.md`.
 - `microsandbox@v0.8.3/docs/sandboxes/{lifecycle,snapshots,tuning,metrics,volumes,overview}.mdx`,
   `docs/sdk/{overview,setup,storage}.mdx`, `docs/sdk/go/{sandbox,snapshots,execution,filesystem}.mdx`.

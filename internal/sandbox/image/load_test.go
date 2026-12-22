@@ -24,6 +24,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
@@ -1095,4 +1096,26 @@ func TestEnsureLoadedHonorsContextCancellationWhileWaitingForLock(t *testing.T) 
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("EnsureLoaded(cancelled lock wait) error = %v, want DeadlineExceeded", err)
 	}
+}
+
+// minimalLoadUI implements only logging and spinner roles, proving EnsureLoaded
+// takes LoadUI rather than the full termio.UI.
+type minimalLoadUI struct{}
+
+func (minimalLoadUI) Info(string)                            {}
+func (minimalLoadUI) Infof(string, ...any)                   {}
+func (minimalLoadUI) Warn(string)                            {}
+func (minimalLoadUI) Warnf(string, ...any)                   {}
+func (minimalLoadUI) Error(string, error)                    {}
+func (minimalLoadUI) Errorf(string, ...any)                  {}
+func (minimalLoadUI) Verbose(string)                         {}
+func (minimalLoadUI) Verbosef(string, ...any)                {}
+func (minimalLoadUI) Spinner(string) termio.Spinner          { return nil }
+func (minimalLoadUI) Spinnerf(string, ...any) termio.Spinner { return nil }
+
+func TestEnsureLoadedSignatureStaysNarrow(t *testing.T) {
+	assertAssignable[LoadUI](minimalLoadUI{})
+	assertAssignable[func(context.Context, docker.Client, msb.ImageStore, ImageInfo, LoadUI) (ImageInfo, error)](
+		EnsureLoaded,
+	)
 }

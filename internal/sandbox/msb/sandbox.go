@@ -44,11 +44,19 @@ type SandboxConfigReader interface {
 	// does not carry them, so it reads them from the persisted spec
 	// (specs/vm/live-mount-readback.md).
 	ConfigMounts() (map[string]MountConfig, error)
+	// ConfigMountsStrict is ConfigMounts for live modification: any
+	// unrecognized mount variant is an error rather than skipped.
+	ConfigMountsStrict() (map[string]MountConfig, error)
 	// ConfigPorts returns the published port bindings the persisted config
 	// records. Config() cannot supply them either: the launcher's read-back
 	// model does not carry them, so it reads them from the persisted spec
 	// (specs/vm/live-mount-readback.md).
 	ConfigPorts() ([]PortBinding, error)
+	// ConfigEnv returns the environment variables the persisted config records.
+	// Config() cannot supply them: the launcher's read-back model does not
+	// carry env values, so it reads them from the persisted spec
+	// (specs/vm/live-mount-readback.md).
+	ConfigEnv() (map[string]string, error)
 }
 
 // SandboxResourceControl modifies, compacts and observes a sandbox.
@@ -339,11 +347,25 @@ func (w realSandboxHandle) ConfigMounts() (map[string]MountConfig, error) {
 	return ParseConfigMounts(w.configJSON)
 }
 
+func (w realSandboxHandle) ConfigMountsStrict() (map[string]MountConfig, error) {
+	if w.configErr != nil {
+		return nil, w.configErr
+	}
+	return ParseConfigMountsStrict(w.configJSON)
+}
+
 func (w realSandboxHandle) ConfigPorts() ([]PortBinding, error) {
 	if w.configErr != nil {
 		return nil, w.configErr
 	}
 	return ParseConfigPorts(w.configJSON)
+}
+
+func (w realSandboxHandle) ConfigEnv() (map[string]string, error) {
+	if w.configErr != nil {
+		return nil, w.configErr
+	}
+	return ParseConfigEnv(w.configJSON)
 }
 
 func (w realSandboxHandle) Modify(

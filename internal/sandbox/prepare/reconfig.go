@@ -35,6 +35,15 @@ const unreadableVMConfigChangeLabel = "unreadable VM config"
 type reconfigDecision struct {
 	Recreate bool
 	Restart  bool
+	// ModifyEnv reports whether only environment variables changed and can be
+	// applied live, restarting the agent daemon when one runs.
+	ModifyEnv bool
+	// ModifyMounts reports whether only extra host bind mounts changed and can
+	// be applied live with a stop/start of the existing VM.
+	ModifyMounts bool
+	// FallbackRecreate allows a failed live modify to fall back to recreating
+	// the VM instead of deferring the change.
+	FallbackRecreate bool
 	// PortsChanged reports whether the requested user ports differ from the
 	// bindings the existing VM carries. When the VM is kept despite a ports
 	// change, the change is deferred to the next recreate.
@@ -169,28 +178,22 @@ func buildReconfigPlan(
 	}
 
 	desired := desiredFingerprints(opts, env)
+	envChanged := state.EnvChanged(hs.EnvState, env.Vars)
+	secretsChanged := state.SecretsChanged(hs.SecretState, env.Secrets)
+	networkChanged := state.NetworkChanged(hs.NetworkState, opts.Network)
+	mountsChanged := state.MountsChanged(hs.MountState, opts.Mounts)
+	pendingEnv := hs.PendingLiveModify != nil && hs.PendingLiveModify.Kind == state.PendingLiveModifyEnv
+	pendingMount := hs.PendingLiveModify != nil && hs.PendingLiveModify.Kind == state.PendingLiveModifyMount
 	plan := reconfig.PlanReconfig(
 		live.config,
 		imageInfo.Identity,
 		opts,
 		reconfig.ChangeFlags{
-			Image: imageChanged,
-			Env:   settingDiff(state.EnvChanged(hs.EnvState, env.Vars), hs.EnvState, desired.Env),
-			Secrets: settingDiff(
-				state.SecretsChanged(hs.SecretState, env.Secrets),
-				hs.SecretState,
-				desired.Secret,
-			),
-			Network: settingDiff(
-				state.NetworkChanged(hs.NetworkState, opts.Network),
-				hs.NetworkState,
-				desired.Network,
-			),
-			Mounts: settingDiff(
-				state.MountsChanged(hs.MountState, opts.Mounts),
-				hs.MountState,
-				desired.Mount,
-			),
+			Image:             imageChanged,
+			Env:               settingDiff(envChanged || pendingEnv, hs.EnvState, desired.Env),
+			Secrets:           settingDiff(secretsChanged, hs.SecretState, desired.Secret),
+			Network:           settingDiff(networkChanged, hs.NetworkState, desired.Network),
+			Mounts:            settingDiff(mountsChanged || pendingMount, hs.MountState, desired.Mount),
 			AgentConfig:       changedAgentConfig,
 			DaemonlessAgent:   isDaemonless(opts.ResolvedAgent),
 			BootMaxMemoryGrew: bootMaxMemoryGrew(live),
@@ -265,11 +268,13 @@ func resolveReconfigDecision(
 	decision := reconfigDecision{
 		Recreate:          actions.Recreate,
 		Restart:           actions.Restart,
+		ModifyEnv:         actions.ModifyEnv,
+		ModifyMounts:      actions.ModifyMounts,
+		FallbackRecreate:  actions.FallbackRecreate,
 		PortsChanged:      portsChanged,
 		ServePortDeferred: servePortDeferred,
 		ServeHostPort:     serveHostPort,
 	}
-
 	// The home-volume question only matters when we are actually switching to
 	// the new image, so it is asked after the rebuild decision instead of up
 	// front. When the rebuild is deferred (keep current VM) or no state exists

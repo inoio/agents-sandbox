@@ -152,7 +152,8 @@ hit another session stored first (answered or not), and clearing drops only the 
   (disk-full does not kill the probe, unlike memory pressure). `Metrics.UpperFreeBytes` is not used:
   it is sampled periodically and lags a write by several seconds.
 - **Apply:** the root disk grows live (§5); the `/workspace` quota and `/tmp` change only by a
-  **recreate** (the modify API has no mount field), so their prompt frames it as a VM rebuild.
+  **recreate** (managed mounts are creation-time settings, and the launcher's live mount tier patches
+  only extra configured bind mounts), so their prompt frames it as a VM rebuild.
 - `/tmp` is RAM-backed: its contents count against the VM's memory.
 
 **Threshold.** Disk has no crash event, so a threshold decides it: offer when free space is below
@@ -194,7 +195,7 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
   invocations (`--yes`, piped input, no TTY) never block: they log what was detected and defer
   to the next launch or leave the marker.
 - The suggestion's basis is the live metrics limit when the read yields one, else the memory the run
-  applied (`prepare.Session.AppliedLimits()`, parsed, passed as `MemoryLimits.FallbackCurrentMiB`).
+  applied (`prepare.Session.AppliedLimits` field, parsed, passed as `MemoryLimits.FallbackCurrentMiB`).
   The post-attach path has no `live.config`, so it cannot take the value from the VM record the way
   the next-launch path does; prepare hands the applied limits, which already include a raise accepted
   while planning, so a same-run raise is not superseded by the stale configured value. The post-attach
@@ -303,9 +304,9 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
   accepted in the next-launch offer replaces the run's value before the reconfig decision, so that
   run applies it (root live, quota and `/tmp` through the drift → rebuild path with its keep/rebuild
   prompt when other clients are attached). There is no immediate post-attach apply.
-- **`/workspace` quota and `/tmp`**: recreate-only (confirmed — the modify API has no mount field
-  and `msb modify` exposes no mount flag), so the prompt frames the raise as a VM rebuild rather
-  than a live change.
+- **`/workspace` quota and `/tmp`**: recreate-only (the managed mounts are creation-time settings;
+  `ModifyOptions.Mounts` serves the launcher's extra-bind live tier and never touches `/workspace` or
+  `/tmp`), so the prompt frames the raise as a VM rebuild rather than a live change.
 
 ### 6. Limits covered
 

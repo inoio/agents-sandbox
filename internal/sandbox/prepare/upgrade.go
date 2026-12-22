@@ -62,6 +62,31 @@ func agentVersionResolverFor(seams options.Seams) image.AgentVersionResolver {
 	}
 }
 
+// resolveStaticAgentVersion owns the static agent-version precedence shared by
+// the preview and real resolution: a user-provided agent keeps its recorded
+// version and ignores the pin, an explicit pin wins, an existing image label
+// overrides the recorded cache, and the recorded cache is the fallback. It
+// performs no network request, prompt, or state write.
+func resolveStaticAgentVersion(
+	k state.Key,
+	requestedVersion string,
+	imageVersion func() (string, bool),
+) (string, bool, bool) {
+	if version, userProvided := ResolveAgentVersionForBuild(k, requestedVersion); userProvided {
+		return version, true, false
+	}
+	if requestedVersion != "" {
+		return requestedVersion, false, false
+	}
+	recorded := currentAgentVersion(k)
+	if imageVersion != nil {
+		if version, ok := imageVersion(); ok {
+			return version, false, version != recorded
+		}
+	}
+	return recorded, false, false
+}
+
 // agentUpgrade is a newer agent release available for this project: the
 // recovered current version and the release an upgrade would build.
 type agentUpgrade struct {
@@ -82,7 +107,7 @@ type agentUpgrade struct {
 //
 // The current version comes from this project's per-(slug, agent) HomeState and
 // is reconciled against this project's existing image label before the check
-// (see recoverAgentVersion): a missing baseline is recovered, and one that
+// (see resolveStaticAgentVersion): a missing baseline is recovered, and one that
 // disagrees with a present image is a stale cache the label overrides.
 func resolveBuildVersion(
 	ctx context.Context,
@@ -114,7 +139,18 @@ func resolveBuildVersion(
 		return versionDecision{buildVersion: currentAgentVersion(k), userProvided: false, upgrade: nil}, nil
 	}
 
-	current, _ := recoverAgentVersion(ctx, dclient, k, currentAgentVersion(k), ui)
+	current, _, recoveredLabel := resolveStaticAgentVersion(
+		k,
+		"",
+		func() (string, bool) {
+			return existingAgentVersion(ctx, dclient, k.Slug, k.Agent)
+		},
+	)
+	if recoveredLabel {
+		if err := state.RecordAgentVersion(k, current); err != nil {
+			ui.Verbosef("could not record recovered agent version: %v", err)
+		}
+	}
 	if current == "" {
 		// No recorded baseline and no existing image to recover one from (e.g.,
 		// first run): resolve latest at build time rather than checking against
@@ -364,27 +400,4 @@ func currentAgentSource(k state.Key) string {
 		return ""
 	}
 	return hs.AgentSource
-}
-
-// recoverAgentVersion reconciles a project's upgrade baseline with the release
-// its existing runner image reports. A missing image (or a non-release sentinel)
-// leaves the recorded value as the authoritative offline fallback; a label that
-// disagrees with the recorded value wins, because the image is what is actually
-// installed, and the cache is rewritten. It returns the version to build and
-// whether an existing runner image supplied a release label.
-func recoverAgentVersion(
-	ctx context.Context,
-	dclient docker.Client,
-	k state.Key,
-	recorded string,
-	ui termio.Logger,
-) (string, bool) {
-	version, ok := existingAgentVersion(ctx, dclient, k.Slug, k.Agent)
-	if !ok || version == recorded {
-		return recorded, ok
-	}
-	if err := state.RecordAgentVersion(k, version); err != nil {
-		ui.Verbosef("could not record recovered agent version: %v", err)
-	}
-	return version, true
 }

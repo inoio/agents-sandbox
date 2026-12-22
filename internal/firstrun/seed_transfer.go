@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -31,6 +32,45 @@ type DeclareOffer struct {
 	// e.g. ["mcp", "<key 1>"]. Use Pattern for the pattern to append.
 	Paths   [][]string
 	decoded []transfer.DeclarablePath
+	// HeaderSecrets are the header tokens that accepting the offer stores as
+	// secrets, from every member of the unit.
+	HeaderSecrets []transfer.HeaderSecret
+}
+
+// headerSecrets walks every member with patterns, so a token a pattern covers in
+// a later member is named too.
+func (run seedRun) headerSecrets(
+	policy transfer.TransferPolicy, members []seedCandidate, patterns []keypattern.Pattern,
+	declared envsecret.TransferDeclarations, unit parsedUnit,
+) []transfer.HeaderSecret {
+	var secrets []transfer.HeaderSecret
+	for _, member := range members {
+		file, _ := run.transferMember(policy, member, patterns, declared, unit)
+		secrets = append(secrets, headerSecretsOf(file)...)
+	}
+	return secrets
+}
+
+// headerSecretsOfAdmitted returns the header tokens an install of admitted stores.
+func headerSecretsOfAdmitted(admitted []admittedTransfer) []transfer.HeaderSecret {
+	var secrets []transfer.HeaderSecret
+	for _, file := range admitted {
+		secrets = append(secrets, headerSecretsOf(file.transferredFile)...)
+	}
+	return secrets
+}
+
+// headerSecretsOf returns the header tokens a transfer of files stores.
+func headerSecretsOf(files ...transferredFile) []transfer.HeaderSecret {
+	var secrets []transfer.HeaderSecret
+	for _, file := range files {
+		for _, credential := range file.result.Credentials {
+			if credential.Field != "" {
+				secrets = append(secrets, transfer.HeaderSecret{Path: credential.Path, Host: credential.Hosts[0]})
+			}
+		}
+	}
+	return secrets
 }
 
 // Pattern returns the dot-joined key pattern the Paths entry at index would
@@ -63,6 +103,27 @@ type SeedOptions struct {
 	// another launcher holds, which a learn review may hold across its prompt;
 	// nil waits silently.
 	OnLockWait func()
+	// OmitEntries offers to leave out whole entries (MCP servers) that refuse
+	// an otherwise importable file, and reports whether the user accepted. nil
+	// is non-interactive: nothing is left out.
+	OmitEntries func(OmitOffer) bool
+}
+
+// OmitOffer asks the user to import a host file without the whole entries that
+// refuse it, each named by its location and the reason it refuses. The entries
+// stay in the host config; only the managed copy lacks them.
+type OmitOffer struct {
+	Agent    string
+	HostPath string
+	Entries  []OmittedEntry
+}
+
+// OmittedEntry is one entry an OmitOffer would leave out: the rendered location
+// of its path (its id shows only when it fits a reviewed grammar) and why it
+// refuses.
+type OmittedEntry struct {
+	Location []string
+	Reason   string
 }
 
 // transferredFile is one transfer-unit member after its walk.
@@ -94,9 +155,15 @@ type transferUnit struct {
 // declarations is what the declare offers produced before the seed takes its
 // lock: the patterns the user accepted.
 type declarations struct {
-	raw          []string
-	patterns     []keypattern.Pattern
-	undeclarable int
+	// omit are the entries the accepted offers leave out, per host file;
+	// omitted names them with their rendered locations.
+	omit    map[string][]transfer.OmitEntry
+	omitted []omittedEntry
+	// headerSecrets are the header tokens the accepted offers named.
+	headerSecrets []transfer.HeaderSecret
+	raw           []string
+	patterns      []keypattern.Pattern
+	undeclarable  int
 }
 
 // collectDeclarations walks every member once and runs the declare offer for
@@ -108,6 +175,13 @@ func (run seedRun) collectDeclarations(
 	var collected declarations
 	declared := envsecret.DeclaredForTransfer(run.paths, run.slug)
 	unit := parseUnit(policy, members)
+	if opts.OmitEntries != nil {
+		collected.omit, collected.omitted = run.offerOmissions(policy, members, opts)
+		run.omit = collected.omit
+	}
+	if opts.Declare == nil {
+		return collected
+	}
 	for _, member := range members {
 		// A passing or unreadable member has no declarable refusal, so the
 		// offer below skips it.
@@ -117,10 +191,17 @@ func (run seedRun) collectDeclarations(
 		if !ok {
 			continue
 		}
+		patterns := slices.Concat(opts.Patterns, collected.patterns)
+		for _, candidate := range offered {
+			compiled, _ := keypattern.Compile(candidate.pattern)
+			patterns = append(patterns, compiled)
+		}
+		offer.HeaderSecrets = run.headerSecrets(policy, members, patterns, declared, unit)
 		raw, accepted := opts.Declare(offer)
 		if !accepted {
 			continue
 		}
+		collected.headerSecrets = append(collected.headerSecrets, offer.HeaderSecrets...)
 		for _, candidate := range offered {
 			// A later member's walk applies the patterns accepted so far, so it
 			// never offers one of them again.
@@ -134,6 +215,167 @@ func (run seedRun) collectDeclarations(
 		}
 	}
 	return collected
+}
+
+// omittedEntry is one entry an accepted offer leaves out of a host file.
+type omittedEntry struct {
+	path     []string
+	location []string
+}
+
+// offerOmissions offers, per member that refuses, to leave out the whole
+// entries (MCP servers) whose omission lets the member import, and returns the
+// accepted entries per host file. A member the omission would not fix, or one
+// a remaining setting refers to a dropped entry of, is not offered.
+func (run seedRun) offerOmissions(
+	policy transfer.TransferPolicy, members []seedCandidate, opts SeedOptions,
+) (map[string][]transfer.OmitEntry, []omittedEntry) {
+	declared := envsecret.DeclaredForTransfer(run.paths, run.slug)
+	unit := parseUnit(policy, members)
+	omit := map[string][]transfer.OmitEntry{}
+	var omitted []omittedEntry
+	for _, member := range members {
+		base, _ := run.transferMember(policy, member, opts.Patterns, declared, unit)
+		culprits := run.refusingEntries(policy, member, base, opts.Patterns, declared, unit)
+		if len(culprits) == 0 {
+			continue
+		}
+		fixed := run
+		fixed.omit = map[string][]transfer.OmitEntry{member.hostPath: entriesOf(culprits)}
+		after, _ := fixed.transferMember(policy, member, opts.Patterns, declared, unit)
+		if undeclarable(after) > 0 || run.unitRefersToOmitted(members, member, fixed) {
+			continue
+		}
+		offer := OmitOffer{Agent: run.agentName, HostPath: member.hostPath, Entries: nil}
+		for _, culprit := range culprits {
+			offer.Entries = append(offer.Entries, OmittedEntry{Location: culprit.location, Reason: culprit.reason})
+		}
+		if !opts.OmitEntries(offer) {
+			continue
+		}
+		for _, culprit := range culprits {
+			omit[member.hostPath] = append(omit[member.hostPath], culprit.entry)
+			omitted = append(
+				omitted,
+				omittedEntry{path: culprit.entry.Path, location: culprit.location},
+			)
+		}
+	}
+	return omit, omitted
+}
+
+// undeclarable counts the refusals no user-tier pattern could clear: an entry
+// the seed would leave out is one whose omission reduces them, and a path the
+// user may still authorize is the declare offer's, not the omission's.
+func undeclarable(file transferredFile) int {
+	return len(file.result.Refusals) - len(file.result.Declarable)
+}
+
+// unitRefersToOmitted reports whether a member other than omitting holds a
+// setting that refers to an entry fixed leaves out: whatever else it refuses
+// for, the import would still refuse after the omission.
+func (run seedRun) unitRefersToOmitted(members []seedCandidate, omitting seedCandidate, fixed seedRun) bool {
+	names := omittedNames(fixed.omit)
+	for _, other := range members {
+		if other.hostPath == omitting.hostPath {
+			continue
+		}
+		if run.memberRefersTo(other, names) {
+			return true
+		}
+	}
+	return false
+}
+
+// memberRefersTo reports whether a unit member, copied or not, holds a setting
+// that refers to one of names.
+func (run seedRun) memberRefersTo(member seedCandidate, names []string) bool {
+	content, _ := readback.ReadCappedFile(member.hostPath, readback.MaxHashedBytes)
+	format, _ := configdecode.FormatFor(member.path)
+	document, _ := configdecode.ParseTransfer(format, content, readback.MaxHashedBytes)
+	return transfer.ReferencesOmittedEntry(document, names)
+}
+
+// refusingEntry is a whole entry whose omission removes refusals.
+type refusingEntry struct {
+	entry    transfer.OmitEntry
+	location []string
+	reason   string
+}
+
+// omittedNames returns the names of every entry left out, over all members.
+func omittedNames(omit map[string][]transfer.OmitEntry) []string {
+	var names []string
+	for _, entries := range omit {
+		for _, entry := range entries {
+			names = append(names, entry.Path[len(entry.Path)-1])
+		}
+	}
+	return names
+}
+
+func entriesOf(entries []refusingEntry) []transfer.OmitEntry {
+	omit := make([]transfer.OmitEntry, 0, len(entries))
+	for _, entry := range entries {
+		omit = append(omit, entry.entry)
+	}
+	return omit
+}
+
+// refusingEntries returns the omittable entries of a refused member whose
+// omission alone removes at least one refusal.
+func (run seedRun) refusingEntries(
+	policy transfer.TransferPolicy, member seedCandidate, base transferredFile,
+	patterns []keypattern.Pattern, declared envsecret.TransferDeclarations, unit parsedUnit,
+) []refusingEntry {
+	var entries []refusingEntry
+	unnamed := 0
+	for _, path := range transfer.OmittableEntries(policy, base.result.Original) {
+		entry := transfer.OmitEntry{Path: path, Fingerprint: transfer.EntryFingerprint(base.result.Original, path)}
+		trial := run
+		trial.omit = map[string][]transfer.OmitEntry{member.hostPath: {entry}}
+		after, _ := trial.transferMember(policy, member, patterns, declared, unit)
+		removed := removedRefusals(base.result.Refusals, after.result.Refusals)
+		if len(removed) == 0 || undeclarable(after) >= undeclarable(base) {
+			continue
+		}
+		highest, _ := transfer.Highest(removed)
+		entries = append(entries, refusingEntry{
+			entry: entry, location: entryLocation(path, &unnamed), reason: transfer.ReasonMeaning(highest.Reason),
+		})
+	}
+	return entries
+}
+
+// removedRefusals returns the refusals of before that omitting an entry cleared:
+// none when the omission left a setting referring to the entry, whose refusal
+// stands in for the whole walk and clears nothing.
+func removedRefusals(before, after []transfer.TransferRefusal) []transfer.TransferRefusal {
+	if slices.ContainsFunc(after, func(refusal transfer.TransferRefusal) bool {
+		return refusal.Reason == transfer.ReasonOmittedEntryReferenced
+	}) {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(before), func(refusal transfer.TransferRefusal) bool {
+		return slices.ContainsFunc(after, func(remaining transfer.TransferRefusal) bool {
+			return remaining.Reason == refusal.Reason && remaining.Offset == refusal.Offset
+		})
+	})
+}
+
+// entryLocation renders an entry's path for a prompt: a segment shows when it
+// is a plain name and renders as "<key N>" otherwise.
+func entryLocation(path []string, unnamed *int) []string {
+	location := make([]string, 0, len(path))
+	for _, segment := range path {
+		if transfer.SafeEntryName(segment) {
+			location = append(location, segment)
+			continue
+		}
+		*unnamed++
+		location = append(location, "<key "+strconv.Itoa(*unnamed)+">")
+	}
+	return location
 }
 
 // offeredPattern is the pattern an offer makes for its Paths entry at index.
@@ -152,7 +394,13 @@ func (run seedRun) declareOffer(file transferredFile) (DeclareOffer, []offeredPa
 	if len(file.result.Declarable) == 0 || len(file.result.Declarable) != len(file.result.Refusals) {
 		return DeclareOffer{}, nil, 0, false
 	}
-	offer := DeclareOffer{Agent: run.agentName, HostPath: file.hostPath, Paths: nil, decoded: file.result.Declarable}
+	offer := DeclareOffer{
+		Agent:         run.agentName,
+		HostPath:      file.hostPath,
+		Paths:         nil,
+		decoded:       file.result.Declarable,
+		HeaderSecrets: nil,
+	}
 	var offered []offeredPattern
 	undeclarable := 0
 	for index, refused := range file.result.Refusals {
@@ -173,6 +421,7 @@ func (run seedRun) declareOffer(file transferredFile) (DeclareOffer, []offeredPa
 func (run seedRun) transferSeedUnit(
 	policy transfer.TransferPolicy, members []seedCandidate, loaded []keypattern.Pattern, decl declarations,
 ) transferUnit {
+	run.omit = decl.omit
 	declared := envsecret.DeclaredForTransfer(run.paths, run.slug)
 	unit := transferUnit{
 		declared: declared, installs: nil, refusals: nil, undeclarable: decl.undeclarable,
@@ -189,15 +438,7 @@ func (run seedRun) transferSeedUnit(
 		}
 		walked = append(walked, file)
 	}
-	if refusal := splitSpellingRefusal(policy, walked); refusal != "" {
-		unit.refusals = append(unit.refusals, refusal)
-	}
-	if refusal := splitProviderRefusal(walked); refusal != "" {
-		unit.refusals = append(unit.refusals, refusal)
-	}
-	if refusal := crossMemberResidue(walked); refusal != "" {
-		unit.refusals = append(unit.refusals, refusal)
-	}
+	unit.refusals = append(unit.refusals, crossMemberRefusals(policy, walked, decl)...)
 	if len(unit.refusals) > 0 {
 		consequence := "No part of this config unit was imported, including any otherwise eligible settings. " +
 			"Existing managed config and secrets are unchanged."
@@ -265,8 +506,11 @@ func (run seedRun) transferMember(
 	}
 	request := transfer.TransferRequest{
 		Path: member.path, Content: content, Policy: policy, Direction: transfer.TransferSeed,
-		UserPatterns: patterns, DeclaredEnvVars: declared.Hosts, LiteralPlaceholders: declared.LiteralPlaceholders,
-		UnitDocuments: unit.besides(member),
+		UserPatterns: patterns, DeclaredEnvVars: declared.Hosts, HeaderScopes: declared.HeaderBound,
+		LiteralPlaceholders: declared.LiteralPlaceholders,
+		UnitDocuments:       unit.besides(member),
+		Omit:                run.omit[member.hostPath],
+		OmitNames:           omittedNames(run.omit),
 	}
 	if !policy.FileSupported(member.path) {
 		document, refusal := run.uncopiedMember(policy, member, request)
@@ -322,6 +566,10 @@ func (run seedRun) uncopiedMember(
 	if err != nil || holdsFixedGroup(policy, document.Root, nil) {
 		return nil, transfer.Render(member.hostPath, run.agentName, transfer.TransferSeed,
 			[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonUnsupportedFile)})
+	}
+	if transfer.ReferencesOmittedEntry(document, request.OmitNames) {
+		return nil, transfer.Render(member.hostPath, run.agentName, transfer.TransferSeed,
+			[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonOmittedEntryReferenced)})
 	}
 	return document, ""
 }
@@ -394,6 +642,59 @@ func splitProviderRefusal(walked []transferredFile) string {
 		[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonAmbiguousDocument)})
 }
 
+// splitMCPServerRefusal refuses the unit when two members give one MCP server
+// an endpoint.
+func splitMCPServerRefusal(walked []transferredFile) string {
+	originals := make([]*configdecode.TransferDocument, 0, len(walked))
+	for _, file := range walked {
+		originals = append(originals, file.result.Original)
+	}
+	index, split := transfer.SplitMCPServerMember(originals)
+	if !split {
+		return ""
+	}
+	return "Did not copy `" + walked[index].hostPath + "`: more than one config file gives an MCP server a " +
+		"`type` or `url`; declare each server in one file. Your host file is unchanged."
+}
+
+// crossMemberRefusals are the refusals that only the walked members together
+// show: a setting split across them, a token the dialog did not name, and
+// residue one member leaves for another.
+func crossMemberRefusals(
+	policy transfer.TransferPolicy, walked []transferredFile, decl declarations,
+) []string {
+	var refusals []string
+	for _, refusal := range []string{
+		splitSpellingRefusal(policy, walked), splitProviderRefusal(walked), splitMCPServerRefusal(walked),
+		unofferedHeaderSecretRefusal(walked, decl), crossMemberResidue(walked),
+	} {
+		if refusal != "" {
+			refusals = append(refusals, refusal)
+		}
+	}
+	return refusals
+}
+
+// unofferedHeaderSecretRefusal refuses the unit when a header token under a
+// pattern accepted in this run is not one the offer named: the host config
+// changed while the dialog was open, and the token would be stored for a host
+// or header the user did not see.
+func unofferedHeaderSecretRefusal(walked []transferredFile, decl declarations) string {
+	accepted := keypattern.NewSet(decl.patterns)
+	for _, file := range walked {
+		for _, secret := range headerSecretsOf(file) {
+			offered := slices.ContainsFunc(decl.headerSecrets, func(named transfer.HeaderSecret) bool {
+				return named.Host == secret.Host && slices.Equal(named.Path, secret.Path)
+			})
+			if accepted.Match(secret.Path, false) && !offered {
+				return "Did not copy `" + file.hostPath + "`: a header token would be stored for a host or header " +
+					"the import dialog did not name, because the config changed while it was open. Run it again."
+			}
+		}
+	}
+	return ""
+}
+
 // lookupPath reports whether the member names lead from the document root to
 // a value.
 func lookupPath(document *configdecode.TransferDocument, names []string) bool {
@@ -434,7 +735,9 @@ func (run seedRun) admitTransferred(
 			introduced[credential.EnvVar] = true
 		}
 		for _, name := range file.result.Dependencies {
-			if _, ok := declared.Hosts[name]; !ok && !introduced[name] {
+			// The walk already held a header-limited secret to its header.
+			_, bound := declared.HeaderBound[name]
+			if _, ok := declared.Hosts[name]; !ok && !bound && !introduced[name] {
 				return nil, file.hostPath + " (" + name + " is referenced but not declared)"
 			}
 		}
@@ -709,4 +1012,21 @@ func ignoreError(err, ignored error) error {
 func emptyTransferResult() transfer.TransferResult {
 	//exhaustruct:ignore // no walk ran, so every field is empty
 	return transfer.TransferResult{}
+}
+
+// installedOmissions returns the rendered locations of the offered entries an
+// admitted member's locked walk actually left out.
+func installedOmissions(offered []omittedEntry, admitted []admittedTransfer) [][]string {
+	var locations [][]string
+	for _, entry := range offered {
+		installed := slices.ContainsFunc(admitted, func(file admittedTransfer) bool {
+			return slices.ContainsFunc(file.result.Omitted, func(path []string) bool {
+				return slices.Equal(path, entry.path)
+			})
+		})
+		if installed {
+			locations = append(locations, entry.location)
+		}
+	}
+	return locations
 }

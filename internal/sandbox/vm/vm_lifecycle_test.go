@@ -89,7 +89,7 @@ func TestLifecycleSpinnerIsFinishedOnPreLockResolution(t *testing.T) {
 
 			_, _, err := lookUpAndEnsureProjectVM(context.Background(), ProjectVMCreation{
 				Client:     client,
-				Options:    options.RunOptions{Agent: "opencode2"},
+				Config:     ProjectVMConfig{},
 				Image:      image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag"},
 				HomeVolume: "vol",
 				RepoPath:   "/workspace",
@@ -112,7 +112,7 @@ func TestLifecycleSpinnerIsFinishedOnPreLockResolution(t *testing.T) {
 }
 
 // TestProjectVMLockSeamResolution pins the seam contract: a nil
-// options.Seams.ProjectVMLock uses the production default (acquireProjectVMLock),
+// CreationSeams.ProjectVMLock uses the production default (acquireProjectVMLock),
 // while a set field is called with the state.Key mapped to options.ProjectVMKey.
 func TestProjectVMLockSeamResolution(t *testing.T) {
 	orig := acquireProjectVMLock
@@ -120,14 +120,14 @@ func TestProjectVMLockSeamResolution(t *testing.T) {
 
 	defaultErr := errors.New("production default lock")
 	acquireProjectVMLock = func(state.Key) (func(), error) { return nil, defaultErr }
-	if _, err := projectVMLock(options.Seams{})(testVMKey()); !errors.Is(err, defaultErr) {
+	if _, err := projectVMLock(CreationSeams{})(testVMKey()); !errors.Is(err, defaultErr) {
 		t.Errorf("nil seam lock error = %v, want the production default %v", err, defaultErr)
 	}
 
 	seamErr := errors.New("injected lock")
 	var gotKey options.ProjectVMKey
 	seam := func(k options.ProjectVMKey) (func(), error) { gotKey = k; return nil, seamErr }
-	if _, err := projectVMLock(options.Seams{ProjectVMLock: seam})(testVMKey()); !errors.Is(err, seamErr) {
+	if _, err := projectVMLock(CreationSeams{ProjectVMLock: seam})(testVMKey()); !errors.Is(err, seamErr) {
 		t.Errorf("set seam lock error = %v, want %v", err, seamErr)
 	}
 	if wantKey := (options.ProjectVMKey{Slug: "testproj", Agent: "opencode2"}); gotKey != wantKey {
@@ -199,13 +199,13 @@ func missingVMCreation(t *testing.T, client *msbtest.MockMsbClient, ui *termiote
 	return ProjectVMCreation{
 		Client:       client,
 		DockerClient: docker.Get(),
-		Options:      options.RunOptions{Agent: "opencode2"},
+		Config:       ProjectVMConfig{},
 		Image:        image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag"},
 		HomeVolume:   "vol",
 		RepoPath:     "/workspace",
 		Key:          testVMKey(),
 		RepoSlug:     testVMKey().Slug,
-		Seams:        options.Seams{ProjectVMLock: noProjectVMLock, ProjectVMStartLock: noProjectVMLock},
+		Seams:        CreationSeams{ProjectVMLock: noProjectVMLock, ProjectVMStartLock: noProjectVMLock},
 		UI:           ui,
 	}
 }
@@ -239,6 +239,114 @@ func TestEnsureProjectVMCreatesAMissingVM(t *testing.T) {
 		t.Errorf("labels = %v, want the project and image labels", cfg.Labels)
 	}
 	assertInfoCall(t, &ui, "created new project VM")
+}
+
+// TestEnsureProjectVMOnVMCreatedRunsUnderLockOnlyOnCreation pins the fresh-VM
+// callback: creation and recreation invoke it while the exclusive project lock
+// is held and before EnsureProjectVM returns, while connecting to or starting an
+// existing VM never invokes it.
+func TestEnsureProjectVMOnVMCreatedRunsUnderLockOnlyOnCreation(t *testing.T) {
+	t.Run("create", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		lock := &lockRecorder{}
+		client := &msbtest.MockMsbClient{}
+		creation := missingVMCreation(t, client, &ui)
+		creation.Seams.ProjectVMLock = lock.acquire
+		callbackRan := false
+		creation.OnVMCreated = func() {
+			callbackRan = true
+			if !lock.held {
+				t.Error("OnVMCreated ran outside the project lock")
+			}
+		}
+
+		sb, boot, err := EnsureProjectVM(context.Background(), creation)
+		if err != nil {
+			t.Fatalf("EnsureProjectVM: %v", err)
+		}
+		if sb == nil || boot != VMBootCreated {
+			t.Errorf("EnsureProjectVM = %v, %v, want a created sandbox", sb, boot)
+		}
+		if !callbackRan {
+			t.Error("OnVMCreated did not run before EnsureProjectVM returned")
+		}
+		if lock.held {
+			t.Error("the project lock is still held after EnsureProjectVM returned")
+		}
+	})
+
+	t.Run("recreate", func(t *testing.T) {
+		ui := termiotest.NewTestMock(t)
+		lock := &lockRecorder{}
+		held := &msbtest.MockSandboxHandle{
+			Name_:   existingVMName,
+			Status_: msb.SandboxStatusRunning,
+		}
+		client := &msbtest.MockMsbClient{}
+		creation := missingVMCreation(t, client, &ui)
+		creation.Existing = held
+		creation.Config.Recreate = true
+		creation.Seams.ProjectVMLock = lock.acquire
+		callbackRan := false
+		creation.OnVMCreated = func() {
+			callbackRan = true
+			if !lock.held {
+				t.Error("OnVMCreated ran outside the recreate lock")
+			}
+		}
+
+		sb, boot, err := EnsureProjectVM(context.Background(), creation)
+		if err != nil {
+			t.Fatalf("EnsureProjectVM: %v", err)
+		}
+		if sb == nil || boot != VMBootCreated {
+			t.Errorf("EnsureProjectVM = %v, %v, want a recreated sandbox", sb, boot)
+		}
+		if !callbackRan {
+			t.Error("OnVMCreated did not run before EnsureProjectVM returned")
+		}
+		if lock.held {
+			t.Error("the project lock is still held after EnsureProjectVM returned")
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		status  msb.SandboxStatus
+		connect bool
+	}{
+		{name: "connect", status: msb.SandboxStatusRunning, connect: true},
+		{name: "start", status: msb.SandboxStatusStopped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ui := termiotest.NewTestMock(t)
+			handle := &msbtest.MockSandboxHandle{
+				Name_:   existingVMName,
+				Status_: tc.status,
+			}
+			if tc.connect {
+				handle.ConnectSb = &msbtest.MockSandbox{Name_: existingVMName}
+			} else {
+				handle.StartSb = &msbtest.MockSandbox{Name_: existingVMName}
+			}
+			client := &msbtest.MockMsbClient{}
+			creation := missingVMCreation(t, client, &ui)
+			creation.Existing = handle
+			callbackRan := false
+			creation.OnVMCreated = func() { callbackRan = true }
+
+			sb, _, err := EnsureProjectVM(context.Background(), creation)
+			if err != nil {
+				t.Fatalf("EnsureProjectVM: %v", err)
+			}
+			if sb == nil {
+				t.Fatal("EnsureProjectVM returned no sandbox")
+			}
+			if callbackRan {
+				t.Error("OnVMCreated ran for an existing VM connect/start")
+			}
+		})
+	}
 }
 
 // TestEnsureProjectVMFailsClosedOnATakenName pins that a sandbox appearing
@@ -330,7 +438,7 @@ func TestEnsureProjectVMRecreatesTheHeldVM(t *testing.T) {
 			}
 			creation := missingVMCreation(t, client, &ui)
 			creation.Existing = held
-			creation.Options.Recreate = true
+			creation.Config.Recreate = true
 			creation.Seams.ProjectVMLock = lock.acquire
 
 			sb, boot, err := EnsureProjectVM(context.Background(), creation)
@@ -380,8 +488,8 @@ func TestEnsureProjectVMRejectsInvalidNetworkBeforeDestroy(t *testing.T) {
 	client := &msbtest.MockMsbClient{}
 	creation := missingVMCreation(t, client, &ui)
 	creation.Existing = held
-	creation.Options.Recreate = true
-	creation.Options.Network = network.Policy{DNSServers: []string{"garbage"}}
+	creation.Config.Recreate = true
+	creation.Config.Network = network.Policy{DNSServers: []string{"garbage"}}
 
 	sb, _, err := EnsureProjectVM(context.Background(), creation)
 
@@ -419,8 +527,8 @@ func TestEnsureProjectVMRejectsOffWithSecretsBeforeDestroy(t *testing.T) {
 	client := &msbtest.MockMsbClient{}
 	creation := missingVMCreation(t, client, &ui)
 	creation.Existing = held
-	creation.Options.Recreate = true
-	creation.Options.Network = network.Policy{
+	creation.Config.Recreate = true
+	creation.Config.Network = network.Policy{
 		Profiles:     []network.Profile{network.ProfileNone},
 		InterceptTLS: network.InterceptOff,
 	}
@@ -455,7 +563,7 @@ func TestEnsureProjectVMAllowsOffWithoutSecrets(t *testing.T) {
 	client := &msbtest.MockMsbClient{}
 	creation := missingVMCreation(t, client, &ui)
 	creation.Seams.ProjectVMLock = nil
-	creation.Options.Network = network.Policy{
+	creation.Config.Network = network.Policy{
 		Profiles:     []network.Profile{network.ProfileNone},
 		InterceptTLS: network.InterceptOff,
 	}
@@ -554,7 +662,7 @@ func TestEnsureProjectVMSkipsTheLifecycleWithoutAVM(t *testing.T) {
 	client := &msbtest.MockMsbClient{}
 	sb, boot, err := lookUpAndEnsureProjectVM(context.Background(), ProjectVMCreation{
 		Client:     client,
-		Options:    options.RunOptions{},
+		Config:     ProjectVMConfig{},
 		Image:      image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag"},
 		HomeVolume: "vol",
 		RepoPath:   "/workspace",
@@ -634,8 +742,8 @@ func TestResolveExistingVMHoldsVMAliveThroughReconcileAndStops(t *testing.T) {
 
 	creation := missingVMCreation(t, &msbtest.MockMsbClient{}, &ui)
 	creation.Existing = handle
-	creation.Options.CPUs = 4
-	creation.Options.IdleTimeout = 7 * time.Second
+	creation.Config.CPUs = 4
+	creation.Config.IdleTimeout = 7 * time.Second
 
 	sb, boot, err := EnsureProjectVM(context.Background(), creation)
 	if err != nil {
@@ -1014,13 +1122,13 @@ func TestEnsureProjectVMResolvesAnExistingVM(t *testing.T) {
 					DockerClient: docker.Get(),
 					// CPUs differs from the VM's recorded config, so a resolution
 					// reconciles the resources.
-					Options:    options.RunOptions{Agent: "opencode2", CPUs: 4},
+					Config:     ProjectVMConfig{CPUs: 4},
 					Image:      image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag"},
 					HomeVolume: "vol",
 					RepoPath:   "/workspace",
 					Key:        testVMKey(),
 					RepoSlug:   testVMKey().Slug,
-					Seams:      options.Seams{ProjectVMLock: noProjectVMLock, ProjectVMStartLock: noProjectVMLock},
+					Seams:      CreationSeams{ProjectVMLock: noProjectVMLock, ProjectVMStartLock: noProjectVMLock},
 					UI:         &ui,
 				}
 				want := &msbtest.MockSandbox{Name_: existingVMName}
@@ -1079,7 +1187,7 @@ func newVMCreation(
 	t *testing.T,
 	client *msbtest.MockMsbClient,
 	ui *termiotest.Mock,
-	opts options.RunOptions,
+	opts ProjectVMConfig,
 ) ProjectVMCreation {
 	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
@@ -1087,7 +1195,7 @@ func newVMCreation(
 	return ProjectVMCreation{
 		Client:       client,
 		DockerClient: docker.Get(),
-		Options:      opts,
+		Config:       opts,
 		Image: image.ImageInfo{
 			DockerTag: "agents-sandbox/runner-test:latest",
 			Ref:       "agents-sandbox/runner-test:latest",
@@ -1110,12 +1218,12 @@ func newVMCreation(
 func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 	cases := []struct {
 		name  string
-		opts  options.RunOptions
+		opts  ProjectVMConfig
 		check func(t *testing.T, spec msb.SandboxSpec)
 	}{
 		{
 			name: "defaults",
-			opts: options.RunOptions{Memory: "1G"},
+			opts: ProjectVMConfig{Memory: "1G"},
 			check: func(t *testing.T, spec msb.SandboxSpec) {
 				hostCPUs := hostfigures.NumCPUs() //testenv:allow the package TestMain pins the host figures
 				if spec.CPUs != hostCPUs || spec.MaxCPUs != hostCPUs {
@@ -1143,7 +1251,7 @@ func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 		},
 		{
 			name: "configured CPUs",
-			opts: options.RunOptions{Memory: "1G", CPUs: 1},
+			opts: ProjectVMConfig{Memory: "1G", CPUs: 1},
 			check: func(t *testing.T, spec msb.SandboxSpec) {
 				hostCPUs := hostfigures.NumCPUs() //testenv:allow the package TestMain pins the host figures
 				if spec.CPUs != 1 || spec.MaxCPUs != hostCPUs {
@@ -1153,7 +1261,7 @@ func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 		},
 		{
 			name: "configured idle timeout",
-			opts: options.RunOptions{Memory: "1G", IdleTimeout: 45 * time.Second},
+			opts: ProjectVMConfig{Memory: "1G", IdleTimeout: 45 * time.Second},
 			check: func(t *testing.T, spec msb.SandboxSpec) {
 				if spec.IdleTimeout != 45*time.Second {
 					t.Errorf("IdleTimeout = %v, want 45s", spec.IdleTimeout)
@@ -1162,7 +1270,7 @@ func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 		},
 		{
 			name: "configured max lifetime",
-			opts: options.RunOptions{Memory: "1G", MaxLifetime: 2 * time.Hour},
+			opts: ProjectVMConfig{Memory: "1G", MaxLifetime: 2 * time.Hour},
 			check: func(t *testing.T, spec msb.SandboxSpec) {
 				if spec.MaxDuration != 2*time.Hour {
 					t.Errorf("MaxDuration = %v, want 2h", spec.MaxDuration)
@@ -1171,7 +1279,7 @@ func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 		},
 		{
 			name: "configured nested virt",
-			opts: options.RunOptions{Memory: "1G", NestedVirt: true},
+			opts: ProjectVMConfig{Memory: "1G", NestedVirt: true},
 			check: func(t *testing.T, spec msb.SandboxSpec) {
 				if !spec.NestedVirt {
 					t.Error("NestedVirt = false, want true")
@@ -1180,7 +1288,7 @@ func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 		},
 		{
 			name: "memory above the boot maximum is clamped to it",
-			opts: options.RunOptions{Memory: fmt.Sprintf("%dM", BootMaxMemoryMiB()+1024)},
+			opts: ProjectVMConfig{Memory: fmt.Sprintf("%dM", BootMaxMemoryMiB()+1024)},
 			check: func(t *testing.T, spec msb.SandboxSpec) {
 				if spec.MemoryMiB != BootMaxMemoryMiB() || spec.MaxMemoryMiB != BootMaxMemoryMiB() {
 					t.Errorf("memory = %d MiB, max = %d MiB; want both at the boot maximum %d MiB",
@@ -1190,7 +1298,7 @@ func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 		},
 		{
 			name: "disk size",
-			opts: options.RunOptions{Memory: "1G", DiskSize: "16G"},
+			opts: ProjectVMConfig{Memory: "1G", DiskSize: "16G"},
 			check: func(t *testing.T, spec msb.SandboxSpec) {
 				if spec.RootDiskMiB != 16*1024 {
 					t.Errorf("RootDiskMiB = %d, want a managed 16 GiB disk", spec.RootDiskMiB)
@@ -1199,7 +1307,7 @@ func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 		},
 		{
 			name: "public network",
-			opts: options.RunOptions{
+			opts: ProjectVMConfig{
 				Memory:  "1G",
 				Network: network.Policy{Profiles: []network.Profile{network.ProfilePublic}},
 			},
@@ -1211,7 +1319,7 @@ func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 		},
 		{
 			name: "serve-only on the planned host port",
-			opts: options.RunOptions{Memory: "1G", ServeOnly: true, ServeHostPort: ports.ServeOnlyBasePort + 17},
+			opts: ProjectVMConfig{Memory: "1G", ServeOnly: true, ServeHostPort: ports.ServeOnlyBasePort + 17},
 			check: func(t *testing.T, spec msb.SandboxSpec) {
 				want := ports.ServeOnlyBindings(ports.ServeOnlyBasePort + 17)
 				if !reflect.DeepEqual(spec.Ports, want) {
@@ -1221,7 +1329,7 @@ func TestCreateProjectVMConfiguresTheVM(t *testing.T) {
 		},
 		{
 			name: "user port mappings",
-			opts: options.RunOptions{Memory: "1G", Ports: []ports.PortMapping{{HostPort: 3000, GuestPort: 8080}}},
+			opts: ProjectVMConfig{Memory: "1G", Ports: []ports.PortMapping{{HostPort: 3000, GuestPort: 8080}}},
 			check: func(t *testing.T, spec msb.SandboxSpec) {
 				want := ports.UserPortBindings([]ports.PortMapping{{HostPort: 3000, GuestPort: 8080}})
 				if !reflect.DeepEqual(spec.Ports, want) {
@@ -1262,13 +1370,13 @@ func TestCreateProjectVMReportsFailures(t *testing.T) {
 	createFailed := errors.New("create failed")
 	cases := []struct {
 		name     string
-		opts     options.RunOptions
+		opts     ProjectVMConfig
 		client   *msbtest.MockMsbClient
 		wantText string
 	}{
 		{
 			name: "unknown network profile",
-			opts: options.RunOptions{
+			opts: ProjectVMConfig{
 				Memory:  "1G",
 				Network: network.Policy{Profiles: []network.Profile{network.Profile("bogus-profile")}},
 			},
@@ -1277,7 +1385,7 @@ func TestCreateProjectVMReportsFailures(t *testing.T) {
 		},
 		{
 			name:     "create fails",
-			opts:     options.RunOptions{Memory: "1G"},
+			opts:     ProjectVMConfig{Memory: "1G"},
 			client:   &msbtest.MockMsbClient{CreateSandboxErr: createFailed},
 			wantText: "create sandbox: create failed",
 		},
@@ -1329,7 +1437,7 @@ func TestCreateProjectVMUsesResolvedRef(t *testing.T) {
 	_, err := createProjectVM(context.Background(), ProjectVMCreation{
 		Client:       client,
 		DockerClient: docker.Get(),
-		Options:      options.RunOptions{Memory: "1G"},
+		Config:       ProjectVMConfig{Memory: "1G"},
 		Image: image.ImageInfo{
 			DockerTag: legacyRef,
 			Ref:       naming.RunnerImageRef(key.Slug, key.Agent),
@@ -1378,7 +1486,7 @@ func TestCreateProjectVMLoadsImageWhenNotCached(t *testing.T) {
 	sb, err := createProjectVM(context.Background(), ProjectVMCreation{
 		Client:       client,
 		DockerClient: docker.Get(),
-		Options:      options.RunOptions{Memory: "1G"},
+		Config:       ProjectVMConfig{Memory: "1G"},
 		Image: image.ImageInfo{
 			DockerTag: "agents-sandbox/runner-test:abc",
 			Ref:       "agents-sandbox/runner-test:abc",
@@ -1718,7 +1826,7 @@ func TestBootMemoryMiBKeepsTheConfiguredMemoryOnAnUnknownHost(t *testing.T) {
 }
 
 // TestProjectVMStartLockSeamResolution pins the start lock's seam contract: a
-// nil options.Seams.ProjectVMStartLock uses the production shared lock
+// nil CreationSeams.ProjectVMStartLock uses the production shared lock
 // (acquireProjectVMStartLock), while a set field is called with the mapped key.
 func TestProjectVMStartLockSeamResolution(t *testing.T) {
 	orig := acquireProjectVMStartLock
@@ -1726,14 +1834,14 @@ func TestProjectVMStartLockSeamResolution(t *testing.T) {
 
 	defaultErr := errors.New("production default start lock")
 	acquireProjectVMStartLock = func(state.Key) (func(), error) { return nil, defaultErr }
-	if _, err := projectVMStartLock(options.Seams{})(testVMKey()); !errors.Is(err, defaultErr) {
+	if _, err := projectVMStartLock(CreationSeams{})(testVMKey()); !errors.Is(err, defaultErr) {
 		t.Errorf("nil seam start lock error = %v, want the production default %v", err, defaultErr)
 	}
 
 	seamErr := errors.New("injected start lock")
 	var gotKey options.ProjectVMKey
 	seam := func(k options.ProjectVMKey) (func(), error) { gotKey = k; return nil, seamErr }
-	if _, err := projectVMStartLock(options.Seams{ProjectVMStartLock: seam})(testVMKey()); !errors.Is(err, seamErr) {
+	if _, err := projectVMStartLock(CreationSeams{ProjectVMStartLock: seam})(testVMKey()); !errors.Is(err, seamErr) {
 		t.Errorf("set seam start lock error = %v, want %v", err, seamErr)
 	}
 	if wantKey := (options.ProjectVMKey{Slug: "testproj", Agent: "opencode2"}); gotKey != wantKey {
@@ -1871,7 +1979,7 @@ func TestEnsureProjectVMFailsForAVMRemovedBeforeItStarted(t *testing.T) {
 // would serialize every attach to a running VM.
 func TestProjectVMStartLockDefaultIsShared(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
-	first, err := projectVMStartLock(options.Seams{})(testVMKey())
+	first, err := projectVMStartLock(CreationSeams{})(testVMKey())
 	if err != nil {
 		t.Fatalf("first start lock: %v", err)
 	}
@@ -1879,7 +1987,7 @@ func TestProjectVMStartLockDefaultIsShared(t *testing.T) {
 
 	acquired := make(chan error, 1)
 	go func() {
-		release, lockErr := projectVMStartLock(options.Seams{})(testVMKey())
+		release, lockErr := projectVMStartLock(CreationSeams{})(testVMKey())
 		if lockErr == nil {
 			release()
 		}

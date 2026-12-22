@@ -145,6 +145,29 @@ func TestMockSandboxHandleConfigMounts(t *testing.T) {
 	}
 }
 
+// TestMockSandboxHandleConfigEnv pins that the handle double returns its
+// seeded env and surfaces a configured error with a nil map.
+func TestMockSandboxHandleConfigEnv(t *testing.T) {
+	m := &MockSandboxHandle{Env: map[string]string{"LIVE_ENV": "yes"}}
+	got, err := m.ConfigEnv()
+	if err != nil {
+		t.Fatalf("ConfigEnv() error = %v", err)
+	}
+	if got["LIVE_ENV"] != "yes" {
+		t.Errorf("ConfigEnv() = %+v, want the seeded env", got)
+	}
+
+	envErr := errors.New("env boom")
+	failing := &MockSandboxHandle{Env: got, EnvErr: envErr}
+	errored, err := failing.ConfigEnv()
+	if !errors.Is(err, envErr) {
+		t.Errorf("ConfigEnv() error = %v, want %v", err, envErr)
+	}
+	if errored != nil {
+		t.Errorf("ConfigEnv() on error = %+v, want nil map", errored)
+	}
+}
+
 // TestMockSandboxHandleConfigPorts pins that the handle double returns its
 // seeded bindings and surfaces a configured error.
 func TestMockSandboxHandleConfigPorts(t *testing.T) {
@@ -287,5 +310,30 @@ func TestTestFSRecordsCopies(t *testing.T) {
 	}
 	if err := failing.CopyToHost(ctx, "/b", "a"); !errors.Is(err, cause) {
 		t.Errorf("CopyToHost() error = %v, want %v", err, cause)
+	}
+}
+
+// TestMockSandboxHandleConfigMountsStrict pins that the strict readback has
+// its own error independent of the lenient ConfigMounts error.
+func TestMockSandboxHandleConfigMountsStrict(t *testing.T) {
+	want := map[string]msb.MountConfig{
+		"/tmp": msb.Mount.Tmpfs(msb.TmpfsOptions{SizeMiB: 2048}),
+	}
+	m := &MockSandboxHandle{Mounts: want}
+	got, err := m.ConfigMountsStrict()
+	if err != nil {
+		t.Fatalf("ConfigMountsStrict() error = %v", err)
+	}
+	if got["/tmp"].SizeMiB != 2048 {
+		t.Errorf("ConfigMountsStrict() = %+v, want the seeded mounts", got)
+	}
+
+	lenientErr := errors.New("lenient boom")
+	failing := &MockSandboxHandle{Mounts: want, MountsErr: lenientErr, MountsStrictErr: errors.New("strict boom")}
+	if _, err := failing.ConfigMounts(); !errors.Is(err, lenientErr) {
+		t.Errorf("ConfigMounts() error = %v, want the configured MountsErr", err)
+	}
+	if _, err := failing.ConfigMountsStrict(); err == nil || !strings.Contains(err.Error(), "strict boom") {
+		t.Errorf("ConfigMountsStrict() error = %v, want the configured MountsStrictErr", err)
 	}
 }

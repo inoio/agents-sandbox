@@ -67,6 +67,20 @@ func TestModulePackages(t *testing.T) {
 	}
 }
 
+func TestAllFilesModuleImportsIncludesBuildConstrainedFiles(t *testing.T) {
+	root := t.TempDir()
+	writeFixtureFile(t, root, "internal/constrained/constrained.go",
+		"//go:build windows && plan9\n\npackage constrained\n\nimport _ \"example.com/mod/internal/view\"\n")
+	pkgDir := filepath.Join(root, "internal/constrained")
+	known := map[string]bool{"internal/view": true}
+	if got := allFilesModuleImports(t, pkgDir, "example.com/mod", known); !got["internal/view"] {
+		t.Errorf("allFilesModuleImports() = %v, want internal/view", got)
+	}
+	if got := directModuleImports(t, pkgDir, "example.com/mod", known); got["internal/view"] {
+		t.Errorf("directModuleImports() = %v, want build-constrained file ignored", got)
+	}
+}
+
 func TestInstalledSeamFamilies(t *testing.T) {
 	const modulePath = "example.com/mod"
 	const pkgDir = "internal/example"

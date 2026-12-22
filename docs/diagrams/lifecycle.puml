@@ -43,8 +43,8 @@ if (volume exists?) then (no)
 else (yes)
 endif
 
-:Detect config changes\ncompare image, env, secrets, network, agent config;
-if (config changed?) then (yes: recreate VM)
+:Detect config changes\ncompare image, env, secrets, network, mounts,\nagent config and any PendingLiveModify record;
+if (recreate trigger or env + mounts?) then (yes: recreate VM)
     if (other clients attached?) then (yes)
         :Prompt: rebuild VM?\nKeep current VM / Quit;
     else (no)
@@ -54,36 +54,75 @@ if (config changed?) then (yes: recreate VM)
         :Prompt: existing home volume?\nKeep / Migrate / Reset / Quit;
     else (no)
     endif
-else (no: agent daemon restart)
+elseif (extra mounts only?) then (yes: live mount modify)
+    if (other clients attached?) then (yes)
+        :Prompt: restart VM?\nKeep current VM / Quit;
+    else (no)
+        :Write PendingLiveModify (mount)\nif delta: Modify mounts (stop/start same VM)\nverify; failure recreates or defers;\nif no delta: connected with no prior record\ncommits repaired fingerprint now;
+    endif
+elseif (env only?) then (yes: live env modify)
+    if (daemon agent and other clients attached?) then (yes)
+        :Prompt: restart server?\nKeep / Quit / Restart;
+        if (Restart chosen?) then (yes)
+            :Write/keep PendingLiveModify (env)\nModify env if delta (no restart)\nverify; failure defers without fallback;\nleave record for setup daemon restart;
+        elseif (Keep chosen?) then (yes)
+            :Keep current server\n(defer env change);
+        else (Quit)
+            :Abort run\n(config apply aborted by user);
+        endif
+    else (no)
+        if (other clients attached?) then (yes: daemonless env change)
+            :Write/keep PendingLiveModify (env)\nModify env if delta (no restart)\nverify; failure defers without fallback;\ndaemonless connected commits now;\nbooted/started VM leaves record for boot setup;
+        else (no: no other clients)
+            :Write/keep PendingLiveModify (env)\nModify env if delta (no restart)\nverify; failure recreates or defers;\ndaemonless connected commits now;\ndaemon agent or booted/started VM\nleaves record for setup follow-up;
+        endif
+    endif
+elseif (daemon agent config changed?) then (yes: daemon restart)
     if (other clients attached?) then (yes)
         :Prompt: restart daemon?\nKeep / Restart / Quit;
     else (no)
         :Restart daemon (no other client attached);
     endif
+elseif (daemonless agent config changed?) then (yes: next start)
+    :Record NewSessionAgentConfig\n(announce; no daemon restart);
+else (no)
 endif
 
 if (VM exists?) then (no)
     :Load runner image into microsandbox;
     :Create VM\nmount /workspace, /home/dev, /tmp; apply env, secrets, network;
 else (yes)
-    if (VM running?) then (yes)
-        :Connect to existing VM;
-    else (stopped / crashed)
-        :Start existing VM;
+    if (live modify failed with fallback allowed?) then (yes)
+        :Recheck attached clients;\nzero: recreate VM from new config;\notherwise defer, keep VM and pending record;
+    elseif (live modify applied?) then (yes)
+        :Reconnect same VM\n(mount modify stopped/started it;\npending mount record reruns boot setup);
+    else (no)
+        if (VM running?) then (yes)
+            :Connect to existing VM;
+        else (stopped / crashed)
+            :Start existing VM;
+        endif
     endif
 endif
 
 :Provisioning\ncopy agent config, home: key;
-if (fresh boot?) then (yes)
+if (boot-scoped?\nfresh boot or pending mount record?) then (yes)
     :Run startup hooks;
     :Start dockerd (if present)\nno-op when already running;
     :Run docker hooks;
-else (no)
 endif
-:Verify / start agent serve daemon;
-if (fresh boot?) then (yes)
-    :Run ready hooks;
+if (daemon restart needed?) then (yes)
+    if (boot-scoped?) then (yes)
+        :Ensure agent daemon\n(force restart only on connected VM\nwith restart requested and provisioned;\notherwise normal start);
+    else (no)
+        :Restart agent daemon in place\ncommit verified fingerprint and\nclear PendingLiveModify after success;
+    endif
 else (no)
+    :Verify / start agent serve daemon;
+endif
+if (boot-scoped?) then (yes)
+    :Run ready hooks;
+    :Commit verified fingerprint;\nclear matching PendingLiveModify;
 endif
 
 if (--worktree?) then (yes)
