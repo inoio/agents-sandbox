@@ -142,6 +142,22 @@ func pendingImageJobLockKeysForSlug(root, slug string) ([]Key, error) {
 // is live for the key. The lock file is never removed on release; closing the
 // descriptor drops the flock.
 func TryAcquirePendingImageJobLock(k Key) (func(), bool, error) {
+	var release func()
+	var acquired bool
+	if err := withPendingImageMutationLock(func() error {
+		var acquireErr error
+		release, acquired, acquireErr = tryAcquirePendingImageJobLock(k)
+		return acquireErr
+	}); err != nil {
+		return nil, false, err
+	}
+	return release, acquired, nil
+}
+
+// tryAcquirePendingImageJobLock opens and flocks the key's background-job lock
+// file; its caller holds the shared pending-image coordination lock so a prune
+// snapshot cannot miss a newly created lock file.
+func tryAcquirePendingImageJobLock(k Key) (func(), bool, error) {
 	path := filepath.Join(ProjectVMLockDir(k), pendingImageJobLockName)
 	if err := requireAbsoluteStatePath(path); err != nil {
 		return nil, false, err

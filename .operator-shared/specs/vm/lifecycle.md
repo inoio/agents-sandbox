@@ -207,7 +207,7 @@ a fallback to `now` does not remember `background`); skip and don't-offer never 
 `background` answer prints one info line naming `image.rebuild` and the final settled disposition, suppressed when an
 interactive upgrade prompt drove the decision. `background` registers the outliving `image rebuild` task via
 `RunOptions.RegisterMaintenance` after the final eligibility check, falling back to `now` when no registrar/store is
-available or eligibility was lost; its pre-build failure/cancellation clears the marker and its post-build
+available, eligibility was lost, or task registration rejects it; its pre-build failure/cancellation clears the marker and its post-build
 failure/cancellation keeps the `built` marker, writing no offered mark either way.
 `--no-rebuild` keeps its reuse path. Only an explicit don't-offer choice returns an offered mark, persisted later in
 `ensure-image`. See `specs/runner-image/image-build.md`.
@@ -223,8 +223,8 @@ for a deferred fresh home, `ensure-image`'s `commitPendingFreshHome` records it 
 `now` build changes the image version, `materializeImageDecision` records the final image's agent version again (for
 an existing or recovered home). The stage also persists the explicit don't-offer mark for an upgrade (`OfferedVersion`)
 after materializing and committing any deferred fresh home, never under `--dry-run-vm`; no mark is persisted when the
-user merely accepted a rebuild or skipped it. A previously non-deferred fresh-state build still aligns its digest when
-there is no running VM to recreate. The build stamps the resolved release as the image's `agent-version` label,
+user merely accepted a rebuild or skipped it. A non-deferred home state still aligns its digest to the final run image when
+there is no running VM to recreate, whether the state was fresh, recovered, or pre-existing. The build stamps the resolved release as the image's `agent-version` label,
 the version authority. The stage itself does not load the image into msb: the stage that first needs it there loads it
 under that ref (`image.EnsureLoaded`), skipping the load when the cached content already matches — except that
 committing a deferred fresh home volume (`commitPendingFreshHome`) creates and prefills it from the final image, whose

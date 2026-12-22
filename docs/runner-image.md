@@ -181,7 +181,7 @@ non-interactively or when the path is ineligible; an available agent upgrade sti
 ineligible (with the background choice omitted). An explicit `background` defers even non-interactively whenever the path is eligible, and
 builds now with a line reporting the final outcome when it is ineligible. A configured `now` or `background` answer
 applies without the dialog and prints one line naming `image.rebuild` and the final outcome; a configured `background`
-that is ineligible reports the final `now` outcome instead of claiming
+that is ineligible or whose task cannot be registered reports the final `now` outcome instead of claiming
 a background rebuild, and that line is omitted when an interactive upgrade prompt drove the decision. `--rebuild`
 forces a rebuild now and never offers background or skip; with an available upgrade it offers rebuilding the upgrade or
 rebuilding the current version without offering the target again (recording the explicit don't-offer mark). A changed

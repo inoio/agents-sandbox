@@ -3840,7 +3840,7 @@ func TestFinishNoBuildImageDecisionReuseAndRecord(t *testing.T) {
 			wantVersion:  "2.0.0",
 		},
 		{
-			name: "materialized target does not log reuse",
+			name: "materialized target does not log reuse but records its version",
 			decision: imageDecision{
 				Plan:           image.ImagePlan{Tag: "runner:tag", AgentName: "opencode2", NeedsBuild: false},
 				RunInfo:        image.ImageInfo{Digest: "sha256:built", Ref: "built-ref", AgentVersion: "2.0.0"},
@@ -3849,7 +3849,7 @@ func TestFinishNoBuildImageDecisionReuseAndRecord(t *testing.T) {
 				OfferedVersion: "",
 			},
 			wantReuseLog: false,
-			wantVersion:  "1.0.0",
+			wantVersion:  "2.0.0",
 		},
 		{
 			name: "plan still needing build does not reuse",
@@ -4620,5 +4620,47 @@ func TestAcquireBackgroundRebuildJobLockWarnsOnProbeError(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not acquire background image job lock") {
 		t.Errorf("WarnCalls = %v, want lock acquisition warning", ui.WarnCalls)
+	}
+}
+
+func TestMaterializeImageDecisionMaterializedAbsentImageRecordsRunInfo(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	if err := seedHomeState(k, state.HomeState{
+		HomeVolume: "home-vol", ImageDigest: "sha256:old", AgentVersion: "1.0.0",
+		AgentSource: state.AgentSourceTool,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	decision := imageDecision{
+		Plan: image.ImagePlan{
+			Tag: "runner:tag", NeedsBuild: false, HasCurrent: true,
+			Current: image.ImageInfo{Digest: "sha256:new", Ref: "new-ref", AgentVersion: "2.0.0"},
+		},
+		RunInfo:        image.ImageInfo{Digest: "sha256:new", Ref: "new-ref", AgentVersion: "2.0.0"},
+		Materialized:   true,
+		Disposition:    imageDispositionNow,
+		OfferedVersion: "",
+	}
+	home := preparedHome{
+		homeState:  state.HomeState{HomeVolume: "home-vol", ImageDigest: "sha256:old", AgentVersion: "1.0.0"},
+		freshState: false,
+	}
+	ui := termiotest.NewTestMock(t)
+	if err := materializeImageDecision(
+		context.Background(), docker.Get(), sessionIdentity{key: k, agent: opencodeResolved(t)},
+		&decision, reconfigAssessment{}, &home, false, &ui,
+	); err != nil {
+		t.Fatalf("materializeImageDecision: %v", err)
+	}
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hs.AgentVersion != "2.0.0" || hs.ImageDigest != "sha256:new" {
+		t.Errorf("HomeState version/digest = (%q, %q), want (2.0.0, sha256:new)", hs.AgentVersion, hs.ImageDigest)
+	}
+	if len(ui.VerboseCalls) == 0 {
+		t.Error("VerboseCalls empty, want Using image log")
 	}
 }

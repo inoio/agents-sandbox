@@ -723,10 +723,11 @@ func finishNoBuildImageDecision(
 	skipVM bool,
 	ui homeUI,
 ) {
-	reusedCurrent := decision.Disposition == imageDispositionNow &&
-		!decision.Materialized && !decision.Plan.NeedsBuild
-	if reusedCurrent {
+	dispositionNow := decision.Disposition == imageDispositionNow && !decision.Plan.NeedsBuild
+	if dispositionNow && !decision.Materialized {
 		image.LogReuseDecision(ui, decision.Plan)
+	}
+	if dispositionNow {
 		recordImageUse(session.key, decision.RunInfo, home, assessment, skipVM, ui)
 	}
 }
@@ -776,9 +777,9 @@ func recordImageUse(
 	}
 }
 
-// alignFreshHomeImage keeps a home state created in this run from recording the
-// pre-build current image when this run then materializes a new target for a
-// fresh VM.
+// alignFreshHomeImage aligns a vmless home state to the final run image so a
+// state written from the pre-build current image does not trigger a spurious
+// image-change recreate on the next run.
 func alignFreshHomeImage(k state.Key, digest string, home *preparedHome, ui termio.Logger) {
 	if digest == "" || home.homeState.ImageDigest == digest {
 		return

@@ -176,8 +176,8 @@ suppress it.
   otherwise builds now; `ask` (explicit) shows the interactive dialog when eligible and falls back to `now`
   non-interactively or whenever ineligible. An explicit `background` still defers non-interactively while eligible.
   A configured `now` or `background` answer prints one info line naming `image.rebuild` and the final outcome once
-  the disposition is settled, so an ineligible configured `background` reports `now`, not `background`, and an
-  ineligible configured `now` still reports configured `now` once. The line is
+  the disposition is settled, so an ineligible or unregisterable configured `background` reports `now`, not
+  `background`, and an ineligible configured `now` still reports configured `now` once. The line is
   suppressed when an interactive upgrade prompt drove the decision.
 - **Upgrade cause:** always prompts interactively regardless of `image.rebuild`, so the default `now` never silently
   changes the agent version. When stale and upgrade causes are both present, the same single dialog covers both.
@@ -212,7 +212,8 @@ acceptance, build success or failure, marker clear, or recovery, and clearing a 
 **Background task:** a `background` disposition keeps the current image for this run and registers an outliving
 maintenance task named `image rebuild` via `RunOptions.RegisterMaintenance` (`group.RegisterOutliving`) after the
 final eligibility check and after acquiring the key's background-job lock for handoff; when no registrar/background
-image store is available the disposition falls back to `now`. The task runs
+image store is available or task registration rejects the task, the disposition releases the lock, falls back to
+`now`, and reports the final `now` outcome. The task runs
 `image.MaterializeBackgroundWithJobLock` (owning the handed-off lock, building the snapshot under the build lock, then
 loading under the target content ref) and never touches the VM or `HomeState`. If a second registered job starts for a
 target whose marker is already `built`/`loaded` for the same source, it preserves that completed marker instead of
@@ -243,8 +244,9 @@ image-data prune; marker progress transitions (`building` to `built`/`loaded`) r
 does not expire its marker immediately on completion, and the marker expires a prune age after its last transition. A
 held per-key background-job lock counts as live regardless of marker age for all of those retention and sweep gates;
 `PruneState` snapshots held locks alongside the markers in `buildPruneState` and refreshes both in
-`pruneImagesUnderLock`, including lock files acquired before a marker exists, propagating a lock-check error instead of
-treating a live job as dead. An expired marker is re-read and re-checked for expiry under the state locks while the
+`pruneImagesUnderLock`, including lock files acquired before a marker exists; a held lock with no marker is treated as
+a live `building` job (retaining all of its key's refs and deferring the Docker and native sweeps), propagating a
+lock-check error instead of treating a live job as dead. An expired marker is re-read and re-checked for expiry under the state locks while the
 per-key job lock is held, so a fresh replacement marker written after the snapshot is preserved and a marker whose
 per-key background job still holds its job-liveness lock is left intact. Markers are prune/adoption state only and
 have no trigger field or offered-version coupling; clearing an expired or dead marker never touches `HomeState`.
