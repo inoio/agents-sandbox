@@ -11,7 +11,9 @@
 # commands honor the checkout's repository-local configuration, so only run it
 # in a trusted checkout and pass a base revision you trust. Automatic
 # maintenance is suppressed during the trial merge so it cannot prune worktree
-# registrations. The temporary worktree is always removed.
+# registrations. The temporary worktree is removed on exit; if removal fails,
+# the worktree path and a targeted retry command are reported and the temporary
+# directory is preserved.
 #
 # An unprefixed BASE branch name is resolved as origin/<BASE> when an origin
 # remote exists. Any BASE under origin/ (normalized or explicit) is fetched
@@ -73,10 +75,20 @@ hooks_dir="$scratch/hooks"
 
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
+  local exit_status=$?
   if [[ "$worktree_created" == true ]]; then
-    git -C "$repo" worktree remove --force "$worktree" >/dev/null 2>&1 || true
+    if ! git -C "$repo" worktree remove --force "$worktree" >/dev/null 2>&1; then
+      printf 'check-base-merge: failed to remove temporary worktree: %s\n' "$worktree" >&2
+      printf 'check-base-merge: retry with: git -C %q worktree remove --force --force %q\n' \
+        "$repo" "$worktree" >&2
+      if [[ "$exit_status" -eq 0 ]]; then
+        exit_status=1
+      fi
+      return "$exit_status"
+    fi
   fi
   rm -rf "$scratch"
+  return "$exit_status"
 }
 trap cleanup EXIT
 trap 'exit 130' INT

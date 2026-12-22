@@ -1,5 +1,11 @@
 .PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit coverage-patch coverage-patch-test check-base-merge check-base-merge-test fetch-base-test lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test journeys-summary-jq-compat test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test request-coderabbit-review-test wait-for-review-test wait-for-greptile-test backport-audit-test open-backport-pr-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
 
+# BASE can be any valid Git branch name, including Make expression syntax.
+# GNU Make auto-exports command-line variables and expands recursive values
+# before a later unexport directive is parsed, so unexport it before any
+# parse-time expansion can evaluate it.
+unexport BASE
+
 VERSION ?= dev
 
 GOOS ?= $(shell go env GOOS)
@@ -454,9 +460,8 @@ coverage:
 # commit changes to Go files, .codecov.yml, and go.mod so the profile, config,
 # and BASE...HEAD diff describe the same tree.
 #
-# BASE can be any valid Git branch name, including shell metacharacters. Read
-# its unexpanded value with $(value ...) and quote it as a shell word instead
-# of exporting it, so `$` stays literal and the value remains data.
+# Read BASE's unexpanded value with $(value ...) and quote it as a shell word,
+# so `$` stays literal and the value remains data.
 SINGLE_QUOTE := '
 shell_quote = '$(subst $(SINGLE_QUOTE),$(SINGLE_QUOTE)\$(SINGLE_QUOTE)$(SINGLE_QUOTE),$(1))'
 base_arg = $(if $(value BASE),$(value BASE),origin/main)

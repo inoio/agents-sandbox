@@ -407,6 +407,39 @@ func TestCheckBaseMerge(t *testing.T) {
 	})
 }
 
+func TestCheckBaseMergeCleanupFailure(t *testing.T) {
+	t.Parallel()
+
+	t.Run("cleanup failure reports the worktree path and preserves it", func(t *testing.T) {
+		t.Parallel()
+		repo := seedBaseMergeRepo(t)
+
+		env, scratch, _ := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t, "git worktree lock .\nexit 0\n")
+
+		result := runCheckBaseMerge(t, repo.Dir(), env, "main")
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stderr", result.Stderr, "failed to remove temporary worktree")
+		listed := gitRun(t, repo.Dir(), "worktree", "list", "--porcelain")
+		prefix := "worktree " + scratch + string(os.PathSeparator)
+		worktreePath := ""
+		for line := range strings.SplitSeq(listed, "\n") {
+			if strings.HasPrefix(line, prefix) {
+				worktreePath = strings.TrimPrefix(line, "worktree ")
+			}
+		}
+		if worktreePath == "" {
+			t.Fatalf("temporary worktree under %s was not left registered:\n%s", scratch, listed)
+		}
+		assertContains(t, "stderr", result.Stderr, worktreePath)
+		assertContains(t, "stderr", result.Stderr, "worktree remove --force --force")
+		if _, err := os.Stat(worktreePath); err != nil {
+			t.Errorf("preserved worktree path is not accessible: %v", err)
+		}
+	})
+}
+
 func TestCheckBaseMergeBaseRefResolution(t *testing.T) {
 	t.Parallel()
 

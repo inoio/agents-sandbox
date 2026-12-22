@@ -380,9 +380,9 @@ func runMakeTarget(t *testing.T, dir string, extraEnv map[string]string, args ..
 	return result
 }
 
-// assertMakeTargetPassesBaseAsData runs target with a shell-metacharacter BASE
-// and verifies the Makefile passes the branch name as a literal argument
-// without executing the metacharacters.
+// assertMakeTargetPassesBaseAsData runs target with a BASE containing shell
+// metacharacters or Make expression syntax and verifies the Makefile passes the
+// branch name as a literal argument without evaluating it.
 func assertMakeTargetPassesBaseAsData(t *testing.T, target string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -415,10 +415,13 @@ func assertMakeTargetPassesBaseAsData(t *testing.T, target string) {
 	env := map[string]string{
 		"PATH":             binDir + string(os.PathListSeparator) + envOption("PATH"),
 		"MAKE_ARGS_RECORD": record,
+		"MAKE_EXPRESSION":  "$(shell touch " + shellQuote(marker) + ")",
 	}
 	for _, branch := range []string{
 		"main;touch>" + marker,
 		"main$bar;touch>" + marker,
+		"$(MAKE_EXPRESSION)",
+		"$(unterminated",
 	} {
 		if _, err := porcelainGit(t, dir, "check-ref-format", "--branch", branch); err != nil {
 			t.Fatalf("test branch %q is not a valid git branch name: %v", branch, err)

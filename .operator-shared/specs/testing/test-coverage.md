@@ -90,11 +90,13 @@ tests never execute is the failure mode this catches.
 ## Verification
 
 `make coverage` runs the suite and prints the total; `make coverage-junit` also writes `junit.xml`. Neither is a gate.
-Use `make coverage-patch BASE=<base>` (default `origin/main`; pass the PR's base branch for a stacked or release PR)
-to turn the local profile into a deterministic pre-push patch-coverage check. An unprefixed `<base>` branch name is
-resolved as `origin/<base>` when an origin remote exists and fetched first (explicit `origin/...` refs are fetched
-too; another remote's ref or a `refs/...` ref is used as given without fetching it, so fetch that remote first with
-`scripts/fetch-base.sh <remote> <branch>` (hooks disabled, automatic maintenance suppressed), and `COVERAGE_PATCH_SKIP_FETCH=1` uses local refs): it runs
+Capture the fetched base ref in a shell variable (`base="$(scripts/fetch-base.sh <remote> <branch>)"`; hooks
+disabled, automatic maintenance suppressed) and pass it quoted with `make coverage-patch BASE="$base"` (default
+`origin/main`; pass the PR's base branch for a stacked or release PR) to turn the local profile into a deterministic
+pre-push patch-coverage check. An unprefixed `<base>` branch name is resolved as `origin/<base>` when an origin
+remote exists and fetched first (explicit `origin/...` refs are fetched
+too; another remote's ref or a `refs/...` ref is used as given without fetching it, so fetch that remote first, and
+`COVERAGE_PATCH_SKIP_FETCH=1` uses local refs): it runs
 the default `make coverage`
 profile (per-package, never `-coverpkg`), then `scripts/coverage-patch.sh --profile coverage.out --base <BASE>`
 computes the coverage of the production Go lines the branch diff `BASE...HEAD` adds. Before fetching an `origin/`
