@@ -9,8 +9,9 @@
 # cleanly but fails to compile is caught before pushing. The compile command
 # runs on the merged tree with the invoking account's authority, and the Git
 # commands honor the checkout's repository-local configuration, so only run it
-# in a trusted checkout and pass a base revision you trust. The temporary
-# worktree is always removed.
+# in a trusted checkout and pass a base revision you trust. Automatic
+# maintenance is suppressed during the trial merge so it cannot prune worktree
+# registrations. The temporary worktree is always removed.
 #
 # An unprefixed BASE branch name is resolved as origin/<BASE> when an origin
 # remote exists. Any BASE under origin/ (normalized or explicit) is fetched
@@ -145,6 +146,7 @@ merge_output="$(git -C "$worktree" \
   -c user.email="check-base-merge@localhost" \
   -c commit.gpgsign=false \
   -c "core.hooksPath=$hooks_dir" \
+  -c maintenance.auto=false \
   merge --quiet --ff --no-edit --no-gpg-sign --no-verify "$base_tip" 2>&1)" || merge_status=$?
 if [[ "$merge_status" -ne 0 ]]; then
   unmerged=""

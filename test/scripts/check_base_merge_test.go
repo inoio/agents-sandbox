@@ -71,6 +71,28 @@ func TestCheckBaseMerge(t *testing.T) {
 		assertCleanup(t, repo.Dir(), scratch)
 	})
 
+	t.Run("trial merge suppresses automatic maintenance", func(t *testing.T) {
+		t.Parallel()
+		repo := seedBaseMergeRepo(t)
+
+		traceFile := filepath.Join(t.TempDir(), "git-trace.log")
+		env, scratch, _ := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t, "exit 0\n")
+		env["GIT_TRACE"] = traceFile
+
+		result := runCheckBaseMerge(t, repo.Dir(), env, "main")
+
+		assertStatus(t, result, 0)
+		trace, err := os.ReadFile(traceFile)
+		if err != nil {
+			t.Fatalf("read git trace: %v", err)
+		}
+		if strings.Contains(string(trace), "maintenance run") {
+			t.Errorf("trial merge invoked automatic maintenance:\n%s", trace)
+		}
+		assertCleanup(t, repo.Dir(), scratch)
+	})
+
 	t.Run("clears inherited git location variables", func(t *testing.T) {
 		t.Parallel()
 		repo := seedBaseMergeRepo(t)
