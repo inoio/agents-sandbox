@@ -1,5 +1,7 @@
 .PHONY: build devtool build-release build-release-all build-darwin-check bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test journeys-summary-jq-compat test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test request-coderabbit-review-test wait-for-review-test wait-for-greptile-test backport-audit-test open-backport-pr-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
 
+.DEFAULT_GOAL := build
+
 VERSION ?= dev
 
 GOOS ?= $(shell go env GOOS)
@@ -94,25 +96,38 @@ NO_EMBEDDED_FFI_TAG = microsandbox_ffi_path
 GOFLAGS_TRIMPATH = GOFLAGS="-trimpath$(if $(GOFLAGS), $(GOFLAGS))"
 
 ARTIFACT = agents-sandbox-$(GOOS)-$(GOARCH)
-# The Go helper behind the fast-loop shell entry points. Make owns its build and
-# freshness; callers and CI use this one binary rather than per-script shims.
+# The Go helper behind the fast-loop shell entry points. Every `devtool`
+# invocation rebuilds it into a per-checkout host cache outside the workspace:
+# Go's content-addressed build cache makes an unchanged build cheap, while a
+# source edit or deletion can never leave a stale binary behind. An external
+# DEVTOOL (environment or command line) names a prebuilt executable Make only
+# validates. Callers and CI share this one binary rather than per-script shims.
 REPO_ROOT := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
-DEVTOOL ?= $(REPO_ROOT)/.cache/devtool
-DEVTOOL_SOURCES := $(shell find $(REPO_ROOT)/cmd/devtool $(REPO_ROOT)/internal/devtool -name '*.go' ! -name '*_test.go' -type f -print) $(REPO_ROOT)/go.mod $(REPO_ROOT)/go.sum
+DEVTOOL_CACHE_ROOT ?= $(if $(XDG_CACHE_HOME),$(XDG_CACHE_HOME),$(HOME)/.cache)/agents-sandbox/devtool
+DEVTOOL_CHECKOUT_KEY := $(shell printf '%s' "$(REPO_ROOT)" | cksum | awk '{print $$1 "-" $$2}')
+ifeq ($(origin DEVTOOL),undefined)
+DEVTOOL := $(DEVTOOL_CACHE_ROOT)/$(DEVTOOL_CHECKOUT_KEY)/devtool
+DEVTOOL_EXTERNAL := 0
+else
+DEVTOOL_EXTERNAL := 1
+endif
 
 RELEASE_TARGETS = \
 	linux/amd64/x86_64-linux-gnu.2.28 \
 	linux/arm64/aarch64-linux-gnu.2.28 \
 	darwin/arm64/aarch64-macos.11.0-none
 
-devtool: $(DEVTOOL)
-
-$(DEVTOOL): $(DEVTOOL_SOURCES)
-	@mkdir -p $(dir $@)
-	cd $(REPO_ROOT) && $(GOFLAGS_TRIMPATH) CGO_ENABLED=0 go build -o $(abspath $@) ./cmd/devtool
-
 build:
 	CGO_ENABLED=1 go build -ldflags "-X main.version=$(VERSION)" -o agents-sandbox ./cmd/agents-sandbox
+
+ifeq ($(DEVTOOL_EXTERNAL),1)
+devtool:
+	@test -f "$(DEVTOOL)" && test -x "$(DEVTOOL)" || { echo "devtool: DEVTOOL=$(DEVTOOL) is not an executable file" >&2; exit 1; }
+else
+devtool:
+	@mkdir -p "$(dir $(DEVTOOL))"
+	cd "$(REPO_ROOT)" && $(GOFLAGS_TRIMPATH) CGO_ENABLED=0 go build -o "$(DEVTOOL)" ./cmd/devtool
+endif
 
 build-release: export CC=zig cc -target $(ZIG_TARGET)
 build-release: export CXX=zig c++ -target $(ZIG_TARGET)
@@ -685,8 +700,9 @@ check-docs:
 verify:
 	@CHECK_HEAVY_TARGETS="$(VERIFY_HEAVY_TARGETS)" JOBS=$(JOBS) ./scripts/check.sh $(VERIFY_TARGETS)
 
-# Fast per-change inner loop. The map lives in cmd/devtool (changed-targets), the
-# diff itself in cmd/devtool (changed-files). Like check/verify these are read-only,
+# Fast per-change inner loop. The map lives in internal/devtool/changed
+# (behind cmd/devtool changed-targets), the diff itself in cmd/devtool
+# (changed-files). Like check/verify these are read-only,
 # and unlike check they are NOT the gate: run `make check` before finalizing.
 # check-local-changes covers the uncommitted working tree; check-branch-changes
 # covers everything since the merge base with origin/main (override with BASE=<ref>).

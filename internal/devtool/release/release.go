@@ -2,7 +2,7 @@ package release
 
 import (
 	"cmp"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/devtool/git"
@@ -50,14 +50,14 @@ func LatestBranch(repo string) (Branch, bool, error) {
 	if len(branches) == 0 {
 		return Branch{}, false, nil
 	}
-	sort.Slice(branches, func(i, j int) bool {
-		if order := compareNumericPrefix(branches[i].Major, branches[j].Major); order != 0 {
-			return order < 0
+	slices.SortFunc(branches, func(left, right Branch) int {
+		if order := compareNumericPrefix(left.Major, right.Major); order != 0 {
+			return order
 		}
-		if order := compareNumericPrefix(branches[i].Minor, branches[j].Minor); order != 0 {
-			return order < 0
+		if order := compareNumericPrefix(left.Minor, right.Minor); order != 0 {
+			return order
 		}
-		return branches[i].Line() < branches[j].Line()
+		return strings.Compare(left.Line(), right.Line())
 	})
 	return branches[len(branches)-1], true, nil
 }
@@ -70,24 +70,65 @@ func splitLines(output string) []string {
 	return strings.Split(output, "\n")
 }
 
-// compareNumericPrefix orders the leading decimal digits of a and b like
-// `sort -n`: arbitrary precision, with non-numeric and empty prefixes as zero.
-func compareNumericPrefix(a, b string) int {
-	normalizedA, normalizedB := normalizeNumericPrefix(a), normalizeNumericPrefix(b)
-	if len(normalizedA) != len(normalizedB) {
-		return cmp.Compare(len(normalizedA), len(normalizedB))
-	}
-	return strings.Compare(normalizedA, normalizedB)
+type decimalPrefix struct {
+	negative bool
+	integer  string
+	fraction string
 }
 
-func normalizeNumericPrefix(value string) string {
+// compareNumericPrefix orders the leading decimal prefixes of a and b like
+// `sort -n`: arbitrary precision, optional sign, an optional fractional part,
+// and trailing non-numeric text ignored.
+func compareNumericPrefix(a, b string) int {
+	parsedA, parsedB := parseDecimalPrefix(a), parseDecimalPrefix(b)
+	switch {
+	case parsedA.negative && !parsedB.negative:
+		return -1
+	case !parsedA.negative && parsedB.negative:
+		return 1
+	case parsedA.negative:
+		return -compareDecimalMagnitude(parsedA, parsedB)
+	default:
+		return compareDecimalMagnitude(parsedA, parsedB)
+	}
+}
+
+func compareDecimalMagnitude(a, b decimalPrefix) int {
+	if len(a.integer) != len(b.integer) {
+		return cmp.Compare(len(a.integer), len(b.integer))
+	}
+	if order := strings.Compare(a.integer, b.integer); order != 0 {
+		return order
+	}
+	return strings.Compare(a.fraction, b.fraction)
+}
+
+func parseDecimalPrefix(value string) decimalPrefix {
 	index := 0
-	for index < len(value) && (value[index] >= '0' && value[index] <= '9') {
+	negative := false
+	if index < len(value) && value[index] == '-' {
+		negative = true
 		index++
 	}
-	digits := strings.TrimLeft(value[:index], "0")
-	if digits == "" {
-		return "0"
+	integerStart := index
+	for index < len(value) && value[index] >= '0' && value[index] <= '9' {
+		index++
 	}
-	return digits
+	integer := strings.TrimLeft(value[integerStart:index], "0")
+	if integer == "" {
+		integer = "0"
+	}
+	var fraction string
+	if index < len(value) && value[index] == '.' {
+		index++
+		fractionStart := index
+		for index < len(value) && value[index] >= '0' && value[index] <= '9' {
+			index++
+		}
+		fraction = strings.TrimRight(value[fractionStart:index], "0")
+	}
+	if integer == "0" && fraction == "" {
+		negative = false
+	}
+	return decimalPrefix{negative: negative, integer: integer, fraction: fraction}
 }

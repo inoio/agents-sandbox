@@ -109,8 +109,8 @@ func scriptCommandContext(
 }
 
 // trackDevtoolInputs reads the devtool Go sources and the build inputs Make
-// lists as devtool prerequisites so a changed implementation invalidates the
-// cached result of the targeted test that ran the shim.
+// uses so a changed implementation invalidates the cached result of the
+// targeted test that ran the tool.
 func trackDevtoolInputs(tb testing.TB, root string) {
 	tb.Helper()
 	for _, path := range []string{

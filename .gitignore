@@ -1,5 +1,4 @@
 /agents-sandbox*
-/.cache/
 /.idea/
 !/.idea/agents-sandbox.iml
 !/.idea/go.imports.xml

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,22 +96,12 @@ func Packages(repo, base string, mode Mode) ([]string, error) {
 			continue
 		}
 		directory := filepath.Dir(path)
-		info, err := os.Stat(filepath.Join(repo, directory))
-		if err != nil || !info.IsDir() || inNestedModule(repo, directory) ||
-			!hasGoFile(filepath.Join(repo, directory)) {
+		if inNestedModule(repo, directory) || !hasGoFile(filepath.Join(repo, directory)) {
 			continue
 		}
 		packages["./"+directory] = struct{}{}
 	}
-	if len(packages) == 0 {
-		return nil, nil
-	}
-	result := make([]string, 0, len(packages))
-	for directory := range packages {
-		result = append(result, directory)
-	}
-	slices.Sort(result)
-	return result, nil
+	return slices.Sorted(maps.Keys(packages)), nil
 }
 
 func inNestedModule(repo, relative string) bool {
@@ -125,7 +116,7 @@ func inNestedModule(repo, relative string) bool {
 
 func hasGoFile(directory string) bool {
 	entries, err := os.ReadDir(directory)
-	if err != nil {
+	if err != nil { // gomutants:disable BRANCH_IF reason="os.ReadDir returns no entries with the error, so falling through the empty loop returns the same false"
 		return false
 	}
 	for _, entry := range entries {
@@ -140,28 +131,44 @@ func hasGoFile(directory string) bool {
 	return false
 }
 
+type processCommand interface {
+	Output() ([]byte, error)
+}
+
+var (
+	runMakeCommand     = defaultRunMake
+	newMakeExecCommand = defaultNewMakeExecCommand
+)
+
+func defaultNewMakeExecCommand(name string, args, env []string) processCommand {
+	command := exec.CommandContext(context.Background(), name, args...)
+	command.Env = env
+	return command
+}
+
+func defaultRunMake(name string, args, env []string) (string, error) {
+	output, err := newMakeExecCommand(name, args, env).Output()
+	if err != nil {
+		return "", err
+	}
+	return string(output), nil
+}
+
 // FullTargets reads the full `make check` target set from the Makefile.
 func FullTargets(repoRoot, makeCommand string) ([]string, error) {
 	if makeCommand == "" {
 		makeCommand = "make"
 	}
-	cmd := exec.CommandContext(
-		context.Background(),
-		makeCommand, "-s", "--no-print-directory", "-C", repoRoot, "print-check-targets",
-	)
-	env := make([]string, 0, len(os.Environ())+1)
-	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "MAKEFLAGS=") {
-			env = append(env, entry)
-		}
-	}
+	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, "MAKEFLAGS=")
+	})
 	env = append(env, "MAKEFLAGS=")
-	cmd.Env = env
-	output, err := cmd.Output()
+	args := []string{"-s", "--no-print-directory", "-C", repoRoot, "print-check-targets"}
+	output, err := runMakeCommand(makeCommand, args, env)
 	if err != nil {
 		return nil, err
 	}
-	line := strings.TrimSpace(string(output))
+	line := strings.TrimSpace(output)
 	if line == "" {
 		return nil, errors.New("empty target list")
 	}
@@ -188,8 +195,11 @@ func MapTargets(files, allTargets []string) []string {
 }
 
 const (
-	ciGuardsCheck     = "ci-guards-check"
-	prReviewStateTest = "pr-review-state-test"
+	ciGuardsCheck               = "ci-guards-check"
+	prReviewGateTest            = "pr-review-gate-test"
+	prReviewStateTest           = "pr-review-state-test"
+	requestCoderabbitReviewTest = "request-coderabbit-review-test"
+	waitForReviewTest           = "wait-for-review-test"
 )
 
 var exactTargetGroups = map[string][]string{
@@ -226,13 +236,13 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/rebase_status_test.go":           {"rebase-status-test"},
 	"scripts/enqueue-pr.sh":                        {"enqueue-pr-test"},
 	"test/scripts/enqueue_pr_test.go":              {"enqueue-pr-test"},
-	"scripts/pr-review-gate.sh":                    {"pr-review-gate-test"},
+	"scripts/pr-review-gate.sh":                    {prReviewGateTest},
 	"test/scripts/pr_review_gate_test.go":          {"pr-review-gate-test"},
 	"scripts/coderabbit-summary.jq": {
-		"pr-review-gate-test",
+		prReviewGateTest,
 		prReviewStateTest,
-		"request-coderabbit-review-test",
-		"wait-for-review-test",
+		requestCoderabbitReviewTest,
+		waitForReviewTest,
 	},
 	"scripts/pr-review-state.sh":                     {prReviewStateTest},
 	"scripts/pr-review-state.jq":                     {prReviewStateTest},
@@ -245,10 +255,10 @@ var exactTargetGroups = map[string][]string{
 	"test/scripts/coderabbit_allowance_test.go":      {prReviewStateTest},
 	"scripts/request-coderabbit.sh":                  {"request-coderabbit-test"},
 	"test/scripts/request_coderabbit_test.go":        {"request-coderabbit-test"},
-	"scripts/request-coderabbit-review.sh":           {"request-coderabbit-review-test"},
-	"test/scripts/request_coderabbit_review_test.go": {"request-coderabbit-review-test"},
-	"scripts/wait-for-review.sh":                     {"wait-for-review-test"},
-	"test/scripts/wait_for_review_test.go":           {"wait-for-review-test"},
+	"scripts/request-coderabbit-review.sh":           {requestCoderabbitReviewTest},
+	"test/scripts/request_coderabbit_review_test.go": {requestCoderabbitReviewTest},
+	"scripts/wait-for-review.sh":                     {waitForReviewTest},
+	"test/scripts/wait_for_review_test.go":           {waitForReviewTest},
 	"scripts/wait-for-greptile.sh":                   {"wait-for-greptile-test"},
 	"test/scripts/wait_for_greptile_test.go":         {"wait-for-greptile-test"},
 	"scripts/wait-for-checks.sh":                     {"wait-for-checks-test"},
@@ -284,16 +294,14 @@ func addNamedTargets(path string, add func(...string)) bool {
 }
 
 func addScriptTargets(path string, add func(...string)) bool {
-	known := false
+	if !shellMatch("*.sh", path) {
+		return false
+	}
 	if shellMatch("internal/sandbox/image/data/*.sh", path) {
 		add("validate-fmt", "lint", "test", "compile-all", "shellcheck", "shell-portability")
-		known = true
 	}
-	if shellMatch("*.sh", path) {
-		add("shellcheck", "shell-portability")
-		known = true
-	}
-	return known
+	add("shellcheck", "shell-portability")
+	return true
 }
 
 func isIgnoredConfig(path string) bool {
@@ -316,7 +324,6 @@ func addFilePathTargets(path string, add func(...string)) bool {
 	}
 	if shellMatch("cmd/*.go", path) || shellMatch("internal/*.go", path) {
 		add("docs-linkcheck")
-		known = true
 	}
 	if shellMatch("docs/*", path) {
 		add("docs-linkcheck")
@@ -385,18 +392,20 @@ func splitLines(output string) []string {
 // shellMatch matches a shell case glob, where `*` also matches `/`.
 func shellMatch(pattern, name string) bool {
 	patternIndex, nameIndex := 0, 0
-	starIndex, starNameIndex := -1, 0
+	starIndex := -1
+	var starNameIndex int
 	for nameIndex < len(name) {
 		switch {
-		case patternIndex < len(pattern) &&
-			(pattern[patternIndex] == '?' || pattern[patternIndex] == name[nameIndex]):
-			patternIndex++
-			nameIndex++
 		case patternIndex < len(pattern) && pattern[patternIndex] == '*':
 			starIndex = patternIndex
 			starNameIndex = nameIndex
 			patternIndex++
+		case patternIndex < len(pattern) &&
+			(pattern[patternIndex] == '?' || pattern[patternIndex] == name[nameIndex]):
+			patternIndex++
+			nameIndex++
 		case starIndex != -1:
+			// gomutants:disable-next-line INTEGER_DECREMENT reason="re-processing the star on the next iteration advances past it and re-records the same star position, so skipping it matters only for speed; match and trailing-pattern state are identical"
 			patternIndex = starIndex + 1
 			starNameIndex++
 			nameIndex = starNameIndex

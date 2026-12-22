@@ -3,23 +3,106 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	git "github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/plumbing/object"
-
+	"github.com/inoio/agents-sandbox/internal/devtool/changed"
+	devtoolgit "github.com/inoio/agents-sandbox/internal/devtool/git"
+	"github.com/inoio/agents-sandbox/internal/devtool/release"
 	mocks "github.com/inoio/agents-sandbox/internal/testutil/mocks"
 )
 
-const cliMakefile = "print-check-targets:\n\t@echo \"validate-fmt lint lint-changed test compile-all docs-linkcheck\"\n"
-
 func TestMain(m *testing.M) {
 	mocks.InitFailFastMocks(m)
+}
+
+func stub[T any](t *testing.T, target *T, fake T) {
+	t.Helper()
+	previous := *target
+	*target = fake
+	t.Cleanup(func() { *target = previous })
+}
+
+type testSeams struct {
+	isRepository func(string) bool
+	headExists   func(string) bool
+	topLevel     func(string) (string, error)
+	stderr       func(error) string
+	exitStatus   func(error) int
+	files        func(changed.Options) ([]string, error)
+	packages     func(string, string, changed.Mode) ([]string, error)
+	fullTargets  func(string, string) ([]string, error)
+	mapTargets   func([]string, []string) []string
+	selectAll    func([]string) []string
+	latestBranch func(string) (release.Branch, bool, error)
+	getwd        func() (string, error)
+}
+
+func withSeams(t *testing.T, seams testSeams) {
+	t.Helper()
+	if seams.isRepository == nil {
+		seams.isRepository = func(string) bool { panic("unexpected gitIsRepository call") }
+	}
+	if seams.headExists == nil {
+		seams.headExists = func(string) bool { panic("unexpected gitHeadExists call") }
+	}
+	if seams.topLevel == nil {
+		seams.topLevel = func(string) (string, error) { panic("unexpected gitTopLevel call") }
+	}
+	if seams.stderr == nil {
+		seams.stderr = devtoolgit.Stderr
+	}
+	if seams.exitStatus == nil {
+		seams.exitStatus = devtoolgit.ExitStatus
+	}
+	if seams.files == nil {
+		seams.files = func(changed.Options) ([]string, error) { panic("unexpected changedFiles call") }
+	}
+	if seams.packages == nil {
+		seams.packages = func(string, string, changed.Mode) ([]string, error) {
+			panic("unexpected changedPackages call")
+		}
+	}
+	if seams.fullTargets == nil {
+		seams.fullTargets = func(string, string) ([]string, error) { panic("unexpected changedFullTargets call") }
+	}
+	if seams.mapTargets == nil {
+		seams.mapTargets = changed.MapTargets
+	}
+	if seams.selectAll == nil {
+		seams.selectAll = changed.SelectAll
+	}
+	if seams.latestBranch == nil {
+		seams.latestBranch = func(string) (release.Branch, bool, error) {
+			panic("unexpected releaseLatestBranch call")
+		}
+	}
+	if seams.getwd == nil {
+		seams.getwd = func() (string, error) { panic("unexpected workingDirectory call") }
+	}
+	stub(t, &gitIsRepository, seams.isRepository)
+	stub(t, &gitHeadExists, seams.headExists)
+	stub(t, &gitTopLevel, seams.topLevel)
+	stub(t, &gitStderr, seams.stderr)
+	stub(t, &gitExitStatus, seams.exitStatus)
+	stub(t, &changedFiles, seams.files)
+	stub(t, &changedPackages, seams.packages)
+	stub(t, &changedFullTargets, seams.fullTargets)
+	stub(t, &changedMapTargets, seams.mapTargets)
+	stub(t, &changedSelectAll, seams.selectAll)
+	stub(t, &releaseLatestBranch, seams.latestBranch)
+	stub(t, &workingDirectory, seams.getwd)
+}
+
+func envMap() func(string) string {
+	return func(string) string { return "" }
+}
+
+func envValues(values map[string]string) func(string) string {
+	return func(name string) string { return values[name] }
 }
 
 func TestMainProcess(t *testing.T) {
@@ -80,352 +163,832 @@ func TestRunUnknownSubcommand(t *testing.T) {
 	}
 }
 
-func TestRunChangedFilesHelp(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"changed-files", "--help"}, &stdout, &stderr, envMap())
-	if status != 0 {
-		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+func TestRunChangedHelpAndUsage(t *testing.T) {
+	tests := []struct {
+		name        string
+		args        []string
+		wantStatus  int
+		wantStdout  string
+		wantStderr  string
+		wantContent string
+	}{
+		{
+			name:        "changed-files help",
+			args:        []string{"changed-files", "--help"},
+			wantStatus:  0,
+			wantContent: "devtool changed-files",
+		},
+		{
+			name:        "changed-packages help",
+			args:        []string{"changed-packages", "--help"},
+			wantStatus:  0,
+			wantContent: "devtool changed-packages",
+		},
+		{
+			name:       "changed-packages help exit contract",
+			args:       []string{"changed-packages", "-h"},
+			wantStatus: 0,
+			wantContent: "changed-files, whose exit 3 (unresolvable branch base) becomes ./... here while\n" +
+				"its other failures propagate; 2 on a usage error or a non-repository --repo.\n",
+		},
+		{
+			name:        "changed-targets help",
+			args:        []string{"changed-targets", "--help"},
+			wantStatus:  0,
+			wantContent: "--make-root DIR",
+		},
+		{
+			name:        "changed-targets help root contract",
+			args:        []string{"changed-targets", "--help"},
+			wantStatus:  0,
+			wantContent: "The Makefile root is never derived from --repo.",
+		},
+		{
+			name:       "changed-files missing mode",
+			args:       []string{"changed-files"},
+			wantStatus: 2,
+			wantStderr: "changed-files: expected a mode: local or branch\n",
+		},
+		{
+			name:       "changed-packages missing mode",
+			args:       []string{"changed-packages"},
+			wantStatus: 2,
+			wantStderr: "changed-packages: expected a mode: local or branch\n",
+		},
+		{
+			name:       "changed-targets missing mode",
+			args:       []string{"changed-targets"},
+			wantStatus: 2,
+			wantStderr: "changed-targets: expected a mode: local or branch\n",
+		},
 	}
-	if !strings.Contains(stdout.String(), "devtool changed-files") {
-		t.Fatalf("stdout = %q, want usage text", stdout.String())
-	}
-}
-
-func TestRunChangedFilesUsage(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"changed-files"}, &stdout, &stderr, envMap())
-	if status != 2 {
-		t.Fatalf("status = %d, want 2", status)
-	}
-	if stderr.String() != "changed-files: expected a mode: local or branch\n" {
-		t.Fatalf("stderr = %q", stderr.String())
-	}
-}
-
-func TestRunChangedFilesRejectsNonRepository(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	missing := t.TempDir()
-	status := run([]string{"changed-files", "--repo", missing, "local"}, &stdout, &stderr, envMap())
-	if status != 2 {
-		t.Fatalf("status = %d, want 2", status)
-	}
-	if !strings.Contains(stderr.String(), "changed-files: not a git repository: "+missing) {
-		t.Fatalf("stderr = %q", stderr.String())
-	}
-}
-
-func TestRunChangedFilesMissingBaseExits3(t *testing.T) {
-	repo := newCLIRepo(t)
-	var stdout, stderr bytes.Buffer
-	status := run(
-		[]string{"changed-files", "--repo", repo, "--base", "no-such-ref", "branch"},
-		&stdout,
-		&stderr,
-		envMap(),
-	)
-	if status != 3 {
-		t.Fatalf("status = %d, want 3; stderr: %s", status, stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "changed-files: cannot resolve base ref: no-such-ref") {
-		t.Fatalf("stderr = %q", stderr.String())
-	}
-}
-
-func TestRunChangedFilesPrintsStatuses(t *testing.T) {
-	repo := newCLIRepo(t)
-	if err := os.WriteFile(filepath.Join(repo, "base.txt"), []byte("changed\n"), 0o600); err != nil {
-		t.Fatalf("write base: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "new.txt"), []byte("new\n"), 0o600); err != nil {
-		t.Fatalf("write new: %v", err)
-	}
-	var stdout, stderr bytes.Buffer
-	status := run(
-		[]string{"changed-files", "--repo", repo, "--status", "local"},
-		&stdout,
-		&stderr,
-		envMap(),
-	)
-	if status != 0 {
-		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
-	}
-	if !strings.Contains(stdout.String(), "M\tbase.txt\n") {
-		t.Fatalf("stdout = %q, want modified base.txt", stdout.String())
-	}
-	if !strings.Contains(stdout.String(), "??\tnew.txt\n") {
-		t.Fatalf("stdout = %q, want untracked new.txt", stdout.String())
-	}
-}
-
-func TestRunChangedFilesPropagatesGitFailure(t *testing.T) {
-	repo := newCLIRepo(t)
-	corruptCLIIndex(t, repo)
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"changed-files", "--repo", repo, "local"}, &stdout, &stderr, envMap())
-	if status != 128 {
-		t.Fatalf("status = %d, want 128; stderr: %s", status, stderr.String())
-	}
-	if stderr.Len() == 0 {
-		t.Fatal("git stderr was not forwarded")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			status := run(tt.args, &stdout, &stderr, envMap())
+			if status != tt.wantStatus {
+				t.Fatalf("status = %d, want %d", status, tt.wantStatus)
+			}
+			if tt.wantStderr != "" && stderr.String() != tt.wantStderr {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), tt.wantStderr)
+			}
+			if tt.wantContent != "" && !strings.Contains(stdout.String(), tt.wantContent) {
+				t.Fatalf("stdout = %q, want %q", stdout.String(), tt.wantContent)
+			}
+		})
 	}
 }
 
-func TestRunChangedPackagesUsage(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"changed-packages"}, &stdout, &stderr, envMap())
-	if status != 2 {
-		t.Fatalf("status = %d, want 2", status)
-	}
-	if stderr.String() != "changed-packages: expected a mode: local or branch\n" {
-		t.Fatalf("stderr = %q", stderr.String())
-	}
-}
-
-func TestRunChangedPackagesHelp(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"changed-packages", "--help"}, &stdout, &stderr, envMap())
-	if status != 0 {
-		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
-	}
-	help := stdout.String()
-	if !strings.Contains(help, "devtool changed-packages") {
-		t.Fatalf("stdout = %q, want usage text", help)
-	}
-	wantExit := "Exit status: 0 on success (including an empty list); the diff comes from\n" +
-		"changed-files, whose exit 3 (unresolvable branch base) becomes ./... here while\n" +
-		"its other failures propagate; 2 on a usage error or a non-repository --repo.\n"
-	if !strings.Contains(help, wantExit) {
-		t.Fatalf("help exit status = %q, want %q", help, wantExit)
-	}
-}
-
-func TestRunChangedPackagesPrintsPackages(t *testing.T) {
-	repo := newCLIRepo(t)
-	if err := os.MkdirAll(filepath.Join(repo, "pkg"), 0o750); err != nil {
-		t.Fatalf("mkdir pkg: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "pkg", "pkg.go"), []byte("package pkg\n"), 0o600); err != nil {
-		t.Fatalf("write pkg: %v", err)
-	}
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"changed-packages", "--repo", repo, "local"}, &stdout, &stderr, envMap())
-	if status != 0 {
-		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
-	}
-	if stdout.String() != "./pkg\n" {
-		t.Fatalf("stdout = %q, want ./pkg", stdout.String())
-	}
-
-	stdout.Reset()
-	stderr.Reset()
-	status = run(
-		[]string{"changed-packages", "--repo", repo, "--base", "no-such-ref", "branch"},
-		&stdout,
-		&stderr,
-		envMap(),
-	)
-	if status != 0 {
-		t.Fatalf("branch status = %d, want 0; stderr: %s", status, stderr.String())
-	}
-	if stdout.String() != "./...\n" {
-		t.Fatalf("branch stdout = %q, want ./...", stdout.String())
-	}
-}
-
-func TestRunChangedPackagesRejectsNonRepository(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	missing := t.TempDir()
-	status := run([]string{"changed-packages", "--repo", missing, "local"}, &stdout, &stderr, envMap())
-	if status != 2 {
-		t.Fatalf("status = %d, want 2", status)
-	}
-	if !strings.Contains(stderr.String(), "changed-packages: not a git repository: "+missing) {
-		t.Fatalf("stderr = %q", stderr.String())
-	}
-}
-
-func TestRunChangedPackagesPropagatesGitFailure(t *testing.T) {
-	repo := newCLIRepo(t)
-	corruptCLIIndex(t, repo)
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"changed-packages", "--repo", repo, "local"}, &stdout, &stderr, envMap())
-	if status != 128 {
-		t.Fatalf("status = %d, want 128; stderr: %s", status, stderr.String())
-	}
-}
-
-func TestRunChangedTargetsHelp(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"changed-targets", "--help"}, &stdout, &stderr, envMap())
-	if status != 0 {
-		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
-	}
-	if !strings.Contains(stdout.String(), "devtool changed-targets") {
-		t.Fatalf("stdout = %q, want usage text", stdout.String())
-	}
-}
-
-func TestRunChangedTargetsUsage(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"changed-targets"}, &stdout, &stderr, envMap())
-	if status != 2 {
-		t.Fatalf("status = %d, want 2", status)
-	}
-	if stderr.String() != "changed-targets: expected a mode: local or branch\n" {
-		t.Fatalf("stderr = %q", stderr.String())
-	}
-}
-
-func TestRunChangedTargetsRejectsNonRepository(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	missing := t.TempDir()
-	status := run([]string{"changed-targets", "--repo", missing, "local"}, &stdout, &stderr, envMap())
-	if status != 2 {
-		t.Fatalf("status = %d, want 2", status)
-	}
-	if !strings.Contains(stderr.String(), "changed-targets: not a git repository: "+missing) {
-		t.Fatalf("stderr = %q", stderr.String())
-	}
-}
-
-func TestRunChangedTargetsMapsLocalChanges(t *testing.T) {
-	repo, _ := newCLIRepoWithFiles(t, map[string]string{
-		"Makefile":  cliMakefile,
-		"README.md": "# t\n",
+func TestRunChangedFiles(t *testing.T) {
+	t.Run("non-repository", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(repo string) bool {
+				if repo != "/repo" {
+					t.Fatalf("repo = %q, want /repo", repo)
+				}
+				return false
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"changed-files", "--repo", "/repo", "local"}, &stdout, &stderr, envMap())
+		if status != 2 {
+			t.Fatalf("status = %d, want 2", status)
+		}
+		if stderr.String() != "changed-files: not a git repository: /repo\n" {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
 	})
-	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# t2\n"), 0o600); err != nil {
-		t.Fatalf("write README: %v", err)
-	}
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"changed-targets", "--repo", repo, "local"}, &stdout, &stderr, envMap())
-	if status != 0 {
-		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
-	}
-	if stdout.String() != "docs-linkcheck\n" {
-		t.Fatalf("stdout = %q, want docs-linkcheck", stdout.String())
-	}
-}
 
-func TestRunChangedTargetsUnbornHeadSelectsAll(t *testing.T) {
-	dir := newCLIUnbornRepo(t)
-	if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte(cliMakefile), 0o600); err != nil {
-		t.Fatalf("write Makefile: %v", err)
-	}
-	t.Chdir(dir)
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"changed-targets", "--repo", dir, "local"}, &stdout, &stderr, envMap())
-	if status != 0 {
-		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
-	}
-	want := "compile-all\ndocs-linkcheck\nlint\ntest\nvalidate-fmt\n"
-	if stdout.String() != want {
-		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
-	}
-}
-
-func TestRunChangedTargetsResolvesRootFromOutsideRepo(t *testing.T) {
-	repo, _ := newCLIRepoWithFiles(t, map[string]string{
-		"Makefile":  cliMakefile,
-		"README.md": "# t\n",
+	t.Run("missing base exits 3", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			files: func(changed.Options) ([]string, error) {
+				return nil, changed.ErrUnresolvableBase
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-files", "--repo", "/repo", "--base", "no-such-ref", "branch"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 3 {
+			t.Fatalf("status = %d, want 3; stderr: %s", status, stderr.String())
+		}
+		if stderr.String() != "changed-files: cannot resolve base ref: no-such-ref\n" {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
 	})
-	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# t2\n"), 0o600); err != nil {
-		t.Fatalf("write README: %v", err)
-	}
-	t.Chdir(t.TempDir())
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"changed-targets", "--repo", repo, "local"}, &stdout, &stderr, envMap())
-	if status != 0 {
-		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
-	}
-	if stdout.String() != "docs-linkcheck\n" {
-		t.Fatalf("stdout = %q, want docs-linkcheck", stdout.String())
-	}
+
+	t.Run("prints files and forwards options", func(t *testing.T) {
+		var gotOptions changed.Options
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			files: func(options changed.Options) ([]string, error) {
+				gotOptions = options
+				return []string{"M\tbase.txt", "??\tnew.txt"}, nil
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-files", "--repo", "/repo", "--base", "main", "--status", "branch"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		}
+		if stdout.String() != "M\tbase.txt\n??\tnew.txt\n" {
+			t.Fatalf("stdout = %q", stdout.String())
+		}
+		want := changed.Options{Repo: "/repo", Base: "main", Mode: changed.Branch, WithStatus: true}
+		if gotOptions != want {
+			t.Fatalf("options = %+v, want %+v", gotOptions, want)
+		}
+	})
+
+	t.Run("defaults repository to working directory", func(t *testing.T) {
+		var gotRepo string
+		withSeams(t, testSeams{
+			getwd:        func() (string, error) { return "/cwd", nil },
+			isRepository: func(repo string) bool { gotRepo = repo; return true },
+			files: func(changed.Options) ([]string, error) {
+				return nil, nil
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"changed-files", "local"}, &stdout, &stderr, envMap())
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		}
+		if gotRepo != "/cwd" {
+			t.Fatalf("repo = %q, want /cwd", gotRepo)
+		}
+		if stdout.String() != "" {
+			t.Fatalf("stdout = %q, want empty", stdout.String())
+		}
+	})
+
+	t.Run("reports unreadable working directory", func(t *testing.T) {
+		withSeams(t, testSeams{
+			getwd: func() (string, error) { return "", errors.New("gone") },
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"changed-files", "local"}, &stdout, &stderr, envMap())
+		if status != 2 {
+			t.Fatalf("status = %d, want 2", status)
+		}
+		if stderr.String() != "changed-files: cannot determine working directory: gone\n" {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("propagates git failure with stderr and status", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			files: func(changed.Options) ([]string, error) {
+				return nil, &devtoolgit.CommandError{Stderr: "fatal: bad index\n", ExitCode: 128}
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"changed-files", "--repo", "/repo", "local"}, &stdout, &stderr, envMap())
+		if status != 128 {
+			t.Fatalf("status = %d, want 128", status)
+		}
+		if stderr.String() != "fatal: bad index\n" {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("propagates failure without stderr", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			files: func(changed.Options) ([]string, error) {
+				return nil, errors.New("plain failure")
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"changed-files", "--repo", "/repo", "local"}, &stdout, &stderr, envMap())
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		if stderr.String() != "" {
+			t.Fatalf("stderr = %q, want empty", stderr.String())
+		}
+	})
+}
+
+func TestRunChangedPackages(t *testing.T) {
+	t.Run("non-repository", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(repo string) bool {
+				if repo != "/repo" {
+					t.Fatalf("repo = %q, want /repo", repo)
+				}
+				return false
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"changed-packages", "--repo", "/repo", "local"}, &stdout, &stderr, envMap())
+		if status != 2 {
+			t.Fatalf("status = %d, want 2", status)
+		}
+		if stderr.String() != "changed-packages: not a git repository: /repo\n" {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("prints packages and forwards options", func(t *testing.T) {
+		var gotRepo, gotBase string
+		var gotMode changed.Mode
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			packages: func(repo, base string, mode changed.Mode) ([]string, error) {
+				gotRepo, gotBase, gotMode = repo, base, mode
+				return []string{"./pkg"}, nil
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-packages", "--repo", "/repo", "--base", "main", "branch"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		}
+		if stdout.String() != "./pkg\n" {
+			t.Fatalf("stdout = %q", stdout.String())
+		}
+		if gotRepo != "/repo" || gotBase != "main" || gotMode != changed.Branch {
+			t.Fatalf("got repo=%q base=%q mode=%q", gotRepo, gotBase, gotMode)
+		}
+	})
+
+	t.Run("defaults repository to working directory", func(t *testing.T) {
+		var gotRepo string
+		withSeams(t, testSeams{
+			getwd:        func() (string, error) { return "/cwd", nil },
+			isRepository: func(string) bool { return true },
+			packages: func(repo, _ string, _ changed.Mode) ([]string, error) {
+				gotRepo = repo
+				return nil, nil
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"changed-packages", "local"}, &stdout, &stderr, envMap())
+		if status != 0 {
+			t.Fatalf("status = %d, want 0", status)
+		}
+		if gotRepo != "/cwd" {
+			t.Fatalf("repo = %q, want /cwd", gotRepo)
+		}
+	})
+
+	t.Run("reports unreadable working directory", func(t *testing.T) {
+		withSeams(t, testSeams{
+			getwd: func() (string, error) { return "", errors.New("gone") },
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"changed-packages", "local"}, &stdout, &stderr, envMap())
+		if status != 2 {
+			t.Fatalf("status = %d, want 2", status)
+		}
+		if stderr.String() != "changed-packages: cannot determine working directory: gone\n" {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("propagates git failure with stderr and status", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			packages: func(string, string, changed.Mode) ([]string, error) {
+				return nil, &devtoolgit.CommandError{Stderr: "fatal: bad index\n", ExitCode: 128}
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"changed-packages", "--repo", "/repo", "local"}, &stdout, &stderr, envMap())
+		if status != 128 {
+			t.Fatalf("status = %d, want 128", status)
+		}
+		if stderr.String() != "fatal: bad index\n" {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("propagates failure without stderr", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			packages: func(string, string, changed.Mode) ([]string, error) {
+				return nil, errors.New("plain failure")
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"changed-packages", "--repo", "/repo", "local"}, &stdout, &stderr, envMap())
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		if stderr.String() != "" {
+			t.Fatalf("stderr = %q, want empty", stderr.String())
+		}
+	})
+}
+
+func TestRunChangedTargetsRootAuthority(t *testing.T) {
+	t.Run("non-repository", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(repo string) bool {
+				if repo != "/repo" {
+					t.Fatalf("repo = %q, want /repo", repo)
+				}
+				return false
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-targets", "--repo", "/repo", "--make-root", "/trusted", "local"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 2 {
+			t.Fatalf("status = %d, want 2", status)
+		}
+		if stderr.String() != "changed-targets: not a git repository: /repo\n" {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("explicit make root wins", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			fullTargets: func(root, makeCommand string) ([]string, error) {
+				if root != "/explicit" || makeCommand != "gmake" {
+					t.Fatalf("fullTargets(%q, %q), want (/explicit, gmake)", root, makeCommand)
+				}
+				return []string{"lint", "test"}, nil
+			},
+			headExists: func(string) bool { return false },
+			selectAll: func(targets []string) []string {
+				if fmt.Sprint(targets) != fmt.Sprint([]string{"lint", "test"}) {
+					t.Fatalf("selectAll(%v)", targets)
+				}
+				return []string{"lint", "test"}
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-targets", "--repo", "/inspected", "--make-root", "/explicit", "local"},
+			&stdout,
+			&stderr,
+			envValues(map[string]string{
+				"DEVTOOL_REPO_ROOT": "/env",
+				"MAKE":              "gmake",
+			}),
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		}
+		if stdout.String() != "lint\ntest\n" {
+			t.Fatalf("stdout = %q", stdout.String())
+		}
+	})
+
+	t.Run("env make root wins over working directory", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			fullTargets: func(root, makeCommand string) ([]string, error) {
+				if root != "/env" || makeCommand != "gmake" {
+					t.Fatalf("fullTargets(%q, %q), want (/env, gmake)", root, makeCommand)
+				}
+				return []string{"lint"}, nil
+			},
+			headExists: func(string) bool { return false },
+			selectAll: func(targets []string) []string {
+				if fmt.Sprint(targets) != fmt.Sprint([]string{"lint"}) {
+					t.Fatalf("selectAll(%v)", targets)
+				}
+				return []string{"lint"}
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-targets", "--repo", "/inspected", "local"},
+			&stdout,
+			&stderr,
+			envValues(map[string]string{
+				"DEVTOOL_REPO_ROOT": "/env",
+				"MAKE":              "gmake",
+			}),
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		}
+		if stdout.String() != "lint\n" {
+			t.Fatalf("stdout = %q", stdout.String())
+		}
+	})
+
+	t.Run("working directory top level is the make root not repo", func(t *testing.T) {
+		withSeams(t, testSeams{
+			getwd: func() (string, error) { return "/caller", nil },
+			topLevel: func(repo string) (string, error) {
+				if repo != "/caller" {
+					t.Fatalf("TopLevel(%q), want /caller", repo)
+				}
+				return "/trusted", nil
+			},
+			isRepository: func(repo string) bool {
+				if repo != "/inspected" {
+					t.Fatalf("isRepository(%q), want /inspected", repo)
+				}
+				return true
+			},
+			fullTargets: func(root, _ string) ([]string, error) {
+				if root != "/trusted" {
+					t.Fatalf("fullTargets root = %q, want /trusted", root)
+				}
+				return []string{"lint", "test"}, nil
+			},
+			headExists: func(string) bool { return true },
+			files: func(options changed.Options) ([]string, error) {
+				if options.Repo != "/inspected" || options.Mode != changed.Local {
+					t.Fatalf("files options = %+v", options)
+				}
+				return []string{"README.md"}, nil
+			},
+			mapTargets: func(files, allTargets []string) []string {
+				if fmt.Sprint(files) != fmt.Sprint([]string{"README.md"}) {
+					t.Fatalf("files = %v", files)
+				}
+				if fmt.Sprint(allTargets) != fmt.Sprint([]string{"lint", "test"}) {
+					t.Fatalf("allTargets = %v", allTargets)
+				}
+				return []string{"docs-linkcheck"}
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-targets", "--repo", "/inspected", "local"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		}
+		if stdout.String() != "docs-linkcheck\n" {
+			t.Fatalf("stdout = %q", stdout.String())
+		}
+	})
+}
+
+func TestRunChangedTargetsRootErrors(t *testing.T) {
+	t.Run("top level error names make root options", func(t *testing.T) {
+		withSeams(t, testSeams{
+			getwd:        func() (string, error) { return "/caller", nil },
+			topLevel:     func(string) (string, error) { return "/stale", errors.New("not a repo") },
+			isRepository: func(string) bool { return true },
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-targets", "--repo", "/inspected", "local"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 2 {
+			t.Fatalf("status = %d, want 2", status)
+		}
+		want := "changed-targets: cannot resolve the Makefile root from working directory /caller; " +
+			"pass --make-root DIR or set DEVTOOL_REPO_ROOT\n"
+		if stderr.String() != want {
+			t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+		}
+	})
+
+	t.Run("empty top level names make root options", func(t *testing.T) {
+		withSeams(t, testSeams{
+			getwd:        func() (string, error) { return "/caller", nil },
+			topLevel:     func(string) (string, error) { return "", nil },
+			isRepository: func(string) bool { return true },
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-targets", "--repo", "/inspected", "local"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 2 {
+			t.Fatalf("status = %d, want 2", status)
+		}
+		if !strings.Contains(stderr.String(), "pass --make-root DIR or set DEVTOOL_REPO_ROOT") {
+			t.Fatalf("stderr = %q, want actionable hint", stderr.String())
+		}
+	})
+
+	t.Run("working directory error while resolving make root", func(t *testing.T) {
+		withSeams(t, testSeams{
+			getwd:        func() (string, error) { return "", errors.New("gone") },
+			isRepository: func(string) bool { return true },
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-targets", "--repo", "/inspected", "local"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 2 {
+			t.Fatalf("status = %d, want 2", status)
+		}
+		want := "changed-targets: cannot determine the working directory to locate the Makefile root: gone; " +
+			"pass --make-root DIR or set DEVTOOL_REPO_ROOT\n"
+		if stderr.String() != want {
+			t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+		}
+	})
+
+	t.Run("unreadable target list", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			fullTargets: func(string, string) ([]string, error) {
+				return nil, errors.New("make failed")
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-targets", "--repo", "/repo", "--make-root", "/root", "local"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 2 {
+			t.Fatalf("status = %d, want 2", status)
+		}
+		want := "changed-targets: cannot read CHECK_TARGETS from /root/Makefile\n"
+		if stderr.String() != want {
+			t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+		}
+	})
+}
+
+func TestRunChangedTargetsSelection(t *testing.T) {
+	t.Run("local unborn head selects all", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			fullTargets:  func(string, string) ([]string, error) { return []string{"lint", "test"}, nil },
+			headExists:   func(string) bool { return false },
+			selectAll: func(targets []string) []string {
+				if fmt.Sprint(targets) != fmt.Sprint([]string{"lint", "test"}) {
+					t.Fatalf("selectAll(%v)", targets)
+				}
+				return []string{"lint", "test"}
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-targets", "--repo", "/repo", "--make-root", "/root", "local"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		}
+		if stdout.String() != "lint\ntest\n" {
+			t.Fatalf("stdout = %q", stdout.String())
+		}
+	})
+
+	t.Run("local head exists maps files", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			fullTargets:  func(string, string) ([]string, error) { return []string{"lint", "test"}, nil },
+			headExists:   func(string) bool { return true },
+			files: func(options changed.Options) ([]string, error) {
+				if options.Repo != "/repo" || options.Mode != changed.Local || options.WithStatus {
+					t.Fatalf("options = %+v", options)
+				}
+				return []string{"README.md"}, nil
+			},
+			mapTargets: func(files, allTargets []string) []string {
+				if fmt.Sprint(files) != fmt.Sprint([]string{"README.md"}) ||
+					fmt.Sprint(allTargets) != fmt.Sprint([]string{"lint", "test"}) {
+					t.Fatalf("files=%v allTargets=%v", files, allTargets)
+				}
+				return []string{"docs-linkcheck"}
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-targets", "--repo", "/repo", "--make-root", "/root", "local"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		}
+		if stdout.String() != "docs-linkcheck\n" {
+			t.Fatalf("stdout = %q", stdout.String())
+		}
+	})
+
+	t.Run("branch does not consult head existence", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			fullTargets:  func(string, string) ([]string, error) { return []string{"lint"}, nil },
+			files: func(options changed.Options) ([]string, error) {
+				if options.Mode != changed.Branch || options.Base != "origin/main" {
+					t.Fatalf("options = %+v", options)
+				}
+				return []string{"README.md"}, nil
+			},
+			mapTargets: func([]string, []string) []string { return []string{"docs-linkcheck"} },
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-targets", "--repo", "/repo", "--make-root", "/root", "branch"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		}
+		if stdout.String() != "docs-linkcheck\n" {
+			t.Fatalf("stdout = %q", stdout.String())
+		}
+	})
+
+	t.Run("branch unresolvable base selects all", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			fullTargets:  func(string, string) ([]string, error) { return []string{"lint", "test"}, nil },
+			files: func(changed.Options) ([]string, error) {
+				return nil, changed.ErrUnresolvableBase
+			},
+			selectAll: func(targets []string) []string {
+				if fmt.Sprint(targets) != fmt.Sprint([]string{"lint", "test"}) {
+					t.Fatalf("selectAll(%v)", targets)
+				}
+				return []string{"lint", "test"}
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-targets", "--repo", "/repo", "--make-root", "/root", "--base", "missing", "branch"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		}
+		if stdout.String() != "lint\ntest\n" {
+			t.Fatalf("stdout = %q", stdout.String())
+		}
+	})
+
+	t.Run("branch git failure propagates", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			fullTargets:  func(string, string) ([]string, error) { return []string{"lint"}, nil },
+			files: func(changed.Options) ([]string, error) {
+				return nil, &devtoolgit.CommandError{Stderr: "fatal: branch\n", ExitCode: 128}
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-targets", "--repo", "/repo", "--make-root", "/root", "branch"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 128 {
+			t.Fatalf("status = %d, want 128", status)
+		}
+		if stderr.String() != "fatal: branch\n" {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("local unresolvable base propagates as error", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			fullTargets:  func(string, string) ([]string, error) { return []string{"lint"}, nil },
+			headExists:   func(string) bool { return true },
+			files: func(changed.Options) ([]string, error) {
+				return nil, changed.ErrUnresolvableBase
+			},
+			selectAll: func([]string) []string {
+				t.Fatal("local ErrUnresolvableBase must not select all")
+				return nil
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-targets", "--repo", "/repo", "--make-root", "/root", "local"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		if stderr.String() != "" {
+			t.Fatalf("stderr = %q, want empty", stderr.String())
+		}
+	})
+
+	t.Run("local git failure propagates", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			fullTargets:  func(string, string) ([]string, error) { return []string{"lint"}, nil },
+			headExists:   func(string) bool { return true },
+			files: func(changed.Options) ([]string, error) {
+				return nil, &devtoolgit.CommandError{Stderr: "fatal: local\n", ExitCode: 9}
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-targets", "--repo", "/repo", "--make-root", "/root", "local"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 9 {
+			t.Fatalf("status = %d, want 9", status)
+		}
+		if stderr.String() != "fatal: local\n" {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("empty mapping prints nothing", func(t *testing.T) {
+		withSeams(t, testSeams{
+			isRepository: func(string) bool { return true },
+			fullTargets:  func(string, string) ([]string, error) { return []string{"lint"}, nil },
+			headExists:   func(string) bool { return true },
+			files:        func(changed.Options) ([]string, error) { return nil, nil },
+			mapTargets:   func([]string, []string) []string { return nil },
+		})
+		var stdout, stderr bytes.Buffer
+		status := run(
+			[]string{"changed-targets", "--repo", "/repo", "--make-root", "/root", "local"},
+			&stdout,
+			&stderr,
+			envMap(),
+		)
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
+		}
+		if stdout.String() != "" {
+			t.Fatalf("stdout = %q, want empty", stdout.String())
+		}
+	})
 }
 
 func TestRunChangedTargetsWorkingDirectoryError(t *testing.T) {
-	deleted := t.TempDir()
-	t.Chdir(deleted)
-	if err := os.Remove(deleted); err != nil {
-		t.Skipf("cannot remove cwd: %v", err)
-	}
+	withSeams(t, testSeams{
+		getwd: func() (string, error) { return "", errors.New("gone") },
+	})
 	var stdout, stderr bytes.Buffer
 	status := run([]string{"changed-targets", "local"}, &stdout, &stderr, envMap())
 	if status != 2 {
 		t.Fatalf("status = %d, want 2", status)
 	}
-	if !strings.Contains(stderr.String(), "changed-targets: cannot determine working directory:") {
+	if stderr.String() != "changed-targets: cannot determine working directory: gone\n" {
 		t.Fatalf("stderr = %q", stderr.String())
 	}
 }
 
-func TestRunChangedTargetsReportsUnreadableTargets(t *testing.T) {
-	repo := newCLIRepo(t)
-	emptyRoot := t.TempDir()
+func TestRunChangedTargetsDefaultsRepositoryToWorkingDirectory(t *testing.T) {
+	var gotRepo string
+	withSeams(t, testSeams{
+		getwd:        func() (string, error) { return "/cwd", nil },
+		isRepository: func(repo string) bool { gotRepo = repo; return true },
+		fullTargets:  func(string, string) ([]string, error) { return []string{"lint"}, nil },
+		headExists:   func(string) bool { return false },
+		selectAll:    func([]string) []string { return []string{"lint"} },
+	})
 	var stdout, stderr bytes.Buffer
 	status := run(
-		[]string{"changed-targets", "--repo", repo, "local"},
+		[]string{"changed-targets", "--make-root", "/root", "local"},
 		&stdout,
 		&stderr,
-		envValues(map[string]string{"DEVTOOL_REPO_ROOT": emptyRoot}),
-	)
-	if status != 2 {
-		t.Fatalf("status = %d, want 2", status)
-	}
-	want := "changed-targets: cannot read CHECK_TARGETS from " + filepath.Join(emptyRoot, "Makefile") + "\n"
-	if stderr.String() != want {
-		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
-	}
-}
-
-func TestRunChangedTargetsUnresolvableBaseSelectsAll(t *testing.T) {
-	repo, _ := newCLIRepoWithFiles(t, map[string]string{"Makefile": cliMakefile})
-	var stdout, stderr bytes.Buffer
-	status := run(
-		[]string{"changed-targets", "--repo", repo, "--base", "no-such-ref", "branch"},
-		&stdout,
-		&stderr,
-		envValues(map[string]string{"DEVTOOL_REPO_ROOT": repo}),
+		envMap(),
 	)
 	if status != 0 {
 		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
 	}
-	want := "compile-all\ndocs-linkcheck\nlint\ntest\nvalidate-fmt\n"
-	if stdout.String() != want {
-		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
-	}
-}
-
-func TestRunChangedTargetsBareRepositoryFallsBackToRepoRoot(t *testing.T) {
-	repo := t.TempDir()
-	if _, err := git.PlainInit(repo, true); err != nil {
-		t.Fatalf("init bare repo: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "Makefile"), []byte(cliMakefile), 0o600); err != nil {
-		t.Fatalf("write Makefile: %v", err)
-	}
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"changed-targets", "--repo", repo, "local"}, &stdout, &stderr, envMap())
-	if status != 0 {
-		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
-	}
-	want := "compile-all\ndocs-linkcheck\nlint\ntest\nvalidate-fmt\n"
-	if stdout.String() != want {
-		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
-	}
-}
-
-func TestRunChangedTargetsPropagatesGitFailure(t *testing.T) {
-	repo, _ := newCLIRepoWithFiles(t, map[string]string{"Makefile": cliMakefile})
-	corruptCLIIndex(t, repo)
-	var stdout, stderr bytes.Buffer
-	status := run(
-		[]string{"changed-targets", "--repo", repo, "local"},
-		&stdout,
-		&stderr,
-		envValues(map[string]string{"DEVTOOL_REPO_ROOT": repo}),
-	)
-	if status != 128 {
-		t.Fatalf("status = %d, want 128; stderr: %s", status, stderr.String())
+	if gotRepo != "/cwd" {
+		t.Fatalf("repo = %q, want /cwd", gotRepo)
 	}
 }
 
@@ -447,6 +1010,24 @@ func TestRunChangedOptionsUsageErrors(t *testing.T) {
 			args:   []string{"changed-files", "local", "--base"},
 			status: 2,
 			stderr: "changed-files: --base needs a ref\n",
+		},
+		{
+			name:   "make root rejected where unsupported files",
+			args:   []string{"changed-files", "--make-root", "/root", "local"},
+			status: 2,
+			stderr: "changed-files: unknown argument: --make-root\n",
+		},
+		{
+			name:   "make root rejected where unsupported packages",
+			args:   []string{"changed-packages", "--make-root", "/root", "local"},
+			status: 2,
+			stderr: "changed-packages: unknown argument: --make-root\n",
+		},
+		{
+			name:   "missing make root directory",
+			args:   []string{"changed-targets", "--make-root"},
+			status: 2,
+			stderr: "changed-targets: --make-root needs a directory\n",
 		},
 		{
 			name:   "status rejected where unsupported",
@@ -475,38 +1056,7 @@ func TestRunChangedOptionsUsageErrors(t *testing.T) {
 	}
 }
 
-func TestRunDefaultsRepositoryToWorkingDirectory(t *testing.T) {
-	t.Run("records the working directory", func(t *testing.T) {
-		repo := newCLIRepo(t)
-		t.Chdir(repo)
-		var stdout, stderr bytes.Buffer
-		status := run([]string{"changed-files", "local"}, &stdout, &stderr, envMap())
-		if status != 0 {
-			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
-		}
-		if stdout.String() != "" {
-			t.Fatalf("stdout = %q, want empty", stdout.String())
-		}
-	})
-
-	t.Run("reports an unreadable working directory", func(t *testing.T) {
-		deleted := t.TempDir()
-		t.Chdir(deleted)
-		if err := os.Remove(deleted); err != nil {
-			t.Skipf("cannot remove cwd: %v", err)
-		}
-		var stdout, stderr bytes.Buffer
-		status := run([]string{"changed-files", "local"}, &stdout, &stderr, envMap())
-		if status != 2 {
-			t.Fatalf("status = %d, want 2", status)
-		}
-		if !strings.Contains(stderr.String(), "changed-files: cannot determine working directory:") {
-			t.Fatalf("stderr = %q", stderr.String())
-		}
-	})
-}
-
-func TestRunReleaseBranchUsage(t *testing.T) {
+func TestRunReleaseBranch(t *testing.T) {
 	t.Run("missing repo directory", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		status := run([]string{"release-branch", "--repo"}, &stdout, &stderr, envMap())
@@ -539,160 +1089,114 @@ func TestRunReleaseBranchUsage(t *testing.T) {
 			t.Fatalf("stderr = %q", stderr.String())
 		}
 	})
-}
 
-func TestRunReleaseBranchDefaultsToWorkingDirectory(t *testing.T) {
-	repo, hash := newCLIRepoWithHash(t)
-	setCLIRef(t, repo, "refs/heads/release/0.1", hash)
-	t.Chdir(repo)
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"release-branch"}, &stdout, &stderr, envMap())
-	if status != 0 {
-		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
-	}
-	want := "0 1 refs/heads/release/0.1 release/0.1\n"
-	if stdout.String() != want {
-		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
-	}
-}
-
-func TestRunReleaseBranchWorkingDirectoryError(t *testing.T) {
-	deleted := t.TempDir()
-	t.Chdir(deleted)
-	if err := os.Remove(deleted); err != nil {
-		t.Skipf("cannot remove cwd: %v", err)
-	}
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"release-branch"}, &stdout, &stderr, envMap())
-	if status != 2 {
-		t.Fatalf("status = %d, want 2", status)
-	}
-	if !strings.Contains(stderr.String(), "release-branch: cannot determine working directory:") {
-		t.Fatalf("stderr = %q", stderr.String())
-	}
-}
-
-func TestRunReleaseBranchReportsGitFailure(t *testing.T) {
-	missing := filepath.Join(t.TempDir(), "missing")
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"release-branch", "--repo", missing}, &stdout, &stderr, envMap())
-	if status != 128 {
-		t.Fatalf("status = %d, want 128", status)
-	}
-	if !strings.Contains(stderr.String(), "fatal:") || !strings.Contains(stderr.String(), "cannot change to") {
-		t.Fatalf("stderr = %q, want git stderr", stderr.String())
-	}
-}
-
-func TestRunReleaseBranchNoBranch(t *testing.T) {
-	repo := newCLIRepo(t)
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"release-branch", "--repo", repo}, &stdout, &stderr, envMap())
-	if status != 1 {
-		t.Fatalf("status = %d, want 1; stderr: %s", status, stderr.String())
-	}
-	if stdout.String() != "" {
-		t.Fatalf("stdout = %q, want empty", stdout.String())
-	}
-}
-
-func TestRunReleaseBranchRemoteWinsTie(t *testing.T) {
-	repo, hash := newCLIRepoWithHash(t)
-	setCLIRef(t, repo, "refs/heads/release/0.1", hash)
-	setCLIRef(t, repo, "refs/remotes/origin/release/0.1", hash)
-
-	var stdout, stderr bytes.Buffer
-	status := run([]string{"release-branch", "--repo", repo}, &stdout, &stderr, envMap())
-	if status != 0 {
-		t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
-	}
-	want := "0 1 refs/remotes/origin/release/0.1 release/0.1\n"
-	if stdout.String() != want {
-		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
-	}
-}
-
-func envMap() func(string) string {
-	return func(string) string { return "" }
-}
-
-func envValues(values map[string]string) func(string) string {
-	return func(name string) string { return values[name] }
-}
-
-func newCLIRepo(t *testing.T) string {
-	t.Helper()
-	repo, _ := newCLIRepoWithHash(t)
-	return repo
-}
-
-func newCLIRepoWithHash(t *testing.T) (string, plumbing.Hash) {
-	t.Helper()
-	return newCLIRepoWithFiles(t, map[string]string{"base.txt": "base\n"})
-}
-
-func newCLIRepoWithFiles(t *testing.T, files map[string]string) (string, plumbing.Hash) {
-	t.Helper()
-	dir, repo := initCLIRepo(t)
-	worktree, err := repo.Worktree()
-	if err != nil {
-		t.Fatalf("worktree: %v", err)
-	}
-	for name, content := range files {
-		path := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-			t.Fatalf("mkdir %s: %v", filepath.Dir(name), err)
+	t.Run("prints branch line", func(t *testing.T) {
+		var gotRepo string
+		withSeams(t, testSeams{
+			latestBranch: func(repo string) (release.Branch, bool, error) {
+				gotRepo = repo
+				return release.Branch{
+					Major: "0",
+					Minor: "1",
+					Ref:   "refs/heads/release/0.1",
+					Name:  "release/0.1",
+				}, true, nil
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"release-branch", "--repo", "/repo"}, &stdout, &stderr, envMap())
+		if status != 0 {
+			t.Fatalf("status = %d, want 0; stderr: %s", status, stderr.String())
 		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatalf("write %s: %v", name, err)
+		if gotRepo != "/repo" {
+			t.Fatalf("repo = %q, want /repo", gotRepo)
 		}
-	}
-	if err := worktree.AddWithOptions(&git.AddOptions{All: true}); err != nil {
-		t.Fatalf("stage: %v", err)
-	}
-	hash, err := worktree.Commit("base", &git.CommitOptions{
-		Author: &object.Signature{Name: "Test", Email: "test@example.com"},
+		if stdout.String() != "0 1 refs/heads/release/0.1 release/0.1\n" {
+			t.Fatalf("stdout = %q", stdout.String())
+		}
 	})
-	if err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-	return dir, hash
-}
 
-func newCLIUnbornRepo(t *testing.T) string {
-	t.Helper()
-	dir, _ := initCLIRepo(t)
-	return dir
-}
+	t.Run("no release branch exits 1", func(t *testing.T) {
+		withSeams(t, testSeams{
+			latestBranch: func(string) (release.Branch, bool, error) {
+				return release.Branch{}, false, nil
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"release-branch", "--repo", "/repo"}, &stdout, &stderr, envMap())
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		if stdout.String() != "" || stderr.String() != "" {
+			t.Fatalf("stdout=%q stderr=%q, want empty", stdout.String(), stderr.String())
+		}
+	})
 
-func initCLIRepo(t *testing.T) (string, *git.Repository) {
-	t.Helper()
-	dir := t.TempDir()
-	//nolint:modernize // the embedded InitOptions key is what exhaustruct needs
-	options := git.PlainInitOptions{
-		InitOptions: git.InitOptions{DefaultBranch: plumbing.Main},
-	}
-	repo, err := git.PlainInitWithOptions(dir, &options)
-	if err != nil {
-		t.Fatalf("init repo: %v", err)
-	}
-	return dir, repo
-}
+	t.Run("defaults to working directory", func(t *testing.T) {
+		var gotRepo string
+		withSeams(t, testSeams{
+			getwd: func() (string, error) { return "/cwd", nil },
+			latestBranch: func(repo string) (release.Branch, bool, error) {
+				gotRepo = repo
+				return release.Branch{}, false, nil
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"release-branch"}, &stdout, &stderr, envMap())
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		if gotRepo != "/cwd" {
+			t.Fatalf("repo = %q, want /cwd", gotRepo)
+		}
+	})
 
-func corruptCLIIndex(t *testing.T, repo string) {
-	t.Helper()
-	if err := os.WriteFile(filepath.Join(repo, ".git", "index"), []byte("garbage"), 0o600); err != nil {
-		t.Fatalf("corrupt index: %v", err)
-	}
-}
+	t.Run("working directory error", func(t *testing.T) {
+		withSeams(t, testSeams{
+			getwd: func() (string, error) { return "", errors.New("gone") },
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"release-branch"}, &stdout, &stderr, envMap())
+		if status != 2 {
+			t.Fatalf("status = %d, want 2", status)
+		}
+		if stderr.String() != "release-branch: cannot determine working directory: gone\n" {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
 
-func setCLIRef(t *testing.T, repo string, ref string, hash plumbing.Hash) {
-	t.Helper()
-	r, err := git.PlainOpen(repo)
-	if err != nil {
-		t.Fatalf("open repo: %v", err)
-	}
-	if err := r.Storer.SetReference(plumbing.NewHashReference(plumbing.ReferenceName(ref), hash)); err != nil {
-		t.Fatalf("set ref %s: %v", ref, err)
-	}
+	t.Run("git failure with stderr", func(t *testing.T) {
+		withSeams(t, testSeams{
+			latestBranch: func(string) (release.Branch, bool, error) {
+				return release.Branch{}, false, &devtoolgit.CommandError{
+					Stderr:   "fatal: bad repo\n",
+					ExitCode: 128,
+				}
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"release-branch", "--repo", "/repo"}, &stdout, &stderr, envMap())
+		if status != 128 {
+			t.Fatalf("status = %d, want 128", status)
+		}
+		if stderr.String() != "fatal: bad repo\n" {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("git failure without stderr", func(t *testing.T) {
+		withSeams(t, testSeams{
+			latestBranch: func(string) (release.Branch, bool, error) {
+				return release.Branch{}, false, errors.New("plain failure")
+			},
+		})
+		var stdout, stderr bytes.Buffer
+		status := run([]string{"release-branch", "--repo", "/repo"}, &stdout, &stderr, envMap())
+		if status != 1 {
+			t.Fatalf("status = %d, want 1", status)
+		}
+		if stderr.String() != "" {
+			t.Fatalf("stderr = %q, want empty", stderr.String())
+		}
+	})
 }

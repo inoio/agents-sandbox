@@ -67,7 +67,16 @@ into that consumer's `*_helpers_test.go` the same way, rather than kept importab
 
 The remaining standalone tools (`scripts/*.sh`, `ci/*.sh`) stay bash: a Makefile target, a CI workflow, or a human runs one
 file from a checkout with no build step. The changed-* tools are the deliberate exception: they live in
-`cmd/devtool` (built by the Makefile / `TestMain`, with helper packages in `internal/devtool`) because their shared diff and target-map logic is reused.
+`cmd/devtool` (with helper packages in `internal/devtool`) because their shared diff and target-map logic is reused.
+`make devtool` rebuilds it into a per-checkout host cache outside the workspace (Go's build cache makes an unchanged build
+cheap); `test/scripts` builds its own copy in `TestMain` and passes it through `DEVTOOL`, which Make only validates. The
+Makefile root for `changed-targets` is always trusted separately from the inspected `--repo`: `--make-root`, else
+`DEVTOOL_REPO_ROOT` from Make, else the caller's git top level; there is no `.cache/devtool` binary in the checkout.
+
+The devtool packages' default tests never spawn real `git` or `make`: `internal/devtool/git` exposes `SetCommand` and the
+changed/release/CLI packages use their own command seams or the git seam with fakes, while filesystem fixtures stay in temp
+trees. Real-repository and real-make cases live in `//go:build integration` files (`*_integration_test.go`) and apply
+`internal/testutil.GitIsolationEnvironment` to the test process before shelling out.
 
 A harness moves to Go — the test-only package `test/scripts`, beside `test/msb/startup`, whose `TestMain` installs
 the fail-fast mocks — when it drives a script and can build its fixtures with go-git. A harness whose fixture

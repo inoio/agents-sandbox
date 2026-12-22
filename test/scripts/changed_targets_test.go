@@ -447,6 +447,12 @@ func TestChangedTargets(t *testing.T) {
 			"# x",
 			[]string{"compile-all", "lint", "shell-portability", "shellcheck", "test", "validate-fmt"},
 		},
+		{
+			"modified image-data shim with literal asterisk in name",
+			"internal/sandbox/image/data/*shim.sh",
+			"# x",
+			[]string{"compile-all", "lint", "shell-portability", "shellcheck", "test", "validate-fmt"},
+		},
 		{"nested markdown selects nothing", ".github/PULL_REQUEST_TEMPLATE.md", "# x", nil},
 		{"dev-VM dockerfile selects nothing", ".agents-sandbox/Dockerfile", "FROM x", nil},
 		{"opencode config selects nothing", "opencode.jsonc", "{}", nil},
@@ -578,10 +584,11 @@ func TestChangedTargets(t *testing.T) {
 	})
 }
 
-// TestChangedTargetsResolvesRepoRootForDirectInvocation pins that a directly
-// built devtool finds the Makefile at the target repository's work tree root
-// when invoked from another directory without DEVTOOL_REPO_ROOT.
-func TestChangedTargetsResolvesRepoRootForDirectInvocation(t *testing.T) {
+// TestChangedTargetsRequiresTrustedMakeRootFromNonRepositoryCwd pins that the
+// Makefile root is never derived from the inspected --repo: a direct invocation
+// outside any checkout and without DEVTOOL_REPO_ROOT fails with an actionable
+// usage error instead of evaluating the inspected repository's Makefile.
+func TestChangedTargetsRequiresTrustedMakeRootFromNonRepositoryCwd(t *testing.T) {
 	t.Parallel()
 	repo := New(t)
 	repo.Write("Makefile", "print-check-targets:\n\t@echo \"docs-linkcheck test\"\n")
@@ -598,8 +605,71 @@ func TestChangedTargetsResolvesRepoRootForDirectInvocation(t *testing.T) {
 		repo.Dir(),
 		"local",
 	)
-	assertStatus(t, result, 0)
-	assertSorted(t, "direct invocation root resolution", result.Stdout, "docs-linkcheck")
+	if result.Status != 2 {
+		t.Fatalf("status = %d, want 2; stderr: %s", result.Status, result.Stderr)
+	}
+	if !strings.Contains(result.Stderr, "--make-root") || !strings.Contains(result.Stderr, "DEVTOOL_REPO_ROOT") {
+		t.Fatalf("stderr = %q, want actionable make-root hint", result.Stderr)
+	}
+}
+
+// TestChangedTargetsMakeRootAuthority pins that an explicit --make-root or a
+// trusted working directory's top level supplies the target list, while the
+// inspected --repo's Makefile is never evaluated.
+func TestChangedTargetsMakeRootAuthority(t *testing.T) {
+	t.Parallel()
+	trusted := t.TempDir()
+	if err := os.WriteFile(
+		filepath.Join(trusted, "Makefile"),
+		[]byte("print-check-targets:\n\t@echo \"trusted-only\"\n"),
+		0o600,
+	); err != nil {
+		t.Fatalf("write trusted Makefile: %v", err)
+	}
+	inspected := New(t)
+	inspected.Write("Makefile", "print-check-targets:\n\t@echo \"untrusted-only\"\n")
+	inspected.Write("unknown.txt", "x\n")
+	inspected.Commit("base")
+	inspected.Write("unknown.txt", "y\n")
+
+	t.Run("explicit make root wins over env", func(t *testing.T) {
+		t.Parallel()
+		result := RunDevtool(
+			t,
+			t.TempDir(),
+			map[string]string{"DEVTOOL_REPO_ROOT": inspected.Dir()},
+			"changed-targets",
+			"--repo",
+			inspected.Dir(),
+			"--make-root",
+			trusted,
+			"local",
+		)
+		assertStatus(t, result, 0)
+		if result.Stdout != "trusted-only\n" {
+			t.Fatalf("stdout = %q, want trusted-only", result.Stdout)
+		}
+	})
+
+	t.Run("working directory top level wins over repo", func(t *testing.T) {
+		t.Parallel()
+		caller := New(t)
+		caller.Write("Makefile", "print-check-targets:\n\t@echo \"trusted-only\"\n")
+		caller.Commit("base")
+		result := RunDevtool(
+			t,
+			caller.Dir(),
+			map[string]string{"DEVTOOL_REPO_ROOT": ""},
+			"changed-targets",
+			"--repo",
+			inspected.Dir(),
+			"local",
+		)
+		assertStatus(t, result, 0)
+		if result.Stdout != "trusted-only\n" {
+			t.Fatalf("stdout = %q, want trusted-only", result.Stdout)
+		}
+	})
 }
 
 // fullCheckTargets reads the full `make check` target set the map falls back to,

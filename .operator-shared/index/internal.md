@@ -23,7 +23,7 @@ read_if: 'Working in an internal/ package that is not under internal/sandbox.'
 - `homeconfig/` — Provisions arbitrary user files (the `home:` key) into a sandbox home from the ordered config scopes.
 - `firstrun/` — First-run onboarding: the decision predicate (`Offer`/`BuildFacts`), the three-choice menu (`Prompt`) on `termio.Prompter.Select`, the host-config probe (`HostFiles`), and the UC4 host-config seed (`SeedFromHost`), wired into the `run` attach path before `session.Run` (not `shell`, `--serve-only`, or `--dry-run-vm`); the decision is recorded in `state.RootState` keyed by `<repo slug>/<agent>`.
 - `docslink/` — Composes links to the published docs site (`BaseURL`, section anchors) for the doctor and build-error `Docs:` hints.
-- `devtool/` — Devtool-only helper packages (`changed/`, `git/`, `release/`) backing `cmd/devtool`; nothing under it is imported by `cmd/agents-sandbox`; see the [tooling subindex](tooling.md).
+- `devtool/` — Devtool-only helper packages (`changed/`, `git/`, `release/`) backing `cmd/devtool`; default tests run through command seams and never spawn real `git`/`make`, with real cases in `//go:build integration` files; nothing under it is imported by `cmd/agents-sandbox`; see the [tooling subindex](tooling.md).
 - `git/` — Git helpers (go-git wrapper) and project identity: the repo slug (origin-derived; per-slug config dir, grouping label) vs the checkout slug (git common dir; state/VM/volume/locks/image tag).
 - `hostlock/` — Advisory `flock` file locks, shared by the state transactions and the per-project VM lock.
 - `notify/` — Desktop notifications (backend, dedup, events, watch); `notifytest/` — its test double.
