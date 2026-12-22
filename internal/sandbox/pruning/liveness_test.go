@@ -1223,3 +1223,31 @@ func TestBuildPruneStatePropagatesPendingImageJobLockError(t *testing.T) {
 		t.Fatal("buildPruneState error = nil, want pending-image job lock error")
 	}
 }
+
+func TestPendingImageJobProbeKeysIncludesLockWithoutMarker(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	lockOnly := state.Key{Slug: "proj", Agent: "pi"}
+	release, acquired, err := state.TryAcquirePendingImageJobLock(lockOnly)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	defer release()
+	markerOnly := state.Key{Slug: "proj", Agent: "opencode"}
+
+	keys, err := pendingImageJobProbeKeys(map[state.Key]state.PendingImage{
+		markerOnly: {Status: state.PendingImageStatusBuilding, CreatedAt: time.Now()},
+	})
+	if err != nil {
+		t.Fatalf("pendingImageJobProbeKeys: %v", err)
+	}
+	if len(keys) != 2 || keys[0] != markerOnly || keys[1] != lockOnly {
+		t.Fatalf("pendingImageJobProbeKeys = %v, want [%v %v]", keys, markerOnly, lockOnly)
+	}
+	live, err := state.LivePendingImageJobKeys(keys)
+	if err != nil {
+		t.Fatalf("LivePendingImageJobKeys: %v", err)
+	}
+	if _, ok := live[lockOnly]; !ok {
+		t.Errorf("live keys = %v, want lock-only key %v reported held", live, lockOnly)
+	}
+}

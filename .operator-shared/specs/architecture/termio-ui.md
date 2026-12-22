@@ -27,8 +27,9 @@ to depend on prompts, spinners, tables, terminal state, and raw streams too).
 `UI` is `interface { Logger; Output; Prompter; SpinnerFactory; TerminalState; Streams }`. `Progress` composes
 `Logger` + `SpinnerFactory` for the image build/load functions that need both diagnostics and spinners without terminal
 ownership: `BuildImage`, `EnsureImageWithClient`, `EnsureLoaded`, `Build`, and their internal build/load helpers.
-`PlanImage` takes `termio.Logger` (planning emits diagnostics but no spinners), `EnsureImage` keeps its wider
-`termio.UI` signature, and `MaterializeBackgroundWithJobLock` takes a task `termio.Reporter` and adapts it through
+`PlanImage` takes `termio.Logger` (planning emits diagnostics but no spinners), `EnsureImage`/`EnsureImageWithClient`
+take the `BuildUI`/`LoadUI` (`Logger` + `SpinnerFactory`) composition rather than `termio.UI`, and
+`MaterializeBackgroundWithJobLock` takes a task `termio.Reporter` and adapts it through
 `termio.BackgroundProgress` into a `Progress` for the build/load helpers. That adapter is single-writer: it records
 `Info`/`Infof` as verbose output, maps warnings/errors to warnings, and returns immediate no-op spinners so background
 work never writes spinner frames to the attached terminal. `New` returns

@@ -83,8 +83,8 @@ func materializeBackgroundForTest(
 		return BackgroundOutcome{}, fmt.Errorf("acquire background job lock: %w", err)
 	}
 	if !acquired {
-		return BackgroundOutcome{}, fmt.Errorf("background image rebuild for %s/%s: %w",
-			job.Key.Slug, job.Key.Agent, state.ErrPendingImageJobRunning)
+		return BackgroundOutcome{}, fmt.Errorf("background image rebuild for %s/%s: job already running",
+			job.Key.Slug, job.Key.Agent)
 	}
 	return MaterializeBackgroundWithJobLock(ctx, dclient, mclient, job, release, ui)
 }
@@ -241,21 +241,30 @@ func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
 		AgentVersion:    testAgentVersion,
 		CreatedAt:       buildingMarker.CreatedAt,
 	})
+	if builtMarker.CreatedAt.Before(buildingMarker.CreatedAt) {
+		t.Errorf("built marker CreatedAt = %v, want refreshed at or after %v",
+			builtMarker.CreatedAt, buildingMarker.CreatedAt)
+	}
 	assertPendingMarker(t, builtMarker, state.PendingImage{
 		Status:          state.PendingImageStatusBuilt,
 		SourceSignature: plan.DockerfileID,
 		AgentVersion:    testAgentVersion,
 		Digest:          backgroundTestDigest,
 		Ref:             wantRef,
-		CreatedAt:       buildingMarker.CreatedAt,
+		CreatedAt:       builtMarker.CreatedAt,
 	})
-	assertPendingMarker(t, readPendingImage(t, key), state.PendingImage{
+	loadedMarker := readPendingImage(t, key)
+	if loadedMarker.CreatedAt.Before(builtMarker.CreatedAt) {
+		t.Errorf("loaded marker CreatedAt = %v, want refreshed at or after %v",
+			loadedMarker.CreatedAt, builtMarker.CreatedAt)
+	}
+	assertPendingMarker(t, loadedMarker, state.PendingImage{
 		Status:          state.PendingImageStatusLoaded,
 		SourceSignature: plan.DockerfileID,
 		AgentVersion:    testAgentVersion,
 		Digest:          backgroundTestDigest,
 		Ref:             wantRef,
-		CreatedAt:       buildingMarker.CreatedAt,
+		CreatedAt:       loadedMarker.CreatedAt,
 	})
 }
 
@@ -539,8 +548,8 @@ func TestMaterializeBackgroundRejectsConcurrentJobForSameKey(t *testing.T) {
 	secondOutcome, secondErr := materializeBackgroundForTest(
 		context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
 	)
-	if !errors.Is(secondErr, state.ErrPendingImageJobRunning) {
-		t.Fatalf("second MaterializeBackground error = %v, want ErrPendingImageJobRunning", secondErr)
+	if secondErr == nil || !strings.Contains(secondErr.Error(), "job already running") {
+		t.Fatalf("second MaterializeBackground error = %v, want job-already-running error", secondErr)
 	}
 	if !reflect.DeepEqual(secondOutcome, BackgroundOutcome{}) {
 		t.Errorf("second outcome = %+v, want zero outcome", secondOutcome)
@@ -1837,6 +1846,61 @@ func TestMaterializeBackgroundPreservesCompletedMarkerOnSecondJobCancel(t *testi
 			acquired,
 			acquireErr,
 		)
+	}
+	release()
+}
+
+func TestMaterializeBackgroundPreservesCompletedMarkerOnDuplicateBuildFailure(t *testing.T) {
+	a, _, key := backgroundTestTarget(t)
+	buildErr := errors.New("build boom")
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(
+			_ context.Context, ref string, _ ...client.ImageInspectOption,
+		) (client.ImageInspectResult, error) {
+			if ref == distroBaseRef {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
+		},
+		ImageBuildFn: func(
+			_ context.Context, _ io.Reader, _ client.ImageBuildOptions,
+		) (client.ImageBuildResult, error) {
+			return client.ImageBuildResult{}, buildErr
+		},
+	})
+	plan := backgroundPlan(t, a)
+	completed := state.PendingImage{
+		Status:          state.PendingImageStatusLoaded,
+		SourceSignature: plan.DockerfileID,
+		AgentVersion:    testAgentVersion,
+		Digest:          backgroundTestDigest,
+		Ref:             "slug:agent.content",
+		ReusedRef:       "slug:agent.reused",
+		CreatedAt:       time.Now().Add(-time.Minute).UTC(),
+	}
+	if err := state.WritePendingImage(key, completed); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+
+	outcome, err := materializeBackgroundForTest(
+		context.Background(), docker.Get(), &msbtest.MockMsbClient{},
+		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
+		&termiotest.Mock{},
+	)
+	if err == nil || !errors.Is(err, buildErr) {
+		t.Fatalf("MaterializeBackground error = %v, want it to wrap %v", err, buildErr)
+	}
+	if outcome.Built || outcome.Loaded {
+		t.Errorf("outcome Built=%v Loaded=%v, want both false", outcome.Built, outcome.Loaded)
+	}
+	got, readErr := state.ReadPendingImage(key)
+	if readErr != nil {
+		t.Fatalf("ReadPendingImage after failed duplicate build: %v", readErr)
+	}
+	assertPendingMarker(t, got, completed)
+	release, acquired, lockErr := state.TryAcquirePendingImageJobLock(key)
+	if lockErr != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock after failure = (acquired %v, %v), want free", acquired, lockErr)
 	}
 	release()
 }

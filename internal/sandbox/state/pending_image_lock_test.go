@@ -410,3 +410,35 @@ func TestLivePendingImageJobKeys(t *testing.T) {
 		t.Fatalf("LivePendingImageJobKeys error = %v, want wrapped ENOTDIR lock error", err)
 	}
 }
+
+func TestPendingImageJobLockKeys(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	keys, err := PendingImageJobLockKeys()
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("PendingImageJobLockKeys with no locks dir = (%v, %v), want empty", keys, err)
+	}
+	first := Key{Slug: "proj", Agent: "opencode"}
+	second := Key{Slug: "proj", Agent: "pi"}
+	firstRelease, acquired, err := TryAcquirePendingImageJobLock(first)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock(first) = (acquired %v, %v), want acquired", acquired, err)
+	}
+	defer firstRelease()
+	secondRelease, acquired, err := TryAcquirePendingImageJobLock(second)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock(second) = (acquired %v, %v), want acquired", acquired, err)
+	}
+	defer secondRelease()
+	stray := filepath.Join(locksDir(), "stray-file")
+	if err := os.WriteFile(stray, []byte("ignore"), 0o600); err != nil {
+		t.Fatalf("write stray lock-dir file: %v", err)
+	}
+
+	keys, err = PendingImageJobLockKeys()
+	if err != nil {
+		t.Fatalf("PendingImageJobLockKeys: %v", err)
+	}
+	if len(keys) != 2 || keys[0] != first || keys[1] != second {
+		t.Fatalf("PendingImageJobLockKeys = %v, want [%v %v]", keys, first, second)
+	}
+}

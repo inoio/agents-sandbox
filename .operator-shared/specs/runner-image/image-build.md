@@ -230,17 +230,20 @@ A background job records a keyed pending-image marker (`state.PendingImage`, a s
 digest/ref when the build succeeded but inspecting the result failed), and `loaded` after the msb load. Before a
 background load, the reusable candidate cache ref (name or legacy ref) is selected and recorded in the marker's
 `reused_ref` under the shared pending-image coordination lock, outside the home lock, and the load reuses that same
-selection; prune retains it until the `loaded` marker names the final ref. One background job runs per key at a time: the
-materializer holds a per-key background-job lock under the key's lock directory for its whole lifetime, and a second
-concurrent job for the same key is rejected with `ErrPendingImageJobRunning` without touching the marker. A free job
-lock proves no job is active, so startup recovery and prune can retire a stale marker without revoking a live job.
+selection; prune retains it until the `loaded` marker names the final ref. One background job runs per key at a time:
+the disposition acquires the per-key background-job lock under the key's lock directory and hands its release to the
+outliving task, which holds it for the materializer's lifetime; a contended lock falls back to `now` without
+registering a task or touching the marker. A free job lock proves no job is active, so startup recovery and prune can
+retire a stale marker without revoking a live job.
 Marker mutations take the shared pending-image coordination lock, and a destructive image prune takes it exclusively
 across its marker refresh and image sweeps, so neither a reservation nor a loaded/reused target ref can slip in after
 the snapshot. Prune retains all image refs of a `building` key and defers both the Docker sweep and native image-data
 prune, while a `built`/`loaded` marker retains its pending `ref` and any recorded `reused_ref` and defers native
-image-data prune; the marker expires with the prune age. A held per-key background-job lock counts as live regardless
-of marker age for all of those retention and sweep gates; `PruneState` snapshots those held locks alongside the
-markers in `buildPruneState` and refreshes both in `pruneImagesUnderLock`, propagating a lock-check error instead of
+image-data prune; marker progress transitions (`building` to `built`/`loaded`) refresh its timestamp, so a slow build
+does not expire its marker immediately on completion, and the marker expires a prune age after its last transition. A
+held per-key background-job lock counts as live regardless of marker age for all of those retention and sweep gates;
+`PruneState` snapshots held locks alongside the markers in `buildPruneState` and refreshes both in
+`pruneImagesUnderLock`, including lock files acquired before a marker exists, propagating a lock-check error instead of
 treating a live job as dead. An expired marker is re-read and re-checked for expiry under the state locks while the
 per-key job lock is held, so a fresh replacement marker written after the snapshot is preserved and a marker whose
 per-key background job still holds its job-liveness lock is left intact. Markers are prune/adoption state only and

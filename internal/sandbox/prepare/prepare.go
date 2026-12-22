@@ -250,7 +250,7 @@ func PrepareSandbox(
 			if err != nil {
 				return err
 			}
-			reconcileSupersededPendingImage(session.key, decision.Plan.DockerfileID, skipVM, ui)
+			reconcileSupersededPendingImage(session.key, decision.Plan.DockerfileID, decision.Plan.Current, skipVM, ui)
 			return nil
 		}},
 		{ID: lifecycle.EnsureHome, Run: func() error {
@@ -815,6 +815,10 @@ type preparedHome struct {
 	// copies that image's /home/dev. Until then homeVolume is empty and
 	// homeState is a provisional snapshot used by assessment and disposition.
 	pendingHomeCreate bool
+	// pendingHomePlan is the plan resolved by ensure-home for the deferred fresh
+	// home, committed after ensure-image settles the final run image instead of
+	// resolving the home volume a second time.
+	pendingHomePlan volume.HomeVolumePlan
 }
 
 // ensureHomeForRun runs the ensure-home stage. It plans the home volume once:
@@ -864,6 +868,7 @@ func ensureHomeForRun(
 			homeState:         homeState,
 			freshState:        freshState,
 			pendingHomeCreate: true,
+			pendingHomePlan:   plan,
 		}, nil
 	}
 	volumes := volume.NewManager(dclient)
@@ -884,6 +889,7 @@ func ensureHomeForRun(
 		homeState:         homeState,
 		freshState:        freshState,
 		pendingHomeCreate: false,
+		pendingHomePlan:   volume.HomeVolumePlan{},
 	}, nil
 }
 
@@ -901,11 +907,15 @@ func commitPendingFreshHome(
 	if !home.pendingHomeCreate {
 		return nil
 	}
-	volumes, homeVolume, homeState, err := resolveHomeVolume(
-		ctx, client, home.dclient, k, imageInfo, false, home.fingerprints, ui,
+	volumes := home.volumes
+	if volumes == nil {
+		volumes = volume.NewManager(home.dclient)
+	}
+	homeVolume, homeState, err := volumes.CommitHomeVolumePlan(
+		ctx, client, k, imageInfo, false, home.fingerprints, home.pendingHomePlan, ui,
 	)
 	if err != nil {
-		return err
+		return fmt.Errorf("volume setup failed: %w", err)
 	}
 	home.volumes = volumes
 	home.homeVolume = homeVolume
@@ -957,6 +967,7 @@ func ensureHomeStage(
 		homeState:         homeState,
 		freshState:        freshState,
 		pendingHomeCreate: false,
+		pendingHomePlan:   volume.HomeVolumePlan{},
 	}, nil
 }
 
@@ -1256,10 +1267,7 @@ func registerDispositionBackground(
 	}
 	// backgroundRebuildSupported already validated the registrar and clients, so
 	// registration cannot reject the task here.
-	if !registerBackgroundBuild(opts, dclient, home.client, job, releaseJob) {
-		releaseJob()
-		return
-	}
+	_ = registerBackgroundBuild(opts, dclient, home.client, job, releaseJob)
 	ui.Verbosef("runner image '%s' rebuild deferred to background", targetPlan.Tag)
 }
 

@@ -73,7 +73,12 @@ func buildPruneState(ctx context.Context, age time.Duration, retain ...state.Key
 		return result, err
 	}
 	result.PendingImages = pendingImages
-	liveJobKeys, liveErr := state.LivePendingImageJobKeys(sortedPendingImageKeys(pendingImages))
+	probeKeys, probeErr := pendingImageJobProbeKeys(pendingImages)
+	if probeErr != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="every caller returns immediately on this error, discarding the PruneState, so its zero versus initialized maps are unobservable"
+		return result, probeErr
+	}
+	liveJobKeys, liveErr := state.LivePendingImageJobKeys(probeKeys)
 	if liveErr != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="every caller returns immediately on this error, discarding the PruneState, so its zero versus initialized maps are unobservable"
 		return result, liveErr
@@ -200,6 +205,32 @@ func (pruneState PruneState) hasLiveBuildingPendingImage() bool {
 		}
 	}
 	return false
+}
+
+// pendingImageJobProbeKeys returns every key whose background-job lock must be
+// probed: keys with pending-image markers and keys with a job-lock file, so a
+// lock acquired at disposition before its task writes a marker still counts as
+// live. The result is sorted for deterministic probing.
+func pendingImageJobProbeKeys(pending map[state.Key]state.PendingImage) ([]state.Key, error) {
+	lockKeys, err := state.PendingImageJobLockKeys()
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[state.Key]struct{}, len(pending)+len(lockKeys))
+	keys := make([]state.Key, 0, len(pending)+len(lockKeys))
+	for key := range pending {
+		seen[key] = struct{}{}
+		keys = append(keys, key)
+	}
+	for _, key := range lockKeys {
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, comparePendingImageKeys)
+	return keys, nil
 }
 
 // sortedPendingImageKeys returns the pending-image map's keys in stable order so

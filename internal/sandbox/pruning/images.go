@@ -110,7 +110,12 @@ func pruneImagesUnderLock(
 		return report, pruneState, pendingErr
 	}
 	pruneState.PendingImages = pendingImages
-	liveJobKeys, liveErr := state.LivePendingImageJobKeys(sortedPendingImageKeys(pendingImages))
+	probeKeys, probeErr := pendingImageJobProbeKeys(pendingImages)
+	if probeErr != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="PruneImages discards the locked state and returns the still-zero report on error"
+		return report, pruneState, probeErr
+	}
+	liveJobKeys, liveErr := state.LivePendingImageJobKeys(probeKeys)
 	if liveErr != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="PruneImages discards the locked state and returns the still-zero report on error"
 		return report, pruneState, liveErr

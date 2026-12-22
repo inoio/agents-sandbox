@@ -23,24 +23,23 @@ start
 :Pre-flight checks (doctor)\nDocker, KVM, microsandbox runtime;
 :Auto-prune\nremove stale VMs, volumes, images (once per process);
 
-if (newer agent available?\nchecked once per day & per version;\nuser-provided agents skip this check) then (yes)
-    :Prompt: rebuild runner image?\nRebuild / Keep / Quit;
-    if (rebuild chosen?) then (yes)
-        :Build runner image\nresolve a real version if unpinned;\nbase + project layers;
-    else (no)
-        :Reuse cached image\nno rebuild needed;
-    endif
-else (no)
-    if (image not cached or changed) then (yes)
-        :Build runner image\nresolve a real version if unpinned;\nbase + project layers;
-    else (no)
-        :Reuse cached image\nno rebuild needed;
-    endif
-endif
-:Home volume verify\nread state file, check home volume;
+:Resolve agent version & plan runner image\nno build; check once/day for a newer release;
+:Home volume verify\nread state file, check home volume\n(with runtime-migration offer and recorded raises);
 if (volume exists?) then (no)
     :Create home volume\nprefill from runner image;
 else (yes)
+endif
+
+:Runner-image decision\nstale image causes and/or available upgrade;
+if (needs rebuild or upgrade offered?) then (yes)
+    :Prompt: unified rebuild dialog\nrebuild now / rebuild in background / skip\n(plus don't-offer for an upgrade);
+    if (rebuild now?) then (yes)
+        :Build runner image now\nresolve a real version if unpinned;\nbase + project layers;
+    else (background or skip)
+        :Keep current image\nbackground task builds for adoption next start;
+    endif
+else (no)
+    :Reuse cached image\nno rebuild needed;
 endif
 
 :Detect config changes\ncompare image, env, secrets, network, mounts,\nagent config and any PendingLiveModify record;

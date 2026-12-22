@@ -1,11 +1,12 @@
 package state
 
 import (
+	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/hostlock"
@@ -22,10 +23,6 @@ const pendingImagePruneLockName = "pending-image-prune.lock"
 // so a second concurrent job for the key is rejected and recovery/prune can
 // prove no job is active before retiring its marker.
 const pendingImageJobLockName = "image-rebuild-job.lock"
-
-// ErrPendingImageJobRunning reports that a background image job already holds
-// the key's background-job lock.
-var ErrPendingImageJobRunning = errors.New("background image rebuild already running")
 
 // gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="the interval only paces polling retries; any positive value retries until the lock is free or ctx ends"
 const pendingImageLockPoll = 50 * time.Millisecond
@@ -66,6 +63,70 @@ func withPendingImageMutationLock(fn func() error) error {
 	}
 	defer release()
 	return fn()
+}
+
+// PendingImageJobLockKeys returns the keys that have a background-job lock file,
+// whether or not the lock is currently held. Prune uses this to include a lock
+// acquired at disposition before the task writes its marker in the liveness
+// snapshot. A missing locks directory yields no keys.
+func PendingImageJobLockKeys() ([]Key, error) {
+	root := locksDir()
+	if err := requireAbsoluteStatePath(root); err != nil {
+		return nil, err
+	}
+	slugEntries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read locks dir %s: %w", root, err)
+	}
+	var keys []Key
+	for _, slugEntry := range slugEntries {
+		if !slugEntry.IsDir() {
+			continue
+		}
+		slugKeys, slugErr := pendingImageJobLockKeysForSlug(root, slugEntry.Name())
+		if slugErr != nil {
+			return nil, slugErr
+		}
+		keys = append(keys, slugKeys...)
+	}
+	slices.SortFunc(keys, func(a, b Key) int {
+		if bySlug := cmp.Compare(a.Slug, b.Slug); bySlug != 0 {
+			return bySlug
+		}
+		return cmp.Compare(a.Agent, b.Agent)
+	})
+	return keys, nil
+}
+
+// pendingImageJobLockKeysForSlug returns the keys under one slug directory
+// whose background-job lock file exists.
+func pendingImageJobLockKeysForSlug(root, slug string) ([]Key, error) {
+	slugDir := filepath.Join(root, slug)
+	agentEntries, err := os.ReadDir(slugDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read lock dir %s: %w", slugDir, err)
+	}
+	var keys []Key
+	for _, agentEntry := range agentEntries {
+		if !agentEntry.IsDir() {
+			continue
+		}
+		lockPath := filepath.Join(slugDir, agentEntry.Name(), pendingImageJobLockName)
+		if _, statErr := os.Stat(lockPath); statErr != nil {
+			if os.IsNotExist(statErr) {
+				continue
+			}
+			return nil, fmt.Errorf("stat background job lock %s: %w", lockPath, statErr)
+		}
+		keys = append(keys, Key{Slug: slug, Agent: agentEntry.Name()})
+	}
+	return keys, nil
 }
 
 // TryAcquirePendingImageJobLock attempts to take the key's background-job lock

@@ -565,14 +565,17 @@ func clearPendingImageWhenJobIdle(
 // describe the image the next start will adopt. The clear is coordinated with
 // the per-key background-job lock so a live job's marker is never retired.
 func reconcileSupersededPendingImage(
-	k state.Key, desiredSource string, skipVM bool, ui termio.Logger,
+	k state.Key, desiredSource string, current image.ImageInfo, skipVM bool, ui termio.Logger,
 ) {
 	if skipVM || desiredSource == "" {
 		return
 	}
 	clearPendingImageWhenJobIdle(
 		k,
-		func(pending state.PendingImage) bool { return pendingImageSuperseded(pending, desiredSource) },
+		func(pending state.PendingImage) bool {
+			return pendingImageSuperseded(pending, desiredSource) &&
+				!pendingImageMatchesRun(pending, current)
+		},
 		"could not clear stale pending image marker",
 		ui,
 	)

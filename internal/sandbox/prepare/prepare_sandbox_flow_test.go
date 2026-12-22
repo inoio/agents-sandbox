@@ -4278,6 +4278,15 @@ func TestPrepareSandboxUpgradeBackgroundPrepareFailureWritesNoOfferedMark(t *tes
 	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
 		t.Errorf("pending marker after prepare failure = %v, want not found", err)
 	}
+	release, acquired, lockErr := state.TryAcquirePendingImageJobLock(fixture.key)
+	if lockErr != nil || !acquired {
+		t.Fatalf(
+			"TryAcquirePendingImageJobLock after prepare failure = (acquired %v, %v), want released",
+			acquired,
+			lockErr,
+		)
+	}
+	release()
 
 	secondUI := termiotest.NewTestMock(t)
 	secondUI.IsInteractiveResult = true

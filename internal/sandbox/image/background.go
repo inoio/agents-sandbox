@@ -271,6 +271,7 @@ func updatePendingImageProgress(key state.Key, status, digest, ref string) error
 		pending.Status = status
 		pending.Digest = digest
 		pending.Ref = ref
+		pending.CreatedAt = time.Now()
 		return nil
 	})
 }

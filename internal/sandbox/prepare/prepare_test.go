@@ -3987,6 +3987,12 @@ func TestCommitPendingFreshHomePopulatesPreparedHome(t *testing.T) {
 			return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: "no vm"}
 		},
 	}
+	homePlan, err := volume.PlanHomeVolume(
+		context.Background(), mock, k, func() (string, error) { return "", nil },
+	)
+	if err != nil {
+		t.Fatalf("PlanHomeVolume: %v", err)
+	}
 	home := preparedHome{
 		client:            mock,
 		dclient:           docker.Get(),
@@ -3994,6 +4000,7 @@ func TestCommitPendingFreshHomePopulatesPreparedHome(t *testing.T) {
 		homeState:         state.HomeState{ImageDigest: "sha256:old"},
 		freshState:        true,
 		pendingHomeCreate: true,
+		pendingHomePlan:   homePlan,
 	}
 	ui := termiotest.NewTestMock(t)
 	info := image.ImageInfo{

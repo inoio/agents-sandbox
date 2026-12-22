@@ -165,8 +165,8 @@ The one exception is a pending-image marker that already targets the available v
 suppresses the upgrade offer when it still describes the image currently published at the stable tag (matching its
 content or source signature; without a job-lock check), and a `building` marker suppresses it while its background job
 still holds the project-and-agent job lock; a dead `building` marker does not suppress it. This suppression applies to
-interactive and non-interactive runs; a suppressed non-interactive run prints no `agents-sandbox build` notice and logs
-only at verbose level. A rebuild-now or background choice with an upgrade cause builds the newer release; skip keeps the
+interactive and non-interactive real runs; a suppressed non-interactive run prints no `agents-sandbox build` notice and
+logs only at verbose level. `--dry-run-vm` skips marker reconciliation and still logs the availability notice. A rebuild-now or background choice with an upgrade cause builds the newer release; skip keeps the
 current image and version. Choosing "don't offer this version again" is the only thing that records the release in
 `offered_versions`. A failed or cancelled rebuild writes no mark: when it fails or is cancelled before Docker build
 success the old tag remains, so a later start offers the upgrade again; once Docker succeeds and moves the tag, a later
@@ -181,7 +181,7 @@ non-interactively or when the path is ineligible; an available agent upgrade sti
 ineligible (with the background choice omitted). An explicit `background` defers even non-interactively whenever the path is eligible, and
 builds now with a line reporting the final outcome when it is ineligible. A configured `now` or `background` answer
 applies without the dialog and prints one line naming `image.rebuild` and the final outcome; a configured `background`
-that is ineligible or whose background task cannot be registered reports the final `now` outcome instead of claiming
+that is ineligible reports the final `now` outcome instead of claiming
 a background rebuild, and that line is omitted when an interactive upgrade prompt drove the decision. `--rebuild`
 forces a rebuild now and never offers background or skip; with an available upgrade it offers rebuilding the upgrade or
 rebuilding the current version without offering the target again (recording the explicit don't-offer mark). A changed

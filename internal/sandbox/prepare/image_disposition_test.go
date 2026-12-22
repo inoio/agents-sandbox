@@ -486,6 +486,7 @@ func TestReconcileSupersededPendingImage(t *testing.T) {
 	cases := []struct {
 		name        string
 		pending     state.PendingImage
+		current     image.ImageInfo
 		skipVM      bool
 		wantCleared bool
 	}{
@@ -508,6 +509,18 @@ func TestReconcileSupersededPendingImage(t *testing.T) {
 				Digest:          "sha256:old",
 				CreatedAt:       time.Now(),
 			},
+			wantCleared: false,
+		},
+		{
+			name: "superseded marker matching published image stays",
+			pending: state.PendingImage{
+				Status:          state.PendingImageStatusBuilt,
+				SourceSignature: "old-source",
+				Digest:          "sha256:published",
+				Ref:             "content:ref",
+				CreatedAt:       time.Now(),
+			},
+			current:     image.ImageInfo{Digest: "sha256:published", Ref: "content:ref"},
 			wantCleared: false,
 		},
 		{
@@ -540,7 +553,7 @@ func TestReconcileSupersededPendingImage(t *testing.T) {
 				t.Fatalf("WritePendingImage: %v", err)
 			}
 			ui := termiotest.NewTestMock(t)
-			reconcileSupersededPendingImage(k, "new-source", tc.skipVM, &ui)
+			reconcileSupersededPendingImage(k, "new-source", tc.current, tc.skipVM, &ui)
 			got, err := state.ReadPendingImage(k)
 			if len(ui.WarnCalls) != 0 {
 				t.Errorf("WarnCalls = %v, want none for a successful reconcile", ui.WarnCalls)
@@ -858,23 +871,6 @@ func TestOfferRememberImageRebuildBranches(t *testing.T) {
 	})
 }
 
-func TestRegisterDispositionBackgroundReleasesHeldLockWhenRegistrationFails(t *testing.T) {
-	released := false
-	decision := &imageDecision{Plan: image.ImagePlan{Tag: "runner:tag"}}
-	registerDispositionBackground(
-		options.RunOptions{},
-		docker.Get(),
-		preparedHome{client: &msbtest.MockMsbClient{}},
-		state.Key{Slug: "widget-abc", Agent: "opencode2"},
-		decision,
-		func() { released = true },
-		&termiotest.Mock{},
-	)
-	if !released {
-		t.Error("registerDispositionBackground did not release the held lock on failed registration")
-	}
-}
-
 func TestRegisterBackgroundBuildRequiresImageStore(t *testing.T) {
 	dockertest.WithNoopDockerMock(t)
 	called := false
@@ -1101,7 +1097,7 @@ func TestReconcileSupersededPendingImageErrorPaths(t *testing.T) {
 		if err := state.WritePendingImage(key, pending); err != nil {
 			t.Fatal(err)
 		}
-		reconcileSupersededPendingImage(key, "", false, &termiotest.Mock{})
+		reconcileSupersededPendingImage(key, "", image.ImageInfo{}, false, &termiotest.Mock{})
 		if _, err := state.ReadPendingImage(key); err != nil {
 			t.Errorf("marker cleared with empty desired source: %v", err)
 		}
@@ -1111,7 +1107,7 @@ func TestReconcileSupersededPendingImageErrorPaths(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		key := state.Key{Slug: "widget-abc", Agent: "opencode2"}
 		ui := termiotest.NewTestMock(t)
-		reconcileSupersededPendingImage(key, "new", false, &ui)
+		reconcileSupersededPendingImage(key, "new", image.ImageInfo{}, false, &ui)
 		if len(ui.WarnCalls) != 0 {
 			t.Errorf("WarnCalls = %v, want none for missing marker", ui.WarnCalls)
 		}
@@ -1126,7 +1122,7 @@ func TestReconcileSupersededPendingImageErrorPaths(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		reconcileSupersededPendingImage(key, "new", false, &termiotest.Mock{})
+		reconcileSupersededPendingImage(key, "new", image.ImageInfo{}, false, &termiotest.Mock{})
 		if _, err := state.ReadPendingImage(key); !errors.Is(err, state.ErrPendingImageNotFound) {
 			t.Errorf("ReadPendingImage = %v, want cleared built marker", err)
 		}
@@ -1138,7 +1134,7 @@ func TestReconcileSupersededPendingImageErrorPaths(t *testing.T) {
 		if err := state.WritePendingImage(key, state.PendingImage{Status: state.PendingImageStatusBuilt}); err != nil {
 			t.Fatal(err)
 		}
-		reconcileSupersededPendingImage(key, "new", false, &termiotest.Mock{})
+		reconcileSupersededPendingImage(key, "new", image.ImageInfo{}, false, &termiotest.Mock{})
 		if _, err := state.ReadPendingImage(key); err != nil {
 			t.Errorf("marker cleared with empty source signature: %v", err)
 		}
@@ -1152,7 +1148,7 @@ func TestReconcileSupersededPendingImageErrorPaths(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		reconcileSupersededPendingImage(key, "new", false, &termiotest.Mock{})
+		reconcileSupersededPendingImage(key, "new", image.ImageInfo{}, false, &termiotest.Mock{})
 		if _, err := state.ReadPendingImage(key); !errors.Is(err, state.ErrPendingImageNotFound) {
 			t.Errorf("ReadPendingImage = %v, want cleared", err)
 		}
@@ -1165,7 +1161,7 @@ func TestReconcileSupersededPendingImageErrorPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 		ui := termiotest.NewTestMock(t)
-		reconcileSupersededPendingImage(key, "new", false, &ui)
+		reconcileSupersededPendingImage(key, "new", image.ImageInfo{}, false, &ui)
 		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not read pending image marker") {
 			t.Errorf("WarnCalls = %v, want read warning", ui.WarnCalls)
 		}
@@ -1183,7 +1179,7 @@ func TestReconcileSupersededPendingImageErrorPaths(t *testing.T) {
 		restore := state.OverridePendingImageRemoveForTest(func(string) error { return removeErr })
 		defer restore()
 		ui := termiotest.NewTestMock(t)
-		reconcileSupersededPendingImage(key, "new", false, &ui)
+		reconcileSupersededPendingImage(key, "new", image.ImageInfo{}, false, &ui)
 		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not clear stale pending image marker") {
 			t.Errorf("WarnCalls = %v, want clear warning", ui.WarnCalls)
 		}
@@ -1229,7 +1225,7 @@ func TestReconcileSupersededPendingImagePreservesLiveJob(t *testing.T) {
 			}
 			defer release()
 			ui := termiotest.NewTestMock(t)
-			reconcileSupersededPendingImage(key, "new", false, &ui)
+			reconcileSupersededPendingImage(key, "new", image.ImageInfo{}, false, &ui)
 			if len(ui.WarnCalls) != 0 {
 				t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
 			}
@@ -1263,7 +1259,7 @@ func TestReconcileSupersededPendingImageRecheckPreservesReplacedMarker(t *testin
 	t.Cleanup(func() { tryAcquirePendingImageJobLock = originalAcquire })
 
 	ui := termiotest.NewTestMock(t)
-	reconcileSupersededPendingImage(key, "new", false, &ui)
+	reconcileSupersededPendingImage(key, "new", image.ImageInfo{}, false, &ui)
 	if replaceErr != nil {
 		t.Fatalf("replace marker under lock: %v", replaceErr)
 	}
@@ -1297,7 +1293,7 @@ func TestReconcileSupersededPendingImageJobLockErrorWarns(t *testing.T) {
 		t.Fatalf("write lock dir file: %v", err)
 	}
 	ui := termiotest.NewTestMock(t)
-	reconcileSupersededPendingImage(key, "new", false, &ui)
+	reconcileSupersededPendingImage(key, "new", image.ImageInfo{}, false, &ui)
 	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not check background image job liveness") {
 		t.Errorf("WarnCalls = %v, want job liveness warning", ui.WarnCalls)
 	}
