@@ -487,7 +487,7 @@ func (c *writeBackComparison) indexPaths(keyPath []string, node *configdecode.Tr
 func (c *writeBackComparison) refusal(keyPath []string) UnitRefusal {
 	location := make([]string, 0, len(keyPath))
 	for index, segment := range keyPath {
-		if c.policy.StaticSegment(keyPath[:index+1]) {
+		if c.policy.StaticSegment(keyPath[:index+1]) || shownSegment(c.policy, keyPath[:index+1]) {
 			location = append(location, segment)
 			continue
 		}

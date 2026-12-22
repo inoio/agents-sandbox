@@ -433,7 +433,7 @@ func TestSeedOffersToDeclareOnlyUnsupportedPaths(t *testing.T) {
 	}, SeedOptions{Declare: declare})
 	require.Error(t, err)
 	require.Len(t, offers, 1)
-	require.Equal(t, [][]string{{"mcp", "<key 1>"}}, offers[0].Paths)
+	require.Equal(t, [][]string{{"mcp", "srv"}}, offers[0].Paths)
 	pattern, ok := offers[0].Pattern(0)
 	require.True(t, ok)
 	require.Equal(t, "mcp.srv.**", pattern)

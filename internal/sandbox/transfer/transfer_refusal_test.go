@@ -20,7 +20,7 @@ func TestRefusalPrecedence(t *testing.T) {
 		{ReasonInvalidSyntax, ReasonLimitExceeded, ReasonAmbiguousDocument},
 		{
 			ReasonExcludedPath, ReasonCredentialUnclassified, ReasonUnauthorizedReference,
-			ReasonCredentialConflict, ReasonDependencyMissing,
+			ReasonCredentialConflict, ReasonDependencyMissing, ReasonMCPHeaderUnsupported,
 		},
 		{ReasonWriteBackChanged, ReasonBaselineMissing},
 		{ReasonValueOutsideDomain},
@@ -240,4 +240,29 @@ func TestRenderSkipsRefusalsWithoutALocationAndOmitsFurtherPathsOnce(t *testing.
 	require.Equal(t, 1, strings.Count(text, "further paths omitted"))
 	require.NotContains(t, text, "(at `six`)", "nothing is listed after the omission")
 	require.NotContains(t, text, "policy admits;")
+}
+
+func TestRenderAnUnsupportedMCPHeaderNamesTheServerTheReasonAndTheNextStep(t *testing.T) {
+	t.Parallel()
+
+	text := Render(refusedFile, "opencode2", TransferSeed,
+		[]TransferRefusal{refusal(ReasonMCPHeaderUnsupported, "mcp", "servers", "jira", "headers", "Cookie")})
+
+	require.Contains(t, text, "`mcp.servers.jira.headers.Cookie`")
+	require.Contains(t, text, "an MCP header")
+	require.NotContains(t, text, "holds a credential")
+	require.Contains(t, text, "`env.secret.yaml`")
+	require.Contains(t, text, "`header_fields`")
+	require.Contains(t, text, "`{env:NAME}`")
+}
+
+func TestRenderAnUnsupportedMCPHeaderOnWriteBackSaysToRestoreTheReference(t *testing.T) {
+	t.Parallel()
+
+	text := Render(refusedFile, "opencode2", TransferWriteBack,
+		[]TransferRefusal{refusal(ReasonMCPHeaderUnsupported, "mcp", "servers", "jira", "headers", "Authorization")})
+
+	require.Contains(t, text, "`mcp.servers.jira.headers.Authorization`")
+	require.Contains(t, text, "Restore the reference")
+	require.NotContains(t, text, "holds an MCP header")
 }

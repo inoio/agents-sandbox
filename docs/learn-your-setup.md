@@ -73,13 +73,19 @@ in another form is handled like any other MCP server: you can declare it in the 
 consent question of its own. Its environment is
 refused, as is any `oauth` value other than `false`.
 
-A token in the `Authorization` or `X-API-Key` header of a remote server with an `https` URL is stored as a secret
-instead of being copied: `Bearer <token>` or a bare value becomes `Bearer ${MCP_<SERVER>_TOKEN}` or
-`${MCP_<SERVER>_TOKEN}` (`_API_KEY` for `X-API-Key`), and the secret is sent only to the server's host, in that header.
+A token in a credential header of a remote server with an `https` URL is stored as a secret instead of being
+copied. A header counts as a credential when it is `Authorization`, `X-API-Key`, or its name marks a key, token, or
+secret (`PRIVATE-TOKEN`, `X-Auth-Token`, `Ocp-Apim-Subscription-Key`). A bare value, or one behind `Bearer`, `Basic`, or
+`Token`, becomes `${MCP_<SERVER>_TOKEN}` with the scheme kept (`_API_KEY` for `X-API-Key`; otherwise the header's own
+name), and the secret is sent only to the server's host, in that header.
 The import dialog names each header and host before you accept; a server that a saved `learn.safe-key-patterns` entry
 already covers is not asked about again. After the import, agents-sandbox lists every header token it stored. A server
-that both `opencode.json` and `opencode.jsonc` give a `type` or `url` refuses the import. Other headers, other schemes such as `Basic`, and
-servers reached over plain HTTP or on your own machine are refused.
+that both `opencode.json` and `opencode.jsonc` give a `type` or `url` refuses the import. A header that is no
+credential, such as `X-Project`, is an ordinary setting you can declare in the import dialog. Cookies, `Host`, and
+`Proxy-Authorization` are never copied. Other schemes such as `Digest`, and servers reached over plain HTTP or on your
+own machine, are refused; the report names the server and the header, never the value. It says to remove or correct the
+header and, for a credential header on an eligible server, to declare the token in `env.secret.yaml` with its `host` and
+`header_fields` and reference it as `{env:NAME}`.
 
 A refusal in any member prevents the import of the whole config, including otherwise eligible settings in the same
 or another file; instruction files are copied independently of a refusal. For example, a provider configured in two members

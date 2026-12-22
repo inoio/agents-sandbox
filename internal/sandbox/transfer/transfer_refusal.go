@@ -21,6 +21,7 @@ var refusalRank = map[TransferReason]int{
 	ReasonAmbiguousDocument:      1,
 	ReasonExcludedPath:           2,
 	ReasonCredentialUnclassified: 2,
+	ReasonMCPHeaderUnsupported:   2,
 	ReasonUnauthorizedReference:  2,
 	ReasonCredentialConflict:     2,
 	ReasonDependencyMissing:      2,
@@ -51,6 +52,7 @@ var reasonMeanings = map[TransferReason]string{
 	ReasonUnauthorizedReference:  "it uses a reference the transfer policy does not authorize",
 	ReasonHarnessUnsupported:     "automatic config transfer is not available for this agent",
 	ReasonCredentialUnclassified: "it holds a credential the transfer cannot turn into a secret reference",
+	ReasonMCPHeaderUnsupported:   "it holds an MCP header the transfer cannot take",
 	ReasonBaselineMissing:        "the launch baseline was not recorded",
 }
 
@@ -121,6 +123,13 @@ func renderPrimaryRefusal(file, agentName string, direction Direction, refusal T
 	case ReasonExcludedPath, ReasonCredentialUnclassified:
 		return "Did not copy `" + file + "`: it holds a credential" + at + ". Credentials reach the VM only as " +
 			"secrets (`env.secret.yaml`), and no path pattern can admit it." + unchanged
+	case ReasonMCPHeaderUnsupported:
+		return "Did not copy `" + file + "`: an MCP header" + at + " cannot be taken. A credential header is " +
+			"stored as a secret only for an https remote server with a plain host and a single token, optionally " +
+			"after `Bearer`, `Basic`, or `Token`; cookies, `Host`, `Proxy-Authorization`, and a name that is no " +
+			"HTTP token are never copied. Remove or correct the header; for a credential header on such a server, " +
+			"you can also declare the token in `env.secret.yaml` with its `host` and `header_fields` and " +
+			"reference it as `{env:NAME}`." + unchanged
 	case ReasonUnsupportedFormat, ReasonInvalidSyntax, ReasonAmbiguousDocument, ReasonUnsupportedFile,
 		ReasonValueOutsideDomain, ReasonCredentialConflict, ReasonDependencyMissing, ReasonWriteBackChanged,
 		ReasonBaselineMissing, ReasonLimitExceeded:
@@ -135,6 +144,11 @@ func renderPrimaryRefusal(file, agentName string, direction Direction, refusal T
 // renderWriteBack states why the managed file was not updated. It never
 // suggests a path pattern: the tier is a seed-time offer.
 func renderWriteBack(file string, refusal TransferRefusal) string {
+	if refusal.Reason == ReasonMCPHeaderUnsupported {
+		return "Did not update the managed `" + file + "`: an MCP header" + locationClause(refusal.Location) +
+			" no longer holds the declared secret reference, or is a header the transfer cannot take. Restore " +
+			"the reference (`${NAME}` or `{env:NAME}` of a scoped secret) or remove the header. It stays as it was."
+	}
 	return "Did not update the managed `" + file + "`: " + refusalDetail(refusal) + ". It stays as it was."
 }
 
@@ -147,7 +161,7 @@ func RenderBaseline(agentName string, reason TransferReason) string {
 			"new managed version is installed. Start " + agentName + " again with learn mode to record one."
 	case ReasonHarnessUnsupported, ReasonUnsupportedFormat, ReasonInvalidSyntax, ReasonAmbiguousDocument,
 		ReasonUnsupportedFile, ReasonUnsupportedPath, ReasonExcludedPath, ReasonValueOutsideDomain,
-		ReasonCredentialUnclassified, ReasonCredentialConflict, ReasonDependencyMissing,
+		ReasonCredentialUnclassified, ReasonMCPHeaderUnsupported, ReasonCredentialConflict, ReasonDependencyMissing,
 		ReasonUnauthorizedReference, ReasonWriteBackChanged, ReasonLimitExceeded:
 	}
 	return ""

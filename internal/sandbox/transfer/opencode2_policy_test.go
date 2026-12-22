@@ -378,7 +378,6 @@ func TestOpencode2ExcludedPaths(t *testing.T) {
 		"provider", "openai", "options", "apiKey").Disposition)
 
 	for _, document := range []string{
-		`{"mcp":{"srv":{"headers":{"X":"y"}}}}`,
 		`{"mcp":{"srv":{"oauth":{"clientSecret":"y"}}}}`,
 		`{"mcp":{"srv":{"environment":{"A":"b"}}}}`,
 		`{"provider":{"p":{"options":{"headers":{"A":"b"}}}}}`,
@@ -648,28 +647,80 @@ func TestOpencode2StaticSegmentNamesOnlyRowSpelledKeys(t *testing.T) {
 	t.Parallel()
 	policy := opencode2TransferPolicy()
 	named := []string{
-		"$schema", "provider", "model", "small_model", "enabled_providers", "disabled_providers", "websearch",
-		"permission", "permissions", "shell", "share", "default_agent", "compaction", "snapshot", "snapshots",
-		"formatter", "lsp", "mcp", "plugin", "plugins", "agent", "command", "instructions",
-		"provider.p.npm", "provider.p.name", "provider.p.options", "provider.p.models",
-		"provider.p.options.baseURL", "provider.p.options.apiKey", "provider.p.options.setCacheKey",
+		"$schema",
+		"provider",
+		"model",
+		"small_model",
+		"enabled_providers",
+		"disabled_providers",
+		"websearch",
+		"permission",
+		"permissions",
+		"shell",
+		"share",
+		"default_agent",
+		"compaction",
+		"snapshot",
+		"snapshots",
+		"formatter",
+		"lsp",
+		"mcp",
+		"plugin",
+		"plugins",
+		"agent",
+		"command",
+		"instructions",
+		"provider.p.npm",
+		"provider.p.name",
+		"provider.p.options",
+		"provider.p.models",
+		"provider.p.options.baseURL",
+		"provider.p.options.apiKey",
+		"provider.p.options.setCacheKey",
 		"provider.p.options.headers",
-		"provider.p.models.m.name", "provider.p.models.m.attachment", "provider.p.models.m.reasoning",
-		"provider.p.models.m.tool_call", "provider.p.models.m.cost", "provider.p.models.m.limit",
-		"provider.p.models.m.modalities", "provider.p.models.m.family", "provider.p.models.m.interleaved",
-		"provider.p.models.m.headers", "provider.p.models.m.options",
-		"provider.p.models.m.cost.input", "provider.p.models.m.cost.output", "provider.p.models.m.cost.cache_read",
-		"provider.p.models.m.cost.cache_write", "provider.p.models.m.cost.input_audio",
-		"provider.p.models.m.cost.output_audio", "provider.p.models.m.cost.reasoning",
-		"provider.p.models.m.limit.context", "provider.p.models.m.limit.output", "provider.p.models.m.limit.input",
-		"provider.p.models.m.modalities.input", "provider.p.models.m.modalities.output",
+		"provider.p.models.m.name",
+		"provider.p.models.m.attachment",
+		"provider.p.models.m.reasoning",
+		"provider.p.models.m.tool_call",
+		"provider.p.models.m.cost",
+		"provider.p.models.m.limit",
+		"provider.p.models.m.modalities",
+		"provider.p.models.m.family",
+		"provider.p.models.m.interleaved",
+		"provider.p.models.m.headers",
+		"provider.p.models.m.options",
+		"provider.p.models.m.cost.input",
+		"provider.p.models.m.cost.output",
+		"provider.p.models.m.cost.cache_read",
+		"provider.p.models.m.cost.cache_write",
+		"provider.p.models.m.cost.input_audio",
+		"provider.p.models.m.cost.output_audio",
+		"provider.p.models.m.cost.reasoning",
+		"provider.p.models.m.limit.context",
+		"provider.p.models.m.limit.output",
+		"provider.p.models.m.limit.input",
+		"provider.p.models.m.modalities.input",
+		"provider.p.models.m.modalities.output",
 		"provider.p.models.m.interleaved.field",
-		"mcp.s.type", "mcp.s.url", "mcp.s.enabled", "mcp.s.timeout", "mcp.s.headers", "mcp.s.oauth",
-		"mcp.s.environment", "mcp.s.command",
-		"permissions.action", "permissions.resource", "permissions.effect",
-		"permission.bash", "permission.edit", "permission.read",
+		"mcp.s.type",
+		"mcp.s.url",
+		"mcp.s.enabled",
+		"mcp.s.timeout",
+		"mcp.s.headers",
+		"mcp.s.oauth",
+		"mcp.s.environment",
+		"mcp.s.command",
+		"permissions.action",
+		"permissions.resource",
+		"permissions.effect",
+		"permission.bash",
+		"permission.edit",
+		"permission.read",
 		"websearch.provider",
-		"compaction.auto", "compaction.prune", "compaction.reserved", "compaction.buffer",
+		"compaction.auto",
+		"compaction.prune",
+		"compaction.reserved",
+		"compaction.buffer",
 	}
 	unnamed := []string{
 		"theme", "provider.p", "provider.p.unknown", "provider.p.options.organization", "provider.p.options.baseURL.x",
@@ -680,7 +731,7 @@ func TestOpencode2StaticSegmentNamesOnlyRowSpelledKeys(t *testing.T) {
 		"provider.p.x.baseURL", "provider.p.options.m.name", "provider.p.x.m.cost.input",
 		"provider.p.models.m.limit.input_audio", "provider.p.models.m.cost.field",
 		"provider.p.models.m.modalities.field", "provider.p.models.m.interleaved.input",
-		"mcp.s", "mcp.s.unknown", "mcp.s.headers.Authorization", "mcp.type",
+		"mcp.S", "mcp.s", "mcp.type", "mcp.servers.s", "mcp.s.unknown", "mcp.s.headers.Authorization", "mcp.servers.S",
 		"permissions.unknown", "permissions.action.x", "permissions.x.action", "permission.x.bash",
 		"websearch.x.provider", "compaction.x.auto", "permission.unknown", "permission.bash.git *",
 		"websearch.unknown", "websearch.provider.x",
@@ -1059,7 +1110,7 @@ func TestOpencode2MCPServerIsOfferedOnlyWhenAcceptingItAdmitsItsMembers(t *testi
 	eligible := opencode2Seed(t, `{"mcp":{"srv":{"timeout":1}}}`)
 	require.Equal(t, []DeclarablePath{{Path: []string{"mcp", "srv"}, Container: true}}, eligible.Declarable)
 
-	for _, document := range []string{`{"mcp":{"srv":{"timeout":0}}}`, `{"mcp":{"srv":{"headers":{"a":"b"}}}}`} {
+	for _, document := range []string{`{"mcp":{"srv":{"timeout":0}}}`, `{"mcp":{"srv":{"headers":{"cookie":"b"}}}}`} {
 		result := opencode2Seed(t, document)
 
 		require.NotEmpty(t, result.Refusals, document)
@@ -1071,9 +1122,12 @@ func TestOpencode2MCPServerIsOfferedOnlyWhenAcceptingItAdmitsItsMembers(t *testi
 func TestOpencode2RefusalsUnderAWithheldOfferKeepTheirKeyNumbers(t *testing.T) {
 	t.Parallel()
 
-	result := opencode2Seed(t, `{"mcp":{"a":{"zz":"sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA"},"b":{"timeout":1}}}`)
+	result := opencode2Seed(
+		t,
+		`{"mcp":{"a":{"zz":"sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA"},"b":{"yy":"sk-ant-api03-BBBBBBBBBBBBBBBBBBBBBBBB"}}}`,
+	)
 
-	require.Equal(t, []string{"mcp.<key 1>.<key 2>", "mcp.<key 3>"}, locations(result.Refusals),
+	require.Equal(t, []string{"mcp.a.<key 1>", "mcp.b.<key 2>"}, locations(result.Refusals),
 		"a later unnamed key is not renumbered after a trial walk")
 }
 
@@ -1296,6 +1350,27 @@ func TestOpencode2TransfersAnMCPHeaderTokenAsASecret(t *testing.T) {
 			"tok-BBBBBBBBBBBB",
 		},
 		"api key": {"X-API-Key", "tok-CCCCCCCCCCCC", "MCP_JIRA_API_KEY", "${MCP_JIRA_API_KEY}", "tok-CCCCCCCCCCCC"},
+		"basic": {
+			"Authorization", "Basic dXNlcjpwYXNz", "MCP_JIRA_TOKEN", "Basic ${MCP_JIRA_TOKEN}", "dXNlcjpwYXNz",
+		},
+		"token scheme": {
+			"Authorization", "TOKEN tok-DDDDDDDDDDDD", "MCP_JIRA_TOKEN", "TOKEN ${MCP_JIRA_TOKEN}", "tok-DDDDDDDDDDDD",
+		},
+		"gitlab": {
+			"PRIVATE-TOKEN", "glpat-EEEEEEEEEEEE", "MCP_JIRA_PRIVATE_TOKEN", "${MCP_JIRA_PRIVATE_TOKEN}",
+			"glpat-EEEEEEEEEEEE",
+		},
+		"auth token": {
+			"X-Auth-Token", "tok-FFFFFFFFFFFF", "MCP_JIRA_X_AUTH_TOKEN", "${MCP_JIRA_X_AUTH_TOKEN}", "tok-FFFFFFFFFFFF",
+		},
+		"azure": {
+			"Ocp-Apim-Subscription-Key", "tok-GGGGGGGGGGGG", "MCP_JIRA_OCP_APIM_SUBSCRIPTION_KEY",
+			"${MCP_JIRA_OCP_APIM_SUBSCRIPTION_KEY}", "tok-GGGGGGGGGGGG",
+		},
+		"google": {
+			"X-Goog-Api-Key", "tok-HHHHHHHHHHHH", "MCP_JIRA_X_GOOG_API_KEY", "${MCP_JIRA_X_GOOG_API_KEY}",
+			"tok-HHHHHHHHHHHH",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			document := mcpHeaderDocument(`{"` + testCase.header + `":"` + testCase.value + `"}`)
@@ -1317,17 +1392,22 @@ func TestOpencode2TransfersAnMCPHeaderTokenAsASecret(t *testing.T) {
 
 func TestOpencode2RefusesAnMCPHeaderItCannotHoldAsASecret(t *testing.T) {
 	for name, document := range map[string]string{
-		"another header":  mcpHeaderDocument(`{"X-Project":"abc"}`),
-		"plain http":      strings.Replace(mcpHeaderDocument(`{"Authorization":"Bearer tok-AAAAAAAAAAAA"}`), "https://", "http://", 1),
-		"host gateway":    strings.Replace(mcpHeaderDocument(`{"Authorization":"Bearer tok-AAAAAAAAAAAA"}`), "MCP.example.com", "host.microsandbox.internal", 1),
-		"local server":    strings.Replace(mcpHeaderDocument(`{"Authorization":"Bearer tok-AAAAAAAAAAAA"}`), `"remote"`, `"local"`, 1),
-		"two words":       mcpHeaderDocument(`{"Authorization":"Basic dXNlcjpwYXNz"}`),
-		"embedded ref":    mcpHeaderDocument(`{"Authorization":"Bearer a-{env:X}"}`),
-		"undeclared ref":  mcpHeaderDocument(`{"Authorization":"Bearer {env:NOPE}"}`),
-		"not a string":    mcpHeaderDocument(`{"Authorization":1}`),
-		"headers not map": mcpHeaderDocument(`["Authorization"]`),
-		"wildcard host":   strings.Replace(mcpHeaderDocument(`{"Authorization":"tok-AAAAAAAAAAAA"}`), "MCP.example.com", "*", 1),
-		"bidi host":       strings.Replace(mcpHeaderDocument(`{"Authorization":"tok-AAAAAAAAAAAA"}`), "MCP", "M\u202eCP", 1),
+		"plain http":                   strings.Replace(mcpHeaderDocument(`{"Authorization":"Bearer tok-AAAAAAAAAAAA"}`), "https://", "http://", 1),
+		"host gateway":                 strings.Replace(mcpHeaderDocument(`{"Authorization":"Bearer tok-AAAAAAAAAAAA"}`), "MCP.example.com", "host.microsandbox.internal", 1),
+		"local server":                 strings.Replace(mcpHeaderDocument(`{"Authorization":"Bearer tok-AAAAAAAAAAAA"}`), `"remote"`, `"local"`, 1),
+		"two words":                    mcpHeaderDocument(`{"Authorization":"Digest dXNlcjpwYXNz"}`),
+		"unknown scheme":               mcpHeaderDocument(`{"Authorization":"OAuth tok-AAAAAAAAAAAA"}`),
+		"cookie":                       mcpHeaderDocument(`{"Cookie":"session=abc"}`),
+		"set cookie":                   mcpHeaderDocument(`{"Set-Cookie":"session=abc"}`),
+		"proxy auth":                   mcpHeaderDocument(`{"Proxy-Authorization":"Basic dXNlcjpwYXNz"}`),
+		"host header":                  mcpHeaderDocument(`{"Host":"evil.example.org"}`),
+		"a secret-shaped plain header": mcpHeaderDocument(`{"X-Session":"ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`),
+		"embedded ref":                 mcpHeaderDocument(`{"Authorization":"Bearer a-{env:X}"}`),
+		"undeclared ref":               mcpHeaderDocument(`{"Authorization":"Bearer {env:NOPE}"}`),
+		"not a string":                 mcpHeaderDocument(`{"Authorization":1}`),
+		"headers not map":              mcpHeaderDocument(`["Authorization"]`),
+		"wildcard host":                strings.Replace(mcpHeaderDocument(`{"Authorization":"tok-AAAAAAAAAAAA"}`), "MCP.example.com", "*", 1),
+		"bidi host":                    strings.Replace(mcpHeaderDocument(`{"Authorization":"tok-AAAAAAAAAAAA"}`), "MCP", "M\u202eCP", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			result := opencode2Seed(t, document, "mcp.servers.jira.**")
@@ -1455,10 +1535,10 @@ func TestOpencode2HeaderDecisionsAndBindings(t *testing.T) {
 	require.Equal(t, []string{"mcp.example.com", "*.example.com"}, envForm.Binding.Hosts)
 	requireRefused(t, ReasonUnauthorizedReference,
 		decide(`{"Authorization":"Bearer ${K}"}`, covering, map[string]bool{}))
-	requireRefused(t, ReasonExcludedPath, decide(`{"Authorization":1}`, nil, nil), "a number")
-	requireRefused(t, ReasonExcludedPath, decide(`{"Authorization":true}`, nil, nil), "a boolean")
-	requireRefused(t, ReasonExcludedPath, decide(`{"Authorization":"Bearer "}`, nil, nil), "a prefix alone")
-	requireRefused(t, ReasonExcludedPath, decide(`{"Authorization":"a b"}`, nil, nil), "whitespace")
+	requireRefused(t, ReasonMCPHeaderUnsupported, decide(`{"Authorization":1}`, nil, nil), "a number")
+	requireRefused(t, ReasonMCPHeaderUnsupported, decide(`{"Authorization":true}`, nil, nil), "a boolean")
+	requireRefused(t, ReasonMCPHeaderUnsupported, decide(`{"Authorization":"Bearer "}`, nil, nil), "a prefix alone")
+	requireRefused(t, ReasonMCPHeaderUnsupported, decide(`{"Authorization":"a b"}`, nil, nil), "whitespace")
 	require.Equal(t, "bEaReR ", decide(`{"Authorization":"bEaReR tok-AAAAAAAAAAAA"}`, nil, nil).Binding.Prefix)
 }
 
@@ -1497,7 +1577,7 @@ func TestOpencode2ServerNamedHeadersIsJudgedAsAServer(t *testing.T) {
 		`{"mcp":{"servers":{"headers":{"type":"remote","url":"https://mcp.example.com/m"}}}}`, "mcp.servers.headers.**")
 
 	require.Len(t, result.Refusals, 1)
-	require.Equal(t, []string{"mcp", "servers", "<key 1>"}, result.Refusals[0].Location)
+	require.Equal(t, []string{"mcp", "servers", "headers"}, result.Refusals[0].Location)
 }
 
 func TestOpencode2HeaderDecisionRefusesUserinfoInTheURL(t *testing.T) {
@@ -1508,7 +1588,7 @@ func TestOpencode2HeaderDecisionRefusesUserinfoInTheURL(t *testing.T) {
 	decision := opencode2DecideWith(t, document, &PolicyContext{Direction: TransferSeed},
 		"mcp", "servers", "jira", "headers", "Authorization")
 
-	requireRefused(t, ReasonExcludedPath, decision)
+	requireRefused(t, ReasonMCPHeaderUnsupported, decision)
 }
 
 // A public address literal is a host like any other: only the spellings that
@@ -1521,4 +1601,141 @@ func TestOpencode2HeaderTokenAcceptsAPublicAddressLiteral(t *testing.T) {
 	require.Empty(t, result.Refusals)
 	require.Len(t, result.Credentials, 1)
 	require.Equal(t, []string{"93.184.216.34"}, result.Credentials[0].Hosts)
+}
+
+// A header that is no credential is an ordinary setting of the server: the
+// user tier authorizes it and the value is copied as written.
+func TestOpencode2CopiesAHeaderThatIsNoCredentialUnderTheUserTier(t *testing.T) {
+	t.Parallel()
+	document := mcpHeaderDocument(`{"X-Project":"abc","Authorization":"Bearer tok-AAAAAAAAAAAA"}`)
+
+	offered := opencode2Seed(t, document)
+	copied := opencode2Seed(t, document, "mcp.servers.jira.**")
+
+	require.Equal(t, []DeclarablePath{{Path: []string{"mcp", "servers", "jira"}, Container: true}}, offered.Declarable)
+	require.Empty(t, copied.Refusals)
+	require.Contains(t, string(copied.Content), `"X-Project": "abc"`)
+	require.Len(t, copied.Credentials, 1, "only the Authorization token became a secret")
+}
+
+func TestOpencode2NeverCopiesARoutingOrSessionHeader(t *testing.T) {
+	t.Parallel()
+	for _, header := range []string{"Cookie", "set-cookie", "Proxy-Authorization", "HOST"} {
+		document := mcpHeaderDocument(`{"` + header + `":"x"}`)
+
+		result := opencode2Seed(t, document, "mcp.**")
+
+		require.Equal(t, []TransferReason{ReasonMCPHeaderUnsupported}, reasons(result.Refusals), header)
+		require.Empty(t, result.Declarable, header)
+	}
+}
+
+// A refused header names its server when the server id fits the reviewed
+// grammar, and never prints a value or an id outside the grammar.
+func TestOpencode2RefusedHeaderNamesItsServerWithoutItsValue(t *testing.T) {
+	t.Parallel()
+	const value = "session-AAAAAAAAAAAAAAAA"
+	shown := opencode2Seed(t, mcpHeaderDocument(`{"Cookie":"`+value+`"}`), "mcp.**")
+	hidden := opencode2Seed(t,
+		`{"mcp":{"servers":{"Jira Prod":{"type":"remote","url":"https://mcp.example.com/m","headers":{"Cookie":"`+
+			value+`"}}}}}`, "mcp.**")
+
+	require.Equal(t, []string{"mcp.servers.jira.headers.Cookie"}, locations(shown.Refusals))
+	require.Equal(t, []string{"mcp.servers.<key 1>"}, locations(hidden.Refusals))
+	for _, refusals := range [][]TransferRefusal{shown.Refusals, hidden.Refusals} {
+		text := Render("opencode.jsonc", "opencode2", TransferSeed, refusals)
+		require.NotContains(t, text, value)
+	}
+}
+
+// A server id or header name of the reviewed grammar is shown in a refusal, but
+// stays an unnamed key: the member-key checks still judge it, and a name that
+// reads as a reference or a secret is neither shown nor admitted.
+func TestOpencode2ShownSegmentsKeepTheMemberKeyChecks(t *testing.T) {
+	t.Parallel()
+	policy := opencode2Policy{}
+	for _, path := range []string{"mcp.jira", "mcp.servers.jira", "mcp.servers.jira.headers.Cookie"} {
+		require.True(t, policy.ShownSegment(strings.Split(path, ".")), path)
+		require.False(t, policy.StaticSegment(strings.Split(path, ".")), path)
+	}
+	for _, path := range [][]string{
+		{"mcp", "servers", "Jira Prod"},
+		{"mcp", "servers", "sk-ant-api03-aaaaaaaaaaaaaaaaaaaaaaaa"},
+		{"mcp", "servers", "jira", "headers", "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+		{"mcp", "servers", "jira", "headers", "bad header"},
+		{"mcp", "sk-ant-api03-aaaaaaaaaaaaaaaaaaaaaaaa"},
+	} {
+		require.False(t, policy.ShownSegment(path), strings.Join(path, "."))
+	}
+	for _, key := range []string{"sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA", "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"} {
+		document := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/m","headers":{"` + key + `":"x"}}}}}`
+
+		result := opencode2Seed(t, document, "mcp.**")
+
+		require.NotEmpty(t, result.Refusals, key)
+		for _, refusal := range result.Refusals {
+			require.NotContains(t, strings.Join(refusal.Location, "."), key)
+		}
+	}
+}
+
+func TestOpencode2RefusesAHeaderNameThatIsNoHTTPToken(t *testing.T) {
+	t.Parallel()
+	for _, header := range []string{
+		"Authorization ", "Proxy-Authorization\u00a0", "Host ", "X Auth Token", "X-" + strings.Repeat("a", 63),
+	} {
+		result := opencode2Seed(t, mcpHeaderDocument(`{"`+header+`":"tok-AAAAAAAAAAAA"}`), "mcp.**")
+
+		require.Equal(t, []TransferReason{ReasonMCPHeaderUnsupported}, reasons(result.Refusals), header)
+		require.Empty(t, result.Credentials, header)
+	}
+}
+
+// A write-back refusal prints a server id and a header name of the reviewed
+// grammar, as a seed refusal does.
+func TestOpencode2WriteBackRefusalLocationShowsAReviewedServerId(t *testing.T) {
+	t.Parallel()
+	comparison := writeBackComparison{policy: opencode2WriteBackPolicy(t), file: "opencode.jsonc"}
+
+	shown := comparison.refusal([]string{"mcp", "servers", "jira", "headers", "Authorization"})
+	hidden := comparison.refusal([]string{"mcp", "servers", "Jira Prod"})
+
+	require.Equal(t, []string{"mcp", "servers", "jira", "headers", "Authorization"}, shown.Refusal.Location)
+	require.Equal(t, []string{"mcp", "servers", "<key 1>"}, hidden.Refusal.Location)
+}
+
+func TestOpencode2EnvVarSegmentKeepsOnlyASCIILettersAndDigits(t *testing.T) {
+	t.Parallel()
+	for input, want := range map[string]string{
+		"az": "AZ", "AZ": "AZ", "09": "09", "a-b.c": "A_B_C", "é": "_", "٣": "_", "_": "_",
+		"`@[{/:": "______", "x_y": "X_Y",
+	} {
+		require.Equal(t, want, envVarSegment(input), input)
+	}
+}
+
+func TestOpencode2CredentialHeaderNamesReadInAnyCase(t *testing.T) {
+	t.Parallel()
+	for _, header := range []string{"PRIVATE-ToKeN", "private-token", "XAuthToken", "x-api-key", "Authorization"} {
+		require.True(t, mcpCredentialHeader(header), header)
+	}
+	for _, header := range []string{"X-Project", "Accept", "X-Tokens-Used"} {
+		require.False(t, mcpCredentialHeader(header), header)
+	}
+}
+
+func TestOpencode2AHeaderThatIsNoCredentialIsLeftToTheUserTier(t *testing.T) {
+	t.Parallel()
+	decision := opencode2DecideWith(
+		t,
+		mcpHeaderDocument(`{"X-Project":"abc"}`),
+		&PolicyContext{Direction: TransferSeed},
+		"mcp",
+		"servers",
+		"jira",
+		"headers",
+		"X-Project",
+	)
+
+	require.Equal(t, Unreviewed, decision.Disposition)
 }
