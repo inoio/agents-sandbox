@@ -237,10 +237,10 @@ portability features.
   sandbox whose labels cannot be read and whose name is ambiguous between the
   legacy and prefix-free schemes refuses the whole plan rather than caching a
   name-fallback guess that could later route a project VM onto the unlocked
-  task path. Per key the locks go home before project-VM, over the keys
+  task path. Per key the locks go project-VM before home, over the keys
   in their stable order, the sequence the state package's own multi-key
-  acquisition takes, so the purge can never deadlock against an adoption
-  holding a home lock while it waits for the same key's project-VM lock. Every
+  acquisition takes, so the purge can never deadlock against a live modify
+  holding the same key's project-VM lock while it takes the home lock. Every
   lock of the purge is taken before any status is re-read or anything is
   deleted, so a refusal leaves even the safe-tier stale state in place, and
   the locks are all released before the volume phase takes the root lock, so

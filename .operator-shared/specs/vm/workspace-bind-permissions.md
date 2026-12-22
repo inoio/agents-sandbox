@@ -39,8 +39,9 @@ read_if: 'Changing the /workspace bind mount options in buildMounts, diagnosing 
 The change applies to newly created project VMs. Existing VMs were created with `private` and are **not** recreated by
 this change: the SDK's `Config()` does not round-trip volumes when reading an existing VM back (`state.MountsChanged`
 doc), and the managed `/workspace` bind is not part of the persisted `MountState` fingerprint (which covers
-`opts.Mounts` only), so `PlanReconfig` detects nothing. A VM recreated for any other reason (image, env/secret, network,
-configured mounts, …) picks up `mirror`. If applying it to existing VMs is required, the live `/workspace` bind's
-`host_permissions` is now readable (`specs/vm/live-mount-readback.md`), so a comparison against it is possible; the
-alternative is a dedicated one-time fingerprint in `HomeState` (seeded like `NetworkState`, empty-applied = changed).
-Before #223 the `/workspace` bind was invisible on a read-back and neither route could fire.
+`opts.Mounts` only), so `PlanReconfig` detects nothing. A VM recreated for any other reason (for example image, secret,
+network, published ports, or a creation-time size setting) picks up `mirror`; a live env or extra-mount modification
+does not recreate the VM and leaves its `/workspace` policy as created. If applying it to existing VMs is required, the
+live `/workspace` bind's `host_permissions` is now readable (`specs/vm/live-mount-readback.md`), so a comparison
+against it is possible; the alternative is a dedicated one-time fingerprint in `HomeState` (seeded like `NetworkState`,
+empty-applied = changed). Before #223 the `/workspace` bind was invisible on a read-back and neither route could fire.

@@ -3,6 +3,8 @@ package msb
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -155,3 +157,59 @@ const persistedConfigWithMounts = `{
     ]
   }
 }`
+
+func TestParseConfigMountsStrictDecodesKnownVariantsLikeLenient(t *testing.T) {
+	strict, err := ParseConfigMountsStrict(persistedConfigWithMounts)
+	if err != nil {
+		t.Fatalf("ParseConfigMountsStrict() error = %v", err)
+	}
+	lenient, err := ParseConfigMounts(persistedConfigWithMounts)
+	if err != nil {
+		t.Fatalf("ParseConfigMounts() error = %v", err)
+	}
+	if !reflect.DeepEqual(strict, lenient) {
+		t.Errorf("ParseConfigMountsStrict() = %+v, want the lenient result %+v", strict, lenient)
+	}
+}
+
+func TestParseConfigMountsStrictRejectsUnknownType(t *testing.T) {
+	raw := `{"spec":{"mounts":[
+	  {"type":"SomethingNew","guest":"/future"},
+	  {"type":"Tmpfs","guest":"/tmp","size_mib":2048}
+	]}}`
+	if _, err := ParseConfigMountsStrict(raw); !errors.Is(err, errUnknownMountType) {
+		t.Fatalf("ParseConfigMountsStrict() error = %v, want it to wrap errUnknownMountType", err)
+	} else if !strings.Contains(err.Error(), "SomethingNew") || !strings.Contains(err.Error(), "/future") {
+		t.Errorf("ParseConfigMountsStrict() error = %v, want it to name the variant and guest path", err)
+	}
+	got, err := ParseConfigMounts(raw)
+	if err != nil {
+		t.Fatalf("ParseConfigMounts() error = %v, want the lenient skip preserved", err)
+	}
+	if len(got) != 1 || got["/tmp"].SizeMiB != 2048 {
+		t.Errorf("ParseConfigMounts() = %+v, want only the recognized /tmp mount", got)
+	}
+}
+
+func TestParseConfigMountsStrictErrorsKeepMalformedGuestlessAndDuplicates(t *testing.T) {
+	for _, configJSON := range []string{"not json", ""} {
+		var syntaxErr *json.SyntaxError
+		if _, err := ParseConfigMountsStrict(configJSON); !errors.As(err, &syntaxErr) {
+			t.Errorf("ParseConfigMountsStrict(%q) error = %v, want it to wrap the JSON syntax error", configJSON, err)
+		}
+	}
+	if _, err := ParseConfigMountsStrict(`{"spec":{"mounts":[{"type":"Tmpfs","size_mib":1}]}}`); err == nil {
+		t.Error("ParseConfigMountsStrict() error = nil, want an error for a mount without a guest path")
+	}
+	raw := `{"spec":{"mounts":[
+	  {"type":"Tmpfs","guest":"/tmp","size_mib":2048},
+	  {"type":"Tmpfs","guest":"/tmp","size_mib":4096}
+	]}}`
+	got, err := ParseConfigMountsStrict(raw)
+	if err != nil {
+		t.Fatalf("ParseConfigMountsStrict() error = %v", err)
+	}
+	if got["/tmp"].SizeMiB != 4096 {
+		t.Errorf("ParseConfigMountsStrict()[/tmp] = %+v, want the last entry (4096)", got["/tmp"])
+	}
+}

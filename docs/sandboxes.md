@@ -378,11 +378,14 @@ sessions connect to the existing sandbox rather than creating one.
 A host-side file lock (`~/.local/state/agents-sandbox/locks/<checkout-slug>/<agent>.lock`) prevents race conditions
 during first boot creation.
 
-When another client is attached, config changes that would restart the agent daemon or recreate the sandbox trigger a
-prompt that lists what changed and asks whether to keep the running server/sandbox (defer) or quit (abort the apply);
-the daemon-restart prompt additionally offers to restart the server now. When no other client is attached, the change applies right away and the same list is printed as a warning. The default is
-always to defer — existing sessions are never cut off. Choosing to keep still provisions the updated config files into
-the sandbox, so the next daemon restart picks them up; only the restart itself is deferred. See
+When another client is attached, config changes that would restart the agent daemon, stop/start the VM, or recreate the
+sandbox trigger a prompt that lists what changed and asks whether to keep the running server/VM (defer) or quit (abort
+the apply). A mount-only change does not recreate the VM: it stops and starts the same VM, preserving its root disk and
+home volume. An environment-only change for an agent with a daemon restarts the server rather than the VM, so its prompt
+offers keep current server, quit, or restart server now. When no other client is attached, the change applies right away
+and the same list is printed as a warning. The default is always to defer — existing sessions are never cut off.
+Choosing to keep skips the restart or live modification and still provisions updated config files into the sandbox, so
+the next daemon restart picks them up. See
 [Configuration]({% link configuration/launcher.md %}#resource-config-application) for details on how resource changes
 are applied and their reconnect semantics.
 

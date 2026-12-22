@@ -444,11 +444,13 @@ Shapes: `docs/configuration/opening-links.md`, `docs/configuration/notifications
   opener channel handles it; `--open-links=false` disables it.
 - [ ] **Step 2: Notify.** `--notify on|off|desktop|audio` with an opencode2 session; confirm the event fires
   (on-input/on-done/on-error) and is suppressed when off. Other agents ignore it.
-- [ ] **Step 3: Home provisioning + hook.** A `home:` entry with `hook: startup` runs on VM start only (not on attach),
-  interactively when the launcher's stdin and stdout are both terminals (never under `--serve-only`), as `dev` or
+- [ ] **Step 3: Home provisioning + hook.** A `home:` entry with `hook: startup` runs on VM start (and on a pending-mount
+  boot retry of a running VM), not on an ordinary attach without a pending mount record; interactively when the
+  launcher's stdin and stdout are both terminals (never under `--serve-only`), as `dev` or
   `root: true`; a bad `hook` value is rejected. `asb config home` lists the mapping.
 - [ ] **Step 4: Mounts.** A `mounts:` entry appears in `sandbox inspect`; a managed target (`/home/dev`, `/workspace`,
-  `/tmp`) is rejected; a missing host source is rejected; a change recreates the VM.
+  `/tmp`) is rejected; a missing host source is rejected; an extra-mount-only change stops and starts the same VM
+  (preserving its root disk and home volume), while a change mixed with env or a creation-time setting recreates it.
 - [ ] **Step 5: Git access wiring.** Against a local/loopback remote (no real SSH host), clone/fetch/push inside the VM.
   Expected: HTTPS works; an SSH remote is only reachable per `docs/recipes/git-access.md`.
 - [ ] **Step 6: Findings.**

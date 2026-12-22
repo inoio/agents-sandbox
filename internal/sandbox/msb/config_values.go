@@ -34,16 +34,28 @@ type RootDiskConfig struct {
 }
 
 // ModifyOptions is the launcher's input to SandboxResourceControl.Modify. A
-// zero field is left unchanged, matching the SDK contract. Only the CPU,
-// memory, root-disk and policy knobs the launcher uses are modeled; the SDK's
-// env/label/secret/port patching is not used by the launcher.
+// zero field is left unchanged, matching the SDK contract. The launcher models
+// the CPU, memory, root-disk, env, extra-mount and policy knobs it uses; the
+// SDK's label/secret/port/workdir patching is not used by the launcher.
 //
 //exhaustruct:ignore
 type ModifyOptions struct {
 	CPUs            uint8
 	MemoryMiB       uint32
 	RootDiskSizeMiB uint32
-	Policy          ModificationPolicy
+	// Env sets environment variables for future execs; a zero map leaves them
+	// unchanged.
+	Env map[string]string
+	// EnvRemove removes environment variable keys; an empty slice removes
+	// nothing.
+	EnvRemove []string
+	// Mounts adds mounts keyed by guest path, replacing any mount already at
+	// that path; a zero map leaves them unchanged.
+	Mounts map[string]MountConfig
+	// MountsRemove removes mounts by guest path; an empty slice removes
+	// nothing.
+	MountsRemove []string
+	Policy       ModificationPolicy
 }
 
 // ModificationPolicy selects how a modification is planned or applied. The

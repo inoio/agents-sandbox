@@ -2322,6 +2322,26 @@ func TestExecuteDestroyRegionPins(t *testing.T) {
 		}
 	})
 
+	t.Run("takes each key's project-VM lock before its home lock", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		handle := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{handle}})
+		plan := &RemovalPlan{Sandboxes: []string{purgeVMName}}
+		orig := lockProjectVM
+		lockProjectVM = func(key state.Key, name string, wait bool) (func(), error) {
+			release, err := orig(key, name, wait)
+			if err == nil && key == purgeVMKey && tryLockHomeFile(t, key) {
+				t.Error("the purge held the home lock before taking the project-VM lock")
+			}
+			return release, err
+		}
+		t.Cleanup(func() { lockProjectVM = orig })
+
+		if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+	})
+
 	t.Run("re-reads the planned VMs in the stable key order", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		const legacyName = "agents-sandbox-vm-aaa-1mjusbm3wikhb0"

@@ -17,16 +17,19 @@ func sortedUniqueKeys(keys []Key) []Key {
 	return slices.Compact(out)
 }
 
-// WithDestroyKeyLocks runs fn while holding, for every key, the blocking home
-// lock and the project-VM lock taken through acquireVM, the caller's seam, which
-// decides whether it waits. It is the only place two per-key locks are held at
-// once. They go home before project-VM, over the keys in the deterministic
-// (slug, agent) order, so a destroyer cannot deadlock against another holder
-// of a home lock while it waits for the same key's project-VM lock. The
-// order extends the global root -> per-key rule: callers take per-key locks only
-// inside a root transaction, never the reverse. See specs/state/state-model.md.
-// A failed acquire releases every lock already taken. An empty or nil key set
-// runs fn with no locks.
+// WithDestroyKeyLocks runs fn while holding, for every key, the project-VM
+// lock taken through acquireVM (the caller's seam, which decides whether it
+// waits) and the blocking home lock. Per key it takes the project-VM lock
+// before the home lock, over the keys in the deterministic (slug, agent)
+// order. That matches the live-modify path, which holds the project-VM lock
+// while persisting its applied state under the home lock, so a destroyer waiting
+// for the project-VM lock cannot deadlock against it by holding the home lock
+// first. It takes no root lock itself; its purge caller takes these per-key
+// locks outside the root lock and releases them before the root-locked volume
+// phase. When a caller also holds the root lock, the global root -> per-key
+// ordering still applies. See specs/state/state-model.md. A failed acquire
+// releases every lock already taken. An empty or nil key set runs fn with no
+// locks.
 //
 // fn receives the DestroyRegion covering the locked keys, so it can remove a
 // held key's state without re-acquiring the non-reentrant home lock.
@@ -44,17 +47,17 @@ func WithDestroyKeyLocks(
 	defer releaseAll()
 	held := make(map[Key]struct{})
 	for _, k := range sortedUniqueKeys(keys) {
+		releaseVM, err := acquireVM(k)
+		if err != nil {
+			return err
+		}
+		releases = append(releases, releaseVM)
 		releaseHome, _, err := lockHomeState(k, true)
 		if err != nil {
 			return err
 		}
 		releases = append(releases, releaseHome)
 		held[k] = struct{}{}
-		releaseVM, err := acquireVM(k)
-		if err != nil {
-			return err
-		}
-		releases = append(releases, releaseVM)
 	}
 	return fn(&DestroyRegion{held: held})
 }
