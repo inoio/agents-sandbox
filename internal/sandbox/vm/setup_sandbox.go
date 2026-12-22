@@ -399,10 +399,13 @@ func SetUpSandbox(
 	// A pending live record belongs to this launch only while the persisted
 	// record still carries its kind and token. A later launch may have replaced
 	// or completed it, so a stale launch must not force-restart the daemon or run
-	// the boot-scoped live follow-up for configuration it no longer owns.
+	// the pending-record follow-up for configuration it no longer owns. A mount
+	// record's replacement reruns boot-scoped setup, so a started mount launch
+	// yields those phases; an env record's replacement only restarts the daemon,
+	// so a launch that started the VM keeps the boot pipeline it already owes.
 	if pending.Kind != LiveModifyNone && !pendingLiveModifyStillOwned(ui, pending) {
 		restart = false
-		if boot == VMBootStarted {
+		if pending.Kind == LiveModifyMounts && boot == VMBootStarted {
 			boot = VMBootConnected
 		}
 		pending = LiveModifyPending{}
@@ -518,6 +521,10 @@ func runBootPipeline(
 	guestCWD string,
 ) (string, error) {
 	bootScoped := boot.Booted() || pending.Kind == LiveModifyMounts
+	// A booted env launch owns its boot phases even if a later launch takes
+	// over the env record; a mount record's replacement reruns them via that
+	// record instead.
+	bootOwed := boot.Booted() && pending.Kind != LiveModifyMounts
 	interactive := false
 	if bootScoped {
 		// Serve-only owns stdin with its stop watcher (serveOnlyContext), so a
@@ -536,7 +543,7 @@ func runBootPipeline(
 		return "", fmt.Errorf("docker startup: %w", dockerErr)
 	}
 
-	if bootScoped && pendingOwned {
+	if bootScoped && (pendingOwned || bootOwed) {
 		if !dockerPresent {
 			warnDockerHooksWithoutEngine(cfs.Hooks, ui)
 		}
@@ -566,7 +573,7 @@ func runBootPipeline(
 
 	if bootScoped {
 		if err := runReadyPhaseWhenOwned(
-			ctx, sb, cfs, ui, interactive, provisioned, pending, pendingOwned,
+			ctx, sb, cfs, ui, interactive, provisioned, pending, pendingOwned, bootOwed,
 		); err != nil {
 			return "", err
 		}
@@ -605,9 +612,16 @@ func runReadyPhaseWhenOwned(
 	provisioned bool,
 	pending LiveModifyPending,
 	pendingOwned bool,
+	bootOwed bool,
 ) error {
-	if !pendingOwned || !pendingLiveModifyOwned(ui, pending) {
+	if !pendingOwned && !bootOwed {
 		return nil
+	}
+	if pendingOwned && !pendingLiveModifyOwned(ui, pending) {
+		pendingOwned = false
+		if !bootOwed {
+			return nil
+		}
 	}
 	if runHooksInPhase(ctx, sb, cfs.Hooks, homeconfig.HookPhaseReady, ui, interactive) {
 		return &ExitError{Code: interruptedExitCode}
@@ -615,7 +629,7 @@ func runReadyPhaseWhenOwned(
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if provisioned {
+	if provisioned && pendingOwned {
 		completeLiveModifyPending(ui, pending)
 	}
 	return nil

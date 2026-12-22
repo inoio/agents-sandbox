@@ -33,7 +33,9 @@ a connected VM carrying a pending live-mount record reruns boot setup to dischar
 
 After the startup phase, the pipeline rechecks pending-record ownership before Docker startup and
 the `docker` phase: a lost, replaced, or unreadable record (or missing check) clears the restart
-request and skips the `docker` and `ready` hook phases and completion;
+request and skips the pending-record `docker` and `ready` phases and completion; a launch that
+started the VM keeps those boot phases even when an env record is replaced, while a started mount
+launch yields them because a replacing mount record reruns boot-scoped setup;
 `pending.Kind == LiveModifyNone` has no ownership requirement and runs the phase unchanged.
 After the hooks and Docker startup, it rechecks ownership again before a forced daemon restart or
 the `ready` phase.
@@ -53,6 +55,8 @@ the `ready` phase.
    `ResolveTarget` and attach. The ready phase rechecks ownership before running the hooks and
    completes the pending record only when provisioning succeeded and the parent context is still
    active; a canceled ready hook returns `ctx.Err()` and retains the record for the next launch.
+   A launch that booted the VM with a pending env record still runs the ready hooks after losing
+   its pending record, but does not complete it.
 
 All hook phases, including detached hooks, are gated on `bootScoped := boot.Booted() || pending.Kind == LiveModifyMounts`:
 connecting to an already-running VM runs none unless it carries a pending live-mount record, in

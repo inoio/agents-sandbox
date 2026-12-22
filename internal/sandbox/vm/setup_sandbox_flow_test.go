@@ -1686,6 +1686,80 @@ func TestSetUpSandboxSkipsLiveFollowUpWhenPendingOwnershipLost(t *testing.T) {
 	})
 }
 
+// TestSetUpSandboxStartedVMBootSetupSurvivesLostEnvRecord pins that a launch
+// that started the VM keeps its boot-scoped setup when another launch takes
+// over the pending env record, since only a booted launch runs the hooks and
+// Docker phases for an env change.
+func TestSetUpSandboxStartedVMBootSetupSurvivesLostEnvRecord(t *testing.T) {
+	run := func(t *testing.T, loseDuringStartup bool) {
+		t.Helper()
+		seams := healthyOpencodeDaemon(t)
+		seams.HookInteractive = func() bool { return false }
+		configpathstest.WithMockConfigPaths(t)
+		daemonCalls := &[]msbtest.MockDetachedCall{}
+		var events []string
+		sb := &msbtest.MockSandbox{
+			Name_:             "vm",
+			FSValue_:          msbtest.NewTestFS(nil),
+			ExecDetachedCalls: daemonCalls,
+			ShellOut: map[string]msb.ShellResult{
+				dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+			},
+			ExecStreamFn: func(_ context.Context, command string, _ []string, _ msb.ExecRequest) (msb.StreamHandle, error) {
+				events = append(events, command)
+				return msbtest.NewScriptedStreamHandle(msb.StreamEvent{Kind: msb.StreamEventExited}), nil
+			},
+		}
+		ui := termiotest.NewTestMock(t)
+		cfs := &reprovision.ConfigFiles{Hooks: []homeconfig.HookSpec{
+			{Target: "/home/dev/.startup.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseStartup},
+			{Target: "/home/dev/.docker.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseDocker},
+			{Target: "/home/dev/.ready.sh", Source: "x", HasShebang: true, Phase: homeconfig.HookPhaseReady},
+		}}
+		completions := 0
+		checks := 0
+		pending := LiveModifyPending{
+			Kind:  LiveModifyEnv,
+			Token: "env-token",
+			StillOwner: func() (bool, error) {
+				checks++
+				return loseDuringStartup && checks == 1, nil
+			},
+			Complete: func() error { completions++; return nil },
+		}
+		if _, err := SetUpSandbox(
+			context.Background(), testVMKey(), sb, opencodeResolved(t),
+			withTestReadiness(options.RunOptions{Agent: "opencode2"}), seams,
+			cfs, &ui, true, VMBootStarted,
+			pending, "", mounts.WorkspaceMountPath, nil,
+		); err != nil {
+			t.Fatalf("SetUpSandbox: %v", err)
+		}
+		want := []string{"/home/dev/.startup.sh", "/home/dev/.docker.sh", "/home/dev/.ready.sh"}
+		if !slices.Equal(events, want) {
+			t.Errorf("hook commands = %v, want %v", events, want)
+		}
+		if slices.ContainsFunc(
+			ui.InfoCalls,
+			func(call string) bool { return strings.Contains(call, "serve restarting") },
+		) {
+			t.Errorf("lost pending env record still forced a daemon restart: %v", ui.InfoCalls)
+		}
+		if len(*daemonCalls) != 0 {
+			t.Errorf("daemon launches = %d, want no forced restart for a lost pending env record", len(*daemonCalls))
+		}
+		if completions != 0 {
+			t.Errorf("pending completion calls = %d, want none after losing ownership", completions)
+		}
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "no longer owned") {
+			t.Errorf("warnings = %v, want the lost-ownership warning", ui.WarnCalls)
+		}
+	}
+
+	t.Run("lost before setup", func(t *testing.T) { run(t, false) })
+	t.Run("lost during startup hook", func(t *testing.T) { run(t, true) })
+}
+
 // TestSetUpSandboxRechecksPendingOwnershipDuringSetup pins that a launch that
 // starts owning a pending record still skips disruptive follow-up steps when a
 // later launch replaces the record while setup is running.
