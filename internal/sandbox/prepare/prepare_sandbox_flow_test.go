@@ -2901,7 +2901,7 @@ func TestPrepareSandboxLiveEnvModifyUpdatesRunningVM(t *testing.T) {
 		},
 		ConnectSb: wantSB,
 	}
-	mock := f.client(existing, existing, pre, post)
+	mock := f.client(existing, pre, post)
 	_, ui := f.prepare(t, mock)
 
 	if len(mock.CreatedSandboxes) != 0 {
@@ -3000,7 +3000,7 @@ func TestPrepareSandboxLiveMountModifyRestartsRunningVM(t *testing.T) {
 		Mounts:    liveFlowMounts(desired),
 		ConnectSb: wantSB,
 	}
-	mock := f.client(existing, existing, pre, post)
+	mock := f.client(existing, pre, post)
 	_, _ = f.prepare(t, mock)
 
 	if len(mock.CreatedSandboxes) != 0 {
@@ -3167,7 +3167,7 @@ func TestPrepareSandboxFailedLiveEnvModifyFallsBackToRecreate(t *testing.T) {
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
 	}
-	mock := f.client(existing, existing, pre)
+	mock := f.client(existing, pre)
 	mock.CreatedSandbox = createdSb
 	_, ui := f.prepare(t, mock)
 
@@ -3352,7 +3352,7 @@ func TestPrepareSandboxAttachedLiveEnvFailureDefersWithoutRestart(t *testing.T) 
 		Env:       map[string]string{"HOST_ENV": "old"},
 		ModifyErr: errors.New("modify failed"),
 	}
-	mock := f.client(existing, existing, pre)
+	mock := f.client(existing, pre)
 
 	prompted := false
 	_, ui := f.prepareWithUI(t, mock, func(ui *termiotest.Mock) {
@@ -3455,7 +3455,7 @@ func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
 			Env:       map[string]string{"HOST_ENV": "new"},
 			ConnectSb: wantSB,
 		}
-		mock := f.client(existing, existing, pre, post)
+		mock := f.client(existing, pre, post)
 		_, _ = f.prepare(t, mock)
 
 		if len(pre.ModifiedOptions) != 0 {
@@ -3518,7 +3518,7 @@ func TestPrepareSandboxStaleLiveFingerprintRepairedWithoutModify(t *testing.T) {
 			Mounts:    liveFlowMounts(desired),
 			ConnectSb: wantSB,
 		}
-		mock := f.client(existing, existing, pre)
+		mock := f.client(existing, pre)
 		_, ui := f.prepare(t, mock)
 
 		if len(pre.ModifiedOptions) != 0 {
@@ -3795,7 +3795,7 @@ func TestPrepareSandboxStaleMountFingerprintWithAgentConfigChangeRestartsDaemon(
 		Mounts:    liveFlowMounts(desired),
 		ConnectSb: wantSB,
 	}
-	mock := f.client(existing, existing, pre)
+	mock := f.client(existing, pre)
 	_, ui := f.prepare(t, mock)
 
 	if len(pre.ModifiedOptions) != 0 {
@@ -3867,7 +3867,7 @@ func TestPrepareSandboxPendingEnvRecordResumesLiveRestart(t *testing.T) {
 		Env:       map[string]string{"HOST_ENV": "new"},
 		ConnectSb: wantSB,
 	}
-	mock := f.client(existing, existing, pre, post)
+	mock := f.client(existing, pre, post)
 	_, _ = f.prepare(t, mock)
 
 	if len(pre.ModifiedOptions) != 0 {
@@ -3928,7 +3928,7 @@ func TestPrepareSandboxMountReconnectFailureLeavesPendingRecord(t *testing.T) {
 		Mounts:     liveFlowMounts(desired),
 		ConnectErr: connectErr,
 	}
-	mock := f.client(existing, existing, pre, post)
+	mock := f.client(existing, pre, post)
 	msbtest.WithMsbMock(t, mock)
 	ui := termiotest.NewTestMock(t)
 	if _, err := PrepareSandbox(context.Background(), f.opts, false, &ui); !errors.Is(err, connectErr) {
@@ -3977,7 +3977,7 @@ func TestPrepareSandboxMountReconnectFailureLeavesPendingRecord(t *testing.T) {
 		Mounts:    liveFlowMounts(desired),
 		ConnectSb: wantSB,
 	}
-	mockNext := f.client(existingNext, existingNext, preNext)
+	mockNext := f.client(existingNext, preNext)
 	_, _ = f.prepare(t, mockNext)
 	if len(preNext.ModifiedOptions) != 0 {
 		t.Errorf("second launch Modify calls = %+v, want none for matching mounts", preNext.ModifiedOptions)
@@ -4044,7 +4044,7 @@ func TestPrepareSandboxConnectedLaunchHonorsPendingMountRecord(t *testing.T) {
 		Mounts:    liveFlowMounts(desired),
 		ConnectSb: wantSB,
 	}
-	mock := f.client(existing, existing, pre)
+	mock := f.client(existing, pre)
 	_, _ = f.prepare(t, mock)
 
 	if len(pre.ModifiedOptions) != 0 {
@@ -4132,7 +4132,7 @@ func TestPrepareSandboxMountRevertedConfigReconcilesDespiteMatchingFingerprint(t
 		Mounts:    liveFlowMounts(desired),
 		ConnectSb: wantSB1,
 	}
-	mock1 := f.client(existing1, existing1, pre1, post1)
+	mock1 := f.client(existing1, pre1, post1)
 	msbtest.WithMsbMock(t, mock1)
 	ui1 := termiotest.NewTestMock(t)
 	sess1, err := PrepareSandbox(context.Background(), optsDesired, false, &ui1)
@@ -4193,7 +4193,7 @@ func TestPrepareSandboxMountRevertedConfigReconcilesDespiteMatchingFingerprint(t
 		Mounts:    liveFlowMounts(previous),
 		ConnectSb: wantSB2,
 	}
-	mock2 := f.client(existing2, existing2, pre2, post2)
+	mock2 := f.client(existing2, pre2, post2)
 	_, _ = f.prepare(t, mock2)
 	if len(pre2.ModifiedOptions) != 1 {
 		t.Fatalf(
@@ -4277,7 +4277,7 @@ func TestPrepareSandboxEnvRevertedConfigReconcilesAndRestartsDaemon(t *testing.T
 		Env:       map[string]string{"HOST_ENV": "new"},
 		ConnectSb: wantSB1,
 	}
-	mock1 := f.client(existing1, existing1, pre1, post1)
+	mock1 := f.client(existing1, pre1, post1)
 	msbtest.WithMsbMock(t, mock1)
 	ui1 := termiotest.NewTestMock(t)
 	sess1, err := PrepareSandbox(context.Background(), f.opts, false, &ui1)
@@ -4337,7 +4337,7 @@ func TestPrepareSandboxEnvRevertedConfigReconcilesAndRestartsDaemon(t *testing.T
 		Env:       map[string]string{"HOST_ENV": "old"},
 		ConnectSb: wantSB2,
 	}
-	mock2 := f.client(existing2, existing2, pre2, post2)
+	mock2 := f.client(existing2, pre2, post2)
 	_, _ = f.prepare(t, mock2)
 	if len(pre2.ModifiedOptions) != 1 {
 		t.Fatalf("launch 2 Modify calls = %+v, want env reconciled despite matching fingerprint", pre2.ModifiedOptions)
@@ -4411,7 +4411,7 @@ func TestPrepareSandboxFailedProvisioningLeavesPendingRecordAndOldFingerprint(t 
 		Env:       map[string]string{"HOST_ENV": "new"},
 		ConnectSb: wantSB,
 	}
-	mock := f.client(existing, existing, pre, post)
+	mock := f.client(existing, pre, post)
 	_, _ = f.prepare(t, mock)
 	if len(pre.ModifiedOptions) != 1 {
 		t.Fatalf("Modify calls = %+v, want one live env modify", pre.ModifiedOptions)
@@ -4479,7 +4479,7 @@ func TestPrepareSandboxFailedDaemonRestartLeavesPendingRecordAndOldFingerprint(t
 		Env:       map[string]string{"HOST_ENV": "new"},
 		ConnectSb: wantSB,
 	}
-	mock := f.client(existing, existing, pre, post)
+	mock := f.client(existing, pre, post)
 	_, ui := f.prepare(t, mock)
 	if len(pre.ModifiedOptions) != 1 {
 		t.Fatalf("Modify calls = %+v, want one live env modify", pre.ModifiedOptions)
@@ -4552,7 +4552,7 @@ func TestPrepareSandboxPendingRecordWriteFailureDefersWithoutMutation(t *testing
 		Status_: msb.SandboxStatusRunning,
 		Env:     map[string]string{"HOST_ENV": "old"},
 	}
-	mock := f.client(existing, existing, pre)
+	mock := f.client(existing, pre)
 	_, ui := f.prepareWithUI(t, mock, func(ui *termiotest.Mock) {
 		ui.IsInteractiveResult = true
 		ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
