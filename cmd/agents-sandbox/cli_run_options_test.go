@@ -22,6 +22,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/session"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -407,7 +408,7 @@ func TestRunNotifySpaceFormInvalidValueRejected(t *testing.T) {
 func stubFirstRunMenu(t *testing.T) {
 	t.Helper()
 	original := firstRunMenu
-	firstRunMenu = func(termio.UI, *options.RunOptions, string, string) (learn.SetupReservation, error) {
+	firstRunMenu = func(loggerPrompterUI, *options.RunOptions, string, string) (learn.SetupReservation, error) {
 		return learn.SetupReservation{}, nil
 	}
 	t.Cleanup(func() { firstRunMenu = original })
@@ -420,7 +421,7 @@ func captureSessionRun(t *testing.T) func() options.RunOptions {
 	t.Helper()
 	var captured options.RunOptions
 	original := sessionRun
-	sessionRun = func(_ context.Context, opts options.RunOptions, _ options.Mode, _ termio.UI) error {
+	sessionRun = func(_ context.Context, opts options.RunOptions, _ options.Mode, _ session.UI) error {
 		captured = opts
 		return nil
 	}
@@ -456,7 +457,7 @@ func TestRunFirstRunMenuSetsLearn(t *testing.T) {
 	initTestProjectDir(t)
 
 	original := firstRunMenu
-	firstRunMenu = func(_ termio.UI, opts *options.RunOptions, _, _ string) (learn.SetupReservation, error) {
+	firstRunMenu = func(_ loggerPrompterUI, opts *options.RunOptions, _, _ string) (learn.SetupReservation, error) {
 		opts.Learn = true
 		return learn.SetupReservation{}, nil
 	}
@@ -764,7 +765,7 @@ func TestRunSetupRefusesAnIdentityChangeDuringTheMenu(t *testing.T) {
 				return string(firstrun.ChoiceLearnFromHost), nil
 			}
 			run := sessionRun
-			sessionRun = func(context.Context, options.RunOptions, options.Mode, termio.UI) error {
+			sessionRun = func(context.Context, options.RunOptions, options.Mode, session.UI) error {
 				t.Fatal("setup must not provision after the identity changes")
 				return nil
 			}
@@ -809,7 +810,7 @@ func TestRunSetupRechecksReviewBeforeImportAndProvisioning(t *testing.T) {
 		return string(firstrun.ChoiceLearnFromHost), nil
 	}
 	run := sessionRun
-	sessionRun = func(context.Context, options.RunOptions, options.Mode, termio.UI) error {
+	sessionRun = func(context.Context, options.RunOptions, options.Mode, session.UI) error {
 		t.Fatal("setup must not provision over a pending review")
 		return nil
 	}
@@ -901,7 +902,7 @@ func TestRunSetupKeepsConfiguredProvisioningAndReleasesItsReservation(t *testing
 			}
 			sessionErr := errors.New("test session failed")
 			run := sessionRun
-			sessionRun = func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ termio.UI) error {
+			sessionRun = func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ session.UI) error {
 				if !opts.Learn || opts.ProvisionHostConfig == nil || *opts.ProvisionHostConfig != rawProvisioning {
 					t.Fatalf("setup should start learning with configured raw provisioning = %v", rawProvisioning)
 				}
@@ -961,7 +962,7 @@ func TestRunSetupDoesNotProvisionWithoutARecordedChoice(t *testing.T) {
 				return string(firstrun.ChoiceLearnByUsing), nil
 			}
 			run := sessionRun
-			sessionRun = func(context.Context, options.RunOptions, options.Mode, termio.UI) error {
+			sessionRun = func(context.Context, options.RunOptions, options.Mode, session.UI) error {
 				t.Fatal("setup must not provision without a recorded choice")
 				return nil
 			}
@@ -1005,7 +1006,7 @@ func TestRunSetupKeepsAnInstalledChoiceAndReservationAfterDurabilityFailure(t *t
 			}
 			originalRun := sessionRun
 			sessionErr := errors.New("test session finished")
-			sessionRun = func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ termio.UI) error {
+			sessionRun = func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ session.UI) error {
 				if !opts.Learn {
 					t.Fatal("an installed setup decision must start learning")
 				}
@@ -1278,7 +1279,7 @@ func TestRunFirstRunMenuManualCarriesProvisioning(t *testing.T) {
 	capture := sessionRun
 	t.Cleanup(func() { sessionRun = capture })
 	var provisioned *bool
-	sessionRun = func(_ context.Context, opts options.RunOptions, _ options.Mode, _ termio.UI) error {
+	sessionRun = func(_ context.Context, opts options.RunOptions, _ options.Mode, _ session.UI) error {
 		provisioned = opts.ProvisionHostConfig
 		release, err := learn.ClaimSession(key)
 		if !errors.Is(err, learn.ErrSessionOwned) {
@@ -1361,7 +1362,7 @@ func stubOfferUnfinishedLearn(t *testing.T, continueLearning bool) *[]state.Key 
 	t.Helper()
 	var asked []state.Key
 	original := offerUnfinishedLearn
-	offerUnfinishedLearn = func(_ context.Context, _ termio.UI, k state.Key, _ bool) bool {
+	offerUnfinishedLearn = func(_ context.Context, _ learn.PromptUI, k state.Key, _ bool) bool {
 		asked = append(asked, k)
 		return continueLearning
 	}

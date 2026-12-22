@@ -19,7 +19,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
-	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
@@ -236,7 +235,7 @@ func TestAwaitDirectoryLoadedStopsOnCancel(t *testing.T) {
 func TestOnlyTheAgentAttachLoadsItsDirectory(t *testing.T) {
 	const target = "/home/dev/.local/share/opencode/worktree/abc/feat"
 	loadCall := guesthelpertest.ExecKey(opencode2Resolved(t).DirectoryLoader.DirectoryLoadRequest(target))
-	start := map[string]func(context.Context, options.RunOptions, options.Mode, termio.UI) error{
+	start := map[string]func(context.Context, options.RunOptions, options.Mode, UI) error{
 		"run": Run, "shell": Shell,
 	}
 	for name, want := range map[string][]string{
@@ -247,7 +246,7 @@ func TestOnlyTheAgentAttachLoadsItsDirectory(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			sb := newDirectoryLoadSandbox(directoryLoadResponse{stdout: directoryIsLoaded})
 			original := prepareSandbox
-			prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (*prepare.Session, error) {
+			prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 				return &prepare.Session{
 					Sandbox: sb, Target: target, GuestCWD: "/workspace",
 					Key: state.Key{Slug: "directoryload" + name, Agent: "opencode2"},

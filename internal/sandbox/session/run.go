@@ -35,6 +35,27 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
+// UI is the role set the session runners need: level logging, interactive
+// prompts, progress spinners, and the raw streams the attach reset writes to.
+type UI interface {
+	termio.Logger
+	termio.Prompter
+	termio.SpinnerFactory
+	termio.Streams
+}
+
+// promptUI is the role set a session step needs when it logs and prompts.
+type promptUI interface {
+	termio.Logger
+	termio.Prompter
+}
+
+// attachUI adds the raw streams the attach terminal reset needs.
+type attachUI interface {
+	promptUI
+	termio.Streams
+}
+
 // releaseStartupKeeper hands the VM from prepare's startup keeper to the
 // session's own hold (attach, directory-load wait, or serve-only keeper),
 // reporting a keeper whose stop observed a touch failure at Verbose.
@@ -271,7 +292,7 @@ func runServeOnly(
 	sb msb.Sandbox,
 	opts options.RunOptions,
 	supervision resourceSupervision,
-	ui termio.UI,
+	ui promptUI,
 	hostPort int,
 	idleTimeout time.Duration,
 	stdinWatched bool,
@@ -321,7 +342,7 @@ func runServeOnly(
 // serve daemon, and attaches a TUI client.
 //
 // Note: Run is called from cli.go after all flags are resolved.
-func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui termio.UI) error {
+func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui UI) error {
 	// The never-widen diff compares against the pre-overlay policy, so capture it
 	// before learn.Begin injects the proxy address and upstream CA.
 	var base network.Policy
@@ -424,7 +445,7 @@ func runSetupBetween(
 	ctx context.Context,
 	learnRun *learnSession,
 	learnHome *string,
-	ui termio.UI,
+	ui termio.Logger,
 ) func(*commandSetup) error {
 	return func(s *commandSetup) error {
 		home, err := captureRunBaseline(ctx, *learnRun, s.Session, s.Options, ui)
@@ -477,7 +498,7 @@ func printHostResumeCommand(a agent.Resolved, relaunchFlags []string, ui termio.
 // captureRunBaseline records the starting state before attach. Setup requires
 // a baseline; a regular learning run can attach after warning about a failure.
 func captureRunBaseline(
-	ctx context.Context, learning learnSession, ses *prepare.Session, opts options.RunOptions, ui termio.UI,
+	ctx context.Context, learning learnSession, ses *prepare.Session, opts options.RunOptions, ui termio.Logger,
 ) (string, error) {
 	if learning == nil {
 		return "", nil
@@ -549,7 +570,7 @@ func withClientSession(
 	ctx context.Context,
 	k state.Key,
 	sb msb.Sandbox,
-	ui termio.UI,
+	ui termio.Logger,
 	shouldReap func(sessionErr error) bool,
 	a agent.Resolved,
 	body func(a agent.Resolved) error,
@@ -607,7 +628,7 @@ func runServeOnlySession(
 	a agent.Resolved,
 	k state.Key,
 	sb msb.Sandbox,
-	ui termio.UI,
+	ui promptUI,
 	hostPort int,
 	idleTimeout time.Duration,
 	deferred bool,
@@ -640,7 +661,7 @@ func runServeOnlySession(
 
 // Shell creates (or reuses) the project VM and drops the user into an
 // interactive shell session, without starting the agent serve daemon.
-func Shell(ctx context.Context, opts options.RunOptions, mode options.Mode, ui termio.UI) error {
+func Shell(ctx context.Context, opts options.RunOptions, mode options.Mode, ui UI) error {
 	setup, done, err := setupCommand(
 		ctx,
 		opts,
@@ -699,7 +720,7 @@ func runAttach(
 	k state.Key,
 	sb msb.Sandbox,
 	guestCWD, imageDigest string,
-	ui termio.UI,
+	ui attachUI,
 	supervision resourceSupervision,
 	opts options.RunOptions,
 	shellArgs ...string,
@@ -715,7 +736,7 @@ func runGuardedAttach(
 	k state.Key,
 	sb msb.Sandbox,
 	guestCWD, imageDigest string,
-	ui termio.UI,
+	ui attachUI,
 	supervision resourceSupervision,
 	opts options.RunOptions,
 	shellArgs ...string,
@@ -893,7 +914,7 @@ func startDeferredMaintenance(ctx context.Context, opts options.RunOptions) {
 // session it found, at the point it did it: whether it continued an unfinished
 // session or replaced one saved for review. Deciding at the question instead
 // would miss a session another launcher consumed or saved in between.
-func reportTakenOverSession(learnRun learnSession, agentName string, ui termio.UI) {
+func reportTakenOverSession(learnRun learnSession, agentName string, ui termio.Logger) {
 	if replaced, ok := learnRun.ReplacedSavedSession(); ok {
 		ui.Warnf("learn mode: this learning session replaced the %s session from %s that was saved for review.",
 			agentName, learn.StartedLabel(replaced))

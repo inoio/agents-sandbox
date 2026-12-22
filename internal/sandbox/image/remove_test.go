@@ -303,8 +303,6 @@ type minimalConfirmer struct{}
 
 func (minimalConfirmer) Confirm(string, bool) (bool, error) { return true, nil }
 
-func assertAssignable[T any](_ T) {}
-
 func TestRemoveImagesSignatureStaysNarrow(t *testing.T) {
 	assertAssignable[termio.Confirmer](minimalConfirmer{})
 	assertAssignable[func(context.Context, []string, bool, termio.Confirmer) error](RemoveImages)

@@ -32,6 +32,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
+	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
@@ -49,7 +50,7 @@ func TestRuntimeHomeMigrationOfferSeamResolution(t *testing.T) {
 	t.Cleanup(func() { offerRuntimeHomeMigration = orig })
 
 	defaultErr := errors.New("production default offer")
-	offerRuntimeHomeMigration = func(context.Context, msb.Client, termio.UI) error { return defaultErr }
+	offerRuntimeHomeMigration = func(context.Context, msb.Client, runtimemigration.UI) error { return defaultErr }
 	if err := runtimeHomeMigrationOffer(options.Seams{})(
 		context.Background(), nil, &termiotest.Mock{},
 	); !errors.Is(err, defaultErr) {
@@ -57,7 +58,7 @@ func TestRuntimeHomeMigrationOfferSeamResolution(t *testing.T) {
 	}
 
 	seamErr := errors.New("injected offer")
-	seam := func(context.Context, msb.Client, termio.UI) error { return seamErr }
+	seam := func(context.Context, msb.Client, options.RuntimeHomeMigrationUI) error { return seamErr }
 	if err := runtimeHomeMigrationOffer(options.Seams{RuntimeHomeMigrationOffer: seam})(
 		context.Background(), nil, &termiotest.Mock{},
 	); !errors.Is(err, seamErr) {
@@ -1110,7 +1111,7 @@ func TestEnsureImageStagePassesTheSessionBindRoot(t *testing.T) {
 		_ string,
 		_ []byte,
 		opts image.BuildOptions,
-		_ termio.UI,
+		_ image.BuildUI,
 	) (image.ImageInfo, error) {
 		got = opts
 		return image.ImageInfo{AgentVersion: "9.9.9"}, nil
@@ -1313,7 +1314,7 @@ func TestPrepareHomeVolumeAlwaysOffersRuntimeHomeMigration(t *testing.T) {
 
 	offered := false
 	origOffer := offerRuntimeHomeMigration
-	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ termio.UI) error {
+	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ runtimemigration.UI) error {
 		offered = true
 		return nil
 	}
@@ -1342,7 +1343,7 @@ func TestPrepareHomeVolumeOfferErrorPropagates(t *testing.T) {
 	k := state.Key{Slug: "slug", Agent: "opencode2"}
 	wantErr := errors.New("offer boom")
 	origOffer := offerRuntimeHomeMigration
-	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ termio.UI) error {
+	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ runtimemigration.UI) error {
 		return wantErr
 	}
 	t.Cleanup(func() { offerRuntimeHomeMigration = origOffer })
@@ -1397,7 +1398,7 @@ func TestPrepareHomeVolumeRecoversLostStateFromLiveVM(t *testing.T) {
 	msbtest.WithMsbMock(t, mock)
 
 	origOffer := offerRuntimeHomeMigration
-	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ termio.UI) error { return nil }
+	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ runtimemigration.UI) error { return nil }
 	t.Cleanup(func() { offerRuntimeHomeMigration = origOffer })
 
 	ui := termiotest.NewTestMock(t)
@@ -1463,7 +1464,7 @@ func TestPrepareHomeVolumeRecoversPersistedAdoptionVolume(t *testing.T) {
 	msbtest.WithMsbMock(t, mock)
 
 	origOffer := offerRuntimeHomeMigration
-	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ termio.UI) error { return nil }
+	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ runtimemigration.UI) error { return nil }
 	t.Cleanup(func() { offerRuntimeHomeMigration = origOffer })
 
 	ui := termiotest.NewTestMock(t)
@@ -1807,7 +1808,7 @@ func TestPrepareHomeVolumeLeavesPendingReviewWhenTheLiveMountIsUnknown(t *testin
 				false,
 				state.Fingerprints{},
 				&termiotest.Mock{},
-				func(context.Context, msb.Client, termio.UI) error { return nil },
+				func(context.Context, msb.Client, runtimemigration.UI) error { return nil },
 			)
 			if err == nil || !strings.Contains(err.Error(), "checking the project VM for home-volume recovery") {
 				t.Fatalf("prepareHomeVolume error = %v, want the recovery lookup failure", err)
@@ -2828,4 +2829,80 @@ func TestLiveHomeVolumeReportsWhyItIsUnknown(t *testing.T) {
 			require.Contains(t, ui.VerboseCalls[0], testCase.want)
 		})
 	}
+}
+
+// assertAssignable fails to compile unless its argument's type is assignable to
+// the explicitly given type parameter.
+func assertAssignable[T any](_ T) {}
+
+var (
+	_ UI = struct {
+		termio.Logger
+		termio.Prompter
+		termio.SpinnerFactory
+		termio.Streams
+	}{}
+	_ promptUI = struct {
+		termio.Logger
+		termio.Prompter
+	}{}
+	_ opsUI = struct {
+		termio.Logger
+		termio.SpinnerFactory
+	}{}
+	_ homeUI = struct {
+		termio.Logger
+		termio.SpinnerFactory
+		termio.Prompter
+	}{}
+)
+
+func TestNarrowRoleSurfaces(t *testing.T) {
+	assertAssignable[func(context.Context, options.RunOptions, bool, UI) (*Session, error)](PrepareSandbox)
+	assertAssignable[func(
+		context.Context, docker.Client, configpaths.ConfigPaths, sessionIdentity, versionDecision, options.RunOptions, opsUI,
+	) (image.ImageInfo, error)](ensureImageStage)
+	assertAssignable[func(
+		context.Context, sessionIdentity, msb.Sandbox, vm.VMBoot, reconfigPlan, image.ImageInfo, options.RunOptions, vm.SetUpUI,
+	) (string, uint64, error)](setupSandboxStage)
+	assertAssignable[func(promptUI, agent.Agent, string, string) (bool, error)](promptUpgrade)
+	assertAssignable[func(
+		context.Context, sessionIdentity, image.ImageInfo, preparedHome, *reconfigPlan, bool, options.RunOptions, opsUI,
+	) (msb.Sandbox, vm.VMBoot, func() error, error)](ensureVMStageWithKeepAlive)
+	assertAssignable[func(
+		context.Context, docker.Client, sessionIdentity, options.RunOptions, promptUI,
+	) (versionDecision, error)](resolveVersionStage)
+	assertAssignable[func(
+		context.Context, msb.Client, docker.Client, state.Key, image.ImageInfo, string, bool, options.RunOptions, homeUI,
+	) (preparedHome, error)](ensureHomeStage)
+	assertAssignable[func(
+		context.Context, configpaths.ConfigPaths, sessionIdentity, image.ImageInfo, preparedHome, bool, options.RunOptions, homeUI,
+	) (reconfigPlan, error)](planReconfigStage)
+	assertAssignable[func(
+		context.Context, sessionIdentity, image.ImageInfo, preparedHome, *reconfigPlan, bool, options.RunOptions, opsUI,
+	) (msb.Sandbox, vm.VMBoot, error)](ensureVMStage)
+	assertAssignable[func(
+		context.Context, msb.Client, docker.Client, state.Key, image.ImageInfo, bool, state.Fingerprints, homeUI,
+		func(context.Context, msb.Client, runtimemigration.UI) error,
+	) (*volume.Manager, string, state.HomeState, error)](prepareHomeVolume)
+	assertAssignable[func(
+		context.Context, *volume.Manager, state.Key, options.RunOptions, image.ImageInfo, string, state.HomeState,
+		*reprovision.ConfigFiles, envsecret.EnvSecrets, liveProjectVM, volume.ImageChangePolicy, promptUI,
+	) (reconfigDecision, error)](resolveReconfigDecision)
+	assertAssignable[func(
+		context.Context, liveProjectVM, state.Key, options.RunOptions, state.HomeState, configpaths.ConfigPaths, promptUI,
+	) (string, bool, string)](detectAndOfferMemoryRaise)
+	assertAssignable[func(
+		context.Context, msb.Client, *volume.Manager, state.Key, string, image.ImageInfo, bool, reconfigDecision, opsUI,
+	) (string, error)](applyReconfigHomeAction)
+	assertAssignable[func(
+		state.Key, options.RunOptions, state.HomeState, configpaths.ConfigPaths, promptUI,
+	) options.RunOptions](detectAndOfferDiskRaise)
+	assertAssignable[func(
+		context.Context, docker.Client, state.Key, agent.Resolved, promptUI, options.RunOptions,
+	) (string, bool, string, error)](resolveBuildVersion)
+	assertAssignable[func(options.Seams) func(context.Context, msb.Client, runtimemigration.UI) error](
+		runtimeHomeMigrationOffer,
+	)
+	assertAssignable[func(context.Context, msb.Client, runtimemigration.UI) error](offerRuntimeHomeMigration)
 }

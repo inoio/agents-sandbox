@@ -188,11 +188,9 @@ func (minimalRemovalUI) Errorf(string, ...any)              {}
 func (minimalRemovalUI) Verbose(string)                     {}
 func (minimalRemovalUI) Verbosef(string, ...any)            {}
 
-func assertAssignable[T any](_ T) {}
-
 func TestRemoveVolumesSignatureStaysNarrow(t *testing.T) {
-	assertAssignable[removalUI](minimalRemovalUI{})
-	assertAssignable[func(context.Context, []string, bool, removalUI) error](RemoveVolumes)
+	assertAssignable[confirmLoggerUI](minimalRemovalUI{})
+	assertAssignable[func(context.Context, []string, bool, confirmLoggerUI) error](RemoveVolumes)
 }
 
 func seedRootAdoptionClaim(t *testing.T, key string, claim state.AdoptedHomeVolume) {

@@ -28,8 +28,8 @@ func imageRefCandidates(info ImageInfo) []string {
 	return candidates
 }
 
-// LoadUI is the role set EnsureLoaded needs: verbose logging and progress
-// spinners.
+// LoadUI is the role set EnsureLoaded needs: level logging and a progress
+// spinner.
 type LoadUI interface {
 	termio.Logger
 	termio.SpinnerFactory

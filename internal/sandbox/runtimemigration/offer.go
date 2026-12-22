@@ -61,7 +61,7 @@ var ErrMigrationPending = errors.New("legacy home-volume migration pending")
 //
 // Offer never prints the legacy runtime notice; the launcher shows it after the
 // session through ShowNotice, outside the attach TUI.
-func Offer(ctx context.Context, client msb.Client, ui termio.UI) error {
+func Offer(ctx context.Context, client msb.Client, ui UI) error {
 	rootState, err := state.ReadRootState()
 	if err != nil {
 		// The copy is a best-effort convenience: a corrupt or unreadable

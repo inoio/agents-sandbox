@@ -34,7 +34,7 @@ func TestCommandSetupCloseRunsCleanupsInReverseOrder(t *testing.T) {
 func TestSetupCommandCloseRunsTeardownOrder(t *testing.T) {
 	var events []string
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (*prepare.Session, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		return &prepare.Session{
 			Sandbox: &msbtest.MockSandbox{
 				DetachFn: func(context.Context) error {
@@ -89,7 +89,7 @@ func TestSetupCommandBetweenErrorRunsCleanupsAndNotDone(t *testing.T) {
 	betweenErr := errors.New("between failed")
 	var events []string
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (*prepare.Session, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		return &prepare.Session{
 			Sandbox: &msbtest.MockSandbox{
 				DetachFn: func(context.Context) error {
@@ -141,7 +141,7 @@ func TestSetupCommandPreviewSkipsBeforePrepare(t *testing.T) {
 	}
 	t.Cleanup(func() { previewSandbox = origPreview })
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (*prepare.Session, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		t.Error("prepareSandbox must not run for a preview")
 		return &prepare.Session{}, nil
 	}
@@ -171,7 +171,7 @@ func TestSetupCommandPreviewSkipsBeforePrepare(t *testing.T) {
 
 func TestSetupCommandSkipVMMarksSetupNotDone(t *testing.T) {
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (*prepare.Session, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		return &prepare.Session{
 			Key:        state.Key{Slug: "s", Agent: "opencode2"},
 			HomeVolume: "home-vol",
@@ -221,7 +221,7 @@ func TestSetupCommandSkipVMMarksSetupNotDone(t *testing.T) {
 func TestSetupCommandPrepareErrorRunsBeforePrepareCleanup(t *testing.T) {
 	prepErr := errors.New("prepare failed")
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (*prepare.Session, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		return nil, prepErr
 	}
 	t.Cleanup(func() { prepareSandbox = origPrepare })

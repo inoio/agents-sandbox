@@ -69,13 +69,29 @@ type ImageChangePolicy struct {
 	Remember func(answer string) (string, error)
 }
 
+// homeActionUI is the role set ResolveHomeAction needs: logging, terminal
+// interactivity, the home-action dialog, and the remember confirmation.
+type homeActionUI interface {
+	termio.Logger
+	IsInteractive() bool
+	Select(prompt string, choices []termio.Choice, defaultKey string) (string, error)
+	Confirm(prompt string, defaultYes bool) (bool, error)
+}
+
+// askHomeActionUI is the role set askHomeAction needs: the home-action choice
+// and a warning when the prompt fails.
+type askHomeActionUI interface {
+	Select(prompt string, choices []termio.Choice, defaultKey string) (string, error)
+	Warnf(format string, args ...any)
+}
+
 // ResolveHomeAction decides what happens to the home volume when the stored
 // image digest differs from the current one. A configured answer applies
 // without a dialog and is named in one info line; ask shows the dialog (keeping
 // the volume when the session is not interactive) and then offers to remember
 // the answer. An unchanged image keeps the volume silently.
 func (vm *Manager) ResolveHomeAction(
-	ui termio.UI,
+	ui homeActionUI,
 	storedDigest, currentDigest string,
 	policy ImageChangePolicy,
 ) VolumeAction {
@@ -101,7 +117,7 @@ func (vm *Manager) ResolveHomeAction(
 
 // askHomeAction shows the home-volume dialog and reports whether it was
 // answered; a failed dialog keeps the volume.
-func askHomeAction(ui termio.UI) (VolumeAction, bool) {
+func askHomeAction(ui askHomeActionUI) (VolumeAction, bool) {
 	prompt := "The project's runner image changed. What should happen to the home volume?"
 	choices := []termio.Choice{
 		{Key: "k", Label: labelKeep, Description: "continue with existing home volume"},
@@ -121,7 +137,7 @@ func askHomeAction(ui termio.UI) (VolumeAction, bool) {
 
 // rememberHomeAction offers to make action the configured answer and writes it
 // when the user agrees.
-func rememberHomeAction(ui termio.UI, action VolumeAction, remember func(string) (string, error)) {
+func rememberHomeAction(ui confirmLoggerUI, action VolumeAction, remember func(string) (string, error)) {
 	label := actionLabel(action)
 	agreed, err := ui.Confirm(fmt.Sprintf(
 		"Use %s on every image change from now on, without asking? This sets %s: %s.",

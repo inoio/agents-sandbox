@@ -21,6 +21,22 @@ const (
 	memoryKey = "memory"
 )
 
+// UI is the role set resource proposals need: level logging and interactive
+// prompts.
+type UI interface {
+	termio.Logger
+	termio.Prompter
+}
+
+// AskUI is the role set Ask and askRaise need: interactivity, stale-input
+// discard, the raise choice, and the new-size input.
+type AskUI interface {
+	IsInteractive() bool
+	DiscardTypeAhead()
+	Select(prompt string, choices []termio.Choice, defaultKey string) (string, error)
+	Input(prompt, defaultValue string) (string, error)
+}
+
 // Suggestion is the prefilled raise offered for a hit. BootMaxMiB is the
 // maximum a raise may reach (for memory the VM's boot maximum, host RAM at
 // creation); zero means none.
@@ -70,7 +86,7 @@ func roundUpGiB(mib uint32) uint32 {
 // Ask offers to raise memory for a detected hit and returns the chosen MiB. It
 // returns ok=false when the UI is non-interactive (never blocking) or the user
 // declines. It never writes anything.
-func Ask(ui termio.Prompter, hit pressure.Signal, s Suggestion) (uint32, bool, error) {
+func Ask(ui AskUI, hit pressure.Signal, s Suggestion) (uint32, bool, error) {
 	return askRaise(ui, raiseOffer{
 		question:   selectPrompt(hit),
 		limitName:  "memory limit",
@@ -91,7 +107,7 @@ type raiseOffer struct {
 // askRaise asks whether to raise the limit, then for the new size, re-prompting
 // with the reason until the answer is valid. It returns ok=false when the UI is
 // non-interactive or the user declines.
-func askRaise(ui termio.Prompter, o raiseOffer) (uint32, bool, error) {
+func askRaise(ui AskUI, o raiseOffer) (uint32, bool, error) {
 	if !ui.IsInteractive() {
 		return 0, false, nil
 	}

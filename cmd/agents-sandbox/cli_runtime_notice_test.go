@@ -6,14 +6,15 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
-	"github.com/inoio/agents-sandbox/internal/termio"
+	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
+	"github.com/inoio/agents-sandbox/internal/sandbox/session"
 )
 
 func TestRunShowsRuntimeNoticeAfterPreparedSession(t *testing.T) {
 	initTestProjectDir(t)
 	var called, sessionReturned bool
 	original := showRuntimeNotice
-	showRuntimeNotice = func(termio.UI) {
+	showRuntimeNotice = func(runtimemigration.UI) {
 		called = true
 		if !sessionReturned {
 			t.Error("the runtime notice was shown before the attach session returned")
@@ -22,7 +23,7 @@ func TestRunShowsRuntimeNoticeAfterPreparedSession(t *testing.T) {
 	t.Cleanup(func() { showRuntimeNotice = original })
 
 	originalSession := sessionRun
-	sessionRun = func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ termio.UI) error {
+	sessionRun = func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ session.UI) error {
 		opts.StartMaintenance(ctx)
 		sessionReturned = true
 		return nil
@@ -42,7 +43,7 @@ func TestRunSkipsRuntimeNoticeOnPreview(t *testing.T) {
 	initTestProjectDir(t)
 	var called bool
 	original := showRuntimeNotice
-	showRuntimeNotice = func(termio.UI) { called = true }
+	showRuntimeNotice = func(runtimemigration.UI) { called = true }
 	t.Cleanup(func() { showRuntimeNotice = original })
 
 	root, _ := setupRunMocks(t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--dry-run")

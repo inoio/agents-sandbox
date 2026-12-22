@@ -10,9 +10,15 @@ type Printer[T any] interface {
 	JSON(items []T) any
 }
 
+// listUI is the role set PrintList needs: data output and empty-list logging.
+type listUI interface {
+	termio.Output
+	termio.Logger
+}
+
 // PrintList renders items in the selected mode: identifiers, JSON, or the
 // default aligned table. An empty table prints emptyMessage instead.
-func PrintList[T any](ui termio.UI, mode Mode, items []T, emptyMessage string, printer Printer[T]) error {
+func PrintList[T any](ui listUI, mode Mode, items []T, emptyMessage string, printer Printer[T]) error {
 	switch mode {
 	case ModeIdentifiers:
 		for _, item := range items {

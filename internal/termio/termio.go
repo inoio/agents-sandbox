@@ -115,7 +115,7 @@ type Output interface {
 	NewTable(headers ...string) *Table
 }
 
-// Confirmer asks for confirmation of an action.
+// Confirmer gates a destructive action behind a yes/no question.
 type Confirmer interface {
 	Confirm(prompt string, defaultYes bool) (bool, error)
 }

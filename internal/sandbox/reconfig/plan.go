@@ -508,6 +508,13 @@ func memoryAboveBootMax(cfg *msb.SandboxConfig, opts options.RunOptions) bool {
 		options.ParseMemory(opts.Memory) > cfg.MaxMemoryMiB
 }
 
+// UI is the role set reconfiguration resolution needs: level logging and
+// interactive prompts.
+type UI interface {
+	termio.Logger
+	termio.Prompter
+}
+
 // ApplyActions names what a resolved reconfiguration should apply: a VM
 // recreate, a live env or mount modify, a daemon restart, or neither.
 // FallbackRecreate allows a failed live modify to fall back to recreate
@@ -524,7 +531,7 @@ type ApplyActions struct {
 // number of other attached clients.
 func ResolveReconfig(
 	ctx context.Context,
-	ui termio.UI,
+	ui UI,
 	plan *Plan,
 	otherClientCount int,
 	changes []Change,
@@ -545,7 +552,7 @@ func ResolveReconfig(
 
 // announceNewSessionAgentConfig tells the user which daemonless agent config
 // files applied to the agent's next start.
-func announceNewSessionAgentConfig(ui termio.UI, plan *Plan) {
+func announceNewSessionAgentConfig(ui termio.Logger, plan *Plan) {
 	if len(plan.NewSessionAgentConfig) == 0 {
 		return
 	}
@@ -553,7 +560,7 @@ func announceNewSessionAgentConfig(ui termio.UI, plan *Plan) {
 		strings.Join(plan.NewSessionAgentConfig, ", "))
 }
 
-func resolveRecreate(ui termio.UI, otherClientCount int, changes []Change) (ApplyActions, error) {
+func resolveRecreate(ui UI, otherClientCount int, changes []Change) (ApplyActions, error) {
 	if otherClientCount == 0 {
 		warnAloneChange(ui, "rebuilding the project VM", changes)
 		return ApplyActions{
@@ -575,7 +582,7 @@ func resolveRecreate(ui termio.UI, otherClientCount int, changes []Change) (Appl
 }
 
 func resolveMountModify(
-	ui termio.UI,
+	ui UI,
 	plan *Plan,
 	otherClientCount int,
 	changes []Change,
@@ -603,7 +610,7 @@ func resolveMountModify(
 }
 
 func resolveDaemonRestartOrEnvModify(
-	ui termio.UI,
+	ui UI,
 	plan *Plan,
 	otherClientCount int,
 	changes []Change,

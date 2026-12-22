@@ -153,11 +153,40 @@ var offerRuntimeHomeMigration = runtimemigration.Offer
 
 // runtimeHomeMigrationOffer returns the offer to use for this run: the injected
 // seam when a test set one, else runtimemigration.Offer.
-func runtimeHomeMigrationOffer(seams options.Seams) func(context.Context, msb.Client, termio.UI) error {
-	if seams.RuntimeHomeMigrationOffer != nil {
-		return seams.RuntimeHomeMigrationOffer
+func runtimeHomeMigrationOffer(seams options.Seams) func(context.Context, msb.Client, runtimemigration.UI) error {
+	if seam := seams.RuntimeHomeMigrationOffer; seam != nil {
+		return func(ctx context.Context, client msb.Client, ui runtimemigration.UI) error {
+			return seam(ctx, client, ui)
+		}
 	}
 	return offerRuntimeHomeMigration
+}
+
+// UI is the role set preparing a sandbox needs: level logging, interactive
+// prompts, progress spinners, and the raw streams startup hooks write to.
+type UI interface {
+	termio.Logger
+	termio.Prompter
+	termio.SpinnerFactory
+	termio.Streams
+}
+
+// promptUI is the role set a prepare step needs when it logs and prompts.
+type promptUI interface {
+	termio.Logger
+	termio.Prompter
+}
+
+// opsUI is the role set a prepare step needs when it logs and spins.
+type opsUI interface {
+	termio.Logger
+	termio.SpinnerFactory
+}
+
+// homeUI adds prompting to the volume-operation role set.
+type homeUI interface {
+	opsUI
+	termio.Prompter
 }
 
 // PrepareSandbox builds (or reuses) the project VM, provisions config, and
@@ -178,7 +207,7 @@ func PrepareSandbox(
 	ctx context.Context,
 	opts options.RunOptions,
 	skipVM bool,
-	ui termio.UI,
+	ui UI,
 ) (*Session, error) {
 	client := msb.Get()
 	dclient := docker.Get()
@@ -316,7 +345,7 @@ func ensureVMStageWithKeepAlive(
 	plan *reconfigPlan,
 	skipVM bool,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui opsUI,
 ) (msb.Sandbox, vm.VMBoot, func() error, error) {
 	sb, boot, err := ensureVMStage(ctx, session, imageInfo, home, plan, skipVM, opts, ui)
 	if err != nil {
@@ -336,7 +365,7 @@ func ensureVMStageWithKeepAlive(
 
 // stopPrepareKeepAlive stops the startup keeper and reports its last touch
 // failure at Verbose.
-func stopPrepareKeepAlive(stop func() error, ui termio.UI) {
+func stopPrepareKeepAlive(stop func() error, ui termio.Logger) {
 	if stop == nil {
 		return
 	}
@@ -491,7 +520,7 @@ func resolveVersionStage(
 	dclient docker.Client,
 	session sessionIdentity,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui promptUI,
 ) (versionDecision, error) {
 	agentVersion, shallUpgrade, offeredVersion, err := resolveBuildVersion(
 		ctx,
@@ -528,7 +557,7 @@ func ensureImageStage(
 	session sessionIdentity,
 	version versionDecision,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui opsUI,
 ) (image.ImageInfo, error) {
 	imageInfo, err := ensureImageHook(
 		ctx,
@@ -575,7 +604,7 @@ func ensureHomeStage(
 	offeredVersion string,
 	skipVM bool,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui homeUI,
 ) (preparedHome, error) {
 	env, fingerprints, err := loadEnvFingerprints(opts, ui)
 	if err != nil {
@@ -678,7 +707,7 @@ func planReconfigStage(
 	home preparedHome,
 	skipVM bool,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui homeUI,
 ) (reconfigPlan, error) {
 	// Reject the unexpressible `intercept-tls: off` + secrets combination here,
 	// before any prompt or VM read: the runtime re-enables interception to
@@ -765,7 +794,7 @@ func ensureVMStage(
 	plan *reconfigPlan,
 	skipVM bool,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui opsUI,
 ) (msb.Sandbox, vm.VMBoot, error) {
 	sb, boot, err := vm.EnsureProjectVM(
 		ctx,
@@ -787,7 +816,7 @@ func projectVMCreationFor(
 	plan *reconfigPlan,
 	skipVM bool,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui vm.LifecycleUI,
 ) vm.ProjectVMCreation {
 	// The plan's limits include raises accepted while planning.
 	opts = plan.limits.applyTo(opts)
@@ -861,7 +890,7 @@ func sandboxSetupFor(
 	plan reconfigPlan,
 	imageInfo image.ImageInfo,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui vm.SetUpUI,
 	guard vm.ProvisionGuard,
 ) vm.SandboxSetup {
 	var pending vm.LiveModifyPending
@@ -982,7 +1011,7 @@ func setupSandboxStage(
 	plan reconfigPlan,
 	imageInfo image.ImageInfo,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui vm.SetUpUI,
 ) (string, uint64, error) {
 	if sb == nil {
 		ui.Infof("VM lifecycle skipped (--dry-run-vm)")
@@ -1153,8 +1182,8 @@ func prepareHomeVolume(
 	imageInfo image.ImageInfo,
 	skipVM bool,
 	fingerprints state.Fingerprints,
-	ui termio.UI,
-	offerMigration func(context.Context, msb.Client, termio.UI) error,
+	ui homeUI,
+	offerMigration func(context.Context, msb.Client, runtimemigration.UI) error,
 ) (*volume.Manager, string, state.HomeState, error) {
 	if err := offerMigration(ctx, client, ui); err != nil {
 		// A pending migration is a deliberate block, not an offer failure:

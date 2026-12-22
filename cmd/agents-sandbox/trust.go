@@ -8,7 +8,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/projecttrust"
 	"github.com/inoio/agents-sandbox/internal/runoptions"
-	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // gateProjectConfig decides whether this command may use the checkout's
@@ -24,7 +23,7 @@ import (
 // warns. A layer that ends up unapproved is left out of the run.
 func gateProjectConfig(
 	cmd *cobra.Command,
-	ui termio.UI,
+	ui loggerPrompterUI,
 	identity git.Identity,
 	projectPaths func() configpaths.ConfigPaths,
 ) error {

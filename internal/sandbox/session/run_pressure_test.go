@@ -475,7 +475,7 @@ func TestRunOffersFromTheAppliedMemoryLimit(t *testing.T) {
 		MetricsErr: errors.New("sandbox 199 has no verified live metrics slot"),
 	}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (*prepare.Session, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		return &prepare.Session{
 			Sandbox:       sb,
 			Target:        "/workspace",
@@ -521,7 +521,7 @@ func TestShellOffersFromTheAppliedMemoryLimit(t *testing.T) {
 		MetricsErr: errors.New("sandbox 199 has no verified live metrics slot"),
 	}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (*prepare.Session, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		return &prepare.Session{
 			Sandbox:       sb,
 			Target:        "/workspace",
@@ -970,7 +970,7 @@ func runAutogrowAttachWith(
 		}
 	}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (*prepare.Session, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		return &prepare.Session{
 			Sandbox: sb,
 			Target:  "/workspace",

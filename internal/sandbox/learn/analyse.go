@@ -212,7 +212,7 @@ type Summary struct {
 func Analyse(
 	ctx context.Context,
 	a Analysis,
-	ui termio.UI,
+	ui PromptUI,
 	mode options.Mode,
 	setByFlag func(string) bool,
 ) (Summary, error) {
@@ -224,7 +224,7 @@ func Analyse(
 func analyse(
 	ctx context.Context,
 	a Analysis,
-	ui termio.UI,
+	ui PromptUI,
 	mode options.Mode,
 	setByFlag func(string) bool,
 	acceptAll bool,

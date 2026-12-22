@@ -61,6 +61,18 @@ var showRuntimeNotice = runtimemigration.ShowNotice
 // touching the state dir.
 var pruneLearnArtefacts = learn.PruneArtefacts
 
+// loggerPrompterUI is the role set a flow needs when it logs and prompts.
+type loggerPrompterUI interface {
+	termio.Logger
+	termio.Prompter
+}
+
+// interactiveUI is the role set a flow needs when it only checks whether the
+// terminal can answer prompts.
+type interactiveUI interface {
+	IsInteractive() bool
+}
+
 // firstRunMenu is the first-run setup seam: a variable so a test can drive the
 // run path without a host config or a state dir. Production gathers the
 // first-run facts, offers the menu, seeds the per-slug scope for the host-seed
@@ -68,7 +80,7 @@ var pruneLearnArtefacts = learn.PruneArtefacts
 // provisioned host config, gated by the menu's warning). An explicit --learn
 // (UC2) is left alone: the menu must not override the user's flag. It applies
 // only to a full `run` attach (see offerFirstRunMenu).
-var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName string) (learn.SetupReservation, error) {
+var firstRunMenu = func(ui loggerPrompterUI, opts *options.RunOptions, slug, agentName string) (learn.SetupReservation, error) {
 	// The gate off means no menu and no first-run work at all: return before
 	// probing the host home or reading facts, so a disabled feature cannot
 	// surface a setup warning.
@@ -90,7 +102,7 @@ var firstRunMenu = func(ui termio.UI, opts *options.RunOptions, slug, agentName 
 }
 
 func runSetupMenu(
-	ui termio.UI,
+	ui loggerPrompterUI,
 	opts *options.RunOptions,
 	key state.Key,
 	slug string,
@@ -144,7 +156,13 @@ func runSetupMenu(
 	return reservation, nil
 }
 
-func seedSetupFromHost(ui termio.UI, facts firstrun.Facts, paths configpaths.ConfigPaths, hostHome string, setup bool) {
+func seedSetupFromHost(
+	ui loggerPrompterUI,
+	facts firstrun.Facts,
+	paths configpaths.ConfigPaths,
+	hostHome string,
+	setup bool,
+) {
 	seeded, err := firstrun.SeedFromHost(facts, paths, hostHome, seedOptions(ui, paths, facts.Slug, facts.Agent))
 	switch {
 	case err != nil:
@@ -177,7 +195,7 @@ func seedSetupFromHost(ui termio.UI, facts firstrun.Facts, paths configpaths.Con
 // seedOptions loads the user path tier the first-run seed applies and, on an
 // interactive terminal, offers to authorize the unreviewed paths that refuse a
 // host file. A tier entry that authorizes nothing is reported by scope.
-func seedOptions(ui termio.UI, paths configpaths.ConfigPaths, slug, agentName string) firstrun.SeedOptions {
+func seedOptions(ui loggerPrompterUI, paths configpaths.ConfigPaths, slug, agentName string) firstrun.SeedOptions {
 	tier := learnpatterns.Load(paths, slug, agentName)
 	for _, diagnostic := range tier.Diagnostics {
 		ui.Warnf("first-run setup: %s in the %s config: %s", diagnostic.Key, diagnostic.Scope, diagnostic.Reason)
@@ -200,7 +218,7 @@ func seedOptions(ui termio.UI, paths configpaths.ConfigPaths, slug, agentName st
 // leaveOutEntries asks, in one confirmation prompt, whether to import a host
 // file without the whole entries that refuse it. The prompt names each entry and
 // the reason, never a value; the entries stay in the host config.
-func leaveOutEntries(ui termio.UI, offer firstrun.OmitOffer) bool {
+func leaveOutEntries(ui termio.Confirmer, offer firstrun.OmitOffer) bool {
 	lines := []string{fmt.Sprintf("`%s` holds entries %s cannot import:", offer.HostPath, offer.Agent)}
 	for _, entry := range offer.Entries {
 		lines = append(lines, "  "+strings.Join(entry.Location, ".")+" ("+entry.Reason+")")
@@ -216,7 +234,7 @@ func leaveOutEntries(ui termio.UI, offer firstrun.OmitOffer) bool {
 // no pattern can name by its rendered location. The preview is part of the
 // prompt, so a log level that hides info messages never hides what is saved.
 // On confirmation it returns the patterns.
-func declareUnreviewedPaths(ui termio.UI, offer firstrun.DeclareOffer) ([]string, bool) {
+func declareUnreviewedPaths(ui termio.Confirmer, offer firstrun.DeclareOffer) ([]string, bool) {
 	var patterns []string
 	lines := []string{fmt.Sprintf("`%s` holds settings outside the reviewed transfer policy for %s:",
 		offer.HostPath, offer.Agent)}
@@ -418,7 +436,7 @@ func runFunc(ui termio.UI) func(cmd *cobra.Command, args []string) error {
 	}
 }
 
-func validateExplicitSetup(cmd *cobra.Command, ui termio.UI, checkoutSlug string) error {
+func validateExplicitSetup(cmd *cobra.Command, ui interactiveUI, checkoutSlug string) error {
 	setup, _ := cmd.Flags().GetBool(flagSetup)
 	if !setup {
 		return nil
@@ -469,7 +487,7 @@ func maintenanceAfterPrepare(
 var offerUnfinishedLearn = learn.OfferUnfinished
 
 func offerRunLearning(
-	ctx context.Context, ui termio.UI, opts *options.RunOptions, mode options.Mode,
+	ctx context.Context, ui loggerPrompterUI, opts *options.RunOptions, mode options.Mode,
 ) (context.Context, learn.SetupReservation) {
 	explicitLearn := opts.Learn
 	continueUnfinishedLearning(ctx, ui, opts, mode)
@@ -487,7 +505,7 @@ func offerRunLearning(
 // runs under the first-run menu's conditions (see offerFirstRunMenu) and only
 // with learn mode enabled. An unresolvable identity skips it: the run then fails
 // later with the real error.
-func continueUnfinishedLearning(ctx context.Context, ui termio.UI, opts *options.RunOptions, mode options.Mode) {
+func continueUnfinishedLearning(ctx context.Context, ui learn.PromptUI, opts *options.RunOptions, mode options.Mode) {
 	if !opts.LearnModeEnabled || mode.SkipsVM() || opts.ServeOnly {
 		return
 	}
@@ -509,7 +527,7 @@ func continueUnfinishedLearning(ctx context.Context, ui termio.UI, opts *options
 // session.Shell starts neither the agent serve daemon nor a learning session, so
 // the menu can only record a decision with no session behind it. A menu error is
 // surfaced as a warning: setup guides the run, it never blocks it.
-func offerFirstRunMenu(ui termio.UI, opts *options.RunOptions, mode options.Mode) learn.SetupReservation {
+func offerFirstRunMenu(ui loggerPrompterUI, opts *options.RunOptions, mode options.Mode) learn.SetupReservation {
 	if mode.SkipsVM() || opts.ServeOnly {
 		return learn.SetupReservation{}
 	}
@@ -892,7 +910,7 @@ func registerDockerFlags(cmd *cobra.Command) {
 		Bool(flagDockerCompose, false, "Install the Docker Compose plugin (implies Docker)")
 }
 
-func buildStopCmd(ui termio.UI) *cobra.Command {
+func buildStopCmd(ui sandbox.LifecycleUI) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdStop,
 		Args:  cobra.NoArgs,
@@ -910,7 +928,7 @@ func buildStopCmd(ui termio.UI) *cobra.Command {
 	return cmd
 }
 
-func buildKillCmd(ui termio.UI) *cobra.Command {
+func buildKillCmd(ui sandbox.LifecycleUI) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdKill,
 		Args:  cobra.NoArgs,
@@ -932,8 +950,8 @@ func buildKillCmd(ui termio.UI) *cobra.Command {
 // it reads the force/dry-run flags, resolves the agent, then applies the action
 // with the msb client resolved once at this command boundary.
 func projectVMControlRunE(
-	ui termio.UI,
-	apply func(context.Context, configpaths.ConfigPaths, msb.Client, bool, bool, termio.UI, string) error,
+	ui sandbox.LifecycleUI,
+	apply func(context.Context, configpaths.ConfigPaths, msb.Client, bool, bool, sandbox.LifecycleUI, string) error,
 ) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, _ []string) error {
 		force, _ := cmd.Flags().GetBool(flagForce)

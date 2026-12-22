@@ -122,7 +122,7 @@ func resolveBuildVersion(
 	dclient docker.Client,
 	k state.Key,
 	a agent.Resolved,
-	ui termio.UI,
+	ui promptUI,
 	opts options.RunOptions,
 ) (string, bool, string, error) {
 	// Without an upgrade checker there is nothing to check against; reuse the
@@ -199,7 +199,7 @@ func ResolveAgentVersionForBuild(k state.Key, requestedVersion string) (string, 
 // promptUpgrade offers to rebuild the runner image with a newer release. It
 // reports whether the user chose the upgrade, or an error when the user aborts.
 // A non-interactive session logs the availability but keeps the current version.
-func promptUpgrade(ui termio.UI, a agent.Agent, current, latest string) (bool, error) {
+func promptUpgrade(ui promptUI, a agent.Agent, current, latest string) (bool, error) {
 	if !ui.IsInteractive() {
 		ui.Infof(
 			"%s %s available (image has %s); run 'agents-sandbox build' to upgrade",

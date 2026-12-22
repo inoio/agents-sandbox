@@ -218,7 +218,7 @@ func dockerImageIsCandidate(summary image.Summary, age time.Duration) bool {
 	return time.Since(time.Unix(summary.Created, 0)) > age
 }
 
-func RenderImageReport(ui termio.UI, r ImageReport, dryRun bool) {
+func RenderImageReport(ui reportUI, r ImageReport, dryRun bool) {
 	ui.Outf(
 		"%s %d runner image(s), %d dangling docker image(s)",
 		pruneReportPrefix(dryRun),

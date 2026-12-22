@@ -88,6 +88,13 @@ func projectVMStartLock(seams CreationSeams) func(state.Key) (func(), error) {
 	return acquireProjectVMStartLock
 }
 
+// LifecycleUI is the role set project VM lifecycle control needs: level
+// logging and progress spinners.
+type LifecycleUI interface {
+	termio.Logger
+	termio.SpinnerFactory
+}
+
 // ProjectVMConfig is the VM creation and live-reconcile input the ensure-vm
 // stage resolved from the run options.
 type ProjectVMConfig struct {
@@ -129,7 +136,7 @@ type ProjectVMCreation struct {
 	RepoSlug     string
 	SkipVM       bool
 	Env          envsecret.EnvSecrets
-	UI           termio.UI
+	UI           LifecycleUI
 	Config       ProjectVMConfig
 	Seams        CreationSeams
 	// LiveModify selects a live modification to apply to the existing VM

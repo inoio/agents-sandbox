@@ -9,7 +9,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
-	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // commandSetup is the prepared session state and cleanup stack shared by Run and
@@ -48,7 +47,7 @@ func setupCommand(
 	ctx context.Context,
 	opts options.RunOptions,
 	mode options.Mode,
-	ui termio.UI,
+	ui UI,
 	shell bool,
 	skipMessage string,
 	beforePrepare func(*options.RunOptions) func(),

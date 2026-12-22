@@ -63,6 +63,8 @@ type Mock struct {
 var (
 	_ termio.Logger         = (*Mock)(nil)
 	_ termio.Output         = (*Mock)(nil)
+	_ termio.Reporter       = (*Mock)(nil)
+	_ termio.Confirmer      = (*Mock)(nil)
 	_ termio.Prompter       = (*Mock)(nil)
 	_ termio.SpinnerFactory = (*Mock)(nil)
 	_ termio.TerminalState  = (*Mock)(nil)
