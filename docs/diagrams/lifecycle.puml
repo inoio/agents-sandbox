@@ -23,16 +23,16 @@ start
 :Pre-flight checks (doctor)\nDocker, KVM, microsandbox runtime;
 :Auto-prune\nremove stale VMs, volumes, images (once per process);
 
-:Resolve agent version & plan runner image\nno build; check once/day for a newer release;
+:Resolve agent version & plan runner image\ncheck once/day for a newer release;\nif image absent: mandatory version choice + build now;
 :Home volume verify\nread state file, check home volume\n(with runtime-migration offer); defer fresh-home creation;
 if (volume exists?) then (no)
     :Defer fresh home volume\ncreate/prefill in ensure-image from the final image;
 else (yes)
 endif
 
-:Runner-image decision\nstale image causes, available upgrade, recorded raises;
+:Runner-image decision (current image exists)\nstale image causes, available upgrade, recorded raises;
 if (needs rebuild or upgrade offered?) then (yes)
-    :Prompt: unified rebuild dialog\nrebuild now / rebuild in background / skip\n(plus don't-offer for an upgrade);
+    :Unified rebuild dialog\n(interactive upgrade or eligible ask)\nrebuild now / rebuild in background / skip\n(plus don't-offer for an upgrade; configured now/background bypasses);
     if (rebuild now?) then (yes)
         :Build runner image now\nresolve a real version if unpinned;\nbase + project layers;
     else (background or skip)

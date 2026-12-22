@@ -241,8 +241,8 @@ func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
 		AgentVersion:    testAgentVersion,
 		CreatedAt:       buildingMarker.CreatedAt,
 	})
-	if builtMarker.CreatedAt.Before(buildingMarker.CreatedAt) {
-		t.Errorf("built marker CreatedAt = %v, want refreshed at or after %v",
+	if !builtMarker.CreatedAt.After(buildingMarker.CreatedAt) {
+		t.Errorf("built marker CreatedAt = %v, want refreshed after %v",
 			builtMarker.CreatedAt, buildingMarker.CreatedAt)
 	}
 	assertPendingMarker(t, builtMarker, state.PendingImage{
@@ -254,8 +254,8 @@ func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
 		CreatedAt:       builtMarker.CreatedAt,
 	})
 	loadedMarker := readPendingImage(t, key)
-	if loadedMarker.CreatedAt.Before(builtMarker.CreatedAt) {
-		t.Errorf("loaded marker CreatedAt = %v, want refreshed at or after %v",
+	if !loadedMarker.CreatedAt.After(builtMarker.CreatedAt) {
+		t.Errorf("loaded marker CreatedAt = %v, want refreshed after %v",
 			loadedMarker.CreatedAt, builtMarker.CreatedAt)
 	}
 	assertPendingMarker(t, loadedMarker, state.PendingImage{

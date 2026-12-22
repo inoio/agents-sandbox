@@ -2943,7 +2943,7 @@ func TestMaterializeImageDecisionFreshHomeAlignmentConditions(t *testing.T) {
 	}{
 		{name: "fresh vmless run aligns", fresh: true, wantAlign: true},
 		{name: "skipVM does not align", skipVM: true, fresh: true, wantAlign: false},
-		{name: "existing state does not align", fresh: false, wantAlign: false},
+		{name: "existing vmless state aligns", fresh: false, wantAlign: true},
 		{name: "live handle does not align", fresh: true, live: true, wantAlign: false},
 	}
 	for _, tc := range cases {
@@ -3393,8 +3393,8 @@ func TestRecordImageUsePersistsVersionAndAlignsFreshHome(t *testing.T) {
 			skipVM: true, freshState: true, wantAgentVersion: "2.0.0", wantImageDigest: "sha256:old",
 		},
 		{
-			name:       "existing state persists version without aligning",
-			freshState: false, wantAgentVersion: "2.0.0", wantImageDigest: "sha256:old",
+			name:       "existing vmless state aligns",
+			freshState: false, wantAgentVersion: "2.0.0", wantImageDigest: "sha256:new",
 		},
 		{
 			name:       "live handle persists version without aligning",
@@ -3526,7 +3526,7 @@ func TestMaterializeImageDecisionBuildPathAlignmentConditions(t *testing.T) {
 	}{
 		{name: "fresh vmless run aligns", fresh: true, wantAlign: true},
 		{name: "skipVM does not align", skipVM: true, fresh: true, wantAlign: false},
-		{name: "existing state does not align", fresh: false, wantAlign: false},
+		{name: "existing vmless state aligns", fresh: false, wantAlign: true},
 		{name: "live handle does not align", fresh: true, live: true, wantAlign: false},
 	}
 	for _, tc := range cases {
@@ -3996,6 +3996,7 @@ func TestCommitPendingFreshHomePopulatesPreparedHome(t *testing.T) {
 	home := preparedHome{
 		client:            mock,
 		dclient:           docker.Get(),
+		volumes:           volume.NewManager(docker.Get()),
 		fingerprints:      state.Fingerprints{},
 		homeState:         state.HomeState{ImageDigest: "sha256:old"},
 		freshState:        true,
@@ -4563,20 +4564,6 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 		runtimeHomeMigrationOffer,
 	)
 	assertAssignable[func(context.Context, msb.Client, runtimemigration.UI) error](offerRuntimeHomeMigration)
-}
-
-func TestPlanUpgradeTargetWithoutUpgradeReturnsZeroPlan(t *testing.T) {
-	plan, err := planUpgradeTarget(
-		context.Background(), configpaths.Get(), docker.Get(),
-		sessionIdentity{}, versionDecision{}, nil,
-		options.RunOptions{}, &termiotest.Mock{},
-	)
-	if err != nil {
-		t.Fatalf("planUpgradeTarget error = %v, want nil", err)
-	}
-	if !reflect.DeepEqual(plan, image.ImagePlan{}) {
-		t.Errorf("plan = %+v, want zero plan", plan)
-	}
 }
 
 func TestSettleBackgroundDispositionFallsBackWhenUnsupported(t *testing.T) {

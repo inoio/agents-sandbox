@@ -198,9 +198,25 @@ func (pruneState PruneState) hasLivePendingImage() bool {
 // marker. A Docker build may still be producing or referencing dangling layers,
 // so the Docker sweep must stand down for the pass.
 func (pruneState PruneState) hasLiveBuildingPendingImage() bool {
+	if pruneState.hasMarkerlessLiveJobKey() {
+		return true
+	}
 	for key, pending := range pruneState.PendingImages {
 		if pending.Status == state.PendingImageStatusBuilding &&
 			pruneState.pendingImageLiveForKey(key, pending) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasMarkerlessLiveJobKey reports whether a held background-job lock has no
+// marker yet: the window after disposition handoff and before the task writes
+// its building marker. Treating it as a live building job keeps the Docker
+// sweep and the key's refs protected during that window.
+func (pruneState PruneState) hasMarkerlessLiveJobKey() bool {
+	for key := range pruneState.LiveJobKeys {
+		if _, marked := pruneState.PendingImages[key]; !marked {
 			return true
 		}
 	}
@@ -254,6 +270,11 @@ func comparePendingImageKeys(a, b state.Key) int {
 // key, while a built or loaded marker retains its pending ref and the cache ref
 // recorded for reuse before loading.
 func (pruneState PruneState) keepsPendingImage(ref string, key state.Key) bool {
+	if _, live := pruneState.LiveJobKeys[key]; live {
+		if _, marked := pruneState.PendingImages[key]; !marked {
+			return true
+		}
+	}
 	if pending := pruneState.PendingImages[key]; pending.Status == state.PendingImageStatusBuilding &&
 		pruneState.pendingImageLiveForKey(key, pending) {
 		return true

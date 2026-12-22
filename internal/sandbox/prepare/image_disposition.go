@@ -456,7 +456,9 @@ func rememberImageRebuildAnswer(
 
 // registerBackgroundBuild registers the deferred image rebuild as an outliving
 // maintenance task named "image rebuild". It returns false when no registrar or
-// background image store is available, so callers materialize now instead.
+// background image store is available; backgroundRebuildSupported validates
+// those preconditions before disposition registration, and the caller falls back
+// to now (releasing the held lock) if registration still reports false.
 func registerBackgroundBuild(
 	opts options.RunOptions,
 	dclient docker.Client,

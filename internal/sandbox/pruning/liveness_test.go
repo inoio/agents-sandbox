@@ -1266,3 +1266,18 @@ func TestBuildPruneStatePropagatesPendingImageLockEnumerationError(t *testing.T)
 		t.Fatal("buildPruneState error = nil, want lock enumeration error")
 	}
 }
+
+func TestMarkerlessLiveJobKeyProtectsAsBuilding(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	pruneState := PruneState{
+		Age:           time.Hour,
+		PendingImages: map[state.Key]state.PendingImage{},
+		LiveJobKeys:   map[state.Key]struct{}{key: {}},
+	}
+	if !pruneState.hasLiveBuildingPendingImage() {
+		t.Error("hasLiveBuildingPendingImage = false, want true for a markerless live job lock")
+	}
+	if !pruneState.keepsPendingImage("any-ref", key) {
+		t.Error("keepsPendingImage = false, want true for a markerless live job lock")
+	}
+}

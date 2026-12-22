@@ -771,7 +771,7 @@ func recordImageUse(
 		return
 	}
 	persistAgentVersion(k, info.AgentVersion, ui)
-	if !skipVM && home.freshState && assessment.live.handle == nil {
+	if !skipVM && assessment.live.handle == nil {
 		alignFreshHomeImage(k, info.Digest, home, ui)
 	}
 }
@@ -908,9 +908,6 @@ func commitPendingFreshHome(
 		return nil
 	}
 	volumes := home.volumes
-	if volumes == nil {
-		volumes = volume.NewManager(home.dclient)
-	}
 	homeVolume, homeState, err := volumes.CommitHomeVolumePlan(
 		ctx, client, k, imageInfo, false, home.fingerprints, home.pendingHomePlan, ui,
 	)
@@ -1184,10 +1181,14 @@ func resolveImageDispositionStage(
 		&outcome, session.key, assessment.opts, dclient, home, *decision, skipVM, ui,
 	)
 	disposition := applyUpgradeTarget(decision, outcome, upgrade, upgradePlan)
-	if disposition == imageDispositionBackground {
-		registerDispositionBackground(
+	if disposition == imageDispositionBackground &&
+		!registerDispositionBackground(
 			assessment.opts, dclient, home, session.key, decision, releaseJob, ui,
+		) {
+		disposition = fallbackFromBackgroundRegistration(
+			&outcome, releaseJob, decision, upgrade, upgradePlan,
 		)
+		releaseJob = nil
 	}
 	if outcome.markOffered != "" {
 		decision.OfferedVersion = outcome.markOffered
@@ -1213,10 +1214,6 @@ func planUpgradeTarget(
 	opts options.RunOptions,
 	ui termio.Logger,
 ) (image.ImagePlan, error) {
-	if upgrade == nil {
-		//exhaustruct:ignore // zero value is the no-target result
-		return image.ImagePlan{}, nil
-	}
 	plan, err := planRunnerImage(
 		ctx, dclient, paths, session, opts, upgrade.target, version.userProvided, ui,
 	)
@@ -1258,17 +1255,40 @@ func registerDispositionBackground(
 	decision *imageDecision,
 	releaseJob func(),
 	ui termio.Logger,
-) {
+) bool {
 	targetPlan := decision.Plan
 	job := image.BackgroundJob{
 		Key:          key,
 		Plan:         targetPlan,
 		AgentVersion: targetPlan.AgentVersion,
 	}
-	// backgroundRebuildSupported already validated the registrar and clients, so
-	// registration cannot reject the task here.
-	_ = registerBackgroundBuild(opts, dclient, home.client, job, releaseJob)
+	if !registerBackgroundTask(opts, dclient, home.client, job, releaseJob) {
+		return false
+	}
 	ui.Verbosef("runner image '%s' rebuild deferred to background", targetPlan.Tag)
+	return true
+}
+
+// registerBackgroundTask is the registration seam; tests replace it to cover
+// the defensive fallback when registration rejects an eligible background task.
+var registerBackgroundTask = registerBackgroundBuild
+
+// fallbackFromBackgroundRegistration releases a held job lock and switches a
+// background outcome to a synchronous now rebuild after registration rejects
+// an otherwise-eligible background task.
+func fallbackFromBackgroundRegistration(
+	outcome *imageDispositionDecision,
+	releaseJob func(),
+	decision *imageDecision,
+	upgrade *agentUpgrade,
+	upgradePlan image.ImagePlan,
+) imageDisposition {
+	if releaseJob != nil {
+		releaseJob()
+	}
+	outcome.disposition = imageDispositionNow
+	outcome.remember = false
+	return applyUpgradeTarget(decision, *outcome, upgrade, upgradePlan)
 }
 
 // backgroundRebuildSupported reports the static preconditions for a deferred

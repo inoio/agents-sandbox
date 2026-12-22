@@ -7263,3 +7263,49 @@ func TestPrepareSandboxBackgroundLockHeldBeforeTaskStarts(t *testing.T) {
 	}
 	release()
 }
+
+func TestPrepareSandboxBackgroundRegistrationFailureFallsBackToNow(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	originalRegister := registerBackgroundTask
+	registerBackgroundTask = func(options.RunOptions, docker.Client, msb.ImageStore, image.BackgroundJob, func()) bool {
+		return false
+	}
+	t.Cleanup(func() { registerBackgroundTask = originalRegister })
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		ImageRebuild: "ask",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.ConfirmResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "2", nil
+	}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if len(*tasks) != 0 {
+		t.Errorf("registered background tasks = %d, want 0 after registration failure", len(*tasks))
+	}
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1 for the now fallback", *fixture.buildCalls)
+	}
+	if got := sess.ImageDigest; got != fixture.newDigest {
+		t.Errorf("session ImageDigest = %q, want synchronously built %q", got, fixture.newDigest)
+	}
+	release, acquired, lockErr := state.TryAcquirePendingImageJobLock(fixture.key)
+	if lockErr != nil || !acquired {
+		t.Fatalf(
+			"TryAcquirePendingImageJobLock after registration failure = (acquired %v, %v), want released",
+			acquired,
+			lockErr,
+		)
+	}
+	release()
+}
