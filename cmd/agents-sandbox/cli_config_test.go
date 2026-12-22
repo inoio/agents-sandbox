@@ -9,22 +9,31 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
+	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learn"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learnapply"
+	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
+	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -894,7 +903,7 @@ func seedLearnState(t *testing.T, key state.Key, record state.LearnSession) {
 func stubLearnHomeVolume(t *testing.T, path string) {
 	t.Helper()
 	orig := learnHomeVolume
-	learnHomeVolume = func(context.Context, state.Key) (string, error) { return path, nil }
+	learnHomeVolume = func(context.Context, string) (string, error) { return path, nil }
 	t.Cleanup(func() { learnHomeVolume = orig })
 }
 
@@ -1033,46 +1042,126 @@ func TestConfigLearnSelectsPendingAgent(t *testing.T) {
 	}
 }
 
-// TestConfigLearnRecreatedVolumeIsDiscarded pins that a session whose home
-// volume was recreated is reported and discarded instead of analysed, on an
-// interactive and a non-interactive terminal alike.
-func TestConfigLearnRecreatedVolumeIsDiscarded(t *testing.T) {
-	for _, interactive := range []bool{true, false} {
-		t.Run(fmt.Sprintf("interactive=%v", interactive), func(t *testing.T) {
+func TestRunAndConfigLearnPreserveAReviewThroughHomeRecovery(t *testing.T) {
+	for _, reviewFirst := range []string{"interactive", "non-interactive", "no", "saved after onboarding"} {
+		t.Run(reviewFirst, func(t *testing.T) {
 			initTestProjectDir(t)
-			cmd, ui := setupConfigLearnFixtures(t)
-			ui.IsInteractiveResult = interactive
+			enableLearnMode(t)
 			stubPrepareMSBRuntime(t)
+			const recovered = "live-home"
+			home := t.TempDir()
+			client := &msbtest.MockMsbClient{
+				Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: recovered, Path_: home}},
+				CreateVolumeFn: func(context.Context, string, msb.VolumeSpec) (msb.VolumeHandle, error) {
+					t.Fatal("created a volume instead of recovering the live home")
+					return nil, errors.New("unexpected volume creation")
+				},
+			}
+			run, runUI := setupRunMocks(t, client, &msbtest.MockSandbox{}, cmdRun, "--agent", defaultAgentName)
+			runUI.IsInteractiveResult = true
+			var offeredFirstRun bool
+			runUI.SelectFn = func(_ string, _ []termio.Choice, defaultKey string) (string, error) {
+				offeredFirstRun = offeredFirstRun || defaultKey == string(firstrun.ChoiceLearnByUsing)
+				return defaultKey, nil
+			}
 			key := learnTestKey(t)
-			seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-old", ArtefactPath: "/nonexistent"})
-			// The current state records a different volume than the session did.
-			if err := state.WithHomeState(key, func(cur *state.HomeState, _ bool) (bool, error) {
-				cur.HomeVolume = "vol-live"
+			client.GetSandboxFn = func(_ context.Context, name string) (msb.SandboxHandle, error) {
+				require.Equal(t, vm.ProjectVMName(key), name)
+				return &msbtest.MockSandboxHandle{
+					Name_: name, Status_: msb.SandboxStatusRunning, Cfg: &msb.SandboxConfig{},
+					Mounts: map[string]msb.MountConfig{
+						mounts.VMHomeDir: msb.Mount.Named(recovered, msb.MountOptions{}),
+					},
+				}, nil
+			}
+			started := time.Now().UTC().Truncate(time.Second)
+			observation := channel.Observation{
+				Destinations: []channel.Destination{{Host: "api.example.com", Protocol: "https", Count: 1}},
+			}
+			capture, err := channel.Save(key.Slug, started.Unix(), observation)
+			require.NoError(t, err)
+			record := state.LearnSession{
+				StartedAt: started, HomeVolume: recovered, ArtefactPath: capture,
+				Baseline: []state.LearnManifestEntry{{Key: "opencode.jsonc", Hash: "baseline"}},
+			}
+			saveAfterOnboarding := reviewFirst == "saved after onboarding"
+			require.NoError(t, state.WithHomeState(key, func(cur *state.HomeState, _ bool) (bool, error) {
+				cur.HomeVolume = "missing-home"
+				if !saveAfterOnboarding {
+					cur.Learn = &record
+				}
 				return true, nil
-			}); err != nil {
-				t.Fatalf("seed current volume: %v", err)
+			}))
+			if saveAfterOnboarding {
+				originalRun := sessionRun
+				t.Cleanup(func() { sessionRun = originalRun })
+				sessionRun = func(ctx context.Context, opts options.RunOptions, mode options.Mode, ui termio.UI) error {
+					require.True(
+						t,
+						opts.Learn,
+						"accepting the eligible first-run default should start implicit learning",
+					)
+					require.NoError(t, learn.RecordSession(key, record))
+					return originalRun(ctx, opts, mode, ui)
+				}
 			}
 			captured := stubLearnAnalyse(t)
+			runReview := func(interactive bool) *termiotest.Mock {
+				ui := &termiotest.Mock{IsInteractiveResult: interactive}
+				cmd := buildRootCmd(ui)
+				cmd.SetArgs([]string{cmdConfig, cmdLearn, "--agent", key.Agent})
+				require.NoError(t, cmd.Execute())
+				return ui
+			}
+			setupUI := &termiotest.Mock{IsInteractiveResult: true}
+			var setupOffered bool
+			setupUI.SelectFn = func(_ string, _ []termio.Choice, defaultKey string) (string, error) {
+				setupOffered = true
+				return defaultKey, nil
+			}
+			runSetup := func() error {
+				cmd := buildRootCmd(setupUI)
+				cmd.SetArgs([]string{cmdRun, "--agent", key.Agent, "--setup"})
+				return cmd.Execute()
+			}
+			if !saveAfterOnboarding {
+				require.ErrorContains(t, runSetup(), "pending learning session's home volume is unresolved")
+				require.False(t, setupOffered)
+			}
+			if reviewFirst == "interactive" || reviewFirst == "non-interactive" {
+				ui := runReview(reviewFirst == "interactive")
+				require.Contains(t, strings.Join(ui.InfoCalls, "\n"), "home volume is unresolved; the session is kept")
+				require.False(t, captured.called)
+				persisted, err := state.ReadState(key)
+				require.NoError(t, err)
+				require.Equal(t, &record, persisted.Learn)
+				require.FileExists(t, capture)
+			}
 
-			if err := cmd.Execute(); err != nil {
-				t.Fatalf("config learn: %v", err)
-			}
-			if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "recreated") {
-				t.Errorf("InfoCalls = %v, want a recreated-volume report", ui.InfoCalls)
-			}
-			if slices.Contains(
-				ui.InfoCalls,
-				"The terminal is not interactive, so this review saves nothing; the session is kept. "+
-					"Review it in an interactive terminal with:\n  "+learn.ReviewCommand(key.Agent),
-			) {
-				t.Error("config learn kept a session whose volume was recreated")
-			}
-			if _, ok, err := learn.ReadSession(key); err != nil || ok {
-				t.Errorf("ReadLearnSession = ok=%v err=%v, want the record cleared", ok, err)
-			}
-			if captured.called {
-				t.Error("config learn analysed a session whose volume was recreated")
-			}
+			require.NoError(t, run.Execute())
+			require.Equal(t, saveAfterOnboarding, offeredFirstRun, "a pending review must suppress first-run learning")
+			persisted, err := state.ReadState(key)
+			require.NoError(t, err)
+			require.Equal(t, recovered, persisted.HomeVolume)
+			require.Equal(t, &record, persisted.Learn)
+			require.FileExists(t, capture)
+			require.ErrorContains(t, runSetup(), "review the pending learning session before reopening setup")
+			require.False(t, setupOffered)
+
+			runReview(true)
+			require.True(t, captured.called)
+			require.Equal(t, home, captured.analysis.Home)
+			require.Equal(t, learn.ManifestFromState(record.Baseline), captured.analysis.Baseline)
+			require.Equal(t, observation, captured.analysis.Observation)
+			_, found, err := learn.ReadSession(key)
+			require.NoError(t, err)
+			require.False(t, found)
+			require.NoFileExists(t, capture)
+
+			setupOptions := captureSessionRun(t)
+			require.NoError(t, runSetup())
+			require.True(t, setupOptions().Setup)
+			require.True(t, setupOffered)
 		})
 	}
 }
@@ -1113,6 +1202,73 @@ func TestConfigLearnReplaysTheRecordedSession(t *testing.T) {
 	if len(captured.analysis.Observation.Destinations) != 1 ||
 		captured.analysis.Observation.Destinations[0].Host != "api.example.com" {
 		t.Errorf("analysis.Observation = %+v, want the loaded artefact", captured.analysis.Observation)
+	}
+}
+
+func TestConfigLearnRechecksTheReviewAfterOpeningItsNamedHome(t *testing.T) {
+	for _, change := range []string{"home changed", "record removed"} {
+		t.Run(change, func(t *testing.T) {
+			initTestProjectDir(t)
+			configpathstest.WithMockConfigPaths(t)
+			key := learnTestKey(t)
+			capture, err := channel.Save(key.Slug, 1763458200, channel.Observation{})
+			require.NoError(t, err)
+			seedLearnState(t, key, state.LearnSession{HomeVolume: "review-home", ArtefactPath: capture})
+			captured := stubLearnAnalyse(t)
+
+			original := learnHomeVolume
+			t.Cleanup(func() { learnHomeVolume = original })
+			learnHomeVolume = func(_ context.Context, name string) (string, error) {
+				require.Equal(t, "review-home", name)
+				err := state.WithHomeState(key, func(cur *state.HomeState, _ bool) (bool, error) {
+					if change == "home changed" {
+						cur.HomeVolume = "replacement"
+					} else {
+						cur.Learn = nil
+					}
+					return true, nil
+				})
+				return "/home/review", err
+			}
+			err = runConfigLearn(learnGateCmd(), &termiotest.Mock{IsInteractiveResult: true})
+			require.ErrorContains(t, err, "changed while opening")
+			require.False(t, captured.called)
+			require.FileExists(t, capture)
+		})
+	}
+}
+
+func TestConfigLearnDefersMissingOrPendingHomeReferences(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		home state.HomeState
+	}{
+		{name: "missing home"},
+		{name: "pending adoption", home: state.HomeState{HomeVolume: "review-home", RecoveredHomeVolume: "pending-home"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			initTestProjectDir(t)
+			configpathstest.WithMockConfigPaths(t)
+			key := learnTestKey(t)
+			home := test.home
+			home.Learn = &state.LearnSession{HomeVolume: home.HomeVolume}
+			require.NoError(t, state.WithHomeState(key, func(cur *state.HomeState, _ bool) (bool, error) {
+				*cur = home
+				return true, nil
+			}))
+			original := learnHomeVolume
+			t.Cleanup(func() { learnHomeVolume = original })
+			learnHomeVolume = func(context.Context, string) (string, error) {
+				t.Fatal("an unresolved home must not be opened for review")
+				return "", errors.New("unexpected home lookup")
+			}
+			ui := &termiotest.Mock{IsInteractiveResult: true}
+			require.NoError(t, runConfigLearn(learnGateCmd(), ui))
+			require.Contains(t, strings.Join(ui.InfoCalls, "\n"), "home volume is unresolved")
+			persisted, err := state.ReadState(key)
+			require.NoError(t, err)
+			require.Equal(t, &home, persisted)
+		})
 	}
 }
 
@@ -1495,21 +1651,55 @@ func TestConfigLearnStateReadFailure(t *testing.T) {
 // TestConfigLearnHomeVolumeFailure pins that a home-volume resolution failure is
 // returned rather than analysing against a missing home.
 func TestConfigLearnHomeVolumeFailure(t *testing.T) {
+	for _, lookupErr := range []error{context.DeadlineExceeded, os.ErrPermission, os.ErrNotExist} {
+		t.Run(lookupErr.Error(), func(t *testing.T) {
+			initTestProjectDir(t)
+			configpathstest.WithMockConfigPaths(t)
+			key := learnTestKey(t)
+			record := state.LearnSession{HomeVolume: "vol-1"}
+			seedLearnState(t, key, record)
+
+			orig := learnHomeVolume
+			learnHomeVolume = func(context.Context, string) (string, error) {
+				return "", fmt.Errorf("inspect home volume: %w", lookupErr)
+			}
+			t.Cleanup(func() { learnHomeVolume = orig })
+
+			ui := &termiotest.Mock{IsInteractiveResult: true}
+			require.ErrorIs(t, runConfigLearn(learnGateCmd(), ui), lookupErr)
+			require.NotContains(t, strings.Join(ui.InfoCalls, "\n"), learn.HomeResolutionHint(key.Agent))
+			saved, found, err := learn.ReadSession(key)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, record, saved)
+		})
+	}
+}
+
+func TestConfigLearnSuggestsOrdinaryRunWhenRecordedVolumeIsGone(t *testing.T) {
 	initTestProjectDir(t)
 	configpathstest.WithMockConfigPaths(t)
 	key := learnTestKey(t)
-	seedLearnState(t, key, state.LearnSession{HomeVolume: "vol-1"})
+	record := state.LearnSession{HomeVolume: "gone-home", ArtefactPath: "capture.json"}
+	seedLearnState(t, key, record)
 
-	orig := learnHomeVolume
-	learnHomeVolume = func(context.Context, state.Key) (string, error) {
-		return "", errors.New("home boom")
+	lookup, analyse := learnHomeVolume, learnAnalyse
+	t.Cleanup(func() { learnHomeVolume, learnAnalyse = lookup, analyse })
+	learnHomeVolume = func(_ context.Context, name string) (string, error) {
+		require.Equal(t, record.HomeVolume, name)
+		return "", fmt.Errorf("inspect home volume: %w", &msbSdk.Error{Kind: msbSdk.ErrVolumeNotFound})
 	}
-	t.Cleanup(func() { learnHomeVolume = orig })
-
-	err := runConfigLearn(learnGateCmd(), &termiotest.Mock{IsInteractiveResult: true})
-	if err == nil || !strings.Contains(err.Error(), "home boom") {
-		t.Fatalf("runConfigLearn error = %v, want the home-volume failure", err)
+	learnAnalyse = func(context.Context, learn.Analysis, termio.UI, options.Mode, func(string) bool) (learn.Summary, error) {
+		t.Fatal("must not analyse a missing home")
+		return learn.Summary{}, nil
 	}
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	require.NoError(t, runConfigLearn(learnGateCmd(), ui))
+	require.Contains(t, strings.Join(ui.InfoCalls, "\n"), learn.HomeResolutionHint(key.Agent))
+	saved, found, err := learn.ReadSession(key)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, record, saved)
 }
 
 // TestConfigLearnLoadCaptureFailure pins that a recorded capture that exists but
@@ -1626,7 +1816,7 @@ func TestConfigLearnWarnsWhenClearingTheRecordFails(t *testing.T) {
 	stubLearnAnalyse(t)
 
 	orig := learnClearSession
-	learnClearSession = func(state.Key) error { return errors.New("clear boom") }
+	learnClearSession = func(state.Key, state.LearnSession) (bool, error) { return false, errors.New("clear boom") }
 	t.Cleanup(func() { learnClearSession = orig })
 
 	ui := &termiotest.Mock{IsInteractiveResult: true}
@@ -3033,5 +3223,70 @@ func TestConfigLearnFailsWhenTheSessionCannotBeClaimed(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(ui.InfoCalls, "\n"), "still running") {
 		t.Errorf("InfoCalls = %v, want no still-running report", ui.InfoCalls)
+	}
+}
+
+func TestConfigLearnReportsAStateThatBreaksWhileOpeningTheHome(t *testing.T) {
+	initTestProjectDir(t)
+	configpathstest.WithMockConfigPaths(t)
+	key := learnTestKey(t)
+	seedLearnState(t, key, state.LearnSession{HomeVolume: "review-home"})
+	captured := stubLearnAnalyse(t)
+	original := learnHomeVolume
+	t.Cleanup(func() { learnHomeVolume = original })
+	learnHomeVolume = func(context.Context, string) (string, error) {
+		path := filepath.Join(state.KeyDir(key), "state.yaml")
+		require.NoError(t, os.Remove(path))
+		require.NoError(t, os.Mkdir(path, 0o700))
+		return "/home/review", nil
+	}
+
+	err := runConfigLearn(learnGateCmd(), &termiotest.Mock{IsInteractiveResult: true})
+
+	require.ErrorContains(t, err, "read state for "+key.Slug)
+	require.ErrorIs(t, err, syscall.EISDIR)
+	require.False(t, captured.called)
+}
+
+func TestConfigLearnDeletesOnlyTheCaptureOfAClearedSession(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		cleared bool
+		saved   bool
+		deletes bool
+	}{
+		"cleared with capture":    {cleared: true, saved: true, deletes: true},
+		"not cleared":             {saved: true},
+		"cleared without capture": {cleared: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			initTestProjectDir(t)
+			configpathstest.WithMockConfigPaths(t)
+			key := learnTestKey(t)
+			record := state.LearnSession{HomeVolume: "review-home"}
+			if testCase.saved {
+				capture, err := channel.Save(key.Slug, 1763458200, channel.Observation{})
+				require.NoError(t, err)
+				record.ArtefactPath = capture
+			}
+			seedLearnState(t, key, record)
+			stubLearnHomeVolume(t, "/home/review")
+			stubLearnAnalyse(t)
+			originalClear, originalDelete := learnClearSession, learnDeleteArtefact
+			t.Cleanup(func() { learnClearSession, learnDeleteArtefact = originalClear, originalDelete })
+			learnClearSession = func(state.Key, state.LearnSession) (bool, error) { return testCase.cleared, nil }
+			var deleted []string
+			learnDeleteArtefact = func(path string) error {
+				deleted = append(deleted, path)
+				return nil
+			}
+
+			require.NoError(t, runConfigLearn(learnGateCmd(), &termiotest.Mock{IsInteractiveResult: true}))
+
+			if testCase.deletes {
+				require.Equal(t, []string{record.ArtefactPath}, deleted)
+			} else {
+				require.Empty(t, deleted)
+			}
+		})
 	}
 }

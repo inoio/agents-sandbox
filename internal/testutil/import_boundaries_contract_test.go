@@ -22,7 +22,7 @@ func TestViewIsImportedOnlyFromCommand(t *testing.T) {
 		if !pkg.hasNonTest || pkg.dir == "cmd/agents-sandbox" {
 			continue
 		}
-		imports := directModuleImports(t, filepath.Join(root, pkg.dir), modulePath, known)
+		imports := allFilesModuleImports(t, filepath.Join(root, pkg.dir), modulePath, known)
 		if imports[viewImport] {
 			t.Errorf(
 				"package %s imports %s/%s; only cmd/agents-sandbox may import internal/view in non-test source",

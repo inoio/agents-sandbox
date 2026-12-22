@@ -1,8 +1,6 @@
 package termio
 
-import (
-	"testing"
-)
+import "testing"
 
 func TestStripANSICodes(t *testing.T) {
 	cases := []struct {
@@ -30,25 +28,25 @@ func TestStripANSICodes(t *testing.T) {
 	}
 }
 
-func TestGenericANSIHelpers(t *testing.T) {
+func TestANSIHelpers(t *testing.T) {
 	cases := []struct {
-		name string
-		got  string
-		text string
-		want string
+		name    string
+		wrapped string
+		plain   string
+		want    string
 	}{
-		{"green bold", GreenBold("running"), "running", "\x1b[1;32mrunning\x1b[0m"},
-		{"yellow bold", YellowBold("draining"), "draining", "\x1b[1;33mdraining\x1b[0m"},
-		{"red bold", RedBold("crashed"), "crashed", "\x1b[1;31mcrashed\x1b[0m"},
-		{"dim", Dim("stopped"), "stopped", "\x1b[2mstopped\x1b[0m"},
+		{name: "green bold", wrapped: GreenBold("running"), plain: "running", want: "\x1b[1;32mrunning\x1b[0m"},
+		{name: "yellow bold", wrapped: YellowBold("starting"), plain: "starting", want: "\x1b[1;33mstarting\x1b[0m"},
+		{name: "red bold", wrapped: RedBold("crashed"), plain: "crashed", want: "\x1b[1;31mcrashed\x1b[0m"},
+		{name: "dim", wrapped: Dim("stopped"), plain: "stopped", want: "\x1b[2mstopped\x1b[0m"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.got != tc.want {
-				t.Errorf("helper = %q, want %q", tc.got, tc.want)
+			if tc.wrapped != tc.want {
+				t.Errorf("helper = %q, want %q", tc.wrapped, tc.want)
 			}
-			if got := StripANSICodes(tc.got); got != tc.text {
-				t.Errorf("StripANSICodes(helper) = %q, want %q", got, tc.text)
+			if got := StripANSICodes(tc.wrapped); got != tc.plain {
+				t.Errorf("StripANSICodes(%q) = %q, want %q", tc.wrapped, got, tc.plain)
 			}
 		})
 	}

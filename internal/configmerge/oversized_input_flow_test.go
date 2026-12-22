@@ -16,7 +16,7 @@ func TestBuildMergedSkipsOversizedSnippet(t *testing.T) {
 	dir := t.TempDir()
 	testutil.WriteFile(t, dir, "opencode-big.json", `{"a":"`+strings.Repeat("x", configread.MaxBytes)+`"}`)
 
-	built, err := BuildMerged("", "opencode*.json*", []string{dir})
+	built, err := buildMerged("", "opencode*.json*", []string{dir})
 	if err != nil {
 		t.Fatalf("BuildMerged: %v", err)
 	}

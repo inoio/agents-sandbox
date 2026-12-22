@@ -30,7 +30,7 @@ func RenderVolumeInspect(ui termio.Output, detail volume.VolumeDetail) {
 		{"disk format", derefOr(detail.DiskFormat, identityString)},
 		{"disk fstype", derefOr(detail.DiskFstype, identityString)},
 		{inspectKeyLabels, joinLabels(detail.Labels)},
-		{inspectKeyCreated, formatVolumeTime(detail.CreatedAt)},
+		{inspectKeyCreated, formatVolumeTimestamp(detail.CreatedAt)},
 	})
 }
 
@@ -43,7 +43,7 @@ func RenderImageInspect(ui termio.Output, detail image.ImageDetail) {
 		{"architecture", detail.Architecture},
 		{"os", detail.OS},
 		{"size", formatImageSize(detail.SizeBytes)},
-		{inspectKeyCreated, formatImageTime(detail.CreatedAt)},
+		{inspectKeyCreated, formatTimestamp(detail.CreatedAt)},
 		{"working dir", detail.WorkingDir},
 		{"user", detail.User},
 		{"stop signal", detail.StopSignal},
@@ -182,7 +182,7 @@ func NewVolumeInspectJSON(detail volume.VolumeDetail) VolumeInspectJSON {
 		DiskFormat: derefOr(detail.DiskFormat, identityString),
 		DiskFstype: derefOr(detail.DiskFstype, identityString),
 		Labels:     detail.Labels,
-		Created:    formatVolumeTime(detail.CreatedAt),
+		Created:    formatVolumeTimestamp(detail.CreatedAt),
 	}
 }
 
@@ -232,7 +232,7 @@ func NewImageInspectJSON(detail image.ImageDetail) ImageInspectJSON {
 		Architecture: detail.Architecture,
 		OS:           detail.OS,
 		Size:         formatImageSize(detail.SizeBytes),
-		Created:      formatImageTime(detail.CreatedAt),
+		Created:      formatTimestamp(detail.CreatedAt),
 		Env:          nonNilStrings(detail.Env),
 		Cmd:          nonNilStrings(detail.Cmd),
 		Entrypoint:   nonNilStrings(detail.Entrypoint),

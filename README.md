@@ -86,8 +86,12 @@ learn from your host setup (when your host has agent config), or configure it my
 [Letting agents-sandbox learn your setup](https://inoio.github.io/agents-sandbox/learn-your-setup.html)).
 This first-run menu and learn mode are experimental and off by default; enable them with
 `AGENTS_SANDBOX_EXPERIMENTAL_LEARN_MODE=true` or `experimental.learn-mode: true`.
-Run `agents-sandbox run --setup` to reopen the menu or retry a host import with the current launcher.
+Run `agents-sandbox run --setup` to reopen the menu or retry a host import after reviewing any pending learning session.
+If `agents-sandbox config learn` reports a missing or unresolved sandbox home, start a normal run for that agent before retrying the review.
 Learn mode can also move an API key saved by Codex or Claude Code's login into a host secret after you accept the proposal.
+With strict config transfer enabled, OpenCode 2 can import reviewed MCP and plugin entries from the host. Write-back
+can add them to an empty group in the default launcher-managed config, with explicit approval even under **Save all**.
+This requires no separately provisionable config sibling and no launcher environment override of OpenCode's global config.
 For a self-contained setup with explicit secret handling, start with
 [Manage config in the sandbox](https://inoio.github.io/agents-sandbox/manage-config.html) instead.
 

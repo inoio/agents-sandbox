@@ -83,7 +83,9 @@ func PreviewSandbox(ctx context.Context, opts options.RunOptions, ui termio.Logg
 		return Preview{}, err
 	}
 
-	homeVolume, createHome, err := volume.PreviewHomeVolume(ctx, client, k, liveHomeVolume(ctx, client, k, ui))
+	homeVolume, createHome, err := volume.PreviewHomeVolume(ctx, client, k, func() (string, error) {
+		return liveHomeVolume(ctx, client, k, ui)
+	})
 	if err != nil {
 		return Preview{}, err
 	}

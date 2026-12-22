@@ -2,28 +2,28 @@ package view
 
 import (
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 )
 
-func TestStatusStyling(t *testing.T) {
-	cases := []struct {
-		status msb.SandboxStatus
-		want   string
-	}{
-		{msb.SandboxStatusRunning, "\x1b[1;32mrunning\x1b[0m"},
-		{msb.SandboxStatusStopped, "\x1b[2mstopped\x1b[0m"},
-		{msb.SandboxStatusCreated, "\x1b[2mcreated\x1b[0m"},
-		{msb.SandboxStatusStarting, "\x1b[1;33mstarting\x1b[0m"},
-		{msb.SandboxStatusPaused, "\x1b[1;33mpaused\x1b[0m"},
-		{msb.SandboxStatusDraining, "\x1b[1;33mdraining\x1b[0m"},
-		{msb.SandboxStatusCrashed, "\x1b[1;31mcrashed\x1b[0m"},
-		{msb.SandboxStatus("rebooting"), "rebooting"},
+func TestFormatTimestamp(t *testing.T) {
+	if got := formatTimestamp(time.Time{}); got != "" {
+		t.Errorf("formatTimestamp(zero) = %q, want empty", got)
 	}
-	for _, tc := range cases {
-		if got := styleStatus(tc.status); got != tc.want {
-			t.Errorf("styleStatus(%q) = %q, want %q", tc.status, got, tc.want)
-		}
+	zoned := time.Date(2026, 8, 17, 10, 42, 36, 0, time.FixedZone("UTC+2", 2*60*60))
+	if got, want := formatTimestamp(zoned), "2026-08-17 10:42:36"; got != want {
+		t.Errorf("formatTimestamp(zoned) = %q, want %q (time's own location)", got, want)
+	}
+}
+
+func TestFormatVolumeTimestamp(t *testing.T) {
+	if got := formatVolumeTimestamp(time.Time{}); got != "-" {
+		t.Errorf("formatVolumeTimestamp(zero) = %q, want %q", got, "-")
+	}
+	tm := time.Date(2026, 8, 17, 10, 42, 36, 0, time.UTC)
+	if got, want := formatVolumeTimestamp(tm), "2026-08-17 10:42:36"; got != want {
+		t.Errorf("formatVolumeTimestamp() = %q, want %q", got, want)
 	}
 }
 
@@ -44,6 +44,30 @@ func TestFormatImageSize(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := formatImageSize(tt.in); got != tt.want {
 				t.Errorf("formatImageSize(%v) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestStyleStatus(t *testing.T) {
+	cases := []struct {
+		name   string
+		status msb.SandboxStatus
+		want   string
+	}{
+		{name: "running green bold", status: msb.SandboxStatusRunning, want: "\x1b[1;32mrunning\x1b[0m"},
+		{name: "stopped dim", status: msb.SandboxStatusStopped, want: "\x1b[2mstopped\x1b[0m"},
+		{name: "created dim", status: msb.SandboxStatusCreated, want: "\x1b[2mcreated\x1b[0m"},
+		{name: "starting yellow bold", status: msb.SandboxStatusStarting, want: "\x1b[1;33mstarting\x1b[0m"},
+		{name: "paused yellow bold", status: msb.SandboxStatusPaused, want: "\x1b[1;33mpaused\x1b[0m"},
+		{name: "draining yellow bold", status: msb.SandboxStatusDraining, want: "\x1b[1;33mdraining\x1b[0m"},
+		{name: "crashed red bold", status: msb.SandboxStatusCrashed, want: "\x1b[1;31mcrashed\x1b[0m"},
+		{name: "unknown plain", status: msb.SandboxStatus("rebooting"), want: "rebooting"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := styleStatus(tc.status); got != tc.want {
+				t.Errorf("styleStatus(%q) = %q, want %q", tc.status, got, tc.want)
 			}
 		})
 	}

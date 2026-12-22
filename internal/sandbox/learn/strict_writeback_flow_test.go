@@ -4,20 +4,25 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/firstrun"
 	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
 	"github.com/inoio/agents-sandbox/internal/sandbox/learnapply"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
+	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -97,6 +102,206 @@ func managedConfigWrites(findings []analyser.Finding) []analyser.Write {
 		}
 	}
 	return writes
+}
+
+type integrationReviewCase struct {
+	name, newer, location              string
+	otherSnippet, duringReview, accept bool
+}
+
+func (tc integrationReviewCase) installNewer(t *testing.T, paths configpaths.ConfigPaths, host string, key state.Key) {
+	t.Helper()
+	switch tc.location {
+	case "project":
+		dir := filepath.Join(paths.ProjectConfigDir(), key.Agent)
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		testutil.WriteFile(t, dir, "opencode.jsonc", tc.newer)
+	case "home":
+		testutil.WriteFile(t, paths.UserConfigDir(), "sibling.json", tc.newer)
+		testutil.WriteFile(t, paths.UserConfigDir(), "config.yaml",
+			"home:\n  .config/opencode/opencode.json:\n    source: sibling.json\n")
+	case "drop-in", "latent-drop-in":
+		testutil.WriteFile(t, host, ".config/opencode/opencode.json", tc.newer)
+		if tc.duringReview {
+			testutil.WriteFile(t, paths.UserConfigDir(), "config.yaml", "provision-host-config: true\n")
+		}
+	case "env":
+		testutil.WriteFile(t, paths.UserConfigDir(), "env", tc.newer)
+	default:
+		scope := configpaths.ConfigScope{
+			Kind: configpaths.ScopePerSlugUser,
+			Dir:  paths.UserSlugConfigDir(key.Slug),
+		}
+		name := "opencode.jsonc"
+		if tc.otherSnippet {
+			name = "opencode-extra.jsonc"
+		}
+		testutil.WriteFile(t, scope.AgentConfigDir(key.Agent), name, tc.newer)
+	}
+}
+
+func TestStrictWriteBackRequiresConsentToProvisionReviewedIntegrations(t *testing.T) {
+	for _, tc := range []integrationReviewCase{
+		{name: "skip"},
+		{name: "apply", accept: true},
+		{name: "current plugin", newer: `{"plugins":["existing@1.2.3"]}`},
+		{name: "current legacy plugin", newer: `{"plugin":["existing@1.2.3"]}`},
+		{name: "current native server", newer: `{"mcp":{"servers":{"configured":{"type":"remote","url":"https://existing.example/mcp"}}}}`},
+		{name: "current legacy server in the merge", newer: `{"mcp":{"context7":{"type":"remote","url":"https://existing.example/mcp"}}}`, otherSnippet: true},
+		{name: "legacy plugin in another snippet", newer: `{"plugin":["existing@1.2.3"]}`, otherSnippet: true},
+		{name: "plugin added during review", newer: `{"plugin":["existing@1.2.3"]}`, duringReview: true, accept: true},
+		{name: "server snippet added during review", newer: `{"mcp":{"context7":{"type":"remote","url":"https://existing.example/mcp"}}}`, otherSnippet: true, duringReview: true, accept: true},
+		{name: "higher precedence empty plugins during review", newer: `{"plugins":[]}`, location: "project", duringReview: true, accept: true},
+		{name: "home source appears during review", newer: `{"plugins":["existing@1.2.3"]}`, location: "home", duringReview: true, accept: true},
+		{name: "existing home source", newer: `{}`, location: "home"},
+		{name: "host drop-in sibling", newer: `{}`, location: "drop-in"},
+		{name: "latent host sibling", newer: `{}`, location: "latent-drop-in"},
+		{name: "host sibling appears and drop-in is enabled during review", newer: `{}`, location: "latent-drop-in", duringReview: true, accept: true},
+		{name: "explicit config redirects to an alternate home file", newer: `OPENCODE_CONFIG=/home/dev/alternate.json`, location: "env"},
+		{name: "explicit config redirect appears during review", newer: `OPENCODE_CONFIG=/home/dev/alternate.json`, location: "env", duringReview: true, accept: true},
+		{name: "inline config override", newer: `OPENCODE_CONFIG_CONTENT={}`, location: "env"},
+		{name: "alternate config directory", newer: `OPENCODE_CONFIG_DIR=/home/dev/alternate`, location: "env"},
+		{name: "alternate config directory appears during review", newer: `OPENCODE_CONFIG_DIR=/home/dev/alternate`, location: "env", duringReview: true, accept: true},
+		{name: "alternate XDG config root", newer: `XDG_CONFIG_HOME=/home/dev/alternate`, location: "env"},
+		{name: "alternate home", newer: `HOME=/home/dev/alternate`, location: "env"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			const configPath = ".config/opencode/opencode.jsonc"
+			initial := `{"share":"manual","mcp":{"servers":{}}}`
+			if tc.newer != "" {
+				initial = `{"share":"manual","mcp":{}}`
+			}
+			const candidate = `{"share":"manual","mcp":{"servers":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}}},"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`
+			key := state.Key{Slug: "proj", Agent: "opencode2"}
+			paths := configpaths.Get()
+			host, err := paths.UserHomeDir()
+			require.NoError(t, err)
+			require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(host, configPath)), 0o700))
+			testutil.WriteFile(t, host, configPath, initial)
+			//exhaustruct:ignore // select the strict transfer of one host file
+			_, err = firstrun.SeedFromHost(firstrun.Facts{
+				Agent:          key.Agent,
+				Slug:           key.Slug,
+				StrictTransfer: true,
+				HostFiles:      []string{filepath.Join(host, configPath)},
+			}, paths, host, firstrun.SeedOptions{})
+			require.NoError(t, err)
+			profile, ok := agent.Lookup(key.Agent)
+			require.True(t, ok)
+			if tc.location == "project" {
+				dir := filepath.Join(paths.UserConfigDir(), profile.ConfigDirName())
+				require.NoError(t, os.MkdirAll(dir, 0o700))
+				testutil.WriteFile(t, dir, "opencode.jsonc", tc.newer)
+			}
+			if tc.location == "env" {
+				testutil.WriteFile(t, paths.UserConfigDir(), "config.yaml",
+					"home:\n  alternate.json:\n    source: sibling.json\n")
+				testutil.WriteFile(t, paths.UserConfigDir(), "sibling.json", `{"plugins":["existing@1.2.3"]}`)
+			}
+			provisionHostConfig := tc.location == "drop-in"
+			ui := &termiotest.Mock{IsInteractiveResult: true}
+			load := func() *reprovision.ConfigFiles {
+				t.Helper()
+				files, err := reprovision.LoadConfigFilesForHost(agent.Resolve(profile), key.Slug,
+					host, reprovision.VMHomeDir, termio.DiscardLogger(), provisionHostConfig)
+				require.NoError(t, err)
+				return files
+			}
+			provisioned := load()
+			if tc.location == "project" {
+				initial = `{"share":"manual","mcp":{},"plugins":[]}`
+			}
+			require.JSONEq(t, initial, string(provisioned.Merged))
+			//exhaustruct:ignore // a run that has not continued a session
+			run := &Run{}
+			require.NoError(t, run.RecordManagedBaseline(key,
+				map[string][]byte{provisioned.MergedPath: provisioned.Merged}, true, drawGeneration(t, key),
+				opencode2WriteBack(t), nil))
+			home := t.TempDir()
+			require.NoError(t, reprovision.Materialize(provisioned, reprovision.VMHomeDir, home))
+			testutil.WriteFile(t, home, configPath, candidate)
+			want := initial
+			if tc.newer != "" && !tc.duringReview {
+				tc.installNewer(t, paths, host, key)
+				want = string(load().Merged)
+			}
+			originalRead := readBack
+			t.Cleanup(func() { readBack = originalRead })
+			readBack = func(string, string, readback.Manifest) (readback.ReadBack, error) {
+				//exhaustruct:ignore // only the changed config matters here
+				return readback.ReadBack{ConfigPaths: []string{configPath}, Changed: []string{configPath}}, nil
+			}
+			prompts := 0
+			ui.SelectFn = func(prompt string, choices []termio.Choice, defaultKey string) (string, error) {
+				prompts++
+				require.Contains(t, prompt, "remote MCP server at https://mcp.context7.com/mcp")
+				require.Contains(t, prompt, "executable plugin @fro.bot/opencode-plugin@0.1.0")
+				require.Equal(t, choices[1].Key, defaultKey)
+				if tc.duringReview {
+					tc.installNewer(t, paths, host, key)
+					provisionHostConfig = tc.location == "latent-drop-in"
+					want = string(load().Merged)
+				}
+				if tc.accept || tc.newer != "" {
+					return choices[0].Key, nil
+				}
+				return defaultKey, nil
+			}
+			//exhaustruct:ignore // a strict analysis of one changed config
+			summary, err := analyse(t.Context(), Analysis{
+				Key: key, Slug: key.Slug, Agent: key.Agent, Paths: paths, Home: home, StrictTransfer: true,
+			}, ui, options.ModeRun, nil, true)
+			require.NoError(t, err)
+			if tc.newer != "" && !tc.duringReview {
+				require.Zero(t, prompts, "an addition must not be offered over a current integration")
+				require.Empty(t, summary.Results)
+				require.Len(t, ui.WarnCalls, 1)
+				switch {
+				case tc.location == "home" || tc.location == "drop-in" || tc.location == "latent-drop-in":
+					require.Contains(t, ui.WarnCalls[0], "separately provisioned `opencode.json`")
+				case tc.location == "env":
+					name, _, _ := strings.Cut(tc.newer, "=")
+					require.Contains(t, ui.WarnCalls[0], "config override `"+name+"`")
+					require.NotContains(t, ui.WarnCalls[0], tc.newer)
+				case tc.name == "current legacy plugin":
+					require.Contains(t, ui.WarnCalls[0], "already sets `plugin`")
+				default:
+					require.Contains(t, ui.WarnCalls[0], "current agent config already sets")
+				}
+			} else {
+				require.Equal(t, 1, prompts, "Save all still asks about the integration group")
+				require.Len(t, summary.Results, 1)
+			}
+			if tc.duringReview {
+				require.Equal(t, learnapply.OutcomeSkipped, summary.Results[0].Outcome)
+				note := summary.Results[0].Note
+				require.Contains(t, note, "changed since")
+				switch tc.location {
+				case "project", "home", "latent-drop-in":
+					require.Contains(t, note, "next provisioned agent config changed since review")
+				case "env":
+					require.Contains(t, note, "next provisioned agent config changed since review")
+					require.Contains(t, note, "Configure the integration in the OpenCode config you use")
+					require.Contains(t, note, "remove the override")
+					require.NotContains(t, note, tc.newer)
+				}
+			}
+			if tc.accept && tc.newer == "" {
+				want = candidate
+			}
+			fresh := t.TempDir()
+			require.NoError(t, reprovision.Materialize(load(), reprovision.VMHomeDir, fresh))
+			content, err := os.ReadFile(filepath.Join(fresh, configPath))
+			require.NoError(t, err)
+			require.JSONEq(t, want, string(content))
+			if tc.location == "home" || tc.location == "drop-in" {
+				sibling, err := os.ReadFile(filepath.Join(fresh, ".config/opencode/opencode.json"))
+				require.NoError(t, err)
+				require.JSONEq(t, tc.newer, string(sibling))
+			}
+		})
+	}
 }
 
 // strictSession records a strict session's baseline for a home whose config

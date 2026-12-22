@@ -22,6 +22,15 @@ func valueAfterPrefix(lines []string, prefix string) string {
 	return ""
 }
 
+func hasRow(lines []string, prefix string) bool {
+	for _, line := range lines {
+		if strings.HasPrefix(line, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestPrintKeyValuesAlignsToWidestKey(t *testing.T) {
 	ui := &termiotest.Mock{}
 	printKeyValues(ui, [][2]string{
@@ -150,6 +159,9 @@ func TestRenderImageInspectLayerSection(t *testing.T) {
 		if got := valueAfterPrefix(ui.OutCalls, "size:"); got != "unknown" {
 			t.Errorf("size value = %q, want unknown", got)
 		}
+		if !hasRow(ui.OutCalls, "created:") {
+			t.Fatalf("missing created row in %#v", ui.OutCalls)
+		}
 		if got := valueAfterPrefix(ui.OutCalls, "created:"); got != "" {
 			t.Errorf("created value = %q, want empty for zero time", got)
 		}
@@ -209,6 +221,9 @@ func TestRenderSandboxInspectMountsAndCPUs(t *testing.T) {
 		}
 		if got := valueAfterPrefix(ui.OutCalls, "status:"); got != "running" {
 			t.Errorf("status value = %q, want plain running", got)
+		}
+		if !hasRow(ui.OutCalls, "created:") {
+			t.Fatalf("missing created row in %#v", ui.OutCalls)
 		}
 		if got := valueAfterPrefix(ui.OutCalls, "created:"); got != "" {
 			t.Errorf("created value = %q, want empty", got)

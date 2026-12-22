@@ -40,16 +40,17 @@ func TestListHeadersMatchMsbOrder(t *testing.T) {
 
 func TestSandboxPrinterCellsAndJSON(t *testing.T) {
 	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	updated := created.Add(time.Hour)
 	info := sandbox.Info{
 		Name: "vm1", Image: "img", Status: msb.SandboxStatusStopped,
-		CreatedAt: created, UpdatedAt: created, Labels: map[string]string{"k": "v"},
+		CreatedAt: created, UpdatedAt: updated, Labels: map[string]string{"k": "v"},
 	}
 	cells := SandboxPrinter{}.Cells(info)
 	if len(cells) != 4 || cells[0] != "vm1" || cells[1] != "img" || cells[3] != "2026-01-02 03:04:05" {
 		t.Errorf("cells = %q", cells)
 	}
 	want := `[{"name":"vm1","status":"stopped","image":"img","created":"2026-01-02T03:04:05Z",` +
-		`"updated":"2026-01-02T03:04:05Z","labels":{"k":"v"}}]`
+		`"updated":"2026-01-02T04:04:05Z","labels":{"k":"v"}}]`
 	if got := marshal(t, SandboxPrinter{}.JSON([]sandbox.Info{info})); got != want {
 		t.Errorf("JSON = %s, want %s", got, want)
 	}

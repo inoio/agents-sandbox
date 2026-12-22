@@ -3,13 +3,18 @@ package learn
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
@@ -215,6 +220,7 @@ func TestPreserveForReplaySavesObservationAndKeepsSessionRecord(t *testing.T) {
 	if err := run.PreserveForReplay(ui); err != nil {
 		t.Fatalf("PreserveForReplay: %v", err)
 	}
+	require.NotContains(t, ui.WarnCalls, sessionDiscarded, "a kept capture is not reported as discarded")
 
 	record, ok, err := ReadSession(k)
 	if err != nil || !ok {
@@ -237,6 +243,126 @@ func TestPreserveForReplaySavesObservationAndKeepsSessionRecord(t *testing.T) {
 	}
 	if !warnContains(ui, wantObservation.ProxyLog) {
 		t.Errorf("WarnCalls = %v, want the proxy log path", ui.WarnCalls)
+	}
+}
+
+func TestPreserveForReplayDoesNotResurrectARetiredReview(t *testing.T) {
+	for _, replacement := range []string{"committed", "pending", "review replaced"} {
+		t.Run(replacement, func(t *testing.T) {
+			key := state.Key{Slug: "proj", Agent: "opencode"}
+			run := runWithRecordedBaseline(t, key, channel.Observation{})
+			t.Cleanup(run.Close)
+			originalSave := saveArtefact
+			t.Cleanup(func() { saveArtefact = originalSave })
+			var path string
+			var expected state.HomeState
+			saveArtefact = func(slug string, startedUnix int64, observation channel.Observation) (string, error) {
+				require.NoError(t, state.WithHomeState(key, func(cur *state.HomeState, _ bool) (bool, error) {
+					switch replacement {
+					case "committed":
+						cur.HomeVolume, cur.Learn = "vol-2", nil
+					case "pending":
+						cur.RecoveredHomeVolume = "vol-2"
+					case "review replaced":
+						cur.Learn.StartedAt = cur.Learn.StartedAt.Add(time.Second)
+					}
+					expected = *cur
+					return true, nil
+				}))
+				var err error
+				path, err = originalSave(slug, startedUnix, observation)
+				return path, err
+			}
+
+			ui := &termiotest.Mock{}
+			require.NoError(t, run.PreserveForReplay(ui))
+			require.Len(t, ui.WarnCalls, 1)
+			require.Contains(t, ui.WarnCalls[0], "discarded")
+			saved, err := state.ReadState(key)
+			require.NoError(t, err)
+			require.Equal(t, &expected, saved)
+			require.NotEmpty(t, path)
+			require.NoFileExists(t, path)
+		})
+	}
+}
+
+func TestPreserveForReplayKeepsTheReviewWhenItsHomeStateIsLost(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	run := runWithRecordedBaseline(t, key, channel.Observation{})
+	t.Cleanup(run.Close)
+	require.NoError(t, state.RemoveHomeStateIf(key, func(*state.HomeState) bool { return true }))
+
+	require.NoError(t, run.PreserveForReplay(nil))
+	saved, err := state.ReadState(key)
+	require.NoError(t, err)
+	require.Empty(t, saved.HomeVolume, "home resolution is left to the next run")
+	require.NotNil(t, saved.Learn)
+	require.Equal(t, "vol-1", saved.Learn.HomeVolume)
+	require.FileExists(t, saved.Learn.ArtefactPath)
+}
+
+func TestPreserveForReplayKeepsTheReviewWhenItsHomeWasRecoveredBeforeTeardown(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	run := runWithRecordedBaseline(t, key, channel.Observation{})
+	t.Cleanup(run.Close)
+	require.NoError(t, state.RemoveHomeStateIf(key, func(*state.HomeState) bool { return true }))
+	seedHomeVolume(t, key, "vol-1")
+
+	require.NoError(t, run.PreserveForReplay(nil))
+	saved, err := state.ReadState(key)
+	require.NoError(t, err)
+	require.Equal(t, "vol-1", saved.HomeVolume)
+	require.NotNil(t, saved.Learn)
+	require.Equal(t, saved.HomeVolume, saved.Learn.HomeVolume)
+	require.FileExists(t, saved.Learn.ArtefactPath)
+}
+
+func TestFinishDoesNotReviewAMatchingPendingHome(t *testing.T) {
+	for _, existingReview := range []bool{false, true} {
+		name := "no review"
+		if existingReview {
+			name = "recorded review"
+		}
+		t.Run(name, func(t *testing.T) {
+			key := state.Key{Slug: "proj", Agent: "opencode"}
+			run := runWithRecordedBaseline(t, key, channel.Observation{})
+			t.Cleanup(run.Close)
+			require.NoError(t, state.WithHomeState(key, func(cur *state.HomeState, _ bool) (bool, error) {
+				cur.RecoveredHomeVolume = cur.HomeVolume
+				cur.HomeVolume = ""
+				if !existingReview {
+					cur.Learn = nil
+				}
+				return true, nil
+			}))
+
+			ui := &termiotest.Mock{IsInteractiveResult: true}
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				t.Fatal("a pending adoption marker does not resolve the review's home")
+				return exitSaveAll, nil
+			}
+			require.NoError(t, run.Finish(context.Background(), FinishInput{
+				Key: key, Slug: key.Slug, Agent: key.Agent, Paths: configpaths.Get(),
+				Home: "/home/vol", UI: ui, Mode: options.ModeRun,
+			}))
+			require.Len(t, ui.WarnCalls, 1)
+			said := "discarded"
+			if existingReview {
+				said = "not reviewing"
+			}
+			require.Contains(t, ui.WarnCalls[0], said)
+			saved, err := state.ReadState(key)
+			require.NoError(t, err)
+			require.Equal(t, "vol-1", saved.RecoveredHomeVolume)
+			require.Empty(t, saved.HomeVolume)
+			if existingReview {
+				require.NotNil(t, saved.Learn)
+				require.FileExists(t, saved.Learn.ArtefactPath)
+			} else {
+				require.Nil(t, saved.Learn)
+			}
+		})
 	}
 }
 
@@ -284,17 +410,19 @@ func TestPreserveForReplayPropagatesSaveFailure(t *testing.T) {
 func TestPreserveForReplayPropagatesRecordFailure(t *testing.T) {
 	key := state.Key{Slug: "proj", Agent: "opencode"}
 	run := runWithRecordedBaseline(t, key, channel.Observation{})
-	originalSave, originalRecord := saveArtefact, recordLearnSession
-	saveArtefact = func(string, int64, channel.Observation) (string, error) {
-		return filepath.Join(t.TempDir(), "capture.json"), nil
-	}
-	recordLearnSession = func(state.Key, state.LearnSession) error { return errors.New("record boom") }
-	t.Cleanup(func() { saveArtefact, recordLearnSession = originalSave, originalRecord })
+	t.Cleanup(run.Close)
+	corruptCaptureState(t, key)
 
 	err := run.PreserveForReplay(&termiotest.Mock{})
 	if err == nil || !strings.Contains(err.Error(), "record the learn capture path for replay") {
 		t.Fatalf("PreserveForReplay error = %v, want the wrapped record failure", err)
 	}
+}
+
+func corruptCaptureState(t *testing.T, key state.Key) {
+	t.Helper()
+	stateDir := filepath.Join(configpaths.Get().UserStateDir(), key.Slug, key.Agent)
+	testutil.WriteFile(t, stateDir, "state.yaml", "[")
 }
 
 // TestExitChoicesReviewSaveAllNotNow pins the three exit choices, their order,
@@ -528,21 +656,10 @@ func TestFinishPropagatesSaveFailure(t *testing.T) {
 // path aborts the after-run, so config learn is not left with a record it cannot
 // trust.
 func TestFinishPropagatesRecordFailure(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode"}
-
-	origSave, origRecord := saveArtefact, recordLearnSession
-	saveArtefact = func(string, int64, channel.Observation) (string, error) {
-		return filepath.Join(t.TempDir(), "capture.json"), nil
-	}
-	recordLearnSession = func(state.Key, state.LearnSession) error { return errors.New("record boom") }
-	t.Cleanup(func() { saveArtefact, recordLearnSession = origSave, origRecord })
-
-	run, err := Begin(network.Policy{Profiles: []network.Profile{network.ProfileNone}})
-	if err != nil {
-		t.Fatalf("Begin: %v", err)
-	}
-	run.sessionRecorded = true // as CaptureBaseline leaves it
+	run := runWithRecordedBaseline(t, k, channel.Observation{})
+	t.Cleanup(run.Close)
+	corruptCaptureState(t, k)
 
 	finishErr := run.Finish(context.Background(), FinishInput{
 		Key: k, Slug: "proj", Agent: "opencode", Paths: configpaths.Get(), UI: &termiotest.Mock{},
@@ -829,14 +946,11 @@ func TestFinishClearsAPassiveSessionWhenAFindingFailed(t *testing.T) {
 // TestFinishReportsTheSavedCaptureBeforeThePrompt pins when BeforePrompt runs:
 // the capture can be replayed by then, and the question has not been asked.
 func TestFinishReportsTheSavedCaptureBeforeThePrompt(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode"}
-	stubFinishAnalysis(t)
-	run, err := Begin(network.Policy{Profiles: []network.Profile{network.ProfileNone}})
-	if err != nil {
-		t.Fatalf("Begin: %v", err)
-	}
-	run.sessionRecorded = true // as CaptureBaseline leaves it
+	run := runWithRecordedBaseline(t, k, channel.Observation{})
+	t.Cleanup(run.Close)
+	require.NoError(t, state.RemoveHomeStateIf(k, func(*state.HomeState) bool { return true }))
+	seedHomeVolume(t, k, "vol-1")
 	var events []string
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
@@ -844,7 +958,7 @@ func TestFinishReportsTheSavedCaptureBeforeThePrompt(t *testing.T) {
 		return exitNotNow, nil
 	}
 
-	err = run.Finish(context.Background(), FinishInput{
+	err := run.Finish(context.Background(), FinishInput{
 		Key: k, Slug: "proj", Agent: "opencode", Paths: configpaths.Get(), Home: "/home/vol", UI: ui,
 		BeforePrompt: func() {
 			events = append(events, "before")
@@ -897,17 +1011,19 @@ func TestFinishWarnsWhenDeletingTheCaptureFails(t *testing.T) {
 }
 
 // TestFinishWarnsWhenClearingTheSessionFails pins that a failed clear is a
-// warning, not a failed after-run. A corrupt state document makes the clear's
-// read fail.
+// warning, not a failed after-run.
 func TestFinishWarnsWhenClearingTheSessionFails(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode"}
 	stubFinishAnalysis(t)
 	seedHomeVolume(t, k, "vol-1")
-	testutil.WritePath(t, filepath.Join(state.KeyDir(k), "state.yaml"), "{ corrupt: [\n")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
 
 	run := Passive(network.Policy{Profiles: []network.Profile{network.ProfileNone}})
-	run.sessionRecorded = true // as CaptureBaseline leaves it
+	t.Cleanup(run.Close)
+	_, err := run.CaptureBaseline(context.Background(), k, k.Agent)
+	require.NoError(t, err)
+	t.Cleanup(state.OverrideStateWriteForTest(func(string, []byte) error { return errors.New("write failed") }))
 	ui := &termiotest.Mock{}
 
 	if err := run.Finish(context.Background(), FinishInput{
@@ -1078,4 +1194,173 @@ func TestPrintReportedNamesWhatAnAppliedOrSkippedFindingLeftOut(t *testing.T) {
 	if !slices.Equal(ui.WarnCalls, want) {
 		t.Fatalf("warnings = %q, want %q", ui.WarnCalls, want)
 	}
+}
+
+func TestCanReviewReportsAStateItCannotRead(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	run := &Run{sessionRecorded: true}
+
+	review, err := run.canReview(key)
+	require.NoError(t, err, "a missing state file only defers the review")
+	require.False(t, review)
+
+	require.NoError(t, os.MkdirAll(
+		filepath.Join(configpaths.Get().UserStateDir(), key.Slug, key.Agent, "state.yaml"), 0o700))
+	review, err = run.canReview(key)
+	require.False(t, review, "an unreadable state must not allow a review")
+	require.ErrorContains(t, err, "check the learning session's home before review")
+	require.ErrorIs(t, err, syscall.EISDIR)
+}
+
+func TestRecordOwnCaptureDropsACaptureNoRecordCanTake(t *testing.T) {
+	session := state.LearnSession{StartedAt: time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC), HomeVolume: "home"}
+	replacing := session
+	replacing.StartedAt = replacing.StartedAt.Add(time.Second)
+	for name, home := range map[string]state.HomeState{
+		"another home":   {HomeVolume: "replacement", Learn: &session},
+		"another review": {HomeVolume: "home", Learn: &replacing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "proj", Agent: "opencode"}
+			require.NoError(t, state.WithHomeState(key, func(cur *state.HomeState, _ bool) (bool, error) {
+				*cur = home
+				return true, nil
+			}))
+			capture := filepath.Join(t.TempDir(), "capture.json")
+			require.NoError(t, os.WriteFile(capture, []byte("{}"), 0o600))
+			run := &Run{record: session, sessionRecorded: true}
+
+			kept, err := run.recordOwnCapture(key, capture)
+
+			require.NoError(t, err)
+			require.False(t, kept)
+			require.NoFileExists(t, capture)
+		})
+	}
+}
+
+// An installed record names the capture even though the write then failed, so
+// the capture must survive with the record pointing at it.
+func TestRecordOwnCaptureKeepsACaptureAnInstalledRecordNames(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	session := state.LearnSession{StartedAt: time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC), HomeVolume: "home"}
+	require.NoError(t, state.WithHomeState(key, func(cur *state.HomeState, _ bool) (bool, error) {
+		cur.HomeVolume, cur.Learn = "home", &session
+		return true, nil
+	}))
+	original := withSessionState
+	t.Cleanup(func() { withSessionState = original })
+	withSessionState = func(k state.Key, update func(*state.HomeState, bool) (bool, error)) error {
+		if err := original(k, update); err != nil {
+			return err
+		}
+		return fmt.Errorf("sync state dir: %w", atomicwrite.ErrInstalled)
+	}
+	capture := filepath.Join(t.TempDir(), "capture.json")
+	require.NoError(t, os.WriteFile(capture, []byte("{}"), 0o600))
+	run := &Run{record: session, sessionRecorded: true}
+
+	kept, err := run.recordOwnCapture(key, capture)
+
+	require.ErrorIs(t, err, atomicwrite.ErrInstalled)
+	require.True(t, kept)
+	require.FileExists(t, capture)
+	require.Equal(t, capture, run.record.ArtefactPath)
+}
+
+// A passive run saves no capture, so the check before its review is the first
+// thing to read the state, and its failure must reach the caller.
+func TestFinishReportsAStateItCannotReadBeforeReviewing(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	withoutClaimPatience(t)
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	seedHomeVolume(t, key, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	_, err := run.CaptureBaseline(context.Background(), key, key.Agent)
+	require.NoError(t, err)
+	corruptCaptureState(t, key)
+
+	err = run.Finish(context.Background(), FinishInput{
+		Key: key, Slug: key.Slug, Agent: key.Agent, Paths: configpaths.Get(), UI: &termiotest.Mock{},
+	})
+
+	require.ErrorContains(t, err, "check the learning session's home before review")
+}
+
+// A capture that could not be written into the state is the session's only
+// copy, so it stays, and the error says where.
+func TestRecordOwnCaptureKeepsACaptureWhenTheStateCannotBeWritten(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	failed := errors.New("write state: disk full")
+	original := withSessionState
+	t.Cleanup(func() { withSessionState = original })
+	withSessionState = func(state.Key, func(*state.HomeState, bool) (bool, error)) error { return failed }
+	capture := filepath.Join(t.TempDir(), "capture.json")
+	require.NoError(t, os.WriteFile(capture, []byte("{}"), 0o600))
+	run := &Run{sessionRecorded: true}
+
+	kept, err := run.recordOwnCapture(key, capture)
+
+	require.ErrorIs(t, err, failed)
+	require.ErrorContains(t, err, capture)
+	require.False(t, kept)
+	require.FileExists(t, capture)
+}
+
+// With no record left there is nothing a later run or config learn could
+// resolve, so the after-run does not send the user there.
+func TestFinishSaysAPassiveSessionIsGoneWhenItsRecordWasRetired(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	run.sessionRecorded = true
+	ui := &termiotest.Mock{}
+
+	require.NoError(t, run.Finish(context.Background(), FinishInput{
+		Key: key, Slug: key.Slug, Agent: key.Agent, Paths: configpaths.Get(), UI: ui,
+	}))
+
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "discarded")
+}
+
+func TestExplainSkippedReviewReportsAStateItCannotRead(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	seedHomeVolume(t, key, "vol-1")
+	corruptCaptureState(t, key)
+	ui := &termiotest.Mock{}
+
+	err := (&Run{}).explainSkippedReview(FinishInput{Key: key, Agent: key.Agent, UI: ui})
+
+	require.Error(t, err)
+	require.Empty(t, ui.WarnCalls)
+}
+
+// Another review took the record while this run was learning: its own capture
+// is gone, although a record is still there to review.
+func TestFinishSaysItsCaptureIsDiscardedWhenAnotherReviewTookTheRecord(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode"}
+	run := runWithRecordedBaseline(t, key, channel.Observation{})
+	t.Cleanup(run.Close)
+	require.NoError(t, state.WithHomeState(key, func(cur *state.HomeState, _ bool) (bool, error) {
+		cur.Learn.StartedAt = cur.Learn.StartedAt.Add(time.Second)
+		return true, nil
+	}))
+	ui := &termiotest.Mock{}
+
+	require.NoError(t, run.Finish(context.Background(), FinishInput{
+		Key: key, Slug: key.Slug, Agent: key.Agent, Paths: configpaths.Get(), Home: "/home/vol", UI: ui,
+	}))
+
+	require.Len(t, ui.WarnCalls, 1)
+	require.Contains(t, ui.WarnCalls[0], "discarded")
 }

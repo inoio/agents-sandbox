@@ -37,6 +37,17 @@ var startObservation = channel.StartObservation
 // drive the record failure branches without corrupting a real state file.
 var recordLearnSession = RecordSession
 
+type implicitLearningKey struct{}
+
+// WithImplicitLearning distinguishes first-run and continuation choices from
+// an explicit --learn, which may replace an existing review.
+func WithImplicitLearning(ctx context.Context, continuing bool) context.Context {
+	return context.WithValue(ctx, implicitLearningKey{}, continuing)
+}
+
+// ErrPendingReview reports that implicit learning would replace a review.
+var ErrPendingReview = errors.New("a learning session is already pending")
+
 // Run owns one session's observation: the channel (nil when passive), the
 // pre-overlay base policy, the captured home-volume path, the baseline manifest,
 // the recorded session (updated with the artefact path at teardown), and the
@@ -232,7 +243,7 @@ func (r *Run) Close() {
 // A setup run uses the caller's reservation, which remains held until the
 // caller releases it.
 func (r *Run) CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error) {
-	if _, ok := ctx.Value(setupOwnerKey{}).(*SetupReservation); ok {
+	if _, ok := ctx.Value(setupOwnerKey{}).(SetupReservation); ok {
 		if err := VerifySetupReservation(ctx, k); err != nil {
 			return "", err
 		}
@@ -280,6 +291,11 @@ func (r *Run) captureOwnedBaseline(ctx context.Context, k state.Key, agentName s
 	homeState, err := state.ReadState(k)
 	if err != nil {
 		return "", fmt.Errorf("read state for %s/%s: %w", k.Slug, k.Agent, err)
+	}
+	if continuing, implicit := ctx.Value(implicitLearningKey{}).(bool); implicit && homeState.Learn != nil {
+		if !continuing || homeState.Learn.ArtefactPath != "" || !SessionIsCurrent(homeState, *homeState.Learn) {
+			return "", fmt.Errorf("%w; review it with `%s`", ErrPendingReview, ReviewCommand(k.Agent))
+		}
 	}
 	manifest, err := takeManifest(home, agentName)
 	if err != nil {

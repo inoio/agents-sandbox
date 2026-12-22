@@ -15,10 +15,12 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configmerge"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/learnpatterns"
+	"github.com/inoio/agents-sandbox/internal/projectguard"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
+	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // strictManagedConfigFindings is the strict write-back: the session's config
@@ -53,6 +55,7 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 		).Patterns,
 		Held:                f.BaselineHeld,
 		DeclaredEnvVars:     declared.Hosts,
+		HeaderScopes:        declared.HeaderBound,
 		LiteralPlaceholders: declared.LiteralPlaceholders,
 	})
 	if len(result.Refusals) > 0 {
@@ -81,24 +84,34 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 		return nil, nil
 	}
 	var write *strictWrite
+	var err error
 	if layers.snippets {
-		var err error
 		write, err = f.snippetWrite(layers, result, changes, policy.SpellingPairs())
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		write = f.wholeEffectWrite(result, changes, others)
+		write = f.wholeEffectWrite(result, others)
+	}
+	write, provisioning, err := f.provisionIntegrations(layers, result, write, policy.SpellingPairs())
+	if err != nil {
+		return nil, err
 	}
 	if write == nil {
 		return nil, nil
 	}
+	return f.strictConfigFinding(policy.ManagedFile(), layers, write, result, provisioning), nil
+}
+
+func (f ManagedConfigFacts) strictConfigFinding(
+	managedFile string, layers *snippetLayers, write *strictWrite, result transfer.WriteBackResult, provisioning string,
+) []Finding {
 	requires, ok := f.requiredSecrets(write.credentials)
 	if !ok {
-		return nil, nil
+		return nil
 	}
 	requires = sortedUnique(append(requires, referencedNames(write.written)...))
-	finding := newManagedConfigFinding(policy.ManagedFile(), write.content, requires)
+	finding := newManagedConfigFinding(managedFile, write.content, requires)
 	finding.Writes[0].ManagedConfig().Replaces = write.replaces
 	finding.Writes[0].ManagedConfig().Layers = layersDigest(layers)
 	finding.Writes[0].ManagedConfig().References = write.references
@@ -106,11 +119,32 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 	// memory is keyed by the content it writes, which holds only placeholders.
 	contentDigest := sha256.Sum256([]byte(write.content))
 	finding.Evidence.Digest = hex.EncodeToString(contentDigest[:])
-	if consents := result.ConsentsFor(write.changes); len(consents) > 0 {
+	finding.Writes[0].ManagedConfig().IntegrationProvisioning = provisioning
+	consents := result.ConsentsFor(write.changes)
+	if len(consents) > 0 {
 		finding.Evidence.Summary += "; it adds " + describeConsents(consents)
 		finding.AlwaysAsk = true
 	}
-	return []Finding{finding.withEvidenceHash()}, nil
+	return []Finding{finding.withEvidenceHash()}
+}
+
+func addsIntegration(result transfer.WriteBackResult, changes [][]string) bool {
+	return slices.ContainsFunc(result.ConsentsFor(changes), isIntegrationConsent)
+}
+
+// withoutIntegrations drops the changes that add a reviewed integration.
+func withoutIntegrations(result transfer.WriteBackResult, changes [][]string) [][]string {
+	var rest [][]string
+	for _, change := range changes {
+		if !addsIntegration(result, [][]string{change}) {
+			rest = append(rest, change)
+		}
+	}
+	return rest
+}
+
+func isIntegrationConsent(consent transfer.Consent) bool {
+	return consent.Kind == transfer.ConsentMCP || consent.Kind == transfer.ConsentPlugin
 }
 
 // strictWrite is the per-slug managed config a strict write-back proposes, with
@@ -136,34 +170,79 @@ func newStrictWrite(result transfer.WriteBackResult, changes [][]string) *strict
 // snippets and patches them into the per-slug config. Nil after reporting, or
 // without a report when nothing is left to patch; the error is a per-slug config
 // it cannot read.
+//
+//nolint:nilnil // a refused or empty patch has no finding and is not a read error
 func (f ManagedConfigFacts) snippetWrite(
 	layers *snippetLayers, result transfer.WriteBackResult, changes [][]string, spellingPairs [][2]string,
 ) (*strictWrite, error) {
-	patched, _, ok, err := f.patchedPerSlugConfig(layers, result.Effect, changes, spellingPairs)
+	existing, replaces, ok, err := f.perSlugConfig(layers.perSlugFile)
 	if !ok {
 		return nil, err
+	}
+	if conflicts := result.CurrentIntegrationConflicts(changes, existing, layers.others); len(conflicts) > 0 {
+		f.warnf("Did not update the managed config: current agent config already sets %s. "+
+			"Start a new learning session to review the current configuration.", joinedPaths(conflicts))
+		return nil, nil
+	}
+	preview := &configdecode.TransferDocument{Format: existing.Format, Root: cloneTransferValue(existing.Root)}
+	patched, ok := f.patchPerSlugConfig(layers, preview, result.Effect, changes, spellingPairs)
+	if !ok {
+		return nil, nil
 	}
 	surviving := f.survivingChanges(layers, patched, result.Effect, changes)
 	write := newStrictWrite(result, surviving)
-	write.content, write.replaces, ok, err = f.patchedPerSlugConfig(layers, result.Effect, surviving, spellingPairs)
+	write.replaces = replaces
+	write.content, ok = f.patchPerSlugConfig(layers, existing, result.Effect, surviving, spellingPairs)
 	if !ok {
-		// gomutants:disable-next-line RETURN_ERROR_NIL reason="the second patch reads the file the first one read, so its read error is the first's"
-		return nil, err
+		return nil, nil
 	}
 	return write, nil
+}
+
+// provisionIntegrations returns write with the digest of the launch its
+// integration additions were verified for. When that launch cannot be verified,
+// it returns the write without them, or nil when nothing else is left.
+// Integrations are written to a snippet only.
+func (f ManagedConfigFacts) provisionIntegrations(
+	layers *snippetLayers, result transfer.WriteBackResult, write *strictWrite, spellingPairs [][2]string,
+) (*strictWrite, string, error) {
+	if write == nil || !addsIntegration(result, write.changes) {
+		return write, "", nil
+	}
+	if digest := f.reviewedProvisioningDigest(layers, write, result.Effect); digest != "" {
+		return write, digest, nil
+	}
+	rest := withoutIntegrations(result, write.changes)
+	// gomutants:disable-next-line INTEGER_DECREMENT,BRANCH_IF reason="patching no change yields no write, so the guard only spares the read"
+	if len(rest) == 0 {
+		return nil, "", nil
+	}
+	remaining, err := f.snippetWrite(layers, result, rest, spellingPairs)
+	return remaining, "", err
 }
 
 // wholeEffectWrite writes the whole checked effect: without a snippet the
 // launcher provisioned the drop-in copy, which the written snippet replaces on
 // the next run. It leaves out the settings the unit's other files hold.
 func (f ManagedConfigFacts) wholeEffectWrite(
-	result transfer.WriteBackResult, changes [][]string, others []memberDocument,
+	result transfer.WriteBackResult, others []memberDocument,
 ) *strictWrite {
 	effect := withoutMemberSettings(result.Effect, others)
+	if transfer.HasConfiguredIntegrations(effect) {
+		f.warnf("Did not update the managed config: without a launcher config snippet, saving these settings would " +
+			"copy an MCP server or plugin from the session into the managed config. Configure it in a launcher snippet, " +
+			"then start a new learning session.")
+		return nil
+	}
 	content, ok := encodedConfig(f, effect)
 	if !ok {
 		return nil
 	}
+	// Consent follows the changes actually serialized, including any paths the
+	// full-effect write retains despite earlier filtering of proposed changes.
+	changes := slices.DeleteFunc(slices.Clone(result.Changes), func(change []string) bool {
+		return lookupTransferPath(effect, change) == nil
+	})
 	return &strictWrite{
 		content: content, replaces: ManagedConfigAbsent, changes: changes,
 		written:     []*configdecode.TransferValue{effect.Root},
@@ -199,7 +278,7 @@ func (f ManagedConfigFacts) unitChanged(policy transfer.WriteBackPolicy) bool {
 	return slices.ContainsFunc(policy.UnitFiles(), f.changed)
 }
 
-// warnUnitRefusals reports each refused member once, by its highest refusal.
+// warnUnitRefusals reports each refused member once, with its path diagnostics.
 func (f ManagedConfigFacts) warnUnitRefusals(refusals []transfer.UnitRefusal) {
 	byFile := map[string][]transfer.TransferRefusal{}
 	var files []string
@@ -257,7 +336,11 @@ func (f ManagedConfigFacts) requiredSecrets(credentials []readback.Credential) (
 // withoutLayerOwned drops, after reporting it, each change at a path the
 // project's agent config sets, or below a non-object value it sets: the
 // project layer merges last, so the per-slug value would never take effect.
-func withoutLayerOwned(f ManagedConfigFacts, project *configdecode.TransferDocument, changes [][]string) [][]string {
+func withoutLayerOwned(
+	f ManagedConfigFacts,
+	project *configdecode.TransferDocument,
+	changes [][]string,
+) [][]string {
 	if project == nil {
 		return changes
 	}
@@ -286,7 +369,20 @@ func layerSets(layer *configdecode.TransferDocument, keyPath []string) bool {
 			return true
 		}
 	}
-	return lookupTransferPath(layer, keyPath) != nil
+	return ownsSetting(layer, keyPath)
+}
+
+// A change at the MCP root can only be the reviewed first addition. Empty
+// MCP containers in another layer or unit member do not own any server.
+func ownsSetting(document *configdecode.TransferDocument, keyPath []string) bool {
+	existing := lookupTransferPath(document, keyPath)
+	if existing == nil {
+		return false
+	}
+	if slices.Equal(keyPath, []string{"mcp"}) {
+		return !transfer.EmptyMCP(existing)
+	}
+	return true
 }
 
 // memberDocument is a parsed unit member, by its home-relative path.
@@ -365,13 +461,16 @@ func withoutMissingMemberSettings(
 // member the launcher provisions through home: is rewritten at every start
 // anyway.
 func withoutOtherMembers(
-	f ManagedConfigFacts, managedName string, members []memberDocument, changes [][]string,
+	f ManagedConfigFacts,
+	managedName string,
+	members []memberDocument,
+	changes [][]string,
 ) [][]string {
 	var kept [][]string
 	dropped := map[string]int{}
 	for _, change := range changes {
 		index := slices.IndexFunc(members, func(member memberDocument) bool {
-			return lookupTransferPath(member.document, change) != nil
+			return ownsSetting(member.document, change)
 		})
 		if index >= 0 {
 			dropped[members[index].file]++
@@ -584,6 +683,12 @@ func (f ManagedConfigFacts) survivingChanges(
 		f.warnf("Did not update the managed config: a config snippet of the agent cannot be read.")
 		return nil
 	}
+	return f.changesKeptByProvisioning(provisioned, effect, changes)
+}
+
+func (f ManagedConfigFacts) changesKeptByProvisioning(
+	provisioned, effect *configdecode.TransferDocument, changes [][]string,
+) [][]string {
 	var surviving, overridden [][]string
 	for _, change := range changes {
 		if sameTransferValue(lookupTransferPath(provisioned, change), lookupTransferPath(effect, change)) {
@@ -597,6 +702,89 @@ func (f ManagedConfigFacts) survivingChanges(
 			len(overridden), joinedPaths(overridden))
 	}
 	return surviving
+}
+
+// CurrentIntegrationProvisioning checks the next launch plan with the reviewed
+// write in place. An alternate provisioned config would need its own reviewed
+// merge semantics, so an integration write is confined to the launcher merge.
+func CurrentIntegrationProvisioning(f ManagedConfigFacts, write *ManagedConfigWrite) string {
+	layers := f.snippetLayers(write.Name)
+	if layers == nil {
+		return ""
+	}
+	_, digest := f.integrationProvisioning(layers, write.Content)
+	return digest
+}
+
+func (f ManagedConfigFacts) reviewedProvisioningDigest(
+	layers *snippetLayers, write *strictWrite, effect *configdecode.TransferDocument,
+) string {
+	planned, digest := f.integrationProvisioning(layers, []byte(write.content))
+	if planned == nil || len(f.changesKeptByProvisioning(planned, effect, write.changes)) != len(write.changes) {
+		return ""
+	}
+	return digest
+}
+
+func (f ManagedConfigFacts) integrationProvisioning(
+	layers *snippetLayers, content []byte,
+) (*configdecode.TransferDocument, string) {
+	profile, _ := agent.Lookup(f.Agent) // snippetLayers resolved this agent's merger
+	resolved := agent.Resolve(profile)
+	hostHome, homeErr := f.Paths.UserHomeDir()
+	if homeErr != nil {
+		f.warnf("Did not add the integration to the managed config: the host config directory could not be resolved.")
+		return nil, ""
+	}
+	scopes := configpaths.ConfigScopes(f.Paths, f.Slug)
+	environment, err := envsecret.LoadEnvAndSecrets(termio.DiscardLogger(), scopes, nil)
+	if err != nil || projectguard.Violation() != nil {
+		f.warnf("Did not add the integration to the managed config: the next agent environment could not be verified.")
+		return nil, ""
+	}
+	if name := opencode2ConfigOverride(environment); name != "" {
+		f.warnf("Did not add the integration to the managed config: launcher config override `%s` is set. "+
+			"Configure the integration in the OpenCode config you use, or remove the override and start a new learning session.", name)
+		return nil, ""
+	}
+	planned, err := reprovision.PreviewManagedSnippet(resolved, scopes, hostHome, layers.perSlugFile, content)
+	if err != nil || projectguard.Violation() != nil || len(planned.Skipped) > 0 ||
+		!slices.Contains(planned.Sources, layers.perSlugFile) {
+		f.warnf("Did not add the integration to the managed config: the next agent config could not be verified.")
+		return nil, ""
+	}
+	document, ok := jsonObjectWithinCap(planned.Merged)
+	if !ok {
+		f.warnf("Did not add the integration to the managed config: the next agent config could not be verified.")
+		return nil, ""
+	}
+	if planned.Sibling != "" {
+		f.warnf(
+			"Did not add the integration to the managed config: saving an MCP server or plugin requires a launcher snippet "+
+				"without a separately provisioned `%s`. Configure the integration manually, or move the sibling's "+
+				"settings into the launcher snippet and remove the separate source before starting a new learning session.",
+			planned.Sibling,
+		)
+		return nil, ""
+	}
+	return document, ManagedConfigDigest(planned.Merged)
+}
+
+// opencode2ConfigOverride recognizes launcher declarations that can select a
+// different global root, explicit file, or inline server config. These inputs
+// are outside the launcher snippet merge and are refused as declarations.
+func opencode2ConfigOverride(environment envsecret.EnvSecrets) string {
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_CONTENT"} {
+		if _, present := environment.Vars[name]; present {
+			return name
+		}
+		for _, secret := range environment.Secrets {
+			if secret.EnvVar == name {
+				return name
+			}
+		}
+	}
+	return ""
 }
 
 // ManagedConfigLayersDigest is the ManagedConfigWrite.Layers of the agent's
@@ -661,27 +849,20 @@ func encodedConfig(f ManagedConfigFacts, config *configdecode.TransferDocument) 
 	return string(content), true
 }
 
-// patchedPerSlugConfig sets each changed path in the per-slug managed config
+// patchPerSlugConfig sets each changed path in the per-slug managed config
 // to the effect's value and returns the result; false after reporting when
-// the existing file cannot be read or parsed, or a spelling the session
-// replaced stays in another snippet, and false without a report when nothing
-// is left to patch, and an error when the file cannot be read. The second
-// result is the file's ManagedConfigWrite.Replaces. An emptied object is not
-// patched over one the file holds: with a snippet, a removal is not written
-// back.
-func (f ManagedConfigFacts) patchedPerSlugConfig(
-	layers *snippetLayers, effect *configdecode.TransferDocument, changes [][]string,
+// a spelling the session replaced stays in another snippet, and false without
+// a report when nothing is left to patch. An emptied object is not patched over
+// one the file holds: with a snippet, a removal is not written back.
+func (f ManagedConfigFacts) patchPerSlugConfig(
+	layers *snippetLayers, existing, effect *configdecode.TransferDocument, changes [][]string,
 	spellingPairs [][2]string,
-) (string, string, bool, error) {
-	existing, replaces, ok, err := f.perSlugConfig(layers.perSlugFile)
-	if !ok {
-		return "", "", false, err
-	}
+) (string, bool) {
 	var written [][]string
 	for _, change := range changes {
 		value := lookupTransferPath(effect, change)
-		// A changed object is a leaf only while it is empty.
-		if current := lookupTransferPath(existing, change); value.Kind == configdecode.TransferObject &&
+		current := lookupTransferPath(existing, change)
+		if value.Kind == configdecode.TransferObject && len(value.Members) == 0 &&
 			current != nil && len(current.Members) > 0 {
 			continue
 		}
@@ -689,7 +870,7 @@ func (f ManagedConfigFacts) patchedPerSlugConfig(
 		written = append(written, change)
 	}
 	if len(written) == 0 {
-		return "", "", false, nil
+		return "", false
 	}
 	for _, pair := range spellingPairs {
 		replaced, kept := strings.Split(pair[0], "."), strings.Split(pair[1], ".")
@@ -704,14 +885,13 @@ func (f ManagedConfigFacts) patchedPerSlugConfig(
 			f.warnf("Did not update the managed config: the session replaced `%s` with `%s`, which another config "+
 				"snippet of the agent still sets. Update it, then start a new learning session.",
 				strings.Join(replaced, "."), strings.Join(kept, "."))
-			return "", "", false, nil
+			return "", false
 		}
 		if lookupTransferPath(existing, replaced) != nil {
 			removeTransferPath(existing, replaced)
 		}
 	}
-	content, ok := encodedConfig(f, existing)
-	return content, replaces, ok, nil
+	return encodedConfig(f, existing)
 }
 
 // removeTransferPath removes the member at keyPath, which document holds.
@@ -751,13 +931,19 @@ func jsonObjectWithinCap(content []byte) (*configdecode.TransferDocument, bool) 
 	return document, err == nil && document.Root.Kind == configdecode.TransferObject
 }
 
-// describeConsents names each provider or key a write-back adds, with the host
-// it reaches.
+// describeConsents names the additions that require an explicit decision.
 func describeConsents(consents []transfer.Consent) string {
 	described := make([]string, 0, len(consents))
 	for _, consent := range consents {
-		what := "the provider " + consent.Provider
-		if consent.Kind == transfer.ConsentAPIKey {
+		var what string
+		switch consent.Kind {
+		case transfer.ConsentProvider:
+			what = "the provider " + consent.Provider
+		case transfer.ConsentMCP:
+			what = "the remote MCP server at " + consent.Integration
+		case transfer.ConsentPlugin:
+			what = "the executable plugin " + consent.Integration + " (provides session-history tools)"
+		case transfer.ConsentAPIKey:
 			what = "an API key for " + consent.Provider
 			if consent.EnvVar != "" {
 				what += " (secret " + consent.EnvVar + ")"

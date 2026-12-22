@@ -6,16 +6,16 @@ import (
 	"unicode"
 )
 
-// GreenBold wraps text in the green bold SGR style and reset.
+// GreenBold wraps text in bold green SGR styling followed by a reset.
 func GreenBold(text string) string { return ansiGreenBold + text + ansiReset }
 
-// YellowBold wraps text in the yellow bold SGR style and reset.
+// YellowBold wraps text in bold yellow SGR styling followed by a reset.
 func YellowBold(text string) string { return ansiYellowBold + text + ansiReset }
 
-// RedBold wraps text in the red bold SGR style and reset.
+// RedBold wraps text in bold red SGR styling followed by a reset.
 func RedBold(text string) string { return ansiRedBold + text + ansiReset }
 
-// Dim wraps text in the dim SGR style and reset.
+// Dim wraps text in dim SGR styling followed by a reset.
 func Dim(text string) string { return ansiDim + text + ansiReset }
 
 // StripANSICodes removes ANSI escape sequences from s, returning the visible

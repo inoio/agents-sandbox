@@ -64,7 +64,7 @@ func (ImagePrinter) Headers() []string {
 }
 
 func (ImagePrinter) Cells(i image.Info) []string {
-	return []string{i.Reference, truncateDigest(i.Digest), formatImageSize(i.SizeBytes), formatImageTime(i.CreatedAt)}
+	return []string{i.Reference, truncateDigest(i.Digest), formatImageSize(i.SizeBytes), formatTimestamp(i.CreatedAt)}
 }
 
 type jsonImage struct {
@@ -81,7 +81,7 @@ func (ImagePrinter) JSON(infos []image.Info) any {
 			Reference: i.Reference,
 			Digest:    i.Digest,
 			Size:      formatImageSize(i.SizeBytes),
-			Created:   formatImageTime(i.CreatedAt),
+			Created:   formatTimestamp(i.CreatedAt),
 		})
 	}
 	return out
@@ -105,7 +105,7 @@ func (VolumePrinter) Headers() []string {
 }
 
 func (VolumePrinter) Cells(v volume.VolumeInfo) []string {
-	return []string{v.Name, v.Kind, volumeSize(v.Kind, v.QuotaMiB, v.CapacityBytes), formatVolumeTime(v.CreatedAt)}
+	return []string{v.Name, v.Kind, volumeSize(v.Kind, v.QuotaMiB, v.CapacityBytes), formatVolumeTimestamp(v.CreatedAt)}
 }
 
 type jsonVolume struct {
@@ -122,7 +122,7 @@ func (VolumePrinter) JSON(infos []volume.VolumeInfo) any {
 			Name:      v.Name,
 			Kind:      v.Kind,
 			Size:      volumeSize(v.Kind, v.QuotaMiB, v.CapacityBytes),
-			CreatedAt: formatVolumeTime(v.CreatedAt),
+			CreatedAt: formatVolumeTimestamp(v.CreatedAt),
 		})
 	}
 	return out

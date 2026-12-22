@@ -13,7 +13,7 @@ import (
 )
 
 // TestListSandboxesPopulatesInfo pins the fields a listed VM carries: name,
-// status, image, labels, and its created/updated times both formatted and raw.
+// status, image, labels, and its raw created/updated times.
 func TestListSandboxesPopulatesInfo(t *testing.T) {
 	now := time.Date(2026, 8, 17, 10, 30, 0, 0, time.UTC)
 	mock := &msbtest.MockMsbClient{}

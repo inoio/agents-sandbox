@@ -13,6 +13,9 @@ import (
 type TransferDeclarations struct {
 	// Hosts maps each declared name to its host scopes.
 	Hosts map[string][]string
+	// HeaderBound maps each declared name limited to named header fields. It
+	// authorizes a reference in one of those headers only.
+	HeaderBound map[string]HeaderScope
 	// LiteralPlaceholders names the declarations whose placeholder is
 	// PlaceholderFor(name), the only ones a ${NAME} reference reaches.
 	LiteralPlaceholders map[string]bool
@@ -21,12 +24,19 @@ type TransferDeclarations struct {
 	ProjectOwned map[string]bool
 }
 
+// HeaderScope is where a secret limited to header fields is substituted.
+type HeaderScope struct {
+	Hosts  []string
+	Fields []string
+}
+
 // DeclaredForTransfer maps each secret the user scopes declare to its host
 // scopes, resolved the way the runtime resolves it: every scope's legacy
 // env.secret loads before every scope's env.secret.yaml, and a later one wins.
-// A winner from the project scope, one that allows any host, or one limited to
-// named header fields authorizes no reference, so its name is left out: which
-// header a provider sends its key in is not known to the transfer.
+// A winner from the project scope or one that allows any host authorizes no
+// reference, so its name is left out. One limited to named header fields is
+// reported apart: which header a provider sends its key in is not known to the
+// transfer.
 func DeclaredForTransfer(paths configpaths.ConfigPaths, slug string) TransferDeclarations {
 	type declaration struct {
 		spec    SecretSpec
@@ -47,7 +57,8 @@ func DeclaredForTransfer(paths configpaths.ConfigPaths, slug string) TransferDec
 		}
 	}
 	declared := TransferDeclarations{
-		Hosts: map[string][]string{}, LiteralPlaceholders: map[string]bool{}, ProjectOwned: map[string]bool{},
+		Hosts: map[string][]string{}, HeaderBound: map[string]HeaderScope{},
+		LiteralPlaceholders: map[string]bool{}, ProjectOwned: map[string]bool{},
 	}
 	for _, name := range slices.Sorted(maps.Keys(effective)) {
 		winner := effective[name]
@@ -57,11 +68,16 @@ func DeclaredForTransfer(paths configpaths.ConfigPaths, slug string) TransferDec
 			declared.ProjectOwned[name] = !winner.legacy
 			continue
 		}
-		if winner.spec.AllowAnyHostDangerous || len(winner.spec.HeaderFields) > 0 {
+		if winner.spec.AllowAnyHostDangerous {
 			continue
 		}
-		declared.Hosts[name] = slices.DeleteFunc(append([]string{winner.spec.Host}, winner.spec.Hosts...),
+		hosts := slices.DeleteFunc(append([]string{winner.spec.Host}, winner.spec.Hosts...),
 			func(host string) bool { return host == "" })
+		if len(winner.spec.HeaderFields) > 0 {
+			declared.HeaderBound[name] = HeaderScope{Hosts: hosts, Fields: winner.spec.HeaderFields}
+		} else {
+			declared.Hosts[name] = hosts
+		}
 		if winner.spec.Placeholder == PlaceholderFor(name) {
 			declared.LiteralPlaceholders[name] = true
 		}

@@ -14,7 +14,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 )
 
-// Info holds raw information about a sandbox VM.
+// Info holds raw list values for a sandbox VM: status, timestamps, and labels.
 type Info struct {
 	Name      string
 	Status    msb.SandboxStatus

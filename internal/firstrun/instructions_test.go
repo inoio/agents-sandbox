@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
+	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -175,7 +176,7 @@ func TestSeedInstructionsReportsAFailedWriteAndContinues(t *testing.T) {
 	writeHostFile(t, targetDir, "CLAUDE.md/blocker", "a directory where the file would go\n")
 	writeHostFile(t, targetDir, "skills/deploy/README.md/blocker", "a directory where the file would go\n")
 
-	outcome := seedInstructions(claudeCodeAgent(t), hostHome, targetDir)
+	outcome := seedInstructions(claudeCodeAgent(t), hostHome, targetDir, atomicwrite.WriteFileMode)
 
 	require.Equal(t, []string{
 		filepath.Join(hostHome, ".claude/CLAUDE.md"),

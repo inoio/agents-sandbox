@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,18 +38,19 @@ func TestListImagesIncludesBothSchemes(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	size := int64(1024 * 1024 * 1024)
 	created := time.Date(2026, 8, 17, 10, 42, 36, 0, time.UTC)
 	expected := []Info{
 		{
 			Reference: "agents-sandbox/runner-proj-1mjusbm3wikhb0:opencode-latest",
 			Digest:    "sha256:abc123",
-			SizeBytes: &size,
+			SizeBytes: int64Ptr(1024 * 1024 * 1024),
 			CreatedAt: created,
 		},
 		{
 			Reference: "otherproj-1mjusbm3wikhb0:opencode-latest",
 			Digest:    "sha256:def789",
+			SizeBytes: nil,
+			CreatedAt: time.Time{},
 		},
 	}
 	if len(result) != len(expected) {
@@ -58,6 +58,32 @@ func TestListImagesIncludesBothSchemes(t *testing.T) {
 	}
 	if !reflect.DeepEqual(result, expected) {
 		t.Errorf("ListImages() mismatch\n  got:  %+v\n  want: %+v", result, expected)
+	}
+}
+
+// TestListImagesPreservesRawSizes pins that nil, negative, and zero size
+// pointers pass through unchanged.
+func TestListImagesPreservesRawSizes(t *testing.T) {
+	mockClient := &msbtest.MockMsbClient{
+		Images: []msb.ImageHandle{
+			msbtest.MockImageHandle{Reference_: "nil-1mjusbm3wikhb0:latest", SizeBytes_: nil},
+			msbtest.MockImageHandle{Reference_: "negative-1mjusbm3wikhb0:latest", SizeBytes_: int64Ptr(-1)},
+			msbtest.MockImageHandle{Reference_: "zero-1mjusbm3wikhb0:latest", SizeBytes_: int64Ptr(0)},
+		},
+	}
+	msbtest.WithMsbMock(t, mockClient)
+
+	result, err := ListImages(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []Info{
+		{Reference: "nil-1mjusbm3wikhb0:latest", SizeBytes: nil},
+		{Reference: "negative-1mjusbm3wikhb0:latest", SizeBytes: int64Ptr(-1)},
+		{Reference: "zero-1mjusbm3wikhb0:latest", SizeBytes: int64Ptr(0)},
+	}
+	if !reflect.DeepEqual(result, want) {
+		t.Errorf("ListImages() = %+v, want raw sizes preserved %+v", result, want)
 	}
 }
 
@@ -102,6 +128,8 @@ func TestListImagesOmitsSingleSegmentRefsWithoutHash(t *testing.T) {
 	want := []Info{{
 		Reference: "proj-1mjusbm3wikhb0:opencode-latest",
 		Digest:    "sha256:owned",
+		SizeBytes: nil,
+		CreatedAt: time.Time{},
 	}}
 	if !reflect.DeepEqual(result, want) {
 		t.Errorf("ListImages() = %+v, want only the hash-bearing runner image %+v", result, want)
@@ -137,33 +165,6 @@ func TestListImagesEmptyReturnsNil(t *testing.T) {
 	}
 	if result != nil {
 		t.Errorf("expected nil for empty list, got %+v", result)
-	}
-}
-
-// TestListImagesPreservesRawSizes pins that negative and zero raw sizes pass
-// through unchanged instead of being clamped or treated as unknown.
-func TestListImagesPreservesRawSizes(t *testing.T) {
-	for _, size := range []int64{-1, 0} {
-		t.Run("size "+strconv.FormatInt(size, 10), func(t *testing.T) {
-			rawSize := size
-			mockClient := &msbtest.MockMsbClient{
-				Images: []msb.ImageHandle{
-					msbtest.MockImageHandle{
-						Reference_: "agents-sandbox/runner-proj-1mjusbm3wikhb0:opencode-latest",
-						SizeBytes_: &rawSize,
-					},
-				},
-			}
-			msbtest.WithMsbMock(t, mockClient)
-
-			result, err := ListImages(context.Background())
-			if err != nil {
-				t.Fatalf("ListImages() = %v", err)
-			}
-			if len(result) != 1 || result[0].SizeBytes == nil || *result[0].SizeBytes != size {
-				t.Errorf("ListImages() = %+v, want raw SizeBytes %d", result, size)
-			}
-		})
 	}
 }
 
