@@ -443,6 +443,29 @@ func TestCheckBaseMergeCleanupFailure(t *testing.T) {
 func TestCheckBaseMergeBaseRefResolution(t *testing.T) {
 	t.Parallel()
 
+	t.Run("explicit commit SHA base is not normalized under origin", func(t *testing.T) {
+		t.Parallel()
+		repo, _ := seedStaleOriginBaseMergeRepo(t)
+		base := repo.BranchHash("main").String()
+
+		env, scratch, marker := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t,
+			"cat main.txt > \"$COMPILE_RECORD\"\nexit 0\n")
+
+		result := runCheckBaseMerge(t, repo.Dir(), env, base)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "merged base "+base)
+		recorded, err := os.ReadFile(marker)
+		if err != nil {
+			t.Fatalf("read compile marker: %v", err)
+		}
+		if string(recorded) != "main\n" {
+			t.Errorf("compile ran on tree content %q, want merged main.txt %q", recorded, "main\n")
+		}
+		assertCleanup(t, repo.Dir(), scratch)
+	})
+
 	t.Run("symbolic origin/HEAD base resolves to the target branch before fetching", func(t *testing.T) {
 		t.Parallel()
 		repo, _ := seedStaleOriginBaseMergeRepo(t)

@@ -3,7 +3,8 @@
 # BASE can be any valid Git branch name, including Make expression syntax.
 # GNU Make auto-exports command-line variables and expands recursive values
 # before a later unexport directive is parsed, so unexport it before any
-# parse-time expansion can evaluate it.
+# parse-time expansion can evaluate it. Recipes that consume BASE read and
+# shell-quote its unexpanded value explicitly.
 unexport BASE
 
 VERSION ?= dev
@@ -465,6 +466,8 @@ coverage:
 SINGLE_QUOTE := '
 shell_quote = '$(subst $(SINGLE_QUOTE),$(SINGLE_QUOTE)\$(SINGLE_QUOTE)$(SINGLE_QUOTE),$(1))'
 base_arg = $(if $(value BASE),$(value BASE),origin/main)
+base_option = $(if $(value BASE),--base $(call shell_quote,$(value BASE)))
+base_assignment = $(if $(value BASE),BASE=$(call shell_quote,$(value BASE)))
 
 coverage-patch:
 	@./scripts/coverage-patch.sh --check-clean
@@ -505,7 +508,7 @@ lint:
 # (check-local-changes/check-branch-changes). `make check` and CI keep the
 # full-module `lint`.
 lint-changed:
-	@packages="$$(./scripts/changed-packages.sh $${BASE:+--base $$BASE} $(MODE))" || exit $$?; \
+	@packages="$$(./scripts/changed-packages.sh $(base_option) $(MODE))" || exit $$?; \
 	if [ -z "$$packages" ]; then echo "lint-changed: no changed Go packages"; exit 0; fi; \
 	echo "lint-changed:" $$packages; \
 	$(GOFLAGS_TRIMPATH) golangci-lint run --build-tags 'integration msb microsandbox_ffi_path' $$packages
@@ -736,21 +739,21 @@ check-local-changes:
 	$(MAKE) --no-print-directory check-selected TARGETS="$$selected" MODE=local
 
 check-branch-changes:
-	@targets="$$(./scripts/changed-targets.sh branch $${BASE:+--base $$BASE})" || { echo "check-branch-changes: scripts/changed-targets.sh failed" >&2; exit 1; }; \
+	@targets="$$(./scripts/changed-targets.sh branch $(base_option))" || { echo "check-branch-changes: scripts/changed-targets.sh failed" >&2; exit 1; }; \
 	if [ -z "$$targets" ]; then \
-		$(MAKE) --no-print-directory changelog-presence MODE=branch $${BASE:+BASE=$$BASE}; \
+		$(MAKE) --no-print-directory changelog-presence MODE=branch $(base_assignment); \
 		echo "check-branch-changes: no changed files"; exit 0; \
 	fi; \
 	selected="$$(printf '%s ' $$targets)"; \
 	echo "check-branch-changes: $$selected"; \
-	$(MAKE) --no-print-directory check-selected TARGETS="$$selected" MODE=branch $${BASE:+BASE=$$BASE}
+	$(MAKE) --no-print-directory check-selected TARGETS="$$selected" MODE=branch $(base_assignment)
 
 # Internal: run a diff-gated selection through the check runner. The heavy set is
 # filtered to the selection, since the runner rejects a heavy target it was not
 # handed. MODE/BASE feed changelog-presence; CHECK_RUNNER is a test seam.
 CHECK_RUNNER ?= ./scripts/check.sh
 check-selected:
-	@MODE="$(MODE)" BASE="$(BASE)" CHECK_HEAVY_TARGETS="$(filter $(TARGETS),$(CHECK_HEAVY_TARGETS))$(if $(filter lint-changed,$(TARGETS)), lint-changed)" JOBS=$(JOBS) $(CHECK_RUNNER) $(TARGETS) changelog-presence
+	@MODE="$(MODE)" $(base_assignment) CHECK_HEAVY_TARGETS="$(filter $(TARGETS),$(CHECK_HEAVY_TARGETS))$(if $(filter lint-changed,$(TARGETS)), lint-changed)" JOBS=$(JOBS) $(CHECK_RUNNER) $(TARGETS) changelog-presence
 
 # Changelog presence in the fast loop: a code change with no changelog.d/
 # fragment should fail locally, not only in CI. The changed list comes from
@@ -768,7 +771,7 @@ changelog-presence:
 	status=0; \
 	mode="$(MODE)"; \
 	if [ "$$mode" = branch ]; then \
-		./scripts/changed-files.sh --status $${BASE:+--base $$BASE} branch >"$$changed_file" 2>/dev/null || status=$$?; \
+		./scripts/changed-files.sh --status $(base_option) branch >"$$changed_file" 2>/dev/null || status=$$?; \
 	else \
 		./scripts/changed-files.sh local >"$$changed_file" || status=$$?; \
 	fi; \

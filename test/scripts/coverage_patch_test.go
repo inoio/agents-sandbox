@@ -504,6 +504,27 @@ func TestCoveragePatchScript(t *testing.T) {
 		assertContains(t, "stdout", result.Stdout, "no coverable added lines")
 	})
 
+	t.Run("explicit commit SHA base is not normalized under origin", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchStaleOriginRepo(t, "main")
+		base := repo.BranchHash("main").String()
+		writeUncoveredPatchProfile(t, repo.Dir())
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			base,
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "internal/foo/foo.go:5:")
+	})
+
 	t.Run("fetch ignores a rejecting reference-transaction hook", func(t *testing.T) {
 		t.Parallel()
 		repo := seedCoveragePatchStaleOriginRepo(t, "main")

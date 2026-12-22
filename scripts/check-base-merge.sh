@@ -17,17 +17,19 @@
 #
 # An unprefixed BASE branch name is resolved as origin/<BASE> when an origin
 # remote exists. Any BASE under origin/ (normalized or explicit) is fetched
-# first; explicit refs such as upstream/<branch> or refs/... are used as given
-# without fetching their remote. Set CHECK_BASE_MERGE_SKIP_FETCH=1 to compare
-# against local refs. Override the compile command with
+# first; explicit refs such as upstream/<branch>, refs/..., or a full commit
+# SHA are used as given without fetching their remote. Set
+# CHECK_BASE_MERGE_SKIP_FETCH=1 to compare against local refs. Override the
+# compile command with
 # CHECK_BASE_MERGE_COMPILE_CMD (default: make compile-all).
 #
 # Usage:
 #   check-base-merge.sh [options] [BASE]
 #
 # Arguments:
-#   BASE   Base ref or branch name to merge and compile against (default:
-#          origin/main). An unprefixed branch name resolves under origin/.
+#   BASE   Base ref, full commit SHA, or branch name to merge and compile
+#          against (default: origin/main). An unprefixed branch name resolves
+#          under origin/.
 #
 # Options:
 #   -h, --help   Show this help.
@@ -96,8 +98,12 @@ trap 'exit 143' TERM
 
 mkdir -p "$hooks_dir"
 
+is_commit_sha=false
+if [[ "$base" =~ ^[0-9a-fA-F]{40}$ || "$base" =~ ^[0-9a-fA-F]{64}$ ]]; then
+  is_commit_sha=true
+fi
 normalize_origin=false
-if [[ "$base" != refs/* ]] && git -C "$repo" remote get-url origin >/dev/null 2>&1; then
+if [[ "$is_commit_sha" != true && "$base" != refs/* ]] && git -C "$repo" remote get-url origin >/dev/null 2>&1; then
   normalize_origin=true
   while IFS= read -r remote; do
     if [[ -n "$remote" && "$base" == "$remote/"* ]]; then

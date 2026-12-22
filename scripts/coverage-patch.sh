@@ -17,9 +17,9 @@
 #
 # An unprefixed --base branch name is resolved as origin/<BASE> when an origin
 # remote exists. Any BASE under origin/ (normalized or explicit) is fetched
-# first; explicit refs such as upstream/<branch> or refs/... are used as given
-# without fetching their remote. Set COVERAGE_PATCH_SKIP_FETCH=1 to compare
-# against local refs.
+# first; explicit refs such as upstream/<branch>, refs/..., or a full commit
+# SHA are used as given without fetching their remote. Set
+# COVERAGE_PATCH_SKIP_FETCH=1 to compare against local refs.
 #
 # Run it after bringing the branch up to date with BASE so the local diff
 # matches the tree Codecov evaluates. `make coverage-patch` writes coverage.out
@@ -32,9 +32,9 @@
 #
 # Options:
 #   --profile PATH   Coverage profile to read (default: coverage.out).
-#   --base REF       Base ref or branch name for the diff BASE...HEAD (default:
-#                    origin/main). An unprefixed branch name resolves under
-#                    origin/.
+#   --base REF       Base ref, full commit SHA, or branch name for the diff
+#                    BASE...HEAD (default: origin/main). An unprefixed branch
+#                    name resolves under origin/.
 #   --repo DIR       Repository worktree to inspect (default: the CWD).
 #   --check-clean    Only verify the working tree has no uncommitted Go,
 #                    .codecov.yml, or go.mod changes, then exit 0 or 2.
@@ -127,8 +127,12 @@ fi
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 diff_file="$work_dir/diff"
 
+is_commit_sha=false
+if [[ "$base" =~ ^[0-9a-fA-F]{40}$ || "$base" =~ ^[0-9a-fA-F]{64}$ ]]; then
+  is_commit_sha=true
+fi
 normalize_origin=false
-if [[ "$base" != refs/* ]] && git -C "$repo" remote get-url origin >/dev/null 2>&1; then
+if [[ "$is_commit_sha" != true && "$base" != refs/* ]] && git -C "$repo" remote get-url origin >/dev/null 2>&1; then
   normalize_origin=true
   while IFS= read -r remote; do
     if [[ -n "$remote" && "$base" == "$remote/"* ]]; then
