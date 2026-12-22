@@ -40,7 +40,7 @@
   - Read If: Working on host link/URL opening (#273), the in-VM `xdg-open` shim, or a VM→host action channel.
 - `guides/ai-code-review.md`
   - Description: The review reference: accepted sources, request order and budget, records and freshness, the enqueue gate, rounds, behaviour-flip review rules, CodeRabbit config.
-  - Read If: Obtaining, recording, or checking a review before landing a PR; a PR refused by `scripts/pr-review-gate.sh`; changing reviewer setup or CodeRabbit settings; running a round (`scripts/wait-for-review.sh`); `pr-review-state.sh`'s columns; reviewing a behaviour flip.
+  - Read If: Obtaining, recording, or checking a review before landing a PR; a PR refused by `scripts/pr-review-gate.sh`; changing reviewer setup or CodeRabbit settings; running a round (`scripts/wait-for-review.sh`); timing `request-coderabbit-review.sh`; `pr-review-state.sh`'s columns; reviewing a behaviour flip.
 - `guides/branch-worktree-cleanup.md`
   - Description: How `cleanup-merged-branches.sh` removes merged worktrees/branches and reports the rest.
   - Read If: Running local worktree cleanup; a branch the sweep kept or removed.
@@ -104,8 +104,8 @@
 #### `specs/architecture/` - Cross-cutting package seams and run orchestration
 
 - `specs/architecture/`
-  - Description: Package seams: `client-injection.md`, `dry-run-preview.md`, `msb-seam.md`, `package-boundaries.md`, `termio-ui.md`.
-  - Read If: Changing `docker.Get()`/`configpaths.Get()` sites; `--dry-run`; msb roles/drift register or `ExecRequest.StdinBytes`; moving Printer/report DTOs; termio UI/prompts; an SDK upgrade.
+  - Description: Package seams: client injection, dry-run preview, msb seam, package boundaries, termio UI/roles, and presentation boundaries.
+  - Read If: Changing `docker.Get()`/`configpaths.Get()` sites; `--dry-run`; msb roles/drift register or `ExecRequest.StdinBytes`; moving Printer/inspect DTOs, formatting, or `StyleStatus` between domain packages, `internal/view`, and `internal/cliout`; narrowing `termio.UI`/`Prompter` roles; an SDK upgrade.
 
 #### `specs/ci/` - CI pipeline and quality gates
 

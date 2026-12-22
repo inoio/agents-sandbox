@@ -13,6 +13,8 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
+	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/learnpatterns"
 	"github.com/inoio/agents-sandbox/internal/notify"
 	"github.com/inoio/agents-sandbox/internal/sandbox/autogrow"
 	"github.com/inoio/agents-sandbox/internal/sandbox/channel"
@@ -127,7 +129,7 @@ type learnSession interface {
 	CaptureBaseline(ctx context.Context, k state.Key, agentName string) (string, error)
 	RecordManagedBaseline(
 		k state.Key, launcherFiles map[string][]byte, provisioned bool, generation uint64,
-		policy transfer.WriteBackPolicy,
+		policy transfer.WriteBackPolicy, userPatterns []keypattern.Pattern,
 	) error
 	Finish(ctx context.Context, in learn.FinishInput) error
 	PreserveForReplay(ui termio.Logger) error
@@ -383,16 +385,15 @@ func Run(ctx context.Context, opts options.RunOptions, mode options.Mode, ui ter
 	k := ses.Key()
 	opts = applyAppliedLimits(ses, opts)
 
-	learnHome := ""
-	if learnRun != nil {
-		home, err := learnRun.CaptureBaseline(ctx, k, k.Agent)
-		if err != nil {
-			ui.Warnf("learn mode: capturing the session baseline failed: %v", err)
-		} else {
-			learnHome = home
-			reportTakenOverSession(learnRun, k.Agent, ui)
-			recordManagedBaseline(learnRun, k, ses, opts.StrictConfigTransferEnabled, ui)
-		}
+	learnHome, err := captureRunBaseline(ctx, learnRun, ses, opts, ui)
+	if errors.Is(err, learn.ErrPendingReview) {
+		ui.Warnf("learn mode: %v", err)
+		// Keep the observation transport up through attach; the prepared VM
+		// already uses it. There is no baseline or after-run for this session.
+		learnRun, err = nil, nil
+	}
+	if err != nil {
+		return err
 	}
 
 	a := opts.ResolvedAgent
@@ -480,6 +481,28 @@ func printHostResumeCommand(a agent.Resolved, relaunchFlags []string, ui termio.
 	command = append(command, "--")
 	command = append(command, a.Resume.ResumeArgs()...)
 	ui.Infof("To continue the latest session in the sandbox, run: %s", strings.Join(command, " "))
+}
+
+// captureRunBaseline records the starting state before attach. Setup requires
+// a baseline; a regular learning run can attach after warning about a failure.
+func captureRunBaseline(
+	ctx context.Context, learning learnSession, ses preparedSandbox, opts options.RunOptions, ui termio.UI,
+) (string, error) {
+	if learning == nil {
+		return "", nil
+	}
+	key := ses.Key()
+	home, err := learning.CaptureBaseline(ctx, key, key.Agent)
+	if err != nil {
+		if opts.Setup || errors.Is(err, learn.ErrPendingReview) {
+			return "", err
+		}
+		ui.Warnf("learn mode: capturing the session baseline failed: %v", err)
+		return "", nil
+	}
+	reportTakenOverSession(learning, key.Agent, ui)
+	recordManagedBaseline(learning, key, opts.ConfigSlug, ses, opts.StrictConfigTransferEnabled, ui)
+	return home, nil
 }
 
 // beginLearn opens the observation channel, or a passive learn session when it
@@ -902,7 +925,8 @@ type launcherHomeFiles interface {
 // reviewed write-back policy. A failure leaves no baseline, so the after-run
 // refuses the write-back instead of comparing against an earlier session's.
 func recordManagedBaseline(
-	learnRun learnSession, k state.Key, provisioned launcherHomeFiles, strictTransfer bool, ui termio.Logger,
+	learnRun learnSession, k state.Key, configSlug string, provisioned launcherHomeFiles, strictTransfer bool,
+	ui termio.Logger,
 ) {
 	if !strictTransfer {
 		return
@@ -918,6 +942,7 @@ func recordManagedBaseline(
 		complete,
 		provisioned.ProvisioningGeneration(),
 		policy,
+		learnpatterns.Load(configpaths.Get(), configSlug, k.Agent).Patterns,
 	); err != nil {
 		ui.Warnf("learn mode: recording the managed config baseline failed: %v", err)
 	}

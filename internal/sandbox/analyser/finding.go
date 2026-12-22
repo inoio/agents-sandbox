@@ -218,6 +218,9 @@ type ManagedConfigWrite struct {
 	// none. The applier refuses a write once the snippets differ, since a
 	// snippet added or changed meanwhile may override a saved setting.
 	Layers string
+	// IntegrationProvisioning is the exact launcher merge for a reviewed
+	// integration write, which must provision no sibling config files.
+	IntegrationProvisioning string
 }
 
 // ManagedConfigAbsent is ManagedConfigWrite.Replaces for a destination that

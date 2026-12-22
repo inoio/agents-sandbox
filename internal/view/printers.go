@@ -7,7 +7,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
-	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 const (
@@ -30,7 +29,7 @@ func (SandboxPrinter) Headers() []string {
 }
 
 func (SandboxPrinter) Cells(s sandbox.Info) []string {
-	return []string{s.Name, s.Image, termio.StyleStatus(s.Status), s.CreatedAt}
+	return []string{s.Name, s.Image, styleStatus(s.Status), formatTimestamp(s.CreatedAt)}
 }
 
 type jsonSandbox struct {
@@ -47,10 +46,10 @@ func (SandboxPrinter) JSON(infos []sandbox.Info) any {
 	for _, s := range infos {
 		out = append(out, jsonSandbox{
 			Name:    s.Name,
-			Status:  s.Status,
+			Status:  string(s.Status),
 			Image:   s.Image,
-			Created: s.CreatedAtRaw,
-			Updated: s.UpdatedAtRaw,
+			Created: s.CreatedAt,
+			Updated: s.UpdatedAt,
 			Labels:  s.Labels,
 		})
 	}
@@ -65,7 +64,7 @@ func (ImagePrinter) Headers() []string {
 }
 
 func (ImagePrinter) Cells(i image.Info) []string {
-	return []string{i.Reference, truncateDigest(i.Digest), i.Size, i.CreatedAt}
+	return []string{i.Reference, truncateDigest(i.Digest), formatImageSize(i.SizeBytes), formatTimestamp(i.CreatedAt)}
 }
 
 type jsonImage struct {
@@ -81,8 +80,8 @@ func (ImagePrinter) JSON(infos []image.Info) any {
 		out = append(out, jsonImage{
 			Reference: i.Reference,
 			Digest:    i.Digest,
-			Size:      i.Size,
-			Created:   i.CreatedAt,
+			Size:      formatImageSize(i.SizeBytes),
+			Created:   formatTimestamp(i.CreatedAt),
 		})
 	}
 	return out
@@ -106,7 +105,7 @@ func (VolumePrinter) Headers() []string {
 }
 
 func (VolumePrinter) Cells(v volume.VolumeInfo) []string {
-	return []string{v.Name, v.Kind, volumeSize(v.Kind, v.QuotaMiB, v.CapacityBytes), v.CreatedAt}
+	return []string{v.Name, v.Kind, volumeSize(v.Kind, v.QuotaMiB, v.CapacityBytes), formatVolumeTimestamp(v.CreatedAt)}
 }
 
 type jsonVolume struct {
@@ -123,7 +122,7 @@ func (VolumePrinter) JSON(infos []volume.VolumeInfo) any {
 			Name:      v.Name,
 			Kind:      v.Kind,
 			Size:      volumeSize(v.Kind, v.QuotaMiB, v.CapacityBytes),
-			CreatedAt: v.CreatedAt,
+			CreatedAt: formatVolumeTimestamp(v.CreatedAt),
 		})
 	}
 	return out

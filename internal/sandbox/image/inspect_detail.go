@@ -3,18 +3,19 @@ package image
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 )
 
 // LayerInfo is one OCI layer of an inspected image.
 type LayerInfo struct {
-	Position       int32
-	DiffID         string
-	BlobDigest     string
-	MediaType      string
-	CompressedSize string
-	ErofsSize      string
+	Position            int32
+	DiffID              string
+	BlobDigest          string
+	MediaType           string
+	CompressedSizeBytes *int64
+	ErofsSizeBytes      *int64
 }
 
 // ImageDetail is the inspected identity, manifest, and OCI config of a cached
@@ -24,8 +25,8 @@ type ImageDetail struct {
 	Digest       string
 	Architecture string
 	OS           string
-	Size         string
-	CreatedAt    string
+	SizeBytes    *int64
+	CreatedAt    time.Time
 	Env          []string
 	Cmd          []string
 	Entrypoint   []string
@@ -45,12 +46,12 @@ func InspectImage(ctx context.Context, ref string) (ImageDetail, error) {
 	layers := make([]LayerInfo, 0, len(detail.Layers))
 	for _, l := range detail.Layers {
 		layers = append(layers, LayerInfo{
-			Position:       l.Position,
-			DiffID:         l.DiffID,
-			BlobDigest:     l.BlobDigest,
-			MediaType:      l.MediaType,
-			CompressedSize: imageSize(l.CompressedSizeBytes),
-			ErofsSize:      imageSize(l.ErofsSizeBytes),
+			Position:            l.Position,
+			DiffID:              l.DiffID,
+			BlobDigest:          l.BlobDigest,
+			MediaType:           l.MediaType,
+			CompressedSizeBytes: l.CompressedSizeBytes,
+			ErofsSizeBytes:      l.ErofsSizeBytes,
 		})
 	}
 	return ImageDetail{
@@ -58,8 +59,8 @@ func InspectImage(ctx context.Context, ref string) (ImageDetail, error) {
 		Digest:       detail.ManifestDigest,
 		Architecture: detail.Architecture,
 		OS:           detail.OS,
-		Size:         imageSize(detail.SizeBytes),
-		CreatedAt:    FormatImageTime(detail.CreatedAt),
+		SizeBytes:    detail.SizeBytes,
+		CreatedAt:    detail.CreatedAt,
 		Env:          detail.Config.Env,
 		Cmd:          detail.Config.Cmd,
 		Entrypoint:   detail.Config.Entrypoint,

@@ -23,8 +23,10 @@ func writeBackOfUnit(t *testing.T, baseline string, files []UnitFile, userPatter
 	fingerprint, err := FingerprintEffect(policy, parsedEffect(t, baseline))
 	require.NoError(t, err)
 	declared := map[string][]string{"OPENROUTER_API_KEY": {"openrouter.ai"}}
+	userPatternSet := patterns(t, userPatterns...)
 	return WriteBack(WriteBackRequest{
-		Policy: policy, Baseline: fingerprint, Files: files, UserPatterns: patterns(t, userPatterns...),
+		Policy: policy, Baseline: fingerprint, Held: HeldPaths(parsedEffect(t, baseline), userPatternSet),
+		Files: files, UserPatterns: userPatternSet,
 		DeclaredEnvVars: declared, LiteralPlaceholders: literalPlaceholders(declared),
 	})
 }
@@ -56,6 +58,210 @@ func TestWriteBackOfAnUnchangedEffectChangesNothing(t *testing.T) {
 	require.Empty(t, result.Changes)
 	require.Empty(t, result.Consents)
 	require.False(t, result.RemovesSettings)
+}
+
+func TestWriteBackReviewedIntegrations(t *testing.T) {
+	t.Parallel()
+	const remote = `{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
+	const native = `{"mcp":{"servers":{"context7":` + remote + `}},"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`
+	const legacy = `{"mcp":{"context7":` + remote + `},"plugin":["@fro.bot/opencode-plugin@0.1.0"]}`
+	for _, candidate := range []string{native, legacy} {
+		result := writeBackOf(t, `{}`, candidate)
+		require.Empty(t, result.Refusals)
+		require.Len(t, result.Changes, 2, "write each reviewed integration group intact")
+		require.Len(t, result.Consents, 2)
+		require.Len(t, result.ConsentsFor([][]string{{"mcp"}}), 1)
+		unchanged := writeBackOf(t, candidate, candidate)
+		require.Empty(t, unchanged.Refusals)
+		require.Empty(t, unchanged.Consents)
+		require.Empty(t, unchanged.Changes)
+		require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(writeBackOf(t, candidate, `{}`)))
+	}
+	for _, empty := range []string{`{"mcp":{},"plugins":[]}`, `{"mcp":{"servers":{}},"plugins":[]}`} {
+		fromEmpty := writeBackOf(t, empty, native)
+		require.Empty(t, fromEmpty.Refusals)
+		require.Len(t, fromEmpty.Consents, 2)
+		require.Equal(t, [][]string{{"mcp"}, {"plugins"}}, fromEmpty.Changes)
+	}
+	replacePlugin := writeBackOf(t, `{"plugins":["existing@1.2.3"]}`, native)
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(replacePlugin))
+	require.Equal(t, []string{"plugins"}, replacePlugin.Refusals[0].Refusal.Location)
+	changeEndpoint := writeBackOf(
+		t,
+		strings.Replace(native, "https://mcp.context7.com/mcp", "https://other.example/mcp", 1),
+		native,
+	)
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(changeEndpoint))
+	require.Equal(t, []string{"mcp"}, changeEndpoint.Refusals[0].Refusal.Location)
+	mixed := writeBackOf(t, `{}`, `{"mcp":{"context7":`+remote+`,"servers":{"context7":`+remote+`}}}`)
+	require.NotEmpty(t, mixed.Refusals)
+	for _, candidate := range []string{
+		strings.Replace(native, "https://mcp.context7.com/mcp", "https://mcp.context7.com/mcp?token=hidden", 1),
+		strings.Replace(native, `"oauth":false`, `"oauth":{"client_secret":"hidden"}`, 1),
+		strings.Replace(native, `,"oauth":false`, ``, 1),
+		strings.Replace(native, `"oauth":false`, `"oauth":false,"headers":{"x":"{env:KEY}"}`, 1),
+		strings.Replace(native, `"type":"remote"`, `"type":"local","command":["npx","example"]`, 1),
+		strings.Replace(native, `@fro.bot/opencode-plugin@0.1.0`, `@fro.bot/opencode-plugin@latest`, 1),
+		strings.Replace(native, `"@fro.bot/opencode-plugin@0.1.0"`, `{"package":"@fro.bot/opencode-plugin@0.1.0","options":{}}`, 1),
+	} {
+		seed := opencode2Seed(t, candidate)
+		require.NotEmpty(t, seed.Refusals, candidate)
+		require.NotEmpty(t, seed.Refusals[0].Location, "identify the refused path")
+		require.Empty(t, seed.Content)
+		result := writeBackOf(t, `{}`, candidate)
+		require.NotEmpty(t, result.Refusals, candidate)
+		require.Empty(t, result.Consents)
+		require.Nil(t, result.Effect)
+	}
+}
+
+func TestReviewedMCPRefusalNamesUnsupportedSettingsAndCredentials(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ fields, location, reason string }{
+		{`"oauth":true`, "oauth", "a value is outside what the transfer policy admits"},
+		{`"oauth":"false"`, "oauth", "a value is outside what the transfer policy admits"},
+		{`"oauth":false,"command":["npx","--access-token","sensitive-value"]`, "command", "it holds a credential"},
+		{`"oauth":{"client_secret":"sensitive-value"}`, "oauth", "it holds a credential"},
+	} {
+		candidate := `{"mcp":{"servers":{"context7":{"type":"remote","url":"https://mcp.context7.com/mcp",` + tc.fields +
+			`}}},"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`
+		seed := opencode2Seed(t, candidate)
+		require.Empty(t, seed.Content)
+		writeBack := writeBackOf(t, `{}`, candidate)
+		require.Nil(t, writeBack.Effect)
+		require.Empty(t, writeBack.Consents)
+		require.Len(t, writeBack.Refusals, 1)
+		for direction, refusals := range map[Direction][]TransferRefusal{
+			TransferSeed: seed.Refusals, TransferWriteBack: {writeBack.Refusals[0].Refusal},
+		} {
+			text := Render(unitJSONC, "opencode2", direction, refusals)
+			require.Contains(t, text, tc.reason+" (at `mcp.servers.context7."+tc.location+"`)")
+			require.NotContains(t, text, "sensitive-value")
+		}
+	}
+}
+
+// A Context7 entry other than the reviewed one is an unreviewed path: refused
+// until the user declares it, then held to the baseline like any declared path.
+func TestContext7EntriesOutsideTheReviewedShapeFollowTheUserTier(t *testing.T) {
+	t.Parallel()
+	for name, fields := range map[string]string{
+		"local":         `"type":"local","command":["npx","@upstash/context7-mcp"]`,
+		"without oauth": `"type":"remote","url":"https://mcp.context7.com/mcp"`,
+		"without type":  `"url":"https://mcp.context7.com/mcp","oauth":false`,
+		"without url":   `"type":"remote","oauth":false`,
+		"other url":     `"type":"remote","url":"https://context7.example/mcp","oauth":false`,
+		"extra field":   `"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false,"enabled":true`,
+	} {
+		for _, candidate := range []string{
+			`{"mcp":{"context7":{` + fields + `}}}`,
+			`{"mcp":{"servers":{"context7":{` + fields + `}}}}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				undeclared := opencode2Seed(t, candidate)
+				require.Equal(t, []TransferReason{ReasonUnsupportedPath}, reasons(undeclared.Refusals), candidate)
+
+				declared := opencode2Seed(t, candidate, "mcp.**")
+				require.Empty(t, declared.Refusals, candidate)
+
+				unchanged := writeBackOf(t, candidate, candidate, "mcp.**")
+				require.Empty(t, unchanged.Refusals, candidate)
+				require.Empty(t, unchanged.Consents, candidate)
+
+				added := writeBackOf(t, `{}`, candidate, "mcp.**")
+				require.NotEmpty(t, added.Refusals, candidate)
+				for _, reason := range refusalReasons(added) {
+					require.Equal(t, ReasonWriteBackChanged, reason, candidate)
+				}
+			})
+		}
+	}
+}
+
+func TestWriteBackCannotUseReviewedConsentForOtherIntegrations(t *testing.T) {
+	t.Parallel()
+	const context7 = `{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
+	for _, tc := range []struct{ baseline, candidate, path string }{
+		{`{}`, `{"mcp":{}}`, "mcp"},
+		{`{}`, `{"mcp":{"servers":{}}}`, "mcp"},
+		{`{}`, `{"mcp":{"local":{"command":["npx","example"]}}}`, "mcp"},
+		{`{}`, `{"mcp":{"context7":` + context7 + `,"local":{"command":["npx","example"]}}}`, "mcp"},
+		{`{}`, `{"mcp":{"servers":{"example":{}}}}`, "mcp"},
+		{`{}`, `{"mcp":{"servers":{"context7":` + context7 + `,"example":{}}}}`, "mcp"},
+		{`{}`, `{"plugins":[]}`, "plugins"},
+		{`{}`, `{"plugins":["@fro.bot/opencode-plugin@0.1.0","other@1.2.3"]}`, "plugins"},
+		{`{}`, `{"plugin":["other@1.2.3"]}`, "plugin"},
+		{`{"mcp":{"servers":null}}`, `{"mcp":{"servers":{"context7":` + context7 + `}}}`, "mcp"},
+	} {
+		// The user tier can authorize structural paths but never bypass fixed
+		// write-back checks for settings it did not provision.
+		result := writeBackOf(t, tc.baseline, tc.candidate, "mcp.**", "plugins.**", "plugin.**")
+		require.Contains(t, refusalReasons(result), ReasonWriteBackChanged, tc.candidate)
+		require.Empty(t, result.Consents, tc.candidate)
+		require.Contains(t, result.Refusals, UnitRefusal{
+			File:    unitJSONC,
+			Refusal: TransferRefusal{Reason: ReasonWriteBackChanged, Location: []string{tc.path}, Offset: -1},
+		}, tc.candidate)
+	}
+}
+
+func TestReviewedAdditionsCheckTheCurrentIntegrationSlots(t *testing.T) {
+	t.Parallel()
+	const remote = `{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
+	const plugin = `["@fro.bot/opencode-plugin@0.1.0"]`
+	for _, pluginKey := range []string{"plugin", "plugins"} {
+		const model = `"model":"openai/gpt-4o"`
+		candidate := `{"mcp":{"servers":{"context7":` + remote + `}},"` + pluginKey + `":` + plugin + `,` + model + `}`
+		result := writeBackOf(t, `{}`, candidate)
+		require.Empty(t, result.Refusals)
+		require.Len(t, result.Consents, 3)
+		require.Empty(t, result.CurrentIntegrationConflicts([][]string{{"model"}},
+			parsedEffect(t, `{"mcp":{"context7":`+remote+`},"`+pluginKey+`":`+plugin+`}`)))
+		conflicts := func(current ...*configdecode.TransferDocument) [][]string {
+			return result.CurrentIntegrationConflicts(result.Changes, current...)
+		}
+		require.Empty(t, conflicts(nil, parsedEffect(t, `{`+model+`}`)))
+		require.Empty(t, conflicts(parsedEffect(t, `{"mcp":{},"`+pluginKey+`":[]}`)))
+		require.Empty(
+			t,
+			conflicts(parsedEffect(t, `{"mcp":{"servers":{}},"`+pluginKey+`":[]}`)),
+		)
+		for _, current := range []string{
+			`{"mcp":null}`, `{"mcp":{"servers":null}}`, `{"mcp":{"servers":{"context7":` + remote + `}}}`,
+			`{"mcp":{"context7":` + remote + `}}`, `{"mcp":{"servers":{},"other":{}}}`, `{"mcp":{"other":{}}}`,
+		} {
+			require.Equal(t, [][]string{{"mcp"}}, conflicts(parsedEffect(t, current)), current)
+		}
+		for _, key := range []string{"plugin", "plugins"} {
+			current := `{"` + key + `":` + plugin + `}`
+			require.Equal(
+				t,
+				[][]string{{key}},
+				conflicts(parsedEffect(t, current)),
+				current,
+			)
+		}
+		other := "plugins"
+		if pluginKey == "plugins" {
+			other = "plugin"
+		}
+		require.Equal(t, [][]string{{pluginKey}}, conflicts(parsedEffect(t, `{"`+pluginKey+`":null}`)))
+		require.Equal(t, [][]string{{"mcp"}, {other}}, conflicts(
+			parsedEffect(t, `{"mcp":{"context7":`+remote+`}}`), parsedEffect(t, `{"`+other+`":[]}`)))
+	}
+}
+
+func TestHasConfiguredIntegrations(t *testing.T) {
+	t.Parallel()
+	for _, content := range []string{`{}`, `{"plugins":[]}`, `{"mcp":{}}`, `{"mcp":{"servers":{}}}`} {
+		require.False(t, HasConfiguredIntegrations(parsedEffect(t, content)), content)
+	}
+	for _, content := range []string{
+		`{"mcp":{"servers":{"context7":{}}}}`, `{"plugin":["one@1"]}`, `{"plugins":["one@1"]}`,
+	} {
+		require.True(t, HasConfiguredIntegrations(parsedEffect(t, content)), content)
+	}
 }
 
 func TestWriteBackReportsARemovalOnly(t *testing.T) {
@@ -186,6 +392,39 @@ func TestWriteBackRefusesARemovedUserAuthorizedPath(t *testing.T) {
 			result := writeBackOf(t, tc.baseline, tc.candidate, tc.pattern)
 
 			require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+		})
+	}
+}
+
+func TestWriteBackRefusesARemovalBelowASubtreePattern(t *testing.T) {
+	t.Parallel()
+	const baseline = `{"compaction":{"auto":true,"buffer":"1%"}}`
+
+	removed := writeBackOf(t, baseline, `{"compaction":{"auto":true}}`, "compaction.**")
+	kept := writeBackOf(t, baseline, `{"compaction":{"auto":true,"buffer":"1%"}}`, "compaction.**")
+	unpatterned := writeBackOf(t, baseline, `{"compaction":{"auto":true}}`)
+
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(removed))
+	require.Empty(t, kept.Refusals)
+	require.Empty(t, unpatterned.Refusals, "a removal no pattern covers stays a removal")
+}
+
+func TestWriteBackRefusesAChangedProviderList(t *testing.T) {
+	t.Parallel()
+	const baseline = `{"provider":{"openrouter":{},"local":{}},"enabled_providers":["openrouter"]}`
+	for name, candidate := range map[string]string{
+		"an added entry": `{"provider":{"openrouter":{},"local":{}},"enabled_providers":["openrouter","local"]}`,
+		"a removed list": `{"provider":{"openrouter":{},"local":{}}}`,
+		"a disabled list": `{"provider":{"openrouter":{},"local":{}},"enabled_providers":["openrouter"],` +
+			`"disabled_providers":["local"]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(
+				t,
+				[]TransferReason{ReasonWriteBackChanged},
+				refusalReasons(writeBackOf(t, baseline, candidate)),
+			)
 		})
 	}
 }
@@ -501,4 +740,16 @@ func TestWriteBackRefusesAPlainEndpointForAKeyInOneMemberOrSplitAcrossTwo(t *tes
 
 	require.Equal(t, []TransferReason{ReasonValueOutsideDomain}, refusalReasons(single))
 	require.Equal(t, []UnitRefusal{{File: unitJSONC, Refusal: FileRefusal(ReasonAmbiguousDocument)}}, split.Refusals)
+}
+
+func TestCurrentIntegrationConflictsReportsEachConfiguredSlotOnce(t *testing.T) {
+	t.Parallel()
+	result := writeBackOf(t, `{}`, `{"mcp":{"servers":{"context7":{"type":"remote",`+
+		`"url":"https://mcp.context7.com/mcp","oauth":false}}},"plugins":["@fro.bot/opencode-plugin@0.1.0"]}`)
+	require.Len(t, result.Consents, 2)
+	current := parsedEffect(t, `{"plugins":["other@1"]}`)
+
+	// Only the plugin is written, so the check goes on past the MCP addition.
+	require.Equal(t, [][]string{{"plugins"}},
+		result.CurrentIntegrationConflicts([][]string{{"plugins"}}, current, current))
 }

@@ -31,7 +31,9 @@ The same gap means a newly registered harness has no test that it starts at all.
 runtime it requires, as `integration` names a real docker daemon). The targets select the suite and the cache only:
 `make test-msb-startup` runs the startup package, `make test-msb-sdk` the `msb`-tagged real-client tests in
 `internal/sandbox/msb/` (`realstack_msb_test.go`), `make test-msb` both (serialized with `go test -p 1`), and the
-`-cold` variants on a fresh home. None is part of `make check`, `make test`, or the default CI. The suite runs on a
+`-cold` variants on a fresh home. `TEST='<regexp>'` narrows `test-msb`, `test-msb-startup`, and `test-msb-sdk` to
+tests matching it (`go test -run`); an unset `TEST` runs the whole selected suite. None is part of `make check`,
+`make test`, or the default CI. The suite runs on a
 KVM host, or in the development VM when `nested-virt` is enabled; the runner-image prebuild trusts the sandbox
 interception CA automatically, so no base-image patch is needed. The host-vs-sandbox tuning is owned by the
 environment, not by a target: `AGENTS_SANDBOX_MSB_PARALLEL`, `..._VM_CPUS`, `..._TIMEOUT_FACTOR`,

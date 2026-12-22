@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/analyser"
@@ -528,6 +530,79 @@ func TestCaptureBaselineKeepsTheReplacedCaptureWhenRecordingFails(t *testing.T) 
 	}
 }
 
+func TestCaptureBaselineUsesSetupReservation(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedHomeVolume(t, k, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+	reservation, err := ReserveSetup(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reservation.Release)
+	run := Passive(network.Policy{})
+	defer run.Close()
+	if home, err := run.CaptureBaseline(
+		reservation.Context(t.Context()),
+		k,
+		k.Agent,
+	); err != nil ||
+		home != "/home/vol" {
+		t.Fatalf("capture with an already-held reservation = %q, %v; want /home/vol", home, err)
+	}
+	if _, err := ClaimSession(k); !errors.Is(err, ErrSessionOwned) {
+		t.Fatalf("setup must keep ownership through the run: %v", err)
+	}
+}
+
+func TestCaptureBaselineRejectsASetupReservationForAnotherKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	reservedKey := state.Key{Slug: "proj", Agent: "opencode2"}
+	preparedKey := state.Key{Slug: "other-proj", Agent: "opencode2"}
+	seedHomeVolume(t, preparedKey, "other-vol")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+	reservation, err := ReserveSetup(reservedKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reservation.Release)
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	home, err := run.CaptureBaseline(reservation.Context(t.Context()), preparedKey, preparedKey.Agent)
+	if home != "" || err == nil || !strings.Contains(err.Error(), "setup reservation does not match") {
+		t.Fatalf("capture under another key's reservation = %q, %v; want a key mismatch", home, err)
+	}
+	if _, found, err := ReadSession(preparedKey); err != nil || found {
+		t.Fatalf("capture without ownership wrote a session: found %v, error %v", found, err)
+	}
+}
+
+func TestCaptureBaselineKeepsTheReviewIfPrepareRestoresItsHome(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedHomeVolume(t, key, "current-home")
+	startedAt := time.Date(2026, 12, 11, 16, 30, 0, 0, time.UTC)
+	reservation, err := ReserveSetup(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reservation.Release)
+	// State can be repaired after the early checks, restoring a saved review
+	// alongside its home reference.
+	seedHomeVolume(t, key, "recoverable-home")
+	recordOrphanedSession(t, key, state.LearnSession{StartedAt: startedAt, HomeVolume: "recoverable-home"})
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+	home, err := run.CaptureBaseline(reservation.Context(t.Context()), key, key.Agent)
+	if home != "" || err == nil || !strings.Contains(err.Error(), ReviewCommand(key.Agent)) {
+		t.Fatalf("capture when the saved review becomes current = %q, %v; want the review command", home, err)
+	}
+	if saved, found, err := ReadSession(key); err != nil || !found || !saved.StartedAt.Equal(startedAt) {
+		t.Fatalf("capture changed the saved review: %+v (found %v, error %v)", saved, found, err)
+	}
+}
+
 // TestCaptureBaselineContinuesAnUnfinishedSession pins that a learning run
 // over an orphaned session whose observation was lost keeps that session's
 // start and baseline, so its after-run covers the home changes of both.
@@ -711,4 +786,53 @@ func TestCaptureBaselineKeepsAnInstalledRecord(t *testing.T) {
 	if _, err := ClaimSession(k); !errors.Is(err, ErrSessionOwned) {
 		t.Errorf("ClaimSession = %v, want the run to keep owning the session", err)
 	}
+}
+
+func TestCaptureBaselineKeepsAPendingReviewFromImplicitLearning(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		continuing, explicit bool
+		record               state.LearnSession
+		refused              bool
+	}{
+		"first-run choice":           {record: state.LearnSession{HomeVolume: "vol-1"}, refused: true},
+		"continued session":          {continuing: true, record: state.LearnSession{HomeVolume: "vol-1"}},
+		"continued saved capture":    {continuing: true, record: state.LearnSession{HomeVolume: "vol-1", ArtefactPath: "capture.json"}, refused: true},
+		"continued but home changed": {continuing: true, record: state.LearnSession{HomeVolume: "vol-0"}, refused: true},
+		"explicit learning":          {explicit: true, record: state.LearnSession{HomeVolume: "vol-1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "proj", Agent: "opencode2"}
+			seedHomeVolume(t, key, "vol-1")
+			recordOrphanedSession(t, key, testCase.record)
+			stubLearnReadback(t, "/home/vol", readback.Manifest{})
+			run := Passive(network.Policy{})
+			t.Cleanup(run.Close)
+			ctx := t.Context()
+			if !testCase.explicit {
+				ctx = WithImplicitLearning(ctx, testCase.continuing)
+			}
+
+			_, err := run.CaptureBaseline(ctx, key, key.Agent)
+
+			if testCase.refused {
+				require.ErrorIs(t, err, ErrPendingReview)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestCaptureBaselineStartsImplicitLearningWithoutAReview(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedHomeVolume(t, key, "vol-1")
+	stubLearnReadback(t, "/home/vol", readback.Manifest{})
+	run := Passive(network.Policy{})
+	t.Cleanup(run.Close)
+
+	_, err := run.CaptureBaseline(WithImplicitLearning(t.Context(), false), key, key.Agent)
+
+	require.NoError(t, err)
 }

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -380,14 +381,18 @@ func isEndpointKey(key string) bool {
 var endpointKeys = []string{"baseurl", "endpoint", "url"}
 
 // endpointHost normalizes an endpoint value to its host, dropping the scheme,
-// port, and path. A value that is not an absolute URL with a host yields "".
+// port, and path. A value that is not an absolute URL with a host, or whose host
+// is a pattern rather than a name, yields "".
 func endpointHost(raw string) string {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
+	if err != nil || !plainHostName.MatchString(parsed.Hostname()) {
 		return ""
 	}
 	return parsed.Hostname()
 }
+
+// plainHostName is a host written with ASCII letters, digits, '.', '-', and ':'.
+var plainHostName = regexp.MustCompile(`^[A-Za-z0-9.:-]+$`)
 
 // loginCredentialStore classifies a declared login store: the provider its
 // credential authenticates, and the agents the store applies to (nil = every

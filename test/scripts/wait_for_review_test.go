@@ -247,6 +247,70 @@ func TestWaitForReview(t *testing.T) {
 		assertContains(t, "argv", h.argv(), "/issues/42/comments")
 	})
 
+	t.Run("a too-many-files skip after the request ends the wait and is printed", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments(
+			reviewRequest(),
+			codeRabbitComment(noticedAfterRequest, tooManyFilesNotice),
+		)
+		h.writeGate(99, "")
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 6)
+		assertContains(t, "stdout", result.Stdout, "Too many files!")
+		assertContains(t, "stdout", result.Stdout, "too many files")
+		assertContains(t, "stdout", result.Stdout, "request Greptile or a delegated round instead")
+	})
+
+	t.Run("a too-many-files skip before the head does not end the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments(codeRabbitComment(beforeHead, tooManyFilesNotice))
+		h.writeGate(2, "")
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 0)
+	})
+
+	t.Run("a summary that quotes the too-many-files wording does not end the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments(
+			reviewRequest(),
+			codeRabbitComment(noticedAfterRequest,
+				"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n\n"+
+					"> [!NOTE]\n> The docs quote \"Too many files!\" as the skip wording.\n"),
+		)
+		h.writeGate(2, "")
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 0)
+	})
+
+	t.Run("a notice quoted in a code block does not end the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newWaitForReviewHarness(t)
+		h.writeHead(head)
+		h.writeComments(
+			reviewRequest(),
+			codeRabbitComment(noticedAfterRequest,
+				"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n\n"+
+					"```\n> ## Review limit reached\n> ## Too many files!\n```\n"),
+		)
+		h.writeGate(2, "")
+
+		result := h.run("42", head, "60")
+
+		assertStatus(t, result, 0)
+	})
+
 	t.Run("a notice before the head does not end the wait", func(t *testing.T) {
 		t.Parallel()
 		h := newWaitForReviewHarness(t)
@@ -1122,6 +1186,14 @@ const rateLimitNotice = "<!-- This is an auto-generated comment: summarize by co
 	"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n" +
 	"> [!WARNING]\n> ## Review limit reached\n>\n" +
 	"> **Next included review available in 7 minutes.**"
+
+// tooManyFilesNotice is the shape CodeRabbit's file-count skip comment has:
+// the generated skip marker inside its summary comment, with the hint heading.
+const tooManyFilesNotice = "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+	"<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n\n" +
+	"> [!WARNING]\n> ## Too many files!\n>\n" +
+	"> This pull request has more files than the review limit.\n\n" +
+	"<!-- end of auto-generated comment: skip review by coderabbit.ai -->"
 
 // summaryQuotingTheNotice is a review summary that quotes this branch's own
 // description of the wording: a summary, not the notice.

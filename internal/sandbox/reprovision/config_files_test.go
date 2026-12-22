@@ -2070,7 +2070,7 @@ func TestBuildMergedConfigNoMergerYieldsEmpty(t *testing.T) {
 		snippetPattern: "opencode*.json*",
 		vmConfigPath:   "/home/dev/.config/opencode/opencode.jsonc",
 	}
-	got, err := subject.buildMergedConfig(ConfigSource{UserDirs: []string{dir}})
+	got, err := subject.buildMergedConfig(ConfigSource{UserDirs: []string{dir}}, nil)
 	if err != nil {
 		t.Fatalf("buildMergedConfig: %v", err)
 	}

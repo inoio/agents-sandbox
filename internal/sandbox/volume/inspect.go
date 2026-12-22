@@ -3,6 +3,7 @@ package volume
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 )
@@ -18,7 +19,7 @@ type VolumeDetail struct {
 	DiskFormat    *string
 	DiskFstype    *string
 	Labels        map[string]string
-	CreatedAt     string
+	CreatedAt     time.Time
 }
 
 // InspectVolume returns the full detail of a home volume by name.
@@ -37,6 +38,6 @@ func InspectVolume(ctx context.Context, name string) (VolumeDetail, error) {
 		DiskFormat:    handle.DiskFormat(),
 		DiskFstype:    handle.DiskFstype(),
 		Labels:        handle.Labels(),
-		CreatedAt:     FormatVolumeTime(handle.CreatedAt()),
+		CreatedAt:     handle.CreatedAt(),
 	}, nil
 }

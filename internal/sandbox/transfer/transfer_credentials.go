@@ -71,7 +71,7 @@ func replaceStaticCredentials(
 ) ([]readback.Credential, TransferRefusal, bool) {
 	credentials := make([]readback.Credential, 0, len(statics))
 	for _, static := range statics {
-		placeholder := envsecret.PlaceholderFor(static.binding.EnvVar)
+		placeholder := static.binding.Prefix + envsecret.PlaceholderFor(static.binding.EnvVar)
 		if static.binding.EnvVar == "" || !replaceTransferNode(document, static.path, placeholder) {
 			return nil, FileRefusal(ReasonCredentialUnclassified), false
 		}
@@ -87,8 +87,9 @@ func replaceStaticCredentials(
 
 // credentialForNode returns the credential a replaced literal names.
 func credentialForNode(static staticLocation, source string) readback.Credential {
-	//exhaustruct:ignore // a config literal names no header field
+	//exhaustruct:ignore // the rest of a credential is read-back state
 	return readback.Credential{
+		Field:    static.binding.HeaderField,
 		Kind:     readback.CredentialStatic,
 		Source:   source,
 		Provider: secretshape.NormalizeToken(static.binding.Provider),
@@ -156,4 +157,22 @@ func cloneTransferValue(node *configdecode.TransferValue) *configdecode.Transfer
 		clone.Elements = append(clone.Elements, cloneTransferValue(element))
 	}
 	return &clone
+}
+
+// scopesFor returns the host scopes under which the declaration of name reaches
+// header, which is empty outside a header; declared is false when no usable
+// declaration does.
+func scopesFor(
+	hosts map[string][]string, headers map[string]envsecret.HeaderScope, name, header string,
+) ([]string, bool) {
+	if scopes, declared := hosts[name]; declared {
+		return scopes, true
+	}
+	bound := headers[name]
+	if header == "" || !slices.ContainsFunc(bound.Fields, func(field string) bool {
+		return strings.EqualFold(field, header)
+	}) {
+		return nil, false
+	}
+	return bound.Hosts, true
 }

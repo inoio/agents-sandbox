@@ -1,47 +1,47 @@
 #!/usr/bin/env bash
 #
-# wait-for-checks.sh - wait for a pull request's checks, retrying the watch
-# across a transient failure.
+# wait-for-checks.sh - wait for a pull request's checks, retrying transient API
+# failures until the timeout.
 #
 # Usage:
 #   wait-for-checks.sh <PR> <HEAD_SHA> [--required] [--timeout <SECONDS>] [--interval <SECONDS>]
 #
-# `gh pr checks <PR> --watch` blocks until every check reports, but it can also
-# exit mid-flight on a transient API failure while checks are still pending.
-# This wrapper re-runs the watch a bounded number of times and suppresses the
-# watch's repeated status table on stdout (its stderr diagnostics still pass
-# through); it prints its own bound-head verdict.
-# After each watch it reads the checks once to reach the verdict itself.
+# The script polls `gh pr checks` itself instead of wrapping `gh pr checks
+# --watch`: the watch can exit mid-flight on a transient API failure while
+# checks are still pending, and the fixed retry count such a wrapper needs
+# exhausts during a burst of failures even with a long timeout. Pending checks
+# retry at `--interval`; a failed or unreadable checks read retries with
+# exponential backoff (starting at `--interval`, capped at 120 seconds, and
+# overridable with WAIT_FOR_CHECKS_MAX_BACKOFF) until `--timeout`. Pending
+# checks never consume a retry budget, only the deadline does.
 #
 # The verdict is scoped to the PR's required checks, like the merge preflight:
 # a required `fail` or `cancel` bucket ends the wait as red, a pending check
 # retries, and an advisory `fail` or `cancel` does not fail the wait. The latest
 # check per name wins when GitHub reports a superseded run alongside its
 # replacement; a check without startedAt is treated as newer than a dated one
-# (a queued replacement can have no start time). With the default scope the
-# watch still waits for advisory checks
-# to settle and names any advisory failures on the success line; `--required`
-# watches and reads only the required checks, skipping advisory waits and output.
-# An empty required set, unrecognized bucket, or failed read is an error that
-# retries. `--interval` is both the polling interval passed to `gh` and the delay
-# between failed attempts, capped by the time left before `--timeout`.
+# (a queued replacement can have no start time). With the default scope the wait
+# also waits for advisory checks to settle and names any advisory failures on
+# the success line; `--required` reads only the required checks, skipping
+# advisory waits and output. An empty required set, unrecognized bucket, or
+# failed read is an error that retries.
 #
 # HEAD_SHA is the pushed commit being checked. The PR head is compared with it
-# before the first watch and after every watch-and-read, so a lagging headRefOid
-# or a head that moves during the wait is refused rather than certified. The
-# success line names the bound head.
+# before every checks read and again, with retries, before a pass or failure is
+# reported, so a lagging headRefOid or a head that moves during the wait is
+# refused rather than certified. The success line names the bound head.
 #
-# The timeout is checked between attempts, so one watch may run past it.
+# The timeout is checked between reads, so one `gh` read may run past it.
 #
 # Exit status: 0 when the required checks pass at HEAD_SHA; 1 when a required
 # check failed, the head could not be read or did not match HEAD_SHA, or the wait
-# ran out of attempts or time; 2 on a usage error.
+# ran out of time; 2 on a usage error.
 
 set -euo pipefail
 
-max_attempts=5
 timeout_seconds=3600
 interval=30
+max_backoff=120
 required_only=0
 
 usage() {
@@ -100,6 +100,16 @@ head_sha="$(printf '%s' "$head_sha" | tr '[:upper:]' '[:lower:]')"
 if ! command -v jq >/dev/null 2>&1; then
   printf 'wait-for-checks: jq is required\n' >&2
   exit 1
+fi
+if [[ -n "${WAIT_FOR_CHECKS_MAX_BACKOFF:-}" ]]; then
+  [[ "$WAIT_FOR_CHECKS_MAX_BACKOFF" =~ ^[1-9][0-9]*$ ]] || {
+    printf 'wait-for-checks: WAIT_FOR_CHECKS_MAX_BACKOFF must be a positive whole number of seconds\n' >&2
+    exit 2
+  }
+  max_backoff="$WAIT_FOR_CHECKS_MAX_BACKOFF"
+fi
+if (( interval > max_backoff )); then
+  max_backoff="$interval"
 fi
 
 # checks_verdict prints pass, pass:<advisory>, fail:<names>, pending, or error.
@@ -169,112 +179,98 @@ checks_verdict() {
   printf '%s' "$verdict"
 }
 
-expected_head="$head_sha"
-head_before=""
-if ! head_before="$(gh pr view "$pr" --json headRefOid --jq .headRefOid 2>/dev/null)"; then
-  printf 'wait-for-checks: could not read the head of PR #%s\n' "$pr" >&2
-  exit 1
-fi
-head_before="${head_before//[$'\r\n']/}"
-if [[ -z "$head_before" ]]; then
-  printf 'wait-for-checks: could not read the head of PR #%s\n' "$pr" >&2
-  exit 1
-fi
-if [[ "$head_before" != "$expected_head" ]]; then
-  printf 'wait-for-checks: PR #%s head is %s, not %s; wait for the push to be visible\n' \
-    "$pr" "$head_before" "$expected_head" >&2
-  exit 1
-fi
+# read_head prints the PR head GitHub reports, and fails when the read fails or
+# is empty: a head that cannot be read is not a head that moved.
+read_head() {
+  local value
+  if ! value="$(gh pr view "$pr" --json headRefOid --jq .headRefOid 2>/dev/null)"; then
+    return 1
+  fi
+  value="${value//[$'\r\n']/}"
+  [[ -n "$value" ]] || return 1
+  printf '%s' "$value"
+}
 
 started="$(date +%s)"
-attempt=1
-while [[ "$attempt" -le "$max_attempts" ]]; do
-  if [[ "$attempt" -gt 1 ]]; then
-    elapsed=$(( $(date +%s) - started ))
-    if [[ "$elapsed" -ge "$timeout_seconds" ]]; then
-      printf 'wait-for-checks: timed out after %ss before every check settled\n' "$timeout_seconds" >&2
-      exit 1
-    fi
-  fi
-  watch_ok=0
-  watch_args=()
-  if [[ "$required_only" -eq 1 ]]; then
-    watch_args=(--required)
-  fi
-  if gh pr checks "$pr" --watch --interval "$interval" ${watch_args[@]+"${watch_args[@]}"} >/dev/null; then
-    watch_ok=1
-  fi
-  verdict="$(checks_verdict)"
-  head_after_watch=""
-  if ! head_after_watch="$(gh pr view "$pr" --json headRefOid --jq .headRefOid 2>/dev/null)"; then
-    printf 'wait-for-checks: could not read the head of PR #%s after the watch\n' "$pr" >&2
-    exit 1
-  fi
-  head_after_watch="${head_after_watch//[$'\r\n']/}"
-  if [[ -z "$head_after_watch" ]]; then
-    printf 'wait-for-checks: could not read the head of PR #%s after the watch\n' "$pr" >&2
-    exit 1
-  fi
-  if [[ "$head_after_watch" != "$expected_head" ]]; then
-    printf 'wait-for-checks: PR #%s head moved from %s to %s during the wait; rerun for the new head\n' \
-      "$pr" "$expected_head" "$head_after_watch" >&2
-    exit 1
-  fi
-  case "$verdict" in
-    pass)
-      if (( watch_ok )); then
-        if [[ "$required_only" -eq 1 ]]; then
-          printf 'checks: required checks pass at %s\n' "$expected_head"
-        else
-          printf 'checks: all pass at %s\n' "$expected_head"
-        fi
-      else
-        if [[ "$required_only" -eq 1 ]]; then
-          printf 'checks: required checks pass at %s (the watch ended without a verdict; the required checks report none pending, canceled, or failed)\n' "$expected_head"
-        else
-          printf 'checks: all pass at %s (the watch ended without a verdict; the checks report none pending, canceled, or failed)\n' "$expected_head"
-        fi
-      fi
-      exit 0
-      ;;
-    pass:*)
-      advisory="${verdict#pass:}"
-      printf 'checks: required checks pass at %s; advisory: %s\n' "$expected_head" "$advisory"
-      exit 0
-      ;;
-    fail:*)
-      failed_checks="${verdict#fail:}"
-      printf 'wait-for-checks: a check failed at %s: %s\n' "$expected_head" "$failed_checks" >&2
-      exit 1
-      ;;
-  esac
-  verdict_kind="${verdict%%:*}"
+
+# sleep_bounded waits delay seconds, clamped to the time left; it prints the
+# timeout verdict and exits 1 when the deadline has already passed.
+sleep_bounded() {
+  local delay="$1" elapsed remaining
   elapsed=$(( $(date +%s) - started ))
-  if [[ "$attempt" -ge "$max_attempts" ]]; then
-    if [[ "$elapsed" -ge "$timeout_seconds" ]]; then
-      printf 'wait-for-checks: timed out after %ss before every check settled\n' "$timeout_seconds" >&2
-      exit 1
-    fi
-    break
-  fi
   remaining=$(( timeout_seconds - elapsed ))
-  if [[ "$remaining" -le 0 ]]; then
+  if (( remaining <= 0 )); then
     printf 'wait-for-checks: timed out after %ss before every check settled\n' "$timeout_seconds" >&2
     exit 1
   fi
-  if (( watch_ok )); then
-    printf 'wait-for-checks: the watch reported success but the checks report %s; retrying\n' "$verdict_kind" >&2
-  else
-    printf 'wait-for-checks: attempt %d/%d did not settle (checks %s); retrying\n' \
-      "$attempt" "$max_attempts" "$verdict_kind" >&2
+  if (( delay > remaining )); then
+    delay="$remaining"
   fi
-  retry_delay="$interval"
-  if [[ "$interval" -gt "$remaining" ]]; then
-    retry_delay="$remaining"
-  fi
-  sleep "$retry_delay"
-  attempt=$((attempt + 1))
-done
+  sleep "$delay"
+}
 
-printf 'wait-for-checks: gave up after %d attempts; checks did not settle\n' "$max_attempts" >&2
-exit 1
+backoff="$interval"
+while :; do
+  if ! head="$(read_head)"; then
+    printf 'wait-for-checks: could not read the head of PR #%s; retrying in %ss\n' "$pr" "$backoff" >&2
+    sleep_bounded "$backoff"
+    backoff=$((backoff * 2))
+    if (( backoff > max_backoff )); then backoff="$max_backoff"; fi
+    continue
+  fi
+  if [[ "$head" != "$head_sha" ]]; then
+    printf 'wait-for-checks: PR #%s head is %s, not %s; wait for the push to be visible\n' \
+      "$pr" "$head" "$head_sha" >&2
+    exit 1
+  fi
+  verdict="$(checks_verdict)"
+  case "$verdict" in
+    pass | pass:* | fail:*)
+      if ! head_after="$(read_head)"; then
+        printf 'wait-for-checks: could not read the head of PR #%s after reading checks; retrying in %ss\n' \
+          "$pr" "$backoff" >&2
+        sleep_bounded "$backoff"
+        backoff=$((backoff * 2))
+        if (( backoff > max_backoff )); then backoff="$max_backoff"; fi
+        continue
+      fi
+      if [[ "$head_after" != "$head_sha" ]]; then
+        printf 'wait-for-checks: PR #%s head moved from %s to %s during the wait; rerun for the new head\n' \
+          "$pr" "$head_sha" "$head_after" >&2
+        exit 1
+      fi
+      case "$verdict" in
+        pass)
+          if [[ "$required_only" -eq 1 ]]; then
+            printf 'checks: required checks pass at %s\n' "$head_sha"
+          else
+            printf 'checks: all pass at %s\n' "$head_sha"
+          fi
+          exit 0
+          ;;
+        pass:*)
+          advisory="${verdict#pass:}"
+          printf 'checks: required checks pass at %s; advisory: %s\n' "$head_sha" "$advisory"
+          exit 0
+          ;;
+        fail:*)
+          failed_checks="${verdict#fail:}"
+          printf 'wait-for-checks: a check failed at %s: %s\n' "$head_sha" "$failed_checks" >&2
+          exit 1
+          ;;
+      esac
+      ;;
+    pending)
+      backoff="$interval"
+      printf 'wait-for-checks: checks pending; retrying in %ss\n' "$interval" >&2
+      sleep_bounded "$interval"
+      ;;
+    *)
+      delay="$backoff"
+      printf 'wait-for-checks: checks read failed (checks error); retrying in %ss\n' "$delay" >&2
+      sleep_bounded "$delay"
+      backoff=$((backoff * 2))
+      if (( backoff > max_backoff )); then backoff="$max_backoff"; fi
+      ;;
+  esac
+done

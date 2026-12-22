@@ -47,7 +47,7 @@ func TestInspectVolumePopulatesDetail(t *testing.T) {
 		DiskFormat:    &format,
 		DiskFstype:    &fstype,
 		Labels:        map[string]string{"project": "proj"},
-		CreatedAt:     "2026-08-17 10:42:36",
+		CreatedAt:     time.Date(2026, 8, 17, 10, 42, 36, 0, time.UTC),
 	}
 	assertVolumeDetailEqual(t, got, want)
 }
@@ -63,7 +63,7 @@ func TestInspectVolumeMissing(t *testing.T) {
 func assertVolumeDetailEqual(t *testing.T, got, want VolumeDetail) {
 	t.Helper()
 	if got.Name != want.Name || got.Kind != want.Kind || got.Path != want.Path ||
-		got.UsedBytes != want.UsedBytes || got.CreatedAt != want.CreatedAt {
+		got.UsedBytes != want.UsedBytes || !got.CreatedAt.Equal(want.CreatedAt) {
 		t.Errorf("InspectVolume() = %+v, want %+v", got, want)
 	}
 	if !uint32PtrEqual(got.QuotaMiB, want.QuotaMiB) ||

@@ -10,20 +10,18 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/inoio/agents-sandbox/internal/humanize"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 )
 
-// Info holds display information about a sandbox VM.
+// Info holds raw list values for a sandbox VM: status, timestamps, and labels.
 type Info struct {
-	Name         string
-	Status       string
-	Image        string
-	CreatedAt    string
-	Labels       map[string]string
-	CreatedAtRaw time.Time
-	UpdatedAtRaw time.Time
+	Name      string
+	Status    msb.SandboxStatus
+	Image     string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+	Labels    map[string]string
 }
 
 // ListOption carries optional filters/format controls for ListSandboxes.
@@ -37,12 +35,6 @@ type ListOption struct {
 	// IncludeTasks also lists the prefill, copy, and edit task sandboxes, which
 	// the default listing hides so a project view stays readable.
 	IncludeTasks bool
-}
-
-// FormatTime renders a timestamp as YYYY-MM-DD HH:MM:SS in the time's own
-// location, or an empty string for the zero time.
-func FormatTime(t time.Time) string {
-	return humanize.FormatTimestamp(t)
 }
 
 // ListSandboxes returns a list of sandbox VMs for the current host, filtered
@@ -71,13 +63,12 @@ func ListSandboxes(ctx context.Context, opt ListOption) ([]Info, error) {
 			continue
 		}
 		result = append(result, Info{
-			Name:         name,
-			Status:       string(status),
-			Image:        h.Image(),
-			CreatedAt:    FormatTime(h.CreatedAt()),
-			Labels:       labels,
-			CreatedAtRaw: h.CreatedAt(),
-			UpdatedAtRaw: h.UpdatedAt(),
+			Name:      name,
+			Status:    status,
+			Image:     h.Image(),
+			CreatedAt: h.CreatedAt(),
+			UpdatedAt: h.UpdatedAt(),
+			Labels:    labels,
 		})
 	}
 	if opt.Limit != nil &&

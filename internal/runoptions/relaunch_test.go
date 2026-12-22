@@ -74,13 +74,16 @@ func TestRelaunchFlagsRepeatsTheFlagsTheUserSet(t *testing.T) {
 // the user set, for the host resume command printed after the session.
 func TestBuildCarriesRelaunchFlags(t *testing.T) {
 	cmd := newRunCommand()
-	if err := cmd.ParseFlags([]string{"--memory", "8G"}); err != nil {
+	if err := cmd.ParseFlags([]string{"--memory", "8G", "--setup"}); err != nil {
 		t.Fatalf("ParseFlags: %v", err)
 	}
 	r := viperconfig.NewResolverWithConfig(viperconfig.Config{})
 	opts, err := Build(r.Config(), cmd, &termiotest.Mock{})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
+	}
+	if !opts.Setup {
+		t.Error("Build dropped the setup request")
 	}
 	if want := []string{"--memory=8G"}; !slices.Equal(opts.RelaunchFlags, want) {
 		t.Errorf("RelaunchFlags = %q, want %q", opts.RelaunchFlags, want)
