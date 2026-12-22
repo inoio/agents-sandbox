@@ -147,6 +147,26 @@ func TestRenderVolumeInspectOptionalFieldsAndZeroTime(t *testing.T) {
 	}
 }
 
+func TestRenderVolumeInspectNilOptionalValues(t *testing.T) {
+	ui := &termiotest.Mock{}
+	RenderVolumeInspect(ui, volume.VolumeDetail{Name: "vol", Kind: "dir"})
+	want := []string{
+		"name:        vol",
+		"kind:        dir",
+		"path:        ",
+		"quota:       -",
+		"used:        0 B",
+		"capacity:    -",
+		"disk format:  -",
+		"disk fstype:  -",
+		"labels:      -",
+		"created:     -",
+	}
+	if strings.Join(ui.OutCalls, "\n") != strings.Join(want, "\n") {
+		t.Errorf("RenderVolumeInspect rows = %#v, want %#v", ui.OutCalls, want)
+	}
+}
+
 func TestRenderImageInspectLayerSection(t *testing.T) {
 	t.Run("empty", func(t *testing.T) {
 		ui := &termiotest.Mock{}
