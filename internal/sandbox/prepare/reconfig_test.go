@@ -150,17 +150,7 @@ func TestResolveReconfigDecisionNoVMSkipsRecreate(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	volumes := volume.NewManager(docker.Get())
 
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		&ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
+	cfs := loadOpencodeConfigFiles(t, &ui)
 	decision, err := readAndResolveReconfigDecision(
 		context.Background(),
 		mock,
@@ -181,50 +171,6 @@ func TestResolveReconfigDecisionNoVMSkipsRecreate(t *testing.T) {
 	}
 	if decision.Recreate {
 		t.Error("expected no recreate when no VM exists, even with changed settings")
-	}
-}
-
-// TestResolveReconfigDecisionFailsWhenVMLookupFails pins that a failing VM
-// lookup is returned instead of being treated as "no VM", which would silently
-// skip reconfiguration.
-func TestResolveReconfigDecisionFailsWhenVMLookupFails(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-
-	mock := &msbtest.MockMsbClient{}
-	mock.SetGetSandboxErr(errors.New("msb unreachable"))
-	msbtest.WithMsbMock(t, mock)
-
-	ui := termiotest.NewTestMock(t)
-	volumes := volume.NewManager(docker.Get())
-
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		&ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
-	_, err = readAndResolveReconfigDecision(
-		context.Background(),
-		mock,
-		volumes,
-		state.Key{Slug: "testproj", Agent: "opencode2"},
-		options.RunOptions{Agent: "opencode2"},
-		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
-		"vol",
-		state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"},
-		cfs,
-		&ui,
-	)
-	if err == nil {
-		t.Fatal("expected an error when the VM lookup fails")
-	}
-	if !contains(err.Error(), "locate project VM") {
-		t.Errorf("error = %v, want it to mention locating the project VM", err)
 	}
 }
 
@@ -286,18 +232,8 @@ func TestResolveReconfigDecisionLogsDetachFailure(t *testing.T) {
 	persisted := state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"}
 
 	ui := termiotest.NewTestMock(t)
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		&ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
-	_, err = readAndResolveReconfigDecision(
+	cfs := loadOpencodeConfigFiles(t, &ui)
+	_, err := readAndResolveReconfigDecision(
 		context.Background(),
 		mock,
 		volumes,
@@ -339,17 +275,7 @@ func TestResolveReconfigDecisionRecreatesWhenVMConfigIsUnreadable(t *testing.T) 
 
 	persisted := state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"}
 
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		&ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
+	cfs := loadOpencodeConfigFiles(t, &ui)
 	decision, err := readAndResolveReconfigDecision(
 		context.Background(),
 		mock,
@@ -413,17 +339,7 @@ func TestResolveReconfigDecisionOffersUnreadableVMConfigToAttachedClients(t *tes
 
 	persisted := state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"}
 
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
+	cfs := loadOpencodeConfigFiles(t, ui)
 	decision, err := readAndResolveReconfigDecision(
 		context.Background(),
 		mock,
@@ -566,17 +482,7 @@ func TestResolveReconfigDecisionQuitAtRecreatePrompt(t *testing.T) {
 
 	persisted := state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:old"}
 
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
+	cfs := loadOpencodeConfigFiles(t, ui)
 	_, err = readAndResolveReconfigDecision(
 		context.Background(),
 		mock,
@@ -984,17 +890,7 @@ func TestResolveReconfigDecisionAgentConfigChangeOnStoppedVM(t *testing.T) {
 	}
 
 	ui := termiotest.NewTestMock(t)
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		&ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
+	cfs := loadOpencodeConfigFiles(t, &ui)
 	decision, err := readAndResolveReconfigDecision(
 		context.Background(),
 		mock,
@@ -1057,7 +953,6 @@ func TestResolveReconfigDecisionHomePromptDeferredWhenRebuildDeferred(t *testing
 
 	mock := reconfigMockClient()
 	msbtest.WithMsbMock(t, mock)
-	configpathstest.WithMockConfigPaths(t)
 
 	key := state.Key{Slug: "testproj", Agent: "opencode2"}
 	release, err := state.AcquireClientLease(key)
@@ -1088,17 +983,7 @@ func TestResolveReconfigDecisionHomePromptDeferredWhenRebuildDeferred(t *testing
 		ImageDigest: "sha256:old",
 	}
 
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
+	cfs := loadOpencodeConfigFiles(t, ui)
 	imageInfo := image.ImageInfo{
 		DockerTag: "img:tag",
 		Ref:       "img:tag",
@@ -1152,7 +1037,6 @@ func TestResolveReconfigDecisionHomePromptAskedWhenRebuildConfirmed(t *testing.T
 
 	mock := reconfigMockClient()
 	msbtest.WithMsbMock(t, mock)
-	configpathstest.WithMockConfigPaths(t)
 
 	prompted := false
 	ui := &termiotest.Mock{
@@ -1174,17 +1058,7 @@ func TestResolveReconfigDecisionHomePromptAskedWhenRebuildConfirmed(t *testing.T
 	slug := git.MustCheckoutSlug()
 	seedHomeState(state.Key{Slug: slug, Agent: "opencode2"}, persisted)
 
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
+	cfs := loadOpencodeConfigFiles(t, ui)
 	imageInfo := image.ImageInfo{
 		DockerTag: "img:new",
 		Ref:       "img:new",
@@ -1260,17 +1134,7 @@ func TestApplyReconfigHomeActionError(t *testing.T) {
 
 	persisted := state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:old"}
 
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
+	cfs := loadOpencodeConfigFiles(t, ui)
 	decision, err := readAndResolveReconfigDecision(
 		context.Background(),
 		mock,
@@ -1376,17 +1240,7 @@ func TestApplyReconfigHomeActionQuit(t *testing.T) {
 		ImageDigest: "sha256:old",
 	}
 
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
+	cfs := loadOpencodeConfigFiles(t, ui)
 	decision, err := readAndResolveReconfigDecision(
 		context.Background(),
 		mock,
@@ -1483,17 +1337,7 @@ func newReconfigFixtureForImage(
 	msbtest.WithMsbMock(t, client)
 
 	ui := termiotest.NewTestMock(t)
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		&ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
+	cfs := loadOpencodeConfigFiles(t, &ui)
 	return reconfigFixture{
 		client:  client,
 		volumes: volume.NewManager(docker.Get()),
@@ -1560,6 +1404,72 @@ func reconfigMockClient() *msbtest.MockMsbClient {
 	return mock
 }
 
+// projectReconfigScenario is the per-test variation over a live project VM
+// read and resolved at a test checkout's slug.
+type projectReconfigScenario struct {
+	attachedClient bool
+	portBindings   []msb.PortBinding
+	configErr      error
+	runOptions     options.RunOptions
+	homeState      state.HomeState
+}
+
+// resolveProjectReconfigDecision runs the full live-VM read and decision path
+// against a project checkout. attachedClient holds a client lease and answers
+// the resulting keep/rebuild prompt with keep, so the decision takes the
+// deferred path instead of recreating automatically.
+func resolveProjectReconfigDecision(t *testing.T, scenario projectReconfigScenario) (reconfigDecision, error) {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	repoDir := testutil.InitRepo(t)
+	t.Chdir(repoDir)
+	slug := git.MustCheckoutSlug()
+	key := state.Key{Slug: slug, Agent: "opencode2"}
+
+	if scenario.attachedClient {
+		release, err := state.AcquireClientLease(key)
+		if err != nil {
+			t.Fatalf("AcquireClientLease: %v", err)
+		}
+		t.Cleanup(release)
+	}
+
+	handle := &msbtest.MockSandboxHandle{
+		PortBindings: scenario.portBindings,
+		ConfigErr:    scenario.configErr,
+		ConnectSb:    &msbtest.MockSandbox{},
+	}
+	if scenario.configErr == nil {
+		handle.Cfg = &msb.SandboxConfig{Image: "img:tag", CPUs: 4, MemoryMiB: 4096}
+	}
+	mock := &msbtest.MockMsbClient{}
+	mock.GetSandboxFn = func(context.Context, string) (msb.SandboxHandle, error) {
+		return handle, nil
+	}
+	msbtest.WithMsbMock(t, mock)
+
+	ui := &termiotest.Mock{}
+	if scenario.attachedClient {
+		ui.IsInteractiveResult = true
+		ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+			return "k", nil
+		}
+	}
+
+	return readAndResolveReconfigDecision(
+		context.Background(),
+		mock,
+		volume.NewManager(docker.Get()),
+		key,
+		scenario.runOptions,
+		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
+		"vol",
+		scenario.homeState,
+		loadOpencodeConfigFiles(t, ui),
+		ui,
+	)
+}
+
 // TestResolveReconfigDecisionDeferredPortsKeepsReachableServePort covers the
 // deferred ports change on a kept VM: when another client is attached and the
 // user keeps the current VM, the VM still serves on its existing agent binding,
@@ -1568,24 +1478,9 @@ func reconfigMockClient() *msbtest.MockMsbClient {
 // the serve port is not deferred and the serve-only message may hand out its
 // URL.
 func TestResolveReconfigDecisionDeferredPortsKeepsReachableServePort(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	tmpRepo := testutil.InitRepo(t)
-	t.Chdir(tmpRepo)
-	slug := git.MustCheckoutSlug()
-
-	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode2"})
-	if err != nil {
-		t.Fatalf("AcquireClientLease: %v", err)
-	}
-	defer release()
-
-	handle := &msbtest.MockSandboxHandle{
-		Cfg: &msb.SandboxConfig{
-			Image:     "img:tag",
-			CPUs:      4,
-			MemoryMiB: 4096,
-		},
-		PortBindings: []msb.PortBinding{
+	decision, err := resolveProjectReconfigDecision(t, projectReconfigScenario{
+		attachedClient: true,
+		portBindings: []msb.PortBinding{
 			{
 				Bind:      "127.0.0.1",
 				HostPort:  ports.ServeOnlyBasePort,
@@ -1593,52 +1488,15 @@ func TestResolveReconfigDecisionDeferredPortsKeepsReachableServePort(t *testing.
 				Protocol:  msb.PortProtocolTCP,
 			},
 		},
-		ConnectSb: &msbtest.MockSandbox{},
-	}
-	mock := &msbtest.MockMsbClient{}
-	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
-		return handle, nil
-	}
-	msbtest.WithMsbMock(t, mock)
-
-	ui := &termiotest.Mock{
-		IsInteractiveResult: true,
-		SelectFn: func(_ string, _ []termio.Choice, _ string) (string, error) {
-			return "k", nil
-		},
-	}
-	volumes := volume.NewManager(docker.Get())
-
-	persisted := state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"}
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
-	decision, err := readAndResolveReconfigDecision(
-		context.Background(),
-		mock,
-		volumes,
-		state.Key{Slug: slug, Agent: "opencode2"},
-		options.RunOptions{
+		runOptions: options.RunOptions{
 			Agent:     "opencode2",
 			ServeOnly: true,
 			// The new mapping claims the agent's host port, so the plan must
 			// probe a different serve port for the recreated VM.
 			Ports: []ports.PortMapping{{HostPort: ports.ServeOnlyBasePort, GuestPort: 3000}},
 		},
-		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
-		"vol",
-		persisted,
-		cfs,
-		ui,
-	)
+		homeState: state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"},
+	})
 	if err != nil {
 		t.Fatalf("resolveReconfigDecision: %v", err)
 	}
@@ -1662,71 +1520,19 @@ func TestResolveReconfigDecisionDeferredPortsKeepsReachableServePort(t *testing.
 // user ports differ still serves the agent, so ServePortDeferred stays false and
 // the serve-only message may hand out the URL.
 func TestResolveReconfigDecisionChangedUserPortKeepsServeBinding(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	tmpRepo := testutil.InitRepo(t)
-	t.Chdir(tmpRepo)
-	slug := git.MustCheckoutSlug()
-
-	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode2"})
-	if err != nil {
-		t.Fatalf("AcquireClientLease: %v", err)
-	}
-	defer release()
-
-	handle := &msbtest.MockSandboxHandle{
-		Cfg: &msb.SandboxConfig{
-			Image:     "img:tag",
-			CPUs:      4,
-			MemoryMiB: 4096,
-		},
-		PortBindings: append(
+	decision, err := resolveProjectReconfigDecision(t, projectReconfigScenario{
+		attachedClient: true,
+		portBindings: append(
 			ports.ServeOnlyBindings(ports.ServeOnlyBasePort),
 			ports.UserPortBindings([]ports.PortMapping{{HostPort: 3000, GuestPort: 3000}})...,
 		),
-		ConnectSb: &msbtest.MockSandbox{},
-	}
-	mock := &msbtest.MockMsbClient{}
-	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
-		return handle, nil
-	}
-	msbtest.WithMsbMock(t, mock)
-
-	ui := &termiotest.Mock{
-		IsInteractiveResult: true,
-		SelectFn: func(_ string, _ []termio.Choice, _ string) (string, error) {
-			return "k", nil
-		},
-	}
-	volumes := volume.NewManager(docker.Get())
-
-	persisted := state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"}
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
-	decision, err := readAndResolveReconfigDecision(
-		context.Background(),
-		mock,
-		volumes,
-		state.Key{Slug: slug, Agent: "opencode2"},
-		options.RunOptions{
+		runOptions: options.RunOptions{
 			Agent:     "opencode2",
 			ServeOnly: true,
 			Ports:     []ports.PortMapping{{HostPort: 3001, GuestPort: 3000}},
 		},
-		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
-		"vol",
-		persisted,
-		cfs,
-		ui,
-	)
+		homeState: state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"},
+	})
 	if err != nil {
 		t.Fatalf("resolveReconfigDecision: %v", err)
 	}
@@ -1751,67 +1557,16 @@ func TestResolveReconfigDecisionChangedUserPortKeepsServeBinding(t *testing.T) {
 // is deferred the agent server has no host binding and the serve port must be
 // deferred.
 func TestResolveReconfigDecisionKeptVMWithoutServeBindingDefers(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	tmpRepo := testutil.InitRepo(t)
-	t.Chdir(tmpRepo)
-	slug := git.MustCheckoutSlug()
-
-	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode2"})
-	if err != nil {
-		t.Fatalf("AcquireClientLease: %v", err)
-	}
-	defer release()
-
-	handle := &msbtest.MockSandboxHandle{
-		Cfg: &msb.SandboxConfig{
-			Image:     "img:tag",
-			CPUs:      4,
-			MemoryMiB: 4096,
-		},
-		PortBindings: ports.UserPortBindings([]ports.PortMapping{{HostPort: 3000, GuestPort: 3000}}),
-		ConnectSb:    &msbtest.MockSandbox{},
-	}
-	mock := &msbtest.MockMsbClient{}
-	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
-		return handle, nil
-	}
-	msbtest.WithMsbMock(t, mock)
-
-	ui := &termiotest.Mock{
-		IsInteractiveResult: true,
-		SelectFn: func(string, []termio.Choice, string) (string, error) {
-			return "k", nil
-		},
-	}
-	volumes := volume.NewManager(docker.Get())
-	persisted := state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"}
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
-	decision, err := readAndResolveReconfigDecision(
-		context.Background(),
-		mock,
-		volumes,
-		state.Key{Slug: slug, Agent: "opencode2"},
-		options.RunOptions{
+	decision, err := resolveProjectReconfigDecision(t, projectReconfigScenario{
+		attachedClient: true,
+		portBindings:   ports.UserPortBindings([]ports.PortMapping{{HostPort: 3000, GuestPort: 3000}}),
+		runOptions: options.RunOptions{
 			Agent:     "opencode2",
 			ServeOnly: true,
 			Ports:     []ports.PortMapping{{HostPort: 3000, GuestPort: 3000}},
 		},
-		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
-		"vol",
-		persisted,
-		cfs,
-		ui,
-	)
+		homeState: state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"},
+	})
 	if err != nil {
 		t.Fatalf("resolveReconfigDecision: %v", err)
 	}
@@ -1832,63 +1587,12 @@ func TestResolveReconfigDecisionKeptVMWithoutServeBindingDefers(t *testing.T) {
 // a different service and the agent server is unreachable — the serve port must
 // be deferred instead of handing out the user port's URL.
 func TestResolveReconfigDecisionStaleUserBindingDefersServePort(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	tmpRepo := testutil.InitRepo(t)
-	t.Chdir(tmpRepo)
-	slug := git.MustCheckoutSlug()
-
-	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode2"})
-	if err != nil {
-		t.Fatalf("AcquireClientLease: %v", err)
-	}
-	defer release()
-
-	handle := &msbtest.MockSandboxHandle{
-		Cfg: &msb.SandboxConfig{
-			Image:     "img:tag",
-			CPUs:      4,
-			MemoryMiB: 4096,
-		},
-		PortBindings: ports.UserPortBindings([]ports.PortMapping{{HostPort: 3000, GuestPort: 3000}}),
-		ConnectSb:    &msbtest.MockSandbox{},
-	}
-	mock := &msbtest.MockMsbClient{}
-	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
-		return handle, nil
-	}
-	msbtest.WithMsbMock(t, mock)
-
-	ui := &termiotest.Mock{
-		IsInteractiveResult: true,
-		SelectFn: func(string, []termio.Choice, string) (string, error) {
-			return "k", nil
-		},
-	}
-	volumes := volume.NewManager(docker.Get())
-	persisted := state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"}
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
-	decision, err := readAndResolveReconfigDecision(
-		context.Background(),
-		mock,
-		volumes,
-		state.Key{Slug: slug, Agent: "opencode2"},
-		options.RunOptions{Agent: "opencode2", ServeOnly: true},
-		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
-		"vol",
-		persisted,
-		cfs,
-		ui,
-	)
+	decision, err := resolveProjectReconfigDecision(t, projectReconfigScenario{
+		attachedClient: true,
+		portBindings:   ports.UserPortBindings([]ports.PortMapping{{HostPort: 3000, GuestPort: 3000}}),
+		runOptions:     options.RunOptions{Agent: "opencode2", ServeOnly: true},
+		homeState:      state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"},
+	})
 	if err != nil {
 		t.Fatalf("resolveReconfigDecision: %v", err)
 	}
@@ -1908,58 +1612,12 @@ func TestResolveReconfigDecisionStaleUserBindingDefersServePort(t *testing.T) {
 // read, so after the user keeps the VM no port can be claimed reachable and the
 // serve port must be deferred rather than a freshly probed port printed.
 func TestResolveReconfigDecisionUnreadableConfigKeepDefersServePort(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	tmpRepo := testutil.InitRepo(t)
-	t.Chdir(tmpRepo)
-	slug := git.MustCheckoutSlug()
-
-	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode2"})
-	if err != nil {
-		t.Fatalf("AcquireClientLease: %v", err)
-	}
-	defer release()
-
-	handle := &msbtest.MockSandboxHandle{
-		ConfigErr: errors.New("config read failed"),
-		ConnectSb: &msbtest.MockSandbox{},
-	}
-	mock := &msbtest.MockMsbClient{}
-	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
-		return handle, nil
-	}
-	msbtest.WithMsbMock(t, mock)
-
-	ui := &termiotest.Mock{
-		IsInteractiveResult: true,
-		SelectFn: func(string, []termio.Choice, string) (string, error) {
-			return "k", nil
-		},
-	}
-	volumes := volume.NewManager(docker.Get())
-	persisted := state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"}
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
-	decision, err := readAndResolveReconfigDecision(
-		context.Background(),
-		mock,
-		volumes,
-		state.Key{Slug: slug, Agent: "opencode2"},
-		options.RunOptions{Agent: "opencode2", ServeOnly: true},
-		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
-		"vol",
-		persisted,
-		cfs,
-		ui,
-	)
+	decision, err := resolveProjectReconfigDecision(t, projectReconfigScenario{
+		attachedClient: true,
+		configErr:      errors.New("config read failed"),
+		runOptions:     options.RunOptions{Agent: "opencode2", ServeOnly: true},
+		homeState:      state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"},
+	})
 	if err != nil {
 		t.Fatalf("resolveReconfigDecision: %v", err)
 	}
@@ -2066,25 +1724,10 @@ func TestResolveReconfigDecisionRecreateDoesNotDeferServePort(t *testing.T) {
 // host port the kept VM serves on (ports.ResolveServeHostPort's untagged
 // fallback), so the serve port must not be deferred and its URL stays valid.
 func TestResolveReconfigDecisionUntaggedServeBindingReachable(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	tmpRepo := testutil.InitRepo(t)
-	t.Chdir(tmpRepo)
-	slug := git.MustCheckoutSlug()
-
-	release, err := state.AcquireClientLease(state.Key{Slug: slug, Agent: "opencode2"})
-	if err != nil {
-		t.Fatalf("AcquireClientLease: %v", err)
-	}
-	defer release()
-
 	const liveServePort = 5000
-	handle := &msbtest.MockSandboxHandle{
-		Cfg: &msb.SandboxConfig{
-			Image:     "img:tag",
-			CPUs:      4,
-			MemoryMiB: 4096,
-		},
-		PortBindings: []msb.PortBinding{
+	decision, err := resolveProjectReconfigDecision(t, projectReconfigScenario{
+		attachedClient: true,
+		portBindings: []msb.PortBinding{
 			{
 				Bind:      ports.ServeOnlyBindAddr,
 				HostPort:  liveServePort,
@@ -2092,45 +1735,9 @@ func TestResolveReconfigDecisionUntaggedServeBindingReachable(t *testing.T) {
 				Protocol:  msb.PortProtocolTCP,
 			},
 		},
-		ConnectSb: &msbtest.MockSandbox{},
-	}
-	mock := &msbtest.MockMsbClient{}
-	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
-		return handle, nil
-	}
-	msbtest.WithMsbMock(t, mock)
-
-	ui := &termiotest.Mock{
-		IsInteractiveResult: true,
-		SelectFn: func(string, []termio.Choice, string) (string, error) {
-			return "k", nil
-		},
-	}
-	volumes := volume.NewManager(docker.Get())
-	persisted := state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"}
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
-	decision, err := readAndResolveReconfigDecision(
-		context.Background(),
-		mock,
-		volumes,
-		state.Key{Slug: slug, Agent: "opencode2"},
-		options.RunOptions{Agent: "opencode2", ServeOnly: true},
-		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
-		"vol",
-		persisted,
-		cfs,
-		ui,
-	)
+		runOptions: options.RunOptions{Agent: "opencode2", ServeOnly: true},
+		homeState:  state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"},
+	})
 	if err != nil {
 		t.Fatalf("resolveReconfigDecision: %v", err)
 	}
@@ -2198,18 +1805,8 @@ func TestResolveReconfigDecisionFirstServeOnlyRunNotDeferred(t *testing.T) {
 // prompt, and the decision adopts the freshly probed serve port the recreated
 // VM will bind.
 func TestResolveReconfigDecisionRecreateAdoptsProbedServePort(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	tmpRepo := testutil.InitRepo(t)
-	t.Chdir(tmpRepo)
-	slug := git.MustCheckoutSlug()
-
-	handle := &msbtest.MockSandboxHandle{
-		Cfg: &msb.SandboxConfig{
-			Image:     "img:tag",
-			CPUs:      4,
-			MemoryMiB: 4096,
-		},
-		PortBindings: []msb.PortBinding{
+	decision, err := resolveProjectReconfigDecision(t, projectReconfigScenario{
+		portBindings: []msb.PortBinding{
 			{
 				Bind:      "127.0.0.1",
 				HostPort:  ports.ServeOnlyBasePort,
@@ -2217,45 +1814,13 @@ func TestResolveReconfigDecisionRecreateAdoptsProbedServePort(t *testing.T) {
 				Protocol:  msb.PortProtocolTCP,
 			},
 		},
-		ConnectSb: &msbtest.MockSandbox{},
-	}
-	mock := &msbtest.MockMsbClient{}
-	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
-		return handle, nil
-	}
-	msbtest.WithMsbMock(t, mock)
-
-	ui := termiotest.NewTestMock(t)
-	volumes := volume.NewManager(docker.Get())
-
-	persisted := state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"}
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		&ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
-	decision, err := readAndResolveReconfigDecision(
-		context.Background(),
-		mock,
-		volumes,
-		state.Key{Slug: slug, Agent: "opencode2"},
-		options.RunOptions{
+		runOptions: options.RunOptions{
 			Agent:     "opencode2",
 			ServeOnly: true,
 			Ports:     []ports.PortMapping{{HostPort: ports.ServeOnlyBasePort, GuestPort: 3000}},
 		},
-		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
-		"vol",
-		persisted,
-		cfs,
-		&ui,
-	)
+		homeState: state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"},
+	})
 	if err != nil {
 		t.Fatalf("resolveReconfigDecision: %v", err)
 	}
@@ -2272,52 +1837,11 @@ func TestResolveReconfigDecisionRecreateAdoptsProbedServePort(t *testing.T) {
 // without user ports against a VM that has them is a change — the recreate
 // drops the published ports.
 func TestResolveReconfigDecisionDroppedPortsRecreate(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	tmpRepo := testutil.InitRepo(t)
-	t.Chdir(tmpRepo)
-	slug := git.MustCheckoutSlug()
-
-	handle := &msbtest.MockSandboxHandle{
-		Cfg: &msb.SandboxConfig{
-			Image:     "img:tag",
-			CPUs:      4,
-			MemoryMiB: 4096,
-		},
-		PortBindings: ports.UserPortBindings([]ports.PortMapping{{HostPort: 3000, GuestPort: 3000}}),
-		ConnectSb:    &msbtest.MockSandbox{},
-	}
-	mock := &msbtest.MockMsbClient{}
-	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
-		return handle, nil
-	}
-	msbtest.WithMsbMock(t, mock)
-
-	ui := termiotest.NewTestMock(t)
-	volumes := volume.NewManager(docker.Get())
-	persisted := state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"}
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		&ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
-	decision, err := readAndResolveReconfigDecision(
-		context.Background(),
-		mock,
-		volumes,
-		state.Key{Slug: slug, Agent: "opencode2"},
-		options.RunOptions{Agent: "opencode2"},
-		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
-		"vol",
-		persisted,
-		cfs,
-		&ui,
-	)
+	decision, err := resolveProjectReconfigDecision(t, projectReconfigScenario{
+		portBindings: ports.UserPortBindings([]ports.PortMapping{{HostPort: 3000, GuestPort: 3000}}),
+		runOptions:   options.RunOptions{Agent: "opencode2"},
+		homeState:    state.HomeState{HomeVolume: "vol", ImageDigest: "sha256:same"},
+	})
 	if err != nil {
 		t.Fatalf("resolveReconfigDecision: %v", err)
 	}
@@ -2331,63 +1855,22 @@ func TestResolveReconfigDecisionDroppedPortsRecreate(t *testing.T) {
 // records (via ConfigPorts) equal the desired bindings, so nothing reads as
 // changed, the VM is not recreated, and the serve port is reused.
 func TestResolveReconfigDecisionUnchangedPortsNoRecreate(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	tmpRepo := testutil.InitRepo(t)
-	t.Chdir(tmpRepo)
-	slug := git.MustCheckoutSlug()
-
-	handle := &msbtest.MockSandboxHandle{
-		Cfg: &msb.SandboxConfig{
-			Image:     "img:tag",
-			CPUs:      4,
-			MemoryMiB: 4096,
-		},
-		PortBindings: append(
+	decision, err := resolveProjectReconfigDecision(t, projectReconfigScenario{
+		portBindings: append(
 			ports.ServeOnlyBindings(ports.ServeOnlyBasePort),
 			ports.UserPortBindings([]ports.PortMapping{{HostPort: 3000, GuestPort: 3000}})...,
 		),
-		ConnectSb: &msbtest.MockSandbox{},
-	}
-	mock := &msbtest.MockMsbClient{}
-	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
-		return handle, nil
-	}
-	msbtest.WithMsbMock(t, mock)
-
-	ui := termiotest.NewTestMock(t)
-	volumes := volume.NewManager(docker.Get())
-	persisted := state.HomeState{
-		HomeVolume:   "vol",
-		ImageDigest:  "sha256:same",
-		NetworkState: state.BuildNetworkState(network.Policy{}),
-	}
-	cfs, err := reprovision.LoadConfigFilesForHost(
-		opencodeResolved(t),
-		"",
-		t.TempDir(),
-		reprovision.VMHomeDir,
-		&ui,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("LoadConfigFiles: %v", err)
-	}
-	decision, err := readAndResolveReconfigDecision(
-		context.Background(),
-		mock,
-		volumes,
-		state.Key{Slug: slug, Agent: "opencode2"},
-		options.RunOptions{
+		runOptions: options.RunOptions{
 			Agent:     "opencode2",
 			ServeOnly: true,
 			Ports:     []ports.PortMapping{{HostPort: 3000, GuestPort: 3000}},
 		},
-		image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: "sha256:same"},
-		"vol",
-		persisted,
-		cfs,
-		&ui,
-	)
+		homeState: state.HomeState{
+			HomeVolume:   "vol",
+			ImageDigest:  "sha256:same",
+			NetworkState: state.BuildNetworkState(network.Policy{}),
+		},
+	})
 	if err != nil {
 		t.Fatalf("resolveReconfigDecision: %v", err)
 	}

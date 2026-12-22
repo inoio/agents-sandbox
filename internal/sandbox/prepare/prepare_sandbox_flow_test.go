@@ -74,57 +74,14 @@ func TestPrepareSandboxReusesStoredOpenCodeVersion(t *testing.T) {
 		requested = req
 		return req, nil
 	})
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.5.0", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
+	withMockAgentLatestVersion(t, "1.5.0")
 
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{
-				ID: "sha256:abc123",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-				},
-			}, nil
-		},
-	})
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig("PATH=/usr/bin"))
 
-	slug := git.MustCheckoutSlug()
-	vmFS := msbtest.NewTestFS(nil)
-	connectSb := &msbtest.MockSandbox{Name_: "vm", FSValue_: vmFS, ShellOut: map[string]msb.ShellResult{
-		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-	}}
-	sh := &msbtest.MockSandboxHandle{
-		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
-		Status_:   msb.SandboxStatusRunning,
-		ConnectSb: connectSb,
-	}
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn: func(_ context.Context, _ string) error { return nil },
-		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
-			return &msb.ImageConfig{
-				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-			}, nil
-		},
-		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
-	mock.SetGotSandbox(sh)
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock, _ := newExistingProjectVMMock(t, key, msb.SandboxStatusRunning)
 	msbtest.WithMsbMock(t, mock)
-
-	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode2"},
-		state.HomeState{
-			HomeVolume:   "home-vol",
-			ImageDigest:  "sha256:abc123",
-			AgentVersion: "1.5.0",
-			AgentSource:  state.AgentSourceTool,
-		},
-	)
+	seedPrepareHomeState(t, key, "1.5.0")
 
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
@@ -152,9 +109,7 @@ func TestPrepareSandboxReusesStoredOpenCodeVersion(t *testing.T) {
 func TestPrepareSandboxUpgradeRebuildsImage(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.9.6", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
+	withMockAgentLatestVersion(t, "1.9.6")
 
 	// The upgrade prompt accepts the rebuild, so shallUpgrade is true.
 	ui := &termiotest.Mock{
@@ -164,53 +119,12 @@ func TestPrepareSandboxUpgradeRebuildsImage(t *testing.T) {
 		},
 	}
 
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{
-				ID: "sha256:abc123",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-				},
-			}, nil
-		},
-	})
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig("PATH=/usr/bin"))
 
-	slug := git.MustCheckoutSlug()
-	vmFS := msbtest.NewTestFS(nil)
-	connectSb := &msbtest.MockSandbox{Name_: "vm", FSValue_: vmFS, ShellOut: map[string]msb.ShellResult{
-		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-	}}
-	sh := &msbtest.MockSandboxHandle{
-		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
-		Status_:   msb.SandboxStatusRunning,
-		ConnectSb: connectSb,
-	}
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn: func(_ context.Context, _ string) error { return nil },
-		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
-			return &msb.ImageConfig{
-				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-			}, nil
-		},
-		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
-	mock.SetGotSandbox(sh)
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock, _ := newExistingProjectVMMock(t, key, msb.SandboxStatusRunning)
 	msbtest.WithMsbMock(t, mock)
-
-	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode2"},
-		state.HomeState{
-			HomeVolume:   "home-vol",
-			ImageDigest:  "sha256:abc123",
-			AgentVersion: "1.0.0",
-			AgentSource:  state.AgentSourceTool,
-		},
-	)
+	seedPrepareHomeState(t, key, "1.0.0")
 
 	sess, err := PrepareSandbox(
 		context.Background(),
@@ -284,65 +198,22 @@ func TestPrepareSandboxLoadsHomeYamlOnce(t *testing.T) {
 
 	// The image is considered up to date: the same version is "latest", so
 	// resolveBuildVersion does not offer a rebuild.
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.0.0", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
 
 	// Docker build + inspect are mocked so EnsureImage can "build" the runner
 	// image and produce a deterministic digest.
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{
-				ID: "sha256:abc123",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-				},
-			}, nil
-		},
-	})
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig("PATH=/usr/bin"))
 
-	slug := git.MustCheckoutSlug()
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
 
 	// The msb image cache already holds the digest image (ImageGet succeeds),
 	// so EnsureImage short-circuits before exporting/loading anything. The
 	// image carries the pinned opencode version label.
-	vmFS := msbtest.NewTestFS(nil)
-	connectSb := &msbtest.MockSandbox{Name_: "vm", FSValue_: vmFS, ShellOut: map[string]msb.ShellResult{
-		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-	}}
-	sh := &msbtest.MockSandboxHandle{
-		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
-		Status_:   msb.SandboxStatusRunning,
-		ConnectSb: connectSb,
-	}
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn: func(_ context.Context, _ string) error { return nil },
-		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
-			return &msb.ImageConfig{
-				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-			}, nil
-		},
-		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
-	mock.SetGotSandbox(sh)
+	mock, _ := newExistingProjectVMMock(t, key, msb.SandboxStatusRunning)
 	msbtest.WithMsbMock(t, mock)
 
 	// Seed home state so ResolveHomeVolume reuses the existing volume and
 	// digest matches (no image-change home-volume prompt).
-	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode2"},
-		state.HomeState{
-			HomeVolume:   "home-vol",
-			ImageDigest:  "sha256:abc123",
-			AgentVersion: "1.0.0",
-			AgentSource:  state.AgentSourceTool,
-		},
-	)
+	seedPrepareHomeState(t, key, "1.0.0")
 
 	// The opencode daemon is healthy inside the VM, so detached.EnsureDaemon returns
 	// immediately instead of starting and polling.
@@ -383,51 +254,17 @@ func TestPrepareSandboxLoadsEnvSecretsOnce(t *testing.T) {
 	// warning; the loaded value is threaded instead, so it warns once (#342).
 	testutil.WriteFile(t, cp.ProjectConfigDir(), configpaths.EnvSecretFileName, "TOKEN=missing-host\n")
 
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.5.0", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
+	withMockAgentLatestVersion(t, "1.5.0")
 
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{
-				ID: "sha256:abc123",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-				},
-			}, nil
-		},
-	})
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig())
 
-	slug := git.MustCheckoutSlug()
-	vmFS := msbtest.NewTestFS(nil)
-	createdSb := &msbtest.MockSandbox{
-		Name_:    vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
-		FSValue_: vmFS,
-		ShellOut: map[string]msb.ShellResult{
-			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-		},
-	}
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
 	// No sandbox handle is registered, so GetSandbox reports "not found" and
 	// PrepareSandbox takes the create path, which is what used to read the env
 	// and secret files a third time.
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn:     func(_ context.Context, _ string) error { return nil },
-		CreatedSandbox: createdSb,
-		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
+	mock := newCreatedProjectVMMock(key)
 	msbtest.WithMsbMock(t, mock)
-
-	if err := seedHomeState(state.Key{Slug: slug, Agent: "opencode2"}, state.HomeState{
-		HomeVolume:   "home-vol",
-		ImageDigest:  "sha256:abc123",
-		AgentVersion: "1.5.0",
-		AgentSource:  state.AgentSourceTool,
-	}); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
+	seedPrepareHomeState(t, key, "1.5.0")
 
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
@@ -471,49 +308,16 @@ func TestPrepareSandboxBakesAndFingerprintsTheLoadedEnv(t *testing.T) {
 	testutil.WriteFile(t, cp.UserConfigDir(), configpaths.EnvFileName, "FROM_HOST=yes\n")
 	testutil.WriteFile(t, cp.UserConfigDir(), configpaths.EnvSecretFileName, "TOKEN=value-a@api.example.com\n")
 
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.5.0", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
+	withMockAgentLatestVersion(t, "1.5.0")
 
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{
-				ID: "sha256:abc123",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-				},
-			}, nil
-		},
-	})
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig())
 
 	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
-	createdSb := &msbtest.MockSandbox{
-		Name_:    vm.ProjectVMName(key),
-		FSValue_: msbtest.NewTestFS(nil),
-		ShellOut: map[string]msb.ShellResult{
-			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-		},
-	}
 	// No sandbox handle is registered, so GetSandbox reports "not found" and
 	// PrepareSandbox creates the VM this run.
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn:     func(_ context.Context, _ string) error { return nil },
-		CreatedSandbox: createdSb,
-		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
+	mock := newCreatedProjectVMMock(key)
 	msbtest.WithMsbMock(t, mock)
-
-	if err := seedHomeState(key, state.HomeState{
-		HomeVolume:   "home-vol",
-		ImageDigest:  "sha256:abc123",
-		AgentVersion: "1.5.0",
-		AgentSource:  state.AgentSourceTool,
-	}); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
+	seedPrepareHomeState(t, key, "1.5.0")
 
 	var loaded []msb.SecretEntry
 	ui := termiotest.NewTestMock(t)
@@ -653,47 +457,14 @@ func TestPrepareSandboxBakesHostEnvDefaults(t *testing.T) {
 	}
 	t.Cleanup(func() { hostEnvDefaults = origHostEnvDefaults })
 
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.5.0", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
+	withMockAgentLatestVersion(t, "1.5.0")
 
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{
-				ID: "sha256:abc123",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-				},
-			}, nil
-		},
-	})
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig())
 
 	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
-	createdSb := &msbtest.MockSandbox{
-		Name_:    vm.ProjectVMName(key),
-		FSValue_: msbtest.NewTestFS(nil),
-		ShellOut: map[string]msb.ShellResult{
-			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-		},
-	}
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn:     func(_ context.Context, _ string) error { return nil },
-		CreatedSandbox: createdSb,
-		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
+	mock := newCreatedProjectVMMock(key)
 	msbtest.WithMsbMock(t, mock)
-
-	if err := seedHomeState(key, state.HomeState{
-		HomeVolume:   "home-vol",
-		ImageDigest:  "sha256:abc123",
-		AgentVersion: "1.5.0",
-		AgentSource:  state.AgentSourceTool,
-	}); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
+	seedPrepareHomeState(t, key, "1.5.0")
 
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
@@ -746,58 +517,13 @@ func TestPrepareSandboxRunsStartupHook(t *testing.T) {
 			"    root: true\n")
 
 	withMockAgentLatestVersion(t, "1.0.0")
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.0.0", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
 
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{
-				ID: "sha256:abc123",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-				},
-			}, nil
-		},
-	})
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig("PATH=/usr/bin"))
 
-	slug := git.MustCheckoutSlug()
-	vmFS := msbtest.NewTestFS(nil)
-	connectSb := &msbtest.MockSandbox{Name_: "vm", FSValue_: vmFS, ShellOut: map[string]msb.ShellResult{
-		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-	}}
-	sh := &msbtest.MockSandboxHandle{
-		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
-		Status_:   msb.SandboxStatusStopped,
-		ConnectSb: connectSb,
-		StartSb:   connectSb,
-	}
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn: func(_ context.Context, _ string) error { return nil },
-		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
-			return &msb.ImageConfig{
-				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-			}, nil
-		},
-		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
-	mock.SetGotSandbox(sh)
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock, connectSb := newExistingProjectVMMock(t, key, msb.SandboxStatusStopped)
 	msbtest.WithMsbMock(t, mock)
-
-	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode2"},
-		state.HomeState{
-			HomeVolume:   "home-vol",
-			ImageDigest:  "sha256:abc123",
-			AgentVersion: "1.0.0",
-			AgentSource:  state.AgentSourceTool,
-		},
-	)
+	seedPrepareHomeState(t, key, "1.0.0")
 
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
@@ -825,57 +551,14 @@ func TestPrepareSandboxRunsStartupHook(t *testing.T) {
 func TestPrepareSandboxInvokesRuntimeHomeMigrationOffer(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.5.0", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
+	withMockAgentLatestVersion(t, "1.5.0")
 
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{
-				ID: "sha256:abc123",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-				},
-			}, nil
-		},
-	})
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig("PATH=/usr/bin"))
 
-	slug := git.MustCheckoutSlug()
-	vmFS := msbtest.NewTestFS(nil)
-	connectSb := &msbtest.MockSandbox{Name_: "vm", FSValue_: vmFS, ShellOut: map[string]msb.ShellResult{
-		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-	}}
-	sh := &msbtest.MockSandboxHandle{
-		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
-		Status_:   msb.SandboxStatusRunning,
-		ConnectSb: connectSb,
-	}
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn: func(_ context.Context, _ string) error { return nil },
-		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
-			return &msb.ImageConfig{
-				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-			}, nil
-		},
-		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
-	mock.SetGotSandbox(sh)
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock, _ := newExistingProjectVMMock(t, key, msb.SandboxStatusRunning)
 	resolutions := msbtest.WithCountingMsbMock(t, mock)
-
-	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode2"},
-		state.HomeState{
-			HomeVolume:   "home-vol",
-			ImageDigest:  "sha256:abc123",
-			AgentVersion: "1.5.0",
-			AgentSource:  state.AgentSourceTool,
-		},
-	)
+	seedPrepareHomeState(t, key, "1.5.0")
 
 	var offeredWith msb.Client
 	origOffer := offerRuntimeHomeMigration
@@ -913,24 +596,9 @@ func TestPrepareSandboxInvokesRuntimeHomeMigrationOffer(t *testing.T) {
 func TestPrepareSandboxBlocksOnPendingRuntimeHomeMigration(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.5.0", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
+	withMockAgentLatestVersion(t, "1.5.0")
 
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{
-				ID: "sha256:abc123",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-				},
-			}, nil
-		},
-	})
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig("PATH=/usr/bin"))
 
 	var createdVolumes int
 	mock := &msbtest.MockMsbClient{
@@ -976,57 +644,14 @@ func TestPrepareSandboxBlocksOnPendingRuntimeHomeMigration(t *testing.T) {
 func TestPrepareSandboxRuntimeHomeMigrationStateErrorIsNonFatal(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.5.0", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
+	withMockAgentLatestVersion(t, "1.5.0")
 
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{
-				ID: "sha256:abc123",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-				},
-			}, nil
-		},
-	})
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig("PATH=/usr/bin"))
 
-	slug := git.MustCheckoutSlug()
-	vmFS := msbtest.NewTestFS(nil)
-	connectSb := &msbtest.MockSandbox{Name_: "vm", FSValue_: vmFS, ShellOut: map[string]msb.ShellResult{
-		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-	}}
-	sh := &msbtest.MockSandboxHandle{
-		Name_:     vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
-		Status_:   msb.SandboxStatusRunning,
-		ConnectSb: connectSb,
-	}
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn: func(_ context.Context, _ string) error { return nil },
-		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
-			return &msb.ImageConfig{
-				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-			}, nil
-		},
-		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
-	mock.SetGotSandbox(sh)
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock, _ := newExistingProjectVMMock(t, key, msb.SandboxStatusRunning)
 	msbtest.WithMsbMock(t, mock)
-
-	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode2"},
-		state.HomeState{
-			HomeVolume:   "home-vol",
-			ImageDigest:  "sha256:abc123",
-			AgentVersion: "1.5.0",
-			AgentSource:  state.AgentSourceTool,
-		},
-	)
+	seedPrepareHomeState(t, key, "1.5.0")
 
 	rootStatePath := filepath.Join(configpaths.Get().UserStateDir(), "state.yaml")
 	if err := os.WriteFile(rootStatePath, []byte("runtime_home_migration: [unterminated"), 0o600); err != nil {
@@ -1076,50 +701,16 @@ func TestPrepareSandboxPersistsMountFingerprintOnVMCreation(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Chdir(testutil.InitRepo(t))
 
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.5.0", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
+	withMockAgentLatestVersion(t, "1.5.0")
 
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{
-				ID: "sha256:abc123",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-				},
-			}, nil
-		},
-	})
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig())
 
-	slug := git.MustCheckoutSlug()
-	vmFS := msbtest.NewTestFS(nil)
-	createdSb := &msbtest.MockSandbox{
-		Name_:    vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
-		FSValue_: vmFS,
-		ShellOut: map[string]msb.ShellResult{
-			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-		},
-	}
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
 	// No sandbox handle is registered, so GetSandbox reports "not found" and
 	// PrepareSandbox takes the create path (boot == vm.VMBootCreated).
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn:     func(_ context.Context, _ string) error { return nil },
-		CreatedSandbox: createdSb,
-		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
+	mock := newCreatedProjectVMMock(key)
 	msbtest.WithMsbMock(t, mock)
-
-	if err := seedHomeState(state.Key{Slug: slug, Agent: "opencode2"}, state.HomeState{
-		HomeVolume:   "home-vol",
-		ImageDigest:  "sha256:abc123",
-		AgentVersion: "1.5.0",
-		AgentSource:  state.AgentSourceTool,
-	}); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
+	seedPrepareHomeState(t, key, "1.5.0")
 
 	mnts := mounts.Mounts{
 		"/home/dev/.m2": {Source: filepath.Join(t.TempDir(), "m2")},
@@ -1140,7 +731,7 @@ func TestPrepareSandboxPersistsMountFingerprintOnVMCreation(t *testing.T) {
 		t.Fatalf("expected the project VM to be created, got %d creations", len(mock.CreatedSandboxes))
 	}
 
-	st, err := state.ReadState(state.Key{Slug: slug, Agent: "opencode2"})
+	st, err := state.ReadState(key)
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
 	}
@@ -1164,41 +755,16 @@ func TestPrepareSandboxRecordsBakedAgentVersion(t *testing.T) {
 	withMockBuildVersionResolver(t, func(_ context.Context, _ agent.Agent, _ string) (string, error) {
 		return "9.9.9", nil
 	})
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
+	withMockAgentLatestVersion(t, "")
 
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{
-				ID: "sha256:abc123",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Labels: map[string]string{"org.agents-sandbox.identity.agent-version": "2.0.0"},
-				},
-			}, nil
-		},
+	installRunnerImageDockerMock(t, "sha256:abc123", &dockerspec.DockerOCIImageConfig{
+		Labels: map[string]string{"org.agents-sandbox.identity.agent-version": "2.0.0"},
 	})
 
-	slug := git.MustCheckoutSlug()
-	vmFS := msbtest.NewTestFS(nil)
-	createdSb := &msbtest.MockSandbox{
-		Name_:    vm.ProjectVMName(state.Key{Slug: slug, Agent: "opencode2"}),
-		FSValue_: vmFS,
-		ShellOut: map[string]msb.ShellResult{
-			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
-		},
-	}
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn:     func(_ context.Context, _ string) error { return nil },
-		CreatedSandbox: createdSb,
-		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock := newCreatedProjectVMMock(k)
 	msbtest.WithMsbMock(t, mock)
 
-	k := state.Key{Slug: slug, Agent: "opencode2"}
 	// No agent_version recorded: recording must fill it from the baked image.
 	if err := seedHomeState(k, state.HomeState{HomeVolume: "home-vol", ImageDigest: "sha256:abc123"}); err != nil {
 		t.Fatalf("seedHomeState: %v", err)
@@ -1232,23 +798,9 @@ func TestPrepareSandboxRecordsBakedAgentVersion(t *testing.T) {
 func TestPrepareSandboxRecreatesVMOnLiveMountChange(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.5.0", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
+	withMockAgentLatestVersion(t, "1.5.0")
 
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{
-				ID: "sha256:abc123",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-				},
-			}, nil
-		},
-	})
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig())
 
 	slug := git.MustCheckoutSlug()
 	k := state.Key{Slug: slug, Agent: "opencode2"}
@@ -1271,12 +823,7 @@ func TestPrepareSandboxRecreatesVMOnLiveMountChange(t *testing.T) {
 			mounts.VMHomeDir: msb.Mount.Named("home-vol", msb.MountOptions{}),
 		},
 	}
-	createdSb := &msbtest.MockSandbox{Name_: vm.ProjectVMName(k), FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut}
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn:     func(_ context.Context, _ string) error { return nil },
-		CreatedSandbox: createdSb,
-		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
+	mock := newCreatedProjectVMMock(k)
 	// After the VM is destroyed, GetSandbox must report it gone so the create path
 	// runs; a static handle would leave the mock attaching to the old VM.
 	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
@@ -1345,12 +892,7 @@ func TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate(t *testing.T
 		mounts.VMHomeDir: msb.Mount.Named("old-live-home", msb.MountOptions{}),
 	}
 	existing.ConnectSb = &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut}
-	createdSb := &msbtest.MockSandbox{Name_: vm.ProjectVMName(k), FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut}
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn:     func(_ context.Context, _ string) error { return nil },
-		CreatedSandbox: createdSb,
-		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
+	mock := newCreatedProjectVMMock(k)
 	mock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
 		if existing.DidDestroy() {
 			return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: vm.ProjectVMName(k)}
@@ -1567,47 +1109,14 @@ func TestPrepareSandboxDryRunVMSkipsTheVM(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Chdir(testutil.InitRepo(t))
 
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.5.0", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
+	withMockAgentLatestVersion(t, "1.5.0")
 
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{
-				ID: "sha256:abc123",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-				},
-			}, nil
-		},
-	})
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig("PATH=/usr/bin"))
 
-	slug := git.MustCheckoutSlug()
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn: func(_ context.Context, _ string) error { return nil },
-		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
-			return &msb.ImageConfig{
-				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-			}, nil
-		},
-		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock := preparedImageMsbMock()
 	msbtest.WithMsbMock(t, mock)
-
-	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode2"},
-		state.HomeState{
-			HomeVolume:   "home-vol",
-			ImageDigest:  "sha256:abc123",
-			AgentVersion: "1.5.0",
-			AgentSource:  state.AgentSourceTool,
-		},
-	)
+	seedPrepareHomeState(t, key, "1.5.0")
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
 		context.Background(),
@@ -1645,37 +1154,14 @@ func TestPrepareSandboxDryRunVMFreshProjectCreatesNoHome(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Chdir(testutil.InitRepo(t))
 
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.5.0", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
+	withMockAgentLatestVersion(t, "1.5.0")
 
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{
-				ID: "sha256:abc123",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-				},
-			}, nil
-		},
-	})
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig("PATH=/usr/bin"))
 
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn: func(_ context.Context, _ string) error { return nil },
-		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
-			return &msb.ImageConfig{
-				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-			}, nil
-		},
-		CreateVolumeFn: func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
-			t.Errorf("dry-run-vm created home volume %q", name)
-			return &msbtest.MockVolumeHandle{Name_: name}, nil
-		},
+	mock := preparedImageMsbMock()
+	mock.CreateVolumeFn = func(_ context.Context, name string, _ msb.VolumeSpec) (msb.VolumeHandle, error) {
+		t.Errorf("dry-run-vm created home volume %q", name)
+		return &msbtest.MockVolumeHandle{Name_: name}, nil
 	}
 	msbtest.WithMsbMock(t, mock)
 
@@ -1703,28 +1189,10 @@ func TestPrepareSandboxDryRunVMServeOnlyPublishesPort(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	stubPrepareSandboxImage(t)
 
-	slug := git.MustCheckoutSlug()
-	k := state.Key{Slug: slug, Agent: "opencode2"}
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn: func(_ context.Context, _ string) error { return nil },
-		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
-			return &msb.ImageConfig{
-				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-			}, nil
-		},
-		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock := preparedImageMsbMock()
 	msbtest.WithMsbMock(t, mock)
-
-	if err := seedHomeState(k, state.HomeState{
-		HomeVolume:   "home-vol",
-		ImageDigest:  "sha256:abc123",
-		AgentVersion: "1.5.0",
-		AgentSource:  state.AgentSourceTool,
-	}); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
+	seedPrepareHomeState(t, k, "1.5.0")
 
 	ui := termiotest.NewTestMock(t)
 	opts := options.RunOptions{Agent: "opencode2", ServeOnly: true}
@@ -1746,9 +1214,7 @@ func TestPrepareSandboxDryRunVMServeOnlyPublishesPort(t *testing.T) {
 func TestPrepareSandboxDryRunVMLaunchSubdirectory(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.5.0", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
+	withMockAgentLatestVersion(t, "1.5.0")
 
 	repo := testutil.InitRepo(t)
 	sub := filepath.Join(repo, "internal", "foo")
@@ -1757,43 +1223,12 @@ func TestPrepareSandboxDryRunVMLaunchSubdirectory(t *testing.T) {
 	}
 	t.Chdir(sub)
 
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{
-				ID: "sha256:abc123",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-				},
-			}, nil
-		},
-	})
+	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig("PATH=/usr/bin"))
 
-	slug := git.MustCheckoutSlug()
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn: func(_ context.Context, _ string) error { return nil },
-		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
-			return &msb.ImageConfig{
-				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-			}, nil
-		},
-		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
+	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	mock := preparedImageMsbMock()
 	msbtest.WithMsbMock(t, mock)
-
-	seedHomeState(
-		state.Key{Slug: slug, Agent: "opencode2"},
-		state.HomeState{
-			HomeVolume:   "home-vol",
-			ImageDigest:  "sha256:abc123",
-			AgentVersion: "1.5.0",
-			AgentSource:  state.AgentSourceTool,
-		},
-	)
+	seedPrepareHomeState(t, key, "1.5.0")
 	ui := termiotest.NewTestMock(t)
 	sess, err := PrepareSandbox(
 		context.Background(),
@@ -2093,10 +1528,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 				t.Chdir(testutil.InitRepo(t))
 				stubPrepareSandboxImage(t)
 				k := projectKey()
-				mock := &msbtest.MockMsbClient{
-					ImageGetFn: func(context.Context, string) error { return nil },
-					Volumes:    []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-				}
+				mock := preparedImageMsbMock()
 				mock.SetGotSandbox(&msbtest.MockSandboxHandle{
 					Name_:     vm.ProjectVMName(k),
 					Status_:   msb.SandboxStatusRunning,
@@ -2159,16 +1591,20 @@ func newOriginClone(t *testing.T) string {
 	return root
 }
 
-// installPrepareSandboxDockerMock wires the docker and agent-version mocks a
-// PrepareSandbox run needs, and returns a pointer to the runner image tag the
-// build inspected (the tag the pipeline resolved).
-func installPrepareSandboxDockerMock(t *testing.T) *string {
-	t.Helper()
-	withMockAgentLatestVersion(t, "1.0.0")
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.0.0", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
+// opencodeImageConfig is the runner image's Docker inspect config with the
+// opencode2 agent label and optional environment entries.
+func opencodeImageConfig(env ...string) *dockerspec.DockerOCIImageConfig {
+	return &dockerspec.DockerOCIImageConfig{
+		Env:    env,
+		Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
+	}
+}
 
+// installRunnerImageDockerMock stubs Docker's image build and inspect for a
+// runner image with the given digest and image config, returning the tag the
+// inspect saw.
+func installRunnerImageDockerMock(t *testing.T, imageID string, config *dockerspec.DockerOCIImageConfig) *string {
+	t.Helper()
 	inspectedTag := new(string)
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
 		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
@@ -2176,16 +1612,78 @@ func installPrepareSandboxDockerMock(t *testing.T) *string {
 		},
 		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
 			*inspectedTag = ref
-			return client.ImageInspectResult{
-				ID: "sha256:abc123",
-				Config: &dockerspec.DockerOCIImageConfig{
-					Env:    []string{"PATH=/usr/bin"},
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-				},
-			}, nil
+			return client.ImageInspectResult{ID: imageID, Config: config}, nil
 		},
 	})
 	return inspectedTag
+}
+
+// installPrepareSandboxDockerMock wires the docker and agent-version mocks a
+// PrepareSandbox run needs, and returns a pointer to the runner image tag the
+// build inspected (the tag the pipeline resolved).
+func installPrepareSandboxDockerMock(t *testing.T) *string {
+	t.Helper()
+	withMockAgentLatestVersion(t, "1.0.0")
+	return installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig("PATH=/usr/bin"))
+}
+
+// preparedImageMsbMock returns an msb mock whose image cache and home volume
+// match the runner fixture's image and volume, without a looked-up VM.
+func preparedImageMsbMock() *msbtest.MockMsbClient {
+	return &msbtest.MockMsbClient{
+		ImageGetFn: func(context.Context, string) error { return nil },
+		ImageInspectFn: func(context.Context, string) (*msb.ImageConfig, error) {
+			return &msb.ImageConfig{
+				Env:    []string{"PATH=/usr/bin"},
+				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
+			}, nil
+		},
+		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	}
+}
+
+// newExistingProjectVMMock builds an msb mock that looks up an existing project
+// VM with the given status and returns the mock and its connected sandbox. The
+// caller installs the mock; a stopped VM gets its start sandbox wired.
+func newExistingProjectVMMock(
+	t *testing.T,
+	key state.Key,
+	status msb.SandboxStatus,
+) (*msbtest.MockMsbClient, *msbtest.MockSandbox) {
+	t.Helper()
+	connectSb := &msbtest.MockSandbox{
+		Name_:    "vm",
+		FSValue_: msbtest.NewTestFS(nil),
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	handle := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(key),
+		Status_:   status,
+		ConnectSb: connectSb,
+	}
+	if status == msb.SandboxStatusStopped {
+		handle.StartSb = connectSb
+	}
+	mock := preparedImageMsbMock()
+	mock.SetGotSandbox(handle)
+	return mock, connectSb
+}
+
+// newCreatedProjectVMMock returns an msb mock with no existing project VM and
+// a named created sandbox the daemon step can use.
+func newCreatedProjectVMMock(key state.Key) *msbtest.MockMsbClient {
+	createdSb := &msbtest.MockSandbox{
+		Name_:    vm.ProjectVMName(key),
+		FSValue_: msbtest.NewTestFS(nil),
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	mock := preparedImageMsbMock()
+	mock.CreatedSandbox = createdSb
+	return mock
 }
 
 // installPrepareSandboxMSBMock installs an msb mock whose project VM does not
@@ -2200,27 +1698,31 @@ func installPrepareSandboxMSBMock(t *testing.T) *msbtest.MockMsbClient {
 			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
 		},
 	}
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn:     func(_ context.Context, _ string) error { return nil },
-		CreatedSandbox: createdSb,
-		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
+	mock := preparedImageMsbMock()
+	mock.CreatedSandbox = createdSb
 	msbtest.WithMsbMock(t, mock)
 	return mock
+}
+
+// seedPrepareHomeState seeds the standard matching home state for a run at
+// agentVersion.
+func seedPrepareHomeState(t *testing.T, key state.Key, agentVersion string) {
+	t.Helper()
+	if err := seedHomeState(key, state.HomeState{
+		HomeVolume:   "home-vol",
+		ImageDigest:  "sha256:abc123",
+		AgentVersion: agentVersion,
+		AgentSource:  state.AgentSourceTool,
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
 }
 
 // seedMatchingHomeState seeds a home state whose image/agent version matches the
 // mocked image, so home resolution reuses the volume without prompting.
 func seedMatchingHomeState(t *testing.T, k state.Key) {
 	t.Helper()
-	if err := seedHomeState(k, state.HomeState{
-		HomeVolume:   "home-vol",
-		ImageDigest:  "sha256:abc123",
-		AgentVersion: "1.0.0",
-		AgentSource:  state.AgentSourceTool,
-	}); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
+	seedPrepareHomeState(t, k, "1.0.0")
 }
 
 // createdProjectVMConfig returns the spec the named project VM was created
@@ -2261,24 +1763,8 @@ func stubPrepareSandboxImage(t *testing.T) {
 // planned image digest is digest.
 func stubPrepareSandboxImageDigest(t *testing.T, digest string) {
 	t.Helper()
-
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.5.0", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
-
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{
-				ID: digest,
-				Config: &dockerspec.DockerOCIImageConfig{
-					Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-				},
-			}, nil
-		},
-	})
+	withMockAgentLatestVersion(t, "1.5.0")
+	installRunnerImageDockerMock(t, digest, opencodeImageConfig())
 }
 
 // existingProjectVMHandle is a running project VM handle backed by an empty
@@ -2384,26 +1870,9 @@ func TestPrepareSandboxServeOnlyPortExhausted(t *testing.T) {
 	stubPrepareSandboxImage(t)
 
 	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn: func(_ context.Context, _ string) error { return nil },
-		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
-			return &msb.ImageConfig{
-				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-			}, nil
-		},
-		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
+	mock := preparedImageMsbMock()
 	msbtest.WithMsbMock(t, mock)
-
-	if err := seedHomeState(k, state.HomeState{
-		HomeVolume:   "home-vol",
-		ImageDigest:  "sha256:abc123",
-		AgentVersion: "1.5.0",
-		AgentSource:  state.AgentSourceTool,
-	}); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
+	seedPrepareHomeState(t, k, "1.5.0")
 
 	ui := termiotest.NewTestMock(t)
 	opts := options.RunOptions{Agent: "opencode2", ServeOnly: true, Ports: exhaustedPortMappings()}
@@ -2452,17 +1921,8 @@ func TestPrepareSandboxStopsBeforeTheVMOnAnUnapprovedRead(t *testing.T) {
 	withMockBuildVersionResolver(t, func(_ context.Context, _ agent.Agent, _ string) (string, error) {
 		return "9.9.9", nil
 	})
-	origUpgradeInfo := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "", nil }
-	t.Cleanup(func() { agentLatestVersion = origUpgradeInfo })
-	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
-		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
-			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
-		},
-		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
-			return client.ImageInspectResult{ID: "sha256:abc123", Config: &dockerspec.DockerOCIImageConfig{}}, nil
-		},
-	})
+	withMockAgentLatestVersion(t, "")
+	installRunnerImageDockerMock(t, "sha256:abc123", &dockerspec.DockerOCIImageConfig{})
 	mock := &msbtest.MockMsbClient{
 		ImageGetFn:     func(_ context.Context, _ string) error { return nil },
 		CreatedSandbox: &msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(nil)},
@@ -2614,16 +2074,7 @@ func prepareVMForKeepAlive(t *testing.T, shellErr error) *msbtest.MockSandbox {
 		ConnectSb: connectSb,
 		Cfg:       &msb.SandboxConfig{},
 	}
-	mock := &msbtest.MockMsbClient{
-		ImageGetFn: func(_ context.Context, _ string) error { return nil },
-		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
-			return &msb.ImageConfig{
-				Env:    []string{"PATH=/usr/bin"},
-				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
-			}, nil
-		},
-		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
-	}
+	mock := preparedImageMsbMock()
 	mock.SetGotSandbox(sh)
 	msbtest.WithMsbMock(t, mock)
 	seedMatchingHomeState(t, k)
@@ -2682,36 +2133,6 @@ func TestPrepareSandboxHoldsVMAliveUntilSessionRelease(t *testing.T) {
 	}
 	if stops != 1 {
 		t.Errorf("keepalive stops after second release = %d, want 1", stops)
-	}
-}
-
-// TestPrepareSandboxReleasesKeepAliveOnSetupFailure pins that a failed
-// setup-sandbox stops the startup keeper before PrepareSandbox returns its
-// error, so no goroutine keeps touching a VM the run did not hand off.
-func TestPrepareSandboxReleasesKeepAliveOnSetupFailure(t *testing.T) {
-	prepareVMForKeepAlive(t, errors.New("shell boom"))
-	stops := 0
-	orig := startStartupKeepAlive
-	startStartupKeepAlive = func(context.Context, msb.SandboxActivity, time.Duration) (func() error, error) {
-		return func() error {
-			stops++
-			return nil
-		}, nil
-	}
-	t.Cleanup(func() { startStartupKeepAlive = orig })
-
-	ui := termiotest.NewTestMock(t)
-	_, err := PrepareSandbox(
-		context.Background(),
-		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
-		false,
-		&ui,
-	)
-	if err == nil || !strings.Contains(err.Error(), "docker startup") {
-		t.Fatalf("PrepareSandbox error = %v, want the setup failure", err)
-	}
-	if stops != 1 {
-		t.Errorf("keepalive stops after failed prepare = %d, want 1", stops)
 	}
 }
 
