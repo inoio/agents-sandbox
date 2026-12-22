@@ -198,8 +198,8 @@ func (fakeAgent) ImageSpec() agent.ImageSpec {
 }
 
 // readAndResolveReconfigDecision reads the live project VM through client and
-// resolves the reconfiguration decision from it, as planReconfigStage does,
-// with empty host env and secrets.
+// resolves the reconfiguration decision from it, as the plan-reconfig stage
+// does, with empty host env and secrets.
 func readAndResolveReconfigDecision(
 	ctx context.Context,
 	client msb.Client,
@@ -278,4 +278,27 @@ func withMockAgentLatestVersion(t *testing.T, v string) {
 	orig := agentLatestVersion
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return v, nil }
 	t.Cleanup(func() { agentLatestVersion = orig })
+}
+
+// planReconfigForTest assesses the reconfiguration facts and resolves the final
+// plan, as the plan-reconfig stage does.
+//
+//nolint:unparam // preserves the stage signature for tests that pass an empty image
+func planReconfigForTest(
+	t *testing.T,
+	ctx context.Context,
+	paths configpaths.ConfigPaths,
+	session sessionIdentity,
+	imageInfo image.ImageInfo,
+	home preparedHome,
+	skipVM bool,
+	opts options.RunOptions,
+	ui termio.UI,
+) (reconfigPlan, error) {
+	t.Helper()
+	assessment, err := assessReconfig(ctx, paths, session, home, skipVM, opts, ui)
+	if err != nil {
+		return reconfigPlan{}, err
+	}
+	return planReconfigFromAssessment(ctx, paths, session, imageInfo, home, assessment, skipVM, ui)
 }

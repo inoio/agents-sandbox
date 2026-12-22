@@ -31,11 +31,11 @@ under-asserted tests, no defects.
 
 A survivor that no input can kill because the code it mutates is implied by other code points at code to delete, in
 the same change. It is one of the most valuable sweep results. Prove the redundancy before deleting: trace every
-caller and every return of the helpers involved. In `prepare`'s `pendingUpgrade`, the `latest == ""` guard and the
-always-true `hasChecker` flag (its only caller returns earlier for a checker-less agent) were redundant, but the
-`!checked` guard was not: a root lock taken during the version request returns the fresh entry with `checked=false`,
-and only that guard defers the offer. Its survivor was a missing test. An early `return err` whose error the next step
-would re-derive is not redundant code either: dropping it would ignore an error, so record it as equivalent.
+caller and every return of the helpers involved. In `prepare`'s `availableAgentUpgrade`, the
+`a.Upgrade == nil || current == ""` guard restates its only caller's earlier returns, while the `!checked` guard is
+not redundant: a root lock taken during the version request returns with `checked=false`, and only that guard defers
+the offer. Its survivor was a missing test. An early `return err` whose error the next step would re-derive is not
+redundant code either: dropping it would ignore an error, so record it as equivalent.
 
 ### Recurring mutant types and their kills
 

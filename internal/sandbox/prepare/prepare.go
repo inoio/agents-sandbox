@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
@@ -183,7 +184,8 @@ type opsUI interface {
 	termio.SpinnerFactory
 }
 
-// homeUI adds prompting to the volume-operation role set.
+// homeUI is the role set the home-volume and runner-image decision flows need:
+// logging, spinners, and interactive prompting.
 type homeUI interface {
 	opsUI
 	termio.Prompter
@@ -202,37 +204,36 @@ type homeUI interface {
 // skipVM prepares everything except the VM lifecycle (the --dry-run-vm
 // contract), leaving Session.Sandbox nil. A --dry-run preview never reaches
 // here: session.Run and session.Shell render the preview and return before this
-// call, so the hub has no preview mode of its own.
+// call, so the hub has no preview mode of its own. A secret file the home stage
+// would refuse stops the run before any image or state work.
 func PrepareSandbox(
 	ctx context.Context,
 	opts options.RunOptions,
 	skipVM bool,
 	ui UI,
 ) (*Session, error) {
-	client := msb.Get()
-	dclient := docker.Get()
-	paths := configpaths.Get()
-	// A secret file the home stage would refuse must stop the run before any
-	// image or state work.
+	client, dclient, paths := msb.Get(), docker.Get(), configpaths.Get()
 	if err := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(paths, opts.ConfigSlug)); err != nil {
 		return nil, err
 	}
 	var (
-		session          sessionIdentity
-		version          versionDecision
-		imageInfo        image.ImageInfo
-		home             preparedHome
-		plan             reconfigPlan
-		sb               msb.Sandbox
-		boot             vm.VMBoot
-		sandboxTarget    string
-		generation       uint64
-		startupKeepAlive func() error
+		session               sessionIdentity
+		version               versionDecision
+		decision              imageDecision
+		home                  preparedHome
+		assessment            reconfigAssessment
+		plan                  reconfigPlan
+		sb                    msb.Sandbox
+		boot                  vm.VMBoot
+		sandboxTarget         string
+		generation            uint64
+		startupKeepAlive      func() error
+		releaseBackgroundLock func()
+		err                   error
 	)
 	defer func() { stopPrepareKeepAlive(startupKeepAlive, ui) }()
 	stages := []lifecycle.Stage{
 		{ID: lifecycle.ResolveIdentity, Run: func() error {
-			var err error
 			session, err = resolveIdentityStage(ctx, opts)
 			if err != nil {
 				return err
@@ -241,68 +242,65 @@ func PrepareSandbox(
 			return nil
 		}},
 		{ID: lifecycle.ResolveVersion, Run: func() error {
-			var err error
-			version, err = resolveVersionStage(ctx, dclient, session, opts, ui)
+			version, err = resolveVersionStage(ctx, dclient, session, skipVM, opts, ui)
 			return err
 		}},
-		{ID: lifecycle.EnsureImage, Run: func() error {
-			var err error
-			imageInfo, err = ensureImageStage(ctx, dclient, paths, session, version, opts, ui)
-			return err
+		{ID: lifecycle.PlanImage, Run: func() error {
+			decision, err = planImageStage(ctx, dclient, paths, session, version, skipVM, opts, ui)
+			if err != nil {
+				return err
+			}
+			reconcileSupersededPendingImage(session.key, decision.Plan.DockerfileID, decision.Plan.Current, skipVM, ui)
+			return nil
 		}},
 		{ID: lifecycle.EnsureHome, Run: func() error {
-			var err error
-			home, err = ensureHomeStage(
-				ctx,
-				client,
-				dclient,
-				session.key,
-				imageInfo,
-				version.offeredVersion,
-				skipVM,
-				opts,
-				ui,
+			home, err = ensureHomeForRun(ctx, client, dclient, session, &decision, skipVM, opts, ui)
+			return err
+		}},
+		{ID: lifecycle.ResolveImageDisposition, Run: func() error {
+			assessment, releaseBackgroundLock, err = resolveImageDispositionStage(
+				ctx, paths, dclient, session, version, &decision, home, skipVM, opts, ui,
 			)
 			return err
 		}},
+		{ID: lifecycle.EnsureImage, Run: func() error {
+			return ensureImageStage(
+				ctx, client, dclient, session, &decision, assessment, &home, skipVM, ui,
+			)
+		}},
 		{ID: lifecycle.PlanReconfig, Run: func() error {
-			var err error
-			plan, err = planReconfigStage(ctx, paths, session, imageInfo, home, skipVM, opts, ui)
-			if err != nil {
-				return err
-			}
-			opts.Recreate = plan.decision.Recreate
-			serveHostPort, err := resolveServeHostPort(opts, plan.decision.ServeHostPort)
-			if err != nil {
-				return err
-			}
-			opts.ServeHostPort = serveHostPort
-			return nil
+			plan, opts, err = planReconfigForRun(
+				ctx, paths, session, decision.RunInfo, home, assessment, skipVM, opts, ui,
+			)
+			return err
 		}},
 		{ID: lifecycle.EnsureVM, Run: func() error {
-			// Every project input this run uses has been read by now; one that
-			// changed since its approval must not reach the VM.
+			// All project inputs have been read; a changed approval must not reach the VM.
 			if violation := projectguard.Violation(); violation != nil {
 				return violation
 			}
-			var err error
 			sb, boot, startupKeepAlive, err = ensureVMStageWithKeepAlive(
-				ctx, session, imageInfo, home, &plan, skipVM, opts, ui,
+				ctx, session, decision.RunInfo, home, &plan, skipVM, opts, ui,
 			)
 			return err
 		}},
 		{ID: lifecycle.SetupSandbox, Run: func() error {
-			var err error
-			sandboxTarget, generation, err = setupSandboxStage(ctx, session, sb, boot, plan, imageInfo, opts, ui)
+			sandboxTarget, generation, err = setupSandboxStage(ctx, session, sb, boot, plan, decision.RunInfo, opts, ui)
 			return err
 		}},
 	}
 	if err := lifecycle.Run(opts.Trace, stages); err != nil {
+		if releaseBackgroundLock != nil {
+			releaseBackgroundLock()
+		}
 		return nil, err
 	}
+	releaseBackgroundLock = nil
 	retireSupersededReview(session.key, home.homeState.Learn, plan, boot, skipVM, ui)
 
-	imageDigest := connectedImageDigest(imageInfo.Digest, home.homeState.ImageDigest, plan.connectedImageRef, boot)
+	imageDigest := connectedImageDigest(
+		decision.RunInfo.Digest, home.homeState.ImageDigest, plan.connectedImageRef, boot,
+	)
 	prepared := newSession(sb, session, sandboxTarget, imageDigest, opts, plan, boot)
 	prepared.ProvisioningGeneration = generation
 	prepared.StartupKeepAlive = startupKeepAlive
@@ -335,8 +333,9 @@ func retireSupersededReview(
 	}
 }
 
-// ensureVMStageWithKeepAlive runs ensure-vm and, when it yields a VM, starts
-// the startup keeper before setup-sandbox runs.
+// ensureVMStageWithKeepAlive runs ensure-vm, clears an adopted pending-image
+// marker, and, when it yields a VM, starts the startup keeper before
+// setup-sandbox runs.
 func ensureVMStageWithKeepAlive(
 	ctx context.Context,
 	session sessionIdentity,
@@ -352,6 +351,7 @@ func ensureVMStageWithKeepAlive(
 		// gomutants:disable-next-line RETURN_ZERO reason="ensureVMStage returns a nil sandbox and the zero-value vm.VMBootConnected on every error (EnsureProjectVM returns both on error), so RETURN_ZERO of either is the identical value"
 		return sb, boot, nil, err
 	}
+	clearAdoptedPendingImage(session.key, imageInfo, boot, skipVM, ui)
 	var stop func() error
 	if sb != nil {
 		stop, err = startStartupKeepAlive(ctx, sb, opts.IdleTimeout)
@@ -502,81 +502,299 @@ func resolveIdentityStage(ctx context.Context, opts options.RunOptions) (session
 }
 
 // versionDecision is what resolve-version hands to the later stages: the
-// release to build, whether it is user-provided, whether an upgrade was
-// accepted, and the release whose upgrade prompt was shown.
+// release to build, whether it is user-provided, and an available agent-upgrade
+// candidate that resolve-image-disposition may offer or build.
 type versionDecision struct {
-	buildVersion   string
-	userProvided   bool
-	shallUpgrade   bool
-	offeredVersion string
+	buildVersion string
+	userProvided bool
+	upgrade      *agentUpgrade
 }
 
-// resolveVersionStage is the resolve-version stage. It decides the agent
-// version to bake before the image is touched: this may offer an upgrade up
-// front, so a normal run never rebuilds the image twice. See
-// resolveBuildVersion for the decision rules.
+// resolveVersionStage is the resolve-version stage. It resolves the agent
+// version without prompting, returning an available upgrade candidate for the
+// image-decision stages.
 func resolveVersionStage(
 	ctx context.Context,
 	dclient docker.Client,
 	session sessionIdentity,
+	skipVM bool,
 	opts options.RunOptions,
 	ui promptUI,
 ) (versionDecision, error) {
-	agentVersion, shallUpgrade, offeredVersion, err := resolveBuildVersion(
+	return resolveBuildVersion(
 		ctx,
 		dclient,
 		session.key,
 		session.agent,
+		skipVM,
 		ui,
 		opts,
 	)
-	if err != nil {
-		return versionDecision{}, err
-	}
-	buildVersion, userProvided := ResolveAgentVersionForBuild(session.key, agentVersion)
-	return versionDecision{
-		buildVersion:   buildVersion,
-		userProvided:   userProvided,
-		shallUpgrade:   shallUpgrade,
-		offeredVersion: offeredVersion,
-	}, nil
 }
 
-// ensureImageHook is the image entry point ensureImageStage calls. It is a
-// package var so the stage's test can capture the build options without a
-// docker daemon.
-var ensureImageHook = image.EnsureImage
+// planRunnerImage computes the runner-image plan for agentVersion without
+// building it. Planning with an explicit version performs no network lookup.
+func planRunnerImage(
+	ctx context.Context,
+	dclient docker.Client,
+	paths configpaths.ConfigPaths,
+	session sessionIdentity,
+	opts options.RunOptions,
+	agentVersion string,
+	userProvided bool,
+	ui termio.Logger,
+) (image.ImagePlan, error) {
+	return image.PlanImage(
+		ctx,
+		dclient,
+		session.agent.Profile,
+		image.ReadProjectDockerfile(paths),
+		session.key.Slug,
+		buildOptions(opts, agentVersion, opts.Rebuild, userProvided, session.identity.BindRoot),
+		ui,
+	)
+}
 
-// ensureImageStage is the ensure-image stage: it builds or reuses the runner
-// image at the decided version and loads it into microsandbox. The image build
-// receives the session's bind root for the build CA containment check.
-func ensureImageStage(
+// planImageStage is the plan-image stage: it computes the runner image plan
+// without building when a current image exists, and materializes the target
+// immediately when no current image is present. When a current image is absent
+// and an upgrade candidate exists, it resolves the mandatory version choice
+// (build the upgrade target now vs build the current version now and mark the
+// upgrade offered) before materializing; --dry-run-vm treats the choice as
+// non-interactive. The returned RunInfo is the image this run starts with: the
+// current image when a deferral may keep it, or the freshly built target.
+func planImageStage(
 	ctx context.Context,
 	dclient docker.Client,
 	paths configpaths.ConfigPaths,
 	session sessionIdentity,
 	version versionDecision,
+	skipVM bool,
 	opts options.RunOptions,
-	ui opsUI,
-) (image.ImageInfo, error) {
-	imageInfo, err := ensureImageHook(
-		ctx,
-		dclient,
-		paths,
-		session.agent.Profile,
-		session.key.Slug,
-		image.ReadProjectDockerfile(paths),
-		buildOptions(opts, version.buildVersion, opts.Rebuild, version.userProvided, session.identity.BindRoot),
-		ui,
+	ui homeUI,
+) (imageDecision, error) {
+	image.WarnIgnoredProjectConfig(paths, ui)
+	fail := func(err error) (imageDecision, error) {
+		//exhaustruct:ignore // every field is its zero value on an error return
+		// gomutants:disable-next-line RETURN_ZERO reason="imageDecision{} is already the zero value, identical to a fresh zero value"
+		return imageDecision{}, fmt.Errorf("ensuring image failed: %w", err)
+	}
+	plan, err := planRunnerImage(
+		ctx, dclient, paths, session, opts, version.buildVersion, version.userProvided, ui,
 	)
+	if err != nil {
+		return fail(err)
+	}
+	decision := imageDecision{
+		Plan:           plan,
+		RunInfo:        plan.Current,
+		Materialized:   false,
+		Disposition:    imageDispositionNow,
+		OfferedVersion: "",
+	}
+	if plan.HasCurrent {
+		return decision, nil
+	}
+	if version.upgrade != nil {
+		chosenPlan, offeredVersion, chooseErr := chooseAbsentImageUpgradePlan(
+			ctx, dclient, paths, session, version, plan, skipVM, opts, ui,
+		)
+		if chooseErr != nil {
+			return imageDecision{}, chooseErr
+		}
+		plan = chosenPlan
+		decision.Plan = plan
+		decision.OfferedVersion = offeredVersion
+	}
+	if _, err := buildPlannedImage(ctx, dclient, &decision, ui); err != nil {
+		return imageDecision{}, err
+	}
+	return decision, nil
+}
+
+// chooseAbsentImageUpgradePlan resolves the mandatory build version when no
+// current image exists and an upgrade is available. A non-interactive run —
+// including --dry-run-vm — logs the availability and builds the current
+// version. An interactive run offers the upgrade target now or the current
+// version now with the target marked offered; the caller persists the mark
+// once the image and home are settled.
+func chooseAbsentImageUpgradePlan(
+	ctx context.Context,
+	dclient docker.Client,
+	paths configpaths.ConfigPaths,
+	session sessionIdentity,
+	version versionDecision,
+	currentPlan image.ImagePlan,
+	skipVM bool,
+	opts options.RunOptions,
+	ui homeUI,
+) (image.ImagePlan, string, error) {
+	if skipVM || !ui.IsInteractive() {
+		logAvailableAgentUpgrade(ui, session.agent.Profile.Name(), version.upgrade)
+		return currentPlan, "", nil
+	}
+	answer, err := promptImageRebuild(ui, rebuildPromptOptions{
+		reasons:         currentPlan.Reasons,
+		upgrade:         version.upgrade,
+		agentName:       session.agent.Profile.Name(),
+		allowBackground: false,
+		allowSkip:       false,
+	})
+	if err != nil {
+		return image.ImagePlan{}, "", err
+	}
+	if answer.markOffered {
+		return currentPlan, version.upgrade.target, nil
+	}
+	targetPlan, err := planRunnerImage(
+		ctx, dclient, paths, session, opts, version.upgrade.target, version.userProvided, ui,
+	)
+	if err != nil {
+		return image.ImagePlan{}, "", fmt.Errorf("ensuring image failed: %w", err)
+	}
+	return targetPlan, "", nil
+}
+
+// ensureImageStage runs the ensure-image stage: it materializes the chosen
+// image target, commits a deferred fresh home from that image, and persists an
+// explicit don't-offer mark once the image and home are settled. skipVM never
+// writes the offered mark.
+func ensureImageStage(
+	ctx context.Context,
+	client msb.Client,
+	dclient docker.Client,
+	session sessionIdentity,
+	decision *imageDecision,
+	assessment reconfigAssessment,
+	home *preparedHome,
+	skipVM bool,
+	ui homeUI,
+) error {
+	if err := materializeImageDecision(ctx, dclient, session, decision, assessment, home, skipVM, ui); err != nil {
+		return err
+	}
+	if err := commitPendingFreshHome(ctx, client, session.key, decision.RunInfo, home, ui); err != nil {
+		return err
+	}
+	if !skipVM {
+		persistOfferedVersion(session.key, decision.OfferedVersion, ui)
+	}
+	return nil
+}
+
+// materializeImageDecision is the ensure-image stage: it materializes the
+// planned target when the disposition is now (the absent-image case was already
+// materialized by plan-image), records the final image's agent version for an
+// existing or recovered home, and otherwise keeps the current image. For a
+// deferred fresh home, commitPendingFreshHome records the volume and agent
+// version. It logs the image the run uses.
+func materializeImageDecision(
+	ctx context.Context,
+	dclient docker.Client,
+	session sessionIdentity,
+	decision *imageDecision,
+	assessment reconfigAssessment,
+	home *preparedHome,
+	skipVM bool,
+	ui homeUI,
+) error {
+	if decision.Disposition != imageDispositionNow ||
+		decision.Materialized || !decision.Plan.NeedsBuild {
+		finishNoBuildImageDecision(session, decision, assessment, home, skipVM, ui)
+		ui.Verbosef("Using image '%s' (digest=%s)", decision.RunInfo.Ref, decision.RunInfo.Digest)
+		return nil
+	}
+	info, err := buildPlannedImage(ctx, dclient, decision, ui)
+	if err != nil {
+		return err
+	}
+	recordImageUse(session.key, info, home, assessment, skipVM, ui)
+	ui.Verbosef("Using image '%s' (digest=%s)", decision.RunInfo.Ref, decision.RunInfo.Digest)
+	return nil
+}
+
+// finishNoBuildImageDecision records the reuse/alignment writes for the
+// early-return branch of materializeImageDecision.
+func finishNoBuildImageDecision(
+	session sessionIdentity,
+	decision *imageDecision,
+	assessment reconfigAssessment,
+	home *preparedHome,
+	skipVM bool,
+	ui homeUI,
+) {
+	dispositionNow := decision.Disposition == imageDispositionNow && !decision.Plan.NeedsBuild
+	if dispositionNow && !decision.Materialized {
+		image.LogReuseDecision(ui, decision.Plan)
+	}
+	if dispositionNow {
+		recordImageUse(session.key, decision.RunInfo, home, assessment, skipVM, ui)
+	}
+}
+
+// buildPlannedImage builds decision.Plan through BuildImage and updates the
+// decision to the materialized target. The fresh-home path calls it from
+// ensure-image before commitPendingFreshHome copies the image's /home/dev, so a
+// new volume never prefills from a stale image that this run then replaces.
+func buildPlannedImage(
+	ctx context.Context,
+	dclient docker.Client,
+	decision *imageDecision,
+	ui homeUI,
+) (image.ImageInfo, error) {
+	info, err := image.BuildImage(ctx, dclient, decision.Plan, ui)
 	if err != nil {
 		return image.ImageInfo{}, fmt.Errorf("ensuring image failed: %w", err)
 	}
-	if version.shallUpgrade {
-		ui.Verbosef("runner image rebuilt with a newer %s version", session.agent.Profile.Name())
+	decision.RunInfo = info
+	decision.Materialized = true
+	decision.Plan.Current = info
+	decision.Plan.HasCurrent = true
+	decision.Plan.NeedsBuild = false
+	decision.Plan.Reasons = nil
+	return info, nil
+}
+
+// recordImageUse records the agent version of the image this run uses and
+// aligns a fresh home state's digest to it when no live VM owns that home. A
+// deferred fresh home (pendingHomeCreate) is skipped: commitPendingFreshHome
+// writes its volume and agent version once the volume is prefilled from the
+// final run image.
+func recordImageUse(
+	k state.Key,
+	info image.ImageInfo,
+	home *preparedHome,
+	assessment reconfigAssessment,
+	skipVM bool,
+	ui termio.Logger,
+) {
+	if home.pendingHomeCreate {
+		return
 	}
-	ui.Verbosef("Using image '%s' (digest=%s)", imageInfo.Ref, imageInfo.Digest)
-	return imageInfo, nil
+	persistAgentVersion(k, info.AgentVersion, ui)
+	if !skipVM && assessment.live.handle == nil {
+		alignFreshHomeImage(k, info.Digest, home, ui)
+	}
+}
+
+// alignFreshHomeImage aligns a vmless home state to the final run image so a
+// state written from the pre-build current image does not trigger a spurious
+// image-change recreate on the next run.
+func alignFreshHomeImage(k state.Key, digest string, home *preparedHome, ui termio.Logger) {
+	if digest == "" || home.homeState.ImageDigest == digest {
+		return
+	}
+	if err := state.WithHomeState(k, func(hs *state.HomeState, exists bool) (bool, error) {
+		if !exists || hs.ImageDigest == digest {
+			return false, nil
+		}
+		hs.ImageDigest = digest
+		return true, nil
+	}); err != nil {
+		ui.Warnf("could not update the home image digest: %v (continuing)", err)
+		return
+	}
+	home.homeState.ImageDigest = digest
 }
 
 // preparedHome is what ensure-home hands to the later stages: the host
@@ -590,28 +808,137 @@ type preparedHome struct {
 	volumes      *volume.Manager
 	homeVolume   string
 	homeState    state.HomeState
+	// freshState reports that this run created or recovered the key's home
+	// state rather than reusing an existing one.
+	freshState bool
+	// pendingHomeCreate reports that this run will create and prefill a fresh
+	// home volume after ensure-image settles the final run image, so the prefill
+	// copies that image's /home/dev. Until then homeVolume is empty and
+	// homeState is a provisional snapshot used by assessment and disposition.
+	pendingHomeCreate bool
+	// pendingHomePlan is the plan resolved by ensure-home for the deferred fresh
+	// home, committed after ensure-image settles the final run image instead of
+	// resolving the home volume a second time.
+	pendingHomePlan volume.HomeVolumePlan
 }
 
-// ensureHomeStage is the ensure-home stage: it loads the host env/secret files,
-// resolves the home volume and, once state exists, records the deferred
-// offered-upgrade mark and the baked agent version.
+// ensureHomeForRun runs the ensure-home stage. It plans the home volume once:
+// for an existing or recovered home it commits that plan, while a fresh home
+// returns a provisional fingerprint-seeded state so ensure-image creates and
+// prefills the volume from the final run image after the disposition decides
+// whether that image is built now or kept for a background rebuild.
+func ensureHomeForRun(
+	ctx context.Context,
+	client msb.Client,
+	dclient docker.Client,
+	session sessionIdentity,
+	decision *imageDecision,
+	skipVM bool,
+	opts options.RunOptions,
+	ui homeUI,
+) (preparedHome, error) {
+	if skipVM {
+		return ensureHomeStage(ctx, client, dclient, session.key, decision.RunInfo, skipVM, opts, ui)
+	}
+	env, fingerprints, freshState, err := loadHomeInputs(session.key, opts, ui)
+	if err != nil {
+		return preparedHome{}, err
+	}
+	if err = runRuntimeHomeMigrationOffer(
+		ctx, client, ui, runtimeHomeMigrationOffer(opts.Seams),
+	); err != nil {
+		return preparedHome{}, err
+	}
+	plan, err := volume.PlanHomeVolume(ctx, client, session.key, func() (string, error) {
+		return liveHomeVolume(ctx, client, session.key, ui)
+	})
+	if err != nil {
+		return preparedHome{}, fmt.Errorf("plan home volume: %w", err)
+	}
+	if plan.NeedsCreate() {
+		homeState := fingerprints.Apply(
+			state.NewHomeState("", decision.RunInfo.Digest),
+		)
+		return preparedHome{
+			env:               env,
+			fingerprints:      fingerprints,
+			client:            client,
+			dclient:           dclient,
+			volumes:           volume.NewManager(dclient),
+			homeVolume:        "",
+			homeState:         homeState,
+			freshState:        freshState,
+			pendingHomeCreate: true,
+			pendingHomePlan:   plan,
+		}, nil
+	}
+	volumes := volume.NewManager(dclient)
+	homeVolume, homeState, err := volumes.CommitHomeVolumePlan(
+		ctx, client, session.key, decision.RunInfo, false, fingerprints, plan, ui,
+	)
+	if err != nil {
+		return preparedHome{}, fmt.Errorf("volume setup failed: %w", err)
+	}
+	persistAgentVersion(session.key, decision.RunInfo.AgentVersion, ui)
+	return preparedHome{
+		env:               env,
+		fingerprints:      fingerprints,
+		client:            client,
+		dclient:           dclient,
+		volumes:           volumes,
+		homeVolume:        homeVolume,
+		homeState:         homeState,
+		freshState:        freshState,
+		pendingHomeCreate: false,
+		pendingHomePlan:   volume.HomeVolumePlan{},
+	}, nil
+}
+
+// commitPendingFreshHome creates and prefills a fresh home volume from the
+// final run image after ensure-image has settled it. For reused/recovered homes
+// it is a no-op.
+func commitPendingFreshHome(
+	ctx context.Context,
+	client msb.Client,
+	k state.Key,
+	imageInfo image.ImageInfo,
+	home *preparedHome,
+	ui homeUI,
+) error {
+	if !home.pendingHomeCreate {
+		return nil
+	}
+	volumes := home.volumes
+	homeVolume, homeState, err := volumes.CommitHomeVolumePlan(
+		ctx, client, k, imageInfo, false, home.fingerprints, home.pendingHomePlan, ui,
+	)
+	if err != nil {
+		return fmt.Errorf("volume setup failed: %w", err)
+	}
+	home.volumes = volumes
+	home.homeVolume = homeVolume
+	home.homeState = homeState
+	home.pendingHomeCreate = false
+	persistAgentVersion(k, imageInfo.AgentVersion, ui)
+	return nil
+}
+
+// ensureHomeStage is the ensure-home stage for --dry-run-vm: it loads the host
+// env/secret files, resolves the home volume and, once state exists, records the
+// baked agent version.
 func ensureHomeStage(
 	ctx context.Context,
 	client msb.Client,
 	dclient docker.Client,
 	k state.Key,
 	imageInfo image.ImageInfo,
-	offeredVersion string,
 	skipVM bool,
 	opts options.RunOptions,
 	ui homeUI,
 ) (preparedHome, error) {
-	env, fingerprints, err := loadEnvFingerprints(opts, ui)
+	env, fingerprints, freshState, err := loadHomeInputs(k, opts, ui)
 	if err != nil {
 		return preparedHome{}, err
-	}
-	if opts.SecretsLoaded != nil {
-		opts.SecretsLoaded(env.Secrets)
 	}
 	volumes, homeVolume, homeState, err := prepareHomeVolume(
 		ctx,
@@ -627,17 +954,37 @@ func ensureHomeStage(
 	if err != nil {
 		return preparedHome{}, err
 	}
-	persistOfferedVersion(k, offeredVersion, ui)
 	persistAgentVersion(k, imageInfo.AgentVersion, ui)
 	return preparedHome{
-		env:          env,
-		fingerprints: fingerprints,
-		client:       client,
-		dclient:      dclient,
-		volumes:      volumes,
-		homeVolume:   homeVolume,
-		homeState:    homeState,
+		env:               env,
+		fingerprints:      fingerprints,
+		client:            client,
+		dclient:           dclient,
+		volumes:           volumes,
+		homeVolume:        homeVolume,
+		homeState:         homeState,
+		freshState:        freshState,
+		pendingHomeCreate: false,
+		pendingHomePlan:   volume.HomeVolumePlan{},
 	}, nil
+}
+
+// loadHomeInputs loads the host env/secret files once and reports whether the
+// key's home state is absent or unreadable for this run.
+func loadHomeInputs(
+	k state.Key, opts options.RunOptions, ui termio.Logger,
+) (envsecret.EnvSecrets, state.Fingerprints, bool, error) {
+	env, fingerprints, err := loadEnvFingerprints(opts, ui)
+	if err != nil {
+		return envsecret.EnvSecrets{}, state.Fingerprints{}, false, err
+	}
+	if opts.SecretsLoaded != nil {
+		opts.SecretsLoaded(env.Secrets)
+	}
+	_, stateReadErr := state.ReadState(k)
+	freshState := errors.Is(stateReadErr, state.ErrStateNotFound) ||
+		errors.Is(stateReadErr, state.ErrStateUnparsable)
+	return env, fingerprints, freshState, nil
 }
 
 // reconfigPlan is what plan-reconfig hands to the later stages: the merged
@@ -696,36 +1043,44 @@ func (l plannedLimits) applyTo(opts options.RunOptions) options.RunOptions {
 	return opts
 }
 
-// planReconfigStage is the plan-reconfig stage: it loads the merged agent
-// config, reads the live project VM, decides recreate vs restart vs nothing,
-// and applies the resulting home-volume action.
-func planReconfigStage(
+// reconfigAssessment is the reconfiguration work shared by eligibility and the
+// final decision: the loaded config files, the live VM facts, and the run
+// options after accepted memory/disk raise offers. It is computed once so the
+// raise prompts run once and eligibility sees the final desired configuration.
+type reconfigAssessment struct {
+	configFiles *reprovision.ConfigFiles
+	live        liveProjectVM
+	opts        options.RunOptions
+}
+
+// assessReconfig loads the merged agent config, reads the live project VM, and
+// offers the recorded resource-limit raises, returning the shared assessment.
+func assessReconfig(
 	ctx context.Context,
 	paths configpaths.ConfigPaths,
 	session sessionIdentity,
-	imageInfo image.ImageInfo,
 	home preparedHome,
 	skipVM bool,
 	opts options.RunOptions,
 	ui homeUI,
-) (reconfigPlan, error) {
+) (reconfigAssessment, error) {
 	// Reject the unexpressible `intercept-tls: off` + secrets combination here,
 	// before any prompt or VM read: the runtime re-enables interception to
 	// substitute secret placeholders, so a recreate cannot honour `off`, and the
 	// user must not be prompted for one that will fail.
 	if err := opts.Network.ValidateWithSecrets(len(home.env.Secrets) > 0); err != nil {
-		return reconfigPlan{}, fmt.Errorf("network config: %w", err)
+		return reconfigAssessment{}, fmt.Errorf("network config: %w", err)
 	}
 	configFiles, err := reprovision.LoadConfigFiles(session.agent, opts.ConfigSlug, ui, provisionHostConfig(opts))
 	if err != nil {
-		return reconfigPlan{}, err
+		return reconfigAssessment{}, err
 	}
 	reprovision.WarnUnprovisionedDependencies(
 		session.agent, configFiles, mounts.MountTargets(opts.Mounts), provisionHostConfig(opts), ui,
 	)
 	live, err := readLiveProjectVM(ctx, home.client, session.key, configFiles.ComparedPaths(), ui)
 	if err != nil {
-		return reconfigPlan{}, err
+		return reconfigAssessment{}, err
 	}
 	// A hit left by a previous session is offered before the decision, so a
 	// raise the user accepts applies to the VM this run creates or reconciles
@@ -753,9 +1108,348 @@ func planReconfigStage(
 		}
 		opts = detectAndOfferDiskRaise(session.key, opts, home.homeState, paths, ui)
 	}
+	return reconfigAssessment{configFiles: configFiles, live: live, opts: opts}, nil
+}
+
+// resolveImageDispositionStage assesses the reconfiguration facts once and
+// resolves the single image decision against them: stale causes plus an
+// optional agent-upgrade cause choose one target plan and one dialog. A
+// background choice registers the outliving rebuild task after the final
+// eligibility check.
+func resolveImageDispositionStage(
+	ctx context.Context,
+	paths configpaths.ConfigPaths,
+	dclient docker.Client,
+	session sessionIdentity,
+	version versionDecision,
+	decision *imageDecision,
+	home preparedHome,
+	skipVM bool,
+	opts options.RunOptions,
+	ui homeUI,
+) (reconfigAssessment, func(), error) {
+	assessment, err := assessReconfig(ctx, paths, session, home, skipVM, opts, ui)
+	if err != nil {
+		return reconfigAssessment{}, nil, err
+	}
+	upgrade := version.upgrade
+	if decision.Materialized {
+		// plan-image resolved the absent-image version choice already.
+		upgrade = nil
+	}
+	if skipVM && upgrade != nil {
+		// --dry-run-vm never prompts or registers background work; report the
+		// available upgrade and let the stale-only policy apply.
+		logAvailableAgentUpgrade(ui, session.agent.Profile.Name(), upgrade)
+		upgrade = nil
+	}
+	if replanErr := replanPublishedBaseline(
+		ctx, dclient, paths, session, version, upgrade, assessment.opts, decision, ui,
+	); replanErr != nil {
+		return reconfigAssessment{}, nil, replanErr
+	}
+	if upgrade != nil &&
+		pendingImageTargetsUpgrade(session.key, upgrade.target, decision.Plan.Current, ui) {
+		ui.Verbosef(
+			"pending background image already targets agent %s; suppressing duplicate upgrade offer",
+			upgrade.target,
+		)
+		upgrade = nil
+	}
+	eligible := false
+	if decision.Plan.NeedsBuild || upgrade != nil {
+		eligible = backgroundRebuildEligible(
+			session.key, assessment.opts, dclient, home, *decision, skipVM, ui,
+		)
+	}
+	outcome, err := resolveImageDisposition(imageDispositionRequest{
+		Plan:      decision.Plan,
+		Upgrade:   upgrade,
+		AgentName: session.agent.Profile.Name(),
+		Opts:      assessment.opts,
+		Key:       session.key,
+		UI:        ui,
+		Eligible:  eligible,
+	})
+	if err != nil {
+		return reconfigAssessment{}, nil, err
+	}
+	var upgradePlan image.ImagePlan
+	if outcome.useUpgrade {
+		upgradePlan, err = planUpgradeTarget(
+			ctx, paths, dclient, session, version, upgrade, assessment.opts, ui,
+		)
+		if err != nil {
+			return reconfigAssessment{}, nil, err
+		}
+	}
+	releaseJob := settleBackgroundDisposition(
+		&outcome, session.key, assessment.opts, dclient, home, *decision, skipVM, ui,
+	)
+	disposition := applyUpgradeTarget(decision, outcome, upgrade, upgradePlan)
+	if disposition == imageDispositionBackground &&
+		!registerDispositionBackground(
+			assessment.opts, dclient, home, session.key, decision, releaseJob, ui,
+		) {
+		disposition = fallbackFromBackgroundRegistration(
+			&outcome, releaseJob, decision, upgrade, upgradePlan,
+		)
+		releaseJob = nil
+	}
+	if outcome.markOffered != "" {
+		decision.OfferedVersion = outcome.markOffered
+	}
+	if !outcome.prompted || upgrade == nil {
+		reportConfiguredImageRebuild(ui, assessment.opts, decision.Plan, disposition)
+	}
+	if outcome.remember && disposition == outcome.disposition {
+		offerRememberImageRebuild(ui, paths, assessment.opts, session.key, disposition)
+	}
+	decision.Disposition = disposition
+	return assessment, releaseJob, nil
+}
+
+// planUpgradeTarget plans the upgrade target version without a network lookup.
+func planUpgradeTarget(
+	ctx context.Context,
+	paths configpaths.ConfigPaths,
+	dclient docker.Client,
+	session sessionIdentity,
+	version versionDecision,
+	upgrade *agentUpgrade,
+	opts options.RunOptions,
+	ui termio.Logger,
+) (image.ImagePlan, error) {
+	plan, err := planRunnerImage(
+		ctx, dclient, paths, session, opts, upgrade.target, version.userProvided, ui,
+	)
+	if err != nil {
+		return image.ImagePlan{}, fmt.Errorf("ensuring image failed: %w", err)
+	}
+	return plan, nil
+}
+
+// applyUpgradeTarget selects the upgrade target plan when the decision uses the
+// upgrade, returning the disposition to settle. The run image switches to the
+// upgrade's current image only when the settled disposition is now; a background
+// rebuild keeps the current run image and uses the target plan only for
+// registration.
+func applyUpgradeTarget(
+	decision *imageDecision,
+	outcome imageDispositionDecision,
+	upgrade *agentUpgrade,
+	upgradePlan image.ImagePlan,
+) imageDisposition {
+	if outcome.useUpgrade && upgrade != nil {
+		decision.Plan = upgradePlan
+		if outcome.disposition == imageDispositionNow && !upgradePlan.NeedsBuild {
+			decision.RunInfo = upgradePlan.Current
+		}
+	}
+	return outcome.disposition
+}
+
+// registerDispositionBackground registers the background rebuild for decision's
+// target plan. Background disposition is only reachable after
+// backgroundRebuildEligible, which already requires the registrar and image
+// store registerBackgroundBuild needs.
+func registerDispositionBackground(
+	opts options.RunOptions,
+	dclient docker.Client,
+	home preparedHome,
+	key state.Key,
+	decision *imageDecision,
+	releaseJob func(),
+	ui termio.Logger,
+) bool {
+	targetPlan := decision.Plan
+	job := image.BackgroundJob{
+		Key:          key,
+		Plan:         targetPlan,
+		AgentVersion: targetPlan.AgentVersion,
+	}
+	if !registerBackgroundTask(opts, dclient, home.client, job, releaseJob) {
+		return false
+	}
+	ui.Verbosef("runner image '%s' rebuild deferred to background", targetPlan.Tag)
+	return true
+}
+
+// registerBackgroundTask is the registration seam; tests replace it to cover
+// the defensive fallback when registration rejects an eligible background task.
+var registerBackgroundTask = registerBackgroundBuild
+
+// fallbackFromBackgroundRegistration releases a held job lock and switches a
+// background outcome to a synchronous now rebuild after registration rejects
+// an otherwise-eligible background task.
+func fallbackFromBackgroundRegistration(
+	outcome *imageDispositionDecision,
+	releaseJob func(),
+	decision *imageDecision,
+	upgrade *agentUpgrade,
+	upgradePlan image.ImagePlan,
+) imageDisposition {
+	if releaseJob != nil {
+		releaseJob()
+	}
+	outcome.disposition = imageDispositionNow
+	outcome.remember = false
+	return applyUpgradeTarget(decision, *outcome, upgrade, upgradePlan)
+}
+
+// backgroundRebuildSupported reports the static preconditions for a deferred
+// background rebuild. It excludes the per-key background-job lock, which is
+// probed for eligibility and then acquired for handoff at registration.
+func backgroundRebuildSupported(
+	key state.Key,
+	opts options.RunOptions,
+	dclient docker.Client,
+	home preparedHome,
+	decision imageDecision,
+	skipVM bool,
+) bool {
+	if skipVM || decision.Materialized || opts.Rebuild || opts.RegisterMaintenance == nil ||
+		dclient == nil || home.client == nil || !imageDecisionHasCurrent(decision) ||
+		explicitAgentVersionDiffers(key, opts, decision.Plan.Current.AgentVersion) {
+		return false
+	}
+	return true
+}
+
+// backgroundRebuildEligible reports whether this run can keep its current image
+// and register the target rebuild as background work. It needs a current image
+// to start on, a maintenance registrar and background image store, no forced
+// rebuild or changed explicit agent-version pin, no --dry-run-vm, and a free
+// per-key background-job lock at disposition. VM liveness and reconfig
+// recreate/restart do not gate it: reconfig applies on the current image this
+// run and only the image build/adoption is deferred.
+func backgroundRebuildEligible(
+	key state.Key,
+	opts options.RunOptions,
+	dclient docker.Client,
+	home preparedHome,
+	decision imageDecision,
+	skipVM bool,
+	ui termio.Logger,
+) bool {
+	if !backgroundRebuildSupported(key, opts, dclient, home, decision, skipVM) {
+		return false
+	}
+	releaseJob, acquired, err := tryAcquirePendingImageJobLock(key)
+	if err != nil {
+		ui.Warnf("could not check background image job liveness: %v (continuing)", err)
+		return false
+	}
+	if !acquired {
+		return false
+	}
+	releaseJob()
+	return true
+}
+
+// settleBackgroundDisposition confirms a chosen background disposition is still
+// eligible and acquires the per-key job lock for handoff. If eligibility was
+// lost while the dialog was open (for example another invocation took the job
+// lock), it falls back to now and clears the remember flag so background is not
+// persisted. A non-background disposition returns no held lock.
+func settleBackgroundDisposition(
+	outcome *imageDispositionDecision,
+	key state.Key,
+	opts options.RunOptions,
+	dclient docker.Client,
+	home preparedHome,
+	decision imageDecision,
+	skipVM bool,
+	ui termio.Logger,
+) func() {
+	if outcome.disposition != imageDispositionBackground {
+		return nil
+	}
+	if !backgroundRebuildSupported(key, opts, dclient, home, decision, skipVM) {
+		outcome.disposition = imageDispositionNow
+		outcome.remember = false
+		return nil
+	}
+	releaseJob, acquired := acquireBackgroundRebuildJobLock(key, ui)
+	if !acquired {
+		outcome.disposition = imageDispositionNow
+		outcome.remember = false
+		return nil
+	}
+	return releaseJob
+}
+
+// acquireBackgroundRebuildJobLock takes the per-key background-job lock for a
+// background disposition and returns its release to hand off to the outliving
+// task. A contended lock (another invocation started a job while the dialog was
+// open) or an error returns acquired=false so the caller falls back to now.
+func acquireBackgroundRebuildJobLock(key state.Key, ui termio.Logger) (func(), bool) {
+	releaseJob, acquired, err := tryAcquirePendingImageJobLock(key)
+	if err != nil {
+		ui.Warnf("could not acquire background image job lock: %v (continuing)", err)
+		return nil, false
+	}
+	if !acquired {
+		return nil, false
+	}
+	return releaseJob, true
+}
+
+// imageDecisionHasCurrent reports whether decision names a current image this
+// run can start on: either the plan found one or ensure-image already populated
+// the run info.
+func imageDecisionHasCurrent(decision imageDecision) bool {
+	return decision.Plan.HasCurrent || !reflect.ValueOf(decision.RunInfo).IsZero()
+}
+
+// planReconfigForRun runs the plan-reconfig stage and resolves the serve-only
+// host port into the returned options.
+func planReconfigForRun(
+	ctx context.Context,
+	paths configpaths.ConfigPaths,
+	session sessionIdentity,
+	imageInfo image.ImageInfo,
+	home preparedHome,
+	assessment reconfigAssessment,
+	skipVM bool,
+	opts options.RunOptions,
+	ui homeUI,
+) (reconfigPlan, options.RunOptions, error) {
+	plan, err := planReconfigFromAssessment(
+		ctx, paths, session, imageInfo, home, assessment, skipVM, ui,
+	)
+	if err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="every caller discards the options when the error is non-nil, so zeroing opts is unobservable"
+		return reconfigPlan{}, opts, err
+	}
+	opts.Recreate = plan.decision.Recreate
+	serveHostPort, err := resolveServeHostPort(opts, plan.decision.ServeHostPort)
+	if err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="every caller discards the options when the error is non-nil, so zeroing opts is unobservable"
+		return reconfigPlan{}, opts, err
+	}
+	opts.ServeHostPort = serveHostPort
+	return plan, opts, nil
+}
+
+// planReconfigFromAssessment is the plan-reconfig stage: it resolves the final
+// recreate/restart decision against the assessed live VM and applies the
+// resulting home-volume action.
+func planReconfigFromAssessment(
+	ctx context.Context,
+	paths configpaths.ConfigPaths,
+	session sessionIdentity,
+	imageInfo image.ImageInfo,
+	home preparedHome,
+	assessment reconfigAssessment,
+	skipVM bool,
+	ui homeUI,
+) (reconfigPlan, error) {
+	opts := assessment.opts
 	decision, err := resolveReconfigDecision(
-		ctx, home.volumes, session.key, opts, imageInfo, home.homeVolume, home.homeState, configFiles,
-		home.env, live, homeVolumePolicy(paths, opts, session.key, skipVM), ui,
+		ctx, home.volumes, session.key, opts, imageInfo, home.homeVolume,
+		home.homeState, assessment.configFiles, home.env, assessment.live,
+		homeVolumePolicy(paths, opts, session.key, skipVM), ui,
 	)
 	if err != nil {
 		return reconfigPlan{}, err
@@ -769,17 +1463,17 @@ func planReconfigStage(
 	}
 	ui.Verbosef("recreate: %v, restart: %v", decision.Recreate, decision.Restart)
 	connectedImageRef := ""
-	if live.config != nil {
-		connectedImageRef = live.config.Image
+	if assessment.live.config != nil {
+		connectedImageRef = assessment.live.config.Image
 	}
 	return reconfigPlan{
-		configFiles:       configFiles,
-		existingVM:        live.handle,
+		configFiles:       assessment.configFiles,
+		existingVM:        assessment.live.handle,
 		connectedImageRef: connectedImageRef,
 		decision:          decision,
 		homeVolume:        homeVolume,
 		limits:            plannedLimitsOf(opts),
-		bootMaxMemoryMiB:  bootMaxMemoryMiB(live),
+		bootMaxMemoryMiB:  bootMaxMemoryMiB(assessment.live),
 		pendingLiveModify: nil,
 	}, nil
 }
@@ -1185,15 +1879,43 @@ func prepareHomeVolume(
 	ui homeUI,
 	offerMigration func(context.Context, msb.Client, runtimemigration.UI) error,
 ) (*volume.Manager, string, state.HomeState, error) {
-	if err := offerMigration(ctx, client, ui); err != nil {
-		// A pending migration is a deliberate block, not an offer failure:
-		// return it as-is so the user sees the guidance, not a wrapper.
-		if errors.Is(err, runtimemigration.ErrMigrationPending) {
-			return nil, "", state.HomeState{}, err
-		}
-		return nil, "", state.HomeState{}, fmt.Errorf("runtime home migration offer failed: %w", err)
+	if err := runRuntimeHomeMigrationOffer(ctx, client, ui, offerMigration); err != nil {
+		return nil, "", state.HomeState{}, err
 	}
+	return resolveHomeVolume(ctx, client, dclient, k, imageInfo, skipVM, fingerprints, ui)
+}
 
+// runRuntimeHomeMigrationOffer offers the opt-in legacy home-volume copy. A
+// pending migration is a deliberate block, not an offer failure, so it is
+// returned unwrapped.
+func runRuntimeHomeMigrationOffer(
+	ctx context.Context,
+	client msb.Client,
+	ui homeUI,
+	offerMigration func(context.Context, msb.Client, runtimemigration.UI) error,
+) error {
+	if err := offerMigration(ctx, client, ui); err != nil {
+		if errors.Is(err, runtimemigration.ErrMigrationPending) {
+			return err
+		}
+		return fmt.Errorf("runtime home migration offer failed: %w", err)
+	}
+	return nil
+}
+
+// resolveHomeVolume resolves the home volume and its state, reading the live
+// VM's mounted volume when home resolution needs it and prefilling a fresh one
+// with imageInfo when needed.
+func resolveHomeVolume(
+	ctx context.Context,
+	client msb.Client,
+	dclient docker.Client,
+	k state.Key,
+	imageInfo image.ImageInfo,
+	skipVM bool,
+	fingerprints state.Fingerprints,
+	ui homeUI,
+) (*volume.Manager, string, state.HomeState, error) {
 	volumes := volume.NewManager(dclient)
 	homeVol, vs, err := volumes.ResolveHomeVolume(
 		ctx, client, k, imageInfo, skipVM, fingerprints, func() (string, error) {
@@ -1218,11 +1940,10 @@ func persistAgentVersion(k state.Key, version string, ui termio.Logger) {
 	}
 }
 
-// persistOfferedVersion records that the given release's upgrade prompt has been
-// shown, once the home volume is resolved. pendingUpgrade records it directly
-// when a state file already exists; this deferred record covers the case where
-// the state was recreated by home resolution in this same run, so a "don't
-// remind again" choice still sticks.
+// persistOfferedVersion records an explicit "don't offer again" choice once the
+// image and home are settled. It is called after ensure-image and
+// commitPendingFreshHome so it covers both an existing home state and a fresh
+// home volume created in this run.
 func persistOfferedVersion(k state.Key, version string, ui termio.Logger) {
 	if version == "" {
 		return

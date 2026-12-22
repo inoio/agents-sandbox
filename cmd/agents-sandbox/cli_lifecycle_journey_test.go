@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 
@@ -67,7 +68,7 @@ func (host *journeyHost) dockerClient() *dockertest.MockDockerClient {
 				return client.ImageInspectResult{ID: "sha256:base", Config: &dockerspec.DockerOCIImageConfig{}}, nil
 			}
 			if host.bakedVersion == "" {
-				return client.ImageInspectResult{}, errors.New("no such image")
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 			}
 			return client.ImageInspectResult{
 				ID: journeyImageID,

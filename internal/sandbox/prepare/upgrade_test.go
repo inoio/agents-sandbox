@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,10 +13,15 @@ import (
 	"testing"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
+	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
+	"github.com/moby/moby/client"
+
 	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -132,98 +138,35 @@ func TestResolveBuildVersionNoRebuildSkipsUpgradeCheck(t *testing.T) {
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 	withExistingAgentVersion(t)
 
-	got, upgraded, offered, err := resolveBuildVersion(
-		context.Background(),
-		docker.Get(),
-		k,
-		opencodeResolved(t),
-		&termiotest.Mock{},
+	ui := termiotest.NewTestMock(t)
+	result, err := resolveBuildVersion(
+		context.Background(), docker.Get(), k, opencodeResolved(t), false, &ui,
 		options.RunOptions{Agent: "opencode2", NoRebuild: true},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
-	if got != "1.0.0" || upgraded || offered != "" {
-		t.Errorf("resolveBuildVersion = (%q, %v, %q), want (\"1.0.0\", false, \"\")", got, upgraded, offered)
+	if result.buildVersion != "1.0.0" || result.upgrade != nil {
+		t.Errorf("resolveBuildVersion = %+v, want buildVersion 1.0.0 with no upgrade", result)
 	}
 }
 
-// TestResolveBuildVersionAppliesTheUpgradePromptAnswer pins what each answer
-// to the interactive upgrade prompt does: rebuild takes the newer release,
-// keep and an unrecognized answer stay on the recorded one, quit aborts the
-// session, and a failing prompt is reported.
-func TestResolveBuildVersionAppliesTheUpgradePromptAnswer(t *testing.T) {
-	selectErr := errors.New("selection failed")
-	cases := []struct {
-		name         string
-		answer       string
-		answerErr    error
-		wantVersion  string
-		wantUpgraded bool
-		wantErr      error
-	}{
-		{name: "rebuild", answer: "r", wantVersion: "1.9.6", wantUpgraded: true},
-		{name: "keep", answer: "k", wantVersion: "1.0.0"},
-		{name: "unrecognized answer keeps", answer: "unknown", wantVersion: "1.0.0"},
-		{name: "quit", answer: "q", wantErr: errUpgradeQuit},
-		{name: "prompt fails", answerErr: selectErr, wantErr: selectErr},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			configpathstest.WithMockConfigPaths(t)
-			withMockAgentLatestVersion(t, "1.9.6")
-			k := state.Key{Slug: "proj", Agent: "opencode2"}
-			seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
-			ui := &termiotest.Mock{
-				IsInteractiveResult: true,
-				SelectFn: func(string, []termio.Choice, string) (string, error) {
-					return tc.answer, tc.answerErr
-				},
-			}
-
-			got, upgraded, _, err := resolveBuildVersion(
-				context.Background(), docker.Get(), k, opencodeResolved(t), ui, options.RunOptions{Agent: "opencode2"},
-			)
-
-			if tc.wantErr != nil {
-				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("error = %v, want %v", err, tc.wantErr)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("resolveBuildVersion: %v", err)
-			}
-			if got != tc.wantVersion || upgraded != tc.wantUpgraded {
-				t.Errorf("resolveBuildVersion = (%q, upgraded=%v), want (%q, upgraded=%v)",
-					got, upgraded, tc.wantVersion, tc.wantUpgraded)
-			}
-		})
-	}
-}
-
-// TestResolveBuildVersionWithoutUpgradeChecker pins that an agent without an
-// upgrade checker reuses the recorded version without prompting.
 func TestResolveBuildVersionWithoutUpgradeChecker(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "fake"}
 	seedAgentState(t, k, "1.5.0", state.AgentSourceTool)
-	got, upgraded, _, err := resolveBuildVersion(
-		context.Background(),
-		docker.Get(),
-		k,
-		agent.Resolve(&fakeAgent{}),
-		&termiotest.Mock{},
-		options.RunOptions{Agent: "opencode2"},
+	result, err := resolveBuildVersion(
+		context.Background(), docker.Get(), k, agent.Resolve(&fakeAgent{}), false,
+		&termiotest.Mock{}, options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
-	if got != "1.5.0" {
-		t.Errorf("resolveBuildVersion = %q, want recorded version 1.5.0", got)
+	if result.buildVersion != "1.5.0" {
+		t.Errorf("resolveBuildVersion = %q, want recorded version 1.5.0", result.buildVersion)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false for an agent without an upgrade checker")
+	if result.upgrade != nil {
+		t.Error("expected no upgrade for an agent without an upgrade checker")
 	}
 }
 
@@ -239,25 +182,21 @@ func TestResolveBuildVersionWithoutUpgradeCheckerIgnoresImageLabel(t *testing.T)
 	seedAgentState(t, k, "1.5.0", state.AgentSourceTool)
 	withExistingAgentVersionValue(t, "2.0.0")
 
-	got, upgraded, _, err := resolveBuildVersion(
-		context.Background(),
-		docker.Get(),
-		k,
-		agent.Resolve(&fakeAgent{}),
-		&termiotest.Mock{},
-		options.RunOptions{Agent: "opencode2"},
+	result, err := resolveBuildVersion(
+		context.Background(), docker.Get(), k, agent.Resolve(&fakeAgent{}), false,
+		&termiotest.Mock{}, options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
-	if got != "1.5.0" {
+	if result.buildVersion != "1.5.0" {
 		t.Errorf(
 			"resolveBuildVersion = %q, want the recorded 1.5.0 (a checker-less agent must not adopt the image's 2.0.0)",
-			got,
+			result.buildVersion,
 		)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false for an agent without an upgrade checker")
+	if result.upgrade != nil {
+		t.Error("expected no upgrade for an agent without an upgrade checker")
 	}
 }
 
@@ -269,22 +208,23 @@ func TestResolveBuildVersionWithoutUpgradeCheckerHonorsPin(t *testing.T) {
 	k := state.Key{Slug: "proj", Agent: "fake"}
 	seedAgentState(t, k, "1.5.0", state.AgentSourceTool)
 
-	got, upgraded, offered, err := resolveBuildVersion(
+	got, err := resolveBuildVersion(
 		context.Background(),
 		docker.Get(),
 		k,
 		agent.Resolve(&fakeAgent{}),
+		false,
 		&termiotest.Mock{},
 		options.RunOptions{Agent: "opencode2", AgentVersion: "2.3.4"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
-	if got != "2.3.4" {
-		t.Errorf("resolveBuildVersion = %q, want the explicit pin 2.3.4", got)
+	if got.buildVersion != "2.3.4" {
+		t.Errorf("resolveBuildVersion = %q, want the explicit pin 2.3.4", got.buildVersion)
 	}
-	if upgraded || offered != "" {
-		t.Errorf("resolveBuildVersion = (upgraded=%v, offered=%q), want (false, \"\")", upgraded, offered)
+	if got.upgrade != nil {
+		t.Errorf("resolveBuildVersion upgrade = %+v, want nil", got.upgrade)
 	}
 }
 
@@ -390,19 +330,21 @@ func TestResolveBuildVersionSkipsCheckForUserAgentSource(t *testing.T) {
 	}
 	t.Cleanup(func() { agentLatestVersion = origLatest })
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k,
-		opencodeResolved(t),
-		&termiotest.Mock{},
-		options.RunOptions{Agent: "opencode2"},
+	result, err := resolveBuildVersion(
+		context.Background(), docker.Get(), k, opencodeResolved(t), false,
+		&termiotest.Mock{}, options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false for a user-provided agent")
+	if result.upgrade != nil {
+		t.Error("expected no upgrade for a user-provided agent")
 	}
-	if got != "9.9.9" {
-		t.Errorf("resolveBuildVersion = %q, want recorded 9.9.9", got)
+	if !result.userProvided {
+		t.Error("userProvided = false, want true for a user-provided agent")
+	}
+	if result.buildVersion != "9.9.9" {
+		t.Errorf("resolveBuildVersion = %q, want recorded 9.9.9", result.buildVersion)
 	}
 	if latestCalled {
 		t.Error("agentLatestVersion must not be called for a user-provided agent")
@@ -422,19 +364,18 @@ func TestResolveBuildVersionUserAgentEmptyVersionLeavesResolutionToImageBuild(t 
 	}
 	t.Cleanup(func() { agentLatestVersion = origLatest })
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k,
-		opencodeResolved(t),
-		&termiotest.Mock{},
-		options.RunOptions{Agent: "opencode2"},
+	result, err := resolveBuildVersion(
+		context.Background(), docker.Get(), k, opencodeResolved(t), false,
+		&termiotest.Mock{}, options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false for a user-provided agent")
+	if result.upgrade != nil {
+		t.Error("expected no upgrade for a user-provided agent")
 	}
-	if got != "" {
-		t.Errorf("resolveBuildVersion = %q, want empty version", got)
+	if result.buildVersion != "" {
+		t.Errorf("resolveBuildVersion = %q, want empty version", result.buildVersion)
 	}
 	if latestCalled {
 		t.Error("agentLatestVersion must not be called for a user-provided agent")
@@ -455,15 +396,15 @@ func TestResolveBuildVersionPinnedSkipsUpdateCheck(t *testing.T) {
 	opts := options.RunOptions{AgentVersion: "2.0.0"}
 	ui := &termiotest.Mock{}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	result, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), false, ui, opts)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got != "2.0.0" {
-		t.Errorf("expected pinned version 2.0.0, got %q", got)
+	if result.buildVersion != "2.0.0" {
+		t.Errorf("expected pinned version 2.0.0, got %q", result.buildVersion)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false for a pinned version")
+	if result.upgrade != nil {
+		t.Error("expected no upgrade for a pinned version")
 	}
 	if latestCalled {
 		t.Error("agentLatestVersion should NOT have been called when the version is pinned")
@@ -485,15 +426,15 @@ func TestResolveBuildVersionRebuildStillChecksUpdate(t *testing.T) {
 	opts := options.RunOptions{Rebuild: true}
 	ui := &termiotest.Mock{}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	result, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), false, ui, opts)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got != "1.0.0" {
-		t.Errorf("expected current version 1.0.0 for a non-interactive keep, got %q", got)
+	if result.buildVersion != "1.0.0" {
+		t.Errorf("buildVersion = %q, want current version 1.0.0", result.buildVersion)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false for a non-interactive keep")
+	if result.upgrade == nil || result.upgrade.target != "2.0.0" {
+		t.Errorf("upgrade = %+v, want candidate targeting 2.0.0", result.upgrade)
 	}
 	if !latestCalled {
 		t.Error("agentLatestVersion should be called when Rebuild is set; --rebuild only bypasses the cache")
@@ -515,15 +456,18 @@ func TestResolveBuildVersionUserProvidedWinsOverPin(t *testing.T) {
 	opts := options.RunOptions{AgentVersion: "9.9.9"}
 	ui := &termiotest.Mock{}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	result, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), false, ui, opts)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got != "1.0.0" {
-		t.Errorf("expected recorded user-provided version 1.0.0, got %q", got)
+	if result.buildVersion != "1.0.0" {
+		t.Errorf("expected recorded user-provided version 1.0.0, got %q", result.buildVersion)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false for a user-provided agent")
+	if result.upgrade != nil {
+		t.Error("expected no upgrade for a user-provided agent")
+	}
+	if !result.userProvided {
+		t.Error("userProvided = false, want true for a user-provided agent")
 	}
 	if latestCalled {
 		t.Error("agentLatestVersion must not be called for a user-provided agent")
@@ -544,15 +488,15 @@ func TestResolveBuildVersionNoBaseline(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	result, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), false, ui, opts)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got != "" {
-		t.Errorf("expected empty version (no baseline), got %q", got)
+	if result.buildVersion != "" {
+		t.Errorf("expected empty version (no baseline), got %q", result.buildVersion)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false without a baseline")
+	if result.upgrade != nil {
+		t.Error("expected no upgrade without a baseline")
 	}
 	if latestCalled {
 		t.Error("agentLatestVersion should NOT have been called without a baseline")
@@ -573,38 +517,24 @@ func TestResolveBuildVersionRecoversBaselineFromExistingImage(t *testing.T) {
 	}
 	withExistingAgentVersion(t)
 
-	var prompt string
-	ui := &termiotest.Mock{
-		IsInteractiveResult: true,
-		SelectFn: func(p string, _ []termio.Choice, _ string) (string, error) {
-			prompt = p
-			return "k", nil
-		},
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Error("resolveBuildVersion must not prompt")
+		return "", nil
 	}
-
-	got, upgraded, offered, err := resolveBuildVersion(context.Background(), docker.Get(), k,
-		opencodeResolved(t),
-		ui,
+	result, err := resolveBuildVersion(
+		context.Background(), docker.Get(), k, opencodeResolved(t), false, ui,
 		options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
-	if got != "1.0.0" {
-		t.Errorf("resolveBuildVersion = %q, want recovered baseline 1.0.0", got)
+	if result.buildVersion != "1.0.0" {
+		t.Errorf("buildVersion = %q, want recovered baseline 1.0.0", result.buildVersion)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false for a keep choice")
+	if result.upgrade == nil || *result.upgrade != (agentUpgrade{current: "1.0.0", target: "1.9.6"}) {
+		t.Errorf("upgrade = %+v, want candidate 1.0.0 -> 1.9.6", result.upgrade)
 	}
-	if offered != "1.9.6" {
-		t.Errorf("offered = %q, want the shown release 1.9.6 returned for deferred persistence", offered)
-	}
-	for _, want := range []string{"1.0.0", "1.9.6"} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("prompt %q must name both the recovered baseline and the available version (%s)", prompt, want)
-		}
-	}
-
 	hs, err := state.ReadState(k)
 	if err != nil {
 		t.Fatalf("ReadState: %v", err)
@@ -626,22 +556,18 @@ func TestResolveBuildVersionRecoveryDoesNotCreatePartialState(t *testing.T) {
 	// home recovery (#183).
 	withExistingAgentVersion(t)
 
-	got, upgraded, _, err := resolveBuildVersion(
-		context.Background(),
-		docker.Get(),
-		k,
-		opencodeResolved(t),
-		&termiotest.Mock{},
-		options.RunOptions{Agent: "opencode2"},
+	result, err := resolveBuildVersion(
+		context.Background(), docker.Get(), k, opencodeResolved(t), false,
+		&termiotest.Mock{}, options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
-	if got != "1.0.0" {
-		t.Errorf("resolveBuildVersion = %q, want recovered 1.0.0", got)
+	if result.buildVersion != "1.0.0" {
+		t.Errorf("resolveBuildVersion = %q, want recovered 1.0.0", result.buildVersion)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false for a non-interactive keep")
+	if result.upgrade == nil || result.upgrade.target != "1.9.6" {
+		t.Errorf("upgrade = %+v, want candidate targeting 1.9.6", result.upgrade)
 	}
 	if _, err := state.ReadState(k); !errors.Is(err, state.ErrStateNotFound) {
 		t.Fatalf("ReadState error = %v, want ErrStateNotFound (no partial state written)", err)
@@ -659,22 +585,21 @@ func TestResolveBuildVersionRecoveredBaselineReusedOffline(t *testing.T) {
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	withExistingAgentVersion(t)
 
-	got, upgraded, _, err := resolveBuildVersion(
-		context.Background(),
-		docker.Get(),
-		k,
-		opencodeResolved(t),
-		&termiotest.Mock{},
-		options.RunOptions{Agent: "opencode2"},
+	result, err := resolveBuildVersion(
+		context.Background(), docker.Get(), k, opencodeResolved(t), false,
+		&termiotest.Mock{}, options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
-	if got != "1.0.0" {
-		t.Errorf("resolveBuildVersion = %q, want recovered baseline 1.0.0 so the existing image is reused", got)
+	if result.buildVersion != "1.0.0" {
+		t.Errorf(
+			"buildVersion = %q, want recovered baseline 1.0.0 so the existing image is reused",
+			result.buildVersion,
+		)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false when the check is offline")
+	if result.upgrade != nil {
+		t.Error("expected no upgrade when the check is offline")
 	}
 }
 
@@ -692,22 +617,18 @@ func TestResolveBuildVersionReconcilesStaleBaselineWithImage(t *testing.T) {
 	seedAgentState(t, k, "0.9.0", state.AgentSourceTool) // stale: the image holds 1.0.0
 	withExistingAgentVersion(t)                          // seam returns "1.0.0", true
 
-	got, upgraded, _, err := resolveBuildVersion(
-		context.Background(),
-		docker.Get(),
-		k,
-		opencodeResolved(t),
-		&termiotest.Mock{},
-		options.RunOptions{Agent: "opencode2"},
+	result, err := resolveBuildVersion(
+		context.Background(), docker.Get(), k, opencodeResolved(t), false,
+		&termiotest.Mock{}, options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
-	if got != "1.0.0" {
-		t.Errorf("resolveBuildVersion = %q, want the image's 1.0.0, not the stale 0.9.0", got)
+	if result.buildVersion != "1.0.0" {
+		t.Errorf("resolveBuildVersion = %q, want the image's 1.0.0, not the stale 0.9.0", result.buildVersion)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false: 1.0.0 is not newer than the image's 1.0.0")
+	if result.upgrade != nil {
+		t.Error("expected no upgrade: 1.0.0 is not newer than the image's 1.0.0")
 	}
 	hs, err := state.ReadState(k)
 	if err != nil {
@@ -726,19 +647,15 @@ func TestResolveBuildVersionPinWinsOverImageLabel(t *testing.T) {
 	seedAgentState(t, k, "0.9.0", state.AgentSourceTool)
 	withExistingAgentVersion(t) // image reports 1.0.0
 
-	got, _, _, err := resolveBuildVersion(
-		context.Background(),
-		docker.Get(),
-		k,
-		opencodeResolved(t),
-		&termiotest.Mock{},
-		options.RunOptions{Agent: "opencode2", AgentVersion: "3.0.0"},
+	result, err := resolveBuildVersion(
+		context.Background(), docker.Get(), k, opencodeResolved(t), false,
+		&termiotest.Mock{}, options.RunOptions{Agent: "opencode2", AgentVersion: "3.0.0"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
-	if got != "3.0.0" {
-		t.Errorf("resolveBuildVersion = %q, want the explicit pin 3.0.0", got)
+	if result.buildVersion != "3.0.0" {
+		t.Errorf("resolveBuildVersion = %q, want the explicit pin 3.0.0", result.buildVersion)
 	}
 }
 
@@ -754,23 +671,23 @@ func TestResolveBuildVersionKeepsBaselineWhenImageAbsent(t *testing.T) {
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool) // no withExistingAgentVersion: seam defaults to absent
 
-	ui := &termiotest.Mock{SelectFn: func(string, []termio.Choice, string) (string, error) { return "k", nil }}
-	got, upgraded, _, err := resolveBuildVersion(
-		context.Background(),
-		docker.Get(),
-		k,
-		opencodeResolved(t),
-		ui,
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Error("resolveBuildVersion must not prompt")
+		return "", nil
+	}
+	result, err := resolveBuildVersion(
+		context.Background(), docker.Get(), k, opencodeResolved(t), false, ui,
 		options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
-	if got != "1.0.0" {
-		t.Errorf("resolveBuildVersion = %q, want the recorded 1.0.0 kept for offline reuse", got)
+	if result.buildVersion != "1.0.0" {
+		t.Errorf("resolveBuildVersion = %q, want the recorded 1.0.0 kept for offline reuse", result.buildVersion)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false for a keep choice")
+	if result.upgrade == nil || result.upgrade.target != "1.9.6" {
+		t.Errorf("upgrade = %+v, want candidate targeting 1.9.6", result.upgrade)
 	}
 }
 
@@ -789,19 +706,18 @@ func TestResolveBuildVersionRecoveryPersistFailureStillUsesVersion(t *testing.T)
 	}
 
 	ui := &termiotest.Mock{}
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k,
-		opencodeResolved(t),
-		ui,
+	result, err := resolveBuildVersion(
+		context.Background(), docker.Get(), k, opencodeResolved(t), false, ui,
 		options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("resolveBuildVersion: %v", err)
 	}
-	if got != "1.0.0" {
-		t.Errorf("resolveBuildVersion = %q, want recovered 1.0.0 even when persistence fails", got)
+	if result.buildVersion != "1.0.0" {
+		t.Errorf("resolveBuildVersion = %q, want recovered 1.0.0 even when persistence fails", result.buildVersion)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false")
+	if result.upgrade != nil {
+		t.Errorf("upgrade = %+v, want suppressed when project state is unreadable", result.upgrade)
 	}
 	if !contains(joinStrings(ui.VerboseCalls), "could not record recovered agent version") {
 		t.Errorf("expected a verbose note about the failed recovery write, got %v", ui.VerboseCalls)
@@ -819,42 +735,15 @@ func TestResolveBuildVersionNoNewerVersion(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	result, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), false, ui, opts)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got != "2.0.0" {
-		t.Errorf("expected current version 2.0.0, got %q", got)
+	if result.buildVersion != "2.0.0" {
+		t.Errorf("expected current version 2.0.0, got %q", result.buildVersion)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false when no newer version exists")
-	}
-}
-
-func TestResolveBuildVersionNonInteractiveLogsUpgradeAvailable(t *testing.T) {
-	origLatest := agentLatestVersion
-	defer func() { agentLatestVersion = origLatest }()
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.9.6", nil }
-
-	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode2"}
-	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
-	opts := options.RunOptions{Agent: "opencode2"}
-	ui := &termiotest.Mock{IsInteractiveResult: false}
-
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got != "1.0.0" {
-		t.Errorf("expected current version 1.0.0, got %q", got)
-	}
-	if upgraded {
-		t.Error("expected upgraded=false in a non-interactive session")
-	}
-	wantInfo := "opencode2 1.9.6 available (image has 1.0.0); run 'agents-sandbox build' to upgrade"
-	if !slices.Contains(ui.InfoCalls, wantInfo) {
-		t.Errorf("expected info %q in output, got %v", wantInfo, ui.InfoCalls)
+	if result.upgrade != nil {
+		t.Error("expected no upgrade when no newer version exists")
 	}
 }
 
@@ -879,15 +768,15 @@ func TestResolveBuildVersionSkipsCheckWhenCheckedToday(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: false}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	result, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), false, ui, opts)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got != "1.0.0" {
-		t.Errorf("expected current version 1.0.0, got %q", got)
+	if result.buildVersion != "1.0.0" {
+		t.Errorf("expected current version 1.0.0, got %q", result.buildVersion)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false when already checked today")
+	if result.upgrade == nil || result.upgrade.target != "1.2.0" {
+		t.Errorf("upgrade = %+v, want the cached 1.2.0 candidate", result.upgrade)
 	}
 	if latestCalled {
 		t.Error("agentLatestVersion should NOT have been called when already checked today")
@@ -916,15 +805,17 @@ func TestResolveBuildVersionRefreshesACachedPreGABeta(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencode2Resolved(t), ui, opts)
+	result, err := resolveBuildVersion(
+		context.Background(), docker.Get(), k, opencode2Resolved(t), false, ui, opts,
+	)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got != "2.2.6" {
-		t.Errorf("expected the refreshed 2.2.6 release, got %q", got)
+	if result.buildVersion != "0.0.0-beta-9999" {
+		t.Errorf("buildVersion = %q, want the recorded current 0.0.0-beta-9999", result.buildVersion)
 	}
-	if !upgraded {
-		t.Error("expected the refreshed release to be offered")
+	if result.upgrade == nil || result.upgrade.target != "2.2.6" {
+		t.Errorf("upgrade = %+v, want the refreshed 2.2.6 candidate", result.upgrade)
 	}
 	root, err := state.ReadRootState()
 	if err != nil {
@@ -963,64 +854,18 @@ func TestResolveBuildVersionDoesNotReOfferVersion(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	result, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), false, ui, opts)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got != "1.0.0" {
-		t.Errorf("expected current version 1.0.0, got %q", got)
+	if result.buildVersion != "1.0.0" {
+		t.Errorf("expected current version 1.0.0, got %q", result.buildVersion)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false for an already-offered version")
-	}
-}
-
-func TestResolveBuildVersionRecordsOfferedBeforePrompt(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode2"}
-	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
-
-	origLatest := agentLatestVersion
-	defer func() { agentLatestVersion = origLatest }()
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.9.6", nil }
-
-	opts := options.RunOptions{Agent: "opencode2"}
-	ui := &termiotest.Mock{IsInteractiveResult: true}
-
-	if _, _, _, err := resolveBuildVersion(
-		context.Background(),
-		docker.Get(),
-		k,
-		opencodeResolved(t),
-		ui,
-		opts,
-	); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	// The prompt was shown (mock default returns "r" → Rebuild), so 1.9.6 must
-	// now be recorded as offered in this project's HomeState, and the root
-	// window refreshed.
-	hs, err := state.ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	if !hs.Offered("1.9.6") {
-		t.Error("expected 1.9.6 to be recorded as offered after the prompt")
-	}
-	root, err := state.ReadRootState()
-	if err != nil {
-		t.Fatalf("ReadRootState: %v", err)
-	}
-	if root.AgentCheck("opencode2").LastChecked.IsZero() {
-		t.Error("expected LastChecked to be refreshed after a successful check")
+	if result.upgrade != nil {
+		t.Error("expected no upgrade for an already-offered version")
 	}
 }
 
-// TestResolveBuildVersionUnparsableLatestKeepsCurrent pins the comparison arm
-// through the flow: opencode2 accepts a non-beta string, so it reaches NewerThan,
-// whose plain semver parse fails. An unparsable latest must never fail the
-// session or offer an upgrade.
 func TestResolveBuildVersionUnparsableLatestKeepsCurrent(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
@@ -1033,15 +878,17 @@ func TestResolveBuildVersionUnparsableLatestKeepsCurrent(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencode2Resolved(t), ui, opts)
+	result, err := resolveBuildVersion(
+		context.Background(), docker.Get(), k, opencode2Resolved(t), false, ui, opts,
+	)
 	if err != nil {
 		t.Fatalf("unparsable latest version must not fail the session, got: %v", err)
 	}
-	if got != "1.0.0" {
-		t.Errorf("expected current version 1.0.0, got %q", got)
+	if result.buildVersion != "1.0.0" {
+		t.Errorf("expected current version 1.0.0, got %q", result.buildVersion)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false when the latest version is unparsable")
+	if result.upgrade != nil {
+		t.Error("expected no upgrade when the latest version is unparsable")
 	}
 }
 
@@ -1059,15 +906,15 @@ func TestResolveBuildVersionOfflineDoesNotUpdateLastChecked(t *testing.T) {
 	opts := options.RunOptions{Agent: "opencode2"}
 	ui := &termiotest.Mock{IsInteractiveResult: true}
 
-	got, upgraded, _, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), ui, opts)
+	result, err := resolveBuildVersion(context.Background(), docker.Get(), k, opencodeResolved(t), false, ui, opts)
 	if err != nil {
 		t.Fatalf("offline check must not fail the session, got: %v", err)
 	}
-	if got != "1.0.0" {
-		t.Errorf("expected current version 1.0.0 when offline, got %q", got)
+	if result.buildVersion != "1.0.0" {
+		t.Errorf("expected current version 1.0.0 when offline, got %q", result.buildVersion)
 	}
-	if upgraded {
-		t.Error("expected upgraded=false when offline")
+	if result.upgrade != nil {
+		t.Error("expected no upgrade when offline")
 	}
 	if len(ui.WarnCalls) == 0 {
 		t.Error("expected a warning about the failed update check")
@@ -1087,47 +934,6 @@ func TestResolveBuildVersionOfflineDoesNotUpdateLastChecked(t *testing.T) {
 	}
 }
 
-// TestResolveBuildVersionPromptNamesThisProjectsVersion is the cross-project
-// regression: a globally cached latest version must never make the prompt name
-// another project's image version. The prompt's "current" is this project's
-// HomeState baseline (1.0.0), not a machine-global value.
-func TestResolveBuildVersionPromptNamesThisProjectsVersion(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	// latest known version cached globally; this project's image baseline is 1.0.0
-	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode2": {LastChecked: now().Add(-time.Hour), LatestVersion: "1.9.6"},
-	}}}); err != nil {
-		t.Fatal(err)
-	}
-	k := state.Key{Slug: "proj", Agent: "opencode2"}
-	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
-	origLatest := agentLatestVersion
-	t.Cleanup(func() { agentLatestVersion = origLatest })
-	agentLatestVersion = func(context.Context, agent.Agent) (string, error) { return "1.9.6", nil }
-	var prompt string
-	ui := &termiotest.Mock{
-		IsInteractiveResult: true,
-		SelectFn: func(p string, _ []termio.Choice, _ string) (string, error) {
-			prompt = p
-			return "k", nil
-		},
-	}
-	if _, _, _, err := resolveBuildVersion(context.Background(), docker.Get(), k,
-		opencodeResolved(t),
-		ui,
-		options.RunOptions{Agent: "opencode2"},
-	); err != nil {
-		t.Fatalf("resolveBuildVersion: %v", err)
-	}
-	if !strings.Contains(prompt, "1.0.0") || !strings.Contains(prompt, "1.9.6") {
-		t.Errorf("prompt %q must name both 1.0.0 and 1.9.6", prompt)
-	}
-}
-
-// TestResolveAgentVersionForBuild pins the one shared precedence both the
-// standalone build and a run derive from: a user-provided agent is not owned by
-// the tool, so the pin is ignored and the recorded version is used with
-// userProvided=true; every other project honors the requested pin.
 func TestResolveAgentVersionForBuild(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -1188,43 +994,7 @@ func TestResolveAgentVersionForBuild(t *testing.T) {
 	}
 }
 
-// TestPromptUpgradeNamesBothVersions pins the PR #225 wording: the prompt and
-// the Rebuild choice both name the available release and this project's current
-// version, so the user can tell exactly what a rebuild would change.
-func TestPromptUpgradeNamesBothVersions(t *testing.T) {
-	var prompt string
-	var choices []termio.Choice
-	ui := &termiotest.Mock{
-		IsInteractiveResult: true,
-		SelectFn: func(p string, c []termio.Choice, _ string) (string, error) {
-			prompt, choices = p, c
-			return "k", nil
-		},
-	}
-	if _, err := promptUpgrade(ui, opencodeAgent(t), "1.0.0", "2.0.0"); err != nil {
-		t.Fatalf("promptUpgrade: %v", err)
-	}
-	for _, want := range []string{"1.0.0", "2.0.0"} {
-		if !strings.Contains(prompt, want) {
-			t.Errorf("prompt %q must name %s", prompt, want)
-		}
-	}
-	rebuild := slices.IndexFunc(choices, func(c termio.Choice) bool { return c.Key == "r" })
-	if rebuild < 0 {
-		t.Fatalf("Rebuild choice missing from %+v", choices)
-	}
-	description := choices[rebuild].Description
-	for _, want := range []string{"1.0.0", "2.0.0"} {
-		if !strings.Contains(description, want) {
-			t.Errorf("Rebuild description %q must name %s", description, want)
-		}
-	}
-}
-
-// TestPendingUpgradeDefersWhenRootLockIsTakenDuringTheCheck pins that a root
-// lock another process takes while the version request runs defers the offer
-// to the next run, even though the request found a newer release.
-func TestPendingUpgradeDefersWhenRootLockIsTakenDuringTheCheck(t *testing.T) {
+func TestAvailableAgentUpgradeDefersWhenRootLockIsTakenDuringTheCheck(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
@@ -1252,38 +1022,29 @@ func TestPendingUpgradeDefersWhenRootLockIsTakenDuringTheCheck(t *testing.T) {
 		<-done
 	})
 
-	latest, offer := pendingUpgrade(
-		context.Background(),
-		opencodeResolved(t),
-		k,
-		&termiotest.Mock{},
-		"1.0.0",
-		latestVersion,
+	got := availableAgentUpgrade(
+		context.Background(), opencodeResolved(t), k, "1.0.0", latestVersion, &termiotest.Mock{},
 	)
-	if offer || latest != "" {
-		t.Errorf("pendingUpgrade = (%q, %v), want the offer deferred while the root lock is held", latest, offer)
+	if got != nil {
+		t.Errorf("availableAgentUpgrade = %+v, want the offer deferred while the root lock is held", got)
 	}
 }
 
-// TestPendingUpgradeLockHeldDefers pins that a held root-state lock (e.g. an
-// in-flight runtime-home copy campaign) defers the whole upgrade step to the
-// next run instead of racing the other writer.
-func TestPendingUpgradeLockHeldDefers(t *testing.T) {
+// TestAvailableAgentUpgradeLockHeldDefers pins that a held root-state lock
+// (e.g. an in-flight runtime-home copy campaign) defers the whole upgrade step
+// to the next run instead of racing the other writer.
+func TestAvailableAgentUpgradeLockHeldDefers(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
 
 	ok, err := state.WithRootState(true, func(*state.RootTxn) error {
-		ui := &termiotest.Mock{
-			IsInteractiveResult: true,
-			SelectFn: func(_ string, _ []termio.Choice, _ string) (string, error) {
-				t.Error("must not prompt while the root-state lock is held")
-				return "r", nil
-			},
-		}
-		latest, offer := pendingUpgrade(context.Background(), opencodeResolved(t), k, ui, "1.0.0", agentLatestVersion)
-		if offer || latest != "" {
-			t.Errorf("pendingUpgrade = (%q, %v), want no offer with a held lock", latest, offer)
+		ui := &termiotest.Mock{IsInteractiveResult: true}
+		got := availableAgentUpgrade(
+			context.Background(), opencodeResolved(t), k, "1.0.0", agentLatestVersion, ui,
+		)
+		if got != nil {
+			t.Errorf("availableAgentUpgrade = %+v, want nil with a held lock", got)
 		}
 		return nil
 	})
@@ -1292,145 +1053,7 @@ func TestPendingUpgradeLockHeldDefers(t *testing.T) {
 	}
 }
 
-// TestPendingUpgradeSuppressedWhenAlreadyOffered pins the HomeState offered
-// gate: a version already offered for this project is not offered again.
-func TestPendingUpgradeSuppressedWhenAlreadyOffered(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode2"}
-	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
-	hs, err := state.ReadState(k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hs.MarkOffered("1.2.0")
-	if err := seedHomeState(k, *hs); err != nil {
-		t.Fatal(err)
-	}
-	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode2": {LastChecked: now().Add(-time.Hour), LatestVersion: "1.2.0"},
-	}}}); err != nil {
-		t.Fatal(err)
-	}
-
-	origLatest := agentLatestVersion
-	defer func() { agentLatestVersion = origLatest }()
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "1.2.0", nil }
-
-	latest, offer := pendingUpgrade(
-		context.Background(),
-		opencodeResolved(t),
-		k,
-		&termiotest.Mock{IsInteractiveResult: true},
-		"1.0.0",
-		agentLatestVersion,
-	)
-	if offer || latest != "" {
-		t.Errorf("pendingUpgrade = (%q, %v), want no offer for an already-offered version", latest, offer)
-	}
-}
-
-// TestPendingUpgradeClaimSuppressesNextOffer pins the atomic claim: one
-// pendingUpgrade call both checks the offered gate and records the mark in a
-// single home transaction, so an immediate second launch reading the same state
-// does not prompt again.
-func TestPendingUpgradeClaimSuppressesNextOffer(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode2"}
-	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
-	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode2": {LastChecked: now(), LatestVersion: "1.2.0"},
-	}}}); err != nil {
-		t.Fatalf("seedRootState: %v", err)
-	}
-
-	latest, offer := pendingUpgrade(
-		context.Background(),
-		opencodeResolved(t),
-		k,
-		&termiotest.Mock{},
-		"1.0.0",
-		agentLatestVersion,
-	)
-	if !offer || latest != "1.2.0" {
-		t.Fatalf("first pendingUpgrade = (%q, %v), want (1.2.0, true)", latest, offer)
-	}
-
-	latest, offer = pendingUpgrade(
-		context.Background(),
-		opencodeResolved(t),
-		k,
-		&termiotest.Mock{},
-		"1.0.0",
-		agentLatestVersion,
-	)
-	if offer || latest != "" {
-		t.Errorf("second pendingUpgrade = (%q, %v), want no offer after the first claimed it", latest, offer)
-	}
-}
-
-// TestPendingUpgradeOfferedWritePreservesFingerprints is the property guard for
-// pendingUpgrade's offered mark: recording the offered version must merge into
-// the existing HomeState, never replace it, so the project's env/secret
-// fingerprints survive.
-func TestPendingUpgradeOfferedWritePreservesFingerprints(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode2"}
-	seed := state.HomeState{
-		HomeVolume:   "vol",
-		ImageDigest:  "d",
-		AgentVersion: "1.0.0",
-		AgentSource:  state.AgentSourceTool,
-		EnvState:     state.EnvState{Hash: "e"},
-		SecretState:  state.SecretState{Hash: "s"},
-	}
-	if err := seedHomeState(k, seed); err != nil {
-		t.Fatalf("seedHomeState: %v", err)
-	}
-	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode2": {LastChecked: now(), LatestVersion: "1.2.0"},
-	}}}); err != nil {
-		t.Fatalf("seedRootState: %v", err)
-	}
-
-	origLatest := agentLatestVersion
-	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) {
-		t.Error("agentLatestVersion must not be called when the check is not due")
-		return "", nil
-	}
-	t.Cleanup(func() { agentLatestVersion = origLatest })
-
-	latest, offer := pendingUpgrade(
-		context.Background(),
-		opencodeResolved(t),
-		k,
-		&termiotest.Mock{},
-		"1.0.0",
-		agentLatestVersion,
-	)
-	if !offer || latest != "1.2.0" {
-		t.Fatalf("pendingUpgrade = (%q, %v), want (1.2.0, true)", latest, offer)
-	}
-
-	got, err := state.ReadState(k)
-	if err != nil {
-		t.Fatalf("ReadState: %v", err)
-	}
-	if got.EnvState.Hash != "e" || got.SecretState.Hash != "s" {
-		t.Errorf("fingerprints not preserved: %+v", got)
-	}
-	want := seed
-	want.MarkOffered("1.2.0")
-	if !reflect.DeepEqual(*got, want) {
-		t.Errorf("offered write changed unrelated fields:\n got %+v\nwant %+v", *got, want)
-	}
-}
-
-// TestPendingUpgradeRootStateReadErrorDoesNotClobber is the regression for the
-// clobber bug: an unreadable root state (which holds the migrations registry and
-// every other agent's cached check) must never be overwritten by the upgrade
-// check. On a read error the step warns, returns no offer, and leaves the file
-// byte-for-byte unchanged.
-func TestPendingUpgradeRootStateReadErrorDoesNotClobber(t *testing.T) {
+func TestAvailableAgentUpgradeRootStateReadErrorDoesNotClobber(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
@@ -1452,26 +1075,26 @@ func TestPendingUpgradeRootStateReadErrorDoesNotClobber(t *testing.T) {
 	t.Cleanup(func() { agentLatestVersion = origLatest })
 
 	ui := &termiotest.Mock{}
-	latest, offer := pendingUpgrade(context.Background(), opencodeResolved(t), k, ui, "1.0.0", agentLatestVersion)
-	if offer || latest != "" {
-		t.Errorf("pendingUpgrade = (%q, %v), want no offer on a root-state read error", latest, offer)
+	got := availableAgentUpgrade(context.Background(), opencodeResolved(t), k, "1.0.0", agentLatestVersion, ui)
+	if got != nil {
+		t.Errorf("availableAgentUpgrade = %+v, want nil on a root-state read error", got)
 	}
 	if !strings.Contains(strings.Join(ui.WarnCalls, " "), "could not read upgrade check state") {
 		t.Errorf("expected a root-state read warning, got %v", ui.WarnCalls)
 	}
-	got, err := os.ReadFile(rootStatePath)
+	after, err := os.ReadFile(rootStatePath)
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-	if !bytes.Equal(got, corrupt) {
-		t.Errorf("root state was rewritten on a read error: got %q, want %q", got, corrupt)
+	if !bytes.Equal(after, corrupt) {
+		t.Errorf("root state was rewritten on a read error: got %q, want %q", after, corrupt)
 	}
 }
 
-// TestPendingUpgradeWarnsOnRootStateWriteError pins that a failing root-state
-// write (a read-only state directory) is a warning, and the offer still
-// proceeds from the freshly fetched latest version.
-func TestPendingUpgradeWarnsOnRootStateWriteError(t *testing.T) {
+// TestAvailableAgentUpgradeWarnsOnRootStateWriteError pins that a failing
+// root-state write (a read-only state directory) is a warning, and the offer
+// still proceeds from the freshly fetched latest version.
+func TestAvailableAgentUpgradeWarnsOnRootStateWriteError(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root: a read-only directory does not block writes")
 	}
@@ -1500,18 +1123,18 @@ func TestPendingUpgradeWarnsOnRootStateWriteError(t *testing.T) {
 	t.Cleanup(func() { agentLatestVersion = origLatest })
 
 	ui := &termiotest.Mock{}
-	latest, offer := pendingUpgrade(context.Background(), opencodeResolved(t), k, ui, "1.0.0", agentLatestVersion)
-	if !offer || latest != "1.9.6" {
-		t.Fatalf("pendingUpgrade = (%q, %v), want (1.9.6, true)", latest, offer)
+	got := availableAgentUpgrade(context.Background(), opencodeResolved(t), k, "1.0.0", agentLatestVersion, ui)
+	if got == nil || got.target != "1.9.6" {
+		t.Fatalf("availableAgentUpgrade = %+v, want candidate targeting 1.9.6", got)
 	}
 	if !strings.Contains(strings.Join(ui.WarnCalls, " "), "could not persist upgrade check state") {
 		t.Errorf("expected a root-state persist warning, got %v", ui.WarnCalls)
 	}
 }
 
-// TestPendingUpgradeNoOfferWhenLatestEmpty pins that a successful check that
-// yields no version never offers.
-func TestPendingUpgradeNoOfferWhenLatestEmpty(t *testing.T) {
+// TestAvailableAgentUpgradeNoOfferWhenLatestEmpty pins that a successful check
+// that yields no version never offers.
+func TestAvailableAgentUpgradeNoOfferWhenLatestEmpty(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}
 	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
@@ -1520,111 +1143,14 @@ func TestPendingUpgradeNoOfferWhenLatestEmpty(t *testing.T) {
 	agentLatestVersion = func(_ context.Context, _ agent.Agent) (string, error) { return "", nil }
 	t.Cleanup(func() { agentLatestVersion = origLatest })
 
-	latest, offer := pendingUpgrade(
-		context.Background(),
-		opencodeResolved(t),
-		k,
-		&termiotest.Mock{},
-		"1.0.0",
-		agentLatestVersion,
+	got := availableAgentUpgrade(
+		context.Background(), opencodeResolved(t), k, "1.0.0", agentLatestVersion, &termiotest.Mock{},
 	)
-	if offer || latest != "" {
-		t.Errorf("pendingUpgrade = (%q, %v), want no offer for an empty latest", latest, offer)
+	if got != nil {
+		t.Errorf("availableAgentUpgrade = %+v, want nil for an empty latest", got)
 	}
 }
 
-// TestPendingUpgradeWarnsOnProjectStateReadError pins that an unreadable
-// project state (a directory at its path) is a warning and offers nothing.
-func TestPendingUpgradeWarnsOnProjectStateReadError(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode2"}
-	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode2": {LastChecked: now(), LatestVersion: "1.2.0"},
-	}}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(
-		filepath.Join(configpaths.Get().UserStateDir(), k.Slug, k.Agent, "state.yaml"),
-		0o700,
-	); err != nil {
-		t.Fatal(err)
-	}
-
-	ui := &termiotest.Mock{}
-	latest, offer := pendingUpgrade(context.Background(), opencodeResolved(t), k, ui, "1.0.0", agentLatestVersion)
-	if offer || latest != "" {
-		t.Errorf("pendingUpgrade = (%q, %v), want no offer on a project-state read error", latest, offer)
-	}
-	if !strings.Contains(strings.Join(ui.WarnCalls, " "), "could not read or persist project state") {
-		t.Errorf("expected a project-state read warning, got %v", ui.WarnCalls)
-	}
-}
-
-// TestPendingUpgradeOffersWhenProjectStateMissing pins that a project without
-// state is offered the version but nothing is persisted: creating a state
-// before home resolution would leave a fingerprint-less partial state that
-// poisons home recovery.
-func TestPendingUpgradeOffersWhenProjectStateMissing(t *testing.T) {
-	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode2"}
-	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode2": {LastChecked: now(), LatestVersion: "1.2.0"},
-	}}}); err != nil {
-		t.Fatal(err)
-	}
-
-	latest, offer := pendingUpgrade(
-		context.Background(),
-		opencodeResolved(t),
-		k,
-		&termiotest.Mock{},
-		"1.0.0",
-		agentLatestVersion,
-	)
-	if !offer || latest != "1.2.0" {
-		t.Fatalf("pendingUpgrade = (%q, %v), want (1.2.0, true)", latest, offer)
-	}
-	if _, err := state.ReadState(k); !errors.Is(err, state.ErrStateNotFound) {
-		t.Fatalf("ReadState error = %v, want ErrStateNotFound (no partial state written)", err)
-	}
-}
-
-// TestPendingUpgradeWarnsOnProjectStateWriteError pins that a failing
-// project-state write (a read-only key directory) is a warning and the offer is
-// still returned.
-func TestPendingUpgradeWarnsOnProjectStateWriteError(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("running as root: a read-only directory does not block writes")
-	}
-	configpathstest.WithMockConfigPaths(t)
-	k := state.Key{Slug: "proj", Agent: "opencode2"}
-	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
-	if err := seedRootState(state.RootState{Updates: state.Updates{Agents: map[string]state.AgentCheckState{
-		"opencode2": {LastChecked: now(), LatestVersion: "1.2.0"},
-	}}}); err != nil {
-		t.Fatal(err)
-	}
-	keyDir := state.KeyDir(k)
-	if err := os.Chmod(keyDir, 0o555); err != nil {
-		t.Skipf("cannot chmod key dir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(keyDir, 0o700) })
-
-	ui := &termiotest.Mock{}
-	latest, offer := pendingUpgrade(context.Background(), opencodeResolved(t), k, ui, "1.0.0", agentLatestVersion)
-	if !offer || latest != "1.2.0" {
-		t.Fatalf("pendingUpgrade = (%q, %v), want (1.2.0, true)", latest, offer)
-	}
-	joined := strings.Join(ui.WarnCalls, " ")
-	if !strings.Contains(joined, "could not read or persist project state") {
-		t.Errorf("expected a project-state persist warning, got %q", joined)
-	}
-}
-
-// TestCheckAgentUpgradeDefersWhenRootLockHeld pins that a contended root lock at
-// the cached read defers the step without running the version request: the
-// non-blocking read returns ok=false, and checkAgentUpgrade must propagate it
-// rather than fall through to the network.
 func TestCheckAgentUpgradeDefersWhenRootLockHeld(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	if err := seedRootState(dueRootState()); err != nil {
@@ -1792,34 +1318,27 @@ func TestResolveBuildVersionDoesNotOfferAFreshRejectedRelease(t *testing.T) {
 	}
 	t.Cleanup(func() { agentLatestVersion = origLatest })
 
-	var prompts []string
 	ui := &termiotest.Mock{IsInteractiveResult: true}
-	ui.SelectFn = func(prompt string, _ []termio.Choice, defaultKey string) (string, error) {
-		prompts = append(prompts, prompt)
-		return defaultKey, nil
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Error("resolveBuildVersion must not prompt")
+		return "", nil
 	}
 
-	got, upgraded, offered, err := resolveBuildVersion(
-		context.Background(), docker.Get(), k, opencode2Resolved(t), ui, options.RunOptions{Agent: "opencode2"},
+	result, err := resolveBuildVersion(
+		context.Background(), docker.Get(), k, opencode2Resolved(t), false, ui,
+		options.RunOptions{Agent: "opencode2"},
 	)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if upgraded || offered != "" {
-		t.Errorf("resolveBuildVersion = (%q, %v, %q), want no upgrade and no offer", got, upgraded, offered)
+	if result.upgrade != nil {
+		t.Errorf("upgrade = %+v, want no upgrade for a rejected release", result.upgrade)
 	}
-	if got != "0.0.0-beta-10000" {
-		t.Errorf("version = %q, want the recorded 0.0.0-beta-10000", got)
-	}
-	if len(prompts) != 0 {
-		t.Errorf("prompts = %v, want no upgrade prompt", prompts)
+	if result.buildVersion != "0.0.0-beta-10000" {
+		t.Errorf("buildVersion = %q, want the recorded 0.0.0-beta-10000", result.buildVersion)
 	}
 }
 
-// TestCheckAgentUpgradeDefersWhenRootLockHeldDuringWrite pins the post-request
-// lock contention: if another process takes the root lock while the version
-// request runs, the write is skipped and the check reports itself unchecked,
-// so the caller defers the offer to the next run.
 func TestCheckAgentUpgradeDefersWhenRootLockHeldDuringWrite(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	if err := seedRootState(dueRootState()); err != nil {
@@ -2080,4 +1599,739 @@ func withExistingAgentVersionValue(t *testing.T, version string) {
 	orig := existingAgentVersion
 	existingAgentVersion = func(_ context.Context, _ docker.Client, _, _ string) (string, bool) { return version, true }
 	t.Cleanup(func() { existingAgentVersion = orig })
+}
+
+func TestResolveBuildVersionReconcilesDeadBuildingMarkerWithoutTouchingOfferedVersions(t *testing.T) {
+	cases := []struct {
+		name           string
+		status         string
+		skipVM         bool
+		targetVersion  string
+		wantMarkerKept bool
+	}{
+		{
+			name:           "building marker clears",
+			status:         state.PendingImageStatusBuilding,
+			targetVersion:  "2.0.0",
+			wantMarkerKept: false,
+		},
+		{
+			name:           "built marker is kept",
+			status:         state.PendingImageStatusBuilt,
+			targetVersion:  "2.0.0",
+			wantMarkerKept: true,
+		},
+		{
+			name:           "loaded marker is kept",
+			status:         state.PendingImageStatusLoaded,
+			targetVersion:  "2.0.0",
+			wantMarkerKept: true,
+		},
+		{
+			name:           "skipVM leaves the building marker untouched",
+			status:         state.PendingImageStatusBuilding,
+			skipVM:         true,
+			targetVersion:  "2.0.0",
+			wantMarkerKept: true,
+		},
+		{
+			name:           "building marker without an agent version clears",
+			status:         state.PendingImageStatusBuilding,
+			targetVersion:  "",
+			wantMarkerKept: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "proj", Agent: "opencode2"}
+			seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
+			hs, err := state.ReadState(k)
+			if err != nil {
+				t.Fatalf("ReadState: %v", err)
+			}
+			hs.OfferedVersions = []string{"1.5.0", "2.0.0"}
+			if err := seedHomeState(k, *hs); err != nil {
+				t.Fatalf("seedHomeState: %v", err)
+			}
+			pending := state.PendingImage{
+				Status:       tc.status,
+				AgentVersion: tc.targetVersion,
+				CreatedAt:    time.Now(),
+			}
+			if err := state.WritePendingImage(k, pending); err != nil {
+				t.Fatalf("WritePendingImage: %v", err)
+			}
+			withExistingAgentVersionValue(t, "1.0.0")
+			withMockAgentLatestVersion(t, "2.0.0")
+			ui := &termiotest.Mock{IsInteractiveResult: true}
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				t.Error("resolveBuildVersion must not prompt")
+				return "", nil
+			}
+
+			got, err := resolveBuildVersion(
+				context.Background(), docker.Get(), k, opencodeResolved(t), tc.skipVM, ui,
+				options.RunOptions{Agent: "opencode2"},
+			)
+			if err != nil {
+				t.Fatalf("resolveBuildVersion: %v", err)
+			}
+			if got.upgrade != nil {
+				t.Errorf("upgrade = %+v, want nil for an already-offered release", got.upgrade)
+			}
+			if len(ui.WarnCalls) != 0 {
+				t.Errorf("WarnCalls = %v, want none for a clean reconciliation", ui.WarnCalls)
+			}
+			after, err := state.ReadState(k)
+			if err != nil {
+				t.Fatalf("ReadState after: %v", err)
+			}
+			if !after.Offered("2.0.0") || !after.Offered("1.5.0") {
+				t.Errorf("offered versions = %v, want offered versions untouched", after.OfferedVersions)
+			}
+			marker, markerErr := state.ReadPendingImage(k)
+			if tc.wantMarkerKept {
+				if markerErr != nil {
+					t.Fatalf("ReadPendingImage: %v, want marker kept", markerErr)
+				}
+				if marker.Status != pending.Status || marker.AgentVersion != pending.AgentVersion {
+					t.Errorf("pending marker = %+v, want preserved %+v", marker, pending)
+				}
+				return
+			}
+			if !errors.Is(markerErr, state.ErrPendingImageNotFound) {
+				t.Errorf("ReadPendingImage = %+v, %v; want cleared", marker, markerErr)
+			}
+		})
+	}
+}
+
+func TestResolveBuildVersionClearsDeadBuildingMarkerWithoutReleasingOffered(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
+	if err := state.WithHomeState(k, func(hs *state.HomeState, _ bool) (bool, error) {
+		hs.OfferedVersions = []string{"1.5.0", "2.0.0"}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.WritePendingImage(k, state.PendingImage{
+		Status:       state.PendingImageStatusBuilding,
+		AgentVersion: "2.0.0", CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	withExistingAgentVersionValue(t, "1.0.0")
+	withMockAgentLatestVersion(t, "1.0.0")
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Error("resolveBuildVersion must not prompt")
+		return "", nil
+	}
+	if _, err := resolveBuildVersion(
+		context.Background(), docker.Get(), k,
+		opencodeResolved(t), false, ui, options.RunOptions{Agent: "opencode2"},
+	); err != nil {
+		t.Fatalf("resolveBuildVersion: %v", err)
+	}
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !hs.Offered("2.0.0") || !hs.Offered("1.5.0") {
+		t.Errorf("OfferedVersions = %v, want offered versions untouched", hs.OfferedVersions)
+	}
+	if _, err := state.ReadPendingImage(k); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("ReadPendingImage = %v, want cleared", err)
+	}
+}
+
+func TestReconcileStaleBackgroundImageMarkerBranches(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+
+	t.Run("missing marker is silent", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		ui := termiotest.NewTestMock(t)
+		reconcileStaleBackgroundImageMarker(key, false, &ui)
+		if len(ui.WarnCalls) != 0 {
+			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+		}
+	})
+
+	t.Run("corrupt marker warns", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		if err := os.MkdirAll(state.PendingImagePath(key), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ui := termiotest.NewTestMock(t)
+		reconcileStaleBackgroundImageMarker(key, false, &ui)
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not read pending image marker") {
+			t.Errorf("WarnCalls = %v, want read warning", ui.WarnCalls)
+		}
+	})
+
+	t.Run("building marker clears without touching offered versions", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		seedAgentState(t, key, "1.0.0", state.AgentSourceTool)
+		if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
+			hs.OfferedVersions = []string{"2.0.0"}
+			return true, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		pending := state.PendingImage{
+			Status:       state.PendingImageStatusBuilding,
+			AgentVersion: "2.0.0", CreatedAt: time.Now(),
+		}
+		if err := state.WritePendingImage(key, pending); err != nil {
+			t.Fatal(err)
+		}
+		reconcileStaleBackgroundImageMarker(key, false, &termiotest.Mock{})
+		hs, err := state.ReadState(key)
+		if err != nil || !hs.Offered("2.0.0") {
+			t.Errorf("OfferedVersions = %v (err %v), want offered version untouched", hs, err)
+		}
+		if _, err := state.ReadPendingImage(key); !errors.Is(err, state.ErrPendingImageNotFound) {
+			t.Errorf("ReadPendingImage = %v, want building marker cleared", err)
+		}
+	})
+
+	t.Run("clear failure warns and preserves offered versions", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		seedAgentState(t, key, "1.0.0", state.AgentSourceTool)
+		if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
+			hs.OfferedVersions = []string{"2.0.0"}
+			return true, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.WritePendingImage(key, state.PendingImage{
+			Status:       state.PendingImageStatusBuilding,
+			AgentVersion: "2.0.0", CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		removeErr := errors.New("clear boom")
+		restore := state.OverridePendingImageRemoveForTest(func(string) error { return removeErr })
+		defer restore()
+		ui := termiotest.NewTestMock(t)
+		reconcileStaleBackgroundImageMarker(key, false, &ui)
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not clear stale pending image marker") {
+			t.Errorf("WarnCalls = %v, want clear warning", ui.WarnCalls)
+		}
+		hs, err := state.ReadState(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hs.Offered("2.0.0") {
+			t.Errorf("OfferedVersions = %v, want offered version untouched", hs.OfferedVersions)
+		}
+	})
+}
+
+func TestReconcileStaleBackgroundImageMarkerPreservesLiveJob(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedAgentState(t, key, "1.0.0", state.AgentSourceTool)
+	if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
+		hs.OfferedVersions = []string{"2.0.0"}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(key)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	pending := state.PendingImage{
+		Status:       state.PendingImageStatusBuilding,
+		AgentVersion: "2.0.0", CreatedAt: time.Now(),
+	}
+	if err := state.WritePendingImage(key, pending); err != nil {
+		t.Fatal(err)
+	}
+
+	reconcileStaleBackgroundImageMarker(key, false, &termiotest.Mock{})
+	hs, err := state.ReadState(key)
+	if err != nil || !hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v (err %v), want offered version untouched", hs.OfferedVersions, err)
+	}
+	got, err := state.ReadPendingImage(key)
+	if err != nil || got.Status != pending.Status {
+		t.Errorf("ReadPendingImage = (%+v, %v), want live job marker preserved", got, err)
+	}
+
+	releaseJob()
+	reconcileStaleBackgroundImageMarker(key, false, &termiotest.Mock{})
+	hs, err = state.ReadState(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v, want offered version untouched", hs.OfferedVersions)
+	}
+	if _, err := state.ReadPendingImage(key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("ReadPendingImage = %v, want dead job marker cleared", err)
+	}
+}
+
+func TestReconcileStaleBackgroundImageMarkerFailurePaths(t *testing.T) {
+	t.Run("job lock check error warns", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "lock-error", Agent: "opencode2"}
+		lockDir := state.ProjectVMLockDir(key)
+		if err := os.MkdirAll(filepath.Dir(lockDir), 0o700); err != nil {
+			t.Fatalf("mkdir lock parent: %v", err)
+		}
+		if err := os.WriteFile(lockDir, []byte("not a dir"), 0o600); err != nil {
+			t.Fatalf("write lock dir file: %v", err)
+		}
+		ui := termiotest.NewTestMock(t)
+		reconcileStaleBackgroundImageMarker(key, false, &ui)
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not check background image job liveness") {
+			t.Errorf("WarnCalls = %v, want job liveness warning", ui.WarnCalls)
+		}
+	})
+
+	t.Run("missing marker is a clean no-op", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "missing-marker", Agent: "opencode2"}
+		ui := termiotest.NewTestMock(t)
+		reconcileStaleBackgroundImageMarker(key, false, &ui)
+		if len(ui.WarnCalls) != 0 {
+			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+		}
+	})
+
+	t.Run("unreadable marker warns", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "corrupt-marker", Agent: "opencode2"}
+		if err := os.MkdirAll(state.PendingImagePath(key), 0o700); err != nil {
+			t.Fatalf("mkdir marker path: %v", err)
+		}
+		ui := termiotest.NewTestMock(t)
+		reconcileStaleBackgroundImageMarker(key, false, &ui)
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not read pending image marker") {
+			t.Errorf("WarnCalls = %v, want read warning", ui.WarnCalls)
+		}
+	})
+
+	t.Run("built marker is ignored", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "built-marker", Agent: "opencode2"}
+		if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
+			hs.OfferedVersions = []string{"2.0.0"}
+			return true, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.WritePendingImage(key, state.PendingImage{
+			Status:       state.PendingImageStatusBuilt,
+			AgentVersion: "2.0.0", CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		ui := termiotest.NewTestMock(t)
+		reconcileStaleBackgroundImageMarker(key, false, &ui)
+		if len(ui.WarnCalls) != 0 {
+			t.Errorf("WarnCalls = %v, want none", ui.WarnCalls)
+		}
+		if _, err := state.ReadPendingImage(key); err != nil {
+			t.Errorf("ReadPendingImage = %v, want built marker preserved", err)
+		}
+	})
+
+	t.Run("clear failure warns", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "clear-fail", Agent: "opencode2"}
+		if err := state.WithHomeState(key, func(hs *state.HomeState, _ bool) (bool, error) {
+			hs.OfferedVersions = []string{"2.0.0"}
+			return true, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.WritePendingImage(key, state.PendingImage{
+			Status:       state.PendingImageStatusBuilding,
+			AgentVersion: "2.0.0", CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		removeErr := errors.New("remove boom")
+		restore := state.OverridePendingImageRemoveForTest(func(string) error { return removeErr })
+		defer restore()
+		ui := termiotest.NewTestMock(t)
+		reconcileStaleBackgroundImageMarker(key, false, &ui)
+		if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not clear stale pending image marker") {
+			t.Errorf("WarnCalls = %v, want clear warning", ui.WarnCalls)
+		}
+		hs, err := state.ReadState(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hs.Offered("2.0.0") {
+			t.Errorf("OfferedVersions = %v, want offered version untouched", hs.OfferedVersions)
+		}
+	})
+}
+
+func TestAvailableAgentUpgradeReturnsCandidateWithoutOffering(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seed := state.HomeState{
+		HomeVolume:   "vol",
+		ImageDigest:  "sha256:d",
+		AgentVersion: "1.0.0",
+		AgentSource:  state.AgentSourceTool,
+		EnvState:     state.EnvState{Hash: "e"},
+		SecretState:  state.SecretState{Hash: "s"},
+	}
+	if err := seedHomeState(k, seed); err != nil {
+		t.Fatal(err)
+	}
+	ui := termiotest.NewTestMock(t)
+
+	got := availableAgentUpgrade(
+		context.Background(),
+		opencodeResolved(t),
+		k,
+		"1.0.0",
+		func(context.Context, agent.Agent) (string, error) { return "2.0.0", nil },
+		&ui,
+	)
+	if got == nil || *got != (agentUpgrade{current: "1.0.0", target: "2.0.0"}) {
+		t.Fatalf("availableAgentUpgrade = %+v, want candidate 1.0.0 -> 2.0.0", got)
+	}
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !reflect.DeepEqual(*hs, seed) {
+		t.Errorf("HomeState = %+v, want unchanged %+v", *hs, seed)
+	}
+}
+
+func TestAvailableAgentUpgradeSkipsOfferedVersion(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs.MarkOffered("2.0.0")
+	if err := seedHomeState(k, *hs); err != nil {
+		t.Fatal(err)
+	}
+	ui := termiotest.NewTestMock(t)
+
+	got := availableAgentUpgrade(
+		context.Background(),
+		opencodeResolved(t),
+		k,
+		"1.0.0",
+		func(context.Context, agent.Agent) (string, error) { return "2.0.0", nil },
+		&ui,
+	)
+	if got != nil {
+		t.Errorf("availableAgentUpgrade = %+v, want nil for an already-offered version", got)
+	}
+}
+
+func TestAvailableAgentUpgradeOffersWhenStateMissing(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	ui := termiotest.NewTestMock(t)
+
+	got := availableAgentUpgrade(
+		context.Background(),
+		opencodeResolved(t),
+		k,
+		"1.0.0",
+		func(context.Context, agent.Agent) (string, error) { return "2.0.0", nil },
+		&ui,
+	)
+	if got == nil || got.target != "2.0.0" {
+		t.Fatalf("availableAgentUpgrade = %+v, want candidate targeting 2.0.0", got)
+	}
+	if _, err := state.ReadState(k); !errors.Is(err, state.ErrStateNotFound) {
+		t.Fatalf("ReadState error = %v, want ErrStateNotFound (no state created)", err)
+	}
+}
+
+func TestAvailableAgentUpgradeWarnsAndSuppressesOnProjectStateReadError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	if err := os.MkdirAll(filepath.Join(state.KeyDir(k), "state.yaml"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ui := termiotest.NewTestMock(t)
+
+	got := availableAgentUpgrade(
+		context.Background(),
+		opencodeResolved(t),
+		k,
+		"1.0.0",
+		func(context.Context, agent.Agent) (string, error) { return "2.0.0", nil },
+		&ui,
+	)
+	if got != nil {
+		t.Errorf("availableAgentUpgrade = %+v, want nil on project-state read error", got)
+	}
+	if !strings.Contains(strings.Join(ui.WarnCalls, " "), "could not read project state") {
+		t.Errorf("WarnCalls = %v, want a project-state read warning", ui.WarnCalls)
+	}
+}
+
+func TestResolveBuildVersionDoesNotPromptOrWriteOffered(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	seedAgentState(t, k, "1.0.0", state.AgentSourceTool)
+	withExistingAgentVersionValue(t, "1.0.0")
+	withMockAgentLatestVersion(t, "2.0.0")
+
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("resolveBuildVersion must not prompt")
+		return "", nil
+	}
+	result, err := resolveBuildVersion(
+		context.Background(),
+		docker.Get(),
+		k,
+		opencodeResolved(t),
+		false,
+		&ui,
+		options.RunOptions{Agent: "opencode2"},
+	)
+	if err != nil {
+		t.Fatalf("resolveBuildVersion: %v", err)
+	}
+	if result.buildVersion != "1.0.0" || result.userProvided {
+		t.Errorf("resolveBuildVersion version/userProvided = (%q, %v), want (1.0.0, false)",
+			result.buildVersion, result.userProvided)
+	}
+	if result.upgrade == nil || *result.upgrade != (agentUpgrade{current: "1.0.0", target: "2.0.0"}) {
+		t.Fatalf("upgrade = %+v, want candidate 1.0.0 -> 2.0.0", result.upgrade)
+	}
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v, want no offered mark without an explicit don't-offer choice",
+			hs.OfferedVersions)
+	}
+}
+
+func TestResolveBuildVersionNoCurrentImageInteractiveVersionChoice(t *testing.T) {
+	cases := []struct {
+		name            string
+		answer          string
+		wantVersion     string
+		wantOffered     string
+		wantChoiceLabel string
+	}{
+		{
+			name:            "builds the upgrade target",
+			answer:          "1",
+			wantVersion:     "2.0.0",
+			wantChoiceLabel: "Rebuild now with",
+		},
+		{
+			name:            "keeps current and marks target offered",
+			answer:          "2",
+			wantVersion:     "1.0.0",
+			wantOffered:     "2.0.0",
+			wantChoiceLabel: "don't offer",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			builtVersion := ""
+			built := false
+			dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+				ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+					if ref == "docker.io/library/debian:trixie-slim" {
+						return client.ImageInspectResult{ID: "sha256:base"}, nil
+					}
+					if !built {
+						return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
+					}
+					return client.ImageInspectResult{
+						ID: "sha256:" + strings.Repeat("a", 64),
+						Config: &dockerspec.DockerOCIImageConfig{
+							Env: []string{"PATH=/usr/bin"},
+							Labels: map[string]string{
+								"org.agents-sandbox.identity.agent-version": builtVersion,
+							},
+						},
+					}, nil
+				},
+				ImageBuildFn: func(_ context.Context, _ io.Reader, opts client.ImageBuildOptions) (client.ImageBuildResult, error) {
+					built = true
+					if arg := opts.BuildArgs["OPENCODE2_VERSION"]; arg != nil {
+						builtVersion = *arg
+					}
+					return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+				},
+			})
+			session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
+			selectCalls := 0
+			var prompt string
+			var choices []termio.Choice
+			ui := termiotest.NewTestMock(t)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(gotPrompt string, gotChoices []termio.Choice, _ string) (string, error) {
+				selectCalls++
+				prompt, choices = gotPrompt, gotChoices
+				return tc.answer, nil
+			}
+
+			decision, err := planImageStage(
+				context.Background(),
+				docker.Get(),
+				configpaths.Get(),
+				session,
+				versionDecision{
+					buildVersion: "1.0.0",
+					upgrade:      &agentUpgrade{current: "1.0.0", target: "2.0.0"},
+				},
+				false,
+				options.RunOptions{Agent: "opencode2"},
+				&ui,
+			)
+			if err != nil {
+				t.Fatalf("planImageStage: %v", err)
+			}
+			if selectCalls != 1 {
+				t.Errorf("select calls = %d, want 1", selectCalls)
+			}
+			if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+				t.Errorf("prompt = %q, want the agent upgrade cause", prompt)
+			}
+			if len(choices) != 2 {
+				t.Fatalf("choices = %+v, want two forced version choices", choices)
+			}
+			if !slices.ContainsFunc(choices, func(c termio.Choice) bool {
+				return strings.Contains(c.Label, tc.wantChoiceLabel)
+			}) {
+				t.Errorf("choices = %+v, want one labeled %q", choices, tc.wantChoiceLabel)
+			}
+			if !decision.Materialized {
+				t.Error("Materialized = false, want the absent image materialized")
+			}
+			if decision.Plan.AgentVersion != tc.wantVersion ||
+				decision.RunInfo.AgentVersion != tc.wantVersion ||
+				builtVersion != tc.wantVersion {
+				t.Errorf(
+					"plan/run/built version = (%q, %q, %q), want %q",
+					decision.Plan.AgentVersion, decision.RunInfo.AgentVersion, builtVersion, tc.wantVersion,
+				)
+			}
+			if decision.OfferedVersion != tc.wantOffered {
+				t.Errorf("OfferedVersion = %q, want %q", decision.OfferedVersion, tc.wantOffered)
+			}
+			if _, err := state.ReadState(session.key); !errors.Is(err, state.ErrStateNotFound) {
+				t.Errorf("ReadState error = %v, want no offered mark persisted before home settlement", err)
+			}
+		})
+	}
+}
+
+// TestPlanImageStageSkipVMDoesNotPromptForAbsentImageUpgrade pins that
+// --dry-run-vm treats the absent-image upgrade choice as non-interactive: it
+// logs availability, builds the current version, and records no offered mark.
+func TestPlanImageStageSkipVMDoesNotPromptForAbsentImageUpgrade(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	builtVersion := ""
+	built := false
+	buildCalls := 0
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == "docker.io/library/debian:trixie-slim" {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			if !built {
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
+			}
+			return client.ImageInspectResult{
+				ID: "sha256:" + strings.Repeat("b", 64),
+				Config: &dockerspec.DockerOCIImageConfig{
+					Env: []string{"PATH=/usr/bin"},
+					Labels: map[string]string{
+						"org.agents-sandbox.identity.agent-version": builtVersion,
+					},
+				},
+			}, nil
+		},
+		ImageBuildFn: func(_ context.Context, _ io.Reader, opts client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			buildCalls++
+			built = true
+			if arg := opts.BuildArgs["OPENCODE2_VERSION"]; arg != nil {
+				builtVersion = *arg
+			}
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+	})
+	session := sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("--dry-run-vm must not prompt for the absent-image upgrade choice")
+		return "", nil
+	}
+
+	decision, err := planImageStage(
+		context.Background(), docker.Get(), configpaths.Get(), session,
+		versionDecision{
+			buildVersion: "1.0.0",
+			upgrade:      &agentUpgrade{current: "1.0.0", target: "2.0.0"},
+		}, true,
+		options.RunOptions{Agent: "opencode2"}, &ui,
+	)
+	if err != nil {
+		t.Fatalf("planImageStage: %v", err)
+	}
+	if buildCalls != 1 || !decision.Materialized || builtVersion != "1.0.0" {
+		t.Errorf("builds = %d, materialized = %v, built version = %q; want one 1.0.0 build",
+			buildCalls, decision.Materialized, builtVersion)
+	}
+	if decision.Plan.AgentVersion != "1.0.0" || decision.RunInfo.AgentVersion != "1.0.0" {
+		t.Errorf("plan/run versions = (%q, %q), want current 1.0.0",
+			decision.Plan.AgentVersion, decision.RunInfo.AgentVersion)
+	}
+	if decision.OfferedVersion != "" {
+		t.Errorf("OfferedVersion = %q, want no mark under --dry-run-vm", decision.OfferedVersion)
+	}
+	if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "opencode2 2.0.0 available (image has 1.0.0)") {
+		t.Errorf("InfoCalls = %v, want the upgrade availability line", ui.InfoCalls)
+	}
+	if _, err := state.ReadState(session.key); !errors.Is(err, state.ErrStateNotFound) {
+		t.Errorf("ReadState error = %v, want no state written", err)
+	}
+}
+
+func TestAvailableAgentUpgradeReturnsNilWithoutCheckerOrCurrent(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	latest := func(context.Context, agent.Agent) (string, error) {
+		t.Fatal("availableAgentUpgrade must not check without a checker or current version")
+		return "", nil
+	}
+	ui := termiotest.NewTestMock(t)
+
+	if got := availableAgentUpgrade(
+		context.Background(), opencodeResolved(t), k, "", latest, &ui,
+	); got != nil {
+		t.Errorf("availableAgentUpgrade(empty current) = %+v, want nil", got)
+	}
+	if got := availableAgentUpgrade(
+		context.Background(), agent.Resolve(&fakeAgent{}), k, "1.0.0", latest, &ui,
+	); got != nil {
+		t.Errorf("availableAgentUpgrade(no checker) = %+v, want nil", got)
+	}
 }

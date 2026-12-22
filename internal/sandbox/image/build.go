@@ -86,10 +86,11 @@ type ImageInfo struct {
 // logging and progress spinner.
 type BuildUI = LoadUI
 
-// EnsureImageWithClient builds/inspects the runner Docker image. The resulting
-// env map is read back from the Docker image config. It does not load the image
-// into microsandbox; callers load it lazily via EnsureLoaded when a VM needs it.
-// The Docker client is threaded in explicitly, matching EnsureLoaded.
+// EnsureImageWithClient plans and, when needed, materializes the runner Docker
+// image, returning its ImageInfo. The resulting env map is read back from the
+// Docker image config. It does not load the image into microsandbox; callers
+// load it lazily via EnsureLoaded when a VM needs it. The Docker client is
+// threaded in explicitly, matching EnsureLoaded.
 func EnsureImageWithClient(
 	ctx context.Context,
 	dclient docker.Client,
@@ -99,73 +100,16 @@ func EnsureImageWithClient(
 	buildOpts BuildOptions,
 	ui BuildUI,
 ) (ImageInfo, error) {
-	project := parseProjectDockerfile(projectDockerfile)
-	EmitDockerfileDiagnostics(ui, project.diagnostics(buildOpts.Docker))
-
-	agentVersion, identityVersion, deferResolve := initialBuildVersions(buildOpts)
-	if !deferResolve {
-		resolved, err := buildOpts.resolveAgentVersion(ctx, a, agentVersion)
-		if err != nil {
-			return ImageInfo{}, fmt.Errorf("resolve agent version: %w", err)
-		}
-		agentVersion, identityVersion = resolved, resolved
-	}
-
-	plan, rTag, needsBuild, reasons, err := planRunnerImage(
-		ctx, dclient, a, project, projectSlug, agentVersion, identityVersion, buildOpts,
-	)
+	plan, err := PlanImage(ctx, dclient, a, projectDockerfile, projectSlug, buildOpts, ui)
 	if err != nil {
-		return ImageInfo{}, fmt.Errorf("render Dockerfile: %w", err)
+		return ImageInfo{}, err
 	}
-
-	if needsBuild && deferResolve {
-		resolved, resolveErr := buildOpts.resolveAgentVersion(ctx, a, "")
-		if resolveErr != nil {
-			return ImageInfo{}, fmt.Errorf("resolve agent version: %w", resolveErr)
-		}
-		agentVersion, identityVersion = resolved, resolved
-		// Re-render so the resolved version becomes the agent stage's ARG
-		// default (the deferred render above had no version).
-		plan = validBuildPlan(a, project, buildOpts.Docker, agentVersion, identityVersion)
+	if !plan.NeedsBuild {
+		LogReuseDecision(ui, plan)
+		ui.Verbosef("image %s (digest %s)", plan.Tag, plan.Current.Digest)
+		return plan.Current, nil
 	}
-	logBuildDecision(ui, rTag, needsBuild, reasons, a.Name(), agentVersion, buildOpts.AgentVersion)
-
-	if needsBuild {
-		if buildErr := buildFromPlan(ctx, dclient, a, plan, rTag, buildOpts, ui); buildErr != nil {
-			return ImageInfo{}, buildErr
-		}
-	}
-
-	inspect, err := dclient.ImageInspect(ctx, rTag)
-	if err != nil {
-		return ImageInfo{}, fmt.Errorf("cannot inspect built image: %w", err)
-	}
-	imageDigest := inspect.ID
-	ui.Verbosef("image %s (digest %s)", rTag, imageDigest)
-
-	var bakedVersion string
-	if inspect.Config != nil {
-		bakedVersion = agentReleaseFromLabels(inspect.Config.Labels)
-	}
-
-	env, err := readImageInfoFromDocker(ctx, dclient, rTag)
-	if err != nil {
-		return ImageInfo{}, fmt.Errorf("inspect built image: %w", err)
-	}
-	identity := naming.ImageIdentity{
-		Slug:      projectSlug,
-		Agent:     a.Name(),
-		ContentID: imageContentID(imageDigest),
-	}
-	return ImageInfo{
-		DockerTag:    rTag,
-		Ref:          identity.Ref(),
-		Identity:     identity,
-		Digest:       imageDigest,
-		DockerfileID: plan.dockerfileID,
-		Env:          env,
-		AgentVersion: bakedVersion,
-	}, nil
+	return BuildImage(ctx, dclient, plan, ui)
 }
 
 // MatchesContentID reports whether a runner image reference names the content
@@ -259,7 +203,9 @@ func withHostUser(identity imageIdentity) imageIdentity {
 
 // planRunnerImage renders the build plan and computes the local build decision,
 // including whether the locally cached base image moved past the one the runner
-// was built from. It performs no build and no network access.
+// was built from. It returns the inspected state the decision used so callers
+// can describe the existing image without another inspect. It performs no build
+// and no network access.
 func planRunnerImage(
 	ctx context.Context,
 	dclient docker.Client,
@@ -268,15 +214,18 @@ func planRunnerImage(
 	projectSlug string,
 	agentVersion, identityVersion string,
 	buildOpts BuildOptions,
-) (buildPlan, string, bool, []string, error) {
+) (buildPlan, string, bool, []string, runnerImageState, error) {
 	plan, err := renderBuildPlan(a, project, buildOpts.Docker, agentVersion, identityVersion)
 	if err != nil {
-		return buildPlan{}, "", false, nil, err
+		// gomutants:disable-next-line RETURN_TRUE reason="callers discard every value when the error is non-nil, so needsBuild is unobservable here"
+		return buildPlan{}, "", false, nil, runnerImageState{}, err
 	}
 	plan.identity.BaseImage = localBaseImage(ctx, dclient, baseImageRef(plan.rendered))
 	tag := runnerTag(projectSlug, a.Name())
-	needsBuild, reasons := buildDecision(ctx, dclient, tag, buildOpts, plan.dockerfileID, plan.identity)
-	return plan, tag, needsBuild, reasons, nil
+	needsBuild, reasons, inspected := buildDecision(
+		ctx, dclient, tag, buildOpts, plan.dockerfileID, plan.identity,
+	)
+	return plan, tag, needsBuild, reasons, inspected, nil
 }
 
 // buildFromPlan builds the image described by plan, resolving the base digest
@@ -318,6 +267,22 @@ func buildFromPlan(
 			cacheTo:             buildOpts.CacheTo,
 		},
 		rTag, "Ensuring runner image", buildOpts.Force, ui,
+	)
+}
+
+// LogReuseDecision reports a reused runner image and its release version at
+// the same levels logBuildDecision uses, including the Info notice naming the
+// skipped reasons under --no-rebuild. Callers that reuse a planned image
+// without building call it so the notice survives a plan/materialize split.
+func LogReuseDecision(ui termio.Logger, plan ImagePlan) {
+	logBuildDecision(
+		ui,
+		plan.Tag,
+		false,
+		plan.Reasons,
+		plan.AgentName,
+		plan.AgentVersion,
+		plan.buildOpts.AgentVersion,
 	)
 }
 

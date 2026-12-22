@@ -161,14 +161,14 @@ type HomeState struct {
 	Learn *LearnSession `yaml:"learn,omitempty"`
 }
 
-// Offered reports whether the version has already had its rebuild prompt shown
-// for this project's image.
+// Offered reports whether v is in the project's explicit don't-offer set, so
+// its agent upgrade is not offered again.
 func (s *HomeState) Offered(v string) bool {
 	return slices.Contains(s.OfferedVersions, v)
 }
 
-// MarkOffered records that v's rebuild prompt has been shown for this project's
-// image, so it is not offered again.
+// MarkOffered records v in the project's explicit don't-offer set, so its agent
+// upgrade is not offered again.
 func (s *HomeState) MarkOffered(v string) {
 	if !s.Offered(v) {
 		s.OfferedVersions = append(s.OfferedVersions, v)

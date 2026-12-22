@@ -13,17 +13,19 @@ type StageID string
 
 // The stage ids, in lifecycle order.
 const (
-	Preflight       StageID = "preflight"
-	UpgradeCheck    StageID = "upgrade-check"
-	Prune           StageID = "prune"
-	ResolveIdentity StageID = "resolve-identity"
-	ResolveVersion  StageID = "resolve-version"
-	EnsureImage     StageID = "ensure-image"
-	EnsureHome      StageID = "ensure-home"
-	PlanReconfig    StageID = "plan-reconfig"
-	EnsureVM        StageID = "ensure-vm"
-	SetupSandbox    StageID = "setup-sandbox"
-	Attach          StageID = "attach"
+	Preflight               StageID = "preflight"
+	UpgradeCheck            StageID = "upgrade-check"
+	Prune                   StageID = "prune"
+	ResolveIdentity         StageID = "resolve-identity"
+	ResolveVersion          StageID = "resolve-version"
+	PlanImage               StageID = "plan-image"
+	EnsureHome              StageID = "ensure-home"
+	ResolveImageDisposition StageID = "resolve-image-disposition"
+	EnsureImage             StageID = "ensure-image"
+	PlanReconfig            StageID = "plan-reconfig"
+	EnsureVM                StageID = "ensure-vm"
+	SetupSandbox            StageID = "setup-sandbox"
+	Attach                  StageID = "attach"
 )
 
 // Order returns every stage id in lifecycle order.
@@ -36,8 +38,10 @@ func Order() []StageID {
 		Prune,
 		ResolveIdentity,
 		ResolveVersion,
-		EnsureImage,
+		PlanImage,
 		EnsureHome,
+		ResolveImageDisposition,
+		EnsureImage,
 		PlanReconfig,
 		EnsureVM,
 		SetupSandbox,

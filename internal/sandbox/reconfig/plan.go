@@ -229,7 +229,11 @@ func PlanReconfig(
 		d.addRecreate(change)
 	}
 	if homeVolumeChange(cfg, homeVol) {
-		d.addRecreate(Change{Label: changeLabelHomeVolume, Old: cfg.Volumes[mounts.VMHomeDir].Named, New: homeVol})
+		d.addRecreate(Change{
+			Label: changeLabelHomeVolume,
+			Old:   cfg.Volumes[mounts.VMHomeDir].Named,
+			New:   homeVol,
+		})
 	}
 	if change, ok := rootDiskChange(cfg, opts); ok {
 		d.addRecreate(change)

@@ -107,6 +107,64 @@ func LockProjectVMForDestroy(key Key, name string, wait, canForce bool) (func(),
 	return release, nil
 }
 
+// sandboxDirLockSpec parameterizes the shared per-key project-VM-directory
+// flock acquisition used by the project-VM and image-build locks. Each caller
+// supplies its own file name, error labels, and package seams.
+type sandboxDirLockSpec struct {
+	name       string
+	openLabel  string
+	flockLabel string
+	mkdir      func(string, os.FileMode) error
+	open       func(string, int, os.FileMode) (*os.File, error)
+	flock      func(*os.File, bool) error
+}
+
+// lockProjectVMDir takes one of the project-VM directory's exclusive locks.
+// The lock lives under the never-deleted locks tree, its flock auto-releases on
+// process exit, and a blocking acquire registers the path in the same-process
+// reentrancy registry so a nested or concurrent acquire fails fast.
+//
+//nolint:nonamedreturns // the documented (release, ok, err) signature is the contract
+func lockProjectVMDir(k Key, blocking bool, spec sandboxDirLockSpec) (release func(), ok bool, err error) {
+	dir := ProjectVMLockDir(k)
+	if dirErr := requireAbsoluteStatePath(dir); dirErr != nil {
+		return nil, false, dirErr
+	}
+	if mkdirErr := spec.mkdir(dir, 0o700); mkdirErr != nil {
+		return nil, false, fmt.Errorf("create lock dir: %w", mkdirErr)
+	}
+	path := filepath.Join(dir, spec.name)
+	if blocking {
+		if holdErr := holdLockPath(path); holdErr != nil {
+			return nil, false, holdErr
+		}
+	}
+	f, err := spec.open(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		if blocking {
+			releaseLockPath(path)
+		}
+		return nil, false, fmt.Errorf("open %s: %w", spec.openLabel, err)
+	}
+	if err := spec.flock(f, blocking); err != nil {
+		_ = f.Close()
+		if blocking {
+			releaseLockPath(path)
+		}
+		if !blocking && hostlock.IsContention(err) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("flock %s: %w", spec.flockLabel, err)
+	}
+	release = func() {
+		_ = f.Close()
+		if blocking {
+			releaseLockPath(path)
+		}
+	}
+	return release, true, nil
+}
+
 // lockProjectVM takes the per-(slug, agent) advisory lock that serializes the
 // project VM's creation and destruction, so two launchers cannot build or tear
 // down the same VM at once. The flock auto-releases on process exit, so a
@@ -122,41 +180,12 @@ func LockProjectVMForDestroy(key Key, name string, wait, canForce bool) (func(),
 //
 //nolint:nonamedreturns // the documented (release, ok, err) signature is the contract
 func lockProjectVM(k Key, blocking bool) (release func(), ok bool, err error) {
-	dir := ProjectVMLockDir(k)
-	if dirErr := requireAbsoluteStatePath(dir); dirErr != nil {
-		return nil, false, dirErr
-	}
-	if mkdirErr := mkdirProjectVMLock(dir, 0o700); mkdirErr != nil {
-		return nil, false, fmt.Errorf("create lock dir: %w", mkdirErr)
-	}
-	path := filepath.Join(dir, ProjectVMLockName)
-	if blocking {
-		if holdErr := holdLockPath(path); holdErr != nil {
-			return nil, false, holdErr
-		}
-	}
-	f, err := openProjectVMLock(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		if blocking {
-			releaseLockPath(path)
-		}
-		return nil, false, fmt.Errorf("open project VM lock: %w", err)
-	}
-	if err := flockProjectVMLock(f, blocking); err != nil {
-		_ = f.Close()
-		if blocking {
-			releaseLockPath(path)
-		}
-		if !blocking && hostlock.IsContention(err) {
-			return nil, false, nil
-		}
-		return nil, false, fmt.Errorf("flock project VM lock: %w", err)
-	}
-	release = func() {
-		_ = f.Close()
-		if blocking {
-			releaseLockPath(path)
-		}
-	}
-	return release, true, nil
+	return lockProjectVMDir(k, blocking, sandboxDirLockSpec{
+		name:       ProjectVMLockName,
+		openLabel:  "project VM lock",
+		flockLabel: "project VM lock",
+		mkdir:      mkdirProjectVMLock,
+		open:       openProjectVMLock,
+		flock:      flockProjectVMLock,
+	})
 }

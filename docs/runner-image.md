@@ -54,7 +54,9 @@ agents-sandbox image list
 
 The image name includes the checkout slug and Docker image hash, so changes to the Dockerfile automatically trigger a
 rebuild. When the resulting image digest differs from the image the existing project VM was booted from, the VM is
-recreated on the next run so it uses the new image (the home volume is preserved).
+recreated on the next run so it uses the new image (the home volume is preserved). A rebuild may instead be
+deferred into the background and adopted when a later start recreates the VM; see
+[Deferring a rebuild](#deferring-a-rebuild).
 
 Runner images are tagged **per agent**. The `-latest` tag is namespaced by the agent, so each agent's image can be
 identified and updated independently. The Docker tag keeps the `agents-sandbox/runner-` prefix so it stays
@@ -126,6 +128,73 @@ the agent upgrade check, because accepting an upgrade would rebuild the image. A
 gets one built. `--no-rebuild` can't be combined with `--rebuild` or `--agent-version`, since both only take effect
 through a rebuild. The next run without the flag rebuilds as usual.
 
+### Deferring a rebuild
+
+When a runner image needs a rebuild — because its inputs changed or a newer agent release is available — and a current
+image still exists, `run`/`shell` can keep using the current image without waiting for the Docker build. When it
+prompts, the launcher shows one rebuild dialog for all causes: the stale-image reasons plus an available agent upgrade
+(`agent X → Y available`).
+
+A background rebuild is eligible when a current image exists, the launcher can register background work and store the
+image, and no background job already holds the project-and-agent job lock; it is not offered with `--rebuild`, a
+changed explicit `--agent-version` pin, or `--dry-run-vm`. The project VM does not need to be running: a stopped VM or
+no VM starts or is recreated on the current image with this run's desired configuration (including an accepted memory
+or disk raise, config, or mount change), and the rebuilt image is adopted when a later start recreates the VM (another
+attached client can keep the existing VM and defer that recreate). If a background job is already running for the key,
+the background choice is omitted so you are never promised a second build.
+
+The `image.rebuild` setting controls stale-image causes:
+
+- `now` — rebuild before connecting, as before.
+- `background` — keep/start the VM on the current image and start the rebuild in the background. The background task
+  starts as soon as the session's VM is ready, before the agent attaches, so the Docker build and the microsandbox
+  load can run during the session and may finish before it ends. While the running VM keeps using its current
+  content-addressed image, a completed build moves the stable Docker tag to the rebuilt image. If the task is still
+  running when the session ends, the launcher prints a notice and waits; Ctrl-C cancels the remaining work. Cancelling
+  during the build leaves the old Docker tag unchanged; if the Docker build already completed, cancelling a later load
+  keeps the completed build and its moved tag, and a later start can load it. The rebuilt image is adopted when a later
+  start recreates the VM; another attached client can keep the existing VM and defer that recreate.
+- `ask` — show one dialog naming every cause, offering rebuild now, rebuild in background when eligible, or skip this
+  rebuild (and, when an agent upgrade is the cause, skip and don't offer that version again). The skip choice applies to
+  this run only and is never remembered; after a `now` or `background` choice the launcher may remember the answer as
+  `image.rebuild` in your user config.
+
+An available agent upgrade normally prompts interactively regardless of `image.rebuild`; non-interactively the
+launcher prints a notice advising `agents-sandbox build` and keeps the current version (it never silently upgrades).
+The one exception is a pending-image marker that already targets the available version: a `built` or `loaded` marker
+suppresses the upgrade offer when it still describes the image currently published at the stable tag (matching its
+content or source signature; without a job-lock check), and a `building` marker suppresses it while its background job
+still holds the project-and-agent job lock; a dead `building` marker does not suppress it. This suppression applies to
+interactive and non-interactive real runs; a suppressed non-interactive run prints no `agents-sandbox build` notice and
+logs only at verbose level. `--dry-run-vm` skips marker reconciliation and still logs the availability notice. A rebuild-now or background choice with an upgrade cause builds the newer release; skip keeps the
+current image and version. Choosing "don't offer this version again" is the only thing that records the release in
+`offered_versions`. A failed or cancelled rebuild writes no mark: when it fails or is cancelled before Docker build
+success the old tag remains, so a later start offers the upgrade again; once Docker succeeds and moves the tag, a later
+inspection/load failure or cancellation keeps the completed build, whose moved image label lets a later start adopt it
+without offering that release again.
+
+The default is `now` only when no configuration layer supplies `image.rebuild`: an unset `image.rebuild` and an empty
+`AGENTS_SANDBOX_IMAGE_REBUILD` environment variable both fall through to any configured value (or to `now` if none is
+configured), while an empty `image.rebuild` value in a config file is rejected as invalid. `ask` is an
+explicit setting: it shows the dialog on an eligible interactive run and, for stale-only causes, falls back to `now`
+non-interactively or when the path is ineligible; an available agent upgrade still prompts even when background is
+ineligible (with the background choice omitted). An explicit `background` defers even non-interactively whenever the path is eligible, and
+builds now with a line reporting the final outcome when it is ineligible. A configured `now` or `background` answer
+applies without the dialog and prints one line naming `image.rebuild` and the final outcome; a configured `background`
+that is ineligible or whose task cannot be registered reports the final `now` outcome instead of claiming
+a background rebuild, and that line is omitted when an interactive upgrade prompt drove the decision. `--rebuild`
+forces a rebuild now and never offers background or skip; with an available upgrade it offers rebuilding the upgrade or
+rebuilding the current version without offering the target again (recording the explicit don't-offer mark). A changed
+explicit `--agent-version` pin and `--dry-run-vm` build stale causes now instead of deferring (an upgrade cause under
+`--dry-run-vm` is logged and keeps the current version); `--no-rebuild` keeps the reuse-with-warning behavior
+described under [Reuse a stale image](#reuse-a-stale-image). `--dry-run` stays read-only. A background choice reserves
+the project-and-agent background-job lock before the run continues and hands it to the background task, so a job that
+took the lock while the dialog was open makes this run fall back to rebuilding now. A background build uses the same
+per-project image build lock, and a built-but-not-yet-adopted image, its pending marker, and a cache reference recorded
+for reuse survive image pruning until a start recreates the VM on them or the marker expires. A background
+job never changes the running VM's home state; a start that recreates the VM applies the new image and the normal
+home-volume policy and agent-version update (another attached client can keep the existing VM and defer the recreate).
+
 ### Content-verified load
 
 Before skipping a load, `EnsureLoaded` verifies the microsandbox cache content by comparing its config digest against the
@@ -164,7 +233,13 @@ That sweep takes no age term or keep list, so it runs only when every runner-ima
 project VM holds, or points at the same image as one that does. A held reference reloaded under the same name after
 its VM was created is the exception: the sweep can still remove that reference, while the image the VM pinned stays. A `run`/`shell`'s startup auto-prune passes its own
 key and always defers it, keeping the image it is about to load, as does a batch `prune` that leaves a stale VM in
-place. See [Commands]({% link commands.md %})
+place. A background rebuild is protected by its pending-image marker: a `building` marker retains every image reference
+of its key and defers both the native image-data prune and the Docker dangling-image sweep, while a `built` or `loaded`
+marker retains its pending content reference and any cache reference recorded for reuse before loading (so an aged-out
+unrelated variant can still be removed) and defers the native image-data prune. Retention lasts until a VM is recreated on the target, a newer desired source supersedes it (unless the completed
+marker still matches the currently published image), or the marker ages out with the prune age. A marker whose background job still holds its per-key job lock counts as live
+even after the prune age, retaining its refs and deferring the sweeps; an expired marker is re-read under the state
+locks while the job lock is held, so a fresh replacement marker is preserved. See [Commands]({% link commands.md %})
 for details on the prune command.
 
 agents-sandbox also auto-prunes, behind `run` and `shell` and reporting after the session closes, the resources that
@@ -588,15 +663,26 @@ agents-sandbox build          # uses the latest release
 ```
 
 **How to upgrade:** Rebuild the runner image with `agents-sandbox build`, or pass `--agent-version <version>` to pin a
-release. On `run`/`shell`, when a newer agent release exists than the version baked into the image, the launcher offers to
-rebuild the image (interactive) or prints a notice advising `agents-sandbox build` (non-interactive). The prompt names both
-the available release and the version currently baked into this project's image, so you can tell exactly what a rebuild
-would change. The recorded version is only a cache of that label: whenever the image is present, the launcher reconciles
+release. On `run`/`shell`, when a newer agent release exists than the version baked into the image, the launcher offers
+the upgrade in the same rebuild decision as stale-image causes (interactive) or prints a notice advising
+`agents-sandbox build` (non-interactive, keeping the current version). The dialog names both the available release and
+the version currently baked into this project's image (`agent X → Y available`), so you can tell exactly what a rebuild
+would change, and offers rebuilding now, rebuilding in the background when eligible, skipping this rebuild, or skipping
+and not being offered that version again. Background works whenever a current image exists and no background job
+already holds the key's lock — including a stopped or absent project VM, which starts or is recreated on the current
+image — and the newer release is built and loaded in the background for adoption when a later start recreates the VM
+(another attached client can keep the existing VM and defer that recreate). The background build uses the same
+per-project image build lock and pending-image marker as a deferred stale rebuild. Choosing "don't offer again" is the
+only thing that records the release in `offered_versions`; a failed or cancelled rebuild writes no mark. Before Docker
+build success the old tag remains, so a later start offers the release again; a completed build kept after a later
+inspection/load failure or cancellation moves the tag and label, so a later start can adopt it without another offer.
+The recorded version is only a cache of that label: whenever the image is present, the launcher reconciles
 it with the label before deciding whether to build, so a recorded version never pulls the image backwards and an offline
 check keeps the existing image instead of rebuilding. Only when the image itself is missing (for example after pruning)
 does the recorded version stand on its own, so an unpinned run still sees the version last used and asks before changing
-the image. `--rebuild` forces a clean rebuild but still offers the upgrade; it bypasses the build cache and pulls the base image,
-but does not pin the version. When `agent-source=user`, the tool never checks for upgrades.
+the image. `--rebuild` forces a clean rebuild but still offers the upgrade: it offers rebuilding with the upgrade or
+rebuilding the current version without offering that release again (recording the mark); it bypasses the build cache
+and pulls the base image, but does not pin the version. When `agent-source=user`, the tool never checks for upgrades.
 
 `--agent-version` applies when agents-sandbox installs the selected agent. It does not replace an agent already supplied
 by a custom base or project Dockerfile — for a user-provided agent the pin is ignored. If a user-provided agent has no recorded

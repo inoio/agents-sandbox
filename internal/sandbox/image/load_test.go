@@ -5,18 +5,25 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/client"
 
+	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
+	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
+	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
@@ -1000,6 +1007,95 @@ func TestCachedImageMatchesOnlyAnEqualDigest(t *testing.T) {
 // describe: project "test-project", agent opencode, content id 9f2c1a7b4d6e0f31.
 func testContentIdentity() naming.ImageIdentity {
 	return naming.ImageIdentity{Slug: "test-project", Agent: "opencode", ContentID: "9f2c1a7b4d6e0f31"}
+}
+
+func TestAcquireImageLoadLockRequiresCompleteIdentity(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	root := configpaths.Get().UserStateDir()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatalf("mkdir state root: %v", err)
+	}
+	// Block any real lock acquisition: an incomplete identity must never try.
+	if err := os.WriteFile(filepath.Join(root, "locks"), []byte("blocker"), 0o600); err != nil {
+		t.Fatalf("write locks blocker: %v", err)
+	}
+
+	for _, identity := range []naming.ImageIdentity{
+		{Slug: "", Agent: "opencode"},
+		{Slug: "proj", Agent: ""},
+		{Slug: "", Agent: ""},
+	} {
+		release, err := acquireImageLoadLock(context.Background(), ImageInfo{Identity: identity})
+		if err != nil {
+			t.Errorf("acquireImageLoadLock(%+v) error = %v, want no-op", identity, err)
+		}
+		if release == nil {
+			t.Errorf("acquireImageLoadLock(%+v) release = nil, want no-op release", identity)
+			continue
+		}
+		release()
+	}
+
+	if _, err := acquireImageLoadLock(context.Background(), ImageInfo{Identity: naming.ImageIdentity{
+		Slug: "proj", Agent: "opencode",
+	}}); err == nil {
+		t.Error("acquireImageLoadLock(complete identity) error = nil, want lock failure")
+	}
+}
+
+func TestEnsureLoadedLockErrorWrapsCause(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	root := configpaths.Get().UserStateDir()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatalf("mkdir state root: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "locks"), []byte("blocker"), 0o600); err != nil {
+		t.Fatalf("write locks blocker: %v", err)
+	}
+	dockertest.WithNoopDockerMock(t)
+	info := ImageInfo{
+		Identity:  naming.ImageIdentity{Slug: "proj", Agent: "opencode"},
+		DockerTag: "runner:tag",
+		Ref:       "proj:opencode.latest",
+	}
+	_, err := EnsureLoaded(context.Background(), docker.Get(), &msbtest.MockMsbClient{}, info, &termiotest.Mock{})
+	if err == nil || !strings.Contains(err.Error(), "acquire image build lock") {
+		t.Fatalf("EnsureLoaded error = %v, want lock acquisition error", err)
+	}
+	if !errors.Is(err, syscall.ENOTDIR) {
+		t.Errorf("EnsureLoaded error = %v, want ENOTDIR cause preserved", err)
+	}
+}
+
+func TestEnsureLoadedHonorsContextCancellationWhileWaitingForLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	info := ImageInfo{
+		Identity:  naming.ImageIdentity{Slug: "proj", Agent: "opencode"},
+		DockerTag: "runner:tag",
+		Ref:       "proj:opencode.latest",
+	}
+	lockDir := state.ProjectVMLockDir(state.Key{Slug: "proj", Agent: "opencode"})
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := os.OpenFile(
+		filepath.Join(lockDir, state.ImageBuildLockName), os.O_CREATE|os.O_RDWR, 0o600,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hostlock.Exclusive(holder); err != nil {
+		_ = holder.Close()
+		t.Fatalf("hold raw flock: %v", err)
+	}
+	defer func() { _ = holder.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	_, err = EnsureLoaded(ctx, docker.Get(), &msbtest.MockMsbClient{}, info, &termiotest.Mock{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("EnsureLoaded(cancelled lock wait) error = %v, want DeadlineExceeded", err)
+	}
 }
 
 // minimalLoadUI implements only logging and spinner roles, proving EnsureLoaded

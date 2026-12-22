@@ -2,31 +2,57 @@ package image
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 )
 
-// runnerImageState is the inspected identity of an existing runner image.
+// runnerImageState is the inspected state of an existing runner image,
+// carrying both the identity labels the build decision compares and the image
+// data ImageInfo is built from.
 type runnerImageState struct {
 	Present      bool
 	DockerfileID string
 	Labels       map[string]string
+	ImageID      string
+	Env          map[string]string
 }
 
-// inspectRunnerImage reads the runner image's identity labels. A missing image
-// or one without config is reported as absent so the caller rebuilds.
+// inspectRunnerImage reads the runner image's identity labels and config,
+// treating any inspection error as an absent image so planning can rebuild.
 func inspectRunnerImage(ctx context.Context, dclient docker.Client, rTag string) runnerImageState {
+	state, _ := inspectRunnerImageChecked(ctx, dclient, rTag)
+	return state
+}
+
+// inspectRunnerImageChecked reads the runner image's identity labels and
+// config. A not-found image or one without config is reported as absent; any
+// other inspection error is returned wrapped so callers that must not overwrite
+// a tag fail closed.
+func inspectRunnerImageChecked(
+	ctx context.Context,
+	dclient docker.Client,
+	rTag string,
+) (runnerImageState, error) {
 	inspect, err := dclient.ImageInspect(ctx, rTag)
-	if err != nil || inspect.Config == nil {
-		return runnerImageState{}
+	if err != nil {
+		if docker.IsNotFound(err) {
+			return runnerImageState{}, nil
+		}
+		return runnerImageState{}, fmt.Errorf("inspect runner image %s: %w", rTag, err)
+	}
+	if inspect.Config == nil {
+		return runnerImageState{}, nil
 	}
 	labels := inspect.Config.Labels
 	return runnerImageState{
 		Present:      true,
 		DockerfileID: labels[dockerfileIDLabelKey],
 		Labels:       labels,
-	}
+		ImageID:      inspect.ID,
+		Env:          parseImageEnv(inspect.Config.Env),
+	}, nil
 }
 
 // ExistingAgentVersion reports the agent release baked into an existing runner
@@ -58,7 +84,11 @@ func agentReleaseFromLabels(labels map[string]string) string {
 // buildDecision decides whether the runner image must be rebuilt, and the
 // reasons it is out of date. A forced build short-circuits so no image inspect
 // is made. Under NoRebuild a present image is reused, and the reasons that
-// would have rebuilt it are still returned so the caller can name them.
+// would have rebuilt it are still returned so the caller can name them. The
+// inspected state is returned so callers describing the existing image use the
+// same read as the decision instead of inspecting the tag again. Inspection
+// errors are treated as an absent image; use buildDecisionChecked when the
+// decision gates publication.
 func buildDecision(
 	ctx context.Context,
 	dclient docker.Client,
@@ -66,11 +96,45 @@ func buildDecision(
 	buildOpts BuildOptions,
 	dockerfileID string,
 	identity imageIdentity,
-) (bool, []string) {
+) (bool, []string, runnerImageState) {
 	if buildOpts.Force {
-		return true, []string{"forced by --rebuild"}
+		return true, []string{"forced by --rebuild"}, runnerImageState{}
 	}
 	state := inspectRunnerImage(ctx, dclient, rTag)
+	needsBuild, reasons := buildDecisionFromState(state, buildOpts, dockerfileID, identity)
+	return needsBuild, reasons, state
+}
+
+// buildDecisionChecked is buildDecision with inspection errors returned rather
+// than treated as an absent image, for callers that must not publish over a tag
+// whose current state they could not establish.
+func buildDecisionChecked(
+	ctx context.Context,
+	dclient docker.Client,
+	rTag string,
+	buildOpts BuildOptions,
+	dockerfileID string,
+	identity imageIdentity,
+) (bool, []string, runnerImageState, error) {
+	if buildOpts.Force {
+		return true, []string{"forced by --rebuild"}, runnerImageState{}, nil
+	}
+	state, err := inspectRunnerImageChecked(ctx, dclient, rTag)
+	if err != nil {
+		return false, nil, runnerImageState{}, err
+	}
+	needsBuild, reasons := buildDecisionFromState(state, buildOpts, dockerfileID, identity)
+	return needsBuild, reasons, state, nil
+}
+
+// buildDecisionFromState applies the NoRebuild reuse rule to an inspected
+// runner image state and returns whether a build is needed and why.
+func buildDecisionFromState(
+	state runnerImageState,
+	buildOpts BuildOptions,
+	dockerfileID string,
+	identity imageIdentity,
+) (bool, []string) {
 	needsBuild, reasons := buildReasons(state, dockerfileID, identity)
 	if buildOpts.NoRebuild && state.Present {
 		return false, reasons

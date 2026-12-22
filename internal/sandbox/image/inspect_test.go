@@ -2,10 +2,10 @@ package image
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
+	cerrdefs "github.com/containerd/errdefs"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/client"
@@ -286,7 +286,7 @@ func withInspectLabels(t *testing.T, labels map[string]string, present bool) {
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
 		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
 			if !present {
-				return client.ImageInspectResult{}, errors.New("no such image")
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 			}
 			return client.ImageInspectResult{Config: &dockerspec.DockerOCIImageConfig{Labels: labels}}, nil
 		},

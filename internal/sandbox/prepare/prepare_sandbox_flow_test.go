@@ -10,9 +10,11 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
@@ -24,7 +26,10 @@ import (
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/git"
+	"github.com/inoio/agents-sandbox/internal/hostfigures"
+	"github.com/inoio/agents-sandbox/internal/maintenance"
 	"github.com/inoio/agents-sandbox/internal/projectguard"
+	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
@@ -34,6 +39,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
+	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
@@ -43,6 +49,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
+	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
 func TestPrepareSandboxRefusesASetupReservedForAnotherCheckout(t *testing.T) {
@@ -104,34 +111,89 @@ func TestPrepareSandboxReusesStoredOpenCodeVersion(t *testing.T) {
 	}
 }
 
-// TestPrepareSandboxUpgradeRebuildsImage pins that an accepted agent upgrade
-// force-rebuilds the image and that the run reports the newer version being
-// baked in.
+// TestPrepareSandboxUpgradeRebuildsImage pins that the unified dialog rebuilds
+// the upgrade target now when the user chooses it, after one dialog at
+// disposition, and records no offered mark.
 func TestPrepareSandboxUpgradeRebuildsImage(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	withMockAgentLatestVersion(t, "1.9.6")
 
-	// The upgrade prompt accepts the rebuild, so shallUpgrade is true.
-	ui := &termiotest.Mock{
-		IsInteractiveResult: true,
-		SelectFn: func(_ string, _ []termio.Choice, _ string) (string, error) {
-			return "r", nil
-		},
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	selectCalls := 0
+	var prompt string
+	ui.SelectFn = func(gotPrompt string, _ []termio.Choice, _ string) (string, error) {
+		selectCalls++
+		prompt = gotPrompt
+		return "1", nil
 	}
 
-	installRunnerImageDockerMock(t, "sha256:abc123", opencodeImageConfig("PATH=/usr/bin"))
+	var builtVersion string
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageBuildFn: func(_ context.Context, _ io.Reader, opts client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			if arg := opts.BuildArgs["OPENCODE2_VERSION"]; arg != nil {
+				builtVersion = *arg
+			}
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+		ImageInspectFn: func(_ context.Context, _ string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			version := "1.0.0"
+			if builtVersion != "" {
+				version = builtVersion
+			}
+			return client.ImageInspectResult{
+				ID: "sha256:abc123",
+				Config: &dockerspec.DockerOCIImageConfig{
+					Env: []string{"PATH=/usr/bin"},
+					Labels: map[string]string{
+						"org.agents-sandbox.agent":                  "opencode2",
+						"org.agents-sandbox.identity.agent-version": version,
+					},
+				},
+			}, nil
+		},
+	})
 
-	key := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
-	mock, _ := newExistingProjectVMMock(t, key, msb.SandboxStatusRunning)
+	slug := git.MustCheckoutSlug()
+	key := state.Key{Slug: slug, Agent: "opencode2"}
+	vmFS := msbtest.NewTestFS(nil)
+	connectSb := &msbtest.MockSandbox{Name_: "vm", FSValue_: vmFS, ShellOut: map[string]msb.ShellResult{
+		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+	}}
+	sh := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(key),
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: connectSb,
+	}
+	mock := &msbtest.MockMsbClient{
+		ImageGetFn: func(_ context.Context, _ string) error { return nil },
+		ImageInspectFn: func(_ context.Context, _ string) (*msb.ImageConfig, error) {
+			return &msb.ImageConfig{
+				Env:    []string{"PATH=/usr/bin"},
+				Labels: map[string]string{"org.agents-sandbox.agent": "opencode2"},
+			}, nil
+		},
+		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	}
+	mock.SetGotSandbox(sh)
 	msbtest.WithMsbMock(t, mock)
-	seedPrepareHomeState(t, key, "1.0.0")
+
+	seedHomeState(
+		key,
+		state.HomeState{
+			HomeVolume:   "home-vol",
+			ImageDigest:  "sha256:abc123",
+			AgentVersion: "1.0.0",
+			AgentSource:  state.AgentSourceTool,
+		},
+	)
 
 	sess, err := PrepareSandbox(
 		context.Background(),
 		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 		false,
-		ui,
+		&ui,
 	)
 	if err != nil {
 		t.Fatalf("PrepareSandbox: %v", err)
@@ -141,15 +203,30 @@ func TestPrepareSandboxUpgradeRebuildsImage(t *testing.T) {
 	}
 	defer sess.Cleanup()
 
-	if !contains(joinStrings(ui.VerboseCalls), "runner image rebuilt with a newer opencode2 version") {
-		t.Errorf("expected a 'rebuilt with newer opencode2' verbose, got %v", ui.VerboseCalls)
+	if selectCalls != 1 {
+		t.Errorf("select calls = %d, want one unified dialog", selectCalls)
+	}
+	if !strings.Contains(prompt, "agent 1.0.0 → 1.9.6") {
+		t.Errorf("prompt = %q, want the upgrade cause named", prompt)
+	}
+	if builtVersion != "1.9.6" {
+		t.Errorf("built version = %q, want target 1.9.6", builtVersion)
+	}
+	hs, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.AgentVersion != "1.9.6" {
+		t.Errorf("AgentVersion = %q, want 1.9.6", hs.AgentVersion)
+	}
+	if hs.Offered("1.9.6") {
+		t.Errorf("OfferedVersions = %v, want no offered mark for an accepted rebuild", hs.OfferedVersions)
 	}
 }
 
 // TestPrepareSandboxRecordsTheOfferedUpgradeOnAFreshProject pins that an
-// upgrade offered before the project has any state is remembered once home
-// resolution creates the state, so the next run does not offer the same
-// release again.
+// explicit "don't offer again" choice is persisted after a fresh home volume is
+// created and settled.
 func TestPrepareSandboxRecordsTheOfferedUpgradeOnAFreshProject(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	t.Chdir(newOriginClone(t))
@@ -159,6 +236,13 @@ func TestPrepareSandboxRecordsTheOfferedUpgradeOnAFreshProject(t *testing.T) {
 	withMockAgentLatestVersion(t, "1.9.6")
 	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
 	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 1.9.6") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "3", nil
+	}
 
 	sess, err := PrepareSandbox(
 		context.Background(),
@@ -176,15 +260,158 @@ func TestPrepareSandboxRecordsTheOfferedUpgradeOnAFreshProject(t *testing.T) {
 		t.Fatalf("ReadState: %v", err)
 	}
 	if !hs.Offered("1.9.6") {
-		t.Errorf("offered versions = %v, want 1.9.6 recorded", hs.OfferedVersions)
+		t.Errorf("offered versions = %v, want 1.9.6 recorded after explicit dont-offer", hs.OfferedVersions)
 	}
 }
 
-// TestPrepareSandboxLoadsHomeYamlOnce verifies that a full startup loads the
-// home manifests exactly once: a missing host source is warned about a
-// single time. This guards against the regression where config files were
-// loaded twice (once in resolveReconfigDecision and once in vm.SetUpSandbox), which made
-// the warning (and the underlying BuildHomeFilesWithModes computation) run twice.
+// TestPrepareSandboxAbsentImageFreshHomeDontOfferPersistsOfferedMark pins the
+// end-to-end absent-image version choice on a fresh project: declining the
+// upgrade rebuilds the current version, creates and prefills the fresh home
+// from it, and persists the explicit don't-offer mark afterward.
+func TestPrepareSandboxAbsentImageFreshHomeDontOfferPersistsOfferedMark(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(newOriginClone(t))
+	withMockAgentLatestVersion(t, "2.0.0")
+	withExistingAgentVersionValue(t, "1.0.0")
+	msbMock := installPrepareSandboxMSBMock(t)
+	buildCalls, builtVersion, digest := installAbsentRunnerImageDockerMock(t)
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	selectCalls := 0
+	var prompt string
+	var choices []termio.Choice
+	ui.SelectFn = func(gotPrompt string, gotChoices []termio.Choice, _ string) (string, error) {
+		selectCalls++
+		prompt = gotPrompt
+		choices = gotChoices
+		return "2", nil
+	}
+
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		false,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if selectCalls != 1 {
+		t.Errorf("select calls = %d, want one absent-image version choice", selectCalls)
+	}
+	if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+		t.Errorf("prompt = %q, want the upgrade cause named", prompt)
+	}
+	if len(choices) != 2 || choices[0].Key != "1" || choices[1].Key != "2" ||
+		!strings.Contains(choices[1].Label, "don't offer 2.0.0 again") {
+		t.Errorf("choices = %+v, want contiguous rebuild-current and don't-offer choices", choices)
+	}
+	if *buildCalls != 1 || *builtVersion != "1.0.0" {
+		t.Errorf("build calls = %d, version = %q; want one current 1.0.0 build",
+			*buildCalls, *builtVersion)
+	}
+	if got := sess.ImageDigest; got != digest {
+		t.Errorf("session ImageDigest = %q, want built current %q", got, digest)
+	}
+	prefillCalls := 0
+	for _, call := range msbMock.CreatedSandboxCalls {
+		if naming.ParseVMName(call.Name).Task {
+			prefillCalls++
+		}
+	}
+	if prefillCalls != 1 {
+		t.Errorf("home prefill calls = %d, want one fresh-home prefill", prefillCalls)
+	}
+	hs, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !hs.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want 2.0.0 recorded after explicit dont-offer", hs.OfferedVersions)
+	}
+	if hs.AgentVersion != "1.0.0" {
+		t.Errorf("AgentVersion = %q, want current 1.0.0", hs.AgentVersion)
+	}
+	if hs.HomeVolume == "" {
+		t.Error("HomeVolume is empty, want the committed fresh home volume")
+	}
+}
+
+func TestPrepareSandboxFailedUpgradeBuildOnFreshStateReoffersNextRun(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(newOriginClone(t))
+	withMockAgentLatestVersion(t, "2.0.0")
+	withExistingAgentVersionValue(t, "1.0.0")
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			return client.ImageBuildResult{}, errors.New("build boom")
+		},
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == "docker.io/library/debian:trixie-slim" {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			return client.ImageInspectResult{
+				ID: "sha256:" + strings.Repeat("1", 64),
+				Config: &dockerspec.DockerOCIImageConfig{
+					Env: []string{"PATH=/usr/bin"},
+					Labels: map[string]string{
+						"org.agents-sandbox.dockerfile-id":          "stale-dockerfile-id",
+						"org.agents-sandbox.identity.agent-version": "1.0.0",
+					},
+				},
+			}, nil
+		},
+	})
+	installPrepareSandboxMSBMock(t)
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	var prompt string
+	ui.SelectFn = func(gotPrompt string, _ []termio.Choice, _ string) (string, error) {
+		prompt = gotPrompt
+		return "1", nil
+	}
+
+	_, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		false,
+		&ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), "build boom") {
+		t.Fatalf("PrepareSandbox error = %v, want the build failure", err)
+	}
+	if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+		t.Errorf("prompt = %q, want the upgrade cause named", prompt)
+	}
+	hs, readErr := state.ReadState(k)
+	if readErr == nil && hs.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want no offered mark after the failed build", hs.OfferedVersions)
+	}
+	if readErr != nil && !errors.Is(readErr, state.ErrStateNotFound) {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+
+	secondUI := termiotest.NewTestMock(t)
+	secondUI.IsInteractiveResult = true
+	secondUI.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Error("resolveBuildVersion must not prompt")
+		return "", nil
+	}
+	again, err := resolveBuildVersion(
+		context.Background(), docker.Get(), k, opencodeResolved(t), false,
+		&secondUI, options.RunOptions{Agent: "opencode2"},
+	)
+	if err != nil {
+		t.Fatalf("second resolveBuildVersion: %v", err)
+	}
+	if again.upgrade == nil || again.upgrade.target != "2.0.0" {
+		t.Errorf("second resolveBuildVersion = %+v, want 2.0.0 offered again", again)
+	}
+}
+
 func TestPrepareSandboxLoadsHomeYamlOnce(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	cp := configpaths.Get()
@@ -409,7 +636,7 @@ func TestEnsureHomeStageRefusesAnUnparseableSecretFile(t *testing.T) {
 	ui := termiotest.NewTestMock(t)
 	_, err := ensureHomeStage(
 		context.Background(), nil, nil, state.Key{Slug: "slug", Agent: "opencode2"},
-		image.ImageInfo{}, "", true, options.RunOptions{}, &ui,
+		image.ImageInfo{}, true, options.RunOptions{}, &ui,
 	)
 
 	if err == nil || !strings.Contains(err.Error(), secretFile) {
@@ -1212,6 +1439,7 @@ func TestPrepareSandboxDryRunVMSkipsTheVM(t *testing.T) {
 	if sess == nil {
 		t.Fatal("expected a non-nil session")
 	}
+	defer sess.Cleanup()
 	if sess.Sandbox != nil {
 		t.Error("expected a nil sandbox for dry-run-vm")
 	}
@@ -1252,6 +1480,7 @@ func TestPrepareSandboxDryRunVMFreshProjectCreatesNoHome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareSandbox (dry-run-vm): %v", err)
 	}
+	defer sess.Cleanup()
 	if sess.Sandbox != nil {
 		t.Error("expected a nil sandbox for dry-run-vm")
 	}
@@ -1285,6 +1514,7 @@ func TestPrepareSandboxDryRunVMServeOnlyPublishesPort(t *testing.T) {
 	if sess == nil {
 		t.Fatal("expected a non-nil session")
 	}
+	defer sess.Cleanup()
 	if sess.ServeHostPort == 0 {
 		t.Error("expected a probed serve host port on the Session")
 	}
@@ -1321,6 +1551,7 @@ func TestPrepareSandboxDryRunVMLaunchSubdirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareSandbox (dry-run-vm, subdirectory): %v", err)
 	}
+	defer sess.Cleanup()
 	if sess.Target != "/workspace/internal/foo" {
 		t.Errorf("expected target /workspace/internal/foo, got %q", sess.Target)
 	}
@@ -1442,13 +1673,14 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 					t.Fatalf("seedHomeState: %v", err)
 				}
 				installPrepareSandboxDockerMock(t)
+				msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
 				withMockAgentLatestVersion(t, "1.9.6")
 				return arrangement{
 					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 					ui:   interactiveUI(t, func(string) (string, error) { return "", cause }),
 				}
 			},
-			wantLastStage: lifecycle.ResolveVersion,
+			wantLastStage: lifecycle.ResolveImageDisposition,
 		},
 		{
 			name:  "agent release cannot be resolved for the build",
@@ -1465,7 +1697,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 					ui:   nonInteractiveUI(t),
 				}
 			},
-			wantLastStage: lifecycle.EnsureImage,
+			wantLastStage: lifecycle.PlanImage,
 		},
 		{
 			name:  "home volume cannot be created",
@@ -1485,13 +1717,14 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 				); err != nil {
 					t.Fatalf("seedHomeState: %v", err)
 				}
-				// A real run: under skip-VM a fresh home volume is never created.
+				// A real run: fresh home creation commits after ensure-image picks
+				// the final run image.
 				return arrangement{
 					opts: sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
 					ui:   nonInteractiveUI(t),
 				}
 			},
-			wantLastStage: lifecycle.EnsureHome,
+			wantLastStage: lifecycle.EnsureImage,
 		},
 		{
 			name: "home manifest is malformed",
@@ -1511,7 +1744,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 					ui:   nonInteractiveUI(t),
 				}
 			},
-			wantLastStage: lifecycle.PlanReconfig,
+			wantLastStage: lifecycle.ResolveImageDisposition,
 		},
 		{
 			name: "rebuild prompt is quit while another client is attached",
@@ -1586,7 +1819,7 @@ func TestPrepareSandboxStopsAtTheFailingStage(t *testing.T) {
 					ui:   nonInteractiveUI(t),
 				}
 			},
-			wantLastStage: lifecycle.PlanReconfig,
+			wantLastStage: lifecycle.ResolveImageDisposition,
 		},
 		{
 			name:  "project VM lock cannot be acquired",
@@ -1698,6 +1931,46 @@ func installRunnerImageDockerMock(t *testing.T, imageID string, config *dockersp
 		},
 	})
 	return inspectedTag
+}
+
+// installAbsentRunnerImageDockerMock wires a runner image that is absent until
+// the first build, which records the requested agent version and exposes the
+// built image under the returned digest.
+func installAbsentRunnerImageDockerMock(t *testing.T) (buildCalls *int, builtVersion *string, digest string) {
+	t.Helper()
+	digest = "sha256:" + strings.Repeat("a", 64)
+	calls := 0
+	version := ""
+	built := false
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageBuildFn: func(_ context.Context, _ io.Reader, opts client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			calls++
+			built = true
+			if arg := opts.BuildArgs["OPENCODE2_VERSION"]; arg != nil {
+				version = *arg
+			}
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == "docker.io/library/debian:trixie-slim" {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			if !built {
+				return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
+			}
+			return client.ImageInspectResult{
+				ID: digest,
+				Config: &dockerspec.DockerOCIImageConfig{
+					Env: []string{"PATH=/usr/bin"},
+					Labels: map[string]string{
+						"org.agents-sandbox.agent":                  "opencode2",
+						"org.agents-sandbox.identity.agent-version": version,
+					},
+				},
+			}, nil
+		},
+	})
+	return &calls, &version, digest
 }
 
 // installPrepareSandboxDockerMock wires the docker and agent-version mocks a
@@ -2151,6 +2424,2622 @@ func TestPrepareSandboxDropsAWriteBackBaselineItsProvisioningDoesNotMatch(t *tes
 				t.Errorf("warnings = %v, want the dropped baseline reported", ui.WarnCalls)
 			}
 		})
+	}
+}
+
+// backgroundImageFixture is a stale runner image whose current Docker image is
+// present and whose running project VM can be kept. Building toggles the Docker
+// inspect result to the new image so a background build is observable.
+type backgroundImageFixture struct {
+	key          state.Key
+	oldDigest    string
+	oldRef       string
+	newDigest    string
+	newRef       string
+	dockerMock   *dockertest.MockDockerClient
+	msbMock      *msbtest.MockMsbClient
+	existing     *msbtest.MockSandboxHandle
+	buildCalls   *int
+	connectCalls *int
+}
+
+type registeredBackgroundTask struct {
+	name string
+	run  func(context.Context, termio.Reporter) error
+}
+
+type runningProjectVMFixture struct {
+	existing     *msbtest.MockSandboxHandle
+	created      *msbtest.MockSandbox
+	connectCalls *int
+}
+
+// installRunningProjectVM installs a running project VM handle and its created
+// sandbox double sharing the shell-out map that keeps dockerd from starting.
+func installRunningProjectVM(t *testing.T, key state.Key, imageRef string) runningProjectVMFixture {
+	t.Helper()
+	shellOut := map[string]msb.ShellResult{
+		dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+	}
+	connectCalls := 0
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(key),
+		Status_:   msb.SandboxStatusRunning,
+		Cfg:       &msb.SandboxConfig{Image: imageRef},
+		ConnectSb: &msbtest.MockSandbox{Name_: "vm", FSValue_: msbtest.NewTestFS(nil), ShellOut: shellOut},
+	}
+	existing.ConnectOrStartFn = func(context.Context) (msb.Sandbox, bool, error) {
+		connectCalls++
+		return existing.ConnectSb, false, nil
+	}
+	created := &msbtest.MockSandbox{
+		Name_:    vm.ProjectVMName(key),
+		FSValue_: msbtest.NewTestFS(nil),
+		ShellOut: shellOut,
+	}
+	return runningProjectVMFixture{
+		existing:     existing,
+		created:      created,
+		connectCalls: &connectCalls,
+	}
+}
+
+// seedRunnerImageHomeState seeds a matching home state for a runner image,
+// including the env, secret, network, and mount fingerprints of baseOpts.
+func seedRunnerImageHomeState(
+	t *testing.T,
+	key state.Key,
+	homeVol, imageDigest, agentVersion string,
+	baseOpts options.RunOptions,
+) {
+	t.Helper()
+	seedUI := termiotest.NewTestMock(t)
+	_, fingerprints, err := loadEnvFingerprints(baseOpts, &seedUI)
+	require.NoError(t, err)
+	if err := seedHomeState(key, state.HomeState{
+		HomeVolume:   homeVol,
+		ImageDigest:  imageDigest,
+		AgentVersion: agentVersion,
+		AgentSource:  state.AgentSourceTool,
+		EnvState:     fingerprints.Env,
+		SecretState:  fingerprints.Secret,
+		NetworkState: fingerprints.Network,
+		MountState:   fingerprints.Mount,
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+}
+
+func installBackgroundImageFixture(t *testing.T, baseOpts options.RunOptions) *backgroundImageFixture {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(newOriginClone(t))
+	withMockAgentLatestVersion(t, "1.0.0")
+
+	paths := configpaths.Get()
+	desiredID, err := image.RunnerDockerfileID(paths, opencodeAgent(t), "1.0.0", options.DockerSetting{})
+	require.NoError(t, err)
+
+	slug := git.MustCheckoutSlug()
+	key := state.Key{Slug: slug, Agent: "opencode2"}
+	oldDigest := "sha256:" + strings.Repeat("1", 64)
+	newDigest := "sha256:" + strings.Repeat("2", 64)
+	oldRef := naming.ContentImageRef(slug, "opencode2", strings.TrimPrefix(oldDigest, "sha256:")[:16])
+	newRef := naming.ContentImageRef(slug, "opencode2", strings.TrimPrefix(newDigest, "sha256:")[:16])
+
+	const dockerfileIDLabel = "org.agents-sandbox.dockerfile-id"
+	const agentVersionLabel = "org.agents-sandbox.identity.agent-version"
+	oldLabels := map[string]string{
+		dockerfileIDLabel: "stale-dockerfile-id",
+		agentVersionLabel: "1.0.0",
+	}
+	newLabels := map[string]string{
+		dockerfileIDLabel: desiredID,
+		agentVersionLabel: "1.0.0",
+	}
+	built := false
+	buildCalls := 0
+	dockerMock := &dockertest.MockDockerClient{
+		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			buildCalls++
+			built = true
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == "docker.io/library/debian:trixie-slim" {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			digest, labels := oldDigest, oldLabels
+			if built {
+				digest, labels = newDigest, newLabels
+			}
+			return client.ImageInspectResult{
+				ID: digest,
+				Config: &dockerspec.DockerOCIImageConfig{
+					Env:    []string{"PATH=/usr/bin"},
+					Labels: labels,
+				},
+			}, nil
+		},
+	}
+	dockertest.WithDockerMock(t, dockerMock)
+
+	running := installRunningProjectVM(t, key, oldRef)
+	loadedRefs := map[string]bool{}
+	msbMock := &msbtest.MockMsbClient{
+		ImageGetFn: func(_ context.Context, ref string) error {
+			if loadedRefs[ref] {
+				return nil
+			}
+			return errors.New("not cached: " + ref)
+		},
+		ImageLoadFn: func(_ context.Context, ref string, _ io.Reader) error {
+			loadedRefs[ref] = true
+			return nil
+		},
+		CreatedSandbox: running.created,
+		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	}
+	msbMock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+		if running.existing.DidDestroy() {
+			return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: vm.ProjectVMName(key)}
+		}
+		return running.existing, nil
+	}
+	msbtest.WithMsbMock(t, msbMock)
+
+	seedRunnerImageHomeState(t, key, "home-vol", oldDigest, "1.0.0", baseOpts)
+
+	return &backgroundImageFixture{
+		key:          key,
+		oldDigest:    oldDigest,
+		oldRef:       oldRef,
+		newDigest:    newDigest,
+		newRef:       newRef,
+		dockerMock:   dockerMock,
+		msbMock:      msbMock,
+		existing:     running.existing,
+		buildCalls:   &buildCalls,
+		connectCalls: running.connectCalls,
+	}
+}
+
+// freshHomeStaleImageFixture is a fresh project (no home state or volume) with
+// a stale current runner image and a running project VM that has no home mount,
+// so the home stage would create a fresh volume while the VM is still eligible
+// for deferral. Building records the requested agent version and moves the
+// inspected tag to that target.
+type freshHomeStaleImageFixture struct {
+	key           state.Key
+	slug          string
+	oldDigest     string
+	oldRef        string
+	currentDigest string
+	currentRef    string
+	upgradeDigest string
+	upgradeRef    string
+	dockerMock    *dockertest.MockDockerClient
+	msbMock       *msbtest.MockMsbClient
+	existing      *msbtest.MockSandboxHandle
+	buildCalls    *int
+	builtVersion  *string
+}
+
+func installFreshHomeStaleImageFixture(t *testing.T, latest string) *freshHomeStaleImageFixture {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(newOriginClone(t))
+	withMockAgentLatestVersion(t, latest)
+
+	paths := configpaths.Get()
+	a := opencodeAgent(t)
+	desiredCurrentID, err := image.RunnerDockerfileID(paths, a, "1.0.0", options.DockerSetting{})
+	require.NoError(t, err)
+	desiredUpgradeID, err := image.RunnerDockerfileID(paths, a, "2.0.0", options.DockerSetting{})
+	require.NoError(t, err)
+
+	slug := git.MustCheckoutSlug()
+	key := state.Key{Slug: slug, Agent: "opencode2"}
+	oldDigest := "sha256:" + strings.Repeat("1", 64)
+	currentDigest := "sha256:" + strings.Repeat("2", 64)
+	upgradeDigest := "sha256:" + strings.Repeat("3", 64)
+	oldRef := naming.ContentImageRef(slug, "opencode2", strings.TrimPrefix(oldDigest, "sha256:")[:16])
+	currentRef := naming.ContentImageRef(slug, "opencode2", strings.TrimPrefix(currentDigest, "sha256:")[:16])
+	upgradeRef := naming.ContentImageRef(slug, "opencode2", strings.TrimPrefix(upgradeDigest, "sha256:")[:16])
+
+	const dockerfileIDLabel = "org.agents-sandbox.dockerfile-id"
+	const agentVersionLabel = "org.agents-sandbox.identity.agent-version"
+	oldLabels := map[string]string{
+		dockerfileIDLabel: "stale-dockerfile-id",
+		agentVersionLabel: "1.0.0",
+	}
+	currentLabels := map[string]string{
+		dockerfileIDLabel: desiredCurrentID,
+		agentVersionLabel: "1.0.0",
+	}
+	upgradeLabels := map[string]string{
+		dockerfileIDLabel: desiredUpgradeID,
+		agentVersionLabel: "2.0.0",
+	}
+	buildCalls := 0
+	builtVersion := ""
+	dockerMock := &dockertest.MockDockerClient{
+		ImageBuildFn: func(_ context.Context, _ io.Reader, opts client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			buildCalls++
+			version := "1.0.0"
+			if arg := opts.BuildArgs["OPENCODE2_VERSION"]; arg != nil && *arg != "" {
+				version = *arg
+			}
+			builtVersion = version
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == "docker.io/library/debian:trixie-slim" {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			digest, labels := oldDigest, oldLabels
+			switch builtVersion {
+			case "1.0.0":
+				digest, labels = currentDigest, currentLabels
+			case "2.0.0":
+				digest, labels = upgradeDigest, upgradeLabels
+			}
+			return client.ImageInspectResult{
+				ID: digest,
+				Config: &dockerspec.DockerOCIImageConfig{
+					Env:    []string{"PATH=/usr/bin"},
+					Labels: labels,
+				},
+			}, nil
+		},
+	}
+	dockertest.WithDockerMock(t, dockerMock)
+
+	running := installRunningProjectVM(t, key, oldRef)
+	msbMock := &msbtest.MockMsbClient{CreatedSandbox: running.created}
+	msbMock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+		if running.existing.DidDestroy() {
+			return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: vm.ProjectVMName(key)}
+		}
+		return running.existing, nil
+	}
+	msbtest.WithMsbMock(t, msbMock)
+
+	return &freshHomeStaleImageFixture{
+		key:           key,
+		slug:          slug,
+		oldDigest:     oldDigest,
+		oldRef:        oldRef,
+		currentDigest: currentDigest,
+		currentRef:    currentRef,
+		upgradeDigest: upgradeDigest,
+		upgradeRef:    upgradeRef,
+		dockerMock:    dockerMock,
+		msbMock:       msbMock,
+		existing:      running.existing,
+		buildCalls:    &buildCalls,
+		builtVersion:  &builtVersion,
+	}
+}
+
+func (f *freshHomeStaleImageFixture) prefillImages() []string {
+	var images []string
+	for _, call := range f.msbMock.CreatedSandboxCalls {
+		if naming.ParseVMName(call.Name).Task {
+			images = append(images, call.Spec.Image)
+		}
+	}
+	return images
+}
+
+func captureBackgroundTasks(
+	registrar **[]registeredBackgroundTask,
+) func(string, func(context.Context, termio.Reporter) error) {
+	tasks := []registeredBackgroundTask{}
+	*registrar = &tasks
+	return func(name string, run func(context.Context, termio.Reporter) error) {
+		tasks = append(tasks, registeredBackgroundTask{name: name, run: run})
+	}
+}
+
+// withBackgroundTaskCapture wires opts' maintenance registrar to capture the
+// background tasks registered during a run. It returns a pointer to the slice
+// that the registrar populates as tasks are registered.
+func withBackgroundTaskCapture(opts *options.RunOptions) *[]registeredBackgroundTask {
+	var tasks *[]registeredBackgroundTask
+	opts.RegisterMaintenance = captureBackgroundTasks(&tasks)
+	return tasks
+}
+
+func TestPrepareSandboxPlanReconnectUsesCurrentImageWithoutBuilding(t *testing.T) {
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		ImageRebuild: "background",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("image.rebuild=background must not prompt")
+		return "", nil
+	}
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 for a deferred reconnect", *fixture.buildCalls)
+	}
+	if *fixture.connectCalls != 1 {
+		t.Errorf("VM connect calls = %d, want 1", *fixture.connectCalls)
+	}
+	if got := sess.ImageDigest; got != fixture.oldDigest {
+		t.Errorf("session image digest = %q, want current %q", got, fixture.oldDigest)
+	}
+	if len(*tasks) != 1 || (*tasks)[0].name != "image rebuild" {
+		t.Fatalf("registered tasks = %+v, want one 'image rebuild' task", *tasks)
+	}
+	if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "rebuild deferred to background") {
+		t.Errorf("VerboseCalls = %v, want deferred-to-background log", ui.VerboseCalls)
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("pending marker before StartMaintenance = %v, want not found", err)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.AgentVersion != "1.0.0" {
+		t.Errorf("AgentVersion = %q, want current image's 1.0.0", hs.AgentVersion)
+	}
+}
+
+func TestPrepareSandboxBackgroundTaskAdoptsOnNextStart(t *testing.T) {
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		ImageRebuild: "background",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	firstSess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("first PrepareSandbox: %v", err)
+	}
+	defer firstSess.Cleanup()
+	if len(*tasks) != 1 {
+		t.Fatalf("registered tasks = %d, want 1", len(*tasks))
+	}
+	if err := (*tasks)[0].run(context.Background(), &termiotest.Mock{}); err != nil {
+		t.Fatalf("background task: %v", err)
+	}
+	if *fixture.buildCalls != 1 {
+		t.Fatalf("docker build calls after task = %d, want 1", *fixture.buildCalls)
+	}
+	marker, err := state.ReadPendingImage(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadPendingImage after task: %v", err)
+	}
+	if marker.Status != state.PendingImageStatusLoaded || marker.Digest != fixture.newDigest ||
+		marker.Ref != fixture.newRef {
+		t.Errorf("pending marker = %+v, want loaded target digest/ref", marker)
+	}
+	if len(fixture.msbMock.LoadedImages) != 1 {
+		t.Fatalf("msb image loads after task = %d, want 1", len(fixture.msbMock.LoadedImages))
+	}
+	hsAfterTask, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState after task: %v", err)
+	}
+	if hsAfterTask.AgentVersion != "1.0.0" || hsAfterTask.ImageDigest != fixture.oldDigest {
+		t.Errorf("background task changed HomeState to %+v, want it untouched", hsAfterTask)
+	}
+
+	secondUI := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &secondUI)
+	if err != nil {
+		t.Fatalf("second PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls after adoption = %d, want 1 (no rebuild)", *fixture.buildCalls)
+	}
+	if len(fixture.msbMock.LoadedImages) != 1 {
+		t.Errorf("msb image loads after adoption = %d, want 1 (no reload)", len(fixture.msbMock.LoadedImages))
+	}
+	if !fixture.existing.DidDestroy() {
+		t.Error("existing VM was not recreated for the new image")
+	}
+	if len(fixture.msbMock.CreatedSandboxes) != 1 {
+		t.Errorf("created sandboxes = %v, want one recreated project VM", fixture.msbMock.CreatedSandboxes)
+	}
+	if !contains(joinStrings(secondUI.InfoCalls), "the runner image changed; keeping the home volume") {
+		t.Errorf("InfoCalls = %v, want the home-volume policy applied", secondUI.InfoCalls)
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("pending marker after adoption = %v, want cleared", err)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState after adoption: %v", err)
+	}
+	if hs.ImageDigest != fixture.newDigest {
+		t.Errorf("ImageDigest = %q, want adopted %q", hs.ImageDigest, fixture.newDigest)
+	}
+	if hs.AgentVersion != "1.0.0" {
+		t.Errorf("AgentVersion = %q, want the adopted image's 1.0.0", hs.AgentVersion)
+	}
+}
+
+func TestPrepareSandboxBackgroundOmittedWhenJobLockHeld(t *testing.T) {
+	t.Run("configured background falls back to now with final-outcome info line", func(t *testing.T) {
+		fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+		release, acquired, err := state.TryAcquirePendingImageJobLock(fixture.key)
+		if err != nil || !acquired {
+			t.Fatalf("AcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+		}
+		defer release()
+		opts := options.RunOptions{Agent: "opencode2", ImageRebuild: "background"}
+		tasks := withBackgroundTaskCapture(&opts)
+		ui := termiotest.NewTestMock(t)
+		ui.IsInteractiveResult = true
+		ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+			t.Fatal("held job lock must not prompt")
+			return "", nil
+		}
+		sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+		if err != nil {
+			t.Fatalf("PrepareSandbox: %v", err)
+		}
+		defer sess.Cleanup()
+		if *fixture.buildCalls != 1 {
+			t.Errorf("docker build calls = %d, want 1 after fallback to now", *fixture.buildCalls)
+		}
+		if len(*tasks) != 0 {
+			t.Errorf("registered background tasks = %d, want 0 while the job lock is held", len(*tasks))
+		}
+		var lines []string
+		for _, line := range ui.InfoCalls {
+			if strings.Contains(line, viperconfig.KeyImageRebuild) {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) != 1 || !strings.Contains(lines[0], viperconfig.KeyImageRebuild+": now") ||
+			strings.Contains(lines[0], "background") {
+			t.Errorf("key info lines = %v, want one final now line", lines)
+		}
+		if got := sess.ImageDigest; got != fixture.newDigest {
+			t.Errorf("session ImageDigest = %q, want rebuilt %q", got, fixture.newDigest)
+		}
+	})
+
+	t.Run("interactive upgrade dialog has no background choice", func(t *testing.T) {
+		fixture := installUpgradeBackgroundFixture(t)
+		release, acquired, err := state.TryAcquirePendingImageJobLock(fixture.key)
+		if err != nil || !acquired {
+			t.Fatalf("AcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+		}
+		defer release()
+		opts := options.RunOptions{Agent: "opencode2"}
+		tasks := withBackgroundTaskCapture(&opts)
+		var choices []termio.Choice
+		ui := termiotest.NewTestMock(t)
+		ui.IsInteractiveResult = true
+		ui.SelectFn = func(prompt string, got []termio.Choice, _ string) (string, error) {
+			if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+				t.Fatalf("unexpected prompt %q", prompt)
+			}
+			choices = got
+			return "1", nil
+		}
+		sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+		if err != nil {
+			t.Fatalf("PrepareSandbox: %v", err)
+		}
+		defer sess.Cleanup()
+		if slices.ContainsFunc(choices, func(c termio.Choice) bool {
+			return strings.Contains(c.Label, "background")
+		}) {
+			t.Errorf("dialog choices = %+v, want no background choice while the job lock is held", choices)
+		}
+		if *fixture.buildCalls != 1 {
+			t.Errorf("docker build calls = %d, want 1 for the chosen rebuild-now", *fixture.buildCalls)
+		}
+		if len(*tasks) != 0 {
+			t.Errorf("registered background tasks = %d, want 0", len(*tasks))
+		}
+		if got := sess.ImageDigest; got != fixture.newDigest {
+			t.Errorf("session ImageDigest = %q, want built %q", got, fixture.newDigest)
+		}
+	})
+}
+
+func TestPrepareSandboxLivePendingUpgradeSuppressesDuplicateCause(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	release, acquired, err := state.TryAcquirePendingImageJobLock(fixture.key)
+	if err != nil || !acquired {
+		t.Fatalf("AcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	defer release()
+	desiredID, err := image.RunnerDockerfileID(
+		configpaths.Get(), opencodeAgent(t), "2.0.0", options.DockerSetting{},
+	)
+	require.NoError(t, err)
+	if err := state.WritePendingImage(fixture.key, state.PendingImage{
+		Status:          state.PendingImageStatusBuilding,
+		SourceSignature: desiredID,
+		AgentVersion:    "2.0.0",
+		CreatedAt:       time.Now(),
+	}); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+	opts := options.RunOptions{Agent: "opencode2"}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Error("a live pending upgrade marker must suppress the duplicate upgrade prompt")
+		return "", nil
+	}
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 when the upgrade is already pending", *fixture.buildCalls)
+	}
+	if len(*tasks) != 0 {
+		t.Errorf("registered background tasks = %d, want 0", len(*tasks))
+	}
+	if got := sess.ImageDigest; got != fixture.oldDigest {
+		t.Errorf("session ImageDigest = %q, want current %q", got, fixture.oldDigest)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want no offered mark", hs.OfferedVersions)
+	}
+	if _, err := state.ReadPendingImage(fixture.key); err != nil {
+		t.Errorf("pending marker = %v, want the live building marker preserved", err)
+	}
+	if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "suppressing duplicate upgrade offer") {
+		t.Errorf("VerboseCalls = %v, want the duplicate-suppression log", ui.VerboseCalls)
+	}
+}
+
+func TestPrepareSandboxReplansUnpinnedBaselineFromPublishedImageBeforeSuppression(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	desiredCurrentID, err := image.RunnerDockerfileID(
+		configpaths.Get(), opencodeAgent(t), "1.0.0", options.DockerSetting{},
+	)
+	require.NoError(t, err)
+	desiredUpgradeID, err := image.RunnerDockerfileID(
+		configpaths.Get(), opencodeAgent(t), "2.0.0", options.DockerSetting{},
+	)
+	require.NoError(t, err)
+	origExisting := existingAgentVersion
+	existingAgentVersion = func(context.Context, docker.Client, string, string) (string, bool) {
+		return "1.0.0", true
+	}
+	t.Cleanup(func() { existingAgentVersion = origExisting })
+	var built atomic.Bool
+	origBuild := fixture.dockerMock.ImageBuildFn
+	fixture.dockerMock.ImageBuildFn = func(ctx context.Context, body io.Reader, opts client.ImageBuildOptions) (client.ImageBuildResult, error) {
+		built.Store(true)
+		return origBuild(ctx, body, opts)
+	}
+	fixture.dockerMock.ImageInspectFn = func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+		if ref == "docker.io/library/debian:trixie-slim" {
+			return client.ImageInspectResult{ID: "sha256:base"}, nil
+		}
+		digest, labels := fixture.newDigest, map[string]string{
+			"org.agents-sandbox.dockerfile-id":          desiredUpgradeID,
+			"org.agents-sandbox.identity.agent-version": "2.0.0",
+		}
+		if built.Load() {
+			digest, labels = fixture.oldDigest, map[string]string{
+				"org.agents-sandbox.dockerfile-id":          desiredCurrentID,
+				"org.agents-sandbox.identity.agent-version": "1.0.0",
+			}
+		}
+		return client.ImageInspectResult{
+			ID: digest,
+			Config: &dockerspec.DockerOCIImageConfig{
+				Env:    []string{"PATH=/usr/bin"},
+				Labels: labels,
+			},
+		}, nil
+	}
+	if err := state.WritePendingImage(fixture.key, state.PendingImage{
+		Status:          state.PendingImageStatusLoaded,
+		SourceSignature: desiredUpgradeID,
+		AgentVersion:    "2.0.0",
+		Digest:          fixture.newDigest,
+		Ref:             fixture.newRef,
+		CreatedAt:       time.Now(),
+	}); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("completed pending marker must suppress the duplicate upgrade prompt")
+		return "", nil
+	}
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		false,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 (no rebuild/downgrade to v1)", *fixture.buildCalls)
+	}
+	if got := sess.ImageDigest; got != fixture.newDigest {
+		t.Errorf("session ImageDigest = %q, want current published %q", got, fixture.newDigest)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.AgentVersion != "2.0.0" {
+		t.Errorf("AgentVersion = %q, want replanned target 2.0.0", hs.AgentVersion)
+	}
+}
+
+func TestPrepareSandboxExplicitAgentVersionPinRebuildsPinnedVersion(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	desiredCurrentID, err := image.RunnerDockerfileID(
+		configpaths.Get(), opencodeAgent(t), "1.0.0", options.DockerSetting{},
+	)
+	require.NoError(t, err)
+	desiredUpgradeID, err := image.RunnerDockerfileID(
+		configpaths.Get(), opencodeAgent(t), "2.0.0", options.DockerSetting{},
+	)
+	require.NoError(t, err)
+	var built atomic.Bool
+	builtVersion := ""
+	origBuild := fixture.dockerMock.ImageBuildFn
+	fixture.dockerMock.ImageBuildFn = func(ctx context.Context, body io.Reader, opts client.ImageBuildOptions) (client.ImageBuildResult, error) {
+		if arg := opts.BuildArgs["OPENCODE2_VERSION"]; arg != nil {
+			builtVersion = *arg
+		}
+		built.Store(true)
+		return origBuild(ctx, body, opts)
+	}
+	fixture.dockerMock.ImageInspectFn = func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+		if ref == "docker.io/library/debian:trixie-slim" {
+			return client.ImageInspectResult{ID: "sha256:base"}, nil
+		}
+		digest, labels := fixture.newDigest, map[string]string{
+			"org.agents-sandbox.dockerfile-id":          desiredUpgradeID,
+			"org.agents-sandbox.identity.agent-version": "2.0.0",
+		}
+		if built.Load() {
+			digest, labels = fixture.oldDigest, map[string]string{
+				"org.agents-sandbox.dockerfile-id":          desiredCurrentID,
+				"org.agents-sandbox.identity.agent-version": "1.0.0",
+			}
+		}
+		return client.ImageInspectResult{
+			ID: digest,
+			Config: &dockerspec.DockerOCIImageConfig{
+				Env:    []string{"PATH=/usr/bin"},
+				Labels: labels,
+			},
+		}, nil
+	}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("an explicit pin must not prompt for an upgrade")
+		return "", nil
+	}
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", AgentVersion: "1.0.0"}),
+		false,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1 for the pinned v1 rebuild", *fixture.buildCalls)
+	}
+	if builtVersion != "1.0.0" {
+		t.Errorf("built version = %q, want pinned 1.0.0", builtVersion)
+	}
+	if got := sess.ImageDigest; got != fixture.oldDigest {
+		t.Errorf("session ImageDigest = %q, want pinned build %q", got, fixture.oldDigest)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.AgentVersion != "1.0.0" {
+		t.Errorf("AgentVersion = %q, want pinned 1.0.0", hs.AgentVersion)
+	}
+}
+
+func TestPrepareSandboxDryRunVMNeverOffersOrRegistersBackground(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	opts := options.RunOptions{Agent: "opencode2", ImageRebuild: "background"}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("--dry-run-vm must not prompt for an upgrade cause")
+		return "", nil
+	}
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), true, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox (dry-run-vm): %v", err)
+	}
+	defer sess.Cleanup()
+	if sess.Sandbox != nil {
+		t.Error("dry-run-vm returned a sandbox handle")
+	}
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0", *fixture.buildCalls)
+	}
+	if len(*tasks) != 0 {
+		t.Errorf("registered background tasks = %d, want 0 under dry-run-vm", len(*tasks))
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("pending marker after dry-run-vm = %v, want not found", err)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.Offered("2.0.0") || len(hs.OfferedVersions) != 0 {
+		t.Errorf("OfferedVersions = %v, want none after dry-run-vm", hs.OfferedVersions)
+	}
+	if got := sess.ImageDigest; got != fixture.oldDigest {
+		t.Errorf("session ImageDigest = %q, want current %q", got, fixture.oldDigest)
+	}
+}
+
+// TestPrepareSandboxDryRunVMAbsentImageLogsUpgradeWithoutPrompting pins that
+// --dry-run-vm treats the absent-image upgrade choice as non-interactive even
+// with an interactive UI: it logs availability, builds the current version,
+// and writes no offered mark.
+func TestPrepareSandboxDryRunVMAbsentImageLogsUpgradeWithoutPrompting(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(newOriginClone(t))
+	withMockAgentLatestVersion(t, "2.0.0")
+	withExistingAgentVersionValue(t, "1.0.0")
+	installPrepareSandboxMSBMock(t)
+	buildCalls, builtVersion, _ := installAbsentRunnerImageDockerMock(t)
+	k := state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("--dry-run-vm must not prompt for the absent-image upgrade choice")
+		return "", nil
+	}
+
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		true,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox (dry-run-vm): %v", err)
+	}
+	defer sess.Cleanup()
+	if sess.Sandbox != nil {
+		t.Error("dry-run-vm returned a sandbox handle")
+	}
+	if *buildCalls != 1 || *builtVersion != "1.0.0" {
+		t.Errorf("build calls = %d, version = %q; want one current 1.0.0 build",
+			*buildCalls, *builtVersion)
+	}
+	if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "opencode2 2.0.0 available (image has 1.0.0)") {
+		t.Errorf("InfoCalls = %v, want the upgrade availability line", ui.InfoCalls)
+	}
+	hs, readErr := state.ReadState(k)
+	if readErr == nil && hs.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want none after dry-run-vm", hs.OfferedVersions)
+	}
+	if readErr != nil && !errors.Is(readErr, state.ErrStateNotFound) {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+}
+
+func TestPrepareSandboxKeepSkipsBuildAndDoesNotRegisterTask(t *testing.T) {
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		ImageRebuild: "ask",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	selects := 0
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		selects++
+		return "3", nil
+	}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if selects != 1 {
+		t.Errorf("select calls = %d, want 1", selects)
+	}
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 for a per-run skip", *fixture.buildCalls)
+	}
+	if len(*tasks) != 0 {
+		t.Errorf("registered tasks = %d, want none for a skip", len(*tasks))
+	}
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("confirm calls = %d, want none for skip (skip is never remembered)", len(ui.ConfirmCalls))
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("pending marker after skip = %v, want not found", err)
+	}
+	if got := sess.ImageDigest; got != fixture.oldDigest {
+		t.Errorf("session image digest = %q, want current %q", got, fixture.oldDigest)
+	}
+
+	secondUI := termiotest.NewTestMock(t)
+	secondUI.IsInteractiveResult = true
+	secondSelects := 0
+	secondUI.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		secondSelects++
+		return "3", nil
+	}
+	second, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &secondUI)
+	if err != nil {
+		t.Fatalf("second PrepareSandbox: %v", err)
+	}
+	defer second.Cleanup()
+	if secondSelects != 1 {
+		t.Errorf("second run select calls = %d, want 1 (skip was not remembered)", secondSelects)
+	}
+}
+
+func TestPrepareSandboxNowStillBuildsBeforeVM(t *testing.T) {
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	trace := &lifecycle.Trace{}
+	opts := options.RunOptions{Agent: "opencode2", Trace: trace}
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1 for the default now path", *fixture.buildCalls)
+	}
+	want := prepareOwnedStages(t)
+	if got := trace.Stages(); !slices.Equal(got, want) {
+		t.Errorf("trace = %v, want %v", got, want)
+	}
+	indexOf := func(id lifecycle.StageID) int { return slices.Index(trace.Stages(), id) }
+	if indexOf(lifecycle.EnsureImage) >= indexOf(lifecycle.PlanReconfig) ||
+		indexOf(lifecycle.PlanReconfig) >= indexOf(lifecycle.EnsureVM) {
+		t.Errorf("trace = %v, want ensure-image before plan-reconfig before ensure-vm", trace.Stages())
+	}
+	if !fixture.existing.DidDestroy() {
+		t.Error("expected the VM to be recreated on the now path")
+	}
+}
+
+func TestPrepareSandboxBackgroundEligibleWhenRecreateRequiredAppliesReconfigOnCurrentImage(t *testing.T) {
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
+	withoutMemoryEnv(t)
+	t.Setenv("AGENTS_SANDBOX_TMP_SIZE", "")
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2", Memory: "4G"})
+	fixture.existing.Cfg.MemoryMiB = 4096
+	fixture.existing.Cfg.MaxMemoryMiB = 4096
+	fixture.existing.LogsResult = []msb.LogEntry{memoryRaiseLogEntry(time.Now().Add(-time.Hour))}
+
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		Memory:       "4G",
+		ImageRebuild: "background",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	var prompts []string
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		prompts = append(prompts, prompt)
+		return "raise", nil
+	}
+	ui.InputFn = func(string, string) (string, error) { return "8G", nil }
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	for _, prompt := range prompts {
+		if strings.Contains(prompt, "runner image needs a rebuild") {
+			t.Errorf("configured background prompted for the image disposition: %q", prompt)
+		}
+	}
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 for a background rebuild", *fixture.buildCalls)
+	}
+	if len(*tasks) != 1 {
+		t.Fatalf("registered background tasks = %d, want 1", len(*tasks))
+	}
+	if got := sess.ImageDigest; got != fixture.oldDigest {
+		t.Errorf("session ImageDigest = %q, want current %q", got, fixture.oldDigest)
+	}
+	if !fixture.existing.DidDestroy() {
+		t.Fatal("existing VM was not recreated for the accepted raise")
+	}
+	created := createdProjectVMConfig(t, fixture.msbMock, vm.ProjectVMName(fixture.key))
+	if created.Image != fixture.oldRef {
+		t.Errorf("recreated VM image = %q, want current image %q", created.Image, fixture.oldRef)
+	}
+	if created.MemoryMiB != 8192 {
+		t.Errorf("recreated VM memory = %d MiB, want raised 8192 MiB", created.MemoryMiB)
+	}
+}
+
+func TestPrepareSandboxBackgroundEligibleForStoppedVMAndStartsOnCurrentImage(t *testing.T) {
+	t.Run("stopped VM starts on current image and next start adopts", backgroundStoppedVMAdoptionCase)
+	t.Run("absent VM is created on current image and next start adopts", backgroundAbsentVMAdoptionCase)
+}
+
+func backgroundStoppedVMAdoptionCase(t *testing.T) {
+	t.Helper()
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	fixture.existing.Status_ = msb.SandboxStatusStopped
+	fixture.existing.StartSb = fixture.existing.ConnectSb
+	startCalls := 0
+	fixture.existing.ConnectOrStartFn = func(context.Context) (msb.Sandbox, bool, error) {
+		startCalls++
+		return fixture.existing.StartSb, true, nil
+	}
+	opts := options.RunOptions{Agent: "opencode2", ImageRebuild: "background"}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("configured background must not prompt")
+		return "", nil
+	}
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 for a background rebuild", *fixture.buildCalls)
+	}
+	if len(*tasks) != 1 || (*tasks)[0].name != "image rebuild" {
+		t.Fatalf("registered tasks = %+v, want one 'image rebuild' task", *tasks)
+	}
+	if got := sess.ImageDigest; got != fixture.oldDigest {
+		t.Errorf("session ImageDigest = %q, want current %q", got, fixture.oldDigest)
+	}
+	if startCalls != 1 {
+		t.Errorf("stopped VM start calls = %d, want 1", startCalls)
+	}
+	if err := (*tasks)[0].run(context.Background(), &termiotest.Mock{}); err != nil {
+		t.Fatalf("background task: %v", err)
+	}
+	if *fixture.buildCalls != 1 {
+		t.Fatalf("docker build calls after task = %d, want 1", *fixture.buildCalls)
+	}
+
+	secondUI := termiotest.NewTestMock(t)
+	secondUI.IsInteractiveResult = true
+	secondUI.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("next start must not prompt for the background-built image")
+		return "", nil
+	}
+	second, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		false,
+		&secondUI,
+	)
+	if err != nil {
+		t.Fatalf("second PrepareSandbox: %v", err)
+	}
+	defer second.Cleanup()
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls after adoption = %d, want 1", *fixture.buildCalls)
+	}
+	if !fixture.existing.DidDestroy() {
+		t.Error("existing VM was not recreated for the adopted image")
+	}
+	created := createdProjectVMConfig(t, fixture.msbMock, vm.ProjectVMName(fixture.key))
+	if created.Image != fixture.newRef {
+		t.Errorf("adopted VM image = %q, want built image %q", created.Image, fixture.newRef)
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("pending marker after adoption = %v, want cleared", err)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState after adoption: %v", err)
+	}
+	if hs.ImageDigest != fixture.newDigest {
+		t.Errorf("ImageDigest = %q, want adopted %q", hs.ImageDigest, fixture.newDigest)
+	}
+	if got := second.ImageDigest; got != fixture.newDigest {
+		t.Errorf("second session ImageDigest = %q, want adopted %q", got, fixture.newDigest)
+	}
+}
+
+func backgroundAbsentVMAdoptionCase(t *testing.T) {
+	t.Helper()
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	fixture.msbMock.GetSandboxFn = func(context.Context, string) (msb.SandboxHandle, error) {
+		return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: vm.ProjectVMName(fixture.key)}
+	}
+	opts := options.RunOptions{Agent: "opencode2", ImageRebuild: "background"}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("configured background must not prompt")
+		return "", nil
+	}
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 for a background rebuild", *fixture.buildCalls)
+	}
+	if len(*tasks) != 1 || (*tasks)[0].name != "image rebuild" {
+		t.Fatalf("registered tasks = %+v, want one 'image rebuild' task", *tasks)
+	}
+	if got := sess.ImageDigest; got != fixture.oldDigest {
+		t.Errorf("session ImageDigest = %q, want current %q", got, fixture.oldDigest)
+	}
+	created := createdProjectVMConfig(t, fixture.msbMock, vm.ProjectVMName(fixture.key))
+	if created.Image != fixture.oldRef {
+		t.Errorf("created VM image = %q, want current image %q", created.Image, fixture.oldRef)
+	}
+	if err := (*tasks)[0].run(context.Background(), &termiotest.Mock{}); err != nil {
+		t.Fatalf("background task: %v", err)
+	}
+	if *fixture.buildCalls != 1 {
+		t.Fatalf("docker build calls after task = %d, want 1", *fixture.buildCalls)
+	}
+
+	secondUI := termiotest.NewTestMock(t)
+	secondUI.IsInteractiveResult = true
+	secondUI.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("next start must not prompt for the background-built image")
+		return "", nil
+	}
+	second, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		false,
+		&secondUI,
+	)
+	if err != nil {
+		t.Fatalf("second PrepareSandbox: %v", err)
+	}
+	defer second.Cleanup()
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls after adoption = %d, want 1", *fixture.buildCalls)
+	}
+	var images []string
+	for _, call := range fixture.msbMock.CreatedSandboxCalls {
+		if call.Name == vm.ProjectVMName(fixture.key) {
+			images = append(images, call.Spec.Image)
+		}
+	}
+	if !slices.Equal(images, []string{fixture.oldRef, fixture.newRef}) {
+		t.Errorf("created project VM images = %v, want [%s %s]", images, fixture.oldRef, fixture.newRef)
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("pending marker after adoption = %v, want cleared", err)
+	}
+	if got := second.ImageDigest; got != fixture.newDigest {
+		t.Errorf("second session ImageDigest = %q, want adopted %q", got, fixture.newDigest)
+	}
+}
+
+func TestPrepareSandboxKeepErrorsWhenKeptVMDisappears(t *testing.T) {
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	fixture.existing.ConnectOrStartFn = func(context.Context) (msb.Sandbox, bool, error) {
+		return nil, false, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: vm.ProjectVMName(fixture.key)}
+	}
+	opts := options.RunOptions{Agent: "opencode2", ImageRebuild: "ask"}
+	withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "3", nil }
+
+	_, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err == nil {
+		t.Fatal("PrepareSandbox succeeded after the kept VM disappeared, want a rerun error")
+	}
+	if !strings.Contains(err.Error(), "rerun") {
+		t.Errorf("error = %v, want a rerun hint", err)
+	}
+	if len(fixture.msbMock.CreatedSandboxes) != 0 {
+		t.Errorf(
+			"created sandboxes = %v, want no silent VM create on a stale kept-VM plan",
+			fixture.msbMock.CreatedSandboxes,
+		)
+	}
+}
+
+func TestPreviewRemainsReadOnlyWithImageRebuildSet(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(newOriginClone(t))
+	withMockAgentLatestVersion(t, "1.0.0")
+	buildCalls := 0
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			buildCalls++
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == "docker.io/library/debian:trixie-slim" {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			return client.ImageInspectResult{
+				ID: "sha256:" + strings.Repeat("1", 64),
+				Config: &dockerspec.DockerOCIImageConfig{
+					Env: []string{"PATH=/usr/bin"},
+					Labels: map[string]string{
+						"org.agents-sandbox.dockerfile-id":          "stale-dockerfile-id",
+						"org.agents-sandbox.identity.agent-version": "1.0.0",
+					},
+				},
+			}, nil
+		},
+	})
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	})
+
+	registerCalled := false
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("preview must not prompt")
+		return "", nil
+	}
+	opts := sandboxRunOptions(t, options.RunOptions{
+		Agent:               "opencode2",
+		ImageRebuild:        "background",
+		RegisterMaintenance: func(string, func(context.Context, termio.Reporter) error) { registerCalled = true },
+	})
+	preview, err := PreviewSandbox(context.Background(), opts, &ui)
+	if err != nil {
+		t.Fatalf("PreviewSandbox: %v", err)
+	}
+	if !preview.BuildImage {
+		t.Error("PreviewSandbox BuildImage = false, want the stale build decision reported")
+	}
+	if buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 in preview", buildCalls)
+	}
+	if registerCalled {
+		t.Error("preview registered background maintenance")
+	}
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("preview confirmed prompts: %v", ui.ConfirmCalls)
+	}
+	if _, err := state.ReadPendingImage(
+		state.Key{Slug: git.MustCheckoutSlug(), Agent: "opencode2"},
+	); !errors.Is(
+		err,
+		state.ErrPendingImageNotFound,
+	) {
+		t.Errorf("preview wrote pending marker: %v", err)
+	}
+}
+
+func TestPrepareSandboxDryRunVMBackgroundPolicyBuildsNowWithoutRegistration(t *testing.T) {
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		ImageRebuild: "background",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("--dry-run-vm must build now without prompting")
+		return "", nil
+	}
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), true, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox (dry-run-vm): %v", err)
+	}
+	defer sess.Cleanup()
+	if sess.Sandbox != nil {
+		t.Error("dry-run-vm returned a sandbox handle")
+	}
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1 (explicit now path)", *fixture.buildCalls)
+	}
+	if len(*tasks) != 0 {
+		t.Errorf("registered background tasks = %d, want none under dry-run-vm", len(*tasks))
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("dry-run-vm wrote a pending marker: %v", err)
+	}
+}
+
+func TestPrepareSandboxBackgroundTaskWaitsAfterSessionAndCancels(t *testing.T) {
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	buildStarted := make(chan struct{})
+	fixture.dockerMock.ImageBuildFn = func(ctx context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
+		close(buildStarted)
+		<-ctx.Done()
+		return client.ImageBuildResult{}, ctx.Err()
+	}
+	ui := termiotest.NewTestMock(t)
+	group := maintenance.New(&ui)
+	opts := options.RunOptions{
+		Agent:               "opencode2",
+		ImageRebuild:        "background",
+		RegisterMaintenance: group.RegisterOutliving,
+		StartMaintenance:    group.Start,
+	}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if group.Started() {
+		t.Fatal("maintenance group started during PrepareSandbox, want it started by the session")
+	}
+	// The session prepares, then starts maintenance and attaches; the task
+	// continues past the attach until Drain cancels it.
+	group.Start(context.Background())
+	select {
+	case <-buildStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("background task did not start after StartMaintenance")
+	}
+	drainCtx, cancelDrain := context.WithCancel(context.Background())
+	cancelDrain()
+	group.Drain(drainCtx)
+
+	if !contains(joinStrings(ui.OutCalls), "background maintenance still running: image rebuild") {
+		t.Errorf("OutCalls = %v, want the still-running notice", ui.OutCalls)
+	}
+	if !contains(joinStrings(ui.WarnCalls), "maintenance: image rebuild cancelled; kept current image") {
+		t.Errorf("WarnCalls = %v, want the non-fatal cancellation warning", ui.WarnCalls)
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("cancelled background task left marker: %v", err)
+	}
+	if len(fixture.msbMock.LoadedImages) != 0 {
+		t.Errorf("loaded images = %v, want none after a cancelled build", fixture.msbMock.LoadedImages)
+	}
+	if fixture.existing.DidDestroy() {
+		t.Error("cancelled background task touched the running VM")
+	}
+}
+
+func TestPrepareSandboxBackgroundRegistersWhenRecreateRequiredWithoutPrompt(t *testing.T) {
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	// An empty NetworkState counts as changed against the live VM, so the plan
+	// on the current image requires a recreate; background applies it on the
+	// current image this run.
+	if err := seedHomeState(fixture.key, state.HomeState{
+		HomeVolume:   "home-vol",
+		ImageDigest:  fixture.oldDigest,
+		AgentVersion: "1.0.0",
+		AgentSource:  state.AgentSourceTool,
+	}); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		ImageRebuild: "background",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("configured background must not prompt for image disposition")
+		return "", nil
+	}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 for a background rebuild", *fixture.buildCalls)
+	}
+	if len(*tasks) != 1 {
+		t.Fatalf("registered background tasks = %d, want 1", len(*tasks))
+	}
+	if !fixture.existing.DidDestroy() {
+		t.Error("existing VM was not recreated for the reconfig change")
+	}
+	created := createdProjectVMConfig(t, fixture.msbMock, vm.ProjectVMName(fixture.key))
+	if created.Image != fixture.oldRef {
+		t.Errorf("recreated VM image = %q, want current image %q", created.Image, fixture.oldRef)
+	}
+	if got := sess.ImageDigest; got != fixture.oldDigest {
+		t.Errorf("session ImageDigest = %q, want current %q", got, fixture.oldDigest)
+	}
+}
+
+func TestPrepareSandboxConfiguredImageRebuildReportsFinalOutcomeOnce(t *testing.T) {
+	linesNamingKey := func(ui termiotest.Mock) []string {
+		var lines []string
+		for _, line := range ui.InfoCalls {
+			if strings.Contains(line, viperconfig.KeyImageRebuild) {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+
+	t.Run("configured background eligible reports background", func(t *testing.T) {
+		fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+		opts := options.RunOptions{
+			Agent:        "opencode2",
+			ImageRebuild: "background",
+		}
+		tasks := withBackgroundTaskCapture(&opts)
+		ui := termiotest.NewTestMock(t)
+		ui.IsInteractiveResult = true
+		ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+			t.Fatal("configured background must not prompt")
+			return "", nil
+		}
+		sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+		if err != nil {
+			t.Fatalf("PrepareSandbox: %v", err)
+		}
+		defer sess.Cleanup()
+		lines := linesNamingKey(ui)
+		if len(lines) != 1 || !strings.Contains(lines[0], "image.rebuild: background") {
+			t.Errorf("key info lines = %v, want one background line", lines)
+		}
+		if *fixture.buildCalls != 0 || len(*tasks) != 1 {
+			t.Errorf("buildCalls=%d tasks=%d, want 0 and 1", *fixture.buildCalls, len(*tasks))
+		}
+	})
+
+	t.Run("configured background without registrar reports final now", func(t *testing.T) {
+		fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+		opts := options.RunOptions{Agent: "opencode2", ImageRebuild: "background"}
+		ui := termiotest.NewTestMock(t)
+		ui.IsInteractiveResult = true
+		ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+			t.Fatal("fallback must not prompt")
+			return "", nil
+		}
+		sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+		if err != nil {
+			t.Fatalf("PrepareSandbox: %v", err)
+		}
+		defer sess.Cleanup()
+		lines := linesNamingKey(ui)
+		if len(lines) != 1 || !strings.Contains(lines[0], "image.rebuild: now") ||
+			strings.Contains(lines[0], "background") {
+			t.Errorf("key info lines = %v, want one final now line", lines)
+		}
+		if *fixture.buildCalls != 1 {
+			t.Errorf("buildCalls = %d, want 1 after fallback", *fixture.buildCalls)
+		}
+	})
+
+	for _, answer := range []string{"background", "now"} {
+		t.Run("ineligible configured "+answer+" reports final now once", func(t *testing.T) {
+			fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+			release, acquired, lockErr := state.TryAcquirePendingImageJobLock(fixture.key)
+			if lockErr != nil || !acquired {
+				t.Fatalf("AcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, lockErr)
+			}
+			defer release()
+			opts := options.RunOptions{
+				Agent:        "opencode2",
+				ImageRebuild: answer,
+			}
+			tasks := withBackgroundTaskCapture(&opts)
+			ui := termiotest.NewTestMock(t)
+			ui.IsInteractiveResult = true
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				t.Fatal("ineligible disposition must not prompt")
+				return "", nil
+			}
+			sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+			if err != nil {
+				t.Fatalf("PrepareSandbox: %v", err)
+			}
+			defer sess.Cleanup()
+			lines := linesNamingKey(ui)
+			if len(lines) != 1 || !strings.Contains(lines[0], "image.rebuild: now") ||
+				strings.Contains(lines[0], "background") {
+				t.Errorf("key info lines = %v, want one final now line", lines)
+			}
+			if *fixture.buildCalls != 1 || len(*tasks) != 0 {
+				t.Errorf("buildCalls=%d tasks=%d, want 1 and 0", *fixture.buildCalls, len(*tasks))
+			}
+		})
+	}
+}
+
+func TestPrepareSandboxFreshStateNowRecordsFinalImageDigest(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(newOriginClone(t))
+	withMockAgentLatestVersion(t, "1.0.0")
+	paths := configpaths.Get()
+	desiredID, err := image.RunnerDockerfileID(paths, opencodeAgent(t), "1.0.0", options.DockerSetting{})
+	require.NoError(t, err)
+
+	slug := git.MustCheckoutSlug()
+	key := state.Key{Slug: slug, Agent: "opencode2"}
+	oldDigest := "sha256:" + strings.Repeat("1", 64)
+	newDigest := "sha256:" + strings.Repeat("2", 64)
+	newRef := naming.ContentImageRef(slug, "opencode2", strings.TrimPrefix(newDigest, "sha256:")[:16])
+	built := false
+	buildCalls := 0
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			buildCalls++
+			built = true
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == "docker.io/library/debian:trixie-slim" {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			digest, dockerfileID := oldDigest, "stale-dockerfile-id"
+			if built {
+				digest, dockerfileID = newDigest, desiredID
+			}
+			return client.ImageInspectResult{
+				ID: digest,
+				Config: &dockerspec.DockerOCIImageConfig{
+					Env: []string{"PATH=/usr/bin"},
+					Labels: map[string]string{
+						"org.agents-sandbox.dockerfile-id":          dockerfileID,
+						"org.agents-sandbox.identity.agent-version": "1.0.0",
+					},
+				},
+			}, nil
+		},
+	})
+
+	created := &msbtest.MockSandbox{
+		Name_:    vm.ProjectVMName(key),
+		FSValue_: msbtest.NewTestFS(nil),
+		ShellOut: map[string]msb.ShellResult{
+			dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+		},
+	}
+	mock := &msbtest.MockMsbClient{
+		ImageGetFn:     func(context.Context, string) error { return nil },
+		CreatedSandbox: created,
+	}
+	msbtest.WithMsbMock(t, mock)
+
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		false,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if buildCalls != 1 {
+		t.Fatalf("docker build calls = %d, want 1", buildCalls)
+	}
+	hs, err := state.ReadState(key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.ImageDigest != newDigest {
+		t.Errorf("ImageDigest = %q, want final target %q (not the pre-build current image)", hs.ImageDigest, newDigest)
+	}
+	if hs.AgentVersion != "1.0.0" {
+		t.Errorf("AgentVersion = %q, want 1.0.0", hs.AgentVersion)
+	}
+	createdVM := createdProjectVMConfig(t, mock, vm.ProjectVMName(key))
+	if createdVM.Image != newRef {
+		t.Errorf("project VM image = %q, want final target ref %q", createdVM.Image, newRef)
+	}
+	var prefillImages []string
+	for _, call := range mock.CreatedSandboxCalls {
+		if naming.ParseVMName(call.Name).Task {
+			prefillImages = append(prefillImages, call.Spec.Image)
+		}
+	}
+	if len(prefillImages) != 1 || prefillImages[0] != newRef {
+		t.Errorf("home prefill images = %v, want the built target ref %q", prefillImages, newRef)
+	}
+	if got := sess.ImageDigest; got != newDigest {
+		t.Errorf("session ImageDigest = %q, want %q", got, newDigest)
+	}
+}
+
+func TestPrepareSandboxNoRebuildLogsSkippedBuildReasons(t *testing.T) {
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	opts := options.RunOptions{Agent: "opencode2", NoRebuild: true}
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 under --no-rebuild", *fixture.buildCalls)
+	}
+	info := joinStrings(ui.InfoCalls)
+	if !contains(info, "despite changes (--no-rebuild):") {
+		t.Errorf("InfoCalls = %v, want the --no-rebuild skipped-reasons notice", ui.InfoCalls)
+	}
+}
+
+func TestPrepareSandboxFreshHomeUpgradeRebuildBuildsUpgradeTargetBeforePrefill(t *testing.T) {
+	fixture := installFreshHomeStaleImageFixture(t, "2.0.0")
+	withExistingAgentVersionValue(t, "1.0.0")
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	var prompt string
+	ui.SelectFn = func(gotPrompt string, _ []termio.Choice, _ string) (string, error) {
+		prompt = gotPrompt
+		return "1", nil
+	}
+
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		false,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+		t.Errorf("prompt = %q, want the upgrade cause named", prompt)
+	}
+	if *fixture.buildCalls != 1 || *fixture.builtVersion != "2.0.0" {
+		t.Errorf("build calls = %d, version = %q; want one 2.0.0 build",
+			*fixture.buildCalls, *fixture.builtVersion)
+	}
+	if got := fixture.prefillImages(); !slices.Equal(got, []string{fixture.upgradeRef}) {
+		t.Errorf("home prefill images = %v, want upgrade target %q", got, fixture.upgradeRef)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.ImageDigest != fixture.upgradeDigest || hs.AgentVersion != "2.0.0" {
+		t.Errorf("HomeState digest/version = (%q, %q), want (%q, 2.0.0)",
+			hs.ImageDigest, hs.AgentVersion, fixture.upgradeDigest)
+	}
+	if got := sess.ImageDigest; got != fixture.upgradeDigest {
+		t.Errorf("session ImageDigest = %q, want upgrade target %q", got, fixture.upgradeDigest)
+	}
+}
+
+func TestPrepareSandboxFreshHomeHonorsBackgroundDisposition(t *testing.T) {
+	fixture := installFreshHomeStaleImageFixture(t, "1.0.0")
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		ImageRebuild: "background",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("image.rebuild=background must not prompt")
+		return "", nil
+	}
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 for a deferred background rebuild", *fixture.buildCalls)
+	}
+	if len(*tasks) != 1 || (*tasks)[0].name != "image rebuild" {
+		t.Fatalf("registered tasks = %+v, want one 'image rebuild' task", *tasks)
+	}
+	if got := fixture.prefillImages(); !slices.Equal(got, []string{fixture.oldRef}) {
+		t.Errorf("home prefill images = %v, want kept current image %q", got, fixture.oldRef)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.ImageDigest != fixture.oldDigest {
+		t.Errorf("HomeState ImageDigest = %q, want kept %q", hs.ImageDigest, fixture.oldDigest)
+	}
+	if got := sess.ImageDigest; got != fixture.oldDigest {
+		t.Errorf("session ImageDigest = %q, want kept current %q", got, fixture.oldDigest)
+	}
+}
+
+func TestPrepareSandboxFreshHomeAskNowBuildsBeforePrefill(t *testing.T) {
+	fixture := installFreshHomeStaleImageFixture(t, "1.0.0")
+	opts := options.RunOptions{Agent: "opencode2", ImageRebuild: "ask"}
+	withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	dispositionPrompted := false
+	ui.SelectFn = func(prompt string, choices []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "runner image needs a rebuild") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		dispositionPrompted = true
+		for _, choice := range choices {
+			if choice.Key == "2" && strings.Contains(choice.Label, "background") {
+				return "1", nil
+			}
+		}
+		t.Fatalf("image disposition choices = %+v, want a background choice", choices)
+		return "", nil
+	}
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if !dispositionPrompted {
+		t.Fatal("image disposition prompt was not shown")
+	}
+	if *fixture.buildCalls != 1 || *fixture.builtVersion != "1.0.0" {
+		t.Errorf("build calls = %d, version = %q; want one current-version build",
+			*fixture.buildCalls, *fixture.builtVersion)
+	}
+	if got := fixture.prefillImages(); !slices.Equal(got, []string{fixture.currentRef}) {
+		t.Errorf("home prefill images = %v, want rebuilt target %q", got, fixture.currentRef)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.ImageDigest != fixture.currentDigest {
+		t.Errorf("HomeState ImageDigest = %q, want rebuilt %q", hs.ImageDigest, fixture.currentDigest)
+	}
+	if got := sess.ImageDigest; got != fixture.currentDigest {
+		t.Errorf("session ImageDigest = %q, want rebuilt %q", got, fixture.currentDigest)
+	}
+}
+
+func TestPrepareSandboxFreshHomeMigrationPendingFailsBeforeBuild(t *testing.T) {
+	fixture := installFreshHomeStaleImageFixture(t, "1.0.0")
+	opts := sandboxRunOptions(t, options.RunOptions{
+		Agent: "opencode2",
+		Seams: options.Seams{
+			RuntimeHomeMigrationOffer: func(context.Context, msb.Client, options.RuntimeHomeMigrationUI) error {
+				return runtimemigration.ErrMigrationPending
+			},
+		},
+	})
+	ui := termiotest.NewTestMock(t)
+	_, err := PrepareSandbox(context.Background(), opts, false, &ui)
+	if !errors.Is(err, runtimemigration.ErrMigrationPending) {
+		t.Fatalf("PrepareSandbox error = %v, want ErrMigrationPending", err)
+	}
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 when a home blocker aborts first", *fixture.buildCalls)
+	}
+	if len(fixture.prefillImages()) != 0 {
+		t.Errorf("home prefill ran despite the pending migration: %v", fixture.prefillImages())
+	}
+	if _, readErr := state.ReadState(fixture.key); !errors.Is(readErr, state.ErrStateNotFound) {
+		t.Errorf("ReadState after blocked prepare = %v, want ErrStateNotFound", readErr)
+	}
+}
+
+func TestPrepareSandboxFreshHomeAssessmentFailureFailsBeforeBuild(t *testing.T) {
+	fixture := installFreshHomeStaleImageFixture(t, "1.0.0")
+	testutil.WriteFile(t, configpaths.Get().ProjectConfigDir(), "config.yaml",
+		"home:\n  .tool/x:\n    source: 123\n")
+	ui := termiotest.NewTestMock(t)
+	if _, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		false,
+		&ui,
+	); err == nil {
+		t.Fatal("PrepareSandbox succeeded despite the malformed home manifest")
+	}
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 when assessment aborts first", *fixture.buildCalls)
+	}
+	if len(fixture.prefillImages()) != 0 {
+		t.Errorf("home prefill ran despite the assessment failure: %v", fixture.prefillImages())
+	}
+}
+
+// upgradeBackgroundFixture is a project whose current runner image holds agent
+// version 1.0.0 and whose running VM can be kept. Building moves the Docker tag
+// to a 2.0.0 image so a background agent upgrade and its adoption are
+// observable.
+type upgradeBackgroundFixture struct {
+	key          state.Key
+	oldDigest    string
+	newDigest    string
+	newRef       string
+	dockerMock   *dockertest.MockDockerClient
+	msbMock      *msbtest.MockMsbClient
+	existing     *msbtest.MockSandboxHandle
+	buildCalls   *int
+	connectCalls *int
+}
+
+func installUpgradeBackgroundFixture(t *testing.T) *upgradeBackgroundFixture {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(newOriginClone(t))
+	withMockAgentLatestVersion(t, "2.0.0")
+
+	paths := configpaths.Get()
+	desiredCurrentID, err := image.RunnerDockerfileID(paths, opencodeAgent(t), "1.0.0", options.DockerSetting{})
+	require.NoError(t, err)
+	desiredUpgradeID, err := image.RunnerDockerfileID(paths, opencodeAgent(t), "2.0.0", options.DockerSetting{})
+	require.NoError(t, err)
+
+	slug := git.MustCheckoutSlug()
+	key := state.Key{Slug: slug, Agent: "opencode2"}
+	oldDigest := "sha256:" + strings.Repeat("1", 64)
+	newDigest := "sha256:" + strings.Repeat("2", 64)
+	oldRef := naming.ContentImageRef(slug, "opencode2", strings.TrimPrefix(oldDigest, "sha256:")[:16])
+	newRef := naming.ContentImageRef(slug, "opencode2", strings.TrimPrefix(newDigest, "sha256:")[:16])
+
+	const dockerfileIDLabel = "org.agents-sandbox.dockerfile-id"
+	const agentVersionLabel = "org.agents-sandbox.identity.agent-version"
+	oldLabels := map[string]string{dockerfileIDLabel: desiredCurrentID, agentVersionLabel: "1.0.0"}
+	newLabels := map[string]string{dockerfileIDLabel: desiredUpgradeID, agentVersionLabel: "2.0.0"}
+	var built atomic.Bool
+	buildCalls := 0
+	dockerMock := &dockertest.MockDockerClient{
+		ImageBuildFn: func(_ context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			buildCalls++
+			built.Store(true)
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == "docker.io/library/debian:trixie-slim" {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			digest, labels := oldDigest, oldLabels
+			if built.Load() {
+				digest, labels = newDigest, newLabels
+			}
+			return client.ImageInspectResult{
+				ID: digest,
+				Config: &dockerspec.DockerOCIImageConfig{
+					Env:    []string{"PATH=/usr/bin"},
+					Labels: labels,
+				},
+			}, nil
+		},
+	}
+	dockertest.WithDockerMock(t, dockerMock)
+
+	origExisting := existingAgentVersion
+	existingAgentVersion = func(context.Context, docker.Client, string, string) (string, bool) {
+		if built.Load() {
+			return "2.0.0", true
+		}
+		return "1.0.0", true
+	}
+	t.Cleanup(func() { existingAgentVersion = origExisting })
+
+	running := installRunningProjectVM(t, key, oldRef)
+	loadedRefs := map[string]bool{}
+	msbMock := &msbtest.MockMsbClient{
+		ImageGetFn: func(_ context.Context, ref string) error {
+			if loadedRefs[ref] {
+				return nil
+			}
+			return errors.New("not cached: " + ref)
+		},
+		ImageLoadFn: func(_ context.Context, ref string, _ io.Reader) error {
+			loadedRefs[ref] = true
+			return nil
+		},
+		CreatedSandbox: running.created,
+		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
+	}
+	msbMock.GetSandboxFn = func(_ context.Context, _ string) (msb.SandboxHandle, error) {
+		if running.existing.DidDestroy() {
+			return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: vm.ProjectVMName(key)}
+		}
+		return running.existing, nil
+	}
+	msbtest.WithMsbMock(t, msbMock)
+
+	seedRunnerImageHomeState(t, key, "home-vol", oldDigest, "1.0.0", options.RunOptions{Agent: "opencode2"})
+
+	return &upgradeBackgroundFixture{
+		key:          key,
+		oldDigest:    oldDigest,
+		newDigest:    newDigest,
+		newRef:       newRef,
+		dockerMock:   dockerMock,
+		msbMock:      msbMock,
+		existing:     running.existing,
+		buildCalls:   &buildCalls,
+		connectCalls: running.connectCalls,
+	}
+}
+
+func TestPrepareSandboxUpgradeBackgroundChoice(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	opts := options.RunOptions{
+		Agent: "opencode2",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	var promptChoices []termio.Choice
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, choices []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		promptChoices = choices
+		return "2", nil
+	}
+
+	first, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("first PrepareSandbox: %v", err)
+	}
+	defer first.Cleanup()
+	if !slices.ContainsFunc(promptChoices, func(c termio.Choice) bool { return c.Key == "2" }) {
+		t.Errorf("dialog choices = %+v, want the background choice", promptChoices)
+	}
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 before the background task runs", *fixture.buildCalls)
+	}
+	if got := first.ImageDigest; got != fixture.oldDigest {
+		t.Errorf("first session ImageDigest = %q, want current %q", got, fixture.oldDigest)
+	}
+	if len(*tasks) != 1 || (*tasks)[0].name != "image rebuild" {
+		t.Fatalf("registered tasks = %+v, want one 'image rebuild' task", *tasks)
+	}
+	require.Contains(t, strings.Join(ui.VerboseCalls, "\n"), "rebuild deferred to background")
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want no offered mark for a background rebuild", hs.OfferedVersions)
+	}
+	if hs.AgentVersion != "1.0.0" {
+		t.Errorf("AgentVersion = %q, want current 1.0.0 for the running session", hs.AgentVersion)
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("pending marker before task = %v, want not found", err)
+	}
+
+	origLatest := agentLatestVersion
+	agentLatestVersion = func(context.Context, agent.Agent) (string, error) {
+		t.Error("background upgrade task resolved the latest version over the network")
+		return "", errors.New("unexpected release lookup")
+	}
+	taskErr := (*tasks)[0].run(context.Background(), &termiotest.Mock{})
+	agentLatestVersion = origLatest
+	if taskErr != nil {
+		t.Fatalf("background task: %v", taskErr)
+	}
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls after task = %d, want 1", *fixture.buildCalls)
+	}
+	if len(fixture.msbMock.LoadedImages) != 1 {
+		t.Errorf("msb image loads after task = %d, want 1", len(fixture.msbMock.LoadedImages))
+	}
+	marker, err := state.ReadPendingImage(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadPendingImage after task: %v", err)
+	}
+	if marker.Status != state.PendingImageStatusLoaded ||
+		marker.AgentVersion != "2.0.0" || marker.Digest != fixture.newDigest || marker.Ref != fixture.newRef {
+		t.Errorf("pending marker = %+v, want loaded 2.0.0 upgrade target", marker)
+	}
+
+	secondUI := termiotest.NewTestMock(t)
+	secondUI.IsInteractiveResult = true
+	secondUI.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("next start must not re-prompt for the background-built upgrade")
+		return "", nil
+	}
+	second, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &secondUI)
+	if err != nil {
+		t.Fatalf("second PrepareSandbox: %v", err)
+	}
+	defer second.Cleanup()
+	if got := second.ImageDigest; got != fixture.newDigest {
+		t.Errorf("second session ImageDigest = %q, want adopted %q", got, fixture.newDigest)
+	}
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls after adoption = %d, want 1", *fixture.buildCalls)
+	}
+	if !fixture.existing.DidDestroy() {
+		t.Error("existing VM was not recreated for the new image")
+	}
+	hsAfterAdoption, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState after adoption: %v", err)
+	}
+	if hsAfterAdoption.AgentVersion != "2.0.0" || hsAfterAdoption.ImageDigest != fixture.newDigest {
+		t.Errorf("adopted HomeState = %+v, want 2.0.0 on %s", hsAfterAdoption, fixture.newDigest)
+	}
+	if hsAfterAdoption.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want no offered mark", hsAfterAdoption.OfferedVersions)
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("pending marker after adoption = %v, want cleared", err)
+	}
+}
+
+func TestPrepareSandboxUpgradeBackgroundPrepareFailureWritesNoOfferedMark(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	fixture.existing.ConnectOrStartFn = func(context.Context) (msb.Sandbox, bool, error) {
+		return nil, false, errors.New("connect boom")
+	}
+	opts := options.RunOptions{
+		Agent: "opencode2",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "2", nil
+	}
+
+	_, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err == nil || !strings.Contains(err.Error(), "connect boom") {
+		t.Fatalf("PrepareSandbox error = %v, want the ensure-vm failure", err)
+	}
+	if len(*tasks) != 1 {
+		t.Fatalf("registered tasks = %d, want the background job registered before the failure", len(*tasks))
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want no offered mark after prepare failed", hs.OfferedVersions)
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("pending marker after prepare failure = %v, want not found", err)
+	}
+	release, acquired, lockErr := state.TryAcquirePendingImageJobLock(fixture.key)
+	if lockErr != nil || !acquired {
+		t.Fatalf(
+			"TryAcquirePendingImageJobLock after prepare failure = (acquired %v, %v), want released",
+			acquired,
+			lockErr,
+		)
+	}
+	release()
+
+	secondUI := termiotest.NewTestMock(t)
+	secondUI.IsInteractiveResult = true
+	secondUI.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Error("resolveBuildVersion must not prompt")
+		return "", nil
+	}
+	again, err := resolveBuildVersion(
+		context.Background(), docker.Get(), fixture.key,
+		opencodeResolved(t), false, &secondUI, options.RunOptions{Agent: "opencode2"},
+	)
+	if err != nil {
+		t.Fatalf("second resolveBuildVersion: %v", err)
+	}
+	if again.upgrade == nil || again.upgrade.target != "2.0.0" {
+		t.Errorf("second resolveBuildVersion = %+v, want 2.0.0 offered again", again)
+	}
+}
+
+func TestPrepareSandboxUpgradeBackgroundFallbackBuildsWhenTagDisappears(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	origInspect := fixture.dockerMock.ImageInspectFn
+	origBuild := fixture.dockerMock.ImageBuildFn
+	var runnerInspects atomic.Int32
+	var built atomic.Bool
+	fixture.dockerMock.ImageInspectFn = func(
+		ctx context.Context, ref string, opts ...client.ImageInspectOption,
+	) (client.ImageInspectResult, error) {
+		if ref == "docker.io/library/debian:trixie-slim" {
+			return origInspect(ctx, ref, opts...)
+		}
+		if !built.Load() && runnerInspects.Add(1) > 1 {
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
+		}
+		return origInspect(ctx, ref, opts...)
+	}
+	fixture.dockerMock.ImageBuildFn = func(
+		ctx context.Context, r io.Reader, opts client.ImageBuildOptions,
+	) (client.ImageBuildResult, error) {
+		result, err := origBuild(ctx, r, opts)
+		if err == nil {
+			built.Store(true)
+		}
+		return result, err
+	}
+
+	opts := options.RunOptions{Agent: "opencode2"}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "1", nil
+	}
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1 for the no-registrar fallback", *fixture.buildCalls)
+	}
+	if got := sess.ImageDigest; got != fixture.newDigest {
+		t.Errorf("session ImageDigest = %q, want the synchronously built %q", got, fixture.newDigest)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.AgentVersion != "2.0.0" {
+		t.Errorf("AgentVersion = %q, want the synchronously built 2.0.0", hs.AgentVersion)
+	}
+	if hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v, want no offered mark", hs.OfferedVersions)
+	}
+}
+
+func TestPrepareSandboxUpgradeBackgroundEligibility(t *testing.T) {
+	t.Run("accepted raise still offers background choice", upgradeBackgroundRaiseStillOffersBackgroundCase)
+	t.Run("no registrar falls back to now", upgradeBackgroundNoRegistrarFallbackCase)
+	t.Run("stopped VM offers background and registers it", upgradeBackgroundStoppedVMCase)
+	t.Run("no-rebuild keeps current image and skips the upgrade check", upgradeBackgroundNoRebuildCase)
+	t.Run("VM disappearing at disposition builds now when the user picks now", upgradeBackgroundVMGoneFallbackCase)
+	t.Run("VM stopped during the dialog still registers background", upgradeBackgroundStoppedAtDispositionFallbackCase)
+}
+
+func upgradeBackgroundRaiseStillOffersBackgroundCase(t *testing.T) {
+	t.Helper()
+	t.Cleanup(hostfigures.OverrideTotalMemoryGiBForTest(func() int { return 16 }))
+	withoutMemoryEnv(t)
+	t.Setenv("AGENTS_SANDBOX_TMP_SIZE", "")
+	fixture := installUpgradeBackgroundFixture(t)
+	fixture.existing.Cfg.MemoryMiB = 4096
+	fixture.existing.Cfg.MaxMemoryMiB = 4096
+	fixture.existing.LogsResult = []msb.LogEntry{memoryRaiseLogEntry(time.Now().Add(-time.Hour))}
+
+	opts := options.RunOptions{
+		Agent:  "opencode2",
+		Memory: "4G",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	var upgradeChoices []termio.Choice
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, choices []termio.Choice, _ string) (string, error) {
+		switch {
+		case strings.Contains(prompt, "agent 1.0.0 → 2.0.0"):
+			upgradeChoices = choices
+			return "1", nil
+		case strings.Contains(prompt, "runner image needs a rebuild"):
+			t.Errorf("stale-only image disposition prompted alongside the upgrade dialog: %q", prompt)
+			return "1", nil
+		default:
+			return "raise", nil
+		}
+	}
+	ui.InputFn = func(string, string) (string, error) { return "8G", nil }
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if !slices.ContainsFunc(upgradeChoices, func(c termio.Choice) bool { return c.Key == "2" }) {
+		t.Errorf(
+			"dialog choices = %+v, want the background choice even when reconfig requires recreate",
+			upgradeChoices,
+		)
+	}
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1", *fixture.buildCalls)
+	}
+	if len(*tasks) != 0 {
+		t.Errorf("registered background tasks = %d, want none", len(*tasks))
+	}
+	if got := sess.ImageDigest; got != fixture.newDigest {
+		t.Errorf("session ImageDigest = %q, want the synchronously built %q", got, fixture.newDigest)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.AgentVersion != "2.0.0" {
+		t.Errorf("AgentVersion = %q, want the synchronously built 2.0.0", hs.AgentVersion)
+	}
+	if hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v, want no offered mark", hs.OfferedVersions)
+	}
+}
+
+func upgradeBackgroundNoRegistrarFallbackCase(t *testing.T) {
+	t.Helper()
+	fixture := installUpgradeBackgroundFixture(t)
+	var choices []termio.Choice
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, gotChoices []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		choices = gotChoices
+		return "1", nil
+	}
+
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		false,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if slices.ContainsFunc(choices, func(c termio.Choice) bool {
+		return strings.Contains(c.Label, "background")
+	}) {
+		t.Errorf("dialog choices = %+v, want no background choice without a registrar", choices)
+	}
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1 (fallback to now without a registrar)", *fixture.buildCalls)
+	}
+	if got := sess.ImageDigest; got != fixture.newDigest {
+		t.Errorf("session ImageDigest = %q, want built %q", got, fixture.newDigest)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.AgentVersion != "2.0.0" {
+		t.Errorf("AgentVersion = %q, want 2.0.0", hs.AgentVersion)
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("pending marker after now fallback = %v, want not found", err)
+	}
+}
+
+func upgradeBackgroundStoppedVMCase(t *testing.T) {
+	t.Helper()
+	fixture := installUpgradeBackgroundFixture(t)
+	fixture.existing.Status_ = msb.SandboxStatusStopped
+	fixture.existing.StartSb = fixture.existing.ConnectSb
+	opts := options.RunOptions{
+		Agent: "opencode2",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	var upgradeChoices []termio.Choice
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, choices []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		upgradeChoices = choices
+		return "2", nil
+	}
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if !slices.ContainsFunc(upgradeChoices, func(c termio.Choice) bool { return c.Key == "2" }) {
+		t.Errorf("dialog choices = %+v, want the background choice for a stopped VM", upgradeChoices)
+	}
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 for a background rebuild", *fixture.buildCalls)
+	}
+	if len(*tasks) != 1 {
+		t.Errorf("registered background tasks = %d, want 1", len(*tasks))
+	}
+	if got := sess.ImageDigest; got != fixture.oldDigest {
+		t.Errorf("session ImageDigest = %q, want current %q", got, fixture.oldDigest)
+	}
+}
+
+func upgradeBackgroundNoRebuildCase(t *testing.T) {
+	t.Helper()
+	fixture := installUpgradeBackgroundFixture(t)
+	opts := options.RunOptions{
+		Agent:     "opencode2",
+		NoRebuild: true,
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("--no-rebuild must not prompt for the skipped upgrade check")
+		return "", nil
+	}
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0", *fixture.buildCalls)
+	}
+	if len(*tasks) != 0 {
+		t.Errorf("registered background tasks = %d, want none", len(*tasks))
+	}
+	if got := sess.ImageDigest; got != fixture.oldDigest {
+		t.Errorf("session ImageDigest = %q, want current %q", got, fixture.oldDigest)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.AgentVersion != "1.0.0" || hs.Offered("2.0.0") {
+		t.Errorf("HomeState = %+v, want current 1.0.0 with no offered version", hs)
+	}
+}
+
+func upgradeBackgroundVMGoneFallbackCase(t *testing.T) {
+	t.Helper()
+	fixture := installUpgradeBackgroundFixture(t)
+	origGet := fixture.msbMock.GetSandboxFn
+	lookups := 0
+	fixture.msbMock.GetSandboxFn = func(ctx context.Context, name string) (msb.SandboxHandle, error) {
+		lookups++
+		if lookups == 1 {
+			return origGet(ctx, name)
+		}
+		return nil, &msbSdk.Error{Kind: msbSdk.ErrSandboxNotFound, Message: name}
+	}
+	opts := options.RunOptions{
+		Agent: "opencode2",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "1", nil
+	}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1", *fixture.buildCalls)
+	}
+	if len(*tasks) != 0 {
+		t.Errorf("registered background tasks = %d, want none", len(*tasks))
+	}
+	if got := sess.ImageDigest; got != fixture.newDigest {
+		t.Errorf("session ImageDigest = %q, want built %q", got, fixture.newDigest)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.AgentVersion != "2.0.0" {
+		t.Errorf("AgentVersion = %q, want 2.0.0", hs.AgentVersion)
+	}
+}
+
+func TestPrepareSandboxStaleAskWithoutRegistrarBuildsNowWithoutPromptOrRemember(t *testing.T) {
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.ConfirmResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("ask without a background registrar must fall back to now without prompting")
+		return "", nil
+	}
+	opts := options.RunOptions{Agent: "opencode2", ImageRebuild: "ask"}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1 after ineligible ask fallback", *fixture.buildCalls)
+	}
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("ConfirmCalls = %v, want no remember offer on the fallback", ui.ConfirmCalls)
+	}
+	if value, ok := viperconfig.SettingValue(configpaths.Get(), fixture.key.Slug, viperconfig.KeyImageRebuild); ok {
+		t.Errorf("%s = %q, want nothing remembered after fallback", viperconfig.KeyImageRebuild, value)
+	}
+}
+
+func TestPrepareSandboxReconcilesSupersededPendingImage(t *testing.T) {
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	if err := state.WritePendingImage(fixture.key, state.PendingImage{
+		Status:          state.PendingImageStatusBuilt,
+		SourceSignature: "old-source",
+		Digest:          "sha256:old",
+		Ref:             "old-ref",
+		CreatedAt:       time.Now(),
+	}); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+	ui := termiotest.NewTestMock(t)
+	opts := options.RunOptions{Agent: "opencode2", ImageRebuild: "now"}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("ReadPendingImage = %v, want superseded marker cleared", err)
+	}
+}
+
+func TestPrepareSandboxClearsDeadBuildingMarkerWithoutTouchingOfferedVersions(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	if err := state.WithHomeState(fixture.key, func(hs *state.HomeState, _ bool) (bool, error) {
+		hs.OfferedVersions = []string{"2.0.0"}
+		return true, nil
+	}); err != nil {
+		t.Fatalf("seed offered versions: %v", err)
+	}
+	desiredID, err := image.RunnerDockerfileID(
+		configpaths.Get(), opencodeAgent(t), "1.0.0", options.DockerSetting{},
+	)
+	require.NoError(t, err)
+	if err := state.WritePendingImage(fixture.key, state.PendingImage{
+		Status:          state.PendingImageStatusBuilding,
+		SourceSignature: desiredID,
+		AgentVersion:    "2.0.0",
+		CreatedAt:       time.Now(),
+	}); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+	ui := termiotest.NewTestMock(t)
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		false,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("ReadPendingImage = %v, want dead building marker cleared", err)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v, want offered version untouched", hs.OfferedVersions)
+	}
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0", *fixture.buildCalls)
+	}
+}
+
+func TestPrepareSandboxAssessmentFailureBeforeUpgradeDecisionWritesNoOfferedMark(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	testutil.WriteFile(t, configpaths.Get().ProjectConfigDir(), configpaths.EnvSecretFileName,
+		"TOKEN=value@user.example.com\n")
+	opts := options.RunOptions{
+		Agent: "opencode2",
+		Network: network.Policy{
+			Profiles:     []network.Profile{network.ProfileNone},
+			InterceptTLS: network.InterceptOff,
+		},
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Error("assessment failure must abort before any dialog")
+		return "", nil
+	}
+	_, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if !errors.Is(err, network.ErrInterceptOffWithSecrets) {
+		t.Fatalf("PrepareSandbox error = %v, want ErrInterceptOffWithSecrets", err)
+	}
+	if len(*tasks) != 0 {
+		t.Errorf("registered tasks = %d, want none before disposition", len(*tasks))
+	}
+	hs, readErr := state.ReadState(fixture.key)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v, want no offered mark", hs.OfferedVersions)
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("pending marker after failure = %v, want not found", err)
+	}
+}
+
+func TestPrepareSandboxRecoversUnparsableStateAsFreshForImageAlignment(t *testing.T) {
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	statePath := filepath.Join(state.KeyDir(fixture.key), "state.yaml")
+	if err := os.WriteFile(statePath, []byte("schema: 1\n{ corrupted: [\n"), 0o600); err != nil {
+		t.Fatalf("write corrupt state: %v", err)
+	}
+	ui := termiotest.NewTestMock(t)
+	opts := options.RunOptions{Agent: "opencode2", ImageRebuild: "now"}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 1 {
+		t.Fatalf("docker build calls = %d, want 1", *fixture.buildCalls)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.ImageDigest != fixture.newDigest {
+		t.Errorf("ImageDigest = %q, want fresh-state alignment to final target %q", hs.ImageDigest, fixture.newDigest)
+	}
+	warns := strings.Join(ui.WarnCalls, "\n")
+	for _, unexpected := range []string{
+		"could not update the home image digest",
+		"could not persist the agent version",
+	} {
+		if strings.Contains(warns, unexpected) {
+			t.Errorf("WarnCalls = %v, want no deferred fresh-home alignment warning %q", ui.WarnCalls, unexpected)
+		}
+	}
+}
+
+func TestPrepareSandboxRememberImageChoiceWritesUserConfig(t *testing.T) {
+	t.Setenv("AGENTS_SANDBOX_IMAGE_REBUILD", "")
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		ImageRebuild: "ask",
+	}
+	withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.ConfirmResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "1", nil }
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if len(ui.ConfirmCalls) != 1 {
+		t.Errorf("ConfirmCalls = %v, want one remember offer", ui.ConfirmCalls)
+	}
+	if !strings.Contains(strings.Join(ui.InfoCalls, "\n"), "saved "+viperconfig.KeyImageRebuild+": now in ") {
+		t.Errorf("InfoCalls = %v, want saved notice", ui.InfoCalls)
+	}
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1", *fixture.buildCalls)
+	}
+}
+
+func TestPrepareSandboxImagePromptFailureAborts(t *testing.T) {
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		ImageRebuild: "ask",
+	}
+	withBackgroundTaskCapture(&opts)
+	promptErr := errors.New("prompt boom")
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "", promptErr }
+	_, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if !errors.Is(err, promptErr) {
+		t.Fatalf("PrepareSandbox error = %v, want %v", err, promptErr)
+	}
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 after prompt error", *fixture.buildCalls)
+	}
+}
+
+func upgradeBackgroundStoppedAtDispositionFallbackCase(t *testing.T) {
+	t.Helper()
+	fixture := installUpgradeBackgroundFixture(t)
+	opts := options.RunOptions{
+		Agent: "opencode2",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		fixture.existing.Status_ = msb.SandboxStatusStopped
+		return "2", nil
+	}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 for a deferred background rebuild", *fixture.buildCalls)
+	}
+	if len(*tasks) != 1 {
+		t.Errorf("registered background tasks = %d, want 1", len(*tasks))
+	}
+	if got := sess.ImageDigest; got != fixture.oldDigest {
+		t.Errorf("session ImageDigest = %q, want current %q", got, fixture.oldDigest)
+	}
+}
+
+func TestPrepareSandboxPolicyNowDoesNotOfferRemember(t *testing.T) {
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.ConfirmResult = true
+	opts := options.RunOptions{Agent: "opencode2", ImageRebuild: "now"}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("ConfirmCalls = %v, want no remember prompt for configured now", ui.ConfirmCalls)
+	}
+	if value, ok := viperconfig.SettingValue(configpaths.Get(), fixture.key.Slug, viperconfig.KeyImageRebuild); ok {
+		t.Errorf("%s = %q, want nothing written for configured now", viperconfig.KeyImageRebuild, value)
+	}
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1", *fixture.buildCalls)
 	}
 }
 
@@ -3159,6 +6048,454 @@ func TestPrepareSandboxLogsKeepAliveStopErrorOnSetupFailure(t *testing.T) {
 	}
 }
 
+func TestBackgroundUpgradeFailureReoffersUpgrade(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+	}{
+		{name: "build fails"},
+		{name: "build cancelled", cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runBackgroundUpgradeFailureCase(t, tc.cancel)
+		})
+	}
+	t.Run("successful build with failed load writes no offered mark", runBackgroundUpgradeLoadFailureCase)
+}
+
+func runBackgroundUpgradeFailureCase(t *testing.T, cancel bool) {
+	t.Helper()
+	fixture := installUpgradeBackgroundFixture(t)
+	opts := options.RunOptions{
+		Agent: "opencode2",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "2", nil
+	}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if len(*tasks) != 1 {
+		t.Fatalf("registered tasks = %d, want 1", len(*tasks))
+	}
+	before, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if before.Offered("2.0.0") {
+		t.Fatalf("offered versions before task = %v, want no offered mark", before.OfferedVersions)
+	}
+
+	if cancel {
+		buildStarted := make(chan struct{})
+		fixture.dockerMock.ImageBuildFn = func(ctx context.Context, _ io.Reader, _ client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			close(buildStarted)
+			<-ctx.Done()
+			return client.ImageBuildResult{}, ctx.Err()
+		}
+		taskCtx, cancelTask := context.WithCancel(context.Background())
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- (*tasks)[0].run(taskCtx, &termiotest.Mock{})
+		}()
+		<-buildStarted
+		cancelTask()
+		if err := <-errCh; err == nil {
+			t.Fatal("cancelled background task succeeded, want an error")
+		}
+	} else {
+		fixture.dockerMock.ImageBuildFn = func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			return client.ImageBuildResult{}, errors.New("build failed")
+		}
+		if err := (*tasks)[0].run(context.Background(), &termiotest.Mock{}); err == nil {
+			t.Fatal("failing background task succeeded, want an error")
+		}
+	}
+
+	after, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if after.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want no offered mark after failure", after.OfferedVersions)
+	}
+	want := *before
+	want.OfferedVersions = nil
+	if !reflect.DeepEqual(*after, want) {
+		t.Errorf("failed background task changed state:\n got %+v\nwant %+v", *after, want)
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("pending marker after failed build = %v, want not found", err)
+	}
+
+	secondUI := &termiotest.Mock{IsInteractiveResult: true}
+	secondUI.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Error("resolveBuildVersion must not prompt")
+		return "", nil
+	}
+	again, err := resolveBuildVersion(
+		context.Background(), docker.Get(), fixture.key,
+		opencodeResolved(t), false, secondUI, options.RunOptions{Agent: "opencode2"},
+	)
+	if err != nil {
+		t.Fatalf("second resolveBuildVersion: %v", err)
+	}
+	if again.upgrade == nil || again.upgrade.target != "2.0.0" {
+		t.Errorf("second resolveBuildVersion = %+v, want 2.0.0 offered again", again)
+	}
+	if again.buildVersion != "1.0.0" {
+		t.Errorf("second resolveBuildVersion = %+v, want current version kept", again)
+	}
+}
+
+func runBackgroundUpgradeLoadFailureCase(t *testing.T) {
+	t.Helper()
+	fixture := installUpgradeBackgroundFixture(t)
+	fixture.msbMock.ImageLoadFn = func(context.Context, string, io.Reader) error {
+		return errors.New("load failed")
+	}
+	opts := options.RunOptions{
+		Agent: "opencode2",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "2", nil
+	}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if len(*tasks) != 1 {
+		t.Fatalf("registered tasks = %d, want 1", len(*tasks))
+	}
+	if err := (*tasks)[0].run(context.Background(), &termiotest.Mock{}); err == nil {
+		t.Fatal("background task succeeded with a failed load, want an error")
+	}
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1", *fixture.buildCalls)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want no offered mark", hs.OfferedVersions)
+	}
+	marker, err := state.ReadPendingImage(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadPendingImage: %v", err)
+	}
+	if marker.Status != state.PendingImageStatusBuilt ||
+		marker.AgentVersion != "2.0.0" {
+		t.Errorf("pending marker = %+v, want built upgrade marker kept for lazy load", marker)
+	}
+}
+
+func TestBackgroundUpgradeSuccessAdoptsOnNextStart(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	opts := options.RunOptions{
+		Agent: "opencode2",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := &termiotest.Mock{IsInteractiveResult: true}
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "2", nil
+	}
+	first, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, ui)
+	if err != nil {
+		t.Fatalf("first PrepareSandbox: %v", err)
+	}
+	defer first.Cleanup()
+	if len(*tasks) != 1 {
+		t.Fatalf("registered tasks = %d, want 1", len(*tasks))
+	}
+	if err := (*tasks)[0].run(context.Background(), &termiotest.Mock{}); err != nil {
+		t.Fatalf("background task: %v", err)
+	}
+	hsAfterTask, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState after task: %v", err)
+	}
+	if hsAfterTask.Offered("2.0.0") {
+		t.Errorf("offered versions after success = %v, want no offered mark", hsAfterTask.OfferedVersions)
+	}
+	if hsAfterTask.AgentVersion != "1.0.0" || hsAfterTask.ImageDigest != fixture.oldDigest {
+		t.Errorf("background task changed HomeState to %+v, want current version/digest untouched", hsAfterTask)
+	}
+	marker, err := state.ReadPendingImage(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadPendingImage after task: %v", err)
+	}
+	if marker.Status != state.PendingImageStatusLoaded ||
+		marker.AgentVersion != "2.0.0" || marker.Digest != fixture.newDigest || marker.Ref != fixture.newRef {
+		t.Errorf("pending marker = %+v, want loaded upgrade target", marker)
+	}
+
+	secondUI := &termiotest.Mock{IsInteractiveResult: true}
+	secondUI.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("next start must not re-prompt for the adopted upgrade")
+		return "", nil
+	}
+	second, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, secondUI)
+	if err != nil {
+		t.Fatalf("second PrepareSandbox: %v", err)
+	}
+	defer second.Cleanup()
+	if got := second.ImageDigest; got != fixture.newDigest {
+		t.Errorf("session ImageDigest = %q, want adopted %q", got, fixture.newDigest)
+	}
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1 (no rebuild on adoption)", *fixture.buildCalls)
+	}
+	if !fixture.existing.DidDestroy() {
+		t.Error("existing VM was not recreated for the background-built image")
+	}
+	hsAfterAdoption, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState after adoption: %v", err)
+	}
+	if hsAfterAdoption.AgentVersion != "2.0.0" {
+		t.Errorf("AgentVersion = %q, want adopted 2.0.0", hsAfterAdoption.AgentVersion)
+	}
+	if hsAfterAdoption.ImageDigest != fixture.newDigest {
+		t.Errorf("ImageDigest = %q, want adopted %q", hsAfterAdoption.ImageDigest, fixture.newDigest)
+	}
+	if hsAfterAdoption.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want no offered mark", hsAfterAdoption.OfferedVersions)
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("pending marker after adoption = %v, want cleared", err)
+	}
+}
+
+func TestPrepareSandboxSyncUpgradeFailureBeforeBuildWritesNoOfferedMark(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	testutil.WriteFile(t, configpaths.Get().ProjectConfigDir(), configpaths.EnvSecretFileName,
+		"TOKEN=value@user.example.com\n")
+	opts := options.RunOptions{
+		Agent: "opencode2",
+		Network: network.Policy{
+			Profiles:     []network.Profile{network.ProfileNone},
+			InterceptTLS: network.InterceptOff,
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Error("assessment failure must abort before any dialog")
+		return "", nil
+	}
+	_, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if !errors.Is(err, network.ErrInterceptOffWithSecrets) {
+		t.Fatalf("PrepareSandbox error = %v, want ErrInterceptOffWithSecrets", err)
+	}
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0", *fixture.buildCalls)
+	}
+	hs, readErr := state.ReadState(fixture.key)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v, want no offered mark", hs.OfferedVersions)
+	}
+}
+
+func TestPrepareSandboxSyncUpgradeBuiltBeforeLaterFailureLeavesNoOfferedMark(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	fixture.msbMock.CreateSandboxFn = func(context.Context, string, msb.SandboxSpec) (msb.Sandbox, error) {
+		return nil, errors.New("create boom")
+	}
+	opts := options.RunOptions{Agent: "opencode2"}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "1", nil
+	}
+	_, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err == nil || !strings.Contains(err.Error(), "create boom") {
+		t.Fatalf("PrepareSandbox error = %v, want the ensure-vm failure", err)
+	}
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1 successful target build", *fixture.buildCalls)
+	}
+	hs, readErr := state.ReadState(fixture.key)
+	if readErr != nil {
+		t.Fatalf("ReadState: %v", readErr)
+	}
+	if hs.Offered("2.0.0") {
+		t.Errorf("OfferedVersions = %v, want no offered mark after acceptance", hs.OfferedVersions)
+	}
+	if _, err := state.ReadPendingImage(fixture.key); !errors.Is(err, state.ErrPendingImageNotFound) {
+		t.Errorf("pending marker after prepare failure = %v, want not found", err)
+	}
+}
+
+func TestPrepareSandboxUpgradePromptSuppressesConfiguredRebuildReport(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		ImageRebuild: "background",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "1", nil
+	}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1", *fixture.buildCalls)
+	}
+	if len(*tasks) != 0 {
+		t.Errorf("registered tasks = %d, want 0", len(*tasks))
+	}
+	for _, line := range ui.InfoCalls {
+		if strings.Contains(line, viperconfig.KeyImageRebuild) {
+			t.Errorf(
+				"InfoCalls = %v, want no configured image.rebuild report when an upgrade prompt drove the choice",
+				ui.InfoCalls,
+			)
+		}
+	}
+}
+
+func TestPrepareSandboxForcedRebuildUpgradeDeclineRebuildsCurrentAndMarksOffered(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	var builtVersion string
+	origBuild := fixture.dockerMock.ImageBuildFn
+	fixture.dockerMock.ImageBuildFn = func(ctx context.Context, r io.Reader, opts client.ImageBuildOptions) (client.ImageBuildResult, error) {
+		if arg := opts.BuildArgs["OPENCODE2_VERSION"]; arg != nil {
+			builtVersion = *arg
+		}
+		return origBuild(ctx, r, opts)
+	}
+	opts := options.RunOptions{Agent: "opencode2", Rebuild: true}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	var keyLabels []string
+	ui.SelectFn = func(prompt string, choices []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		for _, c := range choices {
+			keyLabels = append(keyLabels, c.Key+":"+c.Label)
+		}
+		return "2", nil
+	}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if len(keyLabels) != 2 {
+		t.Fatalf("forced dialog choices = %v, want exactly two choices", keyLabels)
+	}
+	if *fixture.buildCalls != 1 || builtVersion != "1.0.0" {
+		t.Errorf("build calls = %d, version = %q; want one current 1.0.0 build", *fixture.buildCalls, builtVersion)
+	}
+	if len(*tasks) != 0 {
+		t.Errorf("registered tasks = %d, want 0", len(*tasks))
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !hs.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want the declined 2.0.0 marked offered", hs.OfferedVersions)
+	}
+}
+
+func TestPrepareSandboxExistingHomeDontOfferPersistsOfferedMark(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	opts := options.RunOptions{Agent: "opencode2"}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "4", nil
+	}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 for a skipped dont-offer choice", *fixture.buildCalls)
+	}
+	if len(*tasks) != 0 {
+		t.Errorf("registered tasks = %d, want 0", len(*tasks))
+	}
+	if got := sess.ImageDigest; got != fixture.oldDigest {
+		t.Errorf("session ImageDigest = %q, want current %q", got, fixture.oldDigest)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if !hs.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want 2.0.0 persisted after ensure-image/home settlement", hs.OfferedVersions)
+	}
+	if hs.AgentVersion != "1.0.0" {
+		t.Errorf("AgentVersion = %q, want current 1.0.0", hs.AgentVersion)
+	}
+}
+
+func TestPrepareSandboxSkipVMNeverWritesOfferedVersion(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		return "3", nil
+	}
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		true,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.Offered("2.0.0") {
+		t.Errorf("offered versions = %v, want no offered mark written when skipVM", hs.OfferedVersions)
+	}
+}
+
 // TestPrepareSandboxStaleMountFingerprintWithAgentConfigChangeRestartsDaemon
 // pins the agent-config restart alongside a live mount decision: the live
 // mounts already match (empty delta, no Modify), but the stale MountState and
@@ -4005,4 +7342,135 @@ func TestPrepareSandboxPendingRecordWriteFailureDefersWithoutMutation(t *testing
 	if !reflect.DeepEqual(*got, f.seeded) {
 		t.Errorf("state = %+v, want unchanged %+v after failed record write", *got, f.seeded)
 	}
+}
+
+func TestPrepareSandboxBackgroundLockTakenDuringDialogFallsBackToNow(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		ImageRebuild: "ask",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.ConfirmResult = true
+	var jobLockRelease func()
+	t.Cleanup(func() {
+		if jobLockRelease != nil {
+			jobLockRelease()
+		}
+	})
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		release, acquired, err := state.TryAcquirePendingImageJobLock(fixture.key)
+		if err != nil || !acquired {
+			t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+		}
+		jobLockRelease = release
+		return "2", nil
+	}
+
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if len(*tasks) != 0 {
+		t.Errorf("registered background tasks = %d, want 0 after lock loss", len(*tasks))
+	}
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1 for the synchronous now fallback", *fixture.buildCalls)
+	}
+	if got := sess.ImageDigest; got != fixture.newDigest {
+		t.Errorf("session ImageDigest = %q, want synchronously built %q", got, fixture.newDigest)
+	}
+	if len(ui.ConfirmCalls) != 0 {
+		t.Errorf("ConfirmCalls = %v, want no remember offer after fallback", ui.ConfirmCalls)
+	}
+	if value, ok := viperconfig.SettingValue(configpaths.Get(), fixture.key.Slug, viperconfig.KeyImageRebuild); ok {
+		t.Errorf("saved %s = %q, want no persisted background choice", viperconfig.KeyImageRebuild, value)
+	}
+}
+
+func TestPrepareSandboxBackgroundLockHeldBeforeTaskStarts(t *testing.T) {
+	fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		ImageRebuild: "background",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if len(*tasks) != 1 {
+		t.Fatalf("registered tasks = %d, want 1", len(*tasks))
+	}
+	release, acquired, err := state.TryAcquirePendingImageJobLock(fixture.key)
+	if err != nil {
+		t.Fatalf("TryAcquirePendingImageJobLock: %v", err)
+	}
+	if acquired {
+		release()
+		t.Fatal("background job lock was free before the task started, want held for handoff")
+	}
+	if err := (*tasks)[0].run(context.Background(), &termiotest.Mock{}); err != nil {
+		t.Fatalf("background task: %v", err)
+	}
+	release, acquired, err = state.TryAcquirePendingImageJobLock(fixture.key)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock after task = (acquired %v, %v), want released", acquired, err)
+	}
+	release()
+}
+
+func TestPrepareSandboxBackgroundRegistrationFailureFallsBackToNow(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	originalRegister := registerBackgroundTask
+	registerBackgroundTask = func(options.RunOptions, docker.Client, msb.ImageStore, image.BackgroundJob, func()) bool {
+		return false
+	}
+	t.Cleanup(func() { registerBackgroundTask = originalRegister })
+	opts := options.RunOptions{
+		Agent:        "opencode2",
+		ImageRebuild: "ask",
+	}
+	tasks := withBackgroundTaskCapture(&opts)
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.ConfirmResult = true
+	ui.SelectFn = func(prompt string, _ []termio.Choice, _ string) (string, error) {
+		if !strings.Contains(prompt, "agent 1.0.0 → 2.0.0") {
+			t.Fatalf("unexpected prompt %q", prompt)
+		}
+		return "2", nil
+	}
+	sess, err := PrepareSandbox(context.Background(), sandboxRunOptions(t, opts), false, &ui)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if len(*tasks) != 0 {
+		t.Errorf("registered background tasks = %d, want 0 after registration failure", len(*tasks))
+	}
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1 for the now fallback", *fixture.buildCalls)
+	}
+	if got := sess.ImageDigest; got != fixture.newDigest {
+		t.Errorf("session ImageDigest = %q, want synchronously built %q", got, fixture.newDigest)
+	}
+	release, acquired, lockErr := state.TryAcquirePendingImageJobLock(fixture.key)
+	if lockErr != nil || !acquired {
+		t.Fatalf(
+			"TryAcquirePendingImageJobLock after registration failure = (acquired %v, %v), want released",
+			acquired,
+			lockErr,
+		)
+	}
+	release()
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	cerrdefs "github.com/containerd/errdefs"
 	dockerspec "github.com/moby/docker-image-spec/specs-go/v1"
 	"github.com/moby/moby/client"
 
@@ -54,7 +55,7 @@ func runnerAndBaseMock(t *testing.T, runnerLabels map[string]string, baseID stri
 		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
 			if ref == distroBaseRef {
 				if baseID == "" {
-					return client.ImageInspectResult{}, errors.New("No such image")
+					return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
 				}
 				return client.ImageInspectResult{ID: baseID}, nil
 			}

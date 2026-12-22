@@ -165,8 +165,29 @@ func TestSharedNonBlockingContendsWithExclusive(t *testing.T) {
 		t.Fatalf("Exclusive: %v", err)
 	}
 
-	if err := trySharedLock(t, path); !IsContention(err) {
+	if err := SharedNonBlocking(openFile(t, path)); !IsContention(err) {
 		t.Fatalf("shared lock while exclusive is held: error = %v, want contention", err)
+	}
+}
+
+func TestSharedNonBlockingAdmitsConcurrentSharedHolders(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.lock")
+	if err := SharedNonBlocking(openFile(t, path)); err != nil {
+		t.Fatalf("first SharedNonBlocking: %v", err)
+	}
+	if err := SharedNonBlocking(openFile(t, path)); err != nil {
+		t.Fatalf("second SharedNonBlocking while shared is held: %v", err)
+	}
+}
+
+func TestSharedNonBlockingFlockError(t *testing.T) {
+	wantErr := errors.New("flock failed")
+	original := flock
+	flock = func(int, int) error { return wantErr }
+	t.Cleanup(func() { flock = original })
+
+	if err := SharedNonBlocking(openFile(t, filepath.Join(t.TempDir(), "test.lock"))); !errors.Is(err, wantErr) {
+		t.Fatalf("SharedNonBlocking() error = %v, want %v", err, wantErr)
 	}
 }
 
@@ -184,6 +205,77 @@ func TestAcquireSharedFlockError(t *testing.T) {
 func trySharedLock(t *testing.T, path string) error {
 	t.Helper()
 	return flock(int(openFile(t, path).Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+}
+
+func TestTryAcquireExclusiveCreatesPrivateDirAndFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "nested", "locks")
+
+	release, acquired, err := TryAcquireExclusive(dir, "test.lock")
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquireExclusive = (acquired %v, %v), want acquired", acquired, err)
+	}
+	defer release()
+
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dirInfo.Mode().Perm(); got != 0o700 {
+		t.Errorf("dir mode = %o, want 700", got)
+	}
+	fileInfo, err := os.Stat(filepath.Join(dir, "test.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fileInfo.Mode().Perm(); got != 0o600 {
+		t.Errorf("file mode = %o, want 600", got)
+	}
+}
+
+func TestTryAcquireExclusiveReportsContentionWithoutError(t *testing.T) {
+	dir := t.TempDir()
+	release, acquired, err := TryAcquireExclusive(dir, "test.lock")
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquireExclusive = (acquired %v, %v), want acquired", acquired, err)
+	}
+
+	if secondRelease, acquired, err := TryAcquireExclusive(
+		dir,
+		"test.lock",
+	); err != nil || acquired ||
+		secondRelease != nil {
+		t.Fatalf(
+			"second TryAcquireExclusive = (release set=%v, acquired %v, %v), want contention",
+			secondRelease != nil,
+			acquired,
+			err,
+		)
+	}
+
+	release()
+	secondRelease, acquired, err := TryAcquireExclusive(dir, "test.lock")
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquireExclusive after release = (acquired %v, %v), want acquired", acquired, err)
+	}
+	secondRelease()
+}
+
+func TestTryAcquireExclusiveFlockError(t *testing.T) {
+	wantErr := errors.New("flock failed")
+	original := flock
+	flock = func(int, int) error { return wantErr }
+	t.Cleanup(func() { flock = original })
+
+	release, acquired, err := TryAcquireExclusive(t.TempDir(), "test.lock")
+	if acquired || release != nil || !errors.Is(err, wantErr) {
+		t.Fatalf(
+			"TryAcquireExclusive = (release set=%v, acquired %v, %v), want false, false, %v",
+			release != nil,
+			acquired,
+			err,
+			wantErr,
+		)
+	}
 }
 
 func TestAcquireWithTakesTheLockItIsGiven(t *testing.T) {
