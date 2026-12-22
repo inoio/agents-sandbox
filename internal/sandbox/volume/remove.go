@@ -9,9 +9,9 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
-// removalUI is the role set RemoveVolumes needs: confirm the destructive action
-// and report each removed volume. It is narrower than termio.UI.
-type removalUI interface {
+// confirmLoggerUI is the role set confirmation prompts that report their
+// outcome need: confirm the action and report the result.
+type confirmLoggerUI interface {
 	termio.Confirmer
 	termio.Logger
 }
@@ -22,7 +22,7 @@ type removalUI interface {
 // owners, so a project's recorded home is never silently orphaned. It prompts
 // for confirmation after the ownership guard passes and confirms each removed
 // volume on the UI.
-func RemoveVolumes(ctx context.Context, names []string, force bool, ui removalUI) error {
+func RemoveVolumes(ctx context.Context, names []string, force bool, ui confirmLoggerUI) error {
 	if !force {
 		ownership, err := LoadVolumeOwnership()
 		if err != nil {

@@ -177,7 +177,7 @@ func resolveReconfigDecision(
 	env envsecret.EnvSecrets,
 	live liveProjectVM,
 	homePolicy volume.ImageChangePolicy,
-	ui termio.UI,
+	ui promptUI,
 ) (reconfigDecision, error) {
 	// Detect whether the project's image digest changed since the last run. The
 	// home-volume prompt is deferred until the rebuild decision below confirms
@@ -301,7 +301,7 @@ func detectAndOfferMemoryRaise(
 	opts options.RunOptions,
 	hs state.HomeState,
 	paths configpaths.ConfigPaths,
-	ui termio.UI,
+	ui promptUI,
 ) (string, bool, string) {
 	if live.handle == nil {
 		return "", false, ""
@@ -383,7 +383,7 @@ func applyReconfigHomeAction(
 	imageInfo image.ImageInfo,
 	skipVM bool,
 	decision reconfigDecision,
-	ui termio.UI,
+	ui opsUI,
 ) (string, error) {
 	if decision.HomeAction == nil {
 		return homeVol, nil
@@ -466,7 +466,7 @@ func detectAndOfferDiskRaise(
 	opts options.RunOptions,
 	hs state.HomeState,
 	paths configpaths.ConfigPaths,
-	ui termio.UI,
+	ui promptUI,
 ) options.RunOptions {
 	raised := resourceproposal.DetectAndOfferDiskRaise(
 		k,

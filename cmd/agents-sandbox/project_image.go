@@ -24,7 +24,7 @@ func prepareProjectImage(
 	ctx context.Context,
 	agentName string,
 	dryRun bool,
-	ui termio.UI,
+	ui termio.Logger,
 	prepareImage projectImageOperation,
 ) (state.Key, image.ImageInfo, error) {
 	identity, err := git.ResolveIdentity(".")

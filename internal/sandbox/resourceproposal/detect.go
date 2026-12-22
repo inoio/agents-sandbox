@@ -88,7 +88,7 @@ func DetectAndOfferMemoryRaise(
 	oomOnly bool,
 	opts options.RunOptions,
 	paths configpaths.ConfigPaths,
-	ui termio.UI,
+	ui UI,
 ) (string, bool, bool, string, bool) {
 	threshold := pressure.DefaultThreshold()
 
@@ -289,7 +289,7 @@ func presentCeilingHit(
 	source autogrow.CeilingSource,
 	opts options.RunOptions,
 	paths configpaths.ConfigPaths,
-	ui termio.UI,
+	ui UI,
 ) (bool, string, bool, bool) {
 	if source == autogrow.CeilingBootMax {
 		if limits.BootMaxMiB > currentMiB {
@@ -333,7 +333,7 @@ func resolveBlockedCeilingHit(
 	hitAt time.Time,
 	limits MemoryLimits,
 	currentMiB, ceilingMiB uint32,
-	ui termio.UI,
+	ui UI,
 ) (bool, string, bool, bool) {
 	if limits.BootMaxMiB > 0 && limits.BootMaxMiB <= currentMiB {
 		ui.Warnf(
@@ -371,7 +371,7 @@ func presentMemoryRaise(
 	k state.Key,
 	opts options.RunOptions,
 	paths configpaths.ConfigPaths,
-	ui termio.UI,
+	ui UI,
 ) (string, bool, bool, string, bool) {
 	currentMiB := limits.CurrentMiB
 	if !ui.IsInteractive() {
@@ -460,7 +460,7 @@ func offerEnableAfterHit(
 	paths configpaths.ConfigPaths,
 	limits MemoryLimits,
 	basisMiB uint32,
-	ui termio.UI,
+	ui UI,
 ) bool {
 	if limits.AutogrowEnabled {
 		return false
@@ -479,7 +479,7 @@ func persistRaise(
 	paths configpaths.ConfigPaths,
 	currentMiB, newMiB uint32,
 	limits MemoryLimits,
-	ui termio.UI,
+	ui UI,
 ) (string, bool) {
 	warnIfTheHostLacksTheRaise(newMiB-currentMiB, limits, ui)
 	dir, effectiveMiB, wrote, persistErr := persistRaiseUnlessHigher(

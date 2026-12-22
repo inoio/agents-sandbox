@@ -32,8 +32,13 @@ func printInspect(ui termio.Output, mode cliout.Mode, identifier string, human f
 // buildInspectCmd builds an `<group> inspect <name>` command. It resolves the
 // shared output mode, inspects the object by its argument, and renders the
 // detail through the shared printInspect path (identifier / JSON / human block).
+type inspectUI interface {
+	termio.TerminalState
+	termio.Output
+}
+
 func buildInspectCmd[T any](
-	ui termio.UI,
+	ui inspectUI,
 	argName, short string,
 	inspect func(ctx context.Context, name string) (T, error),
 	identifier func(T) string,
@@ -64,7 +69,7 @@ func buildInspectCmd[T any](
 
 // buildVolumeInspectCmd builds `volume inspect <name>`, which prints the full
 // detail of a home volume.
-func buildVolumeInspectCmd(ui termio.UI) *cobra.Command {
+func buildVolumeInspectCmd(ui inspectUI) *cobra.Command {
 	return buildInspectCmd(ui, "name", "Show detailed information about a home volume",
 		volume.InspectVolume,
 		func(detail volume.VolumeDetail) string { return detail.Name },
@@ -74,7 +79,7 @@ func buildVolumeInspectCmd(ui termio.UI) *cobra.Command {
 
 // buildImageInspectCmd builds `image inspect <ref>`, which prints a cached
 // runner image's manifest, layers, and OCI config.
-func buildImageInspectCmd(ui termio.UI) *cobra.Command {
+func buildImageInspectCmd(ui inspectUI) *cobra.Command {
 	return buildInspectCmd(ui, "ref", "Show detailed information about a cached runner image",
 		image.InspectImage,
 		func(detail image.ImageDetail) string { return detail.Reference },
@@ -84,7 +89,7 @@ func buildImageInspectCmd(ui termio.UI) *cobra.Command {
 
 // buildSandboxInspectCmd builds `sandbox inspect <name>`, which prints a
 // sandbox VM's status, image, labels, mounts, resources, ID, and backend.
-func buildSandboxInspectCmd(ui termio.UI) *cobra.Command {
+func buildSandboxInspectCmd(ui inspectUI) *cobra.Command {
 	return buildInspectCmd(ui, "name", "Show detailed information about a sandbox VM",
 		sandbox.InspectSandbox,
 		func(detail sandbox.SandboxDetail) string { return detail.Name },

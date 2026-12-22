@@ -87,6 +87,13 @@ func hookEnvironment(home string) map[string]string {
 	return map[string]string{"HOME": home}
 }
 
+// SetUpUI is the role set sandbox setup needs: level logging and the raw
+// streams hook output is written to verbatim.
+type SetUpUI interface {
+	termio.Logger
+	termio.Streams
+}
+
 // runHooksInPhase runs the hooks whose normalized phase matches phase, in
 // slice order. A blocking hook runs through the interactive PTY attach when the
 // launcher has a terminal (interactive), so it may prompt for a password or
@@ -108,7 +115,7 @@ func runHooksInPhase(
 	sb msb.Sandbox,
 	hooks []homeconfig.HookSpec,
 	phase homeconfig.HookPhase,
-	ui termio.UI,
+	ui SetUpUI,
 	interactive bool,
 ) bool {
 	phase = hookPhaseOf(phase)
@@ -151,7 +158,7 @@ func runDetachedHook(
 	target, command string,
 	args []string,
 	user, home string,
-	ui termio.UI,
+	ui termio.Logger,
 ) {
 	ui.Infof("starting detached %s hook %s (as %s, via %s)", phase, target, user, command)
 	job, err := sb.ExecDetached(ctx, command, args, msb.JobSpec{
@@ -211,7 +218,7 @@ func runBlockingHook(
 	phase homeconfig.HookPhase,
 	launch hookLaunch,
 	interactive bool,
-	ui termio.UI,
+	ui SetUpUI,
 ) bool {
 	if interactive {
 		return runBlockingHookInteractive(ctx, sb, phase, launch, ui)
@@ -280,7 +287,7 @@ func runBlockingHookInteractive(
 	sb msb.Sandbox,
 	phase homeconfig.HookPhase,
 	launch hookLaunch,
-	ui termio.UI,
+	ui SetUpUI,
 ) bool {
 	attachCtx, stopSignals := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
@@ -355,7 +362,7 @@ type SandboxSetup struct {
 	Sandbox            msb.Sandbox
 	Agent              agent.Resolved
 	ConfigFiles        *reprovision.ConfigFiles
-	UI                 termio.UI
+	UI                 SetUpUI
 	Restart            bool
 	Boot               VMBoot
 	Pending            LiveModifyPending
@@ -436,7 +443,7 @@ func provisionSandbox(
 	ctx context.Context,
 	sb msb.Sandbox,
 	cfs *reprovision.ConfigFiles,
-	ui termio.UI,
+	ui termio.Logger,
 	guardProvisioning ProvisionGuard,
 ) bool {
 	provisioned := true
@@ -605,7 +612,7 @@ func runReadyPhaseWhenOwned(
 	ctx context.Context,
 	sb msb.Sandbox,
 	cfs *reprovision.ConfigFiles,
-	ui termio.UI,
+	ui SetUpUI,
 	interactive bool,
 	provisioned bool,
 	pending LiveModifyPending,
@@ -647,7 +654,7 @@ func completeLiveModifyPending(ui termio.Logger, pending LiveModifyPending) {
 
 // warnDockerHooksWithoutEngine warns for each docker-phase hook that the runner
 // image has no Docker engine; the phase still runs those hooks.
-func warnDockerHooksWithoutEngine(hooks []homeconfig.HookSpec, ui termio.UI) {
+func warnDockerHooksWithoutEngine(hooks []homeconfig.HookSpec, ui termio.Logger) {
 	for _, h := range hooks {
 		if hookPhaseOf(h.Phase) != homeconfig.HookPhaseDocker {
 			continue

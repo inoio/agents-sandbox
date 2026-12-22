@@ -563,7 +563,7 @@ func TestPrepareSandboxInvokesRuntimeHomeMigrationOffer(t *testing.T) {
 
 	var offeredWith msb.Client
 	origOffer := offerRuntimeHomeMigration
-	offerRuntimeHomeMigration = func(_ context.Context, c msb.Client, _ termio.UI) error {
+	offerRuntimeHomeMigration = func(_ context.Context, c msb.Client, _ runtimemigration.UI) error {
 		offeredWith = c
 		return nil
 	}
@@ -616,7 +616,7 @@ func TestPrepareSandboxBlocksOnPendingRuntimeHomeMigration(t *testing.T) {
 	)
 
 	origOffer := offerRuntimeHomeMigration
-	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ termio.UI) error {
+	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ runtimemigration.UI) error {
 		return runtimemigration.ErrMigrationPending
 	}
 	t.Cleanup(func() { offerRuntimeHomeMigration = origOffer })

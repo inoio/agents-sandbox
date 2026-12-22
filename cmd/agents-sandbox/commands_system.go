@@ -33,7 +33,7 @@ type volumeOpFunc func(
 	image.ImageInfo,
 	bool,
 	bool,
-	termio.UI,
+	volume.EditUI,
 ) error
 
 // agentVersionResolver resolves the agent release to bake into the runner image
@@ -74,15 +74,25 @@ func headlessRefusal(opName string) error {
 
 var volumeOps = []volumeOp{
 	{
-		name:            cmdMigrate,
-		run:             volume.CmdMigrate,
+		name: cmdMigrate,
+		run: func(
+			ctx context.Context, dclient docker.Client, k state.Key, volumeName string,
+			info image.ImageInfo, rmOld, dryRun bool, ui volume.EditUI,
+		) error {
+			return volume.CmdMigrate(ctx, dclient, k, volumeName, info, rmOld, dryRun, ui)
+		},
 		short:           "Migrate: create new volume, copy files from existing volume on top",
 		removeHelp:      "Remove the old home volume after migration",
 		rejectsHeadless: false,
 	},
 	{
-		name:            cmdReset,
-		run:             volume.CmdReset,
+		name: cmdReset,
+		run: func(
+			ctx context.Context, dclient docker.Client, k state.Key, volumeName string,
+			info image.ImageInfo, rmOld, dryRun bool, ui volume.EditUI,
+		) error {
+			return volume.CmdReset(ctx, dclient, k, volumeName, info, rmOld, dryRun, ui)
+		},
 		short:           "Reset: create new volume from image, ",
 		removeHelp:      "Remove the old home volume after reset",
 		rejectsHeadless: false,
@@ -96,7 +106,7 @@ var volumeOps = []volumeOp{
 	},
 }
 
-func buildVolumeOpsCmd(ui termio.UI, op volumeOp) *cobra.Command {
+func buildVolumeOpsCmd(ui volume.EditUI, op volumeOp) *cobra.Command {
 	var removeOld bool
 	cmd := &cobra.Command{
 		Use:   op.name,
@@ -143,7 +153,7 @@ func buildCACertificatesFromContext(ctx context.Context) []string {
 // not the recorded baseline, but whatever they bake is still recorded as the
 // project's release. A dry run only reports the state-derived old volume, so it
 // leaves the runner image untouched.
-func prepareVolumeOp(c *cobra.Command, ui termio.UI, dryRun bool) (state.Key, image.ImageInfo, error) {
+func prepareVolumeOp(c *cobra.Command, ui volume.OpsUI, dryRun bool) (state.Key, image.ImageInfo, error) {
 	a, err := resolveAgentFlag(c)
 	if err != nil {
 		return state.Key{}, image.ImageInfo{}, err
@@ -201,7 +211,7 @@ func buildDoctorCmd(ui termio.Logger) *cobra.Command {
 	}
 }
 
-func buildListCmd(ui termio.UI) *cobra.Command {
+func buildListCmd(ui terminalOutputLoggerUI) *cobra.Command {
 	var (
 		labelsStr    []string
 		limit        uint32
@@ -279,7 +289,7 @@ func resolveBuildDockerSetting(cmd *cobra.Command) options.DockerSetting {
 	return runoptions.ResolveDockerSetting(cmd, resolverFromContext(cmd.Context()).Config())
 }
 
-func buildBuildCmd(ui termio.UI) *cobra.Command {
+func buildBuildCmd(ui buildUI) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdBuild,
 		Args:  cobra.NoArgs,
@@ -363,9 +373,20 @@ func buildBuildCmd(ui termio.UI) *cobra.Command {
 	return cmd
 }
 
+type buildUI interface {
+	termio.Logger
+	termio.SpinnerFactory
+	termio.Streams
+}
+
+type dockerfileUI interface {
+	termio.Logger
+	termio.Streams
+}
+
 // buildDockerfileCmd returns the "build dockerfile" subcommand, which prints
 // the runner Dockerfile exactly as it would be built without invoking docker.
-func buildDockerfileCmd(ui termio.UI) *cobra.Command {
+func buildDockerfileCmd(ui dockerfileUI) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdDockerfile,
 		Args:  cobra.NoArgs,
@@ -490,7 +511,7 @@ func buildVolumeCmd(ui termio.UI) *cobra.Command {
 }
 
 // volumeRemoveUI is the role set `volume remove` needs: confirm the removal and
-// report each removed volume. It is narrower than termio.UI.
+// report each removed volume. It is narrower than termio.Prompter and UI.
 type volumeRemoveUI interface {
 	termio.Confirmer
 	termio.Logger
@@ -595,7 +616,7 @@ func sandboxRemoveArgs(cmd *cobra.Command, args []string) error {
 	return cobra.ExactArgs(1)(cmd, args)
 }
 
-func buildPruneCmd(ui termio.UI) *cobra.Command {
+func buildPruneCmd(ui pruneUI) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdPrune + " [target]",
 		Args:  cobra.MaximumNArgs(1),
@@ -634,7 +655,7 @@ func buildPruneCmd(ui termio.UI) *cobra.Command {
 	return cmd
 }
 
-func buildImagePruneCmd(ui termio.UI) *cobra.Command {
+func buildImagePruneCmd(ui pruneUI) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdPrune,
 		Args:  cobra.NoArgs,
@@ -655,7 +676,7 @@ func buildImagePruneCmd(ui termio.UI) *cobra.Command {
 	return cmd
 }
 
-func buildVolumePruneCmd(ui termio.UI) *cobra.Command {
+func buildVolumePruneCmd(ui pruneUI) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdPrune,
 		Args:  cobra.NoArgs,
@@ -674,7 +695,7 @@ func buildVolumePruneCmd(ui termio.UI) *cobra.Command {
 	return cmd
 }
 
-func buildSandboxPruneCmd(ui termio.UI) *cobra.Command {
+func buildSandboxPruneCmd(ui pruneUI) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdPrune,
 		Args:  cobra.NoArgs,

@@ -19,7 +19,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
-	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -77,7 +76,7 @@ type buildRunnerImageFunc = func(
 	string,
 	[]byte,
 	image.BuildOptions,
-	termio.UI,
+	image.BuildUI,
 ) (image.ImageInfo, error)
 
 // withMockBuildRunnerImage installs a fake on the standalone build command's

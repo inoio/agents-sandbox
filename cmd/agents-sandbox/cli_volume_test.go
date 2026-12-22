@@ -23,7 +23,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
-	"github.com/inoio/agents-sandbox/internal/termio"
+	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
@@ -524,7 +524,7 @@ func TestBuildVolumeOpsForwardsPositionalNameAndInfo(t *testing.T) {
 	op := volumeOp{
 		name:       "probe",
 		removeHelp: "remove probe volume",
-		run: func(_ context.Context, _ docker.Client, _ state.Key, name string, info image.ImageInfo, _, _ bool, _ termio.UI) error {
+		run: func(_ context.Context, _ docker.Client, _ state.Key, name string, info image.ImageInfo, _, _ bool, _ volume.EditUI) error {
 			gotName = name
 			gotInfo = info
 			return nil

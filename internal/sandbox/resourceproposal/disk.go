@@ -152,7 +152,7 @@ func DetectAndOfferDiskRaise(
 	limits DiskLimits,
 	opts options.RunOptions,
 	paths configpaths.ConfigPaths,
-	ui termio.UI,
+	ui UI,
 ) map[string]string {
 	raised := map[string]string{}
 	for _, limit := range diskLimits {
@@ -200,7 +200,7 @@ func offerDiskRaise(
 	limits DiskLimits,
 	opts options.RunOptions,
 	paths configpaths.ConfigPaths,
-	ui termio.UI,
+	ui UI,
 ) string {
 	if !ui.IsInteractive() {
 		ui.Verbosef("recorded a full %s; a later interactive run will offer a raise", limit.name)

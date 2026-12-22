@@ -310,9 +310,16 @@ const (
 	actionUpgradeExit
 )
 
+// promptUI is the role set prompt needs: interactive choice and fallback
+// notification.
+type promptUI interface {
+	termio.Logger
+	termio.Prompter
+}
+
 // prompt asks the user how to proceed with a detected newer release. When the
 // UI is not interactive it falls back to a plain notification.
-func prompt(ui termio.UI, current, latest string) promptAction {
+func prompt(ui promptUI, current, latest string) promptAction {
 	if !ui.IsInteractive() {
 		notify(ui, current, latest)
 		return actionContinue
