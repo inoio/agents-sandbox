@@ -340,8 +340,8 @@ func TestRunServeOnlyClientLeaseFailureWarns(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{})
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: sb, key: key}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: sb, Key: key}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
@@ -506,8 +506,8 @@ func TestRunUsesSessionKeyForLease(t *testing.T) {
 		"sleep 1h": msbtest.NewTestResult(true, 0, "", "", nil),
 	}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: sb, target: "/workspace", key: key}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: sb, Target: "/workspace", Key: key}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
@@ -563,13 +563,13 @@ func TestRunLearnStartsChannelBeforePrepareAndBaselinesBeforeAttach(t *testing.T
 	var fakeLearn *fakeLearnRun
 
 	origPrepare := prepareSandbox
-	prepareSandbox = func(_ context.Context, opts options.RunOptions, _ bool, _ prepare.UI) (preparedSandbox, error) {
+	prepareSandbox = func(_ context.Context, opts options.RunOptions, _ bool, _ prepare.UI) (*prepare.Session, error) {
 		events = append(events, "prepare")
 		if opts.Network.Fingerprint() != overlay.Fingerprint() {
 			t.Errorf("prepareSandbox saw policy %q, want the learn overlay", opts.Network.Fingerprint())
 		}
 		opts.SecretsLoaded([]msb.SecretEntry{secret})
-		return &fakePrepared{sb: sb, target: "/workspace", key: key}, nil
+		return &prepare.Session{Sandbox: sb, Target: "/workspace", Key: key}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = origPrepare })
 
@@ -613,14 +613,15 @@ func TestRunRecordsTheManagedBaselineBeforeAttach(t *testing.T) {
 	launcherFiles := map[string][]byte{"/home/dev/.config/opencode/opencode.jsonc": []byte(`{"share":"manual"}`)}
 	var events []string
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		events = append(events, "prepare")
-		return &fakePrepared{
-			sb:              learnRunSandbox(),
-			target:          "/workspace",
-			key:             key,
-			launcherFiles:   launcherFiles,
-			homeProvisioned: true,
+		return &prepare.Session{
+			Sandbox:                learnRunSandbox(),
+			Target:                 "/workspace",
+			Key:                    key,
+			LauncherHomeFiles:      launcherFiles,
+			HomeProvisioned:        true,
+			ProvisioningGeneration: 7,
 		}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = origPrepare })
@@ -666,7 +667,7 @@ func TestRecordManagedBaselineOnlyUnderTheStrictTransferWithAPolicy(t *testing.T
 			fakeLearn := &fakeLearnRun{}
 			ui := &termiotest.Mock{}
 
-			recordManagedBaseline(fakeLearn, state.Key{Slug: "s", Agent: tc.agent}, "s", &fakePrepared{},
+			recordManagedBaseline(fakeLearn, state.Key{Slug: "s", Agent: tc.agent}, "s", &prepare.Session{},
 				tc.strict, ui)
 
 			if recorded := fakeLearn.recordedBaseline; recorded != tc.want {
@@ -684,7 +685,7 @@ func TestRecordManagedBaselineWarnsWhenRecordingFails(t *testing.T) {
 	fakeLearn := &fakeLearnRun{managedBaselineErr: errors.New("disk full")}
 	ui := &termiotest.Mock{}
 
-	recordManagedBaseline(fakeLearn, state.Key{Slug: "s", Agent: "opencode2"}, "s", &fakePrepared{}, true, ui)
+	recordManagedBaseline(fakeLearn, state.Key{Slug: "s", Agent: "opencode2"}, "s", &prepare.Session{}, true, ui)
 
 	if !warnContains(ui, "recording the managed config baseline failed: disk full") {
 		t.Errorf("warnings = %v, want the recording failure", ui.WarnCalls)
@@ -752,8 +753,8 @@ func TestRunLearnBeginFailureFallsBackToPassive(t *testing.T) {
 	t.Cleanup(func() { learnBegin = origBegin })
 
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = origPrepare })
 
@@ -787,8 +788,8 @@ func TestRunLearnBaselineFailureWarns(t *testing.T) {
 	t.Cleanup(func() { learnBegin = origBegin })
 
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: learnRunSandbox(), target: "/workspace", key: key}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: learnRunSandbox(), Target: "/workspace", Key: key}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = origPrepare })
 
@@ -847,8 +848,13 @@ func TestRunSetupRequiresABaselineBeforeAttach(t *testing.T) {
 			t.Cleanup(func() { learnBegin, prepareSandbox = originalBegin, originalPrepare })
 			learnBegin = func(network.Policy) (learnSession, error) { return fake, nil }
 			sandbox := learnRunSandbox()
-			prepared := &fakePrepared{sb: sandbox, target: "/workspace", key: key}
-			prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
+			cleanedUp := false
+			sandbox.DetachFn = func(context.Context) error {
+				cleanedUp = true
+				return nil
+			}
+			prepared := &prepare.Session{Sandbox: sandbox, Target: "/workspace", Key: key}
+			prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 				assertOwnership("VM preparation")
 				return prepared, nil
 			}
@@ -861,7 +867,7 @@ func TestRunSetupRequiresABaselineBeforeAttach(t *testing.T) {
 			if !fake.closed {
 				t.Error("setup run did not close the learning session")
 			}
-			if !prepared.cleanedUp {
+			if !cleanedUp {
 				t.Error("setup run did not clean up preparation")
 			}
 			if warnContains(ui, "capturing the session baseline failed") {
@@ -895,8 +901,8 @@ func TestRunLearnFinishFailureWarns(t *testing.T) {
 	t.Cleanup(func() { learnBegin = origBegin })
 
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: learnRunSandbox(), target: "/workspace", key: key}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: learnRunSandbox(), Target: "/workspace", Key: key}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = origPrepare })
 
@@ -930,8 +936,8 @@ func TestRunLearnFinishReceivesCapturedHomeAndBase(t *testing.T) {
 	t.Cleanup(func() { learnBegin = origBegin })
 
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: learnRunSandbox(), target: "/workspace", key: key}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: learnRunSandbox(), Target: "/workspace", Key: key}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = origPrepare })
 
@@ -981,9 +987,9 @@ func TestRunLearnPreservesTheCaptureOnCancelledContext(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		cancel()
-		return &fakePrepared{sb: learnRunSandbox(), target: "/workspace", key: key}, nil
+		return &prepare.Session{Sandbox: learnRunSandbox(), Target: "/workspace", Key: key}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = origPrepare })
 
@@ -1029,8 +1035,8 @@ func runWith(ctx context.Context, t *testing.T, sb msb.Sandbox, ui termio.UI, op
 	key := state.Key{Slug: "interrupted", Agent: "opencode2"}
 	seedSessionHomeState(t, key)
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: sb, target: "/workspace", key: key}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: sb, Target: "/workspace", Key: key}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = origPrepare })
 	opts.Agent = "opencode2"
@@ -1203,8 +1209,8 @@ func TestRunLearnReturnsAttachErrorAfterFinish(t *testing.T) {
 	t.Cleanup(func() { learnBegin = origBegin })
 
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: sb, target: "/workspace", key: key}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: sb, Target: "/workspace", Key: key}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = origPrepare })
 
@@ -1230,8 +1236,8 @@ func TestRunServeOnlyReturnsDeadlineExceeded(t *testing.T) {
 	ui := &termiotest.Mock{}
 	sb := msbtest.NewMockSandbox(msbtest.SandboxOpts{})
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: sb, serveHostPort: 4096}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: sb, ServeHostPort: 4096}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
@@ -1364,9 +1370,9 @@ func TestRunDryRunDoesNotPrepareSandbox(t *testing.T) {
 	ui := &termiotest.Mock{}
 	stubPreviewSandbox(t, prepare.Preview{AgentVersion: "1.0.0", ImageTag: "tag", HomeVolume: "vol"})
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		t.Error("prepareSandbox must not run in dry-run mode")
-		return &fakePrepared{}, nil
+		return &prepare.Session{}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = orig })
 
@@ -1400,13 +1406,14 @@ func TestRunDryRunVM(t *testing.T) {
 	ui := &termiotest.Mock{}
 	var gotSkipVM bool
 	orig := prepareSandbox
-	prepareSandbox = func(_ context.Context, _ options.RunOptions, skipVM bool, _ prepare.UI) (preparedSandbox, error) {
+	prepareSandbox = func(_ context.Context, _ options.RunOptions, skipVM bool, _ prepare.UI) (*prepare.Session, error) {
 		gotSkipVM = skipVM
-		return &fakePrepared{}, nil
+		return &prepare.Session{}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
-	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{}), options.ModeSkipVM, ui)
+	trace := &lifecycle.Trace{}
+	err := Run(context.Background(), resolvedRunOptions(t, options.RunOptions{Trace: trace}), options.ModeSkipVM, ui)
 	if err != nil {
 		t.Fatalf("Run dry-run-vm: %v", err)
 	}
@@ -1416,14 +1423,17 @@ func TestRunDryRunVM(t *testing.T) {
 	if len(ui.InfoCalls) == 0 || ui.InfoCalls[0] != "dry-run: Would start agent session in VM" {
 		t.Errorf("info = %v, want dry-run-vm message", ui.InfoCalls)
 	}
+	if got := trace.Stages(); len(got) != 0 {
+		t.Errorf("trace = %v, want no Attach stage on a skip-VM run", got)
+	}
 }
 
 func TestRunServeOnlyPath(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: msbtest.NewMockSandbox(msbtest.SandboxOpts{})}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: msbtest.NewMockSandbox(msbtest.SandboxOpts{})}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
@@ -1453,10 +1463,10 @@ func TestRunServeOnlyUsesSessionServeHostPort(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{
-			sb:            msbtest.NewMockSandbox(msbtest.SandboxOpts{}),
-			serveHostPort: 4099,
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{
+			Sandbox:       msbtest.NewMockSandbox(msbtest.SandboxOpts{}),
+			ServeHostPort: 4099,
 		}, nil
 	}
 	defer func() { prepareSandbox = orig }()
@@ -1502,10 +1512,10 @@ func TestRunServeOnlyMessageReflectsStdinWatch(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			ui := &termiotest.Mock{}
 			orig := prepareSandbox
-			prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-				return &fakePrepared{
-					sb:            msbtest.NewMockSandbox(msbtest.SandboxOpts{}),
-					serveHostPort: 4099,
+			prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+				return &prepare.Session{
+					Sandbox:       msbtest.NewMockSandbox(msbtest.SandboxOpts{}),
+					ServeHostPort: 4099,
 				}, nil
 			}
 			defer func() { prepareSandbox = orig }()
@@ -1540,11 +1550,11 @@ func TestRunServeOnlyDefersChangedPort(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{
-			sb:                msbtest.NewMockSandbox(msbtest.SandboxOpts{}),
-			serveHostPort:     4099,
-			servePortDeferred: true,
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{
+			Sandbox:           msbtest.NewMockSandbox(msbtest.SandboxOpts{}),
+			ServeHostPort:     4099,
+			ServePortDeferred: true,
 		}, nil
 	}
 	defer func() { prepareSandbox = orig }()
@@ -1607,11 +1617,11 @@ func TestRunServeOnlyDeferredReturnsCleanly(t *testing.T) {
 		},
 	}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{
-			sb:                sb,
-			serveHostPort:     4099,
-			servePortDeferred: true,
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{
+			Sandbox:           sb,
+			ServeHostPort:     4099,
+			ServePortDeferred: true,
 		}, nil
 	}
 	defer func() { prepareSandbox = orig }()
@@ -1650,7 +1660,7 @@ func TestRunPrepareSandboxError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		return nil, errors.New("prepare boom")
 	}
 	defer func() { prepareSandbox = orig }()
@@ -1668,7 +1678,7 @@ func TestRunPrepareErrorDoesNotEmitTerminalReset(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		return nil, errors.New("prepare boom")
 	}
 	defer func() { prepareSandbox = orig }()
@@ -1689,8 +1699,8 @@ func TestShellAttachEmitsTerminalReset(t *testing.T) {
 	ui, written := newTerminalStdoutUI(t)
 	sb := &msbtest.MockSandbox{AttachCode: -1, Name_: "test-vm"}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: sb, target: "/workspace"}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: sb, Target: "/workspace"}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
@@ -1723,8 +1733,8 @@ func TestRunServeOnlyWarnsAboutContainersAfterCancel(t *testing.T) {
 		},
 	})}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: sb, key: state.Key{Slug: "warncontainers", Agent: "opencode2"}}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: sb, Key: state.Key{Slug: "warncontainers", Agent: "opencode2"}}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
@@ -1769,12 +1779,12 @@ func TestRunNormalCallsRunAttach(t *testing.T) {
 	}
 	orig := prepareSandbox
 	var gotSkipVM bool
-	prepareSandbox = func(_ context.Context, _ options.RunOptions, skipVM bool, _ prepare.UI) (preparedSandbox, error) {
+	prepareSandbox = func(_ context.Context, _ options.RunOptions, skipVM bool, _ prepare.UI) (*prepare.Session, error) {
 		gotSkipVM = skipVM
-		return &fakePrepared{
-			sb:     sb,
-			target: "/workspace",
-			key:    state.Key{Slug: "normalattach", Agent: "opencode2"},
+		return &prepare.Session{
+			Sandbox: sb,
+			Target:  "/workspace",
+			Key:     state.Key{Slug: "normalattach", Agent: "opencode2"},
 		}, nil
 	}
 	defer func() { prepareSandbox = orig }()
@@ -1851,8 +1861,8 @@ func TestRunPrintsTheHostResumeCommand(t *testing.T) {
 			sb := &msbtest.MockSandbox{AttachCode: tc.attachCode, AttachErr: tc.attachErr, Name_: "test-vm"}
 			key := state.Key{Slug: "resumehint", Agent: tc.agent}
 			orig := prepareSandbox
-			prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-				return &fakePrepared{sb: sb, target: "/workspace", key: key}, nil
+			prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+				return &prepare.Session{Sandbox: sb, Target: "/workspace", Key: key}, nil
 			}
 			t.Cleanup(func() { prepareSandbox = orig })
 
@@ -1884,8 +1894,8 @@ func TestRunStartsNotifyWatcher(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: msbtest.NewMockSandbox(msbtest.SandboxOpts{AttachCode: 0})}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: msbtest.NewMockSandbox(msbtest.SandboxOpts{AttachCode: 0})}, nil
 	}
 	defer func() { prepareSandbox = origPrepare }()
 
@@ -1917,8 +1927,8 @@ func TestRunDoesNotStartNotifyWatcherWhenInactive(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: msbtest.NewMockSandbox(msbtest.SandboxOpts{AttachCode: 0})}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: msbtest.NewMockSandbox(msbtest.SandboxOpts{AttachCode: 0})}, nil
 	}
 	defer func() { prepareSandbox = origPrepare }()
 
@@ -1943,8 +1953,8 @@ func TestRunLogsNotifyWatcherErrorAfterStop(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: msbtest.NewMockSandbox(msbtest.SandboxOpts{AttachCode: 0})}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: msbtest.NewMockSandbox(msbtest.SandboxOpts{AttachCode: 0})}, nil
 	}
 	defer func() { prepareSandbox = origPrepare }()
 
@@ -1978,8 +1988,8 @@ func TestRunDoesNotStartNotifyWatcherWithoutEventStreamProvider(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: msbtest.NewMockSandbox(msbtest.SandboxOpts{AttachCode: 0})}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: msbtest.NewMockSandbox(msbtest.SandboxOpts{AttachCode: 0})}, nil
 	}
 	defer func() { prepareSandbox = origPrepare }()
 
@@ -2294,8 +2304,8 @@ func TestShellAndRunServeHostOpenerWhileAttached(t *testing.T) {
 			}
 			sb.ExecOut = map[string]msb.ShellResult{"sleep 1h": msbtest.NewTestResult(true, 0, "", "", nil)}
 			original := prepareSandbox
-			prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-				return &fakePrepared{sb: sb, target: "/workspace", homeVolume: "home-vol"}, nil
+			prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+				return &prepare.Session{Sandbox: sb, Target: "/workspace", HomeVolume: "home-vol"}, nil
 			}
 			t.Cleanup(func() { prepareSandbox = original })
 
@@ -2314,7 +2324,7 @@ func TestShellPrepareSandboxError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		return nil, errors.New("prepare boom")
 	}
 	defer func() { prepareSandbox = orig }()
@@ -2353,9 +2363,9 @@ func TestShellDryRunDoesNotPrepareSandbox(t *testing.T) {
 	ui := &termiotest.Mock{}
 	stubPreviewSandbox(t, prepare.Preview{AgentVersion: "1.0.0", ImageTag: "tag", HomeVolume: "vol"})
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		t.Error("prepareSandbox must not run in dry-run mode")
-		return &fakePrepared{}, nil
+		return &prepare.Session{}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = orig })
 
@@ -2389,13 +2399,19 @@ func TestShellDryRunVM(t *testing.T) {
 	ui := &termiotest.Mock{}
 	var gotSkipVM bool
 	orig := prepareSandbox
-	prepareSandbox = func(_ context.Context, _ options.RunOptions, skipVM bool, _ prepare.UI) (preparedSandbox, error) {
+	prepareSandbox = func(_ context.Context, _ options.RunOptions, skipVM bool, _ prepare.UI) (*prepare.Session, error) {
 		gotSkipVM = skipVM
-		return &fakePrepared{}, nil
+		return &prepare.Session{}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
-	err := Shell(context.Background(), resolvedRunOptions(t, options.RunOptions{}), options.ModeSkipVM, ui)
+	trace := &lifecycle.Trace{}
+	err := Shell(
+		context.Background(),
+		resolvedRunOptions(t, options.RunOptions{Trace: trace}),
+		options.ModeSkipVM,
+		ui,
+	)
 	if err != nil {
 		t.Fatalf("Shell dry-run-vm: %v", err)
 	}
@@ -2404,6 +2420,9 @@ func TestShellDryRunVM(t *testing.T) {
 	}
 	if len(ui.InfoCalls) == 0 || ui.InfoCalls[0] != "dry-run: Would start interactive shell session" {
 		t.Errorf("info = %v, want dry-run shell message", ui.InfoCalls)
+	}
+	if got := trace.Stages(); len(got) != 0 {
+		t.Errorf("trace = %v, want no Attach stage on a skip-VM shell", got)
 	}
 }
 
@@ -2420,8 +2439,8 @@ func TestShellNormalCallsRunAttach(t *testing.T) {
 		"sleep 1h": msbtest.NewTestResult(true, 0, "", "", nil),
 	}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: sb, target: "/workspace"}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: sb, Target: "/workspace"}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
@@ -2456,8 +2475,8 @@ func TestShellUsesGuestCWD(t *testing.T) {
 		"sleep 1h": msbtest.NewTestResult(true, 0, "", "", nil),
 	}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: sb, target: "/workspace", guestCWD: "/workspace/sub"}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: sb, Target: "/workspace", GuestCWD: "/workspace/sub"}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
@@ -3173,8 +3192,8 @@ func TestShellPostAttachOffer(t *testing.T) {
 		MetricsResult: &msb.Metrics{MemoryBytes: 1024 << 20, MemoryLimitBytes: 4096 << 20},
 	}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: sb, target: "/workspace", key: k}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: sb, Target: "/workspace", Key: k}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
@@ -3316,8 +3335,8 @@ func TestRunServeOnlyBoundsThePostSessionScan(t *testing.T) {
 func TestRunDryRunVMReportsMaxLifetime(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
@@ -3346,8 +3365,8 @@ func TestRunDryRunVMReportsMaxLifetime(t *testing.T) {
 func TestShellDryRunVMReportsMaxLifetime(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
@@ -3500,9 +3519,9 @@ func TestRunStartsMaintenanceAfterPrepare(t *testing.T) {
 	ui := &termiotest.Mock{}
 	orig := prepareSandbox
 	prepared := false
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		prepared = true
-		return &fakePrepared{}, nil
+		return &prepare.Session{}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
@@ -3528,7 +3547,7 @@ func TestRunDoesNotStartMaintenanceWhenPrepareFails(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		return nil, errors.New("prepare failed")
 	}
 	defer func() { prepareSandbox = orig }()
@@ -3550,8 +3569,8 @@ func TestShellStartsMaintenanceAfterPrepare(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	ui := &termiotest.Mock{}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{}, nil
 	}
 	defer func() { prepareSandbox = orig }()
 
@@ -3580,8 +3599,8 @@ func TestRunReportsAContinuedLearnSession(t *testing.T) {
 	learnBegin = func(network.Policy) (learnSession, error) { return fake, nil }
 	t.Cleanup(func() { learnBegin = origBegin })
 	origPrepare := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{sb: learnRunSandbox(), target: "/workspace", key: key}, nil
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{Sandbox: learnRunSandbox(), Target: "/workspace", Key: key}, nil
 	}
 	t.Cleanup(func() { prepareSandbox = origPrepare })
 
@@ -3642,12 +3661,12 @@ func TestRunReleasesStartupKeepAliveBeforeAttach(t *testing.T) {
 		return 0, nil
 	}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		events = append(events, "prepare")
-		return &fakePrepared{
-			sb:     sb,
-			target: "/workspace",
-			releaseStartupKeepAlive: func() error {
+		return &prepare.Session{
+			Sandbox: sb,
+			Target:  "/workspace",
+			StartupKeepAlive: func() error {
 				events = append(events, "release-keepalive")
 				return nil
 			},
@@ -3681,12 +3700,12 @@ func TestShellReleasesStartupKeepAliveBeforeAttach(t *testing.T) {
 		return 0, nil
 	}
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		events = append(events, "prepare")
-		return &fakePrepared{
-			sb:     sb,
-			target: "/workspace",
-			releaseStartupKeepAlive: func() error {
+		return &prepare.Session{
+			Sandbox: sb,
+			Target:  "/workspace",
+			StartupKeepAlive: func() error {
 				events = append(events, "release-keepalive")
 				return nil
 			},
@@ -3721,12 +3740,12 @@ func TestRunServeOnlyReleasesStartupKeepAliveBeforeServeKeeper(t *testing.T) {
 	}
 	t.Cleanup(func() { keepVMAlive = origKeep })
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
 		events = append(events, "prepare")
-		return &fakePrepared{
-			sb:     msbtest.NewMockSandbox(msbtest.SandboxOpts{}),
-			target: "/workspace",
-			releaseStartupKeepAlive: func() error {
+		return &prepare.Session{
+			Sandbox: msbtest.NewMockSandbox(msbtest.SandboxOpts{}),
+			Target:  "/workspace",
+			StartupKeepAlive: func() error {
 				events = append(events, "release-keepalive")
 				return nil
 			},
@@ -3755,11 +3774,11 @@ func TestShellLogsStartupKeepAliveReleaseError(t *testing.T) {
 	sb := learnRunSandbox()
 	boom := errors.New("release boom")
 	orig := prepareSandbox
-	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-		return &fakePrepared{
-			sb:     sb,
-			target: "/workspace",
-			releaseStartupKeepAlive: func() error {
+	prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+		return &prepare.Session{
+			Sandbox: sb,
+			Target:  "/workspace",
+			StartupKeepAlive: func() error {
 				return boom
 			},
 		}, nil

@@ -190,10 +190,50 @@ and still match what the user reviewed. A proposal whose integration fails these
 integration. A competing integration in the current config refuses the whole proposal. This checks launcher config scopes, not OpenCode's project discovery,
 custom-image environment or system config, or changes made by code running in the guest.
 A Context7 entry in any other shape, a local command among them, is an unevaluated
-path. Its headers, environment, and any `oauth` value but `false` stay refused. Local commands, other endpoints,
-headers or OAuth configuration, local plugin selectors, floating versions, and plugin option objects have no automatic
+path. Its environment, any `oauth` value but `false`, and every header but the credential headers below stay
+refused, as they do for any server; `oauth: false` is admitted on any server. Local commands, other endpoints,
+OAuth configuration, local plugin selectors, floating versions, and plugin option objects have no automatic
 authorization. Existing user-tier handling of unevaluated paths is still subject to the same fixed-baseline rules;
 consent cannot expand it or rescue a structurally refused unit.
+
+### OpenCode 2 MCP header tokens
+
+A remote MCP server's credential header holds a credential, treated like a provider's `apiKey`. A header is a credential
+when it is `Authorization` or `X-API-Key`, or `secretshape.NamesAStoredSecret` accepts its name (`PRIVATE-TOKEN`,
+`X-Auth-Token`, `X-Goog-Api-Key`). `Cookie`, `Set-Cookie`, `Proxy-Authorization`, and `Host` are never copied. Any other
+header is an ordinary setting: it stays an unevaluated path the user tier authorizes, and the shape rules judge its value.
+The server needs `type: "remote"` and an `https` `url` without userinfo whose host is neither loopback nor the host
+gateway: the secret proxy substitutes a placeholder only into HTTPS requests that leave the machine.
+
+| Header value | Host seed | Write-back |
+| --- | --- | --- |
+| A literal without whitespace, optionally behind `Bearer `, `Basic `, or `Token ` (any case, kept as written) | Stored as `MCP_<SERVER>_TOKEN` (`_API_KEY` for `X-API-Key`, else the header's upper-cased name with each non-alphanumeric character an underscore), scoped to the server's host and to that header (`header_fields`); the copy holds `${NAME}` behind the kept prefix | Refused |
+| A whole `${NAME}` or `{env:NAME}` behind the same optional prefix | Admitted when the declaration covers the host, as for a provider key | Same rule |
+| Anything else: other schemes, embedded references, several credentials in one value | Refused as `mcp-header-unsupported` | Same |
+
+The host's name is ASCII letters, digits, `.`, `-`, and `:`; a wildcard, a trailing dot, a name below `.localhost`, and a
+decimal or hexadecimal number that is not a dotted-quad address (`127.1`, `0x7f.1`) refuse. A secret limited to header fields
+authorizes a reference in one of those headers only, never a provider key.
+
+A header whose name is no HTTP token (`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`) refuses as `mcp-header-unsupported`. A refusal shows an
+MCP server id that fits the server-name grammar (`^[a-z0-9][a-z0-9_-]{0,63}$`) and a header name that is a token, never a value; a
+name outside its grammar, or one that reads as a reference or a secret, renders as `<key N>`. Showing a name does not name it: the
+member-key checks still run on it. `mcp-header-unsupported`
+names the next step: remove or correct the header and, for a credential header on an eligible server, declare the token in
+`env.secret.yaml` with `host` and `header_fields` and reference it as `{env:NAME}`; a write-back says to restore the reference.
+
+A server two unit members both give a `type` or `url` refuses the unit: no write-back could merge them.
+
+The server itself stays an unevaluated path, so the user tier has to authorize it. The declare offer names each
+header and host whose token accepting it would store, and the seed reports every stored header token. The seed walks the unit again under its lock: a token under a
+pattern accepted in this run that the dialog did not name (the host config changed while it was open) refuses the unit. A server a saved pattern already covers
+is not asked about again, as a provider key is moved without a question. The installed value uses `${NAME}`, the secret's placeholder, which
+OpenCode 2 sends verbatim for the proxy to substitute. Two servers whose names yield one env-var name with
+different values or hosts refuse.
+
+A provider key is scoped to the host of its `baseURL`, which must be written with ASCII letters, digits, `.`, `-`, and `:`.
+A pattern host (`*`, `*.com`) refuses the key as `credential-unclassified` on seed and write-back, and the read-back's
+endpoint-host fallback names no host for it, so no secret scope widens from a configured URL.
 
 ## Authorization
 
@@ -393,12 +433,17 @@ the unit would write it, so it never overwrites a file it did not write nor inst
 harness would merge. The accepted patterns are the install's last write, saved only for a unit with a
 copy to install, so consent is recorded exactly when the copy goes ahead. If a secret, config, or pattern
 write then fails, the seed removes the copies it wrote and restores the secret file to the bytes and mode it held before the seed's first write, or removes
-it when there was none, so a failed seed leaves no declaration that would hide the first-run menu. A copy
+it when there was none, so a failed seed leaves no declaration that would hide the first-run menu. A copy that no longer holds the bytes the seed wrote is kept and reported. A copy
 the rollback cannot remove is reported for removal; a secret file it cannot restore is reported apart, to
 restore or reconcile, never for removal, since it may hold the user's own declarations. Declarations the user wrote are never deleted. No config is intentionally installed after a dependency
 failure. Per-file installed-but-not-durable errors retain their meaning from the
 [atomic-write contract](../../state/state-model.md#installed-write-marker); do not report an already
 installed file as untouched or destructively roll it back.
+
+The primary agent directory displaces the legacy namespace of every checkout by existing. A seed that found it
+absent under the lock and copied nothing into it removes it and the empty directories below it, with `rmdir` only,
+so whatever another writer added keeps them. A failed install therefore copies no instructions into an absent
+directory and reports how many it withheld; into an existing one it copies them as usual.
 
 Writing the secret before the config assumes the binding is new. A previously managed config can already
 carry a placeholder for the same env-var name whose secret entry is absent or was removed; adding the

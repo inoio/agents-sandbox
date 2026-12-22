@@ -175,6 +175,14 @@ func seedSetupFromHost(
 	case seeded.Secrets > 0:
 		ui.Infof("first-run setup: seeded %d secret(s) from your host config", seeded.Secrets)
 	}
+	for _, secret := range seeded.HeaderSecrets {
+		ui.Infof("first-run setup: stored the token of %s as a secret for %s",
+			strings.Join(secret.Path, "."), secret.Host)
+	}
+	for _, location := range seeded.OmittedEntries {
+		ui.Infof("first-run setup: left out %s of your host config; it is not part of the import",
+			strings.Join(location, "."))
+	}
 	if seeded.InstructionFiles != 0 {
 		ui.Infof(
 			"first-run setup: copied %d instruction file(s) into %s",
@@ -193,15 +201,32 @@ func seedOptions(ui loggerPrompterUI, paths configpaths.ConfigPaths, slug, agent
 		ui.Warnf("first-run setup: %s in the %s config: %s", diagnostic.Key, diagnostic.Scope, diagnostic.Reason)
 	}
 	options := firstrun.SeedOptions{
-		Patterns: tier.Patterns, Declare: nil,
+		Patterns: tier.Patterns, Declare: nil, OmitEntries: nil,
 		OnLockWait: func() { ui.Info(secretbinding.LockWaitNotice(slug)) },
 	}
 	if ui.IsInteractive() {
 		options.Declare = func(offer firstrun.DeclareOffer) ([]string, bool) {
 			return declareUnreviewedPaths(ui, offer)
 		}
+		options.OmitEntries = func(offer firstrun.OmitOffer) bool {
+			return leaveOutEntries(ui, offer)
+		}
 	}
 	return options
+}
+
+// leaveOutEntries asks, in one confirmation prompt, whether to import a host
+// file without the whole entries that refuse it. The prompt names each entry and
+// the reason, never a value; the entries stay in the host config.
+func leaveOutEntries(ui termio.Confirmer, offer firstrun.OmitOffer) bool {
+	lines := []string{fmt.Sprintf("`%s` holds entries %s cannot import:", offer.HostPath, offer.Agent)}
+	for _, entry := range offer.Entries {
+		lines = append(lines, "  "+strings.Join(entry.Location, ".")+" ("+entry.Reason+")")
+	}
+	lines = append(lines,
+		"Import the rest without them? They stay in your host config and are not copied.")
+	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
+	return err == nil && accepted
 }
 
 // declareUnreviewedPaths asks, in one confirmation prompt, whether to save
@@ -230,6 +255,13 @@ func declareUnreviewedPaths(ui termio.Confirmer, offer firstrun.DeclareOffer) ([
 	if len(patterns) == 0 {
 		// gomutants:disable-next-line RETURN_TRUE reason="accepting no patterns saves nothing"
 		return nil, false
+	}
+	if secrets := offer.HeaderSecrets; len(secrets) > 0 {
+		lines = append(lines, "Header tokens are stored as secrets for this repository, sent only to the named host"+
+			" and never copied into the VM:")
+		for _, secret := range secrets {
+			lines = append(lines, "  "+strings.Join(secret.Path, ".")+" -> "+secret.Host)
+		}
 	}
 	lines = append(lines, "Allow these settings to be copied for this repository (saved to learn.safe-key-patterns)?")
 	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)

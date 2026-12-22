@@ -171,6 +171,17 @@ func TestChangedTargets(t *testing.T) {
 			[]string{"pr-review-state-test"},
 		},
 		{
+			"modified shared CodeRabbit summary jq",
+			"scripts/coderabbit-summary.jq",
+			"# x",
+			[]string{
+				"pr-review-gate-test",
+				"pr-review-state-test",
+				"request-coderabbit-review-test",
+				"wait-for-review-test",
+			},
+		},
+		{
 			"modified pr-review-resolve script",
 			"scripts/pr-review-resolve.sh",
 			"# x",

@@ -101,6 +101,7 @@ var (
 	opencode2ProviderID = regexp.MustCompile(`^[a-z][a-z0-9.-]{0,63}$`)
 	opencode2ModelID    = regexp.MustCompile(`^[A-Za-z0-9~][A-Za-z0-9._:@/~-]{0,127}$`)
 	opencode2MCPName    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	httpHeaderName      = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`)
 	compactionPercent   = regexp.MustCompile(`^([1-9][0-9]?)%$`)
 	npmPackageName      = regexp.MustCompile(`^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$`)
 )
@@ -298,7 +299,7 @@ func (p opencode2Policy) baseURLAllowed(
 		return refuse(ReasonValueOutsideDomain)
 	}
 	switch endpoint.Scheme {
-	case "https":
+	case schemeHTTPS:
 		return allow()
 	case "http":
 		if localEndpointHost(endpoint.Hostname()) || !providerHasAPIKey(ctx.Document, keyPath[1]) {
@@ -316,7 +317,7 @@ func httpsHostGateway(document *configdecode.TransferDocument, provider string) 
 		return false
 	}
 	endpoint, err := url.Parse(baseURL.Scalar)
-	return err == nil && endpoint.Scheme == "https" && strings.EqualFold(endpoint.Hostname(), opencode2HostGateway)
+	return err == nil && endpoint.Scheme == schemeHTTPS && strings.EqualFold(endpoint.Hostname(), opencode2HostGateway)
 }
 
 // localEndpointHost reports whether host is loopback or the host gateway.
@@ -421,7 +422,8 @@ func hostsForProvider(
 ) (string, bool) {
 	if baseURL := lookupMember(document, keyProvider, provider, keyOptions, keyBaseURL); baseURL != nil &&
 		baseURL.Kind == configdecode.TransferString {
-		if endpoint, err := url.Parse(baseURL.Scalar); err == nil && endpoint.Hostname() != "" {
+		// A host that is a pattern would scope the secret to every host it matches.
+		if endpoint, err := url.Parse(baseURL.Scalar); err == nil && secretHostName.MatchString(endpoint.Hostname()) {
 			return strings.ToLower(endpoint.Hostname()), true
 		}
 		return "", false
@@ -691,6 +693,46 @@ func SplitProviderMember(documents []*configdecode.TransferDocument) (int, bool)
 	return 0, false // gomutants:disable INTEGER_DECREMENT,INTEGER_INCREMENT reason="callers read the index only of a split"
 }
 
+// SplitMCPServerMember returns the index of the first document that gives an
+// MCP server an endpoint an earlier one already gives it, in either spelling.
+// The write-back cannot merge the two, and a header token would be scoped to
+// one endpoint while the harness contacts the other.
+func SplitMCPServerMember(documents []*configdecode.TransferDocument) (int, bool) {
+	declared := map[string]bool{}
+	for index, document := range documents {
+		for _, id := range documentMCPEndpoints(document) {
+			if declared[id] {
+				return index, true
+			}
+			declared[id] = true
+		}
+	}
+	return 0, false // gomutants:disable INTEGER_DECREMENT,INTEGER_INCREMENT reason="callers read the index only of a split"
+}
+
+// documentMCPEndpoints lists the ids of the MCP servers the document gives a
+// type or url. A document holds one spelling of a server.
+func documentMCPEndpoints(document *configdecode.TransferDocument) []string {
+	var ids []string
+	for _, container := range [][]string{{keyMCP}, {keyMCP, keyMCPServers}} {
+		servers := lookupMember(document, container...)
+		if servers == nil {
+			// gomutants:disable-next-line INVERT_LOOP_CTRL reason="no mcp group means no mcp.servers group either, so stopping at the first absent container finds the same servers"
+			continue
+		}
+		for _, server := range servers.Members {
+			// Under mcp, "servers" is the native container, not a legacy server.
+			if len(container) == 1 && server.Key == keyMCPServers {
+				continue
+			}
+			if lookupChild(server.Value, "type") != nil || lookupChild(server.Value, "url") != nil {
+				ids = append(ids, server.Key)
+			}
+		}
+	}
+	return ids
+}
+
 // documentProviderIDs lists the provider ids the document declares.
 func documentProviderIDs(document *configdecode.TransferDocument) []string {
 	providers := lookupMember(document, keyProvider)
@@ -945,4 +987,170 @@ func reviewedMCP(node *configdecode.TransferValue) bool {
 		member = member.Value.Members[0]
 	}
 	return member.Key == context7 && reviewedContext7(member.Value)
+}
+
+// mcpHeaderSecrets are the request headers whose credential the transfer can
+// hold as a secret, by lower-cased name, with the suffix of the secret's env-var
+// name.
+var mcpHeaderEnvSuffixes = map[string]string{"authorization": "_TOKEN", "x-api-key": "_API_KEY"}
+
+// mcpNeverCopiedHeaders are never copied, whatever the user authorizes: they
+// carry a session or steer the request to another host or proxy.
+var mcpNeverCopiedHeaders = []string{"cookie", "set-cookie", "proxy-authorization", "host"}
+
+// mcpAuthSchemes are the scheme words kept in front of a stored credential.
+var mcpAuthSchemes = []string{"bearer ", "basic ", "token "}
+
+const schemeHTTPS = "https"
+
+// ambiguousHostSpelling reports a host the secret scope could not name exactly
+// or that names no remote machine: an unspecified address, a trailing dot, a number, decimal or hexadecimal, that is not a dotted-quad
+// address but that resolvers read as one, and a name below localhost.
+func ambiguousHostSpelling(host string) bool {
+	// A host that is no address parses to nil, which is not unspecified.
+	if net.ParseIP(host).IsUnspecified() {
+		return true
+	}
+	return strings.HasSuffix(host, ".") || strings.HasSuffix(strings.ToLower(host), ".localhost") ||
+		(numericHost.MatchString(host) && net.ParseIP(host) == nil)
+}
+
+// numericHost matches a host whose every label is decimal or 0x-hexadecimal.
+var numericHost = regexp.MustCompile(`^(0[xX][0-9a-fA-F]*|[0-9]+)(\.(0[xX][0-9a-fA-F]*|[0-9]+))*$`)
+
+var secretHostName = regexp.MustCompile(`^[A-Za-z0-9.:-]+$`)
+
+// legacyServerName matches a server id in the legacy spelling, where "servers"
+// is the native spelling's container.
+func legacyServerName(name string) bool { return name != keyMCPServers }
+
+// mcpHeadersDecision admits a header table; each header is decided by its own
+// row.
+func mcpHeadersDecision(node *configdecode.TransferValue) Decision {
+	// Only an object has members, so this refuses every other kind too.
+	if len(node.Members) == 0 {
+		return refuse(ReasonValueOutsideDomain)
+	}
+	decision := allow()
+	decision.ChildrenDecided = true
+	return decision
+}
+
+// mcpHeaderDecision treats a remote server's credential header like a
+// provider's apiKey, scoped to the server's host and to that header: a literal
+// is a static credential on the host seed, and a declared reference is
+// authorized. Every other header is refused.
+func (opencode2Policy) mcpHeaderDecision(
+	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
+) Decision {
+	header := keyPath[len(keyPath)-1]
+	lowered := strings.ToLower(header)
+	switch {
+	case !httpHeaderName.MatchString(header), slices.Contains(mcpNeverCopiedHeaders, lowered):
+		return refuse(ReasonMCPHeaderUnsupported)
+	case !mcpCredentialHeader(header):
+		// An ordinary setting of the server: the user tier authorizes it and
+		// the shape rules judge its value.
+		return unreviewed()
+	}
+	server := keyPath[:len(keyPath)-2]
+	host, reachable := mcpSecretHost(ctx.Document, server)
+	if !reachable || node.Kind != configdecode.TransferString {
+		return refuse(ReasonMCPHeaderUnsupported)
+	}
+	prefix, token := mcpSplitScheme(node.Scalar)
+	name := server[len(server)-1]
+	binding := CredentialBinding{
+		Provider: "mcp-" + name, EnvVar: "", Hosts: []string{host}, Host: host,
+		Prefix: prefix, HeaderField: strings.ToLower(header),
+	}
+	form, envVar, isReference := authorizableReference(token)
+	switch {
+	case isReference:
+		scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, envVar, binding.HeaderField)
+		switch {
+		case !declared:
+			return refuse(ReasonDependencyMissing)
+		case form == ReferenceDollar && !ctx.LiteralPlaceholders[envVar]:
+			return refuse(ReasonUnauthorizedReference)
+		case len(coveringScopes(scopes, host)) == 0:
+			if ctx.Direction == TransferWriteBack {
+				return refuse(ReasonWriteBackChanged)
+			}
+			return refuse(ReasonCredentialConflict)
+		}
+		binding.EnvVar, binding.Hosts = envVar, coveringScopes(scopes, host)
+		return Decision{Disposition: AuthorizedReference, Reason: "", Binding: &binding, ChildrenDecided: false}
+	case ctx.Direction != TransferSeed, token == "", holdsReference(token),
+		strings.ContainsFunc(token, unicode.IsSpace):
+		return refuse(ReasonMCPHeaderUnsupported)
+	}
+	binding.EnvVar = mcpHeaderEnvVar(name, header)
+	return Decision{Disposition: StaticCredential, Reason: "", Binding: &binding, ChildrenDecided: false}
+}
+
+// mcpCredentialHeader reports whether the header's name marks its value as a
+// credential.
+func mcpCredentialHeader(header string) bool {
+	// The camelCase spelling and the separator-only spelling split differently:
+	// XAuthToken only in the first, PRIVATE-ToKeN only in the second.
+	return secretshape.NamesAStoredSecret(header) || secretshape.NamesAStoredSecret(strings.ToUpper(header))
+}
+
+// mcpSplitScheme separates a leading scheme word (Bearer, Basic, Token, in any
+// case) from the credential, keeping it as written.
+func mcpSplitScheme(value string) (string, string) {
+	lowered := strings.ToLower(value)
+	for _, scheme := range mcpAuthSchemes {
+		// The schemes are ASCII and no other character lowercases into them, so
+		// the lowered text has the original's byte offsets there.
+		if strings.HasPrefix(lowered, scheme) {
+			return value[:len(scheme)], value[len(scheme):]
+		}
+	}
+	return "", value
+}
+
+// mcpHeaderEnvVar names the secret of a server's credential header:
+// MCP_<SERVER>_TOKEN for Authorization, _API_KEY for X-API-Key, else the
+// header's own name.
+func mcpHeaderEnvVar(server, header string) string {
+	suffix, known := mcpHeaderEnvSuffixes[strings.ToLower(header)]
+	if !known {
+		suffix = "_" + header
+	}
+	return "MCP_" + envVarSegment(server) + envVarSegment(suffix)
+}
+
+// envVarSegment upper-cases text and turns every character that is no letter or
+// digit into an underscore.
+func envVarSegment(text string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z':
+			return r - 'a' + 'A'
+		case r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			return r
+		}
+		return '_'
+	}, text)
+}
+
+// mcpSecretHost is the host a remote server's secret is scoped to. Only an
+// HTTPS request gets the placeholder substituted, and not one to this machine.
+func mcpSecretHost(document *configdecode.TransferDocument, server []string) (string, bool) {
+	kind := lookupMember(document, append(slices.Clone(server), "type")...)
+	address := lookupMember(document, append(slices.Clone(server), "url")...)
+	if kind == nil || kind.Scalar != context7Type || address == nil {
+		return "", false
+	}
+	endpoint, err := url.Parse(address.Scalar)
+	// The host becomes a secret scope and is shown to the user, so a wildcard
+	// or a character that reorders the text is refused.
+	if err != nil || endpoint.Scheme != schemeHTTPS || endpoint.User != nil ||
+		!secretHostName.MatchString(endpoint.Hostname()) || localEndpointHost(endpoint.Hostname()) ||
+		ambiguousHostSpelling(endpoint.Hostname()) {
+		return "", false
+	}
+	return strings.ToLower(endpoint.Hostname()), true
 }

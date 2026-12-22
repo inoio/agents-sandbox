@@ -24,6 +24,20 @@ import (
 	"github.com/inoio/agents-sandbox/internal/viperconfig"
 )
 
+// minimalConfirmLogger implements only the confirmation and logging roles, not
+// the full Prompter or UI.
+type minimalConfirmLogger struct{}
+
+func (minimalConfirmLogger) Confirm(string, bool) (bool, error) { return true, nil }
+func (minimalConfirmLogger) Info(string)                        {}
+func (minimalConfirmLogger) Infof(string, ...any)               {}
+func (minimalConfirmLogger) Warn(string)                        {}
+func (minimalConfirmLogger) Warnf(string, ...any)               {}
+func (minimalConfirmLogger) Error(string, error)                {}
+func (minimalConfirmLogger) Errorf(string, ...any)              {}
+func (minimalConfirmLogger) Verbose(string)                     {}
+func (minimalConfirmLogger) Verbosef(string, ...any)            {}
+
 // assertAssignable fails to compile unless its argument's type is assignable to
 // the explicitly given type parameter.
 func assertAssignable[T any](_ T) {}
@@ -94,6 +108,7 @@ func TestCommandBuildersUseNarrowRoles(_ *testing.T) {
 	assertAssignable[func(termio.Output) *cobra.Command](buildStateRepairCmd)
 	assertAssignable[func(termio.Confirmer) *cobra.Command](buildImageRemoveCmd)
 	assertAssignable[func(volumeRemoveUI) *cobra.Command](buildVolumeRemoveCmd)
+	assertAssignable[volumeRemoveUI](minimalConfirmLogger{})
 	assertAssignable[func(purgeUI) *cobra.Command](buildSandboxRemoveCmd)
 	assertAssignable[func(termio.Confirmer, bool) error](confirmPrune)
 	assertAssignable[func(buildUI) *cobra.Command](buildBuildCmd)

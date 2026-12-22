@@ -326,7 +326,7 @@ The user-facing offers in §7 carry the numbers; there is no separate banner.
 
 - `msb`: a `SandboxResizer` role (`ModifyWithResizeTracking`, `WaitForResizeOperations`);
   `realSandbox` implements it against the same delegation seams as the persisted handle.
-- `prepare`: `Session.Resizer()` (nil when the concrete sandbox cannot resize, e.g. dry run).
+- `prepare`: `Session.Resizer` field (nil when the concrete sandbox cannot resize, e.g. dry run).
 - `session`: the pressure watcher's per-sample callback; supervisor start/stop and its outcome in
   both the attach and serve-only paths; the enable and make-permanent offers.
 - `autogrow` (new): threshold, step, ceiling and its origin, in-flight guard, host check, outcome

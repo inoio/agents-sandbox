@@ -4,12 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/homeconfig"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
-	"github.com/inoio/agents-sandbox/internal/sandbox/options"
-	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
@@ -34,6 +31,10 @@ var (
 		termio.Streams
 	}{}
 	_ = ProjectVMCreation{UI: minimalLifecycleUI{}}
+	_ = SandboxSetup{UI: struct {
+		termio.Logger
+		termio.Streams
+	}{}}
 )
 
 // TestNarrowRoleSurfaces pins the vm package's narrowed roles: widening any
@@ -47,10 +48,7 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 	assertAssignable[func(
 		context.Context, configpaths.ConfigPaths, msb.Client, CopyDirection, string, string, string,
 	) (CopyResult, error)](CopyProjectFile)
-	assertAssignable[func(
-		context.Context, state.Key, msb.Sandbox, agent.Resolved, options.RunOptions, options.Seams,
-		*reprovision.ConfigFiles, SetUpUI, bool, VMBoot, string, string, ProvisionGuard,
-	) (string, error)](SetUpSandbox)
+	assertAssignable[func(context.Context, SandboxSetup) (string, error)](SetUpSandbox)
 	assertAssignable[func(
 		context.Context, configpaths.ConfigPaths, msb.Client, bool, bool, LifecycleUI, string,
 	) error](KillProjectVM)

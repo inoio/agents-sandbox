@@ -296,3 +296,14 @@ func TestRefuseReferencedImagesAllowsUnreferenced(t *testing.T) {
 		t.Fatalf("refuseReferencedImages() error = %v, want nil for unreferenced refs", err)
 	}
 }
+
+// minimalConfirmer implements only the confirmation role, proving RemoveImages
+// takes termio.Confirmer rather than the full Prompter or UI.
+type minimalConfirmer struct{}
+
+func (minimalConfirmer) Confirm(string, bool) (bool, error) { return true, nil }
+
+func TestRemoveImagesSignatureStaysNarrow(t *testing.T) {
+	assertAssignable[termio.Confirmer](minimalConfirmer{})
+	assertAssignable[func(context.Context, []string, bool, termio.Confirmer) error](RemoveImages)
+}

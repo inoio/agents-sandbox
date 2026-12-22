@@ -134,7 +134,7 @@ and the command builder that forwards to it, so the narrow type reaches the CLI 
 | prompt-only helpers: `resourceproposal.Ask`/`askRaise` (`resourceproposal.AskUI`: `IsInteractive` + `DiscardTypeAhead` + `Select` + `Input`); learn `interactive` and cmd's `validateExplicitSetup` (`IsInteractive`-only); learn `chosenExit` (`IsInteractive` + `DiscardTypeAhead` + `Select`) | minimal prompt composites |
 | volume prompt composites: `homeActionUI` (`Logger` + `IsInteractive` + `Select` + `Confirm`), `askHomeActionUI` (`Select` + `Warnf`), `editConfirmUI` (`termio.Confirmer` + `DiscardTypeAhead`) | minimal prompt composites |
 | targeted purge planning/execution (`cmd`'s `purgeUI`) | `termio.Confirmer` + `termio.Output` + `termio.Logger` |
-| build/load/cache and throwaway-sandbox work: `image.LoadUI` (`EnsureLoaded`), `image.BuildUI` (build/ensure), `image.CacheRefreshUI`, `volume.OpsUI` and its throwaway/prefill/copy/state paths, `vm.LifecycleUI` (`ProjectVMCreation.UI`, stop/kill), `prepare`'s `opsUI` | `termio.Logger` + `termio.SpinnerFactory` |
+| build/load/cache and throwaway-sandbox work: `image.LoadUI` (`EnsureLoaded`, `volume.withThrowawaySandbox`), `image.BuildUI` (build/ensure), `image.CacheRefreshUI`, `volume.OpsUI` and its prefill/copy/state paths, `vm.LifecycleUI` (`ProjectVMCreation.UI`, stop/kill), `prepare`'s `opsUI` | `termio.Logger` + `termio.SpinnerFactory` |
 | edit volume operations (`volume.EditUI`: `OpsUI` + `termio.Confirmer` + `HasTerminal` + `DiscardTypeAhead`) | `termio.Logger` + `termio.SpinnerFactory` + `termio.Confirmer` + `HasTerminal` + `DiscardTypeAhead` |
 | prepare's home flow (`prepare`'s `homeUI`) | `termio.Logger` + `termio.SpinnerFactory` + `termio.Prompter` |
 | prompt-and-log domain flows: `runtimemigration.UI`, `options.RuntimeHomeMigrationUI` (`Seams.RuntimeHomeMigrationOffer`), `resourceproposal.UI`, `reconfig.UI`, `learn.PromptUI` (incl. `continueUnfinishedLearning`), `firstrun.PromptUI`, `upgrade`'s `promptUI`, `prepare`'s `promptUI`, `session`'s `promptUI`, cmd's `loggerPrompterUI` (`gateProjectConfig`, `offerRunLearning`, first-run setup) | `termio.Logger` + `termio.Prompter` |
@@ -146,7 +146,7 @@ and the command builder that forwards to it, so the narrow type reaches the CLI 
 | cmd inspectors and storage (`inspectUI`), `buildDFCmd`, `buildStorageCmd` | `termio.TerminalState` + `termio.Output` (+ `termio.Logger` + `termio.Confirmer` for prune surfaces) |
 | cmd config learn/harden builders: `buildConfigLearnCmd` (`loggerPrompterUI`), `buildConfigHardenCmd` (`configHardenUI`) | `termio.Logger` + `termio.Prompter` (+ `termio.Output` for harden) |
 | cmd config output/report helpers: `buildConfigAgentCmd`/`printConfigAgent` (`outputLoggerUI`), `printHardenPreview` (`termio.Output`), `printHardenSummary`/`printReview` (`termio.Logger`) | `termio.Output` + `termio.Logger` for agent config; single roles for the others |
-| `internal/cliout`'s JSON/report writers, `buildVersionCmd`, `buildStateCmd`, `buildStateRepairCmd` | `termio.Output` |
+| `internal/cliout`'s JSON/report writers, `view.Render*Inspect`, `buildVersionCmd`, `buildStateCmd`, `buildStateRepairCmd` | `termio.Output` |
 | `applyCLISettings`, `resolvePruneOutputMode` | `termio.TerminalState` |
 | `upgrade.Check`'s `Options` | `termio.UI` |
 

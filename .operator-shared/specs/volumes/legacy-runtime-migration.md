@@ -46,9 +46,9 @@ that follows.
   - **Dismiss** — removes every unclear private volume, then records `dismissed`.
 - The prompt also tells the user they can **quit** and clean up manually: remove
   the private copies they want fully re-migrated with
-  `agents-sandbox volume remove --force <name>` (the copy is still referenced by
-  its project's state, so `--force` is required), then run again to re-copy them;
-  keep the copies they do not want migrated.
+  `agents-sandbox volume remove --force <name>` (the copy is still owned by a
+  project state or adoption claim, so `--force` is required), then run again to
+  re-copy them; keep the copies they do not want migrated.
 - The above describes the **pending** state only. While a campaign is already
   `copying`, a present-unaccounted private volume is an unambiguous interrupted
   partial (see "Crash safety"), not a lost-registry ambiguity: resuming the copy

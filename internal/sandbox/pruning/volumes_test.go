@@ -15,6 +15,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
@@ -896,7 +897,8 @@ func TestPruneHomeVolumesSkipsAndContinues(t *testing.T) {
 	report := &VolumeReport{}
 
 	removed := pruneHomeVolumes(
-		context.Background(), client, handles, pruneState, references, false, ui, report)
+		context.Background(), client, handles, pruneState,
+		volume.NewVolumeOwnership(references, nil), false, ui, report)
 
 	if report.VolumesPruned != 1 {
 		t.Errorf(
@@ -1029,5 +1031,42 @@ func TestCountVolumesByKeyBothSchemes(t *testing.T) {
 	}
 	if len(exists) != 1 {
 		t.Errorf("exists = %v, want only the home-volume key", exists)
+	}
+}
+
+// TestPruneVolumesKeepsMalformedClaimVolume pins that a volume named by a
+// malformed adoption claim is never pruned: the claim fails closed like it does
+// in purge and volume removal.
+func TestPruneVolumesKeepsMalformedClaimVolume(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const volume = "agents-sandbox-home-malformedprune-1mjusbm3wikhb0-20260101T000000"
+	if _, err := state.WithRootState(true, func(txn *state.RootTxn) error {
+		txn.State().AdoptedHomeVolumes = map[string]state.AdoptedHomeVolume{
+			"no-separator": {CheckoutSlug: "checkout", Volume: volume},
+		}
+		return txn.Commit()
+	}); err != nil {
+		t.Fatalf("seed malformed claim: %v", err)
+	}
+	client := &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{
+			&msbtest.MockVolumeHandle{Name_: volume, CreatedAt_: time.Now().Add(-15 * 24 * time.Hour)},
+		},
+	}
+	msbtest.WithMsbMock(t, client)
+	ui := &termiotest.Mock{}
+	r, err := PruneVolumes(context.Background(), PruneState{Age: 7 * 24 * time.Hour}, false, ui)
+	if err != nil {
+		t.Fatalf("PruneVolumes: %v", err)
+	}
+	if r.VolumesPruned != 0 || len(client.RemovedVolumes) != 0 {
+		t.Errorf(
+			"a malformed-claimed volume must survive: pruned=%d removed=%v",
+			r.VolumesPruned,
+			client.RemovedVolumes,
+		)
+	}
+	if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], "malformed adoption claim") {
+		t.Errorf("WarnCalls = %v, want a malformed-claim warning", ui.WarnCalls)
 	}
 }

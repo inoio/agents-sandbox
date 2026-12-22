@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
 
@@ -276,6 +277,27 @@ func TestCredentialReferenceBoundBy(t *testing.T) {
 		"a dollar form with the literal":       {dollar, map[string][]string{"X_API_KEY": {"api.x.example"}}, map[string]bool{"X_API_KEY": true}, true},
 		"a dollar form without the literal":    {dollar, map[string][]string{"X_API_KEY": {"api.x.example"}}, nil, false},
 	} {
-		require.Equal(t, test.want, test.reference.BoundBy(test.hosts, test.literal), name)
+		require.Equal(t, test.want, test.reference.BoundBy(test.hosts, nil, test.literal), name)
 	}
+}
+
+func TestCredentialReferenceBoundByAHeaderLimitedSecret(t *testing.T) {
+	t.Parallel()
+	headers := map[string]envsecret.HeaderScope{
+		"K": {Hosts: []string{"mcp.example.com"}, Fields: []string{"Authorization", ""}},
+	}
+	inHeader := CredentialReference{
+		EnvVar:      "K",
+		Host:        "mcp.example.com",
+		Form:        ReferenceEnv,
+		HeaderField: "authorization",
+	}
+	elsewhere := inHeader
+	elsewhere.HeaderField = "x-api-key"
+	outsideHeader := inHeader
+	outsideHeader.HeaderField = ""
+
+	require.True(t, inHeader.BoundBy(nil, headers, nil), "the header matches in any case")
+	require.False(t, elsewhere.BoundBy(nil, headers, nil))
+	require.False(t, outsideHeader.BoundBy(nil, headers, nil), "a provider key is no header")
 }

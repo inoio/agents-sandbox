@@ -93,6 +93,25 @@ type LoginShellState struct {
 	Shell       string `yaml:"shell"`
 }
 
+// PendingLiveModifyKind identifies the live modification a pending record
+// covers.
+type PendingLiveModifyKind string
+
+const (
+	// PendingLiveModifyEnv records a pending live env modification.
+	PendingLiveModifyEnv PendingLiveModifyKind = "env"
+	// PendingLiveModifyMount records a pending live extra-mount modification.
+	PendingLiveModifyMount PendingLiveModifyKind = "mount"
+)
+
+// PendingLiveModifyState is the durable pending live-modify record: the kind of
+// modification that started and the ownership token of the launch that last
+// wrote it. A completion compares its token and leaves a newer record untouched.
+type PendingLiveModifyState struct {
+	Kind  PendingLiveModifyKind `yaml:"kind"`
+	Token string                `yaml:"token"`
+}
+
 // HomeState represents the per-project state file contents.
 //
 //exhaustruct:ignore
@@ -107,6 +126,14 @@ type HomeState struct {
 	SecretState     SecretState  `yaml:"secret_state,omitempty"`
 	NetworkState    NetworkState `yaml:"network_state,omitempty"`
 	MountState      MountState   `yaml:"mount_state,omitempty"`
+
+	// PendingLiveModify is the durable pre-mutation record for a live env or
+	// mount modification. It is written with a fresh ownership token before any
+	// live Modify or owed follow-up runs, and cleared together with the verified
+	// fingerprint only after the follow-up succeeds. While it is present,
+	// planning treats its kind as changed independently of the persisted
+	// fingerprints.
+	PendingLiveModify *PendingLiveModifyState `yaml:"pending_live_modify,omitempty"`
 
 	// LoginShell records the guest account's login shell for the runner image.
 	LoginShell *LoginShellState `yaml:"login_shell,omitempty"`
@@ -287,18 +314,14 @@ func writeState(k Key, state HomeState) error {
 // survive.
 func RemoveHomeStateIf(k Key, shouldRemove func(cur *HomeState) bool) error {
 	return withHomeLock(k, func() error {
-		return RemoveHomeStateIfUnderHomeLock(k, shouldRemove)
+		return removeHomeStateIfLocked(k, shouldRemove)
 	})
 }
 
-// RemoveHomeStateIfUnderHomeLock is RemoveHomeStateIf for a caller that
-// already holds k's home lock — the purge's destroy phase, which holds every
-// planned key's home lock across its sweep so the fixed per-key home →
-// project-VM lock order cannot invert. The read, the decision, and the removal
-// run under the caller's lock; the caller must not run the self-locking
-// RemoveHomeStateIf on this key while it holds the lock, since the home lock
-// is not reentrant.
-func RemoveHomeStateIfUnderHomeLock(k Key, shouldRemove func(cur *HomeState) bool) error {
+// removeHomeStateIfLocked is the read -> decide -> remove body of
+// RemoveHomeStateIf and DestroyRegion.RemoveHomeStateIf, run by its caller
+// while the home lock is held.
+func removeHomeStateIfLocked(k Key, shouldRemove func(cur *HomeState) bool) error {
 	cur, err := ReadState(k)
 	if err != nil {
 		if errors.Is(err, ErrStateNotFound) {

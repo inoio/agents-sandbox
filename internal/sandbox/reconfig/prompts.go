@@ -19,9 +19,20 @@ type SelectUI interface {
 
 // PromptA handles the VM recreation prompt when there are active sessions.
 func PromptA(ui SelectUI, changes []Change, n int) (string, error) {
+	return promptVM(ui, changes, n, "rebuilding the VM")
+}
+
+// PromptRestartVM handles the VM stop/start prompt for a live mount
+// modification when there are active sessions.
+func PromptRestartVM(ui SelectUI, changes []Change, n int) (string, error) {
+	return promptVM(ui, changes, n, "restarting the VM")
+}
+
+func promptVM(ui SelectUI, changes []Change, n int, action string) (string, error) {
 	prompt := fmt.Sprintf(
-		"%s\nApplying requires rebuilding the VM, which would disconnect %d active session(s).",
+		"%s\nApplying requires %s, which would disconnect %d active session(s).",
 		configChangeList(changes),
+		action,
 		n,
 	)
 	return ui.Select(prompt, []termio.Choice{

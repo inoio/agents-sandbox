@@ -518,8 +518,9 @@ type volumeRemoveUI interface {
 }
 
 // buildVolumeRemoveCmd builds `volume remove <name>...`, which deletes home
-// volumes by name. It refuses when a project still references a volume unless
-// --force is set, and prompts unless --yes is set.
+// volumes by name. It refuses when a project state or adoption claim (including
+// a malformed claim) still owns a volume unless --force is set, and prompts
+// unless --yes is set.
 func buildVolumeRemoveCmd(ui volumeRemoveUI) *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
@@ -527,14 +528,21 @@ func buildVolumeRemoveCmd(ui volumeRemoveUI) *cobra.Command {
 		Aliases: cmdRemoveAliases,
 		Args:    cobra.MinimumNArgs(1),
 		Short:   "Remove home volumes by name",
-		Long: "Remove the named home volumes. Refuses when a volume is still referenced by a " +
-			"project's state; pass --force to remove it anyway. Prompts unless --yes is set.",
+		Long: "Remove the named home volumes. Refuses when a volume is still owned by a project state, " +
+			"an adoption claim, or a malformed adoption claim; pass --force to remove it anyway. " +
+			"Prompts unless --yes is set.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return volume.RemoveVolumes(cmd.Context(), args, force, ui)
 		},
 	}
 	cmd.Flags().
-		BoolVarP(&force, flagForce, flagForce[:1], false, "Remove even when a project still references the volume")
+		BoolVarP(
+			&force,
+			flagForce,
+			flagForce[:1],
+			false,
+			"Remove even when a project state or adoption claim (including malformed) still owns the volume",
+		)
 	return cmd
 }
 

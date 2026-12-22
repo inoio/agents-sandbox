@@ -39,18 +39,12 @@ func PruneVolumes(
 		return report, err
 	}
 	exists := countVolumesByKey(handles)
-	references, err := state.HomeVolumeReferences()
+	ownership, err := volume.LoadVolumeOwnership()
 	if err != nil {
 		// gomutants:disable-next-line RETURN_ZERO reason="report is still its zero value at this point, so returning a fresh zero VolumeReport is identical"
 		return report, err
 	}
-	root, err := state.ReadRootState()
-	if err != nil {
-		// gomutants:disable-next-line RETURN_ZERO reason="report is still its zero value at this point, so returning a fresh zero VolumeReport is identical"
-		return report, err
-	}
-	owners := volumeOwners(references, volume.AdoptionClaims(root))
-	removed := pruneHomeVolumes(ctx, client, handles, pruneState, owners, dryRun, ui, &report)
+	removed := pruneHomeVolumes(ctx, client, handles, pruneState, ownership, dryRun, ui, &report)
 	if !dryRun {
 		removeStateForGoneKeys(ui, removed, exists)
 	}
@@ -80,7 +74,7 @@ func pruneHomeVolumes(
 	client msb.Client,
 	handles []msb.VolumeHandle,
 	pruneState PruneState,
-	owners map[string][]state.Key,
+	ownership *volume.VolumeOwnership,
 	dryRun bool,
 	ui termio.Reporter,
 	report *VolumeReport,
@@ -99,8 +93,12 @@ func pruneHomeVolumes(
 		if !volumeOlderThan(handle.CreatedAt(), pruneState.Age) {
 			continue
 		}
-		if len(owners[name]) > 0 {
-			ui.Warnf("keeping home volume %s: still owned by %s", name, state.FormatKeys(owners[name]))
+		if owners := ownership.OwnersOf(name); len(owners) > 0 {
+			labels := make([]string, 0, len(owners))
+			for _, owner := range owners {
+				labels = append(labels, owner.Label())
+			}
+			ui.Warnf("keeping home volume %s: still owned by %s", name, strings.Join(labels, ", "))
 			continue
 		}
 		if !dryRun {

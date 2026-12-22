@@ -70,15 +70,40 @@ also include `@fro.bot/opencode-plugin@0.1.0` as the only entry in `plugins` or 
 code inside OpenCode and provides session-history tools. Local commands, other endpoints, credential fields,
 local plugins, and plugin options are outside these reviewed forms. A Context7 entry
 in another form is handled like any other MCP server: you can declare it in the import dialog, and it then gets no
-consent question of its own. Its headers and environment are
+consent question of its own. Its environment is
 refused, as is any `oauth` value other than `false`.
 
+A token in a credential header of a remote server with an `https` URL is stored as a secret instead of being
+copied. A header counts as a credential when it is `Authorization`, `X-API-Key`, or its name marks a key, token, or
+secret (`PRIVATE-TOKEN`, `X-Auth-Token`, `Ocp-Apim-Subscription-Key`). A bare value, or one behind `Bearer`, `Basic`, or
+`Token`, becomes `${MCP_<SERVER>_TOKEN}` with the scheme kept (`_API_KEY` for `X-API-Key`; otherwise the header's own
+name), and the secret is sent only to the server's host, in that header.
+The import dialog names each header and host before you accept; a server that a saved `learn.safe-key-patterns` entry
+already covers is not asked about again. After the import, agents-sandbox lists every header token it stored. A server
+that both `opencode.json` and `opencode.jsonc` give a `type` or `url` refuses the import. A header that is no
+credential, such as `X-Project`, is an ordinary setting you can declare in the import dialog. Cookies, `Host`, and
+`Proxy-Authorization` are never copied. Other schemes such as `Digest`, and servers reached over plain HTTP or on your
+own machine, are refused; the report names the server and the header, never the value. It says to remove or correct the
+header and, for a credential header on an eligible server, to declare the token in `env.secret.yaml` with its `host` and
+`header_fields` and reference it as `{env:NAME}`.
+
 A refusal in any member prevents the import of the whole config, including otherwise eligible settings in the same
-or another file; instruction files are copied independently of it. For example, a provider configured in two members
+or another file; instruction files are copied independently of a refusal. For example, a provider configured in two members
 refuses the import because opencode2 merges those files. The report names refused paths and their reasons without
 showing values. If a managed copy appears in the per-slug config while the seed runs, the seed leaves it as it is
 and copies nothing. A failed copy removes what the seed wrote and puts your `env.secret.yaml` back as it was;
-anything it cannot remove is named in the report.
+anything it cannot remove, or keeps because it changed in the meantime, is named in the report. If that failed copy had also
+created the agent directory, the seed does not copy your instruction files and removes the directory if nothing is left in
+it, so that it does not displace a legacy `opencode/` directory in another checkout. The report lists the files it
+withheld; copying them in yourself creates the directory and has that effect.
+
+In an interactive run, when an MCP server is the only thing that refuses an otherwise importable config, agents-sandbox
+offers to import the rest without it. The prompt names each server (its id shows only when it is a plain lowercase name)
+and the reason, never a value; the server stays in your host config and is not copied. Only whole MCP servers can be
+left out, because dropping a single header or permission rule could widen access. If a remaining setting refers to the
+server (a permission such as `jira_*`, or a name or text that mentions it as a word), nothing is offered and the import
+stays refused. A non-interactive run keeps refusing. The import does not offer the server again later: it is part of
+your host config, not of the managed copy.
 
 A provider's literal `apiKey` becomes a secret scoped to the provider's endpoint host: the `baseURL` host, else the
 host models.dev records, else the reviewed default host of providers such as `anthropic` or `openai`. A region- or

@@ -924,6 +924,16 @@ func TestEndpointHostRejectsNonURLAndHostlessValues(t *testing.T) {
 	require.Empty(t, endpointHost("http://[::1"))
 }
 
+// A host that is a pattern would scope a secret to every host it matches, so it
+// normalizes to the empty host like any other value that names no host.
+func TestEndpointHostRejectsAPatternHost(t *testing.T) {
+	for _, raw := range []string{"https://*/v1", "https://*.com/v1", "https://a*.example.com/v1"} {
+		require.Empty(t, endpointHost(raw), raw)
+	}
+	require.Equal(t, "api.example.com", endpointHost("https://api.example.com:8443/v1"))
+	require.Equal(t, "2001:db8::1", endpointHost("https://[2001:db8::1]/v1"))
+}
+
 // TestReadStaticCredentialCarriesDotenvKeyAsEnvVar: the dotenv key is the
 // configured secret's env-var name, carried on the credential so a learn-mode
 // finding can scope the secret write to the variable it replaces.

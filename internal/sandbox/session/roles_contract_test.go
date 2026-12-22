@@ -33,7 +33,7 @@ var (
 		termio.Prompter
 		termio.Streams
 	}{}
-	_ func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) = prepareSandbox
+	_ func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) = prepareSandbox
 )
 
 func TestNarrowRoleSurfaces(t *testing.T) {
@@ -58,7 +58,7 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 		resourceSupervision, options.RunOptions, ...string,
 	) error](runGuardedAttach)
 	assertAssignable[func(
-		context.Context, learnSession, preparedSandbox, options.RunOptions, termio.Logger,
+		context.Context, learnSession, *prepare.Session, options.RunOptions, termio.Logger,
 	) (string, error)](captureRunBaseline)
 	assertAssignable[func(
 		context.Context, state.Key, msb.Sandbox, termio.Logger, func(error) bool, agent.Resolved,

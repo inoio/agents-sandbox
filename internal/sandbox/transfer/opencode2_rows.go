@@ -15,24 +15,43 @@ type segment struct {
 	match func(string) bool
 	// static marks a name the policy itself spells, so a refusal may show it.
 	static bool
+	// shown marks a name of a reviewed grammar, which a refusal may show too.
+	shown func(string) bool
+}
+
+// shows reports whether a refusal location may print name.
+func (s segment) shows(name string) bool {
+	return s.shown != nil && s.shown(name)
 }
 
 // named matches the member names the row spells.
-func named(names ...string) segment { return segment{names: names, match: nil, static: true} }
+func named(names ...string) segment {
+	return segment{names: names, match: nil, static: true, shown: nil}
+}
 
 // vocabulary matches a name from a reviewed vocabulary, which a refusal may show.
 func vocabulary(match func(string) bool) segment {
-	return segment{names: nil, match: match, static: true}
+	return segment{names: nil, match: match, static: true, shown: nil}
+}
+
+// mcpServerKey matches any MCP server id, showing it in a refusal when it
+// fits the server-name grammar, and applies accept to the ids it matches.
+func mcpServerKey(accept func(string) bool) segment {
+	return segment{names: nil, match: accept, static: false, shown: opencode2MCPName.MatchString}
 }
 
 // matching matches a candidate-controlled name of a reviewed shape.
 func matching(match func(string) bool) segment {
-	return segment{names: nil, match: match, static: false}
+	return segment{names: nil, match: match, static: false, shown: nil}
 }
+
+// headerKey matches any header name, showing it in a refusal when it is a plain
+// token name.
+var headerKey = segment{names: nil, match: nil, static: false, shown: httpHeaderName.MatchString}
 
 // anyKey matches any candidate-controlled name: a provider, model, or MCP
 // server id.
-var anyKey = segment{names: nil, match: nil, static: false}
+var anyKey = segment{names: nil, match: nil, static: false, shown: nil}
 
 func (s segment) matches(name string) bool {
 	switch {
@@ -191,6 +210,15 @@ var opencode2Rows = func() []policyRow {
 		row(objectRow, named(keyMCP), named(keyMCPServers)),
 	}
 	for _, server := range [][]segment{
+		{named(keyMCP), named(keyMCPServers), mcpServerKey(nil)},
+		{named(keyMCP), mcpServerKey(legacyServerName)},
+	} {
+		rows = append(rows,
+			row(valueRow(mcpHeadersDecision), under(server, named(keyHeaders))...),
+			rowAndBelow(opencode2Policy.mcpHeaderDecision, under(server, named(keyHeaders), headerKey)...),
+		)
+	}
+	for _, server := range [][]segment{
 		{named(keyMCP), named(context7)},
 		{named(keyMCP), named(keyMCPServers), named(context7)},
 	} {
@@ -202,17 +230,18 @@ var opencode2Rows = func() []policyRow {
 				reviewedScalarRow(configdecode.TransferString, context7Endpoint),
 				under(server, named("url"))...),
 			rowAndBelow(pathRow(oauthDisabled), under(server, named(keyOAuth))...),
-			rowAndBelow(pathRow(unsupportedMCPSetting), under(server, named(keyHeaders, keyEnvironment))...),
+			rowAndBelow(pathRow(unsupportedMCPSetting), under(server, named(keyEnvironment))...),
 			// Spelled so a refusal below them can name them.
 			rowAndBelow(nil, under(server, named("command", "cwd"))...),
 		)
 	}
 	return append(rows,
-		rowAndBelow(pathRow(unsupportedMCPSetting), named(keyMCP), named(keyMCPServers), anyKey,
-			named(keyHeaders, keyOAuth, keyEnvironment)),
+		rowAndBelow(pathRow(oauthDisabled), named(keyMCP), named(keyMCPServers), anyKey, named(keyOAuth)),
+		rowAndBelow(pathRow(oauthDisabled), named(keyMCP), matching(legacyServerName), named(keyOAuth)),
+		rowAndBelow(pathRow(unsupportedMCPSetting), named(keyMCP), named(keyMCPServers), anyKey, named(keyEnvironment)),
 		row(pathRow(mcpNameDecision), named(keyMCP), named(keyMCPServers), anyKey),
 		row(pathRow(mcpNameDecision), named(keyMCP), anyKey),
-		rowAndBelow(pathRow(unsupportedMCPSetting), named(keyMCP), anyKey, named(keyHeaders, keyOAuth, keyEnvironment)),
+		rowAndBelow(pathRow(unsupportedMCPSetting), named(keyMCP), anyKey, named(keyEnvironment)),
 		row(numberRow(1, maxMCPTimeoutMillis, true), named(keyMCP), anyKey, named("timeout")),
 		row(nil, named(keyMCP), anyKey, named("type", "url", "enabled", "command")),
 
@@ -242,6 +271,52 @@ func (p opencode2Policy) DecidesContainer(
 	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) Decision {
 	return p.Decides(keyPath, node, ctx)
+}
+
+// ShownSegment reports whether a refusal location may print the last segment of
+// keyPath although no row spells it: a server id or header name of a reviewed
+// grammar that does not read as a reference or a secret. The member-key checks
+// still judge the key, as for any unnamed one.
+func (opencode2Policy) ShownSegment(keyPath []string) bool {
+	last := len(keyPath) - 1
+	name := keyPath[last]
+	if secretshape.LooksLikeSecretValue(name) {
+		return false
+	}
+	for _, candidate := range opencode2Rows {
+		if len(candidate.path) > last && candidate.path[last].shows(name) && candidate.spells(keyPath) {
+			return true
+		}
+	}
+	return false
+}
+
+// OmittableEntries names the MCP servers of document, the whole entries an
+// import may leave out: mcp.<id> in the legacy spelling and mcp.servers.<id>.
+func (opencode2Policy) OmittableEntries(document *configdecode.TransferDocument) [][]string {
+	mcp := lookupMember(document, keyMCP)
+	if mcp == nil {
+		return nil
+	}
+	var entries [][]string
+	for _, member := range mcp.Members {
+		if member.Key == keyMCPServers {
+			for _, server := range member.Value.Members {
+				entries = appendEntry(entries, server, keyMCP, keyMCPServers)
+			}
+			continue
+		}
+		entries = appendEntry(entries, member, keyMCP)
+	}
+	return entries
+}
+
+// appendEntry adds the object member under parents unless its id is empty.
+func appendEntry(entries [][]string, member configdecode.TransferMember, parents ...string) [][]string {
+	if member.Key == "" || member.Value.Kind != configdecode.TransferObject {
+		return entries
+	}
+	return append(entries, append(slices.Clone(parents), member.Key))
 }
 
 // StaticSegment names a segment in a refusal only where a row spells the key

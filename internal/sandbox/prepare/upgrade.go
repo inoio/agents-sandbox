@@ -67,6 +67,31 @@ func agentVersionResolverFor(seams options.Seams) image.AgentVersionResolver {
 	}
 }
 
+// resolveStaticAgentVersion owns the static agent-version precedence shared by
+// the preview and real resolution: a user-provided agent keeps its recorded
+// version and ignores the pin, an explicit pin wins, an existing image label
+// overrides the recorded cache, and the recorded cache is the fallback. It
+// performs no network request, prompt, or state write.
+func resolveStaticAgentVersion(
+	k state.Key,
+	requestedVersion string,
+	imageVersion func() (string, bool),
+) (string, bool, bool) {
+	if version, userProvided := ResolveAgentVersionForBuild(k, requestedVersion); userProvided {
+		return version, true, false
+	}
+	if requestedVersion != "" {
+		return requestedVersion, false, false
+	}
+	recorded := currentAgentVersion(k)
+	if imageVersion != nil {
+		if version, ok := imageVersion(); ok {
+			return version, false, version != recorded
+		}
+	}
+	return recorded, false, false
+}
+
 // resolveBuildVersion decides the agent version to bake into the runner
 // image before the image is built, so a normal run never builds twice (once
 // for the current version and once for an upgrade). It returns the target
@@ -84,7 +109,7 @@ func agentVersionResolverFor(seams options.Seams) image.AgentVersionResolver {
 // The current version comes from this project's per-(slug, agent) HomeState, so
 // the prompt can only ever name this project's version, never another project's.
 // It is reconciled against this project's existing image label before the check
-// (see recoverAgentVersion): a missing baseline is recovered, and one that
+// (see resolveStaticAgentVersion): a missing baseline is recovered, and one that
 // disagrees with a present image is a stale cache the label overrides.
 //
 // The offered release is returned because the offered set must be persisted
@@ -100,26 +125,39 @@ func resolveBuildVersion(
 	ui promptUI,
 	opts options.RunOptions,
 ) (string, bool, string, error) {
+	// Without an upgrade checker there is nothing to check against; reuse the
+	// recorded version so the image identity stays stable. An explicit pin still
+	// wins, so only take this shortcut when none was requested.
+	if a.Upgrade == nil && opts.AgentVersion == "" {
+		return currentAgentVersion(k), false, "", nil
+	}
+
 	// A user-provided agent is not owned by the tool: a rebuild would not
 	// change its version, so never check or offer an upgrade, and ignore any pin.
 	// If no version was recorded, leave it empty so the image build can resolve a
 	// real version if the current base image does not provide the agent.
-	if version, userProvided := ResolveAgentVersionForBuild(k, opts.AgentVersion); userProvided {
+	version, userProvided, recoveredLabel := resolveStaticAgentVersion(
+		k,
+		opts.AgentVersion,
+		func() (string, bool) {
+			return existingAgentVersion(ctx, dclient, k.Slug, k.Agent)
+		},
+	)
+	if userProvided {
 		return version, false, "", nil
 	}
 
 	// An explicitly pinned version is authoritative: never prompt for an upgrade.
 	if opts.AgentVersion != "" {
-		return opts.AgentVersion, false, "", nil
+		return version, false, "", nil
+	}
+	if recoveredLabel {
+		if err := state.RecordAgentVersion(k, version); err != nil {
+			ui.Verbosef("could not record recovered agent version: %v", err)
+		}
 	}
 
-	// Without an upgrade checker there is nothing to check against; reuse the
-	// recorded version so the image identity stays stable.
-	if a.Upgrade == nil {
-		return currentAgentVersion(k), false, "", nil
-	}
-
-	current := recoverAgentVersion(ctx, dclient, k, currentAgentVersion(k), ui)
+	current := version
 	if current == "" {
 		// No recorded baseline and no existing image to recover one from (e.g.,
 		// first run): resolve latest at build time rather than prompting against
@@ -382,26 +420,4 @@ func currentAgentSource(k state.Key) string {
 		return ""
 	}
 	return hs.AgentSource
-}
-
-// recoverAgentVersion reconciles a project's upgrade baseline with the release
-// its existing runner image reports. A missing image (or a non-release sentinel)
-// leaves the recorded value as the authoritative offline fallback; a label that
-// disagrees with the recorded value wins, because the image is what is actually
-// installed, and the cache is rewritten. It returns the version to build.
-func recoverAgentVersion(
-	ctx context.Context,
-	dclient docker.Client,
-	k state.Key,
-	recorded string,
-	ui termio.Logger,
-) string {
-	version, ok := existingAgentVersion(ctx, dclient, k.Slug, k.Agent)
-	if !ok || version == recorded {
-		return recorded
-	}
-	if err := state.RecordAgentVersion(k, version); err != nil {
-		ui.Verbosef("could not record recovered agent version: %v", err)
-	}
-	return version
 }

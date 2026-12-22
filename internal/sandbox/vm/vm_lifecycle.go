@@ -3,6 +3,7 @@ package vm
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
@@ -12,6 +13,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
+	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
@@ -55,7 +57,7 @@ var acquireProjectVMLock = state.AcquireProjectVMLock
 // projectVMLock returns the creation lock for this ensure: the injected seam
 // when a test set one, else the shared host flock. The injected seam is keyed by
 // options.ProjectVMKey, so this adapter maps the state.Key the ensure carries.
-func projectVMLock(seams options.Seams) func(state.Key) (func(), error) {
+func projectVMLock(seams CreationSeams) func(state.Key) (func(), error) {
 	if seams.ProjectVMLock != nil {
 		injectedLock := seams.ProjectVMLock
 		return func(k state.Key) (func(), error) {
@@ -76,7 +78,7 @@ var startKeepAlive = keepalive.Start
 
 // projectVMStartLock returns the start lock for this ensure: the injected seam
 // when a test set one, else the shared host flock.
-func projectVMStartLock(seams options.Seams) func(state.Key) (func(), error) {
+func projectVMStartLock(seams CreationSeams) func(state.Key) (func(), error) {
 	if seams.ProjectVMStartLock != nil {
 		injectedLock := seams.ProjectVMStartLock
 		return func(k state.Key) (func(), error) {
@@ -93,6 +95,25 @@ type LifecycleUI interface {
 	termio.SpinnerFactory
 }
 
+// ProjectVMConfig is the VM creation and live-reconcile input the ensure-vm
+// stage resolved from the run options.
+type ProjectVMConfig struct {
+	Recreate       bool
+	Network        network.Policy
+	Memory         string
+	TmpSize        string
+	DiskSize       string
+	WorkspaceQuota string
+	CPUs           uint8
+	NestedVirt     bool
+	IdleTimeout    time.Duration
+	MaxLifetime    time.Duration
+	Ports          []ports.PortMapping
+	Mounts         mounts.Mounts
+	ServeOnly      bool
+	ServeHostPort  int
+}
+
 // ProjectVMCreation is the whole input to creating (or attaching to) a project
 // VM: every value the ensure-vm stage resolved, passed through the creation path
 // as one named value instead of a positional tuple. EnsureProjectVM owns the
@@ -107,7 +128,6 @@ type LifecycleUI interface {
 type ProjectVMCreation struct {
 	Client       msb.Client
 	DockerClient docker.Client
-	Options      options.RunOptions
 	Image        image.ImageInfo
 	HomeVolume   string
 	RepoPath     string
@@ -117,7 +137,34 @@ type ProjectVMCreation struct {
 	SkipVM       bool
 	Env          envsecret.EnvSecrets
 	UI           LifecycleUI
-	Seams        options.Seams
+	Config       ProjectVMConfig
+	Seams        CreationSeams
+	// LiveModify selects a live modification to apply to the existing VM
+	// instead of going straight to the connect/start path.
+	LiveModify LiveModifyKind
+	// FallbackRecreate allows a failed live modification to use the existing
+	// recreate path instead of deferring the change.
+	FallbackRecreate bool
+	// HasDaemon reports whether the agent runs a serve daemon that a live env
+	// modification must restart on a running VM.
+	HasDaemon bool
+	// BeginLiveModify persists the durable pending live-modify record for kind
+	// with a fresh ownership token before a live Modify or owed follow-up runs.
+	// resumed reports whether a record of the same kind was already present
+	// before this write. A failed write aborts the live action fail-closed.
+	BeginLiveModify func(LiveModifyKind) (token string, resumed bool, err error)
+	// CompleteLiveModify commits the verified fingerprint for kind and clears
+	// the pending record in one token-checked transaction. It is used when no
+	// setup follow-up is owed (a daemonless env change on a connected VM).
+	CompleteLiveModify func(LiveModifyKind, string) error
+	// OnLiveModifyDeferred clears pending live-modify actions when a failed or
+	// deferred live modification keeps the current VM.
+	OnLiveModifyDeferred func()
+	// OnVMCreated runs immediately after createProjectVM succeeds while the
+	// exclusive project lock is still held, and before EnsureProjectVM returns.
+	// It is called only for an actual creation or recreation, never for a
+	// connect or start of an existing VM.
+	OnVMCreated func()
 }
 
 // EnsureProjectVM returns a live *msb.Sandbox for the project VM and how it
@@ -138,7 +185,7 @@ func EnsureProjectVM(ctx context.Context, creation ProjectVMCreation) (msb.Sandb
 	// fail here rather than after the teardown. The secrets are load-time facts
 	// by now (creation.Env), so the cross-field `off`-with-secrets rule is
 	// enforced here too.
-	if err := creation.Options.Network.ValidateWithSecrets(len(creation.Env.Secrets) > 0); err != nil {
+	if err := creation.Config.Network.ValidateWithSecrets(len(creation.Env.Secrets) > 0); err != nil {
 		return nil, VMBootConnected, fmt.Errorf("network config: %w", err)
 	}
 
@@ -148,10 +195,21 @@ func EnsureProjectVM(ctx context.Context, creation ProjectVMCreation) (msb.Sandb
 		name = creation.Existing.Name()
 	}
 
+	// A live modification mutates the VM configuration, so it runs under the
+	// exclusive project lock before the shared-lock fast path. A fallback
+	// continues through the recreate slow path once the live lock is released.
+	sb, boot, liveDone, fallbackFailure, err := maybeApplyLiveModify(ctx, &creation, name, found)
+	if err != nil {
+		return nil, VMBootConnected, err
+	}
+	if liveDone {
+		return sb, boot, nil
+	}
+
 	// Non-mutating fast path: attach to, wait for, or start an existing VM
 	// under the shared start lock, so concurrent starters do not serialize. A
 	// recreate is mutating, so it always takes the exclusive lock.
-	if found && !creation.Options.Recreate {
+	if found && !creation.Config.Recreate {
 		return resolveExistingVMUnderStartLock(ctx, creation, name)
 	}
 
@@ -174,27 +232,128 @@ func EnsureProjectVM(ctx context.Context, creation ProjectVMCreation) (msb.Sandb
 	// half-replaced VM — and the pre-lock handle: per specs/identity/sandbox-identity.md
 	// the launcher never re-looks-up the name to adopt a replacement.
 	if found {
-		alreadyGone, destroyErr := destroyProjectVMHandle(
-			context.Background(),
-			creation.Existing,
-			name,
-			"rerun to reconfigure it",
-		)
-		if destroyErr != nil {
+		outcome, err := recreateHeldVM(ctx, creation, name, fallbackFailure)
+		if err != nil {
 			// gomutants:disable-next-line RETURN_ZERO reason="VMBootConnected is the VMBoot zero value (it is the first iota constant), so a RETURN_ZERO replacement of VMBootConnected is the identical constant"
-			return nil, VMBootConnected, destroyErr
+			return nil, VMBootConnected, err
 		}
-		if alreadyGone {
-			creation.UI.Verbosef("project VM %s was already gone; recreating from new config", name)
-		} else {
-			creation.UI.Verbosef("replaced project VM %s; recreating from new config", name)
+		if outcome.done {
+			return outcome.sb, outcome.boot, nil
 		}
-		// The replaced VM may have carried a legacy name; recreate under the
-		// prefix-free scheme so the rename takes effect.
-		name = ProjectVMName(creation.Key)
+		name = outcome.name
 	}
 
 	return createOrAttachAfterLock(ctx, creation, name)
+}
+
+// maybeApplyLiveModify runs the requested live modification under the
+// exclusive project lock and reports whether the run is done (applied or
+// deferred). A fallback sets Recreate on creation and returns the failure for
+// EnsureProjectVM's exclusive recreate block to warn and re-check clients.
+func maybeApplyLiveModify(
+	ctx context.Context,
+	creation *ProjectVMCreation,
+	name string,
+	found bool,
+) (msb.Sandbox, VMBoot, bool, error, error) {
+	if !found || creation.Config.Recreate || creation.LiveModify == LiveModifyNone {
+		return nil, VMBootConnected, false, nil, nil
+	}
+	result, err := applyLiveModify(ctx, *creation, name)
+	if err != nil {
+		return nil, VMBootConnected, false, nil, err
+	}
+	if result.outcome != liveModifyFallback {
+		return result.sb, result.boot, true, nil, nil
+	}
+	creation.Config.Recreate = true
+	return nil, VMBootConnected, false, result.failure, nil
+}
+
+// recreateOutcome is either a deferred existing VM (done true with sb/boot) or
+// the name a recreate should create under (done false).
+//
+//exhaustruct:ignore
+type recreateOutcome struct {
+	name string
+	sb   msb.Sandbox
+	boot VMBoot
+	done bool
+}
+
+// recreateHeldVM destroys the held VM under the exclusive recreate lock. For a
+// live-modify fallback it first re-checks attached clients immediately before
+// the destroy: any client attached defers without destroying or warning about
+// a recreate, while zero clients emits the recreate warning and proceeds.
+func recreateHeldVM(
+	ctx context.Context,
+	creation ProjectVMCreation,
+	name string,
+	fallbackFailure error,
+) (recreateOutcome, error) {
+	if fallbackFailure != nil {
+		// The exclusive project-VM lock is held across this count and the
+		// destroy below; client lease acquisition takes the same lock shared, so
+		// no client can acquire a lease and attach between the check and destroy.
+		// An incomplete count fails closed and defers like an attached client.
+		active, countErr := state.CountActiveClientsChecked(creation.Key)
+		if countErr != nil || active > 0 {
+			sb, boot, err := deferFallbackLiveModify(ctx, creation, name, fallbackFailure, countErr)
+			return recreateOutcome{sb: sb, boot: boot, done: true}, err
+		}
+		creation.UI.Warnf(
+			"live %s update failed: %v; recreating the project VM",
+			creation.LiveModify.label(),
+			fallbackFailure,
+		)
+	}
+	alreadyGone, destroyErr := destroyProjectVMHandle(
+		context.Background(),
+		creation.Existing,
+		name,
+		"rerun to reconfigure it",
+	)
+	if destroyErr != nil {
+		return recreateOutcome{}, destroyErr
+	}
+	if alreadyGone {
+		creation.UI.Verbosef("project VM %s was already gone; recreating from new config", name)
+	} else {
+		creation.UI.Verbosef("replaced project VM %s; recreating from new config", name)
+	}
+	// The replaced VM may have carried a legacy name; recreate under the
+	// prefix-free scheme so the rename takes effect.
+	return recreateOutcome{name: ProjectVMName(creation.Key)}, nil
+}
+
+// deferFallbackLiveModify emits the deferral warning and keeps the existing VM
+// connected/started. It runs under the exclusive recreate lock after the fresh
+// attached-client re-check found a client.
+func deferFallbackLiveModify(
+	ctx context.Context,
+	creation ProjectVMCreation,
+	name string,
+	fallbackFailure error,
+	countErr error,
+) (msb.Sandbox, VMBoot, error) {
+	if countErr != nil {
+		creation.UI.Warnf(
+			"live %s update failed: %v; cannot confirm no active clients (%v); keeping the current VM and deferring the change",
+			creation.LiveModify.label(),
+			fallbackFailure,
+			countErr,
+		)
+	} else {
+		creation.UI.Warnf(
+			"live %s update failed: %v; keeping the current VM and deferring the change",
+			creation.LiveModify.label(),
+			fallbackFailure,
+		)
+	}
+	if creation.OnLiveModifyDeferred != nil {
+		creation.OnLiveModifyDeferred()
+	}
+	return resolveExistingVM(ctx, creation.Existing, creation.Config, name, creation.UI, nil)
 }
 
 // destroyProjectVMHandle destroys a project VM handle identity-safely and
@@ -248,7 +407,7 @@ func resolveExistingVMUnderStartLock(
 		return nil, VMBootConnected, err
 	}
 	defer release()
-	sb, boot, err := resolveExistingVM(ctx, creation.Existing, creation.Options, name, creation.UI, spin)
+	sb, boot, err := resolveExistingVM(ctx, creation.Existing, creation.Config, name, creation.UI, spin)
 	if msb.IsNotFound(err) || msb.IsReplaced(err) {
 		// The plan was made for this VM, so creating or adopting another here
 		// would apply a kept VM's decisions to a different one; the next run
@@ -271,7 +430,7 @@ func resolveExistingVMUnderStartLock(
 func resolveExistingVM(
 	ctx context.Context,
 	handle msb.SandboxHandle,
-	opts options.RunOptions,
+	config ProjectVMConfig,
 	name string,
 	ui termio.Logger,
 	spin termio.Spinner,
@@ -289,7 +448,7 @@ func resolveExistingVM(
 			stopSpinnerError(spin, err)
 			return nil, VMBootConnected, fmt.Errorf("connect or start sandbox %q: %w", name, err)
 		}
-		stopKeepAlive, err = startKeepAlive(ctx, sb, opts.IdleTimeout)
+		stopKeepAlive, err = startKeepAlive(ctx, sb, config.IdleTimeout)
 		if err == nil {
 			break
 		}
@@ -310,7 +469,7 @@ func resolveExistingVM(
 	} else {
 		ui.Infof("connected to existing project VM: %s", name)
 	}
-	reconcileResources(ctx, handle, opts, ui)
+	reconcileResources(ctx, handle, config, ui)
 	if err := stopKeepAlive(); err != nil {
 		ui.Verbosef("vm keepalive touch failed: %v", err)
 	}
@@ -342,7 +501,7 @@ func createOrAttachAfterLock(
 ) (msb.Sandbox, VMBoot, error) {
 	handle, err := creation.Client.GetSandbox(ctx, name)
 	if err == nil {
-		return resolveExistingVM(ctx, handle, creation.Options, name, creation.UI, nil)
+		return resolveExistingVM(ctx, handle, creation.Config, name, creation.UI, nil)
 	}
 	if !msb.IsNotFound(err) {
 		return nil, VMBootConnected, fmt.Errorf("re-check sandbox %q: %w", name, err)
@@ -352,12 +511,15 @@ func createOrAttachAfterLock(
 	if err != nil {
 		return nil, VMBootConnected, err
 	}
+	if creation.OnVMCreated != nil {
+		creation.OnVMCreated()
+	}
 	return sb, VMBootCreated, nil
 }
 
 // reconcileResources best-effort reconciles live VM resources with opts.
-func reconcileResources(ctx context.Context, handle msb.SandboxHandle, opts options.RunOptions, ui termio.Logger) {
-	if recErr := reconcileResourceConfig(ctx, handle, opts, ui); recErr != nil {
+func reconcileResources(ctx context.Context, handle msb.SandboxHandle, config ProjectVMConfig, ui termio.Logger) {
+	if recErr := reconcileResourceConfig(ctx, handle, config, ui); recErr != nil {
 		ui.Warnf("could not reconcile VM resources: %v", recErr)
 	}
 }
@@ -404,7 +566,7 @@ func createProjectVM(ctx context.Context, creation ProjectVMCreation, name strin
 	if err != nil {
 		return nil, fmt.Errorf("load runner image: %w", err)
 	}
-	opts := creation.Options
+	opts := creation.Config
 	cpus := opts.CPUs
 	hostCPUs := hostfigures.NumCPUs()
 	if cpus == 0 {

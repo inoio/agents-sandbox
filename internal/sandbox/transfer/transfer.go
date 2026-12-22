@@ -10,6 +10,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
@@ -36,8 +37,13 @@ const (
 	ReasonUnsupportedPath    TransferReason = "unsupported-path"
 	ReasonExcludedPath       TransferReason = "excluded-path"
 	ReasonValueOutsideDomain TransferReason = "value-outside-domain"
+	// ReasonOmittedEntryReferenced marks a setting that refers to an entry the seed leaves out.
+	ReasonOmittedEntryReferenced TransferReason = "omitted-entry-referenced"
+	// ReasonOmittedEntryChanged marks an entry that changed after the user chose to leave it out.
+	ReasonOmittedEntryChanged TransferReason = "omitted-entry-changed"
 	//nolint:gosec // G101: a reason code, not a credential
 	ReasonCredentialUnclassified TransferReason = "credential-unclassified"
+	ReasonMCPHeaderUnsupported   TransferReason = "mcp-header-unsupported"
 	//nolint:gosec // G101: a reason code, not a credential
 	ReasonCredentialConflict    TransferReason = "credential-conflict"
 	ReasonDependencyMissing     TransferReason = "dependency-missing"
@@ -71,6 +77,10 @@ type Decision struct {
 	// Binding names the credential a StaticCredential or AuthorizedReference
 	// decision binds; nil for every other disposition.
 	Binding *CredentialBinding
+	// ChildrenDecided marks a container whose every child a row decides, so
+	// the shape rules for the container as a whole do not apply.
+	//exhaustruct:optional
+	ChildrenDecided bool
 }
 
 // CredentialBinding is what a credential path binds: the provider, the
@@ -81,6 +91,14 @@ type CredentialBinding struct {
 	EnvVar   string
 	Hosts    []string
 	Host     string
+	// Prefix is what a header value holds in front of the credential, such as
+	// "Bearer "; it stays in the installed value.
+	//exhaustruct:optional
+	Prefix string
+	// HeaderField is the one request header the secret is substituted into,
+	// empty for any.
+	//exhaustruct:optional
+	HeaderField string
 }
 
 // PolicyContext is what a policy may consult beyond the entry itself.
@@ -90,6 +108,9 @@ type PolicyContext struct {
 	// DeclaredEnvVars maps a declared secret's env-var name to the hosts its
 	// declaration scopes.
 	DeclaredEnvVars map[string][]string
+	// HeaderScopes are the declarations limited to header fields.
+	//exhaustruct:optional
+	HeaderScopes map[string]envsecret.HeaderScope
 	// LiteralPlaceholders names the declared secrets whose placeholder is
 	// envsecret.PlaceholderFor(name). A ${NAME} reference reaches only those:
 	// the harness sends it verbatim, and the runtime substitutes only a
@@ -206,6 +227,9 @@ type TransferRequest struct {
 	// DeclaredEnvVars maps a declared secret's env-var name to the hosts its
 	// declaration scopes.
 	DeclaredEnvVars map[string][]string
+	// HeaderScopes are the declarations limited to header fields.
+	//exhaustruct:optional
+	HeaderScopes map[string]envsecret.HeaderScope
 	// LiteralPlaceholders names the declared secrets whose placeholder is
 	// envsecret.PlaceholderFor(name). A ${NAME} reference reaches only those:
 	// the harness sends it verbatim, and the runtime substitutes only a
@@ -214,6 +238,22 @@ type TransferRequest struct {
 	// UnitDocuments are the parsed documents of the other files the harness
 	// merges with this one: a name one of them declares resolves here too.
 	UnitDocuments []*configdecode.TransferDocument
+	// Omit lists the decoded paths of whole entries (from OmittableEntries) the
+	// seed leaves out: they are removed before the walk, and a remaining
+	// setting that refers to one refuses the file.
+	//exhaustruct:optional
+	Omit []OmitEntry
+	// OmitNames are the names of every entry the seed leaves out of the whole
+	// unit, so a setting in this file that refers to one refuses it too.
+	//exhaustruct:optional
+	OmitNames []string
+}
+
+// HeaderSecret is one request header whose literal credential a transfer stores
+// as a secret for Host.
+type HeaderSecret struct {
+	Path []string
+	Host string
 }
 
 // TransferRefusal is one value-free refusal.
@@ -237,15 +277,22 @@ type CredentialReference struct {
 	Hosts    []string
 	Host     string
 	Form     ReferenceForm
+	// HeaderField is the header the reference sits in, empty outside a header.
+	//exhaustruct:optional
+	HeaderField string
 }
 
 // BoundBy reports whether the declarations still bind the reference the way the
-// walker accepted it: hosts maps each usable declaration to its host scopes and
-// literal names those whose placeholder is ${NAME}, as
+// walker accepted it: hosts maps each usable declaration to its host scopes,
+// headers holds those limited to header fields, and literal names those whose
+// placeholder is ${NAME}, as
 // envsecret.DeclaredForTransfer reports them.
-func (r CredentialReference) BoundBy(hosts map[string][]string, literal map[string]bool) bool {
+func (r CredentialReference) BoundBy(
+	hosts map[string][]string, headers map[string]envsecret.HeaderScope, literal map[string]bool,
+) bool {
 	// An undeclared name has no scopes, so none covers the host.
-	return (r.Form != ReferenceDollar || literal[r.EnvVar]) && len(coveringScopes(hosts[r.EnvVar], r.Host)) > 0
+	scopes, _ := scopesFor(hosts, headers, r.EnvVar, r.HeaderField)
+	return (r.Form != ReferenceDollar || literal[r.EnvVar]) && len(coveringScopes(scopes, r.Host)) > 0
 }
 
 // TransferResult is what a transfer produced. Content is set only when nothing
@@ -266,6 +313,8 @@ type TransferResult struct {
 	// refusal order: what the user tier could authorize.
 	Declarable []DeclarablePath
 	Approved   [][]string
+	// Omitted holds the decoded path of each entry the walk left out.
+	Omitted [][]string
 	// Automatic is false when the harness has no reviewed policy: the walk ran
 	// tier-only, so only user-declared paths could be authorized.
 	Automatic bool
@@ -297,6 +346,7 @@ type transferWalk struct {
 	// approvedSeen indexes approved by approvedKey, so recording stays linear.
 	approvedSeen map[string]bool
 	declarable   []DeclarablePath
+	omitted      [][]string
 }
 
 // Transfer walks one file through its harness's policy and the user path tier
@@ -314,6 +364,7 @@ func Transfer(req TransferRequest) TransferResult {
 		Approved:   walk.approved,
 		Declarable: walk.declarable,
 		Automatic:  walk.automatic,
+		Omitted:    walk.omitted,
 	}
 	if len(walk.refusals) > 0 {
 		return result
@@ -350,6 +401,24 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 		return walk
 	}
 	walk.document = document
+	removed, changed := omitEntries(document, req.Omit)
+	walk.omitted = removed
+	if changed {
+		walk.refusals = []TransferRefusal{
+			{Reason: ReasonOmittedEntryChanged, Location: nil, Offset: document.Root.Offset},
+		}
+		return walk
+	}
+	names := slices.Clone(req.OmitNames)
+	for _, path := range removed {
+		names = append(names, path[len(path)-1])
+	}
+	if referencesAny(document.Root, names) {
+		walk.refusals = []TransferRefusal{
+			{Reason: ReasonOmittedEntryReferenced, Location: nil, Offset: document.Root.Offset},
+		}
+		return walk
+	}
 	if document.Root.Kind != configdecode.TransferObject {
 		// A non-object root holds no path a pattern could authorize.
 		walk.refusals = []TransferRefusal{
@@ -365,8 +434,12 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 		policy:   policy,
 		patterns: keypattern.NewSet(req.UserPatterns),
 		context: &PolicyContext{
-			Direction: req.Direction, Document: document, DeclaredEnvVars: req.DeclaredEnvVars,
-			LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: req.UnitDocuments,
+			Direction:           req.Direction,
+			Document:            document,
+			DeclaredEnvVars:     req.DeclaredEnvVars,
+			HeaderScopes:        req.HeaderScopes,
+			LiteralPlaceholders: req.LiteralPlaceholders,
+			UnitDocuments:       req.UnitDocuments,
 		},
 		walk:             &walk,
 		unnamed:          0,
@@ -430,6 +503,18 @@ type transferVisitor struct {
 	assumeAuthorized bool
 }
 
+// segmentShower is the optional policy role that lets a refusal location print
+// a member name no row spells, without exempting the key from the member-key
+// checks.
+type segmentShower interface {
+	ShownSegment(path []string) bool
+}
+
+func shownSegment(policy TransferPolicy, path []string) bool {
+	shower, ok := policy.(segmentShower)
+	return ok && shower.ShownSegment(path)
+}
+
 // memberName is the member name a node sits under: its decoded key, whether
 // the policy names it statically, and whether this node is the member's own
 // value (an array element shares its array's member name but not its key).
@@ -451,7 +536,8 @@ func (v *transferVisitor) visitContainer(
 		for _, member := range node.Members {
 			childDecoded := append(slices.Clone(decoded), member.Key)
 			named := v.policy.StaticSegment(childDecoded)
-			childRendered := append(slices.Clone(rendered), v.renderSegment(member.Key, named))
+			shown := named || shownSegment(v.policy, childDecoded)
+			childRendered := append(slices.Clone(rendered), v.renderSegment(member.Key, shown))
 			v.visit(childDecoded, childRendered, member.Value,
 				memberName{key: member.Key, named: named, offset: member.KeyOffset, own: true})
 		}
@@ -549,21 +635,22 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 	}
 	switch decision.Disposition {
 	case StaticCredential:
+		binding := bindingOf(decision)
 		v.walk.statics = append(v.walk.statics, staticLocation{
-			path: slices.Clone(decoded), value: node.Scalar, binding: bindingOf(decision),
+			path: slices.Clone(decoded), value: strings.TrimPrefix(node.Scalar, binding.Prefix), binding: binding,
 		})
 		return
 	case AuthorizedReference:
 		binding := bindingOf(decision)
-		form, _, _ := referenceName(node.Scalar)
+		form, _, _ := referenceName(strings.TrimPrefix(node.Scalar, binding.Prefix))
 		v.walk.references = append(v.walk.references, CredentialReference{
 			Path: slices.Clone(decoded), Provider: binding.Provider, EnvVar: binding.EnvVar, Hosts: binding.Hosts,
-			Host: binding.Host, Form: form,
+			Host: binding.Host, Form: form, HeaderField: binding.HeaderField,
 		})
 		return
 	case Refuse, Allow, Unreviewed:
 	}
-	if !v.admitsShape(rendered, node, container, key) {
+	if !decision.ChildrenDecided && !v.admitsShape(rendered, node, container, key) {
 		return
 	}
 	v.approve(decoded, tier)

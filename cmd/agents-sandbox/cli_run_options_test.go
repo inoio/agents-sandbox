@@ -45,6 +45,102 @@ func TestRunCommandHasNoOpenCodeVersionFlag(t *testing.T) {
 // bind set includes them, so binding would find a flag if one existed. Assert
 // the commands that consume them register none, so the keys cannot be set via a
 // CLI flag that would shadow the env/config value.
+// TestRunFirstRunSeedOffersToLeaveOutAnUnsupportedServer pins the offer: the
+// prompt names the entry and the reason, never a value, an accepted offer
+// imports the rest and reports the omission, and a declined one imports nothing.
+func TestRunFirstRunSeedOffersToLeaveOutAnUnsupportedServer(t *testing.T) {
+	for _, accept := range []bool{true, false} {
+		t.Run(fmt.Sprintf("accept=%v", accept), func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			enableStrictConfigTransfer(t)
+
+			captureSessionRun(t)
+			root, ui := setupRunMocks(
+				t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2",
+			)
+			paths := configpaths.Get()
+			hostHome, err := paths.UserHomeDir()
+			if err != nil {
+				t.Fatalf("UserHomeDir: %v", err)
+			}
+			hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
+			if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+				t.Fatalf("create host config dir: %v", err)
+			}
+			testutil.WriteFile(t, hostConfigDir, "opencode.jsonc",
+				`{"share":"disabled","mcp":{"jira":{"type":"remote","url":"https://jira.example.com/m",`+
+					`"headers":{"Cookie":"session-AAAAAAAA"}}}}`)
+			config := paths.UserSlugConfigDir(effectiveConfigSlugForTest(t, mustIdentity(t, ".")))
+			if err := os.MkdirAll(config, 0o755); err != nil {
+				t.Fatalf("create slug config dir: %v", err)
+			}
+			testutil.WriteFile(t, config, "config.yaml", "learn:\n  safe-key-patterns:\n    - mcp.**\n")
+
+			ui.IsInteractiveResult = true
+			ui.ConfirmResult = accept
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				return string(firstrun.ChoiceLearnFromHost), nil
+			}
+			if err := root.Execute(); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+
+			if len(ui.ConfirmCalls) != 1 {
+				t.Fatalf("Confirm calls = %d, want the omission offer asked once", len(ui.ConfirmCalls))
+			}
+			prompt := ui.ConfirmCalls[0]
+			if !strings.Contains(prompt, "mcp.jira") || strings.Contains(prompt, "session-AAAAAAAA") {
+				t.Errorf("prompt = %q, want the entry named and no value", prompt)
+			}
+			managed, readErr := os.ReadFile(filepath.Join(config, "opencode2", "opencode.jsonc"))
+			if accept != (readErr == nil) {
+				t.Errorf("managed config present = %v, want %v", readErr == nil, accept)
+			}
+			if accept && (strings.Contains(string(managed), "jira") || !strings.Contains(string(managed), "share")) {
+				t.Errorf("managed config = %q, want the rest without the server", managed)
+			}
+			infos := strings.Join(ui.InfoCalls, "\n")
+			if accept != strings.Contains(infos, "left out mcp.jira of your host config") {
+				t.Errorf("info lines = %q, want the omission reported only on acceptance", infos)
+			}
+		})
+	}
+}
+
+func TestLeaveOutEntriesNamesEachEntryItsReasonAndTheKeptConfig(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+
+	accepted := leaveOutEntries(ui, firstrun.OmitOffer{
+		Agent: "opencode2", HostPath: "/home/u/.config/opencode/opencode.jsonc",
+		Entries: []firstrun.OmittedEntry{
+			{Location: []string{"mcp", "servers", "jira"}, Reason: "header cannot be copied"},
+			{Location: []string{"mcp", "servers", "<key 1>"}, Reason: "other"},
+		},
+	})
+
+	if !accepted || len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("accepted = %v, confirm calls = %d, want one accepted prompt", accepted, len(ui.ConfirmCalls))
+	}
+	prompt := ui.ConfirmCalls[0]
+	for _, want := range []string{
+		"opencode2 cannot import", "  mcp.servers.jira (header cannot be copied)\n",
+		"  mcp.servers.<key 1> (other)\n", "Import the rest without them? They stay in your host config and are not copied.",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want it to contain %q", prompt, want)
+		}
+	}
+}
+
+func TestLeaveOutEntriesDeclinesWhenThePromptFails(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: errors.New("closed")}
+
+	if leaveOutEntries(ui, firstrun.OmitOffer{Agent: "opencode2", HostPath: "x", Entries: nil}) {
+		t.Error("a failed prompt must decline")
+	}
+}
+
 func TestImageCacheKeysHaveNoCLIFlag(t *testing.T) {
 	for _, name := range []string{cmdRun, cmdShell, cmdBuild} {
 		cmd, _ := setupCommandFixtures(t, name, "--help")
@@ -1062,6 +1158,8 @@ func TestRunFirstRunSeedNamesEveryOfferedPathAndWarnsAboutTheTier(t *testing.T) 
 		wantAsked  bool
 		wantSaved  bool
 		wantPrompt []string
+		wantInfo   string
+		wantAbsent string
 	}{
 		"every kind of path": {
 			// The path no pattern names keeps the unit from installing, so
@@ -1077,6 +1175,17 @@ func TestRunFirstRunSeedNamesEveryOfferedPathAndWarnsAboutTheTier(t *testing.T) 
 		"every path nameable": {
 			document: `{"theme":"x"}`, wantAsked: true, wantSaved: true,
 			wantPrompt: []string{"  theme\n", "Allow these settings to be copied"},
+			wantAbsent: "Header tokens",
+		},
+		"a header token": {
+			document: `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/mcp",` +
+				`"headers":{"Authorization":"Bearer tok-AAAAAAAAAAAA"}}}}}`,
+			wantAsked: true, wantSaved: true,
+			wantPrompt: []string{
+				"Header tokens are stored as secrets for this repository, sent only to the named host",
+				"  mcp.servers.jira.headers.Authorization -> mcp.example.com\n",
+			},
+			wantInfo: "stored the token of mcp.servers.jira.headers.Authorization as a secret for mcp.example.com",
 		},
 		"nothing nameable": {document: `{"**":1}`, wantAsked: false, wantSaved: false, wantPrompt: nil},
 		"confirmation fails": {
@@ -1125,10 +1234,16 @@ func TestRunFirstRunSeedNamesEveryOfferedPathAndWarnsAboutTheTier(t *testing.T) 
 				t.Errorf("declare offer asked = %v, want %v", asked, tc.wantAsked)
 			}
 			config, _ := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "config.yaml"))
-			if saved := strings.Contains(string(config), "theme"); saved != tc.wantSaved {
+			if saved := strings.Contains(string(config), "safe-key-patterns"); saved != tc.wantSaved {
 				t.Errorf("per-slug config = %q, want a saved pattern %v", config, tc.wantSaved)
 			}
 			prompt := strings.Join(ui.ConfirmCalls, "\n")
+			if tc.wantAbsent != "" && strings.Contains(prompt, tc.wantAbsent) {
+				t.Errorf("confirmation prompt = %q, want no %q", prompt, tc.wantAbsent)
+			}
+			if infos := strings.Join(ui.InfoCalls, "\n"); !strings.Contains(infos, tc.wantInfo) {
+				t.Errorf("info lines = %q, want them to contain %q", infos, tc.wantInfo)
+			}
 			for _, want := range tc.wantPrompt {
 				if !strings.Contains(prompt, want) {
 					t.Errorf("confirmation prompt = %q, want it to contain %q", prompt, want)

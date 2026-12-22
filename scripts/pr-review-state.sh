@@ -14,10 +14,13 @@
 # the full JSON snapshot to a temporary file, then prints that path. The JSON
 # carries every unresolved review thread (id, path, line, title, author), every
 # check with its derived bucket, and `review_body`: the latest non-empty
-# CodeRabbit review body (from pullRequest.reviews or its generated summary issue
-# comment with a reviewed coverage marker) with its full text, parsed `findings`
-# and `failed_pre_merge_checks`, and `at_head` (whether the review's covered
-# commit is the snapshot head).
+# CodeRabbit review body or reviewed summary issue comment (at-head review
+# first, then at-head summary, then older review, then older summary) with its
+# full text, parsed `findings` and `failed_pre_merge_checks`, and `at_head`
+# (whether the review's covered commit is the snapshot head). A review object
+# parses its prompt block, falling back to rendered failed pre-merge check rows;
+# a summary comment parses its Architecture findings and Retained concerns
+# bullets and rendered failed pre-merge check rows.
 #
 # The two review columns answer different questions. DECISION is GitHub's own
 # `reviewDecision`, which this repository leaves NONE: CodeRabbit is advisory and
@@ -97,13 +100,14 @@ usage_error() {
 print_snapshot() {
   local meta_file="$1" checks_file="$2" threads_file="$3" comments_file="$4" out="$5" gate="$6"
   # shellcheck disable=SC2016 # jq variables, not shell expansions.
-  jq -n \
+  jq -n -L "$script_dir" \
     --arg gate "$gate" \
     --arg coderabbit_author "$coderabbit_author" \
     --slurpfile meta "$meta_file" \
     --slurpfile checks "$checks_file" \
     --slurpfile threads "$threads_file" \
     --slurpfile comments "$comments_file" '
+    include "coderabbit-summary";
     def bucket:
       if .__typename == "CheckRun" then
         if .status != "COMPLETED" then "pending"
@@ -149,6 +153,23 @@ print_snapshot() {
         else .
         end
       ) | if .current != null then .findings + [.current] else .findings end;
+    def summary_findings($body):
+      reduce ($body | split("\n")[]) as $line (
+        {inside: false, current: null, findings: []};
+        if ($line | test("^\\*\\*(Architecture findings|Retained concerns)\\*\\*[[:space:]]*$")) then
+          .inside = true
+        elif (.inside and ((($line | trim) == "") or ($line | test("^(\\*\\*|<)")))) then
+          .findings = (if .current != null then .findings + [.current] else .findings end)
+          | .current = null
+          | .inside = false
+        elif (.inside and ($line | test("^[[:space:]]*- "))) then
+          .findings = (if .current != null then .findings + [.current] else .findings end)
+          | .current = ($line | sub("^[[:space:]]*- "; "") | trim)
+        elif (.inside and (.current != null)) then
+          .current = (.current + " " + ($line | trim))
+        else .
+        end
+      ) | if .current != null then .findings + [.current] else .findings end;
     def failed_pre_merge_checks($body; $prompt):
       (reduce ($prompt | split("\n")[]) as $line (
         {inside: false, checks: []};
@@ -163,19 +184,24 @@ print_snapshot() {
       ) | .checks) as $from_prompt
       | if ($from_prompt | length) > 0 then $from_prompt else
           [ $body | split("\n")[]
-            | select(test("pre-merge-checks-(warning|failed)") and test("<strong>[^<]+</strong>"))
-            | capture("<strong>(?<name>[^<]+)</strong>").name ]
+            | select(test("pre-merge-checks-(warning|failed)"))
+            | if test("^[[:space:]]*\\|") then
+                if test("pre-merge-checks-(warning|failed)[^)]*\\)&nbsp;") then
+                  capture("pre-merge-checks-(?:warning|failed)[^)]*\\)&nbsp;(?<name>[^|]+?)[[:space:]]*\\|").name
+                else
+                  capture("^[[:space:]]*\\|(?<name>[^|]+)\\|").name
+                end
+              else
+                capture("<strong>(?<name>[^<]+)</strong>").name
+              end
+            | gsub("<[^>]*>"; "") | trim ]
         end;
     def coderabbit_summary_comment:
       (.user.login // "") as $login
       | (.body // "") as $body
       | select($login | test($coderabbit_author))
-      | select($body | test("summarize by coderabbit\\.ai"))
-      | select(($body | test("rate limited by coderabbit\\.ai|skip review by coderabbit\\.ai")) | not)
-      | (try ($body | capture("<!--\\s*final_review_risk_coverage:\\s*(?<coverage>\\{[^}]*\\})\\s*-->").coverage | fromjson) catch null) as $coverage
-      | select($coverage != null and ($coverage.kind // "") == "reviewed")
-      | ($coverage.coveredCommitId // "") as $commit
-      | select($commit | test("^[0-9a-f]{40}$"))
+      | ($body | coderabbit_summary_commit) as $commit
+      | select($commit != null)
       | {
           author: $login,
           state: "COMMENTED",
@@ -208,6 +234,7 @@ print_snapshot() {
           . as $review
           | ($review.body // "") as $body
           | (prompt_block($body)) as $prompt
+          | (prompt_findings($prompt)) as $prompt_findings
           | {
               author: $review.author,
               state: $review.state,
@@ -215,7 +242,9 @@ print_snapshot() {
               submitted_at: $review.submitted_at,
               at_head: ($review.commit_id == ($pr.headRefOid // "")),
               body: $body,
-              findings: prompt_findings($prompt),
+              findings: (if ($prompt_findings | length) > 0 then $prompt_findings
+                         elif ($review.from_review | not) then summary_findings($body)
+                         else [] end),
               failed_pre_merge_checks: failed_pre_merge_checks($body; $prompt)
             }
         end;

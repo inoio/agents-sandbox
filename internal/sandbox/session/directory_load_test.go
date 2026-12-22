@@ -246,10 +246,10 @@ func TestOnlyTheAgentAttachLoadsItsDirectory(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			sb := newDirectoryLoadSandbox(directoryLoadResponse{stdout: directoryIsLoaded})
 			original := prepareSandbox
-			prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (preparedSandbox, error) {
-				return &fakePrepared{
-					sb: sb, target: target, guestCWD: "/workspace",
-					key: state.Key{Slug: "directoryload" + name, Agent: "opencode2"},
+			prepareSandbox = func(context.Context, options.RunOptions, bool, prepare.UI) (*prepare.Session, error) {
+				return &prepare.Session{
+					Sandbox: sb, Target: target, GuestCWD: "/workspace",
+					Key: state.Key{Slug: "directoryload" + name, Agent: "opencode2"},
 				}, nil
 			}
 			t.Cleanup(func() { prepareSandbox = original })

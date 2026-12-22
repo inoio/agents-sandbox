@@ -12,6 +12,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
+	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -72,13 +73,13 @@ func guestFetcher(sb msb.Sandbox) opener.GuestFetcher {
 // while this launcher is attached; requests made while no launcher is attached
 // time out in the shim. Nothing is printed while the TUI is attached: stop
 // reports refused targets afterwards, when the terminal is the user's again.
-func startHostOpener(ctx context.Context, ses preparedSandbox, enabled bool, ui termio.Logger) func() {
-	sb := ses.Sandbox()
-	if !enabled || sb == nil || ses.HomeVolume() == "" {
+func startHostOpener(ctx context.Context, ses *prepare.Session, enabled bool, ui termio.Logger) func() {
+	sb := ses.Sandbox
+	if !enabled || sb == nil || ses.HomeVolume == "" {
 		ui.Verbosef("not starting host opener, enabled %v, sandbox nil %v", enabled, sb == nil)
 		return func() {}
 	}
-	homeVolumePath, err := resolveHomeVolumePath(ctx, ses.HomeVolume())
+	homeVolumePath, err := resolveHomeVolumePath(ctx, ses.HomeVolume)
 	if err != nil || homeVolumePath == "" {
 		ui.Verbosef("not starting host opener: home volume path unavailable: %v", err)
 		return func() {}

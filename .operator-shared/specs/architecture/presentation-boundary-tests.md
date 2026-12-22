@@ -1,6 +1,6 @@
 ---
 description: 'Boundary contract tests pin raw domain presentation, domain-free view ownership, termio without sandbox status vocabulary, and narrow role surfaces.'
-read_if: 'Adding or changing boundary contract tests for `internal/view`, `internal/termio`, `internal/cliout`, domain `humanize` imports, `StyleStatus`, raw list/inspect field types, or minimal role fakes; a presentation boundary regressions.'
+read_if: 'Adding or changing boundary contract tests for `internal/view`, `internal/termio`, `internal/cliout`, domain `humanize` imports, `StyleStatus`, raw list/inspect field types, or minimal role fakes; a presentation boundary regression.'
 ---
 
 # Presentation boundary contract tests
@@ -17,7 +17,6 @@ for declarations, and fail naming the offending package, import, or identifier.
 
 - Non-test source in `internal/sandbox/image`, `internal/sandbox/vm`, and `internal/sandbox/volume`
   imports neither `internal/humanize` nor `internal/view`.
-- No package outside `cmd/agents-sandbox` imports `internal/view` in non-test source.
 - Raw result fields keep their types through compile-time references: `image.Info.SizeBytes` is
   `*int64`, `image.Info.CreatedAt` is `time.Time`, `image.ImageDetail.SizeBytes` is `*int64`,
   `image.LayerInfo.CompressedSizeBytes` and `ErofsSizeBytes` are `*int64`; `vm.Info.CreatedAt`,
@@ -27,6 +26,9 @@ for declarations, and fail naming the offending package, import, or identifier.
 - `view.RenderVolumeInspect`, `view.RenderImageInspect`, `view.RenderSandboxInspect`,
   `view.NewVolumeInspectJSON`, `view.NewImageInspectJSON`, and `view.NewSandboxInspectJSON` keep
   their exported signatures, so inspect presentation stays in `view` and is callable from `cmd`.
+
+`internal/testutil/import_boundaries_contract_test.go` pins that no package outside
+`cmd/agents-sandbox` imports `internal/view` in non-test source, sharing the cached module scan.
 
 ## Termio contracts
 

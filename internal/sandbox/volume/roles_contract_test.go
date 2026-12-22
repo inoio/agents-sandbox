@@ -36,6 +36,21 @@ func (minimalAskHomeActionUI) Select(string, []termio.Choice, string) (string, e
 }
 func (minimalAskHomeActionUI) Warnf(string, ...any) {}
 
+// minimalLoadUI implements only logging and spinner roles, proving
+// withThrowawaySandbox takes image.LoadUI rather than the full termio.UI.
+type minimalLoadUI struct{}
+
+func (minimalLoadUI) Info(string)                            {}
+func (minimalLoadUI) Infof(string, ...any)                   {}
+func (minimalLoadUI) Warn(string)                            {}
+func (minimalLoadUI) Warnf(string, ...any)                   {}
+func (minimalLoadUI) Error(string, error)                    {}
+func (minimalLoadUI) Errorf(string, ...any)                  {}
+func (minimalLoadUI) Verbose(string)                         {}
+func (minimalLoadUI) Verbosef(string, ...any)                {}
+func (minimalLoadUI) Spinner(string) termio.Spinner          { return nil }
+func (minimalLoadUI) Spinnerf(string, ...any) termio.Spinner { return nil }
+
 var (
 	_ confirmLoggerUI = struct {
 		termio.Confirmer
@@ -103,11 +118,23 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 		context.Context, docker.Client, msb.Client, state.Key, image.ImageInfo, OpsUI,
 	) (string, error)](checkLoginShell)
 	assertAssignable[func(
-		context.Context, docker.Client, msb.Client, state.Key, image.ImageInfo, throwawaySandbox, OpsUI,
-		func(msb.Sandbox, termio.Spinner) error,
-	) error](withThrowawaySandbox)
-	assertAssignable[func(
 		*Manager, context.Context, msb.Client, state.Key, image.ImageInfo, bool, state.Fingerprints,
 		homeVolumePlan, OpsUI,
 	) (string, state.HomeState, error)]((*Manager).commitHomeVolumePlan)
+}
+
+// TestWithThrowawaySandboxSignatureStaysNarrow fails to compile if
+// withThrowawaySandbox widens its UI back to termio.UI.
+func TestWithThrowawaySandboxSignatureStaysNarrow(t *testing.T) {
+	assertAssignable[image.LoadUI](minimalLoadUI{})
+	assertAssignable[func(
+		context.Context,
+		docker.Client,
+		msb.Client,
+		state.Key,
+		image.ImageInfo,
+		throwawaySandbox,
+		image.LoadUI,
+		func(msb.Sandbox, termio.Spinner) error,
+	) error](withThrowawaySandbox)
 }

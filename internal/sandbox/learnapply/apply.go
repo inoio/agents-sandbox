@@ -635,7 +635,7 @@ func planManagedConfig(managed *analyser.ManagedConfigWrite, _ string, opts Appl
 func planReferences(managed *analyser.ManagedConfigWrite, opts ApplyOptions) *refusal {
 	declared := envsecret.DeclaredForTransfer(opts.Paths, opts.Slug)
 	for _, reference := range managed.References {
-		if !reference.BoundBy(declared.Hosts, declared.LiteralPlaceholders) {
+		if !reference.BoundBy(declared.Hosts, declared.HeaderBound, declared.LiteralPlaceholders) {
 			//exhaustruct:ignore // a changed declaration has no underlying error
 			return &refusal{note: fmt.Sprintf(
 				"managed agent config %s references %s, whose secret declaration changed and no longer binds it "+

@@ -594,12 +594,13 @@ func TestResolveReconfigDecisionQuitAtRecreatePrompt(t *testing.T) {
 	}
 }
 
-// TestResolveReconfigDecisionRecreatesWhenARecordedFingerprintDiffers pins how
+// TestResolveReconfigDecisionResolvesRecordedFingerprintDifferences pins how
 // the env, secret and network fingerprints recorded for a running VM drive the
-// decision: none of them can be applied live, so any difference recreates the
-// VM (never a daemon restart), and matching fingerprints reuse it. Each case
-// starts from a state matching the desired config and changes one fingerprint.
-func TestResolveReconfigDecisionRecreatesWhenARecordedFingerprintDiffers(t *testing.T) {
+// decision: an env difference applies live with a daemon restart, while secret
+// and network differences recreate the VM; matching fingerprints reuse it. Each
+// case starts from a state matching the desired config and changes one
+// fingerprint.
+func TestResolveReconfigDecisionResolvesRecordedFingerprintDifferences(t *testing.T) {
 	policy := network.Policy{Profiles: []network.Profile{network.ProfileNone}}
 	desired := envsecret.EnvSecrets{
 		Vars:    map[string]string{"FOO": "bar"},
@@ -615,10 +616,14 @@ func TestResolveReconfigDecisionRecreatesWhenARecordedFingerprintDiffers(t *test
 		}
 	}
 	cases := []struct {
-		name         string
-		recorded     func() state.HomeState
-		desired      envsecret.EnvSecrets
-		wantRecreate bool
+		name                 string
+		recorded             func() state.HomeState
+		desired              envsecret.EnvSecrets
+		wantRecreate         bool
+		wantModifyEnv        bool
+		wantModifyMounts     bool
+		wantRestart          bool
+		wantFallbackRecreate bool
 	}{
 		{name: "all fingerprints match", recorded: matching, desired: desired},
 		{
@@ -637,8 +642,10 @@ func TestResolveReconfigDecisionRecreatesWhenARecordedFingerprintDiffers(t *test
 				recorded.EnvState = state.EnvState{Hash: "sha256:differenthash", Entries: []string{"OLD_KEY"}}
 				return recorded
 			},
-			desired:      desired,
-			wantRecreate: true,
+			desired:              desired,
+			wantModifyEnv:        true,
+			wantRestart:          true,
+			wantFallbackRecreate: true,
 		},
 		{
 			name: "secrets differ",
@@ -703,16 +710,22 @@ func TestResolveReconfigDecisionRecreatesWhenARecordedFingerprintDiffers(t *test
 			if err != nil {
 				t.Fatalf("resolveReconfigDecision: %v", err)
 			}
-			if decision.Recreate != tc.wantRecreate {
+			if decision.Recreate != tc.wantRecreate ||
+				decision.ModifyEnv != tc.wantModifyEnv ||
+				decision.ModifyMounts != tc.wantModifyMounts ||
+				decision.Restart != tc.wantRestart ||
+				decision.FallbackRecreate != tc.wantFallbackRecreate {
 				t.Errorf(
-					"Recreate = %v, want %v (rebuild warnings: %v)",
-					decision.Recreate,
+					"decision = %+v, want recreate=%v modifyEnv=%v modifyMounts=%v restart=%v "+
+						"fallbackRecreate=%v (warnings: %v)",
+					decision,
 					tc.wantRecreate,
+					tc.wantModifyEnv,
+					tc.wantModifyMounts,
+					tc.wantRestart,
+					tc.wantFallbackRecreate,
 					ui.WarnCalls,
 				)
-			}
-			if decision.Restart {
-				t.Error("Restart = true, want false: a fingerprint change is folded into the recreate")
 			}
 		})
 	}
@@ -737,7 +750,8 @@ func TestResolveReconfigDecisionDetectsTmpSizeChangeFromLiveMounts(t *testing.T)
 // TestResolveReconfigDecisionWarnsWithTheMountsThatChanged pins #230 end to
 // end: a mount change applied alone is announced with the host path it adds and
 // the one it drops, read from the entries recorded for the running VM, and a
-// state that predates recorded entries says so instead of inventing a diff.
+// state that predates recorded entries says so instead of inventing a diff. It
+// resolves to a live mount modify with recreate fallback rather than a rebuild.
 func TestResolveReconfigDecisionWarnsWithTheMountsThatChanged(t *testing.T) {
 	previous := mounts.Mounts{"/home/dev/.m2": {Source: "/host/.m2"}}
 	desired := mounts.Mounts{"/host": {Source: "/"}}
@@ -759,20 +773,136 @@ func TestResolveReconfigDecisionWarnsWithTheMountsThatChanged(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
-			opts := options.RunOptions{Mounts: desired}
+			opts := options.RunOptions{Agent: "opencode2", Mounts: desired}
 			f := newReconfigFixture(t, launcherLiveMounts(0, 0, "vol"), nil)
 			hs := matchingHomeState(opts.Network)
 			hs.MountState = tc.applied
 
-			recreate, err := f.decide(t, opts, hs)
+			decision, err := readAndResolveReconfigDecision(
+				context.Background(),
+				f.client,
+				f.volumes,
+				state.Key{Slug: "testproj", Agent: "opencode2"},
+				opts,
+				image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: hs.ImageDigest},
+				f.homeVol,
+				hs,
+				f.cfs,
+				f.ui,
+			)
 			if err != nil {
 				t.Fatalf("resolveReconfigDecision: %v", err)
 			}
-			if !recreate {
-				t.Fatal("expected a recreate for the mount change")
+			if decision.Recreate || decision.ModifyEnv || !decision.ModifyMounts ||
+				decision.Restart || !decision.FallbackRecreate {
+				t.Errorf(
+					"decision = %+v, want a live mount modify with recreate fallback",
+					decision,
+				)
 			}
 			for _, line := range tc.want {
-				assertRebuildReason(t, f.ui, line)
+				assertRestartReason(t, f.ui, line)
+			}
+		})
+	}
+}
+
+// TestResolveReconfigDecisionCarriesLiveModifyActions pins that the resolved
+// live env and mount actions reach the decision the ensure-vm stage consumes,
+// along with the fallback-recreate permission and daemon-restart flag.
+func TestResolveReconfigDecisionCarriesLiveModifyActions(t *testing.T) {
+	policy := network.Policy{Profiles: []network.Profile{network.ProfileNone}}
+	recordedWith := func(change func(*state.HomeState)) state.HomeState {
+		hs := state.HomeState{
+			HomeVolume:   "vol",
+			ImageDigest:  "sha256:samedigest",
+			NetworkState: state.BuildNetworkState(policy),
+		}
+		change(&hs)
+		return hs
+	}
+	desiredMounts := mounts.Mounts{"/host": {Source: "/"}}
+	tests := []struct {
+		name                 string
+		recorded             state.HomeState
+		opts                 options.RunOptions
+		env                  envsecret.EnvSecrets
+		wantRecreate         bool
+		wantModifyEnv        bool
+		wantModifyMounts     bool
+		wantRestart          bool
+		wantFallbackRecreate bool
+	}{
+		{
+			name: "env change applies live with daemon restart",
+			recorded: recordedWith(func(hs *state.HomeState) {
+				hs.EnvState = state.EnvState{Hash: "old-env", Entries: []string{"OLD"}}
+			}),
+			opts:                 options.RunOptions{Agent: "opencode2", Network: policy},
+			env:                  envsecret.EnvSecrets{Vars: map[string]string{"FOO": "bar"}},
+			wantModifyEnv:        true,
+			wantRestart:          true,
+			wantFallbackRecreate: true,
+		},
+		{
+			name: "mount change applies live with fallback recreate",
+			recorded: recordedWith(func(hs *state.HomeState) {
+				hs.MountState = state.BuildMountState(mounts.Mounts{"/home/dev/.m2": {Source: "/host/.m2"}})
+			}),
+			opts:                 options.RunOptions{Agent: "opencode2", Network: policy, Mounts: desiredMounts},
+			wantModifyMounts:     true,
+			wantFallbackRecreate: true,
+		},
+		{
+			name: "unchanged fingerprints remain no-op",
+			recorded: recordedWith(func(hs *state.HomeState) {
+				hs.EnvState = state.BuildEnvState(map[string]string{"FOO": "bar"})
+				hs.MountState = state.BuildMountState(desiredMounts)
+			}),
+			opts: options.RunOptions{Agent: "opencode2", Network: policy, Mounts: desiredMounts},
+			env:  envsecret.EnvSecrets{Vars: map[string]string{"FOO": "bar"}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			f := newReconfigFixture(t, launcherLiveMounts(0, 0, "vol"), nil)
+			k := state.Key{Slug: "testproj", Agent: "opencode2"}
+			live, err := readLiveProjectVM(context.Background(), f.client, k, f.cfs.Keys, f.ui)
+			if err != nil {
+				t.Fatalf("readLiveProjectVM: %v", err)
+			}
+			decision, err := resolveReconfigDecision(
+				context.Background(),
+				f.volumes,
+				k,
+				tc.opts,
+				image.ImageInfo{DockerTag: "img:tag", Ref: "img:tag", Digest: tc.recorded.ImageDigest},
+				f.homeVol,
+				tc.recorded,
+				f.cfs,
+				tc.env,
+				live,
+				homeVolumePolicy(configpaths.Get(), tc.opts, k, false),
+				f.ui,
+			)
+			if err != nil {
+				t.Fatalf("resolveReconfigDecision: %v", err)
+			}
+			if decision.Recreate != tc.wantRecreate ||
+				decision.ModifyEnv != tc.wantModifyEnv ||
+				decision.ModifyMounts != tc.wantModifyMounts ||
+				decision.Restart != tc.wantRestart ||
+				decision.FallbackRecreate != tc.wantFallbackRecreate {
+				t.Errorf(
+					"decision = %+v, want recreate=%v modifyEnv=%v modifyMounts=%v restart=%v fallbackRecreate=%v",
+					decision,
+					tc.wantRecreate,
+					tc.wantModifyEnv,
+					tc.wantModifyMounts,
+					tc.wantRestart,
+					tc.wantFallbackRecreate,
+				)
 			}
 		})
 	}
@@ -1535,6 +1665,18 @@ func assertRebuildReason(t *testing.T, ui *termiotest.Mock, want string) {
 		}
 	}
 	t.Errorf("rebuild warnings %v do not name %q", ui.WarnCalls, want)
+}
+
+// assertRestartReason fails unless the alone-restart-VM warning names want,
+// proving a live mount modify announced the expected change.
+func assertRestartReason(t *testing.T, ui *termiotest.Mock, want string) {
+	t.Helper()
+	for _, line := range ui.WarnCalls {
+		if strings.Contains(line, "restarting the project VM") && strings.Contains(line, want) {
+			return
+		}
+	}
+	t.Errorf("restart warnings %v do not name %q", ui.WarnCalls, want)
 }
 
 // assertVerbose fails unless one verbose line contains want.
@@ -3191,5 +3333,258 @@ func TestIsDaemonless(t *testing.T) {
 	}
 	if isDaemonless(agent.Resolved{}) {
 		t.Error("an unresolved agent was treated as daemonless")
+	}
+}
+
+// TestResolveReconfigDecisionPendingEnvRecordTriggersLiveEnv pins that a durable
+// pending env record makes planning honor env independently of fingerprint
+// equality: a daemon agent gets the normal live env modify plus daemon restart,
+// a daemonless agent gets the live env modify without a restart, and a recreate
+// trigger still wins.
+func TestResolveReconfigDecisionPendingEnvRecordTriggersLiveEnv(t *testing.T) {
+	policy := network.Policy{Profiles: []network.Profile{network.ProfileNone}}
+	desiredEnv := envsecret.EnvSecrets{Vars: map[string]string{"FOO": "bar"}}
+	recorded := state.HomeState{
+		HomeVolume:   "vol",
+		ImageDigest:  "sha256:samedigest",
+		EnvState:     state.BuildEnvState(desiredEnv.Vars),
+		NetworkState: state.BuildNetworkState(policy),
+		MountState:   state.BuildMountState(mounts.Mounts{}),
+		PendingLiveModify: &state.PendingLiveModifyState{
+			Kind: state.PendingLiveModifyEnv, Token: "env-token",
+		},
+	}
+	live := liveProjectVM{
+		handle: &msbtest.MockSandboxHandle{},
+		config: &msb.SandboxConfig{
+			Image: "img:tag", CPUs: 4, MemoryMiB: 4096,
+			Volumes: launcherLiveMounts(1024, 16384, "vol"),
+		},
+	}
+	codex, _ := agent.Lookup("codex")
+	for _, tc := range []struct {
+		name          string
+		opts          options.RunOptions
+		recorded      state.HomeState
+		wantRecreate  bool
+		wantModifyEnv bool
+		wantRestart   bool
+	}{
+		{
+			name:          "daemon agent reconciles and restarts",
+			opts:          options.RunOptions{Agent: "opencode2", ResolvedAgent: opencodeResolved(t), Network: policy},
+			recorded:      recorded,
+			wantModifyEnv: true,
+			wantRestart:   true,
+		},
+		{
+			name: "daemonless agent reconciles without restart",
+			opts: options.RunOptions{Agent: "codex", ResolvedAgent: agent.Resolve(codex), Network: policy},
+			recorded: func() state.HomeState {
+				hs := recorded
+				hs.EnvState = state.BuildEnvState(nil)
+				return hs
+			}(),
+			wantModifyEnv: true,
+		},
+		{
+			name: "recreate wins over the pending record",
+			opts: options.RunOptions{Agent: "opencode2", ResolvedAgent: opencodeResolved(t), Network: policy},
+			recorded: func() state.HomeState {
+				hs := recorded
+				hs.ImageDigest = "sha256:olddigest"
+				return hs
+			}(),
+			wantRecreate: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			ui := termiotest.NewTestMock(t)
+			decision, err := resolveReconfigDecision(
+				context.Background(),
+				volume.NewManager(docker.Get()),
+				testVMKey(),
+				tc.opts,
+				image.ImageInfo{Ref: "img:tag", Digest: "sha256:samedigest"},
+				"vol",
+				tc.recorded,
+				&reprovision.ConfigFiles{},
+				desiredEnv,
+				live,
+				volume.ImageChangePolicy{Answer: "", Remember: nil},
+				&ui,
+			)
+			if err != nil {
+				t.Fatalf("resolveReconfigDecision: %v", err)
+			}
+			if decision.Recreate != tc.wantRecreate ||
+				decision.ModifyEnv != tc.wantModifyEnv ||
+				decision.Restart != tc.wantRestart {
+				t.Errorf(
+					"decision = %+v, want recreate=%v modifyEnv=%v restart=%v",
+					decision, tc.wantRecreate, tc.wantModifyEnv, tc.wantRestart,
+				)
+			}
+		})
+	}
+}
+
+// TestResolveReconfigDecisionPendingMountRecordTriggersLiveMount pins that a
+// durable pending mount record makes planning choose the live mount tier even
+// when the persisted MountState already matches the desired mounts.
+func TestResolveReconfigDecisionPendingMountRecordTriggersLiveMount(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	policy := network.Policy{Profiles: []network.Profile{network.ProfileNone}}
+	desiredMounts := mounts.Mounts{"/host": {Source: "/"}}
+	recorded := state.HomeState{
+		HomeVolume:   "vol",
+		ImageDigest:  "sha256:samedigest",
+		EnvState:     state.BuildEnvState(nil),
+		NetworkState: state.BuildNetworkState(policy),
+		MountState:   state.BuildMountState(desiredMounts),
+		PendingLiveModify: &state.PendingLiveModifyState{
+			Kind: state.PendingLiveModifyMount, Token: "mount-token",
+		},
+	}
+	live := liveProjectVM{
+		handle: &msbtest.MockSandboxHandle{},
+		config: &msb.SandboxConfig{
+			Image: "img:tag", CPUs: 4, MemoryMiB: 4096,
+			Volumes: launcherLiveMounts(1024, 16384, "vol"),
+		},
+	}
+	ui := termiotest.NewTestMock(t)
+	decision, err := resolveReconfigDecision(
+		context.Background(),
+		volume.NewManager(docker.Get()),
+		testVMKey(),
+		options.RunOptions{
+			Agent:         "opencode2",
+			ResolvedAgent: opencodeResolved(t),
+			Network:       policy,
+			Mounts:        desiredMounts,
+		},
+		image.ImageInfo{Ref: "img:tag", Digest: "sha256:samedigest"},
+		"vol",
+		recorded,
+		&reprovision.ConfigFiles{},
+		envsecret.EnvSecrets{},
+		live,
+		volume.ImageChangePolicy{Answer: "", Remember: nil},
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("resolveReconfigDecision: %v", err)
+	}
+	if decision.Recreate || decision.ModifyEnv || !decision.ModifyMounts || !decision.FallbackRecreate {
+		t.Errorf("decision = %+v, want live mount reconciliation with fallback", decision)
+	}
+}
+
+// TestResolveReconfigDecisionPendingRecordHonorsKeep pins that a pending
+// live-modify record flows through the normal prompts: keeping the current VM
+// for an attached client defers the action (and leaves the record in state for
+// the next launch) without scheduling any restart or action.
+func TestResolveReconfigDecisionPendingRecordHonorsKeep(t *testing.T) {
+	policy := network.Policy{Profiles: []network.Profile{network.ProfileNone}}
+	desiredMounts := mounts.Mounts{"/host": {Source: "/"}}
+	live := liveProjectVM{
+		handle: &msbtest.MockSandboxHandle{},
+		config: &msb.SandboxConfig{
+			Image: "img:tag", CPUs: 4, MemoryMiB: 4096,
+			Volumes: launcherLiveMounts(1024, 16384, "vol"),
+		},
+	}
+	cases := []struct {
+		name     string
+		recorded state.HomeState
+		opts     options.RunOptions
+		env      envsecret.EnvSecrets
+	}{
+		{
+			name: "keep-defers pending env record",
+			recorded: state.HomeState{
+				HomeVolume:   "vol",
+				ImageDigest:  "sha256:samedigest",
+				EnvState:     state.BuildEnvState(map[string]string{"FOO": "new"}),
+				NetworkState: state.BuildNetworkState(policy),
+				MountState:   state.BuildMountState(mounts.Mounts{}),
+				PendingLiveModify: &state.PendingLiveModifyState{
+					Kind: state.PendingLiveModifyEnv, Token: "env-token",
+				},
+			},
+			opts: options.RunOptions{Agent: "opencode2", ResolvedAgent: opencodeResolved(t), Network: policy},
+			env:  envsecret.EnvSecrets{Vars: map[string]string{"FOO": "new"}},
+		},
+		{
+			name: "keep-defers pending mount record",
+			recorded: state.HomeState{
+				HomeVolume:   "vol",
+				ImageDigest:  "sha256:samedigest",
+				EnvState:     state.BuildEnvState(nil),
+				NetworkState: state.BuildNetworkState(policy),
+				MountState:   state.BuildMountState(desiredMounts),
+				PendingLiveModify: &state.PendingLiveModifyState{
+					Kind: state.PendingLiveModifyMount, Token: "mount-token",
+				},
+			},
+			opts: options.RunOptions{
+				Agent:         "opencode2",
+				ResolvedAgent: opencodeResolved(t),
+				Network:       policy,
+				Mounts:        desiredMounts,
+			},
+		},
+		{
+			name: "keep-defers tmp size recreate alongside pending env record",
+			recorded: state.HomeState{
+				HomeVolume:   "vol",
+				ImageDigest:  "sha256:samedigest",
+				EnvState:     state.BuildEnvState(nil),
+				NetworkState: state.BuildNetworkState(policy),
+				MountState:   state.BuildMountState(mounts.Mounts{}),
+				PendingLiveModify: &state.PendingLiveModifyState{
+					Kind: state.PendingLiveModifyEnv, Token: "env-token",
+				},
+			},
+			opts: options.RunOptions{
+				Agent: "opencode2", ResolvedAgent: opencodeResolved(t), Network: policy, TmpSize: "4G",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			release, err := state.AcquireClientLease(testVMKey())
+			if err != nil {
+				t.Fatalf("AcquireClientLease: %v", err)
+			}
+			defer release()
+			ui := &termiotest.Mock{
+				IsInteractiveResult: true,
+				SelectFn:            func(string, []termio.Choice, string) (string, error) { return "k", nil },
+			}
+			decision, err := resolveReconfigDecision(
+				context.Background(),
+				volume.NewManager(docker.Get()),
+				testVMKey(),
+				tc.opts,
+				image.ImageInfo{Ref: "img:tag", Digest: "sha256:samedigest"},
+				"vol",
+				tc.recorded,
+				&reprovision.ConfigFiles{},
+				tc.env,
+				live,
+				volume.ImageChangePolicy{Answer: "", Remember: nil},
+				ui,
+			)
+			if err != nil {
+				t.Fatalf("resolveReconfigDecision: %v", err)
+			}
+			if decision.Recreate || decision.ModifyEnv || decision.ModifyMounts || decision.Restart {
+				t.Errorf("decision = %+v, want keep to defer every change and restart", decision)
+			}
+		})
 	}
 }

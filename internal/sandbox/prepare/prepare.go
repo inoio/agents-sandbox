@@ -37,31 +37,54 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
-// Session is a prepared, ready-to-attach sandbox: the VM, its name, and
-// the agent attach target.
+// Session is a prepared, ready-to-attach sandbox: the VM, its name, and the
+// agent attach target.
 type Session struct {
-	sb                    msb.Sandbox
-	name                  string
-	target                string
-	cwd                   string
-	guestCWD              string
-	serveHostPort         int
-	servePortDeferred     bool
-	key                   state.Key
-	homeVolume            string
-	imageDigest           string
-	appliedLimits         AppliedLimits
-	resizer               msb.SandboxResizer
-	bootMaxMemoryMiB      uint32
-	offerBootMaxMemoryMiB uint32
-	launcherHomeFiles     map[string][]byte
-	homeProvisioned       bool
-	// provisioningGeneration is the key's provisioning generation this run's
+	// Sandbox is the underlying sandbox VM handle; nil when the VM was not
+	// created (e.g. --dry-run-vm).
+	Sandbox msb.Sandbox
+	// Target is the agent attach target directory.
+	Target string
+	// GuestCWD is the guest directory the agent should start in, derived from
+	// where the session was launched relative to the workspace bind root.
+	GuestCWD string
+	// ServeHostPort is the published host port the agent server is reachable at
+	// in serve-only mode (0 when not serving).
+	ServeHostPort int
+	// ServePortDeferred reports whether the kept VM has no reachable serve-only
+	// binding (it publishes none, or its config could not be read), so the agent
+	// server is unreachable until the VM is recreated.
+	ServePortDeferred bool
+	// Key is the state key the session was prepared with.
+	Key state.Key
+	// HomeVolume is the name of the home volume mounted at /home/dev.
+	HomeVolume string
+	// ImageDigest is the content identity of the runner image the connected VM
+	// runs; empty when that image cannot be identified so an image-keyed cache is
+	// bypassed rather than keyed on a digest the VM does not run.
+	ImageDigest string
+	// AppliedLimits are the resource limits the run applied.
+	AppliedLimits AppliedLimits
+	// Resizer is the connected sandbox as a live-resize driver; nil when live
+	// resizes are unsupported, disabling auto-grow rather than failing.
+	Resizer msb.SandboxResizer
+	// BootMaxMemoryMiB is the live VM's creation-time memory ceiling.
+	BootMaxMemoryMiB uint32
+	// OfferBootMaxMemoryMiB is the ceiling a post-session repair offer may
+	// suggest a raise to.
+	OfferBootMaxMemoryMiB uint32
+	// LauncherHomeFiles is what this run provisioned into the home before any
+	// edit the agent makes, by VM absolute path.
+	LauncherHomeFiles map[string][]byte
+	// HomeProvisioned is false when this run did not provision the home
+	// completely, so LauncherHomeFiles is not what it holds.
+	HomeProvisioned bool
+	// ProvisioningGeneration is the key's provisioning generation this run's
 	// provisioning advanced to (learn.GuardProvisioning); 0 without one.
-	provisioningGeneration uint64
-	// startupKeepAlive stops the VM keeper started by ensure-vm; nil without a
+	ProvisioningGeneration uint64
+	// StartupKeepAlive stops the VM keeper started by ensure-vm; nil without a
 	// VM or once released.
-	startupKeepAlive func() error
+	StartupKeepAlive func() error
 }
 
 // startStartupKeepAlive starts the startup VM keeper; a seam so tests can
@@ -72,105 +95,21 @@ var startStartupKeepAlive = keepalive.Start
 // point. The first call stops the keeper and returns its last touch error;
 // subsequent calls are no-ops.
 func (s *Session) ReleaseStartupKeepAlive() error {
-	stop := s.startupKeepAlive
-	s.startupKeepAlive = nil
+	stop := s.StartupKeepAlive
+	s.StartupKeepAlive = nil
 	if stop == nil {
 		return nil
 	}
 	return stop()
 }
 
-// Cleanup releases the startup keeper and detaches the sandbox handle. It is
-// safe to call on a nil session.
+// Cleanup releases the startup keeper and detaches the sandbox handle. It is a
+// no-op when the session has no keeper or sandbox.
 func (s *Session) Cleanup() {
 	_ = s.ReleaseStartupKeepAlive()
-	if s.sb != nil {
-		_ = s.sb.Detach(context.Background())
+	if s.Sandbox != nil {
+		_ = s.Sandbox.Detach(context.Background())
 	}
-}
-
-// Sandbox returns the underlying sandbox VM handle. It is nil when the VM was
-// not created (e.g. --dry-run-vm).
-func (s *Session) Sandbox() msb.Sandbox {
-	return s.sb
-}
-
-// Resizer returns the connected sandbox as a live-resize driver. It is nil when
-// the sandbox cannot drive live resizes, which leaves auto-grow disabled rather
-// than failing the session.
-func (s *Session) Resizer() msb.SandboxResizer {
-	return s.resizer
-}
-
-// BootMaxMemoryMiB returns the live VM's creation-time memory ceiling, which no
-// live resize can exceed: the freshly created VM's maximum when this run created
-// or recreated it, the plan's value for a reused VM, otherwise the host figure a
-// freshly created VM would boot with. A zero plan value means the plan stage
-// learned nothing, not that the maximum is zero.
-func (s *Session) BootMaxMemoryMiB() uint32 {
-	return s.bootMaxMemoryMiB
-}
-
-// OfferBootMaxMemoryMiB returns the ceiling a post-session repair offer may
-// suggest a raise to. It is the VM's live maximum for a VM created or recreated
-// in this run. A kept VM caps at the current host figure instead when that is
-// higher, so after a host RAM increase the offer can suggest a raise the next
-// launch's recreate honours.
-func (s *Session) OfferBootMaxMemoryMiB() uint32 {
-	return s.offerBootMaxMemoryMiB
-}
-
-// Target returns the agent attach target directory.
-func (s *Session) Target() string {
-	return s.target
-}
-
-// GuestCWD returns the guest directory the agent should start in, derived from
-// where the session was launched relative to the workspace bind root.
-func (s *Session) GuestCWD() string {
-	return s.guestCWD
-}
-
-// ServeHostPort returns the published host port the agent server is reachable
-// at in serve-only mode (0 when not serving).
-func (s *Session) ServeHostPort() int {
-	return s.serveHostPort
-}
-
-// ServePortDeferred reports whether the kept VM has no reachable serve-only
-// binding (it publishes none, or its config could not be read), so the agent
-// server is unreachable until the VM is recreated.
-func (s *Session) ServePortDeferred() bool {
-	return s.servePortDeferred
-}
-
-// LauncherHomeFiles returns, by VM absolute path, what this run provisioned
-// into the home before any edit the agent makes: the launcher's content for the
-// agent's main config and the files it overwrites at every start. The bool is
-// false when this run did not provision the home completely, so the files are
-// not what it holds.
-func (s *Session) LauncherHomeFiles() (map[string][]byte, bool) {
-	return s.launcherHomeFiles, s.homeProvisioned
-}
-
-// ProvisioningGeneration is the key's provisioning generation this run's
-// provisioning advanced to; a baseline is recorded only while no later run
-// provisioned the home.
-func (s *Session) ProvisioningGeneration() uint64 {
-	return s.provisioningGeneration
-}
-
-// HomeVolume returns the name of the home volume mounted at /home/dev.
-func (s *Session) HomeVolume() string {
-	return s.homeVolume
-}
-
-// ImageDigest returns the content identity of the runner image the connected VM
-// runs, which keys the recorded guest login shell. It is empty when that image
-// cannot be identified, so an image-keyed cache is bypassed rather than keyed on
-// a digest the VM does not run.
-func (s *Session) ImageDigest() string {
-	return s.imageDigest
 }
 
 // AppliedLimits are the resource-limit settings a prepared run applied,
@@ -190,11 +129,6 @@ type AppliedLimits struct {
 	AutogrowMax string
 }
 
-// AppliedLimits returns the resource limits the run applied.
-func (s *Session) AppliedLimits() AppliedLimits {
-	return s.appliedLimits
-}
-
 // appliedLimitsOf copies the string-only limit values out of a plan's
 // plannedLimits. The session stores those rather than the plan's limits so its
 // boxed value does not reach options.RunOptions (and so *lifecycle.Trace) by
@@ -209,13 +143,6 @@ func appliedLimitsOf(limits plannedLimits) AppliedLimits {
 		AutogrowEnabled: limits.autogrowEnabled,
 		AutogrowMax:     limits.autogrowMax,
 	}
-}
-
-// Key returns the state key the session was prepared with: the checkout-scoped
-// project slug and the agent. Callers key the notify dedup, the client lease and
-// the attach reap off it instead of re-resolving identity from the cwd.
-func (s *Session) Key() state.Key {
-	return s.key
 }
 
 // offerRuntimeHomeMigration is the session-start hook for the opt-in legacy
@@ -360,7 +287,7 @@ func PrepareSandbox(
 			}
 			var err error
 			sb, boot, startupKeepAlive, err = ensureVMStageWithKeepAlive(
-				ctx, session, imageInfo, home, plan, skipVM, opts, ui,
+				ctx, session, imageInfo, home, &plan, skipVM, opts, ui,
 			)
 			return err
 		}},
@@ -377,8 +304,8 @@ func PrepareSandbox(
 
 	imageDigest := connectedImageDigest(imageInfo.Digest, home.homeState.ImageDigest, plan.connectedImageRef, boot)
 	prepared := newSession(sb, session, sandboxTarget, imageDigest, opts, plan, boot)
-	prepared.provisioningGeneration = generation
-	prepared.startupKeepAlive = startupKeepAlive
+	prepared.ProvisioningGeneration = generation
+	prepared.StartupKeepAlive = startupKeepAlive
 	startupKeepAlive = nil
 	return prepared, nil
 }
@@ -415,7 +342,7 @@ func ensureVMStageWithKeepAlive(
 	session sessionIdentity,
 	imageInfo image.ImageInfo,
 	home preparedHome,
-	plan reconfigPlan,
+	plan *reconfigPlan,
 	skipVM bool,
 	opts options.RunOptions,
 	ui opsUI,
@@ -506,25 +433,23 @@ func newSession(
 		}
 	}
 	return &Session{
-		sb:                    sb,
-		name:                  vm.ProjectVMName(session.key),
-		target:                sandboxTarget,
-		cwd:                   session.cwd,
-		guestCWD:              session.guestCWD,
-		serveHostPort:         opts.ServeHostPort,
-		servePortDeferred:     plan.decision.ServePortDeferred,
-		key:                   session.key,
-		homeVolume:            plan.homeVolume,
-		imageDigest:           imageDigest,
-		appliedLimits:         appliedLimitsOf(plan.limits),
-		resizer:               resizer,
-		bootMaxMemoryMiB:      bootMaxMemoryMiB,
-		offerBootMaxMemoryMiB: offerBootMaxMemoryMiB,
-		launcherHomeFiles:     launcherHomeFiles,
-		homeProvisioned:       homeProvisioned,
+		Sandbox:               sb,
+		Target:                sandboxTarget,
+		GuestCWD:              session.guestCWD,
+		ServeHostPort:         opts.ServeHostPort,
+		ServePortDeferred:     plan.decision.ServePortDeferred,
+		Key:                   session.key,
+		HomeVolume:            plan.homeVolume,
+		ImageDigest:           imageDigest,
+		AppliedLimits:         appliedLimitsOf(plan.limits),
+		Resizer:               resizer,
+		BootMaxMemoryMiB:      bootMaxMemoryMiB,
+		OfferBootMaxMemoryMiB: offerBootMaxMemoryMiB,
+		LauncherHomeFiles:     launcherHomeFiles,
+		HomeProvisioned:       homeProvisioned,
 		// Set by PrepareSandbox from the setup and ensure-vm stages.
-		provisioningGeneration: 0, // gomutants:disable INTEGER_INCREMENT reason="PrepareSandbox sets the generation its provisioning returned"
-		startupKeepAlive:       nil,
+		ProvisioningGeneration: 0, // gomutants:disable INTEGER_INCREMENT reason="PrepareSandbox sets the generation its provisioning returned"
+		StartupKeepAlive:       nil,
 	}
 }
 
@@ -734,6 +659,10 @@ type reconfigPlan struct {
 	// bootMaxMemoryMiB is the live VM's creation-time memory ceiling (0 when the
 	// plan stage could not read it).
 	bootMaxMemoryMiB uint32
+	// pendingLiveModify is the durable pre-mutation record this launch owns
+	// from its live apply, with the callback that commits the verified
+	// fingerprint and clears it after setup's follow-up succeeds.
+	pendingLiveModify *vm.LiveModifyPending
 }
 
 // plannedLimits are the resource-limit settings a run applies.
@@ -851,6 +780,7 @@ func planReconfigStage(
 		homeVolume:        homeVolume,
 		limits:            plannedLimitsOf(opts),
 		bootMaxMemoryMiB:  bootMaxMemoryMiB(live),
+		pendingLiveModify: nil,
 	}, nil
 }
 
@@ -861,17 +791,38 @@ func ensureVMStage(
 	session sessionIdentity,
 	imageInfo image.ImageInfo,
 	home preparedHome,
-	plan reconfigPlan,
+	plan *reconfigPlan,
 	skipVM bool,
 	opts options.RunOptions,
 	ui opsUI,
 ) (msb.Sandbox, vm.VMBoot, error) {
+	sb, boot, err := vm.EnsureProjectVM(
+		ctx,
+		projectVMCreationFor(session, imageInfo, home, plan, skipVM, opts, ui),
+	)
+	if err != nil {
+		// gomutants:disable-next-line RETURN_ZERO reason="EnsureProjectVM returns vm.VMBootConnected (the vm.VMBoot zero value, the first iota constant) on every error path, so a RETURN_ZERO replacement of boot is the identical constant"
+		return nil, boot, err
+	}
+	return sb, boot, nil
+}
+
+// projectVMCreationFor maps the run stages' outputs and the plan's applied
+// limits into the narrow VM creation request.
+func projectVMCreationFor(
+	session sessionIdentity,
+	imageInfo image.ImageInfo,
+	home preparedHome,
+	plan *reconfigPlan,
+	skipVM bool,
+	opts options.RunOptions,
+	ui vm.LifecycleUI,
+) vm.ProjectVMCreation {
 	// The plan's limits include raises accepted while planning.
 	opts = plan.limits.applyTo(opts)
-	sb, boot, err := vm.EnsureProjectVM(ctx, vm.ProjectVMCreation{
+	return vm.ProjectVMCreation{
 		Client:       home.client,
 		DockerClient: home.dclient,
-		Options:      opts,
 		Image:        imageInfo,
 		HomeVolume:   plan.homeVolume,
 		RepoPath:     session.identity.BindRoot,
@@ -881,16 +832,172 @@ func ensureVMStage(
 		SkipVM:       skipVM,
 		Env:          home.env,
 		UI:           ui,
-		Seams:        opts.Seams,
-	})
-	if err != nil {
-		// gomutants:disable-next-line RETURN_ZERO reason="EnsureProjectVM returns vm.VMBootConnected (the vm.VMBoot zero value, the first iota constant) on every error path, so a RETURN_ZERO replacement of boot is the identical constant"
-		return nil, boot, err
+		Config: vm.ProjectVMConfig{
+			Recreate:       opts.Recreate,
+			Network:        opts.Network,
+			Memory:         opts.Memory,
+			TmpSize:        opts.TmpSize,
+			DiskSize:       opts.DiskSize,
+			WorkspaceQuota: opts.WorkspaceQuota,
+			CPUs:           opts.CPUs,
+			NestedVirt:     opts.NestedVirt,
+			IdleTimeout:    opts.IdleTimeout,
+			MaxLifetime:    opts.MaxLifetime,
+			Ports:          opts.Ports,
+			Mounts:         opts.Mounts,
+			ServeOnly:      opts.ServeOnly,
+			ServeHostPort:  opts.ServeHostPort,
+		},
+		Seams: vm.CreationSeams{
+			ProjectVMLock:      opts.Seams.ProjectVMLock,
+			ProjectVMStartLock: opts.Seams.ProjectVMStartLock,
+		},
+		LiveModify:       liveModifyKind(plan.decision),
+		FallbackRecreate: plan.decision.FallbackRecreate,
+		HasDaemon:        !isDaemonless(opts.ResolvedAgent),
+		BeginLiveModify: func(kind vm.LiveModifyKind) (string, bool, error) {
+			return plan.beginLiveModify(session.key, home.fingerprints, kind)
+		},
+		CompleteLiveModify: func(kind vm.LiveModifyKind, token string) error {
+			return plan.completeLiveModify(session.key, home.fingerprints, kind, token)
+		},
+		OnLiveModifyDeferred: func() {
+			plan.decision.Restart = false
+			// A failed or deferred live action leaves its durable record for the
+			// next launch but must not hand this launch an obligation to complete
+			// or run boot setup against a configuration that was not applied.
+			plan.pendingLiveModify = nil
+		},
+		OnVMCreated: func() {
+			// Runs under the exclusive project lock immediately after creation, so
+			// no live-modify writer can install a newer pending record between this
+			// fresh fingerprint write and its clear. Keep the owned record when the
+			// write fails so setup's completion retries the commit.
+			if err := persistConfigHashes(session.key, home.fingerprints, ui); err != nil {
+				return
+			}
+			plan.pendingLiveModify = nil
+		},
 	}
-	if boot == vm.VMBootCreated {
-		persistConfigHashes(session.key, home.fingerprints, ui)
+}
+
+// sandboxSetupFor maps the run stages' outputs into the narrow sandbox setup
+// request.
+func sandboxSetupFor(
+	session sessionIdentity,
+	sb msb.Sandbox,
+	boot vm.VMBoot,
+	plan reconfigPlan,
+	imageInfo image.ImageInfo,
+	opts options.RunOptions,
+	ui vm.SetUpUI,
+	guard vm.ProvisionGuard,
+) vm.SandboxSetup {
+	var pending vm.LiveModifyPending
+	if plan.pendingLiveModify != nil {
+		pending = *plan.pendingLiveModify
 	}
-	return sb, boot, nil
+	return vm.SandboxSetup{
+		Key:                session.key,
+		Sandbox:            sb,
+		Agent:              session.agent,
+		ConfigFiles:        plan.configFiles,
+		UI:                 ui,
+		Restart:            plan.decision.Restart,
+		Boot:               boot,
+		Pending:            pending,
+		ImageDigest:        imageInfo.Digest,
+		GuestCWD:           session.guestCWD,
+		GuardProvisioning:  guard,
+		ServeOnly:          opts.ServeOnly,
+		Worktree:           opts.Worktree,
+		DockerReadyTimeout: opts.DockerReadyTimeout,
+		DaemonReadyTimeout: opts.DaemonReadyTimeout,
+		Seams: vm.SetupSeams{
+			HookInteractive: opts.Seams.HookInteractive,
+			DaemonHealth:    opts.Seams.DaemonHealth,
+		},
+	}
+}
+
+// beginLiveModify persists the pending record for kind and installs this
+// launch's owned pending state with its ownership check and completion
+// callback. An unsupported kind fails before touching state.
+func (plan *reconfigPlan) beginLiveModify(
+	k state.Key,
+	fingerprints state.Fingerprints,
+	kind vm.LiveModifyKind,
+) (string, bool, error) {
+	stateKind, kindErr := pendingLiveModifyKind(kind)
+	if kindErr != nil {
+		return "", false, kindErr
+	}
+	token, resumed, beginErr := beginPendingLiveModify(k, stateKind)
+	if beginErr != nil {
+		return "", false, beginErr
+	}
+	plan.pendingLiveModify = &vm.LiveModifyPending{
+		Kind:  kind,
+		Token: token,
+		StillOwner: func() (bool, error) {
+			return ownsPendingLiveModify(k, stateKind, token)
+		},
+		Complete: func() error {
+			return completePendingLiveModify(k, stateKind, token, fingerprints)
+		},
+	}
+	return token, resumed, nil
+}
+
+// completeLiveModify commits the verified fingerprint for kind and clears this
+// launch's pending state. An unsupported kind is rejected before touching
+// state. The immediate completion ends this launch's ownership whether or not
+// the transaction installed: a failure leaves the durable record for the next
+// launch without making setup treat it as a boot obligation.
+func (plan *reconfigPlan) completeLiveModify(
+	k state.Key,
+	fingerprints state.Fingerprints,
+	kind vm.LiveModifyKind,
+	token string,
+) error {
+	stateKind, kindErr := pendingLiveModifyKind(kind)
+	if kindErr != nil {
+		return kindErr
+	}
+	completeErr := completePendingLiveModify(k, stateKind, token, fingerprints)
+	if plan.pendingLiveModify != nil && plan.pendingLiveModify.Kind == kind &&
+		plan.pendingLiveModify.Token == token {
+		plan.pendingLiveModify = nil
+	}
+	return completeErr
+}
+
+// liveModifyKind maps the resolved decision's live modify actions to the VM
+// lifecycle request. ResolveReconfig leaves the actions mutually exclusive.
+func liveModifyKind(decision reconfigDecision) vm.LiveModifyKind {
+	switch {
+	case decision.ModifyEnv:
+		return vm.LiveModifyEnv
+	case decision.ModifyMounts:
+		return vm.LiveModifyMounts
+	default:
+		return vm.LiveModifyNone
+	}
+}
+
+// pendingLiveModifyKind maps the VM lifecycle's live modification kind to the
+// persisted pending-record kind.
+func pendingLiveModifyKind(kind vm.LiveModifyKind) (state.PendingLiveModifyKind, error) {
+	switch kind {
+	case vm.LiveModifyEnv:
+		return state.PendingLiveModifyEnv, nil
+	case vm.LiveModifyMounts:
+		return state.PendingLiveModifyMount, nil
+	case vm.LiveModifyNone:
+		return "", fmt.Errorf("no live modification kind")
+	default:
+		return "", fmt.Errorf("unknown live modification kind %d", kind)
+	}
 }
 
 // setupSandboxStage is the setup-sandbox stage: it provisions the VM and
@@ -917,18 +1024,7 @@ func setupSandboxStage(
 	}
 	sandboxTarget, err := vm.SetUpSandbox(
 		ctx,
-		session.key,
-		sb,
-		session.agent,
-		opts,
-		opts.Seams,
-		plan.configFiles,
-		ui,
-		plan.decision.Restart,
-		boot,
-		imageInfo.Digest,
-		session.guestCWD,
-		guard,
+		sandboxSetupFor(session, sb, boot, plan, imageInfo, opts, ui, guard),
 	)
 	if err != nil {
 		return "", 0, err // gomutants:disable INTEGER_INCREMENT reason="a failed stage's results are discarded"
@@ -1207,11 +1303,15 @@ func desiredFingerprints(opts options.RunOptions, env envsecret.EnvSecrets) stat
 // persistConfigHashes records the desired env/secret/network/mount
 // fingerprints when a project VM is freshly created (or recreated), so
 // subsequent runs can detect changes. It persists the fingerprints computed by
-// desiredFingerprints, so the seeded and persisted sets cannot diverge.
-func persistConfigHashes(k state.Key, fingerprints state.Fingerprints, ui termio.Logger) {
+// desiredFingerprints, so the seeded and persisted sets cannot diverge. A write
+// failure warns and returns the error so callers can keep in-memory state
+// aligned with the persisted state.
+func persistConfigHashes(k state.Key, fingerprints state.Fingerprints, ui termio.Logger) error {
 	if err := persistFingerprints(k, fingerprints); err != nil {
 		ui.Warnf("persisting config fingerprints on VM creation: %v (continuing)", err)
+		return err
 	}
+	return nil
 }
 
 // provisionHostConfig reports whether the agent's host config files should be

@@ -383,20 +383,22 @@ func (m *MockMsbClient) SetGetVolumeErr(err error) *MockMsbClient {
 
 // MockSandboxHandle is a test double for SandboxHandle.
 type MockSandboxHandle struct {
-	UpdatedAt_ time.Time
-	CreatedAt_ time.Time
-	ConnectSb  msb.Sandbox
-	StartSb    msb.Sandbox
-	ConnectErr error
-	StartErr   error
-	StopErr    error
-	KillErr    error
-	RemoveErr  error
-	DestroyErr error
-	ConfigErr  error
-	MountsErr  error
-	PortsErr   error
-	ModifyErr  error
+	UpdatedAt_      time.Time
+	CreatedAt_      time.Time
+	ConnectSb       msb.Sandbox
+	StartSb         msb.Sandbox
+	ConnectErr      error
+	StartErr        error
+	StopErr         error
+	KillErr         error
+	RemoveErr       error
+	DestroyErr      error
+	ConfigErr       error
+	EnvErr          error
+	MountsErr       error
+	MountsStrictErr error
+	PortsErr        error
+	ModifyErr       error
 	// ModifyWithResizeTrackingResult, ModifyWithResizeTrackingErr, ResizeStatuses
 	// and ResizeWaitErr back the resize-tracking resource-control methods.
 	ModifyWithResizeTrackingResult *msb.SandboxModificationResult
@@ -418,6 +420,7 @@ type MockSandboxHandle struct {
 	ConnectOrStartFn func(context.Context) (msb.Sandbox, bool, error)
 	DestroyFn        func(context.Context) error
 	Cfg              *msb.SandboxConfig
+	Env              map[string]string
 	Mounts           map[string]msb.MountConfig
 	Plan             *msb.SandboxModificationPlan
 	CompactResult    *msb.DiskCompactionResult
@@ -555,6 +558,15 @@ func (m *MockSandboxHandle) ConfigMounts() (map[string]msb.MountConfig, error) {
 	return m.Mounts, nil
 }
 
+// ConfigMountsStrict backs the live-modify readback: its error is independent
+// of the lenient ConfigMounts error.
+func (m *MockSandboxHandle) ConfigMountsStrict() (map[string]msb.MountConfig, error) {
+	if m.MountsStrictErr != nil {
+		return nil, m.MountsStrictErr
+	}
+	return m.Mounts, nil
+}
+
 // ConfigPorts is seeded like ConfigMounts: the real handle's ParseConfigPorts
 // over ConfigJSON() needs the FFI runtime, so the mock carries the decoded
 // bindings directly and the parser carries the decode tests.
@@ -563,6 +575,16 @@ func (m *MockSandboxHandle) ConfigPorts() ([]msb.PortBinding, error) {
 		return nil, m.PortsErr
 	}
 	return m.PortBindings, nil
+}
+
+// ConfigEnv is seeded like ConfigMounts: the real handle's ParseConfigEnv over
+// ConfigJSON() needs the FFI runtime, so the mock carries the decoded env
+// directly and the parser carries the decode tests.
+func (m *MockSandboxHandle) ConfigEnv() (map[string]string, error) {
+	if m.EnvErr != nil {
+		return nil, m.EnvErr
+	}
+	return m.Env, nil
 }
 
 func (m *MockSandboxHandle) Modify(
