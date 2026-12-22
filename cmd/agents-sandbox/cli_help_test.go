@@ -164,6 +164,18 @@ func TestBuildRunShellHelpListDockerFlag(t *testing.T) {
 	}
 }
 
+// TestVolumeRemoveHelpNamesUnifiedOwnershipGuard pins that `volume remove` help
+// names every ownership kind the guard refuses: project state, adoption claims,
+// and malformed claims.
+func TestVolumeRemoveHelpNamesUnifiedOwnershipGuard(t *testing.T) {
+	out := commandOut(t, "volume", "remove", "--help")
+	for _, want := range []string{"project state", "adoption claim", "malformed"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("volume remove help missing %q:\n%s", want, out)
+		}
+	}
+}
+
 // TestCommandFlagShorthands pins the single-letter shorthands that the tree and
 // help surface advertise.
 func TestCommandFlagShorthands(t *testing.T) {

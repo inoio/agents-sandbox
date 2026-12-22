@@ -24,11 +24,16 @@ var (
 	removeSweepEntry  = os.Remove
 	removeUnheldClaim = state.RemoveUnheldClaim
 	removeHomeStateIf = state.RemoveHomeStateIf
-	// removeHomeStateIfLocked is the under-home-lock variant the purge's
-	// destroy phase drives: the phase holds every planned key's home lock, so
-	// re-locking through the self-locking variant would deadlock on itself.
-	removeHomeStateIfLocked = state.RemoveHomeStateIfUnderHomeLock
-	removeSlugDirIfEmpty    = state.RemoveSlugDirIfEmpty
+	// removeHomeStateInRegion is the region-scoped removal the purge's destroy
+	// phase drives under the home locks it already holds.
+	removeHomeStateInRegion = func(
+		region *state.DestroyRegion,
+		k state.Key,
+		shouldRemove func(*state.HomeState) bool,
+	) error {
+		return region.RemoveHomeStateIf(k, shouldRemove)
+	}
+	removeSlugDirIfEmpty = state.RemoveSlugDirIfEmpty
 )
 
 // PruneStateArtifacts reclaims the safe-tier internal state under the state

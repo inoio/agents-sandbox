@@ -192,17 +192,21 @@ A state migrated by the 0.6–0.8 adoption keeps a home volume whose name embeds
 volume whose name-parsed key is in `ToPrune`, the preserved volume would be deleted unless the
 reference guard keeps it.
 
-Fix: `pruneHomeVolumes` must **fail closed on any volume name referenced by an existing state file**
-(via `state.HomeVolumeReferences()`, as `volume remove` already does), so prune never deletes a volume a
-state file points at. Failing closed means **skip that volume and report it**, not abort the prune — the
+Fix: `pruneHomeVolumes` must **fail closed on any volume a current owner names**, using the same
+`volume.LoadVolumeOwnership()` snapshot as `volume remove` (project state references via
+`state.HomeVolumeReferences()` plus root-state adoption claims, including malformed/checkout-less
+claims), so prune never deletes a volume a state file or claim points at. Failing closed means
+**skip that volume and report it**, not abort the prune — the
 treatment `pruneSandboxes` already gives a replaced sandbox; the
 skip happens before the dry-run branch, so a dry run reports the same kept set — and a
 skipped volume's key must not reach `removeStateForGoneKeys`
 (`internal/sandbox/pruning/volumes.go`), which would otherwise delete the state the reference guard protects.
-An unreadable state file surfaces as a `HomeVolumeReferences()` error, which aborts the volume pass as it
-does in `volume remove`. `HomeVolumeReferences()` also reports a pending `recovered_home_volume` (left
-by a 0.6–0.8 VM-only adoption), so prune protects the volume until the next home resolution recovers
-it. Images already have their own removal guard.
+An unreadable project state file surfaces as a `HomeVolumeReferences()` error and an unreadable or corrupt
+root state as a `ReadRootState()` error; both fail the `LoadVolumeOwnership()` scan, which aborts the volume
+pass as it does in `volume remove`. Malformed and checkout-less claims are recorded as
+`OwnerMalformedClaim`, so `OwnersOf` keeps their volume too. `HomeVolumeReferences()` also reports a pending
+`recovered_home_volume` (left by a 0.6–0.8 VM-only adoption), so prune protects the volume until the next
+home resolution recovers it. Images already have their own removal guard.
 
 ## Non-goals
 

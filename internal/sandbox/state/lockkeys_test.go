@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 )
@@ -38,7 +39,7 @@ func TestWithDestroyKeyLocksEmptyIsNoOp(t *testing.T) {
 	if err := WithDestroyKeyLocks(nil, func(Key) (func(), error) {
 		t.Fatal("acquireVM must not run for an empty key set")
 		return func() {}, nil
-	}, func() error { called = true; return nil }); err != nil {
+	}, func(*DestroyRegion) error { called = true; return nil }); err != nil {
 		t.Fatalf("WithDestroyKeyLocks(nil): %v", err)
 	}
 	if !called {
@@ -60,7 +61,7 @@ func TestWithDestroyKeyLocksHoldsHomeAndProjectVMLocks(t *testing.T) {
 			}
 			return LockProjectVMForDestroy(key, key.Slug, true, true)
 		},
-		func() error {
+		func(*DestroyRegion) error {
 			if _, ok, err := lockHomeState(k, false); err != nil || ok {
 				t.Errorf("home lock not held during fn: ok=%v err=%v", ok, err)
 			}
@@ -98,7 +99,7 @@ func TestWithDestroyKeyLocksReleasesOnHomeAcquireFailure(t *testing.T) {
 	if err := WithDestroyKeyLocks([]Key{testKey()}, func(Key) (func(), error) {
 		t.Fatal("acquireVM must not run when the home acquire fails")
 		return func() {}, nil
-	}, func() error {
+	}, func(*DestroyRegion) error {
 		t.Fatal("fn must not run when an acquire fails")
 		return nil
 	}); !errors.Is(err, wantErr) {
@@ -126,7 +127,7 @@ func TestWithDestroyKeyLocksReleasesHeldKeysOnLaterHomeFailure(t *testing.T) {
 
 	if err := WithDestroyKeyLocks([]Key{first, second}, func(key Key) (func(), error) {
 		return LockProjectVMForDestroy(key, key.Slug, true, true)
-	}, func() error {
+	}, func(*DestroyRegion) error {
 		t.Fatal("fn must not run when an acquire fails")
 		return nil
 	}); !errors.Is(err, wantErr) {
@@ -162,7 +163,7 @@ func TestWithDestroyKeyLocksReleasesEarlierKeysOnLaterFailure(t *testing.T) {
 			return nil, wantErr
 		}
 		return LockProjectVMForDestroy(key, key.Slug, true, true)
-	}, func() error {
+	}, func(*DestroyRegion) error {
 		t.Fatal("fn must not run when an acquire fails")
 		return nil
 	}); !errors.Is(err, wantErr) {
@@ -191,7 +192,86 @@ func TestWithDestroyKeyLocksPropagatesFnError(t *testing.T) {
 	wantErr := errors.New("boom")
 	if err := WithDestroyKeyLocks([]Key{testKey()}, func(Key) (func(), error) {
 		return func() {}, nil
-	}, func() error { return wantErr }); !errors.Is(err, wantErr) {
+	}, func(*DestroyRegion) error { return wantErr }); !errors.Is(err, wantErr) {
 		t.Fatalf("WithDestroyKeyLocks() = %v, want %v", err, wantErr)
+	}
+}
+
+func TestDestroyRegionRemoveHomeStateIfRemovesUnderHeldLocks(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testKey()
+	if err := WithHomeState(k, func(cur *HomeState, exists bool) (bool, error) {
+		cur.HomeVolume = "home-1"
+		return true, nil
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	if err := WithDestroyKeyLocks([]Key{k}, func(Key) (func(), error) {
+		return func() {}, nil
+	}, func(region *DestroyRegion) error {
+		if err := region.RemoveHomeStateIf(k, func(cur *HomeState) bool {
+			return cur.HomeVolume == "home-1"
+		}); err != nil {
+			t.Fatalf("DestroyRegion.RemoveHomeStateIf: %v", err)
+		}
+		if _, err := ReadState(k); !errors.Is(err, ErrStateNotFound) {
+			t.Fatalf("ReadState() = %v, want ErrStateNotFound after removal", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithDestroyKeyLocks: %v", err)
+	}
+}
+
+func TestDestroyRegionRemoveHomeStateIfRejectsUnheldKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	held := testKey()
+	other := Key{Slug: "other", Agent: "opencode"}
+	if err := WithHomeState(other, func(cur *HomeState, exists bool) (bool, error) {
+		cur.HomeVolume = "home-other"
+		return true, nil
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	if err := WithDestroyKeyLocks([]Key{held}, func(Key) (func(), error) {
+		return func() {}, nil
+	}, func(region *DestroyRegion) error {
+		if err := region.RemoveHomeStateIf(other, func(*HomeState) bool { return true }); err == nil {
+			t.Fatal("DestroyRegion.RemoveHomeStateIf(unheld key) = nil, want an error")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithDestroyKeyLocks: %v", err)
+	}
+	if cur, err := ReadState(other); err != nil || cur.HomeVolume != "home-other" {
+		t.Fatalf("unheld key state changed: state=%v err=%v", cur, err)
+	}
+}
+
+func TestDestroyRegionRemoveHomeStateIfSelfLockFailsFast(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testKey()
+	if err := WithHomeState(k, func(cur *HomeState, exists bool) (bool, error) {
+		cur.HomeVolume = "home-1"
+		return true, nil
+	}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		err := WithDestroyKeyLocks([]Key{k}, func(Key) (func(), error) {
+			return func() {}, nil
+		}, func(*DestroyRegion) error {
+			return RemoveHomeStateIf(k, func(*HomeState) bool { return true })
+		})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("self-locking RemoveHomeStateIf inside its own destroy region = nil, want fail-fast error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("self-locking RemoveHomeStateIf inside its own destroy region deadlocked")
 	}
 }

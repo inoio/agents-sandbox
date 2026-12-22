@@ -520,7 +520,7 @@ func TestEnumerateSourceListErrors(t *testing.T) {
 
 	t.Run("volumes", func(t *testing.T) {
 		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{ListVolumesErr: errBoom})
-		if err := enumerateVolumeCandidates(ctx, nil, nil, emptyBuilderFor); !errors.Is(err, errBoom) {
+		if err := enumerateVolumeCandidates(ctx, nil, emptyBuilderFor); !errors.Is(err, errBoom) {
 			t.Fatalf("err = %v, want %v", err, errBoom)
 		}
 	})
@@ -585,9 +585,10 @@ func TestEnumerateCandidatesAttributesAdoptedVolumeToItsCheckout(t *testing.T) {
 	}
 }
 
-// TestEnumerateCandidatesAdoptionClaimWithoutCheckout pins the fallback: a claim
-// that records no owning checkout surfaces under its legacy key, so a malformed
-// or pre-checkout claim is still discoverable.
+// TestEnumerateCandidatesAdoptionClaimWithoutCheckout pins that a well-formed
+// adoption claim with no checkout slug credits no candidate: its owner is
+// unknown, so the legacy key must not surface as an owner whose purge could not
+// remove it.
 func TestEnumerateCandidatesAdoptionClaimWithoutCheckout(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	const legacy = "adopted-nocheckout-1mjusbm3wikhb0"
@@ -598,11 +599,8 @@ func TestEnumerateCandidatesAdoptionClaimWithoutCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnumerateCandidates: %v", err)
 	}
-	if len(candidates) != 1 || candidates[0].Slug != legacy {
-		t.Fatalf("candidates = %+v, want the legacy slug %q", candidates, legacy)
-	}
-	if want := []state.Key{{Slug: legacy, Agent: "opencode"}}; !slices.Equal(candidates[0].Keys, want) {
-		t.Errorf("Keys = %v, want %v", candidates[0].Keys, want)
+	if len(candidates) != 0 {
+		t.Fatalf("candidates = %+v, want none for a checkout-less claim", candidates)
 	}
 }
 
@@ -642,41 +640,45 @@ func TestEnumerateCandidatesAttributesClaimOnlyVolumeToItsCheckout(t *testing.T)
 	}
 }
 
-// TestVolumeOwners pins the ownership index: a volume is owned by every state
-// key that references it plus the checkout of every well-formed claim that names
-// it, deduplicated, while an empty or malformed claim is ignored so it cannot
-// fabricate an owner.
+// TestVolumeOwners pins candidate volume attribution: a volume is attributed to
+// every state key that references it plus the checkout of every well-formed
+// claim that names it, deduplicated, while an empty, checkout-less, or
+// malformed claim contributes no key.
 func TestVolumeOwners(t *testing.T) {
 	references := map[string][]state.Key{
 		"referenced": {{Slug: "state-slug", Agent: "opencode"}},
 	}
-	claims := []volume.AdoptionClaim{
-		// A claim on a referenced volume adds its checkout alongside the state key.
-		{Slug: "legacy", Agent: "opencode", CheckoutSlug: "checkout", Volume: "referenced"},
-		// A second claim resolving to an existing owner is not duplicated.
-		{Slug: "legacy2", Agent: "opencode", CheckoutSlug: "state-slug", Volume: "referenced"},
-		// A claim-only volume is owned by its checkout.
-		{Slug: "legacy", Agent: "pi", CheckoutSlug: "checkout", Volume: "claimed"},
-		// These must be ignored: no checkout, no volume, or no identity.
-		{Slug: "nocheckout", Agent: "opencode", Volume: "ignored"},
-		{Slug: "novolume", Agent: "opencode", CheckoutSlug: "checkout"},
-		{CheckoutSlug: "checkout", Volume: "malformed", Malformed: true},
+	root := &state.RootState{
+		AdoptedHomeVolumes: map[string]state.AdoptedHomeVolume{
+			// A claim on a referenced volume adds its checkout alongside the state key.
+			"legacy/opencode": {CheckoutSlug: "checkout", Volume: "referenced"},
+			// A second claim resolving to an existing owner is not duplicated.
+			"legacy2/opencode": {CheckoutSlug: "state-slug", Volume: "referenced"},
+			// A claim-only volume is attributed to its checkout.
+			"legacy/pi": {CheckoutSlug: "checkout", Volume: "claimed"},
+			// These must be ignored for attribution.
+			"nocheckout/opencode": {Volume: "ignored"},
+			"novolume/opencode":   {CheckoutSlug: "checkout"},
+			"no-separator":        {CheckoutSlug: "checkout", Volume: "malformed"},
+		},
 	}
-	owners := volumeOwners(references, claims)
+	ownership := volume.NewVolumeOwnership(references, root)
 
 	want := map[string][]state.Key{
 		"referenced": {
-			{Slug: "state-slug", Agent: "opencode"},
 			{Slug: "checkout", Agent: "opencode"},
+			{Slug: "state-slug", Agent: "opencode"},
 		},
 		"claimed": {{Slug: "checkout", Agent: "pi"}},
 	}
-	if len(owners) != len(want) {
-		t.Fatalf("owners = %v, want %v", owners, want)
-	}
 	for name, wantKeys := range want {
-		if !slices.Equal(owners[name], wantKeys) {
-			t.Errorf("owners[%q] = %v, want %v", name, owners[name], wantKeys)
+		if got := ownership.AttributionKeys(name); !slices.Equal(got, wantKeys) {
+			t.Errorf("AttributionKeys(%q) = %v, want %v", name, got, wantKeys)
+		}
+	}
+	for _, name := range []string{"ignored", "malformed"} {
+		if got := ownership.AttributionKeys(name); len(got) != 0 {
+			t.Errorf("AttributionKeys(%q) = %v, want none", name, got)
 		}
 	}
 }
@@ -801,5 +803,42 @@ func TestEnumerateSandboxOnlyCandidateRecordsKeyActivityAndKept(t *testing.T) {
 	}
 	if got.Retired(time.Now(), 7*24*time.Hour) {
 		t.Error("a kept sandbox must block retirement")
+	}
+}
+
+// TestCandidatesSkipOwnedVolumeWithoutAttributionKeys pins that the orphan
+// fallback applies only to a volume with no recorded owner: a volume named only
+// by a malformed or checkout-less claim still has owners, so it must not
+// resurface as a candidate under its name-parsed legacy slug.
+func TestCandidatesSkipOwnedVolumeWithoutAttributionKeys(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const (
+		malformedVolume    = "agents-sandbox-home-malformedowner-1mjusbm3wikhb0-20260101T000000"
+		checkoutlessVolume = "agents-sandbox-home-checkoutlessowner-1mjusbm3wikhb0-20260101T000000"
+		orphanSlug         = "orphanowner-1mjusbm3wikhb0"
+	)
+	orphanVolume := naming.HomeVolumeName(orphanSlug, "opencode", "20260101T000000")
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{
+			&msbtest.MockVolumeHandle{Name_: malformedVolume, CreatedAt_: time.Now().Add(-2 * time.Hour)},
+			&msbtest.MockVolumeHandle{Name_: checkoutlessVolume, CreatedAt_: time.Now().Add(-2 * time.Hour)},
+			&msbtest.MockVolumeHandle{Name_: orphanVolume, CreatedAt_: time.Now().Add(-2 * time.Hour)},
+		},
+	})
+	if _, err := state.WithRootState(true, func(txn *state.RootTxn) error {
+		txn.State().AdoptedHomeVolumes = map[string]state.AdoptedHomeVolume{
+			"no-separator":    {CheckoutSlug: "checkout", Volume: malformedVolume},
+			"legacy/opencode": {CheckoutSlug: "", Volume: checkoutlessVolume},
+		}
+		return txn.Commit()
+	}); err != nil {
+		t.Fatalf("seed claims: %v", err)
+	}
+	candidates, err := EnumerateCandidates(context.Background(), 24*time.Hour)
+	if err != nil {
+		t.Fatalf("EnumerateCandidates: %v", err)
+	}
+	if len(candidates) != 1 || candidates[0].Slug != orphanSlug {
+		t.Fatalf("candidates = %+v, want only the orphan %q after the owned volumes", candidates, orphanSlug)
 	}
 }
