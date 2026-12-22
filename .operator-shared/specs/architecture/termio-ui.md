@@ -28,7 +28,7 @@ to depend on prompts, spinners, tables, terminal state, and raw streams too).
 `Logger` + `SpinnerFactory` for the image build/load functions that need both diagnostics and spinners without terminal
 ownership: `BuildImage`, `EnsureImageWithClient`, `EnsureLoaded`, `Build`, and their internal build/load helpers.
 `PlanImage` takes `termio.Logger` (planning emits diagnostics but no spinners), `EnsureImage` keeps its wider
-`termio.UI` signature, and `MaterializeBackground` takes a task `termio.Reporter` and adapts it through
+`termio.UI` signature, and `MaterializeBackgroundWithJobLock` takes a task `termio.Reporter` and adapts it through
 `termio.BackgroundProgress` into a `Progress` for the build/load helpers. That adapter is single-writer: it records
 `Info`/`Infof` as verbose output, maps warnings/errors to warnings, and returns immediate no-op spinners so background
 work never writes spinner frames to the attached terminal. `New` returns
@@ -163,7 +163,7 @@ No `SpinnerFactory`-only consumer exists — every spinner consumer also logs, s
 `vm.LifecycleUI`). No `Streams`-only consumer exists: stream consumers also log, so they compose
 `termio.Logger` + `termio.Streams`, adding `termio.SpinnerFactory` for build work (`cmd`'s `buildUI`) and
 `termio.Prompter` for the attach path (`session.attachUI`). `upgrade.Upgrade` takes `termio.Logger`;
-only `upgrade.Check`'s `Options` still holds a `termio.UI`. `MaterializeBackground` adapts its task `termio.Reporter` through `termio.BackgroundProgress` into `termio.Progress` (`Logger` + `SpinnerFactory`) so a background build logs through the recorder and never spins on the attached terminal.
+only `upgrade.Check`'s `Options` still holds a `termio.UI`. `MaterializeBackgroundWithJobLock` adapts its task `termio.Reporter` through `termio.BackgroundProgress` into `termio.Progress` (`Logger` + `SpinnerFactory`) so a background build logs through the recorder and never spins on the attached terminal.
 
 ## Non-goals
 

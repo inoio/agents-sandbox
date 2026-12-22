@@ -3,6 +3,7 @@ package image
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
@@ -67,6 +69,24 @@ func backgroundTestTarget(t *testing.T) (agent.Agent, string, state.Key) {
 	configpathstest.WithMockConfigPaths(t)
 	a := agentOpencode(t)
 	return a, backgroundTestSlug, state.Key{Slug: backgroundTestSlug, Agent: a.Name()}
+}
+
+func materializeBackgroundForTest(
+	ctx context.Context,
+	dclient docker.Client,
+	mclient msb.ImageStore,
+	job BackgroundJob,
+	ui termio.Reporter,
+) (BackgroundOutcome, error) {
+	release, acquired, err := state.TryAcquirePendingImageJobLock(job.Key)
+	if err != nil {
+		return BackgroundOutcome{}, fmt.Errorf("acquire background job lock: %w", err)
+	}
+	if !acquired {
+		return BackgroundOutcome{}, fmt.Errorf("background image rebuild for %s/%s: %w",
+			job.Key.Slug, job.Key.Agent, state.ErrPendingImageJobRunning)
+	}
+	return MaterializeBackgroundWithJobLock(ctx, dclient, mclient, job, release, ui)
 }
 
 func builtRunnerDockerMock(
@@ -179,7 +199,7 @@ func TestMaterializeBackgroundBuildsLoadsAndUpdatesMarker(t *testing.T) {
 		Plan:         plan,
 		AgentVersion: testAgentVersion,
 	}
-	outcome, err := MaterializeBackground(
+	outcome, err := materializeBackgroundForTest(
 		context.Background(), docker.Get(), msbClient, job, reporter,
 	)
 	if err != nil {
@@ -284,7 +304,7 @@ func TestMaterializeBackgroundRecordsReusedRefBeforeLoad(t *testing.T) {
 			}
 			job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
-			outcome, err := MaterializeBackground(
+			outcome, err := materializeBackgroundForTest(
 				context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
 			)
 			if err != nil {
@@ -367,7 +387,7 @@ func TestMaterializeBackgroundUsesReservedReusedRef(t *testing.T) {
 		},
 	}
 
-	outcome, err := MaterializeBackground(
+	outcome, err := materializeBackgroundForTest(
 		context.Background(), docker.Get(), msbClient,
 		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 		&termiotest.Mock{},
@@ -413,7 +433,7 @@ func TestMaterializeBackgroundReusedRefMarkerFailureFailsClosed(t *testing.T) {
 			return nil
 		},
 	}
-	outcome, err := MaterializeBackground(
+	outcome, err := materializeBackgroundForTest(
 		context.Background(), docker.Get(), msbClient,
 		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 		&termiotest.Mock{},
@@ -445,9 +465,6 @@ func TestMaterializeBackgroundReusedRefMarkerFailureFailsClosed(t *testing.T) {
 // touching the first job's marker, and the first job completes normally.
 func TestMaterializeBackgroundRejectsConcurrentJobForSameKey(t *testing.T) {
 	a, slug, key := backgroundTestTarget(t)
-	restoreRetry := state.OverridePendingImageJobLockRetryForTest(80*time.Millisecond, 5*time.Millisecond)
-	defer restoreRetry()
-
 	const digest = "sha256:0123456789abcdef000000000000000000000000000000000000000000000000"
 	rTag := runnerTag(slug, a.Name())
 	labels := map[string]string{agentVersionLabelKey: testAgentVersion}
@@ -500,7 +517,13 @@ func TestMaterializeBackgroundRejectsConcurrentJobForSameKey(t *testing.T) {
 	}
 	firstResult := make(chan outcome, 1)
 	go func() {
-		result, err := MaterializeBackground(context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{})
+		result, err := materializeBackgroundForTest(
+			context.Background(),
+			docker.Get(),
+			msbClient,
+			job,
+			&termiotest.Mock{},
+		)
 		firstResult <- outcome{result: result, err: err}
 	}()
 	select {
@@ -513,7 +536,7 @@ func TestMaterializeBackgroundRejectsConcurrentJobForSameKey(t *testing.T) {
 		t.Fatalf("first marker status = %q, want building", firstMarker.Status)
 	}
 
-	secondOutcome, secondErr := MaterializeBackground(
+	secondOutcome, secondErr := materializeBackgroundForTest(
 		context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
 	)
 	if !errors.Is(secondErr, state.ErrPendingImageJobRunning) {
@@ -600,7 +623,7 @@ func TestMaterializeBackgroundBuildFailureClearsMarker(t *testing.T) {
 	}
 	job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
-	outcome, err := MaterializeBackground(
+	outcome, err := materializeBackgroundForTest(
 		context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
 	)
 	if err == nil || !errors.Is(err, buildErr) {
@@ -647,7 +670,7 @@ func TestMaterializeBackgroundBuildCancelClearsMarker(t *testing.T) {
 	}
 	job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
-	outcome, err := MaterializeBackground(ctx, docker.Get(), msbClient, job, &termiotest.Mock{})
+	outcome, err := materializeBackgroundForTest(ctx, docker.Get(), msbClient, job, &termiotest.Mock{})
 	if err == nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("MaterializeBackground error = %v, want it to wrap context.Canceled", err)
 	}
@@ -683,7 +706,7 @@ func TestMaterializeBackgroundLoadFailureKeepsBuiltMarker(t *testing.T) {
 	}
 	job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
-	outcome, err := MaterializeBackground(
+	outcome, err := materializeBackgroundForTest(
 		context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
 	)
 	if err == nil || !errors.Is(err, loadErr) {
@@ -748,7 +771,7 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 		job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 		reporter := &termiotest.Mock{}
 
-		outcome, err := MaterializeBackground(ctx, docker.Get(), msbClient, job, reporter)
+		outcome, err := materializeBackgroundForTest(ctx, docker.Get(), msbClient, job, reporter)
 		if err == nil || !errors.Is(err, context.Canceled) {
 			t.Fatalf("MaterializeBackground error = %v, want it to wrap context.Canceled", err)
 		}
@@ -815,7 +838,7 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 		}
 		job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
-		_, err := MaterializeBackground(
+		_, err := materializeBackgroundForTest(
 			context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
 		)
 		if err == nil || !errors.Is(err, loadErr) {
@@ -865,7 +888,7 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 		}
 		job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
-		_, err := MaterializeBackground(
+		_, err := materializeBackgroundForTest(
 			context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
 		)
 		if err == nil || !errors.Is(err, loadErr) {
@@ -907,7 +930,7 @@ func TestMaterializeBackgroundLoadCancelRemovesIncompleteRef(t *testing.T) {
 		reporter := &termiotest.Mock{}
 		job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
-		outcome, err := MaterializeBackground(context.Background(), docker.Get(), msbClient, job, reporter)
+		outcome, err := materializeBackgroundForTest(context.Background(), docker.Get(), msbClient, job, reporter)
 		if err == nil || !errors.Is(err, loadErr) {
 			t.Fatalf("MaterializeBackground error = %v, want it to wrap %v", err, loadErr)
 		}
@@ -966,7 +989,7 @@ func TestMaterializeBackgroundOverwritesDeadBuildingMarkerWithoutTouchingOffered
 		},
 	}
 	job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
-	outcome, err := MaterializeBackground(
+	outcome, err := materializeBackgroundForTest(
 		context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
 	)
 	if err != nil {
@@ -995,7 +1018,7 @@ func TestMaterializeBackgroundUnreadableMarkerStopsBeforeWrite(t *testing.T) {
 		t.Fatalf("mkdir pending marker path: %v", err)
 	}
 
-	outcome, err := MaterializeBackground(
+	outcome, err := materializeBackgroundForTest(
 		context.Background(), nil, &msbtest.MockMsbClient{},
 		BackgroundJob{Key: key}, &termiotest.Mock{},
 	)
@@ -1089,7 +1112,7 @@ func TestMaterializeBackgroundPreLoadCheckNeverRemovesExistingRef(t *testing.T) 
 		}
 		job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
-		_, err := MaterializeBackground(
+		_, err := materializeBackgroundForTest(
 			context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
 		)
 		if err == nil || !errors.Is(err, loadErr) {
@@ -1100,49 +1123,6 @@ func TestMaterializeBackgroundPreLoadCheckNeverRemovesExistingRef(t *testing.T) 
 				msbClient.RemovedImages)
 		}
 	})
-}
-
-func TestMaterializeBackgroundRetriesPastTransientJobLockContention(t *testing.T) {
-	a, slug, key := backgroundTestTarget(t)
-	restoreRetry := state.OverridePendingImageJobLockRetryForTest(5*time.Second, time.Millisecond)
-	defer restoreRetry()
-
-	releaseHolder, acquired, err := state.TryAcquirePendingImageJobLock(key)
-	if err != nil || !acquired {
-		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
-	}
-	holderReleased := make(chan struct{})
-	go func() {
-		defer close(holderReleased)
-		//testenv:allow the short holder stands in for a prune liveness probe
-		time.Sleep(10 * time.Millisecond)
-		releaseHolder()
-	}()
-
-	built := false
-	buildCalls := 0
-	dockertest.WithDockerMock(t, builtRunnerDockerMock(
-		t, runnerTag(slug, a.Name()), backgroundTestDigest, &built, &buildCalls,
-	))
-	plan := backgroundPlan(t, a)
-	msbClient := &msbtest.MockMsbClient{
-		ImageGetFn: func(_ context.Context, ref string) error { return imageNotFound(ref) },
-		ImageLoadFn: func(context.Context, string, io.Reader) error {
-			return nil
-		},
-	}
-	outcome, err := MaterializeBackground(
-		context.Background(), docker.Get(), msbClient,
-		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
-		&termiotest.Mock{},
-	)
-	<-holderReleased
-	if err != nil {
-		t.Fatalf("MaterializeBackground after transient contention: %v", err)
-	}
-	if !outcome.Built || !outcome.Loaded {
-		t.Errorf("outcome Built=%v Loaded=%v, want both true", outcome.Built, outcome.Loaded)
-	}
 }
 
 func TestMaterializeBackgroundAlreadyCurrentSkipsBuild(t *testing.T) {
@@ -1212,7 +1192,7 @@ func TestMaterializeBackgroundAlreadyCurrentSkipsBuild(t *testing.T) {
 	}
 	job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
-	outcome, err := MaterializeBackground(
+	outcome, err := materializeBackgroundForTest(
 		context.Background(), docker.Get(), msbClient, job, &termiotest.Mock{},
 	)
 	if err != nil {
@@ -1268,7 +1248,7 @@ func TestMaterializeBackgroundMarkerWriteFailureStopsBeforeBuild(t *testing.T) {
 			return errors.New("unexpected")
 		},
 	}
-	outcome, err := MaterializeBackground(
+	outcome, err := materializeBackgroundForTest(
 		context.Background(), docker.Get(), msbClient,
 		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 		&termiotest.Mock{},
@@ -1316,7 +1296,7 @@ func TestMaterializeBackgroundMarkerAdvanceFailures(t *testing.T) {
 				return nil
 			},
 		}
-		outcome, err := MaterializeBackground(
+		outcome, err := materializeBackgroundForTest(
 			context.Background(), docker.Get(), msbClient,
 			BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 			&termiotest.Mock{},
@@ -1361,7 +1341,7 @@ func TestMaterializeBackgroundMarkerAdvanceFailures(t *testing.T) {
 				return nil
 			},
 		}
-		outcome, err := MaterializeBackground(
+		outcome, err := materializeBackgroundForTest(
 			context.Background(), docker.Get(), msbClient,
 			BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 			&termiotest.Mock{},
@@ -1405,7 +1385,7 @@ func TestMaterializeBackgroundBuildFailureJoinsMarkerClearError(t *testing.T) {
 	restore := state.OverridePendingImageRemoveForTest(func(string) error { return clearErr })
 	defer restore()
 
-	outcome, err := MaterializeBackground(
+	outcome, err := materializeBackgroundForTest(
 		context.Background(), docker.Get(), &msbtest.MockMsbClient{},
 		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 		&termiotest.Mock{},
@@ -1442,7 +1422,7 @@ func TestMaterializeBackgroundLoadFailureIgnoresMissingCleanupRemoval(t *testing
 		ImageRemoveFn: func(_ context.Context, ref string, _ bool) error { return imageNotFound(ref) },
 	}
 	reporter := &termiotest.Mock{}
-	outcome, err := MaterializeBackground(
+	outcome, err := materializeBackgroundForTest(
 		context.Background(), docker.Get(), msbClient,
 		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 		reporter,
@@ -1587,7 +1567,7 @@ func TestMaterializeBackgroundDoesNotOverwriteNewerPublishedTag(t *testing.T) {
 	}
 	upgraded = true
 
-	outcome, err := MaterializeBackground(
+	outcome, err := materializeBackgroundForTest(
 		context.Background(), docker.Get(), &msbtest.MockMsbClient{},
 		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 		&termiotest.Mock{},
@@ -1638,7 +1618,7 @@ func TestMaterializeBackgroundPostBuildInspectionFailurePreservesBuiltMarker(t *
 		},
 	}
 
-	outcome, err := MaterializeBackground(
+	outcome, err := materializeBackgroundForTest(
 		context.Background(), docker.Get(), msbClient,
 		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 		&termiotest.Mock{},
@@ -1672,7 +1652,7 @@ func TestMaterializeBackgroundJobLockAcquireFailure(t *testing.T) {
 		t.Fatalf("write lock dir file: %v", err)
 	}
 
-	outcome, err := MaterializeBackground(
+	outcome, err := materializeBackgroundForTest(
 		context.Background(), nil, &msbtest.MockMsbClient{},
 		BackgroundJob{Key: key}, &termiotest.Mock{},
 	)
@@ -1715,7 +1695,7 @@ func TestMaterializeBackgroundCancelledPostBuildInspectionKeepsCompletedBuild(t 
 			return nil
 		},
 	}
-	outcome, err := MaterializeBackground(
+	outcome, err := materializeBackgroundForTest(
 		ctx, docker.Get(), msbClient,
 		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 		&termiotest.Mock{},
@@ -1767,7 +1747,7 @@ func TestMaterializeBackgroundPostBuildInspectionFailureJoinsMarkerError(t *test
 		},
 	})
 	plan := backgroundPlan(t, a)
-	outcome, err := MaterializeBackground(
+	outcome, err := materializeBackgroundForTest(
 		context.Background(), docker.Get(), &msbtest.MockMsbClient{},
 		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
 		&termiotest.Mock{},
@@ -1838,7 +1818,7 @@ func TestMaterializeBackgroundPreservesCompletedMarkerOnSecondJobCancel(t *testi
 	}
 	job := BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion}
 
-	_, err := MaterializeBackground(ctx, docker.Get(), msbClient, job, &termiotest.Mock{})
+	_, err := materializeBackgroundForTest(ctx, docker.Get(), msbClient, job, &termiotest.Mock{})
 	if err == nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("MaterializeBackground error = %v, want context.Canceled", err)
 	}

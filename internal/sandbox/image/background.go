@@ -27,36 +27,6 @@ type BackgroundOutcome struct {
 	Info   ImageInfo
 }
 
-// MaterializeBackground builds job.Plan's runner image and loads it into the
-// microsandbox cache, recording the key's pending-image marker as it advances:
-// building before the build starts, built with the built image identity, and
-// loaded with the cached reference. A failed or cancelled build before Docker
-// build success clears the marker because the stable Docker tag still holds the
-// previous image; a post-build inspection failure, failed load, or cancelled
-// load keeps the completed build in the built marker because the Docker image
-// and moved tag are valid and a later start can adopt or load it. On a load
-// failure the target
-// content ref is removed best-effort only when it did not exist before the
-// load, so an existing candidate or VM ref is never removed. It performs no VM
-// operations and no HomeState writes.
-func MaterializeBackground(
-	ctx context.Context,
-	dclient docker.Client,
-	mclient msb.ImageStore,
-	job BackgroundJob,
-	ui termio.Reporter,
-) (BackgroundOutcome, error) {
-	releaseJob, acquired, err := state.AcquirePendingImageJobLock(ctx, job.Key)
-	if err != nil {
-		return BackgroundOutcome{}, fmt.Errorf("acquire background job lock: %w", err)
-	}
-	if !acquired {
-		return BackgroundOutcome{}, fmt.Errorf("background image rebuild for %s/%s: %w",
-			job.Key.Slug, job.Key.Agent, state.ErrPendingImageJobRunning)
-	}
-	return MaterializeBackgroundWithJobLock(ctx, dclient, mclient, job, releaseJob, ui)
-}
-
 // MaterializeBackgroundWithJobLock runs a background materialization for a
 // caller that already holds job.Key's background-job lock. The call owns
 // releaseJob and releases it when materialization finishes, on success or

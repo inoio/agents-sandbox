@@ -30,17 +30,6 @@ var ErrPendingImageJobRunning = errors.New("background image rebuild already run
 // gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="the interval only paces polling retries; any positive value retries until the lock is free or ctx ends"
 const pendingImageLockPoll = 50 * time.Millisecond
 
-var (
-	// pendingImageJobLockRetryWindow bounds how long background job acquisition
-	// retries a contended job lock so a transient liveness probe does not look
-	// like a live background job.
-	// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="the retry window is a tuning bound; mutating its positive constant only changes how long contention is retried"
-	pendingImageJobLockRetryWindow = 100 * time.Millisecond
-	// pendingImageJobLockRetryInterval paces those retries.
-	// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="the retry interval is a tuning bound; mutating its positive constant only changes retry pacing"
-	pendingImageJobLockRetryInterval = 10 * time.Millisecond
-)
-
 // flockPendingImageJobLock takes the non-blocking flock for a background-job
 // lock file; tests replace it to exercise the failure path.
 var flockPendingImageJobLock = hostlock.ExclusiveNonBlocking
@@ -130,34 +119,6 @@ func probePendingImageJobLock(k Key) (bool, error) {
 		return false, fmt.Errorf("flock background job lock %s: %w", path, err)
 	}
 	return false, nil
-}
-
-// AcquirePendingImageJobLock attempts to take the key's background-job lock,
-// retrying briefly while it is contended so a transient probe by prune or
-// recovery does not make a legitimate background job look like a duplicate.
-// acquired=false with a nil error means the lock stayed held for the whole retry
-// window. A non-contention lock error or context cancellation ends the retry
-// immediately.
-func AcquirePendingImageJobLock(ctx context.Context, k Key) (func(), bool, error) {
-	pollCtx, cancel := context.WithTimeout(ctx, pendingImageJobLockRetryWindow)
-	defer cancel()
-	release, _, err := hostlock.PollAcquire(
-		pollCtx,
-		pendingImageJobLockRetryInterval,
-		func() (func(), bool, error) {
-			return TryAcquirePendingImageJobLock(k)
-		},
-	)
-	if err != nil {
-		if ctxErr := ctx.Err(); errors.Is(err, ctxErr) {
-			return nil, false, ctxErr
-		}
-		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-			return nil, false, nil
-		}
-		return nil, false, err
-	}
-	return release, true, nil
 }
 
 // LivePendingImageJobKeys probes each key's background-job lock without waiting

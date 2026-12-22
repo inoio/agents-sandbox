@@ -1,8 +1,6 @@
 package state
 
 import (
-	"time"
-
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 )
 
@@ -33,18 +31,4 @@ func OverridePendingImageRemoveForTest(remove func(path string) error) func() {
 	previous := removePendingImageFile
 	removePendingImageFile = remove
 	return func() { removePendingImageFile = previous }
-}
-
-// OverridePendingImageJobLockRetryForTest replaces the background-job lock
-// retry window and interval and returns a restore function, so tests can
-// exercise transient and persistent contention without waiting the production
-// window.
-//
-//deadcode:ignore reason="test seam: only tests set it"
-func OverridePendingImageJobLockRetryForTest(window, interval time.Duration) func() {
-	previousWindow, previousInterval := pendingImageJobLockRetryWindow, pendingImageJobLockRetryInterval
-	pendingImageJobLockRetryWindow, pendingImageJobLockRetryInterval = window, interval
-	return func() {
-		pendingImageJobLockRetryWindow, pendingImageJobLockRetryInterval = previousWindow, previousInterval
-	}
 }

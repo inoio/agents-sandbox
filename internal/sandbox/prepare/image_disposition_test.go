@@ -1591,7 +1591,7 @@ func TestPendingImageTargetsUpgrade(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("WritePendingImage: %v", err)
 		}
-		release, acquired, err := state.AcquirePendingImageJobLock(context.Background(), key)
+		release, acquired, err := state.TryAcquirePendingImageJobLock(key)
 		if err != nil || !acquired {
 			t.Fatalf("AcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
 		}

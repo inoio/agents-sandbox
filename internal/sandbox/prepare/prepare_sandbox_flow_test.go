@@ -2877,7 +2877,7 @@ func TestPrepareSandboxBackgroundTaskAdoptsOnNextStart(t *testing.T) {
 func TestPrepareSandboxBackgroundOmittedWhenJobLockHeld(t *testing.T) {
 	t.Run("configured background falls back to now with final-outcome info line", func(t *testing.T) {
 		fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
-		release, acquired, err := state.AcquirePendingImageJobLock(context.Background(), fixture.key)
+		release, acquired, err := state.TryAcquirePendingImageJobLock(fixture.key)
 		if err != nil || !acquired {
 			t.Fatalf("AcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
 		}
@@ -2918,7 +2918,7 @@ func TestPrepareSandboxBackgroundOmittedWhenJobLockHeld(t *testing.T) {
 
 	t.Run("interactive upgrade dialog has no background choice", func(t *testing.T) {
 		fixture := installUpgradeBackgroundFixture(t)
-		release, acquired, err := state.AcquirePendingImageJobLock(context.Background(), fixture.key)
+		release, acquired, err := state.TryAcquirePendingImageJobLock(fixture.key)
 		if err != nil || !acquired {
 			t.Fatalf("AcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
 		}
@@ -2959,7 +2959,7 @@ func TestPrepareSandboxBackgroundOmittedWhenJobLockHeld(t *testing.T) {
 
 func TestPrepareSandboxLivePendingUpgradeSuppressesDuplicateCause(t *testing.T) {
 	fixture := installUpgradeBackgroundFixture(t)
-	release, acquired, err := state.AcquirePendingImageJobLock(context.Background(), fixture.key)
+	release, acquired, err := state.TryAcquirePendingImageJobLock(fixture.key)
 	if err != nil || !acquired {
 		t.Fatalf("AcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
 	}
@@ -3695,7 +3695,7 @@ func TestPrepareSandboxConfiguredImageRebuildReportsFinalOutcomeOnce(t *testing.
 	for _, answer := range []string{"background", "now"} {
 		t.Run("ineligible configured "+answer+" reports final now once", func(t *testing.T) {
 			fixture := installBackgroundImageFixture(t, options.RunOptions{Agent: "opencode2"})
-			release, acquired, lockErr := state.AcquirePendingImageJobLock(context.Background(), fixture.key)
+			release, acquired, lockErr := state.TryAcquirePendingImageJobLock(fixture.key)
 			if lockErr != nil || !acquired {
 				t.Fatalf("AcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, lockErr)
 			}
