@@ -1679,6 +1679,26 @@ func TestOpencode2ShownSegmentsKeepTheMemberKeyChecks(t *testing.T) {
 	}
 }
 
+// A provider endpoint host that is a pattern would scope the key to every host
+// it matches, so no secret scope may be derived from it.
+func TestOpencode2ProviderKeyNeverTakesAWildcardEndpointHost(t *testing.T) {
+	t.Parallel()
+	for _, baseURL := range []string{
+		"https://*/v1", "https://*.com/v1", "https://a*.example.com/v1", "https://exa mple.com/v1",
+	} {
+		for _, direction := range []Direction{TransferSeed, TransferWriteBack} {
+			for _, apiKey := range []string{"sk-literal-key", "${K}", "{env:K}"} {
+				document := `{"provider":{"p":{"options":{"baseURL":"` + baseURL + `","apiKey":"` + apiKey + `"}}}}`
+
+				decision := opencode2DecideIn(t, direction, document,
+					map[string][]string{"K": {"*", "*.com", "a*.example.com"}}, "provider", "p", "options", "apiKey")
+
+				requireRefused(t, ReasonCredentialUnclassified, decision, "%s %s %d", baseURL, apiKey, direction)
+			}
+		}
+	}
+}
+
 func TestOpencode2RefusesAHeaderNameThatIsNoHTTPToken(t *testing.T) {
 	t.Parallel()
 	for _, header := range []string{
@@ -1738,4 +1758,15 @@ func TestOpencode2AHeaderThatIsNoCredentialIsLeftToTheUserTier(t *testing.T) {
 	)
 
 	require.Equal(t, Unreviewed, decision.Disposition)
+}
+
+func TestOpencode2ProviderKeyKeepsAPlainEndpointHost(t *testing.T) {
+	t.Parallel()
+	for _, baseURL := range []string{"https://api.example.com/v1", "https://api.example.com:8443/v1", "https://[2001:db8::1]/v1"} {
+		document := `{"provider":{"p":{"options":{"baseURL":"` + baseURL + `","apiKey":"sk-literal-key"}}}}`
+
+		decision := opencode2DecideIn(t, TransferSeed, document, nil, "provider", "p", "options", "apiKey")
+
+		require.Equal(t, StaticCredential, decision.Disposition, baseURL)
+	}
 }

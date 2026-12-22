@@ -422,7 +422,8 @@ func hostsForProvider(
 ) (string, bool) {
 	if baseURL := lookupMember(document, keyProvider, provider, keyOptions, keyBaseURL); baseURL != nil &&
 		baseURL.Kind == configdecode.TransferString {
-		if endpoint, err := url.Parse(baseURL.Scalar); err == nil && endpoint.Hostname() != "" {
+		// A host that is a pattern would scope the secret to every host it matches.
+		if endpoint, err := url.Parse(baseURL.Scalar); err == nil && secretHostName.MatchString(endpoint.Hostname()) {
 			return strings.ToLower(endpoint.Hostname()), true
 		}
 		return "", false
