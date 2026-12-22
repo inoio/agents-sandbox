@@ -481,6 +481,42 @@ func registerBackgroundBuild(
 // under-lock recheck.
 var tryAcquirePendingImageJobLock = state.TryAcquirePendingImageJobLock
 
+// replanPublishedBaseline replans an unpinned upgrade target from the observed
+// current image when a concurrent background build published a different
+// agent-version label after resolve-version resolved the baseline, replacing the
+// plan and run image before pending-marker suppression. An explicit pin stays
+// authoritative.
+func replanPublishedBaseline(
+	ctx context.Context,
+	dclient docker.Client,
+	paths configpaths.ConfigPaths,
+	session sessionIdentity,
+	version versionDecision,
+	upgrade *agentUpgrade,
+	opts options.RunOptions,
+	decision *imageDecision,
+	ui termio.Logger,
+) error {
+	if upgrade == nil || opts.AgentVersion != "" || !decision.Plan.HasCurrent {
+		return nil
+	}
+	currentVersion := decision.Plan.Current.AgentVersion
+	if currentVersion == "" ||
+		currentVersion == decision.Plan.AgentVersion ||
+		currentVersion == version.buildVersion {
+		return nil
+	}
+	replanned, err := planRunnerImage(
+		ctx, dclient, paths, session, opts, currentVersion, version.userProvided, ui,
+	)
+	if err != nil {
+		return fmt.Errorf("ensuring image failed: %w", err)
+	}
+	decision.Plan = replanned
+	decision.RunInfo = replanned.Current
+	return nil
+}
+
 // pendingImageTargetsUpgrade reports whether the key's pending-image marker
 // already represents a build of target agent version that a later start can
 // adopt: a completed built/loaded marker describing the image currently

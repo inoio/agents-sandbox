@@ -169,7 +169,12 @@ and the upgrade cause into one cause list, one eligibility check, one dialog, an
   recreate). A built or loaded pending-image marker targeting the upgrade version suppresses a duplicate upgrade cause
 only while it still matches the currently published image (content or source signature; no job-lock check); a building
 marker suppresses it only while its background job still holds the key's job lock, so a dead building marker does not
-suppress it.
+suppress it. Before that suppression, when an upgrade cause exists and the agent version is unpinned (no explicit
+`--agent-version` pin), a plan whose observed current image reports a non-empty `agent-version` label differing from the
+planned target is replanned from that observed current version using the post-assessment options and the original
+user-provided flag, replacing the plan and run image; this keeps a concurrent background publish from being
+downgraded by a stale target after its marker suppresses the upgrade. An explicit pin stays authoritative and is never
+replanned this way.
   Explicit `--dry-run-vm` never prompts, registers background work, or writes markers/offered versions; `--no-rebuild`
   keeps its existing reuse-with-warning path.
 - **Stale-only policy:** `now` rebuilds without a dialog; `background` defers without a dialog when eligible and
@@ -238,15 +243,20 @@ registering a task or touching the marker. A free job lock proves no job is acti
 retire a stale marker without revoking a live job.
 Marker mutations take the shared pending-image coordination lock, and a destructive image prune takes it exclusively
 across its marker refresh and image sweeps, so neither a reservation nor a loaded/reused target ref can slip in after
-the snapshot. Prune retains all image refs of a `building` key and defers both the Docker sweep and native image-data
-prune, while a `built`/`loaded` marker retains its pending `ref` and any recorded `reused_ref` and defers native
-image-data prune; marker progress transitions (`building` to `built`/`loaded`) refresh its timestamp, so a slow build
-does not expire its marker immediately on completion, and the marker expires a prune age after its last transition. A
-held per-key background-job lock counts as live regardless of marker age for all of those retention and sweep gates;
-`PruneState` snapshots held locks alongside the markers in `buildPruneState` and refreshes both in
-`pruneImagesUnderLock`, including lock files acquired before a marker exists; a held lock with no marker is treated as
-a live `building` job (retaining all of its key's refs and deferring the Docker and native sweeps), propagating a
-lock-check error instead of treating a live job as dead. An expired marker is re-read and re-checked for expiry under the state locks while the
+the snapshot. A per-key background-job lock attempt (`TryAcquirePendingImageJobLock`) takes the shared pending-image
+coordination lock non-blockingly before opening the job-lock file: a held prune lock returns a distinct
+`state.ErrPendingImagePruneInProgress` error instead of waiting or reporting `acquired=false`, while job-lock
+contention remains `acquired=false`; startup callers warn and continue rather than wait. Prune retains all image refs
+of a `building` key and defers both the Docker sweep and native image-data prune, while a `built`/`loaded` marker
+retains its pending `ref` and any recorded `reused_ref` and defers native image-data prune; marker progress
+transitions (`building` to `built`/`loaded`) refresh its timestamp, so a slow build does not expire its marker
+immediately on completion, and the marker expires a prune age after its last transition. A held per-key
+background-job lock counts as live regardless of marker age for all of those retention and sweep gates, and any held
+background-job lock defers the Docker sweep even when the key carries a completed `built`/`loaded` marker (for
+example while a background job rebuilds over a changed local base); `PruneState` snapshots held locks alongside the
+markers in `buildPruneState` and refreshes both in `pruneImagesUnderLock`, including lock files acquired before a
+marker exists; a held lock with no marker is treated as a live `building` job (retaining all of its key's refs and
+deferring the native sweep), propagating a lock-check error instead of treating a live job as dead. An expired marker is re-read and re-checked for expiry under the state locks while the
 per-key job lock is held, so a fresh replacement marker written after the snapshot is preserved and a marker whose
 per-key background job still holds its job-liveness lock is left intact. Markers are prune/adoption state only and
 have no trigger field or offered-version coupling; clearing an expired or dead marker never touches `HomeState`.

@@ -2513,6 +2513,7 @@ func seedRunnerImageHomeState(
 func installBackgroundImageFixture(t *testing.T, baseOpts options.RunOptions) *backgroundImageFixture {
 	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(newOriginClone(t))
 	withMockAgentLatestVersion(t, "1.0.0")
 
 	paths := configpaths.Get()
@@ -2627,6 +2628,7 @@ type freshHomeStaleImageFixture struct {
 func installFreshHomeStaleImageFixture(t *testing.T, latest string) *freshHomeStaleImageFixture {
 	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(newOriginClone(t))
 	withMockAgentLatestVersion(t, latest)
 
 	paths := configpaths.Get()
@@ -3011,6 +3013,166 @@ func TestPrepareSandboxLivePendingUpgradeSuppressesDuplicateCause(t *testing.T) 
 	}
 	if !strings.Contains(strings.Join(ui.VerboseCalls, "\n"), "suppressing duplicate upgrade offer") {
 		t.Errorf("VerboseCalls = %v, want the duplicate-suppression log", ui.VerboseCalls)
+	}
+}
+
+func TestPrepareSandboxReplansUnpinnedBaselineFromPublishedImageBeforeSuppression(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	desiredCurrentID, err := image.RunnerDockerfileID(
+		configpaths.Get(), opencodeAgent(t), "1.0.0", options.DockerSetting{},
+	)
+	require.NoError(t, err)
+	desiredUpgradeID, err := image.RunnerDockerfileID(
+		configpaths.Get(), opencodeAgent(t), "2.0.0", options.DockerSetting{},
+	)
+	require.NoError(t, err)
+	origExisting := existingAgentVersion
+	existingAgentVersion = func(context.Context, docker.Client, string, string) (string, bool) {
+		return "1.0.0", true
+	}
+	t.Cleanup(func() { existingAgentVersion = origExisting })
+	var built atomic.Bool
+	origBuild := fixture.dockerMock.ImageBuildFn
+	fixture.dockerMock.ImageBuildFn = func(ctx context.Context, body io.Reader, opts client.ImageBuildOptions) (client.ImageBuildResult, error) {
+		built.Store(true)
+		return origBuild(ctx, body, opts)
+	}
+	fixture.dockerMock.ImageInspectFn = func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+		if ref == "docker.io/library/debian:trixie-slim" {
+			return client.ImageInspectResult{ID: "sha256:base"}, nil
+		}
+		digest, labels := fixture.newDigest, map[string]string{
+			"org.agents-sandbox.dockerfile-id":          desiredUpgradeID,
+			"org.agents-sandbox.identity.agent-version": "2.0.0",
+		}
+		if built.Load() {
+			digest, labels = fixture.oldDigest, map[string]string{
+				"org.agents-sandbox.dockerfile-id":          desiredCurrentID,
+				"org.agents-sandbox.identity.agent-version": "1.0.0",
+			}
+		}
+		return client.ImageInspectResult{
+			ID: digest,
+			Config: &dockerspec.DockerOCIImageConfig{
+				Env:    []string{"PATH=/usr/bin"},
+				Labels: labels,
+			},
+		}, nil
+	}
+	if err := state.WritePendingImage(fixture.key, state.PendingImage{
+		Status:          state.PendingImageStatusLoaded,
+		SourceSignature: desiredUpgradeID,
+		AgentVersion:    "2.0.0",
+		Digest:          fixture.newDigest,
+		Ref:             fixture.newRef,
+		CreatedAt:       time.Now(),
+	}); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("completed pending marker must suppress the duplicate upgrade prompt")
+		return "", nil
+	}
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2"}),
+		false,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 (no rebuild/downgrade to v1)", *fixture.buildCalls)
+	}
+	if got := sess.ImageDigest; got != fixture.newDigest {
+		t.Errorf("session ImageDigest = %q, want current published %q", got, fixture.newDigest)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.AgentVersion != "2.0.0" {
+		t.Errorf("AgentVersion = %q, want replanned target 2.0.0", hs.AgentVersion)
+	}
+}
+
+func TestPrepareSandboxExplicitAgentVersionPinRebuildsPinnedVersion(t *testing.T) {
+	fixture := installUpgradeBackgroundFixture(t)
+	desiredCurrentID, err := image.RunnerDockerfileID(
+		configpaths.Get(), opencodeAgent(t), "1.0.0", options.DockerSetting{},
+	)
+	require.NoError(t, err)
+	desiredUpgradeID, err := image.RunnerDockerfileID(
+		configpaths.Get(), opencodeAgent(t), "2.0.0", options.DockerSetting{},
+	)
+	require.NoError(t, err)
+	var built atomic.Bool
+	builtVersion := ""
+	origBuild := fixture.dockerMock.ImageBuildFn
+	fixture.dockerMock.ImageBuildFn = func(ctx context.Context, body io.Reader, opts client.ImageBuildOptions) (client.ImageBuildResult, error) {
+		if arg := opts.BuildArgs["OPENCODE2_VERSION"]; arg != nil {
+			builtVersion = *arg
+		}
+		built.Store(true)
+		return origBuild(ctx, body, opts)
+	}
+	fixture.dockerMock.ImageInspectFn = func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+		if ref == "docker.io/library/debian:trixie-slim" {
+			return client.ImageInspectResult{ID: "sha256:base"}, nil
+		}
+		digest, labels := fixture.newDigest, map[string]string{
+			"org.agents-sandbox.dockerfile-id":          desiredUpgradeID,
+			"org.agents-sandbox.identity.agent-version": "2.0.0",
+		}
+		if built.Load() {
+			digest, labels = fixture.oldDigest, map[string]string{
+				"org.agents-sandbox.dockerfile-id":          desiredCurrentID,
+				"org.agents-sandbox.identity.agent-version": "1.0.0",
+			}
+		}
+		return client.ImageInspectResult{
+			ID: digest,
+			Config: &dockerspec.DockerOCIImageConfig{
+				Env:    []string{"PATH=/usr/bin"},
+				Labels: labels,
+			},
+		}, nil
+	}
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+		t.Fatal("an explicit pin must not prompt for an upgrade")
+		return "", nil
+	}
+	sess, err := PrepareSandbox(
+		context.Background(),
+		sandboxRunOptions(t, options.RunOptions{Agent: "opencode2", AgentVersion: "1.0.0"}),
+		false,
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("PrepareSandbox: %v", err)
+	}
+	defer sess.Cleanup()
+	if *fixture.buildCalls != 1 {
+		t.Errorf("docker build calls = %d, want 1 for the pinned v1 rebuild", *fixture.buildCalls)
+	}
+	if builtVersion != "1.0.0" {
+		t.Errorf("built version = %q, want pinned 1.0.0", builtVersion)
+	}
+	if got := sess.ImageDigest; got != fixture.oldDigest {
+		t.Errorf("session ImageDigest = %q, want pinned build %q", got, fixture.oldDigest)
+	}
+	hs, err := state.ReadState(fixture.key)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if hs.AgentVersion != "1.0.0" {
+		t.Errorf("AgentVersion = %q, want pinned 1.0.0", hs.AgentVersion)
 	}
 }
 
@@ -3432,6 +3594,7 @@ func TestPrepareSandboxKeepErrorsWhenKeptVMDisappears(t *testing.T) {
 
 func TestPreviewRemainsReadOnlyWithImageRebuildSet(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(newOriginClone(t))
 	withMockAgentLatestVersion(t, "1.0.0")
 	buildCalls := 0
 	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
@@ -3730,6 +3893,7 @@ func TestPrepareSandboxConfiguredImageRebuildReportsFinalOutcomeOnce(t *testing.
 
 func TestPrepareSandboxFreshStateNowRecordsFinalImageDigest(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(newOriginClone(t))
 	withMockAgentLatestVersion(t, "1.0.0")
 	paths := configpaths.Get()
 	desiredID, err := image.RunnerDockerfileID(paths, opencodeAgent(t), "1.0.0", options.DockerSetting{})
@@ -4040,6 +4204,7 @@ type upgradeBackgroundFixture struct {
 func installUpgradeBackgroundFixture(t *testing.T) *upgradeBackgroundFixture {
 	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
+	t.Chdir(newOriginClone(t))
 	withMockAgentLatestVersion(t, "2.0.0")
 
 	paths := configpaths.Get()

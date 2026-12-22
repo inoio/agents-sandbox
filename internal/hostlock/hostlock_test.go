@@ -165,8 +165,29 @@ func TestSharedNonBlockingContendsWithExclusive(t *testing.T) {
 		t.Fatalf("Exclusive: %v", err)
 	}
 
-	if err := trySharedLock(t, path); !IsContention(err) {
+	if err := SharedNonBlocking(openFile(t, path)); !IsContention(err) {
 		t.Fatalf("shared lock while exclusive is held: error = %v, want contention", err)
+	}
+}
+
+func TestSharedNonBlockingAdmitsConcurrentSharedHolders(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.lock")
+	if err := SharedNonBlocking(openFile(t, path)); err != nil {
+		t.Fatalf("first SharedNonBlocking: %v", err)
+	}
+	if err := SharedNonBlocking(openFile(t, path)); err != nil {
+		t.Fatalf("second SharedNonBlocking while shared is held: %v", err)
+	}
+}
+
+func TestSharedNonBlockingFlockError(t *testing.T) {
+	wantErr := errors.New("flock failed")
+	original := flock
+	flock = func(int, int) error { return wantErr }
+	t.Cleanup(func() { flock = original })
+
+	if err := SharedNonBlocking(openFile(t, filepath.Join(t.TempDir(), "test.lock"))); !errors.Is(err, wantErr) {
+		t.Fatalf("SharedNonBlocking() error = %v, want %v", err, wantErr)
 	}
 }
 

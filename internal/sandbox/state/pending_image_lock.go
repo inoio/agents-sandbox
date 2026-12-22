@@ -3,6 +3,7 @@ package state
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,6 +24,11 @@ const pendingImagePruneLockName = "pending-image-prune.lock"
 // so a second concurrent job for the key is rejected and recovery/prune can
 // prove no job is active before retiring its marker.
 const pendingImageJobLockName = "image-rebuild-job.lock"
+
+// ErrPendingImagePruneInProgress reports that a pending-image prune holds the
+// coordination lock exclusively, so a background-job lock attempt was refused
+// instead of waiting for the prune to finish.
+var ErrPendingImagePruneInProgress = errors.New("pending image prune in progress")
 
 // gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT,ARITHMETIC_BASE reason="the interval only paces polling retries; any positive value retries until the lock is free or ctx ends"
 const pendingImageLockPoll = 50 * time.Millisecond
@@ -138,20 +144,28 @@ func pendingImageJobLockKeysForSlug(root, slug string) ([]Key, error) {
 }
 
 // TryAcquirePendingImageJobLock attempts to take the key's background-job lock
-// without waiting. acquired=false with a nil error means another background job
-// is live for the key. The lock file is never removed on release; closing the
-// descriptor drops the flock.
+// without waiting. It takes the shared pending-image coordination lock
+// non-blockingly first; when a destructive prune holds that lock exclusively,
+// it returns an error wrapping ErrPendingImagePruneInProgress instead of
+// waiting. acquired=false with a nil error means another background job is live
+// for the key. The lock file is never removed on release; closing the descriptor
+// drops the flock.
 func TryAcquirePendingImageJobLock(k Key) (func(), bool, error) {
-	var release func()
-	var acquired bool
-	if err := withPendingImageMutationLock(func() error {
-		var acquireErr error
-		release, acquired, acquireErr = tryAcquirePendingImageJobLock(k)
-		return acquireErr
-	}); err != nil {
+	dir := locksDir()
+	if err := requireAbsoluteStatePath(dir); err != nil {
 		return nil, false, err
 	}
-	return release, acquired, nil
+	releaseCoordination, err := hostlock.AcquireWith(
+		dir, pendingImagePruneLockName, hostlock.SharedNonBlocking,
+	)
+	if err != nil {
+		if hostlock.IsContention(err) {
+			return nil, false, fmt.Errorf("%w: %w", ErrPendingImagePruneInProgress, err)
+		}
+		return nil, false, fmt.Errorf("acquire pending image lock: %w", err)
+	}
+	defer releaseCoordination()
+	return tryAcquirePendingImageJobLock(k)
 }
 
 // tryAcquirePendingImageJobLock opens and flocks the key's background-job lock
@@ -159,9 +173,6 @@ func TryAcquirePendingImageJobLock(k Key) (func(), bool, error) {
 // snapshot cannot miss a newly created lock file.
 func tryAcquirePendingImageJobLock(k Key) (func(), bool, error) {
 	path := filepath.Join(ProjectVMLockDir(k), pendingImageJobLockName)
-	if err := requireAbsoluteStatePath(path); err != nil {
-		return nil, false, err
-	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, false, fmt.Errorf("create background job lock dir: %w", err)
 	}

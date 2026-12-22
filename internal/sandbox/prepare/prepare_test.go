@@ -4439,6 +4439,41 @@ func TestResolveImageDispositionStageSkipDoesNotPlanUpgradeTarget(t *testing.T) 
 	}
 }
 
+func TestResolveImageDispositionStageReplansUnpinnedBaselineError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	dockertest.WithNoopDockerMock(t)
+	writeProjectDockerfileForTest(t, "FROM ubuntu:24.04 AS agents-sandbox-base\nRUN true\n")
+	decision := imageDecision{
+		Plan: image.ImagePlan{
+			Tag: "runner:tag", AgentName: "opencode2", AgentVersion: "1.0.0",
+			HasCurrent: true, NeedsBuild: true,
+			Current: image.ImageInfo{
+				Digest: "sha256:current", Ref: "current-ref", AgentVersion: "2.0.0",
+			},
+		},
+		RunInfo: image.ImageInfo{
+			Digest: "sha256:current", Ref: "current-ref", AgentVersion: "2.0.0",
+		},
+		Disposition: imageDispositionNow,
+	}
+	ui := termiotest.NewTestMock(t)
+	_, release, err := resolveImageDispositionStage(
+		context.Background(), configpaths.Get(), docker.Get(),
+		sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)},
+		versionDecision{buildVersion: "1.0.0", upgrade: &agentUpgrade{current: "1.0.0", target: "2.0.0"}},
+		&decision, preparedHome{client: &msbtest.MockMsbClient{}}, false,
+		options.RunOptions{Agent: "opencode2"}, &ui,
+	)
+	if release != nil {
+		defer release()
+	}
+	if err == nil || !strings.Contains(err.Error(), "ensuring image failed") ||
+		!strings.Contains(err.Error(), "render Dockerfile") {
+		t.Fatalf("resolveImageDispositionStage error = %v, want wrapped replan render error", err)
+	}
+}
+
 func TestApplyUpgradeTargetRunInfoTable(t *testing.T) {
 	targetCurrent := image.ImageInfo{Digest: "sha256:target", Ref: "target-ref"}
 	for _, tc := range []struct {

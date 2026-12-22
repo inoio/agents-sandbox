@@ -81,6 +81,13 @@ func ExclusiveNonBlocking(f *os.File) error {
 	return flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 }
 
+// SharedNonBlocking takes a shared flock on f, failing with an error
+// satisfying IsContention when another open file description holds it
+// exclusively.
+func SharedNonBlocking(f *os.File) error {
+	return flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+}
+
 // IsContention reports whether a flock error means the lock is held elsewhere
 // (as opposed to a real failure).
 func IsContention(err error) bool {

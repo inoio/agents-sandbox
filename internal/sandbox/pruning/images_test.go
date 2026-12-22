@@ -1864,6 +1864,61 @@ func TestPruneImagesRetainsBuildingKeyImagesAndSkipsDockerSweep(t *testing.T) {
 	}
 }
 
+func TestPruneImagesDefersDockerSweepWhileJobLockHeldWithCompletedMarker(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const slug = "proj-1mjusbm3wikhb0"
+	key := state.Key{Slug: slug, Agent: "opencode"}
+	pendingRef := slug + ":opencode.9f2c1a7b4d6e0f31"
+	surplusRef := slug + ":opencode.0011223344556677"
+	old := time.Now().Add(-48 * time.Hour)
+	releaseJob, acquired, err := state.TryAcquirePendingImageJobLock(key)
+	if err != nil || !acquired {
+		t.Fatalf("TryAcquirePendingImageJobLock = (acquired %v, %v), want acquired", acquired, err)
+	}
+	defer releaseJob()
+	seedPendingImage(t, key, state.PendingImage{
+		Status:    state.PendingImageStatusBuilt,
+		Ref:       pendingRef,
+		CreatedAt: old,
+	})
+	client := &msbtest.MockMsbClient{Images: []msb.ImageHandle{
+		&msbtest.MockImageHandle{Reference_: pendingRef, CreatedAt_: old},
+		&msbtest.MockImageHandle{Reference_: surplusRef, CreatedAt_: old},
+	}}
+	msbtest.WithMsbMock(t, client)
+	dockerListed := false
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageListFn: func(context.Context, mobyclient.ImageListOptions) (mobyclient.ImageListResult, error) {
+			dockerListed = true
+			return mobyclient.ImageListResult{}, nil
+		},
+	})
+	pruneState, err := buildPruneState(context.Background(), 24*time.Hour)
+	if err != nil {
+		t.Fatalf("buildPruneState: %v", err)
+	}
+	r, err := PruneImages(context.Background(), docker.Get(), pruneState, false, &termiotest.Mock{})
+	if err != nil {
+		t.Fatalf("PruneImages: %v", err)
+	}
+	if dockerListed {
+		t.Error("pruneDockerImages must be skipped while a background-job lock is held")
+	}
+	if r.DockerImagesPruned != 0 {
+		t.Errorf("DockerImagesPruned = %d, want 0", r.DockerImagesPruned)
+	}
+	if len(client.RemovedImages) != 1 || client.RemovedImages[0].Ref != surplusRef {
+		t.Errorf("RemovedImages = %v, want only %s", client.RemovedImages, surplusRef)
+	}
+	marker, err := state.ReadPendingImage(key)
+	if err != nil {
+		t.Fatalf("completed marker was cleared: %v", err)
+	}
+	if marker.Status != state.PendingImageStatusBuilt || marker.Ref != pendingRef {
+		t.Errorf("pending marker = %+v, want completed built marker preserved", marker)
+	}
+}
+
 func TestPruneImagesRetainsBuiltAndLoadedPendingRef(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	for _, status := range []string{

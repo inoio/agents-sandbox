@@ -56,7 +56,8 @@ func warnPendingImageClearErrors(ctx context.Context, ui termio.Reporter, errs [
 // a live pending-image marker (all refs of a building key, or the pending ref of
 // a built/loaded marker); a pruned key's refs, an agent-less ref, and an
 // aged-out ref are reclaimed, plus host-side dangling Docker images. The Docker
-// sweep is skipped while any live building marker exists, and expired pending
+// sweep is skipped while any background-job lock is held or any live building
+// marker exists, and expired pending
 // markers are cleared only on a mutating prune. Ownership is positional (see
 // ListImages) and applies the same name-shape predicate as list and remove: a
 // reference is a runner image only when its parsed slug embeds the launcher's

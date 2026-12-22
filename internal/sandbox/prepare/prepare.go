@@ -1143,6 +1143,11 @@ func resolveImageDispositionStage(
 		logAvailableAgentUpgrade(ui, session.agent.Profile.Name(), upgrade)
 		upgrade = nil
 	}
+	if replanErr := replanPublishedBaseline(
+		ctx, dclient, paths, session, version, upgrade, assessment.opts, decision, ui,
+	); replanErr != nil {
+		return reconfigAssessment{}, nil, replanErr
+	}
 	if upgrade != nil &&
 		pendingImageTargetsUpgrade(session.key, upgrade.target, decision.Plan.Current, ui) {
 		ui.Verbosef(

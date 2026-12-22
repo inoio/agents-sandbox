@@ -680,14 +680,28 @@ func TestPruneStateTreatsHeldJobLockAsLive(t *testing.T) {
 	if !builtWithLiveJob.hasLivePendingImage() {
 		t.Error("hasLivePendingImage = false, want true for an expired built marker with a live job")
 	}
-	if builtWithLiveJob.hasLiveBuildingPendingImage() {
-		t.Error("hasLiveBuildingPendingImage = true, want false for a built marker")
+	if !builtWithLiveJob.hasLiveBuildingPendingImage() {
+		t.Error("hasLiveBuildingPendingImage = false, want true while a background-job lock is held")
 	}
 	if !builtWithLiveJob.keepsPendingImage("pending-ref", key) {
 		t.Error("keepsPendingImage = false, want true for an expired built marker with a live job")
 	}
 	if builtWithLiveJob.allowsNativeImagePrune() {
 		t.Error("allowsNativeImagePrune = true, want false for an expired built marker with a live job")
+	}
+
+	loadedWithLiveJob := PruneState{
+		Age: time.Hour,
+		PendingImages: map[state.Key]state.PendingImage{
+			key: {Status: state.PendingImageStatusLoaded, Ref: "loaded-ref", CreatedAt: old},
+		},
+		LiveJobKeys: map[state.Key]struct{}{key: {}},
+	}
+	if !loadedWithLiveJob.hasLiveBuildingPendingImage() {
+		t.Error("hasLiveBuildingPendingImage = false, want true for a loaded marker with a live job")
+	}
+	if (PruneState{Age: time.Hour, PendingImages: map[state.Key]state.PendingImage{key: built}}).hasLiveBuildingPendingImage() {
+		t.Error("hasLiveBuildingPendingImage = true, want false for a built marker with no held lock")
 	}
 }
 

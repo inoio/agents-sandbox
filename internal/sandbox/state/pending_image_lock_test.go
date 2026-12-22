@@ -164,6 +164,62 @@ func TestPendingImageJobLockErrorPaths(t *testing.T) {
 		}
 	})
 
+	t.Run("job lock reports prune contention distinctly without waiting", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		releasePrune, err := AcquirePendingImagePruneLock(context.Background())
+		if err != nil {
+			t.Fatalf("AcquirePendingImagePruneLock: %v", err)
+		}
+		defer releasePrune()
+		type acquireResult struct {
+			release  func()
+			acquired bool
+			err      error
+		}
+		done := make(chan acquireResult, 1)
+		go func() {
+			release, acquired, err := TryAcquirePendingImageJobLock(Key{Slug: "proj", Agent: "opencode"})
+			done <- acquireResult{release: release, acquired: acquired, err: err}
+		}()
+		var got acquireResult
+		select {
+		case got = <-done:
+		case <-time.After(time.Second):
+			releasePrune()
+			got = <-done
+			if got.release != nil {
+				got.release()
+			}
+			t.Fatal("TryAcquirePendingImageJobLock blocked on the held prune lock, want immediate error")
+		}
+		if got.release != nil || got.acquired {
+			t.Errorf("TryAcquirePendingImageJobLock = (release set=%v, acquired=%v), want (nil, false)",
+				got.release != nil, got.acquired)
+		}
+		if !errors.Is(got.err, ErrPendingImagePruneInProgress) {
+			t.Fatalf("TryAcquirePendingImageJobLock error = %v, want ErrPendingImagePruneInProgress", got.err)
+		}
+	})
+
+	t.Run("job lock wraps non-contention coordination lock failure", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		dir := locksDir()
+		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+			t.Fatalf("mkdir locks parent: %v", err)
+		}
+		if err := os.WriteFile(dir, []byte("not a dir"), 0o600); err != nil {
+			t.Fatalf("write locks path file: %v", err)
+		}
+		release, acquired, err := TryAcquirePendingImageJobLock(Key{Slug: "proj", Agent: "opencode"})
+		assertFailedTry(t, release, acquired, err, "acquire pending image lock")
+		if errors.Is(err, ErrPendingImagePruneInProgress) {
+			t.Errorf("TryAcquirePendingImageJobLock error = %v, want a non-contention acquire error", err)
+		}
+		if !errors.Is(err, syscall.ENOTDIR) {
+			t.Errorf("TryAcquirePendingImageJobLock error = %v, want wrapped ENOTDIR", err)
+		}
+	})
+
 	t.Run("job lock reports flock failure", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
 		flockErr := errors.New("flock boom")
@@ -419,16 +475,14 @@ func TestPendingImageJobLockKeys(t *testing.T) {
 	}
 	first := Key{Slug: "alpha", Agent: "opencode"}
 	second := Key{Slug: "proj", Agent: "pi"}
-	firstRelease, acquired, err := TryAcquirePendingImageJobLock(first)
-	if err != nil || !acquired {
-		t.Fatalf("TryAcquirePendingImageJobLock(first) = (acquired %v, %v), want acquired", acquired, err)
+	third := Key{Slug: "proj", Agent: "opencode"}
+	for _, key := range []Key{first, second, third} {
+		release, acquired, err := TryAcquirePendingImageJobLock(key)
+		if err != nil || !acquired {
+			t.Fatalf("TryAcquirePendingImageJobLock(%v) = (acquired %v, %v), want acquired", key, acquired, err)
+		}
+		defer release()
 	}
-	defer firstRelease()
-	secondRelease, acquired, err := TryAcquirePendingImageJobLock(second)
-	if err != nil || !acquired {
-		t.Fatalf("TryAcquirePendingImageJobLock(second) = (acquired %v, %v), want acquired", acquired, err)
-	}
-	defer secondRelease()
 	if err := os.MkdirAll(filepath.Join(locksDir(), "proj", "empty-agent"), 0o700); err != nil {
 		t.Fatalf("mkdir empty agent lock dir: %v", err)
 	}
@@ -441,8 +495,9 @@ func TestPendingImageJobLockKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PendingImageJobLockKeys: %v", err)
 	}
-	if len(keys) != 2 || keys[0] != first || keys[1] != second {
-		t.Fatalf("PendingImageJobLockKeys = %v, want [%v %v]", keys, first, second)
+	want := []Key{first, third, second}
+	if len(keys) != len(want) || keys[0] != want[0] || keys[1] != want[1] || keys[2] != want[2] {
+		t.Fatalf("PendingImageJobLockKeys = %v, want %v", keys, want)
 	}
 }
 

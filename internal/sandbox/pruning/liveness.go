@@ -30,8 +30,10 @@ import (
 // stale. PendingImages holds the keyed pending-image markers: a live building
 // marker retains all runner refs of its key, a live built/loaded marker retains
 // its pending ref and any reused cache ref recorded before loading, and any live
-// marker defers the native image prune. Expired markers are ignored for
-// retention and cleared by a mutating prune.
+// marker defers the native image prune. LiveJobKeys holds the keys whose
+// background-job lock is held: any held lock defers the Docker sweep, even when
+// the key has a completed marker, and retains its refs. Expired markers are
+// ignored for retention and cleared by a mutating prune.
 //
 // Age is the staleness threshold the snapshot was built with, reused by image
 // retention as the window in which a project's cached image variant counts as
@@ -194,29 +196,19 @@ func (pruneState PruneState) hasLivePendingImage() bool {
 	return false
 }
 
-// hasLiveBuildingPendingImage reports whether any key has a live building
-// marker. A Docker build may still be producing or referencing dangling layers,
-// so the Docker sweep must stand down for the pass.
+// hasLiveBuildingPendingImage reports whether the Docker sweep must stand
+// down: any held background-job lock, or any key with a live building marker.
+// A background job can hold its lock while its key still carries a completed
+// marker (for example when it rebuilds over a changed local base), and a Docker
+// build may still be producing or referencing dangling layers, so any held lock
+// defers the Docker sweep for the pass.
 func (pruneState PruneState) hasLiveBuildingPendingImage() bool {
-	if pruneState.hasMarkerlessLiveJobKey() {
+	if len(pruneState.LiveJobKeys) > 0 {
 		return true
 	}
 	for key, pending := range pruneState.PendingImages {
 		if pending.Status == state.PendingImageStatusBuilding &&
 			pruneState.pendingImageLiveForKey(key, pending) {
-			return true
-		}
-	}
-	return false
-}
-
-// hasMarkerlessLiveJobKey reports whether a held background-job lock has no
-// marker yet: the window after disposition handoff and before the task writes
-// its building marker. Treating it as a live building job keeps the Docker
-// sweep and the key's refs protected during that window.
-func (pruneState PruneState) hasMarkerlessLiveJobKey() bool {
-	for key := range pruneState.LiveJobKeys {
-		if _, marked := pruneState.PendingImages[key]; !marked {
 			return true
 		}
 	}

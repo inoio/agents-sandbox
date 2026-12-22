@@ -185,7 +185,9 @@ lookup, persisted config, agent config files), and offers the recorded memory/di
 `assessReconfig`, producing the shared reconfig assessment and effective run options. It then owns the single rebuild
 decision for the run: a pending marker targeting the upgrade version suppresses the duplicate upgrade cause when it is
 `built` or `loaded` and still matches the currently published image, or `building` with a live background job (a dead
-`building` marker does not); `--dry-run-vm` logs any
+`building` marker does not); before that suppression an unpinned plan whose observed current image label differs from
+its planned target replans from the observed current version, while an explicit pin stays authoritative;
+`--dry-run-vm` logs any
 available upgrade and treats it as non-interactive (no prompt, task, marker, or offered write).
 It combines the stale `ImagePlan.Reasons` and the optional upgrade cause into one cause list, one eligibility check,
 one dialog, and one target plan. Background is eligible when a current image exists, a maintenance registrar and
@@ -399,12 +401,13 @@ the principle as follows:
 
 A key's live pending-image marker (a `state.PendingImage` sidecar younger than the prune age, or any marker whose
 per-key background-job lock is held by a live job) retains every runner image of its key while building, retains the
-pending content reference and any `reused_ref` recorded before loading when built/loaded, skips the Docker-image pass
-while a build is still `building`, and defers the native image-data prune; an expired marker with no live job is
-cleared by a mutating prune and no longer retains anything. `PruneState` snapshots the held job-lock keys alongside
-the markers in `buildPruneState` and refreshes both in `pruneImagesUnderLock`, propagating a lock-check error rather
-than treating a live job as dead; a held lock counts as live for `hasLivePendingImage`,
-`hasLiveBuildingPendingImage`, `keepsPendingImage`, and native-image-prune gating. Marker mutations take the shared
+pending content reference and any `reused_ref` recorded before loading when built/loaded, and defers the native
+image-data prune; the Docker-image pass is skipped while any per-key background-job lock is held or any live building
+marker exists, so a held job lock defers the Docker sweep even when its key carries a completed `built`/`loaded`
+marker. An expired marker with no live job is cleared by a mutating prune and no longer retains anything. `PruneState`
+snapshots the held job-lock keys alongside the markers in `buildPruneState` and refreshes both in
+`pruneImagesUnderLock`, propagating a lock-check error rather than treating a live job as dead; a held lock counts as
+live for `hasLivePendingImage`, `hasLiveBuildingPendingImage`, `keepsPendingImage`, and native-image-prune gating. Marker mutations take the shared
 pending-image coordination lock, and the image phase takes it exclusively across refreshing the marker snapshot and
 the destructive sweeps, so a reservation, loaded ref, or reused ref published after an earlier snapshot cannot be
 reclaimed. Expiring a marker re-reads it and re-checks expiry under the state locks while the per-key job lock is
