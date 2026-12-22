@@ -31,6 +31,14 @@ const pendingImageLockPoll = 50 * time.Millisecond
 // lock file; tests replace it to exercise the failure path.
 var flockPendingImageJobLock = hostlock.ExclusiveNonBlocking
 
+// readPendingImageLockDir and statPendingImageLockFile are the filesystem
+// operations the lock-file enumeration uses; tests replace them to exercise
+// failure paths.
+var (
+	readPendingImageLockDir  = os.ReadDir
+	statPendingImageLockFile = os.Stat
+)
+
 // AcquirePendingImagePruneLock takes the global pending-image coordination lock
 // exclusively, waiting while ctx lasts. Holding it across a marker refresh and
 // the destructive image sweeps excludes background reservations and marker
@@ -74,7 +82,7 @@ func PendingImageJobLockKeys() ([]Key, error) {
 	if err := requireAbsoluteStatePath(root); err != nil {
 		return nil, err
 	}
-	slugEntries, err := os.ReadDir(root)
+	slugEntries, err := readPendingImageLockDir(root)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -105,7 +113,7 @@ func PendingImageJobLockKeys() ([]Key, error) {
 // whose background-job lock file exists.
 func pendingImageJobLockKeysForSlug(root, slug string) ([]Key, error) {
 	slugDir := filepath.Join(root, slug)
-	agentEntries, err := os.ReadDir(slugDir)
+	agentEntries, err := readPendingImageLockDir(slugDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -118,7 +126,7 @@ func pendingImageJobLockKeysForSlug(root, slug string) ([]Key, error) {
 			continue
 		}
 		lockPath := filepath.Join(slugDir, agentEntry.Name(), pendingImageJobLockName)
-		if _, statErr := os.Stat(lockPath); statErr != nil {
+		if _, statErr := statPendingImageLockFile(lockPath); statErr != nil {
 			if os.IsNotExist(statErr) {
 				continue
 			}

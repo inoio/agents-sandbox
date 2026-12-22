@@ -2354,3 +2354,21 @@ func TestPruneImagesPropagatesPendingImageJobLockErrorOnRefresh(t *testing.T) {
 		t.Fatal("PruneImages error = nil, want pending-image job lock error")
 	}
 }
+
+func TestPruneImagesPropagatesPendingImageLockEnumerationError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	root := filepath.Dir(filepath.Dir(state.KeyDir(state.Key{Slug: "proj", Agent: "opencode"})))
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatalf("mkdir state root: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "locks"), []byte("not a dir"), 0o600); err != nil {
+		t.Fatalf("write locks file: %v", err)
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	dockertest.WithNoopDockerMock(t)
+	if _, err := PruneImages(
+		context.Background(), docker.Get(), PruneState{Age: time.Hour}, true, &termiotest.Mock{},
+	); err == nil {
+		t.Fatal("PruneImages error = nil, want lock enumeration error")
+	}
+}

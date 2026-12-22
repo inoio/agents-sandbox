@@ -417,7 +417,7 @@ func TestPendingImageJobLockKeys(t *testing.T) {
 	if err != nil || len(keys) != 0 {
 		t.Fatalf("PendingImageJobLockKeys with no locks dir = (%v, %v), want empty", keys, err)
 	}
-	first := Key{Slug: "proj", Agent: "opencode"}
+	first := Key{Slug: "alpha", Agent: "opencode"}
 	second := Key{Slug: "proj", Agent: "pi"}
 	firstRelease, acquired, err := TryAcquirePendingImageJobLock(first)
 	if err != nil || !acquired {
@@ -429,7 +429,10 @@ func TestPendingImageJobLockKeys(t *testing.T) {
 		t.Fatalf("TryAcquirePendingImageJobLock(second) = (acquired %v, %v), want acquired", acquired, err)
 	}
 	defer secondRelease()
-	stray := filepath.Join(locksDir(), "stray-file")
+	if err := os.MkdirAll(filepath.Join(locksDir(), "proj", "empty-agent"), 0o700); err != nil {
+		t.Fatalf("mkdir empty agent lock dir: %v", err)
+	}
+	stray := filepath.Join(locksDir(), "proj", "stray-file")
 	if err := os.WriteFile(stray, []byte("ignore"), 0o600); err != nil {
 		t.Fatalf("write stray lock-dir file: %v", err)
 	}
@@ -441,4 +444,72 @@ func TestPendingImageJobLockKeys(t *testing.T) {
 	if len(keys) != 2 || keys[0] != first || keys[1] != second {
 		t.Fatalf("PendingImageJobLockKeys = %v, want [%v %v]", keys, first, second)
 	}
+}
+
+func TestPendingImageJobLockKeysErrorPaths(t *testing.T) {
+	t.Run("rejects relative state root", func(t *testing.T) {
+		withRelativeStateRoot(t)
+		if keys, err := PendingImageJobLockKeys(); err == nil || keys != nil {
+			t.Fatalf("PendingImageJobLockKeys = (%v, %v), want absolute-path rejection", keys, err)
+		}
+	})
+	t.Run("reports locks root read error", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		root := locksDir()
+		if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
+			t.Fatalf("mkdir state root: %v", err)
+		}
+		if err := os.WriteFile(root, []byte("not a dir"), 0o600); err != nil {
+			t.Fatalf("write locks file: %v", err)
+		}
+		if _, err := PendingImageJobLockKeys(); err == nil {
+			t.Fatal("PendingImageJobLockKeys error = nil, want locks root read error")
+		}
+	})
+	t.Run("reports slug dir read errors", func(t *testing.T) {
+		for _, missing := range []bool{false, true} {
+			t.Run(map[bool]string{false: "hard error", true: "disappeared"}[missing], func(t *testing.T) {
+				configpathstest.WithMockConfigPaths(t)
+				if err := os.MkdirAll(filepath.Join(locksDir(), "proj"), 0o700); err != nil {
+					t.Fatalf("mkdir slug lock dir: %v", err)
+				}
+				realReadDir := readPendingImageLockDir
+				readPendingImageLockDir = func(path string) ([]os.DirEntry, error) {
+					if filepath.Base(path) == "proj" {
+						if missing {
+							return nil, os.ErrNotExist
+						}
+						return nil, errors.New("read boom")
+					}
+					return realReadDir(path)
+				}
+				t.Cleanup(func() { readPendingImageLockDir = realReadDir })
+				keys, err := PendingImageJobLockKeys()
+				if missing {
+					if err != nil || len(keys) != 0 {
+						t.Fatalf("PendingImageJobLockKeys = (%v, %v), want empty for disappeared slug dir", keys, err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), "read boom") {
+					t.Fatalf("PendingImageJobLockKeys error = %v, want slug read error", err)
+				}
+			})
+		}
+	})
+	t.Run("reports lock file stat error", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		agentDir := filepath.Join(locksDir(), "proj", "opencode")
+		if err := os.MkdirAll(agentDir, 0o700); err != nil {
+			t.Fatalf("mkdir agent lock dir: %v", err)
+		}
+		realStat := statPendingImageLockFile
+		statPendingImageLockFile = func(string) (os.FileInfo, error) {
+			return nil, errors.New("stat boom")
+		}
+		t.Cleanup(func() { statPendingImageLockFile = realStat })
+		if _, err := PendingImageJobLockKeys(); err == nil || !strings.Contains(err.Error(), "stat boom") {
+			t.Fatalf("PendingImageJobLockKeys error = %v, want stat error", err)
+		}
+	})
 }

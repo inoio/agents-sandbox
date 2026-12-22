@@ -1251,3 +1251,18 @@ func TestPendingImageJobProbeKeysIncludesLockWithoutMarker(t *testing.T) {
 		t.Errorf("live keys = %v, want lock-only key %v reported held", live, lockOnly)
 	}
 }
+
+func TestBuildPruneStatePropagatesPendingImageLockEnumerationError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	root := filepath.Dir(filepath.Dir(state.KeyDir(state.Key{Slug: "proj", Agent: "opencode"})))
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatalf("mkdir state root: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "locks"), []byte("not a dir"), 0o600); err != nil {
+		t.Fatalf("write locks file: %v", err)
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	if _, err := buildPruneState(context.Background(), 24*time.Hour); err == nil {
+		t.Fatal("buildPruneState error = nil, want lock enumeration error")
+	}
+}
