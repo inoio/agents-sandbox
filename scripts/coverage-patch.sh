@@ -94,8 +94,12 @@ if ! repo_root="$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)"; then
   exit 2
 fi
 repo="$repo_root"
+work_dir="$(mktemp -d "${TMPDIR:-/tmp}/coverage-patch.XXXXXX")"
+trap 'rm -rf "$work_dir"' EXIT
+hooks_dir="$work_dir/hooks"
+mkdir -p "$hooks_dir"
 status_error=0
-status_output="$(git -C "$repo" status --porcelain --untracked-files=all -- '*.go' '.codecov.yml' 'go.mod')" || status_error=$?
+status_output="$(GIT_OPTIONAL_LOCKS=0 git -C "$repo" -c "core.hooksPath=$hooks_dir" status --porcelain --untracked-files=all -- '*.go' '.codecov.yml' 'go.mod')" || status_error=$?
 if [[ "$status_error" -ne 0 ]]; then
   printf 'coverage-patch: git status failed\n' >&2
   exit 2
@@ -118,8 +122,6 @@ if [[ ! -r "$profile" ]]; then
 fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-work_dir="$(mktemp -d "${TMPDIR:-/tmp}/coverage-patch.XXXXXX")"
-trap 'rm -rf "$work_dir"' EXIT
 diff_file="$work_dir/diff"
 
 normalize_origin=false
@@ -135,19 +137,26 @@ if [[ "$normalize_origin" == true ]]; then
   base="origin/$base"
 fi
 
+base_ref="$base"
 if [[ "${COVERAGE_PATCH_SKIP_FETCH:-0}" != 1 && "$base" == origin/* ]]; then
   remote_branch="${base#origin/}"
-  if ! "$script_dir/fetch-base.sh" --repo "$repo" origin "$remote_branch" >/dev/null; then
+  if symbolic_target="$(git -C "$repo" symbolic-ref --quiet "refs/remotes/origin/$remote_branch" 2>/dev/null)"; then
+    if [[ "$symbolic_target" == refs/remotes/origin/* ]]; then
+      remote_branch="${symbolic_target#refs/remotes/origin/}"
+    fi
+  fi
+  if ! fetched_ref="$("$script_dir/fetch-base.sh" --repo "$repo" origin "$remote_branch")"; then
     printf 'coverage-patch: git fetch origin %s failed (set COVERAGE_PATCH_SKIP_FETCH=1 to use local refs)\n' "$remote_branch" >&2
     exit 2
   fi
+  base_ref="$fetched_ref"
 fi
 
-if ! merge_base="$(git -C "$repo" merge-base "$base" HEAD)"; then
+if ! merge_base="$(git -C "$repo" merge-base "$base_ref" HEAD)"; then
   printf 'coverage-patch: no merge-base between %s and HEAD\n' "$base" >&2
   exit 2
 fi
-if ! git -C "$repo" diff-tree -r -p --no-commit-id --unified=0 --text "$merge_base" HEAD >"$diff_file"; then
+if ! git -C "$repo" diff-tree -r -p -M --no-commit-id --unified=0 --text "$merge_base" HEAD >"$diff_file"; then
   printf 'coverage-patch: git diff-tree %s...HEAD failed\n' "$base" >&2
   exit 2
 fi

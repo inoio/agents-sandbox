@@ -38,6 +38,7 @@ func TestDiffPath(t *testing.T) {
 	}{
 		{"b/internal/foo.go", "internal/foo.go"},
 		{"b/space name.go\t", "space name.go"},
+		{"\tb/internal/tab.go", ""},
 		{`"b/internal/quoted.go"`, "internal/quoted.go"},
 		{`"b/unterminated.go`, ""},
 		{"/dev/null", ""},
@@ -65,7 +66,10 @@ func TestHunkNewRange(t *testing.T) {
 		{"@@ -1 +2", 2, 1, 1, true},
 		{"@@ -0,0 +1,2 @@", 1, 0, 2, true},
 		{"@@ short", 0, 0, 0, false},
+		{"@@ -1", 0, 0, 0, false},
 		{"XX -1 +2 @@", 0, 0, 0, false},
+		{"@@ 1 +2 @@", 0, 0, 0, false},
+		{"@@ -1 2 @@", 0, 0, 0, false},
 		{"@@ -1,2 3,4 @@", 0, 0, 0, false},
 		{"@@ -1,2 +x,4 @@", 0, 0, 0, false},
 		{"@@ -x,2 +1,4 @@", 0, 0, 0, false},
@@ -227,5 +231,129 @@ func TestParseAddedLinesSortsAndDeduplicates(t *testing.T) {
 	want := []int{1, 2, 5}
 	if !slices.Equal(got["a.go"], want) {
 		t.Errorf("added lines = %v, want %v", got["a.go"], want)
+	}
+}
+
+func TestHunkRange(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		token      string
+		wantStart  int
+		wantCount  int
+		wantParsed bool
+	}{
+		{"5,2", 5, 2, true},
+		{"5", 5, 1, true},
+		{"0,0", 0, 0, true},
+		{"x", 0, 0, false},
+		{"x,2", 0, 0, false},
+		{"1,x", 0, 0, false},
+	}
+	for _, c := range cases {
+		start, count, parsed := hunkRange(c.token)
+		if start != c.wantStart || count != c.wantCount || parsed != c.wantParsed {
+			t.Errorf(
+				"hunkRange(%q) = (%d, %d, %v), want (%d, %d, %v)",
+				c.token, start, count, parsed,
+				c.wantStart, c.wantCount, c.wantParsed,
+			)
+		}
+	}
+}
+
+func TestParseAddedLinesRenameHeaders(t *testing.T) {
+	t.Parallel()
+
+	pureRename := `diff --git a/old.go b/new.go
+similarity index 100%
+rename from old.go
+rename to new.go
+`
+	if got := ParseAddedLines([]byte(pureRename)); len(got) != 0 {
+		t.Errorf("pure rename produced added lines: %v", got)
+	}
+
+	modifiedRename := `diff --git a/old.go b/new.go
+similarity index 80%
+rename from old.go
+rename to new.go
+--- a/old.go
++++ b/new.go
+@@ -1,2 +1,3 @@
+ package renamed
++func added() {}
+`
+	got := ParseAddedLines([]byte(modifiedRename))
+	if len(got) != 1 || !slices.Equal(got["new.go"], []int{2}) {
+		t.Errorf("modified rename added lines = %v, want new.go [2]", got)
+	}
+	if _, ok := got["old.go"]; ok {
+		t.Errorf("modified rename reported old path: %v", got)
+	}
+}
+
+func TestParseAddedLinesTruncatedHunkResetByDiffHeader(t *testing.T) {
+	t.Parallel()
+
+	diff := `diff --git a/a.go b/a.go
+--- a/a.go
++++ b/a.go
+@@ -1,3 +1,3 @@
++package a
+diff --git a/b.go b/b.go
+--- /dev/null
++++ b/b.go
+@@ -0,0 +1 @@
++package b
+`
+	got := ParseAddedLines([]byte(diff))
+	if len(got) != 2 || !slices.Equal(got["a.go"], []int{1}) || !slices.Equal(got["b.go"], []int{1}) {
+		t.Errorf("added lines = %v, want a.go [1] and b.go [1]", got)
+	}
+}
+
+func TestParseAddedLinesInvalidHunkHeaderIgnored(t *testing.T) {
+	t.Parallel()
+
+	diff := `diff --git a/a.go b/a.go
+--- a/a.go
++++ b/a.go
+@@ -1,2 +1,2 @@
+ context
+@@ -bad +1 @@
++should not count
+`
+	if got := ParseAddedLines([]byte(diff)); len(got) != 0 {
+		t.Errorf("invalid hunk header produced added lines: %v", got)
+	}
+}
+
+func TestParseAddedLinesHunkEndsBeforeNextFileWithoutDiffHeader(t *testing.T) {
+	t.Parallel()
+
+	diff := `--- a/a.go
++++ b/a.go
+@@ -1,2 +1,2 @@
++package a
++var a = 1
+--- a/b.go
++++ b/b.go
+@@ -1,2 +1,2 @@
++package b
++var b = 2
+`
+	got := ParseAddedLines([]byte(diff))
+	want := map[string][]int{
+		"a.go": {1, 2},
+		"b.go": {1, 2},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("files = %v, want %v", got, want)
+	}
+	for path, lines := range want {
+		if !slices.Equal(got[path], lines) {
+			t.Errorf("added lines for %s = %v, want %v", path, got[path], lines)
+		}
 	}
 }

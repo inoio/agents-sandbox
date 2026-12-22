@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestCoveragePatchScript(t *testing.T) {
@@ -491,6 +492,194 @@ func TestCoveragePatchScript(t *testing.T) {
 
 		assertStatus(t, result, 2)
 		assertContains(t, "stderr", result.Stderr, "git fetch origin no-such-base failed")
+	})
+
+	t.Run("symbolic origin/HEAD base resolves to the target branch before fetching", func(t *testing.T) {
+		t.Parallel()
+		for _, base := range []string{"origin/HEAD", "HEAD"} {
+			repo := seedCoveragePatchStaleOriginRepo(t, "main")
+			gitSymbolicOriginHead(t, repo.Dir())
+			writeUncoveredPatchProfile(t, repo.Dir())
+
+			result := RunScript(
+				t,
+				repo.Dir(),
+				nil,
+				repositoryScript(t, "coverage-patch.sh"),
+				"--profile",
+				"coverage.out",
+				"--base",
+				base,
+			)
+
+			assertStatus(t, result, 0)
+			assertContains(t, "stdout", result.Stdout, "no coverable added lines")
+		}
+	})
+
+	t.Run("symbolic origin/HEAD skip-fetch uses the stale local target", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchStaleOriginRepo(t, "main")
+		gitSymbolicOriginHead(t, repo.Dir())
+		writeUncoveredPatchProfile(t, repo.Dir())
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			map[string]string{"COVERAGE_PATCH_SKIP_FETCH": "1"},
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"origin/HEAD",
+		)
+
+		assertStatus(t, result, 1)
+		assertContains(t, "stdout", result.Stdout, "internal/foo/foo.go:5:")
+	})
+
+	t.Run("fetch uses the fully qualified tracking ref when a ref collides with origin/base", func(t *testing.T) {
+		t.Parallel()
+		collisions := []struct {
+			name   string
+			create func(*testing.T, *Repo)
+		}{
+			{
+				name: "tag",
+				create: func(t *testing.T, repo *Repo) {
+					gitRun(t, repo.Dir(), "tag", "origin/main", repo.BranchHash("main").String())
+				},
+			},
+			{
+				name: "local branch",
+				create: func(t *testing.T, repo *Repo) {
+					gitRun(t, repo.Dir(), "branch", "origin/main", repo.BranchHash("main").String())
+				},
+			},
+		}
+		for _, collision := range collisions {
+			t.Run(collision.name, func(t *testing.T) {
+				t.Parallel()
+				repo := seedCoveragePatchStaleOriginRepo(t, "main")
+				collision.create(t, repo)
+				writeUncoveredPatchProfile(t, repo.Dir())
+
+				result := RunScript(
+					t,
+					repo.Dir(),
+					nil,
+					repositoryScript(t, "coverage-patch.sh"),
+					"--profile",
+					"coverage.out",
+					"--base",
+					"origin/main",
+				)
+
+				assertStatus(t, result, 0)
+				assertContains(t, "stdout", result.Stdout, "no coverable added lines")
+			})
+		}
+	})
+
+	t.Run("pure rename does not report existing uncovered statements", func(t *testing.T) {
+		t.Parallel()
+		repo := New(t)
+		repo.Write("go.mod", "module example.com/fixture\n\ngo 1.27\n")
+		repo.Write(".codecov.yml", "ignore:\n  - \"test/**\"\n")
+		repo.Write("internal/foo/old.go", "package foo\n\nfunc Existing() int {\n\treturn 1\n}\n")
+		base := repo.Commit("base")
+		repo.SetBranch("feature", base)
+		repo.Checkout("feature")
+		repo.Rename("internal/foo/old.go", "internal/foo/new.go")
+		repo.Commit("rename")
+		writeFixtureFile(t, filepath.Join(repo.Dir(), "coverage.out"),
+			"mode: set\n"+
+				"example.com/fixture/internal/foo/new.go:3.1,3.20 1 0\n")
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--profile",
+			"coverage.out",
+			"--base",
+			"main",
+		)
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "no coverable added lines")
+	})
+
+	t.Run("check-clean ignores post-index-change hooks and optional index writes", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		hookMarker := filepath.Join(t.TempDir(), "hook-ran")
+		hook := filepath.Join(repo.Dir(), ".git", "hooks", "post-index-change")
+		if err := os.MkdirAll(filepath.Dir(hook), 0o750); err != nil {
+			t.Fatalf("create hooks dir: %v", err)
+		}
+		if err := os.WriteFile(
+			hook,
+			[]byte("#!/bin/sh\nprintf ran > "+shellQuote(hookMarker)+"\nexit 1\n"),
+			0o755,
+		); err != nil {
+			t.Fatalf("write post-index-change hook: %v", err)
+		}
+		stale := time.Unix(1, 0)
+		staleFile := func(path string) {
+			t.Helper()
+			if err := os.Chtimes(path, stale, stale); err != nil {
+				t.Fatalf("set stale mtime on %s: %v", path, err)
+			}
+		}
+		trackedGo := filepath.Join(repo.Dir(), "internal/foo/foo.go")
+		staleFile(trackedGo)
+		_, _ = porcelainGit(
+			t,
+			repo.Dir(),
+			"status",
+			"--porcelain",
+			"--untracked-files=all",
+			"--",
+			"*.go",
+			".codecov.yml",
+			"go.mod",
+		)
+		if _, err := os.Stat(hookMarker); err != nil {
+			t.Fatalf("fixture did not trigger the post-index-change hook with optional locks: %v", err)
+		}
+		if err := os.Remove(hookMarker); err != nil {
+			t.Fatalf("clear hook marker: %v", err)
+		}
+		staleFile(trackedGo)
+
+		clean := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--check-clean",
+		)
+		assertStatus(t, clean, 0)
+		if _, err := os.Stat(hookMarker); !os.IsNotExist(err) {
+			t.Errorf("post-index-change hook ran during clean --check-clean: stat err = %v", err)
+		}
+
+		repo.Write(".codecov.yml", "ignore:\n  - \"**\"\n")
+		staleFile(filepath.Join(repo.Dir(), ".codecov.yml"))
+		dirty := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--check-clean",
+		)
+		assertStatus(t, dirty, 2)
+		assertContains(t, "stderr", dirty.Stderr, "uncommitted changes to Go files, .codecov.yml, or go.mod")
+		if _, err := os.Stat(hookMarker); !os.IsNotExist(err) {
+			t.Errorf("post-index-change hook ran during dirty --check-clean: stat err = %v", err)
+		}
 	})
 
 	t.Run("check-clean inspects the working tree without a profile", func(t *testing.T) {

@@ -94,16 +94,23 @@ if [[ "$normalize_origin" == true ]]; then
   base="origin/$base"
 fi
 
+base_ref="$base"
 if [[ "${CHECK_BASE_MERGE_SKIP_FETCH:-0}" != 1 && "$base" == origin/* ]]; then
   remote_branch="${base#origin/}"
+  if symbolic_target="$(git -C "$repo" symbolic-ref --quiet "refs/remotes/origin/$remote_branch" 2>/dev/null)"; then
+    if [[ "$symbolic_target" == refs/remotes/origin/* ]]; then
+      remote_branch="${symbolic_target#refs/remotes/origin/}"
+    fi
+  fi
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  if ! "$script_dir/fetch-base.sh" --repo "$repo" origin "$remote_branch" >/dev/null; then
+  if ! fetched_ref="$("$script_dir/fetch-base.sh" --repo "$repo" origin "$remote_branch")"; then
     printf 'check-base-merge: git fetch origin %s failed (set CHECK_BASE_MERGE_SKIP_FETCH=1 to use local refs)\n' "$remote_branch" >&2
     exit 1
   fi
+  base_ref="$fetched_ref"
 fi
 
-if ! base_tip="$(git -C "$repo" rev-parse --verify --quiet "${base}^{commit}")"; then
+if ! base_tip="$(git -C "$repo" rev-parse --verify --quiet "${base_ref}^{commit}")"; then
   printf 'check-base-merge: cannot resolve base ref: %s\n' "$base" >&2
   exit 1
 fi

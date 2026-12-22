@@ -412,25 +412,32 @@ func assertMakeTargetPassesBaseAsData(t *testing.T, target string) {
 	}
 
 	marker := filepath.Join(t.TempDir(), "injected")
-	branch := "main;touch>" + marker
-	if _, err := porcelainGit(t, dir, "check-ref-format", "--branch", branch); err != nil {
-		t.Fatalf("test branch %q is not a valid git branch name: %v", branch, err)
-	}
 	env := map[string]string{
 		"PATH":             binDir + string(os.PathListSeparator) + envOption("PATH"),
 		"MAKE_ARGS_RECORD": record,
 	}
-	result := runMakeTarget(t, dir, env, "BASE="+branch, target)
+	for _, branch := range []string{
+		"main;touch>" + marker,
+		"main$bar;touch>" + marker,
+	} {
+		if _, err := porcelainGit(t, dir, "check-ref-format", "--branch", branch); err != nil {
+			t.Fatalf("test branch %q is not a valid git branch name: %v", branch, err)
+		}
+		if err := os.Remove(record); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("clear recorded args: %v", err)
+		}
+		result := runMakeTarget(t, dir, env, "BASE="+branch, target)
 
-	assertStatus(t, result, 0)
-	recorded := strings.TrimSpace(readText(t, record))
-	if target == "coverage-patch" {
-		assertContains(t, "recorded args", recorded, "--base "+branch)
-	} else if recorded != branch {
-		t.Errorf("recorded args = %q, want %q", recorded, branch)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Errorf("base metacharacters were executed: stat marker err = %v", err)
+		assertStatus(t, result, 0)
+		recorded := strings.TrimSpace(readText(t, record))
+		if target == "coverage-patch" {
+			assertContains(t, "recorded args", recorded, "--base "+branch)
+		} else if recorded != branch {
+			t.Errorf("recorded args = %q, want %q", recorded, branch)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Errorf("base metacharacters were executed: stat marker err = %v", err)
+		}
 	}
 }
 

@@ -64,7 +64,7 @@ func TestPorcelainGitHelpers(t *testing.T) {
 	gitWorktreeAddDetached(t, proj, filepath.Join(proj, "detached"), base)
 
 	gitUpdateRef(t, proj, "refs/remotes/origin/main", base)
-	gitSymbolicRef(t, proj, "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	gitSymbolicOriginHead(t, proj)
 	if got := gitRun(t, proj, "rev-parse", "refs/remotes/origin/main"); got == "" {
 		t.Fatal("update-ref did not create the origin ref")
 	}

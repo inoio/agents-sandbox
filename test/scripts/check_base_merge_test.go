@@ -385,6 +385,98 @@ func TestCheckBaseMerge(t *testing.T) {
 	})
 }
 
+func TestCheckBaseMergeBaseRefResolution(t *testing.T) {
+	t.Parallel()
+
+	t.Run("symbolic origin/HEAD base resolves to the target branch before fetching", func(t *testing.T) {
+		t.Parallel()
+		repo, _ := seedStaleOriginBaseMergeRepo(t)
+		gitSymbolicOriginHead(t, repo.Dir())
+
+		env, scratch, marker := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t,
+			"cat main.txt > \"$COMPILE_RECORD\"\nexit 0\n")
+
+		result := runCheckBaseMerge(t, repo.Dir(), env, "origin/HEAD")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "merged base origin/HEAD")
+		recorded, err := os.ReadFile(marker)
+		if err != nil {
+			t.Fatalf("read compile marker: %v", err)
+		}
+		if string(recorded) != "main\n" {
+			t.Errorf("compile ran on tree content %q, want merged main.txt %q", recorded, "main\n")
+		}
+		assertCleanup(t, repo.Dir(), scratch)
+	})
+
+	t.Run("symbolic origin/HEAD skip-fetch uses the stale local target", func(t *testing.T) {
+		t.Parallel()
+		repo, _ := seedStaleOriginBaseMergeRepo(t)
+		gitSymbolicOriginHead(t, repo.Dir())
+
+		env, scratch, marker := newBaseMergeEnv(t)
+		env["CHECK_BASE_MERGE_SKIP_FETCH"] = "1"
+		env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t,
+			"printf ran > \"$COMPILE_RECORD\"\nexit 0\n")
+
+		result := runCheckBaseMerge(t, repo.Dir(), env, "origin/HEAD")
+
+		assertStatus(t, result, 0)
+		assertContains(t, "stdout", result.Stdout, "fresh")
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Errorf("compile command ran for a fresh base: stat marker err = %v", err)
+		}
+		assertCleanup(t, repo.Dir(), scratch)
+	})
+
+	t.Run("fetch uses the fully qualified tracking ref when a ref collides with origin/base", func(t *testing.T) {
+		t.Parallel()
+		collisions := []struct {
+			name   string
+			create func(*testing.T, *Repo, string)
+		}{
+			{
+				name: "tag",
+				create: func(t *testing.T, repo *Repo, base string) {
+					gitRun(t, repo.Dir(), "tag", "origin/main", base)
+				},
+			},
+			{
+				name: "local branch",
+				create: func(t *testing.T, repo *Repo, base string) {
+					gitRun(t, repo.Dir(), "branch", "origin/main", base)
+				},
+			},
+		}
+		for _, collision := range collisions {
+			t.Run(collision.name, func(t *testing.T) {
+				t.Parallel()
+				repo, base := seedStaleOriginBaseMergeRepo(t)
+				collision.create(t, repo, base)
+
+				env, scratch, marker := newBaseMergeEnv(t)
+				env["CHECK_BASE_MERGE_COMPILE_CMD"] = writeCompileStub(t,
+					"cat main.txt > \"$COMPILE_RECORD\"\nexit 0\n")
+
+				result := runCheckBaseMerge(t, repo.Dir(), env, "origin/main")
+
+				assertStatus(t, result, 0)
+				assertContains(t, "stdout", result.Stdout, "merged base origin/main")
+				recorded, err := os.ReadFile(marker)
+				if err != nil {
+					t.Fatalf("read compile marker: %v", err)
+				}
+				if string(recorded) != "main\n" {
+					t.Errorf("compile ran on tree content %q, want merged main.txt %q", recorded, "main\n")
+				}
+				assertCleanup(t, repo.Dir(), scratch)
+			})
+		}
+	})
+}
+
 func seedBaseMergeRepo(tb testing.TB) *Repo {
 	tb.Helper()
 	repo := New(tb)
@@ -400,6 +492,28 @@ func seedBaseMergeRepo(tb testing.TB) *Repo {
 	repo.Commit("main change")
 	repo.Checkout("feature")
 	return repo
+}
+
+// seedStaleOriginBaseMergeRepo creates a feature branch whose stale
+// refs/remotes/origin/main points behind the remote's advanced main branch.
+func seedStaleOriginBaseMergeRepo(tb testing.TB) (*Repo, string) {
+	tb.Helper()
+	repo := New(tb)
+	repo.Write("shared.txt", "base\n")
+	base := repo.Commit("base")
+	repo.AddBareOrigin()
+	repo.Push(tb)
+	repo.SetBranch("feature", base)
+	repo.Checkout("feature")
+	repo.Write("feature.txt", "feature\n")
+	repo.Commit("feature change")
+	repo.Checkout("main")
+	repo.Write("main.txt", "main\n")
+	repo.Commit("main change")
+	repo.Push(tb)
+	repo.Checkout("feature")
+	repo.SetRemoteRef("origin", "main", base)
+	return repo, base.String()
 }
 
 func seedConflictBaseMergeRepo(tb testing.TB) *Repo {

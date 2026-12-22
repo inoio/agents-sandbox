@@ -471,8 +471,20 @@ func TestParseModulePath(t *testing.T) {
 	if _, err := parseModulePath([]byte("go 1.27\n")); err == nil {
 		t.Error("parseModulePath accepted a go.mod without a module directive")
 	}
+	if _, err := parseModulePath([]byte("module\n")); err == nil {
+		t.Error("parseModulePath accepted a module directive without a path")
+	} else if !strings.Contains(err.Error(), "go.mod has no module directive") {
+		t.Errorf("parseModulePath(module) error = %q, want no module directive", err)
+	}
 	if _, err := parseModulePath([]byte("module \"example.com/bad\\q\"\n")); err == nil {
 		t.Error("parseModulePath accepted a malformed quoted module path")
+	} else {
+		if !strings.Contains(err.Error(), "invalid module directive:") {
+			t.Errorf("parseModulePath malformed quote error = %q, want invalid module prefix", err)
+		}
+		if errors.Unwrap(err) == nil {
+			t.Errorf("parseModulePath malformed quote error %v does not wrap the unquote error", err)
+		}
 	}
 }
 

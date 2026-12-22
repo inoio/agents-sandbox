@@ -121,10 +121,10 @@ func gitSymbolicRefHead(tb testing.TB, dir, ref string) {
 	gitRun(tb, dir, "symbolic-ref", "HEAD", ref)
 }
 
-// gitSymbolicRef points ref at target.
-func gitSymbolicRef(tb testing.TB, dir, ref, target string) {
+// gitSymbolicOriginHead points refs/remotes/origin/HEAD at refs/remotes/origin/main.
+func gitSymbolicOriginHead(tb testing.TB, dir string) {
 	tb.Helper()
-	gitRun(tb, dir, "symbolic-ref", ref, target)
+	gitRun(tb, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 }
 
 // gitBareClone clones seed into a bare repository at into.

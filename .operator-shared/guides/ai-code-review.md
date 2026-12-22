@@ -278,15 +278,18 @@ PR URL names the base repository, and for a stacked or release PR the branch is 
 `<owner>/<repo>` from the PR URL against a `git remote -v` URL, fetch the branch into that remote's tracking ref with
 `scripts/fetch-base.sh <remote> <base-branch>` (it prints `refs/remotes/<remote>/<base-branch>` and runs the fetch
 with hooks disabled), and pass that ref as `<base>` to `scripts/check-base-merge.sh <base>` and `make
-coverage-patch BASE=<base>`. The scripts normalize an unprefixed `<base>` to `origin/<base>` and fetch `origin`, but
-use an explicit non-origin ref as given without fetching it, so fetch the base remote first. `check-base-merge.sh`
+coverage-patch BASE=<base>`. The scripts normalize an unprefixed `<base>` to `origin/<base>` and fetch `origin`
+(resolving a symbolic remote-tracking base such as `origin/HEAD` to its target branch and using the fully qualified
+tracking ref `fetch-base.sh` prints, so a colliding tag or local branch cannot shadow it), but use an explicit
+non-origin ref as given without fetching it, so fetch the base remote first. `check-base-merge.sh`
 catches conflicts and runs `make compile-all` on the merged tree; when HEAD already contains the base it exits
 without compiling, so run `make compile-all` separately when you need a fresh-base compile check. Only pass a base
 ref you trust: that default command executes the merged tree's Makefile and build scripts with your host account's
 authority. Every uncovered
 added line is a finding under `specs/testing/test-coverage.md`; `coverage-patch` evaluates `BASE...HEAD` against the
-working-tree profile and config, so commit Go, `.codecov.yml`, and `go.mod` changes first; it rejects uncommitted
-changes to them.
+working-tree profile and config, matches renames instead of treating them as new code, so commit Go, `.codecov.yml`,
+and `go.mod` changes first; it rejects uncommitted changes to them on a hook-isolated clean probe that does not write
+the index.
 
 The one bridge: when that last pass reviewed exactly the commit that gets pushed, its report may be
 posted as the delegated record. Otherwise the gate asks for a review of the pushed head.
