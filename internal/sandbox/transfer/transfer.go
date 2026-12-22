@@ -10,6 +10,7 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
+	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
@@ -71,6 +72,10 @@ type Decision struct {
 	// Binding names the credential a StaticCredential or AuthorizedReference
 	// decision binds; nil for every other disposition.
 	Binding *CredentialBinding
+	// ChildrenDecided marks a container whose every child a row decides, so
+	// the shape rules for the container as a whole do not apply.
+	//exhaustruct:optional
+	ChildrenDecided bool
 }
 
 // CredentialBinding is what a credential path binds: the provider, the
@@ -81,6 +86,14 @@ type CredentialBinding struct {
 	EnvVar   string
 	Hosts    []string
 	Host     string
+	// Prefix is what a header value holds in front of the credential, such as
+	// "Bearer "; it stays in the installed value.
+	//exhaustruct:optional
+	Prefix string
+	// HeaderField is the one request header the secret is substituted into,
+	// empty for any.
+	//exhaustruct:optional
+	HeaderField string
 }
 
 // PolicyContext is what a policy may consult beyond the entry itself.
@@ -90,6 +103,9 @@ type PolicyContext struct {
 	// DeclaredEnvVars maps a declared secret's env-var name to the hosts its
 	// declaration scopes.
 	DeclaredEnvVars map[string][]string
+	// HeaderScopes are the declarations limited to header fields.
+	//exhaustruct:optional
+	HeaderScopes map[string]envsecret.HeaderScope
 	// LiteralPlaceholders names the declared secrets whose placeholder is
 	// envsecret.PlaceholderFor(name). A ${NAME} reference reaches only those:
 	// the harness sends it verbatim, and the runtime substitutes only a
@@ -206,6 +222,9 @@ type TransferRequest struct {
 	// DeclaredEnvVars maps a declared secret's env-var name to the hosts its
 	// declaration scopes.
 	DeclaredEnvVars map[string][]string
+	// HeaderScopes are the declarations limited to header fields.
+	//exhaustruct:optional
+	HeaderScopes map[string]envsecret.HeaderScope
 	// LiteralPlaceholders names the declared secrets whose placeholder is
 	// envsecret.PlaceholderFor(name). A ${NAME} reference reaches only those:
 	// the harness sends it verbatim, and the runtime substitutes only a
@@ -214,6 +233,13 @@ type TransferRequest struct {
 	// UnitDocuments are the parsed documents of the other files the harness
 	// merges with this one: a name one of them declares resolves here too.
 	UnitDocuments []*configdecode.TransferDocument
+}
+
+// HeaderSecret is one request header whose literal credential a transfer stores
+// as a secret for Host.
+type HeaderSecret struct {
+	Path []string
+	Host string
 }
 
 // TransferRefusal is one value-free refusal.
@@ -237,15 +263,22 @@ type CredentialReference struct {
 	Hosts    []string
 	Host     string
 	Form     ReferenceForm
+	// HeaderField is the header the reference sits in, empty outside a header.
+	//exhaustruct:optional
+	HeaderField string
 }
 
 // BoundBy reports whether the declarations still bind the reference the way the
-// walker accepted it: hosts maps each usable declaration to its host scopes and
-// literal names those whose placeholder is ${NAME}, as
+// walker accepted it: hosts maps each usable declaration to its host scopes,
+// headers holds those limited to header fields, and literal names those whose
+// placeholder is ${NAME}, as
 // envsecret.DeclaredForTransfer reports them.
-func (r CredentialReference) BoundBy(hosts map[string][]string, literal map[string]bool) bool {
+func (r CredentialReference) BoundBy(
+	hosts map[string][]string, headers map[string]envsecret.HeaderScope, literal map[string]bool,
+) bool {
 	// An undeclared name has no scopes, so none covers the host.
-	return (r.Form != ReferenceDollar || literal[r.EnvVar]) && len(coveringScopes(hosts[r.EnvVar], r.Host)) > 0
+	scopes, _ := scopesFor(hosts, headers, r.EnvVar, r.HeaderField)
+	return (r.Form != ReferenceDollar || literal[r.EnvVar]) && len(coveringScopes(scopes, r.Host)) > 0
 }
 
 // TransferResult is what a transfer produced. Content is set only when nothing
@@ -365,8 +398,12 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 		policy:   policy,
 		patterns: keypattern.NewSet(req.UserPatterns),
 		context: &PolicyContext{
-			Direction: req.Direction, Document: document, DeclaredEnvVars: req.DeclaredEnvVars,
-			LiteralPlaceholders: req.LiteralPlaceholders, UnitDocuments: req.UnitDocuments,
+			Direction:           req.Direction,
+			Document:            document,
+			DeclaredEnvVars:     req.DeclaredEnvVars,
+			HeaderScopes:        req.HeaderScopes,
+			LiteralPlaceholders: req.LiteralPlaceholders,
+			UnitDocuments:       req.UnitDocuments,
 		},
 		walk:             &walk,
 		unnamed:          0,
@@ -549,21 +586,22 @@ func (v *transferVisitor) visit(decoded, rendered []string, node *configdecode.T
 	}
 	switch decision.Disposition {
 	case StaticCredential:
+		binding := bindingOf(decision)
 		v.walk.statics = append(v.walk.statics, staticLocation{
-			path: slices.Clone(decoded), value: node.Scalar, binding: bindingOf(decision),
+			path: slices.Clone(decoded), value: strings.TrimPrefix(node.Scalar, binding.Prefix), binding: binding,
 		})
 		return
 	case AuthorizedReference:
 		binding := bindingOf(decision)
-		form, _, _ := referenceName(node.Scalar)
+		form, _, _ := referenceName(strings.TrimPrefix(node.Scalar, binding.Prefix))
 		v.walk.references = append(v.walk.references, CredentialReference{
 			Path: slices.Clone(decoded), Provider: binding.Provider, EnvVar: binding.EnvVar, Hosts: binding.Hosts,
-			Host: binding.Host, Form: form,
+			Host: binding.Host, Form: form, HeaderField: binding.HeaderField,
 		})
 		return
 	case Refuse, Allow, Unreviewed:
 	}
-	if !v.admitsShape(rendered, node, container, key) {
+	if !decision.ChildrenDecided && !v.admitsShape(rendered, node, container, key) {
 		return
 	}
 	v.approve(decoded, tier)

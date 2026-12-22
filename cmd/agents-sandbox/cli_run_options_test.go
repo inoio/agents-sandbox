@@ -1061,6 +1061,8 @@ func TestRunFirstRunSeedNamesEveryOfferedPathAndWarnsAboutTheTier(t *testing.T) 
 		wantAsked  bool
 		wantSaved  bool
 		wantPrompt []string
+		wantInfo   string
+		wantAbsent string
 	}{
 		"every kind of path": {
 			// The path no pattern names keeps the unit from installing, so
@@ -1076,6 +1078,17 @@ func TestRunFirstRunSeedNamesEveryOfferedPathAndWarnsAboutTheTier(t *testing.T) 
 		"every path nameable": {
 			document: `{"theme":"x"}`, wantAsked: true, wantSaved: true,
 			wantPrompt: []string{"  theme\n", "Allow these settings to be copied"},
+			wantAbsent: "Header tokens",
+		},
+		"a header token": {
+			document: `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/mcp",` +
+				`"headers":{"Authorization":"Bearer tok-AAAAAAAAAAAA"}}}}}`,
+			wantAsked: true, wantSaved: true,
+			wantPrompt: []string{
+				"Header tokens are stored as secrets for this repository, sent only to the named host",
+				"  mcp.servers.jira.headers.Authorization -> mcp.example.com\n",
+			},
+			wantInfo: "stored the token of mcp.servers.jira.headers.Authorization as a secret for mcp.example.com",
 		},
 		"nothing nameable": {document: `{"**":1}`, wantAsked: false, wantSaved: false, wantPrompt: nil},
 		"confirmation fails": {
@@ -1124,10 +1137,16 @@ func TestRunFirstRunSeedNamesEveryOfferedPathAndWarnsAboutTheTier(t *testing.T) 
 				t.Errorf("declare offer asked = %v, want %v", asked, tc.wantAsked)
 			}
 			config, _ := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "config.yaml"))
-			if saved := strings.Contains(string(config), "theme"); saved != tc.wantSaved {
+			if saved := strings.Contains(string(config), "safe-key-patterns"); saved != tc.wantSaved {
 				t.Errorf("per-slug config = %q, want a saved pattern %v", config, tc.wantSaved)
 			}
 			prompt := strings.Join(ui.ConfirmCalls, "\n")
+			if tc.wantAbsent != "" && strings.Contains(prompt, tc.wantAbsent) {
+				t.Errorf("confirmation prompt = %q, want no %q", prompt, tc.wantAbsent)
+			}
+			if infos := strings.Join(ui.InfoCalls, "\n"); !strings.Contains(infos, tc.wantInfo) {
+				t.Errorf("info lines = %q, want them to contain %q", infos, tc.wantInfo)
+			}
 			for _, want := range tc.wantPrompt {
 				if !strings.Contains(prompt, want) {
 					t.Errorf("confirmation prompt = %q, want it to contain %q", prompt, want)

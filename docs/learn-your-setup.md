@@ -70,8 +70,16 @@ also include `@fro.bot/opencode-plugin@0.1.0` as the only entry in `plugins` or 
 code inside OpenCode and provides session-history tools. Local commands, other endpoints, credential fields,
 local plugins, and plugin options are outside these reviewed forms. A Context7 entry
 in another form is handled like any other MCP server: you can declare it in the import dialog, and it then gets no
-consent question of its own. Its headers and environment are
+consent question of its own. Its environment is
 refused, as is any `oauth` value other than `false`.
+
+A token in the `Authorization` or `X-API-Key` header of a remote server with an `https` URL is stored as a secret
+instead of being copied: `Bearer <token>` or a bare value becomes `Bearer ${MCP_<SERVER>_TOKEN}` or
+`${MCP_<SERVER>_TOKEN}` (`_API_KEY` for `X-API-Key`), and the secret is sent only to the server's host, in that header.
+The import dialog names each header and host before you accept; a server that a saved `learn.safe-key-patterns` entry
+already covers is not asked about again. After the import, agents-sandbox lists every header token it stored. A server
+that both `opencode.json` and `opencode.jsonc` give a `type` or `url` refuses the import. Other headers, other schemes such as `Basic`, and
+servers reached over plain HTTP or on your own machine are refused.
 
 A refusal in any member prevents the import of the whole config, including otherwise eligible settings in the same
 or another file; instruction files are copied independently of a refusal. For example, a provider configured in two members

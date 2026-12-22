@@ -55,6 +55,7 @@ func strictManagedConfigFindings(f ManagedConfigFacts, policy transfer.WriteBack
 		).Patterns,
 		Held:                f.BaselineHeld,
 		DeclaredEnvVars:     declared.Hosts,
+		HeaderScopes:        declared.HeaderBound,
 		LiteralPlaceholders: declared.LiteralPlaceholders,
 	})
 	if len(result.Refusals) > 0 {

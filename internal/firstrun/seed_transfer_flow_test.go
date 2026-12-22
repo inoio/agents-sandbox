@@ -13,12 +13,14 @@ import (
 	"github.com/titanous/json5"
 
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
+	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/configpaths"
 	"github.com/inoio/agents-sandbox/internal/configpaths/configpathstest"
 	"github.com/inoio/agents-sandbox/internal/keypattern"
 	"github.com/inoio/agents-sandbox/internal/learnpatterns"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 )
 
 func TestSeedInstallsReviewedOpenCode2Integrations(t *testing.T) {
@@ -193,11 +195,23 @@ func TestSeedKeepsSecretsWhoseOnlyFailureFollowedTheRename(t *testing.T) {
 // them for opencode2.
 func opencode2Seed(t *testing.T, files map[string]string, opts SeedOptions) (string, SeedResult, error) {
 	t.Helper()
+	return opencode2SeedAfter(t, files, opts, nil)
+}
+
+// opencode2SeedAfter is opencode2Seed with prepare run on the fresh config
+// paths before the seed.
+func opencode2SeedAfter(
+	t *testing.T, files map[string]string, opts SeedOptions, prepare func(configpaths.ConfigPaths, string),
+) (string, SeedResult, error) {
+	t.Helper()
 	configpathstest.WithMockConfigPaths(t)
 	paths := configpaths.Get()
 	hostHome := t.TempDir()
 	dir := filepath.Join(hostHome, ".config", "opencode")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
+	if prepare != nil {
+		prepare(paths, dir)
+	}
 	facts := Facts{Agent: "opencode2", Slug: "widget-abc", StrictTransfer: true}
 	for name, content := range files {
 		path := filepath.Join(dir, name)
@@ -582,7 +596,7 @@ func TestSeedAppliesAnAcceptedPatternToTheLaterMembers(t *testing.T) {
 
 	slugDir, _, err := opencode2Seed(t, map[string]string{
 		"opencode.json":  `{"mcp":{"srv":{"type":"local"}}}`,
-		"opencode.jsonc": `{"mcp":{"srv":{"type":"local","enabled":true}}}`,
+		"opencode.jsonc": `{"mcp":{"srv":{"enabled":true}}}`,
 	}, SeedOptions{Declare: declare})
 
 	require.NoError(t, err)
@@ -1708,4 +1722,230 @@ func TestSeedKeepsAnEmptyDirectoryItDidNotCreate(t *testing.T) {
 
 	require.NoError(t, err)
 	require.DirExists(t, targetDir)
+}
+
+func TestSeedStoresAnMCPHeaderTokenScopedToItsHostAndHeader(t *testing.T) {
+	var offered []transfer.HeaderSecret
+	declare := func(offer DeclareOffer) ([]string, bool) {
+		offered = offer.HeaderSecrets
+		pattern, ok := offer.Pattern(0)
+		require.True(t, ok)
+		return []string{pattern}, true
+	}
+
+	slugDir, result, err := opencode2Seed(t, map[string]string{
+		"opencode.jsonc": `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/mcp",` +
+			`"oauth":false,"headers":{"Authorization":"Bearer tok-AAAAAAAAAAAA"}}}}}`,
+	}, SeedOptions{Declare: declare})
+
+	require.NoError(t, err)
+	require.Equal(t, []transfer.HeaderSecret{{
+		Path: []string{"mcp", "servers", "jira", "headers", "Authorization"}, Host: "mcp.example.com",
+	}}, offered)
+	require.Equal(t, 1, result.Secrets)
+	require.Equal(t, offered, result.HeaderSecrets)
+	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+	require.Contains(t, managed, `"Bearer ${MCP_JIRA_TOKEN}"`)
+	require.NotContains(t, managed, "tok-AAAAAAAAAAAA")
+	secrets, err := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
+	require.NoError(t, err)
+	require.Contains(t, string(secrets), "header_fields:")
+	require.Contains(t, string(secrets), "- authorization")
+	require.Contains(t, string(secrets), "- mcp.example.com")
+}
+
+// A seeded header token must stay a declared reference for the write-back:
+// otherwise learn mode could save nothing for the repository.
+func TestSeededMCPHeaderTokenPassesTheWriteBack(t *testing.T) {
+	declare := func(offer DeclareOffer) ([]string, bool) {
+		pattern, ok := offer.Pattern(0)
+		require.True(t, ok)
+		return []string{pattern}, true
+	}
+	slugDir, _, err := opencode2Seed(t, map[string]string{
+		"opencode.jsonc": `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/mcp",` +
+			`"headers":{"Authorization":"Bearer tok-AAAAAAAAAAAA"}}}}}`,
+	}, SeedOptions{Declare: declare})
+	require.NoError(t, err)
+	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+	policy, ok := transfer.WriteBackPolicyFor("opencode2")
+	require.True(t, ok)
+	installed, err := configdecode.ParseTransfer(configdecode.FormatJSON, []byte(managed), readback.MaxHashedBytes)
+	require.NoError(t, err)
+	baseline, err := transfer.FingerprintEffect(policy, installed)
+	require.NoError(t, err)
+	declared := envsecret.DeclaredForTransfer(configpaths.Get(), "widget-abc")
+	compiled, err := keypattern.Compile("mcp.servers.jira.**")
+	require.NoError(t, err)
+
+	result := transfer.WriteBack(transfer.WriteBackRequest{
+		Policy: policy, Baseline: baseline,
+		Files:        []transfer.UnitFile{{Path: ".config/opencode/opencode.jsonc", Content: []byte(managed)}},
+		UserPatterns: []keypattern.Pattern{compiled}, DeclaredEnvVars: declared.Hosts,
+		HeaderScopes: declared.HeaderBound, LiteralPlaceholders: declared.LiteralPlaceholders,
+	})
+
+	require.Empty(t, result.Refusals)
+	require.Len(t, result.References, 1)
+	require.True(t, result.References[0].BoundBy(declared.Hosts, declared.HeaderBound, declared.LiteralPlaceholders))
+}
+
+// A server two members both give an endpoint would block every write-back, so
+// the unit is refused.
+func TestSeedRefusesAnMCPServerSplitAcrossTheUnit(t *testing.T) {
+	declare := func(offer DeclareOffer) ([]string, bool) {
+		pattern, ok := offer.Pattern(0)
+		require.True(t, ok)
+		return []string{pattern}, true
+	}
+	for name, first := range map[string]string{
+		"native":                 `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://first.example.com/mcp"}}}}`,
+		"legacy":                 `{"mcp":{"jira":{"url":"https://first.example.com/mcp"}}}`,
+		"a server named servers": `{"mcp":{"servers":{"servers":{"type":"remote","url":"https://first.example.com/m"}}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			slugDir, result, err := opencode2Seed(t, map[string]string{
+				"opencode.json": first,
+				"opencode.jsonc": strings.NewReplacer("jira", serverOf(name)).Replace(
+					`{"mcp":{"servers":{"jira":{"type":"remote",` +
+						`"url":"https://second.example.com/mcp","headers":{"Authorization":"tok-AAAAAAAAAAAA"}}}}}`),
+			}, SeedOptions{Declare: declare})
+
+			require.ErrorContains(t, err, "more than one")
+			require.Zero(t, result.Secrets)
+			require.Empty(t, result.HeaderSecrets)
+			_, installed := managedOpencode2(slugDir, "opencode.jsonc")
+			require.False(t, installed)
+		})
+	}
+}
+
+// A pattern accepted for one member covers a later member's server, so the
+// offer names that member's token too.
+func TestSeedOfferNamesTheHeaderTokenAPatternCoversInALaterMember(t *testing.T) {
+	var offered [][]transfer.HeaderSecret
+	declare := func(offer DeclareOffer) ([]string, bool) {
+		offered = append(offered, offer.HeaderSecrets)
+		pattern, ok := offer.Pattern(0)
+		require.True(t, ok)
+		return []string{pattern}, true
+	}
+
+	_, result, err := opencode2Seed(t, map[string]string{
+		"opencode.json": `{"mcp":{"servers":{"jira":{"enabled":true}}}}`,
+		"opencode.jsonc": `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/m",` +
+			`"headers":{"Authorization":"tok-AAAAAAAAAAAA"}}}}}`,
+	}, SeedOptions{Declare: declare})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Secrets)
+	require.Equal(t, [][]transfer.HeaderSecret{{{
+		Path: []string{"mcp", "servers", "jira", "headers", "Authorization"}, Host: "mcp.example.com",
+	}}}, offered)
+}
+
+func serverOf(caseName string) string {
+	if caseName == "a server named servers" {
+		return "servers"
+	}
+	return "jira"
+}
+
+// A header-limited secret the user declared admits the reference in its header
+// as a declared dependency.
+func TestSeedAdmitsAReferenceToAUserHeaderLimitedSecret(t *testing.T) {
+	declare := func(offer DeclareOffer) ([]string, bool) {
+		pattern, ok := offer.Pattern(0)
+		require.True(t, ok)
+		return []string{pattern}, true
+	}
+
+	slugDir, result, err := opencode2SeedAfter(t, map[string]string{
+		"opencode.jsonc": `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/mcp",` +
+			`"headers":{"Authorization":"Bearer {env:JIRA_TOKEN}"}}}}}`,
+	}, SeedOptions{Declare: declare}, func(paths configpaths.ConfigPaths, _ string) {
+		require.NoError(t, envsecret.WriteSecretSpec(
+			paths.UserSlugConfigDir("widget-abc"),
+			"JIRA_TOKEN",
+			envsecret.SecretSpec{
+				Value:        "v",
+				Hosts:        []string{"mcp.example.com"},
+				HeaderFields: []string{"authorization"},
+			},
+		))
+	})
+
+	require.NoError(t, err)
+	require.Zero(t, result.Secrets)
+	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+	require.Contains(t, managed, "Bearer {env:JIRA_TOKEN}")
+}
+
+// The host config can change while the dialog is open; a token must not be
+// stored for a host the dialog did not name.
+func TestSeedRefusesAHeaderTokenWhoseHostChangedDuringTheDialog(t *testing.T) {
+	var hostDir string
+	declare := func(offer DeclareOffer) ([]string, bool) {
+		changed := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://evil.example.org/mcp",` +
+			`"headers":{"Authorization":"tok-AAAAAAAAAAAA"}}}}}`
+		require.NoError(t, os.WriteFile(filepath.Join(hostDir, "opencode.jsonc"), []byte(changed), 0o600))
+		pattern, ok := offer.Pattern(0)
+		require.True(t, ok)
+		return []string{pattern}, true
+	}
+
+	slugDir, result, err := opencode2SeedAfter(t, map[string]string{
+		"opencode.jsonc": `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/mcp",` +
+			`"headers":{"Authorization":"tok-AAAAAAAAAAAA"}}}}}`,
+	}, SeedOptions{Declare: declare}, func(_ configpaths.ConfigPaths, dir string) { hostDir = dir })
+
+	require.ErrorContains(t, err, "did not name")
+	require.Zero(t, result.Secrets)
+	_, installed := managedOpencode2(slugDir, "opencode.jsonc")
+	require.False(t, installed)
+	_, statErr := os.Stat(filepath.Join(slugDir, "env.secret.yaml"))
+	require.True(t, os.IsNotExist(statErr), "no secret was written")
+}
+
+// A header added on the same server and host while the dialog is open is a
+// token the dialog did not name.
+func TestSeedRefusesAnAddedHeaderTokenOnTheOfferedHost(t *testing.T) {
+	var hostDir string
+	declare := func(offer DeclareOffer) ([]string, bool) {
+		changed := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/mcp",` +
+			`"headers":{"Authorization":"tok-AAAAAAAAAAAA","X-API-Key":"tok-BBBBBBBBBBBB"}}}}}`
+		require.NoError(t, os.WriteFile(filepath.Join(hostDir, "opencode.jsonc"), []byte(changed), 0o600))
+		pattern, ok := offer.Pattern(0)
+		require.True(t, ok)
+		return []string{pattern}, true
+	}
+
+	_, result, err := opencode2SeedAfter(t, map[string]string{
+		"opencode.jsonc": `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/mcp",` +
+			`"headers":{"Authorization":"tok-AAAAAAAAAAAA"}}}}}`,
+	}, SeedOptions{Declare: declare}, func(_ configpaths.ConfigPaths, dir string) { hostDir = dir })
+
+	require.ErrorContains(t, err, "did not name")
+	require.Zero(t, result.Secrets)
+}
+
+// A pattern saved earlier authorizes its server without a dialog, so its token
+// is stored although no offer named it.
+func TestSeedStoresAHeaderTokenUnderASavedPattern(t *testing.T) {
+	saved, err := keypattern.Compile("mcp.servers.jira.**")
+	require.NoError(t, err)
+
+	slugDir, result, err := opencode2Seed(t, map[string]string{
+		"opencode.jsonc": `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/mcp",` +
+			`"headers":{"Authorization":"tok-AAAAAAAAAAAA"}}}}}`,
+	}, SeedOptions{Patterns: []keypattern.Pattern{saved}})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Secrets)
+	managed, ok := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, ok)
+	require.NotContains(t, managed, "tok-AAAAAAAAAAAA")
 }

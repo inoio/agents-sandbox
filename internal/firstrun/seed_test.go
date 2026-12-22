@@ -1261,3 +1261,24 @@ func readFileString(t *testing.T, path string) string {
 	require.NoError(t, err)
 	return string(content)
 }
+
+func TestSeedSecretSpecLimitsOnlyAConfigHeaderToItsField(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		path   []string
+		field  string
+		fields []string
+	}{
+		"a config header":          {[]string{"mcp", "headers", "Authorization"}, "authorization", []string{"authorization"}},
+		"a one-segment path":       {[]string{"Authorization"}, "authorization", []string{"authorization"}},
+		"a dotenv hint":            {nil, "authorization", nil},
+		"a config value no header": {[]string{"provider", "x", "options", "apiKey"}, "", nil},
+	} {
+		spec := seedSecretSpec(readback.Credential{
+			Kind: readback.CredentialStatic, EnvVar: "K", Hosts: []string{"a.example"}, Value: "v",
+			Path: test.path, Field: test.field,
+		})
+
+		require.Equal(t, test.fields, spec.HeaderFields, name)
+	}
+}
