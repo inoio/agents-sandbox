@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
-	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
@@ -18,17 +17,18 @@ type removalUI interface {
 }
 
 // RemoveVolumes removes the named private home volumes. Unless force is set, it
-// refuses when any name is still referenced by a project state file, listing the
-// referencing projects, so a project's recorded home is never silently orphaned.
-// It prompts for confirmation after the reference guard passes and confirms each
-// removed volume on the UI.
+// refuses when any name is still owned by a project state reference or an
+// adoption claim (including a malformed/checkout-less claim), listing the
+// owners, so a project's recorded home is never silently orphaned. It prompts
+// for confirmation after the ownership guard passes and confirms each removed
+// volume on the UI.
 func RemoveVolumes(ctx context.Context, names []string, force bool, ui removalUI) error {
 	if !force {
-		references, err := state.HomeVolumeReferences()
+		ownership, err := LoadVolumeOwnership()
 		if err != nil {
-			return fmt.Errorf("check volume references: %w", err)
+			return fmt.Errorf("check volume ownership: %w", err)
 		}
-		if err := refuseReferencedVolumes(names, references); err != nil {
+		if err := refuseOwnedVolumes(names, ownership); err != nil {
 			return err
 		}
 	}
@@ -44,21 +44,27 @@ func RemoveVolumes(ctx context.Context, names []string, force bool, ui removalUI
 	return nil
 }
 
-// refuseReferencedVolumes returns an error naming every requested volume that a
-// project state file still records, so the caller can decide to force the
-// removal explicitly.
-func refuseReferencedVolumes(names []string, references map[string][]state.Key) error {
+// refuseOwnedVolumes returns an error naming every requested volume that a
+// project state file or adoption claim (including a malformed/checkout-less
+// claim) still owns, so the caller can decide to force the removal explicitly.
+func refuseOwnedVolumes(names []string, ownership *VolumeOwnership) error {
 	var refused []string
 	for _, name := range names {
-		if keys := references[name]; len(keys) > 0 {
-			refused = append(refused, fmt.Sprintf("%s (referenced by %s)", name, state.FormatKeys(keys)))
+		owners := ownership.OwnersOf(name)
+		if len(owners) == 0 {
+			continue
 		}
+		labels := make([]string, 0, len(owners))
+		for _, owner := range owners {
+			labels = append(labels, owner.Label())
+		}
+		refused = append(refused, fmt.Sprintf("%s (owned by %s)", name, strings.Join(labels, ", ")))
 	}
 	if len(refused) == 0 {
 		return nil
 	}
 	return fmt.Errorf(
-		"refusing to remove volume(s) still referenced by a project: %s; "+
+		"refusing to remove volume(s) still owned by a project: %s; "+
 			"re-run with --force to remove anyway",
 		strings.Join(refused, "; "),
 	)

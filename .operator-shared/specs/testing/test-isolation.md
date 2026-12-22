@@ -396,10 +396,10 @@ factories and still fail fast under tests, and the process-root residue named in
 The former exported behavior hooks (`vm.SetProjectVMLock`,
 `vm.SetDaemonHealthFunc`, `prepare.SetAgentLatestVersion`,
 `prepare.SetRuntimeHomeMigrationOffer`) are gone (#518). Their behavior is one
-`options.Seams` value carried on `options.RunOptions` (the vm stages receive it
-through `ProjectVMCreation.Seams` and the `SetUpSandbox` seams parameter); its
-zero value is production, and each consumer falls back to its package var when a
-field is nil. `cmd` threads the struct through its boundary `runSeams` var, so
+`options.Seams` value carried on `options.RunOptions` (the vm stages receive the
+fields they consume through `vm.CreationSeams` on `ProjectVMCreation` and
+`vm.SetupSeams` on `SandboxSetup.Seams`); its zero value is production, and each
+consumer falls back to its package var when a field is nil. `cmd` threads the struct through its boundary `runSeams` var, so
 no test outside a package mutates that package's state to stub these behaviors.
 The package vars those seams default to (`daemonHealthFunc`,
 `acquireProjectVMLock`, `agentLatestVersion`, `offerRuntimeHomeMigration`,
