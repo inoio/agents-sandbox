@@ -102,7 +102,9 @@ A live env or extra-mount modification is an obligation-first flow built on one 
   mismatched kind changes nothing, so a superseded launch cannot clear a newer record or overwrite its fingerprint. A
   daemonless env change on a connected VM has no daemon follow-up and commits once verification succeeds. A failed
   `Modify`, verification failure, follow-up failure, or failed provisioning leaves the record and the previous
-  verified fingerprints in place for the next launch.
+  verified fingerprints in place for the next launch when the change is deferred or fallback recreation does not
+  succeed; a successful fallback recreation writes all desired fingerprints and clears the pending record under the
+  exclusive project lock (`OnVMCreated`).
 - **Planning honors the record independent of fingerprint equality.** `resolveReconfigDecision` treats
   `PendingLiveModify.Kind == env` (or `mount`) as an env (or mount) change even when the persisted fingerprint already
   matches desired, covering a reverted host config after a failed state save and crash resumption. An env record flows

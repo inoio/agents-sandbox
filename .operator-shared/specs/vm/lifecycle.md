@@ -253,15 +253,18 @@ Each value has one writer of record. A reader never re-derives it from a second 
   `specs/state/state-model.md`)
 - **Fingerprints and pending live-modify record.** Fingerprints are written when a VM is created (`ensure-vm`,
   through `OnVMCreated` while the exclusive project lock is still held), seeded into a fresh state by `ensure-home`,
-  and otherwise committed per applied live env/mount change only after the owed follow-up succeeds (`setup-sandbox`).
-  A live env/mount action writes the durable pre-mutation `HomeState.PendingLiveModify` record (`kind` + ownership
-  token) before any `Modify` or follow-up (`ensure-vm`); opposing kind is rejected fail-closed. At setup entry and
-  before the Docker/ready hook phases and daemon restarts, `setup-sandbox` verifies the persisted record still matches
-  this launch's kind + token, failing closed without the gated follow-up, forced restart, or completion on a replaced
-  record or check error; startup-phase hooks run between the entry check and the mid-pipeline recheck. The verified
-  fingerprint + record clear commit in one token-checked transaction from the completion callback after provisioning,
-  the daemon restart/boot-scoped setup, and an active parent context (a canceled ready hook retains the record).
-  Every other state rewrite carries fingerprints forward unchanged;
+  and otherwise committed per applied live env/mount change only after the owed follow-up succeeds (`setup-sandbox`),
+  except for the immediate-completion paths that owe no setup follow-up: a connected daemonless env update commits
+  once verification succeeds (`completeLiveModify`, `internal/sandbox/vm/live_modify.go`), and a connected mount
+  no-op with no prior pending record commits the verified fingerprint before setup. A live env/mount action writes
+  the durable pre-mutation `HomeState.PendingLiveModify` record (`kind` + ownership token) before any `Modify` or
+  follow-up (`ensure-vm`); opposing kind is rejected fail-closed. At setup entry and before the Docker/ready hook
+  phases and daemon restarts, `setup-sandbox` verifies the persisted record still matches this launch's kind + token,
+  failing closed without the gated follow-up, forced restart, or completion on a replaced record or check error;
+  startup-phase hooks run between the entry check and the mid-pipeline recheck. For a change that owes a setup
+  follow-up, the verified fingerprint + record clear commit in one token-checked transaction from the completion
+  callback after provisioning, the daemon restart/boot-scoped setup, and an active parent context (a canceled ready
+  hook retains the record). Every other state rewrite carries fingerprints forward unchanged;
   a fresh creation/recreation writes all desired fingerprints and clears any pending record under the lock. Read by
   `plan-reconfig`, which treats the record's kind as changed independently of the persisted fingerprint.
   (`specs/vm/reconfig-decision.md`, `specs/state/state-model.md`)
@@ -385,7 +388,8 @@ A change to any stage must keep all of these. Each names the spec that owns the 
   across msb I/O (`specs/state/state-model.md`).
 - Reconfig and every other state rewrite carry the fingerprints forward; only VM creation writes the full
   fingerprint set, while an applied live env/mount modification commits only its matched fingerprint together with
-  clearing its `PendingLiveModify` record once the follow-up succeeds (`specs/vm/reconfig-decision.md`).
+  clearing its `PendingLiveModify` record once the follow-up succeeds, or immediately on the no-follow-up paths
+  (connected daemonless env update, connected mount no-op with no prior pending record) (`specs/vm/reconfig-decision.md`).
 - Pre-split legacy state is not migrated; every artifact is keyed by the checkout slug (`specs/identity/checkout-identity.md`).
 - A lost state recovers the live VM's home volume before minting a new one (`specs/volumes/home-volume-recovery.md`).
 - A connected project VM stays held from `ensure-vm` through setup until attach or serve-only ownership takes over

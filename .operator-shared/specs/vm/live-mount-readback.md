@@ -78,9 +78,10 @@ launcher sets.
   wins — so a repeated mount cannot make the decision output order-dependent (see
   `specs/vm/reconfig-decision.md`).
 - `ParseConfigEnv` decodes the persisted `spec.env` `{key, value}` array into a `map[string]string`,
-  with duplicate keys resolved last-wins. A missing `spec.env` yields an empty, non-nil map with no error,
-  so it cannot read as "all env removed"; invalid JSON or an empty `config_json` is an error. The map
-  carries the persisted env only, separate from `spec.secrets`.
+  with duplicate keys resolved last-wins. A missing `spec.env` and an empty `spec.env` both yield the same
+  empty, non-nil map with no error, so the reader cannot distinguish them and an empty map cannot be read as
+  an explicit "all env removed"; invalid JSON or an empty `config_json` is an error. The map carries the
+  persisted env only, separate from `spec.secrets`.
 - Consumers and what they read:
   - `vm.applyLiveMounts` reads `ConfigMountsStrict()` to compute the extra-bind patch; an initial read
     failure or unknown variant rejects the live check before any patch, pending-record, or fingerprint

@@ -23,9 +23,9 @@ type persistedConfigEnv struct {
 // live VM's persisted env, because Config() cannot supply it
 // (specs/vm/live-mount-readback.md).
 //
-// A config without an `env` key yields an empty map and no error: a record that
-// defines no environment variables is valid. Duplicate keys keep the last entry,
-// matching the array order the runtime persists.
+// A missing `spec.env` and an empty `spec.env` both yield the same empty map and
+// no error, so the caller cannot distinguish them. Duplicate keys keep the last
+// entry, matching the array order the runtime persists.
 func ParseConfigEnv(configJSON string) (map[string]string, error) {
 	var persisted persistedConfigEnv
 	if err := json.Unmarshal([]byte(configJSON), &persisted); err != nil {
