@@ -7,13 +7,12 @@ import (
 
 	"github.com/inoio/agents-sandbox/internal/cliout"
 	"github.com/inoio/agents-sandbox/internal/sandbox/storage"
-	"github.com/inoio/agents-sandbox/internal/termio"
 )
 
 // buildDFCmd builds `df [--verbose] [--format json]`, which reports the private
 // runtime home's storage usage by category. --verbose adds per-object rows and
 // host paths.
-func buildDFCmd(ui termio.UI) *cobra.Command {
+func buildDFCmd(ui inspectUI) *cobra.Command {
 	var (
 		verbose bool
 		format  string
@@ -55,7 +54,7 @@ func buildDFCmd(ui termio.UI) *cobra.Command {
 
 // buildStorageCmd groups the storage report and prune commands under `storage`,
 // aliasing the top-level `df` and `prune`.
-func buildStorageCmd(ui termio.UI) *cobra.Command {
+func buildStorageCmd(ui pruneUI) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdStorage,
 		Args:  cobra.NoArgs,

@@ -32,6 +32,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/network"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
+	"github.com/inoio/agents-sandbox/internal/sandbox/session"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/termio"
@@ -924,7 +925,7 @@ func stubLearnAnalyse(t *testing.T) *analyseCapture {
 	learnAnalyse = func(
 		_ context.Context,
 		a learn.Analysis,
-		_ termio.UI,
+		_ learn.PromptUI,
 		_ options.Mode,
 		_ func(string) bool,
 	) (learn.Summary, error) {
@@ -1095,7 +1096,7 @@ func TestRunAndConfigLearnPreserveAReviewThroughHomeRecovery(t *testing.T) {
 			if saveAfterOnboarding {
 				originalRun := sessionRun
 				t.Cleanup(func() { sessionRun = originalRun })
-				sessionRun = func(ctx context.Context, opts options.RunOptions, mode options.Mode, ui termio.UI) error {
+				sessionRun = func(ctx context.Context, opts options.RunOptions, mode options.Mode, ui session.UI) error {
 					require.True(
 						t,
 						opts.Learn,
@@ -1689,7 +1690,7 @@ func TestConfigLearnSuggestsOrdinaryRunWhenRecordedVolumeIsGone(t *testing.T) {
 		require.Equal(t, record.HomeVolume, name)
 		return "", fmt.Errorf("inspect home volume: %w", &msbSdk.Error{Kind: msbSdk.ErrVolumeNotFound})
 	}
-	learnAnalyse = func(context.Context, learn.Analysis, termio.UI, options.Mode, func(string) bool) (learn.Summary, error) {
+	learnAnalyse = func(context.Context, learn.Analysis, learn.PromptUI, options.Mode, func(string) bool) (learn.Summary, error) {
 		t.Fatal("must not analyse a missing home")
 		return learn.Summary{}, nil
 	}
@@ -1759,7 +1760,7 @@ func TestConfigLearnAnalyseFailure(t *testing.T) {
 	stubLearnHomeVolume(t, "/home/vol")
 
 	orig := learnAnalyse
-	learnAnalyse = func(context.Context, learn.Analysis, termio.UI, options.Mode, func(string) bool) (learn.Summary, error) {
+	learnAnalyse = func(context.Context, learn.Analysis, learn.PromptUI, options.Mode, func(string) bool) (learn.Summary, error) {
 		return learn.Summary{}, errors.New("analyse boom")
 	}
 	t.Cleanup(func() { learnAnalyse = orig })
@@ -1788,7 +1789,7 @@ func TestConfigLearnPrintsProxyDiagnosticsBeforeAnalyseFailure(t *testing.T) {
 	stubLearnHomeVolume(t, "/home/vol")
 
 	orig := learnAnalyse
-	learnAnalyse = func(context.Context, learn.Analysis, termio.UI, options.Mode, func(string) bool) (learn.Summary, error) {
+	learnAnalyse = func(context.Context, learn.Analysis, learn.PromptUI, options.Mode, func(string) bool) (learn.Summary, error) {
 		return learn.Summary{}, errors.New("analyse boom")
 	}
 	t.Cleanup(func() { learnAnalyse = orig })
@@ -3144,7 +3145,7 @@ func TestConfigLearnNamesTheLostObservation(t *testing.T) {
 	heldDuringReview := false
 	stubbed := learnAnalyse
 	learnAnalyse = func(
-		ctx context.Context, a learn.Analysis, ui termio.UI, mode options.Mode, setByFlag func(string) bool,
+		ctx context.Context, a learn.Analysis, ui learn.PromptUI, mode options.Mode, setByFlag func(string) bool,
 	) (learn.Summary, error) {
 		release, claimErr := learn.ClaimSession(key)
 		if claimErr == nil {

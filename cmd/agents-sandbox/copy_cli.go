@@ -26,9 +26,23 @@ type copyJSON struct {
 	Destination string `json:"destination"`
 }
 
+// terminalOutputLoggerUI is the role set a command needs to resolve an output
+// mode, render data, and log.
+type terminalOutputLoggerUI interface {
+	termio.TerminalState
+	termio.Output
+	termio.Logger
+}
+
+// outputLoggerUI is the role set a renderer needs to print data and log.
+type outputLoggerUI interface {
+	termio.Output
+	termio.Logger
+}
+
 // buildCopyCmd builds `sandbox copy <src> <dst>`, which transfers one file
 // between the host and the current checkout's running project VM.
-func buildCopyCmd(ui termio.UI) *cobra.Command {
+func buildCopyCmd(ui terminalOutputLoggerUI) *cobra.Command {
 	var format string
 	cmd := &cobra.Command{
 		Use:     cmdCopy + " <src> <dst>",
@@ -55,7 +69,7 @@ func buildCopyCmd(ui termio.UI) *cobra.Command {
 				return err
 			}
 			result, err := sandbox.CopyProjectFile(cmd.Context(), configpaths.Get(), msb.Get(),
-				direction, hostPath, guestPath, ui, a.Name())
+				direction, hostPath, guestPath, a.Name())
 			if err != nil {
 				return err
 			}
@@ -99,7 +113,7 @@ func parseCopyOperands(source, destination string) (sandbox.CopyDirection, strin
 
 // renderCopy prints the copy result: one line by default, a JSON document under
 // --format json, and nothing under -q (a copy has no identifier to print).
-func renderCopy(ui termio.UI, mode cliout.Mode, result sandbox.CopyResult, source, destination string) error {
+func renderCopy(ui outputLoggerUI, mode cliout.Mode, result sandbox.CopyResult, source, destination string) error {
 	switch mode {
 	case cliout.ModeJSON:
 		return cliout.WriteJSON(ui, copyJSON{

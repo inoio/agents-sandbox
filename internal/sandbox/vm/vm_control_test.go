@@ -18,7 +18,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
-	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -270,7 +269,7 @@ func TestStopOrKillProjectVMInactiveRemoveRemovesState(t *testing.T) {
 // stopAndKillCommands are the two exported commands over stopOrKillProjectVM.
 var stopAndKillCommands = []struct {
 	name string
-	run  func(context.Context, configpaths.ConfigPaths, msb.Client, bool, bool, termio.UI, string) error
+	run  func(context.Context, configpaths.ConfigPaths, msb.Client, bool, bool, LifecycleUI, string) error
 }{
 	{"stop", StopProjectVM},
 	{"kill", KillProjectVM},

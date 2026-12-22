@@ -938,8 +938,6 @@ func (minimalRemoveUI) Errorf(string, ...any)              {}
 func (minimalRemoveUI) Verbose(string)                     {}
 func (minimalRemoveUI) Verbosef(string, ...any)            {}
 
-func assertAssignable[T any](_ T) {}
-
 func TestRemoveSandboxSignatureStaysNarrow(t *testing.T) {
 	assertAssignable[RemoveUI](minimalRemoveUI{})
 	assertAssignable[func(context.Context, string, bool, RemoveUI) error](RemoveSandbox)

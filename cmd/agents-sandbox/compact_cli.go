@@ -8,7 +8,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/cliout"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pruning"
-	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/view"
 )
 
@@ -18,7 +17,7 @@ const minimumCompactionLayers = 2
 // buildSandboxCompactCmd builds `sandbox compact [name]`, which merges the
 // sealed copy-on-write layers of project VM disks. It is opt-in only: compaction
 // briefly pauses a running VM, so it never runs on the automatic prune path.
-func buildSandboxCompactCmd(ui termio.UI) *cobra.Command {
+func buildSandboxCompactCmd(ui terminalOutputLoggerUI) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   cmdCompact + " [name]",
 		Args:  cobra.MaximumNArgs(1),

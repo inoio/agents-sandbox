@@ -37,6 +37,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/ports"
 	"github.com/inoio/agents-sandbox/internal/sandbox/reprovision"
+	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/sandbox/volume"
@@ -54,7 +55,7 @@ func TestRuntimeHomeMigrationOfferSeamResolution(t *testing.T) {
 	t.Cleanup(func() { offerRuntimeHomeMigration = orig })
 
 	defaultErr := errors.New("production default offer")
-	offerRuntimeHomeMigration = func(context.Context, msb.Client, termio.UI) error { return defaultErr }
+	offerRuntimeHomeMigration = func(context.Context, msb.Client, runtimemigration.UI) error { return defaultErr }
 	if err := runtimeHomeMigrationOffer(options.Seams{})(
 		context.Background(), nil, &termiotest.Mock{},
 	); !errors.Is(err, defaultErr) {
@@ -62,7 +63,7 @@ func TestRuntimeHomeMigrationOfferSeamResolution(t *testing.T) {
 	}
 
 	seamErr := errors.New("injected offer")
-	seam := func(context.Context, msb.Client, termio.UI) error { return seamErr }
+	seam := func(context.Context, msb.Client, options.RuntimeHomeMigrationUI) error { return seamErr }
 	if err := runtimeHomeMigrationOffer(options.Seams{RuntimeHomeMigrationOffer: seam})(
 		context.Background(), nil, &termiotest.Mock{},
 	); !errors.Is(err, seamErr) {
@@ -1322,7 +1323,7 @@ func TestPrepareHomeVolumeAlwaysOffersRuntimeHomeMigration(t *testing.T) {
 
 	offered := false
 	origOffer := offerRuntimeHomeMigration
-	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ termio.UI) error {
+	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ runtimemigration.UI) error {
 		offered = true
 		return nil
 	}
@@ -1351,7 +1352,7 @@ func TestPrepareHomeVolumeOfferErrorPropagates(t *testing.T) {
 	k := state.Key{Slug: "slug", Agent: "opencode2"}
 	wantErr := errors.New("offer boom")
 	origOffer := offerRuntimeHomeMigration
-	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ termio.UI) error {
+	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ runtimemigration.UI) error {
 		return wantErr
 	}
 	t.Cleanup(func() { offerRuntimeHomeMigration = origOffer })
@@ -1406,7 +1407,7 @@ func TestPrepareHomeVolumeRecoversLostStateFromLiveVM(t *testing.T) {
 	msbtest.WithMsbMock(t, mock)
 
 	origOffer := offerRuntimeHomeMigration
-	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ termio.UI) error { return nil }
+	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ runtimemigration.UI) error { return nil }
 	t.Cleanup(func() { offerRuntimeHomeMigration = origOffer })
 
 	ui := termiotest.NewTestMock(t)
@@ -1472,7 +1473,7 @@ func TestPrepareHomeVolumeRecoversPersistedAdoptionVolume(t *testing.T) {
 	msbtest.WithMsbMock(t, mock)
 
 	origOffer := offerRuntimeHomeMigration
-	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ termio.UI) error { return nil }
+	offerRuntimeHomeMigration = func(_ context.Context, _ msb.Client, _ runtimemigration.UI) error { return nil }
 	t.Cleanup(func() { offerRuntimeHomeMigration = origOffer })
 
 	ui := termiotest.NewTestMock(t)
@@ -1848,7 +1849,7 @@ func TestPrepareHomeVolumeLeavesPendingReviewWhenTheLiveMountIsUnknown(t *testin
 				false,
 				state.Fingerprints{},
 				&termiotest.Mock{},
-				func(context.Context, msb.Client, termio.UI) error { return nil },
+				func(context.Context, msb.Client, runtimemigration.UI) error { return nil },
 			)
 			if err == nil || !strings.Contains(err.Error(), "checking the project VM for home-volume recovery") {
 				t.Fatalf("prepareHomeVolume error = %v, want the recovery lookup failure", err)
@@ -3654,7 +3655,7 @@ func TestSessionReleaseStartupKeepAlive(t *testing.T) {
 // home-resolution errors surfaced before a provisional fresh home is returned.
 func TestEnsureHomeForRunFailurePaths(t *testing.T) {
 	noopMigration := options.Seams{
-		RuntimeHomeMigrationOffer: func(context.Context, msb.Client, termio.UI) error { return nil },
+		RuntimeHomeMigrationOffer: func(context.Context, msb.Client, options.RuntimeHomeMigrationUI) error { return nil },
 	}
 
 	t.Run("unparseable secret file fails before home resolution", func(t *testing.T) {
@@ -3949,7 +3950,7 @@ func TestEnsureHomeForRunPersistsAgentVersionWithoutOfferedMark(t *testing.T) {
 		&imageDecision{RunInfo: image.ImageInfo{Digest: "sha256:target", AgentVersion: "2.0.0"}},
 		false,
 		options.RunOptions{Seams: options.Seams{
-			RuntimeHomeMigrationOffer: func(context.Context, msb.Client, termio.UI) error { return nil },
+			RuntimeHomeMigrationOffer: func(context.Context, msb.Client, options.RuntimeHomeMigrationUI) error { return nil },
 		}},
 		&ui,
 	)

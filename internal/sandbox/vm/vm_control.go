@@ -25,7 +25,7 @@ func stopOrKillProjectVM(
 	ctx context.Context,
 	remove bool,
 	dryRun bool,
-	ui termio.UI,
+	ui LifecycleUI,
 	k state.Key,
 	action, actionVerb string,
 	client msb.Client,
@@ -96,7 +96,7 @@ func stopOrKillProjectVM(
 }
 
 // reportControlDryRun prints what a dry-run stop or kill would do.
-func reportControlDryRun(ui termio.UI, action, name string, remove bool) {
+func reportControlDryRun(ui termio.Logger, action, name string, remove bool) {
 	actionWord := "Would stop"
 	if action == "kill" {
 		actionWord = "Would kill"
@@ -127,7 +127,7 @@ func StopProjectVM(
 	paths configpaths.ConfigPaths,
 	mclient msb.Client,
 	remove, dryRun bool,
-	ui termio.UI,
+	ui LifecycleUI,
 	agentName string,
 ) error {
 	resolved, err := agent.ResolveLifecycleName(agentName)
@@ -155,7 +155,7 @@ func KillProjectVM(
 	paths configpaths.ConfigPaths,
 	mclient msb.Client,
 	remove, dryRun bool,
-	ui termio.UI,
+	ui LifecycleUI,
 	agentName string,
 ) error {
 	resolved, err := agent.ResolveLifecycleName(agentName)

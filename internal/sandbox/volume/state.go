@@ -165,7 +165,7 @@ func (vm *Manager) CommitHomeVolumePlan(
 	skipVM bool,
 	fingerprints state.Fingerprints,
 	plan HomeVolumePlan,
-	ui termio.UI,
+	ui OpsUI,
 ) (string, state.HomeState, error) {
 	return vm.commitResolvedHomeVolumePlan(ctx, client, k, info, skipVM, fingerprints, plan.plan, ui)
 }
@@ -184,7 +184,7 @@ func (vm *Manager) ResolveHomeVolume(
 	skipVM bool,
 	fingerprints state.Fingerprints,
 	findLiveHome func() (string, error),
-	ui termio.UI,
+	ui OpsUI,
 ) (string, state.HomeState, error) {
 	plan, err := resolveHomeVolumePlan(ctx, client, k, findLiveHome)
 	if err != nil {
@@ -203,7 +203,7 @@ func (vm *Manager) commitResolvedHomeVolumePlan(
 	skipVM bool,
 	fingerprints state.Fingerprints,
 	plan homeVolumePlan,
-	ui termio.UI,
+	ui OpsUI,
 ) (string, state.HomeState, error) {
 	if plan.stateReadErr != nil && !errors.Is(plan.stateReadErr, state.ErrStateNotFound) {
 		ui.Warnf("could not read state file for project %q: %v", k.Slug, plan.stateReadErr)
@@ -214,7 +214,7 @@ func (vm *Manager) commitResolvedHomeVolumePlan(
 	if plan.decision == homeDecisionReuse {
 		return plan.volume, *plan.state, nil
 	}
-	return vm.commitNonReuseHomeVolumePlan(ctx, client, k, info, skipVM, fingerprints, plan, ui)
+	return vm.commitHomeVolumePlan(ctx, client, k, info, skipVM, fingerprints, plan, ui)
 }
 
 var errHomeReferencesChanged = errors.New("home volume changed concurrently; retry the run")
@@ -226,7 +226,7 @@ func (plan homeVolumePlan) checkHomeReferences(current *state.HomeState) error {
 	return nil
 }
 
-// commitNonReuseHomeVolumePlan performs the writes for a non-reuse decision: it
+// commitHomeVolumePlan performs the writes for a non-reuse decision: it
 // adopts the plan's surviving volume by writing a recovered state, or falls back
 // to a fresh prefill when none survives.
 //
@@ -235,7 +235,7 @@ func (plan homeVolumePlan) checkHomeReferences(current *state.HomeState) error {
 // document (recorded volume gone) is carried forward so its fingerprints, which
 // describe the live VM rather than the home volume, survive and dropping them
 // does not trigger a spurious rebuild (see specs/vm/reconfig-decision.md).
-func (vm *Manager) commitNonReuseHomeVolumePlan(
+func (vm *Manager) commitHomeVolumePlan(
 	ctx context.Context,
 	client msb.Client,
 	k state.Key,
@@ -243,7 +243,7 @@ func (vm *Manager) commitNonReuseHomeVolumePlan(
 	skipVM bool,
 	fingerprints state.Fingerprints,
 	plan homeVolumePlan,
-	ui termio.UI,
+	ui OpsUI,
 ) (string, state.HomeState, error) {
 	if plan.decision == homeDecisionCreate {
 		volName, hs, err := vm.EnsureNewHome(ctx, client, k, info, skipVM, fingerprints, *plan.state, ui)
@@ -391,7 +391,7 @@ func (vm *Manager) EnsureNewHome(
 	skipVM bool,
 	fingerprints state.Fingerprints,
 	observed state.HomeState,
-	ui termio.UI,
+	ui OpsUI,
 ) (string, state.HomeState, error) {
 	if skipVM {
 		volName := HomeVolumeName(k)

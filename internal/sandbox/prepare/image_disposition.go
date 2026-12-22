@@ -72,7 +72,7 @@ type imageDispositionRequest struct {
 	AgentName string
 	Opts      options.RunOptions
 	Key       state.Key
-	UI        termio.UI
+	UI        promptUI
 	Eligible  bool
 }
 
@@ -304,7 +304,7 @@ const (
 // stale causes and/or an available agent upgrade. It returns the selected
 // disposition and whether the user explicitly chose not to be offered the
 // upgrade again, or an error when selection fails.
-func promptImageRebuild(ui termio.UI, opts rebuildPromptOptions) (rebuildPromptAnswer, error) {
+func promptImageRebuild(ui promptUI, opts rebuildPromptOptions) (rebuildPromptAnswer, error) {
 	causes := append([]string(nil), opts.reasons...)
 	if opts.upgrade != nil {
 		causes = append(causes, fmt.Sprintf(
@@ -414,7 +414,7 @@ func rebuildNowDescription(opts rebuildPromptOptions) string {
 // the final disposition is settled, so a background fallback to now does not
 // save background.
 func offerRememberImageRebuild(
-	ui termio.UI,
+	ui promptUI,
 	paths configpaths.ConfigPaths,
 	opts options.RunOptions,
 	k state.Key,

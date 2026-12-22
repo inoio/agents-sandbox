@@ -222,8 +222,8 @@ func failuresSummary(failures []CacheRefreshFailure) string {
 	return strings.Join(parts, "; ")
 }
 
-// CacheRefreshUI is the narrow UI surface the cache refresh reports through: a
-// leveled logger for the reason and a spinner for the walk's progress.
+// CacheRefreshUI is the narrow UI surface the cache refresh reports through,
+// aliasing LoadUI's leveled logger and progress spinner.
 type CacheRefreshUI = LoadUI
 
 // runnerImageDockerTag maps a launcher-owned microsandbox runner image

@@ -30,6 +30,7 @@ import (
 	sandboxmsb "github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/session"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -212,7 +213,7 @@ func TestShellDoesNotOfferFirstRunMenu(t *testing.T) {
 
 	menuCalled := false
 	original := firstRunMenu
-	firstRunMenu = func(termio.UI, *options.RunOptions, string, string) (learn.SetupReservation, error) {
+	firstRunMenu = func(loggerPrompterUI, *options.RunOptions, string, string) (learn.SetupReservation, error) {
 		menuCalled = true
 		return learn.SetupReservation{}, nil
 	}
@@ -237,7 +238,7 @@ func TestRunDryRunVMDoesNotOfferFirstRunMenu(t *testing.T) {
 
 	menuCalled := false
 	original := firstRunMenu
-	firstRunMenu = func(termio.UI, *options.RunOptions, string, string) (learn.SetupReservation, error) {
+	firstRunMenu = func(loggerPrompterUI, *options.RunOptions, string, string) (learn.SetupReservation, error) {
 		menuCalled = true
 		return learn.SetupReservation{}, nil
 	}
@@ -1162,7 +1163,7 @@ func TestRunAndShellCarryRegisterMaintenance(t *testing.T) {
 			t.Cleanup(func() { registerRunMaintenance = originalRegister })
 
 			taskCancelled := make(chan struct{})
-			stubSession := func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ termio.UI) error {
+			stubSession := func(ctx context.Context, opts options.RunOptions, _ options.Mode, _ session.UI) error {
 				if opts.StartMaintenance == nil {
 					t.Error("opts.StartMaintenance is nil, want group.Start")
 				}

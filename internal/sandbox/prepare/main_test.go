@@ -8,7 +8,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
-	"github.com/inoio/agents-sandbox/internal/termio"
+	"github.com/inoio/agents-sandbox/internal/sandbox/runtimemigration"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 	"github.com/inoio/agents-sandbox/internal/testutil/mocks"
 )
@@ -21,7 +21,7 @@ func TestMain(m *testing.M) {
 	hostfigures.OverrideAvailableMemoryMiBForTest(func() (uint32, bool) { return 64 << 10, true })
 	// Seal PrepareSandbox off from the developer's real legacy home: the default
 	// offer is a no-op, and the tests that exercise it opt in explicitly.
-	offerRuntimeHomeMigration = func(context.Context, msb.Client, termio.UI) error { return nil }
+	offerRuntimeHomeMigration = func(context.Context, msb.Client, runtimemigration.UI) error { return nil }
 	// No existing runner image by default; recovery tests opt in explicitly.
 	existingAgentVersion = func(context.Context, docker.Client, string, string) (string, bool) { return "", false }
 	// Host-derived env defaults are sealed so prepare tests never read the host

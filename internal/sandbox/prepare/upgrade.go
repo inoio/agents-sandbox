@@ -115,7 +115,7 @@ func resolveBuildVersion(
 	k state.Key,
 	a agent.Resolved,
 	skipVM bool,
-	ui termio.UI,
+	ui promptUI,
 	opts options.RunOptions,
 ) (versionDecision, error) {
 	reconcileStaleBackgroundImageMarker(k, skipVM, ui)

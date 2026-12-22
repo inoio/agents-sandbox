@@ -73,7 +73,7 @@ func buildDockerImage(
 	req buildRequest,
 	tag, label string,
 	noCache bool,
-	ui termio.Progress,
+	ui BuildUI,
 ) error {
 	spinner := ui.Spinner(label)
 	line := func(s string) { ui.Verbose(s) }

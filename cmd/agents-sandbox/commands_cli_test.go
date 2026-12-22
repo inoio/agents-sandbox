@@ -24,7 +24,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
-func chooseFirstRunMenu(t *testing.T, ui termio.UI, opts *options.RunOptions, agentName string) error {
+func chooseFirstRunMenu(t *testing.T, ui loggerPrompterUI, opts *options.RunOptions, agentName string) error {
 	t.Helper()
 	slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
 	reservation, err := firstRunMenu(ui, opts, slug, agentName)
@@ -201,7 +201,7 @@ func TestFirstRunMenuDoesNotLogAZeroSeed(t *testing.T) {
 // the run without blocking it: offerFirstRunMenu surfaces it as a warning.
 func TestOfferFirstRunMenuWarnsOnMenuError(t *testing.T) {
 	original := firstRunMenu
-	firstRunMenu = func(termio.UI, *options.RunOptions, string, string) (learn.SetupReservation, error) {
+	firstRunMenu = func(loggerPrompterUI, *options.RunOptions, string, string) (learn.SetupReservation, error) {
 		return learn.SetupReservation{}, errors.New("boom")
 	}
 	t.Cleanup(func() { firstRunMenu = original })
@@ -291,7 +291,7 @@ func TestOfferRunLearningMarksOnlyChosenLearningAsImplicit(t *testing.T) {
 			stubOfferUnfinishedLearn(t, testCase.continues)
 			original := firstRunMenu
 			t.Cleanup(func() { firstRunMenu = original })
-			firstRunMenu = func(_ termio.UI, opts *options.RunOptions, _, _ string) (learn.SetupReservation, error) {
+			firstRunMenu = func(_ loggerPrompterUI, opts *options.RunOptions, _, _ string) (learn.SetupReservation, error) {
 				opts.Learn = opts.Learn || testCase.menuChooses
 				return learn.SetupReservation{}, nil
 			}

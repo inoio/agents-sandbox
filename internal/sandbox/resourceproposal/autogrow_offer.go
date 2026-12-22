@@ -34,7 +34,7 @@ func OfferEnableAutogrow(
 	opts options.RunOptions,
 	paths configpaths.ConfigPaths,
 	appliedMiB, bootMaxMiB uint32,
-	ui termio.UI,
+	ui UI,
 ) bool {
 	if !ui.IsInteractive() {
 		ui.Verbosef("memory auto-grow is off; a later interactive run can offer to enable it")
@@ -101,7 +101,7 @@ func offerCeilingRaise(
 	currentCeilingMiB, bootMaxMiB, liveCurrentMiB uint32,
 	opts options.RunOptions,
 	paths configpaths.ConfigPaths,
-	ui termio.UI,
+	ui UI,
 ) (string, bool, bool) {
 	if !ui.IsInteractive() {
 		ui.Verbosef("not offering an auto-grow ceiling raise non-interactively")
@@ -265,7 +265,7 @@ func OfferPermanentRaise(
 	grownMiB uint32,
 	opts options.RunOptions,
 	paths configpaths.ConfigPaths,
-	ui termio.UI,
+	ui UI,
 ) string {
 	if grownMiB <= options.ParseMemory(opts.Memory) {
 		return ""

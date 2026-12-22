@@ -77,7 +77,7 @@ type buildRunnerImageFunc = func(
 	string,
 	[]byte,
 	image.BuildOptions,
-	termio.Progress,
+	image.BuildUI,
 ) (image.ImageInfo, error)
 
 // withMockBuildRunnerImage installs a fake on the standalone build command's

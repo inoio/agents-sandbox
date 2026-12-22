@@ -27,7 +27,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
-	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
 )
@@ -790,7 +789,7 @@ func TestBuildCommandForwardsConfiguredBuildCache(t *testing.T) {
 		_ string,
 		_ []byte,
 		opts image.BuildOptions,
-		_ termio.Progress,
+		_ image.BuildUI,
 	) (image.ImageInfo, error) {
 		got = opts
 		return image.ImageInfo{AgentVersion: "9.9.9"}, nil
@@ -831,7 +830,7 @@ func TestBuildCommandLeavesBuildCacheOffByDefault(t *testing.T) {
 		_ string,
 		_ []byte,
 		opts image.BuildOptions,
-		_ termio.Progress,
+		_ image.BuildUI,
 	) (image.ImageInfo, error) {
 		got = opts
 		return image.ImageInfo{AgentVersion: "9.9.9"}, nil
@@ -871,7 +870,7 @@ func TestBuildCommandCarriesBuildCACertificates(t *testing.T) {
 		_ string,
 		_ []byte,
 		opts image.BuildOptions,
-		_ termio.Progress,
+		_ image.BuildUI,
 	) (image.ImageInfo, error) {
 		got = opts
 		return image.ImageInfo{AgentVersion: "9.9.9"}, nil
@@ -918,7 +917,7 @@ func TestBuildCommandLeavesBuildCACertificatesOffByDefault(t *testing.T) {
 		_ string,
 		_ []byte,
 		opts image.BuildOptions,
-		_ termio.Progress,
+		_ image.BuildUI,
 	) (image.ImageInfo, error) {
 		got = opts
 		return image.ImageInfo{AgentVersion: "9.9.9"}, nil

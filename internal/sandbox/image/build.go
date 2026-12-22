@@ -82,6 +82,10 @@ type ImageInfo struct {
 	AgentVersion string
 }
 
+// BuildUI is the role set runner-image building needs, aliasing LoadUI's level
+// logging and progress spinner.
+type BuildUI = LoadUI
+
 // EnsureImageWithClient plans and, when needed, materializes the runner Docker
 // image, returning its ImageInfo. The resulting env map is read back from the
 // Docker image config. It does not load the image into microsandbox; callers
@@ -94,7 +98,7 @@ func EnsureImageWithClient(
 	projectDockerfile []byte,
 	projectSlug string,
 	buildOpts BuildOptions,
-	ui termio.Progress,
+	ui BuildUI,
 ) (ImageInfo, error) {
 	plan, err := PlanImage(ctx, dclient, a, projectDockerfile, projectSlug, buildOpts, ui)
 	if err != nil {
@@ -234,7 +238,7 @@ func buildFromPlan(
 	plan buildPlan,
 	rTag string,
 	buildOpts BuildOptions,
-	ui termio.Progress,
+	ui BuildUI,
 ) error {
 	if len(buildOpts.BuildCACertificates) > 0 && buildOpts.ProjectRoot == "" {
 		return fmt.Errorf("build CA certificates require the project bind root")
@@ -320,7 +324,7 @@ func EnsureImage(
 	projectSlug string,
 	projectDockerfile []byte,
 	buildOpts BuildOptions,
-	ui termio.UI,
+	ui BuildUI,
 ) (ImageInfo, error) {
 	WarnIgnoredProjectConfig(paths, ui)
 	return EnsureImageWithClient(ctx, dclient, a, projectDockerfile, projectSlug, buildOpts, ui)
@@ -341,7 +345,7 @@ func Build(
 	projectSlug string,
 	projectDockerfile []byte,
 	buildOpts BuildOptions,
-	ui termio.Progress,
+	ui BuildUI,
 ) (ImageInfo, error) {
 	WarnIgnoredProjectConfig(paths, ui)
 	info, err := EnsureImageWithClient(ctx, dclient, a, projectDockerfile, projectSlug, buildOpts, ui)

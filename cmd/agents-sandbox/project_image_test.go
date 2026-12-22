@@ -18,7 +18,6 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
-	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
@@ -114,7 +113,7 @@ func TestPrepareVolumeOpPassesTheResolvedBindRoot(t *testing.T) {
 		_ string,
 		_ []byte,
 		opts image.BuildOptions,
-		_ termio.UI,
+		_ image.BuildUI,
 	) (image.ImageInfo, error) {
 		got = opts
 		return image.ImageInfo{AgentVersion: "9.9.9"}, nil

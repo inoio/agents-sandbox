@@ -154,11 +154,47 @@ var offerRuntimeHomeMigration = runtimemigration.Offer
 
 // runtimeHomeMigrationOffer returns the offer to use for this run: the injected
 // seam when a test set one, else runtimemigration.Offer.
-func runtimeHomeMigrationOffer(seams options.Seams) func(context.Context, msb.Client, termio.UI) error {
-	if seams.RuntimeHomeMigrationOffer != nil {
-		return seams.RuntimeHomeMigrationOffer
+func runtimeHomeMigrationOffer(seams options.Seams) func(context.Context, msb.Client, runtimemigration.UI) error {
+	if seam := seams.RuntimeHomeMigrationOffer; seam != nil {
+		return func(ctx context.Context, client msb.Client, ui runtimemigration.UI) error {
+			return seam(ctx, client, ui)
+		}
 	}
 	return offerRuntimeHomeMigration
+}
+
+// UI is the role set preparing a sandbox needs: level logging, interactive
+// prompts, progress spinners, and the raw streams startup hooks write to.
+type UI interface {
+	termio.Logger
+	termio.Prompter
+	termio.SpinnerFactory
+	termio.Streams
+}
+
+// promptUI is the role set a prepare step needs when it logs and prompts.
+type promptUI interface {
+	termio.Logger
+	termio.Prompter
+}
+
+// opsUI is the role set a prepare step needs when it logs and spins.
+type opsUI interface {
+	termio.Logger
+	termio.SpinnerFactory
+}
+
+// homeUI adds prompting to the volume-operation role set.
+type homeUI interface {
+	opsUI
+	termio.Prompter
+}
+
+// decisionUI is the role set the runner-image decision stages need: logging,
+// spinners, and interactive prompts.
+type decisionUI interface {
+	opsUI
+	termio.Prompter
 }
 
 // PrepareSandbox builds (or reuses) the project VM, provisions config, and
@@ -180,7 +216,7 @@ func PrepareSandbox(
 	ctx context.Context,
 	opts options.RunOptions,
 	skipVM bool,
-	ui termio.UI,
+	ui UI,
 ) (*Session, error) {
 	client, dclient, paths := msb.Get(), docker.Get(), configpaths.Get()
 	if err := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(paths, opts.ConfigSlug)); err != nil {
@@ -309,7 +345,7 @@ func ensureVMStageWithKeepAlive(
 	plan *reconfigPlan,
 	skipVM bool,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui opsUI,
 ) (msb.Sandbox, vm.VMBoot, func() error, error) {
 	sb, boot, err := ensureVMStage(ctx, session, imageInfo, home, plan, skipVM, opts, ui)
 	if err != nil {
@@ -330,7 +366,7 @@ func ensureVMStageWithKeepAlive(
 
 // stopPrepareKeepAlive stops the startup keeper and reports its last touch
 // failure at Verbose.
-func stopPrepareKeepAlive(stop func() error, ui termio.UI) {
+func stopPrepareKeepAlive(stop func() error, ui termio.Logger) {
 	if stop == nil {
 		return
 	}
@@ -484,7 +520,7 @@ func resolveVersionStage(
 	session sessionIdentity,
 	skipVM bool,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui promptUI,
 ) (versionDecision, error) {
 	return resolveBuildVersion(
 		ctx,
@@ -507,7 +543,7 @@ func planRunnerImage(
 	opts options.RunOptions,
 	agentVersion string,
 	userProvided bool,
-	ui termio.UI,
+	ui termio.Logger,
 ) (image.ImagePlan, error) {
 	return image.PlanImage(
 		ctx,
@@ -536,7 +572,7 @@ func planImageStage(
 	version versionDecision,
 	skipVM bool,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui decisionUI,
 ) (imageDecision, error) {
 	image.WarnIgnoredProjectConfig(paths, ui)
 	fail := func(err error) (imageDecision, error) {
@@ -592,7 +628,7 @@ func chooseAbsentImageUpgradePlan(
 	currentPlan image.ImagePlan,
 	skipVM bool,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui decisionUI,
 ) (image.ImagePlan, string, error) {
 	if skipVM || !ui.IsInteractive() {
 		logAvailableAgentUpgrade(ui, session.agent.Profile.Name(), version.upgrade)
@@ -633,7 +669,7 @@ func ensureImageStage(
 	assessment reconfigAssessment,
 	home *preparedHome,
 	skipVM bool,
-	ui termio.UI,
+	ui decisionUI,
 ) error {
 	if err := materializeImageDecision(ctx, dclient, session, decision, assessment, home, skipVM, ui); err != nil {
 		return err
@@ -661,7 +697,7 @@ func materializeImageDecision(
 	assessment reconfigAssessment,
 	home *preparedHome,
 	skipVM bool,
-	ui termio.UI,
+	ui decisionUI,
 ) error {
 	if decision.Disposition != imageDispositionNow ||
 		decision.Materialized || !decision.Plan.NeedsBuild {
@@ -686,7 +722,7 @@ func finishNoBuildImageDecision(
 	assessment reconfigAssessment,
 	home *preparedHome,
 	skipVM bool,
-	ui termio.UI,
+	ui decisionUI,
 ) {
 	reusedCurrent := decision.Disposition == imageDispositionNow &&
 		!decision.Materialized && !decision.Plan.NeedsBuild
@@ -704,7 +740,7 @@ func buildPlannedImage(
 	ctx context.Context,
 	dclient docker.Client,
 	decision *imageDecision,
-	ui termio.UI,
+	ui decisionUI,
 ) (image.ImageInfo, error) {
 	info, err := image.BuildImage(ctx, dclient, decision.Plan, ui)
 	if err != nil {
@@ -795,7 +831,7 @@ func ensureHomeForRun(
 	decision *imageDecision,
 	skipVM bool,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui homeUI,
 ) (preparedHome, error) {
 	if skipVM {
 		return ensureHomeStage(ctx, client, dclient, session.key, decision.RunInfo, skipVM, opts, ui)
@@ -861,7 +897,7 @@ func commitPendingFreshHome(
 	k state.Key,
 	imageInfo image.ImageInfo,
 	home *preparedHome,
-	ui termio.UI,
+	ui homeUI,
 ) error {
 	if !home.pendingHomeCreate {
 		return nil
@@ -891,7 +927,7 @@ func ensureHomeStage(
 	imageInfo image.ImageInfo,
 	skipVM bool,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui homeUI,
 ) (preparedHome, error) {
 	env, fingerprints, freshState, err := loadHomeInputs(k, opts, ui)
 	if err != nil {
@@ -928,7 +964,7 @@ func ensureHomeStage(
 // loadHomeInputs loads the host env/secret files once and reports whether the
 // key's home state is absent or unreadable for this run.
 func loadHomeInputs(
-	k state.Key, opts options.RunOptions, ui termio.UI,
+	k state.Key, opts options.RunOptions, ui termio.Logger,
 ) (envsecret.EnvSecrets, state.Fingerprints, bool, error) {
 	env, fingerprints, err := loadEnvFingerprints(opts, ui)
 	if err != nil {
@@ -1018,7 +1054,7 @@ func assessReconfig(
 	home preparedHome,
 	skipVM bool,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui homeUI,
 ) (reconfigAssessment, error) {
 	// Reject the unexpressible `intercept-tls: off` + secrets combination here,
 	// before any prompt or VM read: the runtime re-enables interception to
@@ -1082,7 +1118,7 @@ func resolveImageDispositionStage(
 	home preparedHome,
 	skipVM bool,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui homeUI,
 ) (reconfigAssessment, error) {
 	assessment, err := assessReconfig(ctx, paths, session, home, skipVM, opts, ui)
 	if err != nil {
@@ -1156,7 +1192,7 @@ func planUpgradeTarget(
 	version versionDecision,
 	upgrade *agentUpgrade,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui termio.Logger,
 ) (image.ImagePlan, error) {
 	if upgrade == nil {
 		//exhaustruct:ignore // zero value is the no-target result
@@ -1201,7 +1237,7 @@ func registerDispositionBackground(
 	home preparedHome,
 	key state.Key,
 	decision *imageDecision,
-	ui termio.UI,
+	ui termio.Logger,
 ) {
 	targetPlan := decision.Plan
 	job := image.BackgroundJob{
@@ -1264,7 +1300,7 @@ func planReconfigForRun(
 	assessment reconfigAssessment,
 	skipVM bool,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui homeUI,
 ) (reconfigPlan, options.RunOptions, error) {
 	plan, err := planReconfigFromAssessment(
 		ctx, paths, session, imageInfo, home, assessment, skipVM, ui,
@@ -1294,7 +1330,7 @@ func planReconfigFromAssessment(
 	home preparedHome,
 	assessment reconfigAssessment,
 	skipVM bool,
-	ui termio.UI,
+	ui homeUI,
 ) (reconfigPlan, error) {
 	opts := assessment.opts
 	decision, err := resolveReconfigDecision(
@@ -1339,7 +1375,7 @@ func ensureVMStage(
 	plan *reconfigPlan,
 	skipVM bool,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui opsUI,
 ) (msb.Sandbox, vm.VMBoot, error) {
 	sb, boot, err := vm.EnsureProjectVM(
 		ctx,
@@ -1361,7 +1397,7 @@ func projectVMCreationFor(
 	plan *reconfigPlan,
 	skipVM bool,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui vm.LifecycleUI,
 ) vm.ProjectVMCreation {
 	// The plan's limits include raises accepted while planning.
 	opts = plan.limits.applyTo(opts)
@@ -1435,7 +1471,7 @@ func sandboxSetupFor(
 	plan reconfigPlan,
 	imageInfo image.ImageInfo,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui vm.SetUpUI,
 	guard vm.ProvisionGuard,
 ) vm.SandboxSetup {
 	var pending vm.LiveModifyPending
@@ -1556,7 +1592,7 @@ func setupSandboxStage(
 	plan reconfigPlan,
 	imageInfo image.ImageInfo,
 	opts options.RunOptions,
-	ui termio.UI,
+	ui vm.SetUpUI,
 ) (string, uint64, error) {
 	if sb == nil {
 		ui.Infof("VM lifecycle skipped (--dry-run-vm)")
@@ -1727,8 +1763,8 @@ func prepareHomeVolume(
 	imageInfo image.ImageInfo,
 	skipVM bool,
 	fingerprints state.Fingerprints,
-	ui termio.UI,
-	offerMigration func(context.Context, msb.Client, termio.UI) error,
+	ui homeUI,
+	offerMigration func(context.Context, msb.Client, runtimemigration.UI) error,
 ) (*volume.Manager, string, state.HomeState, error) {
 	if err := runRuntimeHomeMigrationOffer(ctx, client, ui, offerMigration); err != nil {
 		return nil, "", state.HomeState{}, err
@@ -1742,8 +1778,8 @@ func prepareHomeVolume(
 func runRuntimeHomeMigrationOffer(
 	ctx context.Context,
 	client msb.Client,
-	ui termio.UI,
-	offerMigration func(context.Context, msb.Client, termio.UI) error,
+	ui homeUI,
+	offerMigration func(context.Context, msb.Client, runtimemigration.UI) error,
 ) error {
 	if err := offerMigration(ctx, client, ui); err != nil {
 		if errors.Is(err, runtimemigration.ErrMigrationPending) {
@@ -1765,7 +1801,7 @@ func resolveHomeVolume(
 	imageInfo image.ImageInfo,
 	skipVM bool,
 	fingerprints state.Fingerprints,
-	ui termio.UI,
+	ui homeUI,
 ) (*volume.Manager, string, state.HomeState, error) {
 	volumes := volume.NewManager(dclient)
 	homeVol, vs, err := volumes.ResolveHomeVolume(

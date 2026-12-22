@@ -56,7 +56,7 @@ func (vm *Manager) PrefillVolume(
 	client msb.Client,
 	k state.Key, volumeName string,
 	info image.ImageInfo,
-	ui termio.UI,
+	ui OpsUI,
 ) error {
 	return withThrowawaySandbox(ctx, vm.dclient, client, k, info, throwawaySandbox{
 		purpose: "prefill",
@@ -88,7 +88,7 @@ func (vm *Manager) ApplyHomeAction(
 	info image.ImageInfo,
 	action VolumeAction,
 	skipVM bool,
-	ui termio.UI,
+	ui OpsUI,
 ) (string, error) {
 	if action == ActionKeep {
 		if err := vm.RecordHomeImage(k, info.Digest, ui); err != nil {
@@ -196,7 +196,7 @@ func (vm *Manager) CopyVolume(
 	client msb.Client,
 	k state.Key, oldVolume, newVolume string,
 	info image.ImageInfo,
-	ui termio.UI,
+	ui OpsUI,
 ) error {
 	return withThrowawaySandbox(ctx, vm.dclient, client, k, info, throwawaySandbox{
 		purpose: "copy",

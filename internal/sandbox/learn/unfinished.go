@@ -127,7 +127,7 @@ const (
 // the session under its owner lock but asks without it, and offers nothing
 // while another launcher holds it. A failure to inspect the session is a
 // warning: it never blocks the run.
-func OfferUnfinished(ctx context.Context, ui termio.UI, k state.Key, learning bool) bool {
+func OfferUnfinished(ctx context.Context, ui PromptUI, k state.Key, learning bool) bool {
 	unfinished, found, err := inspectUnfinished(ctx, k)
 	if err != nil {
 		ui.Warnf("checking for an unfinished learning session failed: %v", err)
@@ -153,7 +153,7 @@ func OfferUnfinished(ctx context.Context, ui termio.UI, k state.Key, learning bo
 	return askAboutUnfinished(ui, k, unfinished, description)
 }
 
-func askAboutUnfinished(ui termio.UI, k state.Key, unfinished UnfinishedSession, description string) bool {
+func askAboutUnfinished(ui PromptUI, k state.Key, unfinished UnfinishedSession, description string) bool {
 	answer, err := ui.Select(description+" Continue learning in this run?", []termio.Choice{
 		{
 			Label:       "Continue learning",
@@ -199,7 +199,7 @@ func inspectUnfinished(ctx context.Context, k state.Key) (UnfinishedSession, boo
 // discardUnfinished discards the key's session under its owner lock, but only
 // when it is still the one inspected: a launcher may have taken it over or
 // replaced it while the question waited. It reports whether it discarded it.
-func discardUnfinished(ui termio.UI, k state.Key, record state.LearnSession) bool {
+func discardUnfinished(ui termio.Logger, k state.Key, record state.LearnSession) bool {
 	release, err := ClaimSession(k)
 	if errors.Is(err, ErrSessionOwned) {
 		ui.Infof("Another launcher took the unfinished %s learning session over; leaving it.", k.Agent)

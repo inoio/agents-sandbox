@@ -88,10 +88,17 @@ func reportCompactFailure(ui termio.Logger, name string, err error) {
 	}
 }
 
+// reportUI is the role set the prune report renderers need: unleveled output
+// lines and verbose detail.
+type reportUI interface {
+	termio.Output
+	termio.Logger
+}
+
 // RenderCompactReport prints the totals and, in verbose mode, one line per VM
 // and per disk. Materialized bytes are the data rewritten by the merge, not
 // space reclaimed.
-func RenderCompactReport(ui termio.UI, report CompactReport) {
+func RenderCompactReport(ui reportUI, report CompactReport) {
 	prefix := "Compacted"
 	if report.DryRun {
 		prefix = "dry-run: Would compact"

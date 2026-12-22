@@ -6,9 +6,9 @@ read_if: 'Narrowing a `termio.UI`/`termio.Prompter` parameter; adding `termio.Co
 # Narrow terminal role surfaces
 
 A domain operation accepts only the terminal methods it actually uses. Full `termio.UI` and full
-`termio.Prompter` are wiring-level unions, not domain parameter defaults. This slice supersedes
-the two-or-more-roles-keep-`UI` rule and the no-`SpinnerFactory`-consumer statement in
-`specs/architecture/termio-ui.md`; when landed, those clauses and the rollout table are updated.
+`termio.Prompter` are wiring-level unions, not domain parameter defaults. The landed role table,
+narrowing rule, and rollout table live in `specs/architecture/termio-ui.md`; this slice replaced
+the earlier two-or-more-roles-keep-`UI` rule and no-`SpinnerFactory`-consumer statement there.
 
 ## Confirmer role
 
@@ -22,23 +22,37 @@ the two-or-more-roles-keep-`UI` rule and the no-`SpinnerFactory`-consumer statem
 
 ## Narrowing rule
 
-- A parameter exposes only the methods the function invokes directly or transitively through its
-  helpers. When one role is used, use that role directly; when several roles are used, compose only
-  those roles in the narrowest interface that names them, placed next to the function or exported
-  when callers outside the package need the contract. Full `termio.UI` stays for CLI wiring roots
-  and genuinely multi-role aggregates that need the union, never for a domain function that uses a
-  subset.
-- Do not redeclare a single-method interface when a `termio` role exists; `Confirm`-only callers use
-  `termio.Confirmer`.
-- Narrow both the domain entry point and command builder that forwards to it, so the narrow type
-  reaches the CLI wiring.
+The normative narrowing rule is stated once in `specs/architecture/termio-ui.md`.
 
 ## Required narrow surfaces
 
-- Confirmation-only: `image.RemoveImages` and `buildImageRemoveCmd` take `termio.Confirmer`.
-- Confirmation plus level logging: `volume.removalUI` / `RemoveVolumes` and `cmd`'s
-  `volumeRemoveUI` compose `termio.Confirmer` with `termio.Logger`; `vm.RemoveUI` and
-  `RemoveSandbox` use that same composition. They no longer depend on `Prompter`.
+- Confirmation-only: `image.RemoveImages`, `buildImageRemoveCmd`, and `cmd`'s
+  `declareUnreviewedPaths` take `termio.Confirmer`.
+- Confirmation plus level logging: `volume.confirmLoggerUI` / `RemoveVolumes` /
+  `rememberHomeAction` and `cmd`'s `volumeRemoveUI` compose `termio.Confirmer` with
+  `termio.Logger`; `vm.RemoveUI` and `RemoveSandbox` use that same composition. They no
+  longer depend on `Prompter`.
+- Prompt plus level logging: `firstrun.PromptUI`, `upgrade`'s `promptUI`, and `cmd`'s
+  `loggerPrompterUI` (`gateProjectConfig`, `offerRunLearning`, first-run helpers) compose
+  `termio.Logger` with `termio.Prompter`; `continueUnfinishedLearning` takes `learn.PromptUI`. The
+  `options.Seams.RuntimeHomeMigrationOffer` seam takes the local
+  `options.RuntimeHomeMigrationUI` (`termio.Logger` + `termio.Prompter`) instead of
+  `runtimemigration.UI`, so `options` stays clear of `runtimemigration` and `state`.
+- Select-only: `reconfig.PromptA`/`PromptB` take `reconfig.SelectUI`;
+  `learnapply.askApply` takes its package-local select-only role.
+- Prompt-only helpers: `resourceproposal.Ask`/`askRaise` take exported
+  `resourceproposal.AskUI` (`IsInteractive` + `DiscardTypeAhead` + `Select` +
+  `Input`); learn's `interactive` and cmd's `validateExplicitSetup` (`interactiveUI`)
+  take an `IsInteractive`-only role and `chosenExit` takes its package-local
+  composite (`IsInteractive` + `DiscardTypeAhead` + `Select`).
+- Volume prompt composites: `volume.homeActionUI` takes `Logger` + `IsInteractive`
+  + `Select` + `Confirm`; `askHomeAction` takes `askHomeActionUI` (`Select` +
+  `Warnf`); `editConfirmUI` takes `termio.Confirmer` + `DiscardTypeAhead`;
+  `volume.EditUI` composes `OpsUI` with `termio.Confirmer` + `HasTerminal` +
+  `DiscardTypeAhead` instead of full `termio.Prompter`.
+- Interactive apply and approval: `learnapply.ApplyOptions.UI` takes exported
+  `learnapply.ApplyUI` (`IsInteractive` + `Select` + `Acknowledge`);
+  `projecttrust.Approve` takes its package-local `approvalUI` (`IsInteractive` + `Select`).
 - Logging plus spinner: `image.LoadUI` composes `termio.Logger` and `termio.SpinnerFactory`;
   `image.EnsureLoaded` takes `image.LoadUI`. `volume`'s throwaway-sandbox path narrows to the same
   two roles for its load/create/destroy work. Existing composite surfaces such as
@@ -55,6 +69,8 @@ the two-or-more-roles-keep-`UI` rule and the no-`SpinnerFactory`-consumer statem
   assertion; widening it back to `termio.UI`/`Prompter` fails test compilation.
 - `cmd/agents-sandbox/roles_contract_test.go` asserts narrowed command builders accept the minimal
   role types (including `func(termio.Confirmer) *cobra.Command` for image removal).
+  `internal/sandbox/options/boundary_contract_test.go` follows the module-local import closure except
+  through the deliberate `notify` edge, rejecting any new route from `options` to `state`.
 - Behavior, prompts, and output stay unchanged; existing tests keep using `termiotest.Mock` where
   role width is not the subject under test.
 
