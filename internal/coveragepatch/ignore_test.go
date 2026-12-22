@@ -124,6 +124,26 @@ func TestParseCodecovIgnoreRejectsMalformedConfig(t *testing.T) {
 	}
 }
 
+func TestIgnoreGlobUnicodePattern(t *testing.T) {
+	t.Parallel()
+
+	ignored := newIgnorer([]string{"internal/ä/*.go", "internal/?.go"})
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"internal/ä/foo.go", true},
+		{"internal/Ã¤/foo.go", false},
+		{"internal/ö.go", true},
+		{"internal/oo.go", false},
+	}
+	for _, c := range cases {
+		if got := ignored.Matches(c.path); got != c.want {
+			t.Errorf("Matches(%q) = %v, want %v", c.path, got, c.want)
+		}
+	}
+}
+
 func TestIgnoreGlobAnchoredAndSingleStarSegment(t *testing.T) {
 	t.Parallel()
 

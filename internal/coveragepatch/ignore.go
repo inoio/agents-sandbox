@@ -53,14 +53,15 @@ func (i *ignorer) Matches(path string) bool {
 func globToRegexp(pattern string) string {
 	var builder strings.Builder
 	builder.WriteString("^")
-	for index := 0; index < len(pattern); {
-		switch pattern[index] {
+	runes := []rune(pattern)
+	for index := 0; index < len(runes); {
+		switch runes[index] {
 		case '*':
 			end := index
-			for end < len(pattern) && pattern[end] == '*' {
+			for end < len(runes) && runes[end] == '*' {
 				end++
 			}
-			if end-index >= 2 && end < len(pattern) && pattern[end] == '/' {
+			if end-index >= 2 && end < len(runes) && runes[end] == '/' {
 				builder.WriteString("(?:.*/)?")
 				index = end + 1
 				continue
@@ -75,7 +76,7 @@ func globToRegexp(pattern string) string {
 			builder.WriteString("[^/]")
 			index++
 		default:
-			builder.WriteString(regexp.QuoteMeta(string(pattern[index])))
+			builder.WriteString(regexp.QuoteMeta(string(runes[index])))
 			index++
 		}
 	}
