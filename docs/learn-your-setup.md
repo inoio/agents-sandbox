@@ -110,7 +110,11 @@ host models.dev records, else the reviewed default host of providers such as `an
 account-bound provider such as `azure` needs a `baseURL`. A literal key for an `https://host.microsandbox.internal`
 endpoint is not copied, because the sandbox does not substitute the secret on that route; reference a secret you
 declare instead. A `{env:NAME}` reference copies only when a user `env.secret.yaml` or `env.secret` already declares
-`NAME` for that host, read with the same precedence as at startup. A `${NAME}` reference also needs that declaration's
+`NAME` for that host, read with the same precedence as at startup. In an interactive run, a missing `{env:NAME}`
+secret whose host variable `NAME` is set is offered first: the prompt names each variable and its host (and header),
+never a value, and accepting stores the variable's value as a secret for this repository, sent only to that host. The
+variable is read again when the import runs; one that is no longer set refuses the import. A non-interactive run, a
+declined offer, and a variable that is unset or holds several lines, fewer than eight characters, padding whitespace, or control or invisible characters leave the reference undeclared, so the import is refused or, when only an entry you may leave out holds it, that entry is left out. The offer is made only if the import would succeed once you accept the later offers, so a file that also fails elsewhere gets no offer. Nothing is offered for a common name the sandbox or its tools use (`PATH`, `HOME`, `HTTPS_PROXY`, `GIT_*`, `DOCKER_*`, and similar), a name your project already declares, a name two references scope differently, or a key for a plain-`http` or local host. A `${NAME}` reference also needs that declaration's
 `placeholder` to be `${NAME}`, because opencode2 sends it verbatim. Such a declaration alone does not count as existing
 configuration, so the first run still offers to learn from your host setup.
 

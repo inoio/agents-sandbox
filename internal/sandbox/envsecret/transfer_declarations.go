@@ -22,6 +22,9 @@ type TransferDeclarations struct {
 	// ProjectOwned names the secrets the project's env.secret.yaml declares:
 	// it overrides any user-scope secret the seed writes.
 	ProjectOwned map[string]bool
+	// AnyHost names the user-scope secrets that allow any host: they authorize
+	// no reference, and no secret may be created under their name.
+	AnyHost map[string]bool
 }
 
 // HeaderScope is where a secret limited to header fields is substituted.
@@ -59,6 +62,7 @@ func DeclaredForTransfer(paths configpaths.ConfigPaths, slug string) TransferDec
 	declared := TransferDeclarations{
 		Hosts: map[string][]string{}, HeaderBound: map[string]HeaderScope{},
 		LiteralPlaceholders: map[string]bool{}, ProjectOwned: map[string]bool{},
+		AnyHost: map[string]bool{},
 	}
 	for _, name := range slices.Sorted(maps.Keys(effective)) {
 		winner := effective[name]
@@ -69,6 +73,7 @@ func DeclaredForTransfer(paths configpaths.ConfigPaths, slug string) TransferDec
 			continue
 		}
 		if winner.spec.AllowAnyHostDangerous {
+			declared.AnyHost[name] = true
 			continue
 		}
 		hosts := slices.DeleteFunc(append([]string{winner.spec.Host}, winner.spec.Hosts...),

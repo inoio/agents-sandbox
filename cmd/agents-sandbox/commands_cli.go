@@ -183,6 +183,9 @@ func seedSetupFromHost(
 		ui.Infof("first-run setup: left out %s of your host config; it is not part of the import",
 			strings.Join(location, "."))
 	}
+	for _, name := range seeded.CreatedSecrets {
+		ui.Infof("first-run setup: created the secret %s", name)
+	}
 	if seeded.InstructionFiles != 0 {
 		ui.Infof(
 			"first-run setup: copied %d instruction file(s) into %s",
@@ -201,7 +204,7 @@ func seedOptions(ui loggerPrompterUI, paths configpaths.ConfigPaths, slug, agent
 		ui.Warnf("first-run setup: %s in the %s config: %s", diagnostic.Key, diagnostic.Scope, diagnostic.Reason)
 	}
 	options := firstrun.SeedOptions{
-		Patterns: tier.Patterns, Declare: nil, OmitEntries: nil,
+		Patterns: tier.Patterns, Declare: nil, OmitEntries: nil, CreateSecrets: nil, LookupEnv: nil,
 		OnLockWait: func() { ui.Info(secretbinding.LockWaitNotice(slug)) },
 	}
 	if ui.IsInteractive() {
@@ -210,6 +213,9 @@ func seedOptions(ui loggerPrompterUI, paths configpaths.ConfigPaths, slug, agent
 		}
 		options.OmitEntries = func(offer firstrun.OmitOffer) bool {
 			return leaveOutEntries(ui, offer)
+		}
+		options.CreateSecrets = func(offer firstrun.SecretOffer) bool {
+			return createReferencedSecrets(ui, offer)
 		}
 	}
 	return options
@@ -225,6 +231,28 @@ func leaveOutEntries(ui termio.Confirmer, offer firstrun.OmitOffer) bool {
 	}
 	lines = append(lines,
 		"Import the rest without them? They stay in your host config and are not copied.")
+	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
+	return err == nil && accepted
+}
+
+// createReferencedSecrets asks, in one confirmation prompt, whether to create
+// each secret the host config references by {env:NAME} from the host variable
+// of that name. The prompt names the variable, the host, and the header, never a
+// value.
+func createReferencedSecrets(ui termio.Confirmer, offer firstrun.SecretOffer) bool {
+	lines := []string{offer.Agent + "'s host config references secrets that nothing declares:"}
+	for _, secret := range offer.Secrets {
+		line := "  " + secret.EnvVar + " -> " + secret.Host
+		if secret.HeaderField != "" {
+			line += " (" + secret.HeaderField + " header only)"
+		}
+		lines = append(lines, line)
+	}
+	lines = append(lines,
+		"Create them from the environment variables of the same name? They are stored as secrets for this "+
+			"repository and sent only to the named host; the value is never copied into the VM, but a "+
+			"variable of that name exists there holding a placeholder, so other tools reading it see the "+
+			"placeholder. Declining stores nothing; a setting that needs one of them is then left out, or the import is refused.")
 	accepted, err := ui.Confirm(strings.Join(lines, "\n"), false)
 	return err == nil && accepted
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -98,6 +99,10 @@ func requireAllowed(t *testing.T, decision Decision, msgAndArgs ...any) {
 
 func requireRefused(t *testing.T, want TransferReason, decision Decision, msgAndArgs ...any) {
 	t.Helper()
+	// A missing declaration also names the secret it lacks, which its own tests check.
+	if decision.Reason == ReasonDependencyMissing {
+		decision.Binding = nil
+	}
 	require.Equal(t, Decision{Disposition: Refuse, Reason: want}, decision, msgAndArgs...)
 }
 
@@ -1768,5 +1773,186 @@ func TestOpencode2ProviderKeyKeepsAPlainEndpointHost(t *testing.T) {
 		decision := opencode2DecideIn(t, TransferSeed, document, nil, "provider", "p", "options", "apiKey")
 
 		require.Equal(t, StaticCredential, decision.Disposition, baseURL)
+	}
+}
+
+// An {env:NAME} reference nothing declares names the secret that would satisfy
+// it, so the seed can offer to create it; a ${NAME} reference, which needs the
+// literal placeholder declared by hand, does not.
+func TestOpencode2UndeclaredEnvReferenceNamesTheMissingSecret(t *testing.T) {
+	t.Parallel()
+	provider := func(apiKey string) Decision {
+		return opencode2Decide(t,
+			`{"provider":{"p":{"options":{"baseURL":"https://api.example.com/v1","apiKey":"`+apiKey+`"}}}}`, nil,
+			"provider", "p", "options", "apiKey")
+	}
+	header := func(value string) Decision {
+		return opencode2DecideWith(t, mcpHeaderDocument(`{"Authorization":"`+value+`"}`),
+			&PolicyContext{Direction: TransferSeed}, "mcp", "servers", "jira", "headers", "Authorization")
+	}
+
+	envProvider := provider("{env:K}")
+	require.Equal(t, ReasonDependencyMissing, envProvider.Reason)
+	require.Equal(t, &CredentialBinding{
+		Provider: "p", EnvVar: "K", Hosts: []string{"api.example.com"},
+		Host: "api.example.com",
+	}, envProvider.Binding)
+	envHeader := header("Bearer {env:K}")
+	require.Equal(t, ReasonDependencyMissing, envHeader.Reason)
+	require.Equal(t, "K", envHeader.Binding.EnvVar)
+	require.Equal(t, "mcp.example.com", envHeader.Binding.Host)
+	require.Equal(t, "authorization", envHeader.Binding.HeaderField)
+
+	require.Nil(t, provider("${K}").Binding)
+	require.Nil(t, header("${K}").Binding)
+	write := opencode2DecideIn(t, TransferWriteBack,
+		`{"provider":{"p":{"options":{"baseURL":"https://api.example.com/v1","apiKey":"{env:K}"}}}}`, nil,
+		"provider", "p", "options", "apiKey")
+	require.Nil(t, write.Binding, "a write-back never offers to create a secret")
+}
+
+func TestTransferListsTheSecretsAnEnvReferenceLacks(t *testing.T) {
+	t.Parallel()
+	result := opencode2Seed(t, `{"provider":{"p":{"options":{"baseURL":"https://api.example.com/v1",`+
+		`"apiKey":"{env:K}"}}},"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/m",`+
+		`"headers":{"Authorization":"Bearer {env:J}"}}}}}`, "mcp.servers.jira.**")
+
+	require.ElementsMatch(t, []MissingSecret{
+		{EnvVar: "K", Host: "api.example.com", HeaderField: "", Path: []string{"provider", "p", "options", "apiKey"}},
+		{
+			EnvVar: "J", Host: "mcp.example.com", HeaderField: "authorization",
+			Path: []string{"mcp", "servers", "jira", "headers", "Authorization"},
+		},
+	}, result.Missing)
+}
+
+func TestOpencode2OffersNoMissingSecretForAHostASecretCannotBeScopedTo(t *testing.T) {
+	t.Parallel()
+	for _, host := range []string{"api_x.example.com", "localhost", opencode2HostGateway, "127.0.0.1"} {
+		document := `{"provider":{"p":{"options":{"baseURL":"https://` + host + `/v1","apiKey":"{env:P_KEY}"}}}}`
+
+		result := opencode2Seed(t, document)
+
+		require.Empty(t, result.Missing, host)
+		require.NotEmpty(t, result.Refusals, host)
+	}
+}
+
+func TestOpencode2OffersASecretForAReferenceOnlyWhenItsBaseURLIsAccepted(t *testing.T) {
+	t.Parallel()
+	cases := map[string]bool{
+		`"baseURL":"http://remote.example.com/v1",`:          false,
+		`"baseURL":"ftp://remote.example.com/v1",`:           false,
+		`"baseURL":"https://user:pw@remote.example.com/v1",`: false,
+		`"baseURL":"https://remote.example.com/v1?x=1",`:     false,
+		`"baseURL":"https://remote.example.com/v1#frag",`:    false,
+		`"baseURL":"https://remote.example.com/unknown/v2",`: false,
+		`"baseURL":"https://remote.example.com/v1",`:         true,
+		``: true,
+	}
+	for baseURL, wantMissing := range cases {
+		document := `{"provider":{"openrouter":{"options":{` + baseURL + `"apiKey":"{env:K}"}}}}`
+
+		result := opencode2Seed(t, document)
+
+		require.Equal(t, wantMissing, len(result.Missing) == 1, baseURL)
+	}
+}
+
+func TestOpencode2OffersNoMissingSecretForAnAmbiguouslySpelledHost(t *testing.T) {
+	t.Parallel()
+	for _, host := range []string{"api.example.com.", "0x7f.1", "x.localhost"} {
+		document := `{"provider":{"p":{"options":{"baseURL":"https://` + host + `/v1","apiKey":"{env:K}"}}}}`
+
+		require.Empty(t, opencode2Seed(t, document).Missing, host)
+	}
+}
+
+func TestOpencode2KeepsTheMissingSecretsOfAReferenceUnderAnUnreviewedPath(t *testing.T) {
+	t.Parallel()
+	document := `{"mcp":{"servers":{"jira":{"type":"remote","url":"https://mcp.example.com/m",` +
+		`"headers":{"Authorization":"Bearer {env:JIRA_TOKEN}"}}}}}`
+
+	result := opencode2Seed(t, document)
+
+	require.Len(t, result.Missing, 1)
+	require.Equal(t, "JIRA_TOKEN", result.Missing[0].EnvVar)
+}
+
+func TestOpencode2NeverOffersASecretNamedLikeASystemVariable(t *testing.T) {
+	t.Parallel()
+	for name, offered := range map[string]bool{
+		"PATH": false, "HOME": false, "BROWSER": false, "UV_NATIVE_TLS": false, "FTP_PROXY": false, "DOCKER_CONFIG": false, "LD_PRELOAD": false, "LC_ALL": false, "XDG_CONFIG_HOME": false, "MSB_X": false,
+		"SSL_CERT_FILE": false, "BASH_ENV": false, "DYLD_LIBRARY_PATH": false, "TZ": false, "path": false,
+		"HTTPS_PROXY": false, "https_proxy": false, "NODE_OPTIONS": false, "GIT_SSH_COMMAND": false, "DOCKER_HOST": false,
+		"AGENTS_SANDBOX_HOME": false, "NPM_CONFIG_REGISTRY": false, "PYTHONPATH": false, "SSH_AUTH_SOCK": false,
+		"JIRA_TOKEN": true, "PATHS": true, "MY_HOME": true, "API_KEY": true,
+	} {
+		document := `{"provider":{"p":{"options":{"baseURL":"https://api.example.com/v1","apiKey":"{env:` + name + `}"}}}}`
+
+		decision := opencode2DecideIn(t, TransferSeed, document, nil, "provider", "p", "options", "apiKey")
+
+		require.Equal(t, offered, decision.Binding != nil, name)
+	}
+}
+
+func TestOpencode2OffersAGlobalIPv6EndpointHostAsWritten(t *testing.T) {
+	t.Parallel()
+	document := `{"provider":{"p":{"options":{"baseURL":"https://[2001:db8::1]/v1","apiKey":"{env:P_API_KEY}"}}}}`
+
+	decision := opencode2DecideIn(t, TransferSeed, document, nil, "provider", "p", "options", "apiKey")
+
+	require.NotNil(t, decision.Binding)
+	require.Equal(t, "2001:db8::1", decision.Binding.Host)
+}
+
+func TestOpencode2NeverOffersAnAgentOwnedVariableForAnMCPHeader(t *testing.T) {
+	t.Parallel()
+	for name, offered := range map[string]bool{"OPENCODE_SERVER_PASSWORD": false, "JIRA_TOKEN": true} {
+		document := `{"mcp":{"servers":{"s":{"type":"remote","url":"https://x.example.com/m",` +
+			`"headers":{"X-API-Key":"{env:` + name + `}"}}}}}`
+
+		decision := opencode2DecideIn(t, TransferSeed, document, nil, "mcp", "servers", "s", "headers", "X-API-Key")
+
+		require.Equal(t, offered, decision.Binding != nil, name)
+	}
+}
+
+// Every variable a profile sets in the guest is one the user's secret must not
+// replace, so a new profile variable fails here until the list names it.
+func TestSystemVariableNamesCoverEveryProfileGuestVariable(t *testing.T) {
+	t.Parallel()
+	for _, agentName := range agent.Names() {
+		profile, ok := agent.Lookup(agentName)
+		require.True(t, ok, agentName)
+		for name := range profile.ImageSpec().AgentEnv {
+			require.True(t, systemVariableName(name), "%s sets %s in the guest", agentName, name)
+		}
+	}
+}
+
+func TestSystemVariableNameMatchesEveryListedNameAndPrefix(t *testing.T) {
+	t.Parallel()
+	for _, name := range systemVariableNames {
+		require.True(t, systemVariableName(name), name)
+		require.True(t, systemVariableName(strings.ToLower(name)), name)
+	}
+	for _, prefix := range systemVariablePrefixes {
+		require.True(t, systemVariableName(prefix+"ANYTHING"), prefix)
+	}
+	for _, name := range []string{"JIRA_TOKEN", "OPENROUTER_API_KEY", "GOOGLE_API_KEY", "PATHS", "MY_HOME", "CIRCLE_TOKEN"} {
+		require.False(t, systemVariableName(name), name)
+	}
+}
+
+func TestOpencode2NeverOffersASecretForAnOverlongNameOrHost(t *testing.T) {
+	t.Parallel()
+	name := strings.Repeat("A", 256)
+	host := strings.Repeat("a", 250) + ".com"
+	for label, document := range map[string]string{
+		"name": `{"provider":{"p":{"options":{"baseURL":"https://api.example.com/v1","apiKey":"{env:` + name + `}"}}}}`,
+		"host": `{"provider":{"p":{"options":{"baseURL":"https://` + host + `/v1","apiKey":"{env:K}"}}}}`,
+	} {
+		require.Empty(t, opencode2Seed(t, document).Missing, label)
 	}
 }

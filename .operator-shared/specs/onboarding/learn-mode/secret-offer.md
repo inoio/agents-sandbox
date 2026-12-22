@@ -1,0 +1,37 @@
+---
+description: 'Contract for the strict seed''s offer to create the env secret a host config''s {env:NAME} reference lacks: what is offered, when the value is read, and what stays refused.'
+read_if: 'Changing SeedOptions.CreateSecrets/LookupEnv, transfer.MissingSecret, the secret-offer prompt, or how a refused {env:NAME} dependency-missing reference is satisfied.'
+---
+
+# Secret offer for `{env:NAME}` references
+
+The strict opencode2 seed refuses a reference nothing declares (`dependency-missing`). For `{env:NAME}` it can offer to
+create the declaration instead.
+
+- **What is offered.** A seeded `{env:NAME}` reference (provider `apiKey`, or an MCP `Authorization`/`X-API-Key`-style
+  header) that no scope declares yields a `transfer.MissingSecret`: the name, the host the reference's endpoint implies,
+  and the one header it is limited to (empty for a provider key). `${NAME}` references, write-backs, and a name two
+  references scope differently are never offered, nor is a name from the system-variable list in the transfer policy (`PATH`, `HOME`, `LC_*`, `XDG_*`, `DOCKER_*`, every variable a profile or the runner image sets in the guest, and similar): the secret would replace that variable in the guest.
+- **Consent and source.** Only the named variable is read from the host environment, and only when it is set to a
+  valid UTF-8 value of at least eight bytes on one line, without surrounding whitespace or control, format, or line-separator characters (a shorter value is no credential and its text would collide with the config). The prompt (`SeedOptions.CreateSecrets`, interactive only) lists name, host and header,
+  never a value. Declining, or a non-interactive run, writes no secret for it: the reference stays undeclared, so the file is refused, or, when only an omittable entry holds it, the omission offer may leave that entry out; instruction files are seeded as before.
+- **Offered only for an importable unit.** Before the prompt the seed dry-runs the install with every later offer
+  (omission, declare) accepted: the same offers, unit walk, admission, secret creation, and install preconditions as
+  the real run, writing nothing. The secret is offered only if that run installs, and only the secrets the unit still
+  references after the omissions. A second reference the seed cannot satisfy, a refused `baseURL`, a value the admitted
+  config still holds, a name another credential claims differently, an existing managed copy, or (in a reopened setup)
+  an overlap with an existing agent config file suppresses the offer,
+  so the user never consents to a secret a later refusal makes useless. The prompt lists every secret it would create,
+  with host and header, and says a variable of that name exists in the VM with a placeholder value; it never truncates.
+  The dry run reads the existing agent config files before the lock; the seed reads them again under it.
+- **Consent before use.** Before the prompt the seed only checks that each named variable is set to a usable value, so it never asks for a secret it cannot create; the value is neither shown nor kept. It is read again for the secret only after the user accepts, under the lock.
+- **With the omission offer.** The secret offer runs first, and counts the omission as made: a secret only an entry the omission would leave out references is not offered, and the omission is counted only when its offer will run (`entry-omission.md`).
+- **Order.** The secret offer runs before the declare offer, so a file with a missing secret and an unreviewed path gets both.  A reference under a path nothing authorizes is offered too, and the path is then offered for declaring.
+- **Install.** The accepted secrets count as declared for the walk, so the reference authorizes against the host and
+  header the dialog named. They are written with the unit's other new secrets and roll back with it. A secret no
+  admitted member still references is not written.
+- **Under the lock.** The variable is read again; one no longer set refuses the unit. A reference that moved to another
+  host or header no longer matches the declared scope and refuses.
+- **Scope of the secret.** It is stored in the per-slug `env.secret.yaml`, with the default placeholder; the managed config
+  keeps `{env:NAME}`, which the harness expands in the guest to that placeholder. A name already declared (also for any host, or in the project; even with another
+  host) is never offered or overwritten.

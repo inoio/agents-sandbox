@@ -24,6 +24,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/sandbox/session"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
+	"github.com/inoio/agents-sandbox/internal/sandbox/transfer"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 	"github.com/inoio/agents-sandbox/internal/testutil"
@@ -1496,5 +1497,121 @@ func TestRunFirstRunOffersTheStrictSeedBesideOnlyASecretDeclaration(t *testing.T
 	}
 	if !strings.Contains(string(managed), "{env:OPENROUTER_API_KEY}") {
 		t.Errorf("managed config = %s, want the declared reference", managed)
+	}
+}
+
+// TestRunFirstRunSeedOffersToCreateTheSecretAnEnvReferenceLacks pins the offer:
+// the prompt names each variable and the host it would be sent to and never a
+// value, an accepted offer creates the secret from the host environment and
+// reports it, and a declined offer changes nothing.
+func TestRunFirstRunSeedOffersToCreateTheSecretAnEnvReferenceLacks(t *testing.T) {
+	const value = "host-secret-AAAAAAAAAAAA"
+	for _, accept := range []bool{true, false} {
+		t.Run(fmt.Sprintf("accept=%v", accept), func(t *testing.T) {
+			initTestProjectDir(t)
+			enableLearnMode(t)
+			enableStrictConfigTransfer(t)
+			t.Setenv("P_API_KEY", value)
+
+			captureSessionRun(t)
+			root, ui := setupRunMocks(
+				t, &msbtest.MockMsbClient{}, &msbtest.MockSandbox{}, cmdRun, "--agent", "opencode2",
+			)
+			paths := configpaths.Get()
+			hostHome, err := paths.UserHomeDir()
+			if err != nil {
+				t.Fatalf("UserHomeDir: %v", err)
+			}
+			hostConfigDir := filepath.Join(hostHome, ".config", "opencode")
+			if err := os.MkdirAll(hostConfigDir, 0o755); err != nil {
+				t.Fatalf("create host config dir: %v", err)
+			}
+			testutil.WriteFile(t, hostConfigDir, "opencode.jsonc",
+				`{"provider":{"p":{"options":{"baseURL":"https://api.example.com/v1","apiKey":"{env:P_API_KEY}"}}}}`)
+			slug := effectiveConfigSlugForTest(t, mustIdentity(t, "."))
+
+			ui.IsInteractiveResult = true
+			ui.ConfirmResult = accept
+			ui.SelectFn = func(string, []termio.Choice, string) (string, error) {
+				return string(firstrun.ChoiceLearnFromHost), nil
+			}
+			if err := root.Execute(); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+
+			if len(ui.ConfirmCalls) != 1 {
+				t.Fatalf("Confirm calls = %d, want the secret offer asked once", len(ui.ConfirmCalls))
+			}
+			prompt := ui.ConfirmCalls[0]
+			for _, want := range []string{"P_API_KEY", "api.example.com", "never copied into the VM"} {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("prompt = %q, want it to contain %q", prompt, want)
+				}
+			}
+			if strings.Contains(prompt, value) {
+				t.Errorf("prompt = %q, want no secret value", prompt)
+			}
+			secrets, readErr := os.ReadFile(filepath.Join(paths.UserSlugConfigDir(slug), "env.secret.yaml"))
+			if accept != (readErr == nil && strings.Contains(string(secrets), "P_API_KEY")) {
+				t.Errorf("secret file = %q (err %v), want the secret only on acceptance", secrets, readErr)
+			}
+			infos := strings.Join(ui.InfoCalls, "\n")
+			if accept != strings.Contains(infos, "created the secret P_API_KEY") {
+				t.Errorf("info lines = %q, want the created-secret line only on acceptance", infos)
+			}
+		})
+	}
+}
+
+func TestCreateReferencedSecretsNamesTheHeaderAFieldLimitsAndNeverAValue(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+
+	accepted := createReferencedSecrets(ui, firstrun.SecretOffer{Agent: "opencode2", Secrets: []transfer.MissingSecret{
+		{EnvVar: "KEY_A", Host: "a.example.com", HeaderField: "", Path: nil},
+		{EnvVar: "KEY_B", Host: "b.example.com", HeaderField: "Authorization", Path: nil},
+	}})
+
+	if !accepted || len(ui.ConfirmCalls) != 1 {
+		t.Fatalf("accepted = %v, confirm calls = %d, want one accepted prompt", accepted, len(ui.ConfirmCalls))
+	}
+	prompt := ui.ConfirmCalls[0]
+	if !strings.Contains(prompt, "  KEY_A -> a.example.com\n") ||
+		!strings.Contains(prompt, "  KEY_B -> b.example.com (Authorization header only)\n") {
+		t.Errorf("prompt = %q, want each variable with its host and only the header-limited one marked", prompt)
+	}
+}
+
+func TestCreateReferencedSecretsDeclinesWhenThePromptFails(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true, ConfirmErr: errors.New("closed")}
+
+	if createReferencedSecrets(ui, firstrun.SecretOffer{Agent: "opencode2", Secrets: nil}) {
+		t.Error("a failed prompt must decline")
+	}
+}
+
+func TestCreateReferencedSecretsListsEverySecretItWouldCreate(t *testing.T) {
+	ui := &termiotest.Mock{IsInteractiveResult: true, ConfirmResult: true}
+	var secrets []transfer.MissingSecret
+	for index := range 14 {
+		secrets = append(secrets, transfer.MissingSecret{
+			EnvVar: fmt.Sprintf("KEY_%02d", index), Host: fmt.Sprintf("host%02d.example.com", index),
+			HeaderField: "", Path: nil,
+		})
+	}
+
+	createReferencedSecrets(ui, firstrun.SecretOffer{Agent: "opencode2", Secrets: secrets})
+
+	prompt := ui.ConfirmCalls[0]
+	for index := range 14 {
+		for _, want := range []string{fmt.Sprintf("KEY_%02d", index), fmt.Sprintf("host%02d.example.com", index)} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("prompt = %q, want every secret and host disclosed, missing %q", prompt, want)
+			}
+		}
+	}
+	for _, want := range []string{"holding a placeholder", "Declining stores nothing; a setting that needs one of them is then left out, or the import is refused."} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt = %q, want it to contain %q", prompt, want)
+		}
 	}
 }
