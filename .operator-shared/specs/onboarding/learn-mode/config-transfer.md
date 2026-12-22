@@ -231,6 +231,10 @@ is not asked about again, as a provider key is moved without a question. The ins
 OpenCode 2 sends verbatim for the proxy to substitute. Two servers whose names yield one env-var name with
 different values or hosts refuse.
 
+A provider key is scoped to the host of its `baseURL`, which must be written with ASCII letters, digits, `.`, `-`, and `:`.
+A pattern host (`*`, `*.com`) refuses the key as `credential-unclassified` on seed and write-back, and the read-back's
+endpoint-host fallback names no host for it, so no secret scope widens from a configured URL.
+
 ## Authorization
 
 **Every transferred entry is authorized by an explicit contextual policy or the whole candidate is refused.**
