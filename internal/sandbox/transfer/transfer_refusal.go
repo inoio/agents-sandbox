@@ -28,6 +28,8 @@ var refusalRank = map[TransferReason]int{
 	ReasonWriteBackChanged:       3,
 	ReasonBaselineMissing:        3,
 	ReasonValueOutsideDomain:     4,
+	ReasonOmittedEntryReferenced: 4,
+	ReasonOmittedEntryChanged:    4,
 	ReasonUnsupportedPath:        5,
 	// gomutants:disable-next-line INTEGER_INCREMENT reason="the highest rank orders last at any larger value"
 	ReasonUnsupportedFile: 6,
@@ -54,6 +56,8 @@ var reasonMeanings = map[TransferReason]string{
 	ReasonCredentialUnclassified: "it holds a credential the transfer cannot turn into a secret reference",
 	ReasonMCPHeaderUnsupported:   "it holds an MCP header the transfer cannot take",
 	ReasonBaselineMissing:        "the launch baseline was not recorded",
+	ReasonOmittedEntryReferenced: "a setting refers to an entry that is left out of the import",
+	ReasonOmittedEntryChanged:    "an entry to leave out changed after you were asked",
 }
 
 // Highest returns the refusal whose reason ranks highest, the first of its
@@ -132,6 +136,7 @@ func renderPrimaryRefusal(file, agentName string, direction Direction, refusal T
 			"reference it as `{env:NAME}`." + unchanged
 	case ReasonUnsupportedFormat, ReasonInvalidSyntax, ReasonAmbiguousDocument, ReasonUnsupportedFile,
 		ReasonValueOutsideDomain, ReasonCredentialConflict, ReasonDependencyMissing, ReasonWriteBackChanged,
+		ReasonOmittedEntryReferenced, ReasonOmittedEntryChanged,
 		ReasonBaselineMissing, ReasonLimitExceeded:
 	case ReasonUnauthorizedReference:
 		return "Did not copy `" + file + "`: it uses a reference (`{env:…}`, `{file:…}`, or `${…}`)" + at +
@@ -162,7 +167,8 @@ func RenderBaseline(agentName string, reason TransferReason) string {
 	case ReasonHarnessUnsupported, ReasonUnsupportedFormat, ReasonInvalidSyntax, ReasonAmbiguousDocument,
 		ReasonUnsupportedFile, ReasonUnsupportedPath, ReasonExcludedPath, ReasonValueOutsideDomain,
 		ReasonCredentialUnclassified, ReasonMCPHeaderUnsupported, ReasonCredentialConflict, ReasonDependencyMissing,
-		ReasonUnauthorizedReference, ReasonWriteBackChanged, ReasonLimitExceeded:
+		ReasonUnauthorizedReference, ReasonWriteBackChanged, ReasonLimitExceeded, ReasonOmittedEntryReferenced,
+		ReasonOmittedEntryChanged:
 	}
 	return ""
 }

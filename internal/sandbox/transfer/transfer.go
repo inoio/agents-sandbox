@@ -37,6 +37,10 @@ const (
 	ReasonUnsupportedPath    TransferReason = "unsupported-path"
 	ReasonExcludedPath       TransferReason = "excluded-path"
 	ReasonValueOutsideDomain TransferReason = "value-outside-domain"
+	// ReasonOmittedEntryReferenced marks a setting that refers to an entry the seed leaves out.
+	ReasonOmittedEntryReferenced TransferReason = "omitted-entry-referenced"
+	// ReasonOmittedEntryChanged marks an entry that changed after the user chose to leave it out.
+	ReasonOmittedEntryChanged TransferReason = "omitted-entry-changed"
 	//nolint:gosec // G101: a reason code, not a credential
 	ReasonCredentialUnclassified TransferReason = "credential-unclassified"
 	ReasonMCPHeaderUnsupported   TransferReason = "mcp-header-unsupported"
@@ -234,6 +238,15 @@ type TransferRequest struct {
 	// UnitDocuments are the parsed documents of the other files the harness
 	// merges with this one: a name one of them declares resolves here too.
 	UnitDocuments []*configdecode.TransferDocument
+	// Omit lists the decoded paths of whole entries (from OmittableEntries) the
+	// seed leaves out: they are removed before the walk, and a remaining
+	// setting that refers to one refuses the file.
+	//exhaustruct:optional
+	Omit []OmitEntry
+	// OmitNames are the names of every entry the seed leaves out of the whole
+	// unit, so a setting in this file that refers to one refuses it too.
+	//exhaustruct:optional
+	OmitNames []string
 }
 
 // HeaderSecret is one request header whose literal credential a transfer stores
@@ -300,6 +313,8 @@ type TransferResult struct {
 	// refusal order: what the user tier could authorize.
 	Declarable []DeclarablePath
 	Approved   [][]string
+	// Omitted holds the decoded path of each entry the walk left out.
+	Omitted [][]string
 	// Automatic is false when the harness has no reviewed policy: the walk ran
 	// tier-only, so only user-declared paths could be authorized.
 	Automatic bool
@@ -331,6 +346,7 @@ type transferWalk struct {
 	// approvedSeen indexes approved by approvedKey, so recording stays linear.
 	approvedSeen map[string]bool
 	declarable   []DeclarablePath
+	omitted      [][]string
 }
 
 // Transfer walks one file through its harness's policy and the user path tier
@@ -348,6 +364,7 @@ func Transfer(req TransferRequest) TransferResult {
 		Approved:   walk.approved,
 		Declarable: walk.declarable,
 		Automatic:  walk.automatic,
+		Omitted:    walk.omitted,
 	}
 	if len(walk.refusals) > 0 {
 		return result
@@ -384,6 +401,24 @@ func walkTransfer(policy TransferPolicy, automatic bool, req TransferRequest) tr
 		return walk
 	}
 	walk.document = document
+	removed, changed := omitEntries(document, req.Omit)
+	walk.omitted = removed
+	if changed {
+		walk.refusals = []TransferRefusal{
+			{Reason: ReasonOmittedEntryChanged, Location: nil, Offset: document.Root.Offset},
+		}
+		return walk
+	}
+	names := slices.Clone(req.OmitNames)
+	for _, path := range removed {
+		names = append(names, path[len(path)-1])
+	}
+	if referencesAny(document.Root, names) {
+		walk.refusals = []TransferRefusal{
+			{Reason: ReasonOmittedEntryReferenced, Location: nil, Offset: document.Root.Offset},
+		}
+		return walk
+	}
 	if document.Root.Kind != configdecode.TransferObject {
 		// A non-object root holds no path a pattern could authorize.
 		walk.refusals = []TransferRefusal{

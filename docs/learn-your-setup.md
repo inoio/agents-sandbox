@@ -97,6 +97,14 @@ created the agent directory, the seed does not copy your instruction files and r
 it, so that it does not displace a legacy `opencode/` directory in another checkout. The report lists the files it
 withheld; copying them in yourself creates the directory and has that effect.
 
+In an interactive run, when an MCP server is the only thing that refuses an otherwise importable config, agents-sandbox
+offers to import the rest without it. The prompt names each server (its id shows only when it is a plain lowercase name)
+and the reason, never a value; the server stays in your host config and is not copied. Only whole MCP servers can be
+left out, because dropping a single header or permission rule could widen access. If a remaining setting refers to the
+server (a permission such as `jira_*`, or a name or text that mentions it as a word), nothing is offered and the import
+stays refused. A non-interactive run keeps refusing. The import does not offer the server again later: it is part of
+your host config, not of the managed copy.
+
 A provider's literal `apiKey` becomes a secret scoped to the provider's endpoint host: the `baseURL` host, else the
 host models.dev records, else the reviewed default host of providers such as `anthropic` or `openai`. A region- or
 account-bound provider such as `azure` needs a `baseURL`. A literal key for an `https://host.microsandbox.internal`

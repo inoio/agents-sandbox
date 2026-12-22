@@ -1,0 +1,214 @@
+package transfer
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"hash"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf16"
+
+	"github.com/inoio/agents-sandbox/internal/configdecode"
+	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
+)
+
+// entryOmitter is the optional policy role that names the whole entries a seed
+// may leave out of the import, such as an MCP server. Nothing smaller is
+// omittable: dropping a permission rule or a restriction could widen access.
+type entryOmitter interface {
+	OmittableEntries(document *configdecode.TransferDocument) [][]string
+}
+
+// OmittableEntries returns the decoded path of each whole entry of document the
+// policy lets a seed leave out, in document order; nil for a policy with none.
+func OmittableEntries(policy TransferPolicy, document *configdecode.TransferDocument) [][]string {
+	omitter, ok := policy.(entryOmitter)
+	if !ok {
+		return nil
+	}
+	return omitter.OmittableEntries(document)
+}
+
+// SafeEntryName reports whether a refusal prompt may print an entry id: a plain
+// lowercase name that does not read as a secret.
+func SafeEntryName(name string) bool {
+	return entryName.MatchString(name) && !secretshape.LooksLikeSecretValue(name)
+}
+
+var entryName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// ReasonMeaning is the one-line meaning of a refusal reason.
+func ReasonMeaning(reason TransferReason) string { return reasonMeanings[reason] }
+
+// ReferencesOmittedEntry reports whether a key or string value of document holds
+// the name of an entry the seed leaves out as a whole word.
+func ReferencesOmittedEntry(document *configdecode.TransferDocument, names []string) bool {
+	return document != nil && referencesAny(document.Root, names)
+}
+
+// OmitEntry names a whole entry to leave out and the fingerprint its value had
+// when the user was asked; an empty fingerprint matches any value.
+type OmitEntry struct {
+	Path        []string
+	Fingerprint string
+}
+
+// EntryFingerprint returns a digest of the value at path in document, or "" when
+// no member is there.
+func EntryFingerprint(document *configdecode.TransferDocument, path []string) string {
+	if document == nil {
+		return ""
+	}
+	node := document.Root
+	for _, segment := range path {
+		if node = lookupChildValue(node, segment); node == nil {
+			return ""
+		}
+	}
+	hasher := sha256.New()
+	writeValue(hasher, node)
+	return hex.EncodeToString(hasher.Sum(nil))
+}
+
+// writeValue streams a value's kind, scalar, and children into out with every
+// string length-prefixed and every group count-prefixed, so two distinct values
+// never frame to the same bytes and the output grows linearly with the value.
+func writeValue(out hash.Hash, node *configdecode.TransferValue) {
+	writeFramed(out, fmt.Sprintf("%d/%d/%d", node.Kind, len(node.Members), len(node.Elements)))
+	writeFramed(out, node.Scalar)
+	for _, member := range node.Members {
+		writeFramed(out, member.Key)
+		writeValue(out, member.Value)
+	}
+	for _, element := range node.Elements {
+		writeValue(out, element)
+	}
+}
+
+func writeFramed(out hash.Hash, text string) {
+	// A hash writer never fails.
+	_, _ = out.Write([]byte(strconv.Itoa(len(text)) + ":" + text))
+}
+
+// omitEntries removes the member each entry names from document and returns the
+// paths it removed. changed reports an entry whose value no longer matches its
+// fingerprint: nothing is removed for it. An entry that names no member is
+// ignored.
+func omitEntries(document *configdecode.TransferDocument, entries []OmitEntry) ([][]string, bool) {
+	var removed [][]string
+	changed := false
+	for _, entry := range entries {
+		parent := document.Root
+		for _, segment := range entry.Path[:len(entry.Path)-1] {
+			if parent = lookupChildValue(parent, segment); parent == nil {
+				break
+			}
+		}
+		if parent == nil {
+			continue
+		}
+		last := entry.Path[len(entry.Path)-1]
+		child := lookupChildValue(parent, last)
+		if child == nil {
+			continue
+		}
+		if entry.Fingerprint != "" && EntryFingerprint(document, entry.Path) != entry.Fingerprint {
+			changed = true
+			continue
+		}
+		parent.Members = slices.DeleteFunc(parent.Members, func(member configdecode.TransferMember) bool {
+			return member.Key == last
+		})
+		removed = append(removed, entry.Path)
+	}
+	return removed, changed
+}
+
+func lookupChildValue(node *configdecode.TransferValue, name string) *configdecode.TransferValue {
+	index := slices.IndexFunc(node.Members, func(member configdecode.TransferMember) bool { return member.Key == name })
+	if index < 0 {
+		return nil
+	}
+	return node.Members[index].Value
+}
+
+// referencesAny reports whether a key or string value anywhere under node holds
+// one of names as a whole word, the way a tool name such as "jira_search" or a
+// permission pattern "jira_*" refers to the MCP server "jira". It ignores case
+// and treats a character the harness rewrites in a tool name as an underscore.
+// It is strict on purpose: a remaining setting that might refer to a dropped
+// server keeps the import refused.
+func referencesAny(node *configdecode.TransferValue, names []string) bool {
+	return referencesWords(node, wordVariants(names))
+}
+
+func referencesWords(node *configdecode.TransferValue, words []*regexp.Regexp) bool {
+	if node == nil {
+		return false
+	}
+	if node.Kind == configdecode.TransferString && holdsWord(node.Scalar, words) {
+		return true
+	}
+	for _, member := range node.Members {
+		if holdsWord(member.Key, words) || referencesWords(member.Value, words) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(node.Elements, func(element *configdecode.TransferValue) bool {
+		return referencesWords(element, words)
+	})
+}
+
+// wordVariants returns the names in their tool-name spellings (see
+// toolSpelling and utf16Spelling), without the empty name, which would match
+// everywhere.
+func wordVariants(names []string) []*regexp.Regexp {
+	var words []*regexp.Regexp
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		spellings := []string{toolSpelling(name)}
+		if utf16 := utf16Spelling(name); utf16 != spellings[0] {
+			spellings = append(spellings, utf16)
+		}
+		for _, spelling := range spellings {
+			words = append(words, regexp.MustCompile(`(?:^|[^a-z0-9])`+regexp.QuoteMeta(spelling)+`(?:$|[^a-z0-9])`))
+		}
+	}
+	return words
+}
+
+// toolSpelling lower-cases text and rewrites every character outside a-z and
+// 0-9 to "_", the way a harness spells a server name inside a tool name.
+func toolSpelling(text string) string {
+	return strings.Map(func(character rune) rune {
+		lowered := unicode.ToLower(character)
+		if lowered >= 'a' && lowered <= 'z' || lowered >= '0' && lowered <= '9' {
+			return lowered
+		}
+		return '_'
+	}, text)
+}
+
+// utf16Spelling is toolSpelling for a harness that replaces UTF-16 code units,
+// so a character outside the basic plane becomes two underscores.
+func utf16Spelling(text string) string {
+	var spelled strings.Builder
+	for _, character := range text {
+		replacement := toolSpelling(string(character))
+		spelled.WriteString(strings.Repeat(replacement, len(utf16.Encode([]rune{character}))))
+	}
+	return spelled.String()
+}
+
+// holdsWord reports whether text, in tool-name spelling, holds one of the words
+// bounded by characters that are no ASCII letter or digit.
+func holdsWord(text string, words []*regexp.Regexp) bool {
+	text = toolSpelling(text)
+	return slices.ContainsFunc(words, func(word *regexp.Regexp) bool { return word.MatchString(text) })
+}
