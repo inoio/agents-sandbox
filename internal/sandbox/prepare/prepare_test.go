@@ -3413,3 +3413,138 @@ func TestLiveHomeVolumeReportsWhyItIsUnknown(t *testing.T) {
 		})
 	}
 }
+
+func writeProjectDockerfileForTest(t *testing.T, content string) {
+	t.Helper()
+	path := configpaths.Get().ProjectDockerfile()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", filepath.Dir(path), err)
+	}
+	testutil.WritePath(t, path, content)
+}
+
+func TestPlanImageStageAbsentImageUpgradePromptError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	buildCalls := 0
+	dockertest.WithDockerMock(t, &dockertest.MockDockerClient{
+		ImageInspectFn: func(_ context.Context, ref string, _ ...client.ImageInspectOption) (client.ImageInspectResult, error) {
+			if ref == "docker.io/library/debian:trixie-slim" {
+				return client.ImageInspectResult{ID: "sha256:base"}, nil
+			}
+			return client.ImageInspectResult{}, cerrdefs.ErrNotFound.WithMessage("no such image")
+		},
+		ImageBuildFn: func(context.Context, io.Reader, client.ImageBuildOptions) (client.ImageBuildResult, error) {
+			buildCalls++
+			return client.ImageBuildResult{Body: io.NopCloser(strings.NewReader(""))}, nil
+		},
+	})
+	promptErr := errors.New("prompt boom")
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "", promptErr }
+
+	_, err := planImageStage(
+		context.Background(), docker.Get(), configpaths.Get(),
+		sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)},
+		versionDecision{
+			buildVersion: "1.0.0",
+			upgrade:      &agentUpgrade{current: "1.0.0", target: "2.0.0"},
+		},
+		false, options.RunOptions{Agent: "opencode2"}, &ui,
+	)
+	if !errors.Is(err, promptErr) {
+		t.Fatalf("planImageStage error = %v, want prompt error %v", err, promptErr)
+	}
+	if buildCalls != 0 {
+		t.Errorf("docker build calls = %d, want 0 after a prompt error", buildCalls)
+	}
+}
+
+func TestChooseAbsentImageUpgradePlanTargetPlanError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	dockertest.WithNoopDockerMock(t)
+	writeProjectDockerfileForTest(t, "FROM ubuntu:24.04 AS agents-sandbox-base\n")
+	ui := termiotest.NewTestMock(t)
+	ui.IsInteractiveResult = true
+	ui.SelectFn = func(string, []termio.Choice, string) (string, error) { return "1", nil }
+
+	_, _, err := chooseAbsentImageUpgradePlan(
+		context.Background(), docker.Get(), configpaths.Get(),
+		sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)},
+		versionDecision{buildVersion: "1.0.0", upgrade: &agentUpgrade{current: "1.0.0", target: "2.0.0"}},
+		image.ImagePlan{Reasons: []string{"runner image not present locally"}},
+		false, options.RunOptions{Agent: "opencode2"}, &ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), "ensuring image failed") ||
+		!strings.Contains(err.Error(), "render Dockerfile") {
+		t.Fatalf("chooseAbsentImageUpgradePlan error = %v, want wrapped render error", err)
+	}
+}
+
+func TestResolveImageDispositionStageUpgradePlanError(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{})
+	dockertest.WithNoopDockerMock(t)
+	writeProjectDockerfileForTest(t, "FROM ubuntu:24.04 AS agents-sandbox-base\n")
+	decision := imageDecision{
+		Plan: image.ImagePlan{
+			Tag: "runner:tag", AgentName: "opencode2", HasCurrent: true, NeedsBuild: false,
+			Current: image.ImageInfo{Digest: "sha256:current", Ref: "current-ref"},
+		},
+		RunInfo:     image.ImageInfo{Digest: "sha256:current", Ref: "current-ref"},
+		Disposition: imageDispositionNow,
+	}
+	ui := termiotest.NewTestMock(t)
+
+	_, err := resolveImageDispositionStage(
+		context.Background(), configpaths.Get(), docker.Get(),
+		sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)},
+		versionDecision{buildVersion: "1.0.0", upgrade: &agentUpgrade{current: "1.0.0", target: "2.0.0"}},
+		&decision, preparedHome{client: &msbtest.MockMsbClient{}}, false,
+		options.RunOptions{Agent: "opencode2"}, &ui,
+	)
+	if err == nil || !strings.Contains(err.Error(), "ensuring image failed") ||
+		!strings.Contains(err.Error(), "render Dockerfile") {
+		t.Fatalf("resolveImageDispositionStage error = %v, want wrapped render error", err)
+	}
+}
+
+func TestApplyUpgradeTargetRunInfoTable(t *testing.T) {
+	targetCurrent := image.ImageInfo{Digest: "sha256:target", Ref: "target-ref"}
+	for _, tc := range []struct {
+		name              string
+		targetNeedsBuild  bool
+		wantRunInfoDigest string
+	}{
+		{name: "target needs build keeps current run info", targetNeedsBuild: true, wantRunInfoDigest: "sha256:old"},
+		{name: "current target runs its current image", targetNeedsBuild: false, wantRunInfoDigest: "sha256:target"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decision := &imageDecision{
+				Plan:           image.ImagePlan{Tag: "old-tag", AgentName: "opencode2", NeedsBuild: true},
+				RunInfo:        image.ImageInfo{Digest: "sha256:old", Ref: "old-ref"},
+				Disposition:    imageDispositionNow,
+				OfferedVersion: "",
+			}
+			targetPlan := image.ImagePlan{
+				Tag: "target-tag", AgentName: "opencode2", NeedsBuild: tc.targetNeedsBuild,
+				Current: targetCurrent, HasCurrent: true,
+			}
+			got := applyUpgradeTarget(
+				decision,
+				imageDispositionDecision{disposition: imageDispositionNow, useUpgrade: true},
+				&agentUpgrade{current: "1.0.0", target: "2.0.0"},
+				targetPlan,
+			)
+			if got != imageDispositionNow {
+				t.Errorf("disposition = %v, want now", got)
+			}
+			if decision.Plan.Tag != "target-tag" {
+				t.Errorf("Plan.Tag = %q, want target-tag", decision.Plan.Tag)
+			}
+			if decision.RunInfo.Digest != tc.wantRunInfoDigest {
+				t.Errorf("RunInfo.Digest = %q, want %q", decision.RunInfo.Digest, tc.wantRunInfoDigest)
+			}
+		})
+	}
+}

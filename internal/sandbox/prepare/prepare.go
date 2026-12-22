@@ -1142,7 +1142,7 @@ func assessReconfig(
 // resolves the single image decision against them: stale causes plus an
 // optional agent-upgrade cause choose one target plan and one dialog. A
 // background choice registers the outliving rebuild task after the final
-// eligibility check and falls back to now when no registrar is available.
+// eligibility check.
 func resolveImageDispositionStage(
 	ctx context.Context,
 	paths configpaths.ConfigPaths,
@@ -1203,9 +1203,7 @@ func resolveImageDispositionStage(
 	}
 	disposition := applyUpgradeTarget(decision, outcome, upgrade, upgradePlan)
 	if disposition == imageDispositionBackground {
-		disposition = registerDispositionBackground(
-			assessment.opts, dclient, home, session.key, decision, ui,
-		)
+		registerDispositionBackground(assessment.opts, dclient, home, session.key, decision, ui)
 	}
 	if outcome.markOffered != "" {
 		decision.OfferedVersion = outcome.markOffered
@@ -1262,7 +1260,9 @@ func applyUpgradeTarget(
 }
 
 // registerDispositionBackground registers the background rebuild for decision's
-// target plan, falling back to now when no registrar is available.
+// target plan. Background disposition is only reachable after
+// backgroundRebuildEligible, which already requires the registrar and image
+// store registerBackgroundBuild needs.
 func registerDispositionBackground(
 	opts options.RunOptions,
 	dclient docker.Client,
@@ -1270,18 +1270,15 @@ func registerDispositionBackground(
 	key state.Key,
 	decision *imageDecision,
 	ui termio.UI,
-) imageDisposition {
+) {
 	targetPlan := decision.Plan
 	job := image.BackgroundJob{
 		Key:          key,
 		Plan:         targetPlan,
 		AgentVersion: targetPlan.AgentVersion,
 	}
-	if !registerBackgroundBuild(opts, dclient, home.client, job) {
-		return imageDispositionNow
-	}
+	_ = registerBackgroundBuild(opts, dclient, home.client, job)
 	ui.Verbosef("runner image '%s' rebuild deferred to background", targetPlan.Tag)
-	return imageDispositionBackground
 }
 
 // backgroundRebuildEligible reports whether this run can keep its current image

@@ -108,17 +108,13 @@ func resolveImageDisposition(req imageDispositionRequest) (imageDispositionDecis
 	}
 	if req.Upgrade != nil && !req.UI.IsInteractive() {
 		logAvailableAgentUpgrade(req.UI, req.AgentName, req.Upgrade)
-		staleDecision, err := resolveStaleOnlyDisposition(req)
-		if err != nil {
-			// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
-			return imageDispositionDecision{}, err
-		}
+		disposition := staleOnlyDisposition(req)
 		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
-		if staleDecision.disposition == imageDispositionNow {
+		if disposition == imageDispositionNow {
 			return imageDispositionDecision{}, nil
 		}
 		return imageDispositionDecision{
-			disposition: staleDecision.disposition,
+			disposition: disposition,
 			remember:    false,
 			markOffered: "",
 			prompted:    false,
@@ -167,31 +163,26 @@ func resolveUpgradeDisposition(
 	}, nil
 }
 
+// staleOnlyDisposition maps a stale-only request to the non-interactive
+// image.rebuild policy: an eligible background policy defers, and every other
+// value (including ask and unknown values) rebuilds now.
+func staleOnlyDisposition(req imageDispositionRequest) imageDisposition {
+	stale := req.Plan.HasCurrent && req.Plan.NeedsBuild
+	if !stale || req.Opts.Rebuild || explicitAgentVersionChanged(req) || !req.Eligible {
+		return imageDispositionNow
+	}
+	if req.Opts.ImageRebuild == imageRebuildBackground {
+		return imageDispositionBackground
+	}
+	return imageDispositionNow
+}
+
 // resolveStaleOnlyDisposition applies image.rebuild when only stale causes are
 // present, prompting only for an eligible interactive ask.
 func resolveStaleOnlyDisposition(req imageDispositionRequest) (imageDispositionDecision, error) {
-	stale := req.Plan.HasCurrent && req.Plan.NeedsBuild
-	if !stale || req.Opts.Rebuild || explicitAgentVersionChanged(req) || !req.Eligible {
-		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
-		return imageDispositionDecision{}, nil
-	}
-	switch req.Opts.ImageRebuild {
-	case "", imageRebuildNow:
-		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
-		return imageDispositionDecision{}, nil
-	case imageRebuildBackground:
-		return imageDispositionDecision{
-			disposition: imageDispositionBackground,
-			remember:    false,
-			markOffered: "",
-			prompted:    false,
-			useUpgrade:  false,
-		}, nil
-	case imageRebuildAsk:
-		if !req.UI.IsInteractive() {
-			// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
-			return imageDispositionDecision{}, nil
-		}
+	if req.Plan.HasCurrent && req.Plan.NeedsBuild &&
+		!req.Opts.Rebuild && !explicitAgentVersionChanged(req) && req.Eligible &&
+		req.Opts.ImageRebuild == imageRebuildAsk && req.UI.IsInteractive() {
 		answer, err := promptImageRebuild(req.UI, rebuildPromptOptions{
 			reasons:         req.Plan.Reasons,
 			upgrade:         nil,
@@ -211,10 +202,19 @@ func resolveStaleOnlyDisposition(req imageDispositionRequest) (imageDispositionD
 			prompted:    true,
 			useUpgrade:  false,
 		}, nil
-	default:
-		// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
+	}
+	disposition := staleOnlyDisposition(req)
+	// gomutants:disable-next-line RETURN_ZERO reason="imageDispositionDecision{} is already the zero value"
+	if disposition == imageDispositionNow {
 		return imageDispositionDecision{}, nil
 	}
+	return imageDispositionDecision{
+		disposition: disposition,
+		remember:    false,
+		markOffered: "",
+		prompted:    false,
+		useUpgrade:  false,
+	}, nil
 }
 
 // reportConfiguredImageRebuild prints the one info line naming image.rebuild

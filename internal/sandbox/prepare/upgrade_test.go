@@ -2241,3 +2241,24 @@ func TestPlanImageStageSkipVMDoesNotPromptForAbsentImageUpgrade(t *testing.T) {
 		t.Errorf("ReadState error = %v, want no state written", err)
 	}
 }
+
+func TestAvailableAgentUpgradeReturnsNilWithoutCheckerOrCurrent(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "opencode2"}
+	latest := func(context.Context, agent.Agent) (string, error) {
+		t.Fatal("availableAgentUpgrade must not check without a checker or current version")
+		return "", nil
+	}
+	ui := termiotest.NewTestMock(t)
+
+	if got := availableAgentUpgrade(
+		context.Background(), opencodeResolved(t), k, "", latest, &ui,
+	); got != nil {
+		t.Errorf("availableAgentUpgrade(empty current) = %+v, want nil", got)
+	}
+	if got := availableAgentUpgrade(
+		context.Background(), agent.Resolve(&fakeAgent{}), k, "1.0.0", latest, &ui,
+	); got != nil {
+		t.Errorf("availableAgentUpgrade(no checker) = %+v, want nil", got)
+	}
+}
