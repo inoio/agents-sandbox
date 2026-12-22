@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
@@ -107,6 +110,13 @@ type SeedOptions struct {
 	// an otherwise importable file, and reports whether the user accepted. nil
 	// is non-interactive: nothing is left out.
 	OmitEntries func(OmitOffer) bool
+	// CreateSecrets offers to create the secrets the config's {env:NAME}
+	// references lack, each filled from the host environment variable of that
+	// name, and reports whether the user accepted. nil is non-interactive: no
+	// secret is created.
+	CreateSecrets func(SecretOffer) bool
+	// LookupEnv reads a host environment variable; nil reads the process's.
+	LookupEnv func(name string) (string, bool)
 }
 
 // OmitOffer asks the user to import a host file without the whole entries that
@@ -124,6 +134,14 @@ type OmitOffer struct {
 type OmittedEntry struct {
 	Location []string
 	Reason   string
+}
+
+// SecretOffer asks the user to create secrets the host config references by
+// {env:NAME} and nothing declares: each is named with the host it would be sent
+// to and the one header it is limited to. Values are never part of the offer.
+type SecretOffer struct {
+	Agent   string
+	Secrets []transfer.MissingSecret
 }
 
 // transferredFile is one transfer-unit member after its walk.
@@ -159,6 +177,9 @@ type declarations struct {
 	// omitted names them with their rendered locations.
 	omit    map[string][]transfer.OmitEntry
 	omitted []omittedEntry
+	// created are the secrets the accepted offer names; their values are read
+	// from the host environment under the lock.
+	created []transfer.MissingSecret
 	// headerSecrets are the header tokens the accepted offers named.
 	headerSecrets []transfer.HeaderSecret
 	raw           []string
@@ -174,14 +195,36 @@ func (run seedRun) collectDeclarations(
 ) declarations {
 	var collected declarations
 	declared := envsecret.DeclaredForTransfer(run.paths, run.slug)
-	unit := parseUnit(policy, members)
+	// The secrets come first: a reference that lacks one refuses with the
+	// unreviewed paths, which would hide their declare offer.
+	if opts.CreateSecrets != nil {
+		collected.created = run.offerMissingSecrets(policy, members, opts.Patterns, declared, opts)
+	}
+	run.offerLaterDeclarations(&collected, policy, members, opts)
+	return collected
+}
+
+// offerLaterDeclarations runs the omission and declare offers on top of the
+// secrets already in collected.created.
+func (run seedRun) offerLaterDeclarations(
+	collected *declarations, policy transfer.TransferPolicy, members []seedCandidate, opts SeedOptions,
+) {
+	declared := withCreatedSecrets(envsecret.DeclaredForTransfer(run.paths, run.slug), collected.created)
 	if opts.OmitEntries != nil {
-		collected.omit, collected.omitted = run.offerOmissions(policy, members, opts)
+		collected.omit, collected.omitted = run.offerOmissions(policy, members, declared, opts)
 		run.omit = collected.omit
 	}
-	if opts.Declare == nil {
-		return collected
+	if opts.Declare != nil {
+		run.offerDeclarations(collected, policy, members, declared, parseUnit(policy, members), opts)
 	}
+}
+
+// offerDeclarations runs the declare offer for each member whose every refusal
+// is an unreviewed path and records what the user accepted in collected.
+func (run seedRun) offerDeclarations(
+	collected *declarations, policy transfer.TransferPolicy, members []seedCandidate,
+	declared envsecret.TransferDeclarations, unit parsedUnit, opts SeedOptions,
+) {
 	for _, member := range members {
 		// A passing or unreadable member has no declarable refusal, so the
 		// offer below skips it.
@@ -214,7 +257,289 @@ func (run seedRun) collectDeclarations(
 			collected.patterns = append(collected.patterns, compiled)
 		}
 	}
-	return collected
+}
+
+// offerMissingSecrets offers to create the secrets the members' {env:NAME}
+// references lack, under the patterns accepted so far. A variable the host does
+// not set, and a name two references scope differently, are not offered: their
+// references keep refusing.
+func (run seedRun) offerMissingSecrets(
+	policy transfer.TransferPolicy, members []seedCandidate, patterns []keypattern.Pattern,
+	declared envsecret.TransferDeclarations, opts SeedOptions,
+) []transfer.MissingSecret {
+	unit := parseUnit(policy, members)
+	var missing []transfer.MissingSecret
+	for _, member := range members {
+		file, _ := run.transferMember(policy, member, patterns, declared, unit)
+		missing = append(missing, file.result.Missing...)
+	}
+	offerable := run.offerableSecrets(missing, declared)
+	if len(offerable) == 0 {
+		return nil
+	}
+	offerable, installable := run.installableWith(policy, members, offerable, opts)
+	if !installable || len(offerable) == 0 {
+		return nil
+	}
+	if !opts.CreateSecrets(SecretOffer{Agent: run.agentName, Secrets: offerable}) {
+		return nil
+	}
+	return offerable
+}
+
+// installableWith dry-runs the install the seed would perform if the user
+// accepted every later offer: the same offers, unit walk, admission, and secret
+// creation as the real run, with nothing written. It returns the offered
+// secrets the unit still references, and false when the unit would be refused.
+// A secret is offered only then, so a user never consents to one a later
+// refusal makes useless, and a refusal rule added to the install is honoured
+// here by construction.
+func (run seedRun) installableWith(
+	policy transfer.TransferPolicy, members []seedCandidate, offerable []transfer.MissingSecret, opts SeedOptions,
+) ([]transfer.MissingSecret, bool) {
+	snippets, err := run.reopenedSetupSnippets(policy)
+	if err != nil {
+		return nil, false
+	}
+	// Each pass either settles or drops at least one secret, so the loop ends.
+	for len(offerable) > 0 {
+		var decl declarations
+		decl.created = offerable
+		run.offerLaterDeclarations(&decl, policy, members, acceptEveryLaterOffer(opts))
+		unit := run.transferSeedUnit(policy, members, opts.Patterns, decl)
+		if len(unit.refusals) > 0 || unit.undeclarable > 0 ||
+			setupSnippetConflict(policy, snippets, installedDocuments(unit.installs)) != nil {
+			return nil, false
+		}
+		admitted, unbound := run.admitTransferred(unit.installs, unit.declared)
+		if unbound != "" {
+			return nil, false
+		}
+		referenced := slices.DeleteFunc(slices.Clone(offerable), func(secret transfer.MissingSecret) bool {
+			return !slices.ContainsFunc(admitted, func(file admittedTransfer) bool {
+				return slices.Contains(file.result.Dependencies, secret.EnvVar)
+			})
+		})
+		if len(referenced) != len(offerable) {
+			// An omission left a secret unreferenced: judge the unit on the rest.
+			offerable = referenced
+			continue
+		}
+		_, refusal := run.addCreatedSecrets(offerable, admitted, unit.declared)
+		return offerable, refusal == "" && run.installPreconditionsHold(policy, admitted)
+	}
+	return nil, false
+}
+
+// reopenedSetupSnippets reads the existing agent config files a reopened setup
+// would join, the way the seed does under its lock, so the dry run refuses an
+// overlap before any offer. It is nil outside a reopened setup.
+func (run seedRun) reopenedSetupSnippets(policy transfer.TransferPolicy) ([]string, error) {
+	if !run.reopenSetup {
+		return nil, nil
+	}
+	return setupSeedSnippets(run.profile, configpaths.ConfigScopes(run.paths, run.slug), policy)
+}
+
+// installPreconditionsHold repeats the read-only refusals the install makes
+// before its first write: a managed copy already in place, an invalid secret
+// file, or a secret file the install would have to write through a link.
+func (run seedRun) installPreconditionsHold(policy transfer.TransferPolicy, admitted []admittedTransfer) bool {
+	return envsecret.ValidateSecretFiles(configpaths.ConfigScopes(run.paths, run.slug)) == nil &&
+		len(run.existingCopies(policy)) == 0 && (!writesSecrets(admitted) || !run.secretFileIsLink())
+}
+
+// acceptEveryLaterOffer answers the omission and declare offers the way a user
+// who accepts all of them would, and makes no secret offer.
+func acceptEveryLaterOffer(opts SeedOptions) SeedOptions {
+	opts.CreateSecrets = nil
+	if opts.OmitEntries != nil {
+		opts.OmitEntries = func(OmitOffer) bool { return true }
+	}
+	if opts.Declare != nil {
+		opts.Declare = func(offer DeclareOffer) ([]string, bool) {
+			var patterns []string
+			for index := range offer.Paths {
+				if pattern, ok := offer.Pattern(index); ok {
+					patterns = append(patterns, pattern)
+				}
+			}
+			return patterns, true
+		}
+	}
+	return opts
+}
+
+// offerableSecrets keeps one entry per secret name whose host variable is set
+// and whose references agree on host and header.
+func (run seedRun) offerableSecrets(
+	missing []transfer.MissingSecret, declared envsecret.TransferDeclarations,
+) []transfer.MissingSecret {
+	var offerable []transfer.MissingSecret
+	first := map[string]transfer.MissingSecret{}
+	disagreeing := map[string]bool{}
+	for _, secret := range missing {
+		if earlier, seen := first[secret.EnvVar]; seen {
+			if earlier.Host != secret.Host || earlier.HeaderField != secret.HeaderField {
+				disagreeing[secret.EnvVar] = true
+			}
+			continue
+		}
+		first[secret.EnvVar] = secret
+		// The project's declaration wins at run time, so a per-slug secret would
+		// be dead; a name declared header-bound refuses a differently scoped reference.
+		_, headerBound := declared.HeaderBound[secret.EnvVar]
+		_, projectOwned := declared.ProjectOwned[secret.EnvVar]
+		if headerBound || projectOwned || declared.AnyHost[secret.EnvVar] {
+			continue
+		}
+		value := run.hostVariable(secret.EnvVar)
+		if usableSecretValue(value) && run.bindable(secret, value) {
+			offerable = append(offerable, secret)
+		}
+	}
+	return slices.DeleteFunc(offerable, func(secret transfer.MissingSecret) bool { return disagreeing[secret.EnvVar] })
+}
+
+// bindable reports whether the secret binding would not conflict now: a name an
+// older agent config already references without a declaration would be
+// refused under the lock, after the user consented.
+func (run seedRun) bindable(secret transfer.MissingSecret, value string) bool {
+	_, err := run.bindings([]readback.Credential{createdCredential(secret, value)})
+	return err == nil
+}
+
+// createdCredential is the secret a created offer stores for secret.
+func createdCredential(secret transfer.MissingSecret, value string) readback.Credential {
+	return readback.Credential{
+		Kind: readback.CredentialStatic, Source: "", Provider: "", EnvVar: secret.EnvVar, Field: secret.HeaderField,
+		Hosts: []string{secret.Host}, Value: value, Path: secret.Path,
+	}
+}
+
+// addCreatedSecrets queues the offered secrets some admitted member still
+// references, with their values read from the host environment now, on the
+// first admitted member's writes so the install rolls them back with it. It
+// returns their names, or a refusal when a variable is no longer usable or a
+// binding conflicts.
+func (run seedRun) addCreatedSecrets(
+	created []transfer.MissingSecret, admitted []admittedTransfer, declared envsecret.TransferDeclarations,
+) ([]string, string) {
+	if len(admitted) == 0 {
+		return nil, ""
+	}
+	var credentials []readback.Credential
+	var claimedNames []string
+	for _, secret := range created {
+		referenced := slices.ContainsFunc(admitted, func(file admittedTransfer) bool {
+			return slices.Contains(file.result.Dependencies, secret.EnvVar)
+		})
+		if !referenced {
+			continue
+		}
+		if _, projectOwned := declared.ProjectOwned[secret.EnvVar]; projectOwned {
+			return nil, "Did not copy the transfer unit: " + secret.EnvVar +
+				" is declared in the project's env.secret.yaml, which overrides a created secret; declare it for" +
+				" this host there or remove it from the project file."
+		}
+		value := run.hostVariable(secret.EnvVar)
+		if !usableSecretValue(value) {
+			return nil, "Did not copy the transfer unit: the host variable " + secret.EnvVar +
+				" is no longer set to a usable value, so its secret was not created; set it and run again."
+		}
+		credential := createdCredential(secret, value)
+		pending, claimed := pendingBinding(admitted, secret.EnvVar)
+		if claimed && !envsecret.SpecsCompatible(seedSecretSpec(pending), seedSecretSpec(credential)) {
+			return nil, "Did not copy the transfer unit: " + secret.EnvVar +
+				" is also claimed by a credential in the config with a different value or host scope; remove" +
+				" one of the two."
+		}
+		if residue := admittedResidue(admitted, value); residue != "" {
+			return nil, residue
+		}
+		if !claimed {
+			credentials = append(credentials, credential)
+		}
+		if claimed {
+			claimedNames = append(claimedNames, secret.EnvVar)
+		}
+	}
+	bindings, err := run.bindings(credentials)
+	if err != nil {
+		return nil, "Did not copy the transfer unit: " + err.Error() + "."
+	}
+	admitted[0].newBindings = append(admitted[0].newBindings, bindings...)
+	// A secret the install writes, or a pending binding of the unit it shares,
+	// counts as created; one a user scope already declares compatibly is reused.
+	for _, binding := range bindings {
+		claimedNames = append(claimedNames, binding.EnvVar)
+	}
+	return claimedNames, ""
+}
+
+// admittedResidue refuses a created secret whose value an admitted member's
+// installed document still holds, the way walked credentials are checked.
+func admittedResidue(admitted []admittedTransfer, value string) string {
+	for _, file := range admitted {
+		if transfer.DocumentContains(file.result.Installed, value) {
+			return transfer.Render(file.hostPath, "", transfer.TransferSeed,
+				[]transfer.TransferRefusal{transfer.FileRefusal(transfer.ReasonExcludedPath)})
+		}
+	}
+	return ""
+}
+
+// pendingBinding returns the secret an admitted member already queues under
+// envVar, so a created secret never writes the same name twice.
+func pendingBinding(admitted []admittedTransfer, envVar string) (readback.Credential, bool) {
+	for _, file := range admitted {
+		for _, binding := range file.newBindings {
+			if binding.EnvVar == envVar {
+				return binding, true
+			}
+		}
+	}
+	return readback.Credential{}, false
+}
+
+// minimumSecretLength is the shortest host value worth storing as a secret: a
+// shorter one ("1", "true") is no credential, and the install's residue check,
+// which looks for the value inside the installed config, would refuse the file.
+const minimumSecretLength = 8
+
+// maximumSecretLength bounds a stored value: a credential is a few hundred bytes.
+const maximumSecretLength = 8192
+
+// usableSecretValue reports whether a host variable's value can be stored as a
+// secret: valid UTF-8 of at least minimumSecretLength bytes on one line, without
+// surrounding whitespace, control, format, or line-separator characters, which a
+// header or key would carry into every request or a YAML writer would rewrite.
+func usableSecretValue(value string) bool {
+	return len(value) >= minimumSecretLength && len(value) <= maximumSecretLength && utf8.ValidString(value) &&
+		strings.TrimSpace(value) == value &&
+		!strings.ContainsFunc(value, func(character rune) bool {
+			return unicode.IsControl(character) || unicode.In(character, unicode.Cf, unicode.Zl, unicode.Zp)
+		})
+}
+
+// withCreatedSecrets adds the secrets the seed creates to what the walk sees as
+// declared, scoped as the offer named them.
+func withCreatedSecrets(
+	declared envsecret.TransferDeclarations,
+	created []transfer.MissingSecret,
+) envsecret.TransferDeclarations {
+	declared.Hosts = maps.Clone(declared.Hosts)
+	declared.HeaderBound = maps.Clone(declared.HeaderBound)
+	for _, secret := range created {
+		if secret.HeaderField != "" {
+			declared.HeaderBound[secret.EnvVar] = envsecret.HeaderScope{
+				Hosts: []string{secret.Host}, Fields: []string{secret.HeaderField},
+			}
+			continue
+		}
+		declared.Hosts[secret.EnvVar] = []string{secret.Host}
+	}
+	return declared
 }
 
 // omittedEntry is one entry an accepted offer leaves out of a host file.
@@ -228,9 +553,8 @@ type omittedEntry struct {
 // accepted entries per host file. A member the omission would not fix, or one
 // a remaining setting refers to a dropped entry of, is not offered.
 func (run seedRun) offerOmissions(
-	policy transfer.TransferPolicy, members []seedCandidate, opts SeedOptions,
+	policy transfer.TransferPolicy, members []seedCandidate, declared envsecret.TransferDeclarations, opts SeedOptions,
 ) (map[string][]transfer.OmitEntry, []omittedEntry) {
-	declared := envsecret.DeclaredForTransfer(run.paths, run.slug)
 	unit := parseUnit(policy, members)
 	omit := map[string][]transfer.OmitEntry{}
 	var omitted []omittedEntry
@@ -329,6 +653,9 @@ func (run seedRun) refusingEntries(
 	patterns []keypattern.Pattern, declared envsecret.TransferDeclarations, unit parsedUnit,
 ) []refusingEntry {
 	var entries []refusingEntry
+	if len(base.result.Refusals) == 0 {
+		return entries
+	}
 	unnamed := 0
 	for _, path := range transfer.OmittableEntries(policy, base.result.Original) {
 		entry := transfer.OmitEntry{Path: path, Fingerprint: transfer.EntryFingerprint(base.result.Original, path)}
@@ -422,7 +749,7 @@ func (run seedRun) transferSeedUnit(
 	policy transfer.TransferPolicy, members []seedCandidate, loaded []keypattern.Pattern, decl declarations,
 ) transferUnit {
 	run.omit = decl.omit
-	declared := envsecret.DeclaredForTransfer(run.paths, run.slug)
+	declared := withCreatedSecrets(envsecret.DeclaredForTransfer(run.paths, run.slug), decl.created)
 	unit := transferUnit{
 		declared: declared, installs: nil, refusals: nil, undeclarable: decl.undeclarable,
 		unsaved: false, unconfirmed: false, checkedOnly: nil, acceptedPatterns: nil,

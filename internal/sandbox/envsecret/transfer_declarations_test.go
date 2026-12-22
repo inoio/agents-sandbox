@@ -116,3 +116,18 @@ func TestDeclaredForTransferMarksADeclarationHoldingItsOwnPlaceholder(t *testing
 
 	require.Equal(t, map[string]bool{"LITERAL": true}, declared.LiteralPlaceholders)
 }
+
+func TestDeclaredForTransferRecordsAnAnyHostSecretApartFromTheAuthorizedOnes(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	require.NoError(t, WriteSecretSpec(paths.UserSlugConfigDir("widget-abc"), "ANYHOST",
+		SecretSpec{Value: "v", AllowAnyHostDangerous: true}))
+	require.NoError(t, WriteSecretSpec(paths.UserSlugConfigDir("widget-abc"), "PINNED",
+		SecretSpec{Value: "v", Host: "a.example.com"}))
+
+	declared := DeclaredForTransfer(paths, "widget-abc")
+
+	require.Equal(t, map[string]bool{"ANYHOST": true}, declared.AnyHost)
+	require.NotContains(t, declared.Hosts, "ANYHOST")
+	require.Contains(t, declared.Hosts, "PINNED")
+}

@@ -71,6 +71,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	candidates, unmergeable := seedCandidates(f, hostHome)
 	run := seedRun{
 		agentName: f.Agent,
+		profile:   profile,
 		paths:     paths,
 		slug:      f.Slug,
 		scopeDir:  scopeDir,
@@ -80,6 +81,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		reopenSetup:   f.reopenSetup,
 		setupSnippets: nil,
 		omit:          nil,
+		lookupEnv:     opts.LookupEnv,
 	}
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
 	var decl declarations
@@ -130,7 +132,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	skips := seedSkips{unseedable: unseedable, unbound: unbound, unmergeable: unmergeable, existing: existing}
 	skips.addInstructions(instructions)
 	result := SeedResult{
-		Secrets: migrated, HeaderSecrets: nil, OmittedEntries: nil,
+		Secrets: migrated, HeaderSecrets: nil, OmittedEntries: nil, CreatedSecrets: nil,
 		InstructionFiles: instructions.copied, InstructionDir: targetDir,
 	}
 	return result, skips.err()
@@ -156,6 +158,7 @@ func (run seedRun) seedStrict(
 	skips.unmergeable = append(skips.unmergeable, unit.checkedOnly...)
 	migrated := 0
 	var omittedEntries [][]string
+	var created []string
 	var headerSecrets []transfer.HeaderSecret
 	installFailed := false
 	// The primary agent directory displaces the legacy one by existing, so a
@@ -163,10 +166,13 @@ func (run seedRun) seedStrict(
 	_, statErr := os.Lstat(run.targetDir)
 	createsTargetDir := errors.Is(statErr, os.ErrNotExist)
 	admitted, unboundFile := run.admitTransferred(unit.installs, unit.declared)
+	createdNames, createdRefusal := run.addCreatedSecrets(decl.created, admitted, unit.declared)
 	invalidSecretFile := envsecret.ValidateSecretFiles(configpaths.ConfigScopes(run.paths, run.slug))
 	switch {
 	case unboundFile != "":
 		skips.unbound = append(skips.unbound, unboundFile)
+	case createdRefusal != "":
+		skips.refused = append(skips.refused, createdRefusal)
 	case invalidSecretFile != nil:
 		// A session refuses to start on it, and which declaration wins is
 		// unknown until it is fixed.
@@ -194,11 +200,26 @@ func (run seedRun) seedStrict(
 		} else {
 			migrated = outcome.migrated
 			omittedEntries = installedOmissions(decl.omitted, admitted)
+			created = createdNames
 			headerSecrets = headerSecretsOfAdmitted(admitted)
 		}
 	}
 	skips.unsavedPatterns = unit.unsaved
 	skips.unconfirmedPatterns = unit.unconfirmed
+	instructions := run.seedStrictInstructions(&skips, profile, hostHome, installFailed, createsTargetDir)
+	result := SeedResult{
+		Secrets: migrated, HeaderSecrets: headerSecrets, OmittedEntries: omittedEntries, CreatedSecrets: created,
+		InstructionFiles: instructions.copied, InstructionDir: run.targetDir,
+	}
+	return result, skips.err()
+}
+
+// seedStrictInstructions copies the instruction files after the unit's install,
+// unless a failed install of a new agent directory must not leave one behind,
+// and removes that directory when it ended up empty.
+func (run seedRun) seedStrictInstructions(
+	skips *seedSkips, profile agent.Agent, hostHome string, installFailed, createsTargetDir bool,
+) instructionSeedOutcome {
 	var instructions instructionSeedOutcome
 	if installFailed && createsTargetDir {
 		// Copying them would create the directory the rollback is to remove.
@@ -215,11 +236,7 @@ func (run seedRun) seedStrict(
 				"Could not remove the new, empty agent config directory: %v", err))
 		}
 	}
-	result := SeedResult{
-		Secrets: migrated, HeaderSecrets: headerSecrets, OmittedEntries: omittedEntries,
-		InstructionFiles: instructions.copied, InstructionDir: run.targetDir,
-	}
-	return result, skips.err()
+	return instructions
 }
 
 // installedDocuments returns the documents the unit's members install.
@@ -352,6 +369,7 @@ func conflictedSeedEnvVars(credentials []readback.Credential) map[string]bool {
 // writes, and the bindings the other candidates and the user's state impose.
 type seedRun struct {
 	agentName     string
+	profile       agent.Agent
 	paths         configpaths.ConfigPaths
 	slug          string
 	scopeDir      string
@@ -360,7 +378,21 @@ type seedRun struct {
 	reopenSetup   bool
 	setupSnippets []string
 	// omit are the decoded paths of the entries this walk leaves out, per host file.
-	omit map[string][]transfer.OmitEntry
+	omit      map[string][]transfer.OmitEntry
+	lookupEnv func(name string) (string, bool)
+}
+
+// hostVariable reads a host environment variable through the seam, else the
+// process environment.
+func (run seedRun) hostVariable(name string) string {
+	lookup := os.LookupEnv
+	if run.lookupEnv != nil {
+		lookup = run.lookupEnv
+	}
+	if value, set := lookup(name); set {
+		return value
+	}
+	return ""
 }
 
 // SeedResult is what SeedFromHost wrote: the number of static secrets it
@@ -370,7 +402,10 @@ type seedRun struct {
 type SeedResult struct {
 	// OmittedEntries are the rendered locations of the whole entries the
 	// import left out at the user's request.
-	OmittedEntries   [][]string
+	OmittedEntries [][]string
+	// CreatedSecrets names the secrets the seed created from host environment
+	// variables the user accepted.
+	CreatedSecrets   []string
 	Secrets          int
 	HeaderSecrets    []transfer.HeaderSecret
 	InstructionFiles int

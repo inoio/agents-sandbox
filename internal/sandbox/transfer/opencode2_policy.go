@@ -309,6 +309,14 @@ func (p opencode2Policy) baseURLAllowed(
 	return refuse(ReasonValueOutsideDomain)
 }
 
+// providerBaseURLRefused reports whether the provider's baseURL is one the
+// policy refuses, so the unit cannot install and no secret should be offered.
+// A missing baseURL takes the catalogue default and is not refused.
+func (p opencode2Policy) providerBaseURLRefused(keyPath []string, ctx *PolicyContext) bool {
+	baseURL := lookupMember(ctx.Document, keyProvider, keyPath[1], keyOptions, keyBaseURL)
+	return baseURL != nil && p.baseURLAllowed(keyPath, baseURL, ctx).Disposition == Refuse
+}
+
 // httpsHostGateway reports whether the provider's baseURL is an https URL on
 // the host gateway.
 func httpsHostGateway(document *configdecode.TransferDocument, provider string) bool {
@@ -363,8 +371,15 @@ func (p opencode2Policy) apiKeyDecision(
 	scopes, declared := ctx.DeclaredEnvVars[name]
 	covering := coveringScopes(scopes, host)
 	switch {
-	case !declared:
+	case !declared && p.providerBaseURLRefused(keyPath, ctx):
+		// The unit refuses on its baseURL (a key over http to a remote host, a
+		// pattern, userinfo, query, or path outside the catalogue), so creating a
+		// secret would not help.
 		return refuse(ReasonDependencyMissing)
+	case !declared:
+		return missingSecret(ctx, form, CredentialBinding{
+			Provider: keyPath[1], EnvVar: name, Hosts: []string{host}, Host: host,
+		})
 	case form == ReferenceDollar && !ctx.LiteralPlaceholders[name]:
 		return refuse(ReasonUnauthorizedReference)
 	case len(covering) == 0:
@@ -1070,7 +1085,8 @@ func (opencode2Policy) mcpHeaderDecision(
 		scopes, declared := scopesFor(ctx.DeclaredEnvVars, ctx.HeaderScopes, envVar, binding.HeaderField)
 		switch {
 		case !declared:
-			return refuse(ReasonDependencyMissing)
+			binding.EnvVar = envVar
+			return missingSecret(ctx, form, binding)
 		case form == ReferenceDollar && !ctx.LiteralPlaceholders[envVar]:
 			return refuse(ReasonUnauthorizedReference)
 		case len(coveringScopes(scopes, host)) == 0:
@@ -1134,6 +1150,111 @@ func envVarSegment(text string) string {
 		}
 		return '_'
 	}, text)
+}
+
+// missingSecret refuses a reference nothing declares. A seeded {env:NAME}
+// reference also names the secret that would satisfy it, so the seed can offer
+// to create it; a ${NAME} reference needs the literal placeholder declared by
+// hand, and a write-back never creates a secret.
+// The DNS and environment-name limits: a longer host or variable name is no
+// real endpoint or variable, and the offer's prompt prints both.
+const (
+	maximumSecretHostLength = 253
+	maximumSecretNameLength = 255
+)
+
+func missingSecret(ctx *PolicyContext, form ReferenceForm, binding CredentialBinding) Decision {
+	// A pattern or local host takes no substituted secret: never offered.
+	if form != ReferenceEnv || ctx.Direction != TransferSeed ||
+		!secretHostName.MatchString(binding.Host) || localEndpointHost(binding.Host) ||
+		ambiguousHostSpelling(binding.Host) || systemVariableName(binding.EnvVar) ||
+		len(binding.Host) > maximumSecretHostLength || len(binding.EnvVar) > maximumSecretNameLength {
+		return refuse(ReasonDependencyMissing)
+	}
+	return Decision{Disposition: Refuse, Reason: ReasonDependencyMissing, Binding: &binding, ChildrenDecided: false}
+}
+
+// systemVariableNames are the variables the sandbox and its tools own: a secret
+// of the same name would replace one inside the VM, so none is ever offered.
+var systemVariableNames = []string{
+	"PATH",
+	"HOME",
+	"USER",
+	"LOGNAME",
+	"SHELL",
+	"PWD",
+	"OLDPWD",
+	"TERM",
+	"TMPDIR",
+	"HOSTNAME",
+	"LANG",
+	"LANGUAGE",
+	"IFS",
+	"EDITOR",
+	"VISUAL",
+	"PAGER",
+	"DISPLAY",
+	"TZ",
+	"SHLVL",
+	"PS1",
+	"HTTP_PROXY",
+	"HTTPS_PROXY",
+	"ALL_PROXY",
+	"NO_PROXY",
+	"NODE_OPTIONS",
+	"NODE_EXTRA_CA_CERTS",
+	"PYTHONPATH",
+	"CURL_CA_BUNDLE",
+	"REQUESTS_CA_BUNDLE",
+	"SSH_AUTH_SOCK",
+	"SSH_ASKPASS",
+	"ENV",
+	"PROMPT_COMMAND",
+	"CDPATH",
+	"ZDOTDIR",
+	"BROWSER",
+	"UV_NATIVE_TLS",
+	"FTP_PROXY",
+	"RUBYOPT",
+	"PERL5OPT",
+	"GOFLAGS",
+	"GOPATH",
+	"GOROOT",
+	"GOPROXY",
+	"CI",
+	"DISABLE_AUTOUPDATER",
+	"GROK_DISABLE_AUTOUPDATER",
+	"HERMES_HOME",
+	"KIMI_CODE_NO_AUTO_UPDATE",
+	"VIBE_ENABLE_UPDATE_CHECKS",
+	"VIBE_ENABLE_SYSTEM_TRUST_STORE",
+	"PI_SKIP_VERSION_CHECK",
+	"QWEN_CODE_SYSTEM_SETTINGS_PATH",
+}
+
+// systemVariablePrefixes are the families of such variables.
+var systemVariablePrefixes = []string{
+	"LC_",
+	"LD_",
+	"XDG_",
+	"SSL_",
+	"MSB_",
+	"BASH_",
+	"DYLD_",
+	"GIT_",
+	"AGENTS_SANDBOX_",
+	"NPM_CONFIG_",
+	"OPENCODE_",
+	"DOCKER_",
+	"NODE_",
+	"PYTHON",
+	"JAVA_",
+}
+
+func systemVariableName(name string) bool {
+	name = strings.ToUpper(name)
+	return slices.Contains(systemVariableNames, name) ||
+		slices.ContainsFunc(systemVariablePrefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) })
 }
 
 // mcpSecretHost is the host a remote server's secret is scoped to. Only an
