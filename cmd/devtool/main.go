@@ -245,6 +245,7 @@ func runChangedTargets(args []string, stdout, stderr io.Writer, getenv func(stri
 		})
 		switch {
 		case changed.Mode(options.mode) == changed.Branch && errors.Is(filesErr, changed.ErrUnresolvableBase):
+			fmt.Fprintf(stderr, "changed-files: cannot resolve base ref: %s\n", options.base)
 			targets = changedSelectAll(allTargets)
 		case filesErr != nil:
 			writeGitStderr(stderr, filesErr)

@@ -706,21 +706,109 @@ func TestMakefileDevtoolHandoff(t *testing.T) {
 				); err != nil {
 					t.Fatalf("write changelog stub: %v", err)
 				}
-				devtool := filepath.Join(dir, "devtool")
+				devtoolPath := filepath.Join(dir, "devtool")
 				if mode.space {
 					spaceDir := filepath.Join(dir, "with space")
 					if err := os.MkdirAll(spaceDir, 0o750); err != nil {
 						t.Fatalf("create space dir: %v", err)
 					}
-					devtool = filepath.Join(spaceDir, "devtool")
+					devtoolPath = filepath.Join(spaceDir, "devtool")
 				}
-				if err := os.WriteFile(devtool, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+				if err := os.WriteFile(devtoolPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 					t.Fatalf("write fake devtool: %v", err)
+				}
+				devtool := devtoolPath
+				if !mode.space {
+					devtool = "devtool"
 				}
 				result := runRepositoryMake(t, dir, map[string]string{"DEVTOOL": devtool}, target)
 				assertStatus(t, result, 0)
 			})
 		}
+	}
+}
+
+// TestDevtoolCachePathMustStayOutsideRepository pins that the default build
+// refuses a cache inside the checkout, where a guest-writable workspace could
+// replace the helper between the build and its execution.
+func TestDevtoolCachePathMustStayOutsideRepository(t *testing.T) {
+	t.Parallel()
+	root := repositoryRoot(t)
+	inside := filepath.Join(root, "inside-devtool-cache")
+	//testenv:allow the cache-guard case must run make without the harness's DEVTOOL override
+	environ := os.Environ()
+	env := make([]string, 0, len(environ)+1)
+	for _, entry := range environ {
+		if strings.HasPrefix(entry, "DEVTOOL=") || strings.HasPrefix(entry, "MAKEFLAGS=") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	env = append(env, "MAKEFLAGS=")
+	command := exec.Command(
+		"make",
+		"-s",
+		"--no-print-directory",
+		"-C",
+		t.TempDir(),
+		"-f",
+		filepath.Join(root, "Makefile"),
+		"DEVTOOL_CACHE_ROOT="+inside,
+		"devtool",
+	)
+	command.Env = env
+	output, err := command.CombinedOutput()
+	if err == nil {
+		t.Fatalf("make devtool accepted a cache inside the repository:\n%s", output)
+	}
+	if !strings.Contains(string(output), "inside the repository") {
+		t.Fatalf("output = %q, want the cache-location diagnostic", output)
+	}
+	if _, statErr := os.Stat(inside); statErr == nil {
+		t.Fatalf("cache directory %s was created", inside)
+	}
+}
+
+// TestChangedLoopsPropagateChangelogPresenceFailure pins that an empty target
+// selection fails when the changelog-presence child fails, instead of printing
+// "no changed files" and exiting zero.
+func TestChangedLoopsPropagateChangelogPresenceFailure(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		target string
+		args   []string
+	}{
+		{"local", "check-local-changes", nil},
+		{"branch", "check-branch-changes", []string{"BASE=HEAD"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			repo := New(t)
+			makefile, err := os.ReadFile(filepath.Join(repositoryRoot(t), "Makefile"))
+			if err != nil {
+				t.Fatalf("read Makefile: %v", err)
+			}
+			repo.Write("Makefile", string(makefile))
+			repo.Write("ci/check-changelog.sh", "#!/bin/sh\nexit 1\n")
+			script := filepath.Join(repo.Dir(), "ci", "check-changelog.sh")
+			if err := os.Chmod(script, 0o755); err != nil {
+				t.Fatalf("chmod changelog stub: %v", err)
+			}
+			repo.Commit("base")
+
+			args := append([]string{}, test.args...)
+			args = append(args, test.target)
+			result := runRepositoryMake(t, repo.Dir(), nil, args...)
+			if result.Status == 0 {
+				t.Fatalf("%s exited 0 despite changelog-presence failing:\n%s%s",
+					test.target, result.Stdout, result.Stderr)
+			}
+			if strings.Contains(result.Stdout, "no changed files") {
+				t.Fatalf("%s reported no changed files after the child failed:\n%s",
+					test.target, result.Stdout)
+			}
+		})
 	}
 }
 

@@ -301,6 +301,9 @@ func TestIntegrationChangedTargets(t *testing.T) {
 		if stdout.String() != want {
 			t.Fatalf("stdout = %q, want %q", stdout.String(), want)
 		}
+		if stderr.String() != "changed-files: cannot resolve base ref: no-such-ref\n" {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
 	})
 
 	t.Run("bare repository with explicit root selects all", func(t *testing.T) {

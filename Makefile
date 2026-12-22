@@ -129,8 +129,18 @@ devtool:
 	@test -f "$(DEVTOOL_COMMAND)" && test -x "$(DEVTOOL_COMMAND)" || { echo "devtool: DEVTOOL=$(DEVTOOL) is not an executable file" >&2; exit 1; }
 else
 devtool:
+	@case "$(abspath $(DEVTOOL))" in "$(REPO_ROOT)"|"$(REPO_ROOT)"/*) \
+		echo "devtool: cache path $(DEVTOOL) is inside the repository $(REPO_ROOT); set DEVTOOL_CACHE_ROOT to host-only storage outside the workspace" >&2; \
+		exit 1;; \
+	esac
 	@mkdir -p "$(dir $(DEVTOOL))"
-	cd "$(REPO_ROOT)" && $(GOFLAGS_TRIMPATH) CGO_ENABLED=0 go build -o "$(DEVTOOL)" ./cmd/devtool
+	@cache="$$(cd "$(dir $(DEVTOOL))" && pwd -P)" || exit 1; \
+	repo="$$(cd "$(REPO_ROOT)" && pwd -P)" || exit 1; \
+	case "$$cache/" in "$$repo"/*) \
+		echo "devtool: cache path $(DEVTOOL) resolves inside the repository $(REPO_ROOT); set DEVTOOL_CACHE_ROOT to host-only storage outside the workspace" >&2; \
+		exit 1;; \
+	esac
+	cd "$(REPO_ROOT)" && env -u GOOS -u GOARCH $(GOFLAGS_TRIMPATH) CGO_ENABLED=0 go build -o "$(DEVTOOL)" ./cmd/devtool
 endif
 
 build-release: export CC=zig cc -target $(ZIG_TARGET)
@@ -716,7 +726,7 @@ verify:
 check-local-changes: devtool
 	@targets="$$(DEVTOOL_REPO_ROOT="$(REPO_ROOT)" "$(DEVTOOL_COMMAND)" changed-targets local)" || { echo "check-local-changes: devtool changed-targets failed" >&2; exit 1; }; \
 	if [ -z "$$targets" ]; then \
-		$(MAKE) --no-print-directory changelog-presence MODE=local; \
+		$(MAKE) --no-print-directory changelog-presence MODE=local || exit 1; \
 		echo "check-local-changes: no changed files"; exit 0; \
 	fi; \
 	selected="$$(printf '%s ' $$targets)"; \
@@ -726,7 +736,7 @@ check-local-changes: devtool
 check-branch-changes: devtool
 	@targets="$$(DEVTOOL_REPO_ROOT="$(REPO_ROOT)" "$(DEVTOOL_COMMAND)" changed-targets branch $${BASE:+--base $$BASE})" || { echo "check-branch-changes: devtool changed-targets failed" >&2; exit 1; }; \
 	if [ -z "$$targets" ]; then \
-		$(MAKE) --no-print-directory changelog-presence MODE=branch $${BASE:+BASE=$$BASE}; \
+		$(MAKE) --no-print-directory changelog-presence MODE=branch $${BASE:+BASE=$$BASE} || exit 1; \
 		echo "check-branch-changes: no changed files"; exit 0; \
 	fi; \
 	selected="$$(printf '%s ' $$targets)"; \

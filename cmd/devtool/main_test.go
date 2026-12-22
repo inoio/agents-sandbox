@@ -782,6 +782,9 @@ func TestRunChangedTargetsSelection(t *testing.T) {
 		if stdout.String() != "lint\ntest\n" {
 			t.Fatalf("stdout = %q", stdout.String())
 		}
+		if stderr.String() != "changed-files: cannot resolve base ref: missing\n" {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
 	})
 
 	t.Run("branch git failure propagates", func(t *testing.T) {
