@@ -79,10 +79,11 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 		conflicted:    nil,
 		reopenSetup:   f.reopenSetup,
 		setupSnippets: nil,
+		omit:          nil,
 	}
 	policy, strict := strictTransferPolicy(f.Agent, f.StrictTransfer)
 	var decl declarations
-	if strict && opts.Declare != nil {
+	if strict {
 		// The offers prompt, so they run before the lock; the seed revalidates
 		// what they accepted under it.
 		members, _, _ := unitMembers(policy, run.agentName, hostHome, candidates, unmergeable)
@@ -129,7 +130,7 @@ func SeedFromHost(f Facts, paths configpaths.ConfigPaths, hostHome string, opts 
 	skips := seedSkips{unseedable: unseedable, unbound: unbound, unmergeable: unmergeable, existing: existing}
 	skips.addInstructions(instructions)
 	result := SeedResult{
-		Secrets: migrated, HeaderSecrets: nil,
+		Secrets: migrated, HeaderSecrets: nil, OmittedEntries: nil,
 		InstructionFiles: instructions.copied, InstructionDir: targetDir,
 	}
 	return result, skips.err()
@@ -147,17 +148,14 @@ func (run seedRun) seedStrict(
 	members, refused, unmerged := unitMembers(policy, run.agentName, hostHome, candidates, unmergeable)
 	skips.refused, skips.unmergeable = refused, unmerged
 	unit := run.transferSeedUnit(policy, members, loaded, decl)
-	documents := make([]*configdecode.TransferDocument, 0, len(unit.installs))
-	for _, file := range unit.installs {
-		documents = append(documents, file.result.Installed)
-	}
-	if err := setupSnippetConflict(policy, run.setupSnippets, documents); err != nil {
+	if err := setupSnippetConflict(policy, run.setupSnippets, installedDocuments(unit.installs)); err != nil {
 		return SeedResult{}, err
 	}
 	skips.refused = append(skips.refused, unit.refusals...)
 	skips.undeclarable = unit.undeclarable
 	skips.unmergeable = append(skips.unmergeable, unit.checkedOnly...)
 	migrated := 0
+	var omittedEntries [][]string
 	var headerSecrets []transfer.HeaderSecret
 	installFailed := false
 	// The primary agent directory displaces the legacy one by existing, so a
@@ -195,9 +193,8 @@ func (run seedRun) seedStrict(
 			}
 		} else {
 			migrated = outcome.migrated
-			for _, file := range admitted {
-				headerSecrets = append(headerSecrets, headerSecretsOf(file.transferredFile)...)
-			}
+			omittedEntries = installedOmissions(decl.omitted, admitted)
+			headerSecrets = headerSecretsOfAdmitted(admitted)
 		}
 	}
 	skips.unsavedPatterns = unit.unsaved
@@ -219,10 +216,19 @@ func (run seedRun) seedStrict(
 		}
 	}
 	result := SeedResult{
-		Secrets: migrated, HeaderSecrets: headerSecrets,
+		Secrets: migrated, HeaderSecrets: headerSecrets, OmittedEntries: omittedEntries,
 		InstructionFiles: instructions.copied, InstructionDir: run.targetDir,
 	}
 	return result, skips.err()
+}
+
+// installedDocuments returns the documents the unit's members install.
+func installedDocuments(installs []transferredFile) []*configdecode.TransferDocument {
+	documents := make([]*configdecode.TransferDocument, 0, len(installs))
+	for _, file := range installs {
+		documents = append(documents, file.result.Installed)
+	}
+	return documents
 }
 
 // withheldInstructions lists the host instruction files the seed would copy,
@@ -353,6 +359,8 @@ type seedRun struct {
 	conflicted    map[string]bool
 	reopenSetup   bool
 	setupSnippets []string
+	// omit are the decoded paths of the entries this walk leaves out, per host file.
+	omit map[string][]transfer.OmitEntry
 }
 
 // SeedResult is what SeedFromHost wrote: the number of static secrets it
@@ -360,6 +368,9 @@ type seedRun struct {
 // into InstructionDir, the per-slug managed agent config dir. HeaderSecrets are
 // the config header tokens among the secrets.
 type SeedResult struct {
+	// OmittedEntries are the rendered locations of the whole entries the
+	// import left out at the user's request.
+	OmittedEntries   [][]string
 	Secrets          int
 	HeaderSecrets    []transfer.HeaderSecret
 	InstructionFiles int

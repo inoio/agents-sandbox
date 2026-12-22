@@ -291,6 +291,34 @@ func (opencode2Policy) ShownSegment(keyPath []string) bool {
 	return false
 }
 
+// OmittableEntries names the MCP servers of document, the whole entries an
+// import may leave out: mcp.<id> in the legacy spelling and mcp.servers.<id>.
+func (opencode2Policy) OmittableEntries(document *configdecode.TransferDocument) [][]string {
+	mcp := lookupMember(document, keyMCP)
+	if mcp == nil {
+		return nil
+	}
+	var entries [][]string
+	for _, member := range mcp.Members {
+		if member.Key == keyMCPServers {
+			for _, server := range member.Value.Members {
+				entries = appendEntry(entries, server, keyMCP, keyMCPServers)
+			}
+			continue
+		}
+		entries = appendEntry(entries, member, keyMCP)
+	}
+	return entries
+}
+
+// appendEntry adds the object member under parents unless its id is empty.
+func appendEntry(entries [][]string, member configdecode.TransferMember, parents ...string) [][]string {
+	if member.Key == "" || member.Value.Kind != configdecode.TransferObject {
+		return entries
+	}
+	return append(entries, append(slices.Clone(parents), member.Key))
+}
+
 // StaticSegment names a segment in a refusal only where a row spells the key
 // itself; a provider, model, or MCP server id, a command, or any other
 // user-chosen key renders as "<key N>".
