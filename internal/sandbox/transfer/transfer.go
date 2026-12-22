@@ -39,6 +39,7 @@ const (
 	ReasonValueOutsideDomain TransferReason = "value-outside-domain"
 	//nolint:gosec // G101: a reason code, not a credential
 	ReasonCredentialUnclassified TransferReason = "credential-unclassified"
+	ReasonMCPHeaderUnsupported   TransferReason = "mcp-header-unsupported"
 	//nolint:gosec // G101: a reason code, not a credential
 	ReasonCredentialConflict    TransferReason = "credential-conflict"
 	ReasonDependencyMissing     TransferReason = "dependency-missing"
@@ -467,6 +468,18 @@ type transferVisitor struct {
 	assumeAuthorized bool
 }
 
+// segmentShower is the optional policy role that lets a refusal location print
+// a member name no row spells, without exempting the key from the member-key
+// checks.
+type segmentShower interface {
+	ShownSegment(path []string) bool
+}
+
+func shownSegment(policy TransferPolicy, path []string) bool {
+	shower, ok := policy.(segmentShower)
+	return ok && shower.ShownSegment(path)
+}
+
 // memberName is the member name a node sits under: its decoded key, whether
 // the policy names it statically, and whether this node is the member's own
 // value (an array element shares its array's member name but not its key).
@@ -488,7 +501,8 @@ func (v *transferVisitor) visitContainer(
 		for _, member := range node.Members {
 			childDecoded := append(slices.Clone(decoded), member.Key)
 			named := v.policy.StaticSegment(childDecoded)
-			childRendered := append(slices.Clone(rendered), v.renderSegment(member.Key, named))
+			shown := named || shownSegment(v.policy, childDecoded)
+			childRendered := append(slices.Clone(rendered), v.renderSegment(member.Key, shown))
 			v.visit(childDecoded, childRendered, member.Value,
 				memberName{key: member.Key, named: named, offset: member.KeyOffset, own: true})
 		}

@@ -198,19 +198,29 @@ consent cannot expand it or rescue a structurally refused unit.
 
 ### OpenCode 2 MCP header tokens
 
-A remote MCP server's `Authorization` or `X-API-Key` header holds a credential, treated like a provider's `apiKey`.
+A remote MCP server's credential header holds a credential, treated like a provider's `apiKey`. A header is a credential
+when it is `Authorization` or `X-API-Key`, or `secretshape.NamesAStoredSecret` accepts its name (`PRIVATE-TOKEN`,
+`X-Auth-Token`, `X-Goog-Api-Key`). `Cookie`, `Set-Cookie`, `Proxy-Authorization`, and `Host` are never copied. Any other
+header is an ordinary setting: it stays an unevaluated path the user tier authorizes, and the shape rules judge its value.
 The server needs `type: "remote"` and an `https` `url` without userinfo whose host is neither loopback nor the host
 gateway: the secret proxy substitutes a placeholder only into HTTPS requests that leave the machine.
 
 | Header value | Host seed | Write-back |
 | --- | --- | --- |
-| A literal without whitespace, optionally behind `Bearer ` | Stored as `MCP_<SERVER>_TOKEN` (`_API_KEY` for `X-API-Key`), scoped to the server's host and to that header (`header_fields`); the copy holds `${NAME}` behind the kept prefix | Refused |
+| A literal without whitespace, optionally behind `Bearer `, `Basic `, or `Token ` (any case, kept as written) | Stored as `MCP_<SERVER>_TOKEN` (`_API_KEY` for `X-API-Key`, else the header's upper-cased name with each non-alphanumeric character an underscore), scoped to the server's host and to that header (`header_fields`); the copy holds `${NAME}` behind the kept prefix | Refused |
 | A whole `${NAME}` or `{env:NAME}` behind the same optional prefix | Admitted when the declaration covers the host, as for a provider key | Same rule |
-| Anything else: other headers, other schemes, embedded references, several credentials in one value | Refused | Refused |
+| Anything else: other schemes, embedded references, several credentials in one value | Refused as `mcp-header-unsupported` | Same |
 
 The host's name is ASCII letters, digits, `.`, `-`, and `:`; a wildcard, a trailing dot, a name below `.localhost`, and a
 decimal or hexadecimal number that is not a dotted-quad address (`127.1`, `0x7f.1`) refuse. A secret limited to header fields
 authorizes a reference in one of those headers only, never a provider key.
+
+A header whose name is no HTTP token (`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`) refuses as `mcp-header-unsupported`. A refusal shows an
+MCP server id that fits the server-name grammar (`^[a-z0-9][a-z0-9_-]{0,63}$`) and a header name that is a token, never a value; a
+name outside its grammar, or one that reads as a reference or a secret, renders as `<key N>`. Showing a name does not name it: the
+member-key checks still run on it. `mcp-header-unsupported`
+names the next step: remove or correct the header and, for a credential header on an eligible server, declare the token in
+`env.secret.yaml` with `host` and `header_fields` and reference it as `{env:NAME}`; a write-back says to restore the reference.
 
 A server two unit members both give a `type` or `url` refuses the unit: no write-back could merge them.
 

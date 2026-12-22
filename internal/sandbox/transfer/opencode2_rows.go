@@ -15,24 +15,43 @@ type segment struct {
 	match func(string) bool
 	// static marks a name the policy itself spells, so a refusal may show it.
 	static bool
+	// shown marks a name of a reviewed grammar, which a refusal may show too.
+	shown func(string) bool
+}
+
+// shows reports whether a refusal location may print name.
+func (s segment) shows(name string) bool {
+	return s.shown != nil && s.shown(name)
 }
 
 // named matches the member names the row spells.
-func named(names ...string) segment { return segment{names: names, match: nil, static: true} }
+func named(names ...string) segment {
+	return segment{names: names, match: nil, static: true, shown: nil}
+}
 
 // vocabulary matches a name from a reviewed vocabulary, which a refusal may show.
 func vocabulary(match func(string) bool) segment {
-	return segment{names: nil, match: match, static: true}
+	return segment{names: nil, match: match, static: true, shown: nil}
+}
+
+// mcpServerKey matches any MCP server id, showing it in a refusal when it
+// fits the server-name grammar, and applies accept to the ids it matches.
+func mcpServerKey(accept func(string) bool) segment {
+	return segment{names: nil, match: accept, static: false, shown: opencode2MCPName.MatchString}
 }
 
 // matching matches a candidate-controlled name of a reviewed shape.
 func matching(match func(string) bool) segment {
-	return segment{names: nil, match: match, static: false}
+	return segment{names: nil, match: match, static: false, shown: nil}
 }
+
+// headerKey matches any header name, showing it in a refusal when it is a plain
+// token name.
+var headerKey = segment{names: nil, match: nil, static: false, shown: httpHeaderName.MatchString}
 
 // anyKey matches any candidate-controlled name: a provider, model, or MCP
 // server id.
-var anyKey = segment{names: nil, match: nil, static: false}
+var anyKey = segment{names: nil, match: nil, static: false, shown: nil}
 
 func (s segment) matches(name string) bool {
 	switch {
@@ -191,12 +210,12 @@ var opencode2Rows = func() []policyRow {
 		row(objectRow, named(keyMCP), named(keyMCPServers)),
 	}
 	for _, server := range [][]segment{
-		{named(keyMCP), named(keyMCPServers), anyKey},
-		{named(keyMCP), matching(legacyServerName)},
+		{named(keyMCP), named(keyMCPServers), mcpServerKey(nil)},
+		{named(keyMCP), mcpServerKey(legacyServerName)},
 	} {
 		rows = append(rows,
 			row(valueRow(mcpHeadersDecision), under(server, named(keyHeaders))...),
-			rowAndBelow(opencode2Policy.mcpHeaderDecision, under(server, named(keyHeaders), anyKey)...),
+			rowAndBelow(opencode2Policy.mcpHeaderDecision, under(server, named(keyHeaders), headerKey)...),
 		)
 	}
 	for _, server := range [][]segment{
@@ -252,6 +271,24 @@ func (p opencode2Policy) DecidesContainer(
 	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) Decision {
 	return p.Decides(keyPath, node, ctx)
+}
+
+// ShownSegment reports whether a refusal location may print the last segment of
+// keyPath although no row spells it: a server id or header name of a reviewed
+// grammar that does not read as a reference or a secret. The member-key checks
+// still judge the key, as for any unnamed one.
+func (opencode2Policy) ShownSegment(keyPath []string) bool {
+	last := len(keyPath) - 1
+	name := keyPath[last]
+	if secretshape.LooksLikeSecretValue(name) {
+		return false
+	}
+	for _, candidate := range opencode2Rows {
+		if len(candidate.path) > last && candidate.path[last].shows(name) && candidate.spells(keyPath) {
+			return true
+		}
+	}
+	return false
 }
 
 // StaticSegment names a segment in a refusal only where a row spells the key

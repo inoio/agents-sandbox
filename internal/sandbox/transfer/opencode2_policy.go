@@ -101,6 +101,7 @@ var (
 	opencode2ProviderID = regexp.MustCompile(`^[a-z][a-z0-9.-]{0,63}$`)
 	opencode2ModelID    = regexp.MustCompile(`^[A-Za-z0-9~][A-Za-z0-9._:@/~-]{0,127}$`)
 	opencode2MCPName    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	httpHeaderName      = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`)
 	compactionPercent   = regexp.MustCompile(`^([1-9][0-9]?)%$`)
 	npmPackageName      = regexp.MustCompile(`^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$`)
 )
@@ -990,12 +991,16 @@ func reviewedMCP(node *configdecode.TransferValue) bool {
 // mcpHeaderSecrets are the request headers whose credential the transfer can
 // hold as a secret, by lower-cased name, with the suffix of the secret's env-var
 // name.
-var mcpHeaderSecrets = map[string]string{"authorization": "_TOKEN", "x-api-key": "_API_KEY"}
+var mcpHeaderEnvSuffixes = map[string]string{"authorization": "_TOKEN", "x-api-key": "_API_KEY"}
 
-const (
-	bearerPrefix = "bearer "
-	schemeHTTPS  = "https"
-)
+// mcpNeverCopiedHeaders are never copied, whatever the user authorizes: they
+// carry a session or steer the request to another host or proxy.
+var mcpNeverCopiedHeaders = []string{"cookie", "set-cookie", "proxy-authorization", "host"}
+
+// mcpAuthSchemes are the scheme words kept in front of a stored credential.
+var mcpAuthSchemes = []string{"bearer ", "basic ", "token "}
+
+const schemeHTTPS = "https"
 
 // ambiguousHostSpelling reports a host the secret scope could not name exactly
 // or that names no remote machine: an unspecified address, a trailing dot, a number, decimal or hexadecimal, that is not a dotted-quad
@@ -1038,18 +1043,21 @@ func (opencode2Policy) mcpHeaderDecision(
 	keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext,
 ) Decision {
 	header := keyPath[len(keyPath)-1]
-	suffix, credential := mcpHeaderSecrets[strings.ToLower(header)]
+	lowered := strings.ToLower(header)
+	switch {
+	case !httpHeaderName.MatchString(header), slices.Contains(mcpNeverCopiedHeaders, lowered):
+		return refuse(ReasonMCPHeaderUnsupported)
+	case !mcpCredentialHeader(header):
+		// An ordinary setting of the server: the user tier authorizes it and
+		// the shape rules judge its value.
+		return unreviewed()
+	}
 	server := keyPath[:len(keyPath)-2]
 	host, reachable := mcpSecretHost(ctx.Document, server)
-	if !credential || !reachable || node.Kind != configdecode.TransferString {
-		return refuse(ReasonExcludedPath)
+	if !reachable || node.Kind != configdecode.TransferString {
+		return refuse(ReasonMCPHeaderUnsupported)
 	}
-	prefix, token := "", node.Scalar
-	// The prefix is ASCII and no other character lowercases into it, so the
-	// lowered text has the original's byte offsets there.
-	if strings.HasPrefix(strings.ToLower(token), bearerPrefix) {
-		prefix, token = token[:len(bearerPrefix)], token[len(bearerPrefix):]
-	}
+	prefix, token := mcpSplitScheme(node.Scalar)
 	name := server[len(server)-1]
 	binding := CredentialBinding{
 		Provider: "mcp-" + name, EnvVar: "", Hosts: []string{host}, Host: host,
@@ -1074,10 +1082,57 @@ func (opencode2Policy) mcpHeaderDecision(
 		return Decision{Disposition: AuthorizedReference, Reason: "", Binding: &binding, ChildrenDecided: false}
 	case ctx.Direction != TransferSeed, token == "", holdsReference(token),
 		strings.ContainsFunc(token, unicode.IsSpace):
-		return refuse(ReasonExcludedPath)
+		return refuse(ReasonMCPHeaderUnsupported)
 	}
-	binding.EnvVar = "MCP_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_")) + suffix
+	binding.EnvVar = mcpHeaderEnvVar(name, header)
 	return Decision{Disposition: StaticCredential, Reason: "", Binding: &binding, ChildrenDecided: false}
+}
+
+// mcpCredentialHeader reports whether the header's name marks its value as a
+// credential.
+func mcpCredentialHeader(header string) bool {
+	// The camelCase spelling and the separator-only spelling split differently:
+	// XAuthToken only in the first, PRIVATE-ToKeN only in the second.
+	return secretshape.NamesAStoredSecret(header) || secretshape.NamesAStoredSecret(strings.ToUpper(header))
+}
+
+// mcpSplitScheme separates a leading scheme word (Bearer, Basic, Token, in any
+// case) from the credential, keeping it as written.
+func mcpSplitScheme(value string) (string, string) {
+	lowered := strings.ToLower(value)
+	for _, scheme := range mcpAuthSchemes {
+		// The schemes are ASCII and no other character lowercases into them, so
+		// the lowered text has the original's byte offsets there.
+		if strings.HasPrefix(lowered, scheme) {
+			return value[:len(scheme)], value[len(scheme):]
+		}
+	}
+	return "", value
+}
+
+// mcpHeaderEnvVar names the secret of a server's credential header:
+// MCP_<SERVER>_TOKEN for Authorization, _API_KEY for X-API-Key, else the
+// header's own name.
+func mcpHeaderEnvVar(server, header string) string {
+	suffix, known := mcpHeaderEnvSuffixes[strings.ToLower(header)]
+	if !known {
+		suffix = "_" + header
+	}
+	return "MCP_" + envVarSegment(server) + envVarSegment(suffix)
+}
+
+// envVarSegment upper-cases text and turns every character that is no letter or
+// digit into an underscore.
+func envVarSegment(text string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z':
+			return r - 'a' + 'A'
+		case r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			return r
+		}
+		return '_'
+	}, text)
 }
 
 // mcpSecretHost is the host a remote server's secret is scoped to. Only an
