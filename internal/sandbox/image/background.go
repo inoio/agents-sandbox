@@ -152,10 +152,11 @@ func loadBackgroundImage(
 			mclient.ImageGet(context.WithoutCancel(ctx), info.Ref),
 		)
 	}
-	if err := recordReusableBackgroundRef(ctx, mclient, key, info); err != nil {
+	reusedRef, err := recordReusableBackgroundRef(ctx, mclient, key, info)
+	if err != nil {
 		return ImageInfo{}, fmt.Errorf("record reused image ref in pending marker: %w", err)
 	}
-	loaded, err := ensureLoadedLocked(ctx, dclient, mclient, info, ui)
+	loaded, err := ensureLoadedWithReusedRef(ctx, dclient, mclient, info, reusedRef, ui)
 	if err != nil && targetCreatedByLoad {
 		removeCtx := context.WithoutCancel(ctx)
 		if removeErr := mclient.ImageRemove(removeCtx, info.Ref, true); removeErr != nil &&
@@ -168,19 +169,20 @@ func loadBackgroundImage(
 
 // recordReusableBackgroundRef selects the candidate cache ref the upcoming load
 // would reuse and records it in the key's pending marker before the reuse
-// decision runs. Selection runs inside the marker mutation under the shared
-// pending-image coordination lock, so selection and write are one atomic step
-// against a destructive prune. A marker-protection failure fails closed so the
-// load never proceeds without its reused-ref reservation.
+// decision runs. Selection runs under the shared pending-image coordination
+// lock, across publication, so selection and write are one atomic step against a
+// destructive prune, while external image lookups run before the home lock. A
+// marker-protection failure fails closed so the load never proceeds without its
+// reused-ref reservation. The selected ref is passed to the load so it reuses
+// the reserved selection instead of scanning the cache again.
 func recordReusableBackgroundRef(
 	ctx context.Context,
 	mclient msb.ImageStore,
 	key state.Key,
 	info ImageInfo,
-) error {
-	return state.UpdatePendingImage(key, func(pending *state.PendingImage) error {
-		pending.ReusedRef = reusableImageRef(ctx, mclient, info)
-		return nil
+) (string, error) {
+	return state.UpdatePendingImageReusedRef(key, func() string {
+		return reusableImageRef(ctx, mclient, info)
 	})
 }
 

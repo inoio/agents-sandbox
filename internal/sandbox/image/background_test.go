@@ -326,6 +326,68 @@ func TestMaterializeBackgroundRecordsReusedRefBeforeLoad(t *testing.T) {
 	}
 }
 
+// TestMaterializeBackgroundUsesReservedReusedRef pins that the background load
+// consumes the reference selected and reserved in the pending marker instead of
+// scanning the cache again and possibly choosing a different, unprotected ref.
+func TestMaterializeBackgroundUsesReservedReusedRef(t *testing.T) {
+	a, slug, key := backgroundTestTarget(t)
+	built := false
+	buildCalls := 0
+	dockertest.WithDockerMock(t, builtRunnerDockerMock(
+		t, runnerTag(slug, a.Name()), backgroundTestDigest, &built, &buildCalls,
+	))
+	plan := backgroundPlan(t, a)
+	nameRef := naming.RunnerImageRef(slug, a.Name())
+	legacyRef := naming.DockerImageRef(slug, a.Name())
+	nameLookups := 0
+	msbClient := &msbtest.MockMsbClient{
+		ImageGetFn: func(_ context.Context, ref string) error {
+			switch ref {
+			case nameRef:
+				nameLookups++
+				if nameLookups == 1 {
+					return imageNotFound(ref)
+				}
+				return nil
+			case legacyRef:
+				return nil
+			default:
+				return imageNotFound(ref)
+			}
+		},
+		ImageInspectFn: func(_ context.Context, ref string) (*msb.ImageConfig, error) {
+			if ref == nameRef || ref == legacyRef {
+				return &msb.ImageConfig{Digest: backgroundTestDigest}, nil
+			}
+			return &msb.ImageConfig{}, nil
+		},
+		ImageLoadFn: func(context.Context, string, io.Reader) error {
+			t.Error("ImageLoad ran despite a reserved reusable ref")
+			return nil
+		},
+	}
+
+	outcome, err := MaterializeBackground(
+		context.Background(), docker.Get(), msbClient,
+		BackgroundJob{Key: key, Plan: plan, AgentVersion: testAgentVersion},
+		&termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("MaterializeBackground: %v", err)
+	}
+	if outcome.Info.Ref != legacyRef {
+		t.Errorf("outcome.Info.Ref = %q, want the reserved legacy ref %q", outcome.Info.Ref, legacyRef)
+	}
+	if nameLookups != 1 {
+		t.Errorf("name ref lookups = %d, want 1 for reservation selection only", nameLookups)
+	}
+	marker := readPendingImage(t, key)
+	if marker.Status != state.PendingImageStatusLoaded ||
+		marker.ReusedRef != legacyRef || marker.Ref != legacyRef {
+		t.Errorf("marker = %+v, want loaded reserved legacy ref %q", marker, legacyRef)
+	}
+}
+
 // TestMaterializeBackgroundReusedRefMarkerFailureFailsClosed pins that a
 // marker-protection failure before the load aborts it instead of loading
 // without a reused-ref reservation, while keeping the completed build marker.

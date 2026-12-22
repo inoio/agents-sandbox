@@ -3699,21 +3699,55 @@ func TestEnsureHomeForRunFailurePaths(t *testing.T) {
 		}
 	})
 
-	t.Run("resolve error after successful preview", func(t *testing.T) {
+	t.Run("gone recorded volume plans a deferred fresh home once", func(t *testing.T) {
 		configpathstest.WithMockConfigPaths(t)
-		key := state.Key{Slug: "resolveerr", Agent: "opencode2"}
+		key := state.Key{Slug: "gonevol", Agent: "opencode2"}
 		if err := seedHomeState(key, state.HomeState{HomeVolume: "vol-home"}); err != nil {
 			t.Fatalf("seedHomeState: %v", err)
 		}
-		cause := errors.New("volume lookup raced")
 		calls := 0
 		client := &msbtest.MockMsbClient{
 			GetVolumeFn: func(_ context.Context, name string) (msb.VolumeHandle, error) {
 				calls++
-				if calls == 1 {
-					return &msbtest.MockVolumeHandle{Name_: name}, nil
+				return nil, &msbSdk.Error{Kind: msbSdk.ErrVolumeNotFound, Message: name + " not found"}
+			},
+			CreateVolumeFn: func(context.Context, string, msb.VolumeSpec) (msb.VolumeHandle, error) {
+				t.Error("ensureHomeForRun created a fresh volume before the final image was settled")
+				return nil, errors.New("unexpected volume creation")
+			},
+		}
+		ui := termiotest.NewTestMock(t)
+
+		home, err := ensureHomeForRun(
+			context.Background(), client, docker.Get(),
+			sessionIdentity{key: key},
+			&imageDecision{RunInfo: image.ImageInfo{Digest: "sha256:target"}}, false,
+			options.RunOptions{Seams: noopMigration}, &ui,
+		)
+		if err != nil {
+			t.Fatalf("ensureHomeForRun: %v", err)
+		}
+		if calls != 1 {
+			t.Errorf("GetVolume calls = %d, want 1 (one home-volume plan)", calls)
+		}
+		if !home.pendingHomeCreate || home.homeVolume != "" ||
+			home.homeState.ImageDigest != "sha256:target" {
+			t.Errorf("home = %+v, want a deferred fresh home prefilled from the target image", home)
+		}
+	})
+
+	t.Run("commit error after plan wraps volume setup", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "resolveerr", Agent: "opencode2"}
+		if err := seedHomeState(key, state.HomeState{RecoveredHomeVolume: "recovered-vol"}); err != nil {
+			t.Fatalf("seedHomeState: %v", err)
+		}
+		client := &msbtest.MockMsbClient{
+			GetVolumeFn: func(_ context.Context, name string) (msb.VolumeHandle, error) {
+				if err := seedHomeState(key, state.HomeState{RecoveredHomeVolume: "other-vol"}); err != nil {
+					t.Fatalf("seed concurrent state: %v", err)
 				}
-				return nil, cause
+				return &msbtest.MockVolumeHandle{Name_: name}, nil
 			},
 		}
 		ui := termiotest.NewTestMock(t)
@@ -3724,11 +3758,9 @@ func TestEnsureHomeForRunFailurePaths(t *testing.T) {
 			&imageDecision{RunInfo: image.ImageInfo{Digest: "sha256:target"}}, false,
 			options.RunOptions{Seams: noopMigration}, &ui,
 		)
-		if err == nil || !errors.Is(err, cause) || !strings.Contains(err.Error(), "volume setup failed") {
-			t.Fatalf("ensureHomeForRun error = %v, want wrapped volume setup error %v", err, cause)
-		}
-		if calls != 2 {
-			t.Errorf("GetVolume calls = %d, want 2 (preview then resolve)", calls)
+		if err == nil || !strings.Contains(err.Error(), "volume setup failed") ||
+			!strings.Contains(err.Error(), "home volume changed concurrently") {
+			t.Fatalf("ensureHomeForRun error = %v, want wrapped concurrent home-volume error", err)
 		}
 	})
 }
@@ -4345,17 +4377,32 @@ func TestApplyUpgradeTargetRunInfoTable(t *testing.T) {
 	targetCurrent := image.ImageInfo{Digest: "sha256:target", Ref: "target-ref"}
 	for _, tc := range []struct {
 		name              string
+		disposition       imageDisposition
 		targetNeedsBuild  bool
 		wantRunInfoDigest string
 	}{
-		{name: "target needs build keeps current run info", targetNeedsBuild: true, wantRunInfoDigest: "sha256:old"},
-		{name: "current target runs its current image", targetNeedsBuild: false, wantRunInfoDigest: "sha256:target"},
+		{
+			name:        "now target needs build keeps current run info",
+			disposition: imageDispositionNow, targetNeedsBuild: true, wantRunInfoDigest: "sha256:old",
+		},
+		{
+			name:        "now current target runs its current image",
+			disposition: imageDispositionNow, targetNeedsBuild: false, wantRunInfoDigest: "sha256:target",
+		},
+		{
+			name:        "background target needs build keeps current run info",
+			disposition: imageDispositionBackground, targetNeedsBuild: true, wantRunInfoDigest: "sha256:old",
+		},
+		{
+			name:        "background current target keeps current run info",
+			disposition: imageDispositionBackground, targetNeedsBuild: false, wantRunInfoDigest: "sha256:old",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decision := &imageDecision{
 				Plan:           image.ImagePlan{Tag: "old-tag", AgentName: "opencode2", NeedsBuild: true},
 				RunInfo:        image.ImageInfo{Digest: "sha256:old", Ref: "old-ref"},
-				Disposition:    imageDispositionNow,
+				Disposition:    tc.disposition,
 				OfferedVersion: "",
 			}
 			targetPlan := image.ImagePlan{
@@ -4364,12 +4411,12 @@ func TestApplyUpgradeTargetRunInfoTable(t *testing.T) {
 			}
 			got := applyUpgradeTarget(
 				decision,
-				imageDispositionDecision{disposition: imageDispositionNow, useUpgrade: true},
+				imageDispositionDecision{disposition: tc.disposition, useUpgrade: true},
 				&agentUpgrade{current: "1.0.0", target: "2.0.0"},
 				targetPlan,
 			)
-			if got != imageDispositionNow {
-				t.Errorf("disposition = %v, want now", got)
+			if got != tc.disposition {
+				t.Errorf("disposition = %v, want %v", got, tc.disposition)
 			}
 			if decision.Plan.Tag != "target-tag" {
 				t.Errorf("Plan.Tag = %q, want target-tag", decision.Plan.Tag)

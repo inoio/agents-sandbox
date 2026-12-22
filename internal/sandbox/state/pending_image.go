@@ -147,6 +147,30 @@ func UpdatePendingImage(k Key, mutate func(*PendingImage) error) error {
 	})
 }
 
+// UpdatePendingImageReusedRef selects the reusable cache reference and records
+// it on the key's pending marker. Selection runs under the shared pending-image
+// coordination lock, across publication, so a destructive prune cannot
+// interleave, but before the home lock so external image lookups never hold it.
+// A missing marker returns ErrPendingImageNotFound without creating one.
+func UpdatePendingImageReusedRef(k Key, selectReusedRef func() string) (string, error) {
+	var reusedRef string
+	err := withPendingImageMutationLock(func() error {
+		reusedRef = selectReusedRef()
+		return withHomeLock(k, func() error {
+			pending, err := ReadPendingImage(k)
+			if err != nil {
+				return err
+			}
+			pending.ReusedRef = reusedRef
+			return writePendingImageLocked(k, pending)
+		})
+	})
+	if err != nil {
+		return "", err
+	}
+	return reusedRef, nil
+}
+
 // ClearPendingImage removes the key's pending-image marker under the key's home
 // lock. A missing marker is a no-op; an unreadable or unparsable marker fails
 // closed without being removed.

@@ -91,8 +91,8 @@ func acquireImageLoadLock(ctx context.Context, info ImageInfo) (func(), error) {
 	})
 }
 
-// ensureLoadedLocked performs EnsureLoaded's cache check and load; its caller
-// holds the key's image build lock when info names a key.
+// ensureLoadedLocked performs EnsureLoaded's cache selection and load; its
+// caller holds the key's image build lock when info names a key.
 func ensureLoadedLocked(
 	ctx context.Context,
 	dclient docker.Client,
@@ -100,7 +100,22 @@ func ensureLoadedLocked(
 	info ImageInfo,
 	ui termio.Progress,
 ) (ImageInfo, error) {
-	if reusedRef := reusableImageRef(ctx, mclient, info); reusedRef != "" {
+	reusedRef := reusableImageRef(ctx, mclient, info)
+	return ensureLoadedWithReusedRef(ctx, dclient, mclient, info, reusedRef, ui)
+}
+
+// ensureLoadedWithReusedRef performs the load for an already-settled reusable
+// cache reference. A non-empty reusedRef is returned directly, so a caller that
+// reserved it in a pending marker never selects a different reference.
+func ensureLoadedWithReusedRef(
+	ctx context.Context,
+	dclient docker.Client,
+	mclient msb.ImageStore,
+	info ImageInfo,
+	reusedRef string,
+	ui termio.Progress,
+) (ImageInfo, error) {
+	if reusedRef != "" {
 		info.Ref = reusedRef
 		ui.Verbosef("microsandbox image %s is up to date", reusedRef)
 		return info, nil

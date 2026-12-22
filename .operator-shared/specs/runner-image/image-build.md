@@ -93,10 +93,12 @@ Prune retention is owned by `../vm/lifecycle.md` § Liveness.
 
 What is specific to a build is which references it produces and which a rebuild makes surplus. A build writes the content ref for the image it inspected, while the Docker tag stays the stable name — unless a cached candidate already matches the Docker image, in which case it reuses that candidate (the name ref or a legacy ref) and writes no content ref (`image.EnsureLoaded`). A rebuild under changed content leaves the ref it previously used in the cache as surplus for a later aged prune — the previous content ref when the build wrote one, the reused legacy ref otherwise — while the Docker tag stays the stable name. So a `build` followed by a `run` reimports nothing.
 
-A background load records the candidate cache reference it is about to reuse in the pending-image marker's `reused_ref`
-before the load begins (`recordReusableBackgroundRef`, sharing the reuse selection with `EnsureLoaded`), so a
-concurrent prune cannot remove that name or legacy reference between candidate selection and the `loaded` marker. A
-live `built`/`loaded` marker retains both its pending `ref` and any recorded `reused_ref`; see `../vm/lifecycle.md`.
+A background load selects the candidate cache reference it is about to reuse and records it in the pending-image
+marker's `reused_ref` under the shared pending-image coordination lock before taking the home lock
+(`recordReusableBackgroundRef`, sharing the reuse selection with `EnsureLoaded`), then passes that selection into the
+load so it cannot pick a different reference. A concurrent prune therefore cannot remove that name or legacy reference
+between candidate selection and the `loaded` marker. A live `built`/`loaded` marker retains both its pending `ref` and
+any recorded `reused_ref`; see `../vm/lifecycle.md`.
 
 ## Version selection
 
@@ -109,8 +111,9 @@ live `built`/`loaded` marker retains both its pending `ref` and any recorded `re
 5. **Recorded (or label-reconciled) baseline** → run the upgrade check, which yields an `agentUpgrade{current,
    target}` candidate without prompting or writing `offered_versions`. A candidate is returned only when the latest
    release is newer, the agent is tool-managed (not user-provided), no explicit pin or `--no-rebuild` is set, and the
-   target is not already in `HomeState.offered_versions`; a live pending-image marker targeting it suppresses the
-   duplicate cause at disposition. Missing `HomeState` offers without creating state; an unreadable state warns and
+   target is not already in `HomeState.offered_versions`; a pending-image marker targeting it suppresses the
+   duplicate cause at disposition (built/loaded unconditionally, building only with a live job). Missing `HomeState`
+   offers without creating state; an unreadable state warns and
    suppresses the offer. The single rebuild decision described below owns the prompt and the explicit don't-offer
    mark.
 
@@ -144,9 +147,9 @@ cannot start a VM.
 When a current image exists, `resolve-version` resolves the current release and returns an optional upgrade candidate
 without prompting or writing `offered_versions`; `resolve-image-disposition` combines those stale `ImagePlan.Reasons`
 and the upgrade cause into one cause list, one eligibility check, one dialog, and one target plan. The disposition uses
-`image.rebuild` (`now`, `background`, `ask`; unset defaults to `now`, and an empty `AGENTS_SANDBOX_IMAGE_REBUILD`
-variable is ignored as unset, while an empty `image.rebuild` value in a config file is rejected by validation) for
-stale-only causes:
+`image.rebuild` (`now`, `background`, `ask`; unset defaults to `now` only when no layer supplies a value, and an empty
+`AGENTS_SANDBOX_IMAGE_REBUILD` variable is ignored as unset so any configured value remains effective, while an empty
+`image.rebuild` value in a config file is rejected by validation) for stale-only causes:
 
 - **Eligibility** requires a current image for this run (the session can start on it), a maintenance registrar and
   background image store, a free per-key background-job lock at disposition (probed; a live job for another target
@@ -159,7 +162,9 @@ stale-only causes:
   VM that needs no recreate keeps running, and one that needs a recreate/restart applies it on the current image this
   run. A fresh home is created and prefilled in `ensure-image` from the current image used this run; the rebuilt image
   is adopted on a later start that recreates the VM (another attached client can keep the existing VM and defer that
-  recreate). A live pending-image marker targeting the upgrade version suppresses a duplicate upgrade cause.
+  recreate). A built or loaded pending-image marker targeting the upgrade version suppresses a duplicate upgrade cause
+without a job-lock check; a building marker suppresses it only while its background job still holds the key's job
+lock, so a dead building marker does not suppress it.
   Explicit `--dry-run-vm` never prompts, registers background work, or writes markers/offered versions; `--no-rebuild`
   keeps its existing reuse-with-warning path.
 - **Stale-only policy:** `now` rebuilds without a dialog; `background` defers without a dialog when eligible and
@@ -190,9 +195,10 @@ stale-only causes:
 target through `BuildImage`, updates the run image info, commits and prefills any deferred fresh home from that final
 image, and records the final image's agent version and — only for an explicit don't-offer choice — the offered mark.
 A missing state is never created just to record the mark. `plan-reconfig` remains the only home-action owner and sees
-the final run image. A failed or cancelled rebuild (now or background, before or after Docker build success) writes no
-offered mark, so the upgrade is offered again on a later start; a successful build moves the image label/baseline to
-the new version, so the normal comparison stops offering it. `offered_versions` is never written on prompt display,
+the final run image. A failed or cancelled rebuild writes no offered mark: one that fails or is cancelled before Docker
+build success leaves the old tag, so the upgrade is offered again on a later start, while a completed Docker build that
+is kept after a later inspection/load failure or cancellation moves the tag and image label/baseline to the new
+version, so a later start can adopt it without another upgrade offer. `offered_versions` is never written on prompt display,
 acceptance, build success or failure, marker clear, or recovery, and clearing a pending marker never touches it.
 `--dry-run` remains read-only: no build, prompt, marker write, or maintenance registration.
 
@@ -211,8 +217,9 @@ the VM, `PlanImage` sees the new tag, `plan-reconfig` recreates the VM for the n
 A background job records a keyed pending-image marker (`state.PendingImage`, a sidecar under `KeyDir`, not a
 `HomeState` field) as `building` before the build, `built` with digest/ref after the Docker build (or with empty
 digest/ref when the build succeeded but inspecting the result failed), and `loaded` after the msb load. Before a
-background load, the reusable candidate cache ref (name or legacy ref) is recorded in the marker's `reused_ref` so
-prune retains it until the `loaded` marker names the final ref. One background job runs per key at a time: the
+background load, the reusable candidate cache ref (name or legacy ref) is selected and recorded in the marker's
+`reused_ref` under the shared pending-image coordination lock, outside the home lock, and the load reuses that same
+selection; prune retains it until the `loaded` marker names the final ref. One background job runs per key at a time: the
 materializer holds a per-key background-job lock under the key's lock directory for its whole lifetime, and a second
 concurrent job for the same key is rejected with `ErrPendingImageJobRunning` without touching the marker. A free job
 lock proves no job is active, so startup recovery and prune can retire a stale marker without revoking a live job.
@@ -262,7 +269,7 @@ exiting non-zero is not misreported.
 
 - `BuildOptions.Force` is the only input that bypasses the layer cache; a stale-image rebuild never does.
 - `BuildImage`'s locked recheck fails closed: only a Docker not-found or nil config means absence, and any other inspection error aborts before build or publication.
-- `offered_versions` is written only for an explicit don't-offer-again choice, never on prompt display, acceptance, build success/failure, marker clear, or recovery; a failed or cancelled rebuild re-offers the upgrade next run.
+- `offered_versions` is written only for an explicit don't-offer-again choice, never on prompt display, acceptance, build success/failure, marker clear, or recovery; a failed or cancelled rebuild before Docker build success re-offers the upgrade next run, while a completed build kept after a later failure or cancellation moves the tag/label and can be adopted without another offer.
 - A background load records the reusable cache reference in the pending marker before loading, and pruning retains a live marker's pending ref and `reused_ref`.
 - `--rebuild` on the volume subcommands was removed (it now fails as an unknown flag); for a clean rebuild run `agents-sandbox build --agent <name> --rebuild` with the volume operation's agent (for example `build --agent pi --rebuild` for `volume edit --agent pi`). The volume operations resolve the latest release, not the recorded baseline, so after the clean rebuild an older recorded version may still cause one `Force=false` rebuild. The only real cache bypass is `BuildOptions.Force` on `build`/`run`/`shell`.
 - The internal build helper parameter that maps to `NoCache` is named `noCache`, not `force`, so the cache meaning stays explicit at the build call.

@@ -2426,3 +2426,58 @@ func TestResolveHomeVolumeFailsWhenAReviewAppearsAndRecoveryCannotBeWritten(t *t
 
 	require.ErrorIs(t, err, failed)
 }
+
+func TestPlanHomeVolumeCommitsTheSameDecisionWithoutResolvingAgain(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "planned", Agent: "opencode2"}
+	require.NoError(t, seedHomeState(key,
+		state.NewHomeState("vol-recorded", "sha256:old")))
+	lookups := 0
+	client := &msbtest.MockMsbClient{
+		GetVolumeFn: func(_ context.Context, name string) (msb.VolumeHandle, error) {
+			lookups++
+			if name != "vol-recorded" {
+				return nil, volumeNotFoundError(name)
+			}
+			return msbtest.MockVolumeHandle{Name_: name}, nil
+		},
+	}
+
+	plan, err := PlanHomeVolume(t.Context(), client, key, liveHome(""))
+	require.NoError(t, err)
+	require.False(t, plan.NeedsCreate())
+	volumeName, homeState, err := NewManager(docker.Get()).CommitHomeVolumePlan(
+		t.Context(), client, key, image.ImageInfo{Digest: "sha256:new"},
+		false, state.Fingerprints{}, plan, &termiotest.Mock{},
+	)
+
+	require.NoError(t, err)
+	require.Equal(t, "vol-recorded", volumeName)
+	require.Equal(t, "vol-recorded", homeState.HomeVolume)
+	require.Equal(t, 1, lookups, "commit must not resolve the home volume a second time")
+}
+
+func TestPlanHomeVolumeReportsCreateAndPropagatesLookupErrors(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "plannedcreate", Agent: "opencode2"}
+	require.NoError(t, seedHomeState(key,
+		state.NewHomeState("vol-gone", "sha256:old")))
+
+	client := &msbtest.MockMsbClient{
+		GetVolumeFn: func(_ context.Context, name string) (msb.VolumeHandle, error) {
+			return nil, volumeNotFoundError(name)
+		},
+	}
+	plan, err := PlanHomeVolume(t.Context(), client, key, liveHome(""))
+	require.NoError(t, err)
+	require.True(t, plan.NeedsCreate())
+
+	cause := errors.New("volume lookup failed")
+	failing := &msbtest.MockMsbClient{
+		GetVolumeFn: func(context.Context, string) (msb.VolumeHandle, error) {
+			return nil, cause
+		},
+	}
+	_, err = PlanHomeVolume(t.Context(), failing, key, liveHome(""))
+	require.ErrorIs(t, err, cause)
+}

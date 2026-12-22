@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -271,6 +272,72 @@ func TestUpdatePendingImagePreservesFieldsAndRejectsMissing(t *testing.T) {
 	}
 	if _, err := os.Stat(PendingImagePath(missing)); !os.IsNotExist(err) {
 		t.Errorf("UpdatePendingImage(missing) created marker file: stat err = %v", err)
+	}
+}
+
+func TestUpdatePendingImageReusedRefSelectsOutsideHomeLockUnderSharedPruneLock(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := Key{Slug: "proj-aBc1234D", Agent: "opencode"}
+	createdAt := time.Date(2026, 12, 19, 10, 11, 12, 0, time.UTC)
+	original := PendingImage{
+		Status:          PendingImageStatusBuilt,
+		SourceSignature: "sha256:source",
+		AgentVersion:    "1.2.3",
+		Ref:             "proj-aBc1234D:opencode.old",
+		Digest:          "sha256:old",
+		CreatedAt:       createdAt,
+	}
+	if err := WritePendingImage(k, original); err != nil {
+		t.Fatalf("WritePendingImage: %v", err)
+	}
+
+	const selectedRef = "proj-aBc1234D:opencode-reused"
+	selected := false
+	got, err := UpdatePendingImageReusedRef(k, func() string {
+		selected = true
+		releaseHome, homeAcquired, homeErr := lockHomeState(k, false)
+		switch {
+		case homeErr != nil:
+			t.Errorf("probe home lock: %v", homeErr)
+		case !homeAcquired:
+			t.Error("home lock was held during reusable-ref selection")
+		default:
+			releaseHome()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		releasePrune, pruneErr := AcquirePendingImagePruneLock(ctx)
+		if releasePrune != nil {
+			releasePrune()
+		}
+		if !errors.Is(pruneErr, context.DeadlineExceeded) {
+			t.Errorf("prune lock during selection error = %v, want DeadlineExceeded while shared lock is held",
+				pruneErr)
+		}
+		return selectedRef
+	})
+	if err != nil {
+		t.Fatalf("UpdatePendingImageReusedRef: %v", err)
+	}
+	if !selected {
+		t.Fatal("selection callback was not called")
+	}
+	if got != selectedRef {
+		t.Errorf("UpdatePendingImageReusedRef = %q, want %q", got, selectedRef)
+	}
+	updated, err := ReadPendingImage(k)
+	if err != nil {
+		t.Fatalf("ReadPendingImage: %v", err)
+	}
+	want := original
+	want.ReusedRef = selectedRef
+	if !pendingImagesEqual(updated, want) {
+		t.Errorf("updated marker = %+v, want %+v", updated, want)
+	}
+
+	if _, err := UpdatePendingImageReusedRef(Key{Slug: "missing-aBc1234D", Agent: "opencode"},
+		func() string { return selectedRef }); !errors.Is(err, ErrPendingImageNotFound) {
+		t.Errorf("UpdatePendingImageReusedRef(missing) error = %v, want ErrPendingImageNotFound", err)
 	}
 }
 

@@ -181,8 +181,9 @@ and removes its own (#431). See `specs/volumes/home-volume-recovery.md`, `specs/
 **`resolve-image-disposition`.** Loads the merged agent config once, reads the live VM once (`readLiveProjectVM`:
 lookup, persisted config, agent config files), and offers the recorded memory/disk raises once through
 `assessReconfig`, producing the shared reconfig assessment and effective run options. It then owns the single rebuild
-decision for the run: a live pending marker targeting the upgrade version suppresses the duplicate upgrade cause, and
-`--dry-run-vm` logs any available upgrade and treats it as non-interactive (no prompt, task, marker, or offered write).
+decision for the run: a pending marker targeting the upgrade version suppresses the duplicate upgrade cause when it is
+`built` or `loaded`, or `building` with a live background job (a dead `building` marker does not); `--dry-run-vm` logs any
+available upgrade and treats it as non-interactive (no prompt, task, marker, or offered write).
 It combines the stale `ImagePlan.Reasons` and the optional upgrade cause into one cause list, one eligibility check,
 one dialog, and one target plan. Background is eligible when a current image exists, a maintenance registrar and
 background image store are available, the per-key background-job lock is free at disposition (probed; a live job for

@@ -159,15 +159,22 @@ The `image.rebuild` setting controls stale-image causes:
   this run only and is never remembered; after a `now` or `background` choice the launcher may remember the answer as
   `image.rebuild` in your user config.
 
-An available agent upgrade always prompts interactively regardless of `image.rebuild`; non-interactively the launcher
-prints a notice advising `agents-sandbox build` and keeps the current version (it never silently upgrades). A
-rebuild-now or background choice with an upgrade cause builds the newer release; skip keeps the current image and
-version. Choosing "don't offer this version again" is the only thing that records the release in `offered_versions`; a
-failed or cancelled rebuild writes no mark, so the upgrade is offered again on a later start, and a completed build
-moves the image's recorded baseline to the new release.
+An available agent upgrade normally prompts interactively regardless of `image.rebuild`; non-interactively the
+launcher prints a notice advising `agents-sandbox build` and keeps the current version (it never silently upgrades).
+The one exception is a pending-image marker that already targets the available version: a `built` or `loaded` marker
+suppresses the upgrade offer (without a job-lock check), and a `building` marker suppresses it while its background job
+still holds the project-and-agent job lock; a dead `building` marker does not suppress it. This suppression applies to
+interactive and non-interactive runs; a suppressed non-interactive run prints no `agents-sandbox build` notice and logs
+only at verbose level. A rebuild-now or background choice with an upgrade cause builds the newer release; skip keeps the
+current image and version. Choosing "don't offer this version again" is the only thing that records the release in
+`offered_versions`. A failed or cancelled rebuild writes no mark: when it fails or is cancelled before Docker build
+success the old tag remains, so a later start offers the upgrade again; once Docker succeeds and moves the tag, a later
+inspection/load failure or cancellation keeps the completed build, whose moved image label lets a later start adopt it
+without offering that release again.
 
-The default is `now`: an unset `image.rebuild` and an empty `AGENTS_SANDBOX_IMAGE_REBUILD` environment variable both
-build before reconnecting, while an empty `image.rebuild` value in a config file is rejected as invalid. `ask` is an
+The default is `now` only when no configuration layer supplies `image.rebuild`: an unset `image.rebuild` and an empty
+`AGENTS_SANDBOX_IMAGE_REBUILD` environment variable both fall through to any configured value (or to `now` if none is
+configured), while an empty `image.rebuild` value in a config file is rejected as invalid. `ask` is an
 explicit setting: it shows the dialog on an eligible interactive run and falls back to `now` non-interactively or when
 the path is ineligible. An explicit `background` defers even non-interactively whenever the path is eligible, and
 builds now with a line reporting the final outcome when it is ineligible. A configured `now` or `background` answer
@@ -661,9 +668,10 @@ already holds the key's lock — including a stopped or absent project VM, which
 image — and the newer release is built and loaded in the background for adoption when a later start recreates the VM
 (another attached client can keep the existing VM and defer that recreate). The background build uses the same
 per-project image build lock and pending-image marker as a deferred stale rebuild. Choosing "don't offer again" is the
-only thing that records the release in `offered_versions`; a failed or cancelled rebuild writes no mark, so a later
-start offers the release again, even when its lazy microsandbox load fails or is cancelled after the Docker build
-succeeded. The recorded version is only a cache of that label: whenever the image is present, the launcher reconciles
+only thing that records the release in `offered_versions`; a failed or cancelled rebuild writes no mark. Before Docker
+build success the old tag remains, so a later start offers the release again; a completed build kept after a later
+inspection/load failure or cancellation moves the tag and label, so a later start can adopt it without another offer.
+The recorded version is only a cache of that label: whenever the image is present, the launcher reconciles
 it with the label before deciding whether to build, so a recorded version never pulls the image backwards and an offline
 check keeps the existing image instead of rebuilding. Only when the image itself is missing (for example after pruning)
 does the recorded version stand on its own, so an unpinned run still sees the version last used and asks before changing

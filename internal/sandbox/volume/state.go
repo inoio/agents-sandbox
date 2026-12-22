@@ -125,6 +125,51 @@ func planFromRecoveryCandidate(
 	return homeVolumePlan{decision: homeDecisionCreate, candidate: candidate}, nil
 }
 
+// HomeVolumePlan is a resolved, not-yet-committed home-volume decision.
+// Planning performs only read lookups so a caller that must settle the final
+// run image before creating a fresh home can plan once and commit afterward.
+type HomeVolumePlan struct {
+	plan homeVolumePlan
+}
+
+// PlanHomeVolume resolves the home volume a run would use without writing.
+// Callers that must inspect the decision before committing it use NeedsCreate
+// and CommitHomeVolumePlan instead of resolving a second time.
+func PlanHomeVolume(
+	ctx context.Context,
+	client msb.Client,
+	k state.Key,
+	findLiveHome func() (string, error),
+) (HomeVolumePlan, error) {
+	plan, err := resolveHomeVolumePlan(ctx, client, k, findLiveHome)
+	if err != nil {
+		return HomeVolumePlan{}, err
+	}
+	return HomeVolumePlan{plan: plan}, nil
+}
+
+// NeedsCreate reports whether committing the plan creates and prefills a fresh
+// home volume.
+func (plan HomeVolumePlan) NeedsCreate() bool {
+	return plan.plan.decision == homeDecisionCreate
+}
+
+// CommitHomeVolumePlan commits a plan returned by PlanHomeVolume: it adopts a
+// surviving volume by writing recovered state, or creates and prefills a fresh
+// volume. It never resolves the decision a second time.
+func (vm *Manager) CommitHomeVolumePlan(
+	ctx context.Context,
+	client msb.Client,
+	k state.Key,
+	info image.ImageInfo,
+	skipVM bool,
+	fingerprints state.Fingerprints,
+	plan HomeVolumePlan,
+	ui termio.UI,
+) (string, state.HomeState, error) {
+	return vm.commitResolvedHomeVolumePlan(ctx, client, k, info, skipVM, fingerprints, plan.plan, ui)
+}
+
 // ResolveHomeVolume determines the home volume to mount for a project run and
 // commits the decision: it repairs state and prefills a fresh volume. It shares
 // resolveHomeVolumePlan with PreviewHomeVolume so the two cannot drift.
@@ -145,6 +190,21 @@ func (vm *Manager) ResolveHomeVolume(
 	if err != nil {
 		return "", state.HomeState{}, err
 	}
+	return vm.commitResolvedHomeVolumePlan(ctx, client, k, info, skipVM, fingerprints, plan, ui)
+}
+
+// commitResolvedHomeVolumePlan warns about a stale state and commits the
+// already-resolved plan.
+func (vm *Manager) commitResolvedHomeVolumePlan(
+	ctx context.Context,
+	client msb.Client,
+	k state.Key,
+	info image.ImageInfo,
+	skipVM bool,
+	fingerprints state.Fingerprints,
+	plan homeVolumePlan,
+	ui termio.UI,
+) (string, state.HomeState, error) {
 	if plan.stateReadErr != nil && !errors.Is(plan.stateReadErr, state.ErrStateNotFound) {
 		ui.Warnf("could not read state file for project %q: %v", k.Slug, plan.stateReadErr)
 	}
@@ -154,7 +214,7 @@ func (vm *Manager) ResolveHomeVolume(
 	if plan.decision == homeDecisionReuse {
 		return plan.volume, *plan.state, nil
 	}
-	return vm.commitHomeVolumePlan(ctx, client, k, info, skipVM, fingerprints, plan, ui)
+	return vm.commitNonReuseHomeVolumePlan(ctx, client, k, info, skipVM, fingerprints, plan, ui)
 }
 
 var errHomeReferencesChanged = errors.New("home volume changed concurrently; retry the run")
@@ -166,16 +226,16 @@ func (plan homeVolumePlan) checkHomeReferences(current *state.HomeState) error {
 	return nil
 }
 
-// commitHomeVolumePlan performs the writes for a non-reuse decision: it adopts
-// the plan's surviving volume by writing a recovered state, or falls back to a
-// fresh prefill when none survives.
+// commitNonReuseHomeVolumePlan performs the writes for a non-reuse decision: it
+// adopts the plan's surviving volume by writing a recovered state, or falls back
+// to a fresh prefill when none survives.
 //
 // The rebuild runs through RecoverHomeState, the only wholesale writer: it
 // repairs a missing or unparsable document, and a still-readable prior
 // document (recorded volume gone) is carried forward so its fingerprints, which
 // describe the live VM rather than the home volume, survive and dropping them
 // does not trigger a spurious rebuild (see specs/vm/reconfig-decision.md).
-func (vm *Manager) commitHomeVolumePlan(
+func (vm *Manager) commitNonReuseHomeVolumePlan(
 	ctx context.Context,
 	client msb.Client,
 	k state.Key,

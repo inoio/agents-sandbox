@@ -782,12 +782,11 @@ type preparedHome struct {
 	pendingHomeCreate bool
 }
 
-// ensureHomeForRun runs the ensure-home stage. For an existing or recovered home
-// it resolves and commits the volume as before. For a fresh home it runs the
-// blockers first and returns a provisional fingerprint-seeded state; the volume
-// is created and prefilled in ensure-image from the final run image, after the
-// disposition decides whether that image is built now or kept for a background
-// rebuild.
+// ensureHomeForRun runs the ensure-home stage. It plans the home volume once:
+// for an existing or recovered home it commits that plan, while a fresh home
+// returns a provisional fingerprint-seeded state so ensure-image creates and
+// prefills the volume from the final run image after the disposition decides
+// whether that image is built now or kept for a background rebuild.
 func ensureHomeForRun(
 	ctx context.Context,
 	client msb.Client,
@@ -810,13 +809,13 @@ func ensureHomeForRun(
 	); err != nil {
 		return preparedHome{}, err
 	}
-	_, create, err := volume.PreviewHomeVolume(ctx, client, session.key, func() (string, error) {
+	plan, err := volume.PlanHomeVolume(ctx, client, session.key, func() (string, error) {
 		return liveHomeVolume(ctx, client, session.key, ui)
 	})
 	if err != nil {
 		return preparedHome{}, fmt.Errorf("plan home volume: %w", err)
 	}
-	if create {
+	if plan.NeedsCreate() {
 		homeState := fingerprints.Apply(
 			state.NewHomeState("", decision.RunInfo.Digest),
 		)
@@ -832,11 +831,12 @@ func ensureHomeForRun(
 			pendingHomeCreate: true,
 		}, nil
 	}
-	volumes, homeVolume, homeState, err := resolveHomeVolume(
-		ctx, client, dclient, session.key, decision.RunInfo, false, fingerprints, ui,
+	volumes := volume.NewManager(dclient)
+	homeVolume, homeState, err := volumes.CommitHomeVolumePlan(
+		ctx, client, session.key, decision.RunInfo, false, fingerprints, plan, ui,
 	)
 	if err != nil {
-		return preparedHome{}, err
+		return preparedHome{}, fmt.Errorf("volume setup failed: %w", err)
 	}
 	persistAgentVersion(session.key, decision.RunInfo.AgentVersion, ui)
 	return preparedHome{
@@ -1171,8 +1171,11 @@ func planUpgradeTarget(
 	return plan, nil
 }
 
-// applyUpgradeTarget selects the upgrade target plan and run info when the
-// decision uses the upgrade, returning the disposition to settle.
+// applyUpgradeTarget selects the upgrade target plan when the decision uses the
+// upgrade, returning the disposition to settle. The run image switches to the
+// upgrade's current image only when the settled disposition is now; a background
+// rebuild keeps the current run image and uses the target plan only for
+// registration.
 func applyUpgradeTarget(
 	decision *imageDecision,
 	outcome imageDispositionDecision,
@@ -1181,7 +1184,7 @@ func applyUpgradeTarget(
 ) imageDisposition {
 	if outcome.useUpgrade && upgrade != nil {
 		decision.Plan = upgradePlan
-		if !upgradePlan.NeedsBuild {
+		if outcome.disposition == imageDispositionNow && !upgradePlan.NeedsBuild {
 			decision.RunInfo = upgradePlan.Current
 		}
 	}
