@@ -4557,3 +4557,74 @@ func TestNarrowRoleSurfaces(t *testing.T) {
 	)
 	assertAssignable[func(context.Context, msb.Client, runtimemigration.UI) error](offerRuntimeHomeMigration)
 }
+
+func TestPlanUpgradeTargetWithoutUpgradeReturnsZeroPlan(t *testing.T) {
+	plan, err := planUpgradeTarget(
+		context.Background(), configpaths.Get(), docker.Get(),
+		sessionIdentity{}, versionDecision{}, nil,
+		options.RunOptions{}, &termiotest.Mock{},
+	)
+	if err != nil {
+		t.Fatalf("planUpgradeTarget error = %v, want nil", err)
+	}
+	if !reflect.DeepEqual(plan, image.ImagePlan{}) {
+		t.Errorf("plan = %+v, want zero plan", plan)
+	}
+}
+
+func TestSettleBackgroundDispositionFallsBackWhenUnsupported(t *testing.T) {
+	outcome := imageDispositionDecision{
+		disposition: imageDispositionBackground,
+		remember:    true,
+		markOffered: "2.0.0",
+		prompted:    true,
+		useUpgrade:  true,
+	}
+	release := settleBackgroundDisposition(
+		&outcome,
+		state.Key{Slug: "widget-abc", Agent: "opencode2"},
+		options.RunOptions{},
+		docker.Get(),
+		preparedHome{},
+		imageDecision{},
+		false,
+		&termiotest.Mock{},
+	)
+	if release != nil {
+		defer release()
+		t.Error("settleBackgroundDisposition returned a release for an unsupported background disposition")
+	}
+	if outcome.disposition != imageDispositionNow {
+		t.Errorf("disposition = %v, want now", outcome.disposition)
+	}
+	if outcome.remember {
+		t.Error("remember = true, want cleared on fallback")
+	}
+	if outcome.markOffered != "2.0.0" || !outcome.prompted || !outcome.useUpgrade {
+		t.Errorf("outcome = %+v, want unrelated fields preserved", outcome)
+	}
+}
+
+func TestAcquireBackgroundRebuildJobLockWarnsOnProbeError(t *testing.T) {
+	wantErr := errors.New("lock probe boom")
+	originalAcquire := tryAcquirePendingImageJobLock
+	tryAcquirePendingImageJobLock = func(state.Key) (func(), bool, error) {
+		return nil, false, wantErr
+	}
+	t.Cleanup(func() { tryAcquirePendingImageJobLock = originalAcquire })
+	ui := termiotest.NewTestMock(t)
+
+	release, acquired := acquireBackgroundRebuildJobLock(
+		state.Key{Slug: "widget-abc", Agent: "opencode2"}, &ui,
+	)
+	if release != nil || acquired {
+		t.Fatalf(
+			"acquireBackgroundRebuildJobLock = (release %v, acquired %v), want (nil, false)",
+			release != nil,
+			acquired,
+		)
+	}
+	if !strings.Contains(strings.Join(ui.WarnCalls, "\n"), "could not acquire background image job lock") {
+		t.Errorf("WarnCalls = %v, want lock acquisition warning", ui.WarnCalls)
+	}
+}
