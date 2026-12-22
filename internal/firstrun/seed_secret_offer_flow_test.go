@@ -1148,3 +1148,26 @@ func TestSeedOffersTheSecretOutsideAReopenedSetupDespiteAnExistingAgentConfig(t 
 	require.Len(t, offers, 1)
 	require.Len(t, result.CreatedSecrets, 1)
 }
+
+// The reviewed GitHub server needs no pattern: its entry is admitted as
+// written, the token reference is the only offer, and the config keeps it.
+func TestSeedImportsTheReviewedGitHubServerAfterOfferingItsTokenSecret(t *testing.T) {
+	const config = `{"mcp":{"servers":{"github":{"type":"remote","url":"https://api.githubcopilot.com/mcp/",` +
+		`"oauth":false,"headers":{"Authorization":"Bearer {env:GITHUB_PAT}"}}}}}`
+	var offers []SecretOffer
+
+	slugDir, result, err := opencode2Seed(t, map[string]string{"opencode.jsonc": config}, SeedOptions{
+		CreateSecrets: acceptSecretOffers(&offers),
+		LookupEnv:     hostEnvironment(map[string]string{"GITHUB_PAT": hostSecretValue}),
+	})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Equal(t, "api.githubcopilot.com", offers[0].Secrets[0].Host)
+	require.Equal(t, "authorization", offers[0].Secrets[0].HeaderField)
+	require.Equal(t, []string{"GITHUB_PAT"}, result.CreatedSecrets)
+	managed, found := managedOpencode2(slugDir, "opencode.jsonc")
+	require.True(t, found)
+	require.Contains(t, managed, "Bearer {env:GITHUB_PAT}")
+	require.NotContains(t, managed, hostSecretValue)
+}

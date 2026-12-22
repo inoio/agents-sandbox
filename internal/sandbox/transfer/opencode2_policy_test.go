@@ -471,7 +471,8 @@ func TestOpencode2V1V2PairsAreAmbiguous(t *testing.T) {
 
 	for v1, v2 := range map[string]string{
 		"permission.read": "permissions.read", "plugin": "plugins", "snapshots": "snapshots",
-		"compaction.reserved": "compaction.buffer",
+		"compaction.reserved": "compaction.buffer", "mcp.github": "mcp.servers.github",
+		"mcp.context7": "mcp.servers.context7",
 	} {
 		got, ok := opencode2Spelling(strings.Split(v1, "."))
 		require.True(t, ok, v1)
@@ -479,7 +480,7 @@ func TestOpencode2V1V2PairsAreAmbiguous(t *testing.T) {
 	}
 	_, ok := opencode2Spelling([]string{"share"})
 	require.False(t, ok)
-	require.Len(t, opencode2TransferPolicy().SpellingPairs(), 5)
+	require.Len(t, opencode2TransferPolicy().SpellingPairs(), 6)
 	require.True(t, opencode2TransferPolicy().UnitMember(".config/opencode/config.json"))
 	require.False(t, opencode2TransferPolicy().UnitMember(".config/opencode/opencode-model.json"))
 }
@@ -1955,4 +1956,150 @@ func TestOpencode2NeverOffersASecretForAnOverlongNameOrHost(t *testing.T) {
 	} {
 		require.Empty(t, opencode2Seed(t, document).Missing, label)
 	}
+}
+
+const githubBearer = `{"Authorization":"Bearer tok-AAAAAAAAAAAA"}`
+
+func githubServer(endpoint, oauth, headers string) string {
+	fields := `"type":"remote","url":"` + endpoint + `"`
+	if oauth != "" {
+		fields += `,"oauth":` + oauth
+	}
+	if headers != "" {
+		fields += `,"headers":` + headers
+	}
+	return `{` + fields + `}`
+}
+
+func TestOpencode2AdmitsTheReviewedGitHubServerWithItsTokenHeader(t *testing.T) {
+	for name, document := range map[string]string{
+		"native":           `{"mcp":{"servers":{"github":` + githubServer(githubEndpoint, "false", githubBearer) + `}}}`,
+		"legacy":           `{"mcp":{"github":` + githubServer(githubEndpoint, "false", githubBearer) + `}}`,
+		"read-only":        `{"mcp":{"servers":{"github":` + githubServer(githubReadonlyURL, "false", githubBearer) + `}}}`,
+		"upper-case field": `{"mcp":{"github":` + githubServer(githubEndpoint, "false", `{"AUTHORIZATION":"Bearer tok-AAAAAAAAAAAA"}`) + `}}`,
+		"lower-case field": `{"mcp":{"github":` + githubServer(githubEndpoint, "false", `{"authorization":"Bearer tok-AAAAAAAAAAAA"}`) + `}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := opencode2Seed(t, document)
+
+			require.Empty(t, result.Refusals)
+			require.Len(t, result.Credentials, 1)
+			credential := result.Credentials[0]
+			require.Equal(t, "MCP_GITHUB_TOKEN", credential.EnvVar)
+			require.Equal(t, "tok-AAAAAAAAAAAA", credential.Value)
+			require.Equal(t, []string{"api.githubcopilot.com"}, credential.Hosts)
+			require.Equal(t, "authorization", credential.Field)
+			require.NotContains(t, string(result.Content), "tok-AAAAAAAAAAAA")
+		})
+	}
+}
+
+func TestOpencode2LeavesAnyOtherGitHubEntryToTheUserTier(t *testing.T) {
+	for name, server := range map[string]string{
+		"other path":          githubServer("https://api.githubcopilot.com/mcp", "false", githubBearer),
+		"toolset path":        githubServer("https://api.githubcopilot.com/mcp/x/all", "false", githubBearer),
+		"insiders path":       githubServer("https://api.githubcopilot.com/mcp/insiders", "false", githubBearer),
+		"plain http":          githubServer("http://api.githubcopilot.com/mcp/", "false", githubBearer),
+		"other host":          githubServer("https://copilot-api.octocorp.ghe.com/mcp", "false", githubBearer),
+		"no oauth field":      githubServer(githubEndpoint, "", githubBearer),
+		"oauth enabled":       githubServer(githubEndpoint, "true", githubBearer),
+		"oauth object":        githubServer(githubEndpoint, `{"clientId":"x"}`, githubBearer),
+		"no header":           githubServer(githubEndpoint, "false", ""),
+		"empty headers":       githubServer(githubEndpoint, "false", `{}`),
+		"toolset header":      githubServer(githubEndpoint, "false", `{"Authorization":"Bearer tok-AAAAAAAAAAAA","X-MCP-Toolsets":"repos"}`),
+		"only other header":   githubServer(githubEndpoint, "false", `{"X-MCP-Readonly":"true"}`),
+		"url is no string":    `{"type":"remote","url":true,"oauth":false,"headers":` + githubBearer + `}`,
+		"type is no string":   `{"type":true,"url":"` + githubEndpoint + `","oauth":false,"headers":` + githubBearer + `}`,
+		"oauth is a string":   githubServer(githubEndpoint, `"false"`, githubBearer),
+		"headers replaced":    `{"type":"remote","url":"` + githubEndpoint + `","oauth":false,"enabled":true}`,
+		"headers no object":   githubServer(githubEndpoint, "false", `"Bearer tok-AAAAAAAAAAAA"`),
+		"empty authorization": githubServer(githubEndpoint, "false", `{"Authorization":""}`),
+		"two words":           githubServer(githubEndpoint, "false", `{"Authorization":"Bearer a b"}`),
+		"object value":        githubServer(githubEndpoint, "false", `{"Authorization":{}}`),
+		"extra field":         strings.Replace(githubServer(githubEndpoint, "false", githubBearer), `"oauth"`, `"enabled":true,"oauth"`, 1),
+		"local type":          strings.Replace(githubServer(githubEndpoint, "false", githubBearer), `"remote"`, `"local"`, 1),
+		"environment":         strings.Replace(githubServer(githubEndpoint, "false", githubBearer), `"oauth"`, `"environment":{"A":"b"},"oauth"`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := opencode2Seed(t, `{"mcp":{"servers":{"github":`+server+`}}}`)
+
+			require.NotEmpty(t, result.Refusals)
+		})
+	}
+}
+
+func TestOpencode2RefusesTheGitHubNameForAnotherServer(t *testing.T) {
+	result := opencode2Seed(t, `{"mcp":{"servers":{"github":`+
+		githubServer("https://mcp.example.com/mcp", "false", githubBearer)+`}}}`)
+
+	require.NotEmpty(t, result.Refusals)
+	require.Empty(t, result.Credentials)
+}
+
+func TestReviewedMCPNamesEveryReviewedServerAlone(t *testing.T) {
+	t.Parallel()
+	const context7 = `{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
+	github := githubServer(githubEndpoint, "false", githubBearer)
+	for document, reviewed := range map[string]bool{
+		`{"mcp":{"github":` + github + `}}`:                                                                                 true,
+		`{"mcp":{"servers":{"github":` + github + `}}}`:                                                                     true,
+		`{"mcp":{"servers":{"github":` + github + `,"context7":` + context7 + `}}}`:                                         true,
+		`{"mcp":{"servers":{"github":` + github + `,"other":{}}}}`:                                                          false,
+		`{"mcp":{"github":` + githubServer(githubEndpoint, "false", "") + `}}`:                                              false,
+		`{"mcp":{"github":` + githubServer(githubEndpoint, "true", githubBearer) + `}}`:                                     false,
+		`{"mcp":{"github":` + githubServer(githubEndpoint, `"false"`, githubBearer) + `}}`:                                  false,
+		`{"mcp":{"github":` + githubServer(githubEndpoint, "", githubBearer) + `}}`:                                         false,
+		`{"mcp":{"github":{"type":"local","url":"` + githubEndpoint + `","oauth":false,"headers":` + githubBearer + `}}}`:   false,
+		`{"mcp":{"github":` + githubServer("https://api.githubcopilot.com/mcp", "false", githubBearer) + `}}`:               false,
+		`{"mcp":{"github":{"type":"remote","url":"` + githubEndpoint + `","oauth":false,"enabled":true}}}`:                  false,
+		`{"mcp":{"github":{"type":"remote","oauth":false,"enabled":true,"headers":` + githubBearer + `}}}`:                  false,
+		`{"mcp":{"github":{"url":"` + githubEndpoint + `","oauth":false,"enabled":true,"headers":` + githubBearer + `}}}`:   false,
+		`{"mcp":{"github":{"type":"remote","url":"` + githubEndpoint + `","enabled":true,"headers":` + githubBearer + `}}}`: false,
+		`{"mcp":{"other":` + github + `}}`:                                                                                  false,
+		`{"mcp":{"servers":{"github":` + github + `},"github":` + github + `}}`:                                             false,
+	} {
+		require.Equal(t, reviewed, reviewedMCP(lookupMember(parsedEffect(t, document), "mcp")), document)
+	}
+}
+
+func TestOpencode2ConsentNamesTheEndpointOfEveryReviewedServer(t *testing.T) {
+	t.Parallel()
+	const context7 = `{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
+	document := `{"mcp":{"servers":{"context7":` + context7 + `,"github":` +
+		githubServer(githubReadonlyURL, "false", githubBearer) + `}}}`
+	walked := opencode2Seed(t, document)
+	require.Empty(t, walked.Refusals)
+
+	consent, ok := opencode2WriteBackPolicy(t).Consent([]string{"mcp"}, lookupMember(walked.Installed, "mcp"),
+		&PolicyContext{Direction: TransferWriteBack, Document: walked.Installed})
+
+	require.True(t, ok)
+	require.Equal(t, ConsentMCP, consent.Kind)
+	require.Equal(t, "https://mcp.context7.com/mcp, "+githubReadonlyURL, consent.Integration)
+}
+
+func TestOpencode2RefusesTheGitHubServerInBothSpellingsOrUnderACaseVariantName(t *testing.T) {
+	github := githubServer(githubEndpoint, "false", githubBearer)
+	for name, document := range map[string]string{
+		"github in both spellings": `{"mcp":{"github":` + github + `,"servers":{"github":` + github + `}}}`,
+		"case variant of the name": `{"mcp":{"GitHub":` + github + `}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NotEmpty(t, opencode2Seed(t, document).Refusals)
+		})
+	}
+}
+
+func TestReviewedMCPAdmitsSeveralReviewedServersInTheLegacySpellingToo(t *testing.T) {
+	t.Parallel()
+	const context7 = `{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
+	github := githubServer(githubEndpoint, "false", githubBearer)
+	document := `{"mcp":{"github":` + github + `,"context7":` + context7 + `}}`
+	node := lookupMember(parsedEffect(t, document), "mcp")
+
+	require.True(t, reviewedMCP(node))
+	require.Equal(t, githubEndpoint+", https://mcp.context7.com/mcp", reviewedMCPEndpoints(node))
+	require.False(t, reviewedMCP(lookupMember(parsedEffect(t, `{"mcp":{}}`), "mcp")))
+	require.False(t, reviewedMCP(lookupMember(parsedEffect(t, `{"mcp":{"GitHub":`+github+`}}`), "mcp")))
+	require.Empty(t, reviewedMCPEndpoints(lookupMember(parsedEffect(t, `{"mcp":{"github":{}}}`), "mcp")))
 }

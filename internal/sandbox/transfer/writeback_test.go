@@ -18,11 +18,22 @@ func writeBackOf(t *testing.T, baseline, candidate string, userPatterns ...strin
 
 func writeBackOfUnit(t *testing.T, baseline string, files []UnitFile, userPatterns ...string) WriteBackResult {
 	t.Helper()
+	return writeBackDeclaring(
+		t,
+		baseline,
+		files,
+		map[string][]string{"OPENROUTER_API_KEY": {"openrouter.ai"}},
+		userPatterns...)
+}
+
+func writeBackDeclaring(
+	t *testing.T, baseline string, files []UnitFile, declared map[string][]string, userPatterns ...string,
+) WriteBackResult {
+	t.Helper()
 	policy, ok := WriteBackPolicyFor("opencode2")
 	require.True(t, ok)
 	fingerprint, err := FingerprintEffect(policy, parsedEffect(t, baseline))
 	require.NoError(t, err)
-	declared := map[string][]string{"OPENROUTER_API_KEY": {"openrouter.ai"}}
 	userPatternSet := patterns(t, userPatterns...)
 	return WriteBack(WriteBackRequest{
 		Policy: policy, Baseline: fingerprint, Held: HeldPaths(parsedEffect(t, baseline), userPatternSet),
@@ -752,4 +763,44 @@ func TestCurrentIntegrationConflictsReportsEachConfiguredSlotOnce(t *testing.T) 
 	// Only the plugin is written, so the check goes on past the MCP addition.
 	require.Equal(t, [][]string{{"plugins"}},
 		result.CurrentIntegrationConflicts([][]string{{"plugins"}}, current, current))
+}
+
+func TestWriteBackReviewedGitHubServerNeedsItsEndpointConsentAndADeclaredToken(t *testing.T) {
+	t.Parallel()
+	const reference = `{"mcp":{"servers":{"github":{"type":"remote","url":"https://api.githubcopilot.com/mcp/",` +
+		`"oauth":false,"headers":{"Authorization":"Bearer {env:GITHUB_PAT}"}}}}}`
+	declared := map[string][]string{"GITHUB_PAT": {"api.githubcopilot.com"}}
+	files := []UnitFile{{Path: unitJSONC, Content: []byte(reference)}}
+
+	result := writeBackDeclaring(t, `{}`, files, declared)
+
+	require.Empty(t, result.Refusals)
+	require.Len(t, result.Consents, 1)
+	require.Equal(t, "https://api.githubcopilot.com/mcp/", result.Consents[0].Integration)
+	require.Equal(t, [][]string{{"mcp"}}, result.Changes)
+	unchanged := writeBackDeclaring(t, reference, files, declared)
+	require.Empty(t, unchanged.Refusals)
+	require.Empty(t, unchanged.Consents)
+
+	undeclared := writeBackDeclaring(t, `{}`, files, nil)
+	require.NotEmpty(t, undeclared.Refusals)
+	literal := writeBackDeclaring(t, `{}`, []UnitFile{{Path: unitJSONC, Content: []byte(
+		strings.Replace(reference, "{env:GITHUB_PAT}", "tok-AAAAAAAAAAAA", 1))}}, declared)
+	require.NotEmpty(t, literal.Refusals)
+	require.Empty(t, literal.Consents)
+}
+
+func TestWriteBackRefusesAddingTheSecondReviewedServerToAnExistingGroup(t *testing.T) {
+	t.Parallel()
+	const context7 = `{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
+	const github = `{"type":"remote","url":"https://api.githubcopilot.com/mcp/","oauth":false,` +
+		`"headers":{"Authorization":"Bearer {env:GITHUB_PAT}"}}`
+	baseline := `{"mcp":{"servers":{"context7":` + context7 + `}}}`
+	candidate := `{"mcp":{"servers":{"context7":` + context7 + `,"github":` + github + `}}}`
+
+	result := writeBackDeclaring(t, baseline, []UnitFile{{Path: unitJSONC, Content: []byte(candidate)}},
+		map[string][]string{"GITHUB_PAT": {"api.githubcopilot.com"}})
+
+	require.Equal(t, []TransferReason{ReasonWriteBackChanged}, refusalReasons(result))
+	require.Empty(t, result.Consents)
 }

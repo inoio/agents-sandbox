@@ -112,9 +112,9 @@ func valueRow(decide func(*configdecode.TransferValue) Decision) rowDecision {
 
 // reviewedScalarRow admits the one reviewed value and leaves any other to the
 // user tier.
-func reviewedScalarRow(kind configdecode.TransferKind, scalar string) rowDecision {
+func reviewedScalarRow(kind configdecode.TransferKind, scalars ...string) rowDecision {
 	return valueRow(func(node *configdecode.TransferValue) Decision {
-		if node.Kind == kind && node.Scalar == scalar {
+		if node.Kind == kind && slices.Contains(scalars, node.Scalar) {
 			return allow()
 		}
 		return unreviewed()
@@ -218,22 +218,26 @@ var opencode2Rows = func() []policyRow {
 			rowAndBelow(opencode2Policy.mcpHeaderDecision, under(server, named(keyHeaders), headerKey)...),
 		)
 	}
-	for _, server := range [][]segment{
-		{named(keyMCP), named(context7)},
-		{named(keyMCP), named(keyMCPServers), named(context7)},
-	} {
-		rows = append(
-			rows,
-			row(valueRow(context7Decision), server...),
-			rowAndBelow(reviewedScalarRow(configdecode.TransferString, context7Type), under(server, named("type"))...),
-			rowAndBelow(
-				reviewedScalarRow(configdecode.TransferString, context7Endpoint),
-				under(server, named("url"))...),
-			rowAndBelow(pathRow(oauthDisabled), under(server, named(keyOAuth))...),
-			rowAndBelow(pathRow(unsupportedMCPSetting), under(server, named(keyEnvironment))...),
-			// Spelled so a refusal below them can name them.
-			rowAndBelow(nil, under(server, named("command", "cwd"))...),
-		)
+	for _, reviewed := range reviewedServers {
+		for _, server := range [][]segment{
+			{named(keyMCP), named(reviewed.name)},
+			{named(keyMCP), named(keyMCPServers), named(reviewed.name)},
+		} {
+			rows = append(
+				rows,
+				row(valueRow(reviewed.decision), server...),
+				rowAndBelow(
+					reviewedScalarRow(configdecode.TransferString, remoteServerType),
+					under(server, named("type"))...),
+				rowAndBelow(
+					reviewedScalarRow(configdecode.TransferString, reviewed.endpoints...),
+					under(server, named("url"))...),
+				rowAndBelow(pathRow(oauthDisabled), under(server, named(keyOAuth))...),
+				rowAndBelow(pathRow(unsupportedMCPSetting), under(server, named(keyEnvironment))...),
+				// Spelled so a refusal below them can name them.
+				rowAndBelow(nil, under(server, named("command", "cwd"))...),
+			)
+		}
 	}
 	return append(rows,
 		rowAndBelow(pathRow(oauthDisabled), named(keyMCP), named(keyMCPServers), anyKey, named(keyOAuth)),

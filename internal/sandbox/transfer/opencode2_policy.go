@@ -92,7 +92,10 @@ const (
 	keyOAuth             = "oauth"
 	context7             = "context7"
 	context7Endpoint     = "https://mcp.context7.com/mcp"
-	context7Type         = "remote"
+	githubServerName     = "github"
+	githubEndpoint       = "https://api.githubcopilot.com/mcp/"
+	githubReadonlyURL    = "https://api.githubcopilot.com/mcp/readonly"
+	remoteServerType     = "remote"
 	jsonFalse            = "false"
 	froBotPlugin         = "@fro.bot/opencode-plugin@0.1.0"
 )
@@ -134,6 +137,7 @@ var (
 		{keyPermission, keyPermissions},
 		{keyPlugin, keyPlugins},
 		{keyMCP + "." + context7, keyMCP + "." + keyMCPServers + "." + context7},
+		{keyMCP + "." + githubServerName, keyMCP + "." + keyMCPServers + "." + githubServerName},
 		{keySnapshot, keySnapshots},
 		{"compaction.reserved", "compaction.buffer"},
 	}
@@ -651,8 +655,16 @@ func (p opencode2Policy) Consent(
 	if len(keyPath) == 1 {
 		switch keyPath[0] {
 		case keyMCP:
-			return Consent{Kind: ConsentMCP, Provider: "", Host: "", EnvVar: "", Integration: context7Endpoint},
-				reviewedMCP(node)
+			return Consent{
+					Kind:        ConsentMCP,
+					Provider:    "",
+					Host:        "",
+					EnvVar:      "",
+					Integration: reviewedMCPEndpoints(node),
+				},
+				reviewedMCP(
+					node,
+				)
 		case keyPlugin, keyPlugins:
 			return Consent{Kind: ConsentPlugin, Provider: "", Host: "", EnvVar: "", Integration: froBotPlugin},
 				reviewedPluginList(node)
@@ -941,35 +953,63 @@ func mcpNameDecision(keyPath []string, _ *configdecode.TransferValue, _ *PolicyC
 	return unreviewed()
 }
 
-// context7Decision admits exactly the reviewed server entry. Any other entry
-// under the name is the user tier's, like other MCP servers.
-func context7Decision(node *configdecode.TransferValue) Decision {
-	if reviewedContext7(node) {
+// reviewedServer is a remote MCP server the policy admits as written: its
+// entry has exactly the fields below. Any other entry under the name is the
+// user tier's, like other MCP servers.
+type reviewedServer struct {
+	name string
+	// endpoints are the exact URLs the entry may name.
+	endpoints []string
+	// tokenHeader requires a headers table holding the Authorization header
+	// alone; the header's value is decided by the header rows. Without it the
+	// entry has no headers.
+	tokenHeader bool
+}
+
+var reviewedServers = []reviewedServer{
+	{name: context7, endpoints: []string{context7Endpoint}, tokenHeader: false},
+	{name: githubServerName, endpoints: []string{githubEndpoint, githubReadonlyURL}, tokenHeader: true},
+}
+
+// decision admits exactly the reviewed entry.
+func (server reviewedServer) decision(node *configdecode.TransferValue) Decision {
+	if server.reviews(node) {
 		return allow()
 	}
 	return unreviewed()
 }
 
-func reviewedContext7(node *configdecode.TransferValue) bool {
-	fields := []struct {
-		name, scalar string
-		kind         configdecode.TransferKind
-	}{
-		{"type", context7Type, configdecode.TransferString},
-		{"url", context7Endpoint, configdecode.TransferString},
-		{keyOAuth, jsonFalse, configdecode.TransferBool},
-	}
+func (server reviewedServer) reviews(node *configdecode.TransferValue) bool {
 	// Only an object has members, so this refuses every other kind too.
-	if len(node.Members) != len(fields) {
+	fieldCount := 3
+	if server.tokenHeader {
+		fieldCount++
+	}
+	if len(node.Members) != fieldCount {
 		return false
 	}
-	for _, field := range fields {
-		value := lookupChild(node, field.name)
-		if value == nil || value.Kind != field.kind || value.Scalar != field.scalar {
-			return false
-		}
+	kind, address, oauth := lookupChild(node, "type"), lookupChild(node, "url"), lookupChild(node, keyOAuth)
+	// Only a string holds one of these scalars, so no kind check is needed.
+	if kind == nil || kind.Scalar != remoteServerType || address == nil ||
+		!slices.Contains(server.endpoints, address.Scalar) ||
+		oauth == nil ||
+		oauth.Kind != configdecode.TransferBool ||
+		oauth.Scalar != jsonFalse {
+		return false
 	}
-	return true
+	if !server.tokenHeader {
+		return true
+	}
+	headers := lookupChild(node, keyHeaders)
+	return headers != nil && len(headers.Members) == 1 && strings.EqualFold(headers.Members[0].Key, "authorization")
+}
+
+func reviewedServerNamed(name string) (reviewedServer, bool) {
+	index := slices.IndexFunc(reviewedServers, func(server reviewedServer) bool { return server.name == name })
+	if index < 0 {
+		return reviewedServer{}, false
+	}
+	return reviewedServers[index], true
 }
 
 func oauthDisabled(keyPath []string, node *configdecode.TransferValue, ctx *PolicyContext) Decision {
@@ -988,20 +1028,41 @@ func unsupportedMCPSetting(keyPath []string, node *configdecode.TransferValue, _
 	return refuse(ReasonValueOutsideDomain)
 }
 
-// reviewedMCP reports whether the MCP group is the reviewed server alone, in
+// reviewedMCP reports whether the MCP group holds reviewed servers alone, in
 // either spelling. A user-declared entry or sibling takes no consent here.
 func reviewedMCP(node *configdecode.TransferValue) bool {
-	if len(node.Members) != 1 {
-		return false
-	}
-	member := node.Members[0]
-	if member.Key == keyMCPServers {
-		if len(member.Value.Members) != 1 {
+	members := reviewedMCPMembers(node)
+	for _, member := range members {
+		if !reviewedMCPMember(member) {
 			return false
 		}
-		member = member.Value.Members[0]
 	}
-	return member.Key == context7 && reviewedContext7(member.Value)
+	return len(members) > 0
+}
+
+func reviewedMCPMember(member configdecode.TransferMember) bool {
+	server, found := reviewedServerNamed(member.Key)
+	return found && server.reviews(member.Value)
+}
+
+// reviewedMCPMembers are the server entries of the group, whichever spelling.
+func reviewedMCPMembers(node *configdecode.TransferValue) []configdecode.TransferMember {
+	if len(node.Members) == 1 && node.Members[0].Key == keyMCPServers {
+		return node.Members[0].Value.Members
+	}
+	return node.Members
+}
+
+// reviewedMCPEndpoints names the URL of each server in the group, for the
+// consent text.
+func reviewedMCPEndpoints(node *configdecode.TransferValue) string {
+	var endpoints []string
+	for _, member := range reviewedMCPMembers(node) {
+		if address := lookupChild(member.Value, "url"); address != nil {
+			endpoints = append(endpoints, address.Scalar)
+		}
+	}
+	return strings.Join(endpoints, ", ")
 }
 
 // mcpHeaderSecrets are the request headers whose credential the transfer can
@@ -1262,7 +1323,7 @@ func systemVariableName(name string) bool {
 func mcpSecretHost(document *configdecode.TransferDocument, server []string) (string, bool) {
 	kind := lookupMember(document, append(slices.Clone(server), "type")...)
 	address := lookupMember(document, append(slices.Clone(server), "url")...)
-	if kind == nil || kind.Scalar != context7Type || address == nil {
+	if kind == nil || kind.Scalar != remoteServerType || address == nil {
 		return "", false
 	}
 	endpoint, err := url.Parse(address.Scalar)
