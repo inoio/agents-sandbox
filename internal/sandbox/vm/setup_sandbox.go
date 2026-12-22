@@ -41,9 +41,9 @@ func hookInteractiveDefault() bool {
 
 // hookInteractiveFor resolves the hook interactivity the run was given: the
 // injected seam when set, the production default otherwise.
-func hookInteractiveFor(seams options.Seams) bool {
-	if seams.HookInteractive != nil {
-		return seams.HookInteractive()
+func hookInteractiveFor(seam func() bool) bool {
+	if seam != nil {
+		return seam()
 	}
 	return hookInteractiveDefault()
 }
@@ -348,6 +348,27 @@ type LiveModifyPending struct {
 	Complete   func() error
 }
 
+// SandboxSetup is the input to provisioning and preparing a running project VM
+// for attach.
+type SandboxSetup struct {
+	Key                state.Key
+	Sandbox            msb.Sandbox
+	Agent              agent.Resolved
+	ConfigFiles        *reprovision.ConfigFiles
+	UI                 termio.UI
+	Restart            bool
+	Boot               VMBoot
+	Pending            LiveModifyPending
+	ImageDigest        string
+	GuestCWD           string
+	GuardProvisioning  ProvisionGuard
+	ServeOnly          bool
+	Worktree           options.WorktreeSpec
+	DockerReadyTimeout time.Duration
+	DaemonReadyTimeout time.Duration
+	Seams              SetupSeams
+}
+
 // SetUpSandbox provisions a running project VM and returns the attach target.
 // It writes the agent config files, records image provenance on a fresh boot,
 // and then either restarts the agent daemon (restart, for a config change a VM
@@ -355,45 +376,31 @@ type LiveModifyPending struct {
 // hooks, dockerd, docker hooks, the agent daemon, and ready hooks. Hooks run
 // only on a booted VM or a connected VM carrying a pending live mount record,
 // never on connect or the config-restart path. It consumes the run's
-// already-resolved agent capabilities (a) rather than re-looking-up the agent.
-// The target is resolved from guestCWD and opts.Worktree.
-func SetUpSandbox(
-	ctx context.Context,
-	k state.Key,
-	sb msb.Sandbox,
-	a agent.Resolved,
-	opts options.RunOptions,
-	seams options.Seams,
-	cfs *reprovision.ConfigFiles,
-	ui termio.UI,
-	restart bool,
-	boot VMBoot,
-	pending LiveModifyPending,
-	imageDigest string,
-	guestCWD string,
-	guardProvisioning ProvisionGuard,
-) (string, error) {
-	ui.Verbosef("expected config files: %v", cfs.Keys)
+// already-resolved agent capabilities rather than re-looking-up the agent. The
+// target is resolved from the setup's GuestCWD and Worktree.
+func SetUpSandbox(ctx context.Context, setup SandboxSetup) (string, error) {
+	ui := setup.UI
+	ui.Verbosef("expected config files: %v", setup.ConfigFiles.Keys)
 
 	// Provisioning (writing files) is idempotent and non-disruptive, so it is
 	// always performed; without config to write it does nothing. Whether the
 	// daemon is restarted to pick the config up is decided separately (the
 	// restart flag): on a "keep" decision the files are still updated on disk so
 	// the next daemon start sees them, without disturbing the running instance.
-	provisioned := provisionSandbox(ctx, sb, cfs, ui, guardProvisioning)
+	provisioned := provisionSandbox(ctx, setup.Sandbox, setup.ConfigFiles, ui, setup.GuardProvisioning)
 
-	if boot == VMBootCreated && cfs.SuggestedSnippetDir != "" {
+	if setup.Boot == VMBootCreated && setup.ConfigFiles.SuggestedSnippetDir != "" {
 		ui.Infof(
 			"Tip: put %s settings in %s; see 'agents-sandbox config agent'.",
-			a.Profile.Name(),
-			cfs.SuggestedSnippetDir,
+			setup.Agent.Profile.Name(),
+			setup.ConfigFiles.SuggestedSnippetDir,
 		)
 	}
 
 	// Record image provenance and the agent version baseline on a fresh boot,
 	// before either the restart path or the startup hooks.
-	if boot.Booted() {
-		recordImageProvenance(ctx, k, a, sb, imageDigest, ui)
+	if setup.Boot.Booted() {
+		recordImageProvenance(ctx, setup.Key, setup.Agent, setup.Sandbox, setup.ImageDigest, ui)
 	}
 
 	// A pending live record belongs to this launch only while the persisted
@@ -403,24 +410,24 @@ func SetUpSandbox(
 	// record's replacement reruns boot-scoped setup, so a started mount launch
 	// yields those phases; an env record's replacement only restarts the daemon,
 	// so a launch that started the VM keeps the boot pipeline it already owes.
-	if pending.Kind != LiveModifyNone && !pendingLiveModifyStillOwned(ui, pending) {
-		restart = false
-		if pending.Kind == LiveModifyMounts && boot == VMBootStarted {
-			boot = VMBootConnected
+	if setup.Pending.Kind != LiveModifyNone && !pendingLiveModifyStillOwned(ui, setup.Pending) {
+		setup.Restart = false
+		if setup.Pending.Kind == LiveModifyMounts && setup.Boot == VMBootStarted {
+			setup.Boot = VMBootConnected
 		}
-		pending = LiveModifyPending{}
+		setup.Pending = LiveModifyPending{}
 	}
 
 	// A restart applies to a daemon that is already running on stale provisioned
 	// config. A VM this run booted, or one carrying a pending mount record, owes
 	// the boot path its startup hooks, Docker, and a fresh daemon start that
 	// reads the config just provisioned.
-	if restart && !boot.Booted() && pending.Kind != LiveModifyMounts {
-		finishInPlaceRestart(ctx, a, sb, opts, seams, ui, provisioned, pending)
-		return ResolveTarget(ctx, a, sb, opts.Worktree, guestCWD, ui)
+	if setup.Restart && !setup.Boot.Booted() && setup.Pending.Kind != LiveModifyMounts {
+		finishInPlaceRestart(ctx, setup, provisioned)
+		return ResolveTarget(ctx, setup.Agent, setup.Sandbox, setup.Worktree, setup.GuestCWD, ui)
 	}
 
-	return runBootPipeline(ctx, sb, a, opts, seams, cfs, ui, restart, boot, pending, provisioned, guestCWD)
+	return runBootPipeline(ctx, setup, provisioned)
 }
 
 // provisionSandbox writes the provisioned files, optionally inside guard, and
@@ -480,25 +487,22 @@ func pendingLiveModifyStillOwned(ui termio.Logger, pending LiveModifyPending) bo
 // provisioning, committing the pending live-modify record's verified
 // fingerprint and clearing it only after the restart succeeds and provisioning
 // itself succeeded.
-func finishInPlaceRestart(
-	ctx context.Context,
-	a agent.Resolved,
-	sb msb.Sandbox,
-	opts options.RunOptions,
-	seams options.Seams,
-	ui termio.UI,
-	provisioned bool,
-	pending LiveModifyPending,
-) {
-	if !provisioned || !pendingLiveModifyOwned(ui, pending) {
+func finishInPlaceRestart(ctx context.Context, setup SandboxSetup, provisioned bool) {
+	if !provisioned || !pendingLiveModifyOwned(setup.UI, setup.Pending) {
 		return
 	}
 	if restartErr := restartDaemons(
-		ctx, a, sb, opts.ServeOnly, ui, seams, opts.DaemonReadyTimeout,
+		ctx,
+		setup.Agent,
+		setup.Sandbox,
+		setup.ServeOnly,
+		setup.UI,
+		setup.Seams.DaemonHealth,
+		setup.DaemonReadyTimeout,
 	); restartErr != nil {
 		return
 	}
-	completeLiveModifyPending(ui, pending)
+	completeLiveModifyPending(setup.UI, setup.Pending)
 }
 
 // runBootPipeline interleaves the boot-only hook phases with Docker and agent
@@ -506,80 +510,74 @@ func finishInPlaceRestart(
 // pending mount record takes the same boot-scoped path, and the pending
 // live-modify record commits only after provisioning and the whole setup
 // succeed.
-func runBootPipeline(
-	ctx context.Context,
-	sb msb.Sandbox,
-	a agent.Resolved,
-	opts options.RunOptions,
-	seams options.Seams,
-	cfs *reprovision.ConfigFiles,
-	ui termio.UI,
-	restart bool,
-	boot VMBoot,
-	pending LiveModifyPending,
-	provisioned bool,
-	guestCWD string,
-) (string, error) {
-	bootScoped := boot.Booted() || pending.Kind == LiveModifyMounts
+func runBootPipeline(ctx context.Context, setup SandboxSetup, provisioned bool) (string, error) {
+	ui := setup.UI
+	bootScoped := setup.Boot.Booted() || setup.Pending.Kind == LiveModifyMounts
 	// A booted env launch owns its boot phases even if a later launch takes
 	// over the env record; a mount record's replacement reruns them via that
 	// record instead.
-	bootOwed := boot.Booted() && pending.Kind != LiveModifyMounts
+	bootOwed := setup.Boot.Booted() && setup.Pending.Kind != LiveModifyMounts
 	interactive := false
 	if bootScoped {
 		// Serve-only owns stdin with its stop watcher (serveOnlyContext), so a
 		// hook prompt could not reach a reader; every other run may prompt when
 		// the launcher has a terminal.
-		interactive = hookInteractiveFor(seams) && !opts.ServeOnly
-		if runHooksInPhase(ctx, sb, cfs.Hooks, homeconfig.HookPhaseStartup, ui, interactive) {
+		interactive = hookInteractiveFor(setup.Seams.HookInteractive) && !setup.ServeOnly
+		if runHooksInPhase(
+			ctx, setup.Sandbox, setup.ConfigFiles.Hooks, homeconfig.HookPhaseStartup, ui, interactive,
+		) {
 			return "", &ExitError{Code: interruptedExitCode}
 		}
 	}
 
-	pendingOwned, restart := pendingLiveModifyOwnedForPipeline(ui, pending, true, restart)
+	pendingOwned, restart := pendingLiveModifyOwnedForPipeline(ui, setup.Pending, true, setup.Restart)
 
-	dockerPresent, dockerErr := detached.StartDockerdIfPresent(ctx, sb, ui, opts.DockerReadyTimeout)
+	dockerPresent, dockerErr := detached.StartDockerdIfPresent(
+		ctx, setup.Sandbox, ui, setup.DockerReadyTimeout,
+	)
 	if dockerErr != nil {
 		return "", fmt.Errorf("docker startup: %w", dockerErr)
 	}
 
 	if bootScoped && (pendingOwned || bootOwed) {
 		if !dockerPresent {
-			warnDockerHooksWithoutEngine(cfs.Hooks, ui)
+			warnDockerHooksWithoutEngine(setup.ConfigFiles.Hooks, ui)
 		}
-		if runHooksInPhase(ctx, sb, cfs.Hooks, homeconfig.HookPhaseDocker, ui, interactive) {
+		if runHooksInPhase(
+			ctx, setup.Sandbox, setup.ConfigFiles.Hooks, homeconfig.HookPhaseDocker, ui, interactive,
+		) {
 			return "", &ExitError{Code: interruptedExitCode}
 		}
 	}
 	// Hooks and Docker startup can outlast the earlier check; recheck ownership
 	// before a forced restart or ready phase acts on the pending record.
-	pendingOwned, restart = pendingLiveModifyOwnedForPipeline(ui, pending, pendingOwned, restart)
-	forceRestart := restart && !boot.Booted() && provisioned
+	pendingOwned, restart = pendingLiveModifyOwnedForPipeline(ui, setup.Pending, pendingOwned, restart)
+	forceRestart := restart && !setup.Boot.Booted() && provisioned
 	if forceRestart {
-		ui.Infof("%s serve restarting…", a.Profile.Name())
+		ui.Infof("%s serve restarting…", setup.Agent.Profile.Name())
 	}
 	if daemonErr := detached.EnsureDaemon(
 		ctx,
-		a,
-		opts.ServeOnly,
+		setup.Agent,
+		setup.ServeOnly,
 		forceRestart,
-		sb,
+		setup.Sandbox,
 		ui,
-		seams,
-		opts.DaemonReadyTimeout,
+		setup.Seams.DaemonHealth,
+		setup.DaemonReadyTimeout,
 	); daemonErr != nil {
 		return "", daemonErr
 	}
 
 	if bootScoped {
 		if err := runReadyPhaseWhenOwned(
-			ctx, sb, cfs, ui, interactive, provisioned, pending, pendingOwned, bootOwed,
+			ctx, setup.Sandbox, setup.ConfigFiles, ui, interactive, provisioned, setup.Pending, pendingOwned, bootOwed,
 		); err != nil {
 			return "", err
 		}
 	}
 
-	return ResolveTarget(ctx, a, sb, opts.Worktree, guestCWD, ui)
+	return ResolveTarget(ctx, setup.Agent, setup.Sandbox, setup.Worktree, setup.GuestCWD, ui)
 }
 
 // pendingLiveModifyOwnedForPipeline rechecks a pending live-modify record's
@@ -662,12 +660,17 @@ func warnDockerHooksWithoutEngine(hooks []homeconfig.HookSpec, ui termio.UI) {
 // up an agent-config change or a live env update. Secret changes still take the
 // recreate path.
 func restartDaemons(
-	ctx context.Context, a agent.Resolved, sb msb.Sandbox, serveOnly bool, ui termio.Logger, seams options.Seams,
+	ctx context.Context,
+	a agent.Resolved,
+	sb msb.Sandbox,
+	serveOnly bool,
+	ui termio.Logger,
+	health func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error),
 	readyTimeout time.Duration,
 ) error {
 	ui.Infof("%s serve restarting…", a.Profile.Name())
 	// detached.EnsureDaemon no-ops for an agent without a DaemonProvider.
-	if err := detached.EnsureDaemon(ctx, a, serveOnly, true, sb, ui, seams, readyTimeout); err != nil {
+	if err := detached.EnsureDaemon(ctx, a, serveOnly, true, sb, ui, health, readyTimeout); err != nil {
 		ui.Warnf("daemon restart failed: %v (using existing)", err)
 		return err
 	}

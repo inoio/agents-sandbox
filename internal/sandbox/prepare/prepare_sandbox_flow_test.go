@@ -1465,7 +1465,7 @@ func TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate(t *testing.T
 	if err != nil {
 		t.Fatalf("PrepareSandbox keeping the VM: %v", err)
 	}
-	if got := kept.ImageDigest(); got != "sha256:old" {
+	if got := kept.ImageDigest; got != "sha256:old" {
 		t.Errorf("ImageDigest() while keeping the old VM = %q, want the connected VM's sha256:old", got)
 	}
 	kept.Cleanup()
@@ -1483,7 +1483,7 @@ func TestPrepareSandboxKeepsTheConnectedVMsImageDigestUntilRecreate(t *testing.T
 		t.Fatalf("PrepareSandbox recreating the VM: %v", err)
 	}
 	defer recreated.Cleanup()
-	if got := recreated.ImageDigest(); got != "sha256:new" {
+	if got := recreated.ImageDigest; got != "sha256:new" {
 		t.Errorf("ImageDigest() after recreating the VM = %q, want the planned sha256:new", got)
 	}
 	if !existing.DidDestroy() {
@@ -1637,10 +1637,10 @@ func TestPrepareSandboxUsesCheckoutSlugForStateAndRepoSlugForLabel(t *testing.T)
 				clone, naming.LabelProject, got, firstIdentity.RepoSlug)
 		}
 	}
-	if got := firstSession.Key(); got != firstKey {
+	if got := firstSession.Key; got != firstKey {
 		t.Errorf("first session key = %+v, want %+v", got, firstKey)
 	}
-	if got := secondSession.Key(); got != secondKey {
+	if got := secondSession.Key; got != secondKey {
 		t.Errorf("second session key = %+v, want %+v", got, secondKey)
 	}
 }
@@ -1703,16 +1703,16 @@ func TestPrepareSandboxDryRunVMSkipsTheVM(t *testing.T) {
 	if sess == nil {
 		t.Fatal("expected a non-nil session")
 	}
-	if sess.Sandbox() != nil {
+	if sess.Sandbox != nil {
 		t.Error("expected a nil sandbox for dry-run-vm")
 	}
-	if sess.Target() != "/workspace" {
-		t.Errorf("expected default target /workspace, got %q", sess.Target())
+	if sess.Target != "/workspace" {
+		t.Errorf("expected default target /workspace, got %q", sess.Target)
 	}
-	if sess.GuestCWD() != "/workspace" {
-		t.Errorf("expected guest CWD /workspace, got %q", sess.GuestCWD())
+	if sess.GuestCWD != "/workspace" {
+		t.Errorf("expected guest CWD /workspace, got %q", sess.GuestCWD)
 	}
-	if generation := sess.ProvisioningGeneration(); generation != 0 {
+	if generation := sess.ProvisioningGeneration; generation != 0 {
 		t.Errorf("ProvisioningGeneration() = %d, want 0 without a provisioning", generation)
 	}
 	if !slices.Contains(ui.VerboseCalls, "attach target: /workspace") {
@@ -1766,7 +1766,7 @@ func TestPrepareSandboxDryRunVMFreshProjectCreatesNoHome(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareSandbox (dry-run-vm): %v", err)
 	}
-	if sess.Sandbox() != nil {
+	if sess.Sandbox != nil {
 		t.Error("expected a nil sandbox for dry-run-vm")
 	}
 	if len(mock.CreatedSandboxes) != 0 {
@@ -1817,7 +1817,7 @@ func TestPrepareSandboxDryRunVMServeOnlyPublishesPort(t *testing.T) {
 	if sess == nil {
 		t.Fatal("expected a non-nil session")
 	}
-	if sess.ServeHostPort() == 0 {
+	if sess.ServeHostPort == 0 {
 		t.Error("expected a probed serve host port on the Session")
 	}
 }
@@ -1886,11 +1886,11 @@ func TestPrepareSandboxDryRunVMLaunchSubdirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareSandbox (dry-run-vm, subdirectory): %v", err)
 	}
-	if sess.Target() != "/workspace/internal/foo" {
-		t.Errorf("expected target /workspace/internal/foo, got %q", sess.Target())
+	if sess.Target != "/workspace/internal/foo" {
+		t.Errorf("expected target /workspace/internal/foo, got %q", sess.Target)
 	}
-	if sess.GuestCWD() != "/workspace/internal/foo" {
-		t.Errorf("expected guest CWD /workspace/internal/foo, got %q", sess.GuestCWD())
+	if sess.GuestCWD != "/workspace/internal/foo" {
+		t.Errorf("expected guest CWD /workspace/internal/foo, got %q", sess.GuestCWD)
 	}
 }
 
@@ -2666,10 +2666,10 @@ func TestPrepareSandboxDropsAWriteBackBaselineItsProvisioningDoesNotMatch(t *tes
 			ui := termiotest.NewTestMock(t)
 			sess, err := PrepareSandbox(context.Background(), resolvedRunOptions(t, opts), false, &ui)
 			if err == nil {
-				if generation := sess.ProvisioningGeneration(); generation == 0 || generation == seeded {
+				if generation := sess.ProvisioningGeneration; generation == 0 || generation == seeded {
 					t.Errorf("ProvisioningGeneration() = %d, want this run's new one", generation)
 				}
-				if sess.Target() == "" {
+				if sess.Target == "" {
 					t.Error("the prepared session has no attach target")
 				}
 				if !slices.ContainsFunc(ui.InfoCalls, func(info string) bool {

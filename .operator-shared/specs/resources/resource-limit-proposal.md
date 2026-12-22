@@ -195,7 +195,7 @@ pressure, and re-arming on the ratio alone would re-offer every launch.)
   invocations (`--yes`, piped input, no TTY) never block: they log what was detected and defer
   to the next launch or leave the marker.
 - The suggestion's basis is the live metrics limit when the read yields one, else the memory the run
-  applied (`prepare.Session.AppliedLimits()`, parsed, passed as `MemoryLimits.FallbackCurrentMiB`).
+  applied (`prepare.Session.AppliedLimits` field, parsed, passed as `MemoryLimits.FallbackCurrentMiB`).
   The post-attach path has no `live.config`, so it cannot take the value from the VM record the way
   the next-launch path does; prepare hands the applied limits, which already include a raise accepted
   while planning, so a same-run raise is not superseded by the stale configured value. The post-attach

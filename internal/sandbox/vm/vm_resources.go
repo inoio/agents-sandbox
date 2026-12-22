@@ -35,15 +35,15 @@ var resizeConvergeTimeout = 10 * time.Second
 func reconcileResourceConfig(
 	ctx context.Context,
 	handle msb.SandboxHandle,
-	opts options.RunOptions,
+	config ProjectVMConfig,
 	ui termio.Logger,
 ) error {
 	cfg, err := handle.Config()
 	if err != nil || cfg == nil {
 		return nil
 	}
-	mo := buildModifyOptions(cfg, opts, ui)
-	memoryRequested := opts.Memory != ""
+	mo := buildModifyOptions(cfg, config, ui)
+	memoryRequested := config.Memory != ""
 	if stagedModification(mo) {
 		if _, err := resize.ApplyLiveChange(ctx, handle, mo, resizeConvergeTimeout); err != nil {
 			return err
@@ -111,7 +111,7 @@ func confirmRecordedMemory(ctx context.Context, handle msb.SandboxHandle) error 
 // zero CPUs means "all CPUs" (left unchanged); a zero MemoryMiB means
 // "unchanged". A root disk grows to a larger requested size; a smaller one is a
 // recreate (reconfig.PlanReconfig), never staged here.
-func buildModifyOptions(cfg *msb.SandboxConfig, opts options.RunOptions, ui termio.Logger) msb.ModifyOptions {
+func buildModifyOptions(cfg *msb.SandboxConfig, opts ProjectVMConfig, ui termio.Logger) msb.ModifyOptions {
 	var mo msb.ModifyOptions
 	if opts.CPUs != 0 {
 		want := opts.CPUs

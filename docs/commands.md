@@ -378,9 +378,10 @@ agents-sandbox image prune --format json        # machine-readable report on std
 
 ### volume prune
 
-Prune orphaned home volumes — volumes no project state file references and no adoption claim names — once the volume
-itself is older than `--older-than`, even when its slug has no VM. A volume still named by a project's state or an
-adoption claim is never removed here — a project's stated volume is deleted only by
+Prune orphaned home volumes — volumes no project state file references and no adoption claim (including a
+malformed/checkout-less claim) names — once the volume itself is older than `--older-than`, even when its slug has no
+VM. A volume still owned by a project state reference or an adoption claim (including malformed/checkout-less) is never
+removed here — a project's stated volume is deleted only by
 [`prune --purge`](#prune---purge) (or `volume remove`). When a project's last home volume is removed, its state file is
 removed too.
 
@@ -1108,12 +1109,12 @@ how the new volume is handled.
 
 #### `agents-sandbox volume remove <name>...`
 
-Remove one or more home volumes by name. Refuses when a volume is still
-referenced by a project's state file (naming the referencing projects), so a
-project's recorded home is never silently orphaned; pass `--force` to remove it
-anyway. Prompts for confirmation unless the global `--yes` is set;
-non-interactively, `--yes` is required. The next run of an affected project then
-starts a fresh home.
+Remove one or more home volumes by name. Refuses when a volume is still owned by
+a project state file, an adoption claim, or a malformed/checkout-less claim
+(naming the owners), so a project's recorded home is never silently orphaned;
+pass `--force` to remove it anyway. Prompts for confirmation unless the global
+`--yes` is set; non-interactively, `--yes` is required. The next run of an
+affected project then starts a fresh home.
 
 ```console
 agents-sandbox volume remove myproj-aBc1234D-opencode2-20260812T123456
@@ -1121,7 +1122,7 @@ agents-sandbox volume remove myproj-aBc1234D-opencode2-20260812T123456
 
 - **Args:** one or more `volume-name`
 - **Flags:**
-  - `-f`/`--force` — remove even when a project still references the volume
+  - `-f`/`--force` — remove even when a project state or adoption claim (including malformed) still owns the volume
   - `--yes` (global) — skip the confirmation prompt
 
 **Aliases:** `volume rm`

@@ -17,6 +17,7 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/options"
+	"github.com/inoio/agents-sandbox/internal/sandbox/prepare"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 	"github.com/inoio/agents-sandbox/internal/termio"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
@@ -246,10 +247,10 @@ func TestOnlyTheAgentAttachLoadsItsDirectory(t *testing.T) {
 			configpathstest.WithMockConfigPaths(t)
 			sb := newDirectoryLoadSandbox(directoryLoadResponse{stdout: directoryIsLoaded})
 			original := prepareSandbox
-			prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (preparedSandbox, error) {
-				return &fakePrepared{
-					sb: sb, target: target, guestCWD: "/workspace",
-					key: state.Key{Slug: "directoryload" + name, Agent: "opencode2"},
+			prepareSandbox = func(context.Context, options.RunOptions, bool, termio.UI) (*prepare.Session, error) {
+				return &prepare.Session{
+					Sandbox: sb, Target: target, GuestCWD: "/workspace",
+					Key: state.Key{Slug: "directoryload" + name, Agent: "opencode2"},
 				}, nil
 			}
 			t.Cleanup(func() { prepareSandbox = original })

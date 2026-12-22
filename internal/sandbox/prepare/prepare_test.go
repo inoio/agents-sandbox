@@ -21,7 +21,9 @@ import (
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -1625,21 +1627,26 @@ func TestHomeWritersPreserveUnrelatedFields(t *testing.T) {
 			},
 		},
 		{
-			name: "recoverAgentVersion",
+			name: "resolveBuildVersion",
 			run: func(t *testing.T, k state.Key) {
 				t.Helper()
 				orig := existingAgentVersion
 				existingAgentVersion = func(context.Context, docker.Client, string, string) (string, bool) { return "1.2.3", true }
 				t.Cleanup(func() { existingAgentVersion = orig })
 				// The recorded baseline disagrees, so the image label wins.
-				if got := recoverAgentVersion(
+				got, _, _, err := resolveBuildVersion(
 					context.Background(),
 					docker.Get(),
 					k,
-					"0.0.0",
+					opencodeResolved(t),
 					&termiotest.Mock{},
-				); got != "1.2.3" {
-					t.Fatalf("recoverAgentVersion = %q, want 1.2.3", got)
+					options.RunOptions{NoRebuild: true},
+				)
+				if err != nil {
+					t.Fatalf("resolveBuildVersion: %v", err)
+				}
+				if got != "1.2.3" {
+					t.Fatalf("resolveBuildVersion = %q, want 1.2.3", got)
 				}
 			},
 			want: func() state.HomeState {
@@ -1910,15 +1917,178 @@ func TestProvisionHostConfig(t *testing.T) {
 	}
 }
 
+func TestProjectVMCreationMapsVMInputs(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	client := &msbtest.MockMsbClient{}
+	dclient := &dockertest.MockDockerClient{}
+	existing := &msbtest.MockSandboxHandle{Name_: "existing"}
+	env := envsecret.EnvSecrets{Vars: map[string]string{"K": "V"}}
+	ui := &termiotest.Mock{}
+	var lockKey, startLockKey options.ProjectVMKey
+	lock := func(k options.ProjectVMKey) (func(), error) {
+		lockKey = k
+		return func() {}, nil
+	}
+	startLock := func(k options.ProjectVMKey) (func(), error) {
+		startLockKey = k
+		return func() {}, nil
+	}
+	opts := options.RunOptions{
+		Recreate:       true,
+		Network:        network.Policy{DNSServers: []string{"1.1.1.1"}},
+		Memory:         "4G",
+		TmpSize:        "512M",
+		DiskSize:       "20G",
+		WorkspaceQuota: "1G",
+		CPUs:           4,
+		NestedVirt:     true,
+		IdleTimeout:    5 * time.Minute,
+		MaxLifetime:    2 * time.Hour,
+		Ports:          []ports.PortMapping{{HostPort: 8080, GuestPort: 80}},
+		Mounts: mounts.Mounts{
+			"/data": mounts.BindMount{Source: "/host/data", Readonly: true},
+		},
+		ServeOnly:     true,
+		ServeHostPort: 4096,
+		Seams: options.Seams{
+			ProjectVMLock:      lock,
+			ProjectVMStartLock: startLock,
+		},
+	}
+	plan := reconfigPlan{
+		existingVM: existing,
+		homeVolume: "home-vol",
+		limits: plannedLimits{
+			memory:          "8G",
+			diskSize:        "40G",
+			workspaceQuota:  "2G",
+			tmpSize:         "1G",
+			autogrowEnabled: true,
+			autogrowMax:     "16G",
+		},
+	}
+	imageInfo := image.ImageInfo{DockerTag: "img:tag", Ref: "img:ref", Digest: "sha256:runner"}
+	identity := sessionIdentity{
+		key:      key,
+		identity: git.Identity{BindRoot: "/repo", RepoSlug: "repo-slug"},
+	}
+
+	got := projectVMCreationFor(
+		identity, imageInfo, preparedHome{client: client, dclient: dclient, env: env}, &plan, true, opts, ui,
+	)
+
+	if got.Client != client || got.DockerClient != dclient || !reflect.DeepEqual(got.Image, imageInfo) ||
+		got.HomeVolume != "home-vol" || got.RepoPath != "/repo" || got.Key != key ||
+		got.Existing != existing || got.RepoSlug != "repo-slug" || !got.SkipVM ||
+		!reflect.DeepEqual(got.Env, env) || got.UI != ui {
+		t.Errorf("identity/runtime fields not mapped: %+v", got)
+	}
+	wantConfig := vm.ProjectVMConfig{
+		Recreate:       true,
+		Network:        opts.Network,
+		Memory:         "8G",
+		TmpSize:        "1G",
+		DiskSize:       "40G",
+		WorkspaceQuota: "2G",
+		CPUs:           4,
+		NestedVirt:     true,
+		IdleTimeout:    5 * time.Minute,
+		MaxLifetime:    2 * time.Hour,
+		Ports:          opts.Ports,
+		Mounts:         opts.Mounts,
+		ServeOnly:      true,
+		ServeHostPort:  4096,
+	}
+	if !reflect.DeepEqual(got.Config, wantConfig) {
+		t.Errorf("Config = %+v, want %+v", got.Config, wantConfig)
+	}
+	if got.Seams.ProjectVMLock == nil || got.Seams.ProjectVMStartLock == nil {
+		t.Fatalf("seam callbacks not mapped: %+v", got.Seams)
+	}
+	release, err := got.Seams.ProjectVMLock(options.ProjectVMKey{Slug: "lock", Agent: "a"})
+	if err != nil {
+		t.Fatalf("ProjectVMLock seam: %v", err)
+	}
+	release()
+	release, err = got.Seams.ProjectVMStartLock(options.ProjectVMKey{Slug: "start", Agent: "a"})
+	if err != nil {
+		t.Fatalf("ProjectVMStartLock seam: %v", err)
+	}
+	release()
+	if lockKey != (options.ProjectVMKey{Slug: "lock", Agent: "a"}) ||
+		startLockKey != (options.ProjectVMKey{Slug: "start", Agent: "a"}) {
+		t.Errorf("seam callbacks mapped to wrong fields: lock=%+v start=%+v", lockKey, startLockKey)
+	}
+}
+
+func TestSandboxSetupMapsSetupInputs(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	sb := &msbtest.MockSandbox{Name_: "vm"}
+	resolved := opencodeResolved(t)
+	cfs := &reprovision.ConfigFiles{Keys: []string{"/home/dev/.config/opencode/opencode.jsonc"}}
+	ui := &termiotest.Mock{}
+	identity := sessionIdentity{key: key, agent: resolved, guestCWD: "/workspace/sub"}
+	plan := reconfigPlan{configFiles: cfs, decision: reconfigDecision{Restart: true}}
+	imageInfo := image.ImageInfo{Digest: "sha256:runner"}
+	var healthCalls int
+	health := func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
+		healthCalls++
+		return "ok", 0, nil
+	}
+	opts := options.RunOptions{
+		ServeOnly:          true,
+		Worktree:           options.WorktreeSpec{Name: "wt", Base: "main"},
+		DockerReadyTimeout: 7 * time.Second,
+		DaemonReadyTimeout: 11 * time.Second,
+		Seams: options.Seams{
+			HookInteractive: func() bool { return true },
+			DaemonHealth:    health,
+		},
+	}
+	guardCalled := false
+	guard := vm.ProvisionGuard(func(provision func()) {
+		guardCalled = true
+		provision()
+	})
+
+	setup := sandboxSetupFor(identity, sb, vm.VMBootStarted, plan, imageInfo, opts, ui, guard)
+
+	if setup.Key != key || setup.Sandbox != sb || setup.Agent.Profile != resolved.Profile ||
+		setup.ConfigFiles != cfs || setup.UI != ui || !setup.Restart ||
+		setup.Boot != vm.VMBootStarted || setup.ImageDigest != "sha256:runner" ||
+		setup.GuestCWD != "/workspace/sub" || !setup.ServeOnly ||
+		setup.Worktree != opts.Worktree || setup.DockerReadyTimeout != 7*time.Second ||
+		setup.DaemonReadyTimeout != 11*time.Second {
+		t.Errorf("SandboxSetup fields not mapped: %+v", setup)
+	}
+	if setup.GuardProvisioning == nil {
+		t.Fatal("GuardProvisioning is nil")
+	}
+	setup.GuardProvisioning(func() {})
+	if !guardCalled {
+		t.Error("GuardProvisioning did not call the stage guard")
+	}
+	if setup.Seams.HookInteractive == nil || !setup.Seams.HookInteractive() {
+		t.Error("HookInteractive seam not mapped")
+	}
+	if setup.Seams.DaemonHealth == nil {
+		t.Fatal("DaemonHealth seam not mapped")
+	}
+	if out, code, err := setup.Seams.DaemonHealth(context.Background(), sb, guest.HTTPRequest{}); err != nil ||
+		out != "ok" || code != 0 || healthCalls != 1 {
+		t.Errorf("DaemonHealth seam = (%q, %d, %v), calls %d; want (ok, 0, nil), calls 1", out, code, err, healthCalls)
+	}
+}
+
 func TestSessionServeHostPort(t *testing.T) {
-	s := &Session{serveHostPort: 4096, servePortDeferred: true}
-	if got := s.ServeHostPort(); got != 4096 {
+	s := &Session{ServeHostPort: 4096, ServePortDeferred: true}
+	if got := s.ServeHostPort; got != 4096 {
 		t.Errorf("ServeHostPort() = %d, want 4096", got)
 	}
-	if !s.ServePortDeferred() {
+	if !s.ServePortDeferred {
 		t.Error("ServePortDeferred() = false, want true")
 	}
-	if (&Session{}).ServePortDeferred() {
+	if (&Session{}).ServePortDeferred {
 		t.Error("ServePortDeferred() on a session without deferral = true, want false")
 	}
 }
@@ -1931,14 +2101,14 @@ func TestSessionAccessors(t *testing.T) {
 		detached = true
 		return nil
 	}}
-	s := &Session{sb: sb, name: "vm-name", target: "/tmp/target", cwd: "/workspace", homeVolume: "home-vol"}
-	if got := s.HomeVolume(); got != "home-vol" {
+	s := &Session{Sandbox: sb, Target: "/tmp/target", HomeVolume: "home-vol"}
+	if got := s.HomeVolume; got != "home-vol" {
 		t.Errorf("HomeVolume() = %q, want home-vol", got)
 	}
-	if got := s.Sandbox(); got != sb {
+	if got := s.Sandbox; got != sb {
 		t.Errorf("Sandbox() = %v, want the stored sandbox", got)
 	}
-	if got := s.Target(); got != "/tmp/target" {
+	if got := s.Target; got != "/tmp/target" {
 		t.Errorf("Target() = %q, want /tmp/target", got)
 	}
 	s.Cleanup()
@@ -1947,7 +2117,7 @@ func TestSessionAccessors(t *testing.T) {
 	}
 
 	nilSession := &Session{}
-	if got := nilSession.Sandbox(); got != nil {
+	if got := nilSession.Sandbox; got != nil {
 		t.Errorf("Sandbox() on nil VM = %v, want nil", got)
 	}
 	nilSession.Cleanup()
@@ -1973,15 +2143,15 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootConnected,
 	)
-	if kept.Resizer() == nil {
+	if kept.Resizer == nil {
 		t.Error("Resizer() = nil, want the sandbox as a msb.SandboxResizer")
 	}
-	if got := kept.BootMaxMemoryMiB(); got != 8192 {
+	if got := kept.BootMaxMemoryMiB; got != 8192 {
 		t.Errorf("BootMaxMemoryMiB() = %d, want the plan's 8192", got)
 	}
 	// A kept VM offers up to the current host figure so a host RAM increase can
 	// still suggest a raise the next launch's recreate honours.
-	if got, want := kept.OfferBootMaxMemoryMiB(), uint32(32*1024); got != want {
+	if got, want := kept.OfferBootMaxMemoryMiB, uint32(32*1024); got != want {
 		t.Errorf("OfferBootMaxMemoryMiB() = %d, want the host figure %d", got, want)
 	}
 
@@ -1996,10 +2166,10 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootCreated,
 	)
-	if got, want := recreated.BootMaxMemoryMiB(), uint32(32*1024); got != want {
+	if got, want := recreated.BootMaxMemoryMiB, uint32(32*1024); got != want {
 		t.Errorf("BootMaxMemoryMiB(recreated) = %d, want the created VM's %d", got, want)
 	}
-	if got, want := recreated.OfferBootMaxMemoryMiB(), uint32(32*1024); got != want {
+	if got, want := recreated.OfferBootMaxMemoryMiB, uint32(32*1024); got != want {
 		t.Errorf("OfferBootMaxMemoryMiB(recreated) = %d, want the created VM's %d", got, want)
 	}
 
@@ -2012,7 +2182,7 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		reconfigPlan{},
 		vm.VMBootConnected,
 	)
-	if got, want := fallback.BootMaxMemoryMiB(), uint32(32*1024); got != want {
+	if got, want := fallback.BootMaxMemoryMiB, uint32(32*1024); got != want {
 		t.Errorf("BootMaxMemoryMiB() = %d, want the host fallback %d", got, want)
 	}
 
@@ -2025,7 +2195,7 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		reconfigPlan{},
 		vm.VMBootConnected,
 	)
-	if got := plain.Resizer(); got != nil {
+	if got := plain.Resizer; got != nil {
 		t.Errorf("Resizer() = %v for a sandbox without live resize, want nil", got)
 	}
 }
@@ -2042,22 +2212,27 @@ func TestNewSessionExposesTheLauncherHomeFiles(t *testing.T) {
 		MergedPath: "/home/dev/.config/opencode/opencode.jsonc", Merged: []byte(`{"share":"manual"}`),
 		HasSnippets: true,
 	}
-	if _, provisioned := newWith(configFiles).LauncherHomeFiles(); provisioned {
-		t.Error("LauncherHomeFiles() reports a home no provisioning wrote")
+	if provisioned := newWith(configFiles).HomeProvisioned; provisioned {
+		t.Error("HomeProvisioned reports a home no provisioning wrote")
 	}
 	sb := &msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(nil), ShellCalls: &[]string{}, ExecCalls: &[]string{}}
 	if err := reprovision.Provision(context.Background(), sb, configFiles, &termiotest.Mock{}); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 
-	files, provisioned := newWith(configFiles).LauncherHomeFiles()
+	provisionedSession := newWith(configFiles)
+	files, provisioned := provisionedSession.LauncherHomeFiles, provisionedSession.HomeProvisioned
 
 	want := map[string][]byte{"/home/dev/.config/opencode/opencode.jsonc": []byte(`{"share":"manual"}`)}
 	if !provisioned || !reflect.DeepEqual(files, want) {
-		t.Errorf("LauncherHomeFiles() = %q, %v; want %q, true", files, provisioned, want)
+		t.Errorf("LauncherHomeFiles = %q, %v; want %q, true", files, provisioned, want)
 	}
-	if got, provisioned := newWith(nil).LauncherHomeFiles(); got != nil || provisioned {
-		t.Errorf("LauncherHomeFiles() = %q, %v without config files, want none", got, provisioned)
+	if empty := newWith(nil); empty.LauncherHomeFiles != nil || empty.HomeProvisioned {
+		t.Errorf(
+			"LauncherHomeFiles = %q, %v without config files, want none",
+			empty.LauncherHomeFiles,
+			empty.HomeProvisioned,
+		)
 	}
 }
 
@@ -2077,7 +2252,7 @@ func TestNewSessionKeepsThePlanBootMaxWhenTheCreatedVMFigureIsUnknown(t *testing
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootCreated,
 	)
-	if got := session.BootMaxMemoryMiB(); got != 8192 {
+	if got := session.BootMaxMemoryMiB; got != 8192 {
 		t.Errorf("BootMaxMemoryMiB() = %d; want the plan's 8192 when the created figure is unknown", got)
 	}
 }
@@ -2101,8 +2276,8 @@ func (s *resizeTrackingSandbox) WaitForResizeOperations(
 }
 
 func TestSessionGuestCWD(t *testing.T) {
-	s := &Session{guestCWD: "/workspace/sub"}
-	if got := s.GuestCWD(); got != "/workspace/sub" {
+	s := &Session{GuestCWD: "/workspace/sub"}
+	if got := s.GuestCWD; got != "/workspace/sub" {
 		t.Errorf("GuestCWD() = %q, want %q", got, "/workspace/sub")
 	}
 }
@@ -2135,10 +2310,10 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 	want := AppliedLimits{
 		Memory: "12G", DiskSize: "4G", WorkspaceQuota: "16G", TmpSize: "2G", AutogrowEnabled: true,
 	}
-	if got := s.AppliedLimits(); got != want {
+	if got := s.AppliedLimits; got != want {
 		t.Errorf("AppliedLimits() = %+v, want the plan's %+v, not the configured values", got, want)
 	}
-	if got := s.ImageDigest(); got != "sha256:runner" {
+	if got := s.ImageDigest; got != "sha256:runner" {
 		t.Errorf("ImageDigest() = %q, want the runner image digest", got)
 	}
 }
@@ -2525,7 +2700,7 @@ func TestGuardWriteBackBaselineOnlyProvisionsForAnAgentWithoutAPolicy(t *testing
 // fallback that does not call the stop a second time.
 func TestSessionReleaseStartupKeepAlive(t *testing.T) {
 	stops := 0
-	s := &Session{startupKeepAlive: func() error {
+	s := &Session{StartupKeepAlive: func() error {
 		stops++
 		return nil
 	}}
@@ -2542,7 +2717,7 @@ func TestSessionReleaseStartupKeepAlive(t *testing.T) {
 
 	boom := errors.New("keepalive stop failed")
 	failingStops := 0
-	failing := &Session{startupKeepAlive: func() error {
+	failing := &Session{StartupKeepAlive: func() error {
 		failingStops++
 		return boom
 	}}

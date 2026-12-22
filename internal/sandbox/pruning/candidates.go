@@ -77,8 +77,9 @@ func EnumerateCandidates(ctx context.Context, age time.Duration) ([]Candidate, e
 	if err != nil {
 		return nil, err
 	}
+	ownership := volume.NewVolumeOwnership(references, root)
 	claims := volume.AdoptionClaims(root)
-	if err := enumerateVolumeCandidates(ctx, references, claims, builderFor); err != nil {
+	if err := enumerateVolumeCandidates(ctx, ownership, builderFor); err != nil {
 		return nil, err
 	}
 	if err := enumerateImageCandidates(ctx, builderFor); err != nil {
@@ -155,29 +156,33 @@ var noteStateFile = func(builder *candidateBuilder, key state.Key) error {
 // enumerateVolumeCandidates adds each home volume under the keys that own it,
 // with its creation time as activity. A volume's owner is not the slug its name
 // embeds but its current pointers: the state keys that reference it and the
-// checkout of any adoption claim that names it (see volumeOwners). An ownership
-// fix moves a legacy identity's state to a checkout slug without renaming the
-// volume, and a lost-state adoption leaves no state at all, so a legacy-named
-// volume must surface as its checkout, never as the now-ownerless legacy slug
-// (whose purge could not remove it). Only a volume with no pointer is an orphan
-// and surfaces under its name-parsed key; a foreign volume name parses to no
-// slug and is skipped. A volume contributes its creation time as activity to
-// every owning key.
+// checkout of any well-formed adoption claim that names it (see
+// volume.VolumeOwnership.AttributionKeys). An ownership fix moves a legacy
+// identity's state to a checkout slug without renaming the volume, and a
+// lost-state adoption leaves no state at all, so a legacy-named volume must
+// surface as its checkout, never as the now-ownerless legacy slug (whose purge
+// could not remove it). Only a volume with no pointer is an orphan and surfaces
+// under its name-parsed key; a foreign volume name parses to no slug and is
+// skipped. A volume contributes its creation time as activity to every owning
+// key.
 func enumerateVolumeCandidates(
 	ctx context.Context,
-	references map[string][]state.Key,
-	claims []volume.AdoptionClaim,
+	ownership *volume.VolumeOwnership,
 	builderFor func(string) *candidateBuilder,
 ) error {
 	handles, err := msb.Get().ListVolumes(ctx)
 	if err != nil {
 		return err
 	}
-	owners := volumeOwners(references, claims)
 	for _, handle := range handles {
 		name := handle.Name()
-		keys := owners[name]
+		keys := ownership.AttributionKeys(name)
 		if len(keys) == 0 {
+			if len(ownership.OwnersOf(name)) > 0 {
+				// Owned, but by a malformed or checkout-less claim with no
+				// attributable key: it credits no candidate.
+				continue
+			}
 			artifact := naming.ParseHomeVolumeName(name)
 			if artifact.Slug == "" {
 				continue
@@ -191,32 +196,6 @@ func enumerateVolumeCandidates(
 		}
 	}
 	return nil
-}
-
-// volumeOwners maps each home volume to the keys that currently own it: every
-// state key that references it plus the checkout of every adoption claim that
-// names it. A claim has no state file to reference (that is why it exists), so
-// without folding it in a live checkout's home would be attributed to the slug
-// its name embeds and the checkout could look retired. A malformed claim names
-// no identity and is skipped.
-func volumeOwners(
-	references map[string][]state.Key,
-	claims []volume.AdoptionClaim,
-) map[string][]state.Key {
-	owners := make(map[string][]state.Key, len(references))
-	for name, keys := range references {
-		owners[name] = append(owners[name], keys...)
-	}
-	for _, claim := range claims {
-		if claim.Malformed || claim.Volume == "" || claim.CheckoutSlug == "" {
-			continue
-		}
-		key := state.Key{Slug: claim.CheckoutSlug, Agent: claim.Agent}
-		if !slices.Contains(owners[claim.Volume], key) {
-			owners[claim.Volume] = append(owners[claim.Volume], key)
-		}
-	}
-	return owners
 }
 
 // enumerateImageCandidates adds the parsed slug and agent of every launcher
@@ -298,20 +277,17 @@ func enumerateSandboxCandidates(
 // trace is the claim). The claim is keyed by the legacy identity but owned by the
 // checkout that adopted the volume, so the checkout — the identity whose purge
 // can actually remove the claim and its volume — is the candidate, not the legacy
-// key. A claim with no recorded checkout falls back to its legacy key. A
-// malformed claim names no identity, so it credits no candidate.
+// key. A malformed or checkout-less claim names no attributable owner, so it
+// credits no candidate.
 func enumerateAdoptionClaims(
 	claims []volume.AdoptionClaim,
 	builderFor func(string) *candidateBuilder,
 ) {
 	for _, claim := range claims {
-		if claim.Malformed {
+		if claim.Malformed || claim.CheckoutSlug == "" {
 			continue
 		}
 		ownerSlug := claim.CheckoutSlug
-		if ownerSlug == "" {
-			ownerSlug = claim.Slug
-		}
 		builderFor(ownerSlug).keys[state.Key{Slug: ownerSlug, Agent: claim.Agent}] = struct{}{}
 	}
 }

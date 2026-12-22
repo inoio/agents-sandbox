@@ -261,6 +261,122 @@ func TestResolveBuildVersionWithoutUpgradeCheckerIgnoresImageLabel(t *testing.T)
 	}
 }
 
+// TestResolveBuildVersionWithoutUpgradeCheckerHonorsPin pins the checker-less
+// shortcut boundary: an explicit pin still wins even when the agent has no
+// upgrade checker, rather than reusing the recorded version.
+func TestResolveBuildVersionWithoutUpgradeCheckerHonorsPin(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := state.Key{Slug: "proj", Agent: "fake"}
+	seedAgentState(t, k, "1.5.0", state.AgentSourceTool)
+
+	got, upgraded, offered, err := resolveBuildVersion(
+		context.Background(),
+		docker.Get(),
+		k,
+		agent.Resolve(&fakeAgent{}),
+		&termiotest.Mock{},
+		options.RunOptions{Agent: "opencode2", AgentVersion: "2.3.4"},
+	)
+	if err != nil {
+		t.Fatalf("resolveBuildVersion: %v", err)
+	}
+	if got != "2.3.4" {
+		t.Errorf("resolveBuildVersion = %q, want the explicit pin 2.3.4", got)
+	}
+	if upgraded || offered != "" {
+		t.Errorf("resolveBuildVersion = (upgraded=%v, offered=%q), want (false, \"\")", upgraded, offered)
+	}
+}
+
+func TestResolveStaticAgentVersionPrecedence(t *testing.T) {
+	notCalled := func(t *testing.T) func() (string, bool) {
+		t.Helper()
+		return func() (string, bool) {
+			t.Error("image label lookup must not run in this case")
+			return "", false
+		}
+	}
+	cases := []struct {
+		name          string
+		version       string
+		source        string
+		requested     string
+		imageVersion  func(t *testing.T) (string, bool)
+		wantVersion   string
+		wantUser      bool
+		wantRecovered bool
+	}{
+		{
+			name:         "user-provided ignores pin and label",
+			version:      "1.0.0",
+			source:       state.AgentSourceUser,
+			requested:    "9.9.9",
+			imageVersion: func(t *testing.T) (string, bool) { return "", false },
+			wantVersion:  "1.0.0",
+			wantUser:     true,
+		},
+		{
+			name:         "explicit pin wins",
+			version:      "1.0.0",
+			source:       state.AgentSourceTool,
+			requested:    "2.0.0",
+			imageVersion: func(t *testing.T) (string, bool) { return "", false },
+			wantVersion:  "2.0.0",
+		},
+		{
+			name:          "image label overrides recorded cache",
+			version:       "1.0.0",
+			source:        state.AgentSourceTool,
+			imageVersion:  func(t *testing.T) (string, bool) { return "2.0.0", true },
+			wantVersion:   "2.0.0",
+			wantRecovered: true,
+		},
+		{
+			name:          "image label matching recorded cache is not a recovery",
+			version:       "1.0.0",
+			source:        state.AgentSourceTool,
+			imageVersion:  func(t *testing.T) (string, bool) { return "1.0.0", true },
+			wantVersion:   "1.0.0",
+			wantRecovered: false,
+		},
+		{
+			name:         "recorded cache fallback",
+			version:      "1.0.0",
+			source:       state.AgentSourceTool,
+			imageVersion: func(t *testing.T) (string, bool) { return "", false },
+			wantVersion:  "1.0.0",
+		},
+		{
+			name:         "empty recorded and absent label",
+			source:       state.AgentSourceTool,
+			imageVersion: func(t *testing.T) (string, bool) { return "", false },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := state.Key{Slug: "proj", Agent: "opencode2"}
+			seedAgentState(t, k, tc.version, tc.source)
+			imageVersion := func() (string, bool) {
+				if tc.name == "user-provided ignores pin and label" ||
+					tc.name == "explicit pin wins" {
+					return notCalled(t)()
+				}
+				return tc.imageVersion(t)
+			}
+			got, userProvided, recovered := resolveStaticAgentVersion(
+				k, tc.requested, imageVersion,
+			)
+			if got != tc.wantVersion || userProvided != tc.wantUser || recovered != tc.wantRecovered {
+				t.Errorf(
+					"resolveStaticAgentVersion = (%q, user=%v, recovered=%v), want (%q, user=%v, recovered=%v)",
+					got, userProvided, recovered, tc.wantVersion, tc.wantUser, tc.wantRecovered,
+				)
+			}
+		})
+	}
+}
+
 func TestResolveBuildVersionSkipsCheckForUserAgentSource(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 	k := state.Key{Slug: "proj", Agent: "opencode2"}

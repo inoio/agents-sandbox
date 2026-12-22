@@ -314,18 +314,14 @@ func writeState(k Key, state HomeState) error {
 // survive.
 func RemoveHomeStateIf(k Key, shouldRemove func(cur *HomeState) bool) error {
 	return withHomeLock(k, func() error {
-		return RemoveHomeStateIfUnderHomeLock(k, shouldRemove)
+		return removeHomeStateIfLocked(k, shouldRemove)
 	})
 }
 
-// RemoveHomeStateIfUnderHomeLock is RemoveHomeStateIf for a caller that
-// already holds k's home lock — the purge's destroy phase, which holds every
-// planned key's project-VM and home locks across its sweep so the fixed
-// per-key project-VM → home lock order cannot invert. The read, the decision, and the removal
-// run under the caller's lock; the caller must not run the self-locking
-// RemoveHomeStateIf on this key while it holds the lock, since the home lock
-// is not reentrant.
-func RemoveHomeStateIfUnderHomeLock(k Key, shouldRemove func(cur *HomeState) bool) error {
+// removeHomeStateIfLocked is the read -> decide -> remove body of
+// RemoveHomeStateIf and DestroyRegion.RemoveHomeStateIf, run by its caller
+// while the home lock is held.
+func removeHomeStateIfLocked(k Key, shouldRemove func(cur *HomeState) bool) error {
 	cur, err := ReadState(k)
 	if err != nil {
 		if errors.Is(err, ErrStateNotFound) {

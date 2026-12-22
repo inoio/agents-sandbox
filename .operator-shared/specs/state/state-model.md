@@ -167,13 +167,13 @@ func WithRootState(blocking bool, fn func(*RootTxn) error) (ok bool, err error)
 
 ### Recovery
 
-Recovery is the only wholesale writer, expressed as a `RecoverHomeState` transaction. The callback lives in the `volume` package (which already has msb/image access, via `recoveredHomeState`); the `state` package owns only the lock-and-write, so there is no import cycle.
+Recovery is the only wholesale writer, expressed as a `RecoverHomeState` transaction. The callback lives in the `volume` package (which already has msb/image access, via `applyRecoveredHomeState`); the `state` package owns only the lock-and-write, so there is no import cycle.
 
-- `exists` (readable prior): carry `agent_version`, `agent_source`, `docker_source`, `offered_versions`, and the fingerprints forward; overwrite `home_volume`/`image_digest` with the recovered values.
+- `exists` (readable prior) with no pending identity-adoption marker: recovery owns exactly `home_volume`, `image_digest`, and clearing `recovered_home_volume`; it mutates the document in place and overwrites only those, so every other field — provenance, `offered_versions`, fingerprints, `login_shell`, pressure markers, and any field added later — survives by default; the home-bound `learn` record is the exception, governed by the next rule.
 - Preserve a readable `learn` record only when it names the recovered volume, including recovery from a pending
-  adoption marker. Recovery rechecks both home references under the home lock. Reset and migrate retire a mismatched
-  `learn` record in the same transaction that installs the replacement home.
-- corrupt or missing: rebuild from reality — `home_volume`/`image_digest` from the recovered values, fingerprints seeded from the desired set — rather than writing blanks. `agent_version` is left empty here (this callback does not read the image label) and self-heals via `recordImageProvenance` on the next boot; `agent_source`/`docker_source` likewise require a running sandbox to read (`/etc/agents-sandbox/agent-source`) and self-heal the same way. `offered_versions` is not recoverable and is left empty (accepted cost).
+  adoption marker; retire a mismatched `learn` record. Recovery rechecks both home references under the home lock.
+  Reset and migrate retire a mismatched `learn` record in the same transaction that installs the replacement home.
+- corrupt, missing, or carrying a pending identity-adoption marker: rebuild from reality — `home_volume`/`image_digest` from the recovered values, fingerprints seeded from the desired set — rather than writing blanks. `agent_version` is left empty here (this callback does not read the image label) and self-heals via `recordImageProvenance` on the next boot; `agent_source`/`docker_source` likewise require a running sandbox to read (`/etc/agents-sandbox/agent-source`) and self-heal the same way. `offered_versions` is not recoverable and is left empty (accepted cost).
 
 `ReplaceHomeState` is unexported, so no other package can wholesale-write a `HomeState` except through `RecoverHomeState`.
 
@@ -199,7 +199,7 @@ The execution mode lives at the session/CLI boundary (`options.Mode`, resolved b
 
 - Exported reads (lock-free snapshots, safe): `ReadState`, `ReadRootState`.
 - Exported mutations: `WithHomeState`, `RecoverHomeState`, `WithRootState`, `WithDestroyKeyLocks`, `RemoveHomeStateIf`.
-- `WithDestroyKeyLocks` is the multi-key transaction primitive: it holds the per-key project-VM and home locks for a set of `(slug, agent)` keys, taken sorted by `(slug, agent)` (project-VM before home within a key), and runs one closure. It takes no root lock itself; its purge caller takes these per-key locks outside the root lock and releases them before the root-locked volume phase. When a caller also holds the root lock, the global root → per-key ordering still applies. Every path holding both per-key locks (a live modify persisting state, and this destroy primitive) takes the project-VM lock before the home lock, so neither can deadlock against the other; a multi-key operation cannot be interleaved by a single-key state writer or VM creation.
+- `WithDestroyKeyLocks` is the multi-key transaction primitive: it holds the per-key project-VM and home locks for a set of `(slug, agent)` keys, taken sorted by `(slug, agent)` (project-VM before home within a key), and passes its closure a `*DestroyRegion` covering the locked keys. It takes no root lock itself; its purge caller takes these per-key locks outside the root lock and releases them before the root-locked volume phase. When a caller also holds the root lock, the global root → per-key ordering still applies. Every path holding both per-key locks (a live modify persisting state, and this destroy primitive) takes the project-VM lock before the home lock, so neither can deadlock against the other; a multi-key operation cannot be interleaved by a single-key state writer or VM creation. `DestroyRegion.RemoveHomeStateIf` removes a held key's state under those already-held locks and rejects keys the region did not lock; there is no exported under-lock state-removal function.
 - Unexported: `writeState`, `writeRootState`, lock acquisition primitives.
 - **No exported raw write path.** Test seeding uses the transaction API itself; a deliberately corrupt fixture is written as raw bytes with `os.WriteFile(filepath.Join(state.KeyDir(k), "state.yaml"), …)`.
 

@@ -88,9 +88,16 @@ on which branch triggered recovery:
 - **State lost entirely** — no prior fingerprints exist, so recovery seeds the desired fingerprints
   (`fingerprints.Apply`), exactly as `EnsureNewHome` does (#183). No spurious rebuild fires; as with the fresh-home
   seed, a live VM whose config differs from the desired one is masked (the trade-off #183 accepted).
-- **State readable but its recorded volume gone** — the state's fingerprints are still valid (they describe the live
-  VM, not the home volume), so they are carried forward into the recovered state, matching `ApplyHomeAction`'s
-  preservation invariant (`specs/vm/reconfig-decision.md`). A genuine config change is still detected against them.
+- **State readable but its recorded volume gone** — a usable prior excludes a pending identity-adoption marker,
+  which counts as no usable prior (`specs/state/state-model.md`, `specs/state/upgrade-state.md`). For a usable prior
+  the state's fingerprints are still valid (they describe the live VM, not the home volume), so they are carried
+  forward into the recovered state, matching `ApplyHomeAction`'s preservation invariant
+  (`specs/vm/reconfig-decision.md`). A genuine config change is still detected against them. Recovery owns only
+  `home_volume`, `image_digest`, and clearing `recovered_home_volume`; every other field of the usable prior is kept
+  in place, so fields added to `HomeState` later survive by default. `learn` is the sole exception: it survives only
+  when it names the recovered volume and is otherwise retired; see the review rule above. A rebuild from a pending
+  adoption marker resets the whole struct to a fresh fingerprinted state (seed fingerprints, no in-place field
+  survival); only a matching `learn` record is restored.
 - **No recoverable volume** — falls back to `EnsureNewHome`, which seeds the desired fingerprints (#183).
 
 ## Non-interactive

@@ -76,7 +76,7 @@ To prune a single artifact type rather than everything, use the dedicated subcom
 
 ```console
 agents-sandbox image prune                 # cached runner images and dangling Docker images
-agents-sandbox volume prune                # home volumes no project state or adoption claim references
+agents-sandbox volume prune                # home volumes no project state or adoption claim (including malformed/checkout-less) names
 agents-sandbox sandbox prune               # sandboxes (stale ones and leftover task workers)
 ```
 
@@ -120,7 +120,7 @@ Pruning removes:
 Age is applied when deciding which sandboxes are stale, and that decision governs the runner images of a retired key: a
 project whose sandbox has activity in the age threshold is left alone. Home volumes are never reclaimed by `prune`; a
 project's volume is deleted only by its targeted `prune --purge`, and an orphaned volume (one no state or adoption
-claim points at) only by `volume prune`. A sandbox-less project's runner images lose the launcher's protection as their
+claim, including a malformed/checkout-less one, names) only by `volume prune`. A sandbox-less project's runner images lose the launcher's protection as their
 agent refs age out, and are then reclaimed; they can always be rebuilt.
 
 ### Retiring a project
@@ -324,8 +324,9 @@ mounted at `$HOME`. Until then the running sandbox keeps the previous home volum
 Home volumes are pruned when:
 
 - You run `volume migrate|reset` with `--rm` (removes the old volume)
-- `volume prune` reclaims an orphaned volume (no project state references it and no adoption claim names it) once the
-  volume itself is older than the threshold, even when its slug has no VM
+- `volume prune` reclaims an orphaned volume (no project state references it and no adoption claim — including a
+  malformed/checkout-less one — names it) once the volume itself is older than the threshold, even when its slug has no
+  VM
 - `prune --purge` or `sandbox remove --purge` removes a whole project's volumes
 - The state file is missing and a fresh volume is created (old volumes become orphaned)
 

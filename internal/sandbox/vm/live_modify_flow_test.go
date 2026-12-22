@@ -630,7 +630,7 @@ func liveMountCreation(
 	creation.FallbackRecreate = fallbackRecreate
 	creation.BeginLiveModify = func(LiveModifyKind) (string, bool, error) { return "live-token", false, nil }
 	creation.CompleteLiveModify = func(LiveModifyKind, string) error { return nil }
-	creation.Options.Mounts = desired
+	creation.Config.Mounts = desired
 	return creation
 }
 
@@ -859,7 +859,7 @@ func TestEnsureProjectVMLiveMountsReadFailureFallsBackOrDefers(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLiveFlowFixture(t, LiveModifyMounts, msb.SandboxStatusRunning, tc.fallback)
 			f.connect(f.existing)
-			f.creation.Options.Mounts = mounts.Mounts{"/data": {Source: "/host/data"}}
+			f.creation.Config.Mounts = mounts.Mounts{"/data": {Source: "/host/data"}}
 			f.pre.Mounts = tc.liveMounts
 			f.pre.MountsStrictErr = tc.mountsStrictErr
 			f.onlyPreLookup()

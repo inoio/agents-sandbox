@@ -178,7 +178,7 @@ func applyLiveEnvModify(
 	if !maps.Equal(got, desired) {
 		return liveFailure(ctx, creation, name, fmt.Errorf("live env did not match desired state after modify"))
 	}
-	sb, boot, err := resolveExistingVM(ctx, verified, creation.Options, name, creation.UI, nil)
+	sb, boot, err := resolveExistingVM(ctx, verified, creation.Config, name, creation.UI, nil)
 	if err != nil {
 		return liveModifyResult{}, err
 	}
@@ -354,7 +354,7 @@ func applyLiveMounts(
 	if err != nil {
 		return liveFailure(ctx, creation, name, fmt.Errorf("read live mounts: %w", err))
 	}
-	opts, changed, err := buildMountModifyOptions(liveMounts, creation.Options.Mounts)
+	opts, changed, err := buildMountModifyOptions(liveMounts, creation.Config.Mounts)
 	if err != nil {
 		return liveFailure(ctx, creation, name, fmt.Errorf("plan live mounts: %w", err))
 	}
@@ -374,7 +374,7 @@ func applyLiveMounts(
 			return liveFailure(ctx, creation, name, err)
 		}
 	}
-	sb, boot, err := resolveExistingVM(ctx, verified, creation.Options, name, creation.UI, nil)
+	sb, boot, err := resolveExistingVM(ctx, verified, creation.Config, name, creation.UI, nil)
 	if err != nil {
 		return liveModifyResult{}, err
 	}
@@ -445,7 +445,7 @@ func modifyAndVerifyMounts(
 	if err != nil {
 		return nil, fmt.Errorf("verify live mounts: %w", err)
 	}
-	_, postChanged, err := buildMountModifyOptions(postMounts, creation.Options.Mounts)
+	_, postChanged, err := buildMountModifyOptions(postMounts, creation.Config.Mounts)
 	if err != nil {
 		return nil, fmt.Errorf("verify live mounts: %w", err)
 	}
@@ -504,7 +504,7 @@ func keepExistingVMAfterLiveModify(
 	if creation.OnLiveModifyDeferred != nil {
 		creation.OnLiveModifyDeferred()
 	}
-	sb, boot, err := resolveExistingVM(ctx, creation.Existing, creation.Options, name, creation.UI, nil)
+	sb, boot, err := resolveExistingVM(ctx, creation.Existing, creation.Config, name, creation.UI, nil)
 	if err != nil {
 		return liveModifyResult{}, err
 	}
