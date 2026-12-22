@@ -165,6 +165,39 @@ Scenario: strict-config-write-back
   Then the per-slug managed config holds only the changed setting
 ```
 
+## strict-config-seed
+
+Runs on: opencode2
+
+Not yet:
+
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: only opencode2 has a reviewed seed policy for the strict config transfer (#1224)
+
+```gherkin
+Scenario: strict-config-seed
+  Given the journey runs on a project of its own (strictseed)
+  And a fresh isolated home
+  And the stub provider is provisioned into the VM
+  And the experimental learn gate is on
+  And the strict config transfer is on
+  And the host holds the harness's own config
+  And the host environment sets JOURNEYS_GITHUB_PAT
+  When the user runs `agents-sandbox run`
+  Then the first-run menu offers learn-from-host
+  When the user chooses learn-from-host in the first-run menu
+  # check
+  Then the seed offers the secret by variable, host and header, never by value
+  When the user lets the seed create the secret
+  And the user leaves the harness's own setup, if it shows one
+  Then the harness TUI comes up
+  # check
+  And the per-slug scope holds the servers, the reference and the scoped secret
+  # check
+  And the VM's variable holds a value other than the token
+  When the user quits the harness and the learn exit prompt appears
+  And the user answers the exit prompt with Save all
+```
+
 ## core-session
 
 Runs on: opencode2, claude-code, codex, pi, oh-my-pi, hermes, kimi-code, qwen-code, goose, mistral-vibe, grok-build

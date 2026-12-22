@@ -101,6 +101,14 @@ per-slug `opencode.jsonc` holds exactly that setting: the recorded baseline cove
 member, and nothing else was written. The edit step fails when the file does not hold the provisioned value, so a
 home volume left by an earlier run cannot pass for the session's change.
 
+**Strict seed journey.** `strict-config-seed` (`test/msb/journeys/strict_seed.go`, opencode2 only) runs a plain `run`
+with `experimental.strict-config-transfer` on, a host config holding the reviewed Context7 and GitHub servers (the
+token as an `{env:NAME}` reference), and that variable set in the launcher's environment (`StepSetHostEnv`). It
+chooses "Learn from my host setup", checks the secret prompt names the variable, host and header and never the
+value, accepts it, and asserts the per-slug managed config keeps the servers and the reference, `env.secret.yaml`
+scopes the name to the GitHub host and the `authorization` header, and the VM's variable holds a value other than the
+token, and no file of the per-slug scope but `env.secret.yaml`, which stores it owner-private, holds the token. It does not connect to the servers: the endpoints are fixed to the reviewed hosts, so no stub can stand in.
+
 This also absorbs #252's project-scaffolding check: `StepAssertNoProjectScaffolding` asserts the run
 creates no `.agents-sandbox` directory in the project, which belongs to a journey, not to the minimal
 startup gate. It does **not** assert #252's other first-run prompts (upgrade, migration offer,
