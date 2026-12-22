@@ -6,17 +6,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/hostlock"
 	"github.com/inoio/agents-sandbox/internal/sandbox/state"
 )
 
-// ownerLockName is the flock a launcher holds on a (checkout, agent) key for
-// as long as it acts on that key's learning session: a learning run until its
-// after-run is done, config learn for its whole review, a run while it reads or
-// discards an unfinished session. The kernel releases it when the launcher exits, however
-// it exits, so a free lock beside a recorded session proves its owner is gone.
+// ownerLockName serializes learning, review and the unfinished-session offer
+// for a (checkout, agent) key. The kernel releases the lock when the launcher
+// exits, so a free lock beside a recorded session proves its owner is gone.
 const ownerLockName = "learn-owner.lock"
 
 // ErrSessionOwned reports that another running launcher owns the key's
@@ -26,29 +25,36 @@ var ErrSessionOwned = errors.New("another running launcher owns this checkout's 
 type setupOwnerKey struct{}
 
 // SetupReservation owns the learning-session lock before setup changes the
-// configuration and until the run has finished.
+// configuration and until the run has finished. The zero value reserves nothing.
 type SetupReservation struct {
 	key     state.Key
 	release func()
 }
 
-func (r *SetupReservation) Context(ctx context.Context) context.Context {
+func (r SetupReservation) Context(ctx context.Context) context.Context {
+	if r.release == nil {
+		return ctx
+	}
 	return context.WithValue(ctx, setupOwnerKey{}, r)
 }
 
-func (r *SetupReservation) Release() { r.release() }
+func (r SetupReservation) Release() {
+	if r.release != nil {
+		r.release()
+	}
+}
 
 // VerifySetupReservation keeps the provisioned checkout and the setup's owner
 // lock on the same key. Ordinary runs have no setup reservation to check.
 func VerifySetupReservation(ctx context.Context, k state.Key) error {
-	if reserved, ok := ctx.Value(setupOwnerKey{}).(*SetupReservation); ok && reserved.key != k {
+	if reserved, ok := ctx.Value(setupOwnerKey{}).(SetupReservation); ok && reserved.key != k {
 		return errors.New("the setup reservation does not match the prepared session")
 	}
 	return nil
 }
 
-// CheckSetupReview reports a pending review against the current home. Setup
-// checks first for a prompt-free refusal, then again with ownership reserved.
+// CheckSetupReview reports a pending review before setup can change its home.
+// Setup checks first for a prompt-free refusal, then with ownership reserved.
 func CheckSetupReview(k state.Key) error {
 	homeState, err := state.ReadState(k)
 	if errors.Is(err, state.ErrStateNotFound) {
@@ -57,26 +63,29 @@ func CheckSetupReview(k state.Key) error {
 	if err != nil {
 		return fmt.Errorf("check for a pending learning session: %w", err)
 	}
-	if homeState.Learn != nil && homeState.Learn.HomeVolume == homeState.HomeVolume {
-		return fmt.Errorf("review the pending learning session before reopening setup: %s", ReviewCommand(k.Agent))
+	if homeState.Learn == nil {
+		return nil
 	}
-	return nil
+	if !SessionIsCurrent(homeState, *homeState.Learn) {
+		return fmt.Errorf("the pending learning session's home volume is unresolved. %s", HomeResolutionHint(k.Agent))
+	}
+	return fmt.Errorf("review the pending learning session before reopening setup: %s", ReviewCommand(k.Agent))
 }
 
 // ReserveSetup holds the session lock from the setup choice through the run,
 // so neither host import nor VM provisioning can invalidate a pending review.
 // The caller releases the reservation after the run. Baseline capture reuses
 // that ownership instead of taking the lock a second time.
-func ReserveSetup(k state.Key) (*SetupReservation, error) {
+func ReserveSetup(k state.Key) (SetupReservation, error) {
 	release, err := ClaimSession(k)
 	if err != nil {
-		return nil, err
+		return SetupReservation{}, err
 	}
 	if pending := CheckSetupReview(k); pending != nil {
 		release()
-		return nil, pending
+		return SetupReservation{}, pending
 	}
-	return &SetupReservation{key: k, release: release}, nil
+	return SetupReservation{key: k, release: sync.OnceFunc(release)}, nil
 }
 
 // ownerClaimPatience is how long a learning run waits for the owner lock, so

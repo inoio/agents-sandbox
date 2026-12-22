@@ -125,9 +125,9 @@ partial one, and gives two options:
   untouched and never asked about again.
 - **Quit** — if you want a specific volume fully migrated, remove its private
   copy with `agents-sandbox volume remove --force <name>` (the copy is still
-  referenced by its project's state, hence `--force`), then run again: the next
-  offer will re-copy it from the legacy home. Keep the copies you do not want
-  migrated.
+  owned by a project state or adoption claim, hence `--force`), then run again:
+  the next offer will re-copy it from the legacy home. Keep the copies you do
+  not want migrated.
 
 ### KVM unavailable
 

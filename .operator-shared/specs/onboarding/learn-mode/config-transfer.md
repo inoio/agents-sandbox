@@ -45,22 +45,13 @@ an absent or ambiguous trusted comparison is sensitive. Use existing scope/merge
 the proposed managed effect, and write only the per-slug delta so a project- or generic-layer value is
 never moved into user scope. Never remove omitted fields from that proposal merely to obtain approval.
 
-**Narrowed, not built: the per-candidate confirmation below.** `Save all` keeps accept-all semantics for changes inside the
-authorized policy, which admits only settings that cannot redirect data, run code, or widen access. Three limits apply: a new provider entry or key (a literal or a reference) needs the
-individual consent in the opencode2 policy, keyless entries included, because a model or provider change can
-redirect data to a provider the user never configured; the policy's write-back integrity group, including the provider lists, stays fixed
-against the launcher-provisioned merged effect; and a path a user pattern covers may not be removed. A setting
-the policy admits but does not compare (see Integrity) is the remaining residual, narrowed to leaves without effect
-on data flow or execution. Structural authorization still refuses unsupported content (an
-arbitrary new MCP command or prompt is refused, not confirmed), and no credential crosses.
+`Save all` accepts authorized changes that need no independent consent. New provider entries, keys and targets,
+and the reviewed MCP and plugin additions below still ask. The remaining compared settings stay fixed against
+the launcher-provisioned effect. Uncompared rows cannot redirect data, run code, or widen access.
 
-The write-back confirmation a later change may add, one per candidate, summarizes these changes using fixed paths, policy-authorized
-non-secret literals, and indexed/redacted dynamic segments; it covers the per-slug effect on other clones.
-An existing per-finding review satisfies that confirmation. Under `Save all`, a sensitive candidate still
-asks once, with skip as the default. Unchanged ordinary settings do not cause per-leaf prompts. If a safe
-comparison cannot be shown, state that rather than rendering raw contents. It is an exception to the
-accept-all behavior; diagnostics and choice descriptions must advertise it, and the change is a breaking
-default-behavior change to be called out in the changelog and release notes.
+Write-back asks once for the candidate it will save, naming all consented changes with policy-authorized
+non-secret literals. The decision covers the per-slug effect on other clones. The question also appears under
+`Save all`, defaults to skip, and does not render raw candidate contents. Unchanged settings do not prompt.
 
 Confirmation occurs only after structural authorization and never overrides a refusal or a missing secret
 dependency. A new arbitrary MCP command or prompt is not authorized by accepting a confirmation. Host seed
@@ -116,7 +107,8 @@ structural and secrecy checks.
   the two spellings of one pair refuse as `ambiguous-document` — because the harness's merge order across its
   files is not a reviewed fact. The merged members are the candidate effect.
 - **Integrity.** A path the policy compares (`CompareExact`, `CompareOrderedGroup`) whose value the session
-  added, changed, removed, or reordered refuses the unit (`writeback-changed`); so does a user-tier path whose
+  added, changed, removed, or reordered refuses the unit (`writeback-changed`), except for the explicitly
+   consented additions below; so does a user-tier path whose
   value differs from the baseline, and so does removing a path a user pattern covers: the baseline records the
   digest of every node a pattern covered (`transfer.HeldPaths`), so a leaf removed below a `.**` pattern refuses
   too, without a name. `enabled_providers` and `disabled_providers` are compared like the other fixed groups:
@@ -127,7 +119,8 @@ structural and secrecy checks.
   below. An addition a consent covers is admitted.
 - **Consent.** A provider entry the baseline lacks, a key the baseline lacks, and a `model`/`small_model`/
   `websearch.provider` changed to a provider the baseline has no entry for each need individual consent: the
-  finding names them with their hosts in one question it asks even under `Save all`.
+   finding names them with their hosts in one question it asks even under `Save all`. It also names each
+   reviewed integration the write will add, as specified below.
 - **Write.** Only the leaves the session added or changed in the managed file are written, into the per-slug
   managed `opencode.jsonc`; every other setting in that file stays, re-encoded without its comments. An array is
   one leaf. Without any snippet the written file replaces the drop-in on the next run, so it holds the whole
@@ -165,6 +158,82 @@ structural and secrecy checks.
   are asked for. The written file must fit the cap the next session reads. The finding carries a digest of the
   per-slug file it was derived from (or its absence), and applying refuses a file changed since; an existing
   file keeps its mode, a new one is 0644.
+
+### Reviewed OpenCode 2 MCP and plugin rows
+
+The OpenCode v2.2.5 [config normalizer](https://github.com/anomalyco/opencode/blob/9bbb8ce18c80f099e0e448775f59d965ead40a21/packages/core/src/config/normalize.ts)
+accepts both `plugin` and `plugins` and distinguishes native `mcp.servers` from the legacy name map.
+
+| Policy row | Host seed | Write-back |
+| --- | --- | --- |
+| `mcp.servers.context7` or legacy `mcp.context7` | Admits `type: "remote"`, the exact endpoint `https://mcp.context7.com/mcp`, and `oauth: false`, all required. The reviewed entry has no other fields. Mixed spellings of this server refuse. | An unchanged group stays fixed. The first server when `mcp` is absent or `{}` needs consent naming the exact endpoint. The native form can also extend `{"servers":{}}`. Write the group intact. |
+| `plugins` or legacy `plugin` | Admits a singleton string list containing `@fro.bot/opencode-plugin@0.1.0`. This [published package](https://registry.npmjs.org/@fro.bot%2Fopencode-plugin/0.1.0) exports an OpenCode V2 plugin with session-history tools and a subagent session-reuse guard. | An unchanged list stays fixed. Adding the first entry to an absent or empty list needs consent naming the exact executable package. |
+
+Replacement, removal, or reordering of configured integrations refuses write-back. The first addition must also
+leave intact any configuration saved since the baseline: the destination snippet and the other snippets' merged
+configuration must still leave the slot empty. A plugin addition must not introduce both spellings of the list.
+Only changes eligible for the snippet patch are checked for a competing integration. A change in another unit member
+that the patch leaves out does not require consent or block the proposed patch because of a competing integration.
+Without snippets the whole-effect write refuses if it would copy a configured MCP or plugin group, including an
+unchanged one: a full copy can restore a group removed from the host after launch. A snippet write that adds an
+integration is confined to the launcher's default global config. Merge the final patch in provisioning order and
+check the known sibling destinations for `home:` and eligible host sources, regardless of the run's drop-in setting.
+A `home:` declaration for a sibling refuses even if its source is missing: the saved snippet can create that source.
+Check host source metadata without reading contents or walking the drop-in tree. An eligible host sibling, including a
+symlink whose target is missing, or a relevant lookup failure refuses the write. Launcher `env` and secret files in
+the current config scopes must not supply `HOME`, `XDG_CONFIG_HOME`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, or
+`OPENCODE_CONFIG_CONTENT`. The OpenCode 2
+[server's config options](https://github.com/anomalyco/opencode/blob/9bbb8ce18c80f099e0e448775f59d965ead40a21/packages/cli/src/server-process.ts)
+and global path resolution consume these inputs outside the snippet merge. The same boundary is checked before
+offering the write and again before committing it. The merge must keep the proposed changes with the patch in place
+and still match what the user reviewed. A proposal whose integration fails these checks is offered without the
+integration. A competing integration in the current config refuses the whole proposal. This checks launcher config scopes, not OpenCode's project discovery,
+custom-image environment or system config, or changes made by code running in the guest.
+A Context7 entry in any other shape, a local command among them, is an unevaluated
+path. Its environment, any `oauth` value but `false`, and every header but the credential headers below stay
+refused, as they do for any server; `oauth: false` is admitted on any server. Local commands, other endpoints,
+OAuth configuration, local plugin selectors, floating versions, and plugin option objects have no automatic
+authorization. Existing user-tier handling of unevaluated paths is still subject to the same fixed-baseline rules;
+consent cannot expand it or rescue a structurally refused unit.
+
+### OpenCode 2 MCP header tokens
+
+A remote MCP server's credential header holds a credential, treated like a provider's `apiKey`. A header is a credential
+when it is `Authorization` or `X-API-Key`, or `secretshape.NamesAStoredSecret` accepts its name (`PRIVATE-TOKEN`,
+`X-Auth-Token`, `X-Goog-Api-Key`). `Cookie`, `Set-Cookie`, `Proxy-Authorization`, and `Host` are never copied. Any other
+header is an ordinary setting: it stays an unevaluated path the user tier authorizes, and the shape rules judge its value.
+The server needs `type: "remote"` and an `https` `url` without userinfo whose host is neither loopback nor the host
+gateway: the secret proxy substitutes a placeholder only into HTTPS requests that leave the machine.
+
+| Header value | Host seed | Write-back |
+| --- | --- | --- |
+| A literal without whitespace, optionally behind `Bearer `, `Basic `, or `Token ` (any case, kept as written) | Stored as `MCP_<SERVER>_TOKEN` (`_API_KEY` for `X-API-Key`, else the header's upper-cased name with each non-alphanumeric character an underscore), scoped to the server's host and to that header (`header_fields`); the copy holds `${NAME}` behind the kept prefix | Refused |
+| A whole `${NAME}` or `{env:NAME}` behind the same optional prefix | Admitted when the declaration covers the host, as for a provider key | Same rule |
+| Anything else: other schemes, embedded references, several credentials in one value | Refused as `mcp-header-unsupported` | Same |
+
+The host's name is ASCII letters, digits, `.`, `-`, and `:`; a wildcard, a trailing dot, a name below `.localhost`, and a
+decimal or hexadecimal number that is not a dotted-quad address (`127.1`, `0x7f.1`) refuse. A secret limited to header fields
+authorizes a reference in one of those headers only, never a provider key.
+
+A header whose name is no HTTP token (`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`) refuses as `mcp-header-unsupported`. A refusal shows an
+MCP server id that fits the server-name grammar (`^[a-z0-9][a-z0-9_-]{0,63}$`) and a header name that is a token, never a value; a
+name outside its grammar, or one that reads as a reference or a secret, renders as `<key N>`. Showing a name does not name it: the
+member-key checks still run on it. `mcp-header-unsupported`
+names the next step: remove or correct the header and, for a credential header on an eligible server, declare the token in
+`env.secret.yaml` with `host` and `header_fields` and reference it as `{env:NAME}`; a write-back says to restore the reference.
+
+A server two unit members both give a `type` or `url` refuses the unit: no write-back could merge them.
+
+The server itself stays an unevaluated path, so the user tier has to authorize it. The declare offer names each
+header and host whose token accepting it would store, and the seed reports every stored header token. The seed walks the unit again under its lock: a token under a
+pattern accepted in this run that the dialog did not name (the host config changed while it was open) refuses the unit. A server a saved pattern already covers
+is not asked about again, as a provider key is moved without a question. The installed value uses `${NAME}`, the secret's placeholder, which
+OpenCode 2 sends verbatim for the proxy to substitute. Two servers whose names yield one env-var name with
+different values or hosts refuse.
+
+A provider key is scoped to the host of its `baseURL`, which must be written with ASCII letters, digits, `.`, `-`, and `:`.
+A pattern host (`*`, `*.com`) refuses the key as `credential-unclassified` on seed and write-back, and the read-back's
+endpoint-host fallback names no host for it, so no secret scope widens from a configured URL.
 
 ## Authorization
 
@@ -364,12 +433,17 @@ the unit would write it, so it never overwrites a file it did not write nor inst
 harness would merge. The accepted patterns are the install's last write, saved only for a unit with a
 copy to install, so consent is recorded exactly when the copy goes ahead. If a secret, config, or pattern
 write then fails, the seed removes the copies it wrote and restores the secret file to the bytes and mode it held before the seed's first write, or removes
-it when there was none, so a failed seed leaves no declaration that would hide the first-run menu. A copy
+it when there was none, so a failed seed leaves no declaration that would hide the first-run menu. A copy that no longer holds the bytes the seed wrote is kept and reported. A copy
 the rollback cannot remove is reported for removal; a secret file it cannot restore is reported apart, to
 restore or reconcile, never for removal, since it may hold the user's own declarations. Declarations the user wrote are never deleted. No config is intentionally installed after a dependency
 failure. Per-file installed-but-not-durable errors retain their meaning from the
 [atomic-write contract](../../state/state-model.md#installed-write-marker); do not report an already
 installed file as untouched or destructively roll it back.
+
+The primary agent directory displaces the legacy namespace of every checkout by existing. A seed that found it
+absent under the lock and copied nothing into it removes it and the empty directories below it, with `rmdir` only,
+so whatever another writer added keeps them. A failed install therefore copies no instructions into an absent
+directory and reports how many it withheld; into an existing one it copies them as usual.
 
 Writing the secret before the config assumes the binding is new. A previously managed config can already
 carry a placeholder for the same env-var name whose secret entry is absent or was removed; adding the
@@ -390,12 +464,13 @@ Diagnostics distinguish unsupported content, identified credentials, invalid syn
 conflicts. They use stable reasons and fixed policy paths with indexed/redacted dynamic segments, not
 raw values, untrusted key/file segments, or parser excerpts. Name the offending entry by its config-relative
 path with control characters escaped; do not drop the location or dump its contents, since an unidentifiable
-refusal is unusable. Unsupported content is not falsely described as a confirmed credential. Non-interactive and preview
+refusal is unusable. Report a primary refusal and a bounded list of any additional distinct refused paths.
+Unsupported content is not falsely described as a confirmed credential. Non-interactive and preview
 runs perform no proposal writes. Runtime expiry or a stopped VM does not require a live harness for
 home read-back; missing/replaced home state retains the existing replay refusal behavior.
 
-A refusal states its consequence and next step, per source. For the host seed: the file was not imported;
-report which reviewed portions were withheld, without claiming to understand unknown contents or that
+A refusal states its consequence and next step, per source. For the host seed: no part of the config unit was imported;
+name otherwise eligible sibling files that were withheld, without claiming to understand unknown contents or that
 the harness cannot have another configuration source. Show the manual-configuration path; mention an
 explicit retry only once the follow-up retry surface exists.
 For write-back: no new managed version is installed, and this action does not change the home file.

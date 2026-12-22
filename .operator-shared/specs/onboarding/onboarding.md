@@ -45,7 +45,12 @@ config is unchanged stays quiet; a host-config change re-arms it exactly once (t
 the seed would read, and their source hash. `Facts` holds no credential value — it lists paths and hashes their contents.
 
 The menu is offered only on a full `run` attach: `shell` starts no learning session and `run --serve-only` returns before
-the after-run, so neither offers it. `HostFiles` and the offer are computed from exactly the files the seed would read, so
+the after-run, so neither offers it. A recorded session for this checkout and agent also suppresses the first-run
+menu, so an ordinary run can resolve its home without starting setup. Both forms of setup claim the learning-session
+owner lock after the user chooses and check again for a pending review. `--setup` and a choice that learns hold
+ownership through the run; any other first-run choice holds it until the VM is prepared. A "no" to provisioning the
+host config applies even when ownership or the record fails. `HostFiles`
+and the offer are computed from exactly the files the seed would read, so
 a host file the seed skips (a login store, a non-config format, a name the agent's merge never reads) neither offers the
 host-seed choice nor re-arms the decision. The agent's instruction files (`InstructionFiles`) also count as a host
 setup for the offer, so a claude-code host whose `settings.json` is withheld but which has a `CLAUDE.md` or `skills/` is
@@ -66,9 +71,8 @@ one provisioned by `home:`, or displace the active legacy config directory. In t
 groups from other snippets may coexist; a shared group, including alternative spellings, requires a manual merge.
 The seed rechecks its actual output against the snippets under the per-slug lock. A retry does not seed instruction files, which could replace
 instructions created in the sandbox. Other launcher settings, and a previously refused import of unchanged source
-files, do not disable the explicit menu. A pending session against the current home is reviewed before reopening setup.
-After the user chooses, setup claims the session owner lock and checks again before importing or provisioning. The run
-reuses that reservation through the after-run so it cannot invalidate a review that appeared while the menu was open.
+files, do not disable the explicit menu. If a pending session's home is unresolved, an ordinary run resolves the home
+first. Review any session the run preserved before reopening setup, which can import or provision config.
 Import checks the active scopes of the invoking checkout. Its destination is shared by repo slug: a new primary
 directory can displace a project-local legacy directory in another clone, without changing its files. The menu
 discloses that scope and effect before the choice.
@@ -89,8 +93,9 @@ continues (principle 6).
 **The decision record.** `Outcome.Apply` records `state.FirstRunRecord` (`choice`, `source_hash`, `at`) in `RootState`
 under the key `<repo slug>/<agent>`, so every clone of one remote shares the decision, matching the per-slug proposal
 scope. A learning choice records `learned` and leaves the config-resolved provisioning setting untouched (a learning
-session applies nothing); the manual choice records `manual` and carries the warning's opt-in onto the run options. No
-separate onboarding state file exists.
+session applies nothing); the manual choice records `manual` and carries the warning's opt-in onto the run options. The
+choice takes effect only once the write installs it. If durability is unconfirmed after installation, setup warns and
+continues with the choice and its reservation. No separate onboarding state file exists.
 
 ## Credential kinds
 

@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -19,7 +20,7 @@ func TestRefusalPrecedence(t *testing.T) {
 		{ReasonInvalidSyntax, ReasonLimitExceeded, ReasonAmbiguousDocument},
 		{
 			ReasonExcludedPath, ReasonCredentialUnclassified, ReasonUnauthorizedReference,
-			ReasonCredentialConflict, ReasonDependencyMissing,
+			ReasonCredentialConflict, ReasonDependencyMissing, ReasonMCPHeaderUnsupported,
 		},
 		{ReasonWriteBackChanged, ReasonBaselineMissing},
 		{ReasonValueOutsideDomain},
@@ -136,6 +137,31 @@ func TestRenderAGenericReasonWithItsLocation(t *testing.T) {
 	require.Empty(t, Render(refusedFile, "opencode2", TransferSeed, nil))
 }
 
+func TestRenderReportsDistinctRefusedPathsWithoutUnboundedOutput(t *testing.T) {
+	t.Parallel()
+	refusals := []TransferRefusal{
+		refusal(ReasonValueOutsideDomain, "mcp", "servers", "context7", "oauth"),
+		refusal(ReasonExcludedPath, "mcp", "servers", "context7", "headers"),
+		refusal(ReasonValueOutsideDomain, "mcp", "servers", "context7", "oauth"),
+		refusal(ReasonValueOutsideDomain, "plugins"),
+		refusal(ReasonValueOutsideDomain, "share"),
+		refusal(ReasonValueOutsideDomain, "model"),
+		refusal(ReasonValueOutsideDomain, "small_model"),
+	}
+	for _, direction := range []Direction{TransferSeed, TransferWriteBack} {
+		text := Render(refusedFile, "opencode2", direction, refusals)
+		require.Contains(t, text, "it holds a credential (at `mcp.servers.context7.headers`)")
+		require.Contains(
+			t,
+			text,
+			"Other refusals: a value is outside what the transfer policy admits (at `mcp.servers.context7.oauth`)",
+		)
+		require.Contains(t, text, "(at `plugins`)")
+		require.Contains(t, text, "(at `model`); further paths omitted.")
+		require.NotContains(t, text, "small_model")
+	}
+}
+
 func TestRenderAWriteBackNamesTheManagedFileAndNoPattern(t *testing.T) {
 	t.Parallel()
 
@@ -196,4 +222,47 @@ func TestFileRefusalNamesNoLocationAndNoOffset(t *testing.T) {
 
 	require.Equal(t, TransferRefusal{Reason: ReasonExcludedPath, Location: nil, Offset: -1},
 		FileRefusal(ReasonExcludedPath))
+}
+
+func TestRenderSkipsRefusalsWithoutALocationAndOmitsFurtherPathsOnce(t *testing.T) {
+	t.Parallel()
+	refusals := []TransferRefusal{
+		refusal(ReasonExcludedPath, "headers"),
+		refusal(ReasonValueOutsideDomain),
+	}
+	for _, key := range []string{"one", "two", "three", "four", "five", "six"} {
+		refusals = append(refusals, refusal(ReasonValueOutsideDomain, key))
+	}
+
+	text := Render(refusedFile, "opencode2", TransferSeed, refusals)
+
+	require.Contains(t, text, "(at `one`)")
+	require.Equal(t, 1, strings.Count(text, "further paths omitted"))
+	require.NotContains(t, text, "(at `six`)", "nothing is listed after the omission")
+	require.NotContains(t, text, "policy admits;")
+}
+
+func TestRenderAnUnsupportedMCPHeaderNamesTheServerTheReasonAndTheNextStep(t *testing.T) {
+	t.Parallel()
+
+	text := Render(refusedFile, "opencode2", TransferSeed,
+		[]TransferRefusal{refusal(ReasonMCPHeaderUnsupported, "mcp", "servers", "jira", "headers", "Cookie")})
+
+	require.Contains(t, text, "`mcp.servers.jira.headers.Cookie`")
+	require.Contains(t, text, "an MCP header")
+	require.NotContains(t, text, "holds a credential")
+	require.Contains(t, text, "`env.secret.yaml`")
+	require.Contains(t, text, "`header_fields`")
+	require.Contains(t, text, "`{env:NAME}`")
+}
+
+func TestRenderAnUnsupportedMCPHeaderOnWriteBackSaysToRestoreTheReference(t *testing.T) {
+	t.Parallel()
+
+	text := Render(refusedFile, "opencode2", TransferWriteBack,
+		[]TransferRefusal{refusal(ReasonMCPHeaderUnsupported, "mcp", "servers", "jira", "headers", "Authorization")})
+
+	require.Contains(t, text, "`mcp.servers.jira.headers.Authorization`")
+	require.Contains(t, text, "Restore the reference")
+	require.NotContains(t, text, "holds an MCP header")
 }

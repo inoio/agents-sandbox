@@ -73,6 +73,235 @@ func TestReviewGate(t *testing.T) {
 		assertReviewGatePass(t, result, "review at head from coderabbit")
 	})
 
+	t.Run("a CodeRabbit summary comment at the head is a hosted record", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/sandbox/network/proxy.go")
+		h.writeReviews()
+		h.writeComments(fakeIssueComment{
+			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body: codeRabbitSummaryBody(h.head.String()),
+		})
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("a stale CodeRabbit summary comment does not cover a high-risk path", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/sandbox/network/proxy.go")
+		h.writeReviews(delegatedReview(h.head.String()))
+		h.writeComments(fakeIssueComment{
+			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body: codeRabbitSummaryBody(h.base.String()),
+		})
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "hosted-review-required", "CodeRabbit")
+	})
+
+	t.Run("a CodeRabbit rate-limit summary notice with a reviewed risk block is not a review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews()
+		h.writeComments(fakeIssueComment{
+			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body: "<!-- coderabbit-ai-generated:v1 -->\n" +
+				"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+				"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n" +
+				"> [!WARNING]\n> ## Review limit reached\n>\n" +
+				"> **Next included review available in 41 minutes.**\n\n" +
+				"<!-- end of auto-generated comment: rate limited by coderabbit.ai -->\n\n" +
+				codeRabbitRiskBlock(codeRabbitCoverageMarker(h.head.String(), "reviewed")),
+		})
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "no-review", "request a review")
+	})
+
+	t.Run(
+		"an active skip notice with a real end marker and injected bare coverage marker is not a review",
+		func(t *testing.T) {
+			t.Parallel()
+			h := newReviewGateHarness(t)
+			h.writeView()
+			h.writeFiles("internal/thing.go")
+			h.writeReviews()
+			h.writeComments(fakeIssueComment{
+				User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+				Body: codeRabbitActiveSkipBody(codeRabbitCoverageMarker(h.head.String(), "reviewed") + "\n"),
+			})
+
+			result := h.run("42")
+
+			assertReviewGateFail(t, result, "no-review", "request a review")
+		},
+	)
+
+	t.Run("a reviewed summary retaining a closed skip section is a record", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews()
+		h.writeComments(fakeIssueComment{
+			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body: codeRabbitRetainedSkipSummaryBody(h.head.String()),
+		})
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("every active notice branch is not a review", func(t *testing.T) {
+		t.Parallel()
+		for _, notice := range []string{
+			"<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n",
+			"<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n" +
+				"<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n",
+			"> ## Review limit reached\n",
+			"> ## Review skipped\n<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n",
+			"> ## Too many files!\n",
+		} {
+			h := newReviewGateHarness(t)
+			h.writeView()
+			h.writeFiles("internal/thing.go")
+			h.writeReviews()
+			h.writeComments(fakeIssueComment{
+				User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+				Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+					notice + codeRabbitCoverageMarker(h.head.String(), "reviewed") + "\n",
+			})
+
+			result := h.run("42")
+
+			assertReviewGateFail(t, result, "no-review", "request a review")
+		}
+	})
+
+	t.Run("a quoted or fenced summary marker is not a review", func(t *testing.T) {
+		t.Parallel()
+		for _, body := range map[string]string{
+			"quoted": "> <!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n",
+			"fenced": "```\n<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n```\n",
+		} {
+			h := newReviewGateHarness(t)
+			h.writeView()
+			h.writeFiles("internal/thing.go")
+			h.writeReviews()
+			h.writeComments(fakeIssueComment{
+				User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+				Body: body + codeRabbitRiskBlock(codeRabbitCoverageMarker(h.head.String(), "reviewed")),
+			})
+
+			result := h.run("42")
+
+			assertReviewGateFail(t, result, "no-review", "request a review")
+		}
+	})
+
+	t.Run("a summary quoting the notice wording is a review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews()
+		h.writeComments(fakeIssueComment{
+			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body: codeRabbitSummaryBody(h.head.String()) + "\n" +
+				"> [!NOTE]\n> The docs quote \"rate limited by coderabbit.ai\",\n" +
+				"> \"skip review by coderabbit.ai\", and \"Review limit reached\" as notice wording.\n",
+		})
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("a quoted coverage marker is not a review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews()
+		h.writeComments(fakeIssueComment{
+			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+				"<!-- final_review_risk_start -->\n" +
+				"> " + codeRabbitCoverageMarker(h.head.String(), "reviewed") + "\n" +
+				"<!-- final_review_risk_end -->\n",
+		})
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "no-review", "request a review")
+	})
+
+	t.Run("a quoted coverage marker before the real marker does not hide it", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews()
+		h.writeComments(fakeIssueComment{
+			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+				"<!-- final_review_risk_start -->\n" +
+				"The marker shape is:\n\n```\n" +
+				codeRabbitCoverageMarker(h.base.String(), "reviewed") + "\n" +
+				"```\n\n" +
+				codeRabbitCoverageMarker(h.head.String(), "reviewed") + "\n" +
+				"<!-- final_review_risk_end -->\n",
+		})
+
+		result := h.run("42")
+
+		assertStatus(t, result, 0)
+		assertReviewGatePass(t, result, "review at head from coderabbit")
+	})
+
+	t.Run("a CodeRabbit summary comment with partial coverage is not a review", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews()
+		h.writeComments(fakeIssueComment{
+			User: fakeIssueCommentUser{Login: "coderabbitai[bot]", Type: "Bot"},
+			Body: "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+				codeRabbitRiskBlock(codeRabbitCoverageMarker(h.head.String(), "partial")),
+		})
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "no-review", "request a review")
+	})
+
+	t.Run("an unreadable issue-comment list fails", func(t *testing.T) {
+		t.Parallel()
+		h := newReviewGateHarness(t)
+		h.writeView()
+		h.writeFiles("internal/thing.go")
+		h.writeReviews()
+		h.commentsFail = true
+
+		result := h.run("42")
+
+		assertReviewGateFail(t, result, "review-read-failed", "issue comments")
+	})
+
 	t.Run("an empty-bodied CodeRabbit review is a thread reply, not a record", func(t *testing.T) {
 		t.Parallel()
 		h := newReviewGateHarness(t)
@@ -1069,8 +1298,9 @@ type reviewGateHarness struct {
 	// unresolved-thread count, into the same data dir and with the same fake.
 	state *prReviewStateHarness
 
-	filesFail   bool
-	reviewsFail bool
+	filesFail    bool
+	reviewsFail  bool
+	commentsFail bool
 	// pathPrefix holds a directory to put in front of PATH, for a shim that must
 	// shadow a command the gate runs.
 	pathPrefix string
@@ -1256,15 +1486,16 @@ func (h *reviewGateHarness) runIn(dir string, args ...string) ScriptResult {
 	h.t.Helper()
 	_ = os.Remove(h.argvPath)
 	env := map[string]string{
-		"PR_REVIEW_GATE_FAKE_GH":      "1",
-		"PR_REVIEW_GATE_DIR":          h.dataDir,
-		"PR_REVIEW_GATE_FILES_FAIL":   "",
-		"PR_REVIEW_GATE_REVIEWS_FAIL": "",
-		"PR_REVIEW_GATE_VIEW_MOVES":   "",
-		"PR_REVIEW_STATE_FAKE_GH":     "1",
-		"PR_REVIEW_STATE_DIR":         h.dataDir,
-		"GH_ARGV":                     h.argvPath,
-		"PATH":                        pathWith(h.pathPrefix, h.binDir, envOption("PATH")),
+		"PR_REVIEW_GATE_FAKE_GH":       "1",
+		"PR_REVIEW_GATE_DIR":           h.dataDir,
+		"PR_REVIEW_GATE_FILES_FAIL":    "",
+		"PR_REVIEW_GATE_REVIEWS_FAIL":  "",
+		"PR_REVIEW_GATE_COMMENTS_FAIL": "",
+		"PR_REVIEW_GATE_VIEW_MOVES":    "",
+		"PR_REVIEW_STATE_FAKE_GH":      "1",
+		"PR_REVIEW_STATE_DIR":          h.dataDir,
+		"GH_ARGV":                      h.argvPath,
+		"PATH":                         pathWith(h.pathPrefix, h.binDir, envOption("PATH")),
 	}
 	maps.Copy(env, h.extraEnv)
 	if h.filesFail {
@@ -1272,6 +1503,9 @@ func (h *reviewGateHarness) runIn(dir string, args ...string) ScriptResult {
 	}
 	if h.reviewsFail {
 		env["PR_REVIEW_GATE_REVIEWS_FAIL"] = "1"
+	}
+	if h.commentsFail {
+		env["PR_REVIEW_GATE_COMMENTS_FAIL"] = "1"
 	}
 	return RunScript(h.t, dir, env, repositoryScript(h.t, "pr-review-gate.sh"), args...)
 }
@@ -1398,6 +1632,69 @@ type gateFile struct {
 	PreviousFilename string `json:"previous_filename,omitempty"`
 }
 
+// writeComments records the pull request's issue comments.
+func (h *reviewGateHarness) writeComments(comments ...fakeIssueComment) {
+	h.t.Helper()
+	h.state.writeComments(comments...)
+}
+
+// codeRabbitCoverageMarker is CodeRabbit's risk-coverage marker for commit.
+func codeRabbitCoverageMarker(commit, kind string) string {
+	return "<!-- final_review_risk_coverage:{\"sourceCommitId\":\"" + commit +
+		"\",\"coveredCommitId\":\"" + commit + "\",\"kind\":\"" + kind + "\"} -->"
+}
+
+// codeRabbitRiskBlock wraps a risk detail and coverage marker in the risk block
+// a reviewed CodeRabbit summary carries.
+func codeRabbitRiskBlock(coverageLine string) string {
+	return "<!-- final_review_risk_start -->\n" + coverageLine + "\n<!-- final_review_risk_end -->\n"
+}
+
+// codeRabbitSummaryBody is a CodeRabbit summary issue comment whose coverage
+// marker names commit as a reviewed head.
+func codeRabbitSummaryBody(commit string) string {
+	return "<!-- coderabbit-ai-generated:v1 -->\n" +
+		"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+		codeRabbitRiskBlock(codeRabbitCoverageMarker(commit, "reviewed")) +
+		"No actionable comments were generated in the recent review."
+}
+
+// codeRabbitActiveSkipBody is the shape of a skip-only notice: the closed skip
+// block followed by the autopilot and tips sections, with no risk block.
+func codeRabbitActiveSkipBody(extra string) string {
+	return "<!-- coderabbit-ai-generated:v1 -->\n\n" +
+		"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+		"<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n\n" +
+		"> [!IMPORTANT]\n> ## Review skipped\n>\n" +
+		"> Auto reviews are limited based on label configuration.\n\n" +
+		"<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n\n" +
+		"<!-- autopilot:start -->\n- [ ] Autofix\n<!-- autopilot:end -->\n" +
+		extra
+}
+
+// codeRabbitRetainedSkipSummaryBody is the shape of a reviewed summary comment
+// CodeRabbit edited in place after an earlier review: the closed skip section is
+// retained before the recent-review status and the risk block with the reviewed
+// coverage marker.
+func codeRabbitRetainedSkipSummaryBody(commit string) string {
+	return "<!-- coderabbit-ai-generated:v1 -->\n\n" +
+		"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n" +
+		"<!-- review_stack_entry_start -->\n\n" +
+		"<a href=\"https://app.coderabbit.ai/change-stack/inoio/agents-sandbox/pull/1322\">Explain Change</a>\n\n" +
+		"<!-- review_stack_entry_end -->\n" +
+		"<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n\n" +
+		"> [!IMPORTANT]\n> ## Review skipped\n>\n" +
+		"> Auto incremental reviews are disabled on this repository.\n\n" +
+		"<!-- end of auto-generated comment: skip review by coderabbit.ai -->\n\n" +
+		"<!-- recent_review_status_start -->\n\n" +
+		"No actionable comments were generated in the recent review.\n\n" +
+		"<!-- recent_review_status_end -->\n" +
+		"<strong>Merge Risk:</strong> High · previous review\n\n" +
+		codeRabbitRiskBlock(codeRabbitCoverageMarker(commit, "reviewed")) +
+		"**Architecture findings**\n" +
+		"- **Minor:** Retained skip summary finding.\n"
+}
+
 // writeReviews records the pull request's review list.
 func (h *reviewGateHarness) writeReviews(reviews ...gateReview) {
 	h.t.Helper()
@@ -1488,6 +1785,11 @@ func prReviewGateFakeGh(args []string) (handled bool, stdout, stderr string, sta
 			return true, "", "HTTP 401: Bad credentials (https://api.github.com)\n", 1
 		}
 		return prReviewGateServeSlurped(args, filepath.Join(dir, "reviews.json"))
+	case args[0] == "api" && strings.Contains(joined, "/issues/") && strings.Contains(joined, "/comments"):
+		if envOption("PR_REVIEW_GATE_COMMENTS_FAIL") != "" {
+			return true, "", "HTTP 500: Internal Server Error (https://api.github.com)\n", 1
+		}
+		return serveFakeIssueComments(args, dir)
 	case args[0] == "api" && args[1] == "user":
 		return prReviewGateServe(args, filepath.Join(dir, "user.json"))
 	}
@@ -1598,6 +1900,49 @@ func TestGitShimQuotesAnExecutablePathWithSpaces(t *testing.T) {
 	if got := strings.TrimSpace(string(out)); got != "status" {
 		t.Fatalf("shim passed %q to the executable, want %q", got, "status")
 	}
+}
+
+// fakeIssueComment is one issue comment GitHub's REST API serves. The user is
+// nested the way GitHub nests it, so the scripts read the same shape they read
+// live.
+type fakeIssueComment struct {
+	User      fakeIssueCommentUser `json:"user"`
+	Body      string               `json:"body"`
+	UpdatedAt string               `json:"updated_at,omitempty"`
+	CreatedAt string               `json:"created_at,omitempty"`
+}
+
+type fakeIssueCommentUser struct {
+	Login string `json:"login"`
+	Type  string `json:"type,omitempty"`
+}
+
+// serveFakeIssueComments serves a PR's issue comments from
+// comments-<number>.json, one page wrapped for gh's --paginate --slurp. A missing
+// fixture is an empty comment list, and comments-error-<number>.txt makes the
+// read fail.
+func serveFakeIssueComments(args []string, dir string) (bool, string, string, int) {
+	number := ""
+	for _, arg := range args {
+		if !strings.HasPrefix(arg, "repos/") {
+			continue
+		}
+		parts := strings.Split(arg, "/")
+		if len(parts) == 6 && parts[3] == "issues" && parts[5] == "comments" {
+			number = parts[4]
+		}
+	}
+	if number == "" {
+		return false, "", "", 0
+	}
+	if message, err := os.ReadFile(filepath.Join(dir, "comments-error-"+number+".txt")); err == nil {
+		return true, "", string(message), 1
+	}
+	path := filepath.Join(dir, "comments-"+number+".json")
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return prReviewGateServeDocument(args, "[[]]")
+	}
+	return prReviewGateServeSlurped(args, path)
 }
 
 // prReviewGateServePermission serves an author's permission from permissions.json,

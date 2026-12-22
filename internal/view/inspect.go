@@ -1,11 +1,10 @@
-package main
+package view
 
 import (
 	"sort"
 	"strconv"
 	"strings"
 
-	"github.com/inoio/agents-sandbox/internal/cliout"
 	"github.com/inoio/agents-sandbox/internal/humanize"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	sandbox "github.com/inoio/agents-sandbox/internal/sandbox/vm"
@@ -19,20 +18,77 @@ const (
 	inspectKeyCreated = "created"
 )
 
-// printInspect renders a single-object inspection result: the identifier only
-// under quiet, a structured value under --format json, or the default human
-// key/value block. Callers pass the identifier printed by quiet mode, the
-// human renderer, and the JSON DTO.
-func printInspect(ui termio.Output, mode cliout.Mode, identifier string, human func(), jsonValue any) error {
-	switch mode {
-	case cliout.ModeIdentifiers:
-		ui.Print(identifier)
-	case cliout.ModeJSON:
-		return cliout.WriteJSON(ui, jsonValue)
-	case cliout.ModeTable:
-		human()
+// RenderVolumeInspect renders a volume's detail as an aligned key/value block.
+func RenderVolumeInspect(ui termio.Output, detail volume.VolumeDetail) {
+	printKeyValues(ui, [][2]string{
+		{"name", detail.Name},
+		{"kind", detail.Kind},
+		{"path", detail.Path},
+		{"quota", derefOr(detail.QuotaMiB, mibString)},
+		{"used", humanize.FormatBytes(detail.UsedBytes)},
+		{"capacity", derefOr(detail.CapacityBytes, humanize.FormatBytes)},
+		{"disk format", derefOr(detail.DiskFormat, identityString)},
+		{"disk fstype", derefOr(detail.DiskFstype, identityString)},
+		{inspectKeyLabels, joinLabels(detail.Labels)},
+		{inspectKeyCreated, formatVolumeTimestamp(detail.CreatedAt)},
+	})
+}
+
+// RenderImageInspect renders an image's detail as an aligned key/value block,
+// followed by its layer rows when present.
+func RenderImageInspect(ui termio.Output, detail image.ImageDetail) {
+	printKeyValues(ui, [][2]string{
+		{"reference", detail.Reference},
+		{"digest", detail.Digest},
+		{"architecture", detail.Architecture},
+		{"os", detail.OS},
+		{"size", formatImageSize(detail.SizeBytes)},
+		{inspectKeyCreated, formatTimestamp(detail.CreatedAt)},
+		{"working dir", detail.WorkingDir},
+		{"user", detail.User},
+		{"stop signal", detail.StopSignal},
+		{"env", joinOrDash(detail.Env)},
+		{"cmd", joinOrDash(detail.Cmd)},
+		{"entrypoint", joinOrDash(detail.Entrypoint)},
+		{inspectKeyLabels, joinLabels(detail.Labels)},
+	})
+	if len(detail.Layers) > 0 {
+		ui.Outf("layers (%d):", len(detail.Layers))
+		for _, layer := range detail.Layers {
+			ui.Outf("  %d  %s  %s  %s  erofs %s  %s",
+				layer.Position, layer.DiffID, layer.BlobDigest,
+				formatImageSize(layer.CompressedSizeBytes), formatImageSize(layer.ErofsSizeBytes), layer.MediaType)
+		}
 	}
-	return nil
+}
+
+// RenderSandboxInspect renders a sandbox's detail as an aligned key/value block,
+// followed by its mount rows when present.
+func RenderSandboxInspect(ui termio.Output, detail sandbox.SandboxDetail) {
+	printKeyValues(ui, [][2]string{
+		{"name", detail.Name},
+		{"id", detail.ID},
+		{"status", string(detail.Status)},
+		{"image", detail.Image},
+		{"backend", detail.Backend},
+		{inspectKeyCreated, formatTimestamp(detail.CreatedAt)},
+		{"updated", formatTimestamp(detail.UpdatedAt)},
+		{"memory", mibString(detail.MemoryMiB)},
+		{"cpus", strconv.FormatUint(uint64(detail.CPUs), 10)},
+		{"max memory", mibString(detail.MaxMemoryMiB)},
+		{"max cpus", strconv.FormatUint(uint64(detail.MaxCPUs), 10)},
+		{inspectKeyLabels, joinLabels(detail.Labels)},
+	})
+	if len(detail.Mounts) > 0 {
+		ui.Outf("mounts (%d):", len(detail.Mounts))
+		for _, mount := range detail.Mounts {
+			readonly := ""
+			if mount.Readonly {
+				readonly = "  (read-only)"
+			}
+			ui.Outf("  %s  %s  %s%s", mount.GuestPath, mount.Kind, mount.Source, readonly)
+		}
+	}
 }
 
 // printKeyValues renders an aligned "key:  value" block, padding keys to the
@@ -49,8 +105,6 @@ func printKeyValues(ui termio.Output, rows [][2]string) {
 }
 
 // derefOr formats a pointed-to value, or renders "-" when the pointer is nil.
-// Unknown (nil) fields render as "-" so the human and JSON output stay
-// consistent.
 func derefOr[T any](value *T, format func(T) string) string {
 	if value == nil {
 		return "-"
@@ -102,24 +156,8 @@ func nonNilStrings(values []string) []string {
 	return values
 }
 
-// -- volume --
-
-func printVolumeInspect(ui termio.Output, detail volume.VolumeDetail) {
-	printKeyValues(ui, [][2]string{
-		{"name", detail.Name},
-		{"kind", detail.Kind},
-		{"path", detail.Path},
-		{"quota", derefOr(detail.QuotaMiB, mibString)},
-		{"used", humanize.FormatBytes(detail.UsedBytes)},
-		{"capacity", derefOr(detail.CapacityBytes, humanize.FormatBytes)},
-		{"disk format", derefOr(detail.DiskFormat, identityString)},
-		{"disk fstype", derefOr(detail.DiskFstype, identityString)},
-		{inspectKeyLabels, joinLabels(detail.Labels)},
-		{inspectKeyCreated, detail.CreatedAt},
-	})
-}
-
-type jsonVolumeInspect struct {
+// VolumeInspectJSON is the JSON representation of a volume's inspect detail.
+type VolumeInspectJSON struct {
 	Name       string            `json:"name"`
 	Kind       string            `json:"kind"`
 	Path       string            `json:"path"`
@@ -132,8 +170,9 @@ type jsonVolumeInspect struct {
 	Created    string            `json:"created"`
 }
 
-func newVolumeInspectJSON(detail volume.VolumeDetail) jsonVolumeInspect {
-	return jsonVolumeInspect{
+// NewVolumeInspectJSON builds the JSON DTO for a volume detail.
+func NewVolumeInspectJSON(detail volume.VolumeDetail) VolumeInspectJSON {
+	return VolumeInspectJSON{
 		Name:       detail.Name,
 		Kind:       detail.Kind,
 		Path:       detail.Path,
@@ -143,34 +182,7 @@ func newVolumeInspectJSON(detail volume.VolumeDetail) jsonVolumeInspect {
 		DiskFormat: derefOr(detail.DiskFormat, identityString),
 		DiskFstype: derefOr(detail.DiskFstype, identityString),
 		Labels:     detail.Labels,
-		Created:    detail.CreatedAt,
-	}
-}
-
-// -- image --
-
-func printImageInspect(ui termio.Output, detail image.ImageDetail) {
-	printKeyValues(ui, [][2]string{
-		{"reference", detail.Reference},
-		{"digest", detail.Digest},
-		{"architecture", detail.Architecture},
-		{"os", detail.OS},
-		{"size", detail.Size},
-		{inspectKeyCreated, detail.CreatedAt},
-		{"working dir", detail.WorkingDir},
-		{"user", detail.User},
-		{"stop signal", detail.StopSignal},
-		{"env", joinOrDash(detail.Env)},
-		{"cmd", joinOrDash(detail.Cmd)},
-		{"entrypoint", joinOrDash(detail.Entrypoint)},
-		{inspectKeyLabels, joinLabels(detail.Labels)},
-	})
-	if len(detail.Layers) > 0 {
-		ui.Outf("layers (%d):", len(detail.Layers))
-		for _, layer := range detail.Layers {
-			ui.Outf("  %d  %s  %s  %s  erofs %s  %s",
-				layer.Position, layer.DiffID, layer.BlobDigest, layer.CompressedSize, layer.ErofsSize, layer.MediaType)
-		}
+		Created:    formatVolumeTimestamp(detail.CreatedAt),
 	}
 }
 
@@ -183,7 +195,8 @@ type jsonImageLayer struct {
 	ErofsSize      string `json:"erofs_size"`
 }
 
-type jsonImageInspect struct {
+// ImageInspectJSON is the JSON representation of an image's inspect detail.
+type ImageInspectJSON struct {
 	Reference    string            `json:"reference"`
 	Digest       string            `json:"digest"`
 	Architecture string            `json:"architecture"`
@@ -200,7 +213,8 @@ type jsonImageInspect struct {
 	Layers       []jsonImageLayer  `json:"layers"`
 }
 
-func newImageInspectJSON(detail image.ImageDetail) jsonImageInspect {
+// NewImageInspectJSON builds the JSON DTO for an image detail.
+func NewImageInspectJSON(detail image.ImageDetail) ImageInspectJSON {
 	layers := make([]jsonImageLayer, 0, len(detail.Layers))
 	for _, layer := range detail.Layers {
 		layers = append(layers, jsonImageLayer{
@@ -208,17 +222,17 @@ func newImageInspectJSON(detail image.ImageDetail) jsonImageInspect {
 			DiffID:         layer.DiffID,
 			BlobDigest:     layer.BlobDigest,
 			MediaType:      layer.MediaType,
-			CompressedSize: layer.CompressedSize,
-			ErofsSize:      layer.ErofsSize,
+			CompressedSize: formatImageSize(layer.CompressedSizeBytes),
+			ErofsSize:      formatImageSize(layer.ErofsSizeBytes),
 		})
 	}
-	return jsonImageInspect{
+	return ImageInspectJSON{
 		Reference:    detail.Reference,
 		Digest:       detail.Digest,
 		Architecture: detail.Architecture,
 		OS:           detail.OS,
-		Size:         detail.Size,
-		Created:      detail.CreatedAt,
+		Size:         formatImageSize(detail.SizeBytes),
+		Created:      formatTimestamp(detail.CreatedAt),
 		Env:          nonNilStrings(detail.Env),
 		Cmd:          nonNilStrings(detail.Cmd),
 		Entrypoint:   nonNilStrings(detail.Entrypoint),
@@ -230,35 +244,6 @@ func newImageInspectJSON(detail image.ImageDetail) jsonImageInspect {
 	}
 }
 
-// -- sandbox --
-
-func printSandboxInspect(ui termio.Output, detail sandbox.SandboxDetail) {
-	printKeyValues(ui, [][2]string{
-		{"name", detail.Name},
-		{"id", detail.ID},
-		{"status", detail.Status},
-		{"image", detail.Image},
-		{"backend", detail.Backend},
-		{inspectKeyCreated, detail.CreatedAt},
-		{"updated", detail.UpdatedAt},
-		{"memory", mibString(detail.MemoryMiB)},
-		{"cpus", strconv.FormatUint(uint64(detail.CPUs), 10)},
-		{"max memory", mibString(detail.MaxMemoryMiB)},
-		{"max cpus", strconv.FormatUint(uint64(detail.MaxCPUs), 10)},
-		{inspectKeyLabels, joinLabels(detail.Labels)},
-	})
-	if len(detail.Mounts) > 0 {
-		ui.Outf("mounts (%d):", len(detail.Mounts))
-		for _, mount := range detail.Mounts {
-			readonly := ""
-			if mount.Readonly {
-				readonly = "  (read-only)"
-			}
-			ui.Outf("  %s  %s  %s%s", mount.GuestPath, mount.Kind, mount.Source, readonly)
-		}
-	}
-}
-
 type jsonSandboxMount struct {
 	GuestPath string `json:"guest_path"`
 	Kind      string `json:"kind"`
@@ -266,7 +251,8 @@ type jsonSandboxMount struct {
 	Readonly  bool   `json:"readonly"`
 }
 
-type jsonSandboxInspect struct {
+// SandboxInspectJSON is the JSON representation of a sandbox's inspect detail.
+type SandboxInspectJSON struct {
 	Name      string             `json:"name"`
 	ID        string             `json:"id"`
 	Status    string             `json:"status"`
@@ -282,7 +268,8 @@ type jsonSandboxInspect struct {
 	MaxCPUs   int                `json:"max_cpus"`
 }
 
-func newSandboxInspectJSON(detail sandbox.SandboxDetail) jsonSandboxInspect {
+// NewSandboxInspectJSON builds the JSON DTO for a sandbox detail.
+func NewSandboxInspectJSON(detail sandbox.SandboxDetail) SandboxInspectJSON {
 	mounts := make([]jsonSandboxMount, 0, len(detail.Mounts))
 	for _, mount := range detail.Mounts {
 		mounts = append(mounts, jsonSandboxMount{
@@ -292,14 +279,14 @@ func newSandboxInspectJSON(detail sandbox.SandboxDetail) jsonSandboxInspect {
 			Readonly:  mount.Readonly,
 		})
 	}
-	return jsonSandboxInspect{
+	return SandboxInspectJSON{
 		Name:      detail.Name,
 		ID:        detail.ID,
-		Status:    detail.Status,
+		Status:    string(detail.Status),
 		Image:     detail.Image,
 		Backend:   detail.Backend,
-		Created:   detail.CreatedAt,
-		Updated:   detail.UpdatedAt,
+		Created:   formatTimestamp(detail.CreatedAt),
+		Updated:   formatTimestamp(detail.UpdatedAt),
 		Labels:    detail.Labels,
 		Mounts:    mounts,
 		Memory:    mibString(detail.MemoryMiB),

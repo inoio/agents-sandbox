@@ -1399,13 +1399,25 @@ func TestModifyOptionsProjectsFields(t *testing.T) {
 		CPUs:            4,
 		MemoryMiB:       4096,
 		RootDiskSizeMiB: 16384,
-		Policy:          msbSdk.ModificationPolicyRestart,
+		Env:             map[string]string{"A": "1"},
+		EnvRemove:       []string{"B"},
+		Mounts: map[string]msbSdk.MountConfig{
+			"/data": mountConfig(Mount.Bind("/host", MountOptions{Readonly: true})),
+		},
+		MountsRemove: []string{"/old"},
+		Policy:       msbSdk.ModificationPolicyRestart,
 	}
 	got := modifyOptions(ModifyOptions{
 		CPUs:            4,
 		MemoryMiB:       4096,
 		RootDiskSizeMiB: 16384,
-		Policy:          ModificationPolicyRestart,
+		Env:             map[string]string{"A": "1"},
+		EnvRemove:       []string{"B"},
+		Mounts: map[string]MountConfig{
+			"/data": Mount.Bind("/host", MountOptions{Readonly: true}),
+		},
+		MountsRemove: []string{"/old"},
+		Policy:       ModificationPolicyRestart,
 	})
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("modifyOptions() = %+v, want %+v", got, want)

@@ -50,7 +50,7 @@ def check_summary:
       else "-" end)
    ] | @tsv),
 "checks: the full statusCheckRollup set; attention flags any check not pass/skipping; scripts/enqueue-pr.sh is the merge preflight",
-"body: latest non-empty CodeRabbit review body; findings and failed pre-merge checks are in snapshot review_body",
+"body: CodeRabbit review or reviewed summary comment (at-head review, at-head summary, then older); findings and failed pre-merge checks are in snapshot review_body",
 "gate: scripts/pr-review-gate.sh at that PR's head, read for named PRs only; a discovered row shows -",
 (if $attention == 1 then
    "attention: \(.pulls | map(select(needs_attention)) | length) of \(.pulls | length) pull requests"

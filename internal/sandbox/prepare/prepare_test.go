@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
@@ -20,7 +21,9 @@ import (
 	"github.com/inoio/agents-sandbox/internal/git"
 	"github.com/inoio/agents-sandbox/internal/hostfigures"
 	"github.com/inoio/agents-sandbox/internal/sandbox/docker"
+	"github.com/inoio/agents-sandbox/internal/sandbox/docker/dockertest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/envsecret"
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
 	"github.com/inoio/agents-sandbox/internal/sandbox/mounts"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
@@ -259,7 +262,7 @@ func TestPlanAndEnsureVMLookUpProjectVMOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("planReconfigStage: %v", err)
 	}
-	sb, boot, err := ensureVMStage(context.Background(), session, image.ImageInfo{}, home, plan, false, opts, &ui)
+	sb, boot, err := ensureVMStage(context.Background(), session, image.ImageInfo{}, home, &plan, false, opts, &ui)
 	if err != nil {
 		t.Fatalf("ensureVMStage: %v", err)
 	}
@@ -290,12 +293,13 @@ func TestEnsureVMStageAppliesThePlannedMemory(t *testing.T) {
 	}}
 	msbtest.WithMsbMock(t, client)
 
+	plan := reconfigPlan{existingVM: handle, homeVolume: "vol", limits: plannedLimits{memory: "8G"}}
 	_, _, err := ensureVMStage(
 		context.Background(),
 		sessionIdentity{key: testVMKey(), agent: opencodeResolved(t)},
 		image.ImageInfo{},
 		preparedHome{client: client, homeVolume: "vol"},
-		reconfigPlan{existingVM: handle, homeVolume: "vol", limits: plannedLimits{memory: "8G"}},
+		&plan,
 		false,
 		options.RunOptions{Agent: "opencode2", Memory: "4G"},
 		&ui,
@@ -336,12 +340,13 @@ func TestEnsureVMStageFailureSkipsFingerprints(t *testing.T) {
 	k := state.Key{Slug: "proj-1mjusbm3wikhb0", Agent: "opencode2"}
 	ui := termiotest.NewTestMock(t)
 
+	plan := reconfigPlan{homeVolume: "home-vol"}
 	sb, _, err := ensureVMStage(
 		context.Background(),
 		sessionIdentity{key: k},
 		image.ImageInfo{},
 		preparedHome{client: &msbtest.MockMsbClient{}},
-		reconfigPlan{homeVolume: "home-vol"},
+		&plan,
 		false,
 		options.RunOptions{Seams: seams},
 		&ui,
@@ -354,6 +359,665 @@ func TestEnsureVMStageFailureSkipsFingerprints(t *testing.T) {
 	}
 	if statePresent(t, k) {
 		t.Error("a failed ensure-vm persisted state")
+	}
+}
+
+// TestEnsureVMStageLiveEnvModifyRecordsPendingRecord pins the live env wiring:
+// ensure-vm writes the durable pre-mutation record before Modify, leaves the
+// persisted EnvState at its last verified value, and hands the owned record to
+// setup for completion after the daemon restart succeeds.
+func TestEnsureVMStageLiveEnvModifyRecordsPendingRecord(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	seeded := state.HomeState{
+		HomeVolume:   "vol",
+		ImageDigest:  "sha256:existing",
+		EnvState:     state.EnvState{Hash: "old-env", Entries: []string{"OLD"}},
+		SecretState:  state.SecretState{Hash: "secret", Entries: []string{"PASS"}},
+		NetworkState: state.NetworkState{Hash: "network", Entries: []string{"none"}},
+		MountState:   state.MountState{Hash: "mount", Entries: []string{"/old ← /host/old"}},
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	desiredEnv := map[string]string{"HOST": "new", "ADDED": "new"}
+	wantedEnvState := state.BuildEnvState(desiredEnv)
+	wantSB := &msbtest.MockSandbox{Name_: vm.ProjectVMName(k)}
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(k),
+		ID_:       "vm-running",
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: wantSB,
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:   vm.ProjectVMName(k),
+		ID_:     "vm-running",
+		Status_: msb.SandboxStatusRunning,
+		Env:     map[string]string{"HOST": "old", "GONE": "x"},
+	}
+	post := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(k),
+		ID_:       "vm-running",
+		Status_:   msb.SandboxStatusRunning,
+		Env:       desiredEnv,
+		ConnectSb: wantSB,
+	}
+	handles := []msb.SandboxHandle{pre, post}
+	client := &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+		if len(handles) == 0 {
+			t.Fatal("unexpected extra project VM lookup")
+		}
+		handle := handles[0]
+		handles = handles[1:]
+		return handle, nil
+	}}
+	ui := termiotest.NewTestMock(t)
+	plan := reconfigPlan{
+		existingVM: existing,
+		homeVolume: "vol",
+		decision: reconfigDecision{
+			ModifyEnv:        true,
+			Restart:          true,
+			FallbackRecreate: true,
+		},
+	}
+	home := preparedHome{
+		client: client,
+		env:    envsecret.EnvSecrets{Vars: desiredEnv},
+		fingerprints: state.Fingerprints{
+			Env:    wantedEnvState,
+			Secret: state.SecretState{Hash: "must-not-write"},
+			Mount:  state.MountState{Hash: "must-not-write"},
+		},
+	}
+
+	sb, boot, err := ensureVMStage(
+		context.Background(),
+		sessionIdentity{key: k, agent: opencodeResolved(t)},
+		image.ImageInfo{},
+		home,
+		&plan,
+		false,
+		options.RunOptions{Agent: "opencode2"},
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("ensureVMStage: %v", err)
+	}
+	if sb != wantSB || boot != vm.VMBootConnected {
+		t.Errorf("ensureVMStage = (%v, %v), want the modified VM connected", sb, boot)
+	}
+	if len(pre.ModifiedOptions) != 1 {
+		t.Fatalf("Modify calls = %+v, want one live env modify", pre.ModifiedOptions)
+	}
+	if pre.ModifiedOptions[0].Policy != msb.ModificationPolicyNoRestart {
+		t.Errorf("Modify policy = %q, want %q", pre.ModifiedOptions[0].Policy, msb.ModificationPolicyNoRestart)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if got.PendingLiveModify == nil || got.PendingLiveModify.Kind != state.PendingLiveModifyEnv ||
+		got.PendingLiveModify.Token == "" {
+		t.Fatalf("state pending record = %+v, want a fresh env record", got.PendingLiveModify)
+	}
+	if !reflect.DeepEqual(got.EnvState, seeded.EnvState) {
+		t.Errorf("EnvState = %+v, want the last verified %+v before setup completes", got.EnvState, seeded.EnvState)
+	}
+	if plan.pendingLiveModify == nil || plan.pendingLiveModify.Kind != vm.LiveModifyEnv ||
+		plan.pendingLiveModify.Token != got.PendingLiveModify.Token {
+		t.Errorf(
+			"plan pending live modify = %+v, want the persisted env record %+v",
+			plan.pendingLiveModify,
+			got.PendingLiveModify,
+		)
+	}
+	if !plan.decision.Restart {
+		t.Error("Restart cleared on a successful live env modify")
+	}
+}
+
+// TestEnsureVMStageLiveMountNoOpRefreshesPendingMountRecord pins that a launch
+// resuming a pending mount record with already-matching live mounts mints its
+// own fresh token, leaves the mount fingerprint untouched, and hands the new
+// record to setup so boot-scoped setup still runs.
+func TestEnsureVMStageLiveMountNoOpRefreshesPendingMountRecord(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	source := t.TempDir()
+	desiredMounts := mounts.Mounts{"/data": {Source: source}}
+	wantMountState := state.BuildMountState(desiredMounts)
+	seeded := state.HomeState{
+		HomeVolume:  "vol",
+		ImageDigest: "sha256:existing",
+		EnvState:    state.EnvState{Hash: "env"},
+		MountState:  wantMountState,
+		PendingLiveModify: &state.PendingLiveModifyState{
+			Kind: state.PendingLiveModifyMount, Token: "persisted-boot-token",
+		},
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	wantSB := &msbtest.MockSandbox{Name_: vm.ProjectVMName(k)}
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(k),
+		ID_:       "vm-mount-noop",
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: wantSB,
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(k),
+		ID_:       "vm-mount-noop",
+		Status_:   msb.SandboxStatusRunning,
+		Mounts:    map[string]msb.MountConfig{"/data": msb.Mount.Bind(source, msb.MountOptions{})},
+		ConnectSb: wantSB,
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+		return pre, nil
+	}}
+	ui := termiotest.NewTestMock(t)
+	plan := reconfigPlan{
+		existingVM: existing,
+		homeVolume: "vol",
+		decision:   reconfigDecision{ModifyMounts: true},
+	}
+	home := preparedHome{
+		client:       client,
+		fingerprints: state.Fingerprints{Mount: wantMountState},
+	}
+
+	sb, boot, err := ensureVMStage(
+		context.Background(),
+		sessionIdentity{key: k, agent: opencodeResolved(t)},
+		image.ImageInfo{},
+		home,
+		&plan,
+		false,
+		options.RunOptions{
+			Agent: "opencode2", ResolvedAgent: opencodeResolved(t), Mounts: desiredMounts,
+		},
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("ensureVMStage: %v", err)
+	}
+	if sb != wantSB || boot != vm.VMBootConnected {
+		t.Errorf("ensureVMStage = (%v, %v), want the existing VM connected", sb, boot)
+	}
+	if len(pre.ModifiedOptions) != 0 {
+		t.Errorf("Modify calls = %+v, want none for matching live mounts", pre.ModifiedOptions)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if got.PendingLiveModify == nil || got.PendingLiveModify.Kind != state.PendingLiveModifyMount ||
+		got.PendingLiveModify.Token == "" || got.PendingLiveModify.Token == "persisted-boot-token" {
+		t.Fatalf("state pending record = %+v, want a fresh mount token replacing the old one", got.PendingLiveModify)
+	}
+	if !reflect.DeepEqual(got.MountState, wantMountState) {
+		t.Errorf("MountState = %+v, want untouched %+v", got.MountState, wantMountState)
+	}
+	if plan.pendingLiveModify == nil || plan.pendingLiveModify.Kind != vm.LiveModifyMounts ||
+		plan.pendingLiveModify.Token != got.PendingLiveModify.Token {
+		t.Errorf(
+			"plan pending live modify = %+v, want the persisted mount record %+v",
+			plan.pendingLiveModify,
+			got.PendingLiveModify,
+		)
+	}
+}
+
+// TestEnsureVMStageLiveEnvModifyDeferredLeavesRecordAndClearsRestart pins the
+// deferred path: when a live env modify fails without recreate fallback, the
+// pre-mutation pending record stays durable for the next launch, the old
+// fingerprint is untouched, the restart action is cleared, and this launch does
+// not hand setup an obligation to complete it.
+func TestEnsureVMStageLiveEnvModifyDeferredLeavesRecordAndClearsRestart(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	k := testVMKey()
+	seeded := state.HomeState{
+		HomeVolume:  "vol",
+		ImageDigest: "sha256:existing",
+		EnvState:    state.EnvState{Hash: "old-env", Entries: []string{"OLD"}},
+	}
+	if err := seedHomeState(k, seeded); err != nil {
+		t.Fatalf("seedHomeState: %v", err)
+	}
+	wantSB := &msbtest.MockSandbox{Name_: vm.ProjectVMName(k)}
+	existing := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(k),
+		ID_:       "vm-deferred",
+		Status_:   msb.SandboxStatusRunning,
+		ConnectSb: wantSB,
+	}
+	pre := &msbtest.MockSandboxHandle{
+		Name_:     vm.ProjectVMName(k),
+		ID_:       "vm-deferred",
+		Status_:   msb.SandboxStatusRunning,
+		Env:       map[string]string{"HOST": "old"},
+		ModifyErr: errors.New("modify failed"),
+	}
+	client := &msbtest.MockMsbClient{GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+		return pre, nil
+	}}
+	ui := termiotest.NewTestMock(t)
+	plan := reconfigPlan{
+		existingVM: existing,
+		homeVolume: "vol",
+		decision: reconfigDecision{
+			ModifyEnv: true,
+			Restart:   true,
+		},
+	}
+	home := preparedHome{
+		client:       client,
+		env:          envsecret.EnvSecrets{Vars: map[string]string{"HOST": "new"}},
+		fingerprints: state.Fingerprints{Env: state.BuildEnvState(map[string]string{"HOST": "new"})},
+	}
+
+	sb, boot, err := ensureVMStage(
+		context.Background(),
+		sessionIdentity{key: k, agent: opencodeResolved(t)},
+		image.ImageInfo{},
+		home,
+		&plan,
+		false,
+		options.RunOptions{Agent: "opencode2"},
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("ensureVMStage: %v", err)
+	}
+	if sb != wantSB || boot != vm.VMBootConnected {
+		t.Errorf("ensureVMStage = (%v, %v), want the current VM connected", sb, boot)
+	}
+	if plan.decision.Restart {
+		t.Error("Restart = true after a deferred live env modify; want cleared")
+	}
+	if plan.pendingLiveModify != nil {
+		t.Errorf("plan pending live modify = %+v, want nil after a deferred live action", plan.pendingLiveModify)
+	}
+	if !strings.Contains(joinStrings(ui.WarnCalls), "deferring the change") {
+		t.Errorf("warnings = %v, want the live modify deferral warning", ui.WarnCalls)
+	}
+	got, err := state.ReadState(k)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if got.PendingLiveModify == nil || got.PendingLiveModify.Kind != state.PendingLiveModifyEnv ||
+		got.PendingLiveModify.Token == "" {
+		t.Errorf(
+			"state pending record = %+v, want a durable env record after failed live modify",
+			got.PendingLiveModify,
+		)
+	}
+	want := seeded
+	want.PendingLiveModify = got.PendingLiveModify
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("state = %+v, want %+v (old fingerprint and durable env record)", *got, want)
+	}
+}
+
+// TestEnsureVMStageRejectsOppositeKindPendingRecord pins that a live action
+// whose requested kind differs from the unfinished pending record fails closed
+// in the state transaction: it mutates neither VM nor existing record and
+// follows the existing defer/fallback path without a live Modify or follow-up.
+func TestEnsureVMStageRejectsOppositeKindPendingRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		pending   state.PendingLiveModifyKind
+		decision  reconfigDecision
+		configure func(*testing.T, *options.RunOptions, *preparedHome, *msbtest.MockSandboxHandle)
+	}{
+		{
+			name:     "env pending rejects mount",
+			pending:  state.PendingLiveModifyEnv,
+			decision: reconfigDecision{ModifyMounts: true},
+			configure: func(t *testing.T, opts *options.RunOptions, home *preparedHome, pre *msbtest.MockSandboxHandle) {
+				t.Helper()
+				oldSource := t.TempDir()
+				newSource := t.TempDir()
+				desired := mounts.Mounts{"/data": {Source: newSource}}
+				opts.Mounts = desired
+				home.fingerprints.Mount = state.BuildMountState(desired)
+				pre.Mounts = map[string]msb.MountConfig{
+					"/data": msb.Mount.Bind(oldSource, msb.MountOptions{}),
+				}
+			},
+		},
+		{
+			name:     "mount pending rejects env",
+			pending:  state.PendingLiveModifyMount,
+			decision: reconfigDecision{ModifyEnv: true, Restart: true},
+			configure: func(_ *testing.T, _ *options.RunOptions, home *preparedHome, pre *msbtest.MockSandboxHandle) {
+				home.env = envsecret.EnvSecrets{Vars: map[string]string{"HOST": "new"}}
+				home.fingerprints.Env = state.BuildEnvState(map[string]string{"HOST": "new"})
+				pre.Env = map[string]string{"HOST": "old"}
+			},
+		},
+	} {
+		for _, fallback := range []bool{false, true} {
+			name := tc.name + "/defer"
+			if fallback {
+				name = tc.name + "/fallback"
+			}
+			t.Run(name, func(t *testing.T) {
+				configpathstest.WithMockConfigPaths(t)
+				k := state.Key{
+					Slug: "opposite-" + string(
+						tc.pending,
+					) + map[bool]string{false: "-defer", true: "-fallback"}[fallback],
+					Agent: "opencode2",
+				}
+				seeded := state.HomeState{
+					HomeVolume:   "vol",
+					ImageDigest:  "sha256:existing",
+					EnvState:     state.EnvState{Hash: "old-env", Entries: []string{"OLD"}},
+					MountState:   state.MountState{Hash: "old-mount", Entries: []string{"/old ← /host/old"}},
+					SecretState:  state.SecretState{Hash: "secret", Entries: []string{"PASS"}},
+					NetworkState: state.NetworkState{Hash: "network", Entries: []string{"none"}},
+					PendingLiveModify: &state.PendingLiveModifyState{
+						Kind: tc.pending, Token: "existing-token",
+					},
+				}
+				if err := seedHomeState(k, seeded); err != nil {
+					t.Fatalf("seedHomeState: %v", err)
+				}
+				name := vm.ProjectVMName(k)
+				wantSB := &msbtest.MockSandbox{Name_: name}
+				existing := &msbtest.MockSandboxHandle{
+					Name_:     name,
+					ID_:       "vm-opposite",
+					Status_:   msb.SandboxStatusRunning,
+					ConnectSb: wantSB,
+				}
+				pre := &msbtest.MockSandboxHandle{
+					Name_:   name,
+					ID_:     "vm-opposite",
+					Status_: msb.SandboxStatusRunning,
+				}
+				created := &msbtest.MockSandbox{Name_: name}
+				client := &msbtest.MockMsbClient{
+					GetSandboxFn:   getSandboxSequence(pre),
+					CreatedSandbox: created,
+					ImageInspectFn: func(context.Context, string) (*msb.ImageConfig, error) {
+						return &msb.ImageConfig{Digest: "sha256:img"}, nil
+					},
+				}
+				ui := termiotest.NewTestMock(t)
+				opts := options.RunOptions{Agent: "opencode2"}
+				home := preparedHome{
+					client: client,
+					fingerprints: state.Fingerprints{
+						Secret:  seeded.SecretState,
+						Network: seeded.NetworkState,
+						Mount:   seeded.MountState,
+					},
+				}
+				tc.configure(t, &opts, &home, pre)
+				decision := tc.decision
+				decision.FallbackRecreate = fallback
+				plan := reconfigPlan{
+					existingVM: existing,
+					homeVolume: "vol",
+					decision:   decision,
+				}
+
+				sb, boot, err := ensureVMStage(
+					context.Background(),
+					sessionIdentity{key: k, agent: opencodeResolved(t)},
+					image.ImageInfo{DockerTag: "img:tag", Ref: "img:ref", Digest: "sha256:img"},
+					home,
+					&plan,
+					false,
+					opts,
+					&ui,
+				)
+				if err != nil {
+					t.Fatalf("ensureVMStage: %v", err)
+				}
+				if len(pre.ModifiedOptions) != 0 {
+					t.Errorf("Modify calls = %+v, want none after opposite-kind rejection", pre.ModifiedOptions)
+				}
+				if plan.pendingLiveModify != nil {
+					t.Errorf("plan pending live modify = %+v, want nil after rejection", plan.pendingLiveModify)
+				}
+				warnings := joinStrings(ui.WarnCalls)
+				if !contains(warnings, "pending live") || !contains(warnings, "unfinished") {
+					t.Errorf("warnings = %v, want opposite-kind rejection warning", ui.WarnCalls)
+				}
+				got, err := state.ReadState(k)
+				if err != nil {
+					t.Fatalf("ReadState: %v", err)
+				}
+				if !fallback {
+					if plan.decision.Restart {
+						t.Error("Restart = true after deferred rejection; want cleared")
+					}
+					if sb != wantSB || boot != vm.VMBootConnected {
+						t.Errorf("ensureVMStage = (%v, %v), want the existing VM connected", sb, boot)
+					}
+					if !contains(warnings, "deferring the change") {
+						t.Errorf("warnings = %v, want deferral warning", ui.WarnCalls)
+					}
+					if !reflect.DeepEqual(*got, seeded) {
+						t.Errorf("state = %+v, want rejected defer to preserve %+v", *got, seeded)
+					}
+					return
+				}
+				if sb == nil || boot != vm.VMBootCreated {
+					t.Errorf("ensureVMStage = (%v, %v), want a recreated VM", sb, boot)
+				}
+				if !existing.DidDestroy() || len(client.CreatedSandboxes) != 1 {
+					t.Errorf("destroyed=%v created=%v, want fallback recreate",
+						existing.DidDestroy(), client.CreatedSandboxes)
+				}
+				if !contains(warnings, "recreating the project VM") {
+					t.Errorf("warnings = %v, want recreate fallback warning", ui.WarnCalls)
+				}
+				want := seeded
+				want.EnvState = home.fingerprints.Env
+				want.SecretState = home.fingerprints.Secret
+				want.NetworkState = home.fingerprints.Network
+				want.MountState = home.fingerprints.Mount
+				want.PendingLiveModify = nil
+				if !reflect.DeepEqual(*got, want) {
+					t.Errorf("state after fallback recreate = %+v, want fresh fingerprints %+v", *got, want)
+				}
+			})
+		}
+	}
+}
+
+// TestSetupSandboxStageSkipsLiveFollowUpWhenPendingRecordReplaced pins the
+// ownership check wiring: after ensure-vm records its pending env token, a later
+// launch replacing or completing that record makes this launch's setup skip the
+// forced daemon restart and never complete/commit its stale fingerprint.
+func TestSetupSandboxStageSkipsLiveFollowUpWhenPendingRecordReplaced(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		record *state.PendingLiveModifyState
+	}{
+		{
+			name:   "replaced by newer token",
+			record: &state.PendingLiveModifyState{Kind: state.PendingLiveModifyEnv, Token: "newer-token"},
+		},
+		{name: "completed and cleared", record: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			k := testVMKey()
+			seeded := state.HomeState{
+				HomeVolume:  "vol",
+				ImageDigest: "sha256:existing",
+				EnvState:    state.EnvState{Hash: "old-env", Entries: []string{"OLD"}},
+			}
+			if err := seedHomeState(k, seeded); err != nil {
+				t.Fatalf("seedHomeState: %v", err)
+			}
+			desiredEnv := map[string]string{"HOST": "new"}
+			wantedEnvState := state.BuildEnvState(desiredEnv)
+			daemonCalls := &[]msbtest.MockDetachedCall{}
+			wantSB := &msbtest.MockSandbox{
+				Name_:             vm.ProjectVMName(k),
+				FSValue_:          msbtest.NewTestFS(nil),
+				ExecDetachedCalls: daemonCalls,
+				ShellOut: map[string]msb.ShellResult{
+					dockerdBinaryCheckCmd: msbtest.NewTestResult(false, 1, "", "", nil),
+				},
+			}
+			existing := &msbtest.MockSandboxHandle{
+				Name_:     vm.ProjectVMName(k),
+				ID_:       "vm-owner",
+				Status_:   msb.SandboxStatusRunning,
+				ConnectSb: wantSB,
+			}
+			pre := &msbtest.MockSandboxHandle{
+				Name_:   vm.ProjectVMName(k),
+				ID_:     "vm-owner",
+				Status_: msb.SandboxStatusRunning,
+				Env:     map[string]string{"HOST": "old"},
+			}
+			post := &msbtest.MockSandboxHandle{
+				Name_:     vm.ProjectVMName(k),
+				ID_:       "vm-owner",
+				Status_:   msb.SandboxStatusRunning,
+				Env:       desiredEnv,
+				ConnectSb: wantSB,
+			}
+			client := &msbtest.MockMsbClient{GetSandboxFn: getSandboxSequence(pre, post)}
+			ui := termiotest.NewTestMock(t)
+			opts := options.RunOptions{
+				Agent:         "opencode2",
+				ResolvedAgent: opencodeResolved(t),
+				Seams: options.Seams{
+					DaemonHealth:    daemonHealthSeams(t).DaemonHealth,
+					HookInteractive: func() bool { return false },
+				},
+			}
+			plan := reconfigPlan{
+				configFiles: &reprovision.ConfigFiles{},
+				existingVM:  existing,
+				homeVolume:  "vol",
+				decision: reconfigDecision{
+					ModifyEnv: true,
+					Restart:   true,
+				},
+			}
+			home := preparedHome{
+				client:       client,
+				env:          envsecret.EnvSecrets{Vars: desiredEnv},
+				fingerprints: state.Fingerprints{Env: wantedEnvState},
+			}
+			session := sessionIdentity{key: k, agent: opencodeResolved(t)}
+
+			sb, boot, err := ensureVMStage(
+				context.Background(), session, image.ImageInfo{}, home, &plan, false, opts, &ui,
+			)
+			if err != nil {
+				t.Fatalf("ensureVMStage: %v", err)
+			}
+			if plan.pendingLiveModify == nil {
+				t.Fatal("ensureVMStage did not install the owned pending record")
+			}
+			if err := state.WithHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+				if !exists {
+					t.Fatal("state vanished before simulating the later launch")
+				}
+				cur.PendingLiveModify = tc.record
+				return true, nil
+			}); err != nil {
+				t.Fatalf("simulate later launch: %v", err)
+			}
+
+			if _, _, err := setupSandboxStage(
+				context.Background(), session, sb, boot, plan, image.ImageInfo{}, opts, &ui,
+			); err != nil {
+				t.Fatalf("setupSandboxStage: %v", err)
+			}
+			if len(*daemonCalls) != 0 {
+				t.Errorf(
+					"daemon launches = %d, want no forced restart after losing pending ownership",
+					len(*daemonCalls),
+				)
+			}
+			if contains(joinStrings(ui.InfoCalls), "serve restarting") {
+				t.Errorf("infos = %v, want no daemon restart after losing pending ownership", ui.InfoCalls)
+			}
+			if !contains(joinStrings(ui.WarnCalls), "no longer owned") {
+				t.Errorf("warnings = %v, want the lost-ownership warning", ui.WarnCalls)
+			}
+			got, err := state.ReadState(k)
+			if err != nil {
+				t.Fatalf("ReadState: %v", err)
+			}
+			want := seeded
+			want.PendingLiveModify = tc.record
+			if !reflect.DeepEqual(*got, want) {
+				t.Errorf("state = %+v, want stale EnvState and newer record %+v untouched", *got, want)
+			}
+		})
+	}
+}
+
+// TestLiveModifyKindMapping pins the decision-to-request mapping the ensure-vm
+// stage passes to the VM lifecycle.
+func TestLiveModifyKindMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		decision reconfigDecision
+		want     vm.LiveModifyKind
+	}{
+		{name: "env", decision: reconfigDecision{ModifyEnv: true}, want: vm.LiveModifyEnv},
+		{name: "mounts", decision: reconfigDecision{ModifyMounts: true}, want: vm.LiveModifyMounts},
+		{name: "none", decision: reconfigDecision{}, want: vm.LiveModifyNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := liveModifyKind(tc.decision); got != tc.want {
+				t.Errorf("liveModifyKind = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestLiveModifyCallbacksRejectUnknownKind pins that the plan's live-modify
+// callbacks reject an unsupported kind before touching state.
+func TestLiveModifyCallbacksRejectUnknownKind(t *testing.T) {
+	for _, kind := range []vm.LiveModifyKind{vm.LiveModifyNone, vm.LiveModifyKind(99)} {
+		t.Run(fmt.Sprintf("kind %d", kind), func(t *testing.T) {
+			plan := reconfigPlan{}
+			token, resumed, err := plan.beginLiveModify(testVMKey(), state.Fingerprints{}, kind)
+			if err == nil {
+				t.Errorf("beginLiveModify(%d) succeeded, want an error", kind)
+			}
+			if token != "" || resumed {
+				t.Errorf("beginLiveModify(%d) = (%q, %v), want zero result", kind, token, resumed)
+			}
+			if err := plan.completeLiveModify(testVMKey(), state.Fingerprints{}, kind, "token"); err == nil {
+				t.Errorf("completeLiveModify(%d) succeeded, want an error", kind)
+			}
+			if plan.pendingLiveModify != nil {
+				t.Errorf("plan pending live modify = %+v, want nil after rejected callbacks", plan.pendingLiveModify)
+			}
+		})
+	}
+}
+
+// TestPendingLiveModifyKindMapping pins the persisted-kind mapping and that
+// unsupported live kinds are rejected.
+func TestPendingLiveModifyKindMapping(t *testing.T) {
+	if got, err := pendingLiveModifyKind(vm.LiveModifyEnv); err != nil || got != state.PendingLiveModifyEnv {
+		t.Errorf("pendingLiveModifyKind(env) = (%q, %v), want env", got, err)
+	}
+	if got, err := pendingLiveModifyKind(vm.LiveModifyMounts); err != nil || got != state.PendingLiveModifyMount {
+		t.Errorf("pendingLiveModifyKind(mounts) = (%q, %v), want mount", got, err)
+	}
+	for _, kind := range []vm.LiveModifyKind{vm.LiveModifyNone, vm.LiveModifyKind(99)} {
+		if _, err := pendingLiveModifyKind(kind); err == nil {
+			t.Errorf("pendingLiveModifyKind(%v) succeeded, want an error", kind)
+		}
 	}
 }
 
@@ -963,21 +1627,26 @@ func TestHomeWritersPreserveUnrelatedFields(t *testing.T) {
 			},
 		},
 		{
-			name: "recoverAgentVersion",
+			name: "resolveBuildVersion",
 			run: func(t *testing.T, k state.Key) {
 				t.Helper()
 				orig := existingAgentVersion
 				existingAgentVersion = func(context.Context, docker.Client, string, string) (string, bool) { return "1.2.3", true }
 				t.Cleanup(func() { existingAgentVersion = orig })
 				// The recorded baseline disagrees, so the image label wins.
-				if got := recoverAgentVersion(
+				got, _, _, err := resolveBuildVersion(
 					context.Background(),
 					docker.Get(),
 					k,
-					"0.0.0",
+					opencodeResolved(t),
 					&termiotest.Mock{},
-				); got != "1.2.3" {
-					t.Fatalf("recoverAgentVersion = %q, want 1.2.3", got)
+					options.RunOptions{NoRebuild: true},
+				)
+				if err != nil {
+					t.Fatalf("resolveBuildVersion: %v", err)
+				}
+				if got != "1.2.3" {
+					t.Fatalf("resolveBuildVersion = %q, want 1.2.3", got)
 				}
 			},
 			want: func() state.HomeState {
@@ -1034,9 +1703,8 @@ func TestLiveHomeVolumeReturnsMountedVolume(t *testing.T) {
 		},
 	}
 
-	ui := termiotest.NewTestMock(t)
-	if got := liveHomeVolume(context.Background(), mock, k, &ui); got != "home-vol" {
-		t.Errorf("liveHomeVolume() = %q, want %q", got, "home-vol")
+	if got, err := liveHomeVolume(context.Background(), mock, k, &termiotest.Mock{}); got != "home-vol" || err != nil {
+		t.Errorf("liveHomeVolume() = %q, %v; want %q and no error", got, err, "home-vol")
 	}
 }
 
@@ -1044,14 +1712,13 @@ func TestLiveHomeVolumeNoVM(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	k := state.Key{Slug: "slug", Agent: "opencode2"}
-	ui := termiotest.NewTestMock(t)
-	if got := liveHomeVolume(context.Background(), &msbtest.MockMsbClient{}, k, &ui); got != "" {
-		t.Errorf("liveHomeVolume() = %q, want empty when no VM exists", got)
+	client := &msbtest.MockMsbClient{}
+	if got, err := liveHomeVolume(context.Background(), client, k, &termiotest.Mock{}); got != "" || err != nil {
+		t.Errorf("liveHomeVolume() = %q, %v; want empty and no error when no VM exists", got, err)
 	}
 }
 
-// TestLiveHomeVolumeMountsError pins that a mounts read failure on an otherwise
-// readable VM yields no volume instead of failing the run.
+// TestLiveHomeVolumeMountsError pins that unreadable mounts are not absence.
 func TestLiveHomeVolumeMountsError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
@@ -1065,19 +1732,12 @@ func TestLiveHomeVolumeMountsError(t *testing.T) {
 		},
 	}
 
-	ui := termiotest.NewTestMock(t)
-	if got := liveHomeVolume(context.Background(), mock, k, &ui); got != "" {
-		t.Errorf("liveHomeVolume() = %q, want empty on mounts error", got)
-	}
-	if !strings.Contains(strings.Join(ui.VerboseCalls, " "), "home-volume recovery") {
-		t.Errorf("expected a verbose mounts-read log, got %v", ui.VerboseCalls)
+	if got, err := liveHomeVolume(context.Background(), mock, k, &termiotest.Mock{}); got != "" || err == nil {
+		t.Errorf("liveHomeVolume() = %q, %v; want empty with a mounts error", got, err)
 	}
 }
 
-// TestLiveHomeVolumeLookupErrorLogs pins that a transient (non-not-found) VM
-// lookup failure is verbose-logged instead of silently falling back to a fresh
-// volume, which could orphan the surviving one.
-func TestLiveHomeVolumeLookupErrorLogs(t *testing.T) {
+func TestLiveHomeVolumeLookupError(t *testing.T) {
 	configpathstest.WithMockConfigPaths(t)
 
 	k := state.Key{Slug: "slug", Agent: "opencode2"}
@@ -1087,12 +1747,75 @@ func TestLiveHomeVolumeLookupErrorLogs(t *testing.T) {
 		},
 	}
 
-	ui := termiotest.NewTestMock(t)
-	if got := liveHomeVolume(context.Background(), mock, k, &ui); got != "" {
-		t.Errorf("liveHomeVolume() = %q, want empty on lookup error", got)
+	if got, err := liveHomeVolume(context.Background(), mock, k, &termiotest.Mock{}); got != "" || err == nil {
+		t.Errorf("liveHomeVolume() = %q, %v; want empty with a lookup error", got, err)
 	}
-	if !strings.Contains(strings.Join(ui.VerboseCalls, " "), "home-volume recovery") {
-		t.Errorf("expected a verbose lookup-error log, got %v", ui.VerboseCalls)
+}
+
+func TestRetireSupersededReviewRequiresAConfirmedReplacement(t *testing.T) {
+	for _, mounted := range []string{"replacement", "review-home", ""} {
+		t.Run(mounted, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "recovery", Agent: "opencode2"}
+			review := &state.LearnSession{HomeVolume: "review-home", ArtefactPath: "capture.json"}
+			require.NoError(t, seedHomeState(key, state.HomeState{HomeVolume: "replacement", Learn: review}))
+			plan := reconfigPlan{
+				homeVolume: "replacement",
+				existingVM: &msbtest.MockSandboxHandle{Mounts: map[string]msb.MountConfig{
+					mounts.VMHomeDir: msb.Mount.Named(mounted, msb.MountOptions{}),
+				}},
+			}
+			retireSupersededReview(key, review, plan, vm.VMBootConnected, false, &termiotest.Mock{})
+			persisted, err := state.ReadState(key)
+			require.NoError(t, err)
+			if mounted == "replacement" {
+				require.Nil(t, persisted.Learn)
+			} else {
+				require.Equal(t, review, persisted.Learn)
+			}
+		})
+	}
+}
+
+func TestPrepareHomeVolumeLeavesPendingReviewWhenTheLiveMountIsUnknown(t *testing.T) {
+	for _, lookupError := range []error{nil, errors.New("mount lookup failed")} {
+		t.Run(fmt.Sprintf("lookup error: %v", lookupError), func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "slug", Agent: "opencode2"}
+			original := state.HomeState{
+				HomeVolume: "missing-home",
+				Learn:      &state.LearnSession{HomeVolume: "review-home", ArtefactPath: "capture.json"},
+			}
+			if err := seedHomeState(key, original); err != nil {
+				t.Fatal(err)
+			}
+			client := &msbtest.MockMsbClient{
+				GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) {
+					return &msbtest.MockSandboxHandle{MountsErr: lookupError}, nil
+				},
+				CreateVolumeFn: func(context.Context, string, msb.VolumeSpec) (msb.VolumeHandle, error) {
+					t.Fatal("an unknown live mount must not trigger a replacement home")
+					return nil, errors.New("unexpected volume creation")
+				},
+			}
+			_, _, _, err := prepareHomeVolume(
+				t.Context(),
+				client,
+				docker.Get(),
+				key,
+				image.ImageInfo{},
+				false,
+				state.Fingerprints{},
+				&termiotest.Mock{},
+				func(context.Context, msb.Client, termio.UI) error { return nil },
+			)
+			if err == nil || !strings.Contains(err.Error(), "checking the project VM for home-volume recovery") {
+				t.Fatalf("prepareHomeVolume error = %v, want the recovery lookup failure", err)
+			}
+			if persisted, err := state.ReadState(key); err != nil || !reflect.DeepEqual(&original, persisted) {
+				t.Fatalf("state = %+v, %v; want unchanged state %+v", persisted, err, original)
+			}
+		})
 	}
 }
 
@@ -1108,9 +1831,8 @@ func TestLiveHomeVolumeNilHandle(t *testing.T) {
 		},
 	}
 
-	ui := termiotest.NewTestMock(t)
-	if got := liveHomeVolume(context.Background(), mock, k, &ui); got != "" {
-		t.Errorf("liveHomeVolume() = %q, want empty for a nil handle", got)
+	if got, err := liveHomeVolume(context.Background(), mock, k, &termiotest.Mock{}); got != "" || err != nil {
+		t.Errorf("liveHomeVolume() = %q, %v; want empty and no error for a nil handle", got, err)
 	}
 }
 
@@ -1195,15 +1917,178 @@ func TestProvisionHostConfig(t *testing.T) {
 	}
 }
 
+func TestProjectVMCreationMapsVMInputs(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	client := &msbtest.MockMsbClient{}
+	dclient := &dockertest.MockDockerClient{}
+	existing := &msbtest.MockSandboxHandle{Name_: "existing"}
+	env := envsecret.EnvSecrets{Vars: map[string]string{"K": "V"}}
+	ui := &termiotest.Mock{}
+	var lockKey, startLockKey options.ProjectVMKey
+	lock := func(k options.ProjectVMKey) (func(), error) {
+		lockKey = k
+		return func() {}, nil
+	}
+	startLock := func(k options.ProjectVMKey) (func(), error) {
+		startLockKey = k
+		return func() {}, nil
+	}
+	opts := options.RunOptions{
+		Recreate:       true,
+		Network:        network.Policy{DNSServers: []string{"1.1.1.1"}},
+		Memory:         "4G",
+		TmpSize:        "512M",
+		DiskSize:       "20G",
+		WorkspaceQuota: "1G",
+		CPUs:           4,
+		NestedVirt:     true,
+		IdleTimeout:    5 * time.Minute,
+		MaxLifetime:    2 * time.Hour,
+		Ports:          []ports.PortMapping{{HostPort: 8080, GuestPort: 80}},
+		Mounts: mounts.Mounts{
+			"/data": mounts.BindMount{Source: "/host/data", Readonly: true},
+		},
+		ServeOnly:     true,
+		ServeHostPort: 4096,
+		Seams: options.Seams{
+			ProjectVMLock:      lock,
+			ProjectVMStartLock: startLock,
+		},
+	}
+	plan := reconfigPlan{
+		existingVM: existing,
+		homeVolume: "home-vol",
+		limits: plannedLimits{
+			memory:          "8G",
+			diskSize:        "40G",
+			workspaceQuota:  "2G",
+			tmpSize:         "1G",
+			autogrowEnabled: true,
+			autogrowMax:     "16G",
+		},
+	}
+	imageInfo := image.ImageInfo{DockerTag: "img:tag", Ref: "img:ref", Digest: "sha256:runner"}
+	identity := sessionIdentity{
+		key:      key,
+		identity: git.Identity{BindRoot: "/repo", RepoSlug: "repo-slug"},
+	}
+
+	got := projectVMCreationFor(
+		identity, imageInfo, preparedHome{client: client, dclient: dclient, env: env}, &plan, true, opts, ui,
+	)
+
+	if got.Client != client || got.DockerClient != dclient || !reflect.DeepEqual(got.Image, imageInfo) ||
+		got.HomeVolume != "home-vol" || got.RepoPath != "/repo" || got.Key != key ||
+		got.Existing != existing || got.RepoSlug != "repo-slug" || !got.SkipVM ||
+		!reflect.DeepEqual(got.Env, env) || got.UI != ui {
+		t.Errorf("identity/runtime fields not mapped: %+v", got)
+	}
+	wantConfig := vm.ProjectVMConfig{
+		Recreate:       true,
+		Network:        opts.Network,
+		Memory:         "8G",
+		TmpSize:        "1G",
+		DiskSize:       "40G",
+		WorkspaceQuota: "2G",
+		CPUs:           4,
+		NestedVirt:     true,
+		IdleTimeout:    5 * time.Minute,
+		MaxLifetime:    2 * time.Hour,
+		Ports:          opts.Ports,
+		Mounts:         opts.Mounts,
+		ServeOnly:      true,
+		ServeHostPort:  4096,
+	}
+	if !reflect.DeepEqual(got.Config, wantConfig) {
+		t.Errorf("Config = %+v, want %+v", got.Config, wantConfig)
+	}
+	if got.Seams.ProjectVMLock == nil || got.Seams.ProjectVMStartLock == nil {
+		t.Fatalf("seam callbacks not mapped: %+v", got.Seams)
+	}
+	release, err := got.Seams.ProjectVMLock(options.ProjectVMKey{Slug: "lock", Agent: "a"})
+	if err != nil {
+		t.Fatalf("ProjectVMLock seam: %v", err)
+	}
+	release()
+	release, err = got.Seams.ProjectVMStartLock(options.ProjectVMKey{Slug: "start", Agent: "a"})
+	if err != nil {
+		t.Fatalf("ProjectVMStartLock seam: %v", err)
+	}
+	release()
+	if lockKey != (options.ProjectVMKey{Slug: "lock", Agent: "a"}) ||
+		startLockKey != (options.ProjectVMKey{Slug: "start", Agent: "a"}) {
+		t.Errorf("seam callbacks mapped to wrong fields: lock=%+v start=%+v", lockKey, startLockKey)
+	}
+}
+
+func TestSandboxSetupMapsSetupInputs(t *testing.T) {
+	key := state.Key{Slug: "proj", Agent: "opencode2"}
+	sb := &msbtest.MockSandbox{Name_: "vm"}
+	resolved := opencodeResolved(t)
+	cfs := &reprovision.ConfigFiles{Keys: []string{"/home/dev/.config/opencode/opencode.jsonc"}}
+	ui := &termiotest.Mock{}
+	identity := sessionIdentity{key: key, agent: resolved, guestCWD: "/workspace/sub"}
+	plan := reconfigPlan{configFiles: cfs, decision: reconfigDecision{Restart: true}}
+	imageInfo := image.ImageInfo{Digest: "sha256:runner"}
+	var healthCalls int
+	health := func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
+		healthCalls++
+		return "ok", 0, nil
+	}
+	opts := options.RunOptions{
+		ServeOnly:          true,
+		Worktree:           options.WorktreeSpec{Name: "wt", Base: "main"},
+		DockerReadyTimeout: 7 * time.Second,
+		DaemonReadyTimeout: 11 * time.Second,
+		Seams: options.Seams{
+			HookInteractive: func() bool { return true },
+			DaemonHealth:    health,
+		},
+	}
+	guardCalled := false
+	guard := vm.ProvisionGuard(func(provision func()) {
+		guardCalled = true
+		provision()
+	})
+
+	setup := sandboxSetupFor(identity, sb, vm.VMBootStarted, plan, imageInfo, opts, ui, guard)
+
+	if setup.Key != key || setup.Sandbox != sb || setup.Agent.Profile != resolved.Profile ||
+		setup.ConfigFiles != cfs || setup.UI != ui || !setup.Restart ||
+		setup.Boot != vm.VMBootStarted || setup.ImageDigest != "sha256:runner" ||
+		setup.GuestCWD != "/workspace/sub" || !setup.ServeOnly ||
+		setup.Worktree != opts.Worktree || setup.DockerReadyTimeout != 7*time.Second ||
+		setup.DaemonReadyTimeout != 11*time.Second {
+		t.Errorf("SandboxSetup fields not mapped: %+v", setup)
+	}
+	if setup.GuardProvisioning == nil {
+		t.Fatal("GuardProvisioning is nil")
+	}
+	setup.GuardProvisioning(func() {})
+	if !guardCalled {
+		t.Error("GuardProvisioning did not call the stage guard")
+	}
+	if setup.Seams.HookInteractive == nil || !setup.Seams.HookInteractive() {
+		t.Error("HookInteractive seam not mapped")
+	}
+	if setup.Seams.DaemonHealth == nil {
+		t.Fatal("DaemonHealth seam not mapped")
+	}
+	if out, code, err := setup.Seams.DaemonHealth(context.Background(), sb, guest.HTTPRequest{}); err != nil ||
+		out != "ok" || code != 0 || healthCalls != 1 {
+		t.Errorf("DaemonHealth seam = (%q, %d, %v), calls %d; want (ok, 0, nil), calls 1", out, code, err, healthCalls)
+	}
+}
+
 func TestSessionServeHostPort(t *testing.T) {
-	s := &Session{serveHostPort: 4096, servePortDeferred: true}
-	if got := s.ServeHostPort(); got != 4096 {
+	s := &Session{ServeHostPort: 4096, ServePortDeferred: true}
+	if got := s.ServeHostPort; got != 4096 {
 		t.Errorf("ServeHostPort() = %d, want 4096", got)
 	}
-	if !s.ServePortDeferred() {
+	if !s.ServePortDeferred {
 		t.Error("ServePortDeferred() = false, want true")
 	}
-	if (&Session{}).ServePortDeferred() {
+	if (&Session{}).ServePortDeferred {
 		t.Error("ServePortDeferred() on a session without deferral = true, want false")
 	}
 }
@@ -1216,14 +2101,14 @@ func TestSessionAccessors(t *testing.T) {
 		detached = true
 		return nil
 	}}
-	s := &Session{sb: sb, name: "vm-name", target: "/tmp/target", cwd: "/workspace", homeVolume: "home-vol"}
-	if got := s.HomeVolume(); got != "home-vol" {
+	s := &Session{Sandbox: sb, Target: "/tmp/target", HomeVolume: "home-vol"}
+	if got := s.HomeVolume; got != "home-vol" {
 		t.Errorf("HomeVolume() = %q, want home-vol", got)
 	}
-	if got := s.Sandbox(); got != sb {
+	if got := s.Sandbox; got != sb {
 		t.Errorf("Sandbox() = %v, want the stored sandbox", got)
 	}
-	if got := s.Target(); got != "/tmp/target" {
+	if got := s.Target; got != "/tmp/target" {
 		t.Errorf("Target() = %q, want /tmp/target", got)
 	}
 	s.Cleanup()
@@ -1232,7 +2117,7 @@ func TestSessionAccessors(t *testing.T) {
 	}
 
 	nilSession := &Session{}
-	if got := nilSession.Sandbox(); got != nil {
+	if got := nilSession.Sandbox; got != nil {
 		t.Errorf("Sandbox() on nil VM = %v, want nil", got)
 	}
 	nilSession.Cleanup()
@@ -1258,15 +2143,15 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootConnected,
 	)
-	if kept.Resizer() == nil {
+	if kept.Resizer == nil {
 		t.Error("Resizer() = nil, want the sandbox as a msb.SandboxResizer")
 	}
-	if got := kept.BootMaxMemoryMiB(); got != 8192 {
+	if got := kept.BootMaxMemoryMiB; got != 8192 {
 		t.Errorf("BootMaxMemoryMiB() = %d, want the plan's 8192", got)
 	}
 	// A kept VM offers up to the current host figure so a host RAM increase can
 	// still suggest a raise the next launch's recreate honours.
-	if got, want := kept.OfferBootMaxMemoryMiB(), uint32(32*1024); got != want {
+	if got, want := kept.OfferBootMaxMemoryMiB, uint32(32*1024); got != want {
 		t.Errorf("OfferBootMaxMemoryMiB() = %d, want the host figure %d", got, want)
 	}
 
@@ -1281,10 +2166,10 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootCreated,
 	)
-	if got, want := recreated.BootMaxMemoryMiB(), uint32(32*1024); got != want {
+	if got, want := recreated.BootMaxMemoryMiB, uint32(32*1024); got != want {
 		t.Errorf("BootMaxMemoryMiB(recreated) = %d, want the created VM's %d", got, want)
 	}
-	if got, want := recreated.OfferBootMaxMemoryMiB(), uint32(32*1024); got != want {
+	if got, want := recreated.OfferBootMaxMemoryMiB, uint32(32*1024); got != want {
 		t.Errorf("OfferBootMaxMemoryMiB(recreated) = %d, want the created VM's %d", got, want)
 	}
 
@@ -1297,7 +2182,7 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		reconfigPlan{},
 		vm.VMBootConnected,
 	)
-	if got, want := fallback.BootMaxMemoryMiB(), uint32(32*1024); got != want {
+	if got, want := fallback.BootMaxMemoryMiB, uint32(32*1024); got != want {
 		t.Errorf("BootMaxMemoryMiB() = %d, want the host fallback %d", got, want)
 	}
 
@@ -1310,7 +2195,7 @@ func TestNewSessionExposesResizerAndBootMax(t *testing.T) {
 		reconfigPlan{},
 		vm.VMBootConnected,
 	)
-	if got := plain.Resizer(); got != nil {
+	if got := plain.Resizer; got != nil {
 		t.Errorf("Resizer() = %v for a sandbox without live resize, want nil", got)
 	}
 }
@@ -1327,22 +2212,27 @@ func TestNewSessionExposesTheLauncherHomeFiles(t *testing.T) {
 		MergedPath: "/home/dev/.config/opencode/opencode.jsonc", Merged: []byte(`{"share":"manual"}`),
 		HasSnippets: true,
 	}
-	if _, provisioned := newWith(configFiles).LauncherHomeFiles(); provisioned {
-		t.Error("LauncherHomeFiles() reports a home no provisioning wrote")
+	if provisioned := newWith(configFiles).HomeProvisioned; provisioned {
+		t.Error("HomeProvisioned reports a home no provisioning wrote")
 	}
 	sb := &msbtest.MockSandbox{FSValue_: msbtest.NewTestFS(nil), ShellCalls: &[]string{}, ExecCalls: &[]string{}}
 	if err := reprovision.Provision(context.Background(), sb, configFiles, &termiotest.Mock{}); err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
 
-	files, provisioned := newWith(configFiles).LauncherHomeFiles()
+	provisionedSession := newWith(configFiles)
+	files, provisioned := provisionedSession.LauncherHomeFiles, provisionedSession.HomeProvisioned
 
 	want := map[string][]byte{"/home/dev/.config/opencode/opencode.jsonc": []byte(`{"share":"manual"}`)}
 	if !provisioned || !reflect.DeepEqual(files, want) {
-		t.Errorf("LauncherHomeFiles() = %q, %v; want %q, true", files, provisioned, want)
+		t.Errorf("LauncherHomeFiles = %q, %v; want %q, true", files, provisioned, want)
 	}
-	if got, provisioned := newWith(nil).LauncherHomeFiles(); got != nil || provisioned {
-		t.Errorf("LauncherHomeFiles() = %q, %v without config files, want none", got, provisioned)
+	if empty := newWith(nil); empty.LauncherHomeFiles != nil || empty.HomeProvisioned {
+		t.Errorf(
+			"LauncherHomeFiles = %q, %v without config files, want none",
+			empty.LauncherHomeFiles,
+			empty.HomeProvisioned,
+		)
 	}
 }
 
@@ -1362,7 +2252,7 @@ func TestNewSessionKeepsThePlanBootMaxWhenTheCreatedVMFigureIsUnknown(t *testing
 		reconfigPlan{bootMaxMemoryMiB: 8192},
 		vm.VMBootCreated,
 	)
-	if got := session.BootMaxMemoryMiB(); got != 8192 {
+	if got := session.BootMaxMemoryMiB; got != 8192 {
 		t.Errorf("BootMaxMemoryMiB() = %d; want the plan's 8192 when the created figure is unknown", got)
 	}
 }
@@ -1386,8 +2276,8 @@ func (s *resizeTrackingSandbox) WaitForResizeOperations(
 }
 
 func TestSessionGuestCWD(t *testing.T) {
-	s := &Session{guestCWD: "/workspace/sub"}
-	if got := s.GuestCWD(); got != "/workspace/sub" {
+	s := &Session{GuestCWD: "/workspace/sub"}
+	if got := s.GuestCWD; got != "/workspace/sub" {
 		t.Errorf("GuestCWD() = %q, want %q", got, "/workspace/sub")
 	}
 }
@@ -1420,10 +2310,10 @@ func TestNewSessionExposesThePlanLimitsNotTheConfigured(t *testing.T) {
 	want := AppliedLimits{
 		Memory: "12G", DiskSize: "4G", WorkspaceQuota: "16G", TmpSize: "2G", AutogrowEnabled: true,
 	}
-	if got := s.AppliedLimits(); got != want {
+	if got := s.AppliedLimits; got != want {
 		t.Errorf("AppliedLimits() = %+v, want the plan's %+v, not the configured values", got, want)
 	}
-	if got := s.ImageDigest(); got != "sha256:runner" {
+	if got := s.ImageDigest; got != "sha256:runner" {
 		t.Errorf("ImageDigest() = %q, want the runner image digest", got)
 	}
 }
@@ -1810,7 +2700,7 @@ func TestGuardWriteBackBaselineOnlyProvisionsForAnAgentWithoutAPolicy(t *testing
 // fallback that does not call the stop a second time.
 func TestSessionReleaseStartupKeepAlive(t *testing.T) {
 	stops := 0
-	s := &Session{startupKeepAlive: func() error {
+	s := &Session{StartupKeepAlive: func() error {
 		stops++
 		return nil
 	}}
@@ -1827,7 +2717,7 @@ func TestSessionReleaseStartupKeepAlive(t *testing.T) {
 
 	boom := errors.New("keepalive stop failed")
 	failingStops := 0
-	failing := &Session{startupKeepAlive: func() error {
+	failing := &Session{StartupKeepAlive: func() error {
 		failingStops++
 		return boom
 	}}
@@ -1837,5 +2727,105 @@ func TestSessionReleaseStartupKeepAlive(t *testing.T) {
 	failing.Cleanup()
 	if failingStops != 1 {
 		t.Errorf("failing keeper stops = %d, want once", failingStops)
+	}
+}
+
+func TestRetireSupersededReviewDefersWithoutAKnownMount(t *testing.T) {
+	for name, plan := range map[string]reconfigPlan{
+		"no VM handle": {homeVolume: "replacement"},
+		"VM to recreate": {
+			homeVolume: "replacement",
+			decision:   reconfigDecision{Recreate: true},
+			existingVM: &msbtest.MockSandboxHandle{Mounts: map[string]msb.MountConfig{
+				mounts.VMHomeDir: msb.Mount.Named("replacement", msb.MountOptions{}),
+			}},
+		},
+		"mounts unreadable": {
+			homeVolume: "replacement",
+			existingVM: &msbtest.MockSandboxHandle{MountsErr: errors.New("mount lookup failed")},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			key := state.Key{Slug: "recovery", Agent: "opencode2"}
+			review := &state.LearnSession{HomeVolume: "review-home"}
+			require.NoError(t, seedHomeState(key, state.HomeState{HomeVolume: "replacement", Learn: review}))
+
+			retireSupersededReview(key, review, plan, vm.VMBootConnected, false, &termiotest.Mock{})
+
+			persisted, err := state.ReadState(key)
+			require.NoError(t, err)
+			require.Equal(t, review, persisted.Learn)
+		})
+	}
+}
+
+func TestRetireSupersededReviewReportsTheOutcome(t *testing.T) {
+	review := &state.LearnSession{HomeVolume: "review-home"}
+	plan := reconfigPlan{homeVolume: "replacement"}
+
+	t.Run("discarded", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "recovery", Agent: "opencode2"}
+		require.NoError(t, seedHomeState(key, state.HomeState{HomeVolume: "replacement", Learn: review}))
+		ui := &termiotest.Mock{}
+
+		retireSupersededReview(key, review, plan, vm.VMBootCreated, false, ui)
+
+		require.Len(t, ui.InfoCalls, 1)
+		require.Contains(t, ui.InfoCalls[0], "discarded its record")
+		require.Empty(t, ui.WarnCalls)
+	})
+	t.Run("state unreadable", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		key := state.Key{Slug: "recovery", Agent: "opencode2"}
+		require.NoError(t, os.MkdirAll(
+			filepath.Join(configpaths.Get().UserStateDir(), key.Slug, key.Agent, "state.yaml"), 0o700))
+		ui := &termiotest.Mock{}
+
+		retireSupersededReview(key, review, plan, vm.VMBootCreated, false, ui)
+
+		require.Len(t, ui.WarnCalls, 1)
+		require.Contains(t, ui.WarnCalls[0], "retiring the learning session")
+		require.Empty(t, ui.InfoCalls)
+	})
+}
+
+func TestRetireSupersededReviewLeavesTheReviewWhenNoVMStarted(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "recovery", Agent: "opencode2"}
+	review := &state.LearnSession{HomeVolume: "review-home"}
+	require.NoError(t, seedHomeState(key, state.HomeState{HomeVolume: "replacement", Learn: review}))
+
+	retireSupersededReview(key, review, reconfigPlan{homeVolume: "replacement"}, vm.VMBootCreated, true,
+		&termiotest.Mock{})
+
+	persisted, err := state.ReadState(key)
+	require.NoError(t, err)
+	require.Equal(t, review, persisted.Learn)
+}
+
+func TestLiveHomeVolumeReportsWhyItIsUnknown(t *testing.T) {
+	for name, testCase := range map[string]struct {
+		handle *msbtest.MockSandboxHandle
+		want   string
+	}{
+		"no home mount":     {handle: &msbtest.MockSandboxHandle{}, want: "no readable named home mount"},
+		"unreadable mounts": {handle: &msbtest.MockSandboxHandle{MountsErr: errors.New("mount boom")}, want: "mount boom"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configpathstest.WithMockConfigPaths(t)
+			client := &msbtest.MockMsbClient{
+				GetSandboxFn: func(context.Context, string) (msb.SandboxHandle, error) { return testCase.handle, nil },
+			}
+			ui := &termiotest.Mock{}
+
+			volume, err := liveHomeVolume(t.Context(), client, state.Key{Slug: "slug", Agent: "opencode2"}, ui)
+
+			require.Empty(t, volume)
+			require.ErrorContains(t, err, testCase.want)
+			require.Len(t, ui.VerboseCalls, 1)
+			require.Contains(t, ui.VerboseCalls[0], testCase.want)
+		})
 	}
 }

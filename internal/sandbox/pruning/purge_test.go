@@ -227,7 +227,8 @@ func TestClassifyVolumeOwnersSkipsEmptyClaimVolume(t *testing.T) {
 		},
 	}
 	scope := purgeScope{slugs: map[string]struct{}{"checkout": {}}}
-	owned, elsewhere := classifyVolumeOwners(scope, map[string][]state.Key{}, root)
+	ownership := volume.NewVolumeOwnership(map[string][]state.Key{}, root)
+	owned, elsewhere := ownership.SplitByScope("", scope.volumeScope())
 	if len(owned) != 0 || len(elsewhere) != 0 {
 		t.Fatalf("owned = %v, elsewhere = %v, want both empty", owned, elsewhere)
 	}
@@ -483,11 +484,12 @@ func TestClassifyVolumeOwnersFailsClosedOnAMalformedClaim(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			owned, elsewhere := classifyVolumeOwners(tc.scope, map[string][]state.Key{}, root)
+			ownership := volume.NewVolumeOwnership(map[string][]state.Key{}, root)
+			owned, elsewhere := ownership.SplitByScope(volumeName, tc.scope.volumeScope())
 			if len(owned) != 0 {
 				t.Errorf("owned = %v, want none for a malformed claim", owned)
 			}
-			if _, blocked := elsewhere[volumeName]; !blocked {
+			if len(elsewhere) == 0 {
 				t.Errorf("elsewhere = %v, want the malformed claim's volume %q", elsewhere, volumeName)
 			}
 		})
@@ -675,6 +677,16 @@ func TestExecutePropagatesSandboxResolutionError(t *testing.T) {
 	}
 }
 
+// sweepPlan drives sweepStaleState inside a destroy region covering the plan's
+// keys, the way Execute does.
+func sweepPlan(plan *RemovalPlan) error {
+	return state.WithDestroyKeyLocks(plan.Keys, func(state.Key) (func(), error) {
+		return func() {}, nil
+	}, func(region *state.DestroyRegion) error {
+		return plan.sweepStaleState(region)
+	})
+}
+
 // TestSweepStaleStatePropagatesErrors pins the claim-token read failure and the
 // unheld-claim removal failure in the purge's step 1.
 func TestSweepStaleStatePropagatesErrors(t *testing.T) {
@@ -687,7 +699,7 @@ func TestSweepStaleStatePropagatesErrors(t *testing.T) {
 		}
 		testutil.WritePath(t, filepath.Join(dir, "claims"), "")
 		plan := &RemovalPlan{Slugs: []string{slug}}
-		if err := plan.sweepStaleState(); err == nil {
+		if err := sweepPlan(plan); err == nil {
 			t.Fatal("expected the claim-token read error")
 		}
 	})
@@ -706,7 +718,7 @@ func TestSweepStaleStatePropagatesErrors(t *testing.T) {
 		removeUnheldClaim = func(string, string) (bool, error) { return false, fs.ErrPermission }
 		t.Cleanup(func() { removeUnheldClaim = restore })
 		plan := &RemovalPlan{Slugs: []string{slug}}
-		if err := plan.sweepStaleState(); err == nil {
+		if err := sweepPlan(plan); err == nil {
 			t.Fatal("expected the claim removal error")
 		}
 	})
@@ -751,22 +763,25 @@ func TestPurgeRoutesThroughSweepSeams(t *testing.T) {
 		}
 	})
 
-	t.Run("sweepStaleState routes through removeHomeStateIfLocked", func(t *testing.T) {
+	t.Run("sweepStaleState routes through removeHomeStateInRegion", func(t *testing.T) {
 		key := state.Key{Slug: "seam-sweep", Agent: "opencode"}
 		if err := seedHomeState(key, state.HomeState{}); err != nil {
 			t.Fatalf("seed state: %v", err)
 		}
-		stub := removeHomeStateIfLocked
+		stub := removeHomeStateInRegion
 		var called bool
-		removeHomeStateIfLocked = func(state.Key, func(*state.HomeState) bool) error { called = true; return nil }
-		t.Cleanup(func() { removeHomeStateIfLocked = stub })
+		removeHomeStateInRegion = func(*state.DestroyRegion, state.Key, func(*state.HomeState) bool) error {
+			called = true
+			return nil
+		}
+		t.Cleanup(func() { removeHomeStateInRegion = stub })
 
 		plan := &RemovalPlan{Slugs: []string{key.Slug}, Keys: []state.Key{key}}
-		if err := plan.sweepStaleState(); err != nil {
+		if err := sweepPlan(plan); err != nil {
 			t.Fatalf("sweepStaleState: %v", err)
 		}
 		if !called {
-			t.Error("sweepStaleState did not route through removeHomeStateIfLocked")
+			t.Error("sweepStaleState did not route through removeHomeStateInRegion")
 		}
 	})
 
@@ -2120,16 +2135,16 @@ func TestExecuteSweepFailureAbortsBeforeDestroying(t *testing.T) {
 		Keys:      []state.Key{purgeVMKey},
 		Sandboxes: []string{purgeVMName},
 	}
-	orig := removeHomeStateIfLocked
+	orig := removeHomeStateInRegion
 	calls := 0
-	removeHomeStateIfLocked = func(state.Key, func(*state.HomeState) bool) error {
+	removeHomeStateInRegion = func(*state.DestroyRegion, state.Key, func(*state.HomeState) bool) error {
 		calls++
 		if calls == 1 {
 			return errBoom
 		}
 		return nil
 	}
-	t.Cleanup(func() { removeHomeStateIfLocked = orig })
+	t.Cleanup(func() { removeHomeStateInRegion = orig })
 
 	err := plan.Execute(ctx, false, false, &termiotest.Mock{})
 	if !errors.Is(err, errBoom) {
@@ -2290,20 +2305,40 @@ func TestExecuteDestroyRegionPins(t *testing.T) {
 			Sandboxes: []string{purgeVMName},
 		}
 		var held bool
-		orig := removeHomeStateIfLocked
-		removeHomeStateIfLocked = func(k state.Key, shouldRemove func(*state.HomeState) bool) error {
+		orig := removeHomeStateInRegion
+		removeHomeStateInRegion = func(region *state.DestroyRegion, k state.Key, shouldRemove func(*state.HomeState) bool) error {
 			if k == sweepOnly {
 				held = tryLockHomeFile(t, k)
 			}
-			return orig(k, shouldRemove)
+			return orig(region, k, shouldRemove)
 		}
-		t.Cleanup(func() { removeHomeStateIfLocked = orig })
+		t.Cleanup(func() { removeHomeStateInRegion = orig })
 
 		if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
 			t.Fatalf("Execute: %v", err)
 		}
 		if !held {
 			t.Error("the sweep must run under the plan key's home lock, held across the whole region")
+		}
+	})
+
+	t.Run("takes each key's project-VM lock before its home lock", func(t *testing.T) {
+		configpathstest.WithMockConfigPaths(t)
+		handle := &msbtest.MockSandboxHandle{Name_: purgeVMName, Status_: msb.SandboxStatusStopped}
+		msbtest.WithMsbMock(t, &msbtest.MockMsbClient{Sandboxes: []msb.SandboxHandle{handle}})
+		plan := &RemovalPlan{Sandboxes: []string{purgeVMName}}
+		orig := lockProjectVM
+		lockProjectVM = func(key state.Key, name string, wait bool) (func(), error) {
+			release, err := orig(key, name, wait)
+			if err == nil && key == purgeVMKey && tryLockHomeFile(t, key) {
+				t.Error("the purge held the home lock before taking the project-VM lock")
+			}
+			return release, err
+		}
+		t.Cleanup(func() { lockProjectVM = orig })
+
+		if err := plan.Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
+			t.Fatalf("Execute: %v", err)
 		}
 	})
 
@@ -2743,6 +2778,215 @@ func TestExecuteRefusesUnplannedProjectVMs(t *testing.T) {
 
 		if err := (&RemovalPlan{scope: scope}).Execute(ctx, false, false, &termiotest.Mock{}); err != nil {
 			t.Fatalf("Execute: %v", err)
+		}
+	})
+}
+
+// TestPlanVolumesAddsInScopeOwnerKey pins that an in-scope state key that
+// references a volume under another name is planned even when the volume's name
+// parses out of the scope.
+func TestPlanVolumesAddsInScopeOwnerKey(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const legacyVolume = "agents-sandbox-home-legacyslug-20260101T000000"
+	key := state.Key{Slug: "checkout", Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{HomeVolume: legacyVolume}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: legacyVolume}},
+	})
+	ui := termiotest.NewTestMock(t)
+	added := map[state.Key]struct{}{}
+	volumes, err := planVolumes(
+		context.Background(),
+		msb.Get(),
+		purgeScope{slugs: map[string]struct{}{"checkout": {}}, agent: "opencode"},
+		&state.RootState{},
+		func(k state.Key) { added[k] = struct{}{} },
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("planVolumes: %v", err)
+	}
+	if _, ok := volumes[legacyVolume]; !ok {
+		t.Fatalf("volumes = %v, want %q planned", volumes, legacyVolume)
+	}
+	if _, ok := added[key]; !ok {
+		t.Errorf("added keys = %v, want in-scope owner key %v", added, key)
+	}
+}
+
+// TestPlanVolumesRefusesOutsideOwnerOfSameVolume pins that an outside adoption
+// claim on a volume an in-scope state key also references blocks the removal.
+func TestPlanVolumesRefusesOutsideOwnerOfSameVolume(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	const volumeName = "agents-sandbox-home-shared-20260101T000000"
+	key := state.Key{Slug: "checkout", Agent: "opencode"}
+	if err := seedHomeState(key, state.HomeState{HomeVolume: volumeName}); err != nil {
+		t.Fatalf("seed state: %v", err)
+	}
+	root := &state.RootState{
+		AdoptedHomeVolumes: map[string]state.AdoptedHomeVolume{
+			"legacy/opencode": {CheckoutSlug: "other", Volume: volumeName},
+		},
+	}
+	msbtest.WithMsbMock(t, &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: volumeName}},
+	})
+	ui := termiotest.NewTestMock(t)
+	volumes, err := planVolumes(
+		context.Background(),
+		msb.Get(),
+		purgeScope{slugs: map[string]struct{}{"checkout": {}}},
+		root,
+		func(state.Key) {},
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("planVolumes: %v", err)
+	}
+	if _, ok := volumes[volumeName]; ok {
+		t.Fatalf("volumes = %v, want %q refused while another owner names it", volumes, volumeName)
+	}
+	if len(ui.WarnCalls) != 1 || !strings.Contains(ui.WarnCalls[0], "still owned by another project") {
+		t.Errorf("WarnCalls = %v, want outside-owner warning", ui.WarnCalls)
+	}
+}
+
+// TestPlanVolumesNeverAttributesForeignVolumeToEmptySlug pins that a foreign
+// volume name parses to no slug and is never owned, even if the scope happens to
+// contain an empty slug.
+func TestPlanVolumesNeverAttributesForeignVolumeToEmptySlug(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	ui := termiotest.NewTestMock(t)
+	client := &msbtest.MockMsbClient{
+		Volumes: []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "user-data"}},
+	}
+	added := map[state.Key]struct{}{}
+	volumes, err := planVolumes(
+		context.Background(),
+		client,
+		purgeScope{slugs: map[string]struct{}{"": {}}},
+		&state.RootState{},
+		func(k state.Key) { added[k] = struct{}{} },
+		&ui,
+	)
+	if err != nil {
+		t.Fatalf("planVolumes: %v", err)
+	}
+	if len(volumes) != 0 {
+		t.Errorf("volumes = %v, want none for a foreign volume name", volumes)
+	}
+	if len(added) != 0 {
+		t.Errorf("added keys = %v, want none for a foreign volume name", added)
+	}
+}
+
+// TestBlockedClaimVolumes pins the execution-time claim guard: a plan claim
+// whose current volume also has an outside owner is blocked, while an absent or
+// volume-less claim blocks nothing.
+func TestBlockedClaimVolumes(t *testing.T) {
+	const blockedVolume = "blocked-volume"
+	root := &state.RootState{
+		AdoptedHomeVolumes: map[string]state.AdoptedHomeVolume{
+			"legacy/opencode": {CheckoutSlug: "checkout", Volume: blockedVolume},
+			"empty/opencode":  {CheckoutSlug: "checkout", Volume: ""},
+		},
+	}
+	ownership := volume.NewVolumeOwnership(map[string][]state.Key{
+		blockedVolume: {{Slug: "other", Agent: "opencode"}},
+	}, root)
+	blocked := blockedClaimVolumes(
+		ownership,
+		volume.Scope{Slugs: map[string]struct{}{"checkout": {}}},
+		[]volume.AdoptionClaim{
+			{Slug: "legacy", Agent: "opencode"},
+			{Slug: "missing", Agent: "opencode"},
+			{Slug: "empty", Agent: "opencode"},
+		},
+		root,
+	)
+	if len(blocked) != 1 {
+		t.Fatalf("blocked = %v, want only %q", blocked, blockedVolume)
+	}
+	if _, ok := blocked[blockedVolume]; !ok {
+		t.Errorf("blocked = %v, want %q", blocked, blockedVolume)
+	}
+}
+
+// TestRemoveUnblockedVolumes pins the volume-removal loop: an externally owned
+// volume is skipped with a warning while later volumes still remove, and a
+// failed removal warns, joins the error, and continues to the next volume.
+func TestRemoveUnblockedVolumes(t *testing.T) {
+	scopeView := volume.Scope{Slugs: map[string]struct{}{"checkout": {}}}
+
+	t.Run("continues after an externally owned volume", func(t *testing.T) {
+		root := &state.RootState{
+			AdoptedHomeVolumes: map[string]state.AdoptedHomeVolume{
+				"legacy/opencode": {CheckoutSlug: "other", Volume: "blocked"},
+			},
+		}
+		ownership := volume.NewVolumeOwnership(nil, root)
+		var attempted []string
+		client := &msbtest.MockMsbClient{
+			RemoveVolumeFn: func(_ context.Context, name string) error {
+				attempted = append(attempted, name)
+				return nil
+			},
+		}
+		ui := &termiotest.Mock{}
+		plan := &RemovalPlan{Volumes: []string{"blocked", "free"}}
+
+		removed, errs := plan.removeUnblockedVolumes(
+			context.Background(), client, ownership, scopeView, ui, nil,
+		)
+		if len(errs) != 0 {
+			t.Fatalf("errs = %v, want none", errs)
+		}
+		if !slices.Equal(attempted, []string{"free"}) {
+			t.Errorf("attempted removals = %v, want only the unblocked volume", attempted)
+		}
+		if _, ok := removed["free"]; !ok || len(removed) != 1 {
+			t.Errorf("removed = %v, want only free", removed)
+		}
+		if !slices.ContainsFunc(ui.WarnCalls, func(s string) bool {
+			return strings.Contains(s, "adopted by another project")
+		}) {
+			t.Errorf("WarnCalls = %v, want the adoption refusal warning", ui.WarnCalls)
+		}
+	})
+
+	t.Run("warns joins failure and continues", func(t *testing.T) {
+		ownership := volume.NewVolumeOwnership(nil, nil)
+		var removedCalls []string
+		client := &msbtest.MockMsbClient{
+			RemoveVolumeFn: func(_ context.Context, name string) error {
+				if name == "bad" {
+					return errBoom
+				}
+				removedCalls = append(removedCalls, name)
+				return nil
+			},
+		}
+		ui := &termiotest.Mock{}
+		plan := &RemovalPlan{Volumes: []string{"bad", "good"}}
+
+		removed, errs := plan.removeUnblockedVolumes(
+			context.Background(), client, ownership, scopeView, ui, nil,
+		)
+		if len(errs) != 1 || !errors.Is(errs[0], errBoom) {
+			t.Fatalf("errs = %v, want the joined removal failure", errs)
+		}
+		if !slices.Equal(removedCalls, []string{"good"}) {
+			t.Errorf("successful removals = %v, want the next volume still removed", removedCalls)
+		}
+		if _, ok := removed["good"]; !ok || len(removed) != 1 {
+			t.Errorf("removed = %v, want only good", removed)
+		}
+		if !slices.ContainsFunc(ui.WarnCalls, func(s string) bool {
+			return strings.Contains(s, "failed to remove home volume bad")
+		}) {
+			t.Errorf("WarnCalls = %v, want the failed-removal warning", ui.WarnCalls)
 		}
 	})
 }

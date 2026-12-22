@@ -376,7 +376,7 @@ func TestQuietCanBeDisabledAgain(t *testing.T) {
 func TestOutStripsANSIIfColorDisabled(t *testing.T) {
 	var stdout bytes.Buffer
 	ui := New(nil, &stdout, &bytes.Buffer{}, false, LevelInfo, false, false)
-	ui.Out(StyleStatus("running"))
+	ui.Out(GreenBold("running"))
 	out := stdout.String()
 	if out != "running\n" {
 		t.Errorf("color-disabled Out should strip ANSI, got %q", out)
@@ -386,7 +386,7 @@ func TestOutStripsANSIIfColorDisabled(t *testing.T) {
 func TestOutKeepsANSIIfColorEnabled(t *testing.T) {
 	var stdout bytes.Buffer
 	ui := New(nil, &stdout, &bytes.Buffer{}, true, LevelInfo, false, false)
-	ui.Out(StyleStatus("running"))
+	ui.Out(GreenBold("running"))
 	out := stdout.String()
 	if !strings.Contains(out, "\x1b[1;32mrunning\x1b[0m") {
 		t.Errorf("color-enabled Out should keep ANSI, got %q", out)

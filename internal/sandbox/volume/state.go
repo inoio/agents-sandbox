@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/inoio/agents-sandbox/internal/sandbox/image"
@@ -38,26 +39,22 @@ type homeVolumePlan struct {
 	// the commit path can retire a spent adoption claim. Empty when no recovery
 	// was attempted (a recorded volume was reused).
 	candidate string
-	// observed is the HomeVolume the state named when the decision was taken,
-	// carried as the compare-and-set baseline for a fresh commit.
-	observed string
 	// recordedGone is true when the state named a volume that no longer
 	// resolves, so the real caller warns before recovering or creating.
 	recordedGone bool
 	// stateReadErr is the error from reading state (nil when the document
 	// read), so the real caller warns about a corrupt document.
 	stateReadErr error
-	// state is the document that was read, returned unchanged on the reuse
-	// decision (nil when state was missing or unreadable).
+	// state is the snapshot for rechecking the home references under the lock.
 	state *state.HomeState
 }
 
 // resolveHomeVolumePlan makes the shared reuse → recover → create decision with
 // read-only lookups; committing it is the caller's job. Resolution order:
 //
-//  1. a recorded volume that still resolves is reused;
-//  2. a pending RecoveredHomeVolume (recorded by a VM-only identity adoption)
-//     is adopted;
+//  1. a pending RecoveredHomeVolume (recorded by a VM-only identity adoption)
+//     is adopted if it still exists;
+//  2. a recorded volume that still resolves is reused;
 //  3. the live VM's mounted volume (recoveredVolume) is adopted if it still
 //     exists, so a lost state file does not mint a duplicate volume and orphan
 //     the previous one;
@@ -69,35 +66,42 @@ func resolveHomeVolumePlan(
 	ctx context.Context,
 	client msb.Client,
 	k state.Key,
-	recoveredVolume string,
+	findLiveHome func() (string, error),
 ) (homeVolumePlan, error) {
 	st, stateReadErr := state.ReadState(k)
 	if stateReadErr != nil {
-		plan, err := planFromRecoveryCandidate(ctx, client, recoveredVolume, "")
-		plan.stateReadErr = stateReadErr
-		return plan, err
+		st = &state.HomeState{}
 	}
 
 	// A VM-only identity adoption destroyed the legacy VM and recorded its
 	// home volume here first, because the VM is then gone and cannot be read.
 	// Finish that recovery so the volume becomes the project's HomeVolume.
 	if st.RecoveredHomeVolume != "" {
-		return planFromRecoveryCandidate(ctx, client, st.RecoveredHomeVolume, st.HomeVolume)
+		plan, err := planFromRecoveryCandidate(ctx, client, st.RecoveredHomeVolume)
+		plan.state = st
+		return plan, err
 	}
 
 	if st.HomeVolume != "" {
-		if _, err := client.GetVolume(ctx, st.HomeVolume); err != nil {
-			if !msb.IsVolumeNotFound(err) {
-				return homeVolumePlan{}, fmt.Errorf("checking home volume %q: %w", st.HomeVolume, err)
-			}
-			plan, err := planFromRecoveryCandidate(ctx, client, recoveredVolume, st.HomeVolume)
-			plan.recordedGone = true
-			return plan, err
+		if _, err := client.GetVolume(ctx, st.HomeVolume); err == nil {
+			return homeVolumePlan{decision: homeDecisionReuse, volume: st.HomeVolume, state: st}, nil
+		} else if !msb.IsVolumeNotFound(err) {
+			return homeVolumePlan{}, fmt.Errorf("checking home volume %q: %w", st.HomeVolume, err)
 		}
-		return homeVolumePlan{decision: homeDecisionReuse, volume: st.HomeVolume, state: st}, nil
 	}
 
-	return planFromRecoveryCandidate(ctx, client, recoveredVolume, "")
+	recoveredVolume, err := findLiveHome()
+	if err != nil {
+		if st.Learn != nil {
+			return homeVolumePlan{}, fmt.Errorf("checking the project VM for home-volume recovery: %w", err)
+		}
+		recoveredVolume = ""
+	}
+	plan, err := planFromRecoveryCandidate(ctx, client, recoveredVolume)
+	plan.state = st
+	plan.stateReadErr = stateReadErr
+	plan.recordedGone = st.HomeVolume != ""
+	return plan, err
 }
 
 // planFromRecoveryCandidate confirms candidate and returns the recover-or-create
@@ -105,7 +109,7 @@ func resolveHomeVolumePlan(
 func planFromRecoveryCandidate(
 	ctx context.Context,
 	client msb.Client,
-	candidate, observed string,
+	candidate string,
 ) (homeVolumePlan, error) {
 	recovered, ok, err := confirmedRecoveredVolume(ctx, client, candidate)
 	if err != nil {
@@ -116,10 +120,9 @@ func planFromRecoveryCandidate(
 			decision:  homeDecisionRecover,
 			volume:    recovered,
 			candidate: candidate,
-			observed:  observed,
 		}, nil
 	}
-	return homeVolumePlan{decision: homeDecisionCreate, candidate: candidate, observed: observed}, nil
+	return homeVolumePlan{decision: homeDecisionCreate, candidate: candidate}, nil
 }
 
 // ResolveHomeVolume determines the home volume to mount for a project run and
@@ -135,23 +138,32 @@ func (vm *Manager) ResolveHomeVolume(
 	info image.ImageInfo,
 	skipVM bool,
 	fingerprints state.Fingerprints,
-	recoveredVolume string,
+	findLiveHome func() (string, error),
 	ui termio.UI,
 ) (string, state.HomeState, error) {
-	plan, err := resolveHomeVolumePlan(ctx, client, k, recoveredVolume)
+	plan, err := resolveHomeVolumePlan(ctx, client, k, findLiveHome)
 	if err != nil {
 		return "", state.HomeState{}, err
 	}
 	if plan.stateReadErr != nil && !errors.Is(plan.stateReadErr, state.ErrStateNotFound) {
 		ui.Warnf("could not read state file for project %q: %v", k.Slug, plan.stateReadErr)
 	}
-	if plan.recordedGone {
-		ui.Warnf("existing home volume %q not found, creating fresh", plan.observed)
+	if plan.recordedGone && plan.decision == homeDecisionCreate {
+		ui.Warnf("existing home volume %q not found, creating fresh", plan.state.HomeVolume)
 	}
 	if plan.decision == homeDecisionReuse {
 		return plan.volume, *plan.state, nil
 	}
 	return vm.commitHomeVolumePlan(ctx, client, k, info, skipVM, fingerprints, plan, ui)
+}
+
+var errHomeReferencesChanged = errors.New("home volume changed concurrently; retry the run")
+
+func (plan homeVolumePlan) checkHomeReferences(current *state.HomeState) error {
+	if current.HomeVolume != plan.state.HomeVolume || current.RecoveredHomeVolume != plan.state.RecoveredHomeVolume {
+		return errHomeReferencesChanged
+	}
+	return nil
 }
 
 // commitHomeVolumePlan performs the writes for a non-reuse decision: it adopts
@@ -174,7 +186,7 @@ func (vm *Manager) commitHomeVolumePlan(
 	ui termio.UI,
 ) (string, state.HomeState, error) {
 	if plan.decision == homeDecisionCreate {
-		volName, hs, err := vm.EnsureNewHome(ctx, client, k, info, skipVM, fingerprints, plan.observed, ui)
+		volName, hs, err := vm.EnsureNewHome(ctx, client, k, info, skipVM, fingerprints, *plan.state, ui)
 		if err == nil {
 			clearAdoptionClaim(k, plan.candidate, ui)
 		}
@@ -188,12 +200,26 @@ func (vm *Manager) commitHomeVolumePlan(
 	)
 	var recoveredState state.HomeState
 	callbackRan := false
-	if err := state.RecoverHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+	hasReview := plan.state.Learn != nil
+	if err := recoverHomeState(k, func(cur *state.HomeState, exists bool) (bool, error) {
+		if err := plan.checkHomeReferences(cur); err != nil {
+			if cur.HomeVolume == plan.volume && cur.RecoveredHomeVolume == "" {
+				callbackRan = true
+				recoveredState = *cur
+				return false, nil
+			}
+			return false, err
+		}
 		callbackRan = true
-		recoveredState = recoveredHomeState(plan.volume, info, priorOrNil(cur, exists), fingerprints)
+		hasReview = hasReview || cur.Learn != nil
+		rebuild := !exists || cur.RecoveredHomeVolume != ""
+		recoveredState = applyRecoveredHomeState(cur, plan.volume, info.Digest, rebuild, fingerprints)
 		*cur = recoveredState
 		return true, nil
 	}); err != nil {
+		if errors.Is(err, errHomeReferencesChanged) || hasReview {
+			return "", state.HomeState{}, fmt.Errorf("recover home state: %w", err)
+		}
 		ui.Warnf("failed to recover state file: %v", err)
 	} else {
 		// The recovered volume is now the project's HomeVolume and the marker is
@@ -204,7 +230,7 @@ func (vm *Manager) commitHomeVolumePlan(
 		// The transaction failed before it could run the callback (lock or read
 		// failure): still return a usable state rebuilt from the recovered
 		// volume alone, without prior carry-forward.
-		recoveredState = recoveredHomeState(plan.volume, info, nil, fingerprints)
+		recoveredState = applyRecoveredHomeState(new(state.HomeState), plan.volume, info.Digest, true, fingerprints)
 	}
 	return plan.volume, recoveredState, nil
 }
@@ -219,19 +245,6 @@ func clearAdoptionClaim(k state.Key, volume string, ui termio.Logger) {
 	if err := clearAdoptedHomeVolume(k.Slug, volume); err != nil {
 		ui.Warnf("failed to clear the adoption claim for volume %q: %v", volume, err)
 	}
-}
-
-// priorOrNil returns the readable prior document for carry-forward, or nil when
-// recovery is rebuilding from scratch. An identity-adoption marker
-// (RecoveredHomeVolume set) is not a real prior: it holds no fingerprints
-// or upgrade fields, so treating it as one would copy empty fingerprints forward.
-// Discarding it also seeds the desired fingerprints, as for a state whose
-// contents were effectively lost.
-func priorOrNil(cur *state.HomeState, exists bool) *state.HomeState {
-	if !exists || cur.RecoveredHomeVolume != "" {
-		return nil
-	}
-	return cur
 }
 
 // confirmedRecoveredVolume returns the candidate volume when it is non-empty and
@@ -253,33 +266,40 @@ func confirmedRecoveredVolume(ctx context.Context, client msb.Client, candidate 
 	return candidate, true, nil
 }
 
-// recoveredHomeState builds the state for a recovered volume. It carries forward
-// the fingerprints of a still-readable prior state (they describe the live VM),
-// or seeds the desired fingerprints when the state was lost entirely, so
-// recovery never leaves a fingerprint-less state beside a live VM.
-func recoveredHomeState(
-	recoveredVolume string,
-	info image.ImageInfo,
-	prior *state.HomeState,
+// applyRecoveredHomeState updates cur in place with the recovered volume and
+// digest and returns the resulting document. Recovery owns exactly three
+// fields: HomeVolume, ImageDigest, and clearing RecoveredHomeVolume; every
+// other field of a usable prior survives by default, including fields added
+// to HomeState later. Learn is the exception: it survives only when it names
+// the recovered volume, including across a rebuild from a pending adoption
+// marker. With rebuild set (no usable prior: missing, unparsable, or carrying
+// a pending identity-adoption marker), cur is reset to a fresh fingerprinted
+// state so recovery never leaves a fingerprint-less state beside a live VM.
+func applyRecoveredHomeState(
+	cur *state.HomeState,
+	recoveredVolume, digest string,
+	rebuild bool,
 	fingerprints state.Fingerprints,
 ) state.HomeState {
-	hs := state.NewHomeState(recoveredVolume, info.Digest)
-	if prior != nil {
-		hs.EnvState = prior.EnvState
-		hs.SecretState = prior.SecretState
-		hs.NetworkState = prior.NetworkState
-		hs.MountState = prior.MountState
-		hs.AgentVersion = prior.AgentVersion
-		hs.AgentSource = prior.AgentSource
-		hs.DockerSource = prior.DockerSource
-		hs.OfferedVersions = prior.OfferedVersions
-		return hs
+	learn := cur.Learn
+	if rebuild {
+		*cur = state.NewHomeState(recoveredVolume, digest)
+		*cur = fingerprints.Apply(*cur)
+	} else {
+		cur.HomeVolume = recoveredVolume
+		cur.ImageDigest = digest
+		cur.RecoveredHomeVolume = ""
 	}
-	return fingerprints.Apply(hs)
+	if learn != nil && learn.HomeVolume == recoveredVolume {
+		cur.Learn = learn
+	} else {
+		cur.Learn = nil
+	}
+	return *cur
 }
 
-// recoverHomeState is the wholesale state transaction a fresh home volume's
-// state is written through. It is a seam because a state write fails only for
+// recoverHomeState is the wholesale state transaction a recovered or fresh home
+// volume's state is written through. It is a seam because a state write fails only for
 // environmental reasons that cannot be forced in-process (a read-only state
 // directory, a full disk, a durability error, or an inode at the state path).
 var recoverHomeState = state.RecoverHomeState
@@ -299,11 +319,10 @@ var recoverHomeState = state.RecoverHomeState
 // already names it, so rolling it back would strand the state on a removed
 // volume (see specs/state/state-model.md).
 //
-// The commit is a compare-and-set against observedHomeVolume, the home volume
-// the state named when the caller decided a fresh volume is needed ("" when the
-// state was missing or unreadable): when a concurrent session committed
-// its own fresh volume since, that volume is adopted and this one removed, so
-// neither is left unrecorded.
+// The commit rechecks the home volume and review from the resolution
+// snapshot. If another launcher committed a fresh volume, use that volume.
+// If an owner saved a new review during prefill, retry resolution instead of
+// replacing state based on a snapshot that did not account for that review.
 func (vm *Manager) EnsureNewHome(
 	ctx context.Context,
 	client msb.Client,
@@ -311,7 +330,7 @@ func (vm *Manager) EnsureNewHome(
 	info image.ImageInfo,
 	skipVM bool,
 	fingerprints state.Fingerprints,
-	observedHomeVolume string,
+	observed state.HomeState,
 	ui termio.UI,
 ) (string, state.HomeState, error) {
 	if skipVM {
@@ -339,11 +358,15 @@ func (vm *Manager) EnsureNewHome(
 	// state is authoritative, and the path is also reached to repair a malformed
 	// state file.
 	if err := recoverHomeState(k, func(cur *state.HomeState, _ bool) (bool, error) {
-		if committedConcurrently(cur, observedHomeVolume) {
+		if cur.HomeVolume != "" && cur.HomeVolume != observed.HomeVolume {
 			adopted := *cur
 			concurrentState = &adopted
 			// gomutants:disable-next-line RETURN_TRUE reason="writing back the unchanged concurrent document leaves the same state on disk"
 			return false, nil
+		}
+		if cur.Learn != nil && (cur.RecoveredHomeVolume != observed.RecoveredHomeVolume ||
+			!reflect.DeepEqual(cur.Learn, observed.Learn)) {
+			return false, errors.New("learning session changed concurrently; retry the run to resolve its home")
 		}
 		*cur = hs
 		return true, nil
@@ -357,13 +380,6 @@ func (vm *Manager) EnsureNewHome(
 		return concurrentState.HomeVolume, *concurrentState, nil
 	}
 	return volName, hs, nil
-}
-
-// committedConcurrently reports whether the state names a home volume other
-// than the observed one, i.e. another session committed a fresh volume since.
-// A missing or unparsable document reads as an empty HomeVolume.
-func committedConcurrently(cur *state.HomeState, observedHomeVolume string) bool {
-	return cur.HomeVolume != "" && cur.HomeVolume != observedHomeVolume
 }
 
 // homeVolumeNameAttempts bounds the retries when a generated home volume name is

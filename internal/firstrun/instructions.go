@@ -1,12 +1,12 @@
 package firstrun
 
 import (
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/inoio/agents-sandbox/internal/agent"
-	"github.com/inoio/agents-sandbox/internal/atomicwrite"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 	"github.com/inoio/agents-sandbox/internal/sandbox/secretshape"
 )
@@ -84,6 +84,7 @@ type instructionSeedOutcome struct {
 	scriptedSkills []string // root-relative skill dirs holding a non-Markdown file
 	escapingLinks  []string // symlinks resolving outside the home, to it, or nowhere
 	overCap        int      // files of the units past the seed's file-count or byte cap
+	admitted       []string // host paths of the files that were copied
 }
 
 // seedInstructions copies a's planned instruction units (planInstructions) to
@@ -93,7 +94,9 @@ type instructionSeedOutcome struct {
 // looks like a literal credential (secretshape.TextLeaksSecret), and skipped when
 // it would take the copy past maxSeedInstructionFiles or
 // maxSeedInstructionBytes, while a later smaller unit may still fit.
-func seedInstructions(a agent.Agent, hostHome, targetDir string) instructionSeedOutcome {
+func seedInstructions(
+	a agent.Agent, hostHome, targetDir string, write func(string, []byte, os.FileMode) error,
+) instructionSeedOutcome {
 	plan := planInstructions(a, hostHome)
 	outcome := instructionSeedOutcome{
 		copied:         0,
@@ -102,6 +105,7 @@ func seedInstructions(a agent.Agent, hostHome, targetDir string) instructionSeed
 		scriptedSkills: plan.scriptedSkills,
 		escapingLinks:  plan.escapingLinks,
 		overCap:        0,
+		admitted:       nil,
 	}
 	copiedBytes := 0
 	for _, unit := range plan.units {
@@ -121,12 +125,13 @@ func seedInstructions(a agent.Agent, hostHome, targetDir string) instructionSeed
 			continue
 		}
 		for index, source := range unit.sources {
-			err := atomicwrite.WriteFileMode(filepath.Join(targetDir, source.rel), contents[index], managedConfigMode)
+			err := write(filepath.Join(targetDir, source.rel), contents[index], managedConfigMode)
 			if err != nil {
 				outcome.unseedable = append(outcome.unseedable, source.hostPath)
 				continue
 			}
 			outcome.copied++
+			outcome.admitted = append(outcome.admitted, source.hostPath)
 			copiedBytes += len(contents[index])
 		}
 	}

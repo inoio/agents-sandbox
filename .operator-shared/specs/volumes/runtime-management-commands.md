@@ -63,10 +63,11 @@ portability features.
 - `volume inspect <name>` — name, kind, host path (`Path()`), quota, used,
   capacity, disk format, disk fstype, labels, creation time.
 - `volume remove <name>...` (`rm`) — by-name deletion with the fail-closed
-  project-reference guard and `-f/--force`; confirms under `--yes`.
+  ownership guard (project state references, adoption claims, and malformed
+  claims) and `-f/--force`; confirms under `--yes`.
 - `volume prune` — orphaned home volumes: a home volume whose key has no kept VM, no project state references it, and no
-  adoption claim names it, reclaimed once older than `--older-than` (gated on the volume's own creation time, so a
-  volume ages out even when its slug has no VM). It never removes the volume a project's state or an adoption claim
+  adoption claim (including a malformed claim) names it, reclaimed once older than `--older-than` (gated on the volume's own creation time, so a
+  volume ages out even when its slug has no VM). All ownership consumers (candidates, `volume prune`, purge, `volume remove`) classify through one `volume.VolumeOwnership` snapshot. It never removes the volume a project's state or an adoption claim
   records, so a whole project's volumes go only through the purge path.
 - `volume create` — excluded: home volumes come from the runner image via
   `volume migrate`/`reset`/`edit`; a raw create would bypass that model.
@@ -236,10 +237,10 @@ portability features.
   sandbox whose labels cannot be read and whose name is ambiguous between the
   legacy and prefix-free schemes refuses the whole plan rather than caching a
   name-fallback guess that could later route a project VM onto the unlocked
-  task path. Per key the locks go home before project-VM, over the keys
+  task path. Per key the locks go project-VM before home, over the keys
   in their stable order, the sequence the state package's own multi-key
-  acquisition takes, so the purge can never deadlock against an adoption
-  holding a home lock while it waits for the same key's project-VM lock. Every
+  acquisition takes, so the purge can never deadlock against a live modify
+  holding the same key's project-VM lock while it takes the home lock. Every
   lock of the purge is taken before any status is re-read or anything is
   deleted, so a refusal leaves even the safe-tier stale state in place, and
   the locks are all released before the volume phase takes the root lock, so

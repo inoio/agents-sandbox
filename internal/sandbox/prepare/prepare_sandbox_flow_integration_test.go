@@ -127,7 +127,7 @@ func TestPrepareSandboxOutsideWorktreeUsesItsOwnKey(t *testing.T) {
 	}
 	defer session.Cleanup()
 
-	if got := session.Key(); got != key {
+	if got := session.Key; got != key {
 		t.Errorf("session key = %+v, want the worktree-root-derived %+v", got, key)
 	}
 	if got := createdProjectVMNames(mock); len(got) != 1 || got[0] != vm.ProjectVMName(key) {

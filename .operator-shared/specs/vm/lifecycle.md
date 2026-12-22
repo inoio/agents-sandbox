@@ -121,7 +121,8 @@ legacy state is not migrated. See `specs/identity/checkout-identity.md`, `specs/
 reports, else the `agent_version` cache, then the upgrade prompt, which may raise it. A user-provided agent is the one
 exception: the tool does not own it, so `resolveBuildVersion` returns its recorded version before the pin, skipping
 label recovery and the upgrade prompt (empty when nothing is recorded, leaving resolution to the build). The
-`--dry-run` preview (`previewAgentVersion`) follows the same precedence. Folds legacy updater state. Its only
+`--dry-run` preview (`PreviewSandbox` over `resolveStaticAgentVersion`) follows the same static
+precedence. Folds legacy updater state. Its only
 `HomeState` writes copy the authority into the cache (a stale or empty `agent_version` is rewritten from the
 label) and mark an offered upgrade when state already exists.
 Prevents a stale `agent_version` cache from selecting a release older than the image already holds; an explicit pin
@@ -147,16 +148,20 @@ would-be name and an in-memory, fingerprint-seeded state, so the first run with 
 `specs/volumes/legacy-runtime-migration.md`.
 
 **`plan-reconfig`.** Reads the live VM once (`readLiveProjectVM`: lookup, persisted config, agent config files),
-compares the desired fingerprints and image with the persisted ones and those facts to decide recreate vs daemon restart
-vs nothing (`resolveReconfigDecision`), then applies the resulting home-volume action (keep/migrate/reset) separately
-(`applyReconfigHomeAction`). Guarantees `ensure-vm` a decision whose home volume is final, and the VM handle the
-decision was read from (`reconfigPlan.existingVM`). Under `--dry-run-vm` a migrate or reset action is left uncommitted.
-See `specs/vm/reconfig-decision.md`.
+compares the desired fingerprints and image with the persisted ones and those facts — including a durable
+`HomeState.PendingLiveModify` record, whose kind plans as changed independently of fingerprint equality — to decide
+recreate vs daemon restart vs live modify vs nothing (`resolveReconfigDecision`), then applies the resulting
+home-volume action (keep/migrate/reset) separately (`applyReconfigHomeAction`). Guarantees `ensure-vm` a decision whose
+home volume is final, and the VM handle the decision was read from (`reconfigPlan.existingVM`). Under `--dry-run-vm` a
+migrate or reset action is left uncommitted. See `specs/vm/reconfig-decision.md`.
 
-**`ensure-vm`.** Creates, starts, recreates or reconnects the project VM, using the handle `plan-reconfig` read instead
-of looking the VM up again. Creation and recreation take the per-project `ensure-vm.lock` exclusively; starting or
-reconnecting to an existing VM takes it shared for the connect-or-start (`resolveExistingVMUnderStartLock`), so
-concurrent starters never wait on each other but a prune cannot destroy a VM mid-start. The post-lock re-check already
+**`ensure-vm`.** Creates, starts, recreates or reconnects the project VM, starting from the handle `plan-reconfig` read
+instead of looking the VM up again on the ordinary path. A live env/mount apply runs first under the exclusive
+per-project `ensure-vm.lock`; it re-resolves the named VM and verifies the same identity (ID when available, else name)
+before `Modify`, and a fallback releases that lock before the exclusive recreate reacquires it. Creation and recreation
+take the same lock exclusively; starting or reconnecting to an existing VM without a live modify takes it shared for
+the connect-or-start (`resolveExistingVMUnderStartLock`), so concurrent starters never wait on each other but a prune
+cannot destroy a VM mid-start. The post-lock re-check already
 holds the lock exclusively and must not take it shared again: a second flock on another file description would wait on
 itself. The shared acquire waits, without honoring cancellation, while another process creates or recreates the same
 key's VM, including that creation's image load; this is the accepted cost of excluding a prune. A VM gone or replaced by the time
@@ -166,26 +171,50 @@ afresh. Creation includes the create-only inputs threaded
 from `RunOptions`: the optional `max-lifetime` bound on the VM's uptime since its last start (`RunOptions.MaxLifetime` →
 `msb.SandboxSpec.MaxDuration`) and nested virtualization (`RunOptions.NestedVirt` → `msb.SandboxSpec.NestedVirt`); a
 creation first loads the runner image into msb
-unless it is cached with matching content (`createProjectVM` → `image.EnsureLoaded`), then persists the fingerprints
-(`persistConfigHashes`). Returns the boot kind. A connected VM is held with a `Touch` keeper through reconciliation
+unless it is cached with matching content (`createProjectVM` → `image.EnsureLoaded`), then invokes
+`ProjectVMCreation.OnVMCreated` immediately after `createProjectVM` succeeds, while the exclusive project lock is still
+held and before `EnsureProjectVM` returns (never for connect/start). `prepare.ensureVMStage` installs an `OnVMCreated`
+callback that persists all desired fingerprints and clears any pending live-modify record (`persistConfigHashes` →
+`persistFingerprints`) and the plan's owned pending state, because the fresh VM boots and runs fresh setup instead of
+resuming a live mutation; the held project lock excludes live-modify writers, so it cannot erase a newer pending record.
+Returns the boot kind. A connected VM is held with a `Touch` keeper through reconciliation
 (`specs/vm/startup-keepalive.md`). Skipped under `--dry-run-vm` (no VM, nil sandbox). See
 `specs/vm/reconfig-decision.md`, `specs/identity/sandbox-identity.md`, `specs/vm/idle-timeout.md`.
 A VM that `ensure-vm` creates is created fresh: a warm start spawned from a captured baseline is not
 adopted (`adr/0003-warm-start-snapshots.md`).
 
 **`setup-sandbox`.** Provisions the agent config files and records boot provenance on a fresh boot
-(`recordImageProvenance`). On a booted VM it runs the boot pipeline: startup hooks, starts
-dockerd (reporting whether the image has `dockerd`; a startup failure aborts), docker hooks (warning when Docker is
-off), the agent daemon, and ready hooks, then resolves the attach target, including `--worktree` (`ResolveTarget`). Hooks
-run only on boot, never on connect or the config-restart path; a restart on an already-running VM restarts only the
-daemon. A nested-virt sandbox gets guest `/dev/kvm` permissions from the microsandbox runtime at creation
-(`NestedVirt`); `SetUpSandbox` has no guest KVM device step. A worktree resolve gives a transient daemon
-answer up to 15 s of its own before reporting it. The dockerd and agent
+(`recordImageProvenance`). On a booted VM, or a connected VM carrying a pending live mount record, it runs the boot
+pipeline: startup hooks, starts dockerd (reporting whether the image has `dockerd`; a startup failure aborts), docker
+hooks (warning when Docker is off), the agent daemon, and ready hooks, then resolves the attach target, including
+`--worktree` (`ResolveTarget`). Hooks run only on a booted or pending-mount-record VM, never on an ordinary connect or the
+config-restart path; a restart on an already-running VM restarts only the daemon. A nested-virt sandbox gets guest `/dev/kvm` permissions from
+the microsandbox runtime at creation (`NestedVirt`); `SetUpSandbox` has no guest KVM device step. A worktree resolve
+gives a transient daemon answer up to 15 s of its own before reporting it. The dockerd and agent
 daemon readiness waits (`resolvedReadyTimeout`) take `RunOptions.DockerReadyTimeout`/`DaemonReadyTimeout` (the
 `docker-ready-timeout`/`daemon-ready-timeout` config keys) when positive, else the package default
 (`dockerdReadyTimeout` 30s / `daemonReadyTimeout` 60s). A startup keeper holds the VM through
-setup until the session handoff (`specs/vm/startup-keepalive.md`). Skipped under
-`--dry-run-vm`. See `specs/vm/startup-hooks.md`, `specs/vm/detached-jobs.md`, `../agents/opencode2.md`.
+setup until the session handoff (`specs/vm/startup-keepalive.md`). A connected launch carrying
+a pending mount record takes the boot-scoped path (hooks, dockerd, fresh daemon setup) instead of the restart early
+return; when `restart` is also requested on that connected VM the daemon start is forced only when provisioning
+succeeded (`forceRestart := restart && !boot.Booted() && provisioned`), so a provisioning failure does not discard the
+running daemon for config that was never written and leaves the record set. `vm.SetUpSandbox` takes the launch's owned
+pending live-modify record (kind + token + ownership check + completion callback): an env record with a daemon restart
+uses the in-place restart path; a mount record, or a booted/restarted VM, uses the boot pipeline. It checks the
+persisted record still matches this launch's kind and token through `StillOwner` at setup entry and again before the
+Docker/ready hook phases and each in-place or forced daemon restart; a replaced/completed record, a check error, or a
+missing check fails closed, clearing the restart request and skipping the pending-record follow-up, forced restart,
+and completion. A launch that booted the VM (created or started) keeps its boot pipeline (startup, Docker, and ready
+phases) when a replacement launch takes over its env record, because an env record's replacement only restarts the
+daemon; a started mount launch yields those phases because a replacing mount record reruns boot-scoped setup, while a
+created mount launch is not downgraded and keeps its boot phases. Startup-phase hooks run
+after the entry check and before the mid-pipeline ownership recheck, so ownership loss during startup does not
+retroactively stop the hook already running. While ownership holds, the completion
+callback commits the matching kind's verified fingerprint and clears the record in one token-checked `HomeState`
+transaction only after the follow-up succeeds, provisioning succeeded, and the parent context remained active (a
+canceled ready hook returns `ctx.Err()` and retains the record); provisioning or setup failure leaves the record set
+for the next launch, and a state transaction failure warns and leaves it set too. Skipped under `--dry-run-vm`. See
+`specs/vm/startup-hooks.md`, `specs/vm/detached-jobs.md`, `../agents/opencode2.md`.
 
 **`attach`.** Waits, best effort and holding the VM, until the daemon of an agent with a `DirectoryLoader`
 (opencode2) has loaded the attach target, then opens the interactive session as a login shell (`runAttach`), with the notify watcher and host link
@@ -227,8 +256,23 @@ Each value has one writer of record. A reader never re-derives it from a second 
 - **Home volume.** Authority: `HomeState.home_volume`; when state is lost, the live VM's mounted volume. Writer:
   `ensure-home`, changed later only by `plan-reconfig`'s home action. (`specs/volumes/home-volume-recovery.md`,
   `specs/state/state-model.md`)
-- **Fingerprints.** Written once when a VM is created (`ensure-vm`), seeded into a fresh state by `ensure-home`; every
-  other state rewrite carries them forward unchanged. Read by `plan-reconfig`. (`specs/vm/reconfig-decision.md`)
+- **Fingerprints and pending live-modify record.** Fingerprints are written when a VM is created (`ensure-vm`,
+  through `OnVMCreated` while the exclusive project lock is still held), seeded into a fresh state by `ensure-home`,
+  and otherwise committed per applied live env/mount change only after the owed follow-up succeeds (`setup-sandbox`),
+  except for the immediate-completion paths that owe no setup follow-up: a connected daemonless env update commits
+  once verification succeeds (`completeLiveModify`, `internal/sandbox/vm/live_modify.go`), and a connected mount
+  no-op with no prior pending record commits the verified fingerprint before setup. A live env/mount action writes
+  the durable pre-mutation `HomeState.PendingLiveModify` record (`kind` + ownership token) before any `Modify` or
+  follow-up (`ensure-vm`); opposing kind is rejected fail-closed. At setup entry and before the Docker/ready hook
+  phases and daemon restarts, `setup-sandbox` verifies the persisted record still matches this launch's kind + token,
+  failing closed without the gated follow-up, forced restart, or completion on a replaced record or check error;
+  startup-phase hooks run between the entry check and the mid-pipeline recheck. For a change that owes a setup
+  follow-up, the verified fingerprint + record clear commit in one token-checked transaction from the completion
+  callback after provisioning, the daemon restart/boot-scoped setup, and an active parent context (a canceled ready
+  hook retains the record). Every other state rewrite carries fingerprints forward unchanged;
+  a fresh creation/recreation writes all desired fingerprints and clears any pending record under the lock. Read by
+  `plan-reconfig`, which treats the record's kind as changed independently of the persisted fingerprint.
+  (`specs/vm/reconfig-decision.md`, `specs/state/state-model.md`)
 - **Liveness.** Decided once per process by `prune`, under the rule below.
 
 ## Liveness
@@ -347,8 +391,10 @@ A change to any stage must keep all of these. Each names the spec that owns the 
 - The msb image ref is a pure function of `(slug, agent, docker image ID)` (`specs/runner-image/image-build.md`).
 - A state rewrite preserves the fields it does not own, through the locked transaction API, and never holds a state lock
   across msb I/O (`specs/state/state-model.md`).
-- Reconfig and every other state rewrite carry the fingerprints forward; only VM creation writes them
-  (`specs/vm/reconfig-decision.md`).
+- Reconfig and every other state rewrite carry the fingerprints forward; only VM creation writes the full
+  fingerprint set, while an applied live env/mount modification commits only its matched fingerprint together with
+  clearing its `PendingLiveModify` record once the follow-up succeeds, or immediately on the no-follow-up paths
+  (connected daemonless env update, connected mount no-op with no prior pending record) (`specs/vm/reconfig-decision.md`).
 - Pre-split legacy state is not migrated; every artifact is keyed by the checkout slug (`specs/identity/checkout-identity.md`).
 - A lost state recovers the live VM's home volume before minting a new one (`specs/volumes/home-volume-recovery.md`).
 - A connected project VM stays held from `ensure-vm` through setup until attach or serve-only ownership takes over

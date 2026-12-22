@@ -2,6 +2,7 @@ package volume
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -116,7 +117,7 @@ func TestHomeVolumeResolution_PreviewMatchesRealDecision(t *testing.T) {
 			}
 
 			previewName, previewCreate, previewErr := PreviewHomeVolume(
-				context.Background(), lookupMock(tt.present, tt.transient), k, tt.liveCandidate,
+				context.Background(), lookupMock(tt.present, tt.transient), k, liveHome(tt.liveCandidate),
 			)
 			if (previewErr != nil) != (tt.want == wantError) {
 				t.Fatalf("PreviewHomeVolume err = %v, want error=%v", previewErr, tt.want == wantError)
@@ -132,7 +133,7 @@ func TestHomeVolumeResolution_PreviewMatchesRealDecision(t *testing.T) {
 			realName, _, realErr := NewManager(docker.Get()).ResolveHomeVolume(
 				context.Background(), realMock, k,
 				image.ImageInfo{Digest: "sha256:def"},
-				false, state.Fingerprints{}, tt.liveCandidate, &termiotest.Mock{},
+				false, state.Fingerprints{}, liveHome(tt.liveCandidate), &termiotest.Mock{},
 			)
 			if (realErr != nil) != (tt.want == wantError) {
 				t.Fatalf("ResolveHomeVolume err = %v, want error=%v", realErr, tt.want == wantError)
@@ -186,7 +187,7 @@ func TestPreviewHomeVolumeReusesRecordedPresentVolume(t *testing.T) {
 	}
 	mock := noCreateVolumeMock(t, "vol-1")
 
-	gotName, gotCreate, err := PreviewHomeVolume(context.Background(), mock, k, "")
+	gotName, gotCreate, err := PreviewHomeVolume(context.Background(), mock, k, liveHome(""))
 	if err != nil {
 		t.Fatalf("PreviewHomeVolume: %v", err)
 	}
@@ -206,7 +207,7 @@ func TestPreviewHomeVolumeRecordedBeatsRecovered(t *testing.T) {
 	}
 	mock := noCreateVolumeMock(t, "vol-1", "live-1")
 
-	gotName, gotCreate, err := PreviewHomeVolume(context.Background(), mock, k, "live-1")
+	gotName, gotCreate, err := PreviewHomeVolume(context.Background(), mock, k, liveHome("live-1"))
 	if err != nil {
 		t.Fatalf("PreviewHomeVolume: %v", err)
 	}
@@ -220,7 +221,7 @@ func TestPreviewHomeVolumeReusesRecoveredVolume(t *testing.T) {
 	k := state.Key{Slug: "previewproj", Agent: "opencode"}
 	mock := noCreateVolumeMock(t, "live-1")
 
-	gotName, gotCreate, err := PreviewHomeVolume(context.Background(), mock, k, "live-1")
+	gotName, gotCreate, err := PreviewHomeVolume(context.Background(), mock, k, liveHome("live-1"))
 	if err != nil {
 		t.Fatalf("PreviewHomeVolume: %v", err)
 	}
@@ -240,7 +241,7 @@ func TestPreviewHomeVolumeRecordedVolumeGoneFallsBackToRecovered(t *testing.T) {
 	}
 	mock := noCreateVolumeMock(t, "live-1")
 
-	gotName, gotCreate, err := PreviewHomeVolume(context.Background(), mock, k, "live-1")
+	gotName, gotCreate, err := PreviewHomeVolume(context.Background(), mock, k, liveHome("live-1"))
 	if err != nil {
 		t.Fatalf("PreviewHomeVolume: %v", err)
 	}
@@ -257,12 +258,23 @@ func TestPreviewHomeVolumeReportsCreateWhenNonePresent(t *testing.T) {
 	k := state.Key{Slug: "previewproj", Agent: "opencode"}
 	mock := noCreateVolumeMock(t)
 
-	gotName, gotCreate, err := PreviewHomeVolume(context.Background(), mock, k, "")
+	gotName, gotCreate, err := PreviewHomeVolume(context.Background(), mock, k, liveHome(""))
 	if err != nil {
 		t.Fatalf("PreviewHomeVolume: %v", err)
 	}
 	if gotName != "" || !gotCreate {
 		t.Errorf("PreviewHomeVolume = (%q, %v), want (\"\", true)", gotName, gotCreate)
+	}
+}
+
+func TestPreviewHomeVolumeWithoutRuntimeOrState(t *testing.T) {
+	configpathstest.WithMockConfigPaths(t)
+	key := state.Key{Slug: "preview", Agent: "opencode2"}
+	name, create, err := PreviewHomeVolume(t.Context(), &msbtest.MockMsbClient{}, key, func() (string, error) {
+		return "", errors.New("runtime unavailable")
+	})
+	if err != nil || name != "" || !create {
+		t.Fatalf("PreviewHomeVolume = %q, %v, %v; want a fresh-home preview", name, create, err)
 	}
 }
 
@@ -273,7 +285,7 @@ func TestPreviewHomeVolumeReportsCreateWhenRecoveredVolumeMissing(t *testing.T) 
 	k := state.Key{Slug: "previewproj", Agent: "opencode"}
 	mock := noCreateVolumeMock(t)
 
-	gotName, gotCreate, err := PreviewHomeVolume(context.Background(), mock, k, "live-gone")
+	gotName, gotCreate, err := PreviewHomeVolume(context.Background(), mock, k, liveHome("live-gone"))
 	if err != nil {
 		t.Fatalf("PreviewHomeVolume: %v", err)
 	}
@@ -300,7 +312,7 @@ func TestPreviewHomeVolumeTransientErrorFailsClosed(t *testing.T) {
 		}
 		mock := &msbtest.MockMsbClient{GetVolumeFn: transient}
 
-		if _, _, err := PreviewHomeVolume(context.Background(), mock, k, "live-1"); err == nil {
+		if _, _, err := PreviewHomeVolume(context.Background(), mock, k, liveHome("live-1")); err == nil {
 			t.Fatal("PreviewHomeVolume returned no error for a transient recorded-volume lookup, want fail-closed")
 		}
 	})
@@ -310,7 +322,7 @@ func TestPreviewHomeVolumeTransientErrorFailsClosed(t *testing.T) {
 		k := state.Key{Slug: "previewtransient", Agent: "opencode"}
 		mock := &msbtest.MockMsbClient{GetVolumeFn: transient}
 
-		if _, _, err := PreviewHomeVolume(context.Background(), mock, k, "live-1"); err == nil {
+		if _, _, err := PreviewHomeVolume(context.Background(), mock, k, liveHome("live-1")); err == nil {
 			t.Fatal("PreviewHomeVolume returned no error for a transient recovery lookup, want fail-closed")
 		}
 	})
@@ -331,7 +343,7 @@ func TestPreviewHomeVolumeCorruptStateReportsCreate(t *testing.T) {
 	}
 	mock := noCreateVolumeMock(t)
 
-	gotName, gotCreate, err := PreviewHomeVolume(context.Background(), mock, k, "")
+	gotName, gotCreate, err := PreviewHomeVolume(context.Background(), mock, k, liveHome(""))
 	if err != nil {
 		t.Fatalf("PreviewHomeVolume: %v", err)
 	}

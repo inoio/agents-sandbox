@@ -12,30 +12,8 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/naming"
 )
 
-func TestFormatTime(t *testing.T) {
-	tests := []struct {
-		name string
-		in   time.Time
-		want string
-	}{
-		{name: "zero time", in: time.Time{}, want: ""},
-		{
-			name: "timestamp",
-			in:   time.Date(2026, 8, 17, 10, 30, 45, 0, time.UTC),
-			want: "2026-08-17 10:30:45",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := FormatTime(tt.in); got != tt.want {
-				t.Errorf("FormatTime(%v) = %q, want %q", tt.in, got, tt.want)
-			}
-		})
-	}
-}
-
 // TestListSandboxesPopulatesInfo pins the fields a listed VM carries: name,
-// status, image, labels, and its created/updated times both formatted and raw.
+// status, image, labels, and its raw created/updated times.
 func TestListSandboxesPopulatesInfo(t *testing.T) {
 	now := time.Date(2026, 8, 17, 10, 30, 0, 0, time.UTC)
 	mock := &msbtest.MockMsbClient{}
@@ -61,16 +39,15 @@ func TestListSandboxesPopulatesInfo(t *testing.T) {
 		t.Fatalf("ListSandboxes() got %d infos, want 1", len(got))
 	}
 	info := got[0]
-	if info.Name != "agents-sandbox-vm-abc" || info.Status != "running" ||
+	if info.Name != "agents-sandbox-vm-abc" || info.Status != msb.SandboxStatusRunning ||
 		info.Image != "agents-sandbox/runner:latest" {
 		t.Errorf("name/status/image = %q/%q/%q", info.Name, info.Status, info.Image)
 	}
 	if info.Labels[naming.LabelProject] != "proj" {
 		t.Errorf("Labels = %+v, want the project label", info.Labels)
 	}
-	if info.CreatedAt != "2026-08-17 10:30:00" || !info.CreatedAtRaw.Equal(now) ||
-		!info.UpdatedAtRaw.Equal(now.Add(time.Hour)) {
-		t.Errorf("times = %q, %v, %v", info.CreatedAt, info.CreatedAtRaw, info.UpdatedAtRaw)
+	if !info.CreatedAt.Equal(now) || !info.UpdatedAt.Equal(now.Add(time.Hour)) {
+		t.Errorf("times = %v, %v", info.CreatedAt, info.UpdatedAt)
 	}
 }
 

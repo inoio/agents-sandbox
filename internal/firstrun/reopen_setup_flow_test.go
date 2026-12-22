@@ -82,9 +82,9 @@ func TestReopenSetupKeepsExistingInstructionsAndImportsConfig(t *testing.T) {
 	kept, err := os.ReadFile(filepath.Join(slugDir, instructions))
 	require.NoError(t, err)
 	require.Equal(t, keptContent, string(kept))
-	merged, err := configmerge.BuildMerged("opencode.jsonc", "opencode*.json*", []string{
+	merged, err := configmerge.BuildMergedWithout("opencode.jsonc", "opencode*.json*", []string{
 		filepath.Join(paths.UserConfigDir(), "opencode2"), filepath.Join(slugDir, "opencode2"),
-	})
+	}, "")
 	require.NoError(t, err)
 	require.JSONEq(t, `{"snapshot":false,"share":"disabled"}`, string(merged.Content))
 }

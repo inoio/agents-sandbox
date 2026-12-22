@@ -26,8 +26,9 @@
 # default 900), a pending CodeRabbit check, and a trigger from this account newer
 # than max(head, now-3600) are skipped. A CodeRabbit review counts at the exact
 # head when its review body is non-empty or its state is APPROVED, or its summary
-# comment carries a final_review_risk_coverage marker naming the head as
-# reviewed.
+# comment carries a standalone summarize marker and, inside its risk block, a
+# standalone final_review_risk_coverage marker line naming the head as reviewed,
+# without an active rate-limit or skip notice.
 #
 # Selection prefers labelled candidates, then the oldest head commit, then the
 # lowest PR number. --list prints every eligible pull request in that order, one
@@ -201,14 +202,11 @@ while IFS=$'\t' read -r pr head ready changed_files <&3; do
   if ! jq -s 'add // []' "$tmp/comments.raw" >"$tmp/comments.json" 2>"$tmp/jq.err"; then
     fail "could not parse comments of PR #$pr: $(first_line "$tmp/jq.err")"
   fi
-  if ! summarized="$(jq -r --arg commit "$head" '
+  if ! summarized="$(jq -r -L "$script_dir" --arg commit "$head" '
+    include "coderabbit-summary";
     any(.[];
       (.user.login // "") == "coderabbitai[bot]"
-      and ((.body // "")
-        | [match("final_review_risk_coverage:(?<j>\\{[^}]*\\})"; "g")
-           | .captures[0].string | fromjson?
-           | select(.coveredCommitId == $commit and .kind == "reviewed")]
-        | length > 0))
+      and (((.body // "") | coderabbit_summary_commit) == $commit))
   ' "$tmp/comments.json" 2>"$tmp/jq.err")"; then
     fail "could not classify the summary of PR #$pr: $(first_line "$tmp/jq.err")"
   fi

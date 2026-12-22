@@ -516,15 +516,29 @@ func singlePlan(write analyser.Write, dir string, refused *refusal, err error) (
 func planManagedConfigWrite(
 	scope analyser.Scope, managed *analyser.ManagedConfigWrite, opts ApplyOptions, batch applyBatch,
 ) (string, *refusal, error) {
-	dir, refusal := managedConfigTarget(scope, managed, opts)
-	if refusal != nil {
-		return "", refusal, nil
+	dir, refused := managedConfigTarget(scope, managed, opts)
+	if refused != nil {
+		return "", refused, nil
 	}
 	if refusal, err := planManagedDestination(managed, dir); refusal != nil || err != nil {
 		return "", refusal, err
 	}
 	if refusal := planManagedLayers(managed, opts); refusal != nil {
 		return "", refusal, nil
+	}
+	if managed.IntegrationProvisioning != "" {
+		//exhaustruct:ignore // this check only needs the host provisioning inputs
+		facts := analyser.ManagedConfigFacts{
+			Paths: opts.Paths, Slug: opts.Slug, Agent: opts.Agent, Logger: opts.Logger,
+		}
+		if analyser.CurrentIntegrationProvisioning(facts, managed) != managed.IntegrationProvisioning {
+			return "", &refusal{
+				note: "the next provisioned agent config changed since review; the managed config is not written. " +
+					"Configure the integration in the OpenCode config you use, or remove the override or competing config source " +
+					"and start a new learning session.",
+				err: "",
+			}, nil
+		}
 	}
 	return dir, planManagedConfig(managed, dir, opts, batch), nil
 }
@@ -612,7 +626,7 @@ func planManagedConfig(managed *analyser.ManagedConfigWrite, _ string, opts Appl
 func planReferences(managed *analyser.ManagedConfigWrite, opts ApplyOptions) *refusal {
 	declared := envsecret.DeclaredForTransfer(opts.Paths, opts.Slug)
 	for _, reference := range managed.References {
-		if !reference.BoundBy(declared.Hosts, declared.LiteralPlaceholders) {
+		if !reference.BoundBy(declared.Hosts, declared.HeaderBound, declared.LiteralPlaceholders) {
 			//exhaustruct:ignore // a changed declaration has no underlying error
 			return &refusal{note: fmt.Sprintf(
 				"managed agent config %s references %s, whose secret declaration changed and no longer binds it "+

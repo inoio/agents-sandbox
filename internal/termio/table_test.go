@@ -119,7 +119,7 @@ func TestPrintNoopWhenNoRows(t *testing.T) {
 
 func TestRenderAlignsStyledCellsWithPlainCells(t *testing.T) {
 	tbl := NewTableFor(&minimalTableWriter{}, []string{"NAME", "STATUS", "CREATED"})
-	tbl.AddRow("alpha", StyleStatus("running"), "2026-08-17 09:00:00")
+	tbl.AddRow("alpha", GreenBold("running"), "2026-08-17 09:00:00")
 	tbl.AddRow("beta", "unknown", "2026-08-17 10:00:00")
 
 	rendered := tbl.render()

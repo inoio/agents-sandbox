@@ -378,9 +378,10 @@ agents-sandbox image prune --format json        # machine-readable report on std
 
 ### volume prune
 
-Prune orphaned home volumes — volumes no project state file references and no adoption claim names — once the volume
-itself is older than `--older-than`, even when its slug has no VM. A volume still named by a project's state or an
-adoption claim is never removed here — a project's stated volume is deleted only by
+Prune orphaned home volumes — volumes no project state file references and no adoption claim (including a
+malformed/checkout-less claim) names — once the volume itself is older than `--older-than`, even when its slug has no
+VM. A volume still owned by a project state reference or an adoption claim (including malformed/checkout-less) is never
+removed here — a project's stated volume is deleted only by
 [`prune --purge`](#prune---purge) (or `volume remove`). When a project's last home volume is removed, its state file is
 removed too.
 
@@ -637,9 +638,11 @@ several agents have pending sessions, it lists them and asks you to choose with 
 agent is reviewed even when a default agent is configured, so pass `--agent` to pin one. If there is no session, the
 command names the selected or configured agent (`opencode2` by default). A session whose launcher still runs is left to
 that launcher. Without a terminal the command saves nothing; for a reviewable session it tells you the interactive
-command that reviews it instead. A session whose home volume was recreated since it ran is always reported and
-discarded. A finding whose write failed keeps the session, so you can retry the review. If the session's saved network
-observation is gone, the review covers the agent's home only.
+command that reviews it instead. If the review's home volume is unresolved or missing, the command keeps the session and
+tells you how to resolve the home in a normal run before retrying. The pending session suppresses first-run setup while the
+normal run resolves the home. A review is available again when its home is restored as the project's current home.
+A finding whose write failed keeps the session, so you can retry the review. If the session's saved network observation
+is gone, the review covers the agent's home only.
 
 This command requires the experimental learn-mode toggle. See [Letting agents-sandbox learn your setup]({% link learn-your-setup.md %}).
 
@@ -1106,12 +1109,12 @@ how the new volume is handled.
 
 #### `agents-sandbox volume remove <name>...`
 
-Remove one or more home volumes by name. Refuses when a volume is still
-referenced by a project's state file (naming the referencing projects), so a
-project's recorded home is never silently orphaned; pass `--force` to remove it
-anyway. Prompts for confirmation unless the global `--yes` is set;
-non-interactively, `--yes` is required. The next run of an affected project then
-starts a fresh home.
+Remove one or more home volumes by name. Refuses when a volume is still owned by
+a project state file, an adoption claim, or a malformed/checkout-less claim
+(naming the owners), so a project's recorded home is never silently orphaned;
+pass `--force` to remove it anyway. Prompts for confirmation unless the global
+`--yes` is set; non-interactively, `--yes` is required. The next run of an
+affected project then starts a fresh home.
 
 ```console
 agents-sandbox volume remove myproj-aBc1234D-opencode2-20260812T123456
@@ -1119,7 +1122,7 @@ agents-sandbox volume remove myproj-aBc1234D-opencode2-20260812T123456
 
 - **Args:** one or more `volume-name`
 - **Flags:**
-  - `-f`/`--force` — remove even when a project still references the volume
+  - `-f`/`--force` — remove even when a project state or adoption claim (including malformed) still owns the volume
   - `--yes` (global) — skip the confirmation prompt
 
 **Aliases:** `volume rm`

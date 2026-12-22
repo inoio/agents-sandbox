@@ -19,13 +19,14 @@ cannot. One core makes the decision (`volume.resolveHomeVolumePlan`), which both
 (`Manager.ResolveHomeVolume`, which commits it) and the `--dry-run` preview (`PreviewHomeVolume`, which reports it)
 call, so the two cannot drift apart (#527). Resolution order:
 
-1. **State** — if `state.yaml` names a volume that still resolves, reuse it (unchanged).
-2. **Live VM** — when state is absent or its recorded volume is gone, adopt the home volume the project VM still
+1. **Pending adoption** — resolve a `recovered_home_volume` marker before the regular state or VM lookup.
+2. **State** — if `state.yaml` names a volume that still resolves, reuse it.
+3. **Live VM** — when state is absent or its recorded volume is gone, adopt the home volume the project VM still
    mounts, if that volume still exists. The mount is read from the VM's persisted config JSON as the `Named` mount at
    `mounts.VMHomeDir` (`msb.SandboxHandle.ConfigMounts()`, `specs/vm/live-mount-readback.md`); the `prepare` package supplies it
    via `liveHomeVolume`, which delegates to `vm.ProjectVMHomeVolume` (whose `FindProjectVM` lookup also falls back to
    the legacy VM name), because the volume package cannot import vm.
-3. **Fresh prefill** — otherwise `EnsureNewHome` creates a new volume, as before.
+4. **Fresh prefill** — otherwise `EnsureNewHome` creates a new volume.
 
 A fresh prefill that fails removes the volume it just created before returning the error (the same cleanup
 `ApplyHomeAction` performs), so a re-run does not accumulate one (#427). A fresh prefill whose final state write fails does the same — it surfaces the error and removes the
@@ -49,10 +50,13 @@ write transaction, fixed at `BEGIN IMMEDIATE` by superradcompany/microsandbox#22
 this launcher pins (`research/msb-0.8.5-release-review.md`); the `preflight` stage guarantees that runtime before a
 command body runs (`specs/vm/lifecycle.md`), so a prefill cannot see the defect.
 
-Absence is only the SDK's `ErrVolumeNotFound` kind (`msb.IsVolumeNotFound`). Any other lookup error — daemon,
+Volume absence is only the SDK's `ErrVolumeNotFound` kind (`msb.IsVolumeNotFound`). Any other lookup error — daemon,
 timeout, permission, cancellation — **fails closed**: resolution returns an error and performs no create, prefill, or
-state rewrite, so a transient error can never be mistaken for a gone volume and orphan the real one (#331). Only a
-true not-found takes the recovery/fallback path below.
+state rewrite, so a transient error can never be mistaken for a gone volume and orphan the real one (#331). When live
+VM recovery is needed and there's a pending learning review, a failed VM lookup or an unknown named home mount stops
+resolution before replacement. Without a review, live VM lookup remains best-effort (including previews on a fresh host).
+The fresh-volume commit rechecks under the home-state lock for a review saved or changed during prefill. If one appeared,
+it discards the uncommitted volume and asks the user to retry resolution.
 
 A state written by the 0.6–0.8 VM-only identity adoption records a pending `recovered_home_volume` and no
 `home_volume` yet. That field is recovered before the live-VM branch: the volume is reused and the state is
@@ -70,7 +74,11 @@ legitimately own several home volumes (migrate/reset keep the old one), so a nam
 the VM's mount is therefore preferred over any list-based probe.
 
 Recovery rewrites `state.yaml` to the recovered volume (with the current image digest) and emits a warning naming the
-recovered volume.
+recovered volume. It keeps a readable learning review when it names the recovered volume, and stops the run on a
+failed state commit if a review is pending. A commit that recovers or installs a different volume retires the mismatched
+review atomically, including reset and migrate. If the run merely reuses the recorded volume, it leaves the review alone
+until a successful VM setup confirms that volume is mounted. Keeping a VM still mounted on the review's home preserves
+the review. Retirement rechecks the home binding under the state lock; the capture is left to the artefact sweep.
 
 ## Fingerprints
 
@@ -80,12 +88,19 @@ on which branch triggered recovery:
 - **State lost entirely** — no prior fingerprints exist, so recovery seeds the desired fingerprints
   (`fingerprints.Apply`), exactly as `EnsureNewHome` does (#183). No spurious rebuild fires; as with the fresh-home
   seed, a live VM whose config differs from the desired one is masked (the trade-off #183 accepted).
-- **State readable but its recorded volume gone** — the state's fingerprints are still valid (they describe the live
-  VM, not the home volume), so they are carried forward into the recovered state, matching `ApplyHomeAction`'s
-  preservation invariant (`specs/vm/reconfig-decision.md`). A genuine config change is still detected against them.
+- **State readable but its recorded volume gone** — a usable prior excludes a pending identity-adoption marker,
+  which counts as no usable prior (`specs/state/state-model.md`, `specs/state/upgrade-state.md`). For a usable prior
+  the state's fingerprints are still valid (they describe the live VM, not the home volume), so they are carried
+  forward into the recovered state, matching `ApplyHomeAction`'s preservation invariant
+  (`specs/vm/reconfig-decision.md`). A genuine config change is still detected against them. Recovery owns only
+  `home_volume`, `image_digest`, and clearing `recovered_home_volume`; every other field of the usable prior is kept
+  in place, so fields added to `HomeState` later survive by default. `learn` is the sole exception: it survives only
+  when it names the recovered volume and is otherwise retired; see the review rule above. A rebuild from a pending
+  adoption marker resets the whole struct to a fresh fingerprinted state (seed fingerprints, no in-place field
+  survival); only a matching `learn` record is restored.
 - **No recoverable volume** — falls back to `EnsureNewHome`, which seeds the desired fingerprints (#183).
 
 ## Non-interactive
 
-Recovery is silent (a warning, no prompt) and unconditional whenever a mount is recoverable, including under
-`--dry-run-vm`. It introduces no new deletion: the original volume is never removed, only re-referenced.
+Recovery emits a warning without prompting and applies whenever a mount is recoverable, including under `--dry-run-vm`.
+Recovery never removes a home volume.

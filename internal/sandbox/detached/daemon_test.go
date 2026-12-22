@@ -14,12 +14,11 @@ import (
 	"github.com/inoio/agents-sandbox/internal/sandbox/guesthelper"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest"
-	"github.com/inoio/agents-sandbox/internal/sandbox/options"
 	"github.com/inoio/agents-sandbox/internal/termio/termiotest"
 )
 
 // TestDaemonHealthSeamResolution pins the seam contract: a nil
-// options.Seams.DaemonHealth uses the production default (daemonHealthFunc),
+// vm.SetupSeams.DaemonHealth uses the production default (daemonHealthFunc),
 // while a set field is used as-is.
 func TestDaemonHealthSeamResolution(t *testing.T) {
 	orig := daemonHealthFunc
@@ -28,9 +27,7 @@ func TestDaemonHealthSeamResolution(t *testing.T) {
 		return "default", 1, nil
 	}
 	probeRequest := guest.HTTPRequest{Method: "GET", URL: "http://127.0.0.1:4096/api/info"}
-	if out, code, _ := daemonHealth(
-		options.Seams{},
-	)(
+	if out, code, _ := daemonHealth(nil)(
 		context.Background(),
 		nil,
 		probeRequest,
@@ -40,15 +37,34 @@ func TestDaemonHealthSeamResolution(t *testing.T) {
 	}
 
 	seam := func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) { return "seam", 2, nil }
-	if out, code, _ := daemonHealth(
-		options.Seams{DaemonHealth: seam},
-	)(
+	if out, code, _ := daemonHealth(seam)(
 		context.Background(),
 		nil,
 		probeRequest,
 	); out != "seam" ||
 		code != 2 {
 		t.Errorf("set seam probe = (%q, %d), want (seam, 2)", out, code)
+	}
+}
+
+// TestEnsureDaemonNilHealthUsesProductionDefault pins that EnsureDaemon's nil
+// health callback falls back to the production daemonHealthFunc.
+func TestEnsureDaemonNilHealthUsesProductionDefault(t *testing.T) {
+	orig := daemonHealthFunc
+	t.Cleanup(func() { daemonHealthFunc = orig })
+	called := false
+	daemonHealthFunc = func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
+		called = true
+		return `{"healthy":true,"version":"test"}`, 0, nil
+	}
+	ui := termiotest.NewTestMock(t)
+	if err := EnsureDaemon(
+		context.Background(), opencodeResolved(t), false, false, &msbtest.MockSandbox{}, &ui, nil, 0,
+	); err != nil {
+		t.Fatalf("EnsureDaemon: %v", err)
+	}
+	if !called {
+		t.Error("nil health callback did not use the production default")
 	}
 }
 
@@ -60,17 +76,15 @@ func TestEnsureDaemonContextCancelled(t *testing.T) {
 
 	provider := opencodeProvider(t)
 	healthChecks := 0
-	seams := options.Seams{
-		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
-			if reflect.DeepEqual(req, provider.DaemonHealthRequest()) {
-				healthChecks++
-				if healthChecks == 3 {
-					cancel()
-				}
-				return "", 1, nil
+	seams := func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+		if reflect.DeepEqual(req, provider.DaemonHealthRequest()) {
+			healthChecks++
+			if healthChecks == 3 {
+				cancel()
 			}
-			return "", 0, nil
-		},
+			return "", 1, nil
+		}
+		return "", 0, nil
 	}
 
 	origPoll := daemonPollInterval
@@ -88,7 +102,7 @@ func TestEnsureDaemonNoDaemonProvider(t *testing.T) {
 	calls := &[]msbtest.MockDetachedCall{}
 	sb := &msbtest.MockSandbox{ExecDetachedCalls: calls}
 	if err := EnsureDaemon(
-		context.Background(), agent.Resolve(&fakeAgent{}), false, false, sb, ui, options.Seams{}, 0,
+		context.Background(), agent.Resolve(&fakeAgent{}), false, false, sb, ui, nil, 0,
 	); err != nil {
 		t.Fatalf("expected nil for an agent without a DaemonProvider, got %v", err)
 	}
@@ -324,9 +338,9 @@ func TestEnsureDaemonFailsAfterTimeout(t *testing.T) {
 	daemonPollInterval = time.Millisecond
 
 	// A health func that is always unhealthy forces the timeout path.
-	seams := options.Seams{DaemonHealth: func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
+	seams := func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
 		return "", 1, nil
-	}}
+	}
 
 	err := EnsureDaemon(
 		context.Background(),
@@ -353,9 +367,9 @@ func TestEnsureDaemonFailsAfterTimeout(t *testing.T) {
 func TestEnsureDaemonUsesReadyTimeoutOverride(t *testing.T) {
 	testUI := termiotest.NewTestMock(t)
 	fastDaemonPoll(t)
-	seams := options.Seams{DaemonHealth: func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
+	seams := func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
 		return "", 1, nil
-	}}
+	}
 
 	err := EnsureDaemon(
 		context.Background(), opencodeResolved(t), false, false, &msbtest.MockSandbox{}, &testUI, seams,
@@ -372,13 +386,11 @@ func TestEnsureDaemonUsesReadyTimeoutOverride(t *testing.T) {
 func TestEnsureDaemonPollingReportsProbeDetail(t *testing.T) {
 	testUI := termiotest.NewTestMock(t)
 	provider := opencodeProvider(t)
-	seams := options.Seams{
-		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
-			if reflect.DeepEqual(req, provider.DaemonHealthRequest()) {
-				return "", 22, nil // non-zero probe exit, e.g. connection refused (7)
-			}
-			return "", 0, nil
-		},
+	seams := func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+		if reflect.DeepEqual(req, provider.DaemonHealthRequest()) {
+			return "", 22, nil // non-zero probe exit, e.g. connection refused (7)
+		}
+		return "", 0, nil
 	}
 
 	origTimeout, origInterval := daemonReadyTimeout, daemonPollInterval
@@ -419,13 +431,11 @@ func TestEnsureDaemonPollingReportsProbeDetail(t *testing.T) {
 func TestEnsureDaemonTimeoutIncludesJobLogs(t *testing.T) {
 	testUI := termiotest.NewTestMock(t)
 	provider := opencodeProvider(t)
-	seams := options.Seams{
-		DaemonHealth: func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
-			if reflect.DeepEqual(req, provider.DaemonHealthRequest()) {
-				return "", 7, nil // connection refused: nothing listening
-			}
-			return "", 0, nil
-		},
+	seams := func(_ context.Context, _ msb.Sandbox, req guest.HTTPRequest) (string, int, error) {
+		if reflect.DeepEqual(req, provider.DaemonHealthRequest()) {
+			return "", 7, nil // connection refused: nothing listening
+		}
+		return "", 0, nil
 	}
 
 	origTimeout, origInterval := daemonReadyTimeout, daemonPollInterval
@@ -670,7 +680,7 @@ func TestEnsureDaemonKeepsHealthyDaemonOnLegacyImageWithoutHelper(t *testing.T) 
 		false,
 		sb,
 		&testUI,
-		options.Seams{},
+		nil,
 		0,
 	); err != nil {
 		t.Fatalf("EnsureDaemon: %v", err)
@@ -709,16 +719,18 @@ func TestDaemonReadinessDefaults(t *testing.T) {
 
 // healthQueue returns a daemon-health seam returning queued probe responses in
 // order. When the queue is exhausted the probe reports healthy.
-func healthQueue(responses ...mockShellResp) options.Seams {
+func healthQueue(
+	responses ...mockShellResp,
+) func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
 	index := 0
-	return options.Seams{DaemonHealth: func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
+	return func(context.Context, msb.Sandbox, guest.HTTPRequest) (string, int, error) {
 		if index >= len(responses) {
 			return `{"version":"2.0.0"}`, 0, nil
 		}
 		response := responses[index]
 		index++
 		return response.stdout, response.exitCode, response.err
-	}}
+	}
 }
 
 // fastDaemonPoll shortens the daemon readiness poll for tests.
