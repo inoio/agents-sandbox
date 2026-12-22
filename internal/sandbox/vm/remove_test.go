@@ -923,3 +923,24 @@ func TestRemoveSandboxTreatsTheLegacyTaskLabelAsATask(t *testing.T) {
 		})
 	}
 }
+
+// minimalRemoveUI implements only confirmation and logging, proving
+// RemoveSandbox no longer depends on the full Prompter or UI.
+type minimalRemoveUI struct{}
+
+func (minimalRemoveUI) Confirm(string, bool) (bool, error) { return true, nil }
+func (minimalRemoveUI) Info(string)                        {}
+func (minimalRemoveUI) Infof(string, ...any)               {}
+func (minimalRemoveUI) Warn(string)                        {}
+func (minimalRemoveUI) Warnf(string, ...any)               {}
+func (minimalRemoveUI) Error(string, error)                {}
+func (minimalRemoveUI) Errorf(string, ...any)              {}
+func (minimalRemoveUI) Verbose(string)                     {}
+func (minimalRemoveUI) Verbosef(string, ...any)            {}
+
+func assertAssignable[T any](_ T) {}
+
+func TestRemoveSandboxSignatureStaysNarrow(t *testing.T) {
+	assertAssignable[RemoveUI](minimalRemoveUI{})
+	assertAssignable[func(context.Context, string, bool, RemoveUI) error](RemoveSandbox)
+}

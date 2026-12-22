@@ -40,7 +40,7 @@ func withThrowawaySandbox(
 	k state.Key,
 	info image.ImageInfo,
 	spec throwawaySandbox,
-	ui termio.UI,
+	ui image.LoadUI,
 	payload func(sb msb.Sandbox, spin termio.Spinner) error,
 ) error {
 	info, err := image.EnsureLoaded(ctx, dclient, client, info, ui)

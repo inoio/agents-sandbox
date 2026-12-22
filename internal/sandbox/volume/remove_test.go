@@ -174,6 +174,27 @@ func TestRemoveVolumesNonInteractiveRequiresConfirmation(t *testing.T) {
 	}
 }
 
+// minimalRemovalUI implements only confirmation and logging, proving
+// RemoveVolumes no longer depends on the full Prompter or UI.
+type minimalRemovalUI struct{}
+
+func (minimalRemovalUI) Confirm(string, bool) (bool, error) { return true, nil }
+func (minimalRemovalUI) Info(string)                        {}
+func (minimalRemovalUI) Infof(string, ...any)               {}
+func (minimalRemovalUI) Warn(string)                        {}
+func (minimalRemovalUI) Warnf(string, ...any)               {}
+func (minimalRemovalUI) Error(string, error)                {}
+func (minimalRemovalUI) Errorf(string, ...any)              {}
+func (minimalRemovalUI) Verbose(string)                     {}
+func (minimalRemovalUI) Verbosef(string, ...any)            {}
+
+func assertAssignable[T any](_ T) {}
+
+func TestRemoveVolumesSignatureStaysNarrow(t *testing.T) {
+	assertAssignable[removalUI](minimalRemovalUI{})
+	assertAssignable[func(context.Context, []string, bool, removalUI) error](RemoveVolumes)
+}
+
 func seedRootAdoptionClaim(t *testing.T, key string, claim state.AdoptedHomeVolume) {
 	t.Helper()
 	if _, err := state.WithRootState(true, func(txn *state.RootTxn) error {

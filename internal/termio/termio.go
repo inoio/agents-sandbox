@@ -38,7 +38,7 @@ const (
 // ConfirmAction prompts for a destructive action and maps the answer to an
 // error: nil on yes, ErrConfirmationRequired when non-interactive without
 // assume-yes (from ui.Confirm), and ErrCancelled when declined.
-func ConfirmAction(ui Prompter, prompt string) error {
+func ConfirmAction(ui Confirmer, prompt string) error {
 	ok, err := ui.Confirm(prompt, false)
 	if err != nil {
 		return err
@@ -115,8 +115,14 @@ type Output interface {
 	NewTable(headers ...string) *Table
 }
 
+// Confirmer asks for confirmation of an action.
+type Confirmer interface {
+	Confirm(prompt string, defaultYes bool) (bool, error)
+}
+
 // Prompter drives interactive questions.
 type Prompter interface {
+	Confirmer
 	// HasTerminal reports whether stdin is a terminal. A step that needs a real
 	// operator terminal rather than a promptable one asks this, because --yes
 	// clears IsInteractive but not the terminal.
@@ -124,7 +130,6 @@ type Prompter interface {
 	IsInteractive() bool
 	Select(prompt string, choices []Choice, defaultKey string) (string, error)
 	Input(prompt, defaultValue string) (string, error)
-	Confirm(prompt string, defaultYes bool) (bool, error)
 	// Acknowledge prints a one-time notice unconditionally — never gated by the
 	// level or --quiet; when interactive it waits for Enter, and when
 	// non-interactive it prints and returns immediately. The caller decides
@@ -184,6 +189,7 @@ var (
 	_ Reporter       = (*printer)(nil)
 	_ Logger         = (*printer)(nil)
 	_ Output         = (*printer)(nil)
+	_ Confirmer      = (*printer)(nil)
 	_ Prompter       = (*printer)(nil)
 	_ SpinnerFactory = (*printer)(nil)
 	_ TerminalState  = (*printer)(nil)
