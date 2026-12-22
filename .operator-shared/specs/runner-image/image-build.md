@@ -176,8 +176,8 @@ suppress it.
   otherwise builds now; `ask` (explicit) shows the interactive dialog when eligible and falls back to `now`
   non-interactively or whenever ineligible. An explicit `background` still defers non-interactively while eligible.
   A configured `now` or `background` answer prints one info line naming `image.rebuild` and the final outcome once
-  the disposition is settled, so an ineligible configured `background` or a registration fallback to `now` reports
-  `now`, not `background`, and an ineligible configured `now` still reports configured `now` once. The line is
+  the disposition is settled, so an ineligible configured `background` reports `now`, not `background`, and an
+  ineligible configured `now` still reports configured `now` once. The line is
   suppressed when an interactive upgrade prompt drove the decision.
 - **Upgrade cause:** always prompts interactively regardless of `image.rebuild`, so the default `now` never silently
   changes the agent version. When stale and upgrade causes are both present, the same single dialog covers both.
@@ -253,7 +253,8 @@ without a recorded digest/ref and the created VM's image source signature matche
 new tag) and only for a `built` or `loaded` marker: a `building` reservation is never adoption evidence, and the clear
 takes the per-key job lock and re-reads under it so a live job's progress update cannot race a cleared marker. A stale
 marker whose source signature differs from the newer desired source is cleared best-effort under the same job-lock
-check (a live job's marker is preserved), and a `building` marker whose job is dead is retired at startup recovery in
+check (a live job's marker is preserved, and a completed marker still matching the currently published image is
+preserved for adoption), and a `building` marker whose job is dead is retired at startup recovery in
 `resolve-version`. A background task writes no marker until it starts after prepare returns, so a preparation failure
 before that leaves no marker and writes no offered mark.
 

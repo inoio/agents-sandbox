@@ -24,13 +24,13 @@ start
 :Auto-prune\nremove stale VMs, volumes, images (once per process);
 
 :Resolve agent version & plan runner image\nno build; check once/day for a newer release;
-:Home volume verify\nread state file, check home volume\n(with runtime-migration offer and recorded raises);
+:Home volume verify\nread state file, check home volume\n(with runtime-migration offer); defer fresh-home creation;
 if (volume exists?) then (no)
-    :Create home volume\nprefill from runner image;
+    :Defer fresh home volume\ncreate/prefill in ensure-image from the final image;
 else (yes)
 endif
 
-:Runner-image decision\nstale image causes and/or available upgrade;
+:Runner-image decision\nstale image causes, available upgrade, recorded raises;
 if (needs rebuild or upgrade offered?) then (yes)
     :Prompt: unified rebuild dialog\nrebuild now / rebuild in background / skip\n(plus don't-offer for an upgrade);
     if (rebuild now?) then (yes)

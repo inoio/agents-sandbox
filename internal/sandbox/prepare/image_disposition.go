@@ -562,8 +562,10 @@ func clearPendingImageWhenJobIdle(
 
 // reconcileSupersededPendingImage clears a pending-image marker whose source
 // signature differs from this run's desired source, because it can no longer
-// describe the image the next start will adopt. The clear is coordinated with
-// the per-key background-job lock so a live job's marker is never retired.
+// describe the image the next start will adopt. A completed marker still
+// matching the currently published image is preserved for adoption. The clear
+// is coordinated with the per-key background-job lock so a live job's marker is
+// never retired.
 func reconcileSupersededPendingImage(
 	k state.Key, desiredSource string, current image.ImageInfo, skipVM bool, ui termio.Logger,
 ) {

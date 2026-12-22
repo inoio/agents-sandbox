@@ -469,9 +469,10 @@ func TestMaterializeBackgroundReusedRefMarkerFailureFailsClosed(t *testing.T) {
 }
 
 // TestMaterializeBackgroundRejectsConcurrentJobForSameKey pins the narrowed
-// input domain: one background materialization per key at a time. A second
-// job for the same key is rejected with ErrPendingImageJobRunning without
-// touching the first job's marker, and the first job completes normally.
+// input domain: one background materialization per key at a time. The test
+// helper models the disposition's lock gate and rejects a second job for the
+// same key without touching the first job's marker; the first job completes
+// normally.
 func TestMaterializeBackgroundRejectsConcurrentJobForSameKey(t *testing.T) {
 	a, slug, key := backgroundTestTarget(t)
 	const digest = "sha256:0123456789abcdef000000000000000000000000000000000000000000000000"

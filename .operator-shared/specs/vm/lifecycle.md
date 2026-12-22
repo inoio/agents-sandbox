@@ -154,13 +154,15 @@ now or building the current version now and recording an explicit don't-offer ma
 `--dry-run-vm`) logs availability and builds the current version — then materializes the target immediately and returns
 it as the run image; the mandatory first build
 stays off the deferral path. It clears a pending-image marker whose source signature was superseded by the desired
-source only while the key's background-job lock proves no live job holds it, and does nothing on `--dry-run-vm`. See
+source only while the key's background-job lock proves no live job holds it and no completed marker still matches the
+currently published image, and does nothing on `--dry-run-vm`. See
 `specs/runner-image/image-build.md`, `specs/runner-image/image-composition.md`.
 
 **`ensure-home`.** Loads the host env/secrets and offers the opt-in legacy runtime-home copy before resolving the home
 volume or materializing an image for it (an absent target may already have been materialized by `plan-image`). It then
 resolves the project's home volume when one exists: recorded state, else the live VM's mounted
-volume, else an existing volume recoverable from it (`volume.Manager.ResolveHomeVolume`). When the home would be
+volume, else an existing volume recoverable from it (`volume.PlanHomeVolume`/`volume.Manager.CommitHomeVolumePlan`).
+When the home would be
 created fresh, `ensure-home` defers it: it returns an empty volume name, a pending-create flag, and a provisional
 fingerprint-seeded `HomeState` carrying the current image digest. Assessment and `resolve-image-disposition` still
 see the current image. `ensure-image` commits and prefills the fresh volume from
@@ -182,7 +184,8 @@ and removes its own (#431). See `specs/volumes/home-volume-recovery.md`, `specs/
 lookup, persisted config, agent config files), and offers the recorded memory/disk raises once through
 `assessReconfig`, producing the shared reconfig assessment and effective run options. It then owns the single rebuild
 decision for the run: a pending marker targeting the upgrade version suppresses the duplicate upgrade cause when it is
-`built` or `loaded`, or `building` with a live background job (a dead `building` marker does not); `--dry-run-vm` logs any
+`built` or `loaded` and still matches the currently published image, or `building` with a live background job (a dead
+`building` marker does not); `--dry-run-vm` logs any
 available upgrade and treats it as non-interactive (no prompt, task, marker, or offered write).
 It combines the stale `ImagePlan.Reasons` and the optional upgrade cause into one cause list, one eligibility check,
 one dialog, and one target plan. Background is eligible when a current image exists, a maintenance registrar and
@@ -411,7 +414,8 @@ offered-version coupling; clearing an expired marker never touches `offered_vers
 only for a `built` or `loaded` marker, only after a VM is created/recreated on the target digest/ref (or its source
 signature when a post-build inspection failure left digest/ref empty), and only under the per-key job lock so a live
 job's progress update cannot race a cleared marker; a `building` reservation never matches adoption. A marker
-superseded by a newer desired source clears best-effort under the same job-lock check.
+superseded by a newer desired source clears best-effort under the same job-lock check unless it is a completed marker
+still matching the currently published image.
 
 `keepImage` decides in this order, first match wins: a kept VM's config holds the ref (keep) → its key's kept VM exposes
 no ref, so the one it boots from is unknown (keep) → its key is in `RetainKeys` (keep) → a live pending-image marker

@@ -236,7 +236,8 @@ key and always defers it, keeping the image it is about to load, as does a batch
 place. A background rebuild is protected by its pending-image marker: a `building` marker retains every image reference
 of its key and defers both the native image-data prune and the Docker dangling-image sweep, while a `built` or `loaded`
 marker retains its pending content reference and any cache reference recorded for reuse before loading (so an aged-out
-unrelated variant can still be removed) and defers the native image-data prune. Retention lasts until a VM is recreated on the target, a newer desired source supersedes it, or the marker ages out with the prune age. A marker whose background job still holds its per-key job lock counts as live
+unrelated variant can still be removed) and defers the native image-data prune. Retention lasts until a VM is recreated on the target, a newer desired source supersedes it (unless the completed
+marker still matches the currently published image), or the marker ages out with the prune age. A marker whose background job still holds its per-key job lock counts as live
 even after the prune age, retaining its refs and deferring the sweeps; an expired marker is re-read under the state
 locks while the job lock is held, so a fresh replacement marker is preserved. See [Commands]({% link commands.md %})
 for details on the prune command.
