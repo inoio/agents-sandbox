@@ -94,7 +94,7 @@ Use `make coverage-patch BASE=<base>` (default `origin/main`; pass the PR's base
 to turn the local profile into a deterministic pre-push patch-coverage check. An unprefixed `<base>` branch name is
 resolved as `origin/<base>` when an origin remote exists and fetched first (explicit `origin/...` refs are fetched
 too; another remote's ref or a `refs/...` ref is used as given without fetching it, so fetch that remote first with
-`scripts/fetch-base.sh <remote> <branch>` (hooks disabled), and `COVERAGE_PATCH_SKIP_FETCH=1` uses local refs): it runs
+`scripts/fetch-base.sh <remote> <branch>` (hooks disabled, automatic maintenance suppressed), and `COVERAGE_PATCH_SKIP_FETCH=1` uses local refs): it runs
 the default `make coverage`
 profile (per-package, never `-coverpkg`), then `scripts/coverage-patch.sh --profile coverage.out --base <BASE>`
 computes the coverage of the production Go lines the branch diff `BASE...HEAD` adds. Before fetching an `origin/`
@@ -103,10 +103,12 @@ tracking ref printed by `fetch-base.sh` is used for the merge-base and diff so a
 `origin/<base>` cannot shadow it. The script also runs directly
 against an existing `coverage.out`, for example `scripts/coverage-patch.sh --profile coverage.out --base
 origin/main`, without rerunning the suite. It rejects uncommitted changes to Go files, `.codecov.yml`, and `go.mod`
-(exit 2): the profile, config, and go.mod are read from the working tree while the diff is committed `BASE...HEAD`,
-so commit those changes first. That cleanliness probe disables optional index locks and uses an empty hooks path, so
-it neither writes the index nor runs a repository hook; the script also checks cleanliness before `--check-clean`
-returns. The diff is taken with plumbing `git diff-tree -M` between the merge-base and `HEAD`, so renames are matched
+(exit 2), including ignored matches, because the profile, config, and go.mod are read from the working tree while the
+diff is committed `BASE...HEAD`; commit those changes first. That cleanliness probe disables optional index locks,
+uses an empty hooks path, sets `core.fsmonitor=false`, and clears inherited pathspec-mode variables, so it neither
+writes the index nor runs a repository hook or fsmonitor command; the script also checks cleanliness before
+`--check-clean` returns. Run this check only in a checkout whose Git configuration you trust: its Git commands honor
+repository-local configuration. The diff is taken with plumbing `git diff-tree -M` between the merge-base and `HEAD`, so renames are matched
 instead of reported as delete-plus-add, and `.gitattributes` diff drivers (textconv or binary), external-diff
 configuration, color, and path-prefix settings cannot alter or hide added lines.
 

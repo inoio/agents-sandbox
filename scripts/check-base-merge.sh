@@ -7,8 +7,10 @@
 # worktree at HEAD: a textual conflict exits 1 before compiling, and a clean
 # merge runs `make compile-all` on the merged tree so a break that merges
 # cleanly but fails to compile is caught before pushing. The compile command
-# runs on the merged tree with the invoking account's authority, so only pass a
-# base revision you trust. The temporary worktree is always removed.
+# runs on the merged tree with the invoking account's authority, and the Git
+# commands honor the checkout's repository-local configuration, so only run it
+# in a trusted checkout and pass a base revision you trust. The temporary
+# worktree is always removed.
 #
 # An unprefixed BASE branch name is resolved as origin/<BASE> when an origin
 # remote exists. Any BASE under origin/ (normalized or explicit) is fetched

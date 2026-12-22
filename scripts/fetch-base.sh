@@ -4,8 +4,11 @@
 #
 # Fetches refs/heads/<branch> from <remote> into refs/remotes/<remote>/<branch>
 # using an empty core.hooksPath so a repository-writable hook such as
-# reference-transaction cannot run with the invoking account's authority, then
-# prints the tracking ref.
+# reference-transaction cannot run with the invoking account's authority,
+# suppressing automatic maintenance so a fetch cannot prune worktree
+# registrations, then prints the tracking ref. Run only in a checkout whose Git
+# configuration you trust; the fetch honors the checkout's repository-local
+# configuration.
 #
 # Usage:
 #   fetch-base.sh [options] <remote> <branch>
@@ -76,7 +79,7 @@ hooks_dir="$scratch/hooks"
 mkdir -p "$hooks_dir"
 
 if ! git -C "$resolved_repo" -c "core.hooksPath=$hooks_dir" \
-  fetch --quiet -- "$remote" "+refs/heads/${branch}:refs/remotes/${remote}/${branch}"; then
+  fetch --quiet --no-auto-maintenance -- "$remote" "+refs/heads/${branch}:refs/remotes/${remote}/${branch}"; then
   printf 'fetch-base: git fetch %s %s failed\n' "$remote" "$branch" >&2
   exit 2
 fi

@@ -329,6 +329,34 @@ func TestParseAddedLinesInvalidHunkHeaderIgnored(t *testing.T) {
 	}
 }
 
+func TestParseAddedLinesContextLineEndsHunkBeforeNextFileWithoutDiffHeader(t *testing.T) {
+	t.Parallel()
+
+	diff := `--- a/a.go
++++ b/a.go
+@@ -1,1 +1,2 @@
++package a
+ context
+--- a/b.go
++++ b/b.go
+@@ -1,1 +1,1 @@
++package b
+`
+	got := ParseAddedLines([]byte(diff))
+	want := map[string][]int{
+		"a.go": {1},
+		"b.go": {1},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("files = %v, want %v", got, want)
+	}
+	for path, lines := range want {
+		if !slices.Equal(got[path], lines) {
+			t.Errorf("added lines for %s = %v, want %v", path, got[path], lines)
+		}
+	}
+}
+
 func TestParseAddedLinesHunkEndsBeforeNextFileWithoutDiffHeader(t *testing.T) {
 	t.Parallel()
 

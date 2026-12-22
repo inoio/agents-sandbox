@@ -202,6 +202,72 @@ func TestCoveragePatchScript(t *testing.T) {
 		assertContains(t, "stderr", result.Stderr, "uncommitted changes to Go files")
 	})
 
+	t.Run("check-clean detects ignored Go files", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		writeFixtureFile(t, filepath.Join(repo.Dir(), ".git", "info", "exclude"),
+			"internal/foo/local_test.go\n")
+		repo.Write("internal/foo/local_test.go", "package foo\n")
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--check-clean",
+		)
+
+		assertStatus(t, result, 2)
+		assertContains(t, "stderr", result.Stderr, "uncommitted changes to Go files")
+	})
+
+	t.Run("check-clean does not run a configured fsmonitor hook", func(t *testing.T) {
+		t.Parallel()
+		repo := seedCoveragePatchRepo(t)
+		marker := filepath.Join(t.TempDir(), "fsmonitor-ran")
+		hook := filepath.Join(t.TempDir(), "fsmonitor.sh")
+		if err := os.WriteFile(
+			hook,
+			[]byte("#!/bin/sh\nprintf ran > "+shellQuote(marker)+"\nexit 1\n"),
+			0o755,
+		); err != nil {
+			t.Fatalf("write fsmonitor hook: %v", err)
+		}
+		gitConfig(t, repo.Dir(), "core.fsmonitor", hook)
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			nil,
+			repositoryScript(t, "coverage-patch.sh"),
+			"--check-clean",
+		)
+
+		assertStatus(t, result, 0)
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Errorf("fsmonitor hook ran during clean --check-clean: stat err = %v", err)
+		}
+	})
+
+	for _, variable := range []string{"GIT_LITERAL_PATHSPECS", "GIT_NOGLOB_PATHSPECS"} {
+		t.Run("check-clean ignores inherited "+variable, func(t *testing.T) {
+			t.Parallel()
+			repo := seedCoveragePatchRepo(t)
+			repo.Write("internal/foo/foo.go", "package foo\n\nfunc Base() {}\n\nfunc Dirty() {}\n")
+
+			result := RunScript(
+				t,
+				repo.Dir(),
+				map[string]string{variable: "1"},
+				repositoryScript(t, "coverage-patch.sh"),
+				"--check-clean",
+			)
+
+			assertStatus(t, result, 2)
+			assertContains(t, "stderr", result.Stderr, "uncommitted changes to Go files")
+		})
+	}
+
 	t.Run("git status failure exits two with empty stdout", func(t *testing.T) {
 		t.Parallel()
 		repo := seedCoveragePatchRepo(t)

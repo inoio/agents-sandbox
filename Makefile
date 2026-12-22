@@ -469,8 +469,8 @@ coverage-patch:
 
 # Test the patch-coverage helper and its script wrapper (fixtures only).
 coverage-patch-test:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./internal/coveragepatch/...
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CoveragePatch
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./internal/coveragepatch/...
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CoveragePatch
 
 # Verify HEAD merges with BASE (default: origin/main) and the merged tree
 # compiles; catch semantic breaks that merge cleanly.
@@ -479,11 +479,11 @@ check-base-merge:
 
 # Test the base-merge preflight itself (fixtures only: never touches this repo).
 check-base-merge-test:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CheckBaseMerge
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run CheckBaseMerge
 
 # Test the hooks-disabled base-branch fetch helper (fixtures only: never touches this repo).
 fetch-base-test:
-	CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run FetchBase
+	$(GOFLAGS_TRIMPATH) CGO_ENABLED=1 go test -tags $(NO_EMBEDDED_FFI_TAG) -count=1 ./test/scripts/ -run FetchBase
 
 # Single test run that also emits JUnit XML (junit.xml) for Codecov Test Analytics.
 coverage-junit:

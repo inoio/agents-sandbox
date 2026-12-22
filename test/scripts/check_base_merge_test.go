@@ -175,7 +175,7 @@ func TestCheckBaseMerge(t *testing.T) {
 		assertStatus(t, skipped, 0)
 		assertContains(t, "stdout", skipped.Stdout, "fresh")
 
-		delete(env, "CHECK_BASE_MERGE_SKIP_FETCH")
+		env["CHECK_BASE_MERGE_SKIP_FETCH"] = "0"
 		result := runCheckBaseMerge(t, repo.Dir(), env, "origin/main")
 
 		assertStatus(t, result, 0)
@@ -537,8 +537,9 @@ func newBaseMergeEnv(tb testing.TB) (map[string]string, string, string) {
 	scratch := tb.TempDir()
 	marker := filepath.Join(tb.TempDir(), "compile-record")
 	return map[string]string{
-		"TMPDIR":         scratch,
-		"COMPILE_RECORD": marker,
+		"TMPDIR":                      scratch,
+		"COMPILE_RECORD":              marker,
+		"CHECK_BASE_MERGE_SKIP_FETCH": "0",
 	}, scratch, marker
 }
 

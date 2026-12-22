@@ -35,6 +35,25 @@ func TestFetchBase(t *testing.T) {
 		}
 	})
 
+	t.Run("fetch suppresses automatic maintenance", func(t *testing.T) {
+		t.Parallel()
+		repo, _ := seedFetchBaseRepo(t)
+
+		result := RunScript(
+			t,
+			repo.Dir(),
+			map[string]string{"GIT_TRACE": "1"},
+			repositoryScript(t, "fetch-base.sh"),
+			"origin",
+			"main",
+		)
+
+		assertStatus(t, result, 0)
+		if strings.Contains(result.Stderr, "maintenance run") {
+			t.Errorf("fetch invoked automatic maintenance:\n%s", result.Stderr)
+		}
+	})
+
 	t.Run("fetch ignores a rejecting reference-transaction hook", func(t *testing.T) {
 		t.Parallel()
 		repo, advanced := seedFetchBaseRepo(t)

@@ -23,7 +23,9 @@
 #
 # Run it after bringing the branch up to date with BASE so the local diff
 # matches the tree Codecov evaluates. `make coverage-patch` writes coverage.out
-# and runs this script; the script itself does not run the suite.
+# and runs this script; the script itself does not run the suite. Run only in a
+# checkout whose Git configuration you trust; the Git commands honor the
+# checkout's repository-local configuration.
 #
 # Usage:
 #   coverage-patch.sh [options]
@@ -41,6 +43,7 @@
 set -euo pipefail
 
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+unset GIT_LITERAL_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_GLOB_PATHSPECS GIT_ICASE_PATHSPECS
 
 invocation_dir="$PWD"
 profile="coverage.out"
@@ -99,7 +102,7 @@ trap 'rm -rf "$work_dir"' EXIT
 hooks_dir="$work_dir/hooks"
 mkdir -p "$hooks_dir"
 status_error=0
-status_output="$(GIT_OPTIONAL_LOCKS=0 git -C "$repo" -c "core.hooksPath=$hooks_dir" status --porcelain --untracked-files=all -- '*.go' '.codecov.yml' 'go.mod')" || status_error=$?
+status_output="$(GIT_OPTIONAL_LOCKS=0 git -C "$repo" -c "core.hooksPath=$hooks_dir" -c core.fsmonitor=false status --porcelain --untracked-files=all --ignored -- '*.go' '.codecov.yml' 'go.mod')" || status_error=$?
 if [[ "$status_error" -ne 0 ]]; then
   printf 'coverage-patch: git status failed\n' >&2
   exit 2
