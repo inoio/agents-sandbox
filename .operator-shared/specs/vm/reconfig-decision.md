@@ -93,10 +93,11 @@ A live env or extra-mount modification is an obligation-first flow built on one 
   `prepare` to `ownsPendingLiveModify`) at setup entry and again before the Docker/ready hook phases and each in-place
   or forced daemon restart: only a persisted `HomeState.PendingLiveModify` matching this launch's kind and token keeps
   ownership. A replaced/completed record, a read error, or a missing check fails closed and skips the gated restart,
-  later pending-record follow-up phases, and completion/commit. A launch that started the VM keeps its boot-scoped
-  phases when a replacement launch takes over its env record, because the replacement only restarts the daemon; a
-  started mount launch yields those phases because a replacing mount record reruns boot-scoped setup. Startup-phase
-  hooks run after the entry check and before the mid-pipeline recheck. While ownership holds, `vm.SetUpSandbox` runs
+  later pending-record follow-up phases, and completion/commit. A launch that booted the VM (created or started) keeps
+  its boot-scoped phases when a replacement launch takes over its env record, because the replacement only restarts the
+  daemon; a started mount launch yields those phases because a replacing mount record reruns boot-scoped setup, while a
+  created mount launch is not downgraded and keeps its boot phases. Startup-phase hooks run after the entry check and
+  before the mid-pipeline recheck. While ownership holds, `vm.SetUpSandbox` runs
   the follow-up (agent daemon restart for env;
   boot-scoped setup — startup hooks, dockerd, docker hooks, daemon, ready hooks — for mounts) and only after the
   follow-up succeeds, provisioning succeeded, and the parent context remained active (a canceled ready hook returns

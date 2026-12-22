@@ -3253,7 +3253,7 @@ func TestPrepareSandboxFailedFreshFingerprintWriteKeepsPendingRecordForSetup(t *
 	mock := &msbtest.MockMsbClient{
 		ImageGetFn:     func(context.Context, string) error { return nil },
 		CreatedSandbox: createdSb,
-		GetSandboxFn:   getSandboxSequence(existing, existing, pre),
+		GetSandboxFn:   getSandboxSequence(existing, pre),
 		Volumes:        []msb.VolumeHandle{&msbtest.MockVolumeHandle{Name_: "home-vol"}},
 	}
 	msbtest.WithMsbMock(t, mock)

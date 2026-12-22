@@ -34,8 +34,9 @@ a connected VM carrying a pending live-mount record reruns boot setup to dischar
 After the startup phase, the pipeline rechecks pending-record ownership before Docker startup and
 the `docker` phase: a lost, replaced, or unreadable record (or missing check) clears the restart
 request and skips the pending-record `docker` and `ready` phases and completion; a launch that
-started the VM keeps those boot phases even when an env record is replaced, while a started mount
-launch yields them because a replacing mount record reruns boot-scoped setup;
+booted the VM (created or started) keeps those boot phases even when an env record is replaced,
+while a started mount launch yields them because a replacing mount record reruns boot-scoped setup
+and a created mount launch is not downgraded and keeps its boot phases;
 `pending.Kind == LiveModifyNone` has no ownership requirement and runs the phase unchanged.
 After the hooks and Docker startup, it rechecks ownership again before a forced daemon restart or
 the `ready` phase.

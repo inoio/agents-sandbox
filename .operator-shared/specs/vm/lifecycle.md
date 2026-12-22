@@ -203,9 +203,10 @@ uses the in-place restart path; a mount record, or a booted/restarted VM, uses t
 persisted record still matches this launch's kind and token through `StillOwner` at setup entry and again before the
 Docker/ready hook phases and each in-place or forced daemon restart; a replaced/completed record, a check error, or a
 missing check fails closed, clearing the restart request and skipping the pending-record follow-up, forced restart,
-and completion. A launch that started the VM keeps its boot pipeline (startup, Docker, and ready phases) when a
-replacement launch takes over its env record, because an env record's replacement only restarts the daemon; a started
-mount launch yields those phases because a replacing mount record reruns boot-scoped setup. Startup-phase hooks run
+and completion. A launch that booted the VM (created or started) keeps its boot pipeline (startup, Docker, and ready
+phases) when a replacement launch takes over its env record, because an env record's replacement only restarts the
+daemon; a started mount launch yields those phases because a replacing mount record reruns boot-scoped setup, while a
+created mount launch is not downgraded and keeps its boot phases. Startup-phase hooks run
 after the entry check and before the mid-pipeline ownership recheck, so ownership loss during startup does not
 retroactively stop the hook already running. While ownership holds, the completion
 callback commits the matching kind's verified fingerprint and clears the record in one token-checked `HomeState`
