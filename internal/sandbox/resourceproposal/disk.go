@@ -259,7 +259,7 @@ func diskQuestion(limit diskLimit, marker state.DiskPressureState) string {
 	if limit.appliesLive {
 		applies = "It applies without a rebuild."
 	}
-	//nolint:gosec // G115: KiB counts from df divided to MiB fit uint32
+	//nolint:gosec // G115: KiB counts from the probe divided to MiB fit uint32
 	free, size := uint32(marker.AvailKiB/kibPerMiB), uint32(marker.SizeKiB/kibPerMiB)
 	return fmt.Sprintf("The sandbox's %s is nearly full (%s free of %s). Raise it? %s",
 		limit.name, formatMiB(free), formatMiB(size), applies)
@@ -282,7 +282,7 @@ func warnIfTheHostLacksTheSpace(limit diskLimit, increaseMiB uint32, limits Disk
 
 // measuredMiB is the hit's probed mount size in MiB.
 func measuredMiB(marker state.DiskPressureState) uint32 {
-	//nolint:gosec // G115: a df size in MiB fits uint32
+	//nolint:gosec // G115: a probed size in MiB fits uint32
 	return uint32(marker.SizeKiB / kibPerMiB)
 }
 

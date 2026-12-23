@@ -297,9 +297,11 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   [Buildx and Compose plugins](#buildx-and-compose-plugins).
 - **`agents-sandbox-guest`** — compiles the static `agents-sandbox-guest` helper from embedded Go source on the tool
   base, for the launcher's in-VM HTTP and SSE calls (opencode2 daemon requests, notifications, and host-opener callback
-  replay). The runner copies the binary to `/opt/agents-sandbox/bin/agents-sandbox-guest`; the launcher invokes it by
-  absolute path, so a custom base needs no `curl` for those features. A VM retained from a pre-helper image (including
-  under `--no-rebuild`) falls back to its legacy `curl` path, which those images already required.
+  replay) and the post-session disk probe (`disk`, using `statfs`). The runner copies the binary to
+  `/opt/agents-sandbox/bin/agents-sandbox-guest`; the launcher invokes it by absolute path, so a custom base needs
+  no `curl` for those features. A pre-helper retained image (including under `--no-rebuild`) falls back to its legacy
+  `curl` path for HTTP calls, which those images already required; its disk probe is absent, so disk-pressure detection
+  degrades until the image is rebuilt.
 - **`agents-sandbox-runner`** — `FROM agents-sandbox-base`, creates the `dev` user, runs your Dockerfile body **without**
   the tool trees available, then `COPY`s the tool trees in and links the bundled Docker plugins from their stable
   `/opt/agents-sandbox/staged-plugins` paths into Docker's plugin directory only when no working plugin is already
@@ -395,6 +397,9 @@ base stage. The custom base must meet these requirements:
 - A base that already provides docker, node, or the agent is left alone (idempotency). A pre-created `dev` user is
   tolerated, and the `dev` group is guaranteed: the runner creates it when the base or a pre-created `dev` user lacks it,
   so the tool trees can always be handed to `dev` at copy time.
+
+The post-session disk-pressure probe runs through the bundled `agents-sandbox-guest` helper's `disk` verb
+(`statfs`), so a custom base does not need `df`.
 
 Bases that do not provide these **out of the box** are not supported without a project Dockerfile that installs
 them — for example **Alpine** (busybox `adduser`/`addgroup`, no shadow-utils or bash) and **distroless**/ **scratch**
@@ -569,7 +574,7 @@ FROM ubuntu:24.04
 # A base using Docker's default shell must already provide /bin/sh before this
 # body runs; install sh on PATH and tar here. The engine and plugin downloads
 # run on the tool stages, so those downloads need neither curl nor tar from the
-# base, and the bundled guest helper replaces any in-VM curl use.
+# base, and the bundled guest helper replaces any in-VM curl and df use.
 RUN apt-get update && apt-get install -y iptables git procps xz-utils uidmap slirp4netns iproute2 tar && \
     rm -rf /var/lib/apt/lists/*
 

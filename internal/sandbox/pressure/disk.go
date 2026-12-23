@@ -3,6 +3,8 @@ package pressure
 import (
 	"strconv"
 	"strings"
+
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 )
 
 // The disk limits a project VM runs into.
@@ -12,7 +14,7 @@ const (
 	KindTmp            Kind = "tmp"
 )
 
-// EvidenceDiskUsage is a disk limit's usage as the in-guest df reports it.
+// EvidenceDiskUsage is a disk limit's usage as the in-guest probe reports it.
 const EvidenceDiskUsage Evidence = "disk-usage"
 
 // diskTripCapKiB caps a mount's trip level: a large mount trips at 2 GiB free.
@@ -33,25 +35,26 @@ type DiskUsage struct {
 	AvailKiB uint64
 }
 
-// DiskProbeCommand is the in-guest command that measures the three disk
-// limits: POSIX df output, one line per mount, in KiB.
+// DiskProbeCommand is the in-guest helper command that measures the three disk
+// limits: size, used and available in KiB per mount, then the mount path.
 func DiskProbeCommand() (string, []string) {
-	return "df", []string{"-Pk", "/", "/workspace", "/tmp"}
+	return guest.HelperPath, []string{"disk", "/", "/workspace", "/tmp"}
 }
 
-// ParseDiskUsage reads the probe's output into the usage of each limited mount.
-// A line that does not parse drops only its own mount.
+// ParseDiskUsage reads the helper's output into the usage of each limited
+// mount. Each line is "size used available path", all sizes in KiB. A line
+// that does not parse drops only its own mount.
 func ParseDiskUsage(output string) map[Kind]DiskUsage {
 	usages := make(map[Kind]DiskUsage, len(mountKinds))
 	for line := range strings.SplitSeq(output, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 6 {
+		fields := strings.SplitN(line, " ", 4)
+		if len(fields) < 4 {
 			continue
 		}
-		kind, limited := mountKinds[fields[5]]
-		size, sizeOK := parseKiB(fields[1])
-		used, usedOK := parseKiB(fields[2])
-		avail, availOK := parseKiB(fields[3])
+		kind, limited := mountKinds[fields[3]]
+		size, sizeOK := parseKiB(fields[0])
+		used, usedOK := parseKiB(fields[1])
+		avail, availOK := parseKiB(fields[2])
 		if !limited || !sizeOK || !usedOK || !availOK {
 			continue
 		}
@@ -60,7 +63,7 @@ func ParseDiskUsage(output string) map[Kind]DiskUsage {
 	return usages
 }
 
-// parseKiB parses one of df's KiB columns.
+// parseKiB parses one of the probe's KiB columns.
 func parseKiB(column string) (uint64, bool) {
 	kib, err := strconv.ParseUint(column, 10, 0)
 	return kib, err == nil
