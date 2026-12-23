@@ -226,7 +226,7 @@ func renameFragments(
 	backportNumber, line, backportBranch string,
 	stderr io.Writer,
 ) int {
-	entries, err := os.ReadDir(filepath.Join(options.Repo, "changelog.d"))
+	entries, err := readDir(filepath.Join(options.Repo, "changelog.d"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(
 			stderr,
@@ -301,9 +301,13 @@ func renameFragments(
 	return 0
 }
 
-var openFragmentFile = func(path string) (io.WriteCloser, error) {
-	return os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-}
+var (
+	readDir          = os.ReadDir
+	openFragmentFile = func(path string) (io.WriteCloser, error) {
+		// gomutants:disable-next-line INTEGER_INCREMENT,INTEGER_DECREMENT reason="os.OpenFile ignores the mode argument without O_CREATE, so its value is unobservable"
+		return os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	}
+)
 
 func appendBackportNote(repo, destination string, pullRequest int, line string, stderr io.Writer) int {
 	path := filepath.Join(repo, "changelog.d", destination)

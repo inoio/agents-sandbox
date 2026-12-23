@@ -1072,6 +1072,50 @@ func TestAppendBackportNote(t *testing.T) {
 		}
 	})
 
+	t.Run("missing destination returns 4", func(t *testing.T) {
+		repo := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(repo, "changelog.d"), 0o750); err != nil {
+			t.Fatalf("mkdir changelog.d: %v", err)
+		}
+		var stderr bytes.Buffer
+		if status := appendBackportNote(repo, "99.fixed.md", 7, "0.1", &stderr); status != 4 {
+			t.Fatalf("status = %d, want 4; stderr=%q", status, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "could not write the renamed fragment for #7") {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("symlink to existing outside file returns 4 and leaves target untouched", func(t *testing.T) {
+		repo, destination := newRepo(t)
+		outside := filepath.Join(t.TempDir(), "outside.md")
+		const original = "outside content\n"
+		if err := os.WriteFile(outside, []byte(original), 0o600); err != nil {
+			t.Fatalf("write outside target: %v", err)
+		}
+		link := filepath.Join(repo, "changelog.d", destination)
+		if err := os.Remove(link); err != nil {
+			t.Fatalf("remove destination: %v", err)
+		}
+		if err := os.Symlink(outside, link); err != nil {
+			t.Fatalf("symlink destination: %v", err)
+		}
+		var stderr bytes.Buffer
+		if status := appendBackportNote(repo, destination, 7, "0.1", &stderr); status != 4 {
+			t.Fatalf("status = %d, want 4; stderr=%q", status, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "could not write the renamed fragment for #7") {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+		data, err := os.ReadFile(outside)
+		if err != nil {
+			t.Fatalf("read outside target: %v", err)
+		}
+		if string(data) != original {
+			t.Fatalf("outside target = %q, want %q", data, original)
+		}
+	})
+
 	t.Run("write error returns 4", func(t *testing.T) {
 		repo, destination := newRepo(t)
 		stubOpenFragmentFile(t, func(string) (io.WriteCloser, error) {
@@ -1108,4 +1152,73 @@ func TestAppendBackportNote(t *testing.T) {
 			t.Fatalf("written = %q, want %q", file.written, want)
 		}
 	})
+}
+
+type failingInfoEntry struct {
+	name string
+}
+
+func (e failingInfoEntry) Name() string               { return e.name }
+func (e failingInfoEntry) IsDir() bool                { return false }
+func (e failingInfoEntry) Type() os.FileMode          { return 0 }
+func (e failingInfoEntry) Info() (os.FileInfo, error) { return nil, errors.New("info failed") }
+
+func TestRunOpenIgnoredEntryBeforeMatchingFragment(t *testing.T) {
+	repo := t.TempDir()
+	dir := filepath.Join(repo, "changelog.d")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatalf("mkdir changelog.d: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "7.ignored.txt"), []byte("Ignored.\n"), 0o600); err != nil {
+		t.Fatalf("write ignored fragment: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "7.zzz.md"), []byte("Zed.\n"), 0o600); err != nil {
+		t.Fatalf("write matching fragment: %v", err)
+	}
+	stub := cleanOpenGitStub(t)
+	stub.handlers["mv changelog.d/7.zzz.md changelog.d/99.zzz.md"] = func() (string, error) {
+		if err := os.Rename(filepath.Join(dir, "7.zzz.md"), filepath.Join(dir, "99.zzz.md")); err != nil {
+			return "", err
+		}
+		return "", nil
+	}
+	stub.outputs["add changelog.d"] = ""
+	stub.outputs["commit -q -m chore(changelog): name the backported fragment for this PR"] = ""
+	stub.outputs["push origin backport/7-0.1"] = ""
+	stub.install()
+	gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
+	gh.install(t)
+	options := openDefaults(t)
+	options.Repo = repo
+	var stdout, stderr bytes.Buffer
+	status := RunOpen(options, 7, &stdout, &stderr)
+	if status != 0 {
+		t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "99.zzz.md"))
+	if err != nil {
+		t.Fatalf("read renamed fragment: %v", err)
+	}
+	if !strings.Contains(string(data), "Backport of #7 to the 0.1 line.\n") {
+		t.Fatalf("renamed fragment = %q, want backport note", data)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "7.ignored.txt")); err != nil {
+		t.Fatalf("ignored fragment changed: %v", err)
+	}
+}
+
+func TestRenameFragmentsInfoFailure(t *testing.T) {
+	previous := readDir
+	readDir = func(string) ([]os.DirEntry, error) {
+		return []os.DirEntry{failingInfoEntry{name: "7.fixed.md"}}, nil
+	}
+	t.Cleanup(func() { readDir = previous })
+	var stderr bytes.Buffer
+	status := renameFragments(OpenOptions{Repo: t.TempDir()}, 7, "99", "0.1", "backport/7-0.1", &stderr)
+	if status != 4 {
+		t.Fatalf("status = %d, want 4; stderr=%q", status, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "refusing non-regular changelog fragment 7.fixed.md for #7") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
 }
