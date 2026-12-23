@@ -92,6 +92,10 @@ func entryNameLess(left, right os.DirEntry) bool {
 	return left.Name() < right.Name()
 }
 
+func sortEntriesByName(entries []os.DirEntry) {
+	sort.Slice(entries, func(i, j int) bool { return entryNameLess(entries[i], entries[j]) })
+}
+
 func chownDirectory(dirFD int, uid, gid int) error {
 	file := os.NewFile(uintptr(dirFD), "")
 	defer func() { _ = file.Close() }()
@@ -103,7 +107,7 @@ func chownDirectory(dirFD int, uid, gid int) error {
 	if err != nil {
 		return err
 	}
-	sort.Slice(entries, func(i, j int) bool { return entryNameLess(entries[i], entries[j]) })
+	sortEntriesByName(entries)
 	var firstErr error
 	for _, entry := range entries {
 		firstErr = keepFirstError(firstErr, chownEntry(dirFD, entry.Name(), uid, gid))

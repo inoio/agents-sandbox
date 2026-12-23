@@ -368,6 +368,27 @@ func TestEntryNameLessIsStrict(t *testing.T) {
 	}
 }
 
+func TestSortEntriesByNameOrdersAscending(t *testing.T) {
+	for _, order := range [][]string{
+		{"a", "b", "c"},
+		{"c", "a", "b"},
+		{"b", "c", "a"},
+	} {
+		entries := make([]os.DirEntry, len(order))
+		for index, name := range order {
+			entries[index] = namedDirEntry(name)
+		}
+		sortEntriesByName(entries)
+		got := make([]string, len(entries))
+		for index, entry := range entries {
+			got[index] = entry.Name()
+		}
+		if want := []string{"a", "b", "c"}; !slices.Equal(got, want) {
+			t.Errorf("sortEntriesByName(%v) = %v, want %v", order, got, want)
+		}
+	}
+}
+
 func TestChownRecursiveReadDirError(t *testing.T) {
 	stubLinuxChownSeams(t,
 		func(fd, _, _ int) error { return syscall.Close(fd) },
