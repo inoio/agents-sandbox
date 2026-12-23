@@ -101,9 +101,6 @@ func chownDirectory(dirFD int, uid, gid int) error {
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	var firstErr error
 	for _, entry := range entries {
-		if entry.Name() == "." || entry.Name() == ".." {
-			continue
-		}
 		firstErr = keepFirstError(firstErr, chownEntry(dirFD, entry.Name(), uid, gid))
 	}
 	return firstErr

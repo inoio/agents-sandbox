@@ -119,6 +119,39 @@ func TestChownRecursiveRefusesSymlinkAncestor(t *testing.T) {
 	}
 }
 
+func TestOpenParentDirHandlesRootAndAnchorError(t *testing.T) {
+	t.Run("root path uses dot", func(t *testing.T) {
+		dirFD, name, err := openParentDir("/")
+		if err != nil {
+			t.Fatalf("openParentDir(/) error = %v", err)
+		}
+		defer func() { _ = closeFD(dirFD) }()
+		if name != "." {
+			t.Errorf("openParentDir(/) name = %q, want .", name)
+		}
+	})
+
+	t.Run("anchor open error", func(t *testing.T) {
+		original := openAt
+		t.Cleanup(func() { openAt = original })
+		sentinel := errors.New("anchor open boom")
+		openAt = func(int, string, int, uint32) (int, error) { return -1, sentinel }
+		if _, _, err := openParentDir("relative"); !errors.Is(err, sentinel) {
+			t.Fatalf("openParentDir error = %v, want anchor open error", err)
+		}
+	})
+}
+
+func TestChownRecursiveReadDirError(t *testing.T) {
+	stubLinuxChownSeams(t,
+		func(fd, _, _ int) error { return syscall.Close(fd) },
+		func(int, string, int, int, int) error { return nil },
+	)
+	if err := chownTree(1, 2, true, t.TempDir()); err == nil {
+		t.Fatal("chownTree error = nil, want the read-dir error on a closed descriptor")
+	}
+}
+
 func TestChownRecursiveFirstErrorCollectionAndErrors(t *testing.T) {
 	t.Run("missing path", func(t *testing.T) {
 		err := chownTree(123, 456, true, filepath.Join(t.TempDir(), "missing"))

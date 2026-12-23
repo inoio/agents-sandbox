@@ -555,6 +555,17 @@ func TestParseOwnerRequiresUserAndGroup(t *testing.T) {
 	}
 }
 
+func TestIsUnsignedDecimalRejectsEmptyAndNonDigits(t *testing.T) {
+	for _, raw := range []string{"", "12a", "-1", "+1", " 1"} {
+		if isUnsignedDecimal(raw) {
+			t.Errorf("isUnsignedDecimal(%q) = true, want false", raw)
+		}
+	}
+	if !isUnsignedDecimal("4294967295") {
+		t.Error("isUnsignedDecimal rejects a decimal digit string")
+	}
+}
+
 func TestParseNumericIDAcceptsOnlyUnsignedDecimal(t *testing.T) {
 	for _, tc := range []struct {
 		raw    string
