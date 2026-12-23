@@ -27,6 +27,7 @@ func TestMain(m *testing.M) {
 	// and removed. Both paths are no-ops outside the msb build.
 	removeIsolatedRuntimeHome := runtime.InstallIsolatedRuntimeHome()
 	mocks.InitFailFastMocks(m)
+	removeCompiledGuestHelper()
 	// A test that failed or panicked without reaching its own cleanup may have
 	// left a detached VM in the home the teardown is about to delete; sweep it
 	// first. On a failed sweep keep the home so the surviving VM stays reachable

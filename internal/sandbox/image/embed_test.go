@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -161,55 +162,202 @@ func TestVendoredTrustHelperMatchesRecordedHash(t *testing.T) {
 }
 
 func TestHostOpenerShimUsesTheLauncherSpoolPath(t *testing.T) {
-	if !strings.Contains(string(hostOpenerShimScript()), "/home/dev/"+opener.SpoolRelativePath) {
-		t.Fatalf("shim spool path differs from opener.SpoolRelativePath %q", opener.SpoolRelativePath)
+	source, err := os.ReadFile(filepath.Join(guestHelperSourceDir, "open.go"))
+	if err != nil {
+		t.Fatalf("read guest open source: %v", err)
+	}
+	want := `"/home/dev/` + opener.SpoolRelativePath + `"`
+	if !strings.Contains(string(source), want) {
+		t.Fatalf("guest open spool path differs from opener.SpoolRelativePath %q", opener.SpoolRelativePath)
 	}
 }
 
+// TestHostOpenerShimRoundTrip drives the compiled helper through every shim
+// name against a real opener.Watcher. The child runs with PATH pointing nowhere,
+// so the hand-over must work on a custom base with no guest coreutils.
 func TestHostOpenerShimRoundTrip(t *testing.T) {
-	var opened []string
-	code, stderr := runShim(t, func(_ context.Context, target string) error {
-		opened = append(opened, target)
+	for _, invocation := range []string{"xdg-open", "x-www-browser", "sensible-browser"} {
+		t.Run(invocation, func(t *testing.T) {
+			opened := make(chan string, 1)
+			code, stdout, stderr := runCompiledShim(t, invocation, func(_ context.Context, target string) error {
+				opened <- target
+				return nil
+			}, true, "https://example.com/?a=1&b=2")
+			if code != 0 || stdout != "" {
+				t.Fatalf("code %d, stdout %q, stderr %s", code, stdout, stderr)
+			}
+			select {
+			case target := <-opened:
+				if target != "https://example.com/?a=1&b=2" {
+					t.Fatalf("opened = %q", target)
+				}
+			default:
+				t.Fatal("the host opener did not receive the target")
+			}
+		})
+	}
+}
+
+func TestHostOpenerOpenVerb(t *testing.T) {
+	opened := make(chan string, 1)
+	code, stdout, stderr := runCompiledShim(t, "agents-sandbox-guest", func(_ context.Context, target string) error {
+		opened <- target
 		return nil
-	}, true, "https://example.com/?a=1&b=2")
-	if code != 0 || len(opened) != 1 || opened[0] != "https://example.com/?a=1&b=2" {
-		t.Fatalf("code %d, opened %q, stderr %s", code, opened, stderr)
+	}, true, "open", "https://example.com/?a=1&b=2")
+	if code != 0 || stdout != "" {
+		t.Fatalf("code %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	select {
+	case target := <-opened:
+		if target != "https://example.com/?a=1&b=2" {
+			t.Fatalf("opened = %q", target)
+		}
+	default:
+		t.Fatal("the host opener did not receive the target")
 	}
 }
 
 func TestHostOpenerShimReportsRefusal(t *testing.T) {
-	code, stderr := runShim(t, opener.NewHostHandler(func(string) error {
-		t.Fatal("refused target must not be opened")
+	opened := make(chan struct{}, 1)
+	code, stdout, stderr := runCompiledShim(t, "xdg-open", opener.NewHostHandler(func(string) error {
+		opened <- struct{}{}
 		return nil
 	}, nil), true, "file:///etc/passwd")
-	if code != 4 || !strings.Contains(stderr, "scheme not allowed") || !strings.Contains(stderr, "file:///etc/passwd") {
-		t.Fatalf("code %d, stderr %s", code, stderr)
+	select {
+	case <-opened:
+		t.Fatal("refused target must not be opened")
+	default:
+	}
+	if code != 4 || stdout != "" || !strings.Contains(stderr, "scheme not allowed") ||
+		!strings.Contains(stderr, "file:///etc/passwd") {
+		t.Fatalf("code %d, stdout %q, stderr %s", code, stdout, stderr)
 	}
 }
 
-func TestHostOpenerShimUsage(t *testing.T) {
-	if code, _ := runShim(t, nil, false); code != 1 {
+func TestHostOpenerShimUsageAndHelp(t *testing.T) {
+	if code, _, _ := runCompiledShim(t, "xdg-open", nil, false); code != 1 {
 		t.Fatalf("no argument: code %d, want 1", code)
 	}
-	if code, _ := runShim(t, nil, false, "a", "b"); code != 1 {
+	if code, _, _ := runCompiledShim(t, "xdg-open", nil, false, "a", "b"); code != 1 {
 		t.Fatalf("two arguments: code %d, want 1", code)
 	}
-	if code, _ := runShim(t, nil, false, strings.Repeat("a", opener.MaxTargetBytes+1)); code != 1 {
+	if code, _, _ := runCompiledShim(
+		t,
+		"xdg-open",
+		nil,
+		false,
+		strings.Repeat("a", opener.MaxTargetBytes+1),
+	); code != 1 {
 		t.Fatalf("oversized target: code %d, want 1", code)
+	}
+	code, stdout, stderr := runCompiledShim(t, "xdg-open", nil, false, "--version")
+	if code != 0 || stdout != "xdg-open (agents-sandbox host opener shim)\n" || stderr != "" {
+		t.Fatalf("--version: code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	code, stdout, stderr = runCompiledShim(t, "xdg-open", nil, false, "--help")
+	if code != 1 || stdout != "" ||
+		!strings.Contains(stderr, "usage: xdg-open URL (opens URL on the host through agents-sandbox)") {
+		t.Fatalf("--help: code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
 
 func TestHostOpenerShimTimesOutWithoutLauncher(t *testing.T) {
-	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "1")
-	code, stderr := runShim(t, nil, false, "https://example.com")
-	if code != 3 || !strings.Contains(stderr, "open-links") {
-		t.Fatalf("code %d, stderr %s", code, stderr)
+	homeVolume := t.TempDir()
+	spool := filepath.Join(homeVolume, opener.SpoolRelativePath)
+	code, stdout, stderr := runCompiledHelper(t, "xdg-open", []string{
+		"PATH=/nonexistent",
+		"AGENTS_SANDBOX_OPEN_SPOOL=" + spool,
+		"AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS=1",
+	}, "https://example.com")
+	if code != 3 || stdout != "" || !strings.Contains(stderr, "open-links") {
+		t.Fatalf("code %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	entries, err := os.ReadDir(spool)
+	if err != nil {
+		t.Fatalf("read spool: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("timed-out request left files in the spool: %v", entries)
 	}
 }
 
-// runShim runs the shim against a spool in a temporary home volume served by a
-// real opener.Watcher with handle, and returns its exit code and stderr.
-func runShim(t *testing.T, handle opener.Handler, serve bool, arguments ...string) (int, string) {
+var (
+	compiledGuestHelperOnce sync.Once
+	compiledGuestHelperDir  string
+	compiledGuestHelperFile string
+	errCompiledGuestHelper  error
+)
+
+// compiledGuestHelper builds the real guest helper binary once per test binary,
+// so the shim tests exercise the same compiled artifact the image installs.
+func compiledGuestHelper(t *testing.T) string {
+	t.Helper()
+	compiledGuestHelperOnce.Do(func() {
+		//nolint:usetesting // shared package-wide by every shim test; main_test removes it after m.Run
+		dir, err := os.MkdirTemp("", "agents-sandbox-guest-helper-")
+		if err != nil {
+			errCompiledGuestHelper = fmt.Errorf("create guest helper test dir: %w", err)
+			return
+		}
+		compiledGuestHelperDir = dir
+		binary := filepath.Join(dir, "agents-sandbox-guest")
+		build := exec.Command("go", "build", "-trimpath", "-o", binary, "./guestcmd")
+		build.Env = append(os.Environ(), //testenv:allow the build inherits the test toolchain environment
+			"CGO_ENABLED=0",
+			"GOTOOLCHAIN=local",
+			"GOPROXY=off",
+		)
+		if output, err := build.CombinedOutput(); err != nil {
+			errCompiledGuestHelper = fmt.Errorf("build guest helper: %w\n%s", err, output)
+			return
+		}
+		compiledGuestHelperFile = binary
+	})
+	if errCompiledGuestHelper != nil {
+		t.Fatal(errCompiledGuestHelper)
+	}
+	return compiledGuestHelperFile
+}
+
+func removeCompiledGuestHelper() {
+	if compiledGuestHelperDir != "" {
+		_ = os.RemoveAll(compiledGuestHelperDir)
+	}
+}
+
+// runCompiledHelper runs the compiled guest helper under invocationName with a
+// controlled environment and returns its exit code, stdout, and stderr.
+func runCompiledHelper(t *testing.T, invocationName string, env []string, arguments ...string) (int, string, string) {
+	t.Helper()
+	command := exec.Command(compiledGuestHelper(t), arguments...)
+	command.Args[0] = invocationName
+	command.Env = env
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	err := command.Run()
+	if exitError, ok := errors.AsType[*exec.ExitError](err); ok {
+		return exitError.ExitCode(), stdout.String(), stderr.String()
+	}
+	if err != nil {
+		t.Fatalf(
+			"run compiled helper as %s: %v (stdout %q, stderr %q)",
+			invocationName, err, stdout.String(), stderr.String(),
+		)
+	}
+	return 0, stdout.String(), stderr.String()
+}
+
+// runCompiledShim runs the compiled shim against a spool in a temporary home
+// volume served by a real opener.Watcher with handle, and returns its exit code,
+// stdout, and stderr.
+func runCompiledShim(
+	t *testing.T,
+	invocationName string,
+	handle opener.Handler,
+	serve bool,
+	arguments ...string,
+) (int, string, string) {
 	t.Helper()
 	homeVolume := t.TempDir()
 	if serve {
@@ -225,21 +373,10 @@ func runShim(t *testing.T, handle opener.Handler, serve bool, arguments ...strin
 			<-done
 		})
 	}
-	command := exec.Command("sh", append([]string{hostOpenerShimPath}, arguments...)...)
-	//testenv:allow the shim child needs the parent's environment
-	command.Env = append(os.Environ(),
-		"AGENTS_SANDBOX_OPEN_SPOOL="+filepath.Join(homeVolume, opener.SpoolRelativePath),
-	)
-	var stderr bytes.Buffer
-	command.Stderr = &stderr
-	err := command.Run()
-	if exitError, ok := errors.AsType[*exec.ExitError](err); ok {
-		return exitError.ExitCode(), stderr.String()
-	}
-	if err != nil {
-		t.Fatalf("run shim: %v", err)
-	}
-	return 0, stderr.String()
+	return runCompiledHelper(t, invocationName, []string{
+		"PATH=/nonexistent",
+		"AGENTS_SANDBOX_OPEN_SPOOL=" + filepath.Join(homeVolume, opener.SpoolRelativePath),
+	}, arguments...)
 }
 
 // runMergeScript sources data/agents-sandbox-path.sh in a fresh POSIX shell

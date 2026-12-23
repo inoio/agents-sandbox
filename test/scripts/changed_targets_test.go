@@ -492,7 +492,7 @@ func TestChangedTargets(t *testing.T) {
 		},
 		{
 			"modified image-data shim",
-			"internal/sandbox/image/data/xdg-open.sh",
+			"internal/sandbox/image/data/agents-sandbox-path.sh",
 			"# x",
 			[]string{"compile-all", "lint", "shell-portability", "shellcheck", "test", "validate-fmt"},
 		},

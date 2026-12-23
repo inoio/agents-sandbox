@@ -89,7 +89,7 @@ reference, silently migrating the project.
 
 The Docker build is skipped when the baked `org.agents-sandbox.dockerfile-id` label matches the current content. This
 label is a hash of the rendered Dockerfile, the build-context files it installs (the `/etc/profile.d` `PATH` merge
-script, the CA-trust helper and its license, the `xdg-open` shim, and the embedded `guestcmd` guest helper sources), and
+script, the CA-trust helper and its license, and the embedded `guestcmd` guest helper sources), and
 the agent version, so an image already built from the exact same inputs is reused instead of being rebuilt.
 
 Each tool stage pins its version as an `ARG` default in the rendered Dockerfile (`NODE_VERSION`, the agent's
@@ -297,11 +297,13 @@ stages with fixed parents, merged into the final stage with `COPY` **after** the
   [Buildx and Compose plugins](#buildx-and-compose-plugins).
 - **`agents-sandbox-guest`** — compiles the static `agents-sandbox-guest` helper from embedded Go source on the tool
   base, for the launcher's in-VM HTTP and SSE calls (opencode2 daemon requests, notifications, and host-opener callback
-  replay) and the post-session disk probe (`disk`, using `statfs`). The runner copies the binary to
-  `/opt/agents-sandbox/bin/agents-sandbox-guest`; the launcher invokes it by absolute path, so a custom base needs
-  no `curl` for those features. A pre-helper retained image (including under `--no-rebuild`) falls back to its legacy
-  `curl` path for HTTP calls, which those images already required; its disk probe is absent, so disk-pressure detection
-  degrades until the image is rebuilt.
+  replay), the post-session disk probe (`disk`, using `statfs`), and the in-VM link opener (`open`). The runner copies
+  the binary to `/opt/agents-sandbox/bin/agents-sandbox-guest` and links `/usr/local/bin/xdg-open`, `x-www-browser`, and
+  `sensible-browser` to it. The launcher invokes the binary by absolute path, and the shim names dispatch to the `open`
+  verb without a shell or guest coreutils, so a custom base needs no `curl`, `df`, `mkdir`, `mv`, `rm`, `od`, `tr`,
+  `wc`, or `sleep` for these features. A pre-helper retained image (including under `--no-rebuild`) falls back to its
+  legacy `curl` path for HTTP calls, which those images already required; its disk probe is absent, so disk-pressure
+  detection degrades until the image is rebuilt.
 - **`agents-sandbox-runner`** — `FROM agents-sandbox-base`, creates the `dev` user, runs your Dockerfile body **without**
   the tool trees available, then `COPY`s the tool trees in and links the bundled Docker plugins from their stable
   `/opt/agents-sandbox/staged-plugins` paths into Docker's plugin directory only when no working plugin is already
@@ -328,10 +330,11 @@ installed at `/usr/share/licenses/msb-trust/LICENSE`. See
 [Secrets]({% link configuration/secrets.md %}#trusting-the-ca-in-applications) for which applications already work, and
 the [Java recipe]({% link recipes/java-ca-trust.md %}) for a worked example.
 
-The runner installs an `xdg-open` replacement at `/usr/local/bin/xdg-open`, links `x-www-browser` and
-`sensible-browser` to it, and sets `BROWSER=xdg-open`. It hands links to agents-sandbox on the host instead of opening
-them in the sandbox. `/usr/local/bin` comes before `/usr/bin` on `PATH`, so it also replaces an `xdg-open` your base
-image installs. See [Opening links]({% link configuration/opening-links.md %}).
+The runner links `/usr/local/bin/xdg-open`, `x-www-browser`, and `sensible-browser` to the compiled guest helper at
+`/opt/agents-sandbox/bin/agents-sandbox-guest`, and sets `BROWSER=xdg-open`. When invoked under those names the helper
+runs its `open` verb, which hands links to agents-sandbox on the host instead of opening them in the sandbox. It needs no
+shell or guest coreutils. `/usr/local/bin` comes before `/usr/bin` on `PATH`, so it also replaces an `xdg-open` your
+base image installs. See [Opening links]({% link configuration/opening-links.md %}).
 
 ## The base image contract
 
@@ -399,7 +402,8 @@ base stage. The custom base must meet these requirements:
   so the tool trees can always be handed to `dev` at copy time.
 
 The post-session disk-pressure probe runs through the bundled `agents-sandbox-guest` helper's `disk` verb
-(`statfs`), so a custom base does not need `df`.
+(`statfs`), so a custom base does not need `df`. Link opening runs through the same helper's `open` verb, so a custom
+base needs no shell or guest coreutils for `xdg-open` either.
 
 Bases that do not provide these **out of the box** are not supported without a project Dockerfile that installs
 them — for example **Alpine** (busybox `adduser`/`addgroup`, no shadow-utils or bash) and **distroless**/ **scratch**

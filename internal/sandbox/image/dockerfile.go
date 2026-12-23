@@ -102,29 +102,33 @@ const (
 	trustHelperLicenseDest  = "/usr/share/licenses/msb-trust/LICENSE"
 )
 
-// hostOpenerShimAsset is the build-context file carrying the in-VM xdg-open
-// shim. It is installed in /usr/local/bin, which precedes /usr/bin on PATH, so
-// it also shadows a real xdg-open from a custom base: the VM has no desktop,
-// and links must reach the host instead. hostOpenerShimAliases are the other
-// names agents and libraries invoke to open a browser.
+// hostOpenerShimDest is the in-VM xdg-open entry. It is installed in
+// /usr/local/bin, which precedes /usr/bin on PATH, so it also shadows a real
+// xdg-open from a custom base: the VM has no desktop, and links must reach the
+// host instead. The shim names are symlinks to the compiled guest helper, whose
+// argv0 dispatch runs its open verb without any guest shell or coreutils.
+// hostOpenerShimAliases are the other names agents and libraries invoke to open
+// a browser.
 const (
-	hostOpenerShimAsset = "xdg-open.sh"
-	hostOpenerShimDest  = "/usr/local/bin/xdg-open"
+	hostOpenerShimDest   = "/usr/local/bin/xdg-open"
+	hostOpenerShimTarget = toolBin + "/agents-sandbox-guest"
 )
 
 var hostOpenerShimAliases = []string{"x-www-browser", "sensible-browser"}
 
-// hostOpenerBlock installs the xdg-open shim and points BROWSER at it.
-// claude-code consults BROWSER before its headless check, which otherwise
-// refuses to open anything when DISPLAY is unset; codex's opener also tries
-// BROWSER first. Setting BROWSER rather than DISPLAY keeps X clients in the VM
-// from trying to reach a display that does not exist.
+// hostOpenerBlock links the xdg-open shim names to the guest helper and points
+// BROWSER at xdg-open. claude-code consults BROWSER before its headless check,
+// which otherwise refuses to open anything when DISPLAY is unset; codex's
+// opener also tries BROWSER first. Setting BROWSER rather than DISPLAY keeps X
+// clients in the VM from trying to reach a display that does not exist.
 func hostOpenerBlock() string {
 	var block strings.Builder
-	fmt.Fprintf(&block, "COPY %s %s\n", hostOpenerShimAsset, hostOpenerShimDest)
-	links := make([]string, 0, len(hostOpenerShimAliases))
+	links := []string{fmt.Sprintf("ln -sf %s %s", hostOpenerShimTarget, hostOpenerShimDest)}
 	for _, alias := range hostOpenerShimAliases {
-		links = append(links, fmt.Sprintf("ln -sf xdg-open %s", path.Join(path.Dir(hostOpenerShimDest), alias)))
+		links = append(
+			links,
+			fmt.Sprintf("ln -sf %s %s", hostOpenerShimTarget, path.Join(path.Dir(hostOpenerShimDest), alias)),
+		)
 	}
 	fmt.Fprintf(&block, "RUN %s\n", strings.Join(links, " && "))
 	block.WriteString("ENV BROWSER=\"xdg-open\"\n")

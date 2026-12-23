@@ -1,0 +1,353 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func runOpenForTest(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := runOpen("xdg-open", args, &stdout, &stderr)
+	return code, stdout.String(), stderr.String()
+}
+
+func stubOpenIdentifier(t *testing.T, identifier string) {
+	t.Helper()
+	previous := newOpenIdentifier
+	newOpenIdentifier = func() (string, error) { return identifier, nil }
+	t.Cleanup(func() { newOpenIdentifier = previous })
+}
+
+func TestOpenDispatchesFromShimNamesAndVerb(t *testing.T) {
+	for _, name := range []string{"xdg-open", "x-www-browser", "sensible-browser"} {
+		t.Run(name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := runProgram(name, []string{"--version"}, strings.NewReader(""), &stdout, &stderr)
+			if code != openExitOK {
+				t.Fatalf("exit = %d, want %d; stderr = %q", code, openExitOK, stderr.String())
+			}
+			want := name + " (agents-sandbox host opener shim)\n"
+			if stdout.String() != want {
+				t.Errorf("stdout = %q, want %q", stdout.String(), want)
+			}
+			if stderr.Len() != 0 {
+				t.Errorf("stderr = %q, want empty", stderr.String())
+			}
+		})
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"open", "--version"}, strings.NewReader(""), &stdout, &stderr)
+	if code != openExitOK {
+		t.Fatalf("open verb exit = %d, want %d; stderr = %q", code, openExitOK, stderr.String())
+	}
+	want := "agents-sandbox-guest (agents-sandbox host opener shim)\n"
+	if stdout.String() != want {
+		t.Errorf("open verb stdout = %q, want %q", stdout.String(), want)
+	}
+}
+
+func TestOpenVersionHelpAndUsage(t *testing.T) {
+	code, stdout, stderr := runOpenForTest(t, "--version")
+	if code != openExitOK || stdout != "xdg-open (agents-sandbox host opener shim)\n" || stderr != "" {
+		t.Fatalf("--version: code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	for _, flag := range []string{"--help", "--manual"} {
+		code, stdout, stderr = runOpenForTest(t, flag)
+		if code != openExitUsage || stdout != "" ||
+			stderr != "usage: xdg-open URL (opens URL on the host through agents-sandbox)\n" {
+			t.Fatalf("%s: code %d, stdout %q, stderr %q", flag, code, stdout, stderr)
+		}
+	}
+
+	for _, args := range [][]string{nil, {"a", "b"}} {
+		code, stdout, stderr = runOpenForTest(t, args...)
+		if code != openExitUsage || stdout != "" || stderr != "usage: xdg-open URL\n" {
+			t.Fatalf("args %q: code %d, stdout %q, stderr %q", args, code, stdout, stderr)
+		}
+	}
+
+	oversized := strings.Repeat("a", hostOpenerMaxTargetBytes+1)
+	code, stdout, stderr = runOpenForTest(t, oversized)
+	wantOversized := "xdg-open: target longer than 8192 bytes\n"
+	if code != openExitUsage || stdout != "" || stderr != wantOversized {
+		t.Fatalf("oversized: code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestOpenCannotCreateSpool(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spool := filepath.Join(blocker, "open")
+	t.Setenv("AGENTS_SANDBOX_OPEN_SPOOL", spool)
+
+	code, stdout, stderr := runOpenForTest(t, "https://example.com")
+	want := "xdg-open: cannot create " + spool + "; open this yourself: https://example.com\n"
+	if code != openExitNoLauncher || stdout != "" || stderr != want {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestOpenMapsHostVerdicts(t *testing.T) {
+	const target = "https://example.com/?a=1&b=2"
+	tests := []struct {
+		name       string
+		response   string
+		wantCode   int
+		wantStderr string
+	}{
+		{
+			name:       "ok",
+			response:   "ok\n",
+			wantCode:   openExitOK,
+			wantStderr: "",
+		},
+		{
+			name:       "refused with reason",
+			response:   "refused\tscheme not allowed\n",
+			wantCode:   openExitRefused,
+			wantStderr: "xdg-open: not opened on the host: scheme not allowed; open this yourself: " + target + "\n",
+		},
+		{
+			name:       "refused without separator",
+			response:   "refused\n",
+			wantCode:   openExitRefused,
+			wantStderr: "xdg-open: not opened on the host: refused; open this yourself: " + target + "\n",
+		},
+		{
+			name:       "refused with empty reason",
+			response:   "refused\t\n",
+			wantCode:   openExitRefused,
+			wantStderr: "xdg-open: not opened on the host: ; open this yourself: " + target + "\n",
+		},
+		{
+			name:       "unexpected verdict",
+			response:   "maybe\n",
+			wantCode:   openExitRefused,
+			wantStderr: "xdg-open: unexpected answer from the host; open this yourself: " + target + "\n",
+		},
+		{
+			name:       "unterminated verdict",
+			response:   "ok",
+			wantCode:   openExitRefused,
+			wantStderr: "xdg-open: unexpected answer from the host; open this yourself: " + target + "\n",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			spool := filepath.Join(t.TempDir(), "open")
+			if err := os.MkdirAll(spool, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AGENTS_SANDBOX_OPEN_SPOOL", spool)
+			t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "1")
+			stubOpenIdentifier(t, "request1")
+			responsePath := filepath.Join(spool, "request1.response")
+			if err := os.WriteFile(responsePath, []byte(tc.response), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			code, stdout, stderr := runOpenForTest(t, target)
+			if code != tc.wantCode || stdout != "" || stderr != tc.wantStderr {
+				t.Fatalf("code %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+			if _, err := os.Stat(responsePath); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("response file was not removed: %v", err)
+			}
+			request, err := os.ReadFile(filepath.Join(spool, "request1.request"))
+			if err != nil {
+				t.Fatalf("read request: %v", err)
+			}
+			if string(request) != target+"\n" {
+				t.Errorf("request = %q, want %q", request, target+"\n")
+			}
+			if _, err := os.Stat(filepath.Join(spool, ".request1.tmp")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("temp file was not renamed away: %v", err)
+			}
+		})
+	}
+}
+
+func TestOpenTimesOutAndRemovesTheRequest(t *testing.T) {
+	spool := filepath.Join(t.TempDir(), "open")
+	t.Setenv("AGENTS_SANDBOX_OPEN_SPOOL", spool)
+	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "0")
+	stubOpenIdentifier(t, "timeout1")
+
+	code, stdout, stderr := runOpenForTest(t, "https://example.com")
+	want := "xdg-open: no answer from the host (opening links needs an attached agents-sandbox launcher with open-links enabled); open this yourself: https://example.com\n"
+	if code != openExitNoLauncher || stdout != "" || stderr != want {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	entries, err := os.ReadDir(spool)
+	if err != nil {
+		t.Fatalf("read spool: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("spool has leftover entries: %v", entries)
+	}
+}
+
+func TestOpenPollsUntilTheResponseArrives(t *testing.T) {
+	spool := filepath.Join(t.TempDir(), "open")
+	if err := os.MkdirAll(spool, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTS_SANDBOX_OPEN_SPOOL", spool)
+	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "2")
+	stubOpenIdentifier(t, "poll1")
+
+	var sleeps []time.Duration
+	previousSleep := openSleep
+	openSleep = func(duration time.Duration) {
+		sleeps = append(sleeps, duration)
+		if err := os.WriteFile(filepath.Join(spool, "poll1.response"), []byte("ok\n"), 0o600); err != nil {
+			t.Fatalf("write response during poll: %v", err)
+		}
+	}
+	t.Cleanup(func() { openSleep = previousSleep })
+
+	code, stdout, stderr := runOpenForTest(t, "https://example.com")
+	if code != openExitOK || stdout != "" || stderr != "" {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if len(sleeps) != 1 || sleeps[0] != 100*time.Millisecond {
+		t.Fatalf("sleeps = %v, want one 100ms poll wait", sleeps)
+	}
+}
+
+func TestOpenIgnoresNonRegularResponseFile(t *testing.T) {
+	spool := filepath.Join(t.TempDir(), "open")
+	responseDirectory := filepath.Join(spool, "dir1.response")
+	if err := os.MkdirAll(responseDirectory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTS_SANDBOX_OPEN_SPOOL", spool)
+	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "2")
+	stubOpenIdentifier(t, "dir1")
+
+	var sleeps int
+	previousSleep := openSleep
+	openSleep = func(time.Duration) { sleeps++ }
+	t.Cleanup(func() { openSleep = previousSleep })
+
+	code, _, stderr := runOpenForTest(t, "https://example.com")
+	if code != openExitNoLauncher || !strings.Contains(stderr, "no answer from the host") {
+		t.Fatalf("code %d, stderr %q", code, stderr)
+	}
+	if sleeps != 2 {
+		t.Errorf("sleeps = %d, want 2 polls", sleeps)
+	}
+}
+
+func TestOpenRequestWriteFailuresExitWithoutDiagnostic(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(spool string)
+	}{
+		{
+			name: "temporary file is a directory",
+			setup: func(spool string) {
+				if err := os.MkdirAll(filepath.Join(spool, ".fail1.tmp"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "request path is a directory",
+			setup: func(spool string) {
+				if err := os.MkdirAll(filepath.Join(spool, "fail1.request"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			spool := filepath.Join(t.TempDir(), "open")
+			if err := os.MkdirAll(spool, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(spool)
+			t.Setenv("AGENTS_SANDBOX_OPEN_SPOOL", spool)
+			t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "1")
+			stubOpenIdentifier(t, "fail1")
+
+			code, stdout, stderr := runOpenForTest(t, "https://example.com")
+			if code != openExitNoLauncher || stdout != "" || stderr != "" {
+				t.Fatalf("code %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+		})
+	}
+}
+
+func TestOpenIdentifierFailureExitsNoLauncher(t *testing.T) {
+	spool := filepath.Join(t.TempDir(), "open")
+	t.Setenv("AGENTS_SANDBOX_OPEN_SPOOL", spool)
+	previous := newOpenIdentifier
+	newOpenIdentifier = func() (string, error) { return "", errors.New("no randomness") }
+	t.Cleanup(func() { newOpenIdentifier = previous })
+
+	code, stdout, stderr := runOpenForTest(t, "https://example.com")
+	if code != openExitNoLauncher || stdout != "" || stderr != "" {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestOpenEnvironmentDefaults(t *testing.T) {
+	if hostOpenerSpoolPath != "/home/dev/.local/state/agents-sandbox/open" {
+		t.Fatalf("default spool path = %q", hostOpenerSpoolPath)
+	}
+	t.Setenv("AGENTS_SANDBOX_OPEN_SPOOL", "")
+	if got := openSpoolPath(); got != hostOpenerSpoolPath {
+		t.Errorf("empty spool env = %q, want %q", got, hostOpenerSpoolPath)
+	}
+	t.Setenv("AGENTS_SANDBOX_OPEN_SPOOL", "/tmp/custom-open")
+	if got := openSpoolPath(); got != "/tmp/custom-open" {
+		t.Errorf("spool env = %q, want /tmp/custom-open", got)
+	}
+
+	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "")
+	if got := openTimeoutTenths(); got != hostOpenerTimeoutTenths {
+		t.Errorf("empty timeout env = %d, want %d", got, hostOpenerTimeoutTenths)
+	}
+	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "12")
+	if got := openTimeoutTenths(); got != 12 {
+		t.Errorf("timeout env = %d, want 12", got)
+	}
+	t.Setenv("AGENTS_SANDBOX_OPEN_TIMEOUT_TENTHS", "not-a-number")
+	if got := openTimeoutTenths(); got != 0 {
+		t.Errorf("invalid timeout env = %d, want 0", got)
+	}
+}
+
+func TestOpenIdentifierIsRandomHex(t *testing.T) {
+	first, err := randomOpenIdentifier()
+	if err != nil {
+		t.Fatalf("randomOpenIdentifier: %v", err)
+	}
+	second, err := randomOpenIdentifier()
+	if err != nil {
+		t.Fatalf("randomOpenIdentifier: %v", err)
+	}
+	if len(first) != 24 {
+		t.Errorf("identifier length = %d, want 24 hex characters", len(first))
+	}
+	for _, char := range first {
+		if !strings.ContainsRune("0123456789abcdef", char) {
+			t.Errorf("identifier %q has non-hex character %q", first, char)
+		}
+	}
+	if first == second {
+		t.Errorf("two random identifiers matched: %q", first)
+	}
+}
