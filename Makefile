@@ -1,4 +1,4 @@
-.PHONY: build devtool build-release build-release-all build-darwin-check bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test journeys-summary-jq-compat test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test request-coderabbit-review-test wait-for-review-test wait-for-greptile-test backport-audit-test open-backport-pr-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
+.PHONY: build build-release build-release-all build-darwin-check bootstrap test test-uncached fuzz test-race test-integration test-msb test-msb-startup test-msb-sdk test-msb-cold test-msb-startup-cold test-msb-journeys msb-reuse-root compile-all vulncheck deadcode deadcode-test mutation modelsdev-catalogue coverage coverage-junit lint lint-changed actionlint fmt validate-fmt run cleanup-branches cleanup-branches-test surface-sweep-test journeys-summary-test journeys-summary-jq-compat test-scrubbed test-hermetic test-hermetic-sentinel envelope-test check check-test verify print-check-targets check-local-changes check-branch-changes check-selected changed-files-test changed-packages-test changed-targets-test changelog-presence all clean install-bash-completion install-head install-head-and-bash-completion upgrade-deps docs-diagrams docs-linkcheck docs-linkcheck-test ci-guards-check ci-guards-check-test changelog-check changelog-check-test enqueue-pr-test pr-review-gate-test pr-review-state-test request-coderabbit-test request-coderabbit-review-test wait-for-review-test wait-for-greptile-test backport-audit-test open-backport-pr-test new-changelog-fragment-test event-base-test classify-changes-test wait-for-checks-test brain-check brain-check-test shellcheck shell-portability shell-portability-test docs-serve
 
 .DEFAULT_GOAL := build
 
@@ -96,26 +96,6 @@ NO_EMBEDDED_FFI_TAG = microsandbox_ffi_path
 GOFLAGS_TRIMPATH = GOFLAGS="-trimpath$(if $(GOFLAGS), $(GOFLAGS))"
 
 ARTIFACT = agents-sandbox-$(GOOS)-$(GOARCH)
-# The Go helper behind the fast-loop shell entry points. Every `devtool`
-# invocation rebuilds it into a per-checkout host cache outside the workspace:
-# Go's content-addressed build cache makes an unchanged build cheap, while a
-# source edit or deletion can never leave a stale binary behind. An external
-# DEVTOOL (environment or command line) names a prebuilt executable Make only
-# validates. Callers and CI share this one binary rather than per-script shims.
-REPO_ROOT := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
-DEVTOOL_CACHE_ROOT ?= $(if $(XDG_CACHE_HOME),$(XDG_CACHE_HOME),$(HOME)/.cache)/agents-sandbox/devtool
-DEVTOOL_CHECKOUT_KEY := $(shell printf '%s' "$(REPO_ROOT)" | cksum | awk '{print $$1 "-" $$2}')
-ifeq ($(origin DEVTOOL),undefined)
-DEVTOOL := $(DEVTOOL_CACHE_ROOT)/$(DEVTOOL_CHECKOUT_KEY)/devtool
-DEVTOOL_EXTERNAL := 0
-else
-DEVTOOL_EXTERNAL := 1
-endif
-# A bare DEVTOOL value (no slash) would resolve through PATH at execution while
-# validation tests the local path; prefix ./ so both name the same file. Quote
-# the result at every execution site so paths with whitespace stay one word.
-DEVTOOL_COMMAND = $(if $(findstring /,$(DEVTOOL)),$(DEVTOOL),./$(DEVTOOL))
-
 RELEASE_TARGETS = \
 	linux/amd64/x86_64-linux-gnu.2.28 \
 	linux/arm64/aarch64-linux-gnu.2.28 \
@@ -123,25 +103,6 @@ RELEASE_TARGETS = \
 
 build:
 	CGO_ENABLED=1 go build -ldflags "-X main.version=$(VERSION)" -o agents-sandbox ./cmd/agents-sandbox
-
-ifeq ($(DEVTOOL_EXTERNAL),1)
-devtool:
-	@test -f "$(DEVTOOL_COMMAND)" && test -x "$(DEVTOOL_COMMAND)" || { echo "devtool: DEVTOOL=$(DEVTOOL) is not an executable file" >&2; exit 1; }
-else
-devtool:
-	@case "$(abspath $(DEVTOOL))" in "$(REPO_ROOT)"|"$(REPO_ROOT)"/*) \
-		echo "devtool: cache path $(DEVTOOL) is inside the repository $(REPO_ROOT); set DEVTOOL_CACHE_ROOT to host-only storage outside the workspace" >&2; \
-		exit 1;; \
-	esac
-	@mkdir -p "$(dir $(DEVTOOL))"
-	@cache="$$(cd "$(dir $(DEVTOOL))" && pwd -P)" || exit 1; \
-	repo="$$(cd "$(REPO_ROOT)" && pwd -P)" || exit 1; \
-	case "$$cache/" in "$$repo"/*) \
-		echo "devtool: cache path $(DEVTOOL) resolves inside the repository $(REPO_ROOT); set DEVTOOL_CACHE_ROOT to host-only storage outside the workspace" >&2; \
-		exit 1;; \
-	esac
-	cd "$(REPO_ROOT)" && env -u GOOS -u GOARCH $(GOFLAGS_TRIMPATH) CGO_ENABLED=0 go build -o "$(DEVTOOL)" ./cmd/devtool
-endif
 
 build-release: export CC=zig cc -target $(ZIG_TARGET)
 build-release: export CXX=zig c++ -target $(ZIG_TARGET)
@@ -501,8 +462,8 @@ lint:
 # Lint only the packages a diff touches, for the diff-gated fast loop
 # (check-local-changes/check-branch-changes). `make check` and CI keep the
 # full-module `lint`.
-lint-changed: devtool
-	@packages="$$("$(DEVTOOL_COMMAND)" changed-packages $${BASE:+--base $$BASE} $(MODE))" || exit $$?; \
+lint-changed:
+	@packages="$$(./scripts/devtool.sh changed-packages $${BASE:+--base $$BASE} $(MODE))" || exit $$?; \
 	if [ -z "$$packages" ]; then echo "lint-changed: no changed Go packages"; exit 0; fi; \
 	echo "lint-changed:" $$packages; \
 	$(GOFLAGS_TRIMPATH) golangci-lint run --build-tags 'integration msb microsandbox_ffi_path' $$packages
@@ -723,8 +684,8 @@ verify:
 # A map-script failure is an error, never "no changed files": an empty selection
 # means the script succeeded and found none. The changelog-presence check always
 # runs beside the selected targets: the presence rule otherwise fires only in CI.
-check-local-changes: devtool
-	@targets="$$(DEVTOOL_REPO_ROOT="$(REPO_ROOT)" "$(DEVTOOL_COMMAND)" changed-targets local)" || { echo "check-local-changes: devtool changed-targets failed" >&2; exit 1; }; \
+check-local-changes:
+	@targets="$$(./scripts/devtool.sh changed-targets local)" || { echo "check-local-changes: devtool changed-targets failed" >&2; exit 1; }; \
 	if [ -z "$$targets" ]; then \
 		$(MAKE) --no-print-directory changelog-presence MODE=local || exit 1; \
 		echo "check-local-changes: no changed files"; exit 0; \
@@ -733,8 +694,8 @@ check-local-changes: devtool
 	echo "check-local-changes: $$selected"; \
 	$(MAKE) --no-print-directory check-selected TARGETS="$$selected" MODE=local
 
-check-branch-changes: devtool
-	@targets="$$(DEVTOOL_REPO_ROOT="$(REPO_ROOT)" "$(DEVTOOL_COMMAND)" changed-targets branch $${BASE:+--base $$BASE})" || { echo "check-branch-changes: devtool changed-targets failed" >&2; exit 1; }; \
+check-branch-changes:
+	@targets="$$(./scripts/devtool.sh changed-targets branch $${BASE:+--base $$BASE})" || { echo "check-branch-changes: devtool changed-targets failed" >&2; exit 1; }; \
 	if [ -z "$$targets" ]; then \
 		$(MAKE) --no-print-directory changelog-presence MODE=branch $${BASE:+BASE=$$BASE} || exit 1; \
 		echo "check-branch-changes: no changed files"; exit 0; \
@@ -760,15 +721,15 @@ check-selected:
 # specs/ci/changelog-fragments.md.
 MODE ?= local
 PR ?= $(shell gh pr view --json number --jq .number 2>/dev/null)
-changelog-presence: devtool
+changelog-presence:
 	@pr="$(if $(filter branch,$(MODE)),$(PR))"; \
 	changed_file="$$(mktemp)"; trap 'rm -f "$$changed_file"' EXIT; \
 	status=0; \
 	mode="$(MODE)"; \
 	if [ "$$mode" = branch ]; then \
-		"$(DEVTOOL_COMMAND)" changed-files --status $${BASE:+--base $$BASE} branch >"$$changed_file" 2>/dev/null || status=$$?; \
+		./scripts/devtool.sh changed-files --status $${BASE:+--base $$BASE} branch >"$$changed_file" 2>/dev/null || status=$$?; \
 	else \
-		"$(DEVTOOL_COMMAND)" changed-files local >"$$changed_file" || status=$$?; \
+		./scripts/devtool.sh changed-files local >"$$changed_file" || status=$$?; \
 	fi; \
 	if [ "$$status" -eq 3 ]; then \
 		echo "changelog-presence: base ref unresolvable; skipping presence check"; exit 0; \

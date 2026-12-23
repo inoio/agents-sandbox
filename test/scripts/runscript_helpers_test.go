@@ -53,7 +53,7 @@ func RunScript(tb testing.TB, dir string, extraEnv map[string]string, script str
 func RunDevtool(tb testing.TB, dir string, extraEnv map[string]string, args ...string) ScriptResult {
 	tb.Helper()
 	trackDevtoolInputs(tb, repositoryRoot(tb))
-	cmd := exec.CommandContext(context.Background(), testDevtoolBinary, args...)
+	cmd := exec.CommandContext(context.Background(), devtoolBinary(tb), args...)
 	cmd.Dir = dir
 	cmd.Env = withRaceExitSleepDisabled(
 		overlayEnvironment(testutil.GitIsolationEnvironment(os.Environ()), extraEnv),

@@ -68,10 +68,11 @@ into that consumer's `*_helpers_test.go` the same way, rather than kept importab
 The remaining standalone tools (`scripts/*.sh`, `ci/*.sh`) stay bash: a Makefile target, a CI workflow, or a human runs one
 file from a checkout with no build step. The changed-* tools are the deliberate exception: they live in
 `cmd/devtool` (with helper packages in `internal/devtool`) because their shared diff and target-map logic is reused.
-`make devtool` rebuilds it into a per-checkout host cache outside the workspace (Go's build cache makes an unchanged build
-cheap); `test/scripts` builds its own copy in `TestMain` and passes it through `DEVTOOL`, which Make only validates. The
-Makefile root for `changed-targets` comes only from `--make-root` or `DEVTOOL_REPO_ROOT` from Make, never the
-inspected `--repo` or the caller's working directory; there is no `.cache/devtool` binary in the checkout.
+`scripts/devtool.sh` launches it from a fresh temporary build directory outside the workspace (Go's build cache makes a
+warm build cheap) and lets an explicit `DEVTOOL` name an executable it runs instead; `test/scripts` builds its own copy
+lazily in the helper used by devtool-consuming tests and passes it through `DEVTOOL`. The Makefile root for
+`changed-targets` comes only from `--make-root` or `DEVTOOL_REPO_ROOT` (exported by the launcher), never the inspected
+`--repo` or the caller's working directory; no persistent devtool binary lives in the checkout.
 
 The devtool packages' default tests never spawn real `git` or `make`: `internal/devtool/git` exposes `SetCommand` and the
 changed/release/CLI packages use their own command seams or the git seam with fakes, while filesystem fixtures stay in temp

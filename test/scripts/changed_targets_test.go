@@ -672,9 +672,11 @@ func TestChangedTargetsMakeRootAuthority(t *testing.T) {
 	})
 }
 
-// TestMakefileDevtoolHandoff pins that Make validates and executes the same
-// DEVTOOL path as one shell word, both for a path containing spaces and for a
-// bare filename that would otherwise resolve through PATH.
+// TestMakefileDevtoolHandoff pins that Make runs the checked-in devtool
+// launcher from a checkout path containing spaces and that the launcher
+// resolves an explicit DEVTOOL path as one shell word, both for a path
+// containing spaces and for a bare filename that would otherwise resolve
+// through PATH.
 func TestMakefileDevtoolHandoff(t *testing.T) {
 	t.Parallel()
 	targets := []string{"lint-changed", "check-local-changes", "check-branch-changes"}
@@ -688,13 +690,27 @@ func TestMakefileDevtoolHandoff(t *testing.T) {
 		for _, target := range targets {
 			t.Run(mode.name+" "+target, func(t *testing.T) {
 				t.Parallel()
-				dir := t.TempDir()
+				base := t.TempDir()
+				dir := filepath.Join(base, "checkout with space")
+				if err := os.MkdirAll(dir, 0o750); err != nil {
+					t.Fatalf("create fixture dir: %v", err)
+				}
 				makefile, err := os.ReadFile(filepath.Join(repositoryRoot(t), "Makefile"))
 				if err != nil {
 					t.Fatalf("read Makefile: %v", err)
 				}
 				if err := os.WriteFile(filepath.Join(dir, "Makefile"), makefile, 0o600); err != nil {
 					t.Fatalf("copy Makefile: %v", err)
+				}
+				launcher, err := os.ReadFile(filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"))
+				if err != nil {
+					t.Fatalf("read devtool launcher: %v", err)
+				}
+				if err := os.MkdirAll(filepath.Join(dir, "scripts"), 0o750); err != nil {
+					t.Fatalf("create scripts dir: %v", err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "scripts", "devtool.sh"), launcher, 0o755); err != nil {
+					t.Fatalf("copy devtool launcher: %v", err)
 				}
 				if err := os.MkdirAll(filepath.Join(dir, "ci"), 0o750); err != nil {
 					t.Fatalf("create ci dir: %v", err)
@@ -728,47 +744,6 @@ func TestMakefileDevtoolHandoff(t *testing.T) {
 	}
 }
 
-// TestDevtoolCachePathMustStayOutsideRepository pins that the default build
-// refuses a cache inside the checkout, where a guest-writable workspace could
-// replace the helper between the build and its execution.
-func TestDevtoolCachePathMustStayOutsideRepository(t *testing.T) {
-	t.Parallel()
-	root := repositoryRoot(t)
-	inside := filepath.Join(root, "inside-devtool-cache")
-	//testenv:allow the cache-guard case must run make without the harness's DEVTOOL override
-	environ := os.Environ()
-	env := make([]string, 0, len(environ)+1)
-	for _, entry := range environ {
-		if strings.HasPrefix(entry, "DEVTOOL=") || strings.HasPrefix(entry, "MAKEFLAGS=") {
-			continue
-		}
-		env = append(env, entry)
-	}
-	env = append(env, "MAKEFLAGS=")
-	command := exec.Command(
-		"make",
-		"-s",
-		"--no-print-directory",
-		"-C",
-		t.TempDir(),
-		"-f",
-		filepath.Join(root, "Makefile"),
-		"DEVTOOL_CACHE_ROOT="+inside,
-		"devtool",
-	)
-	command.Env = env
-	output, err := command.CombinedOutput()
-	if err == nil {
-		t.Fatalf("make devtool accepted a cache inside the repository:\n%s", output)
-	}
-	if !strings.Contains(string(output), "inside the repository") {
-		t.Fatalf("output = %q, want the cache-location diagnostic", output)
-	}
-	if _, statErr := os.Stat(inside); statErr == nil {
-		t.Fatalf("cache directory %s was created", inside)
-	}
-}
-
 // TestChangedLoopsPropagateChangelogPresenceFailure pins that an empty target
 // selection fails when the changelog-presence child fails, instead of printing
 // "no changed files" and exiting zero.
@@ -790,10 +765,16 @@ func TestChangedLoopsPropagateChangelogPresenceFailure(t *testing.T) {
 				t.Fatalf("read Makefile: %v", err)
 			}
 			repo.Write("Makefile", string(makefile))
+			launcher, err := os.ReadFile(filepath.Join(repositoryRoot(t), "scripts", "devtool.sh"))
+			if err != nil {
+				t.Fatalf("read devtool launcher: %v", err)
+			}
+			repo.Write("scripts/devtool.sh", string(launcher))
 			repo.Write("ci/check-changelog.sh", "#!/bin/sh\nexit 1\n")
-			script := filepath.Join(repo.Dir(), "ci", "check-changelog.sh")
-			if err := os.Chmod(script, 0o755); err != nil {
-				t.Fatalf("chmod changelog stub: %v", err)
+			for _, relative := range []string{"ci/check-changelog.sh", "scripts/devtool.sh"} {
+				if err := os.Chmod(filepath.Join(repo.Dir(), relative), 0o755); err != nil {
+					t.Fatalf("chmod %s: %v", relative, err)
+				}
 			}
 			repo.Commit("base")
 

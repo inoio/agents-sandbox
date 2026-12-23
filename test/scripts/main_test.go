@@ -8,13 +8,19 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
 	mocks "github.com/inoio/agents-sandbox/internal/testutil/mocks"
 )
 
-var testDevtoolBinary string
+var (
+	testDevtoolOnce   sync.Once
+	testDevtoolBinary string
+	testDevtoolDir    string
+	errDevtoolBuild   error
+)
 
 func TestMain(m *testing.M) {
 	Register("gh", fakeGhHandler)
@@ -33,46 +39,40 @@ func TestMain(m *testing.M) {
 	if status := Dispatch(); status >= 0 {
 		syscall.Exit(status)
 	}
-	devtoolDir, err := os.MkdirTemp("", "devtool-test-")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "create devtool test dir: %v\n", err)
-		os.Exit(1)
-	}
-	binary := filepath.Join(devtoolDir, "devtool")
-	testDevtoolBinary = binary
-	build := exec.Command("go", "build", "-o", binary, "./cmd/devtool")
-	build.Dir = repositoryRootForMain()
-	build.Stdout = os.Stdout
-	build.Stderr = os.Stderr
-	if err := build.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "build cmd/devtool: %v\n", err)
-		os.Exit(1)
-	}
-	os.Setenv(
-		"DEVTOOL",
-		binary,
-	) //testenv:allow every test and make invocation uses the same freshly built devtool binary
 	mocks.InitFailFastMocks(m)
-	_ = os.RemoveAll(devtoolDir)
+	if testDevtoolDir != "" {
+		_ = os.RemoveAll(testDevtoolDir)
+	}
 }
 
-func repositoryRootForMain() string {
-	dir, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "getwd: %v\n", err)
-		os.Exit(1)
-	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
+// devtoolBinary builds cmd/devtool once for the tests that consume it. Keeping
+// the build out of TestMain means an unrelated test selection, such as the
+// changelog checker tests, never depends on successfully producing the helper.
+func devtoolBinary(tb testing.TB) string {
+	tb.Helper()
+	root := repositoryRoot(tb)
+	testDevtoolOnce.Do(func() {
+		//nolint:usetesting // shared package-wide by lazy devtool tests; per-test cleanup would remove it while parallel tests still run
+		dir, err := os.MkdirTemp("", "devtool-test-")
+		if err != nil {
+			errDevtoolBuild = fmt.Errorf("create devtool test dir: %w", err)
+			return
 		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			fmt.Fprintln(os.Stderr, "no go.mod found above the working directory")
-			os.Exit(1)
+		testDevtoolDir = dir
+		binary := filepath.Join(dir, "devtool")
+		build := exec.Command("go", "build", "-o", binary, "./cmd/devtool")
+		build.Dir = root
+		output, err := build.CombinedOutput()
+		if err != nil {
+			errDevtoolBuild = fmt.Errorf("build cmd/devtool: %w\n%s", err, output)
+			return
 		}
-		dir = parent
+		testDevtoolBinary = binary
+	})
+	if errDevtoolBuild != nil {
+		tb.Fatalf("%v", errDevtoolBuild)
 	}
+	return testDevtoolBinary
 }
 
 // TestTrackScriptInputs makes every tracked shell script, every jq program a

@@ -2,6 +2,7 @@ package scripts
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,13 +138,14 @@ func TestChangelogPresenceTarget(t *testing.T) {
 }
 
 // newChangelogPresenceRepo builds an empty fixture repository carrying a copy
-// of the checker the changelog-presence target invokes. It is committed as a
-// base member so the fixture repo's own diff never includes it; devtool is
-// supplied through the DEVTOOL environment by TestMain.
+// of the checker and devtool launcher the changelog-presence target invokes.
+// They are committed as base members so the fixture repo's own diff never
+// includes them; devtool is supplied through the DEVTOOL environment by
+// runRepositoryMake.
 func newChangelogPresenceRepo(t *testing.T) *Repo {
 	t.Helper()
 	repo := New(t)
-	for _, relative := range []string{"ci/check-changelog.sh"} {
+	for _, relative := range []string{"ci/check-changelog.sh", "scripts/devtool.sh"} {
 		data, err := os.ReadFile(filepath.Join(repositoryRoot(t), relative))
 		if err != nil {
 			t.Fatalf("read %s: %v", relative, err)
@@ -180,9 +182,11 @@ func runRepositoryMake(t *testing.T, dir string, extraEnv map[string]string, arg
 		t.Fatalf("read Makefile: %v", err)
 	}
 	trackDevtoolInputs(t, root)
+	overlay := map[string]string{"DEVTOOL": devtoolBinary(t)}
+	maps.Copy(overlay, extraEnv)
 	environ := overlayEnvironment(
 		os.Environ(),
-		extraEnv,
+		overlay,
 	) //testenv:allow make needs the caller's PATH and toolchain selection
 	filtered := make([]string, 0, len(environ)+1)
 	for _, entry := range environ {

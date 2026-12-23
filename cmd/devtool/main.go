@@ -79,7 +79,7 @@ finalizing.
 
 The full check target set is read from the Makefile at the trusted repository
 root, separate from the repository being inspected: --make-root, then
-DEVTOOL_REPO_ROOT (set by Make). The Makefile root is never derived from
+DEVTOOL_REPO_ROOT (set by the devtool launcher). The Makefile root is never derived from
 --repo or the caller's working directory.
 
 Usage:
@@ -258,7 +258,7 @@ func runChangedTargets(args []string, stdout, stderr io.Writer, getenv func(stri
 }
 
 // resolveTargetsRoot finds the trusted checkout holding the Makefile: an
-// explicit --make-root wins, then DEVTOOL_REPO_ROOT from Make. The inspected
+// explicit --make-root wins, then DEVTOOL_REPO_ROOT from the launcher. The inspected
 // --repo and the caller's working directory are never used.
 func resolveTargetsRoot(makeRoot, environmentRoot string) (string, error) {
 	if makeRoot != "" {
