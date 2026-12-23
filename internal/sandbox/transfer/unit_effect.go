@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
 )
@@ -185,4 +186,20 @@ func ReadUnit(home string, policy WriteBackPolicy) ([]UnitFile, *UnitRefusal) {
 		files = append(files, UnitFile{Path: rel, Content: content})
 	}
 	return files, nil
+}
+
+// configUnitOf is the config unit the named harness's profile declares. A
+// policy cannot review a harness whose profile names no unit, so a missing
+// profile or capability stops the program instead of leaving the policy with an
+// empty file set that supports nothing.
+func configUnitOf(agentName string) agent.ConfigUnit {
+	profile, found := agent.Lookup(agentName)
+	if !found {
+		panic("transfer: no agent profile named " + agentName)
+	}
+	unit, declared := agent.ConfigUnitOf(profile)
+	if !declared {
+		panic("transfer: agent " + agentName + " declares no config unit")
+	}
+	return unit
 }

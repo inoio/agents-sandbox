@@ -17,6 +17,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 
+	"github.com/inoio/agents-sandbox/internal/agent"
 	"github.com/inoio/agents-sandbox/internal/configdecode"
 	"github.com/inoio/agents-sandbox/internal/modelsdev"
 	"github.com/inoio/agents-sandbox/internal/sandbox/readback"
@@ -184,29 +185,33 @@ func opencode2TransferPolicy() TransferPolicy {
 func (opencode2Policy) Name() string           { return "opencode2" }
 func (opencode2Policy) HarnessVersion() string { return opencode2ReviewedVersion }
 
-// FileSupported admits the two config files opencode2 reads that the seed
-// copies; config.json and every other opencode*.json* name are outside.
+// opencode2ConfigUnit is the profile's statement of the files opencode2 reads
+// together; the policy only decides what to do with each.
+var opencode2ConfigUnit = sync.OnceValue(func() agent.ConfigUnit { return configUnitOf(opencode2PolicyName) })
+
+const opencode2PolicyName = "opencode2"
+
+// FileSupported admits the config files the profile's unit says the transfer
+// copies (opencode.json and opencode.jsonc); config.json and every other
+// opencode*.json* name are outside.
 func (opencode2Policy) FileSupported(filePath string) bool {
-	base := path.Base(filePath)
-	return base == "opencode.json" || base == "opencode.jsonc"
+	return opencode2ConfigUnit().Copies(path.Base(filePath))
 }
 
-// UnitMember admits the three files opencode2 reads: config.json is in the
-// unit though the seed never copies it.
-func (p opencode2Policy) UnitMember(filePath string) bool {
-	return p.FileSupported(filePath) || path.Base(filePath) == "config.json"
+// UnitMember admits every file opencode2 reads: config.json is in the unit
+// though the seed never copies it.
+func (opencode2Policy) UnitMember(filePath string) bool {
+	return opencode2ConfigUnit().Reads(path.Base(filePath))
 }
 
-// UnitFiles lists the three files opencode2 reads, in its config directory.
+// UnitFiles lists the files opencode2 reads, in its config directory.
 func (opencode2Policy) UnitFiles() []string {
-	return []string{
-		".config/opencode/config.json", ".config/opencode/opencode.json", ".config/opencode/opencode.jsonc",
-	}
+	return opencode2ConfigUnit().HomePaths()
 }
 
-// ManagedFile is opencode.jsonc, the file the launcher merges its config into.
+// ManagedFile is the file the launcher merges its config into.
 func (opencode2Policy) ManagedFile() string {
-	return ".config/opencode/opencode.jsonc"
+	return opencode2ConfigUnit().ManagedPath()
 }
 
 // ProviderEntry is provider.<id>.
