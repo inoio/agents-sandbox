@@ -208,6 +208,10 @@
 - `plans/2026-12-17-docker-buildx-compose-plan.md`
   - Description: TDD implementation plan for default Docker buildx and opt-in compose plugin: resolution, markers, stages, identity, docs, and msb verification.
   - Read If: Executing the docker buildx/compose feature task-by-task; changing `DockerSetting`, `docker-compose` flags, plugin stage rendering, or plugin smoke tests.
+- `plans/2026-12-23-claude-code-transfer-policy.md`
+  - Description: Proposal for the second reviewed strict-transfer policy (claude-code `settings.json`, #821): what the policy seam carries, the unit refactors first (#1294, #1302), the rows, open decisions.
+  - Read If: Planning a strict-transfer policy for a harness other than opencode2, claude-code settings seed/write-back, or the shared-unit refactors.
+
 ### `research/` - Findings on external tools and services
 
 - `research/coderabbit-oss-plan-limits.md`
