@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"math"
 	"os"
 	"os/user"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,12 +15,16 @@ import (
 )
 
 var (
-	lchown      = os.Lchown
+	chownPath   = os.Chown
 	lstatPath   = os.Lstat
 	removePath  = os.Remove
 	lookupUser  = user.Lookup
 	lookupGroup = user.LookupGroup
 )
+
+// maxLinuxID is the largest valid Linux uid_t/gid_t; 4294967295 is the
+// reserved all-ones value.
+const maxLinuxID = 4294967294
 
 func runFS(args []string, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -164,12 +166,15 @@ func resolveUserID(userPart string) (int, error) {
 	if id, ok := parseNumericID(userPart); ok {
 		return id, nil
 	}
+	if isUnsignedDecimal(userPart) {
+		return 0, errors.New("invalid user id")
+	}
 	account, err := lookupUser(userPart)
 	if err != nil {
 		return 0, err
 	}
-	id, err := strconv.Atoi(account.Uid)
-	if err != nil || id < 0 {
+	id, ok := parseNumericID(account.Uid)
+	if !ok {
 		return 0, errors.New("invalid user id")
 	}
 	return id, nil
@@ -179,20 +184,35 @@ func resolveGroupID(groupPart string) (int, error) {
 	if id, ok := parseNumericID(groupPart); ok {
 		return id, nil
 	}
+	if isUnsignedDecimal(groupPart) {
+		return 0, errors.New("invalid group id")
+	}
 	group, err := lookupGroup(groupPart)
 	if err != nil {
 		return 0, err
 	}
-	id, err := strconv.Atoi(group.Gid)
-	if err != nil || id < 0 {
+	id, ok := parseNumericID(group.Gid)
+	if !ok {
 		return 0, errors.New("invalid group id")
 	}
 	return id, nil
 }
 
+func isUnsignedDecimal(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	for i := range len(raw) {
+		if raw[i] < '0' || raw[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func parseNumericID(raw string) (int, bool) {
-	id, err := strconv.ParseUint(raw, 10, 0)
-	if err != nil || id > math.MaxInt {
+	id, err := strconv.ParseUint(raw, 10, 32)
+	if err != nil || id > maxLinuxID {
 		return 0, false
 	}
 	return int(id), true
@@ -200,27 +220,9 @@ func parseNumericID(raw string) (int, bool) {
 
 func chownTree(uid, gid int, recursive bool, path string) error {
 	if !recursive {
-		return lchown(path, uid, gid)
+		return chownPath(path, uid, gid)
 	}
-	info, err := lstatPath(path)
-	if err != nil {
-		return err
-	}
-	if chownErr := lchown(path, uid, gid); chownErr != nil {
-		return chownErr
-	}
-	if !info.IsDir() {
-		return nil
-	}
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		return err
-	}
-	var firstErr error
-	for _, entry := range entries {
-		firstErr = keepFirstError(firstErr, chownTree(uid, gid, true, filepath.Join(path, entry.Name())))
-	}
-	return firstErr
+	return chownTreeRecursive(uid, gid, path)
 }
 
 // keepFirstError returns first when it already holds an error, otherwise

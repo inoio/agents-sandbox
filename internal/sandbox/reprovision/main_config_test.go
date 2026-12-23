@@ -680,7 +680,7 @@ func TestProvisionCountsNoHomeWhoseFilesItCouldNotHandOver(t *testing.T) {
 	cf := codexConfigFiles("model = \"gpt-5\"\n")
 	sb := &failingExecSandbox{
 		MockSandbox: &msbtest.MockSandbox{
-			FSValue_:   msbtest.NewTestFS(nil),
+			FSValue_:   msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")}),
 			ShellCalls: &[]string{},
 		},
 		verb: "chown",

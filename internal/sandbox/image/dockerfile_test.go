@@ -842,7 +842,7 @@ func TestRenderDockerfileInstallsProfilePathScript(t *testing.T) {
 
 // TestRenderDockerfileIncludesGuestHelperStage pins that every agent's runner
 // image compiles the static guest helper in a cached tool stage and copies the
-// binary into the tool-owned bin tree.
+// binary under the root-owned helper directory.
 func TestRenderDockerfileIncludesGuestHelperStage(t *testing.T) {
 	for _, name := range []string{"opencode2", "pi", "claude-code"} {
 		t.Run(name, func(t *testing.T) {
@@ -857,7 +857,7 @@ func TestRenderDockerfileIncludesGuestHelperStage(t *testing.T) {
 				"COPY guestcmd /src/guestcmd",
 				"CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOPROXY=off",
 				`/usr/local/go/bin/go build -trimpath -ldflags="-s -w" -o /out/agents-sandbox-guest .`,
-				"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest /opt/agents-sandbox/bin/agents-sandbox-guest",
+				"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest /usr/libexec/agents-sandbox/agents-sandbox-guest",
 			} {
 				if !strings.Contains(rendered, want) {
 					t.Errorf("rendered Dockerfile missing %q; got:\n%s", want, rendered)
@@ -873,7 +873,7 @@ func TestRenderDockerfileIncludesGuestHelperStage(t *testing.T) {
 			}
 			if final := finalStage(t, rendered); !strings.Contains(
 				final,
-				"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest /opt/agents-sandbox/bin/agents-sandbox-guest",
+				"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest /usr/libexec/agents-sandbox/agents-sandbox-guest",
 			) {
 				t.Errorf("runner stage does not copy the guest helper binary; got:\n%s", final)
 			}
@@ -1193,6 +1193,15 @@ func TestRenderDockerfileOwnsAgentToolTreeAtCopy(t *testing.T) {
 	}
 	if strings.Contains(final, "chown -R") {
 		t.Errorf("ownership must not be a separate chown layer; got:\n%s", final)
+	}
+	if strings.Contains(final, "/opt/agents-sandbox/bin/agents-sandbox-guest") {
+		t.Errorf("the dev-owned tool tree must not contain the root-run guest helper; got:\n%s", final)
+	}
+	if !strings.Contains(
+		final,
+		"COPY --from=agents-sandbox-guest /out/agents-sandbox-guest /usr/libexec/agents-sandbox/agents-sandbox-guest",
+	) {
+		t.Errorf("hermes runner stage must install the helper under the root-owned path; got:\n%s", final)
 	}
 	devIdx := strings.LastIndex(final, "USER dev")
 	if devIdx < 0 || copyIdx > devIdx {

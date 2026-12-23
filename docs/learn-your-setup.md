@@ -64,6 +64,18 @@ after a learning session; every other agent uses the default copy in both cases.
 `opencode.jsonc` are copied together or not at all, and `config.json` is checked but never copied; the report names it
 as skipped. Any other `opencode*` file is reported and not copied.
 
+For claude-code the setting applies to the first-run copy of `~/.claude/settings.json` only; the configuration saved
+after a learning session is not covered. The copy admits `model`, `theme`, `verbose`, `includeCoAuthoredBy`,
+`cleanupPeriodDays`, the `permissions` rule lists (`allow`, `ask`, `deny`) and the `permissions.defaultMode` values
+`default`, `acceptEdits` and `plan`. An `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in the `env` table becomes a
+secret scoped to the endpoint's host and to the one header claude-code sends it in; the file then holds the
+`${NAME}` placeholder. The host is `api.anthropic.com`, or the host of your `ANTHROPIC_BASE_URL` when that is a plain
+`https` URL (a lowercase DNS name, no port, userinfo, query or path). Any other base URL leaves the key refused. A
+credential helper (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport`) or `ANTHROPIC_CUSTOM_HEADERS` refuses the
+file unless you agree in the dialog to leave that entry out and import the rest. `hooks`, `statusLine`, `mcpServers` and any other entry are refused unless you declare them in the import
+dialog. For `hooks`, `statusLine` and each `mcpServers` entry the dialog first offers to leave the entry out and import the
+rest; decline that and it offers to declare it. Any other unreviewed entry keeps your plain settings out too, since the file is copied whole or not at all. The reviewed rows come from claude-code's documented settings and were not checked against a release.
+
 The host copy can include the remote Context7 server (`https://mcp.context7.com/mcp`, with `type: "remote"`,
 `oauth: false`, and no other server fields) under `mcp.servers.context7` or the legacy `mcp.context7`. It can also
 include the remote GitHub server (`https://api.githubcopilot.com/mcp/` or its `/readonly` variant, with

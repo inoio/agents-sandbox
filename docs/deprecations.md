@@ -42,6 +42,10 @@ This list is the current register. It is also recorded in the `Deprecated` secti
 The removal column is an **eligibility floor, not a promise**: a removed form only disappears in a minor release, never a
 patch.
 
+A deprecated internal compatibility mechanism — the pre-helper retained-image fallback (legacy `curl` for HTTP/SSE and
+legacy guest `chmod`/`chown`/`mkdir`/`ln` for filesystem setup) — is also eligible for removal in 0.10.0; its
+replacement is a rebuilt runner image using the bundled `agents-sandbox-guest` helper and its `disk` verb.
+
 ## Retiring a form
 
 A **rename** is shimmed: the old flag, config key, environment variable, or subcommand stays as an alias of the new one

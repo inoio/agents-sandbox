@@ -43,6 +43,22 @@ func (claudeCodeProfile) VMConfigPath(home string) string {
 }
 func (claudeCodeProfile) ConfigFileNames() []string { return []string{settingsFileName} }
 
+// claudeCodeConfigUnit is the one file claude-code reads from its user config
+// directory. Its env table carries credentials, so the strict transfer reviews
+// it; the login stores stay with the read-back.
+var claudeCodeConfigUnit = ConfigUnit{
+	Dir:              ".claude",
+	Files:            []string{settingsFileName},
+	Uncopied:         nil,
+	Managed:          settingsFileName,
+	ProviderKey:      "",
+	CredentialStores: []string{".claude/.credentials.json"},
+	Retired:          nil,
+}
+
+// ConfigUnit returns the file claude-code reads its settings from.
+func (claudeCodeProfile) ConfigUnit() ConfigUnit { return claudeCodeConfigUnit }
+
 // ProvisionRules copies settings.json and the user-authored instruction files:
 // CLAUDE.md and the commands, agents, and skills trees. settings.json can hold
 // keys in its env block; the drop-in is opt-in with that consent. The

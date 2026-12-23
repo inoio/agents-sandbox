@@ -231,6 +231,7 @@ func TestProvisionReportsStateDefaultFailures(t *testing.T) {
 		mock := &msbtest.MockSandbox{FSValue_: tc.fs, ExecCalls: &exec}
 		var sb msb.SandboxExecutor = mock
 		if tc.failVerb != "" {
+			mock.FSValue_ = msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")})
 			sb = &failingExecSandbox{MockSandbox: mock, verb: tc.failVerb, err: tc.execErr}
 		}
 		err := Provision(context.Background(), sb, cf, testLogger(t))

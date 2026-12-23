@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -247,32 +246,15 @@ func TestMkdirReportsFileObstructionAndPermissionFailure(t *testing.T) {
 	}
 }
 
-func TestChownAppliesOwnerAndRecurses(t *testing.T) {
+func TestChownNonRecursiveCallsChown(t *testing.T) {
 	root := t.TempDir()
-	sub := filepath.Join(root, "sub")
-	if err := os.Mkdir(sub, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(sub, "file")
-	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	outside := filepath.Join(t.TempDir(), "outside")
-	if err := os.WriteFile(outside, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(root, "link")
-	if err := os.Symlink(outside, link); err != nil {
-		t.Fatal(err)
-	}
-
+	original := chownPath
+	t.Cleanup(func() { chownPath = original })
 	var calls []chownCall
-	original := lchown
-	lchown = func(path string, uid, gid int) error {
+	chownPath = func(path string, uid, gid int) error {
 		calls = append(calls, chownCall{path: path, uid: uid, gid: gid})
 		return nil
 	}
-	t.Cleanup(func() { lchown = original })
 
 	code, _, stderr := runFSForTest(t, "chown", "123:456", root)
 	if code != exitOK || stderr != "" {
@@ -280,25 +262,6 @@ func TestChownAppliesOwnerAndRecurses(t *testing.T) {
 	}
 	if len(calls) != 1 || calls[0].path != root || calls[0].uid != 123 || calls[0].gid != 456 {
 		t.Fatalf("non-recursive chown calls = %+v, want only %s at 123:456", calls, root)
-	}
-
-	calls = nil
-	code, _, stderr = runFSForTest(t, "chown", "--recursive", "123:456", root)
-	if code != exitOK || stderr != "" {
-		t.Fatalf("recursive chown = (%d, %q), want success", code, stderr)
-	}
-	var paths []string
-	for _, call := range calls {
-		if call.uid != 123 || call.gid != 456 {
-			t.Errorf("chown %s = %d:%d, want 123:456", call.path, call.uid, call.gid)
-		}
-		paths = append(paths, call.path)
-	}
-	slices.Sort(paths)
-	want := []string{file, link, root, sub}
-	slices.Sort(want)
-	if !slices.Equal(paths, want) {
-		t.Errorf("recursive chown paths = %v, want %v", paths, want)
 	}
 }
 
@@ -349,12 +312,12 @@ func TestChownRejectsMalformedRequestsAndSanitizesFailures(t *testing.T) {
 	}
 
 	var calls []string
-	original := lchown
-	lchown = func(path string, _, _ int) error {
+	original := chownPath
+	chownPath = func(path string, _, _ int) error {
 		calls = append(calls, path)
 		return os.ErrPermission
 	}
-	t.Cleanup(func() { lchown = original })
+	t.Cleanup(func() { chownPath = original })
 
 	second := filepath.Join(t.TempDir(), "second")
 	code, _, stderr := runFSForTest(t, "chown", "1:1", path, second)
@@ -604,8 +567,9 @@ func TestParseNumericIDAcceptsOnlyUnsignedDecimal(t *testing.T) {
 		{raw: "-1", want: 0, wantOK: false},
 		{raw: "+1", want: 0, wantOK: false},
 		{raw: "12a", want: 0, wantOK: false},
-		{raw: strconv.Itoa(math.MaxInt), want: math.MaxInt, wantOK: true},
-		{raw: strconv.FormatUint(uint64(math.MaxInt)+1, 10), want: 0, wantOK: false},
+		{raw: strconv.Itoa(maxLinuxID), want: maxLinuxID, wantOK: true},
+		{raw: strconv.Itoa(maxLinuxID + 1), want: 0, wantOK: false},
+		{raw: "4294967296", want: 0, wantOK: false},
 		{raw: "999999999999999999999999", want: 0, wantOK: false},
 	} {
 		id, ok := parseNumericID(tc.raw)
@@ -644,6 +608,12 @@ func TestResolveIdentifiersAndPropagateLookupErrors(t *testing.T) {
 			wantErr: "invalid user id",
 		},
 		{
+			name:    "above linux range",
+			lookup:  func(string) (*user.User, error) { return &user.User{Uid: "4294967295"}, nil },
+			wantID:  0,
+			wantErr: "invalid user id",
+		},
+		{
 			name:   "zero id",
 			lookup: func(string) (*user.User, error) { return &user.User{Uid: "0"}, nil },
 			wantID: 0,
@@ -652,6 +622,11 @@ func TestResolveIdentifiersAndPropagateLookupErrors(t *testing.T) {
 			name:   "valid id",
 			lookup: func(string) (*user.User, error) { return &user.User{Uid: "1001"}, nil },
 			wantID: 1001,
+		},
+		{
+			name:   "max linux id",
+			lookup: func(string) (*user.User, error) { return &user.User{Uid: "4294967294"}, nil },
+			wantID: maxLinuxID,
 		},
 	} {
 		t.Run("user "+tc.name, func(t *testing.T) {
@@ -695,6 +670,12 @@ func TestResolveIdentifiersAndPropagateLookupErrors(t *testing.T) {
 			wantErr: "invalid group id",
 		},
 		{
+			name:    "above linux range",
+			lookup:  func(string) (*user.Group, error) { return &user.Group{Gid: "4294967295"}, nil },
+			wantID:  0,
+			wantErr: "invalid group id",
+		},
+		{
 			name:   "zero id",
 			lookup: func(string) (*user.Group, error) { return &user.Group{Gid: "0"}, nil },
 			wantID: 0,
@@ -703,6 +684,11 @@ func TestResolveIdentifiersAndPropagateLookupErrors(t *testing.T) {
 			name:   "valid id",
 			lookup: func(string) (*user.Group, error) { return &user.Group{Gid: "2002"}, nil },
 			wantID: 2002,
+		},
+		{
+			name:   "max linux id",
+			lookup: func(string) (*user.Group, error) { return &user.Group{Gid: "4294967294"}, nil },
+			wantID: maxLinuxID,
 		},
 	} {
 		t.Run("group "+tc.name, func(t *testing.T) {
@@ -720,6 +706,23 @@ func TestResolveIdentifiersAndPropagateLookupErrors(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("numeric id above linux range is rejected without lookup", func(t *testing.T) {
+		lookupUser = func(string) (*user.User, error) {
+			t.Fatal("lookupUser called for an out-of-range numeric id")
+			return nil, errors.New("unreachable")
+		}
+		if _, err := resolveUserID("4294967295"); err == nil || !strings.Contains(err.Error(), "invalid user id") {
+			t.Fatalf("resolveUserID(4294967295) error = %v, want invalid user id", err)
+		}
+		lookupGroup = func(string) (*user.Group, error) {
+			t.Fatal("lookupGroup called for an out-of-range numeric id")
+			return nil, errors.New("unreachable")
+		}
+		if _, err := resolveGroupID("4294967295"); err == nil || !strings.Contains(err.Error(), "invalid group id") {
+			t.Fatalf("resolveGroupID(4294967295) error = %v, want invalid group id", err)
+		}
+	})
 
 	t.Run("resolveOwner propagates user error", func(t *testing.T) {
 		lookupUser = func(string) (*user.User, error) { return nil, errors.New("user boom") }
@@ -769,75 +772,14 @@ func TestKeepFirstErrorKeepsTheFirstNonNilError(t *testing.T) {
 	}
 }
 
-func TestChownTreeErrorPaths(t *testing.T) {
-	originalLchown, originalLstat := lchown, lstatPath
-	t.Cleanup(func() { lchown, lstatPath = originalLchown, originalLstat })
-
-	t.Run("lstat error", func(t *testing.T) {
-		sentinel := errors.New("lstat boom")
-		lstatPath = func(string) (os.FileInfo, error) { return nil, sentinel }
-		if err := chownTree(1, 2, true, "/any"); !errors.Is(err, sentinel) {
-			t.Fatalf("chownTree = %v, want lstat error", err)
-		}
-	})
-
-	t.Run("root lchown error", func(t *testing.T) {
-		lstatPath = originalLstat
-		sentinel := errors.New("chown boom")
-		dir := t.TempDir()
-		lchown = func(string, int, int) error { return sentinel }
-		if err := chownTree(1, 2, true, dir); !errors.Is(err, sentinel) {
-			t.Fatalf("chownTree = %v, want root lchown error", err)
-		}
-	})
-
-	t.Run("non-recursive lchown error", func(t *testing.T) {
-		sentinel := errors.New("chown boom")
-		lchown = func(string, int, int) error { return sentinel }
-		if err := chownTree(1, 2, false, "/any"); !errors.Is(err, sentinel) {
-			t.Fatalf("chownTree = %v, want non-recursive lchown error", err)
-		}
-	})
-
-	t.Run("read dir error", func(t *testing.T) {
-		lstatPath = originalLstat
-		dir := t.TempDir()
-		lchown = func(path string, _, _ int) error { return os.Remove(path) }
-		if err := chownTree(1, 2, true, dir); err == nil {
-			t.Fatal("chownTree = nil, want the read-dir error after the directory disappears")
-		}
-	})
-
-	t.Run("child errors keep the first and continue", func(t *testing.T) {
-		lstatPath = originalLstat
-		root := t.TempDir()
-		for _, name := range []string{"a", "b"} {
-			if err := os.WriteFile(filepath.Join(root, name), []byte("x"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		first := errors.New("first child boom")
-		second := errors.New("second child boom")
-		var chowned []string
-		lchown = func(path string, _, _ int) error {
-			chowned = append(chowned, filepath.Base(path))
-			switch filepath.Base(path) {
-			case "a":
-				return first
-			case "b":
-				return second
-			default:
-				return nil
-			}
-		}
-		err := chownTree(1, 2, true, root)
-		if !errors.Is(err, first) || errors.Is(err, second) {
-			t.Fatalf("chownTree = %v, want the first child error only", err)
-		}
-		if len(chowned) != 3 {
-			t.Errorf("chowned = %v, want the root and both children attempted", chowned)
-		}
-	})
+func TestChownTreeNonRecursiveError(t *testing.T) {
+	original := chownPath
+	t.Cleanup(func() { chownPath = original })
+	sentinel := errors.New("chown boom")
+	chownPath = func(string, int, int) error { return sentinel }
+	if err := chownTree(1, 2, false, "/any"); !errors.Is(err, sentinel) {
+		t.Fatalf("chownTree = %v, want non-recursive chown error", err)
+	}
 }
 
 func TestChmodPreservesTheFirstFailureDiagnostic(t *testing.T) {
@@ -857,14 +799,14 @@ func TestChmodPreservesTheFirstFailureDiagnostic(t *testing.T) {
 }
 
 func TestChownPreservesTheFirstFailureDiagnostic(t *testing.T) {
-	original := lchown
-	lchown = func(path string, _, _ int) error {
+	original := chownPath
+	chownPath = func(path string, _, _ int) error {
 		if filepath.Base(path) == "first" {
 			return os.ErrPermission
 		}
 		return os.ErrNotExist
 	}
-	t.Cleanup(func() { lchown = original })
+	t.Cleanup(func() { chownPath = original })
 
 	dir := t.TempDir()
 	first := filepath.Join(dir, "first")

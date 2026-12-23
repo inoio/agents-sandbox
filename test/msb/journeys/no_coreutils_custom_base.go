@@ -130,8 +130,15 @@ func StepAssertNoCoreutilsVolumeMigrated() Step {
 			if err != nil {
 				return err
 			}
+			outputComplete := ses.DrainOutput(scaled(worktreeLineTimeout))
 			if code != 0 {
 				return fmt.Errorf("checking the migrated home exited %d; output: %s", code, ses.OutputTail())
+			}
+			if !outputComplete {
+				return fmt.Errorf(
+					"capturing the migrated home check output did not complete; output: %s",
+					ses.OutputTail(),
+				)
 			}
 			if !strings.Contains(driver.MarkerText(string(ses.Output())), noCoreutilsMigratedText) {
 				return fmt.Errorf("the migrated home lost %q; output: %s", noCoreutilsMigratedText, ses.OutputTail())

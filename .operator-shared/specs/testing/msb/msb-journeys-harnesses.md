@@ -39,7 +39,10 @@ The per-harness adapter facts and per-journey sections of the journeys design; t
   in `models.yml`, which the read-back reads but neither seed nor write-back copies
   (`Learn.ManagedConfigHoldsCredential` false,
   so UC4 covers the copy of a credential-free settings file and its dotenv fixture guards the store exclusion).
-  Its MCP OAuth server is in the user-level `mcp.json` and signs in through `omp -p '/mcp reauth <name>'`.
+  Its MCP OAuth server is in the user-level `mcp.json` and signs in through `omp -p '/mcp reauth <name>'`. Its MCP
+  sign-in callback defaults to host port 3000, so `MCP.PinsCallbackPort` makes the journey choose a free host loopback
+  port and `MCP.HomeFiles` pins that port's `oauth.callbackPort` on the server's `mcp.json` entry;
+  `StepAssertLoginLinkOpened` requires the opened link to name that port.
 - **goose:** the OpenAI provider configured entirely through the launcher env file, which outranks `config.yaml`:
   the startup smoke's goose snippet selects a local Ollama provider, so a provider of the journey's own in a snippet
   would lose `GOOSE_PROVIDER` to it. `GOOSE_MODE: auto` approves the `write` tool (path/content), session naming is

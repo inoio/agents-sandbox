@@ -285,7 +285,7 @@ func TestProvisionJoinsErrors(t *testing.T) {
 	writeErr := errors.New("write boom")
 	chownErr := errors.New("chown boom")
 	cf := &ConfigFiles{HomeFiles: map[string][]byte{"/home/dev/.gitconfig": []byte("x\n")}}
-	fs := msbtest.NewTestFS(nil)
+	fs := msbtest.NewTestFS(map[string][]byte{guest.HelperPath: []byte("helper")})
 	fs.WriteErr = writeErr
 	sb := &failingExecSandbox{
 		MockSandbox: &msbtest.MockSandbox{FSValue_: fs},

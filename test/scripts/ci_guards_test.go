@@ -358,6 +358,25 @@ func TestCIGuards(t *testing.T) {
 		ciGuardsExpect(t, f.root, 1, "pages.yml: 'build' is missing a job-level timeout-minutes")
 	})
 
+	t.Run("a column-zero comment inside a job does not end the jobs section", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		f.replace(
+			".github/workflows/ci.yml",
+			"  lint:\n    name: lint\n",
+			"  lint:\n# column-zero comments are not top-level keys\n    name: lint\n",
+		)
+		ciGuardsExpect(t, f.root, 0, "")
+	})
+
+	t.Run("an unterminated final workflow line is scanned for event references", func(t *testing.T) {
+		t.Parallel()
+		f := newCIGuardsFixture(t)
+		content := f.contents(".github/workflows/ci.yml")
+		f.write(".github/workflows/ci.yml", content+"# github.event_name == 'scheduled'")
+		ciGuardsExpect(t, f.root, 1, "compared to 'scheduled', which is not declared")
+	})
+
 	t.Run("changes re-inlining the merge-base", func(t *testing.T) {
 		t.Parallel()
 		f := newCIGuardsFixture(t)

@@ -96,6 +96,10 @@ There is no table to look up. The documented envelope for a public repository is
 - **IDE:** 1/hour; **CLI:** 3/hour; **PR chat:** 25/hour.
 - **Under 10 stars:** reviews may need a manual trigger.
 
+This repository's applied allowance is **2 reviews per developer per hour** (observed 23 Dec 2026),
+within that band; `scripts/coderabbit-allowance.sh` and `scripts/request-coderabbit*.sh` enforce and
+schedule against the two-slot rolling window.
+
 To learn a specific repository's applied cap, read the "Included review availability" line in its CodeRabbit
 summary comment, or the plan/usage view in the CodeRabbit app. Anything claiming a concrete star table (for
 example "100 stars = 5/hour") is unsourced.

@@ -8,12 +8,17 @@ package msb_test
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	goruntime "runtime"
 	"strconv"
 	"testing"
 	"time"
 
 	msbSdk "github.com/superradcompany/microsandbox/sdk/go"
 
+	"github.com/inoio/agents-sandbox/internal/sandbox/guest"
 	msb "github.com/inoio/agents-sandbox/internal/sandbox/msb"
 	"github.com/inoio/agents-sandbox/internal/sandbox/msb/msbtest/runtime"
 	"github.com/inoio/agents-sandbox/internal/sandbox/pressure"
@@ -33,6 +38,37 @@ func installRealMsbGet(t *testing.T) {
 	previous := msb.Get
 	msb.Get = realMsbGet
 	t.Cleanup(func() { msb.Get = previous })
+}
+
+// buildGuestHelper compiles the real guest helper for Linux and returns a host
+// directory holding it at the helper's installed name, ready to bind-mount.
+func buildGuestHelper(t *testing.T) string {
+	t.Helper()
+	repositoryRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatalf("resolve repository root: %v", err)
+	}
+	binDir := t.TempDir()
+	if err := os.Chmod(binDir, 0o755); err != nil {
+		t.Fatalf("open helper directory: %v", err)
+	}
+	binary := filepath.Join(binDir, filepath.Base(guest.HelperPath))
+	build := exec.Command("go", "build", "-trimpath", "-o", binary, "./internal/sandbox/image/guestcmd")
+	build.Dir = repositoryRoot
+	build.Env = append(os.Environ(),
+		"CGO_ENABLED=0",
+		"GOOS=linux",
+		"GOARCH="+goruntime.GOARCH,
+		"GOTOOLCHAIN=local",
+		"GOPROXY=off",
+	)
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build guest helper: %v\n%s", err, output)
+	}
+	if err := os.Chmod(binary, 0o755); err != nil {
+		t.Fatalf("chmod guest helper: %v", err)
+	}
+	return binDir
 }
 
 // probeDiskUsage runs the launcher's in-guest disk probe against sb and parses
@@ -72,6 +108,7 @@ func TestRealDiskProbeAndRootGrow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	name := "agents-sandbox-msb-test-disk-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	helperDir := buildGuestHelper(t)
 	sb, err := msbSdk.CreateSandbox(ctx, name,
 		msbSdk.WithImage("alpine:3.20"),
 		msbSdk.WithReplace(),
@@ -79,8 +116,9 @@ func TestRealDiskProbeAndRootGrow(t *testing.T) {
 		msbSdk.WithIdleTimeout(runtime.TestIdleTimeout),
 		msbSdk.WithRootDisk(msbSdk.RootDisk.Managed(1024)),
 		msbSdk.WithMounts(map[string]msbSdk.MountConfig{
-			"/workspace": msbSdk.Mount.Bind(t.TempDir(), msbSdk.MountOptions{QuotaMiB: 64}),
-			"/tmp":       msbSdk.Mount.Tmpfs(msbSdk.TmpfsOptions{SizeMiB: 64}),
+			"/workspace":                   msbSdk.Mount.Bind(t.TempDir(), msbSdk.MountOptions{QuotaMiB: 64}),
+			"/tmp":                         msbSdk.Mount.Tmpfs(msbSdk.TmpfsOptions{SizeMiB: 64}),
+			filepath.Dir(guest.HelperPath): msbSdk.Mount.Bind(helperDir, msbSdk.MountOptions{}),
 		}),
 	)
 	if err != nil {
@@ -94,6 +132,10 @@ func TestRealDiskProbeAndRootGrow(t *testing.T) {
 		}
 	})
 
+	// The probe must not need a guest df: remove the busybox applet first.
+	if _, err := sb.Shell(ctx, "rm -f /bin/df /usr/bin/df /sbin/df"); err != nil {
+		t.Fatalf("remove guest df: %v", err)
+	}
 	assertConfiguredDiskLimits(t, probeDiskUsage(t, ctx, sb))
 
 	if _, fillErr := sb.Shell(

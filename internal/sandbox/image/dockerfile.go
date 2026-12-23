@@ -668,10 +668,12 @@ func agentToolTreeCopy(a agent.Agent) string {
 	return fmt.Sprintf("COPY --chown=dev:dev --from=%s %s %s\n", agentStageAlias, toolDir, toolDir)
 }
 
-// guestHelperCopyBlock installs the static guest helper from its build stage.
-// The absolute path keeps a base-provided command from shadowing it.
+// guestHelperCopyBlock installs the static guest helper from its build stage
+// under a root-owned hierarchy. The absolute path keeps a base-provided command
+// from shadowing it, and the location stays outside the agent-owned tool tree
+// so the dev user cannot replace a binary the launcher runs as root.
 func guestHelperCopyBlock() string {
-	return fmt.Sprintf("COPY --from=%s /out/agents-sandbox-guest %s/agents-sandbox-guest\n", guestStageAlias, toolBin)
+	return fmt.Sprintf("COPY --from=%s /out/agents-sandbox-guest %s\n", guestStageAlias, guest.HelperPath)
 }
 
 // injectDockerBlock replaces the first top-level docker marker line in the

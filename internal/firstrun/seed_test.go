@@ -1282,3 +1282,26 @@ func TestSeedSecretSpecLimitsOnlyAConfigHeaderToItsField(t *testing.T) {
 		require.Equal(t, test.fields, spec.HeaderFields, name)
 	}
 }
+
+func TestSeedCandidatesLetOnlyTheUnitsOwnPathPastTheCredentialSkip(t *testing.T) {
+	hostHome := t.TempDir()
+	unit := filepath.Join(hostHome, ".claude", "settings.json")
+	store := filepath.Join(hostHome, ".config", "anthropic", "credentials", "settings.json")
+	login := filepath.Join(hostHome, ".claude", ".credentials.json")
+	facts := Facts{Agent: "claude-code", StrictTransfer: true, HostFiles: []string{unit, store, login}}
+
+	candidates, _ := seedCandidates(facts, hostHome)
+
+	require.Equal(t, []string{unit}, hostPathsOf(candidates))
+	facts.StrictTransfer = false
+	candidates, _ = seedCandidates(facts, hostHome)
+	require.Empty(t, candidates, "the heuristic seed keeps withholding settings.json")
+}
+
+func hostPathsOf(candidates []seedCandidate) []string {
+	var paths []string
+	for _, candidate := range candidates {
+		paths = append(paths, candidate.hostPath)
+	}
+	return paths
+}

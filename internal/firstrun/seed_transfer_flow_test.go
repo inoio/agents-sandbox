@@ -2038,3 +2038,146 @@ func TestSeedReportsASplitMCPServerAndTheOverlapItCausesTogether(t *testing.T) {
 	require.Contains(t, err.Error(), "it is ambiguous")
 	require.Contains(t, err.Error(), "MCP server")
 }
+
+func claudeCodeStrictSeed(t *testing.T, settings string) (string, SeedResult, error) {
+	t.Helper()
+	return claudeCodeStrictSeedWith(t, settings, SeedOptions{})
+}
+
+func claudeCodeStrictSeedWith(t *testing.T, settings string, opts SeedOptions) (string, SeedResult, error) {
+	t.Helper()
+	configpathstest.WithMockConfigPaths(t)
+	paths := configpaths.Get()
+	hostHome := t.TempDir()
+	writeHostFile(t, hostHome, ".claude/settings.json", settings)
+	facts, err := BuildFacts("claude-code", "widget-abc", hostHome, Gates{Learn: true, StrictTransfer: true}, paths)
+	require.NoError(t, err)
+	require.Len(t, facts.HostFiles, 1, "the strict transfer reviews settings.json")
+	result, err := SeedFromHost(facts, paths, hostHome, opts)
+	return paths.UserSlugConfigDir("widget-abc"), result, err
+}
+
+func TestStrictSeedCarriesClaudeCodeSettingsAndScopesItsKey(t *testing.T) {
+	const literal = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	slugDir, result, err := claudeCodeStrictSeed(t,
+		`{"model":"claude-sonnet-4-5","env":{"ANTHROPIC_API_KEY":"`+literal+`"}}`)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Secrets)
+	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(managed), "claude-sonnet-4-5")
+	require.NotContains(t, string(managed), literal)
+	require.Contains(t, string(managed), "${ANTHROPIC_API_KEY}", "the placeholder the runtime substitutes")
+	secrets, err := os.ReadFile(filepath.Join(slugDir, "env.secret.yaml"))
+	require.NoError(t, err)
+	require.Contains(t, string(secrets), "api.anthropic.com")
+	require.Contains(t, string(secrets), "x-api-key")
+}
+
+func TestStrictSeedRefusesClaudeCodeSettingsThatRunCommands(t *testing.T) {
+	slugDir, _, err := claudeCodeStrictSeed(t, `{"model":"claude-sonnet-4-5","apiKeyHelper":"/bin/get-key"}`)
+
+	require.Error(t, err)
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "settings.json"), "the unit installs whole or not at all")
+}
+
+func TestStrictSeedLeavesOutAClaudeCodeCredentialHelperOnRequest(t *testing.T) {
+	var offers []OmitOffer
+	slugDir, result, err := claudeCodeStrictSeedWith(t,
+		`{"model":"claude-sonnet-4-5","apiKeyHelper":"/bin/get-key"}`,
+		SeedOptions{OmitEntries: acceptOmissions(&offers)})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Equal(t, "apiKeyHelper", strings.Join(offers[0].Entries[0].Location, "."))
+	require.Equal(t, [][]string{{"apiKeyHelper"}}, result.OmittedEntries)
+	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(managed), "claude-sonnet-4-5")
+	require.NotContains(t, string(managed), "apiKeyHelper")
+}
+
+func TestStrictSeedKeepsRefusingAClaudeCodeCredentialHelperWhenOmissionIsDeclined(t *testing.T) {
+	slugDir, result, err := claudeCodeStrictSeedWith(t,
+		`{"model":"claude-sonnet-4-5","apiKeyHelper":"/bin/get-key"}`,
+		SeedOptions{OmitEntries: func(OmitOffer) bool { return false }})
+
+	require.Error(t, err)
+	require.Empty(t, result.OmittedEntries)
+	require.NoFileExists(t, filepath.Join(slugDir, "claude", "settings.json"))
+}
+
+func TestStrictSeedLeavesOutClaudeCodeHooksAndImportsTheRest(t *testing.T) {
+	var offers []OmitOffer
+	slugDir, result, err := claudeCodeStrictSeedWith(t,
+		`{"model":"claude-sonnet-4-5","hooks":{"Stop":[{"hooks":[{"type":"command","command":"~/bin/notify"}]}]}}`,
+		SeedOptions{OmitEntries: acceptOmissions(&offers)})
+
+	require.NoError(t, err)
+	require.Len(t, offers, 1)
+	require.Equal(t, "hooks", strings.Join(offers[0].Entries[0].Location, "."))
+	require.Equal(t, [][]string{{"hooks"}}, result.OmittedEntries)
+	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(managed), "claude-sonnet-4-5")
+	require.NotContains(t, string(managed), "notify")
+}
+
+func acceptEveryDeclaration(offer DeclareOffer) ([]string, bool) {
+	var patterns []string
+	for index := range offer.Paths {
+		if pattern, ok := offer.Pattern(index); ok {
+			patterns = append(patterns, pattern)
+		}
+	}
+	return patterns, true
+}
+
+func TestStrictSeedOffersToDeclareClaudeCodeHooksAfterTheOmissionIsDeclined(t *testing.T) {
+	declareOffers := 0
+	slugDir, result, err := claudeCodeStrictSeedWith(t,
+		`{"model":"claude-sonnet-4-5","hooks":{"Stop":[]}}`,
+		SeedOptions{
+			OmitEntries: func(OmitOffer) bool { return false },
+			Declare: func(offer DeclareOffer) ([]string, bool) {
+				declareOffers++
+				return acceptEveryDeclaration(offer)
+			},
+		})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, declareOffers)
+	require.Empty(t, result.OmittedEntries)
+	managed, err := os.ReadFile(filepath.Join(slugDir, "claude", "settings.json"))
+	require.NoError(t, err)
+	require.Contains(t, string(managed), `"hooks"`)
+}
+
+func TestStrictSeedMakesNoDeclareOfferForAnEntryTheUserLeftOut(t *testing.T) {
+	declareOffers := 0
+	_, result, err := claudeCodeStrictSeedWith(t,
+		`{"model":"claude-sonnet-4-5","statusLine":{"type":"command","command":"x"}}`,
+		SeedOptions{
+			OmitEntries: func(OmitOffer) bool { return true },
+			Declare: func(offer DeclareOffer) ([]string, bool) {
+				declareOffers++
+				return acceptEveryDeclaration(offer)
+			},
+		})
+
+	require.NoError(t, err)
+	require.Zero(t, declareOffers)
+	require.Equal(t, [][]string{{"statusLine"}}, result.OmittedEntries)
+}
+
+func TestStrictSeedKeepsRefusingWhenARuleNamesALeftOutClaudeCodeServer(t *testing.T) {
+	offered := false
+	_, result, err := claudeCodeStrictSeedWith(t,
+		`{"permissions":{"allow":["mcp__jira__search"]},"mcpServers":{"jira":{"command":"x"}}}`,
+		SeedOptions{OmitEntries: func(OmitOffer) bool { offered = true; return true }})
+
+	require.Error(t, err)
+	require.False(t, offered)
+	require.Empty(t, result.OmittedEntries)
+}

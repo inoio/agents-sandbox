@@ -9,7 +9,7 @@ Runs on: opencode2, oh-my-pi
 
 Not yet:
 
-- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
+- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but the strict config transfer admits codex only once it has a reviewed key-path policy, which does not exist yet (#873)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#1356)
@@ -41,7 +41,7 @@ Runs on: opencode2, oh-my-pi
 
 Not yet:
 
-- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
+- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but the strict config transfer admits codex only once it has a reviewed key-path policy, which does not exist yet (#873)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#1356)
@@ -72,7 +72,7 @@ Runs on: opencode2, oh-my-pi
 
 Not yet:
 
-- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
+- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but the strict config transfer admits codex only once it has a reviewed key-path policy, which does not exist yet (#873)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#1356)
@@ -106,7 +106,7 @@ Network profile: `host`
 
 Not yet:
 
-- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store; settings.json, where an endpoint and key live, is neither read back nor seeded until #821
+- claude-code: learn mode on this harness waits for the product: its read-back reads only the OAuth login store and withholds settings.json, which only the strict first-run seed reviews (#821)
 - codex: learn mode on this harness waits for the product: config.toml's inline provider token is already learned, but the strict config transfer admits codex only once it has a reviewed key-path policy, which does not exist yet (#873)
 - goose, grok-build, hermes, kimi-code, mistral-vibe, qwen-code: learn mode on this harness lands with the full rollout, #794
 - pi: learn mode on this harness waits for the product: its read-back withholds models.json, where a custom provider's key lives, until provider headers are classified (#1356)
@@ -171,7 +171,7 @@ Runs on: opencode2
 
 Not yet:
 
-- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: only opencode2 has a reviewed seed policy for the strict config transfer (#1224)
+- claude-code, codex, goose, grok-build, hermes, kimi-code, mistral-vibe, oh-my-pi, pi, qwen-code: the strict-seed journey drives opencode2; claude-code has a reviewed seed policy without a journey yet (#1369)
 
 ```gherkin
 Scenario: strict-config-seed

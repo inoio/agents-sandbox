@@ -53,8 +53,10 @@ type Mock struct {
 	HasTerminalResult   bool
 	IsInteractiveResult bool
 	ConfirmResult       bool
-	ConfirmErr          error
-	AcknowledgeErr      error
+	// ConfirmFn, when set, answers each Confirm instead of ConfirmResult.
+	ConfirmFn      func(prompt string) bool
+	ConfirmErr     error
+	AcknowledgeErr error
 
 	SelectFn func(prompt string, choices []termio.Choice, defaultKey string) (string, error)
 	InputFn  func(prompt, defaultValue string) (string, error)
@@ -265,6 +267,9 @@ func (m *Mock) Confirm(prompt string, defaultYes bool) (bool, error) {
 		return false, termio.ErrConfirmationRequired
 	}
 	m.ConfirmCalls = append(m.ConfirmCalls, prompt)
+	if m.ConfirmFn != nil {
+		return m.ConfirmFn(prompt), m.ConfirmErr
+	}
 	return m.ConfirmResult, m.ConfirmErr
 }
 

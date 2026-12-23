@@ -31,6 +31,9 @@ const (
 	// image built before the guest helper existed verified curl in its final
 	// stage, so a retained VM whose helper is absent can still run requests
 	// through curl.
+	//
+	// Deprecated: eligible for removal in 0.10.0 with the rest of the
+	// pre-helper retained-image fallback.
 	legacyCurlBinary        = "curl"
 	helperNotFoundExitCode  = 127
 	curlExitCouldNotResolve = 6
@@ -82,7 +85,7 @@ func OpenStream(ctx context.Context, sb msb.Sandbox, req guest.HTTPRequest) (msb
 // helper. The helper binary's absence is checked through the sandbox filesystem
 // only after the helper itself fails to start, so current images pay no extra
 // round trip and an availability-check failure never masks the original error.
-func guestHelperMissing(ctx context.Context, sb msb.Sandbox) bool {
+func guestHelperMissing(ctx context.Context, sb msb.SandboxExecutor) bool {
 	exists, err := sb.FS().Exists(ctx, guest.HelperPath)
 	return err == nil && !exists
 }

@@ -148,7 +148,7 @@ The seam exposes v2's protocol as explicit typed HTTP requests (`guest.HTTPReque
 - Project resolution uses `/api/location`, not the prescribed `GET /api/project` + canonical matching.
 - Checkout state: opencode2 leaves a **detached HEAD** at the base ref (or the source tip without a base). `docs/branch-sessions.md` states this.
 - Name validation is stricter than a naive repro: `ResolveWorktreeSpec` rejects anything that is not a slug, so `--worktree feature/x` never reaches the daemon; the repro command is `--worktree feature-x`.
-- **No in-guest `curl` or `jq` prerequisite on current images.** Every launcher call is a typed `guest.HTTPRequest` executed by the bundled static `/opt/agents-sandbox/bin/agents-sandbox-guest` helper through `guesthelper.Do`/`OpenStream`; the image ships the helper, so a custom base works without either tool. A retained pre-upgrade image without the helper falls back to its `curl` through `guesthelper`, preserving compatibility for old VMs.
+- **No in-guest `curl` or `jq` prerequisite on current images.** Every launcher call is a typed `guest.HTTPRequest` executed by the bundled static `/usr/libexec/agents-sandbox/agents-sandbox-guest` helper through `guesthelper.Do`/`OpenStream`; the image ships the helper, so a custom base works without either tool. A retained pre-upgrade image without the helper falls back to its `curl` through `guesthelper`, preserving compatibility for old VMs.
 
 ### Non-goals
 

@@ -7,7 +7,7 @@ import (
 
 // HelperPath is the absolute guest path of the static agents-sandbox guest
 // helper binary installed by the runner image.
-const HelperPath = "/opt/agents-sandbox/bin/agents-sandbox-guest"
+const HelperPath = "/usr/libexec/agents-sandbox/agents-sandbox-guest"
 
 // Exit codes reported by the guest helper.
 const (

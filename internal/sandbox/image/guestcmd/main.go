@@ -32,6 +32,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runSSE(args[1:], stdin, stdout, stderr)
 	case "chmod", "chown", "mkdir", "ln":
 		return runFS(args, stderr)
+	case "disk":
+		return runDisk(args[1:], stdin, stdout, stderr)
 	default:
 		printUsage(stderr)
 		return exitUsage
