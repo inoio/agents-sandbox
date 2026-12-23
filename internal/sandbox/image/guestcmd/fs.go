@@ -211,11 +211,14 @@ func isUnsignedDecimal(raw string) bool {
 }
 
 func parseNumericID(raw string) (int, bool) {
-	id, err := strconv.ParseUint(raw, 10, 32)
+	if !isUnsignedDecimal(raw) {
+		return 0, false
+	}
+	id, err := strconv.Atoi(raw)
 	if err != nil || id > maxLinuxID {
 		return 0, false
 	}
-	return int(id), true
+	return id, true
 }
 
 func chownTree(uid, gid int, recursive bool, path string) error {
