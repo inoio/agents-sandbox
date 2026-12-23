@@ -55,10 +55,11 @@ fixes — and ask whether to include them. A fix may ship while other ports are 
 release, in particular an urgent security fix, for unrelated backports. For an unported PR,
 `./scripts/devtool.sh open-backport-pr <n>` performs the port (cherry-pick down, open the PR against the
 branch); let it merge, then rerun the audit. A successful port leaves the worktree on a release-based
-branch that may predate the migrated `devtool` commands, so build and retain an executable from the
-command-enabled checkout outside the worktree (or rerun verification from a separate updated checkout)
-and fetch the required refs before rerunning the audit. Outstanding debt is mirrored in the pinned
-`[Tracker] Missing backports` issue.
+branch that may predate the migrated `devtool` commands, so build an executable from the
+command-enabled checkout outside the worktree before the first port, then invoke that binary directly
+(or set `DEVTOOL` to its path for `./scripts/devtool.sh`) for any subsequent port and the audit rerun;
+alternatively rerun verification from a separate updated checkout. Fetch the required refs before
+rerunning the audit. Outstanding debt is mirrored in the pinned `[Tracker] Missing backports` issue.
 
 A porter run that hits a real conflict aborts (`exit 1`, "Port it by hand and rerun") and does not
 resume, so finish that port by hand:

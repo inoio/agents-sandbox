@@ -113,7 +113,9 @@ real conflict still aborts. A fully ported PR — including one whose every rema
 empty — is a no-op that pushes nothing and exits `3` (distinct from `0`, which means a branch was
 pushed and a PR opened); the workflow reports it as "already fully ported" rather than "opened". After
 opening the PR it renames the carried `changelog.d/<n>.*.md` fragments to the backport PR's number,
-appends a line noting the backport, and pushes that second commit; if that push fails it exits `4`
+appends a line noting the backport, and pushes that second commit; matching non-regular fragment
+entries (such as symlinks) are refused with exit `4` before any rename or note write, and the note
+writer only appends to a regular destination; if that commit or push fails it exits `4`
 (the PR exists but fails the `changelog` slug check). Exit `4` is also ambiguous because raw
 `gh`/git failures propagate their status and `gh` can itself exit `4` before any PR exists; the
 workflow's status-4 message therefore directs operators to stderr and the actual PR state. It

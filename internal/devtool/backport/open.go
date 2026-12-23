@@ -238,9 +238,20 @@ func renameFragments(
 	var fragmentNames []string
 	for _, entry := range entries {
 		name := entry.Name()
-		if !entry.IsDir() && strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".md") {
-			fragmentNames = append(fragmentNames, name)
+		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".md") {
+			continue
 		}
+		info, infoErr := entry.Info()
+		if infoErr != nil || !info.Mode().IsRegular() {
+			fmt.Fprintf(
+				stderr,
+				"open-backport-pr: refusing non-regular changelog fragment %s for #%d; the PR is open but unrenamed\n",
+				name,
+				pullRequest,
+			)
+			return 4
+		}
+		fragmentNames = append(fragmentNames, name)
 	}
 	renamed := false
 	for _, fragmentName := range fragmentNames {
@@ -290,16 +301,16 @@ func renameFragments(
 }
 
 func appendBackportNote(repo, destination string, pullRequest int, line string, stderr io.Writer) int {
-	file, err := os.OpenFile(
-		filepath.Join(repo, "changelog.d", destination),
-		os.O_APPEND|os.O_CREATE|os.O_WRONLY,
-		0o600,
-	)
-	if err == nil {
-		_, writeErr := fmt.Fprintln(file, BackportNote(pullRequest, line))
-		closeErr := file.Close()
-		if writeErr == nil && closeErr == nil {
-			return 0
+	path := filepath.Join(repo, "changelog.d", destination)
+	info, statErr := os.Lstat(path)
+	if statErr == nil && info.Mode().IsRegular() {
+		file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		if err == nil {
+			_, writeErr := fmt.Fprintln(file, BackportNote(pullRequest, line))
+			closeErr := file.Close()
+			if writeErr == nil && closeErr == nil {
+				return 0
+			}
 		}
 	}
 	fmt.Fprintf(

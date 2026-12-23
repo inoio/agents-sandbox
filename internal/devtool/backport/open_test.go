@@ -2,6 +2,7 @@ package backport
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -127,14 +128,38 @@ func TestRunOpenCleanAndBody(t *testing.T) {
 		gh := &ghRecorder{}
 		gh.install(t)
 		options := openDefaults(t)
-		options.Repo = "repo"
+		repo := options.Repo
 		var stdout, stderr bytes.Buffer
 		status := RunOpen(options, 7, &stdout, &stderr)
 		if status != 1 {
 			t.Fatalf("status = %d, want 1; stderr=%q", status, stderr.String())
 		}
-		if want := "open-backport-pr: not a git repository: repo\n"; stderr.String() != want {
+		if want := "open-backport-pr: not a git repository: " + repo + "\n"; stderr.String() != want {
 			t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+		}
+		if !stub.called("rev-parse --git-dir") {
+			t.Fatalf("calls = %v, want rev-parse --git-dir", stub.calls)
+		}
+	})
+
+	t.Run("unresolvable repository path", func(t *testing.T) {
+		stub := newOpenGitStub(t)
+		stub.install()
+		gh := &ghRecorder{}
+		gh.install(t)
+		options := openDefaults(t)
+		missing := filepath.Join(t.TempDir(), "missing")
+		options.Repo = missing
+		var stdout, stderr bytes.Buffer
+		status := RunOpen(options, 7, &stdout, &stderr)
+		if status != 1 {
+			t.Fatalf("status = %d, want 1; stderr=%q", status, stderr.String())
+		}
+		if want := "open-backport-pr: not a git repository: " + missing + "\n"; stderr.String() != want {
+			t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+		}
+		if len(stub.calls) != 0 || len(gh.calls) != 0 {
+			t.Fatalf("git calls = %v, gh calls = %v, want none", stub.calls, gh.calls)
 		}
 	})
 
@@ -572,6 +597,9 @@ func fragmentGitStub(t *testing.T) (*openGitStub, string) {
 	if err := os.WriteFile(filepath.Join(dir, "7.changed.md"), []byte("Changed.\n"), 0o600); err != nil {
 		t.Fatalf("write fragment: %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("Unrelated.\n"), 0o600); err != nil {
+		t.Fatalf("write unrelated fragment: %v", err)
+	}
 	stub := cleanOpenGitStub(t)
 	for _, move := range []struct {
 		command string
@@ -592,6 +620,72 @@ func fragmentGitStub(t *testing.T) (*openGitStub, string) {
 	stub.outputs["commit -q -m chore(changelog): name the backported fragment for this PR"] = ""
 	stub.outputs["push origin backport/7-0.1"] = ""
 	return stub, repo
+}
+
+func TestRunOpenFragmentSymlinkSafety(t *testing.T) {
+	t.Run("dangling fragment symlink is rejected before moving", func(t *testing.T) {
+		repo := t.TempDir()
+		dir := filepath.Join(repo, "changelog.d")
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatalf("mkdir changelog.d: %v", err)
+		}
+		outside := filepath.Join(t.TempDir(), "escaped.md")
+		if err := os.Symlink(outside, filepath.Join(dir, "7.fixed.md")); err != nil {
+			t.Fatalf("symlink fragment: %v", err)
+		}
+		stub := cleanOpenGitStub(t)
+		stub.install()
+		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
+		gh.install(t)
+		options := openDefaults(t)
+		options.Repo = repo
+		var stdout, stderr bytes.Buffer
+		status := RunOpen(options, 7, &stdout, &stderr)
+		if status != 4 {
+			t.Fatalf("status = %d, want 4; stderr=%q", status, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "refusing non-regular changelog fragment 7.fixed.md for #7") {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+		if _, err := os.Lstat(outside); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("outside target = %v, want nonexistent", err)
+		}
+		if stub.called("mv changelog.d/7.fixed.md changelog.d/99.fixed.md") {
+			t.Errorf("moved a symlink fragment: %v", stub.calls)
+		}
+	})
+
+	t.Run("fragment note write rejects symlink destination", func(t *testing.T) {
+		stub, repo := fragmentGitStub(t)
+		dir := filepath.Join(repo, "changelog.d")
+		outside := filepath.Join(t.TempDir(), "escaped.md")
+		dangling := filepath.Join(dir, "99.fixed.md")
+		stub.handlers["mv changelog.d/7.fixed.md changelog.d/99.fixed.md"] = func() (string, error) {
+			if err := os.Remove(filepath.Join(dir, "7.fixed.md")); err != nil {
+				return "", err
+			}
+			if err := os.Symlink(outside, dangling); err != nil {
+				return "", err
+			}
+			return "", nil
+		}
+		stub.install()
+		gh := &ghRecorder{view: "m7", url: "https://github.com/o/r/pull/99"}
+		gh.install(t)
+		options := openDefaults(t)
+		options.Repo = repo
+		var stdout, stderr bytes.Buffer
+		status := RunOpen(options, 7, &stdout, &stderr)
+		if status != 4 {
+			t.Fatalf("status = %d, want 4; stderr=%q", status, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "could not write the renamed fragment for #7") {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+		if _, err := os.Lstat(outside); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("outside target = %v, want nonexistent", err)
+		}
+	})
 }
 
 func TestRunOpenFragmentIsolationAndFailures(t *testing.T) {
