@@ -607,20 +607,26 @@ func TestRunOpenFragments(t *testing.T) {
 		}
 	})
 
-	t.Run("URL without digits does no fragment work", func(t *testing.T) {
-		stub, repo := fragmentGitStub(t)
-		stub.install()
-		gh := &ghRecorder{view: "m7", url: "no-number-here"}
-		gh.install(t)
-		options := openDefaults()
-		options.Repo = repo
-		var stdout, stderr bytes.Buffer
-		status := RunOpen(options, 7, &stdout, &stderr)
-		if status != 0 {
-			t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
-		}
-		if stub.called("add changelog.d") || stub.called("push origin backport/7-0.1") {
-			t.Errorf("fragment work ran without a backport number: %v", stub.calls)
-		}
-	})
+	for _, url := range []string{
+		"no-number-here",
+		"https://github.com/o/r/pull/99/",
+		"https://github.com/o/r/pull/99/files",
+	} {
+		t.Run("URL without trailing number does no fragment work: "+url, func(t *testing.T) {
+			stub, repo := fragmentGitStub(t)
+			stub.install()
+			gh := &ghRecorder{view: "m7", url: url}
+			gh.install(t)
+			options := openDefaults()
+			options.Repo = repo
+			var stdout, stderr bytes.Buffer
+			status := RunOpen(options, 7, &stdout, &stderr)
+			if status != 0 {
+				t.Fatalf("status = %d, want 0; stderr=%q", status, stderr.String())
+			}
+			if stub.called("add changelog.d") || stub.called("push origin backport/7-0.1") {
+				t.Errorf("fragment work ran without a backport number: %v", stub.calls)
+			}
+		})
+	}
 }

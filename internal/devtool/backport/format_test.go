@@ -96,4 +96,13 @@ func TestFormatting(t *testing.T) {
 	if got := BackportNumber("https://x/pull/no-number"); got != "" {
 		t.Fatalf("BackportNumber = %q, want empty", got)
 	}
+	for _, value := range []string{
+		"https://x/pull/99/",
+		"https://x/pull/99/files",
+		"https://x/pull/99?x=a",
+	} {
+		if got := BackportNumber(value); got != "" {
+			t.Errorf("BackportNumber(%q) = %q, want empty", value, got)
+		}
+	}
 }

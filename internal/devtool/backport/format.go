@@ -84,15 +84,12 @@ func BackportNote(number int, line string) string {
 }
 
 // BackportNumber returns the trailing decimal digits of url, or empty when
-// there are none.
+// url does not end in digits.
 func BackportNumber(url string) string {
-	end := len(url)
-	for end > 0 && (url[end-1] < '0' || url[end-1] > '9') {
-		end--
-	}
-	if end == 0 {
+	if url == "" || url[len(url)-1] < '0' || url[len(url)-1] > '9' {
 		return ""
 	}
+	end := len(url)
 	start := end
 	for start > 0 && url[start-1] >= '0' && url[start-1] <= '9' {
 		start--
