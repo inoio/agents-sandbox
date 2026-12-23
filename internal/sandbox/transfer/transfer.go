@@ -33,6 +33,8 @@ const (
 	ReasonUnsupportedFormat  TransferReason = "unsupported-format"
 	ReasonInvalidSyntax      TransferReason = "invalid-syntax"
 	ReasonAmbiguousDocument  TransferReason = "ambiguous-document"
+	// ReasonSplitMCPServer marks an MCP server that two members give an endpoint.
+	ReasonSplitMCPServer     TransferReason = "split-mcp-server"
 	ReasonUnsupportedFile    TransferReason = "unsupported-file"
 	ReasonUnsupportedPath    TransferReason = "unsupported-path"
 	ReasonExcludedPath       TransferReason = "excluded-path"

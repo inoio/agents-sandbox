@@ -19,6 +19,7 @@ var refusalRank = map[TransferReason]int{
 	ReasonInvalidSyntax:          1,
 	ReasonLimitExceeded:          1,
 	ReasonAmbiguousDocument:      1,
+	ReasonSplitMCPServer:         1,
 	ReasonExcludedPath:           2,
 	ReasonCredentialUnclassified: 2,
 	ReasonMCPHeaderUnsupported:   2,
@@ -42,6 +43,7 @@ var reasonMeanings = map[TransferReason]string{
 	ReasonUnsupportedFormat:  "its format has no strict parser",
 	ReasonInvalidSyntax:      "it does not parse as strict JSON or YAML",
 	ReasonAmbiguousDocument:  "it is ambiguous (a duplicate key, both spellings of one setting, or a YAML anchor, alias, or tag)",
+	ReasonSplitMCPServer:     "more than one config file gives an MCP server a `type` or `url`",
 	ReasonUnsupportedFile:    "it is outside the files the transfer copies",
 	ReasonValueOutsideDomain: "a value is outside what the transfer policy admits",
 	ReasonCredentialConflict: "its credential conflicts with another secret, or with the host scope its " +
@@ -134,6 +136,9 @@ func renderPrimaryRefusal(file, agentName string, direction Direction, refusal T
 			"HTTP token are never copied. Remove or correct the header; for a credential header on such a server, " +
 			"you can also declare the token in `env.secret.yaml` with its `host` and `header_fields` and " +
 			"reference it as `{env:NAME}`." + unchanged
+	case ReasonSplitMCPServer:
+		return "Did not copy `" + file + "`: " + reasonMeanings[ReasonSplitMCPServer] +
+			"; declare each server in one file." + unchanged
 	case ReasonUnsupportedFormat, ReasonInvalidSyntax, ReasonAmbiguousDocument, ReasonUnsupportedFile,
 		ReasonValueOutsideDomain, ReasonCredentialConflict, ReasonDependencyMissing, ReasonWriteBackChanged,
 		ReasonOmittedEntryReferenced, ReasonOmittedEntryChanged,
@@ -165,6 +170,7 @@ func RenderBaseline(agentName string, reason TransferReason) string {
 		return "Did not update " + agentName + "'s managed config: the launch baseline was not recorded, so no " +
 			"new managed version is installed. Start " + agentName + " again with learn mode to record one."
 	case ReasonHarnessUnsupported, ReasonUnsupportedFormat, ReasonInvalidSyntax, ReasonAmbiguousDocument,
+		ReasonSplitMCPServer,
 		ReasonUnsupportedFile, ReasonUnsupportedPath, ReasonExcludedPath, ReasonValueOutsideDomain,
 		ReasonCredentialUnclassified, ReasonMCPHeaderUnsupported, ReasonCredentialConflict, ReasonDependencyMissing,
 		ReasonUnauthorizedReference, ReasonWriteBackChanged, ReasonLimitExceeded, ReasonOmittedEntryReferenced,

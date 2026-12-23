@@ -191,3 +191,89 @@ func TestUnitEffectRefusesAFileItCannotRead(t *testing.T) {
 		})
 	}
 }
+
+func parsedUnitMember(t *testing.T, file, content string) UnitDocument {
+	t.Helper()
+	format, known := configdecode.FormatFor(filepath.Base(file))
+	require.True(t, known)
+	document, err := configdecode.ParseTransfer(format, []byte(content), readback.MaxHashedBytes)
+	require.NoError(t, err)
+	return UnitDocument{File: file, Document: document}
+}
+
+func TestSplitRefusalNamesTheMemberThatCompletesTheSplit(t *testing.T) {
+	t.Parallel()
+	const remote = `{"type":"remote","url":"https://mcp.context7.com/mcp","oauth":false}`
+	for name, test := range map[string]struct {
+		members []string
+		file    string
+		reason  TransferReason
+	}{
+		"both spellings of one pair": {
+			members: []string{`{"permission":{"edit":"deny"}}`, `{"permissions":[]}`},
+			file:    unitJSONC, reason: ReasonAmbiguousDocument,
+		},
+		"a spelling split past an uncopied member": {
+			members: []string{`{"compaction":{"reserved":1}}`, `{"compaction":{"buffer":1}}`},
+			file:    unitJSONC, reason: ReasonAmbiguousDocument,
+		},
+		"one provider in two members": {
+			members: []string{`{"provider":{"openai":{}}}`, `{"provider":{"openai":{}}}`},
+			file:    unitJSONC, reason: ReasonAmbiguousDocument,
+		},
+		"one MCP server in two members": {
+			members: []string{`{"mcp":{"context7":` + remote + `}}`, `{"mcp":{"context7":` + remote + `}}`},
+			file:    unitJSONC, reason: ReasonSplitMCPServer,
+		},
+		"two spellings of one MCP server": {
+			members: []string{`{"mcp":{"context7":` + remote + `}}`, `{"mcp":{"servers":{"context7":` + remote + `}}}`},
+			file:    unitJSONC, reason: ReasonAmbiguousDocument,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files := []string{unitJSON, unitJSONC}
+			var members []UnitDocument
+			for index, content := range test.members {
+				members = append(members, parsedUnitMember(t, files[index], content))
+			}
+
+			refusal := SplitRefusal(opencode2TransferPolicy(), members)
+
+			require.NotNil(t, refusal)
+			require.Equal(t, test.reason, refusal.Refusal.Reason)
+			require.Equal(t, test.file, refusal.File)
+		})
+	}
+}
+
+func TestSplitRefusalLeavesDisjointMembersAlone(t *testing.T) {
+	t.Parallel()
+	members := []UnitDocument{
+		parsedUnitMember(
+			t,
+			unitJSON,
+			`{"provider":{"a":{}},"mcp":{"x":{"type":"remote","url":"https://a.example/mcp"}}}`,
+		),
+		parsedUnitMember(
+			t,
+			unitJSONC,
+			`{"provider":{"b":{}},"mcp":{"y":{"type":"remote","url":"https://b.example/mcp"}}}`,
+		),
+	}
+
+	require.Nil(t, SplitRefusal(opencode2TransferPolicy(), members))
+}
+
+func TestSplitMCPServerRefusalRendersWhatToDo(t *testing.T) {
+	t.Parallel()
+	text := Render(unitJSONC, "opencode2", TransferSeed, []TransferRefusal{FileRefusal(ReasonSplitMCPServer)})
+
+	require.Contains(t, text, "declare each server in one file")
+	require.Contains(t, text, "Your host file is unchanged")
+	require.Contains(
+		t,
+		Render(unitJSONC, "opencode2", TransferWriteBack, []TransferRefusal{FileRefusal(ReasonSplitMCPServer)}),
+		"more than one config file gives an MCP server",
+	)
+}
